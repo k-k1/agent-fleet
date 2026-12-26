@@ -1,8 +1,12 @@
 package main
 
+// memo_wiring.go — the seam onto the memo family (internal/memosrv): the implementation of its CP
+// and Waker, and the /mcp methods that hand over to it. No product logic belongs here.
+
 import (
 	"context"
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"net/http"
 	"time"
 
@@ -12,20 +16,27 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// memoCPAdapter answers memoCP from the manager. It reads every value at the call, because a test
+// memoCPAdapter answers memosrv.CP from the manager. It reads every value at the call, because a test
 // or a reload may change the manager after the adapter was made.
 type memoCPAdapter struct{ m *manager }
 
-func newMemoCP(m *manager) memoCP { return memoCPAdapter{m} }
+func newMemoCP(m *manager) memosrv.CP { return memoCPAdapter{m} }
 
-func memoWorkspaceOf(res *resolved) *memoWorkspace {
+func memoErr(e *apiError) *memosrv.APIError {
+	if e == nil {
+		return nil
+	}
+	return &memosrv.APIError{Status: e.status, Code: e.code, Message: e.message}
+}
+
+func memoWorkspaceOf(res *resolved) *memosrv.Workspace {
 	if res == nil {
 		return nil
 	}
-	return &memoWorkspace{RT: res.rt, WS: res.ws, Ident: res.ident, MV: res.mv, GitEpoch: res.gitEpoch}
+	return &memosrv.Workspace{RT: res.rt, WS: res.ws, Ident: res.ident, MV: res.mv, GitEpoch: res.gitEpoch}
 }
 
-func resolvedOf(w *memoWorkspace) *resolved {
+func resolvedOf(w *memosrv.Workspace) *resolved {
 	return &resolved{rt: w.RT, ws: w.WS, ident: w.Ident, mv: w.MV, gitEpoch: w.GitEpoch}
 }
 
@@ -37,7 +48,7 @@ func (c memoCPAdapter) WithMembership(h func(http.ResponseWriter, *http.Request,
 	return memberAuth{c.m}.withMembership(h)
 }
 
-func (c memoCPAdapter) WithResolved(h func(http.ResponseWriter, *http.Request, *memoWorkspace)) http.HandlerFunc {
+func (c memoCPAdapter) WithResolved(h func(http.ResponseWriter, *http.Request, *memosrv.Workspace)) http.HandlerFunc {
 	return memberAuth{c.m}.withResolved(func(w http.ResponseWriter, r *http.Request, res *resolved) {
 		h(w, r, memoWorkspaceOf(res))
 	})
@@ -53,18 +64,19 @@ func (c memoCPAdapter) VerifyBridge(ctx context.Context, signKey []byte, token s
 
 func (c memoCPAdapter) SigningRoot() []byte { return c.m.tokenSigningRoot() }
 
-func (c memoCPAdapter) Resolve(ctx context.Context, identityID, membershipID string) (*memoWorkspace, *apiError) {
+func (c memoCPAdapter) Resolve(ctx context.Context, identityID, membershipID string) (*memosrv.Workspace, *memosrv.APIError) {
 	res, aerr := c.m.resolveByMembership(ctx, identityID, membershipID)
-	return memoWorkspaceOf(res), aerr
+	return memoWorkspaceOf(res), memoErr(aerr)
 }
 
-func (c memoCPAdapter) ResolveNoWait(ctx context.Context, identityID, membershipID string) (*memoWorkspace, *apiError) {
+func (c memoCPAdapter) ResolveNoWait(ctx context.Context, identityID, membershipID string) (*memosrv.Workspace, *memosrv.APIError) {
 	res, aerr := c.m.resolveByMembershipNoWait(ctx, identityID, membershipID)
-	return memoWorkspaceOf(res), aerr
+	return memoWorkspaceOf(res), memoErr(aerr)
 }
 
-func (c memoCPAdapter) ActiveMembership(ctx context.Context, identityID, membershipID string) (store.Identity, store.MembershipView, *apiError) {
-	return c.m.activeMembership(ctx, identityID, membershipID)
+func (c memoCPAdapter) ActiveMembership(ctx context.Context, identityID, membershipID string) (store.Identity, store.MembershipView, *memosrv.APIError) {
+	ident, mv, aerr := c.m.activeMembership(ctx, identityID, membershipID)
+	return ident, mv, memoErr(aerr)
 }
 
 func (c memoCPAdapter) ReadRuntime(membershipID string, ws store.Workspace) runtime.Runtime {
@@ -82,7 +94,7 @@ func (c memoCPAdapter) CountSessions(ctx context.Context, rt runtime.Runtime) (i
 	return c.m.countSessions(ctx, rt)
 }
 
-func (c memoCPAdapter) SessionLimit(ctx context.Context, res *memoWorkspace) int {
+func (c memoCPAdapter) SessionLimit(ctx context.Context, res *memosrv.Workspace) int {
 	return c.m.sessionLimit(ctx, resolvedOf(res))
 }
 
@@ -94,13 +106,13 @@ func (c memoCPAdapter) AgentText(ctx context.Context, rt runtime.Runtime, method
 	return agentTextWhole(ctx, rt, method, path, body)
 }
 
-func (c memoCPAdapter) AgentNotice(membershipID string, n memoAgentNotice) store.Notification {
+func (c memoCPAdapter) AgentNotice(membershipID string, n memosrv.AgentNotice) store.Notification {
 	return agentNotificationRow(agentNotification{ID: n.ID, Kind: n.Kind, SessionName: n.SessionName, SessionKind: n.SessionKind,
 		DisplayName: n.DisplayName, CreatedAt: n.At.UTC().Format(time.RFC3339), OriginRoot: json.RawMessage(`"autorun"`)}, membershipID)
 }
 
-func (c memoCPAdapter) ProvidedRouteRefusal(ctx context.Context, membershipID, route string) *apiError {
-	return providedRouteCreateRefusal(ctx, membershipID, route)
+func (c memoCPAdapter) ProvidedRouteRefusal(ctx context.Context, membershipID, route string) *memosrv.APIError {
+	return memoErr(providedRouteCreateRefusal(ctx, membershipID, route))
 }
 
 func (c memoCPAdapter) TrackConnection(ctx context.Context, workspaceID string) (func(), error) {
@@ -111,13 +123,13 @@ func (c memoCPAdapter) TouchWorkspace(ctx context.Context, workspaceID string) e
 	return c.m.touchWorkspace(ctx, workspaceID)
 }
 
-// memoWakerAdapter answers memoWaker from the scheduler's wakeFirer.
+// memoWakerAdapter answers memosrv.Waker from the scheduler's wakeFirer.
 type memoWakerAdapter struct{ f *wakeFirer }
 
 func (w memoWakerAdapter) ScheduleRelease(release func()) { w.f.scheduleRelease(release) }
 
-func (w memoWakerAdapter) StartUnattended(ctx context.Context, res *memoWorkspace) *apiError {
-	return w.f.wsAPI.ensureWorkspaceStartedUnattended(ctx, resolvedOf(res))
+func (w memoWakerAdapter) StartUnattended(ctx context.Context, res *memosrv.Workspace) *memosrv.APIError {
+	return memoErr(w.f.wsAPI.ensureWorkspaceStartedUnattended(ctx, resolvedOf(res)))
 }
 
 func (w memoWakerAdapter) AwaitAgentReady(ctx context.Context, rt runtime.Runtime) error {
@@ -125,11 +137,11 @@ func (w memoWakerAdapter) AwaitAgentReady(ctx context.Context, rt runtime.Runtim
 }
 
 // memoQueueRunnerFor is the queue runner that wakes and waits through f.
-func memoQueueRunnerFor(m *manager, f *wakeFirer) *memoQueueRunner {
-	return newMemoQueueRunner(newMemoCP(m), memoWakerAdapter{f}, f.readyTimeout)
+func memoQueueRunnerFor(m *manager, f *wakeFirer) *memosrv.QueueRunner {
+	return memosrv.NewQueueRunner(newMemoCP(m), memoWakerAdapter{f}, f.readyTimeout)
 }
 
-func (d cpDeps) memos() memoMCPFace { return memoMCPFace{newMemoCP(d.m)} }
+func (d cpDeps) memos() memosrv.MCPFace { return memosrv.MCPFace{CP: newMemoCP(d.m)} }
 
 func (d cpDeps) MemoList(ctx context.Context, membershipID string) (any, error) {
 	return d.memos().MemoList(ctx, membershipID)

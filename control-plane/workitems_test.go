@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -453,11 +454,11 @@ func TestWorkItemQueryValidation(t *testing.T) {
 		if _, aerr := validateWorkItemQuery(mv, workItemQueryDTO{Provider: p, Query: "git.example issues"}); aerr != nil {
 			t.Errorf("%s: %v", p, aerr)
 		}
-		if _, aerr := memoRefNormalize(memoRefWire{Provider: p, Key: "acme/web#1", URL: "https://git.example/acme/web/issues/1"}); aerr == nil {
+		if _, aerr := memoref.Normalize(memoref.Ref{Provider: p, Key: "acme/web#1", URL: "https://git.example/acme/web/issues/1"}, func(p string) bool { return memoref.Providers[p] }); aerr == nil {
 			t.Errorf("a memo reference to %s was accepted", p)
 		}
 	}
-	if _, aerr := memoRefNormalize(memoRefWire{Provider: "bitbucket", Key: "acme/web#1", URL: "https://bitbucket.org/acme/web/pull-requests/1"}); aerr != nil {
+	if _, aerr := memoref.Normalize(memoref.Ref{Provider: "bitbucket", Key: "acme/web#1", URL: "https://bitbucket.org/acme/web/pull-requests/1"}, func(p string) bool { return memoref.Providers[p] }); aerr != nil {
 		t.Error(aerr)
 	}
 	if _, aerr := validateWorkItemQuery(mv, workItemQueryDTO{Provider: "backlog", Query: "x"}); aerr == nil {

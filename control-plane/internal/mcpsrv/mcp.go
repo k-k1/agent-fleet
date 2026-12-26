@@ -831,7 +831,7 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 			},
 		},
 		// Memo queue (docs/log/21). The queue lives in the CP store (membership-scoped), so
-		// these tools hit it DIRECTLY via the shared memo core (memo.go), scoped to the
+		// these tools hit it DIRECTLY via the shared memo core (internal/memosrv), scoped to the
 		// PAT's membership — no Agent round-trip. flush_memos does reach the workspace to
 		// deliver the concatenated message.
 		{

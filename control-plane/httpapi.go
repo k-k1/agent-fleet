@@ -3,7 +3,7 @@
 // (docs/log/23 remainder 3). The resolution preamble that used to be copied to the top of
 // each handler (membershipFor / resolvedFor / requireSuperAdmin) is folded into wrappers
 // applied at registration instead. A feature API embeds memberAuth and holds only the
-// smallest store sub-interface it needs (store.go) — memo.go's memoAPI is the worked
+// smallest store sub-interface it needs (store.go) — internal/memosrv's memoAPI is the worked
 // example.
 package main
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"net/http"
 	"net/http/httptest"
@@ -102,10 +103,10 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"/internal/mcp-servers", bearer(func() string { return mcpsrv.MintMCPToken(k(mcpsrv.MCPSignKey(master)), mem.ID) })},
 		{"/internal/aws-profiles", bearer(func() string { return mintAWSProfilesToken(k(awsProfilesSignKey(master)), mem.ID) })},
 		{"/internal/gcp-profiles", bearer(func() string { return mintGCPProfilesToken(k(gcpProfilesSignKey(master)), mem.ID) })},
-		{"/internal/memos", bearer(func() string { return mintMemoToken(k(memoSignKey(master)), mem.ID) })},
-		{"/internal/memo-categories", bearer(func() string { return mintMemoToken(k(memoSignKey(master)), mem.ID) })},
-		{"/internal/memo-deliveries", bearer(func() string { return mintMemoToken(k(memoSignKey(master)), mem.ID) })},
-		{"/internal/memo-queues", bearer(func() string { return mintMemoToken(k(memoSignKey(master)), mem.ID) })},
+		{"/internal/memos", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
+		{"/internal/memo-categories", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
+		{"/internal/memo-deliveries", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
+		{"/internal/memo-queues", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
 		{"/internal/schedules", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
 		{"/internal/wakes", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
 		{"/internal/git-oauth/", bearer(func() string { return mintGitOAuthToken(k(gitOAuthSignKey(master)), mem.ID) })},

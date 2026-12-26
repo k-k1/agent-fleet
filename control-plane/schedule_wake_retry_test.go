@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/k-k1/agent-fleet/control-plane/internal/inmemagent"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -92,7 +93,7 @@ func newWakeRetryFixture(t *testing.T, agent http.HandlerFunc) *wakeRetryFixture
 			http.NotFound(w, r)
 		}
 	}
-	endpoint, closeAgent := registerInMemAgent(agent)
+	endpoint, closeAgent := inmemagent.Register(agent)
 	t.Cleanup(closeAgent)
 	rt := &wakeRetryRuntime{stubRuntime: stubRuntime{endpoint: endpoint}}
 	blocker := &wakeRetryRuntime{}

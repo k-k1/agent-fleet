@@ -9,7 +9,7 @@ import (
 
 // Message queues, step 1a (ADR 0137). A memo category becomes a queue when a memo_queue row
 // names it, and a memo in that category is a message with a state. The rules that decide a
-// state live in the API layer (control-plane/memo_queue.go). This file gives them one
+// state live in the API layer (control-plane/internal/memosrv/queue.go). This file gives them one
 // transaction per write, serialized per membership, so that a rule computed from what was read
 // is the rule applied to what is written.
 

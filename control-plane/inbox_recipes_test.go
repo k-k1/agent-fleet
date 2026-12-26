@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,8 +57,8 @@ var testRecipe = map[string]any{"type": "recipe", "recipe": map[string]any{
 	"repo": "https://x:tok@github.com/k-k1/agent-fleet.git?ref=1"}}
 
 type takeInResp struct {
-	Memo    memoDTO `json:"memo"`
-	Created bool    `json:"created"`
+	Memo    memosrv.DTO `json:"memo"`
+	Created bool        `json:"created"`
 }
 
 // TestInboxRecipeTakeIn is docs/log/130 T-1..T-3 through the routes: the recipe is invisible
@@ -114,7 +115,7 @@ func TestInboxRecipeTakeIn(t *testing.T) {
 	}
 	// What list_memos reads, through the memo token: the one memo with its origin.
 	list := e.memoTokenDo("b", "GET", "/internal/memos", nil)
-	var memos []memoDTO
+	var memos []memosrv.DTO
 	_ = json.Unmarshal(list.Body.Bytes(), &memos)
 	if len(memos) != 1 || memos[0].Origin == nil || memos[0].Origin.ItemID != id {
 		t.Fatalf("T-2 list_memos: %s", list.Body.String())
@@ -148,7 +149,7 @@ func (e *inboxEnv) memoTokenDo(who, method, path string, body any) *httptest.Res
 		rd = strings.NewReader(string(b))
 	}
 	req := httptest.NewRequest(method, path, rd)
-	req.Header.Set("Authorization", "Bearer "+mintMemoToken(memoSignKey(e.mgr.tokenSignMaster()), e.members[who]))
+	req.Header.Set("Authorization", "Bearer "+memosrv.MintToken(memosrv.SignKey(e.mgr.tokenSignMaster()), e.members[who]))
 	rec := httptest.NewRecorder()
 	e.mux.ServeHTTP(rec, req)
 	return rec
@@ -178,7 +179,7 @@ func TestInboxOriginCannotBeForged(t *testing.T) {
 		if r.Code != http.StatusOK {
 			t.Fatalf("patch: %d %s", r.Code, r.Body.String())
 		}
-		got := decode[memoDTO](t, r)
+		got := decode[memosrv.DTO](t, r)
 		if got.Origin == nil || got.Origin.ItemID != id || got.Origin.Sender != key("a") {
 			t.Fatalf("V-2/V-3: the origin after an edit: %+v", got.Origin)
 		}
@@ -251,7 +252,7 @@ func TestMemoFlushKeepsOriginAlone(t *testing.T) {
 	e.workspaceFor("b", agent)
 	id := decode[itemResp](t, e.sendWith("a", "dm", []map[string]any{testRecipe}, "b")).Item.ID
 	origin := decode[takeInResp](t, e.do("b", "POST", "/api/inbox/items/"+id+"/take-in", nil)).Memo
-	own := decode[memoDTO](t, e.do("b", "POST", "/api/memos", map[string]any{"kind": "text", "body": "my own note"}))
+	own := decode[memosrv.DTO](t, e.do("b", "POST", "/api/memos", map[string]any{"kind": "text", "body": "my own note"}))
 	for _, text := range []string{"", "edited together"} {
 		r := e.do("b", "POST", "/api/memos/flush", map[string]any{"sessionName": "s1", "ids": []string{own.ID, origin.ID}, "text": text})
 		if r.Code != http.StatusConflict || decode[errResp](t, r).Error.Code != errCodeMemoOriginAlone {
@@ -270,14 +271,14 @@ func TestMemoFlushKeepsOriginAlone(t *testing.T) {
 	if len(agent.prompts) != 2 {
 		t.Fatalf("prompts: %q", agent.prompts)
 	}
-	if !strings.HasPrefix(agent.prompts[0], memoOriginLine(store.Memo{OriginItemID: id, OriginSenderKey: key("a")})) ||
+	if !strings.HasPrefix(agent.prompts[0], memosrv.OriginLine(store.Memo{OriginItemID: id, OriginSenderKey: key("a")})) ||
 		!strings.HasSuffix(agent.prompts[0], "my edit of it") {
 		t.Fatalf("the origin memo's message: %q", agent.prompts[0])
 	}
 	if agent.prompts[1] != "my own note\n" && agent.prompts[1] != "my own note" {
 		t.Fatalf("the own memo's message changed: %q", agent.prompts[1])
 	}
-	m := decode[[]memoDTO](t, e.do("b", "GET", "/api/memos", nil))
+	m := decode[[]memosrv.DTO](t, e.do("b", "GET", "/api/memos", nil))
 	for _, x := range m {
 		if x.ID == origin.ID && (x.Origin == nil || x.SentAt == "") {
 			t.Fatalf("after its flush the memo lost its origin or was not marked sent: %+v", x)

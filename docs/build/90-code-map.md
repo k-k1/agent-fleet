@@ -76,7 +76,7 @@ as its context (the root `.dockerignore`).
 | Egress | `egress*.go` ([03 §3.8](03-control-plane.md#38-the-cps-half-of-egress-control)) |
 | Endpoints the agent calls under `/internal/` | `*_bridge.go`, for example docs, memos, schedules and AWS profiles ([05 §5.2](05-api.md#52-the-internal-surface)) |
 | Audit, metrics, usage, cost | `audit.go` (the read side; the write side is `auditActionTarget`, from each relay row's `audit` in `relays_*.go`), `claude_audit.go`, `metrics.go`, `usage*.go`, `cloudcost.go`, `cost_*.go` |
-| Memos, notifications, schedules | `memo*.go`, `notification.go`, `schedule*.go`, `scheduler*.go` ([03 §3.6](03-control-plane.md#36-the-memo-queue), [§3.7](03-control-plane.md#37-background-jobs)) |
+| Memos, notifications, schedules | `internal/memosrv` (its seam is `memo_wiring.go`), `notification.go`, `schedule*.go`, `scheduler*.go` ([03 §3.6](03-control-plane.md#36-the-memo-queue), [§3.7](03-control-plane.md#37-background-jobs)) |
 | MCP | `internal/mcpsrv` (the tool server at `/mcp` and the tenant's server distribution) and `mcp_wiring.go` ([03 §3.5](03-control-plane.md#35-the-mcp-server)) |
 | Self-hosted engines | `engines.go` and `engine_*.go`; the gateway a workspace calls is `engine_gateway.go` ([03 §3.9](03-control-plane.md#39-self-hosted-engines)) |
 | Text-to-speech | `tts*.go`, `enkana*.go` |

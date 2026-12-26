@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -236,21 +237,7 @@ func TestQueueCategoryIDRoundTripsTheMirrorAndAdminRows(t *testing.T) {
 	}
 }
 
-// The create the Control Plane sends for a queue fire names the delivering category, which the
-// Agent stores as the session's queue category id.
-func TestMemoDeliveryCreateBodyNamesTheCategory(t *testing.T) {
-	body := memoDeliveryCreateBody(store.MemoDelivery{ID: "d1"}, memoSendPlan{c: store.MemoCategory{ID: "cat-1", Name: "n"}})
-	var got struct {
-		QueueDelivery struct {
-			Queue string `json:"queue"`
-		} `json:"queue_delivery"`
-	}
-	if err := json.Unmarshal(body, &got); err != nil || got.QueueDelivery.Queue != "cat-1" {
-		t.Fatalf("queue_delivery.queue = %q (%v), want cat-1", got.QueueDelivery.Queue, err)
-	}
-}
-
-// A queue run's category goes Agent response -> mirror (sessionRows) -> the stopped Workspace's
+// A queue run's category goes Agent response -> mirror (agentsession.Rows) -> the stopped Workspace's
 // ordinary list (sessionsShared), so a run does not drop into "Other runs" when the Workspace stops.
 func TestQueueCategoryIDSurvivesTheMirrorIntoTheStoppedList(t *testing.T) {
 	ctx := context.Background()
@@ -277,12 +264,16 @@ func TestMovedPromptPendingSurvivesTheStoppedList(t *testing.T) {
 	_, mgr, _, _, ws := usageHourFixture(t)
 	row := agentsession.Session{Name: "replacement", Kind: "codex", Origin: "queue",
 		QueueReplaces: []string{"source"}, InitialPromptState: "pending"}
-	if err := mgr.store.ReplaceSessions(ctx, ws.ID, sessionRows([]agentsession.Session{row, {Name: "plain", InitialPromptState: "pending"}})); err != nil {
+	if err := mgr.store.ReplaceSessions(ctx, ws.ID, agentsession.Rows([]agentsession.Session{row, {Name: "plain", InitialPromptState: "pending"}})); err != nil {
 		t.Fatal(err)
 	}
 	api := workspaceAPI{memberAuth: memberAuth{mgr: mgr}}
 	got := api.sessionsShared(ctx, &resolved{rt: stubRuntime{state: "stopped"}, ws: ws})
-	if len(got) != 2 || !treeMovePending(deliveryTree(got, "source")) {
+	// What the queue's own reading of a moved run looks at (internal/memosrv treeMovePending).
+	pending := slices.ContainsFunc(got, func(s agentsession.Session) bool {
+		return s.Name == "replacement" && s.InitialPromptState == "pending" && slices.Equal(s.QueueReplaces, []string{"source"})
+	})
+	if len(got) != 2 || !pending {
 		t.Fatalf("stopped list lost the pending handover: %+v", got)
 	}
 	for _, s := range got {

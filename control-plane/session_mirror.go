@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"log"
 	"net/http"
 	"strings"
@@ -56,7 +57,7 @@ func (m *manager) mirrorSessions(ctx context.Context, wsID string, readStart tim
 	if !readStart.After(e.applied) {
 		return nil
 	}
-	if err := m.store.ReplaceSessions(ctx, wsID, sessionRows(list)); err != nil {
+	if err := m.store.ReplaceSessions(ctx, wsID, agentsession.Rows(list)); err != nil {
 		return err
 	}
 	e.applied = readStart
@@ -73,7 +74,7 @@ func (m *manager) mirrorAfterSessionMove(ctx context.Context, res *resolved, met
 	if !ok || (action != "move" && action != "move/retry" && action != "move/cancel") {
 		return
 	}
-	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), memoAgentCallWait)
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), memosrv.AgentCallWait)
 	defer cancel()
 	at := time.Now()
 	env, err := m.agentSessionsEnv(read, res.rt)

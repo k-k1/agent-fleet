@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// The memo family's tests run on a fake Control Plane (memo_env_test.go). These run it, or its
+// The memo family's tests run on a fake Control Plane (internal/memosrv/env_test.go). These run it, or its
 // adapter, on the real manager: they hold what the fake leaves out.
 
 // The token face (AF_MEMO_TOKEN) is in the environment of every session of a workspace. Under
@@ -114,17 +115,59 @@ func TestMemoAgentNoticeIsTheOutboxRow(t *testing.T) {
 	t.Parallel()
 	e := newInboxEnv(t)
 	at := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
-	notice := newMemoCP(e.mgr).AgentNotice("m1", memoAgentNotice{ID: "turn-failed:s1:x", Kind: "turn-failed", SessionName: "s1",
+	notice := newMemoCP(e.mgr).AgentNotice("m1", memosrv.AgentNotice{ID: "turn-failed:s1:x", Kind: "turn-failed", SessionName: "s1",
 		SessionKind: "codex", DisplayName: "run", At: at})
 	outbox := agentNotificationRow(agentNotification{ID: "turn-failed:s1:x", Kind: "turn-failed", SessionName: "s1", SessionKind: "codex",
 		DisplayName: "run", CreatedAt: "2026-12-26T09:00:00Z", OriginRoot: json.RawMessage(`"autorun"`)}, "m1")
 	if !reflect.DeepEqual(notice, outbox) {
 		t.Errorf("notice %+v\noutbox %+v", notice, outbox)
 	}
-	if fake := (&fakeMemoCP{}).AgentNotice("m1", memoAgentNotice{ID: "turn-failed:s1:x", Kind: "turn-failed", SessionName: "s1",
-		SessionKind: "codex", DisplayName: "run", At: at}); !reflect.DeepEqual(fake, notice) {
-		t.Errorf("the fake Control Plane builds another row: %+v\nwant %+v", fake, notice)
+
+}
+
+// The git token and the memo token do not cross-verify (separate credentials).
+func TestMemoTokenIsNotAGitToken(t *testing.T) {
+	master := []byte("master-key-under-test")
+	key := memosrv.SignKey(master)
+	if _, ok := memosrv.VerifyToken(key, memosrv.MintToken(key, "mem-123")); !ok {
+		t.Fatal("verify refused its own token")
 	}
+	if _, ok := memosrv.VerifyToken(key, mintGitToken(gitSignKey(master), "mem-123", 0)); ok {
+		t.Fatal("verify accepted a git token as a memo token")
+	}
+}
+
+// An enabled queue blocks deleting its repository, a disabled one does not.
+func TestMemoQueueGuardsItsRepository(t *testing.T) {
+	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+		ctx, member := context.Background(), e.members["a"]
+		rec := e.do("a", "POST", "/api/memo-categories", map[string]any{"repo": "app", "name": "impl"})
+		id := decode[struct {
+			ID string `json:"id"`
+		}](t, rec).ID
+		enable := func(on bool, revision string) string {
+			t.Helper()
+			rec := e.do("a", "PUT", "/api/memo-queues/"+id, map[string]any{"instruction": "implement it", "enabled": on, "revision": revision})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("put queue: %d %s", rec.Code, rec.Body.String())
+			}
+			return decode[struct {
+				Revision string `json:"revision"`
+			}](t, rec).Revision
+		}
+		revision := enable(true, "")
+		err := scheduleGuardErr(ctx, e.st, member, "app", "")
+		if err == nil || !strings.Contains(err.Error(), "auto-run") {
+			t.Fatalf("an enabled queue did not block: %v", err)
+		}
+		if err := scheduleGuardErr(ctx, e.st, member, "other", ""); err != nil {
+			t.Fatalf("another repo blocked: %v", err)
+		}
+		enable(false, revision)
+		if err := scheduleGuardErr(ctx, e.st, member, "app", ""); err != nil {
+			t.Fatalf("a disabled queue blocked: %v", err)
+		}
+	})
 }
 
 // wakeableRuntime is stopped until Start.
@@ -177,7 +220,7 @@ func TestMemoCPAdapterOnTheManager(t *testing.T) {
 	bl.Lock()
 	_, aerr := cp.ResolveNoWait(ctx, identity, member)
 	bl.Unlock()
-	if aerr == nil || aerr.status != http.StatusServiceUnavailable {
+	if aerr == nil || aerr.Status != http.StatusServiceUnavailable {
 		t.Fatalf("ResolveNoWait during a build: %+v", aerr)
 	}
 	ws := store.Workspace{ID: "ws-a", TenantID: e.t1.ID, MembershipID: member, ContainerName: "a", Network: "n", DataDir: "/d",
@@ -201,7 +244,7 @@ func TestMemoCPAdapterOnTheManager(t *testing.T) {
 	if back := resolvedOf(res); back.ws != res.WS || back.ident != res.Ident || back.mv != res.MV || back.rt != res.RT {
 		t.Fatalf("the workspace changed on its way back: %+v", back)
 	}
-	if got := memoWorkspaceOf(&resolved{gitEpoch: 7}).GitEpoch; got != 7 || resolvedOf(&memoWorkspace{GitEpoch: 7}).gitEpoch != 7 {
+	if got := memoWorkspaceOf(&resolved{gitEpoch: 7}).GitEpoch; got != 7 || resolvedOf(&memosrv.Workspace{GitEpoch: 7}).gitEpoch != 7 {
 		t.Fatal("the git epoch is lost between the two forms")
 	}
 

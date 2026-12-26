@@ -243,7 +243,7 @@ Workspace を起こさない。
   split の部分は 2〜5、本文は 1 バイト〜16 KiB、merge の本文と split の部分の合計は元より 1 KiB までしか長くならず、
   1 回の run が読むメッセージは 40、提示する宛先は 100 まで、1 日 10 回。40 や 100 を超える入力は run 全体を理由 `bad_shape` で `dropped` にする）、1 つでも違反があれば返答全体を拒む。merge と split は plain なテキストノート（ファイル・添付・参照なし）
   だけで、merge は 1 つのグループの元だけ。グループは（provenance、producer、producer origin）で、`curator` のメッセージは
-  `source_provenance` で読む。*適用*（`memo_tidy.go` の `memoTidyApply`、1 つの `MemoTx`）: 入力のメッセージはすべて、
+  `source_provenance` で読む。*適用*（`internal/memosrv/tidy.go` の `memoTidyApply`、1 つの `MemoTx`）: 入力のメッセージはすべて、
   まだそのキューにあり、`pending`（手動のときは `pending` か `held`）で、未送信・未 claim・flush 中でなく、run が読んだ
   ハッシュのままでなければならない。そうでなければ run は理由 `stale_input` で `dropped` になり何も変わらない。
   merge と split の元は `superseded` になり、`sent_at`（7 日の掃除が拾うため）と run の id が付く。派生メッセージは
@@ -266,7 +266,7 @@ Workspace を起こさない。
   削除は送信済みノートにし、派生メッセージはほかと同じに編集・移動・release できる（プレーンなカテゴリからキューへの移動は
   `held` で入る）。整理のスイッチは壁ではなくガードレール: 返答はワークスペースの中で作られるので、Agent の代わりに答え
   られるコードは、この上限の中で派生メッセージの本文を選べる。マイグレーションは 0142（SQLite）と 0127（Postgres）。
-- **整理の手動実行**（[decisions/0137](../decisions/0137-message-queues.ja.md) §8、段 5、slice S5。コードは `memo_tidy.go` の
+- **整理の手動実行**（[decisions/0137](../decisions/0137-message-queues.ja.md) §8、段 5、slice S5。コードは `internal/memosrv/tidy.go` の
   `applyTidy`）: `POST /api/memo-tidy/apply`。Console だけ（トークン面と `/mcp` にはない）。Console が `POST /api/chat/ask` で
   提案をもらってプレビューを見せ、承認すると `{"repo","category","items":[{"id","contentHash"}],"operations":[...]}` を
   送る。1 回の呼び出しで自動実行のカテゴリ 1 つ。操作は契約のもの（`merge`・`split`・`move`・`keep`、id だけ）。Agent は
@@ -283,7 +283,7 @@ Workspace を起こさない。
   `CountMemoTidyRunsSince` も手動を数えないので、人が押した分は自動実行の 10 回を減らさない（上限はモデル呼び出しを
   抑えるもので、この経路は呼ばない）。run 一覧には trigger `manual` で出て、取り消しは同じ route。
 - **整理の自動実行**（[decisions/0137](../decisions/0137-message-queues.ja.md) §8、段 5、slice S3。コードは
-  `memo_tidy_run.go` と `memo_dispatch.go` の `fireQueue`）: キューに `tidy` が入るまで、配備先では動かない（入れられる
+  `internal/memosrv/tidy_run.go` と `internal/memosrv/dispatch.go` の `fireQueue`）: キューに `tidy` が入るまで、配備先では動かない（入れられる
   のは Console の設定 PUT だけ）。*tick のどこにあるか*: settle（突き合わせと close）、dispatch、送信、そして dispatch が
   返したジョブ（wake と整理の run。tick の fire スロットで動く）。dispatch はメンバーごとに、後始末、古い run の引き継ぎ
   （`takeOverTidy`: ロックなしの読み取りで、期限を過ぎた run があるときだけトランザクション）、続いてキューごとに
@@ -347,7 +347,7 @@ Workspace を起こさない。
   retire のパスがセッションの木を止める。答えは配信（200）。すでに closed の配信はそのまま答えるので、
   2 回目の押下や tick との競合は何も書かない。別メンバー・別キューの配信は `404 not_found`、
   まだ `claimed` / `sending` のものは `409 delivery_not_open`。
-  **差し戻し**（[decisions/0137](../decisions/0137-message-queues.ja.md) 2026-11-19 追記の B、`memo_defer.go`、
+  **差し戻し**（[decisions/0137](../decisions/0137-message-queues.ja.md) 2026-11-19 追記の B、`internal/memosrv/defer.go`、
   `store_memo_defer.go`、migration 0146 / pg 0131）。`POST /internal/memo-deliveries/{id}/defer`（token の面。Agent の
   `POST /memos/defer` が中継する）は `{session, reason, notBefore, cancel, at}` を受け、依頼を配信に記録するだけ
   （`defer_reason`・`defer_not_before`・`defer_at` は Agent の時計）。配信が `open` でなければ `409 delivery_not_open`、
@@ -588,7 +588,7 @@ Workspace を起こさない。
   メッセージを戻す。**pending があるのに何も始まらない理由**:
   `GET /api/memo-queues` はキューごとに `waiting: {reason, until?, detail?}` を足す（実行できるとき、
   待っているものが無いとき、古い CP からは無い）。保存はしない。発火してよいかを決める関数は
-  `memoWaitingFor`（`memo_dispatch.go`）の 1 つで、dispatcher は membership のロックの中で、一覧は
+  `memoWaitingFor`（`internal/memosrv/dispatch.go`）の 1 つで、dispatcher は membership のロックの中で、一覧は
   ロックを取らない `MemoRead` で呼ぶ。理由はこの順に調べ、最初に当てはまったものを返す:
   `tenant_off`、`disabled`、`no_report`、`paused`、`window_closed`（`until` = 窓の次の開始。キューの
   タイムゾーン）、`below_threshold`（`detail.needed`・`detail.waiting`）、`quiet_minute`（`until` =

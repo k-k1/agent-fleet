@@ -230,6 +230,8 @@ const (
 	errCodeMemoOriginAlone = "memo_origin_alone"
 
 	// Memo queues (ADR 0137): the rules of a queue category and the refusals of a fire.
+	// internal/memosrv emits these and declares them again; the codes stay here for the catalogue
+	// test.
 	errCodeMemoLocked              = "memo_locked"
 	errCodeMemoSending             = "memo_sending"
 	errCodeMemoInQueue             = "memo_in_queue"
@@ -259,10 +261,10 @@ const (
 	errCodeMemoTidyStale           = "memo_tidy_stale"
 	errCodeMemoTidyInvalid         = "memo_tidy_invalid"
 	errCodeMemoTidyBusy            = "memo_tidy_busy"
-	// The revision a settings PUT carries (#4920, memo_queue.go).
+	// The revision a settings PUT carries (#4920).
 	errCodeMemoQueueSettingsStale    = "memo_queue_settings_stale"
 	errCodeMemoQueueRevisionRequired = "memo_queue_revision_required"
-	// Repository settings of a queue (#4881, memo_queue_repo.go).
+	// Repository settings of a queue (#4881).
 	errCodeMemoQueueNoRepo         = "memo_queue_no_repo"
 	errCodeMemoQueueRepoUnreadable = "memo_queue_repo_unreadable"
 	errCodeMemoQueueRepoStale      = "memo_queue_repo_stale"

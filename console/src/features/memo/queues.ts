@@ -44,7 +44,7 @@ export function isRepositoryBucket(repo: string): boolean {
   return repo !== "" && repo !== "." && repo !== ".." && !/[\\/]/.test(repo);
 }
 
-// Limits the Control Plane enforces (control-plane/memo_queue.go). The form checks them first
+// Limits the Control Plane enforces (control-plane/internal/memosrv/queue.go). The form checks them first
 // so a mistake is named next to its field; the Control Plane stays the authority.
 export const QUEUE_MAX_ACTIVE_MAX = 6;
 export const QUEUE_BATCH_MAX = 20;

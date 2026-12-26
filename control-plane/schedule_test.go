@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -423,7 +424,7 @@ func TestScheduleTokenRoundTrip(t *testing.T) {
 		t.Error("token from a different key accepted")
 	}
 	// A memo token must not verify as a schedule token (distinct sign labels).
-	memoTok := mintMemoToken(memoSignKey([]byte("master")), "m-123")
+	memoTok := memosrv.MintToken(memosrv.SignKey([]byte("master")), "m-123")
 	if _, ok := verifyScheduleToken(key, memoTok); ok {
 		t.Error("memo token accepted as schedule token")
 	}

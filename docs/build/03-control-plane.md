@@ -317,7 +317,7 @@ Memos you accumulate and send to a session in one go (the tables are
   1 KiB longer than their sources, at most 40 messages read and 100 destinations offered per run, 10 runs a day) and refuses the whole reply on one violation.
   An input over 40 messages or an offer over 100 destinations drops the whole run with reason `bad_shape`. A merge or a split takes plain text notes only (no file, attachment or reference) and a merge only sources of one group, the group being
   (provenance, producer, producer origin) with a `curator` message read by its `source_provenance`. *Apply*
-  (`memoTidyApply` in `memo_tidy.go`, one `MemoTx`): every input message must still be in the queue, `pending`
+  (`memoTidyApply` in `internal/memosrv/tidy.go`, one `MemoTx`): every input message must still be in the queue, `pending`
   (`pending` or `held` for the manual trigger), unsent, unclaimed, not in a flush, with the hash the run read, else
   the run is `dropped` with reason `stale_input` and nothing changes. Sources of a merge or a split become
   `superseded` with `sent_at` set (so the 7-day sweep collects them) and the run's id; the derived message is
@@ -343,7 +343,7 @@ Memos you accumulate and send to a session in one go (the tables are
   The tidy switch is a guard rail, not a wall: the reply is produced inside the workspace, so code there that can answer
   for the Agent chooses the text of a derived message inside these bounds. Migrations 0142 (SQLite) and 0127 (Postgres).
 - **Bounded continuation of a released message** ([decisions/0137](../decisions/0137-message-queues.md), addendum 2026-11-20,
-  #4606; code in `memo_continuation.go`, `store_memo_chain.go`): a token-face create carrying `continuation: true` and the
+  #4606; code in `internal/memosrv/continuation.go`, `store_memo_chain.go`): a token-face create carrying `continuation: true` and the
   `queueDelivery` the Agent stamped from the session's meta is admitted `pending` (`released_by` `continuation`) only
   when `memoContinue` finds, in the Control Plane's own rows, an open delivery of the same member, queue and session
   that holds exactly one message with the same reference, repo and category, whose chain root a person (or the switch)
@@ -354,7 +354,7 @@ Memos you accumulate and send to a session in one go (the tables are
   (in SQL, `writeMemoRow` and `ReleaseMemo`), and a tidy only keeps such a message (`memoafter.Linked`).
   `POST /api/memos/{id}/stop-chain` (Console only) sets `stopped`. Migrations 0147 (SQLite) and 0132 (Postgres).
 - **Tidy, the manual path** ([decisions/0137](../decisions/0137-message-queues.md) §8, step 5, slice S5; code in
-  `memo_tidy.go` `applyTidy`): `POST /api/memo-tidy/apply`, Console only (not on the token face or `/mcp`). The Console
+  `internal/memosrv/tidy.go` `applyTidy`): `POST /api/memo-tidy/apply`, Console only (not on the token face or `/mcp`). The Console
   asks `POST /api/chat/ask` for a proposal and shows the member a preview; approving sends
   `{"repo","category","items":[{"id","contentHash"}],"operations":[...]}`, one auto-run category per call, the
   operations being the contract's (`merge`, `split`, `move`, `keep`; ids only). It never calls the Agent and does not
@@ -374,7 +374,7 @@ Memos you accumulate and send to a session in one go (the tables are
   use up the automatic run's 10 (the cap bounds model calls, and this path makes none). The run list shows the run
   with trigger `manual`, and its undo is the same route.
 - **Tidy, the automatic run** ([decisions/0137](../decisions/0137-message-queues.md) §8, step 5, slice S3; code in
-  `memo_tidy_run.go`, `memo_dispatch.go` `fireQueue`): inert on a deployment until a queue has `tidy` on, which only the
+  `internal/memosrv/tidy_run.go`, `internal/memosrv/dispatch.go` `fireQueue`): inert on a deployment until a queue has `tidy` on, which only the
   Console's settings PUT can set. *Where it sits in a tick*: settle (reconcile and close), then dispatch, then the sends,
   then the jobs the dispatch answered (wakes and tidy runs, in the tick's fire slots). Dispatch per member: house-keeping,
   the takeover of a stale run (`takeOverTidy`: a read without the lock, a transaction only when a run is past the bound),
@@ -456,7 +456,7 @@ Memos you accumulate and send to a session in one go (the tables are
   retire pass stops the session tree. It answers the delivery (200); a delivery already closed is
   answered unchanged, so a second press or a race with the tick writes nothing; a delivery of another
   member or queue is `404 not_found`, one still `claimed` / `sending` is `409 delivery_not_open`.
-  **Hand-back** ([decisions/0137](../decisions/0137-message-queues.md), addendum 2026-11-19, part B, `memo_defer.go`,
+  **Hand-back** ([decisions/0137](../decisions/0137-message-queues.md), addendum 2026-11-19, part B, `internal/memosrv/defer.go`,
   `store_memo_defer.go`, migration 0146 / pg 0131). `POST /internal/memo-deliveries/{id}/defer` (token face, relayed by
   the Agent's `POST /memos/defer`) takes `{session, reason, notBefore, cancel, at}` and only records the request on
   the delivery (`defer_reason`, `defer_not_before`, `defer_at` by the Agent's clock): `409 delivery_not_open` unless
@@ -745,7 +745,7 @@ disables.
   returns its messages when the report is missing. **Why a queue with notes waiting starts nothing**:
   `GET /api/memo-queues` adds `waiting: {reason, until?, detail?}` per queue (absent when a run can
   start, when nothing waits, and from an older CP). It is not stored: `memoWaitingFor`
-  (`memo_dispatch.go`) is the one function that decides whether a queue may fire, called by the
+  (`internal/memosrv/dispatch.go`) is the one function that decides whether a queue may fire, called by the
   dispatcher behind the membership lock and by the list through `MemoRead`, which takes no lock.
   The reasons are checked in this order, and the first that holds is reported: `tenant_off`,
   `disabled`, `no_report`, `paused`, `window_closed` (`until` = the window's next start in the
