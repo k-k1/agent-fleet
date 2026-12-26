@@ -100,6 +100,10 @@ func worktreeRestoreRecordName(id string) string { return id + ".worktree-restor
 // production.
 var worktreeRestoreScanned, worktreeRestoreRecreated, worktreeBeforeRestoreComplete func()
 
+// recreateParentChecked is a test seam between a recreate's check of its base clone and the git
+// run there. Nil in production.
+var recreateParentChecked func()
+
 var writeRestoredWorktreeCreator = gitx.RestoreWorktreeCreator // Test seam for a marker write failure.
 
 // restoreDeletedWorktree puts a deleted worktree back from its tombstone, then takes the
@@ -347,11 +351,21 @@ func recreateFromTombstone(dir string, t gitx.WorktreeTombstone) (recreated bool
 		}
 		return false, &restoreConflict{errCodeRecreatePathExists, "something that is not a working copy sits at " + t.Name}
 	}
-	if !gitx.IsRepositoryHome(t.Parent) {
-		return false, &restoreConflict{errCodeRecreateParentMissing, "the working copy " + filepath.Base(t.Parent) + " this worktree came from is gone"}
+	// Asked again after each step that fails: the clone can lose its repository while the
+	// restore runs, and git, kept to it, then only says it found nothing.
+	gone := func() bool { return !gitx.IsRepositoryHome(t.Parent) }
+	missing := &restoreConflict{errCodeRecreateParentMissing, "the working copy " + filepath.Base(t.Parent) + " this worktree came from is gone"}
+	if gone() {
+		return false, missing
+	}
+	if recreateParentChecked != nil {
+		recreateParentChecked()
 	}
 	cands := gitx.ResolveRecreate(t.Parent, t.Name, nil, nil, &t)
 	if len(cands) == 0 || cands[0].Source != gitx.RecreateDeleted {
+		if gone() {
+			return false, missing
+		}
 		return false, &restoreConflict{errCodeRecreateStale, "the commit this worktree was on is no longer in the repository"}
 	}
 	c := cands[0]
@@ -362,6 +376,9 @@ func recreateFromTombstone(dir string, t gitx.WorktreeTombstone) (recreated bool
 		return false, &restoreConflict{errCodeRecreateNeedsNewBranch, "the branch has moved since the delete, or there was none; recreate it from the archive on a new branch"}
 	}
 	if err := gitx.RecreateWorktreeAt(t.Parent, dir, c, ""); err != nil {
+		if gone() {
+			return false, missing
+		}
 		return false, &restoreConflict{errCodeRecreateFailed, err.Error()}
 	}
 	return true, nil

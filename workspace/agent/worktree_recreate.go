@@ -158,6 +158,20 @@ func recreateWorktreeGated(w http.ResponseWriter, r *http.Request, req recreateR
 			"a delete of this working copy or of its base clone is still in progress; try again in a moment")
 		return
 	}
+	if recreateParentChecked != nil {
+		recreateParentChecked()
+	}
+	// The clone can have lost its repository since recreateTarget found it. Pinned for the whole
+	// request: the branch name checks below must not read a repository around it either.
+	defer gitx.PinOwnRepo(parent)()
+	missing := func() bool {
+		if gitx.IsRepositoryHome(parent) {
+			return false
+		}
+		httpx.WriteErr(w, http.StatusNotFound, errCodeRecreateParentMissing,
+			"the working copy "+filepath.Base(parent)+" this folder was a worktree of is gone")
+		return true
+	}
 	var c *gitx.RecreateCandidate
 	tomb := latestTombstone(dir)
 	for _, cand := range recreateCandidatesFrom(dir, parent, tomb) {
@@ -167,6 +181,9 @@ func recreateWorktreeGated(w http.ResponseWriter, r *http.Request, req recreateR
 		}
 	}
 	if c == nil {
+		if missing() {
+			return
+		}
 		httpx.WriteErr(w, http.StatusConflict, errCodeRecreateStale,
 			"that way of recreating the working copy is no longer available; reload and choose again")
 		return
@@ -174,6 +191,9 @@ func recreateWorktreeGated(w http.ResponseWriter, r *http.Request, req recreateR
 	nb := strings.TrimSpace(req.NewBranch)
 	if nb != "" {
 		if !gitx.ValidBranchName(parent, nb) {
+			if missing() {
+				return
+			}
 			httpx.WriteErr(w, http.StatusBadRequest, "bad_branch", "invalid branch name")
 			return
 		}
@@ -195,6 +215,9 @@ func recreateWorktreeGated(w http.ResponseWriter, r *http.Request, req recreateR
 	if err := gitx.RecreateWorktreeAt(parent, dir, *c, nb); err != nil {
 		if errors.Is(err, gitx.ErrRecreatePathExists) {
 			httpx.WriteErr(w, http.StatusConflict, errCodeRecreatePathExists, err.Error())
+			return
+		}
+		if missing() {
 			return
 		}
 		httpx.WriteErr(w, http.StatusBadGateway, errCodeRecreateFailed, err.Error())

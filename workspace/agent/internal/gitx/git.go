@@ -1007,9 +1007,11 @@ func WorktreeParent(dir string) string {
 // a delete records it as its tombstone's Parent: the folder above a common git directory called
 // .git (WorktreeParent), or the common git directory itself for a repository with no working
 // copy of its own (a bare repository, a --separate-git-dir copy), whose parent folder is no
-// repository at all. "" when git does not answer.
+// repository at all. "" when git does not answer. git is kept to dir's own repository: a
+// worktree that has just lost its .git must not answer with a repository around it, which a
+// recreate would then write to.
 func worktreeHome(dir string) string {
-	raw, err := Cmd(dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	raw, err := ownRepoCmd(context.Background(), dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	// Only git's line end is dropped: a directory name may end in a space.
 	out := strings.TrimSuffix(string(raw), "\n")
 	if err != nil || out == "" {
@@ -1519,34 +1521,10 @@ func GitBranchSHA(dir, branch string) string {
 }
 
 // runOwnRepo runs git on dir's own repository and reports success: a missing or broken .git
-// must not send it up into an enclosing one. Use it for the call that reads or writes,
-// because a separate check beforehand leaves a gap. A discovery ceiling, not --git-dir: an
-// explicit git dir also skips git's safe.directory ownership check.
+// must not send it up into an enclosing one (ownRepoCmd). Use it for the call that reads or
+// writes, because a separate check beforehand leaves a gap.
 func runOwnRepo(dir string, args ...string) bool {
-	// git looks for the ceiling above its physical cwd, which for a link is the target's,
-	// and ignores a relative one. Links first: Abs would cancel a ".." against a link's name.
-	real, err := filepath.EvalSymlinks(dir)
-	if err == nil {
-		real, err = filepath.Abs(real)
-	}
-	if err != nil {
-		return false
-	}
-	ceiling := filepath.Dir(real)
-	// The ceiling variable is a list with no escape for its separator, so such a parent cannot
-	// be written and nothing is run. Do not name it some other way: a descriptor, a temporary
-	// link and /proc/self/cwd each leave a case where git drops the ceiling or a hook, which
-	// inherits it, breaks.
-	if strings.ContainsRune(ceiling, filepath.ListSeparator) {
-		return false
-	}
-	cmd := Cmd(real, args...)
-	// Either of these would name a repository in place of the one found from dir.
-	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
-		return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_COMMON_DIR=")
-	})
-	cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+ceiling)
-	return cmd.Run() == nil
+	return ownRepoCmd(context.Background(), dir, args...).Run() == nil
 }
 
 // GitOwnBranchExists is GitBranchExists asked of dir's own repository only.

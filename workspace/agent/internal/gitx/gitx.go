@@ -25,14 +25,9 @@ var gitEnv = []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"}
 
 // Cmd builds a git command rooted at dir (dir=="" inherits the cwd) with
 // terminal prompts disabled, so a missing credential fails instead of hanging.
+// A dir held by PinOwnRepo is run on its own repository only.
 func Cmd(dir string, args ...string) *exec.Cmd {
-	if dir != "" {
-		args = append([]string{"-C", dir}, args...)
-	}
-	spawned.Add(1)
-	cmd := exec.Command("git", args...)
-	cmd.Env = append(os.Environ(), gitEnv...)
-	return cmd
+	return CmdContext(context.Background(), dir, args...)
 }
 
 // CmdContext is Cmd bound to ctx: when ctx is cancelled or its deadline passes,
@@ -40,6 +35,13 @@ func Cmd(dir string, args ...string) *exec.Cmd {
 // update) that GIT_TERMINAL_PROMPT=0 does NOT bound — a slow or unresponsive remote
 // can otherwise hang the caller indefinitely.
 func CmdContext(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	if ownRepoPinned(dir) {
+		return ownRepoCmd(ctx, dir, args...)
+	}
+	return plainCmd(ctx, dir, args...)
+}
+
+func plainCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	if dir != "" {
 		args = append([]string{"-C", dir}, args...)
 	}
