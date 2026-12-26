@@ -413,11 +413,11 @@ npm --prefix console run build
   `gh workflow run migration-version.yml --ref main`. The same manual run re-posts every open PR's
   status after an outage or a broken job.
 
-  On a pull request, the `changes` job skips `control-plane`, `workspace-agent`,
-  `deploy-scripts` and `console` when every changed path is inert — `docs/` and `guide/`
-  (except the files a test reads: `guide/ref/agents{,.ja}.md` and
-  `docs/decisions/0029-usage-accounting{,.ja}.md`), the top-level `*.md`
-  files and the docs checker. The list and the reason are in `scripts/ci-changes.sh`.
+  On a pull request, the `changes` job skips the build and test jobs when every changed
+  path is inert: `docs/` and `guide/` (except the files a test reads, such as
+  `guide/ref/agents.md`), the release notes and the changelogs generated from them, the
+  top-level `*.md` files and the docs checker. The list and the reasons are in
+  `scripts/ci-changes.sh`. The secret and forbidden-token scans and `docs.yml` still run.
   Pushes to `main` always run every job.
 
   `docs.yml` runs `scripts/docs-check.py` on the same triggers. The end-to-end

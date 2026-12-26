@@ -32,9 +32,10 @@ concurrency:
 
 jobs:
   # Whether this PR touches anything the build/test jobs below read (#1573). A docs-only PR
-  # skips control-plane, workspace-agent, deploy-scripts and console; the scans above them
-  # and docs.yml still run. Pushes to main and manual runs always run everything, so
-  # whatever a PR skipped is still built after the merge.
+  # skips every job with `needs: changes`; secret-scan, release-scan, migration-versions and
+  # docs.yml still run. Pushes to main and manual runs always run everything: the
+  # concurrency group cancels a superseded run, so a docs push that skipped them could
+  # cancel the run of the code push before it and leave that code untested on main.
   #
   # The gated jobs test `!= 'false'`, not `== 'true'`: if this job fails, its output is
   # empty and the jobs run instead of skipping. A job skipped through `if:` reports
@@ -148,6 +149,8 @@ jobs:
   # scanner, so it scans both product modules at once; its tests carry the positive and
   # negative controls.
   model-id-lint:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -169,6 +172,8 @@ jobs:
   # dependency on this repository. Its tests include the one that fails on any
   # import of an agent-fleet package.
   memengine:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -187,6 +192,8 @@ jobs:
   # The Workspace SSH helper (ADR 0152): a separate module that runs on the developer's
   # device, so it is also built for every OS it ships to.
   ssh-helper:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -214,6 +221,8 @@ jobs:
   # signed release over local https and run install.sh and install.ps1 against it; they fail,
   # rather than skip, when a tool they need is missing (AF_REQUIRE_INSTALLER_TESTS).
   ssh-helper-release:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     env:
       AF_REQUIRE_INSTALLER_TESTS: "1"
@@ -242,6 +251,8 @@ jobs:
   # PowerShell 7, and the Windows certificate store is what both trust. It also runs the helper's
   # key-file tests against the OpenSSH that ships with Windows.
   ssh-helper-install-windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 15
     env:
