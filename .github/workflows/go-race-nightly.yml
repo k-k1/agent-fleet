@@ -50,5 +50,6 @@ jobs:
         run: |
           set -euo pipefail
           pkgs=$(go list ./... | grep -Ev "$EXCLUDE")
+          # The -gcflags leaves the translated SQLite library out; see RACE_FLAGS in the Makefile.
           # shellcheck disable=SC2086
-          go test -race -p 2 -count=1 -timeout 120m $pkgs
+          go test -race -gcflags=modernc.org/sqlite/lib=-race=false -p 2 -count=1 -timeout 120m $pkgs

@@ -141,9 +141,9 @@ minutes under load, against 1.5–3.5 minutes serially. A busy host can still st
 past `go test`'s default 10-minute timeout, so keep `-timeout 20m` for the module.
 `internal/sessionx` runs the same way, because its 2400 tests mostly wait.
 
-Expect the `control-plane` root package to take about 400–557 s in CI (measured on `main`
-on 2026-11-24, up from 95–115 s), against `go test`'s default 10-minute timeout, so the
-`control-plane` job in `ci.yml` passes `-timeout 20m`. Why it quadrupled is open work in #5119.
+Expect the `control-plane` root package to take about 180–270 s in CI (measured on
+2026-12-27). The `control-plane` job in `ci.yml` still passes `-timeout 20m`, since `go test`'s
+default is 10 minutes.
 Locally on this shared host it is far slower and depends on the load: the #3523
 baseline measured 4772 s (79.5 min), and the full local run has not been re-measured since. Run
 it once, in the background, with `go test -p 2 -timeout 150m .` and poll the output file.
