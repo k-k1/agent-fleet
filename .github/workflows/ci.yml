@@ -516,7 +516,11 @@ jobs:
         run: make console-models
       - name: css-dup ceiling
         run: make console-css-dup
+      # vite.config.js caps the workers at 2 for shared development hosts; the runner has 4 cores
+      # to itself.
       - name: vitest
+        env:
+          VITEST_MAX_WORKERS: "4"
         run: make console-test
       # The runner image's own chromium is used as it comes. It carries no Japanese fonts, which
       # does not matter: these look at whether something was drawn, not at glyph shapes.
