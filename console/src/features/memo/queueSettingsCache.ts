@@ -47,8 +47,9 @@ interface QueueSettingsCache {
   unsure: string[];
   /** Numbers a read when its request STARTS, so a save can outrank the reads already in flight. */
   begin(): number;
-  /** A read's answer. Dropped when a save or a later read already landed after the read began. */
-  publish(tenant: string, ticket: number, wire: MemoQueuesWire): void;
+  /** A read's answer. Dropped, and false, when a save or a later read already landed after the read
+   *  began. */
+  publish(tenant: string, ticket: number, wire: MemoQueuesWire): boolean;
   /** A successful save: the saved row goes in now, and every read begun before it is dropped. */
   applySaved(tenant: string, queue: MemoQueue): void;
   /** A successful removal of a category's settings. */
@@ -71,11 +72,12 @@ export const useQueueSettingsCache = create<QueueSettingsCache>((set, get) => ({
   unsure: [],
   begin: () => ++seq,
   publish: (tenant, ticket, wire) => {
-    if (ticket <= floor) return;
+    if (ticket <= floor) return false;
     floor = ticket; // a slower, older read must not land over this one
     // A read that lands began after every mark (earlier ones were dropped above), so it holds the
     // rows the marks were waiting for.
     set({ tenant, queues: wire.queues, tenantEnabled: wire.tenantEnabled, runCapacity: wire.runCapacity, repoSettings: wire.repoSettings, known: true, unsure: [] });
+    return true;
   },
   applySaved: (tenant, queue) => {
     const cur = get();
