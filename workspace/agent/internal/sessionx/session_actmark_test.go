@@ -190,6 +190,7 @@ func TestPaneTypingWritesTheMetaOncePerMark(t *testing.T) {
 	}
 	listActMark(t)
 	_ = NotePersonActPane("a")
+	WaitPaneActs()
 	if fi, _ := os.Stat(p); fi.ModTime().Unix() == 1 {
 		t.Fatal("a keystroke at a new mark did not write the meta")
 	}
@@ -213,8 +214,121 @@ func TestPaneTypingWaitsForTheRetireAndRecordsOnTheMarkedSession(t *testing.T) {
 	if ok := <-done; !ok {
 		t.Fatal("the key was dropped")
 	}
+	WaitPaneActs()
 	if m, _ := session.ReadMeta("a"); m.PersonActMark == 0 {
 		t.Fatal("the key was not recorded")
+	}
+}
+
+// paneKeyWithin types one key and fails when it is held up.
+func paneKeyWithin(t *testing.T, name string, d time.Duration) {
+	t.Helper()
+	done := make(chan bool, 1)
+	go func() { done <- NotePersonActPane(name) }()
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("the key was dropped")
+		}
+	case <-time.After(d):
+		t.Fatal("the key waited for the meta write")
+	}
+}
+
+// A key at a moved mark does not wait for the meta, whose lock another session's fsync may hold
+// for seconds (#7069). The act is written once the lock is free, at the last mark typed at, by one
+// writer however many marks went by.
+func TestPaneTypingDoesNotWaitForTheMetaWrite(t *testing.T) {
+	newActEnv(t)
+	writeMeta(t, session.Meta{Name: "a", Title: "kept"})
+	var last int64
+	sessionLockMu.Lock()
+	func() {
+		defer sessionLockMu.Unlock()
+		for i := 0; i < 3; i++ {
+			last, _ = takeActMark()
+			paneKeyWithin(t, "a", 5*time.Second)
+		}
+		if m, _ := session.ReadMeta("a"); m.PersonActMark != 0 {
+			t.Fatal("control: the meta was written while its lock was held")
+		}
+	}()
+	WaitPaneActs()
+	m, _ := session.ReadMeta("a")
+	if m.PersonActMark != last || m.PersonActIncarnation != actMarks.incarnationID() || m.Title != "kept" {
+		t.Fatalf("mark %d (want %d), incarnation %q, title %q", m.PersonActMark, last, m.PersonActIncarnation, m.Title)
+	}
+}
+
+// A retire that comes while the act is still on its way to the disk sees it: a key typed after the
+// list releases the session, one typed before the list does not.
+func TestRetireSeesAPaneActThatIsNotOnDiskYet(t *testing.T) {
+	for _, after := range []bool{true, false} {
+		newActEnv(t)
+		writeMeta(t, session.Meta{Name: "s"})
+		// The write never gets to run: the session counts as being flushed already.
+		actMarks.mu.Lock()
+		actMarks.loadLocked()
+		actMarks.flushing["s"] = true
+		actMarks.mu.Unlock()
+		listed := listActMark(t)
+		_ = NotePersonActPane("s")
+		if !after {
+			listed = listActMark(t)
+		}
+		if m, _ := session.ReadMeta("s"); m.PersonActMark != 0 {
+			t.Fatal("control: the act is on disk")
+		}
+		_, out := postRetireIf(t, "s", listed)
+		if rep := reportOf(out, "s"); rep.Released != after {
+			t.Errorf("typed after the list = %v: released = %v", after, rep.Released)
+		}
+	}
+}
+
+// An act typed in this run is after a list of an earlier one, whatever the numbers say, also while
+// it is only in memory.
+func TestAPaneActInMemoryIsAfterAListOfAnEarlierRun(t *testing.T) {
+	newActEnv(t)
+	writeMeta(t, session.Meta{Name: "s"})
+	mark, _ := takeActMark()
+	in := &retireIntent{IfNoActSince: mark, ActIncarnation: "an earlier run"}
+	m, _ := session.ReadMeta("s")
+	actMarks.mu.Lock()
+	actMarks.cur--
+	actMarks.acted["s"] = actMarks.cur
+	actMarks.cur++
+	actMarks.mu.Unlock()
+	if !actAfterList(m, in) {
+		t.Fatal("the act of this run was not read as after an earlier run's list")
+	}
+	in.ActIncarnation = actMarks.incarnationID()
+	if actAfterList(m, in) {
+		t.Fatal("control: an act below this run's list was read as after it")
+	}
+}
+
+// A write that fails lets the key on and is tried again by the next key, not in a loop.
+func TestPaneActIsWrittenAgainAfterAFailedWrite(t *testing.T) {
+	newActEnv(t)
+	writeMeta(t, session.Meta{Name: "a"})
+	good, err := os.ReadFile(session.MetaPath("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(session.MetaPath("a"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mark, _ := takeActMark()
+	paneKeyWithin(t, "a", 5*time.Second)
+	WaitPaneActs()
+	if err := os.WriteFile(session.MetaPath("a"), good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paneKeyWithin(t, "a", 5*time.Second) // the same mark
+	WaitPaneActs()
+	if m, _ := session.ReadMeta("a"); m.PersonActMark != mark {
+		t.Fatalf("mark = %d, want %d", m.PersonActMark, mark)
 	}
 }
 
