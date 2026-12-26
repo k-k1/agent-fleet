@@ -86,6 +86,7 @@ export function boxOf(sizing: WsSizing, m: Member, pick: MachinePick): MachineBo
  *  be the boost as first read, not what an earlier save on this screen left of it. */
 export function boostWith(ns: Member["next_start"], box: MachineBox | null): Member["next_start"] | undefined {
   if (!ns || ns.source === "stored" || !box) return undefined;
-  if (ns.until && Date.parse(ns.until) <= Date.now()) return undefined;
+  // Written so that an unreadable time counts as expired, as it does in the Control Plane.
+  if (ns.until && !(Date.parse(ns.until) > Date.now())) return undefined;
   return ns.slot_class === (box.cls?.id ?? "") && ns.mem_mib > box.slot.mem_mib ? ns : undefined;
 }

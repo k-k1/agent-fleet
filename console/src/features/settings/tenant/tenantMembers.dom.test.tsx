@@ -614,7 +614,10 @@ describe("member machine", () => {
     await save();
     expect(card()).toContain("m7g.large");
     await openRow("machine");
+    expect(summary()).toHaveLength(2);
     await pick("standard:8192");
+    expect(summary()[1]).toContain("標準（Intel） · 16 GiB · m7i.xlarge");
+    expect(summary()[2]).toBe("ブースト終了後: 標準（Intel） · 8 GiB · m7i.large");
     await save();
     // The Control Plane kept the boost all along and applies it to the original class again.
     expect(card()).toContain("m7i.xlarge");

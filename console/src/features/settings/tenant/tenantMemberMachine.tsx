@@ -216,7 +216,9 @@ function MachineForm({ cur, boost, sizing, busy, save, close, offered }: Machine
   const archChanged = !same && !!now?.cls && !!next?.cls && now.cls.arch !== next.cls.arch;
   const boosted = boostWith(boost, now);
   const stillBoosted = boostWith(boost, next);
-  const boostedBox = boosted ? boxOf(sizing, cur, { slotClass: cur.slot_class ?? "", memMib: boosted.mem_mib }) : null;
+  // Also a boost the stored choice shadows and this one brings back.
+  const shown = boosted ?? stillBoosted;
+  const boostedBox = shown ? boxOf(sizing, cur, { slotClass: shown.slot_class, memMib: shown.mem_mib }) : null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -248,12 +250,12 @@ function MachineForm({ cur, boost, sizing, busy, save, close, offered }: Machine
         <dl className="mnext">
           <dt>{tr("admin.ws_now")}</dt>
           <dd>{boxText(now)}</dd>
-          {boosted && (
+          {shown && (
             <>
               <dt>{tr("boost.roster_boost")}</dt>
               <dd>
                 {boxText(boostedBox)}
-                {boosted.until && ` (${tr("admin.ws_until", { at: fmtDateTime(boosted.until) })})`}
+                {shown.until && ` (${tr("admin.ws_until", { at: fmtDateTime(shown.until) })})`}
               </dd>
             </>
           )}
