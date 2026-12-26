@@ -211,8 +211,10 @@ func TestCleanupRestoreBranchRepository(t *testing.T) {
 		return sha
 	}
 	linkedHead, oddHead := headOf("linked"), headOf("odd")
+	// The repository around odd-gone holds a branch of the name it is asked for.
+	gitRun(t, unlistable, "branch", "theirs")
 	restoreBeforeBranch = func(dir, name string) {
-		if name == "vanished" {
+		if name == "vanished" || name == "theirs" {
 			if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
 				t.Error(err)
 			}
@@ -251,11 +253,12 @@ func TestCleanupRestoreBranchRepository(t *testing.T) {
 		}
 	}
 
-	restore("links", []string{"through-link", "odd-path"}, []string{"vanished", "vanished"},
+	restore("links", []string{"through-link", "odd-path"}, []string{"vanished", "vanished", "theirs"},
 		cleanupArchivedBranch{Repo: "linked", Name: "through-link", SHA: linkedHead},
 		cleanupArchivedBranch{Repo: "gone", Name: "vanished", SHA: elsewhereHead},
 		cleanupArchivedBranch{Repo: "odd", Name: "odd-path", SHA: oddHead},
 		cleanupArchivedBranch{Repo: "odd-gone", Name: "vanished", SHA: unlistableHead},
+		cleanupArchivedBranch{Repo: "odd-gone", Name: "theirs", SHA: unlistableHead},
 	)
 	for _, around := range []string{elsewhere, unlistable} {
 		if gitx.GitBranchExists(around, "vanished") {
@@ -269,8 +272,9 @@ func TestCleanupRestoreBranchRepository(t *testing.T) {
 		{Repo: "app", Name: "foreign", SHA: head},
 		{Repo: "app", Name: "main"},
 		{Repo: "odd", Name: "foreign-odd", SHA: oddHead},
+		{Repo: "odd", Name: "main"},
 	}
-	restore("untrusted", nil, []string{"foreign", "main", "foreign-odd"}, foreign...)
+	restore("untrusted", nil, []string{"foreign", "main", "foreign-odd", "main"}, foreign...)
 	for _, repo := range []string{"app", "odd"} {
 		real, err := filepath.EvalSymlinks(filepath.Join(repos, repo))
 		if err != nil {
