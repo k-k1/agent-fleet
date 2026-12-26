@@ -56,7 +56,7 @@ ifneq ($(findstring /,$(GO)),)
 override GO := $(abspath $(GO))
 endif
 
-# The repository's own scripts (vet-build-tags.sh, scan-forbidden.sh, memoryx-shard-smoke.sh)
+# The repository's own scripts (vet-build-tags.sh, scan-forbidden.sh, test-shard-smoke.sh)
 # call `go` by name, so a GO= that names a path has to reach them through PATH too.
 GO_BIN := $(shell command -v $(GO) 2>/dev/null)
 ifeq ($(GO_BIN),)
@@ -98,7 +98,7 @@ AGENT_BUILD_TAGS := contract contract_live contract_manual
 # The packages with background goroutines, scoped to what fits a pull request: whole
 # modules under -race are the nightly's job (go-race-nightly.yml). Measured -race -p 2 on a
 # loaded 8-core host: memoryx 271 s, sessionx 183 s, mcpsrv 302 s.
-RACE_PKGS_workspace/agent := ./internal/memoryx/ ./internal/sessionx/ ./internal/memreview/ ./internal/agents/opencode/ ./internal/sshx/
+RACE_PKGS_workspace/agent := ./internal/memoryx/ ./internal/testshard/ ./internal/sessionx/ ./internal/memreview/ ./internal/agents/opencode/ ./internal/sshx/
 RACE_PKGS_control-plane   := ./internal/runtime/ ./internal/mcpsrv/
 
 CONSOLE := console
@@ -155,7 +155,7 @@ npm_console = (cd $(CONSOLE) && $(NPM) $(1))
 
 .PHONY: help tools hooks pre-commit \
 	fmt fmt-check \
-	vet vet-tags build build-arm64 test test-cp test-agent memoryx-smoke test-structural race race-full k8s-tests postgres-test \
+	vet vet-tags build build-arm64 test test-cp test-agent shard-smoke test-structural race race-full k8s-tests postgres-test \
 	console console-install console-deps console-lint console-typecheck console-oxlint console-i18n console-models console-css-dup console-test console-build console-audit console-browser console-pdf-check console-doc-check \
 	docs docs-tests docs-check docs-check-strict docs-stage docs-stage-test docs-code-tests \
 	model-id-lint forbidden migration-versions ci-changes shell-syntax deploy-tests workspace-tests confluence-golden go-licenses \
@@ -251,14 +251,14 @@ test: ## go test ./... (the control-plane suite is the slow one)
 test-cp: ## The Control Plane suite only
 	@$(MAKE) --no-print-directory test MODULES=control-plane
 
-test-agent: ## The Workspace agent suite and the memoryx shard smoke
-	@$(MAKE) --no-print-directory test memoryx-smoke MODULES=workspace/agent
+test-agent: ## The Workspace agent suite and the shard runner smoke
+	@$(MAKE) --no-print-directory test shard-smoke MODULES=workspace/agent
 
 # The sharded runner's own tests cannot catch a runner that swallows a failing child, so
 # this checks it from outside.
-memoryx-smoke: ## The memoryx shard runner's smoke test
+shard-smoke: ## The test shard runner's smoke test
 	@$(call require,$(GO),install Go or point GO= at it)
-	(cd workspace/agent && ../../scripts/memoryx-shard-smoke.sh)
+	(cd workspace/agent && ../../scripts/test-shard-smoke.sh)
 
 test-structural: ## The golden / contract / catalog tests AGENTS.md lists before a push
 	@$(call require,$(GO),install Go or point GO= at it)
@@ -544,7 +544,7 @@ ci-quick: fmt-check vet vet-tags test-structural pre-commit ## What AGENTS.md as
 	echo "ci-quick: passed. Scope a suite with, for example,"
 	echo "  make test-cp GO_TEST_ARGS='-count=1 -run TestMemo'"
 
-ci: fmt-check vet vet-tags ci-changes migration-versions shell-syntax docs model-id-lint forbidden build build-arm64 test memoryx-smoke console deploy-tests workspace-tests ## The main gates in one run
+ci: fmt-check vet vet-tags ci-changes migration-versions shell-syntax docs model-id-lint forbidden build build-arm64 test shard-smoke console deploy-tests workspace-tests ## The main gates in one run
 	@echo
 	echo "ci: the gates above passed. CI also runs these, which 'ci' does NOT:"
 	echo "  make secrets            gitleaks controls and history (needs gitleaks)"
