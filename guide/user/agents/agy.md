@@ -22,6 +22,8 @@ Open the **Antigravity** card in **⚙Settings → Model credentials**.
 
 If the account has one Antigravity plan, sign-in uses it. The card shows the account's email and plan. The "**GCP project (coming soon)**" authentication method cannot be chosen yet.
 
+If the authorization code was rejected, check the error shown on the card. For an invalid or expired code, start the connection again and use the new code.
+
 After connecting, select "**Launch Antigravity**" from the launch menu. If authentication expires, repeat the connection steps.
 
 ## Behavior
@@ -54,6 +56,8 @@ An unfinished turn loses its in-progress indicator after one hour without change
 When agy ends a turn with an error, the mirror shows the error and any auto-run records a failure.
 
 When Agent Fleet recognizes a quota banner, including one with an `Error ID` line, the session shows "**Waiting for limit reset**". It resumes automatically after the reset if automatic resume is enabled and the banner provides a reset time. If the session stays idle on the quota banner, resume it manually after the reset.
+
+Agent Fleet can record a detected usage-limit refusal as a failed turn even when the terminal has no quota banner. A queued run with a resume already booked continues waiting for it.
 
 ## Agent Fleet configuration for agy
 

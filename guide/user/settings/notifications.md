@@ -87,7 +87,7 @@ Web Push notifications reach your phone or computer even when the Console is clo
 - Sessions currently open in the Console on another device do not generate push notifications. The Console reports the active screen approximately every 20 seconds, and each report remains valid for 45 seconds.
 - By default, push payloads include only the session name and event type. Tenant administrators can allow question excerpts as well (see below).
 - "**Devices**" lists all devices registered for push. Select "**Remove**" to stop sending push notifications to a device; signing out of the Console also stops push on that browser.
-- If a push for another account still arrives after you sign out or someone else signs in on the same browser, the notification says only that it is for an account that is not signed in here. It shows no session name or question text, and tapping it opens the Console without opening a session.
+- A push already on its way can arrive after you sign out or someone else signs in on the same browser. When the browser can tell that the notification is for another account, it hides the session name and question text and opens only the Console when tapped. If the browser cannot identify the account, it can still show the notification details.
 - If a device displays a notice that it was registered before the server's push key changed, toggle push off and back on for that device.
 
 ### Allow the question text (tenant administrators)

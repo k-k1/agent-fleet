@@ -63,7 +63,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | [Grok Build (`grok`)](https://grok.com/) | Grok Build のコーディングエージェント | `2.0.25` | [提供元の規約](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.14.0` | [提供元の規約](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta のコーディングエージェント | `1.5.5-R11585.1` | [提供元の規約](https://dev.meta.ai/legal) |
-| [Pi](https://github.com/earendil-works/pi) | Gemini API 経由で動作するマネージドエージェント | `1.12.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE) |
+| [Pi](https://github.com/earendil-works/pi) | Gemini API、OpenAI API、ChatGPT サブスクリプションに対応するマネージドエージェント | `1.12.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE) |
 
 ## ユーティリティ
 
