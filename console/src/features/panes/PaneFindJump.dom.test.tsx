@@ -10,20 +10,23 @@ import { JUMP_EVENT } from "../../lib/jumpIntoView.ts";
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
+const scrollIntoView = Element.prototype.scrollIntoView;
 afterEach(() => {
   act(() => root?.unmount());
   host?.remove();
   root = null;
   host = null;
   vi.restoreAllMocks();
-  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
 });
 
 function Pane() {
   const ref = useRef<HTMLDivElement>(null);
   return (
     <div ref={ref}>
-      <div className="view">text to find</div>
+      <div className="view">
+        <p>text to find</p>
+      </div>
       <PaneFind rootRef={ref} active enabled />
     </div>
   );

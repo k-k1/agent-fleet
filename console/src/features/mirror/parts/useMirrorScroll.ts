@@ -340,12 +340,17 @@ export function useMirrorScroll() {
   };
 
   // A jump to a mark or a pane-find hit moves the body with no input reaching it, and counts as the
-  // reader's hand all the same: the restore would pull them back.
+  // reader's hand all the same: the restore would pull them back. So would the paging hold, on a
+  // resize that lands before the jump's scroll event.
+  const onExplicitJump = () => {
+    endRestoreOnInput();
+    prependAnchorRef.current = null; // an explicit destination replaces the paging anchor
+  };
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
-    el.addEventListener(JUMP_EVENT, endRestoreOnInput);
-    return () => el.removeEventListener(JUMP_EVENT, endRestoreOnInput);
+    el.addEventListener(JUMP_EVENT, onExplicitJump);
+    return () => el.removeEventListener(JUMP_EVENT, onExplicitJump);
   }, []);
 
   // Jump-to-latest button: snap to the bottom and re-arm auto-follow.

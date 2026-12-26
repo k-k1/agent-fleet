@@ -85,7 +85,7 @@ describe("MarkStrip", () => {
     target.dataset.markId = "mk_1";
     const order: string[] = [];
     target.scrollIntoView = () => void order.push("scroll");
-    target.addEventListener(JUMP_EVENT, () => order.push("jump"));
+    el.addEventListener(JUMP_EVENT, () => order.push("jump")); // heard above the target
     el.appendChild(target);
     act(() => el.querySelector<HTMLButtonElement>(".mirror-marks-toggle")!.click());
     act(() => el.querySelector<HTMLButtonElement>(".tmark-row-btn")!.click());

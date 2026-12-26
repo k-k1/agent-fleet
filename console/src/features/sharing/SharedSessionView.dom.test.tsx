@@ -368,17 +368,18 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
 
   describe("reading position", () => {
     let turnHeight = 100;
-    const VIEWPORT = 150;
+    let viewport = 150;
     const resized: (() => void)[] = [];
     const tops = new WeakMap<Element, number>();
     const turnsIn = (el: Element) => Array.from(el.querySelectorAll("[data-turn-idx]"));
 
-    // jsdom has no layout: give the transcript body a viewport of VIEWPORT px over turns of TURN px.
+    // jsdom has no layout: give the transcript body a viewport of viewport px over turns of TURN px.
     beforeEach(() => {
       // Frozen timers: the position recorded once scrolling settles never fires, so only the
       // measurement made on the way out can be what comes back.
       vi.useFakeTimers();
       turnHeight = 100;
+      viewport = 150;
       resized.length = 0;
       vi.stubGlobal(
         "ResizeObserver",
@@ -396,14 +397,14 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
         const body = this.closest(".shared-view-body");
         const i = body ? turnsIn(body).indexOf(this) : -1;
         const top = i < 0 ? 0 : i * turnHeight - (tops.get(body!) ?? 0);
-        return { top, bottom: top + (i < 0 ? VIEWPORT : turnHeight) } as DOMRect;
+        return { top, bottom: top + (i < 0 ? viewport : turnHeight) } as DOMRect;
       });
       Object.defineProperty(proto, "scrollHeight", { configurable: true, get(this: Element) { return turnsIn(this).length * turnHeight; } });
-      Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => VIEWPORT });
+      Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => viewport });
       Object.defineProperty(proto, "scrollTop", {
         configurable: true,
         get(this: Element) { return tops.get(this) ?? 0; },
-        set(this: Element, v: number) { tops.set(this, Math.max(0, Math.min(v, this.scrollHeight - VIEWPORT))); },
+        set(this: Element, v: number) { tops.set(this, Math.max(0, Math.min(v, this.scrollHeight - viewport))); },
       });
     });
     afterEach(() => {
@@ -578,6 +579,22 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
       close();
       turnHeight = 100;
       await show(`clamp-${event}`);
+      expect(body().scrollTop).toBe(120);
+    });
+
+    // A band above going, or the pane growing: the same content in a taller body.
+    it("keeps restoring after a clamp by a taller viewport", async () => {
+      longSessions();
+      mount();
+      await show("taller");
+      await readAt(120);
+      close();
+      await show("taller");
+      viewport = 550; // 50px of scroll left
+      body().scrollTop = body().scrollTop; // the clamp
+      await readAt(body().scrollTop); // and its scroll event
+      viewport = 150;
+      await act(async () => resized.forEach((cb) => cb()));
       expect(body().scrollTop).toBe(120);
     });
 

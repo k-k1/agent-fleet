@@ -166,6 +166,18 @@ describe("useMirrorScroll body resize", () => {
     expect(el.scrollTop).toBe(1200);
   });
 
+  it("does not pull a jump back to the place a prepended page is holding", () => {
+    const el = api!.bodyRef.current!;
+    el.scrollTop = 1100; // reading above the reply at 1538
+    api!.atBottomRef.current = false;
+    api!.capturePrependAnchor();
+    const target = el.querySelector<HTMLElement>('[data-turn-idx="3"]')!;
+    target.scrollIntoView = () => void (el.scrollTop = 900); // its scroll event is still pending
+    act(() => jumpIntoView(target, { block: "center" }));
+    act(() => observers.forEach((cb) => cb()));
+    expect(el.scrollTop).toBe(900);
+  });
+
   it("still pins to the end while following", () => {
     const el = api!.bodyRef.current!;
     el.scrollTop = 1500;
