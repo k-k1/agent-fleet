@@ -17,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 // fakeCP is the CP seam over a real store: the caller is named by X-Who, and roles come from
@@ -87,7 +88,7 @@ func routePolicyFixture(t *testing.T, ceiling string) (*store.SQL, *http.ServeMu
 func routePolicyFixtureWrap(t *testing.T, ceiling string, wrap func(*store.SQL) store.Store) (*store.SQL, *http.ServeMux, store.Tenant) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
