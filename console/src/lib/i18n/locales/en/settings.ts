@@ -239,6 +239,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "conn.connect": "Connect",
   "conn.connect_failed": "Failed to connect: {msg}",
   "conn.connect_unconfirmed": "Could not confirm that the connection was saved. Check its status and connect again if needed.",
+  "conn.save_unconfirmed": "Could not confirm that the change was saved. Check the settings and change them again if needed.",
   "conn.pi_chatgpt": "Pi · ChatGPT",
   "conn.pi_chatgpt_callback": "Final redirect URL",
   "conn.pi_chatgpt_clipboard_hint": "After signing in, copy the final URL from the browser’s address bar and select Complete with copied URL. If the browser shows a success page, select Complete.",

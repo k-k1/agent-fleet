@@ -92,7 +92,7 @@ beforeEach(() => {
   api.mockReset();
   apiJSON.mockReset();
   api.mockResolvedValue({ running: false, sessions: [] });
-  apiJSON.mockResolvedValue({});
+  apiJSON.mockResolvedValue({ user_key: "a-x-com", destroyed: "a-x-com", deleted: "a-x-com" });
 });
 
 afterEach(() => {
@@ -151,7 +151,7 @@ describe("member limit editing", () => {
     expect(input.min).toBe("0");
     expect(input.value).toBe("5");
     expect(host?.textContent).toContain("0 = テナントのデフォルト値（7 件）");
-    apiJSON.mockResolvedValue({ memo_run_limit: 0, memo_run_limit_effective: 7 });
+    apiJSON.mockResolvedValue({ user_key: "a-x-com", memo_run_limit: 0, memo_run_limit_effective: 7 });
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "0");
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -172,7 +172,7 @@ describe("member limit editing", () => {
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
     const save = async (override: number, effective: number) => {
-      apiJSON.mockResolvedValue({ memo_run_limit: override, memo_run_limit_effective: effective });
+      apiJSON.mockResolvedValue({ user_key: "a-x-com", memo_run_limit: override, memo_run_limit_effective: effective });
       await act(async () => buttonWith("保存")!.click());
       return apiJSON.mock.calls.filter((c) => c[0] === "api/admin/user-limits").at(-1)![2];
     };
@@ -197,7 +197,7 @@ describe("member limit editing", () => {
     await mount({ ...MEMBER, memo_run_limit: 5, memo_run_limit_effective: 5 });
     await openEditor();
     const input = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
-    apiJSON.mockResolvedValue({ memo_run_limit: 0, memo_run_limit_effective: 8 });
+    apiJSON.mockResolvedValue({ user_key: "a-x-com", memo_run_limit: 0, memo_run_limit_effective: 8 });
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "0");
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -208,7 +208,7 @@ describe("member limit editing", () => {
     expect(host?.textContent).not.toContain("（7 件）");
     // A later save with an override says nothing about the default: the 8 stays known.
     const again = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
-    apiJSON.mockResolvedValue({ memo_run_limit: 3, memo_run_limit_effective: 3 });
+    apiJSON.mockResolvedValue({ user_key: "a-x-com", memo_run_limit: 3, memo_run_limit_effective: 3 });
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(again, "3");
       again.dispatchEvent(new Event("input", { bubbles: true }));
@@ -549,7 +549,7 @@ describe("saved values survive reopening the editor", () => {
       p === "api/admin/workspace-sizing" ? Promise.resolve(SIZING_CLASSES) : Promise.resolve({ running: false, sessions: [] }),
     );
     apiJSON.mockImplementation((p: string, _m?: string, b?: Record<string, unknown>) =>
-      p === "api/admin/user-limits" ? Promise.resolve({ slot_class: b?.slot_class }) : Promise.resolve({}),
+      p === "api/admin/user-limits" ? Promise.resolve({ user_key: "a-x-com", slot_class: b?.slot_class }) : Promise.resolve({}),
     );
   });
 
@@ -706,7 +706,7 @@ describe("member detail information architecture", () => {
 describe("home resize outcome", () => {
   const saveWith = async (home_resize: unknown) => {
     apiJSON.mockImplementation((p: string) =>
-      p === "api/admin/user-limits" ? Promise.resolve({ home_resize }) : Promise.resolve({}),
+      p === "api/admin/user-limits" ? Promise.resolve({ user_key: "a-x-com", home_resize }) : Promise.resolve({}),
     );
     await mount();
     await openEditor();

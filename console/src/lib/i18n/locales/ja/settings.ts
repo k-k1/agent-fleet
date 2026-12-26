@@ -236,6 +236,7 @@ export const settings = {
   "conn.connect": "接続",
   "conn.connect_failed": "接続に失敗: {msg}",
   "conn.connect_unconfirmed": "接続できたか確認できませんでした。接続の状態を確かめて、必要ならもう一度接続してください。",
+  "conn.save_unconfirmed": "変更を保存できたか確認できませんでした。設定を確かめて、必要ならもう一度変更してください。",
   "conn.pi_chatgpt": "Pi · ChatGPT",
   "conn.pi_chatgpt_callback": "ブラウザの最終 URL",
   "conn.pi_chatgpt_clipboard_hint": "サインイン後、ブラウザのアドレスバーから最終 URL をコピーして「コピーした URL で完了」を押してください。ブラウザに認証完了ページが出た場合は「完了」を押してください。",
