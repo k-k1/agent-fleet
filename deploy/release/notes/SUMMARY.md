@@ -13,6 +13,34 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.62.0](0.62.0.md) — 2026-12-26
+
+**CLI pins** — Claude Code 2.1.358 / Antigravity 1.6.4 / Cursor 2026.12.23-045d656 / Kiro 3.14.0 / Pi 1.12.0
+
+**New / Improved**
+
+- **[terminal]** Scroll back up to 5,000 lines, copy with Enter and confirm multiline or long pastes in shell and SSM ([#7055](https://github.com/k-k1/agent-fleet/issues/7055))
+- **[pi]** Files and images on all three routes ([#6962](https://github.com/k-k1/agent-fleet/issues/6962))
+- **[sessions]** Start a child session in a new folder inside the parent's space ([#5619](https://github.com/k-k1/agent-fleet/issues/5619))
+- **[teams]** Approve one watch to let the notified turn reply once per thread ([#6900](https://github.com/k-k1/agent-fleet/issues/6900))
+- **[teams]** Notify tenant administrators about client secret expiry ([#6966](https://github.com/k-k1/agent-fleet/issues/6966))
+- **[pull requests]** GitLab Free and draft review feedback, and fewer duplicate notifications after a force push ([#6944](https://github.com/k-k1/agent-fleet/issues/6944), [#6945](https://github.com/k-k1/agent-fleet/issues/6945))
+- **[agy]** Mark detected quota refusals as failed and preserve booked resumes ([#5383](https://github.com/k-k1/agent-fleet/issues/5383))
+
+**Fixed**
+
+- **[cursor]** Detect delivery and turn completion in later Terminal (CLI) turns ([#6921](https://github.com/k-k1/agent-fleet/issues/6921))
+- **[pull requests]** Preserve GitHub CI waits seen in the detail panel for the same commit ([#6464](https://github.com/k-k1/agent-fleet/issues/6464))
+- **[agy]** Handle the updated Google sign-in, choose a sole plan and report rejected codes ([#7064](https://github.com/k-k1/agent-fleet/issues/7064), [#7019](https://github.com/k-k1/agent-fleet/issues/7019))
+- **[agy]** Keep the displayed account and the credentials with the current sign-in ([#7024](https://github.com/k-k1/agent-fleet/issues/7024), [#7074](https://github.com/k-k1/agent-fleet/issues/7074))
+- **[opencode]** Start in existing directories under a Zen-only policy and keep turns and subagent usage intact ([#7049](https://github.com/k-k1/agent-fleet/issues/7049), [#7068](https://github.com/k-k1/agent-fleet/issues/7068), [#7100](https://github.com/k-k1/agent-fleet/issues/7100), [#6426](https://github.com/k-k1/agent-fleet/issues/6426), [#7026](https://github.com/k-k1/agent-fleet/issues/7026), [#7106](https://github.com/k-k1/agent-fleet/issues/7106))
+- **[agents]** Pi prompt and approval controls, and Copilot sign-in and model recovery guidance ([#6961](https://github.com/k-k1/agent-fleet/issues/6961), [#6963](https://github.com/k-k1/agent-fleet/issues/6963), [#6621](https://github.com/k-k1/agent-fleet/issues/6621), [#6996](https://github.com/k-k1/agent-fleet/issues/6996))
+- **[schedules]** Keep paused and edited resumes, and avoid duplicate wake-ups ([#6936](https://github.com/k-k1/agent-fleet/issues/6936), [#6993](https://github.com/k-k1/agent-fleet/issues/6993), [#7030](https://github.com/k-k1/agent-fleet/issues/7030), [#6941](https://github.com/k-k1/agent-fleet/issues/6941))
+- **[mirror]** Keep shared histories separate and leave refused plans unapproved ([#6935](https://github.com/k-k1/agent-fleet/issues/6935), [#6978](https://github.com/k-k1/agent-fleet/issues/6978), [#7039](https://github.com/k-k1/agent-fleet/issues/7039))
+- **[console]** Block launches and memo saves on tenant mismatch and hide push details on known account mismatch ([#6929](https://github.com/k-k1/agent-fleet/issues/6929), [#6983](https://github.com/k-k1/agent-fleet/issues/6983), [#7082](https://github.com/k-k1/agent-fleet/issues/7082), [#5023](https://github.com/k-k1/agent-fleet/issues/5023), [#6910](https://github.com/k-k1/agent-fleet/issues/6910))
+- **[cleanup]** List linked sessions, report unrestored branches and prevent starts after unfinished deletion ([#7042](https://github.com/k-k1/agent-fleet/issues/7042), [#6388](https://github.com/k-k1/agent-fleet/issues/6388), [#7053](https://github.com/k-k1/agent-fleet/issues/7053), [#7087](https://github.com/k-k1/agent-fleet/issues/7087))
+- **[deploy]** Wait for replacement EC2 instances and handle symlinked Compose projects and unreadable restore targets ([#7061](https://github.com/k-k1/agent-fleet/issues/7061), [#7029](https://github.com/k-k1/agent-fleet/issues/7029), [#7054](https://github.com/k-k1/agent-fleet/issues/7054))
+
 ## [0.61.0](0.61.0.md) — 2026-12-24
 
 **CLI pins** — Claude Code 2.1.357 / OpenCode 2.6.7 / Codex 0.180.0 / Antigravity 1.6.3 / Muse Code 1.5.5-R11585.1 / Pi 1.11.0

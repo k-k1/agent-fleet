@@ -3,6 +3,10 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.62.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.62.0) — 2026-12-26
+
+The browser terminal can scroll back and copy a selection with Enter, and Pi can read files and images you attach. Child sessions can work in folders within their parent's space, and Microsoft Teams watches can reply to mentions with permission granted once per watch.
+
 ## [0.61.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.61.0) — 2026-12-24
 
 Pi joins as a new agent in Managed sessions, on a Gemini API key, an OpenAI API key or a ChatGPT subscription. Microsoft Teams leaves preview: agents can find mentions of you, attach files, use your chats, watch a channel, and post from a schedule you permitted.
