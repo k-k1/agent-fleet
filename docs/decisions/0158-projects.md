@@ -2,7 +2,7 @@
 
 English | [日本語](0158-projects.ja.md)
 
-- Status: **accepted** (2026-12-26). Decided with the owner; the one open question is answered by a measurement before step 2. Nothing is built
+- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions are answered by measurements in step 2. Nothing is built
 - Tracking: #7059
 - Related: [0036](0036-working-sets.md) (working sets) / [0073](0073-session-spawned-sessions.md) (child sessions) /
   [0108](0108-af-owned-agent-memory.md) (memory per repository) / [0113](0113-member-origin-mark.md) (telling a member's write from a session's) /
@@ -80,13 +80,13 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
    | Launch from a handoff proposal | None, unless the member chooses the project in the dialog |
    | Resume, or later input from anywhere | Keeps the project; no second block |
    | Replacing the coordinator | The member starts a new one with a first task. The old one stays as an ordinary session of the project. The old one's children stay in the project, but 0073 ties steering and slots to the old parent, and the Console says so |
-   | Archive or deletion of the coordinator | The project has none. Restoring the session does not reinstate it |
+   | Archive or deletion of the coordinator | The project has none. Restoring the session does not reinstate it. Only the member archives it: a stopped coordinator is not archived for its age |
    | Workspace Recreate | The project and the sessions' membership stay. Listed repositories are missing until linked again. Resuming an old session follows today's rules, which check that the folder exists and not which repository it holds |
    | Deletion of the project | Deletes no session and no working copy. Sessions lose the project; a stored prompt whose delivery has not begun loses its block. The coordinator's folder stays while a session uses it |
 
    A replacement is recorded in this order: the session exists, then the project points at it (only if it still points at the one being replaced), then the first prompt is delivered. Otherwise
    children it starts in its first turn would not join. A launch that fails leaves the old coordinator in place, and there is never more than one.
-10. **Every other launch carries no project at first**: schedules, message queues, chat threads (`!start` included), the Fleet Operator and `/mcp`.
+10. **Every other launch carries no project at first**: schedules, message queues, chat threads (`!start` included), the Fleet Operator, the Assistant of 0159 and `/mcp`. In the launch dialog the member can choose a project, also when it was opened from one of the Assistant's candidates.
 11. **The block is part of the conversation**, so it is visible to everybody the session is shared with, and session search finds it. Sharing a repository also shares sessions started there
     later. The project's settings and the launch dialog therefore warn when a repository of the project is shared.
 12. **A project has its own view in the Console**: the conversation with the coordinator, and the project's sessions grouped by the states the Console already
@@ -109,11 +109,13 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
       | Arrives | While paused |
       |---|---|
       | Message from another session | Refused, and the sender is told. One already held stays held, and expires as usual |
+      | An instruction, start or resume by the Assistant (0159), a member-made assistant or `/mcp`, also one the member approved | Refused, with the pause as the reason |
+      | The member's own reply in a chat thread of the session | Taken like input in the Console when the member has resumed the session. It does not resume one |
       | Watch | Waits without starting the session, and expires as usual |
       | Booked resume after a usage limit, or a schedule that reuses the session | Not run, and its history says the project was paused. The Agent decides, because it holds the project: every request of such a run (halt, start, input, stopping after the run) names the session it was meant for and that session's project, and the Agent checks the pause as it carries the request out, also when the session is archived or deleted. Such a schedule gets no replacement session: while the target is missing it does not run, and its history says so until the member points it elsewhere. A stop after the run belongs to that run's turn and does not touch a later one. So a pause set a moment earlier still holds. The Control Plane keeps no copy, and a run may start a stopped workspace only to be refused |
 
     - Lifting the pause starts no turn, not even in a session the member resumed during it. For each session with something held, the Console offers to take it up; only that press, after the lift, starts or feeds the session. It goes through a signed route bound to that session, running or stopped. Until then its messages and watches stay held.
-    - Stopped sessions keep ageing towards auto-archive during a pause. The Console shows which sessions the pause stopped, the archived ones too, and offers to resume or restore them.
+    - Stopped sessions, the coordinator excepted, keep ageing towards auto-archive during a pause. The Console shows which sessions the pause stopped, the archived ones too, and offers to resume or restore them.
     - Pausing, lifting, resuming by hand and taking up what was held go through signed routes, as in decision 4. A pause is a brake on ordinary work, not on a session that means to get around it.
 
 Not in the first version: a memory scope and files of the project's own, schedules, and triggers of the project's own. Watches and messages between sessions work as
@@ -135,16 +137,19 @@ On 2026-12-26 the owner took the recommended answer to three questions this reco
 3. **A working session started with no first task gets no block** (decision 6). Set aside: adding the block to the first message that arrives. The Agent would have to decide which input counts as first (the
    Console, the terminal, another session, a chat), and forks, slash commands and uncertain deliveries would each need a rule.
 
-## Open question
+## Open questions
 
 **Long conversations.** The block can be lost when a conversation is compacted, which matters most for the coordinator. It is measured before
 the coordinator is built, and how to present the instructions again is decided then.
+
+**What waking the coordinator costs.** Each child's answer wakes it, and it reads its whole conversation again. This is the cost 0159 decision 9 ends for the operator, whose reports were at least delivered together. It is measured in the same step, and whether answers that arrive close together become one
+turn is decided before the coordinator is offered.
 
 ## Order of work
 
 1. The object with its instructions and repositories, a list of projects in the Console with an entry to edit one and start sessions from it, delivery of the block, attachments included, and memory across the listed repositories. It is useful
    without a coordinator.
-2. The measurement of the open question, then the coordinator, the project's view and pausing.
+2. The measurements of the open questions, then the coordinator, the project's view and pausing.
 3. Then, from use: a memory scope of the project's own (for what belongs to no single repository), schedules, export.
 
 ## Alternatives set aside
@@ -162,3 +167,4 @@ the coordinator is built, and how to present the instructions again is decided t
   is a place without a repository, a project is one piece of work across repositories.
 - Every session that receives the block spends its tokens.
 - The Fleet Operator and the coordinator overlap until 0159 retires the operator.
+- These records get a note when the part that changes them is built: 0021 (a schedule that reuses a project's session gets no replacement), 0073 (which children join a project, and what a pause refuses), 0108 (memory of listed repositories, and the id) and 0113 (the new signed routes).
