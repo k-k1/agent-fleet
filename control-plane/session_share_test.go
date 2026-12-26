@@ -133,7 +133,7 @@ func TestSharedTranscriptDTOPassesNoticeByAllowlist(t *testing.T) {
 			}},
 		}},
 		map[string]any{"role": "user", "text": "idle", "source": "notice", "notice": map[string]any{
-			"kind": "stalled-tree", "sessions": []any{"child1"}, "minutes": float64(15), "detail": "why",
+			"kind": "stalled-tree", "sessions": []any{"child1", map[string]any{"path": "/secret/d"}}, "minutes": float64(15), "detail": "why",
 		}},
 		map[string]any{"role": "user", "text": "typed"},
 	}}

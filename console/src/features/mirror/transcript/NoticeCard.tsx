@@ -4,7 +4,7 @@
 // card says what happened from the data the Agent recorded beside it (Turn.notice), and keeps that
 // text one click away. It never reads the text: rewording a notice must not change the card.
 
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { t as tr, tCount, useT } from "../../../lib/i18n/index.ts";
 import { displayName } from "../../../lib/sessionview.ts";
@@ -112,7 +112,6 @@ export function NoticeCard({
 }) {
   useT();
   const [open, setOpen] = useState(false);
-  const head = useRef<HTMLButtonElement>(null);
   return (
     <div className="mt-notice">
       {lines.map((l, i) => (
@@ -136,7 +135,7 @@ export function NoticeCard({
         </div>
       ))}
       <section className={"mt-notice-full mirror-disclosure" + (open ? " mirror-disclosure--open" : "")}>
-        <button type="button" ref={head} className="mt-notice-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button type="button" className="mt-notice-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name={open ? "chevron-down" : "chevron-right"} />
           <span>{tr("mirror.notice_full_text")}</span>
         </button>

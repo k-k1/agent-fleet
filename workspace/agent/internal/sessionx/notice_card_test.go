@@ -145,6 +145,21 @@ func TestLimitResumeIsServedAsDataByItsFixedWording(t *testing.T) {
 	}
 }
 
+// The same text recorded again takes the newer record whole: a fixed wording first recorded by an
+// older Agent gains its data, and one sent again by someone else loses it.
+func TestRecordAgainReplacesTheNoticeData(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	recordInjection("again", backgroundWakeNotice, TurnSourceNotice)
+	wantNotice(t, "again", backgroundWakeNotice, nil)
+	n := &transcript.Notice{Kind: transcript.NoticeBackgroundDone}
+	recordNotice("again", backgroundWakeNotice, n)
+	wantNotice(t, "again", backgroundWakeNotice, n)
+	recordInjection("again", backgroundWakeNotice, TurnSourceOperator)
+	if src, got := servedNotice(t, "again", backgroundWakeNotice); src != TurnSourceOperator || got != nil {
+		t.Fatalf("source %q notice %+v, want an operator turn without one", src, got)
+	}
+}
+
 // A record written before notices had data still badges its turn, and has no card.
 func TestRecordWithoutNoticeDataStillBadges(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

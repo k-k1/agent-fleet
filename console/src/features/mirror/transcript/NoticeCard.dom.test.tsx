@@ -49,8 +49,6 @@ describe("notice card", () => {
   it.each<[string, Notice, string]>([
     ["background-done", { kind: "background-done" }, "mirror.notice_background"],
     ["af-mcp-missing (self)", { kind: "af-mcp-missing" }, "mirror.notice_af_missing_self"],
-    ["af-mcp-missing (child)", { kind: "af-mcp-missing", sessions: [""] }, "mirror.notice_af_missing_child"],
-    ["shared-copy", { kind: "shared-copy" }, "mirror.notice_shared_copy"],
   ])("words %s and folds the model's text", (_, notice, key) => {
     const el = render(turn(notice));
     expect(lines(el)).toEqual([t(key as Parameters<typeof t>[0])]);
@@ -73,6 +71,19 @@ describe("notice card", () => {
     act(() => items[0].querySelector("button")!.click());
     expect(openChat).toHaveBeenCalledWith("c1");
     expect(items[1].querySelector("button")).toBeNull();
+  });
+
+  it.each<[string, Notice, string, string[]]>([
+    ["a child without its tools", { kind: "af-mcp-missing", sessions: ["c1"], detail: "<i>exec</i> failed" },
+      "mirror.notice_af_missing_child", ["Fix the parser", "<i>exec</i> failed"]],
+    ["this session without its tools", { kind: "af-mcp-missing", detail: "exec failed" },
+      "mirror.notice_af_missing_self", ["exec failed"]],
+    ["the session in the working copy", { kind: "shared-copy", sessions: ["c1"] }, "mirror.notice_shared_copy", ["Fix the parser"]],
+  ])("names %s, and the reason as text", (_, notice, key, items) => {
+    useSessionsStore.setState({ sessions: [{ name: "c1", title: "Fix the parser" } as Session] });
+    const el = render(turn(notice));
+    expect(lines(el)[0]).toContain(t(key as Parameters<typeof t>[0]));
+    expect([...el.querySelectorAll(".mt-notice-items li")].map((i) => i.textContent)).toEqual(items);
   });
 
   it("shows a recipient session names as text, never a session of their own", () => {
@@ -106,6 +117,17 @@ describe("notice card", () => {
     expect([...el.querySelectorAll(".mt-notice-items li")].map((i) => i.textContent)).toEqual(["<b>build</b>", "lint", "js"]);
   });
 
+  it.each<[string, string, string | null]>([
+    ["github", "https://evil.example/o/r/pull/7", null],
+    ["github", "javascript:alert(1)", null],
+    ["gitlab", "https://git.example/g/p/-/merge_requests/7", "https://git.example/g/p/-/merge_requests/7"],
+    ["gitlab", "https://git.example/g/p/-/jobs/7", null],
+  ])("links the request itself by its source's rule: %s %s", (source, url, href) => {
+    const el = render(turn({ kind: "pr-feedback", events: [{ source, type: "pr.checks.failed", ref: "the ref", url }] }));
+    expect(el.querySelector(".mt-notice-ref")!.textContent).toBe("the ref");
+    expect(el.querySelector(".mt-notice-ref a")?.getAttribute("href") ?? null).toBe(href);
+  });
+
   it("gives each review event its line", () => {
     const ev = { source: "github", ref: "o/r#7", url: PR };
     const el = render(
@@ -126,6 +148,11 @@ describe("notice card", () => {
     ["no data (an older Agent or record)", undefined],
     ["a kind this Console does not know", { kind: "something-new" }],
     ["an event type it does not know", { kind: "pr-feedback", events: [{ source: "github", type: "pr.new" }] }],
+    ["a known event beside one it does not know", {
+      kind: "pr-feedback",
+      events: [{ source: "github", type: "pr.checks.failed" }, { source: "github", type: "pr.new" }],
+    }],
+    ["unresolved threads without their number", { kind: "pr-feedback", events: [{ source: "github", type: "pr.review.threads_unresolved" }] }],
     ["a notice with no event", { kind: "pr-feedback" }],
   ])("shows the text as before for %s", (_, notice) => {
     const el = render(turn(notice));
@@ -133,11 +160,18 @@ describe("notice card", () => {
     expect(el.querySelector(".mt-user-text")!.textContent).toContain(TEXT);
   });
 
-  it("keeps the limit resume, a schedule's prompt, out of the member's own block", () => {
-    const el = render([...turn({ kind: "limit-resume" }, "schedule"), { role: "user", text: "mine", idx: 2, anchorId: "u2" }]);
-    expect(el.querySelectorAll(".mirror-turn.user")).toHaveLength(2);
-    expect(lines(el)).toEqual([t("mirror.notice_limit_resume")]);
-    expect(el.querySelector(".mt-op")!.textContent).toContain(t("mirror.from_schedule"));
+  // The refused prompt comes right before the resume, so the member's block can be on either side.
+  it.each([0, 2])("keeps the limit resume, a schedule's prompt, out of the member's own block (idx %i)", (idx) => {
+    const mine: Turn = { role: "user", text: "mine", idx, anchorId: "u" + idx };
+    const resume = turn({ kind: "limit-resume" }, "schedule");
+    const el = render(idx === 0 ? [mine, ...resume] : [...resume, mine]);
+    const blocks = [...el.querySelectorAll(".mirror-turn.user")];
+    expect(blocks).toHaveLength(2);
+    const [own, card] = idx === 0 ? blocks : [blocks[1], blocks[0]];
+    expect(own.querySelector(".mt-user-text")!.textContent).toBe("mine");
+    expect(own.querySelector(".mt-op")).toBeNull();
+    expect(card.querySelector(".mt-notice-what")!.textContent).toBe(t("mirror.notice_limit_resume"));
+    expect(card.querySelector(".mt-op")!.textContent).toContain(t("mirror.from_schedule"));
   });
 });
 

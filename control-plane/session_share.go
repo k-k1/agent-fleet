@@ -692,7 +692,17 @@ func sharedTranscriptDTO(payload map[string]any) map[string]any {
 // passes as it is.
 func sharedNotice(notice map[string]any) map[string]any {
 	out := map[string]any{}
-	copyAllowed(out, notice, "kind", "sessions", "minutes", "detail")
+	copyAllowed(out, notice, "kind", "minutes", "detail")
+	sessions, _ := notice["sessions"].([]any)
+	names := make([]string, 0, len(sessions))
+	for _, raw := range sessions {
+		if name, ok := raw.(string); ok {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		out["sessions"] = names
+	}
 	events, _ := notice["events"].([]any)
 	shared := make([]any, 0, len(events))
 	for _, raw := range events {
