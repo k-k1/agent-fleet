@@ -6,7 +6,7 @@ English | [日本語](0158-projects.ja.md)
 - Tracking: #7059
 - Related: [0036](0036-working-sets.md) (working sets) / [0073](0073-session-spawned-sessions.md) (child sessions) /
   [0108](0108-af-owned-agent-memory.md) (memory per repository) / [0113](0113-member-origin-mark.md) (telling a member's write from a session's) /
-  [0142](0142-spaces-start-hub-terminal-view.md) (spaces). The future of the Fleet Operator is #7088
+  [0142](0142-spaces-start-hub-terminal-view.md) (spaces). The renewal of the assistants, the Fleet Operator included, is [0159](0159-assistant-renewal.md)
 
 ## Context
 
@@ -30,7 +30,7 @@ Other products fall into two families (official pages read on 2026-12-26; none w
 | A container for one piece of work | [Claude Code Projects](https://code.claude.com/docs/en/projects), [ChatGPT Projects](https://help.openai.com/en/articles/10169521-projects-in-chatgpt), [Codex projects](https://learn.chatgpt.com/codex/projects) | Instructions, files and memory per project. Claude Code adds a coordinator that turns requests into threads and sees their reports, not each step. A Codex project on the desktop is one or more folders; its main chat can run [subagents](https://learn.chatgpt.com/codex/agent-configuration/subagents), and no instructions per project are documented |
 | One agent per person | [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet), [Dots](https://openai.com/index/introducing-dots/), [Muse](https://muse.ai/blog/how-we-designed-muse) | One long-lived assistant across everything, which also starts work by itself |
 
-Work across repositories needs the first. The second is a separate question (#7088).
+Work across repositories needs the first. The second is [0159](0159-assistant-renewal.md).
 
 ## Decision
 
@@ -115,25 +115,27 @@ they do today.
 As in 0113, the mark guards routes. Every session's shell holds the same `AGENT_TOKEN` and runs as the uid that owns the files, so a session can edit the stored
 instructions directly, and can claim the coordinator as its parent to appear in the project. A project is a way to organize work, not a boundary between sessions.
 
-## Open questions
+## Settled by the owner
 
-1. **Where the coordinator runs.** (a) A folder the Agent creates for the project in the home directory, outside `~/repos` (which Recreate deletes) and outside
-   `~/spaces`, and which never moves; (b) one of the project's repositories. Recommended: (a), because no repository is the natural home of work that spans several. Its cost: the
-   coordinator must name a repository for every child. Memory is not a cost: outside both roots a session has only the user-wide scope today, and decision 14 adds the listed repositories.
-2. **The limit on children.** A parent may have 1 to 10 children (default 3), and a stopped child keeps its slot until it is archived or deleted. (a) Keep that limit for
-   coordinators; (b) give projects their own. Recommended: (a). Sessions the member starts do not count. That finished children hold slots will get in a coordinator's way, but it concerns every
-   parent, so it is decided in #7101 and not here.
-3. **A working session started with no first task.** (a) Send no block, say so, and offer to insert the instructions into the message box; (b) have the Agent add the block to
-   the first message that arrives. Recommended: (a). With (b) the Agent would have to decide which input counts as first (the Console, the terminal, another session, a chat), and forks,
-   slash commands and uncertain deliveries would each need a rule.
-4. **Long conversations.** The block can be lost when a conversation is compacted, which matters most for the coordinator. It is measured before
-   the coordinator is built, and how to present the instructions again is decided then.
+On 2026-12-26 the owner took the recommended answer to three questions this record had left open.
+
+1. **The coordinator runs in a folder the Agent creates for the project** in the home directory, outside `~/repos` (which Recreate deletes) and outside `~/spaces`, and which never moves. No repository is the
+   natural home of work that spans several. The cost: the coordinator must name a repository for every child. Set aside: running it in one of the project's repositories.
+2. **The limit on children stays as it is** for coordinators: 1 to 10 (default 3), where a stopped child keeps its slot until it is archived or deleted. Sessions the member starts do not count. That finished children
+   hold slots concerns every parent; #7101 waits for some use of the coordinator. Set aside: a limit of the project's own.
+3. **A working session started with no first task gets no block** (decision 6). Set aside: adding the block to the first message that arrives. The Agent would have to decide which input counts as first (the
+   Console, the terminal, another session, a chat), and forks, slash commands and uncertain deliveries would each need a rule.
+
+## Open question
+
+**Long conversations.** The block can be lost when a conversation is compacted, which matters most for the coordinator. It is measured before
+the coordinator is built, and how to present the instructions again is decided then.
 
 ## Order of work
 
 1. The object with its instructions and repositories, a list of projects in the Console with an entry to edit one and start sessions from it, delivery of the block, attachments included, and memory across the listed repositories. It is useful
    without a coordinator.
-2. The measurement of open question 4, then the coordinator, the project's view and pausing.
+2. The measurement of the open question, then the coordinator, the project's view and pausing.
 3. Then, from use: a memory scope of the project's own (for what belongs to no single repository), schedules, export.
 
 ## Alternatives set aside
@@ -142,7 +144,7 @@ instructions directly, and can claim the coordinator as its parent to appear in 
 - **Relying on Claude Code Projects.** Its cloud threads work on GitHub repositories and do not apply a repository's hooks or permission rules. Its local threads do apply those of the
   machine, but both kinds run Claude only, and projects are not available in the terminal CLI that Agent Fleet runs.
 - **Relying on Codex projects.** They run Codex only, and pull request and worktree actions apply to the primary repository of the project.
-- **Binding the Fleet Operator to a project.** It is a chat thread with a tool set of its own and no Agent Fleet memory, and its future is open (#7088).
+- **Binding the Fleet Operator to a project.** It is a chat thread with a tool set of its own and no Agent Fleet memory, and 0159 retires it.
 - **A repository that holds the shared context.** It works today, but each session has to be told to read it.
 
 ## Consequences
@@ -150,4 +152,4 @@ instructions directly, and can claim the coordinator as its parent to appear in 
 - There is a third grouping next to working sets and spaces. The guide has to say which is for what: a working set filters the view, a space
   is a place without a repository, a project is one piece of work across repositories.
 - Every session that receives the block spends its tokens.
-- The Fleet Operator and the coordinator overlap until #7088 is decided.
+- The Fleet Operator and the coordinator overlap until 0159 retires the operator.
