@@ -1518,9 +1518,46 @@ func GitBranchSHA(dir, branch string) string {
 	return out
 }
 
-// GitCreateBranch creates a local branch at sha (restore path). Reports success.
+// runOwnRepo runs git on dir's own repository and reports success: a missing or broken .git
+// must not send it up into an enclosing one. Use it for the call that reads or writes,
+// because a separate check beforehand leaves a gap. A discovery ceiling, not --git-dir: an
+// explicit git dir also skips git's safe.directory ownership check.
+func runOwnRepo(dir string, args ...string) bool {
+	// git looks for the ceiling above its physical cwd, which for a link is the target's,
+	// and ignores a relative one. Links first: Abs would cancel a ".." against a link's name.
+	real, err := filepath.EvalSymlinks(dir)
+	if err == nil {
+		real, err = filepath.Abs(real)
+	}
+	if err != nil {
+		return false
+	}
+	ceiling := filepath.Dir(real)
+	// The ceiling variable is a list with no escape for its separator, so such a parent cannot
+	// be written and nothing is run. Do not name it some other way: a descriptor, a temporary
+	// link and /proc/self/cwd each leave a case where git drops the ceiling or a hook, which
+	// inherits it, breaks.
+	if strings.ContainsRune(ceiling, filepath.ListSeparator) {
+		return false
+	}
+	cmd := Cmd(real, args...)
+	// Either of these would name a repository in place of the one found from dir.
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_COMMON_DIR=")
+	})
+	cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+ceiling)
+	return cmd.Run() == nil
+}
+
+// GitOwnBranchExists is GitBranchExists asked of dir's own repository only.
+func GitOwnBranchExists(dir, branch string) bool {
+	return runOwnRepo(dir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+}
+
+// GitCreateBranch creates a local branch at sha in dir's own repository (restore path).
+// Reports success.
 func GitCreateBranch(dir, branch, sha string) bool {
-	return Cmd(dir, "branch", branch, sha).Run() == nil
+	return runOwnRepo(dir, "branch", branch, sha)
 }
 
 // MergedLocalBranches returns dir's local branches already contained in HEAD (safe to

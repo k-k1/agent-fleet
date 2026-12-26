@@ -1035,9 +1035,6 @@ func restoreCleanupArchive(id string) (map[string]any, error) {
 	var missed []cleanupMissedBranch
 	for _, b := range m.Branches {
 		dir, ok := gitx.ResolveRepoDir(b.Repo)
-		// Pinned to the folder's own .git (a directory, or a linked worktree's file): when
-		// that is missing or broken, git would walk up and act on an enclosing repository.
-		ok = ok && gitx.OK(dir, "--git-dir=.git", "rev-parse", "--git-dir")
 		if ok && b.SHA != "" {
 			if restoreBeforeBranch != nil {
 				restoreBeforeBranch(dir, b.Name)
@@ -1049,7 +1046,7 @@ func restoreCleanupArchive(id string) (map[string]any, error) {
 		}
 		// Asked after the attempt, not before: a branch that is there, including one a
 		// concurrent restore has just created, is not missed.
-		if ok && gitx.GitBranchExists(dir, b.Name) {
+		if ok && gitx.GitOwnBranchExists(dir, b.Name) {
 			continue
 		}
 		missed = append(missed, cleanupMissedBranch{Repo: b.Repo, Name: b.Name})
