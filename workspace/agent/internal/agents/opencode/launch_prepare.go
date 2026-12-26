@@ -108,10 +108,8 @@ const accountMargin = 2 * time.Second
 // accountFresh reports whether the account view is known and outlives accountMargin. It starts no
 // refresh.
 func accountFresh() bool {
-	oauthMu.Lock()
-	defer oauthMu.Unlock()
-	age, ok := accountAgeLocked()
-	return ok && oauthCache.known && age < oauthStatusTTL-accountMargin
+	st, _ := currentAccount(oauthStatusTTL - accountMargin)
+	return st.known
 }
 
 // waitAccountRead returns once the account view is fresh. A serve that has just started answers

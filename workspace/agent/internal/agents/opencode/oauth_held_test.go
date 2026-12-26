@@ -41,7 +41,7 @@ func heldFixture(t *testing.T, key string) (d *fakeDaemon, refreshes *int) {
 		return keys, UsageZen, read(), nil
 	}
 	refreshOAuthAsync = func() { *refreshes++ }
-	stream := accountStreamUp()
+	stream := accountStreamUp(0)
 	t.Cleanup(func() { accountStreamDown(stream) })
 	return d, refreshes
 }
@@ -191,10 +191,12 @@ func TestAServeStartedOnAnExpiredReadingReadsTheAccountFirst(t *testing.T) {
 		conns  string // what the new daemon reports; "" for an account it never tells
 		spawns int
 		opened bool // the published pin opens the opencode provider
+		slow   bool // each process needs more than half of the start's time
 	}{
-		"unchanged":               {"[]", 2, true},
-		"signed in while stopped": {signedIn, 1, false},
-		"the request hangs":       {"", 1, false},
+		"unchanged":               {"[]", 2, true, false},
+		"signed in while stopped": {signedIn, 1, false, false},
+		"the request hangs":       {"", 1, false, false},
+		"no time for a second":    {"[]", 1, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			heldFixture(t, "oc-key")
@@ -212,13 +214,19 @@ func TestAServeStartedOnAnExpiredReadingReadsTheAccountFirst(t *testing.T) {
 			if tc.conns == "" {
 				startAccountWait = 300 * time.Millisecond
 			}
+			boot := ""
+			if tc.slow {
+				oldTimeout := serveStartTimeout
+				t.Cleanup(func() { serveStartTimeout = oldTimeout })
+				serveStartTimeout, boot = 3*time.Second, "sleep 1.6\n"
+			}
 			oauthStatus()
 			ageAccountView()
 
 			dir := t.TempDir()
 			pins, running := filepath.Join(dir, "pins"), filepath.Join(dir, "running")
 			bin := t.TempDir()
-			script := "#!/bin/sh\necho \"$" + routeConfigKey + "\" >> " + pins + "\n: > " + running + "\nexec sleep 30\n"
+			script := "#!/bin/sh\necho \"$" + routeConfigKey + "\" >> " + pins + "\n" + boot + ": > " + running + "\nexec sleep 30\n"
 			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -274,8 +282,9 @@ func TestAServeStartedOnAnExpiredReadingReadsTheAccountFirst(t *testing.T) {
 			if got := strings.Contains(lines[len(lines)-1], `"opencode"`); got != tc.opened {
 				t.Errorf("the published pin opens opencode = %v, want %v: %s", got, tc.opened, lines[len(lines)-1])
 			}
-			if s.credGen != credentialGen() {
-				t.Error("the published daemon is stale at once")
+			// With no time for the replacement it is left to the next Ensure.
+			if stale := s.credGen != credentialGen(); stale != tc.slow {
+				t.Errorf("the published daemon is stale = %v, want %v", stale, tc.slow)
 			}
 			// A start event is stamped with its spawn, so an account line written before it would read
 			// as a clock that went back.
@@ -442,4 +451,172 @@ func TestABrokenEventStreamEndsTheHeldReadingForLiveInput(t *testing.T) {
 		t.Error("an expired reading answers while no stream is connected")
 	}
 	reconcileInflight.Wait()
+}
+
+// blockedAccount serves the account reads of the test one by one: each read reports on asked and is
+// answered with what the test sends to the channel it got.
+func blockedAccount(t *testing.T) (asked chan chan string) {
+	t.Helper()
+	asked = make(chan chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := make(chan string, 1)
+		asked <- answer
+		select {
+		case conns := <-answer:
+			_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":` + conns + `}}`))
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	oauthProbe = func() (string, bool) { return srv.URL, true } // newFakeDaemon restores it
+	return asked
+}
+
+// Two reads can be in flight at once. The one that began later decides, whichever lands last, and
+// what the read of a new event stream found counts for a launch as well.
+func TestTheAccountReadingThatBeganLastDecides(t *testing.T) {
+	const out, in = `[]`, `[{"type":"credential","id":"cred_1"}]`
+	heldFixture(t, "")
+	oauthStatus() // signed out
+	asked := blockedAccount(t)
+
+	a := accountStreamUp(0)
+	coverAccount(a)
+	first := <-asked
+	accountStreamDown(a)
+	b := accountStreamUp(0)
+	defer accountStreamDown(b)
+	expireOAuthStatus()
+	done := make(chan struct{})
+	go func() { defer close(done); oauthStatus() }()
+	second := <-asked
+	second <- in
+	<-done
+	first <- out
+	reconcileInflight.Wait()
+	if st := oauthHeld(); !st.connected {
+		t.Errorf("an overtaken read took the held account back: %+v", st)
+	}
+	if st := oauthCached(); !st.connected {
+		t.Errorf("an overtaken read took the current account back: %+v", st)
+	}
+
+	// The later one also counts when the earlier one, landing first, showed another account.
+	expireOAuthStatus()
+	c := accountStreamUp(0)
+	defer accountStreamDown(c)
+	done = make(chan struct{})
+	go func() { defer close(done); oauthStatus() }()
+	first = <-asked
+	coverAccount(c)
+	second = <-asked
+	first <- out
+	<-done
+	second <- in
+	reconcileInflight.Wait()
+	if held, cur := oauthHeld(), oauthCached(); !held.connected || !cur.connected {
+		t.Errorf("the later read was dropped: held %+v, current %+v", held, cur)
+	}
+	if st := oauthStatus(); !st.connected {
+		t.Errorf("the card still shows the earlier read: %+v", st)
+	}
+}
+
+// A superseded monitor whose connect is answered late must not take the place of the stream of the
+// daemon now up: that one is recorded once, when it connects.
+func TestAStreamOfAnOlderServeIsNotRecorded(t *testing.T) {
+	heldFixture(t, "")
+	n := accountStreamUp(2)
+	oauthStatus()
+	ageAccountView()
+	if late := accountStreamUp(1); late != 0 {
+		t.Errorf("the late stream was recorded as %d", late)
+		accountStreamDown(late)
+	}
+	if !oauthHeldLive().known {
+		t.Error("the late stream of an older serve ended the held reading")
+	}
+	accountStreamDown(n)
+}
+
+// A daemon that is starting may never be published. What it reported is no evidence about the life
+// of the last published one, also when the answer lands after the start was given up.
+func TestAReadingOfAnUnpublishedServeIsNoLedgerEvidence(t *testing.T) {
+	for name, step := range map[string]struct{ before, during func() }{
+		"begun while it started": {func() { serveStarting.Store(true); serveSpawns.Add(1) }, func() { serveStarting.Store(false) }},
+		"spawned meanwhile":      {func() {}, func() { serveSpawns.Add(1) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			heldFixture(t, "")
+			t.Cleanup(func() { serveStarting.Store(false) })
+			asked := blockedAccount(t)
+			step.before()
+			done := make(chan struct{})
+			go func() { defer close(done); oauthStatus() }()
+			answer := <-asked
+			step.during()
+			answer <- `[{"type":"credential","id":"cred_1"}]`
+			<-done
+			if !oauthCached().connected {
+				t.Error("the reading does not count for a launch")
+			}
+			if n := accountEvents(); n != 0 {
+				t.Errorf("%d account events were recorded", n)
+			}
+		})
+	}
+}
+
+// Asking for a new reading without a change (a daemon was just published) ends what a launch may
+// count at once, however young the reading is, and leaves the running sessions their view.
+func TestAnExpiredReadingIsNoLaunchEvidence(t *testing.T) {
+	heldFixture(t, "")
+	oauthStatus()
+	if !oauthCached().known {
+		t.Fatal("a reading that just landed is not current")
+	}
+	expireOAuthStatus()
+	if st := oauthCached(); st.known {
+		t.Errorf("a launch still counts the expired reading: %+v", st)
+	}
+	if !oauthHeldLive().known {
+		t.Error("the expired reading no longer answers for a live session")
+	}
+}
+
+// The second process of a start gets what is left of the start's time, not a new allowance: a
+// caller gives up after about one serveStartTimeout, and nothing may be published after that.
+func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
+	heldFixture(t, "oc-key")
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Opencode = map[string]string{opencodeKeyEnv: "oc-key"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	useMajor(t, 2)
+	t.Setenv(standaloneEnv, "")
+	t.Setenv("AF_OPENCODE_SERVE_DISABLE", "")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(serveAddrEnv, "http://127.0.0.1:"+freePortForTest(t)) // never answers
+	oauthStatus()
+
+	s := &Supervisor{firstReading: func() {}}
+	t.Cleanup(s.Shutdown)
+	spawns := serveSpawns.Load()
+	begun := time.Now()
+	deadline := begun.Add(500 * time.Millisecond) // set by the first process
+	if _, _, err := s.ensureOnce(false, &deadline); err == nil {
+		t.Error("a daemon that never answered was published")
+	}
+	if serveSpawns.Load() != spawns+1 {
+		t.Fatal("no process was started")
+	}
+	if d := time.Since(begun); d > serveStartTimeout/2 {
+		t.Errorf("the second process was given %v", d)
+	}
 }

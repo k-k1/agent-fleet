@@ -245,10 +245,7 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 			// is still made current, so the policy view does not start real readings meanwhile; one
 			// that starts anyway (the test was paused past oauthStatusTTL) is waited out at cleanup,
 			// before the fake daemon's hooks are put back under it.
-			oauthMu.Lock()
-			oauthAt = time.Now()
-			oauthEpoch = startReading().epoch
-			oauthMu.Unlock()
+			seedAccount(oauthState{known: true}, time.Now())
 			t.Cleanup(invalidateOAuthStatus)
 			t.Cleanup(func() {
 				// The flag is set before the worker starts and cleared when it ends, so it covers a

@@ -305,6 +305,10 @@ var genSnap atomic.Int64
 // serveStarting is true from the spawn of a daemon until it is published or given up.
 var serveStarting atomic.Bool
 
+// serveSpawns counts the daemons spawned. A reading over which it did not move, begun while none was
+// starting, came from no unpublished daemon.
+var serveSpawns atomic.Int64
+
 // Generation returns the current runtime generation (§7).
 func (s *Supervisor) Generation() int {
 	s.mu.Lock()
@@ -335,14 +339,17 @@ func (s *Supervisor) Ensure() (string, int, error) { return s.ensure(false) }
 // unconnected makes logging in impossible forever (chicken and egg). Every other entry
 // point must pass false.
 func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
-	addr, gen, err := s.ensureOnce(allowUnauthed)
+	var deadline time.Time
+	addr, gen, err := s.ensureOnce(allowUnauthed, &deadline)
 	if errors.Is(err, errServeAccountRead) {
-		addr, gen, err = s.ensureOnce(allowUnauthed) // on the reading the first start took
+		addr, gen, err = s.ensureOnce(allowUnauthed, &deadline) // on the reading the first start took
 	}
 	return addr, gen, err
 }
 
-func (s *Supervisor) ensureOnce(allowUnauthed bool) (string, int, error) {
+// ensureOnce is one attempt of ensure. startBy is the start's deadline, set by the first attempt that
+// spawns a process and shared by the next: a caller's own budget allows for one serveStartTimeout.
+func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string, int, error) {
 	if s.Disabled() {
 		return "", 0, errors.New("opencode serve is disabled (AF_OPENCODE_SERVE_DISABLE=1)")
 	}
@@ -472,6 +479,7 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool) (string, int, error) {
 	cmd.Dir = paths.HomeDir()
 	spawn := stampNow()
 	serveStarting.Store(true)
+	serveSpawns.Add(1)
 	defer serveStarting.Store(false)
 	tail, err := agents.StartWithStderrTail(cmd)
 	if err != nil {
@@ -479,7 +487,10 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool) (string, int, error) {
 	}
 	defer tail.Settle() // after any failure snapshot; see StderrTail.Release
 	began := time.Now()
-	deadline := began.Add(serveStartTimeout)
+	if startBy.IsZero() {
+		*startBy = began.Add(serveStartTimeout)
+	}
+	deadline := *startBy
 	for time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
 		if healthy(addr) {
@@ -492,15 +503,20 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool) (string, int, error) {
 			// daemon came up leaves the pin and the generation of a custom-only start as they were
 			// (same custom provider list), so the generation comparison cannot detect it. A usage
 			// change can mark a pending restart but does not stop the daemon.
-			if needsAccount {
-				readStartAccount(deadline)
-			}
+			//
+			// A replacement on the account just read must fit in the same deadline. When it may not,
+			// this daemon is published on its cautious pin, and the next Ensure replaces it.
+			took := time.Since(began)
+			replace := needsAccount && readStartAccount(addr, deadline) && time.Until(deadline) > 2*took
 			cur := readServeView()
+			if needsAccount && !replace {
+				cur.acct = view.acct // the pin assumed the least, whatever was read
+			}
 			if credGen != credentialGenFrom(cur) || !gated(cur) {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
 				tail.Release()
-				if needsAccount {
+				if replace {
 					return "", 0, errServeAccountRead
 				}
 				return "", 0, ErrServePolicyMoved
@@ -1079,9 +1095,10 @@ func (s *Supervisor) streamEvents(addr string, gen int) error {
 	}
 	// A reading taken from here on is covered by this stream, one from before is not: a credential
 	// event may be among the missed ones (oauthHeldLive).
-	stream := accountStreamUp()
-	defer accountStreamDown(stream)
-	coverAccount(stream)
+	if stream := accountStreamUp(gen); stream != 0 {
+		defer accountStreamDown(stream)
+		coverAccount(stream)
+	}
 	return readServeEvents(res.Body, func() bool { return s.Generation() == gen })
 }
 

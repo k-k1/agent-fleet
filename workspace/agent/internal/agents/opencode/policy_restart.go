@@ -105,28 +105,31 @@ func startNeedsAccount(v policyView) bool {
 // for tests.
 var startAccountWait = 5 * time.Second
 
-// readStartAccount has the daemon that just started, not published yet, read the account. It gives
-// up at the earlier of startAccountWait and deadline, also under a request that hangs; the account
-// then stays unknown and the daemon keeps the pin that assumes the least.
-func readStartAccount(deadline time.Time) {
+// readStartAccount has the daemon at addr, started but not published yet, read the account, which
+// becomes the held one. It ends at the earlier of startAccountWait and deadline, cancelling the
+// request; false then, and nothing that answers later counts. A daemon that has just started
+// answers data:null until its integrations are registered.
+func readStartAccount(addr string, deadline time.Time) bool {
 	if d := time.Now().Add(startAccountWait); d.Before(deadline) {
 		deadline = d
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer cancel()
-		_ = waitAccountRead(ctx)
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
+	defer cancel()
+	for {
+		begun := startReading()
+		if st, ok := fetchAccount(ctx, addr); ok && ctx.Err() == nil {
+			return holdAccount(st, begun)
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(accountPoll):
+		}
 	}
 }
 
 // errServeAccountRead: the serve that was starting reported an account its pin was not built on, so
-// it was stopped before anything used it; the next start is pinned on that reading.
+// it was stopped before it was published; the next start is pinned on that reading.
 var errServeAccountRead = fmt.Errorf("%w (the opencode.ai account was read)", ErrServePolicyMoved)
 
 // policyAdmitLocked is Ensure's check under a restriction: nil when nothing is restricted, or the

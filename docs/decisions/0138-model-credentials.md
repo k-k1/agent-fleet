@@ -312,7 +312,8 @@ not see muse or cursor at all.
     counts for live input until one is taken on the new stream; the generation keeps it. A provider pin is only ever
     built on a current reading: a serve started without one (after an idle stop) is pinned as if the account might be
     signed in, reads it before it is published (for at most 5 s), and is replaced then, not under the first turn, when the
-    reading opens a provider.
+    reading opens a provider. Both processes share one start deadline; with too little of it left, the first is published
+    as it is and the next use replaces it.
     Measured on 2.6.7: a read made when the event arrives already returns the new state.
   - The launch RECORD (`agents.DefaultLaunchResolver`, used where the launch is recorded) asks the running
     `opencode serve` (itself never starting one) about the directory the session runs in (a session the shared serve runs, never a Terminal, which runs its own opencode in a pane the serve says nothing
