@@ -47,12 +47,13 @@ func wantCost(t *testing.T, m session.Meta, turns []transcript.Turn, want float6
 }
 
 // A subagent's answer that turns up after a later turn of the conversation is inserted ahead of it
-// by time. While the subagent runs that later turn is not recorded, so nothing moves (#6413).
+// by time. While the subagent runs that later turn is not recorded, so nothing moves (#6413). The
+// answer ahead of the subagent's prompt is closed by that prompt, and is.
 func TestFoldWaitsForARunningSubagent(t *testing.T) {
 	UseTempUsageDir(t)
 	m := openMeta("oc10")
 	a, c, late := openCall("msg_a", 1, false, 1), openCall("msg_c", 4, false, 9), openCall("msg_s", 8, true, 8)
-	wantCost(t, m, []transcript.Turn{openUser, a, stillRunning(openTask), c, openUser}, 0)
+	wantCost(t, m, []transcript.Turn{openUser, a, stillRunning(openTask), c, openUser}, 1)
 	wantCost(t, m, []transcript.Turn{openUser, a, openTask, late, c, openUser}, 13)
 }
 
@@ -73,4 +74,35 @@ func TestFoldSettleTakesWhatIsBehindARunningSubagent(t *testing.T) {
 	if n := foldOnce(t, m, turns, true); n != 2 {
 		t.Fatalf("settle = %d rows, want 2", n)
 	}
+}
+
+// The caller's own answer, still growing, is held with the subagent's prompt behind it.
+func TestFoldHoldsARunningCallerAheadOfAnOpenPrompt(t *testing.T) {
+	UseTempUsageDir(t)
+	m := openMeta("oc13")
+	a, grown := openCall("msg_a", 1, false, 1), openCall("msg_a", 3, false, 1)
+	wantCost(t, m, []transcript.Turn{openUser, stillRunning(a), stillRunning(openTask)}, 0)
+	wantCost(t, m, []transcript.Turn{openUser, grown, stillRunning(openTask)}, 3)
+	wantCost(t, m, []transcript.Turn{openUser, grown, openTask, openCall("msg_s", 8, true, 5), openUser}, 11)
+}
+
+// A cost with nothing to display, alone ahead of an open prompt, is closed by it too, once.
+func TestFoldRecordsACostOnlyRowAheadOfAnOpenPrompt(t *testing.T) {
+	UseTempUsageDir(t)
+	m := openMeta("oc14")
+	x := openCall("msg_x", 2, false, 1)
+	x.CostOnly = true
+	wantCost(t, m, []transcript.Turn{openUser, x, stillRunning(openTask)}, 2)
+	wantCost(t, m, []transcript.Turn{openUser, x, openTask, openCall("msg_s", 8, true, 5), openUser}, 10)
+}
+
+// The conversation's later answer that ended is closed by the running subagent's answer behind it,
+// which is not recorded itself.
+func TestFoldRecordsAnEndedAnswerAheadOfAnOpenOne(t *testing.T) {
+	UseTempUsageDir(t)
+	m := openMeta("oc15")
+	a, c := openCall("msg_a", 1, false, 1), openCall("msg_c", 4, false, 5)
+	s, grown := openCall("msg_s", 8, true, 9), openCall("msg_s", 16, true, 9)
+	wantCost(t, m, []transcript.Turn{openUser, a, openTask, c, stillRunning(s)}, 5)
+	wantCost(t, m, []transcript.Turn{openUser, a, openTask, c, grown, openUser}, 21)
 }

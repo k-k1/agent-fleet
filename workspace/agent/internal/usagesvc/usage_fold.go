@@ -1089,8 +1089,11 @@ func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Tu
 	// behind it). What that subagent adds later sorts at or after it, so
 	// the rows ahead of it keep their numbers; a row recorded past it would be moved along and
 	// appended again, and the late turn skipped. A settle takes everything.
+	// The open turn itself stays in: it is what closes the row ahead of it, as a prompt or as the
+	// other side's turn, and nothing can come between the two any more. An answer is not recorded
+	// by that, because the group it is in is never closed.
 	if open := slices.IndexFunc(turns, func(t transcript.Turn) bool { return t.Open }); open >= 0 && !includeTrailing {
-		rows = foldCoveredTurnRows(turns[:open], false, covered)
+		rows = foldCoveredTurnRows(turns[:open+1], false, covered)
 	}
 	if legacy := mark.PiLegacy; legacy != nil && legacy.Pending {
 		rows = slices.DeleteFunc(rows, func(r usageTurnRow) bool {

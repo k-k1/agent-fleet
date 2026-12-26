@@ -42,6 +42,8 @@ type v2Daemon struct {
 	inbox    map[string]string
 	active   []string
 	activeSt int // status of /api/session/active (0 = 200)
+	// onActive runs once, ahead of the next answer about what runs, holding mu.
+	onActive func()
 	pages    int // message requests served
 }
 
@@ -74,6 +76,10 @@ func (d *v2Daemon) serve(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
 	case p == "/api/session/active":
+		if f := d.onActive; f != nil {
+			d.onActive = nil
+			f()
+		}
 		if d.activeSt != 0 {
 			http.Error(w, "down", d.activeSt)
 			return
@@ -436,7 +442,7 @@ func TestV2RunningSubagentsNewestTurnIsOpen(t *testing.T) {
 		{"running, answering", []string{prompt, answer}, []string{"ses_kid"}, "msg_c2"},
 		{"running, no answer yet", []string{prompt}, []string{"ses_kid"}, "msg_c1"},
 		{"finished", []string{prompt, answer}, nil, ""},
-		{"only the parent runs", []string{prompt, answer}, []string{"ses_a"}, ""},
+		{"only the parent runs", []string{prompt, answer}, []string{"ses_a"}, "msg_2"}, // it can add a step
 	} {
 		d.messages["ses_kid"], d.active = tc.msgs, tc.active
 		if got := strings.Join(open(), " "); got != tc.want {

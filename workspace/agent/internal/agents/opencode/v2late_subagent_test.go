@@ -108,3 +108,70 @@ func TestV2RunningParentAnswerIsOpenBehindASubagentTurn(t *testing.T) {
 		t.Errorf("no subagent turn behind it: open = %q, want none", got)
 	}
 }
+
+// Between two steps of the caller nothing is being written, and the next step joins the turn that
+// is already there. It is open until its execution ends, not only while a step lacks its end.
+func TestV2RunningParentAnswerIsOpenBetweenTwoSteps(t *testing.T) {
+	d, m := v2Slot(t, "")
+	steps := []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931000001}}`,
+		v2Answer("msg_2", 1791931000002, 1, "ses_kid"),
+	}
+	idle := `{"id":"msg_9","type":"idle","outcome":"succeeded","time":{"created":1791931000020}}`
+	d.addSession(t, "ses_kid", "ses_a", "1791931000003", "")
+	d.messages["ses_kid"] = []string{
+		`{"id":"msg_c1","type":"user","text":"child task","time":{"created":1791931000004}}`,
+		v2Answer("msg_c2", 1791931000005, 2, ""),
+	}
+	for _, tc := range []struct {
+		name   string
+		msgs   []string
+		active []string
+		want   string
+	}{
+		{"between two steps", steps, []string{"ses_a"}, "msg_2"},
+		{"ended, and still listed", append(steps[:2:2], idle), []string{"ses_a"}, ""},
+		{"left behind by a server that is gone", steps, nil, ""},
+	} {
+		d.messages["ses_a"], d.active = tc.msgs, tc.active
+		var open []string
+		for _, tn := range usageTurns(m) {
+			if tn.Open {
+				open = append(open, tn.AnchorID)
+			}
+		}
+		if got := strings.Join(open, " "); got != tc.want {
+			t.Errorf("%s: open = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The messages are read before the list of what runs. An execution that ends in between is not
+// listed, so what the first read lacked has to be read again: nothing marks that answer as open.
+func TestV2AnswerFinishedBeforeTheListIsReadWhole(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931000001}}`,
+		v2Answer("msg_2", 1791931000002, 1, "ses_kid"),
+	}
+	d.addSession(t, "ses_kid", "ses_a", "1791931000003", "")
+	d.messages["ses_kid"] = []string{`{"id":"msg_c1","type":"user","text":"child task","time":{"created":1791931000004}}`}
+	d.active = []string{"ses_a", "ses_kid"}
+	d.onActive = func() {
+		d.messages["ses_a"] = append(d.messages["ses_a"], v2Answer("msg_3", 1791931000010, 4, ""),
+			`{"id":"msg_9","type":"idle","outcome":"succeeded","time":{"created":1791931000020}}`)
+		d.active = []string{"ses_kid"}
+	}
+	var cost float64
+	for _, tn := range usageTurns(m) {
+		if !tn.Sidechain {
+			cost += tn.CostUSD
+		}
+	}
+	if d.onActive != nil {
+		t.Fatal("control: the list was never asked for")
+	}
+	if cost != 5 {
+		t.Fatalf("the finished answer reads $%v, want both steps' $5", cost)
+	}
+}

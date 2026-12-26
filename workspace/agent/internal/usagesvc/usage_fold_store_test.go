@@ -152,6 +152,23 @@ func TestFoldStoreReadWaitsForARunningSubagent(t *testing.T) {
 			recorded: 0, total: 20,
 		},
 		{
+			// The caller has ended and the subagent has not answered yet: its prompt closes the
+			// caller's answer.
+			name: "a prompt behind an answer that ended",
+			during: []row{
+				{"ses_1", "msg_1", "user", user(0, "go")},
+				{"ses_1", "msg_2", "assistant", done(1, 11, spawn)},
+				{"ses_kid", "msg_k1", "user", user(2, "child task")},
+				{"ses_1", "msg_3", "idle", idle(3)},
+			},
+			after: []row{
+				{"ses_kid", "msg_k2", "assistant", done(4, 7, text)},
+				{"ses_kid", "msg_k3", "idle", idle(5)},
+				{"ses_1", "msg_4", "user", user(6, "next")},
+			},
+			recorded: 11, total: 18,
+		},
+		{
 			// The type column still says the subagent ended.
 			name: "an end that cannot be decoded",
 			during: []row{
