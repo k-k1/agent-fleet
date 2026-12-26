@@ -20,7 +20,6 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/autorunfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
-	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -387,7 +386,7 @@ func memoRepoBlame(vals []autorunfile.Value, entryLine int, aerr *apiError,
 // neither resolve nor create a workspace.
 func (a memoAPI) repoSwitch(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !a.mgr.memoRepoSettings {
+		if !a.cp.RepoSettings() {
 			writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "repository settings are not turned on"})
 			return
 		}
@@ -416,21 +415,21 @@ type memoRepoLoaded struct {
 
 // loadRepoFile checks that the category is the member's and belongs to a repository, and reads
 // its settings file through the running workspace.
-func (a memoAPI) loadRepoFile(ctx context.Context, res *resolved, categoryID string) (memoRepoLoaded, *apiError) {
+func (a memoAPI) loadRepoFile(ctx context.Context, res *memoWorkspace, categoryID string) (memoRepoLoaded, *apiError) {
 	c, ok, err := a.store.GetCategory(ctx, categoryID)
 	if err != nil {
 		return memoRepoLoaded{}, internalErr(err)
 	}
-	if !ok || c.MembershipID != res.mv.MembershipID {
+	if !ok || c.MembershipID != res.MV.MembershipID {
 		return memoRepoLoaded{}, &apiError{http.StatusNotFound, "not_found", "category not found"}
 	}
 	if !memoHasRepository(c.Repo) {
 		return memoRepoLoaded{}, &apiError{http.StatusConflict, errCodeMemoQueueNoRepo, "this category belongs to no repository"}
 	}
-	if res.rt.State(ctx) != "running" {
+	if res.RT.State(ctx) != "running" {
 		return memoRepoLoaded{}, &apiError{http.StatusConflict, "workspace_not_running", "your workspace must be running to read the repository's settings"}
 	}
-	file, aerr := readAgentAutorunFile(ctx, a.mgr, res, c.Repo)
+	file, aerr := readAgentAutorunFile(ctx, a.cp, res, c.Repo)
 	if aerr != nil {
 		return memoRepoLoaded{}, aerr
 	}
@@ -458,7 +457,7 @@ func memoRepoEntry(content, category string) (e *autorunfile.Entry, errs, warns 
 // commit the settings file was read at, and stands in the entry as instruction. A file that
 // cannot be used is an error on the instruction_file line. errs is set when the entry cannot be
 // compared; aerr when the workspace could not be asked.
-func memoRepoReadEntry(ctx context.Context, m *manager, res *resolved, repo string, file agentAutorunFile, category string) (
+func memoRepoReadEntry(ctx context.Context, cp memoCP, res *memoWorkspace, repo string, file agentAutorunFile, category string) (
 	e *autorunfile.Entry, errs, warns []autorunfile.Issue, aerr *apiError) {
 	e, errs, warns = memoRepoEntry(file.Content, category)
 	if e == nil || len(errs) > 0 {
@@ -468,7 +467,7 @@ func memoRepoReadEntry(ctx context.Context, m *manager, res *resolved, repo stri
 	if !ok {
 		return e, errs, warns, nil
 	}
-	content, found, why, aerr := readAgentAutorunInstruction(ctx, m, res, repo, file.Commit, v.Str)
+	content, found, why, aerr := readAgentAutorunInstruction(ctx, cp, res, repo, file.Commit, v.Str)
 	if aerr != nil {
 		return nil, nil, nil, aerr
 	}
@@ -501,12 +500,12 @@ func memoRepoReadEntry(ctx context.Context, m *manager, res *resolved, repo stri
 
 // memoRepoEvaluate fills what the file says against the member's settings: the findings and the
 // difference. The caller has filled the file's own fields.
-func memoRepoEvaluate(ctx context.Context, m *manager, res *resolved, c store.MemoCategory, file agentAutorunFile,
+func memoRepoEvaluate(ctx context.Context, cp memoCP, res *memoWorkspace, c store.MemoCategory, file agentAutorunFile,
 	cur store.MemoQueue, hasQueue bool, out *memoRepoSettingsWire) *apiError {
 	if !file.Found {
 		return nil
 	}
-	e, errs, warns, aerr := memoRepoReadEntry(ctx, m, res, c.Repo, file, c.Name)
+	e, errs, warns, aerr := memoRepoReadEntry(ctx, cp, res, c.Repo, file, c.Name)
 	if aerr != nil {
 		return aerr
 	}
@@ -526,7 +525,7 @@ func memoRepoEvaluate(ctx context.Context, m *manager, res *resolved, c store.Me
 
 // repoSettings answers how the repository's settings file differs from the member's settings for
 // one category. It needs the workspace running: the file is read there, from origin.
-func (a memoAPI) repoSettings(w http.ResponseWriter, r *http.Request, res *resolved) {
+func (a memoAPI) repoSettings(w http.ResponseWriter, r *http.Request, res *memoWorkspace) {
 	ctx := r.Context()
 	// A read is ordered by when it began: one that began earlier never replaces it (memoRepoCheckFrom).
 	started := time.Now()
@@ -536,7 +535,7 @@ func (a memoAPI) repoSettings(w http.ResponseWriter, r *http.Request, res *resol
 		return
 	}
 	c, file := ld.c, ld.file
-	qs, err := a.store.ListMemoQueues(ctx, res.mv.MembershipID)
+	qs, err := a.store.ListMemoQueues(ctx, res.MV.MembershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -553,14 +552,14 @@ func (a memoAPI) repoSettings(w http.ResponseWriter, r *http.Request, res *resol
 		Remote: file.Remote, Branch: file.Branch, Commit: file.Commit, Found: file.Found, Queue: hasQueue,
 		ApprovedCommit: cur.RepoCommit, ApprovedAt: cur.RepoApprovedAt,
 		Errors: []autorunfile.Issue{}, Warnings: []autorunfile.Issue{}, Diffs: []memoRepoDiff{}}
-	if aerr := memoRepoEvaluate(ctx, a.mgr, res, c, file, cur, hasQueue, &out); aerr != nil {
+	if aerr := memoRepoEvaluate(ctx, a.cp, res, c, file, cur, hasQueue, &out); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	out.ApprovalTag = memoRepoApprovalTag(c, cur, hasQueue, out.Diffs)
 	if hasQueue {
 		// What the member was shown is the queue's latest read; a failed write only leaves an older one.
-		_ = memoRepoRecord(ctx, a.mgr, res.mv.MembershipID, memoRepoCheckFrom(c, cur, &out, started), c.ID)
+		_ = memoRepoRecord(ctx, a.cp, res.MV.MembershipID, memoRepoCheckFrom(c, cur, &out, started), c.ID)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -608,7 +607,7 @@ func memoRepoStale(msg string) *apiError {
 // same write as the Console's settings PUT, and records the file's commit on the member's queue.
 // The values come from the file as the workspace reads it now, never from the request: the
 // request only names keys, so a client cannot approve a value the file does not hold.
-func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolved) {
+func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *memoWorkspace) {
 	ctx := r.Context()
 	var in memoRepoApproveIn
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&in); err != nil {
@@ -631,7 +630,7 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		}
 		picked[k] = true
 	}
-	if on, err := a.mgr.store.GetTenantMemoQueues(ctx, res.mv.TenantID); err != nil || !on {
+	if on, err := a.cp.Store().GetTenantMemoQueues(ctx, res.MV.TenantID); err != nil || !on {
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
@@ -649,7 +648,7 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		writeAPIErr(w, memoRepoStale(changed))
 		return
 	}
-	e, errs, _, aerr := memoRepoReadEntry(ctx, a.mgr, res, ld.c.Repo, ld.file, ld.c.Name)
+	e, errs, _, aerr := memoRepoReadEntry(ctx, a.cp, res, ld.c.Repo, ld.file, ld.c.Name)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -659,7 +658,7 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		return
 	}
 	var out memoQueueDTO
-	models := memomodel.New(memoModelAsk(ctx, a.mgr, res.mv.MembershipID))
+	models := memomodel.New(memoModelAsk(ctx, a.cp, res.MV.MembershipID))
 	approve := func(tx store.MemoTxOps) error {
 		// Read again behind the tenant row's lock: the switch may have been turned off while the
 		// workspace read the file, and turning it off waits for this transaction.
@@ -722,7 +721,7 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		if len(part.Errors) > 0 {
 			return memoTxFail(badQueueSettings(part.Errors[0].Reason))
 		}
-		saved, err := memoPutQueueTx(tx, c, res.mv.MembershipID, part.Next, part.In, cur.TidyDestinations, models)
+		saved, err := memoPutQueueTx(tx, c, res.MV.MembershipID, part.Next, part.In, cur.TidyDestinations, models)
 		if err != nil {
 			return err
 		}
@@ -732,7 +731,7 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		out = memoQueueToDTO(saved, c)
 		return nil
 	}
-	err := models.Do(func() error { return a.store.MemoTxSwitch(ctx, res.mv.MembershipID, approve) })
+	err := models.Do(func() error { return a.store.MemoTxSwitch(ctx, res.MV.MembershipID, approve) })
 	if aerr := memoTxResult(err); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -882,7 +881,7 @@ func decodeAgentAutorunFile(body []byte) (agentAutorunFile, bool) {
 // readAgentAutorunFile asks the workspace Agent for the settings file. Every message is the Control
 // Plane's own: what the Agent says is never repeated, because a failed fetch's text carries
 // git's output, and only a well-formed code is named.
-func readAgentAutorunFile(ctx context.Context, m *manager, res *resolved, repo string) (agentAutorunFile, *apiError) {
+func readAgentAutorunFile(ctx context.Context, cp memoCP, res *memoWorkspace, repo string) (agentAutorunFile, *apiError) {
 	var out agentAutorunFile
 	unreadable := func(status int, msg string) (agentAutorunFile, *apiError) {
 		return agentAutorunFile{}, &apiError{status, errCodeMemoQueueRepoUnreadable, msg}
@@ -890,12 +889,12 @@ func readAgentAutorunFile(ctx context.Context, m *manager, res *resolved, repo s
 	cctx, cancel := context.WithTimeout(ctx, memoRepoFileWait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, http.MethodGet,
-		res.rt.Endpoint()+"/repos/"+url.PathEscape(repo)+"/autorun-file", nil)
+		res.RT.Endpoint()+"/repos/"+url.PathEscape(repo)+"/autorun-file", nil)
 	if err != nil {
 		return out, internalErr(err)
 	}
-	if res.rt.Token() != "" {
-		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentRelayClient.Do(req)
 	if err != nil {
@@ -953,7 +952,7 @@ const memoRepoInstructionWireMax = 6*memoQueueInstructionMax + 8<<10
 // settings file was read at. why is set when the file is there but cannot be an instruction; aerr
 // when the workspace could not answer. As for the settings file, the Agent's text is never
 // repeated.
-func readAgentAutorunInstruction(ctx context.Context, m *manager, res *resolved, repo, commit, p string) (
+func readAgentAutorunInstruction(ctx context.Context, cp memoCP, res *memoWorkspace, repo, commit, p string) (
 	content string, found bool, why string, aerr *apiError) {
 	unreadable := func(msg string) (string, bool, string, *apiError) {
 		return "", false, "", &apiError{http.StatusBadGateway, errCodeMemoQueueRepoUnreadable, msg}
@@ -962,12 +961,12 @@ func readAgentAutorunInstruction(ctx context.Context, m *manager, res *resolved,
 	defer cancel()
 	q := url.Values{"commit": {commit}, "path": {p}}
 	req, err := http.NewRequestWithContext(cctx, http.MethodGet,
-		res.rt.Endpoint()+"/repos/"+url.PathEscape(repo)+"/autorun-file/instruction?"+q.Encode(), nil)
+		res.RT.Endpoint()+"/repos/"+url.PathEscape(repo)+"/autorun-file/instruction?"+q.Encode(), nil)
 	if err != nil {
 		return "", false, "", internalErr(err)
 	}
-	if res.rt.Token() != "" {
-		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentRelayClient.Do(req)
 	if err != nil {
@@ -1079,8 +1078,8 @@ func memoRepoCheckFrom(c store.MemoCategory, cur store.MemoQueue, out *memoRepoS
 // read compared them (its basis is not theirs any more), so a read taken against old settings
 // never replaces one taken against the current ones. Between two reads of the same basis the one
 // that began later stays.
-func memoRepoRecord(ctx context.Context, m *manager, membershipID string, rc store.MemoRepoCheck, categoryID string) error {
-	return m.store.MemoTxSwitch(ctx, membershipID, func(tx store.MemoTxOps) error {
+func memoRepoRecord(ctx context.Context, cp memoCP, membershipID string, rc store.MemoRepoCheck, categoryID string) error {
+	return cp.Store().MemoTxSwitch(ctx, membershipID, func(tx store.MemoTxOps) error {
 		if on, err := tx.LockTenantSwitch(); err != nil || !on {
 			return err
 		}
@@ -1123,7 +1122,7 @@ const (
 
 // memoRepoRechecker reads the settings file again for every enabled queue on an interval.
 type memoRepoRechecker struct {
-	mgr   *manager
+	cp    memoCP
 	every time.Duration
 	now   func() time.Time
 	// reads, perHost and prepare are the bounds; zero takes the constants above.
@@ -1193,11 +1192,11 @@ func (rc *memoRepoRechecker) tick(ctx context.Context) {
 // start begins a pass for each member with an enabled queue, each on its own goroutine, and
 // does not wait for them. A member whose earlier pass is still running is left out.
 func (rc *memoRepoRechecker) start(ctx context.Context) {
-	if !rc.mgr.memoRepoSettings {
+	if !rc.cp.RepoSettings() {
 		return
 	}
 	rc.setup()
-	qs, err := rc.mgr.store.ListEnabledMemoQueues(ctx)
+	qs, err := rc.cp.Store().ListEnabledMemoQueues(ctx)
 	if err != nil {
 		log.Printf("memo repo recheck: list queues: %v", err)
 		return
@@ -1363,7 +1362,7 @@ func (rc *memoRepoRechecker) member(ctx context.Context, membershipID string) {
 	// included, and before each write: turned off meanwhile, nothing more is fetched and nothing
 	// is recorded. A failed answer skips that queue only, as each queue asks again.
 	on := func() bool {
-		v, err := rc.mgr.store.GetTenantMemoQueues(ctx, res.mv.TenantID)
+		v, err := rc.cp.Store().GetTenantMemoQueues(ctx, res.MV.TenantID)
 		return err == nil && v
 	}
 	// The queues go in their own order, as the serial loop took them, each under its host's slot:
@@ -1406,8 +1405,8 @@ type memoRepoDue struct {
 // is nothing to read. The queues are listed here, after start marked the member busy, and not
 // taken from start's list: that list can predate the record an earlier pass of this member
 // wrote just before it ended, and would make a queue read moments ago look due.
-func (rc *memoRepoRechecker) prepareMember(ctx context.Context, membershipID string) (*resolved, []memoRepoDue) {
-	qs, err := rc.mgr.store.ListMemoQueues(ctx, membershipID)
+func (rc *memoRepoRechecker) prepareMember(ctx context.Context, membershipID string) (*memoWorkspace, []memoRepoDue) {
+	qs, err := rc.cp.Store().ListMemoQueues(ctx, membershipID)
 	if err != nil {
 		log.Printf("memo repo recheck: %s: list queues: %v", membershipID, err)
 		return nil, nil
@@ -1420,7 +1419,7 @@ func (rc *memoRepoRechecker) prepareMember(ctx context.Context, membershipID str
 		if !q.Enabled {
 			continue
 		}
-		c, ok, err := rc.mgr.store.GetCategory(ctx, q.CategoryID)
+		c, ok, err := rc.cp.Store().GetCategory(ctx, q.CategoryID)
 		if err != nil {
 			complete = false
 		}
@@ -1445,39 +1444,34 @@ func (rc *memoRepoRechecker) prepareMember(ctx context.Context, membershipID str
 	// make a stopped one's keys and publish a runtime in the cache. A read needs the Agent's
 	// address and token only. Whether it runs is the runtime's answer below, not the row's state
 	// column, which a failed state write or an adopted container can leave at stopped.
-	ws, ok, err := rc.mgr.store.GetWorkspaceByMembership(ctx, membershipID)
+	ws, ok, err := rc.cp.Store().GetWorkspaceByMembership(ctx, membershipID)
 	if err != nil || !ok {
 		return nil, nil
 	}
-	identityID, ok, err := rc.mgr.store.IdentityIDForMembership(ctx, membershipID)
+	identityID, ok, err := rc.cp.Store().IdentityIDForMembership(ctx, membershipID)
 	if err != nil || !ok {
 		return nil, nil
 	}
-	ident, mv, aerr := rc.mgr.activeMembership(ctx, identityID, membershipID)
+	ident, mv, aerr := rc.cp.ActiveMembership(ctx, identityID, membershipID)
 	if aerr != nil {
 		return nil, nil
 	}
-	var rt runtime.Runtime
-	if c, ok := rc.mgr.cachedRTFor(membershipID); ok && c.ws.ID == ws.ID {
-		rt = c.rt
-	} else {
-		rt = rc.mgr.runtimeFor(ws, noSecretKeys)
-	}
+	rt := rc.cp.ReadRuntime(membershipID, ws)
 	if rt == nil || rt.Endpoint() == "" || rt.State(ctx) != "running" {
 		return nil, nil
 	}
-	return &resolved{rt: rt, ws: ws, ident: ident, mv: mv}, work
+	return &memoWorkspace{RT: rt, WS: ws, Ident: ident, MV: mv}, work
 }
 
 // readQueue reads the queue's repository's file into r unless it has it, and records it on the
 // queue, each step only while the switch is on.
-func (rc *memoRepoRechecker) readQueue(ctx context.Context, res *resolved, membershipID string, d memoRepoDue, r *memoRepoRead, on func() bool) {
+func (rc *memoRepoRechecker) readQueue(ctx context.Context, res *memoWorkspace, membershipID string, d memoRepoDue, r *memoRepoRead, on func() bool) {
 	if !on() {
 		return
 	}
 	if !r.read {
 		r.started = rc.now()
-		f, aerr := readAgentAutorunFile(ctx, rc.mgr, res, d.c.Repo)
+		f, aerr := readAgentAutorunFile(ctx, rc.cp, res, d.c.Repo)
 		if aerr != nil {
 			// The last read stays as it was: an unreachable remote says nothing about the file.
 			log.Printf("memo repo recheck: %s: %s", membershipID, aerr.code)
@@ -1491,11 +1485,11 @@ func (rc *memoRepoRechecker) readQueue(ctx context.Context, res *resolved, membe
 		}
 	}
 	out := memoRepoSettingsWire{Found: r.f.Found, Commit: r.f.Commit}
-	if aerr := memoRepoEvaluate(ctx, rc.mgr, res, d.c, r.f, d.q, true, &out); aerr != nil {
+	if aerr := memoRepoEvaluate(ctx, rc.cp, res, d.c, r.f, d.q, true, &out); aerr != nil {
 		log.Printf("memo repo recheck: %s: %s", membershipID, aerr.code)
 		return
 	}
-	if err := memoRepoRecord(ctx, rc.mgr, membershipID, memoRepoCheckFrom(d.c, d.q, &out, r.started), d.c.ID); err != nil {
+	if err := memoRepoRecord(ctx, rc.cp, membershipID, memoRepoCheckFrom(d.c, d.q, &out, r.started), d.c.ID); err != nil {
 		log.Printf("memo repo recheck: %s: record: %v", membershipID, err)
 	}
 }

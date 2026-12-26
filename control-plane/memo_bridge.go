@@ -66,11 +66,11 @@ func verifyMemoToken(signKey []byte, token string) (membershipID string, ok bool
 // the live store, never the token.
 func (a memoAPI) memoTokenMembership(r *http.Request) (store.MembershipView, *apiError) {
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	mid, ok := a.mgr.verifyBridge(r.Context(), memoSignKey(a.mgr.tokenSigningRoot()), tok, verifyMemoToken)
+	mid, ok := a.cp.VerifyBridge(r.Context(), memoSignKey(a.cp.SigningRoot()), tok, verifyMemoToken)
 	if !ok {
 		return store.MembershipView{}, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid memo token"}
 	}
-	mv, ok, err := a.mgr.store.GetMembershipByID(r.Context(), mid)
+	mv, ok, err := a.cp.Store().GetMembershipByID(r.Context(), mid)
 	if err != nil {
 		return store.MembershipView{}, internalErr(err)
 	}
@@ -97,14 +97,14 @@ func (a memoAPI) withMemoToken(h func(http.ResponseWriter, *http.Request, store.
 // withMemoTokenResolved is withMemoToken for flush, which additionally needs the
 // workspace runtime: it maps membership -> identity -> resolved runtime (the same path
 // the PAT MCP uses, resolveByMembership).
-func (a memoAPI) withMemoTokenResolved(h func(http.ResponseWriter, *http.Request, *resolved)) http.HandlerFunc {
+func (a memoAPI) withMemoTokenResolved(h func(http.ResponseWriter, *http.Request, *memoWorkspace)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		mv, aerr := a.memoTokenMembership(r)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return
 		}
-		identityID, ok, err := a.mgr.store.IdentityIDForMembership(r.Context(), mv.MembershipID)
+		identityID, ok, err := a.cp.Store().IdentityIDForMembership(r.Context(), mv.MembershipID)
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
@@ -113,7 +113,7 @@ func (a memoAPI) withMemoTokenResolved(h func(http.ResponseWriter, *http.Request
 			writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "membership not active"})
 			return
 		}
-		res, aerr := a.mgr.resolveByMembership(r.Context(), identityID, mv.MembershipID)
+		res, aerr := a.cp.Resolve(r.Context(), identityID, mv.MembershipID)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return

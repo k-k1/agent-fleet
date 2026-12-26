@@ -215,14 +215,14 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 	var sends []store.MemoDelivery
 	var wakes []func(context.Context)
 	if sc.queue != nil {
-		sends = sc.queue.settle(ctx, now)
+		sends = sc.queue.Settle(ctx, now)
 		// The fires a queue makes by itself share the sends' part of the tick.
 		if room := memoQueueSendsPerTick - len(sends); room > 0 {
 			var fired []store.MemoDelivery
-			fired, wakes = sc.queue.dispatch(ctx, now, room)
+			fired, wakes = sc.queue.Dispatch(ctx, now, room)
 			sends = append(sends, fired...)
 		} else {
-			_, wakes = sc.queue.dispatch(ctx, now, 0)
+			_, wakes = sc.queue.Dispatch(ctx, now, 0)
 		}
 	}
 	if _, _, err := schedlimit.ReleaseHeld(ctx, sc.store, now, scheduleRetryWindow, sc.pendingLimitResumeID); err != nil {
@@ -264,7 +264,7 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 		sem <- struct{}{}
 		go func(d store.MemoDelivery) {
 			defer func() { <-sem; wg.Done() }()
-			sc.queue.send(ctx, d)
+			sc.queue.Send(ctx, d)
 		}(d)
 	}
 	for _, wake := range wakes {
@@ -892,15 +892,16 @@ func watchWakeFailureReason(status string) string {
 	}
 }
 
-// memoQueueTick is the queue work of a scheduler tick. settle runs first: it reconciles and
-// closes, and answers the claimed deliveries this tick should send. send runs each of them in
-// one of the tick's fire slots.
+// memoQueueTick is the queue work of a scheduler tick. Settle runs first: it reconciles and
+// closes, and answers the claimed deliveries this tick should send. Send runs each of them in
+// one of the tick's fire slots. Its methods are exported so that an implementation in another
+// package can satisfy it.
 type memoQueueTick interface {
-	settle(ctx context.Context, now time.Time) []store.MemoDelivery
-	// dispatch fires the queues that are open by themselves, at most room deliveries, and
+	Settle(ctx context.Context, now time.Time) []store.MemoDelivery
+	// Dispatch fires the queues that are open by themselves, at most room deliveries, and
 	// answers the claimed ones for the tick to send (memo_dispatch.go).
-	dispatch(ctx context.Context, now time.Time, room int) ([]store.MemoDelivery, []func(context.Context))
-	send(ctx context.Context, d store.MemoDelivery)
+	Dispatch(ctx context.Context, now time.Time, room int) ([]store.MemoDelivery, []func(context.Context))
+	Send(ctx context.Context, d store.MemoDelivery)
 }
 
 // withQueue arms the scheduler's queue work.

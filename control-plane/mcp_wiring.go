@@ -198,7 +198,7 @@ func (d cpDeps) MemoCreate(ctx context.Context, mv store.MembershipView, connect
 		Repo: repo, Category: category, Kind: kind, Body: body, RefPath: refPath, Reference: memoRefFromMCP(ref), After: after,
 		StartAfter: startAfter, AgentKind: derefStr(recipe.AgentKind), Model: derefStr(recipe.Model),
 		Effort: derefStr(recipe.Effort), Route: derefStr(recipe.Route), RunNext: runNext,
-	}, memoVia{face: memoFaceMCP, producer: connection, askModel: memoModelAsk(ctx, d.m, mv.MembershipID)})
+	}, memoVia{face: memoFaceMCP, producer: connection, askModel: memoModelAsk(ctx, newMemoCP(d.m), mv.MembershipID)})
 	if aerr != nil {
 		return nil, errors.New(aerr.message)
 	}
@@ -209,7 +209,7 @@ func (d cpDeps) MemoUpdate(ctx context.Context, membershipID, id string, repo, c
 	dto, aerr := memoUpdateFor(ctx, d.m.store, membershipID, id, memoPatch{
 		Repo: repo, Category: category, Body: body, RefPath: refPath, Position: position, Reference: memoRefFromMCP(ref), After: after,
 		StartAfter: startAfter, AgentKind: recipe.AgentKind, Model: recipe.Model, Effort: recipe.Effort, Route: recipe.Route,
-	}, memoVia{face: memoFaceMCP, askModel: memoModelAsk(ctx, d.m, membershipID)})
+	}, memoVia{face: memoFaceMCP, askModel: memoModelAsk(ctx, newMemoCP(d.m), membershipID)})
 	if aerr != nil {
 		return nil, errors.New(aerr.message)
 	}

@@ -194,7 +194,7 @@ func TestMemoRepoRecheck(t *testing.T) {
 	}
 	a.file("version: 1\ncategories:\n  rounds:\n    max_active: 3\n  off:\n    max_active: 3\n")
 	now := time.Now()
-	rc := &memoRepoRechecker{mgr: e.mgr, every: time.Hour, now: func() time.Time { return now }}
+	rc := &memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: func() time.Time { return now }}
 	rc.tick(context.Background())
 	if got := a.requested(); len(got) != 1 {
 		t.Fatalf("Agent calls %v", got)
@@ -244,7 +244,7 @@ func TestMemoRepoRecheckKeepsTheLaterRead(t *testing.T) {
 			a.file(differs)
 		}
 	}
-	(&memoRepoRechecker{mgr: e.mgr, every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
 	if got := a.requested(); len(got) != 2 {
 		t.Fatalf("Agent calls %v", got)
 	}
@@ -272,7 +272,7 @@ func TestMemoRepoRecheckDropsAReadOfOldSettings(t *testing.T) {
 		}
 		return time.Now()
 	}
-	(&memoRepoRechecker{mgr: e.mgr, every: time.Hour, now: now}).tick(context.Background())
+	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: now}).tick(context.Background())
 	if got := a.requested(); calls != 2 || len(got) != 2 {
 		t.Fatalf("now called %d times, Agent calls %v", calls, got)
 	}
@@ -296,7 +296,7 @@ func TestMemoRepoRecheckLeavesTheRuntimeCacheAlone(t *testing.T) {
 	e.mgr.mu.Unlock()
 	live := &stubRuntime{endpoint: a.url, token: "tok", state: "stopped"}
 	e.mgr.rtFactory = stubFactory{rt: live}
-	rc := &memoRepoRechecker{mgr: e.mgr, every: time.Hour, now: time.Now}
+	rc := &memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}
 
 	rc.tick(context.Background())
 	if got := a.requested(); len(got) != 0 {
@@ -321,14 +321,14 @@ func TestMemoRepoRecordWaitsForTheSwitch(t *testing.T) {
 	c, _, _ := e.st.GetCategory(context.Background(), id)
 	rc := memoRepoCheckFrom(c, q, &memoRepoSettingsWire{Found: true, Entry: true, Commit: testCommit}, time.Now())
 	e.memoQueuesOn(false)
-	if err := memoRepoRecord(context.Background(), e.mgr, e.members["a"], rc, id); err != nil {
+	if err := memoRepoRecord(context.Background(), newMemoCP(e.mgr), e.members["a"], rc, id); err != nil {
 		t.Fatal(err)
 	}
 	if q, _ := e.queueOf(id); q.RepoCheck.State != "" {
 		t.Fatalf("kept with the switch off: %+v", q.RepoCheck)
 	}
 	e.memoQueuesOn(true)
-	if err := memoRepoRecord(context.Background(), e.mgr, e.members["a"], rc, id); err != nil {
+	if err := memoRepoRecord(context.Background(), newMemoCP(e.mgr), e.members["a"], rc, id); err != nil {
 		t.Fatal(err)
 	}
 	if q, _ := e.queueOf(id); q.RepoCheck.State != memoRepoCheckSame {
@@ -361,7 +361,7 @@ func TestMemoRepoRecheckStopsWhenTheSwitchGoesOff(t *testing.T) {
 	}
 	a.file("version: 1\ncategories:\n  rounds:\n    max_active: 3\n")
 	a.onServe = func() { e.memoQueuesOn(false) }
-	(&memoRepoRechecker{mgr: e.mgr, every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
 	if got := a.requested(); len(got) != 1 {
 		t.Fatalf("Agent calls %v", got)
 	}
@@ -378,7 +378,7 @@ func TestMemoRepoRecheckCreatesNoWorkspace(t *testing.T) {
 	e.memoQueuesOn(true)
 	e.mgr.memoRepoSettings = true
 	putRounds(e)
-	(&memoRepoRechecker{mgr: e.mgr, every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
 	if _, ok, err := e.st.GetWorkspaceByMembership(context.Background(), e.members["a"]); err != nil || ok {
 		t.Fatalf("workspace created: %v %v", ok, err)
 	}
@@ -404,7 +404,7 @@ func TestMemoRepoRecheckLeavesStoppedWorkspaces(t *testing.T) {
 	e, a := repoEnv(t, "stopped")
 	putRounds(e)
 	a.file("version: 1\ncategories:\n  rounds:\n    max_active: 3\n")
-	(&memoRepoRechecker{mgr: e.mgr, every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
 	if got := a.requested(); len(got) != 0 {
 		t.Fatalf("Agent calls %v", got)
 	}
@@ -509,7 +509,7 @@ func (e *inboxEnv) stateHook(who string, hook func()) {
 // rechecker is a rechecker of e with the given bounds that already knows hosts, given as
 // "who/repo" and the remote a read would have named.
 func (e *inboxEnv) rechecker(reads, perHost, prepare int, hosts map[string]string) *memoRepoRechecker {
-	rc := &memoRepoRechecker{mgr: e.mgr, every: time.Hour, now: time.Now, reads: reads, perHost: perHost, prepare: prepare}
+	rc := &memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now, reads: reads, perHost: perHost, prepare: prepare}
 	rc.setup()
 	e.learn(rc, hosts)
 	return rc
@@ -774,7 +774,7 @@ func TestMemoRepoRecheckOneReadPerRepository(t *testing.T) {
 	rounds := putRounds(e)
 	other := e.memberQueue("a", "app", "other")
 	a.file(twoCategories)
-	(&memoRepoRechecker{mgr: e.mgr, every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
 	if got := a.requested(); len(got) != 1 {
 		t.Fatalf("Agent calls %v", got)
 	}

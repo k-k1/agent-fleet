@@ -328,7 +328,7 @@ func memoQueuePlace(repo string) (memoPlace, bool) {
 // oldest pending messages in one transaction, and answers 202 with the delivery. The send
 // happens on the scheduler's next tick: a cold wake does not fit in a request. enabled gates
 // the automatic fires of a later step, not this press. An instruction is required.
-func (a memoAPI) fire(w http.ResponseWriter, r *http.Request, res *resolved) {
+func (a memoAPI) fire(w http.ResponseWriter, r *http.Request, res *memoWorkspace) {
 	a.fireTarget(w, r, res, "")
 }
 
@@ -336,12 +336,12 @@ func (a memoAPI) fire(w http.ResponseWriter, r *http.Request, res *resolved) {
 // message: it claims that message alone (see memoReserveAndClaim). It is a route of its own, not
 // a body on fire, because a Control Plane that predates it must answer 404 and start nothing: a
 // replica that ignored the body would claim the oldest messages instead and answer 202.
-func (a memoAPI) fireOne(w http.ResponseWriter, r *http.Request, res *resolved) {
+func (a memoAPI) fireOne(w http.ResponseWriter, r *http.Request, res *memoWorkspace) {
 	a.fireTarget(w, r, res, r.PathValue("memoId"))
 }
 
-func (a memoAPI) fireTarget(w http.ResponseWriter, r *http.Request, res *resolved, only string) {
-	d, runLimit, aerr := memoFireNow(r.Context(), a.mgr, res, r.PathValue("categoryId"), only)
+func (a memoAPI) fireTarget(w http.ResponseWriter, r *http.Request, res *memoWorkspace, only string) {
+	d, runLimit, aerr := memoFireNow(r.Context(), a.cp, res, r.PathValue("categoryId"), only)
 	if aerr != nil {
 		if aerr.code == errCodeMemoQueueMemberLimit {
 			writeJSON(w, aerr.status, map[string]any{
@@ -360,8 +360,8 @@ func (a memoAPI) fireTarget(w http.ResponseWriter, r *http.Request, res *resolve
 // for (see memoReserveAndClaim). The running-session count of the quota is read
 // before the transaction (an Agent call does not belong under the membership lock), and the
 // deliveries not yet sent are added to it inside, where they cannot change.
-func memoFireNow(ctx context.Context, mgr *manager, res *resolved, categoryID, only string) (store.MemoDelivery, int, *apiError) {
-	on, err := mgr.store.GetTenantMemoQueues(ctx, res.mv.TenantID)
+func memoFireNow(ctx context.Context, cp memoCP, res *memoWorkspace, categoryID, only string) (store.MemoDelivery, int, *apiError) {
+	on, err := cp.Store().GetTenantMemoQueues(ctx, res.MV.TenantID)
 	if err != nil {
 		return store.MemoDelivery{}, 0, internalErr(err)
 	}
@@ -370,10 +370,10 @@ func memoFireNow(ctx context.Context, mgr *manager, res *resolved, categoryID, o
 		return store.MemoDelivery{}, 0, disabled
 	}
 	running, limit := -1, 0
-	if !mgr.nativeRuntime {
-		limit = mgr.sessionLimit(ctx, res)
-		if limit > 0 && res.rt.State(ctx) == "running" {
-			if n, err := mgr.countSessions(ctx, res.rt); err == nil {
+	if !cp.NativeRuntime() {
+		limit = cp.SessionLimit(ctx, res)
+		if limit > 0 && res.RT.State(ctx) == "running" {
+			if n, err := cp.CountSessions(ctx, res.RT); err == nil {
 				running = n
 			}
 		}
@@ -381,7 +381,7 @@ func memoFireNow(ctx context.Context, mgr *manager, res *resolved, categoryID, o
 	var out store.MemoDelivery
 	var refusal *apiError
 	var runLimit int
-	err = mgr.store.MemoTxSwitch(ctx, res.mv.MembershipID, func(tx store.MemoTxOps) error {
+	err = cp.Store().MemoTxSwitch(ctx, res.MV.MembershipID, func(tx store.MemoTxOps) error {
 		on, err := tx.LockTenantSwitch()
 		if err != nil {
 			return err
@@ -640,10 +640,10 @@ func (a memoAPI) endDelivery(w http.ResponseWriter, r *http.Request, _ store.Ide
 // --- The tick: send, reconcile, close ------------------------------------------------------
 
 // memoQueueRunner sends, reconciles and closes deliveries. It wakes and waits the way a
-// schedule's fire does, through the wakeFirer.
+// schedule's fire does, through the waker.
 type memoQueueRunner struct {
-	mgr *manager
-	f   *wakeFirer
+	cp    memoCP
+	waker memoWaker
 	// budget is a fire's own time budget: a claimed or sending delivery older than it is
 	// reconciled. It is above everything a live send waits for.
 	budget time.Duration
@@ -683,17 +683,17 @@ type memoQueueRunner struct {
 	retry *memoRetrySet
 }
 
-func newMemoQueueRunner(mgr *manager, f *wakeFirer) *memoQueueRunner {
-	ready := f.readyTimeout
+// newMemoQueueRunner takes how long the waker waits for an Agent, 5 minutes when it is not set.
+func newMemoQueueRunner(cp memoCP, waker memoWaker, ready time.Duration) *memoQueueRunner {
 	if ready <= 0 {
 		ready = 5 * time.Minute
 	}
-	return &memoQueueRunner{mgr: mgr, f: f, budget: ready + memoDeliverySendMargin, settleBudget: memoSettleBudget, retireReserve: memoRetireReserve, staleReadMax: memoSettleBudget}
+	return &memoQueueRunner{cp: cp, waker: waker, budget: ready + memoDeliverySendMargin, settleBudget: memoSettleBudget, retireReserve: memoRetireReserve, staleReadMax: memoSettleBudget}
 }
 
 // memoMemberView is what settle knows of one member's workspace in this tick.
 type memoMemberView struct {
-	res *resolved
+	res *memoWorkspace
 	// live is the Agent's session list, and liveOK whether it answered. mirrorOK is set
 	// instead when the workspace is stopped, and mirror then holds the DB mirror's rows. With
 	// neither, nothing is known of the sessions this tick: a workspace that runs but does not
@@ -728,14 +728,14 @@ type memoMemberView struct {
 	actIncarnation string
 }
 
-func (r *memoQueueRunner) settle(ctx context.Context, now time.Time) []store.MemoDelivery {
+func (r *memoQueueRunner) Settle(ctx context.Context, now time.Time) []store.MemoDelivery {
 	tick := ctx
 	// One budget for both passes: the read pass ends retireReserve early, the retire pass at the end.
 	rctx, rcancel := context.WithTimeout(tick, r.settleBudget)
 	defer rcancel()
 	ctx, cancel := context.WithTimeout(tick, r.settleBudget-min(r.retireReserve, r.settleBudget/3))
 	defer cancel()
-	ds, err := r.mgr.store.ListLiveMemoDeliveries(ctx)
+	ds, err := r.cp.Store().ListLiveMemoDeliveries(ctx)
 	if err != nil {
 		log.Printf("memo queue: list deliveries: %v", err)
 		return nil
@@ -825,24 +825,24 @@ func (r *memoQueueRunner) viewWait(ctx context.Context, views map[string]*memoMe
 		return v
 	}
 	views[membershipID] = nil
-	identityID, ok, err := r.mgr.store.IdentityIDForMembership(ctx, membershipID)
+	identityID, ok, err := r.cp.Store().IdentityIDForMembership(ctx, membershipID)
 	if err != nil || !ok {
 		return nil
 	}
-	resolve := r.mgr.resolveByMembership
+	resolve := r.cp.Resolve
 	if !wait {
-		resolve = r.mgr.resolveByMembershipNoWait
+		resolve = r.cp.ResolveNoWait
 	}
 	res, aerr := resolve(ctx, identityID, membershipID)
 	if aerr != nil {
 		return nil
 	}
 	v := &memoMemberView{res: res}
-	switch res.rt.State(ctx) {
+	switch res.RT.State(ctx) {
 	case "running":
 		// The read is numbered before it begins: of two reads of one delivery, by any Control
 		// Plane, the higher number is the later one. Without numbers nothing is kept.
-		gerr := r.mgr.store.MemoTx(ctx, membershipID, func(tx store.MemoTxOps) (err error) {
+		gerr := r.cp.Store().MemoTx(ctx, membershipID, func(tx store.MemoTxOps) (err error) {
 			v.gens, err = tx.ReserveDeliveryReads()
 			return err
 		})
@@ -853,7 +853,7 @@ func (r *memoQueueRunner) viewWait(ctx context.Context, views map[string]*memoMe
 		v.readAt = store.DeliveryTS(time.Now())
 		cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 		var env agentsession.Envelope
-		env, err = r.mgr.agentSessionsEnv(cctx, res.rt)
+		env, err = r.cp.AgentSessions(cctx, res.RT)
 		cancel()
 		v.readDone = time.Now()
 		v.live, v.liveOK, v.report = env.Sessions, err == nil, err == nil && env.ReportsQueue()
@@ -869,7 +869,7 @@ func (r *memoQueueRunner) viewWait(ctx context.Context, views map[string]*memoMe
 		}
 
 	case "stopped":
-		rows, err := r.mgr.store.ListSessions(ctx, res.ws.ID)
+		rows, err := r.cp.Store().ListSessions(ctx, res.WS.ID)
 		if err != nil {
 			break
 		}
@@ -912,12 +912,12 @@ func (r *memoQueueRunner) reconcileSending(ctx context.Context, v *memoMemberVie
 		// No record, an unreadable one, or a create cut off by a restart: the session may
 		// exist. Look for it by the delivery it carries, in a list read after the answer.
 		cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
-		list, err := r.mgr.agentSessions(cctx, v.res.rt)
+		env, err := r.cp.AgentSessions(cctx, v.res.RT)
 		cancel()
 		if err != nil {
 			return
 		}
-		for _, s := range list {
+		for _, s := range env.Sessions {
 			if s.QueueDelivery == d.ID && s.Name != "" {
 				name := s.Name
 				if len(s.QueueReplaces) > 0 {
@@ -933,17 +933,17 @@ func (r *memoQueueRunner) reconcileSending(ctx context.Context, v *memoMemberVie
 
 // abandon asks the Agent to settle the delivery's key. ok is false when there is no answer, or
 // one that does not name the key: a gateway's or proxy's own error proves nothing.
-func (r *memoQueueRunner) abandon(ctx context.Context, res *resolved, deliveryID string) (int, []byte, bool) {
+func (r *memoQueueRunner) abandon(ctx context.Context, res *memoWorkspace, deliveryID string) (int, []byte, bool) {
 	key := memoDeliveryKey(deliveryID)
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, http.MethodPost,
-		res.rt.Endpoint()+"/sessions-idempotency/"+url.PathEscape(key)+"/abandon", nil)
+		res.RT.Endpoint()+"/sessions-idempotency/"+url.PathEscape(key)+"/abandon", nil)
 	if err != nil {
 		return 0, nil, false
 	}
-	if res.rt.Token() != "" {
-		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentRelayClient.Do(req)
 	if err != nil {
@@ -1151,7 +1151,7 @@ func deliveryFirstTurn(rows []agentsession.Session, owner *agentsession.Session,
 func (r *memoQueueRunner) deliveryRootStillMissing(ctx context.Context, v *memoMemberView, d store.MemoDelivery) bool {
 	read, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
-	env, err := r.mgr.agentSessionsEnv(read, v.res.rt)
+	env, err := r.cp.AgentSessions(read, v.res.RT)
 	return err == nil && (!v.report || env.ReportsQueue()) && len(deliveryTree(env.Sessions, d.CurrentSession())) == 0
 }
 
@@ -1449,7 +1449,7 @@ func (r *memoQueueRunner) staleRead(v *memoMemberView) bool {
 func (r *memoQueueRunner) resetIdle(ctx context.Context, d store.MemoDelivery) {
 	wctx, cancel := memoProgressCtx(ctx)
 	defer cancel()
-	if _, err := r.mgr.store.MarkMemoDeliveryIdle(wctx, d.ID, 0); err != nil {
+	if _, err := r.cp.Store().MarkMemoDeliveryIdle(wctx, d.ID, 0); err != nil {
 		log.Printf("memo queue: delivery %s: idle mark: %v", d.ID, err)
 	}
 }
@@ -1524,7 +1524,7 @@ func (r *memoQueueRunner) closeIfDoneReported(ctx context.Context, v *memoMember
 	// that holds the delivery cannot be overwritten by a close made on this one's older copy.
 	var fresh *store.MemoDelivery
 	wctx, cancel := memoWriteCtx(ctx)
-	err := r.mgr.store.MemoTx(wctx, d.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTx(wctx, d.MembershipID, func(tx store.MemoTxOps) error {
 		ticks, kept, err := tx.ObserveDelivery(d.ID, o)
 		if err == nil && (inTransit || moving) {
 			ticks, err = 0, tx.SetDeliveryIdleTicks(d.ID, 0)
@@ -1621,7 +1621,7 @@ func (r *memoQueueRunner) closeIfDoneKept(ctx context.Context, v *memoMemberView
 func (r *memoQueueRunner) tickKept(ctx context.Context, d store.MemoDelivery) {
 	wctx, cancel := memoWriteCtx(ctx)
 	defer cancel()
-	err := r.mgr.store.MemoTx(wctx, d.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTx(wctx, d.MembershipID, func(tx store.MemoTxOps) error {
 		cur, ok, err := tx.GetDelivery(d.ID)
 		if err != nil || !ok || cur.State != store.DeliveryOpen || cur.HeldBy != "" || !cur.Reported || cur.HeldGen != d.HeldGen {
 			return err
@@ -1656,7 +1656,7 @@ func (r *memoQueueRunner) taskHours(ctx context.Context, cache map[string]map[st
 	if !ok {
 		byQueue = map[string]int{}
 		cache[d.MembershipID] = byQueue
-		qs, err := r.mgr.store.ListMemoQueues(ctx, d.MembershipID)
+		qs, err := r.cp.Store().ListMemoQueues(ctx, d.MembershipID)
 		if err != nil {
 			log.Printf("memo queue: list queues of %s: %v", d.MembershipID, err)
 		}
@@ -1688,7 +1688,7 @@ func (r *memoQueueRunner) markOverdue(ctx context.Context, cache map[string]map[
 		return d
 	}
 	label := d.QueueID
-	if cats, err := r.mgr.store.ListCategories(ctx, d.MembershipID); err == nil {
+	if cats, err := r.cp.Store().ListCategories(ctx, d.MembershipID); err == nil {
 		for _, c := range cats {
 			if c.ID == d.QueueID {
 				label = c.Repo + "/" + c.Name
@@ -1698,7 +1698,7 @@ func (r *memoQueueRunner) markOverdue(ctx context.Context, cache map[string]map[
 	payload, _ := json.Marshal(map[string]any{"delivery_id": d.ID, "queue_id": d.QueueID, "session": d.CurrentSession(),
 		"label": label, "max_task_hours": hours})
 	at := now.UTC().Format(time.RFC3339)
-	if err := r.mgr.store.InsertNotification(ctx, store.Notification{
+	if err := r.cp.Store().InsertNotification(ctx, store.Notification{
 		EventID: "memo-overdue-" + d.ID, MembershipID: d.MembershipID, Kind: memoOverdueKind,
 		TargetType: "memo-queue", TargetID: d.QueueID, DisplayName: label, Payload: string(payload), CreatedAt: at,
 	}); err != nil {
@@ -1706,7 +1706,7 @@ func (r *memoQueueRunner) markOverdue(ctx context.Context, cache map[string]map[
 		return d
 	}
 	stamp := store.DeliveryTS(now)
-	if _, err := r.mgr.store.MarkMemoDeliveryOverdue(ctx, d.ID, stamp); err != nil {
+	if _, err := r.cp.Store().MarkMemoDeliveryOverdue(ctx, d.ID, stamp); err != nil {
 		log.Printf("memo queue: delivery %s: mark overdue: %v", d.ID, err)
 		return d
 	}
@@ -1738,7 +1738,7 @@ func (r *memoQueueRunner) retireOverdue(ctx context.Context, v *memoMemberView, 
 	// that report is still the kept one; a newer report (or progress) kept first means nothing is
 	// sent and the next tick decides again.
 	fctx, fcancel := memoProgressCtx(ctx)
-	mark, inc, gen, ok, ferr := r.mgr.store.FreezeDeliveryRetireMark(fctx, d.ID, d.HeldGen, d.ActMark, d.ActIncarnation)
+	mark, inc, gen, ok, ferr := r.cp.Store().FreezeDeliveryRetireMark(fctx, d.ID, d.HeldGen, d.ActMark, d.ActIncarnation)
 	fcancel()
 	if ferr != nil {
 		log.Printf("memo queue: delivery %s: freeze the retire mark: %v", d.ID, ferr)
@@ -1751,7 +1751,7 @@ func (r *memoQueueRunner) retireOverdue(ctx context.Context, v *memoMemberView, 
 	if res != retireRepeat {
 		wctx, cancel := memoProgressCtx(ctx)
 		defer cancel()
-		if _, err := r.mgr.store.MarkMemoDeliveryRetired(wctx, d.ID, store.DeliveryTS(time.Now()), gen); err != nil {
+		if _, err := r.cp.Store().MarkMemoDeliveryRetired(wctx, d.ID, store.DeliveryTS(time.Now()), gen); err != nil {
 			log.Printf("memo queue: delivery %s: mark retired: %v", d.ID, err)
 		}
 	}
@@ -1802,7 +1802,7 @@ const (
 // (retirePending), never by this call. The Agent runs one retire of a root at a time and makes
 // a second request wait for the first, so the call keeps its own timeout, and a timeout or a
 // cancelled wait (503 retire_wait_cancelled) is a repeat on a later tick.
-func (r *memoQueueRunner) retire(ctx context.Context, res *resolved, session string, actMark int64, incarnation string) retireResult {
+func (r *memoQueueRunner) retire(ctx context.Context, res *memoWorkspace, session string, actMark int64, incarnation string) retireResult {
 	cctx, cancel := context.WithTimeout(ctx, memoRetireCallWait)
 	defer cancel()
 	// ifNoActSince is the actMark of the report the retire was decided on: the Agent leaves a
@@ -1820,15 +1820,15 @@ func (r *memoQueueRunner) retire(ctx context.Context, res *resolved, session str
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(cctx, http.MethodPost,
-		res.rt.Endpoint()+"/sessions/"+url.PathEscape(session)+"/retire", body)
+		res.RT.Endpoint()+"/sessions/"+url.PathEscape(session)+"/retire", body)
 	if err != nil {
 		return retireRepeat
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if res.rt.Token() != "" {
-		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentHTTPClient.Do(req)
 	if err != nil {
@@ -1885,7 +1885,7 @@ func (r *memoQueueRunner) retirePending(ctx context.Context, views map[string]*m
 	if ctx.Err() != nil {
 		return
 	}
-	ds, err := r.mgr.store.ListRetirePendingDeliveries(ctx)
+	ds, err := r.cp.Store().ListRetirePendingDeliveries(ctx)
 	if err != nil {
 		log.Printf("memo queue: list pending retires: %v", err)
 		return
@@ -1923,7 +1923,7 @@ func (r *memoQueueRunner) retireOne(ctx context.Context, views map[string]*memoM
 		// fresh read is later than the close. Anything but a successful reporting answer
 		// decides nothing.
 		cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
-		env, err := r.mgr.agentSessionsEnv(cctx, v.res.rt)
+		env, err := r.cp.AgentSessions(cctx, v.res.RT)
 		cancel()
 		if err != nil || !env.ReportsQueue() {
 			return
@@ -1999,7 +1999,7 @@ func (r *memoQueueRunner) collectClosedTurns(ctx context.Context, views map[stri
 	if ctx.Err() != nil {
 		return
 	}
-	ds, err := r.mgr.store.ListClosedWithoutTurn(ctx, store.DeliveryTS(now.Add(-memoClosedTurnWindow)), memoClosedTurnsPerTick)
+	ds, err := r.cp.Store().ListClosedWithoutTurn(ctx, store.DeliveryTS(now.Add(-memoClosedTurnWindow)), memoClosedTurnsPerTick)
 	if err != nil {
 		log.Printf("memo queue: list closed deliveries without a turn: %v", err)
 		return
@@ -2012,7 +2012,7 @@ func (r *memoQueueRunner) collectClosedTurns(ctx context.Context, views map[stri
 		// inside a slow workspace has still moved on past this delivery, so the next tick starts
 		// with the ones not reached. Fifty that never fill cannot keep the rest from being read.
 		sctx, cancel := memoProgressCtx(ctx)
-		err := r.mgr.store.MarkTurnTried(sctx, []string{d.ID}, store.DeliveryTS(time.Now()))
+		err := r.cp.Store().MarkTurnTried(sctx, []string{d.ID}, store.DeliveryTS(time.Now()))
 		cancel()
 		if err != nil {
 			log.Printf("memo queue: delivery %s: stamp the first turn tried: %v", d.ID, err)
@@ -2027,7 +2027,7 @@ func (r *memoQueueRunner) collectClosedTurns(ctx context.Context, views map[stri
 		}
 		if t := deliveryFirstTurn(v.live, owner, d.Session); t != nil && t.EndedAt != "" {
 			wctx, wcancel := memoProgressCtx(ctx)
-			_, err := r.mgr.store.RecordDeliveryFirstTurn(wctx, d.ID, t.Outcome, t.Ms, t.EndedAt)
+			_, err := r.cp.Store().RecordDeliveryFirstTurn(wctx, d.ID, t.Outcome, t.Ms, t.EndedAt)
 			wcancel()
 			if err != nil {
 				log.Printf("memo queue: delivery %s: record the first turn: %v", d.ID, err)
@@ -2108,7 +2108,7 @@ func (r *memoQueueRunner) collectAnswers(tick context.Context, views map[string]
 	read := 0
 	since, before := store.DeliveryTS(now.Add(-memoAnswerWindow)), store.DeliveryTS(now.Add(-memoAnswerEvery))
 	lctx, lcancel := context.WithTimeout(tick, memoStoppedLookupBudget)
-	ms, err := r.mgr.store.ListAnswerStoppedMembers(lctx, since, before, true, memoAnswerListPages*memoAnswersListed)
+	ms, err := r.cp.Store().ListAnswerStoppedMembers(lctx, since, before, true, memoAnswerListPages*memoAnswersListed)
 	if err != nil {
 		log.Printf("memo queue: list answers due of stopped members: %v", err)
 	}
@@ -2120,7 +2120,7 @@ func (r *memoQueueRunner) collectAnswers(tick context.Context, views map[string]
 	defer func() { r.retry = nil }()
 	// readOf reads the rows of one member of one list, outside the pages.
 	readOf := func(m string, waited, started bool) {
-		ds, err := r.mgr.store.ListAnswersDue(ctx, since, before, waited, nil, nil, m, memoAnswersPerTick-read)
+		ds, err := r.cp.Store().ListAnswersDue(ctx, since, before, waited, nil, nil, m, memoAnswersPerTick-read)
 		if err != nil {
 			log.Printf("memo queue: list answers due of %s: %v", m, err)
 			return
@@ -2139,7 +2139,7 @@ func (r *memoQueueRunner) collectAnswers(tick context.Context, views map[string]
 			if v, ok := views[m]; ok && (v == nil || !v.liveOK) {
 				delete(views, m) // the tick's view is of the stopped workspace
 			}
-			ds, err := r.mgr.store.ListAnswersDue(ctx, since, before, true, nil, nil, m, memoAnswersPerTick-read)
+			ds, err := r.cp.Store().ListAnswersDue(ctx, since, before, true, nil, nil, m, memoAnswersPerTick-read)
 			if err != nil {
 				log.Printf("memo queue: list answers due of %s: %v", m, err)
 			}
@@ -2177,7 +2177,7 @@ func (r *memoQueueRunner) collectAnswers(tick context.Context, views map[string]
 			if ctx.Err() != nil || read >= memoAnswersPerTick {
 				break
 			}
-			ds, err := r.mgr.store.ListAnswersDue(ctx, since, before, waited, after, except.ids, "", memoAnswersListed)
+			ds, err := r.cp.Store().ListAnswersDue(ctx, since, before, waited, after, except.ids, "", memoAnswersListed)
 			if err != nil {
 				log.Printf("memo queue: list answers due: %v", err)
 				listFailed = true
@@ -2579,15 +2579,15 @@ func (r *memoQueueRunner) memoLookUpStopped(ctx context.Context, ms []string) []
 // queues behind a workspace build (resolveByMembershipNoWait), so no call is left waiting on a
 // lock after ctx ends.
 func (r *memoQueueRunner) memoRuntimeState(ctx context.Context, membershipID string) string {
-	identityID, ok, err := r.mgr.store.IdentityIDForMembership(ctx, membershipID)
+	identityID, ok, err := r.cp.Store().IdentityIDForMembership(ctx, membershipID)
 	if err != nil || !ok {
 		return ""
 	}
-	res, aerr := r.mgr.resolveByMembershipNoWait(ctx, identityID, membershipID)
+	res, aerr := r.cp.ResolveNoWait(ctx, identityID, membershipID)
 	if aerr != nil {
 		return ""
 	}
-	return res.rt.State(ctx)
+	return res.RT.State(ctx)
 }
 
 // readAnswersOf reads the answers of one page of collectAnswers' list, adding to *read the reads
@@ -2647,7 +2647,7 @@ func (r *memoQueueRunner) readAnswerRow(ctx context.Context, views map[string]*m
 		return false
 	}
 	sctx, cancel := memoProgressCtx(ctx)
-	err := r.mgr.store.MarkAnswerTried(sctx, d.ID, store.DeliveryTS(now))
+	err := r.cp.Store().MarkAnswerTried(sctx, d.ID, store.DeliveryTS(now))
 	cancel()
 	if err != nil {
 		log.Printf("memo queue: delivery %s: stamp the answer tried: %v", d.ID, err)
@@ -2904,7 +2904,7 @@ func memoTurnAfterClose(turnStart, closedAt string) bool {
 
 // askTranscript asks the Agent's route (messages, or the slim answer-turns) for one page of limit lines of a session's transcript: the tail,
 // or the page that ends at before. ok is false when no answer came.
-func (r *memoQueueRunner) askTranscript(ctx context.Context, res *resolved, route, session, before string, limit int) (int, []byte, bool) {
+func (r *memoQueueRunner) askTranscript(ctx context.Context, res *memoWorkspace, route, session, before string, limit int) (int, []byte, bool) {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
 	q := url.Values{"since": {"0"}, "limit": {strconv.Itoa(limit)}}
@@ -2913,12 +2913,12 @@ func (r *memoQueueRunner) askTranscript(ctx context.Context, res *resolved, rout
 	} else {
 		q.Set("before", before)
 	}
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, res.rt.Endpoint()+"/sessions/"+url.PathEscape(session)+"/"+route+"?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, res.RT.Endpoint()+"/sessions/"+url.PathEscape(session)+"/"+route+"?"+q.Encode(), nil)
 	if err != nil {
 		return 0, nil, false
 	}
-	if res.rt.Token() != "" {
-		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentHTTPClient.Do(req)
 	if err != nil {
@@ -2936,15 +2936,15 @@ func (r *memoQueueRunner) askTranscript(ctx context.Context, res *resolved, rout
 // "" when the Agent sends none (one that predates the key, or a session with no turn seen). sending
 // says a Terminal send is under way, whose turn start is not written yet (false from an Agent that
 // predates the key). ok is false when no answer came.
-func (r *memoQueueRunner) askTurnStart(ctx context.Context, res *resolved, session string) (start string, sending, ok bool) {
+func (r *memoQueueRunner) askTurnStart(ctx context.Context, res *memoWorkspace, session string) (start string, sending, ok bool) {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, res.rt.Endpoint()+"/sessions/"+url.PathEscape(session)+"/status", nil)
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, res.RT.Endpoint()+"/sessions/"+url.PathEscape(session)+"/status", nil)
 	if err != nil {
 		return "", false, false
 	}
-	if res.rt.Token() != "" {
-		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentHTTPClient.Do(req)
 	if err != nil {
@@ -2964,10 +2964,10 @@ func (r *memoQueueRunner) askTurnStart(ctx context.Context, res *resolved, sessi
 // listedTurnStart is the latest turn start of a session as the Agent's session list gives it, for
 // an Agent whose /status carries none. listed is false when the list holds no row for the session
 // (an archived one is not listed); ok is false when the list did not answer.
-func (r *memoQueueRunner) listedTurnStart(ctx context.Context, res *resolved, session string) (start string, listed, ok bool) {
+func (r *memoQueueRunner) listedTurnStart(ctx context.Context, res *memoWorkspace, session string) (start string, listed, ok bool) {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
-	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
+	env, err := r.cp.AgentSessions(cctx, res.RT)
 	if err != nil {
 		return "", false, false
 	}
@@ -2985,7 +2985,7 @@ func (r *memoQueueRunner) keepAnswer(ctx context.Context, d store.MemoDelivery, 
 	wctx, cancel := memoProgressCtx(ctx)
 	defer cancel()
 	since := store.DeliveryTS(time.Now().Add(-memoAnswerWindow))
-	if _, err := r.mgr.store.RecordAnswer(wctx, d.ID, head, class, since, memoAnswerWindow); err != nil {
+	if _, err := r.cp.Store().RecordAnswer(wctx, d.ID, head, class, since, memoAnswerWindow); err != nil {
 		log.Printf("memo queue: delivery %s: keep the answer: %v", d.ID, err)
 	}
 }
@@ -2996,7 +2996,7 @@ func (r *memoQueueRunner) finishRetire(ctx context.Context, d store.MemoDelivery
 	// the pass's budget.
 	wctx, cancel := memoProgressCtx(ctx)
 	defer cancel()
-	if _, err := r.mgr.store.FinishDeliveryRetire(wctx, d.ID, store.DeliveryTS(time.Now()), result, owner); err != nil {
+	if _, err := r.cp.Store().FinishDeliveryRetire(wctx, d.ID, store.DeliveryTS(time.Now()), result, owner); err != nil {
 		log.Printf("memo queue: delivery %s: finish retire: %v", d.ID, err)
 	}
 }
@@ -3007,7 +3007,7 @@ func (r *memoQueueRunner) markIdle(ctx context.Context, d store.MemoDelivery, ti
 	}
 	wctx, cancel := memoWriteCtx(ctx)
 	defer cancel()
-	if _, err := r.mgr.store.MarkMemoDeliveryIdle(wctx, d.ID, ticks); err != nil {
+	if _, err := r.cp.Store().MarkMemoDeliveryIdle(wctx, d.ID, ticks); err != nil {
 		log.Printf("memo queue: delivery %s: idle mark: %v", d.ID, err)
 	}
 }
@@ -3059,7 +3059,7 @@ func memoDeliveryMove(ctx context.Context, st store.MemoStore, d store.MemoDeliv
 
 // closeNotSent closes a delivery that provably sent nothing: its messages return to pending.
 func (r *memoQueueRunner) closeNotSent(ctx context.Context, d store.MemoDelivery, from string) {
-	if _, err := memoDeliveryMove(ctx, r.mgr.store, d, from, store.DeliveryClosed, "", store.DeliveryNotSent,
+	if _, err := memoDeliveryMove(ctx, r.cp.Store(), d, from, store.DeliveryClosed, "", store.DeliveryNotSent,
 		func(tx store.MemoTxOps, _ string) error { return tx.ReturnDeliveryMessages(d.ID) }); err != nil {
 		log.Printf("memo queue: delivery %s: close as not sent: %v", d.ID, err)
 	}
@@ -3215,7 +3215,7 @@ func (r *memoQueueRunner) closeCreateRefusal(ctx context.Context, d store.MemoDe
 		}
 		return tx.ReturnDeliveryMessages(d.ID)
 	}
-	if _, err := memoDeliveryMove(ctx, r.mgr.store, d, from, store.DeliveryClosed, "", store.DeliveryNotSent, then); err != nil {
+	if _, err := memoDeliveryMove(ctx, r.cp.Store(), d, from, store.DeliveryClosed, "", store.DeliveryNotSent, then); err != nil {
 		log.Printf("memo queue: delivery %s: close as refused: %v", d.ID, err)
 	}
 }
@@ -3228,7 +3228,7 @@ const memoRefusalLookback = 8
 // cannot be found: its messages become unconfirmed, shown to the person and never fired again
 // by themselves. A duplicate would do the work twice.
 func (r *memoQueueRunner) closeUnknown(ctx context.Context, d store.MemoDelivery) {
-	won, err := memoDeliveryMove(ctx, r.mgr.store, d, store.DeliverySending, store.DeliveryClosed, "", store.DeliveryUnknown,
+	won, err := memoDeliveryMove(ctx, r.cp.Store(), d, store.DeliverySending, store.DeliveryClosed, "", store.DeliveryUnknown,
 		func(tx store.MemoTxOps, _ string) error { return tx.UnconfirmDeliveryMessages(d.ID) })
 	if err != nil {
 		log.Printf("memo queue: delivery %s: close as unknown: %v", d.ID, err)
@@ -3243,7 +3243,7 @@ func (r *memoQueueRunner) closeUnknown(ctx context.Context, d store.MemoDelivery
 
 // open records the session a sending delivery created: its messages are delivered.
 func (r *memoQueueRunner) open(ctx context.Context, d store.MemoDelivery, session string) {
-	if _, err := memoDeliveryMove(ctx, r.mgr.store, d, store.DeliverySending, store.DeliveryOpen, session, "",
+	if _, err := memoDeliveryMove(ctx, r.cp.Store(), d, store.DeliverySending, store.DeliveryOpen, session, "",
 		func(tx store.MemoTxOps, at string) error { return tx.DeliverDeliveryMessages(d.ID, at) }); err != nil {
 		log.Printf("memo queue: delivery %s: open with %s: %v", d.ID, session, err)
 	}
@@ -3262,7 +3262,7 @@ func (r *memoQueueRunner) closeOpen(ctx context.Context, d store.MemoDelivery, o
 		}
 		return nil
 	}
-	if _, err := memoDeliveryMove(ctx, r.mgr.store, d, store.DeliveryOpen, store.DeliveryClosed, "", outcome, then); err != nil {
+	if _, err := memoDeliveryMove(ctx, r.cp.Store(), d, store.DeliveryOpen, store.DeliveryClosed, "", outcome, then); err != nil {
 		log.Printf("memo queue: delivery %s: close: %v", d.ID, err)
 	}
 }
@@ -3278,11 +3278,11 @@ type memoSendPlan struct {
 	messages []store.Memo
 }
 
-// send runs one claimed delivery: wake and wait as a schedule does, reserve the durable key,
+// Send runs one claimed delivery: wake and wait as a schedule does, reserve the durable key,
 // move the delivery to sending, create the session. Every failure before the move to sending is
 // provably not sent, and closes the delivery as such. After it, only the Agent's own refusal
 // does: anything else leaves it sending for reconciliation.
-func (r *memoQueueRunner) send(ctx context.Context, d store.MemoDelivery) {
+func (r *memoQueueRunner) Send(ctx context.Context, d store.MemoDelivery) {
 	notSent := func(why string) {
 		log.Printf("memo queue: delivery %s not sent: %s", d.ID, why)
 		r.closeNotSent(ctx, d, store.DeliveryClaimed)
@@ -3321,17 +3321,17 @@ func (r *memoQueueRunner) send(ctx context.Context, d store.MemoDelivery) {
 		notSent("route: " + aerr.message)
 		return
 	}
-	identityID, ok, err := r.mgr.store.IdentityIDForMembership(ctx, d.MembershipID)
+	identityID, ok, err := r.cp.Store().IdentityIDForMembership(ctx, d.MembershipID)
 	if err != nil || !ok {
 		notSent("the member is gone")
 		return
 	}
-	res, aerr := r.mgr.resolveByMembership(ctx, identityID, d.MembershipID)
+	res, aerr := r.cp.Resolve(ctx, identityID, d.MembershipID)
 	if aerr != nil {
 		notSent("resolve membership: " + aerr.message)
 		return
 	}
-	if on, err := r.mgr.store.GetTenantMemoQueues(ctx, res.mv.TenantID); err != nil || !on {
+	if on, err := r.cp.Store().GetTenantMemoQueues(ctx, res.MV.TenantID); err != nil || !on {
 		notSent("memo queues are off for the tenant")
 		return
 	}
@@ -3367,11 +3367,11 @@ func (r *memoQueueRunner) send(ctx context.Context, d store.MemoDelivery) {
 	// The quota: the running sessions as the Agent counts them now, and, in the move to
 	// sending below, every delivery whose session the count may not show yet.
 	running, lim, countedAt := 0, 0, store.DeliveryTS(time.Now())
-	if !r.mgr.nativeRuntime {
-		lim = r.mgr.sessionLimit(ctx, res)
+	if !r.cp.NativeRuntime() {
+		lim = r.cp.SessionLimit(ctx, res)
 	}
 	if lim > 0 {
-		n, err := r.mgr.countSessions(ctx, res.rt)
+		n, err := r.cp.CountSessions(ctx, res.RT)
 		if err != nil {
 			notSent("count sessions: " + err.Error())
 			return
@@ -3445,10 +3445,10 @@ func planHasCurator(p memoSendPlan) bool {
 // agentShowsTidy checks the capability for a delivery that holds a derived message: the Agent
 // must send the queueTidy marker. The answer is recorded on the queue (NoTidyAt), so that a fire
 // leaves derived messages where they are while the Agent cannot take them.
-func (r *memoQueueRunner) agentShowsTidy(ctx context.Context, res *resolved, d store.MemoDelivery) bool {
+func (r *memoQueueRunner) agentShowsTidy(ctx context.Context, res *memoWorkspace, d store.MemoDelivery) bool {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
-	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
+	env, err := r.cp.AgentSessions(cctx, res.RT)
 	if err != nil {
 		return false
 	}
@@ -3456,7 +3456,7 @@ func (r *memoQueueRunner) agentShowsTidy(ctx context.Context, res *resolved, d s
 	if !env.ShowsTidy() {
 		at = store.DeliveryTS(time.Now())
 	}
-	if err := r.mgr.store.SetMemoQueueNoTidy(ctx, d.QueueID, at); err != nil {
+	if err := r.cp.Store().SetMemoQueueNoTidy(ctx, d.QueueID, at); err != nil {
 		log.Printf("memo queue: queue %s: note the Agent's tidy: %v", d.QueueID, err)
 	}
 	return env.ShowsTidy()
@@ -3466,10 +3466,10 @@ func (r *memoQueueRunner) agentShowsTidy(ctx context.Context, res *resolved, d s
 // and before anything is reserved: the Agent must send the queueRefs marker. It records what it
 // found on the queue, so that a fire leaves the references where they are while the Agent
 // cannot show them. An Agent that does not answer is no evidence, and nothing is sent.
-func (r *memoQueueRunner) agentReferenceVersion(ctx context.Context, res *resolved, d store.MemoDelivery) int {
+func (r *memoQueueRunner) agentReferenceVersion(ctx context.Context, res *memoWorkspace, d store.MemoDelivery) int {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
-	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
+	env, err := r.cp.AgentSessions(cctx, res.RT)
 	if err != nil {
 		return 0
 	}
@@ -3477,7 +3477,7 @@ func (r *memoQueueRunner) agentReferenceVersion(ctx context.Context, res *resolv
 	if !env.ShowsReferences() {
 		at = store.DeliveryTS(time.Now())
 	}
-	if err := r.mgr.store.SetMemoQueueNoRefs(ctx, d.QueueID, at); err != nil {
+	if err := r.cp.Store().SetMemoQueueNoRefs(ctx, d.QueueID, at); err != nil {
 		log.Printf("memo queue: queue %s: note the Agent's references: %v", d.QueueID, err)
 	}
 	return env.QueueRefs
@@ -3486,10 +3486,10 @@ func (r *memoQueueRunner) agentReferenceVersion(ctx context.Context, res *resolv
 // agentRunsSpaces is the check of a space bucket's delivery, made after the wake and before
 // anything is reserved: the Agent must send the queueSpace marker, or it would drop the space and
 // start the run in home. An Agent that does not answer is no evidence, and nothing is sent.
-func (r *memoQueueRunner) agentRunsSpaces(ctx context.Context, res *resolved) bool {
+func (r *memoQueueRunner) agentRunsSpaces(ctx context.Context, res *memoWorkspace) bool {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
-	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
+	env, err := r.cp.AgentSessions(cctx, res.RT)
 	return err == nil && env.RunsSpaces()
 }
 
@@ -3501,7 +3501,7 @@ func (r *memoQueueRunner) agentRunsSpaces(ctx context.Context, res *resolved) bo
 func (r *memoQueueRunner) startSending(ctx context.Context, d store.MemoDelivery, running, lim int, countedAt string) (won bool, over string, err error) {
 	wctx, cancel := memoWriteCtx(ctx)
 	defer cancel()
-	err = r.mgr.store.MemoTx(wctx, d.MembershipID, func(tx store.MemoTxOps) error {
+	err = r.cp.Store().MemoTx(wctx, d.MembershipID, func(tx store.MemoTxOps) error {
 		at := store.DeliveryTS(time.Now())
 		to, outcome := store.DeliverySending, ""
 		if lim > 0 {
@@ -3531,7 +3531,7 @@ func (r *memoQueueRunner) startSending(ctx context.Context, d store.MemoDelivery
 func (r *memoQueueRunner) plan(ctx context.Context, d store.MemoDelivery) (memoSendPlan, bool, error) {
 	var p memoSendPlan
 	claimed := false
-	err := r.mgr.store.MemoTx(ctx, d.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTx(ctx, d.MembershipID, func(tx store.MemoTxOps) error {
 		cur, ok, err := tx.GetDelivery(d.ID)
 		if err != nil || !ok || cur.State != store.DeliveryClaimed {
 			return err
@@ -3575,7 +3575,7 @@ func (r *memoQueueRunner) plan(ctx context.Context, d store.MemoDelivery) (memoS
 // keep-alive is taken before the wake, so a start that overruns cannot have its fresh
 // container reclaimed under it. A failure here sent nothing, and closes the delivery as not
 // sent. It reports whether the Agent is ready.
-func (r *memoQueueRunner) wake(ctx context.Context, res *resolved, d store.MemoDelivery) bool {
+func (r *memoQueueRunner) wake(ctx context.Context, res *memoWorkspace, d store.MemoDelivery) bool {
 	if why := r.wakeAndWait(ctx, res); why != "" {
 		log.Printf("memo queue: delivery %s not sent: %s", d.ID, why)
 		r.closeNotSent(ctx, d, store.DeliveryClaimed)
@@ -3587,33 +3587,33 @@ func (r *memoQueueRunner) wake(ctx context.Context, res *resolved, d store.MemoD
 // wakeAndWait is the wake of a send and of a tidy run: the keep-alive first, then the start of a
 // workspace that is not running, then the wait for the Agent. It answers why it failed, "" when
 // the Agent is ready.
-func (r *memoQueueRunner) wakeAndWait(ctx context.Context, res *resolved) string {
-	release, err := r.mgr.trackWorkspaceConnection(ctx, res.ws.ID, "")
+func (r *memoQueueRunner) wakeAndWait(ctx context.Context, res *memoWorkspace) string {
+	release, err := r.cp.TrackConnection(ctx, res.WS.ID)
 	if err != nil {
 		if errors.Is(err, errWorkspaceStopping) {
 			return "the workspace is stopping"
 		}
 		return "keep-alive: " + err.Error()
 	}
-	r.f.scheduleRelease(release)
+	r.waker.ScheduleRelease(release)
 	var wakeErr error
-	if res.rt.State(ctx) != "running" {
-		if aerr := r.f.wsAPI.ensureWorkspaceStartedUnattended(ctx, res); aerr != nil {
+	if res.RT.State(ctx) != "running" {
+		if aerr := r.waker.StartUnattended(ctx, res); aerr != nil {
 			if aerr.code == "quota_workspaces" {
 				return "the tenant is at its running-workspace cap"
 			}
 			wakeErr = fmt.Errorf("wake: %s", aerr.message)
 		}
 	}
-	if err := r.f.awaitAgentReady(ctx, res.rt); err != nil {
+	if err := r.waker.AwaitAgentReady(ctx, res.RT); err != nil {
 		if wakeErr != nil {
 			err = fmt.Errorf("%w (after %v)", err, wakeErr)
 		}
 		return "agent not ready: " + err.Error()
 	}
 	if wakeErr != nil {
-		_ = r.mgr.store.SetWorkspaceState(ctx, res.ws.ID, "running")
-		_ = r.mgr.touchWorkspace(ctx, res.ws.ID)
+		_ = r.cp.Store().SetWorkspaceState(ctx, res.WS.ID, "running")
+		_ = r.cp.TouchWorkspace(ctx, res.WS.ID)
 	}
 	return ""
 }
@@ -3622,17 +3622,17 @@ func (r *memoQueueRunner) wakeAndWait(ctx context.Context, res *resolved) string
 // that abandon can later answer "not created" for it. Only an answer that names the key counts:
 // an Agent without the route could never settle the key, and a create there could not be
 // reconciled, so nothing is sent to it.
-func reserveDeliveryCreate(ctx context.Context, res *resolved, deliveryID string) error {
+func reserveDeliveryCreate(ctx context.Context, res *memoWorkspace, deliveryID string) error {
 	key := memoDeliveryKey(deliveryID)
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, http.MethodPost,
-		res.rt.Endpoint()+"/sessions-idempotency/"+url.PathEscape(key)+"/reserve", nil)
+		res.RT.Endpoint()+"/sessions-idempotency/"+url.PathEscape(key)+"/reserve", nil)
 	if err != nil {
 		return err
 	}
-	if res.rt.Token() != "" {
-		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentRelayClient.Do(req)
 	if err != nil {
@@ -3647,14 +3647,14 @@ func reserveDeliveryCreate(ctx context.Context, res *resolved, deliveryID string
 }
 
 // create posts the session create. An error is no answer at all.
-func (r *memoQueueRunner) create(ctx context.Context, res *resolved, body []byte) (int, http.Header, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.rt.Endpoint()+"/sessions", bytes.NewReader(body))
+func (r *memoQueueRunner) create(ctx context.Context, res *memoWorkspace, body []byte) (int, http.Header, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.RT.Endpoint()+"/sessions", bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if res.rt.Token() != "" {
-		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentHTTPClient.Do(req)
 	if err != nil {

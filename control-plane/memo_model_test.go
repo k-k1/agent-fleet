@@ -414,19 +414,19 @@ func TestMemoModelAnswerCutOffIsSilent(t *testing.T) {
 		run := memomodel.Run{Kind: "codex", Model: "opus"}
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		defer cancel()
-		if why := memoModelAsk(ctx, e.mgr, e.members["a"])(run); why != "" {
+		if why := memoModelAsk(ctx, newMemoCP(e.mgr), e.members["a"])(run); why != "" {
 			t.Errorf("an answer still open at the deadline refused the model: %q", why)
 		}
 		mode.Store("cut")
-		if why := memoModelAsk(context.Background(), e.mgr, e.members["a"])(run); why != "" {
+		if why := memoModelAsk(context.Background(), newMemoCP(e.mgr), e.members["a"])(run); why != "" {
 			t.Errorf("a cut off answer refused the model: %q", why)
 		}
 		mode.Store("over the limit")
-		if why := memoModelAsk(context.Background(), e.mgr, e.members["a"])(run); why != "" {
+		if why := memoModelAsk(context.Background(), newMemoCP(e.mgr), e.members["a"])(run); why != "" {
 			t.Errorf("an answer longer than what is read refused the model: %q", why)
 		}
 		mode.Store("under the limit")
-		if why := memoModelAsk(context.Background(), e.mgr, e.members["a"])(run); why != "no model opus" {
+		if why := memoModelAsk(context.Background(), newMemoCP(e.mgr), e.members["a"])(run); why != "no model opus" {
 			t.Errorf("control: %q", why)
 		}
 	})

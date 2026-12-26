@@ -203,7 +203,7 @@ func TestMemoPRSnapshotRecoversBadFirstTurn(t *testing.T) {
 						t.Fatalf("second PR %q: got snapshot %q, want waiting", state, got.PRState)
 					}
 					e.notReady(q, b.ID, memoNotReadyPrerequisites)
-					if ds, _ := r.dispatch(ctx, now, 1); len(ds) != 0 {
+					if ds, _ := r.Dispatch(ctx, now, 1); len(ds) != 0 {
 						t.Fatalf("auto-run claimed %v with the second PR %q", ds[0].MessageIDs, state)
 					}
 					if got := e.memoRow(b.ID); got.State != store.MemoStatePending || got.HeldReason != "" {
@@ -225,7 +225,7 @@ func TestMemoPRSnapshotRecoversBadFirstTurn(t *testing.T) {
 					if rec.Code != http.StatusAccepted || !sameIDs(decode[memoDeliveryDTO](t, rec).MessageIDs, b.ID) {
 						t.Fatalf("run this memo now: %d %s", rec.Code, rec.Body.String())
 					}
-				} else if ds, _ := r.dispatch(ctx, now, 1); len(ds) != 1 || !sameIDs(ds[0].MessageIDs, b.ID) {
+				} else if ds, _ := r.Dispatch(ctx, now, 1); len(ds) != 1 || !sameIDs(ds[0].MessageIDs, b.ID) {
 					t.Fatalf("auto-run deliveries %+v, want the dependent", ds)
 				}
 			})

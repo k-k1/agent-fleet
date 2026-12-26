@@ -297,7 +297,7 @@ func (r *memoQueueRunner) settleDeferred(ctx context.Context, views map[string]*
 	if ctx.Err() != nil {
 		return
 	}
-	ds, err := r.mgr.store.ListDeferredToSettle(ctx)
+	ds, err := r.cp.Store().ListDeferredToSettle(ctx)
 	if err != nil {
 		log.Printf("memo queue: list deferred closes: %v", err)
 		return
@@ -333,7 +333,7 @@ func (r *memoQueueRunner) settleDeferred(ctx context.Context, views map[string]*
 // a store.DeferDropped* reason when it does not, "wait" when the Agent did not answer the list.
 func (r *memoQueueRunner) deferRecheck(ctx context.Context, v *memoMemberView, d store.MemoDelivery) string {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
-	env, err := r.mgr.agentSessionsEnv(cctx, v.res.rt)
+	env, err := r.cp.AgentSessions(cctx, v.res.RT)
 	cancel()
 	if err != nil || !env.ReportsQueue() {
 		return "wait"
@@ -351,7 +351,7 @@ func (r *memoQueueRunner) deferRecheck(ctx context.Context, v *memoMemberView, d
 func (r *memoQueueRunner) applyDeferred(ctx context.Context, d store.MemoDelivery, result string, now time.Time) {
 	wctx, cancel := memoWriteCtx(ctx)
 	defer cancel()
-	err := r.mgr.store.MemoTx(wctx, d.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTx(wctx, d.MembershipID, func(tx store.MemoTxOps) error {
 		cur, ok, err := tx.GetDelivery(d.ID)
 		if err != nil || !ok || cur.Outcome != store.DeliveryDeferred || cur.DeferResult != "" || cur.ReturnedAt != "" {
 			return err

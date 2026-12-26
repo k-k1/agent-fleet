@@ -222,16 +222,24 @@ func normalizeAttachments(in []memoAttachment) (string, *apiError) {
 }
 
 // memoAPI is the memo-queue feature handler set (docs/log/23, remaining item 3, as the
-// worked example of a feature struct): resolution comes from the embedded memberAuth
+// worked example of a feature struct): resolution comes from the Control Plane
 // (registration wraps it in withMembership / withResolved) and the store is a narrow
 // MemoStore view. flush alone registers through withResolved because it has to reach
 // the live runtime.
 type memoAPI struct {
-	memberAuth
+	cp    memoCP
 	store store.MemoStore
 }
 
-func newMemoAPI(m *manager) memoAPI { return memoAPI{memberAuth{m}, m.store} }
+func newMemoAPI(cp memoCP) memoAPI { return memoAPI{cp, cp.Store()} }
+
+func (a memoAPI) withMembership(h func(http.ResponseWriter, *http.Request, store.Identity, store.MembershipView)) http.HandlerFunc {
+	return a.cp.WithMembership(h)
+}
+
+func (a memoAPI) withResolved(h func(http.ResponseWriter, *http.Request, *memoWorkspace)) http.HandlerFunc {
+	return a.cp.WithResolved(h)
+}
 
 // memoListFor lists a membership's memos (unsent + retention-window sent), sweeping
 // expired sent rows first. The membership-scoped core shared by the three faces: the
@@ -521,7 +529,7 @@ func (a memoAPI) create(via memoVia) func(http.ResponseWriter, *http.Request, st
 			return
 		}
 		v := via
-		v.askModel = memoModelAsk(r.Context(), a.mgr, mv.MembershipID)
+		v.askModel = memoModelAsk(r.Context(), a.cp, mv.MembershipID)
 		if v.face == memoFaceToken {
 			v.producer, v.producerOrigin = in.Producer, in.ProducerOrigin
 			v.continuation, v.queueDelivery = in.Continuation, in.QueueDelivery
@@ -759,7 +767,7 @@ func (a memoAPI) update(via memoVia) func(http.ResponseWriter, *http.Request, st
 			return
 		}
 		v := via
-		v.askModel = memoModelAsk(r.Context(), a.mgr, mv.MembershipID)
+		v.askModel = memoModelAsk(r.Context(), a.cp, mv.MembershipID)
 		dto, aerr := memoUpdateFor(r.Context(), a.store, mv.MembershipID, r.PathValue("id"), in, v)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
@@ -864,11 +872,11 @@ const memoImageOpenPrompt = "Open the following file(s) with the Read tool:"
 // three send granularities (whole repo / category / individual) — the client just
 // builds the right ids. Sending happens through the running workspace agent, so this
 // resolves the full runtime (not just membership).
-func (a memoAPI) flush(via memoVia) func(http.ResponseWriter, *http.Request, *resolved) {
-	return func(w http.ResponseWriter, r *http.Request, res *resolved) { a.flushVia(w, r, res, via) }
+func (a memoAPI) flush(via memoVia) func(http.ResponseWriter, *http.Request, *memoWorkspace) {
+	return func(w http.ResponseWriter, r *http.Request, res *memoWorkspace) { a.flushVia(w, r, res, via) }
 }
 
-func (a memoAPI) flushVia(w http.ResponseWriter, r *http.Request, res *resolved, via memoVia) {
+func (a memoAPI) flushVia(w http.ResponseWriter, r *http.Request, res *memoWorkspace, via memoVia) {
 	var in struct {
 		SessionName string   `json:"sessionName"`
 		IDs         []string `json:"ids"`
@@ -894,7 +902,7 @@ func (a memoAPI) flushVia(w http.ResponseWriter, r *http.Request, res *resolved,
 			return
 		}
 	}
-	out, aerr := memoFlushFor(r.Context(), a.store, res.rt, res.mv.MembershipID, in.SessionName, in.IDs, in.Text, keep, via)
+	out, aerr := memoFlushFor(r.Context(), a.store, res.RT, res.MV.MembershipID, in.SessionName, in.IDs, in.Text, keep, via)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return

@@ -28,7 +28,6 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
-	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -654,7 +653,7 @@ type memoQueuesWire struct {
 
 // listQueues is also served on the token face (GET /internal/memo-queues), read-only.
 func (a memoAPI) listQueues(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
-	on, err := a.mgr.store.GetTenantMemoQueues(r.Context(), mv.TenantID)
+	on, err := a.cp.Store().GetTenantMemoQueues(r.Context(), mv.TenantID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -697,7 +696,7 @@ func (a memoAPI) listQueues(w http.ResponseWriter, r *http.Request, _ store.Iden
 				continue
 			}
 			dto := memoQueueToDTO(q, c)
-			if !a.mgr.memoRepoSettings {
+			if !a.cp.RepoSettings() {
 				// The card that would show the difference is not offered: neither is a mark for it.
 				dto.RepoCheck = nil
 			}
@@ -724,7 +723,7 @@ func (a memoAPI) listQueues(w http.ResponseWriter, r *http.Request, _ store.Iden
 		return
 	}
 	writeJSON(w, http.StatusOK, memoQueuesWire{TenantEnabled: on, OpenRuns: capacity.Open, RunLimit: capacity.Limit,
-		RepoSettings: a.mgr.memoRepoSettings, Queues: out})
+		RepoSettings: a.cp.RepoSettings(), Queues: out})
 }
 
 // putQueue creates or replaces a category's queue settings. A category that becomes a queue
@@ -736,7 +735,7 @@ func (a memoAPI) listQueues(w http.ResponseWriter, r *http.Request, _ store.Iden
 // lock: an approval whose answer a proxy lost may commit after the Console read the settings again,
 // and no client can tell that order.
 func (a memoAPI) putQueue(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
-	if on, err := a.mgr.store.GetTenantMemoQueues(r.Context(), mv.TenantID); err != nil || !on {
+	if on, err := a.cp.Store().GetTenantMemoQueues(r.Context(), mv.TenantID); err != nil || !on {
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
@@ -762,7 +761,7 @@ func (a memoAPI) putQueue(w http.ResponseWriter, r *http.Request, _ store.Identi
 		return
 	}
 	var out memoQueueDTO
-	models := memomodel.New(memoModelAsk(r.Context(), a.mgr, mv.MembershipID))
+	models := memomodel.New(memoModelAsk(r.Context(), a.cp, mv.MembershipID))
 	err := models.Do(func() error {
 		return a.store.MemoTx(r.Context(), mv.MembershipID, func(tx store.MemoTxOps) error {
 			c, ok, err := tx.GetCategory(r.PathValue("categoryId"))
@@ -1222,20 +1221,15 @@ const memoModelAskWait = 6 * time.Second
 // memoModelAsk asks the member's Agent whether it is known to refuse a run. Only a workspace that
 // is running is asked: saving a memo never starts one, and creates no record or key for it. Every
 // failure answers "" (see memomodel).
-func memoModelAsk(ctx context.Context, m *manager, membershipID string) memomodel.Ask {
+func memoModelAsk(ctx context.Context, cp memoCP, membershipID string) memomodel.Ask {
 	return func(run memomodel.Run) string {
 		ctx, cancel := context.WithTimeout(ctx, memoModelAskWait)
 		defer cancel()
-		ws, ok, err := m.store.GetWorkspaceByMembership(ctx, membershipID)
+		ws, ok, err := cp.Store().GetWorkspaceByMembership(ctx, membershipID)
 		if err != nil || !ok {
 			return ""
 		}
-		var rt runtime.Runtime
-		if c, ok := m.cachedRTFor(membershipID); ok && c.ws.ID == ws.ID {
-			rt = c.rt
-		} else {
-			rt = m.runtimeFor(ws, noSecretKeys)
-		}
+		rt := cp.ReadRuntime(membershipID, ws)
 		if rt.State(ctx) != "running" {
 			return ""
 		}

@@ -651,7 +651,7 @@ func main() {
 		}
 		firer := newWakeFirer(mgr, settle, ready)
 		schedulerRunning = true // so the operator API stops warning that fires never happen
-		sched := newScheduler(mgr.store, firer, iv).withGate(mgr.store, firer).withQueue(newMemoQueueRunner(mgr, firer))
+		sched := newScheduler(mgr.store, firer, iv).withGate(mgr.store, firer).withQueue(memoQueueRunnerFor(mgr, firer))
 		sched.pendingLimitResumeID = firer.pendingLimitResumeID
 		go sched.run(context.Background())
 		logSchedulerFirerNote(firer)
@@ -661,7 +661,7 @@ func main() {
 	// interval, in running workspaces only, so the Console can say the file differs (#4881). Off
 	// (0) by default: every read fetches origin's default branch in the member's workspace.
 	if every := intervalOff(os.Getenv("AF_MEMO_QUEUE_REPO_RECHECK"), 0); every > 0 && mgr.memoRepoSettings {
-		go (&memoRepoRechecker{mgr: mgr, every: every, now: time.Now}).run(context.Background())
+		go (&memoRepoRechecker{cp: newMemoCP(mgr), every: every, now: time.Now}).run(context.Background())
 		log.Printf("memo queue repo settings: re-read every %s", every)
 	}
 

@@ -182,7 +182,7 @@ func TestMemoRunLimitGatesPrerequisiteWake(t *testing.T) {
 		other := e.queueWith("app", "other", nil)
 		e.pending("app", "other", "occupies a slot")
 		d := e.fired(other)
-		e.runner().send(t.Context(), e.delivery(d.ID))
+		e.runner().Send(t.Context(), e.delivery(d.ID))
 		if got := e.delivery(d.ID); got.State != store.DeliveryOpen {
 			t.Fatalf("blocking delivery is %s, want open", got.State)
 		}
