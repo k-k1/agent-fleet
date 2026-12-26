@@ -123,7 +123,8 @@ describe.each(cases)("$name connect", ({ kind, Card, put, sent }) => {
     ["a rejection", () => Promise.reject(new TypeError("Failed to fetch"))],
   ])("keeps connect available when the status read gets %s", async (_, read) => {
     put.mockResolvedValue(null);
-    getConnections.mockImplementation(read);
+    // Once: the reload that follows must succeed, or its retry timers outlive the test.
+    getConnections.mockImplementationOnce(read);
     await verify(Card, kind);
     await click(button(t("conn.connect"))!);
     expect(button(t("conn.connect"))?.disabled).toBe(false);
@@ -138,6 +139,16 @@ describe.each(cases)("$name connect", ({ kind, Card, put, sent }) => {
     await click(button(t("conn.connect"))!);
     expect(button(t("conn.connect"))).toBeUndefined();
     expect(host!.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it("ends the form on its own read, before the shared one has landed", async () => {
+    put.mockResolvedValue(null);
+    getConnections
+      .mockResolvedValueOnce({ [kind]: { connected: true, mode: "channel" } })
+      .mockReturnValue(new Promise(() => {}));
+    await verify(Card, kind);
+    await click(button(t("conn.connect"))!);
+    expect(button(t("conn.connect"))).toBeUndefined();
   });
 
   // A connection saved late shows on a later read; a disconnect then must ask for the token.

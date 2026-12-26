@@ -6,7 +6,8 @@ import { OnOff } from "../parts/controls.tsx";
 import { ProviderCard, StatusPill, Hint, DisconnectButton, IssueLink } from "../parts/providerCard.tsx";
 import { getLocale, useT } from "../../../lib/i18n/index.ts";
 import { assertBody } from "../workspace/workspaceApi.ts";
-import { useConnections } from "../parts/useConnections.ts";
+import { getConnections } from "../connect/connectApi.ts";
+import { isOk } from "../api.ts";
 import { inspectDiscord, listDiscordGuilds, putDiscordConn, type ChatConn } from "./chatApi.ts";
 import { SettingsPanel, PsRow, CHAT_EVENTS, ALL_EVENTS } from "./chatCardParts.tsx";
 import { useGuardedPoll } from "../../../lib/readGuard.ts";
@@ -17,7 +18,6 @@ import { useGuardedPoll } from "../../../lib/readGuard.ts";
 export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: () => void }) {
   const tr = useT();
   const toast = useToast();
-  const { refresh } = useConnections();
   const [token, setToken] = useState("");
   const [insp, setInsp] = useState<{ botName: string; inviteUrl: string; token: string } | null>(null);
   const [chans, setChans] = useState<{ id: string; label: string; ownerId?: string; ownerName?: string }[] | null>(null);
@@ -144,10 +144,15 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
       // Only the saved connection's status confirms the connect. Without it the status is read
       // while connect stays busy: pressing it over a connection that was saved sends the test
       // notification again. Anything but "connected" keeps the token and destination to retry.
-      // The read goes into the shared snapshot, never localSt, which would hide later reads.
+      // The card reads for itself: a shared read is dropped when another card starts a reload.
+      // Its answer only ends the form; in localSt it would hide later reads.
       if (!res?.connected) {
         toast(tr("conn.connect_unconfirmed"), { kind: "error" });
-        await refresh();
+        const now = await getConnections().catch(() => null);
+        if (isOk(now) && now.discord?.connected) {
+          setInsp(null);
+          setChans(null);
+        }
         reload();
         return;
       }
