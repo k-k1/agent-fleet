@@ -244,6 +244,19 @@ describe("notification row headings", () => {
     expect(notificationWording(n).title).toContain("2027-01-10");
   });
 
+  it("a sign-in method's client secret notice says that nobody can sign in", () => {
+    setLocale("en");
+    const n = { kind: "signin-secret-expiry", displayName: "entra", payload: { state: "soon", expiresOn: "2027-01-10" } };
+    expect(notificationWording(n).title).toBe("The client secret for the sign-in method entra expires on 2027-01-10");
+    expect(notificationRowSubtitle(n)).toBe(notificationWording(n).body);
+    const refused = notificationWording({ ...n, payload: { ...n.payload, state: "refused" } });
+    expect(refused.body).toContain("Nobody can sign in with entra");
+    expect(refused.title + refused.body).not.toContain("2027-01-10");
+    expect(notificationKindLabel("signin-secret-expiry")).toBe(en["noti.kind_signin_secret_expiry"]);
+    setLocale("ja");
+    expect(notificationWording({ ...n, payload: { ...n.payload, state: "expired" } }).body).toContain("2027-01-10");
+  });
+
   it("an agent-silent-stop names the minutes in both languages and the row carries the body", () => {
     setLocale("en");
     const n = { kind: "agent-silent-stop", displayName: "", payload: { silentMinutes: 30 } };

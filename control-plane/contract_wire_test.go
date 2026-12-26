@@ -58,7 +58,7 @@ func cpContractFamilies() []contractFamily {
 			tsName:  "TenantIdP",
 			tsKeys: keySet("id", "name", "label_ja", "label_en", "kind", "issuer", "client_id",
 				"client_secret", "trust", "allowed_tids", "allowed_domains", "allowed_orgs",
-				"link_claim", "provider_id", "tenant_slug", "status", "has_secret",
+				"link_claim", "secret_expires_on", "secret_rev", "secret_state", "provider_id", "tenant_slug", "status", "has_secret",
 				"approved_by", "approved_at", "usable", "domain_overlaps"),
 			tsOnly: map[string]string{},
 			goOnly: map[string]string{
@@ -228,7 +228,8 @@ var tenantIdPBinding = map[string]string{
 	"ID": "id", "Name": "name", "LabelJA": "label_ja", "LabelEN": "label_en", "Kind": "kind",
 	"Issuer": "issuer", "ClientID": "client_id", "ClientSecret": "client_secret", "Trust": "trust",
 	"AllowedTIDs": "allowed_tids", "AllowedDomains": "allowed_domains", "AllowedOrgs": "allowed_orgs",
-	"LinkClaim": "link_claim", "ProviderID": "provider_id", "TenantSlug": "tenant_slug",
+	"LinkClaim": "link_claim", "SecretExpiresOn": "secret_expires_on", "SecretRev": "secret_rev", "SecretState": "secret_state",
+	"ProviderID": "provider_id", "TenantSlug": "tenant_slug",
 	"Status": "status", "HasSecret": "has_secret", "ApprovedBy": "approved_by",
 	"ApprovedAt": "approved_at", "CreatedBy": "created_by", "CreatedAt": "created_at",
 	"UpdatedAt": "updated_at", "Usable": "usable", "DomainOverlaps": "domain_overlaps",

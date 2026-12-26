@@ -11,10 +11,13 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// The notices about the client secret of a tenant's integration app (#6966). When an Entra secret
-// has expired, every member's sign-in stops being renewed at once, and nothing else says so
-// beforehand. The day is the one an administrator entered; a refusal by the provider is told
-// whatever that day says.
+// The notices about the client secret of a tenant's integration app (#6966) or own sign-in method
+// (#7002). When an Entra secret has expired, every member's sign-in stops being renewed, or nobody can
+// sign in with the method any more, and nothing else says so beforehand. The day is the one an
+// administrator entered; a refusal by the provider is told whatever that day says.
+//
+// The notices before the day matter most for a sign-in method: an administrator who signs in with it
+// reads a later one only in a session that is still open.
 
 // The states of a secret, as the Console's card shows them.
 const (
@@ -24,9 +27,10 @@ const (
 )
 
 const (
-	oauthSecretKind = "oauth-secret-expiry"
-	dayLayout       = "2006-01-02"
-	day             = 24 * time.Hour
+	oauthSecretKind  = "oauth-secret-expiry"
+	signInSecretKind = "signin-secret-expiry"
+	dayLayout        = "2006-01-02"
+	day              = 24 * time.Hour
 	// oauthSecretFirst and oauthSecretLast are how long before the day the two notices go out.
 	oauthSecretFirst = 30 * day
 	oauthSecretLast  = 7 * day
@@ -88,7 +92,7 @@ var oauthSecretNames = map[string]string{"teams": "Microsoft Teams"}
 // oauthSecretPayload is what the Console words the notice from.
 type oauthSecretPayload struct {
 	TenantSlug string `json:"tenantSlug"`
-	Provider   string `json:"provider"`
+	Provider   string `json:"provider,omitempty"` // of an integration app
 	State      string `json:"state"`
 	ExpiresOn  string `json:"expiresOn,omitempty"`
 }
@@ -98,22 +102,24 @@ func tellOAuthSecret(ctx context.Context, st store.OAuthSecretStore, sec store.O
 	if stage == stageNone {
 		return nil
 	}
-	name := oauthSecretNames[sec.Provider]
-	if name == "" {
-		name = sec.Provider
+	n := store.Notification{Kind: oauthSecretKind, TargetType: "oauth-app", TargetID: sec.Provider, DisplayName: oauthSecretNames[sec.Provider]}
+	p := oauthSecretPayload{TenantSlug: sec.TenantSlug, Provider: sec.Provider, State: state, ExpiresOn: sec.ExpiresOn}
+	if id, ok := store.SignInMethodID(sec.Provider); ok {
+		n.Kind, n.TargetType, n.TargetID, n.DisplayName = signInSecretKind, "signin-method", id, sec.Name
+		p.Provider = ""
+	} else if n.DisplayName == "" {
+		n.DisplayName = sec.Provider
 	}
-	payload, err := json.Marshal(oauthSecretPayload{TenantSlug: sec.TenantSlug, Provider: sec.Provider, State: state, ExpiresOn: sec.ExpiresOn})
+	payload, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, oauthSecretBudget)
 	defer cancel()
 	// The store's own record decides who is told; the event id only has to differ between notices.
-	_, err = st.TellOAuthSecret(ctx, sec, stage, now.UnixMilli(), store.Notification{
-		EventID: fmt.Sprintf("%s:%s:%s:%d", oauthSecretKind, sec.TenantID, sec.Provider, now.UnixNano()),
-		Kind:    oauthSecretKind, TargetType: "oauth-app", TargetID: sec.Provider,
-		DisplayName: name, Payload: string(payload), CreatedAt: now.UTC().Format(time.RFC3339),
-	})
+	n.EventID = fmt.Sprintf("%s:%s:%s:%d", n.Kind, sec.TenantID, sec.Provider, now.UnixNano())
+	n.Payload, n.CreatedAt = string(payload), now.UTC().Format(time.RFC3339)
+	_, err = st.TellOAuthSecret(ctx, sec, stage, now.UnixMilli(), n)
 	return err
 }
 
@@ -132,7 +138,8 @@ var refusalsPending sync.Map
 type refusedSecret struct{ tenantID, provider, rev string }
 
 // OAuthSecretRefused records that the provider refused the tenant's secret rev as expired, and
-// tells the administrators. What fails is tried again in the background.
+// tells the administrators. What fails is tried again in the background. provider is what
+// store.OAuthSecret has.
 func OAuthSecretRefused(ctx context.Context, st store.OAuthSecretStore, tenantID, provider, rev string) {
 	// The request that met the refusal may be gone by now; the refusal is not.
 	ctx = context.WithoutCancel(ctx)

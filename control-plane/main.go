@@ -452,7 +452,8 @@ func main() {
 	// AF_MCP_CATALOG_FEATURED=off makes it nil, and Run returns at once.
 	go cfg.mcpCatalogFeatured.Run(context.Background())
 
-	// Tells tenant administrators before the client secret of an integration app expires (#6966).
+	// Tells tenant administrators before the client secret of an integration app (#6966) or of a
+	// sign-in method (#7002) expires.
 	go adminnotice.WatchOAuthSecrets(context.Background(), mgr.store)
 
 	// P3-9 idle-stop (docs/log/19): a background reaper halts idle claude sessions

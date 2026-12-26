@@ -430,7 +430,7 @@ func TestPostgresStore(t *testing.T) {
 		SecretEnc: "sealed", KeyRef: t2.ID, Trust: trustIssuer,
 		AllowedDomains: "sub.example", Status: "pending", CreatedAt: NowTS(), UpdatedAt: NowTS(),
 	}
-	if err := st.CreateTenantIdP(ctx, idpRow); err != nil {
+	if _, err := st.CreateTenantIdP(ctx, idpRow); err != nil {
 		t.Fatalf("create tenant_idp: %v", err)
 	}
 	if got, ok, err := st.GetTenantIdP(ctx, t2.ID, idpRow.ID); err != nil || !ok || got.Status != "pending" || got.SecretEnc != "sealed" {

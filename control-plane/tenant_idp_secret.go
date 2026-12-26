@@ -3,6 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // The tenant-defined IdP registry moved to internal/auth; these two stayed
@@ -52,4 +56,15 @@ func (m *manager) openTenantSecret(ctx context.Context, enc, keyRef string) (str
 		return "", err
 	}
 	return string(b), nil
+}
+
+// tellSecretExpired tells the tenant's administrators when err is the IdP's refusal of a tenant
+// sign-in method's client secret as expired. An env-configured provider's secret is the operator's,
+// who is not reached this way.
+func (c config) tellSecretExpired(ctx context.Context, p auth.LoginProvider, err error) {
+	op, ok := p.(*auth.OIDCProvider)
+	if !ok || op.Row.RowID == "" || c.mgr == nil || !errors.Is(err, auth.ErrClientSecretExpired) {
+		return
+	}
+	adminnotice.OAuthSecretRefused(ctx, c.mgr.store, op.Row.TenantID, store.SignInSecret(op.Row.RowID), op.Row.SecretRev)
 }

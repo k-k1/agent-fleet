@@ -39,6 +39,7 @@ Until it is approved, no button appears on the sign-in page and nobody can sign 
 | Name | Use a tenant-local identifier with lowercase letters, digits, `-`, and `_`, such as `entra`. |
 | Issuer URL | The IdP's issuer URL. For Entra ID, use the URL that contains the Entra tenant GUID. |
 | client_id and client_secret | Enter the credentials of the app registered at the IdP. The secret is encrypted on save and hidden. |
+| Expiry date of the client secret | Enter the date Entra ID shows for the secret. Leave it empty if the secret does not expire. See [Renew the client secret](#renew-the-client-secret). |
 | How the email is trusted | For Entra ID, select "The issuer is pinned to our own tenant" because Entra ID does not return `email_verified`. |
 | Email domains to admit | Enter at least one domain. This method uses only its own domain list and rejects all users if it is empty. |
 | Allowed tenant ids | Enter Entra ID `tid` values separated by commas. This field is required when the issuer is `common` or `organizations`. |
@@ -59,6 +60,22 @@ Two tenants cannot hold the same domain.
 
 - Use the domain list to exclude users whose primary email address is outside the company domain. If admitted, such a user receives a new workspace instead of accessing their existing one.
 - If the organization restricts third-party OAuth Apps, sign-in is blocked until an organization owner approves the app.
+
+## Renew the client secret
+
+An Entra ID client secret expires after 24 months at most. Once it has expired, nobody can sign in with the method, administrators included.
+
+1. In the IdP, create a new client secret for the same app. For Entra ID, copy its value and the date it expires.
+2. Open "**Tenant settings → Sign-in → Sign-in methods**" and press "**Edit**" on the method.
+3. Enter the value as the client secret, and the date as "**Expiry date of the client secret**".
+4. Press "**Save**". The method does not need approval again.
+5. Sign in with the method in a private window, then delete the old secret in the IdP.
+
+- Tenant administrators get a notification 30 days and 7 days before the date, and once it has passed. If the date is entered later than that, or the server was stopped, only the latest of these is sent. Clicking it opens the method. The screen marks the date from 30 days before.
+- Agent Fleet cannot read the date from Entra ID. If it is not entered, nobody is told beforehand. For a method registered earlier, enter the date and leave the secret empty.
+- When Entra ID refuses the secret as expired at a sign-in, tenant administrators are told whatever date is entered.
+- Only an active method is watched.
+- Notifications appear in the Console, so an administrator who can no longer sign in does not see them. Renew the secret before the date, or link a second sign-in method to the administrator's account ("**Settings → Personal → Account**"). If nobody in the tenant can sign in any more, a deployment administrator can enter the new secret.
 
 ## Changes that need approval again
 

@@ -132,7 +132,7 @@ export const getAllIdps = (): Promise<Reply<IdpListReply> | null> => rawApi("api
 export const getDeploymentProviders = (): Promise<Reply<{ providers?: DeployProvider[] }> | null> =>
   rawApi("api/admin/providers");
 /** Creates the method when `id` is empty, updates it otherwise. */
-export const saveTenantIdp = (slug: string, id: string | undefined, body: object): Promise<Reply<Ack> | null> =>
+export const saveTenantIdp = (slug: string, id: string | undefined, body: object): Promise<Reply<TenantIdP> | null> =>
   id
     ? rawApiJSON(`api/admin/tenants/${T(slug)}/idp/${encodeURIComponent(id)}`, "PUT", body)
     : rawApiJSON(`api/admin/tenants/${T(slug)}/idp`, "POST", body);

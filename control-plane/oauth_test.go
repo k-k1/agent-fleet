@@ -32,6 +32,7 @@ type stubIdP struct {
 	userinfoStatus int  // 0 => 200
 	omitIDToken    bool // token response carries only an access_token
 	tokenError     string
+	tokenCodes     []int // Entra's error_codes beside tokenError
 	tokenHits      int
 	tokenForm      url.Values // the last token request's form
 	userinfoHits   int
@@ -56,7 +57,7 @@ func newStubIdP(t *testing.T, s *stubIdP) *stubIdP {
 		_ = r.ParseForm()
 		s.tokenForm = r.PostForm
 		if s.tokenError != "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": s.tokenError})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": s.tokenError, "error_codes": s.tokenCodes})
 			return
 		}
 		body := map[string]any{"access_token": "stub-access-token"}

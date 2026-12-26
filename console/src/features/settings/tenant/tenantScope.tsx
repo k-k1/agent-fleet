@@ -664,5 +664,6 @@ export function TenantScopeBody({
   // tenant is passed because this view carries two toggles, "accept" and "show as a button"
   // (docs/log/61 §61.17.5). Only a super_admin can flip them, and the rules PUT stays fixed at
   // withSuperAdmin (decision 19). onChanged reloads the four columns.
-  return <TenantSignInMethods slug={slug} isSuper={isSuper} tenant={tenant} onChanged={onChanged} />;
+  // Keyed so that a half-filled form is never saved to the tenant switched to.
+  return <TenantSignInMethods key={slug} slug={slug} isSuper={isSuper} tenant={tenant} onChanged={onChanged} />;
 }

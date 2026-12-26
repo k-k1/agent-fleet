@@ -32,7 +32,10 @@ type TenantIdP struct {
 	// closed list (tenantLinkClaims): naming `email` or `upn` would build an
 	// email join inside a shared realm, which is precisely what decision 32 refuses. The
 	// VALUE is never taken from this row — only the name is configuration.
-	LinkClaim                       string
+	LinkClaim string
+	// SecretRev, SecretExpiresOn and SecretRefusedAt are what TenantGitOAuth has under these names.
+	SecretRev, SecretExpiresOn, SecretRefusedAt string
+
 	Status                          string // pending | active | suspended
 	ApprovedBy, ApprovedAt          string
 	CreatedBy, CreatedAt, UpdatedAt string
@@ -61,8 +64,12 @@ type TenantIdPStore interface {
 	// read, behind the same short TTL cache the tenant rules use.
 	ListActiveTenantIdPs(ctx context.Context) ([]TenantIdP, map[string]TenantRef, error)
 	GetTenantIdP(ctx context.Context, tenantID, id string) (TenantIdP, bool, error)
-	CreateTenantIdP(ctx context.Context, row TenantIdP) error
-	UpdateTenantIdP(ctx context.Context, row TenantIdP) error
+	// CreateTenantIdP and UpdateTenantIdP return the row as written.
+	CreateTenantIdP(ctx context.Context, row TenantIdP) (TenantIdP, error)
+	// UpdateTenantIdP with keep ignores the secret in row and keeps the one stored when the row is
+	// written, so that a save which does not name a secret cannot bring back one replaced meanwhile.
+	// It returns ErrTenantIdPGone for a row deleted meanwhile.
+	UpdateTenantIdP(ctx context.Context, row TenantIdP, keep *KeptSecret) (TenantIdP, error)
 	// SetTenantIdPStatus is the approval / suspension path, kept apart from the
 	// content update so approving cannot accidentally rewrite the issuer that was
 	// being approved.
@@ -82,23 +89,55 @@ type TenantIdPStore interface {
 	CountMembersOnlyOnProvider(ctx context.Context, tenantID, providerID string) (int, error)
 }
 
+// ErrTenantIdPGone: the sign-in method was deleted before it could be written.
+var ErrTenantIdPGone = errors.New("the sign-in method is gone")
+
 // --- tenant-defined login providers (docs/log/61 §61.11 + ADR0043 decisions 29-33) ---
 
-const tenantIdPCols = `SELECT id, tenant_id, name, label_ja, label_en, kind, issuer, client_id,
-       secret_enc, key_ref, trust, allowed_tids, allowed_domains, allowed_orgs, link_claim, status,
-       approved_by, approved_at, created_by, created_at, updated_at FROM tenant_idp`
+const tenantIdPFields = `p.id, p.tenant_id, p.name, p.label_ja, p.label_en, p.kind, p.issuer, p.client_id,
+       p.secret_enc, p.key_ref, p.trust, p.allowed_tids, p.allowed_domains, p.allowed_orgs, p.link_claim,
+       p.secret_rev, p.secret_sum, p.secret_expires_on, p.secret_refused_at, p.status,
+       p.approved_by, p.approved_at, p.created_by, p.created_at, p.updated_at`
 
-func scanTenantIdP(sc scanner) (TenantIdP, error) {
+const tenantIdPCols = `SELECT ` + tenantIdPFields + ` FROM tenant_idp p`
+
+// scanTenantIdP reads tenantIdPFields, and what the query selects after them into more.
+func scanTenantIdP(sc scanner, more ...any) (TenantIdP, error) {
 	var t TenantIdP
-	err := sc.Scan(&t.ID, &t.TenantID, &t.Name, &t.LabelJA, &t.LabelEN, &t.Kind, &t.Issuer, &t.ClientID,
-		&t.SecretEnc, &t.KeyRef, &t.Trust, &t.AllowedTIDs, &t.AllowedDomains, &t.AllowedOrgs,
-		&t.LinkClaim, &t.Status,
-		&t.ApprovedBy, &t.ApprovedAt, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt)
+	var sum string
+	err := sc.Scan(append([]any{&t.ID, &t.TenantID, &t.Name, &t.LabelJA, &t.LabelEN, &t.Kind, &t.Issuer, &t.ClientID,
+		&t.SecretEnc, &t.KeyRef, &t.Trust, &t.AllowedTIDs, &t.AllowedDomains, &t.AllowedOrgs, &t.LinkClaim,
+		&t.SecretRev, &sum, &t.SecretExpiresOn, &t.SecretRefusedAt, &t.Status,
+		&t.ApprovedBy, &t.ApprovedAt, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt}, more...)...)
+	if t.SecretEnc == "" || t.secretSum() != sum {
+		// Another secret's, as in TenantGitOAuth.bindSecret.
+		t.SecretRev, t.SecretExpiresOn, t.SecretRefusedAt = unboundRev(t.ID, t.SecretEnc), "", ""
+	}
 	return t, err
 }
 
+// secretSum names the row's secret and the app it is for, as TenantGitOAuth.secretSum does.
+func (t *TenantIdP) secretSum() string {
+	if t.SecretEnc == "" {
+		return ""
+	}
+	return encSum(t.SecretEnc) + ":" + t.ClientID + ":" + t.Issuer
+}
+
+// lockTenantIdP reads the row and keeps it from changing until tx ends (lockTenantGitOAuth).
+func lockTenantIdP(ctx context.Context, tx *sqlTx, tenantID, id string) (TenantIdP, bool, error) {
+	if _, err := tx.ExecContext(ctx, `UPDATE tenant_idp SET name=name WHERE tenant_id=? AND id=?`, tenantID, id); err != nil {
+		return TenantIdP{}, false, err
+	}
+	t, err := scanTenantIdP(tx.QueryRowContext(ctx, tenantIdPCols+` WHERE p.tenant_id=? AND p.id=?`, tenantID, id))
+	if err == sql.ErrNoRows {
+		return TenantIdP{}, false, nil
+	}
+	return t, err == nil, err
+}
+
 func (s *SQL) ListTenantIdPs(ctx context.Context, tenantID string) ([]TenantIdP, error) {
-	rows, err := s.db.QueryContext(ctx, tenantIdPCols+` WHERE tenant_id=? ORDER BY name`, tenantID)
+	rows, err := s.db.QueryContext(ctx, tenantIdPCols+` WHERE p.tenant_id=? ORDER BY p.name`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -130,10 +169,7 @@ func (s *SQL) ListActiveTenantIdPs(ctx context.Context) ([]TenantIdP, map[string
 // ★ Rows of a non-active tenant are left out: a suspended tenant's IdP must not keep
 // minting sessions, the same way ListTenantLoginRules only loads active tenants.
 func (s *SQL) listTenantIdPs(ctx context.Context, status string) ([]TenantIdP, map[string]TenantRef, error) {
-	q := `SELECT p.id, p.tenant_id, p.name, p.label_ja, p.label_en, p.kind, p.issuer, p.client_id,
-	             p.secret_enc, p.key_ref, p.trust, p.allowed_tids, p.allowed_domains, p.allowed_orgs,
-	             p.link_claim, p.status,
-	             p.approved_by, p.approved_at, p.created_by, p.created_at, p.updated_at, t.slug, t.name
+	q := `SELECT ` + tenantIdPFields + `, t.slug, t.name
 	      FROM tenant_idp p JOIN tenant t ON t.id = p.tenant_id
 	      WHERE t.status='active'`
 	args := []any{}
@@ -150,12 +186,9 @@ func (s *SQL) listTenantIdPs(ctx context.Context, status string) ([]TenantIdP, m
 	var out []TenantIdP
 	tenants := map[string]TenantRef{}
 	for rows.Next() {
-		var t TenantIdP
 		var ref TenantRef
-		if err := rows.Scan(&t.ID, &t.TenantID, &t.Name, &t.LabelJA, &t.LabelEN, &t.Kind, &t.Issuer, &t.ClientID,
-			&t.SecretEnc, &t.KeyRef, &t.Trust, &t.AllowedTIDs, &t.AllowedDomains, &t.AllowedOrgs,
-			&t.LinkClaim, &t.Status,
-			&t.ApprovedBy, &t.ApprovedAt, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt, &ref.Slug, &ref.Name); err != nil {
+		t, err := scanTenantIdP(rows, &ref.Slug, &ref.Name)
+		if err != nil {
 			return nil, nil, err
 		}
 		out = append(out, t)
@@ -165,40 +198,82 @@ func (s *SQL) listTenantIdPs(ctx context.Context, status string) ([]TenantIdP, m
 }
 
 func (s *SQL) GetTenantIdP(ctx context.Context, tenantID, id string) (TenantIdP, bool, error) {
-	t, err := scanTenantIdP(s.db.QueryRowContext(ctx, tenantIdPCols+` WHERE tenant_id=? AND id=?`, tenantID, id))
+	t, err := scanTenantIdP(s.db.QueryRowContext(ctx, tenantIdPCols+` WHERE p.tenant_id=? AND p.id=?`, tenantID, id))
 	if err == sql.ErrNoRows {
 		return TenantIdP{}, false, nil
 	}
 	return t, err == nil, err
 }
 
-func (s *SQL) CreateTenantIdP(ctx context.Context, t TenantIdP) error {
+func (s *SQL) CreateTenantIdP(ctx context.Context, t TenantIdP) (TenantIdP, error) {
+	t.SecretRev, t.SecretRefusedAt = "", ""
+	if t.SecretEnc != "" {
+		t.SecretRev = NewID()
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO tenant_idp(id, tenant_id, name, label_ja, label_en, kind, issuer, client_id,
-		   secret_enc, key_ref, trust, allowed_tids, allowed_domains, allowed_orgs, link_claim, status,
+		   secret_enc, key_ref, trust, allowed_tids, allowed_domains, allowed_orgs, link_claim,
+		   secret_rev, secret_sum, secret_expires_on, status,
 		   approved_by, approved_at, created_by, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.TenantID, t.Name, t.LabelJA, t.LabelEN, t.Kind, t.Issuer, t.ClientID,
-		t.SecretEnc, t.KeyRef, t.Trust, t.AllowedTIDs, t.AllowedDomains, t.AllowedOrgs, t.LinkClaim, t.Status,
+		t.SecretEnc, t.KeyRef, t.Trust, t.AllowedTIDs, t.AllowedDomains, t.AllowedOrgs, t.LinkClaim,
+		t.SecretRev, t.secretSum(), t.SecretExpiresOn, t.Status,
 		t.ApprovedBy, t.ApprovedAt, t.CreatedBy, t.CreatedAt, t.UpdatedAt)
-	return err
+	return t, err
 }
 
 // UpdateTenantIdP replaces the editable content of a row. status / approved_* are
 // written here too, because an edit that changes the issuer, the client_id or the
 // trust rule sends the row back to pending (decision 30) — the caller computes that and
 // this is where it lands.
-func (s *SQL) UpdateTenantIdP(ctx context.Context, t TenantIdP) error {
-	_, err := s.db.ExecContext(ctx,
+func (s *SQL) UpdateTenantIdP(ctx context.Context, t TenantIdP, keep *KeptSecret) (TenantIdP, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return t, err
+	}
+	defer tx.Rollback()
+	old, ok, err := lockTenantIdP(ctx, tx, t.TenantID, t.ID)
+	if err != nil {
+		return t, err
+	}
+	if !ok {
+		return t, ErrTenantIdPGone
+	}
+	if keep != nil {
+		if keep.ExpiresOn != nil && keep.Rev != old.SecretRev {
+			return t, ErrOAuthSecretChanged
+		}
+		t.SecretEnc, t.KeyRef, t.SecretExpiresOn = old.SecretEnc, old.KeyRef, old.SecretExpiresOn
+		if keep.ExpiresOn != nil {
+			t.SecretExpiresOn = *keep.ExpiresOn
+		}
+	}
+	if t.Kind == "github" {
+		t.SecretExpiresOn = "" // a GitHub app's secret has no expiry
+	}
+	switch {
+	case t.SecretEnc == "":
+		t.SecretRev, t.SecretRefusedAt = "", ""
+	case old.secretSum() == t.secretSum():
+		t.SecretRev, t.SecretRefusedAt = old.SecretRev, old.SecretRefusedAt
+	default:
+		t.SecretRev, t.SecretRefusedAt = NewID(), ""
+	}
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE tenant_idp SET name=?, label_ja=?, label_en=?, kind=?, issuer=?, client_id=?,
 		   secret_enc=?, key_ref=?, trust=?, allowed_tids=?, allowed_domains=?, allowed_orgs=?,
-		   link_claim=?, status=?, approved_by=?, approved_at=?, updated_at=?
+		   link_claim=?, secret_rev=?, secret_sum=?, secret_expires_on=?, secret_refused_at=?,
+		   status=?, approved_by=?, approved_at=?, updated_at=?
 		 WHERE tenant_id=? AND id=?`,
 		t.Name, t.LabelJA, t.LabelEN, t.Kind, t.Issuer, t.ClientID,
 		t.SecretEnc, t.KeyRef, t.Trust, t.AllowedTIDs, t.AllowedDomains, t.AllowedOrgs,
-		t.LinkClaim, t.Status, t.ApprovedBy, t.ApprovedAt, t.UpdatedAt,
-		t.TenantID, t.ID)
-	return err
+		t.LinkClaim, t.SecretRev, t.secretSum(), t.SecretExpiresOn, t.SecretRefusedAt,
+		t.Status, t.ApprovedBy, t.ApprovedAt, t.UpdatedAt,
+		t.TenantID, t.ID); err != nil {
+		return t, err
+	}
+	return t, tx.Commit()
 }
 
 func (s *SQL) SetTenantIdPStatus(ctx context.Context, tenantID, id, status, approvedBy, approvedAt, updatedAt string) error {

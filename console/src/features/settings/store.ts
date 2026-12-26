@@ -120,7 +120,8 @@ interface SettingsUIStore {
   // A notification that links to a tenant's section without a member (the MCP catalog's deleted
   // version notice): the tenant to show. A new object per open, so the same slug opens again.
   tenantSlugTarget: { slug: string } | null;
-  /** The card of one integration OAuth app a notification links to. It names the tenant, because the
+  /** The card of one integration OAuth app (`provider` is the app's), or the row of one sign-in method
+   *  (its id), a notification links to. It names the tenant, because the
    *  view may still show another one's cards when it is set, and it is not settingsTarget, which the
    *  personal settings may be open to take. A new object per open. */
   tenantAppTarget: { slug: string; provider: string } | null;

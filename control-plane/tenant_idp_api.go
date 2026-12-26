@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -68,7 +70,13 @@ type tenantIdPBody struct {
 	// LinkClaim names the stable claim rule 1.5 matches on when the issuer's `sub` is
 	// pairwise (docs/log/61 §61.15.10). Only the names in tenantLinkClaims are accepted.
 	LinkClaim string `json:"link_claim,omitempty"`
-	// Read-only fields.
+	// SecretExpiresOn and SecretRev are writable for kind oidc, with gitOAuthBody's rules: the day
+	// (YYYY-MM-DD) the client secret expires, and the stored secret a changed day is for.
+	SecretExpiresOn *string `json:"secret_expires_on,omitempty"`
+	SecretRev       string  `json:"secret_rev,omitempty"`
+	// Read-only fields. SecretState is gitOAuthBody's.
+	SecretState string `json:"secret_state,omitempty"`
+
 	ProviderID string `json:"provider_id,omitempty"`
 	TenantSlug string `json:"tenant_slug,omitempty"`
 	Status     string `json:"status,omitempty"`
@@ -92,7 +100,7 @@ func (a tenantIdPAPI) rowToBody(row store.TenantIdP, slug string, usable bool) t
 	if kind == "" {
 		kind = auth.TenantIdPKindOIDC // rows written before 0041
 	}
-	return tenantIdPBody{
+	b := tenantIdPBody{
 		ID: row.ID, Name: row.Name, LabelJA: row.LabelJA, LabelEN: row.LabelEN,
 		Kind: kind, Issuer: row.Issuer, ClientID: row.ClientID, Trust: row.Trust,
 		AllowedTIDs: row.AllowedTIDs, AllowedDomains: row.AllowedDomains,
@@ -103,6 +111,14 @@ func (a tenantIdPAPI) rowToBody(row store.TenantIdP, slug string, usable bool) t
 		CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		Usable: usable,
 	}
+	if kind == auth.TenantIdPKindOIDC {
+		b.SecretRev = row.SecretRev
+		if row.SecretExpiresOn != "" {
+			b.SecretExpiresOn = &row.SecretExpiresOn
+		}
+		b.SecretState = adminnotice.OAuthSecretState(row.SecretExpiresOn, row.SecretRefusedAt, time.Now())
+	}
+	return b
 }
 
 // list (GET /api/admin/tenants/{slug}/idp) — the tenant's own providers.
@@ -232,12 +248,32 @@ func (a tenantIdPAPI) upsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if b.Kind != auth.TenantIdPKindOIDC {
+		b.SecretExpiresOn = nil
+	}
+	if b.SecretExpiresOn != nil {
+		*b.SecretExpiresOn = strings.TrimSpace(*b.SecretExpiresOn)
+		if on := *b.SecretExpiresOn; on != "" && !adminnotice.ValidSecretDay(on) {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_secret_expires_on", "secret_expires_on must be a day, YYYY-MM-DD"})
+			return
+		}
+	}
+
 	// The secret: a blank (or still-masked) value on an edit keeps what is stored, so
 	// editing a label does not require re-typing the client_secret — and, more to the
 	// point, does not tempt anyone to paste it into a form again (§61.11.4).
-	enc, keyRef := "", ""
+	enc, keyRef, expiresOn := "", "", ""
+	var keep *store.KeptSecret
 	switch s := strings.TrimSpace(b.ClientSecret); {
 	case s != "" && s != mcpsrv.MaskedValue:
+		if b.SecretExpiresOn != nil {
+			expiresOn = *b.SecretExpiresOn
+		}
+		// Only for a new secret: the day of one already stored may well have passed.
+		if adminnotice.OAuthSecretState(expiresOn, "", time.Now()) == adminnotice.OAuthSecretExpired {
+			writeAPIErr(w, &apiError{http.StatusBadRequest, "secret_expiry_passed", "the expiry date of the new client secret has already passed"})
+			return
+		}
 		if enc, keyRef, err = a.mgr.sealTenantSecret(r.Context(), t.ID, s); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
@@ -253,7 +289,7 @@ func (a tenantIdPAPI) upsert(w http.ResponseWriter, r *http.Request) {
 				"the stored client secret cannot be decrypted — enter it again"})
 			return
 		}
-		enc, keyRef = stored.SecretEnc, stored.KeyRef
+		keep = &store.KeptSecret{ExpiresOn: b.SecretExpiresOn, Rev: b.SecretRev}
 	default:
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "client_secret is required"})
 		return
@@ -265,8 +301,8 @@ func (a tenantIdPAPI) upsert(w http.ResponseWriter, r *http.Request) {
 		LabelEN: strings.TrimSpace(b.LabelEN), Kind: b.Kind, Issuer: b.Issuer, ClientID: b.ClientID,
 		SecretEnc: enc, KeyRef: keyRef, Trust: b.Trust,
 		AllowedTIDs: joinCSV(tids), AllowedDomains: joinCSV(domains), AllowedOrgs: joinCSV(orgs),
-		LinkClaim: b.LinkClaim,
-		Status:    "pending", CreatedBy: ident.ID, CreatedAt: now, UpdatedAt: now,
+		LinkClaim: b.LinkClaim, SecretExpiresOn: expiresOn,
+		Status: "pending", CreatedBy: ident.ID, CreatedAt: now, UpdatedAt: now,
 	}
 	action := "tenant_idp.create"
 	if stored != nil {
@@ -283,18 +319,25 @@ func (a tenantIdPAPI) upsert(w http.ResponseWriter, r *http.Request) {
 	}
 	if stored == nil {
 		row.ID = store.NewID()
-		err = a.mgr.store.CreateTenantIdP(r.Context(), row)
+		row, err = a.mgr.store.CreateTenantIdP(r.Context(), row)
 	} else {
-		err = a.mgr.store.UpdateTenantIdP(r.Context(), row)
+		row, err = a.mgr.store.UpdateTenantIdP(r.Context(), row, keep)
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrOAuthSecretChanged):
+		writeAPIErr(w, &apiError{http.StatusConflict, "secret_changed", "secret_rev does not name the stored client secret: read it again and check its expiry date"})
+		return
+	case errors.Is(err, store.ErrTenantIdPGone):
+		writeAPIErr(w, &apiError{http.StatusNotFound, "tenant_idp_not_found", "unknown sign-in method"})
+		return
+	case err != nil:
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	a.mgr.tenantIdP.Invalidate()
 	a.audit(r, ident, t.ID, action, auth.TenantProviderID(t.Slug, row.Name),
 		"kind="+row.Kind+" issuer="+row.Issuer+" trust="+row.Trust+" orgs="+row.AllowedOrgs+
-			" domains="+row.AllowedDomains+" link_claim="+row.LinkClaim+" status="+row.Status)
+			" domains="+row.AllowedDomains+" link_claim="+row.LinkClaim+expiryAudit(row.SecretExpiresOn)+" status="+row.Status)
 	a.auditOverlap(r, ident, t.Slug, action, auth.TenantProviderID(t.Slug, row.Name), row.AllowedDomains)
 	writeJSON(w, http.StatusOK, a.rowToBody(row, t.Slug, false))
 }
