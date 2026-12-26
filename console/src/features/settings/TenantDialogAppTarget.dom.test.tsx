@@ -25,6 +25,7 @@ import { TenantDialog } from "./TenantDialog.tsx";
 import { useSettingsTarget } from "./parts/useSettingsTarget.ts";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { useSettingsUI } from "./store.ts";
+import { t } from "../../lib/i18n/index.ts";
 
 const tenant = (slug: string) => ({ slug, name: slug, allowed_providers: "", auto_join_domains: "", allowed_domains: "" });
 const card = (slug: string, state?: string) => ({
@@ -114,6 +115,64 @@ describe("TenantDialog opened from a client secret notice", () => {
     scrolled.length = 0;
     await open("acme");
     expect(scrolled).toEqual(["app-of-acme marked"]);
+  });
+
+  it("keeps the date being edited while an older control plane answers a notice", async () => {
+    await mount();
+    await open("acme");
+    const field = () => document.querySelector<HTMLInputElement>('input[type="date"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), "2027-06-30");
+      field()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    scrolled.length = 0;
+    vi.useFakeTimers();
+    try {
+      failing = "comes from an older control plane";
+      await open("acme");
+      expect(field()?.value).toBe("2027-06-30");
+      failing = "";
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await flush();
+      expect(field()?.value).toBe("2027-06-30");
+      expect(scrolled).toEqual(["app-of-acme"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows an older control plane's cards when there are none yet", async () => {
+    const answer = api.getMockImplementation()!;
+    let reads = 0;
+    api.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.endsWith("/git-oauth")) failing = ++reads === 1 ? "cannot be read" : "comes from an older control plane";
+      return answer(path, opts);
+    });
+    useSettingsUI.getState().openTenantSettings("git-oauth", { slug: "acme", app: "teams" });
+    await mount();
+    expect(document.querySelector('[data-settings-target="teams"]')).not.toBeNull();
+    expect(useSettingsUI.getState().tenantAppTarget).not.toBeNull();
+  });
+
+  // A turned-down list must not count as shown, or what was asked for before it is thrown away.
+  it("shows a read begun before the list it turned down", async () => {
+    await mount();
+    await open("acme");
+    const answer = api.getMockImplementation()!;
+    let release: (() => void) | undefined;
+    api.mockImplementationOnce(
+      () => new Promise((ok) => { release = () => ok({ providers: [{ ...card("acme"), client_id: "replaced" }] }); }),
+    );
+    const remove = [...document.querySelectorAll("button")].find((b) => b.textContent === t("tenant.git_oauth_remove"))!;
+    await act(async () => remove.click());
+    await flush();
+    expect(release).toBeDefined();
+    failing = "comes from an older control plane";
+    api.mockImplementation(answer);
+    await open("acme");
+    await act(async () => release!());
+    await flush();
+    expect(document.querySelector<HTMLInputElement>('[data-settings-target="teams"] input[type="text"]')?.value).toBe("replaced");
   });
 
   it.each([

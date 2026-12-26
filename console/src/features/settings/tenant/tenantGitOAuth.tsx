@@ -178,18 +178,25 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const slugRef = useRef(slug);
   slugRef.current = slug;
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
   // Answers can arrive out of order. Each read has a number, and one that began before what is on
   // screen was read or saved is dropped.
   const seq = useRef({ last: 0, shown: 0 });
 
-  /** Reads and shows the list; null when it could not be read or its answer was too old to show. */
-  const load = useCallback(async (opts?: RequestInit): Promise<GitOAuthApp[] | null> => {
+  /** Reads and shows the list; null when it could not be read, its answer was too old to show, or
+   * `wanted` turned it down while this tenant's cards were on screen. */
+  const load = useCallback(async (opts?: RequestInit, wanted?: (apps: GitOAuthApp[]) => boolean): Promise<GitOAuthApp[] | null> => {
     const n = ++seq.current.last;
     try {
       const d = await getTenantGitOAuth(slug, opts);
       if (!isOk(d) || n < seq.current.shown || slugRef.current !== slug) return null;
-      seq.current.shown = n;
       const read = d.providers || [];
+      // A list that was turned down could take a field away from under an edit. It is not numbered as
+      // shown either, so that an earlier read still in flight is kept. With no cards yet it is shown:
+      // there is nothing to take away, and it is better than staying on "loading".
+      if (wanted && !wanted(read) && loadedRef.current?.slug === slug) return null;
+      seq.current.shown = n;
       setLoaded({ slug, apps: read });
       return read;
     } catch {
@@ -203,7 +210,9 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
   // A notice about one app opens this section on its card. The list is read again first: cards
   // already on screen may be older than what the notice is about. Until it can be read the request
   // stands, and the read is tried again. A list from a control plane that does not know about the
-  // expiry (the deployment is being updated) has nothing of what the notice is about either.
+  // expiry (the deployment is being updated) has nothing of what the notice is about either, and it
+  // does not replace the cards: they would lose the date field until the next try, and a save in
+  // between would leave the date out.
   const target = useSettingsUI((s) => s.tenantAppTarget);
   const clearTarget = useSettingsUI((s) => s.clearTenantAppTarget);
   const [readFor, setReadFor] = useState<typeof target>(null);
@@ -212,13 +221,14 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
     let over = false;
     let timer: number | undefined;
     let ctl: AbortController | undefined;
+    const knowsExpiry = (read: GitOAuthApp[]) => read.some((a) => a.provider === target.provider && a.secret_can_expire);
     const attempt = async (wait: number) => {
       ctl = new AbortController();
       const limit = window.setTimeout(() => ctl?.abort(), READ_LIMIT_MS);
-      const read = await load({ signal: ctl.signal });
+      const read = await load({ signal: ctl.signal }, knowsExpiry);
       window.clearTimeout(limit);
       if (over) return;
-      if (read?.some((a) => a.provider === target.provider && a.secret_can_expire)) setReadFor(target);
+      if (read && knowsExpiry(read)) setReadFor(target);
       else timer = window.setTimeout(() => attempt(Math.min(wait * 2, 60_000)), wait);
     };
     attempt(2_000);
