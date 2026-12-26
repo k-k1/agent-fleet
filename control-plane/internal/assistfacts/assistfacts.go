@@ -298,8 +298,8 @@ func lastOutcome(s store.Schedule, lost store.ScheduleRun) (status, at string) {
 	if s.LastRun == "" || s.RearmedAfterRun {
 		return "", ""
 	}
-	// The scheduler stamps updated_at with the time of the run, so a later one is a write of the
-	// settings or a pause: somebody has dealt with that run, and the next one tells whether it helped.
+	// The scheduler stamps updated_at with the time of the run, so a later one is a pause or a
+	// change of what runs: somebody has dealt with that run, and the next one tells whether it helped.
 	touched := after(s.UpdatedAt, s.LastRun)
 	if lost.FiredAt != "" {
 		// When a run was corrected is not recorded. An edit may have come before, so only a schedule

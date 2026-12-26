@@ -142,8 +142,9 @@ func TestScheduleOutcomeRearmedThenPaused(t *testing.T) {
 }
 
 // An edit that arms nothing leaves a finished booking's result: an empty token PATCH, a member's
-// new label, and a token edit the member then approves, all after the fire and in later seconds
-// (updated_at past last_run, which is what a time comparison would have read as paused).
+// new label, and a token edit the member then approves, all after the fire. The later ones
+// move updated_at past last_run, which is what a time comparison would have read as paused; the
+// empty one leaves it, because it changes nothing that runs.
 func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
@@ -156,11 +157,11 @@ func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) 
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
 	row, _, _ := st.GetSchedule(ctx, d.ID)
 	newScheduler(st, &fakeFirer{status: "skipped_overlap"}, time.Minute).fireOne(ctx, row, time.Now().Add(-time.Minute))
-	stillSkipped := func(step string) {
+	stillSkipped := func(step string, moved bool) {
 		t.Helper()
 		got, _, _ := st.GetSchedule(ctx, d.ID)
-		if got.UpdatedAt <= got.LastRun {
-			t.Fatalf("%s: updated_at %s is not past last_run %s", step, got.UpdatedAt, got.LastRun)
+		if (got.UpdatedAt > got.LastRun) != moved {
+			t.Fatalf("%s: updated_at %s, last_run %s: past it = %v, want %v", step, got.UpdatedAt, got.LastRun, !moved, moved)
 		}
 		if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomeSkipped {
 			t.Fatalf("%s: %+v", step, o)
@@ -169,22 +170,22 @@ func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) 
 	if rec := doTokenJSON(api.update, mv, "PATCH", `{}`, d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("empty token PATCH: %d %s", rec.Code, rec.Body.String())
 	}
-	stillSkipped("an empty token PATCH")
+	stillSkipped("an empty token PATCH", false)
 	if rec := consolePatch(api, mv, `{"spec_label":"mine"}`, d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("label edit: %d %s", rec.Code, rec.Body.String())
 	}
-	stillSkipped("a label edit")
+	stillSkipped("a label edit", true)
 	if rec := doTokenJSON(api.update, mv, "PATCH", `{"spec_label":"theirs"}`, d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("token label edit: %d %s", rec.Code, rec.Body.String())
 	}
 	if got, _, _ := st.GetSchedule(ctx, d.ID); !got.ApprovalPending || got.Enabled {
 		t.Fatalf("the token edit is not held, or armed the row: %+v", got)
 	}
-	stillSkipped("a held token edit")
+	stillSkipped("a held token edit", true)
 	if rec := approveCurrent(api, mv, d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
 	}
-	stillSkipped("its approval")
+	stillSkipped("its approval", true)
 }
 
 // The same instant for the fire, the resume and the pause, through the store: a comparison of time

@@ -30,11 +30,20 @@ type entry struct {
 	Missing string `json:"missing,omitempty"`
 	// At is the newest observation told (Fact.at). An older one changes nothing, also after the end.
 	At string `json:"at,omitempty"`
+	// Gone: a whole read after At did not hold it. Queries refreshed together share one time, so a
+	// row as old as At can still turn up in a query that was off.
+	Gone bool `json:"gone,omitempty"`
 }
 
 // holds reports that nothing in tokens is new to the occurrence.
 func (e entry) holds(tokens []string) bool {
 	return len(e.Tokens) > 0 && !slices.ContainsFunc(tokens, func(t string) bool { return !slices.Contains(e.Tokens, t) })
+}
+
+// expired reports that it has been missing for missingKept.
+func (e entry) expired(now time.Time) bool {
+	t, err := time.Parse(time.RFC3339, e.Missing)
+	return err != nil || now.Sub(t) >= missingKept
 }
 
 // version fills Version and Since of facts from the ledger body and answers the ledger to write.
@@ -55,16 +64,24 @@ func version(body string, facts []Fact, open map[string]bool, now time.Time) (st
 		slices.Sort(f.tokens)
 		slices.Sort(f.scopes)
 		e := old[f.Key]
-		if f.at != "" && f.at < e.At {
-			next[f.Key] = e
+		if f.at != "" && (f.at < e.At || e.Gone && f.at == e.At) {
 			switch {
 			case len(f.tokens) > 0 && e.holds(f.tokens):
 				f.Version, f.Since, f.Seen = e.Version, e.Since, SeenLast
+				e.Missing = ""
 			case len(e.Tokens) > 0:
 				f.superseded = true
+				// Nobody sees its state any more, as when it is missing.
+				if e.Missing == "" {
+					e.Missing = stamp(now)
+				}
+				if e.expired(now) {
+					e.Tokens, e.Version, e.Since = nil, "", ""
+				}
 			default:
 				f.Reasons = nil // it ended after this was observed
 			}
+			next[f.Key] = e
 			continue
 		}
 		if len(f.tokens) == 0 {
@@ -93,11 +110,13 @@ func version(body string, facts []Fact, open map[string]bool, now time.Time) (st
 				continue
 			}
 			e.Tokens, e.Version, e.Since = nil, "", ""
+			// Not when its queries are only off: nothing says then that it ended.
+			e.Gone = e.Gone || slices.ContainsFunc(e.Scopes, func(s string) bool { unsure, read := open[s]; return read && !unsure })
 		}
 		if e.Missing == "" {
 			e.Missing = stamp(now)
 		}
-		if t, err := time.Parse(time.RFC3339, e.Missing); err == nil && now.Sub(t) < missingKept {
+		if !e.expired(now) {
 			next[k] = e
 		}
 	}

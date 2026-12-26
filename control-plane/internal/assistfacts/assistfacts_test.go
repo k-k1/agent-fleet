@@ -329,6 +329,61 @@ func TestAnItemThatVanishedIsNotTakenBackByAQueryTurnedOnAgain(t *testing.T) {
 	f.reasons("open")
 }
 
+// Queries refreshed in one batch give their rows the same time.
+func TestAnItemOfOneBatchIsNotTakenBackAfterItVanished(t *testing.T) {
+	f := setup(t)
+	f.query("old")
+	f.query("new")
+	enable := func(id string, on bool) {
+		t.Helper()
+		q, _, err := f.st.GetWorkItemQuery(f.ctx, id)
+		f.ok(err)
+		q.Enabled = on
+		f.ok(f.st.UpdateWorkItemQuery(f.ctx, q))
+	}
+	f.fetch("old", 0, "a#1=open")
+	f.fetch("new", 0, "a#1=open")
+	f.fact()
+
+	// Both off: nothing says that it ended, so it is told again with them.
+	enable("old", false)
+	enable("new", false)
+	f.none()
+	enable("new", true)
+	first := f.fact()
+
+	f.now = f.now.Add(time.Minute)
+	f.fetch("new", 0)
+	f.none()
+	enable("old", true)
+	f.none()
+	f.now = f.now.Add(time.Minute)
+	f.fetch("old", 0, "a#1=open")
+	if got := f.fact(); got.Version == first.Version {
+		t.Error("a reopened item has the version of the one that ended")
+	}
+}
+
+func TestASupersededItemIsForgottenInTheEnd(t *testing.T) {
+	f := setup(t)
+	f.query("old")
+	f.query("new")
+	f.fetch("old", 0, "a#1=open")
+	f.now = f.now.Add(time.Minute)
+	f.fetch("new", 0, "a#1=in_progress")
+	first := f.reasons("in_progress")
+	f.fetch("new", 0)
+	if s := f.collect(); len(s.Facts) != 0 {
+		t.Fatalf("facts = %+v", s.Facts)
+	}
+	f.now = f.now.Add(missingKept + time.Hour)
+	f.collect()
+	f.fetch("old", 0, "a#1=in_progress")
+	if got := f.reasons("in_progress"); got.Version == first.Version {
+		t.Error("the version outlived missingKept")
+	}
+}
+
 func TestAnOlderObservationOfTheSameStateIsToldAsLastSeen(t *testing.T) {
 	f := setup(t)
 	f.query("old")
