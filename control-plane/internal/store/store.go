@@ -52,6 +52,7 @@ type Store interface {
 	GCPProfileStore
 	MemoStore
 	WorkItemStore
+	AssistantFactStore
 	NotificationStore
 	PushSubscriptionStore
 	PushSubscribedMembershipStore

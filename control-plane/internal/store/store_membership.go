@@ -525,6 +525,7 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM work_item_cache WHERE membership_id=?`, id},
 		{`DELETE FROM work_item_query WHERE membership_id=?`, id},
 		{`DELETE FROM work_item_session WHERE membership_id=?`, id},
+		{`DELETE FROM assistant_fact_ledger WHERE membership_id=?`, id},
 		{`DELETE FROM notification WHERE membership_id=?`, id},
 		{`DELETE FROM notification_usage_state WHERE membership_id=?`, id},
 		{`DELETE FROM notification_usage_epoch WHERE membership_id=?`, id},
