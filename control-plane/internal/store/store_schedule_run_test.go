@@ -73,7 +73,7 @@ func TestMarkScheduleRunNotExecuted(t *testing.T) {
 		}
 	}
 	t.Run("sqlite", func(t *testing.T) {
-		st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+		st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,7 +153,7 @@ func TestScheduleDeliveryAndSilentRun(t *testing.T) {
 		}
 	}
 	t.Run("sqlite", func(t *testing.T) {
-		st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+		st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 		if err != nil {
 			t.Fatal(err)
 		}

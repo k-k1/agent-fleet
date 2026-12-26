@@ -17,7 +17,7 @@ import (
 func ssmStores(t *testing.T) map[string]*SQL {
 	t.Helper()
 	ctx := context.Background()
-	lite, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	lite, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

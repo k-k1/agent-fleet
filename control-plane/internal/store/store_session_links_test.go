@@ -15,7 +15,7 @@ import (
 // the rows, one per item whatever its case, and gone with the workspace.
 func TestSessionMirrorLinks(t *testing.T) {
 	ctx := context.Background()
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

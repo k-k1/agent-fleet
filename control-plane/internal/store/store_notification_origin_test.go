@@ -7,7 +7,7 @@ import (
 )
 
 func TestNotificationOriginRoundTripSQLite(t *testing.T) {
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestNotificationOriginRoundTripSQLite(t *testing.T) {
 // A save that fails on the origins column must leave the kinds as they were: both lists are one
 // statement, so a failure of either half cannot commit the other.
 func TestPutPushPrefsIsOneStatementSQLite(t *testing.T) {
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

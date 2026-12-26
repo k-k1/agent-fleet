@@ -120,7 +120,7 @@ func TestSQLiteStore(t *testing.T) {
 // memos sent before the cutoff.
 func TestSQLiteMemo(t *testing.T) {
 	ctx := context.Background()
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestSQLiteMemo(t *testing.T) {
 // that cascades onto the memos and ReassignMemoCategory that empties/moves them.
 func TestSQLiteMemoCategory(t *testing.T) {
 	ctx := context.Background()
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -278,7 +278,7 @@ func TestSQLiteMemoCategory(t *testing.T) {
 // tenant filter must scope correctly.
 func TestSQLiteUsage(t *testing.T) {
 	ctx := context.Background()
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestSQLiteUsage(t *testing.T) {
 // it there would mean a store call from inside a tag write, on every Start.
 func TestSQLiteWorkspaceCarriesTenantSlug(t *testing.T) {
 	ctx := context.Background()
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

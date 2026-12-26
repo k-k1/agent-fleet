@@ -13,7 +13,7 @@ import (
 // dialect and not the other.
 func limitBoardStores(t *testing.T, f func(t *testing.T, st *SQL)) {
 	t.Run("sqlite", func(t *testing.T) {
-		st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+		st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 		if err != nil {
 			t.Fatal(err)
 		}
