@@ -38,9 +38,10 @@ import { useHandoffStore } from "../features/sharing/handoffStore.ts";
 import type { HandoffOffer } from "../features/sharing/handoffStore.ts";
 import { useMemoStore } from "../features/memo/store.ts";
 import { useMemoryStore } from "../features/memory/store.ts";
-import { tCount } from "../lib/i18n/index.ts";
+import { t as tr, tCount } from "../lib/i18n/index.ts";
 import { selectedView } from "../layout/ops.ts";
 import type { Session } from "../types/session.ts";
+import type { MemoQueue } from "../types/memo.ts";
 
 const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 g.IS_REACT_ACT_ENVIRONMENT = true;
@@ -81,7 +82,7 @@ beforeEach(() => {
   useSeenStore.setState({ map: {} });
   useSchedulesStore.setState({ failed: [], failedAll: null });
   useRailAck.setState({ acked: {} });
-  useAutoRunStore.setState({ queues: [], deliveries: new Map(), loaded: false, scope: "" });
+  useAutoRunStore.setState({ queues: [], deliveries: new Map(), closedSinceCount: new Set(), loaded: false, scope: "" });
   useMemoryStore.getState().reset();
   useHandoffStore.setState({ owned: [], received: [], receivedAt: 0 });
   useMemoStore.setState({ tick: 0, panels: 0, waiting: null, scope: "" });
@@ -217,6 +218,65 @@ describe("ActivityBar auto-run view", () => {
       await act(async () => btn("autorun").click());
       expect(cue()).toBeNull();
       expect(count()?.textContent).toBe("1");
+    });
+
+    const title = (n: number) => `${tr("memo.autorun")} — ${tCount("rail.badge.open_runs", n)}`;
+    const open = (name: string): [string, RunDelivery] => [name, dlv("d-" + name, "open")];
+    const closed = (name: string): [string, RunDelivery] => [name, dlv("d-" + name, "closed", "clean")];
+    const child = (name: string, of: string) => run(name, "working", { origin: "session", originSession: of });
+
+    it("adds a resumed run to the open slots, counting each run once", async () => {
+      useSessionsStore.setState({ sessions: [run("a", "working"), run("b", "working"), run("c", "working"), child("review", "c"), run("done", "working", { alive: false })] });
+      served([open("a"), open("b"), closed("c"), closed("done")]);
+      capacity(2);
+      await mount();
+      expect(count()?.textContent).toBe("3");
+      expect(count()?.dataset.badge).toBe("running");
+      expect(btn("autorun").title).toBe(title(3));
+      expect(btn("autorun").getAttribute("aria-description")).toBe(tCount("rail.badge.open_runs", 3));
+    });
+
+    it("counts resumed runs alone when no slot is held, and drops one that stops", async () => {
+      useSessionsStore.setState({ sessions: [run("c", "working"), run("q", "question")] });
+      served([closed("c"), closed("q")]);
+      capacity(0);
+      await mount();
+      expect(count()?.textContent).toBe("2");
+      expect(cue()?.dataset.badge).toBe("waiting");
+      await act(async () => useSessionsStore.setState({ sessions: [run("c", "working"), run("q", "working", { alive: false })] }));
+      expect(count()?.textContent).toBe("1");
+      expect(btn("autorun").title).toBe(title(1));
+      await act(async () => useSessionsStore.setState({ sessions: [run("c", "working", { alive: false })] }));
+      expect(badge("autorun")).toBeNull();
+    });
+
+    it("counts a resumed run outside the working set, while its waiting dot stays scoped", async () => {
+      setSettings({ workingSets: [{ id: "w", name: "App", repos: ["app"], convs: [], sessions: [], schedules: [] }], workingSetActive: "w" });
+      useSessionsStore.setState({ sessions: [run("q", "question")] });
+      served([closed("q")]);
+      capacity(1);
+      useQueueSettingsCache.setState({ queues: [{ categoryId: "c", repo: "other" } as unknown as MemoQueue] });
+      await mount();
+      expect(count()?.textContent).toBe("2");
+      expect(cue()).toBeNull();
+    });
+
+    it("does not add a closing the slot count may still hold", async () => {
+      useSessionsStore.setState({ sessions: [run("c", "working")] });
+      served([closed("c")]);
+      useAutoRunStore.setState({ closedSinceCount: new Set(["d-c"]) });
+      capacity(1);
+      await mount();
+      expect(count()?.textContent).toBe("1");
+      await act(async () => useAutoRunStore.setState({ closedSinceCount: new Set() }));
+      expect(count()?.textContent).toBe("2");
+    });
+
+    it("shows no count of resumed runs alone while the slots are unknown", async () => {
+      useSessionsStore.setState({ sessions: [run("c", "working")] });
+      served([closed("c")]);
+      await mount();
+      expect(badge("autorun")).toBeNull();
     });
 
     it("has no dot while nothing waits or failed", async () => {
