@@ -951,10 +951,15 @@ func TestLongBlockerRefusesEvenWithAQueue(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
 	session.WriteMeta(session.Meta{Name: from, Dir: t.TempDir(), Kind: session.KindClaude})
 	prevReady, prevBlock := peerDeliveryReady, peerQueueBlocker
+	prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
 	peerDeliveryReady = func(session.Meta) (bool, bool) { return false, false }
+	// The fake tmux never starts a turn, so each send waits out both windows (12 s each in
+	// production) before it is refused.
+	deliveryConfirmWindow, deliveryRetryWindow = 0, 0
 	t.Cleanup(func() {
 		drainPendingLoops()
 		peerDeliveryReady, peerQueueBlocker = prevReady, prevBlock
+		deliveryConfirmWindow, deliveryRetryWindow = prevConfirm, prevRetry
 	})
 	for i, st := range []string{agents.StateAuth, agents.StateBlocked} {
 		dropPendingPeers(name, "reset")
