@@ -338,7 +338,8 @@ func holdAccount(st oauthState, r readingStart) bool {
 }
 
 // overtaken reports whether a reading begun after r is held and nothing expired it: the account is
-// known then, although r itself was refused or never answered.
+// known then, although r itself was refused or never answered. The epoch needs no check: a drop since
+// leaves nothing held.
 func overtaken(r readingStart) bool {
 	heldMu.Lock()
 	defer heldMu.Unlock()

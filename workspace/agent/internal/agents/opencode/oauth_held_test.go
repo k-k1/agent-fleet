@@ -195,18 +195,20 @@ func TestAServeStartedOnAnExpiredReadingReadsTheAccountFirst(t *testing.T) {
 		opened bool // the published pin opens the opencode provider
 		slow   bool // each process needs more than half of the start's time
 		// during runs while the start's first read is unanswered, and first is that read's answer,
-		// "" for none; every later read is answered with conns.
+		// "" for none; the one after it is answered with second, if set, and every later one with conns.
 		during func()
 		first  string
+		second string
 	}{
-		"unchanged":                         {conns: "[]", spawns: 2, opened: true},
-		"signed in while stopped":           {conns: signedIn, spawns: 1},
-		"the request hangs":                 {spawns: 1},
-		"no time for a second":              {conns: "[]", spawns: 1, slow: true},
-		"overtaken by the card's read":      {conns: "[]", spawns: 2, opened: true, during: func() { oauthStatus() }, first: signedIn},
-		"the card reads, the request hangs": {conns: "[]", spawns: 2, opened: true, during: func() { oauthStatus() }},
-		"overtaken by a signed-in reading":  {conns: signedIn, spawns: 1, during: func() { oauthStatus() }, first: "[]"},
-		"the account changed meanwhile":     {conns: "[]", spawns: 2, opened: true, during: dropHeldAccount, first: signedIn},
+		"unchanged":                           {conns: "[]", spawns: 2, opened: true},
+		"signed in while stopped":             {conns: signedIn, spawns: 1},
+		"the request hangs":                   {spawns: 1},
+		"no time for a second":                {conns: "[]", spawns: 1, slow: true},
+		"overtaken by the card's read":        {conns: "[]", spawns: 2, opened: true, during: func() { oauthStatus() }, first: signedIn},
+		"the card reads, the request hangs":   {conns: "[]", spawns: 2, opened: true, during: func() { oauthStatus() }},
+		"overtaken by a signed-in reading":    {conns: signedIn, spawns: 1, during: func() { oauthStatus() }, first: "[]"},
+		"the account changed meanwhile":       {conns: "[]", spawns: 2, opened: true, during: dropHeldAccount, first: signedIn},
+		"overtaken by a reading that expired": {conns: "[]", spawns: 2, opened: true, during: func() { oauthStatus(); expireOAuthStatus() }, first: "[]", second: signedIn},
 	} {
 		t.Run(name, func(t *testing.T) {
 			heldFixture(t, "oc-key")
@@ -244,6 +246,10 @@ func TestAServeStartedOnAnExpiredReadingReadsTheAccountFirst(t *testing.T) {
 			release := make(chan struct{})
 			var reads atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				nth := int32(0) // of the account reads
+				if r.URL.Path == "/api/integration/opencode" {
+					nth = reads.Add(1)
+				}
 				if _, err := os.Stat(running); err != nil {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
@@ -256,7 +262,7 @@ func TestAServeStartedOnAnExpiredReadingReadsTheAccountFirst(t *testing.T) {
 					_, _ = w.Write([]byte(`{"version":"2.0.28"}`))
 				case tc.conns == "":
 					<-release
-				case tc.during != nil && reads.Add(1) == 1:
+				case tc.during != nil && nth == 1:
 					tc.during()
 					if tc.first == "" {
 						_ = os.Remove(running)
@@ -264,6 +270,8 @@ func TestAServeStartedOnAnExpiredReadingReadsTheAccountFirst(t *testing.T) {
 						return
 					}
 					_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":` + tc.first + `}}`))
+				case tc.second != "" && nth == 2:
+					_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":` + tc.second + `}}`))
 				default:
 					_ = os.Remove(running) // the next process has to come up for itself
 					_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":` + tc.conns + `}}`))
