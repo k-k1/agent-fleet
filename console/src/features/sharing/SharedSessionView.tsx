@@ -89,6 +89,10 @@ interface SharedSessionViewProps {
 // the one being left (transcript, cache write, proposal draft, a read or send still in flight) can
 // be stored under, shown on or sent to the one switched to.
 export function SharedSessionView(props: SharedSessionViewProps) {
+  // This surface subscribes to the backlog itself so the band also appears in a detached tab with
+  // no rail (the polling is refcounted down to a single timer). Out here, not per session: every
+  // new subscriber reads at once, so a swap would add a read of its own.
+  useEffect(() => startHandoffPolling(), []);
   return <SharedSession key={props.sharedSessionId} {...props} />;
 }
 
@@ -127,9 +131,6 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     return o ? senderLabel(o) : "";
   });
   const [offerOpen, setOfferOpen] = useState(false);
-  // This surface subscribes to the backlog itself so the band also appears in a detached tab with
-  // no rail. The polling is refcounted down to a single timer.
-  useEffect(() => startHandoffPolling(), []);
   // The modal currently open (AskUserQuestion / ExitPlanMode). Like the owner-facing answer it
   // arrives outside the transcript: while one is open the Agent removes that question/plan from
   // messages and holds the cursor before it (hidePendingInteraction), so without rendering it here
@@ -166,8 +167,8 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
   const restoring = useRef(false);
   // Whether the first landing for this session (tail or restore) has happened.
   const didInit = useRef(false);
-  // The position being read, recorded whenever scrolling settles. It cannot be measured again on
-  // the way out (see the cleanup note below), so record it while the DOM is still alive.
+  // The position being read, recorded whenever scrolling settles: the fallback for a surface that
+  // measures nothing on the way out (see the mark effect).
   const pendingMark = useRef<ScrollMark | null>(null);
   const markTimer = useRef(0);
   const loadingOlderRef = useRef(false);
@@ -310,8 +311,12 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     restoreMark.current = loadMark(markKey);
     return () => {
       window.clearTimeout(markTimer.current);
+      if (!didInit.current) return; // never landed: nothing newer than the stored mark
+      // While a restore holds, the anchor is the position: late heights may not reach it yet, and
+      // measuring would overwrite it (StrictMode runs this cleanup right after the landing).
+      const held = restoring.current && !atBottom.current ? restoreMark.current : null;
       // pendingMark covers a surface that measures nothing on the way out (hidden).
-      saveMark(markKey, captureMark(bodyRef.current, atBottom.current) ?? pendingMark.current);
+      saveMark(markKey, held ?? captureMark(bodyRef.current, atBottom.current) ?? pendingMark.current);
     };
   }, [markKey]);
 
@@ -353,7 +358,7 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     selfTop.current = el.scrollTop;
   };
 
-  // Record the position once scrolling settles, since it cannot be measured on the way out. It
+  // Record the position once scrolling settles (the fallback for the way out). It
   // walks the turns from the top, so do it once after the scrolling stops, not on every event.
   const rememberMark = () => {
     window.clearTimeout(markTimer.current);
@@ -583,10 +588,12 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
         data-swipe-y=""
         ref={bodyRef}
         onScroll={onScroll}
-        // What abandons a position restore. Wheel and touch are caught here; the pointerdown /
-        // keydown below never fire for a wheel.
+        // What abandons a position restore. Wheel and touch never reach the pointerdown / keydown
+        // below; a scrollbar drag and keys on the focused scroller only reach this element.
         onWheelCapture={endRestoreOnInput}
         onTouchStartCapture={endRestoreOnInput}
+        onPointerDownCapture={endRestoreOnInput}
+        onKeyDownCapture={endRestoreOnInput}
         tabIndex={-1}
       >
         {/* Inner wrapper whose height equals the transcript. The ResizeObserver watches it and

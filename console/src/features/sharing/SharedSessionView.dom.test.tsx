@@ -10,7 +10,7 @@
 // viewer does not have: a recipient can neither edit, discard nor launch, so those buttons
 // must not appear.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 // MarkdownView drags in all of remark/rehype; the handoff card is what matters here, so it
@@ -338,6 +338,17 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
     expect(apiJSON).not.toHaveBeenCalled();
   });
 
+  it("does not read the handoff backlog again on a swap", async () => {
+    sessions(["offer-a", "offer-b"]);
+    mount();
+    await show("offer-a");
+    const reads = () => api.mock.calls.filter((c) => String(c[0]).includes("session-handoff-offers")).length;
+    const before = reads();
+    expect(before).toBeGreaterThan(0);
+    await show("offer-b");
+    expect(reads()).toBe(before);
+  });
+
   it("keeps a send still in flight from touching the new session", async () => {
     sessions(["send-a", "send-b"]);
     let answer!: (v: unknown) => void;
@@ -355,22 +366,38 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
   });
 
   describe("reading position", () => {
-    const TURN = 100;
+    let turnHeight = 100;
     const VIEWPORT = 150;
+    const resized: (() => void)[] = [];
     const tops = new WeakMap<Element, number>();
     const turnsIn = (el: Element) => Array.from(el.querySelectorAll("[data-turn-idx]"));
 
     // jsdom has no layout: give the transcript body a viewport of VIEWPORT px over turns of TURN px.
     beforeEach(() => {
+      // Frozen timers: the position recorded once scrolling settles never fires, so only the
+      // measurement made on the way out can be what comes back.
+      vi.useFakeTimers();
+      turnHeight = 100;
+      resized.length = 0;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(cb: () => void) {
+            resized.push(cb);
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
       clearMarks();
       const proto = HTMLElement.prototype;
       vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
         const body = this.closest(".shared-view-body");
         const i = body ? turnsIn(body).indexOf(this) : -1;
-        const top = i < 0 ? 0 : i * TURN - (tops.get(body!) ?? 0);
-        return { top, bottom: top + (i < 0 ? VIEWPORT : TURN) } as DOMRect;
+        const top = i < 0 ? 0 : i * turnHeight - (tops.get(body!) ?? 0);
+        return { top, bottom: top + (i < 0 ? VIEWPORT : turnHeight) } as DOMRect;
       });
-      Object.defineProperty(proto, "scrollHeight", { configurable: true, get(this: Element) { return turnsIn(this).length * TURN; } });
+      Object.defineProperty(proto, "scrollHeight", { configurable: true, get(this: Element) { return turnsIn(this).length * turnHeight; } });
       Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => VIEWPORT });
       Object.defineProperty(proto, "scrollTop", {
         configurable: true,
@@ -379,6 +406,10 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
       });
     });
     afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      // unstubAllGlobals also drops the flag the outer beforeEach set on globalThis.
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
       vi.restoreAllMocks();
       for (const key of ["scrollHeight", "clientHeight", "scrollTop"]) delete (HTMLElement.prototype as unknown as Record<string, unknown>)[key];
     });
@@ -418,8 +449,39 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
       await show("shut-a");
       await readAt(120);
       close();
+      // The cache alone has to land it. Only the transcript hangs: a handoff backlog read that never
+      // settled would be joined by every later test (the store shares the read in flight).
+      api.mockImplementation(async (path: string) => (path.includes("/messages") ? new Promise(() => {}) : { proposals: [] }));
       await show("shut-a");
       expect(body().scrollTop).toBe(120);
+    });
+
+    it("keeps the position while the heights have not arrived, under StrictMode", async () => {
+      longSessions();
+      mount();
+      await show("late-height");
+      await readAt(120);
+      close();
+      turnHeight = 20; // nothing to scroll yet, so the restore lands clamped
+      await act(async () => root!.render(<StrictMode>{view("late-height")}</StrictMode>));
+      turnHeight = 100;
+      await act(async () => resized.forEach((cb) => cb()));
+      expect(body().scrollTop).toBe(120);
+    });
+
+    // A scrollbar drag or a key on the scroller never reaches the handlers inside it.
+    it.each(["pointerdown", "keydown"])("saves where the reader went after a %s ended the restore", async (input) => {
+      longSessions();
+      mount();
+      await show(`drag-${input}`);
+      await readAt(120);
+      close();
+      await show(`drag-${input}`);
+      await act(async () => void body().dispatchEvent(new Event(input, { bubbles: true })));
+      await readAt(220);
+      close();
+      await show(`drag-${input}`);
+      expect(body().scrollTop).toBe(220);
     });
   });
 });
@@ -452,7 +514,7 @@ describe("SharedSessionView handoff poll guards (#4786)", () => {
     await act(async () =>
       resolveOld({ proposals: [{ id: "hp_old", title: "OLD-SESSION-CARD", prompt: "x", created_at: Date.parse("2026-08-18T10:02:00Z") }] }),
     );
-    // The new session's read is still out, so only the generation can tell the old answer apart.
+    // The new session's read is still out: the old answer must not reach this surface.
     expect(host.textContent).not.toContain("OLD-SESSION-CARD");
     await act(async () => resolveNew(PROPOSALS));
     expect(host.textContent).toContain("残作業の続き");
