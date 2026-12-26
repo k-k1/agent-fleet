@@ -22,7 +22,7 @@ Open the **Antigravity** card in **⚙Settings → Model credentials**.
 
 If the account has one Antigravity plan, sign-in uses it. The card shows the account's email and plan. The "**GCP project (coming soon)**" authentication method cannot be chosen yet.
 
-If the authorization code was rejected, check the error shown on the card. For an invalid or expired code, start the connection again and use the new code.
+If the authorization code was rejected, check the error message in the Console. For an invalid or expired code, start the connection again and use the new code.
 
 After connecting, select "**Launch Antigravity**" from the launch menu. If authentication expires, repeat the connection steps.
 

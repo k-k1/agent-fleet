@@ -85,7 +85,7 @@ Web Push notifications reach your phone or computer even when the Console is clo
 - Kind and origin switches are stored on the server and apply across all your devices. Enabling or disabling push on this device affects only this device.
 - Tapping a push notification opens the corresponding session in the Console.
 - Sessions currently open in the Console on another device do not generate push notifications. The Console reports the active screen approximately every 20 seconds, and each report remains valid for 45 seconds.
-- By default, push payloads include only the session name and event type. Tenant administrators can allow question excerpts as well (see below).
+- By default, a push notification shows the session name and event type. Tenant administrators can allow question excerpts as well (see below).
 - "**Devices**" lists all devices registered for push. Select "**Remove**" to stop sending push notifications to a device; signing out of the Console also stops push on that browser.
 - A push already on its way can arrive after you sign out or someone else signs in on the same browser. When the browser can tell that the notification is for another account, it hides the session name and question text and opens only the Console when tapped. If the browser cannot identify the account, it can still show the notification details.
 - If a device displays a notice that it was registered before the server's push key changed, toggle push off and back on for that device.
