@@ -482,6 +482,7 @@ func TestTeamsPermissionEndsWithAHeldSchedule(t *testing.T) {
 // given a permission. A delete that spares the row, paused or another member's, spares the permission.
 func TestTeamsPermissionEndsWithAnUnlessPausedDelete(t *testing.T) {
 	eachTeamsDialect(t, func(e *teamsEnv) {
+		t := e.t // a failure belongs to its dialect, and the other one still runs
 		p := e.give(1)
 		if !e.open(teamsTestSlot) {
 			t.Fatal("the run did not open")
