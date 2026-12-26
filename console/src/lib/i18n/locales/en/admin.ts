@@ -612,7 +612,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.rotate_git_pending": "New git token issued. The workspace is starting and gets it when the start finishes.",
   "admin.rotate_git_failed": "New git token issued, but the running workspace did not take it. Restart the workspace to give it the new token.",
   "admin.rotate_git_disabled": "New git token issued. Internal git is not enabled on this deployment.",
-  "admin.rotate_git_unconfirmed": "Could not confirm that a new git token was issued. Reissue it again.",
+  "admin.rotate_git_unconfirmed": "Could not confirm that a new git token was issued. Try reissuing it.",
   "admin.clean_title": "Clean {key}'s home",
   "admin.clean_confirm": "Clean",
   "admin.clean_body": "This cleans this user's workspace home. The container is stopped.",

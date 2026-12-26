@@ -432,13 +432,14 @@ export function MemberView({
         void loadBackups();
         return;
       }
-      // Without a count nothing says the copies are gone: keep the dialog and re-read them.
+      setConfirmDeleteBackups(false);
+      // Without a count nothing says the copies are gone. The confirmation closes rather than
+      // stay over a stale count; the delete button reads afresh before asking again.
       if (typeof res?.deleted !== "number") {
         toast(tr("admin.delete_backups_unconfirmed"), { kind: "error" });
         void loadBackups();
         return;
       }
-      setConfirmDeleteBackups(false);
       toast(tCount("admin.delete_backups_done", res.deleted), { kind: "success", persist: true });
       void loadBackups();
     } finally {

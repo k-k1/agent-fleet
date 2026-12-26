@@ -43,19 +43,22 @@ const click = async (b: HTMLButtonElement) => {
   });
 };
 
+// The connected card asks for confirmation on disconnect, hence the provider.
+const render = (Card: typeof SlackCard, st: Parameters<typeof SlackCard>[0]["st"]) =>
+  act(async () =>
+    root!.render(
+      <ConfirmProvider>
+        <Card st={st} reload={reload} />
+      </ConfirmProvider>,
+    ),
+  );
+
 /** Verifies a token, so that the channel picker (one channel, preselected) and connect show. */
 async function verify(Card: typeof SlackCard) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  // The connected card a saved reply swaps in asks for confirmation on disconnect.
-  await act(async () =>
-    root!.render(
-      <ConfirmProvider>
-        <Card st={undefined} reload={reload} />
-      </ConfirmProvider>,
-    ),
-  );
+  await render(Card, undefined);
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   for (const input of Array.from(host.querySelectorAll<HTMLInputElement>('input[type="password"]'))) {
     await act(async () => {
@@ -87,6 +90,17 @@ describe.each(cases)("$name connect", ({ Card, put, sent }) => {
     expect(toast.mock.calls).toEqual([[t("conn.connect_unconfirmed"), { kind: "error" }]]);
     expect(button(t("conn.connect"))?.disabled).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the verified token once a re-read shows the connection, so a disconnect asks for it again", async () => {
+    put.mockResolvedValue(null);
+    await verify(Card);
+    await click(button(t("conn.connect"))!);
+    await render(Card, { connected: true, mode: "channel" } as never);
+    expect(button(t("conn.connect"))).toBeUndefined();
+    await render(Card, { connected: false } as never);
+    expect(button(t("conn.connect"))).toBeUndefined();
+    expect(host!.querySelector('input[type="password"]')).not.toBeNull();
   });
 
   it("reports the test notification for a saved connection", async () => {

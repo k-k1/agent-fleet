@@ -35,6 +35,14 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
   // refetch failure otherwise flips the card back to "not connected" right after a change).
   const [localSt, setLocalSt] = useState<ChatConn | null>(null);
   const view = localSt?.connected ? localSt : st?.connected ? st : null;
+  // An unconfirmed connect may turn out saved on the re-read: the verified token must not
+  // outlive that, or a later disconnect would offer to reconnect with it.
+  const connected = !!view;
+  useEffect(() => {
+    if (!connected) return;
+    setInsp(null);
+    setChans(null);
+  }, [connected]);
 
   // Seed the detail settings from the live connection, re-seeding only when the
   // connection IDENTITY changes (mode/channel) — not on every status refresh, so a

@@ -32,6 +32,14 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
   const [busy, setBusy] = useState(false);
   const [localSt, setLocalSt] = useState<ChatConn | null>(null);
   const view = localSt?.connected ? localSt : st?.connected ? st : null;
+  // An unconfirmed connect may turn out saved on the re-read: the verified token must not
+  // outlive that, or a later disconnect would offer to reconnect with it.
+  const connected = !!view;
+  useEffect(() => {
+    if (!connected) return;
+    setInsp(null);
+    setChans(null);
+  }, [connected]);
 
   useEffect(() => {
     if (!view) return;

@@ -146,7 +146,7 @@ describe("member detail: backups", () => {
     expect(document.body.textContent).not.toContain("バックアップを削除");
   });
 
-  it.each([null, {}])("keeps the dialog open, claims nothing and re-reads the copies when the reply is %j", async (reply) => {
+  it.each([null, {}])("closes the dialog, claims nothing and re-reads the copies when the reply is %j", async (reply) => {
     whoami = { home_erase: true, home_backups: true };
     await mount();
     apiJSON.mockResolvedValue(reply);
@@ -155,8 +155,10 @@ describe("member detail: backups", () => {
     const before = reads();
     await act(async () => buttonWith("削除する")!.click());
     expect(toast.mock.calls).toEqual([[expect.stringContaining("確認できませんでした"), { kind: "error" }]]);
-    expect(buttonWith("削除する")).toBeDefined();
+    expect(buttonWith("削除する")).toBeUndefined();
     expect(reads()).toBe(before + 1);
+    // The retry stays on the panel while the copies are still there.
+    expect(inDangerZone("バックアップを削除（2 件）")).toBe(true);
   });
 
   it("offers no deletion when there is nothing to delete", async () => {
