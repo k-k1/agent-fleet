@@ -22,8 +22,7 @@ check false 'docs/img/a.png\nguide/user/x.ja.md\n'
 check false 'README.md\nREADME.ja.md\nCONTRIBUTING.md\nAGENTS.md\nLICENSE\n'
 check false 'scripts/docs-check.py\nscripts/test_docs_check.py\n'
 check false 'scripts/mcp_catalogue.py\nscripts/mcp-catalogue/tools.tsv\n'
-check false 'guide/ref/agents-other.md\n'
-check false 'guide/operate/kubernetes/gke.md\nguide/operate/kubernetes/upgrade-notes.md\n'
+check false 'guide/ref/agents.md\ndocs/decisions/0029-usage-accounting.md\nguide/new-shelf/a.md\n'
 check false 'guide/README.md\nguide/README.ja.md\nguide/_redirects.tsv\nguide/admin/a.md\nguide/assets/a.webp\n'
 check false 'deploy/release/notes/index.tsv\ndeploy/release/notes/0.62.0.ja.md\n'
 check false 'deploy/release/dist-repo/CHANGELOG.md\ndeploy/release/dist-repo/CHANGELOG.ja.md\n'
@@ -31,52 +30,45 @@ check false 'deploy/release/dist-repo/CHANGELOG.md\ndeploy/release/dist-repo/CHA
 # Code, alone or mixed in with inert files.
 check true 'control-plane/main.go\n'
 check true 'docs/a.md\nconsole/src/App.tsx\n'
-check true 'guide/ref/agents.md\n'
-check true 'docs/a.md\nguide/ref/agents.ja.md\n'
-check true 'docs/decisions/0029-usage-accounting.md\n'
-check true 'docs/a.md\ndocs/decisions/0029-usage-accounting.ja.md\n'
 check true 'workspace/workspace-notes.md\n'
 check true 'workspace/agent/knowledge/af-usage.md\n'
 check true 'deploy/kubernetes/README.md\n'
-check true 'guide/operate/kubernetes/upgrade.md\n'
-check true 'docs/a.md\nguide/operate/kubernetes/upgrade.ja.md\n'
 check true '.github/workflows/ci.yml\n'
 check true 'scripts/ci-changes.sh\n'
 check true 'go.work\n'
 check true 'NOTICE\n'
-check true 'guide/ref/workspace-image.md\n'
-check true 'guide/new-shelf/a.md\n'
-check true 'guide/new-page.md\n'
 check true 'deploy/release/dist-repo/install.sh\n'
 check true 'deploy/release/dist-repo/README.md\n'
 check true 'deploy/release/notes-body.sh\n'
 
 # Malformed input still classifies: no final newline, CRLF line endings.
 check true 'docs/a.md\nconsole/src/App.tsx'
-check true 'guide/ref/agents.md\r\n'
+check true 'console/src/App.tsx\r\n'
 check false 'docs/a.md\r\nREADME.md\r\n'
 
 # Nothing to classify.
 check true ''
 check true '\n'
 
-# A file a Go or Console test names by a literal path has to count as code: skipping the job
-# that reads it leaves main red after a green PR. Paths built from variables are not seen here.
-read_by_tests() {
-  git -C "$HERE/.." grep -hoE '("\.\.", )+"(docs|guide)"(, "[^"]+")+|(\.\./)+(docs|guide)/[^"'"'"'` )]+' \
-    -- '*_test.go' '*.test.ts' '*.test.tsx' \
-    | sed -E 's/", "/\//g; s/"//g; s/^(\.\.\/)+//' | sort -u
-}
-READ="$(read_by_tests)"
+# A test that reads docs/ or guide/ has to be one docs.yml runs: the jobs that run the rest are
+# skipped on a PR that changes only those trees, and main would go red after a green PR. Paths
+# built from variables are not seen here.
+readers="$(git -C "$HERE/.." grep -lE '("\.\.", )+"(docs|guide)"|(\.\./)+(docs|guide)/' \
+  -- '*_test.go' '*.test.ts' '*.test.tsx')"
+console_tests="$(sed -n 's/^DOCS_CONSOLE_TESTS *= *//p' "$HERE/../Makefile")"
 seen=0
 while IFS= read -r f; do
-  [ -f "$HERE/../$f" ] || continue
   seen=$((seen + 1))
-  check true "$f\n"
-done <<< "$READ"
-# At least the agents guide, the image guide and the upgrade guide, or the search broke.
-if [ "$seen" -lt 4 ]; then
-  echo "FAIL: found only $seen doc files read by tests"
+  case "$f" in
+    *_test.go) grep -q '^func TestRepoDocs' "$HERE/../$f" && continue ;;
+    console/*) case " $console_tests " in *" ${f#console/} "*) continue ;; esac ;;
+  esac
+  echo "FAIL: $f reads docs/ or guide/, but docs.yml does not run it (see scripts/ci-changes.sh)"
+  FAILED=1
+done <<< "$readers"
+# The five known readers; fewer means the search broke or this number is stale.
+if [ "$seen" -lt 5 ]; then
+  echo "FAIL: found only $seen tests that read docs/ or guide/"
   FAILED=1
 fi
 

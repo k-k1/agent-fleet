@@ -100,7 +100,7 @@ func TestUsageFeaturesHaveConsoleCatalogEntry(t *testing.T) {
 	}
 }
 
-func TestUsageFeaturesAreListedInADR0029(t *testing.T) {
+func TestRepoDocsUsageFeaturesAreListedInADR0029(t *testing.T) {
 	for _, doc := range []string{"0029-usage-accounting.ja.md", "0029-usage-accounting.md"} {
 		row := adrFeatureRow(t, doc)
 		for value, constName := range usageFeatureValues(t) {

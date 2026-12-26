@@ -148,7 +148,7 @@ var guideTopLevelExcluded = map[string]string{
 
 // The shipped lists are literal on purpose (see guideShelves), which is what let the
 // user/ shelf go unshipped for two releases. This derives the truth from guide/ itself.
-func TestGuideShelvesCoverTheGuide(t *testing.T) {
+func TestRepoDocsGuideShelvesCoverTheGuide(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join("..", "guide"))
 	if err != nil {
 		t.Fatalf("read the repository's guide/: %v", err)

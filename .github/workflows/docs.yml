@@ -14,7 +14,8 @@
 # this to "PRs that only touch docs", and those two go stale exactly when the docs side is
 # edited.
 #
-# The check itself is scripts/docs-check.py; locally, `make docs`.
+# The check itself is scripts/docs-check.py; locally, `make docs`. The second job runs the Go
+# and Console tests that read docs/ and guide/, because ci.yml skips its suites on a docs-only PR.
 name: docs
 
 permissions:
@@ -56,3 +57,25 @@ jobs:
       - name: docs-check (strict, informational)
         continue-on-error: true
         run: make docs-check-strict
+
+  # A required check on main: without it, a docs-only PR could break these tests and merge.
+  docs-against-code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: |
+            control-plane/go.sum
+            workspace/agent/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - name: npm ci
+        run: make console-install
+      - name: tests that read docs/ and guide/
+        run: make docs-code-tests

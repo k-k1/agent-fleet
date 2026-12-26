@@ -366,10 +366,11 @@ npm --prefix console run build
   push か、メンテナが `gh workflow run migration-version.yml --ref main` を回すまでマージできない。
   障害やジョブの故障の後に開いている全 PR のステータスを付け直すのも、同じ手動実行。
 
-  PR では、変更したパスがすべて無関係なもの——`docs/` と `guide/`（`guide/ref/agents.md` など
-  テストが読むファイルを除く）・リリースノートとそこから生成する CHANGELOG・最上位の `*.md`・docs の
+  PR では、変更したパスがすべて無関係なもの——`docs/`・`guide/`・リリースノートとそこから生成する CHANGELOG・最上位の `*.md`・docs の
   検査スクリプト——なら、`changes` ジョブがビルドとテストのジョブを飛ばす。秘密情報と禁止語の走査、
-  `docs.yml` は常に回る。
+  `docs.yml` は常に回る。`docs/` や `guide/` を読む Go と Console のテストは、`docs.yml` の
+  `docs-against-code` ジョブが全 PR で回す（`make docs-code-tests`）。該当する Go のテストは
+  `TestRepoDocs*` と名付け、Console のテストは `Makefile` の `DOCS_CONSOLE_TESTS` に足す。
   一覧と理由は `scripts/ci-changes.sh` にある。`main` への push では常に全ジョブが回る。
 
   `docs.yml` が同じトリガで `scripts/docs-check.py` を回す。E2E ワークフローはイメージの
