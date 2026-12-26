@@ -577,6 +577,25 @@ describe("launching from a received handoff", () => {
         expect(seq()).toEqual(["take"]);
       });
 
+      it.each([
+        ["null", null],
+        ["empty", {}],
+      ])("keeps the accept for the next press when its reply is %s", async (_, body) => {
+        await finishAfterSwitch();
+        routes({
+          "/offer-1/accept": { status: 200, body },
+          "/offer-1/take": { status: 409, body: { error: { code: "handoff_launch_unknown", message: "x" } } },
+        });
+        await pressLaunch();
+        expect(seq()).toEqual(["accept", "take"]);
+        expect(document.body.textContent).not.toContain(t("handoff.launch_recovered", { name: "s-k" }));
+        fetchMock.mockClear();
+        routes({ "/offer-1/accept": { status: 200, body: { status: "accepted" } } });
+        await pressLaunch();
+        expect(seq()).toEqual(["accept"]);
+        expect(posts("/offer-1/accept")[0]).toEqual({ sessionName: "s-k", token: "tok-k" });
+      });
+
       it("falls back to the token take when the accept cannot be sent", async () => {
         await finishAfterSwitch();
         routes({ "/offer-1/accept": "network-error", "/offer-1/take": { status: 200, body: { status: "accepted", sessionName: "s-k" } } });

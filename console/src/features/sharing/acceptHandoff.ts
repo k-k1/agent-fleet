@@ -168,7 +168,8 @@ async function launchWatched(
     }));
     if (!sameScope()) return { ok: false };
     const code = (d?.error as HandoffErrorBody | undefined)?.code;
-    if (!d?.error) {
+    // Only the accepted status settles it: an empty reply must not forget the accept.
+    if (d?.status === "accepted") {
       lostAccepts.delete(offerId);
       lostTakes.delete(offerId);
       notify(t("handoff.launch_recovered", { name: pending.sessionName }), { kind: "success" });

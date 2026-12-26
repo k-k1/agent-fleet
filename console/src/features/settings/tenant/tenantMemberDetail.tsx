@@ -369,6 +369,12 @@ export function MemberView({
         toast(errText(res.error));
         return;
       }
+      // A reply that does not say how the workspace took the token confirms nothing: keep the
+      // dialog, so the token can be reissued.
+      if (!res?.workspace) {
+        toast(tr("admin.rotate_git_unconfirmed"), { kind: "error" });
+        return;
+      }
       setConfirmRotate(false);
       const outcome: Record<string, string> = {
         updated: tr("admin.rotate_git_updated"),
@@ -377,11 +383,10 @@ export function MemberView({
         failed: tr("admin.rotate_git_failed"),
         disabled: tr("admin.rotate_git_disabled"),
       };
-      const workspace = (isOk(res) ? res.workspace : undefined) ?? "";
       toast(
-        outcome[workspace] ?? tr("admin.rotate_git_not_running"),
+        outcome[res.workspace] ?? tr("admin.rotate_git_not_running"),
         // The old token is already dead, so the outcome is worth keeping.
-        workspace === "failed" ? { kind: "error" } : { kind: "success", persist: true },
+        res.workspace === "failed" ? { kind: "error" } : { kind: "success", persist: true },
       );
     } finally {
       setBusy(false);
@@ -427,8 +432,14 @@ export function MemberView({
         void loadBackups();
         return;
       }
+      // Without a count nothing says the copies are gone: keep the dialog and re-read them.
+      if (typeof res?.deleted !== "number") {
+        toast(tr("admin.delete_backups_unconfirmed"), { kind: "error" });
+        void loadBackups();
+        return;
+      }
       setConfirmDeleteBackups(false);
-      toast(tCount("admin.delete_backups_done", (isOk(res) ? res.deleted : undefined) ?? 0), { kind: "success", persist: true });
+      toast(tCount("admin.delete_backups_done", res.deleted), { kind: "success", persist: true });
       void loadBackups();
     } finally {
       setBusy(false);

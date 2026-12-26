@@ -345,6 +345,18 @@ describe("the received handoff row", () => {
       expect(useToastLog.getState().items.map((i) => i.message)).toContain(t("handoff.give_back_done", { who: "alice" }));
     });
 
+    it.each([null, {}])("does not claim the handoff was given back when the reply is %j", async (reply) => {
+      apiJSON.mockResolvedValue(reply);
+      await render(repos, false, unknown);
+      await act(async () => giveBackButton()!.click());
+      await answerConfirm(true);
+      expect(document.body.textContent).toContain(t("handoff.give_back_unconfirmed"));
+      expect(document.body.textContent).not.toContain(t("handoff.give_back_done", { who: "alice" }));
+      // The list is read again; the button stays while the row is still an unknown take.
+      expect(apiGet).toHaveBeenCalled();
+      expect(giveBackButton()!.disabled).toBe(false);
+    });
+
     it("says the launch may still be running when the CP refuses", async () => {
       apiJSON.mockResolvedValue({ error: { code: "handoff_not_unknown", takeState: "confirming", status: 409 } });
       await render(repos, false, unknown);

@@ -1059,6 +1059,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "handoff.give_back_stale": "The handoff changed since this list was loaded. Check it again before giving it back.",
   "handoff.recovery_hint": "This handoff is no longer shared with you, or its session was archived, so it cannot be taken over. Your earlier launch from it still holds it.",
   "handoff.give_back_failed": "Could not give the handoff back ({err}).",
+  "handoff.give_back_unconfirmed": "Could not confirm that the handoff was given back. Check the list.",
   "handoff.take_after_give_back": "The session {name} started from this handoff after you gave it back. The handoff was not changed: check that the same work is not running twice, and let the sender know.",
   // --- sessions overview pane (ADR 0078) ---
   "ovw.by_lane": "By lane",

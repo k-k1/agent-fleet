@@ -110,7 +110,14 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
         toast(tr("conn.connect_failed", { msg: errText(res.error) }));
         return;
       }
-      toast(res?.testError ? tr("ops.dc_test_failed", { msg: String(res.testError) }) : tr("ops.sl_test_sent"), res?.testError ? { kind: "error" } : { kind: "success" });
+      // Only the saved connection's status confirms the connect. Without it keep the verified
+      // token and destination, so connect can be pressed again, and re-read the status.
+      if (!res?.connected) {
+        toast(tr("conn.connect_unconfirmed"), { kind: "error" });
+        reload();
+        return;
+      }
+      toast(res.testError ? tr("ops.dc_test_failed", { msg: String(res.testError) }) : tr("ops.sl_test_sent"), res.testError ? { kind: "error" } : { kind: "success" });
       setLocalSt(res);
       setInsp(null);
       setChans(null);

@@ -1069,6 +1069,7 @@ export const sessions = {
   "handoff.give_back_stale": "一覧を読み込んだ後に引き継ぎの状態が変わりました。確認し直してから返してください。",
   "handoff.recovery_hint": "この引き継ぎは共有が解除されたか元のセッションがアーカイブされたため、引き継げません。先ほどの起動がまだ確保しています。",
   "handoff.give_back_failed": "引き継ぎを返せませんでした（{err}）。",
+  "handoff.give_back_unconfirmed": "引き継ぎを返せたか確認できませんでした。一覧を確かめてください。",
   "handoff.take_after_give_back": "返した後に、この引き継ぎからセッション {name} が起動していました。引き継ぎはそのままです。同じ作業が二重に動いていないか確認し、送り手に知らせてください。",
   // --- sessions overview pane (ADR 0078) ---
   "ovw.by_lane": "レーン別",
