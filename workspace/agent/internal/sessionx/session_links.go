@@ -351,20 +351,38 @@ func prBucketCache(bucket string) *branchpr.Cache {
 	return forgeBucketCache(bucket)
 }
 
-// PRLinkFails reports that what l, a link of s, holds of its pull request is old because newer reads
-// fail: those of the branch while the pull request is the branch's, else those by number.
-func PRLinkFails(s session.Session, l session.WorkItemLink, now time.Time) bool {
+// PRLinkRead is how the reads that renew a pull request link stand, the more telling the greater.
+type PRLinkRead int
+
+const (
+	PRLinkUnmeasured PRLinkRead = iota // no read has ended yet
+	PRLinkFailing                      // what the link holds is old, because newer reads fail
+	PRLinkCurrent
+)
+
+// PRLinkReads says how the reads of the pull request that l, a link of s, names stand: those of the
+// branch while the pull request is the branch's, else those by number.
+func PRLinkReads(s session.Session, l session.WorkItemLink, now time.Time) PRLinkRead {
 	if s.PR != nil {
 		if provider, key, ok := prLinkKey(s.PR); ok && session.SameLinkItem(l, provider, key) && !linkOfAnotherServer(l, provider, s.PR) {
-			return s.PRUnread
+			if s.PRUnread {
+				return PRLinkFailing
+			}
+			return PRLinkCurrent
 		}
 	}
 	bucket, key, ok := prReadOf(l)
 	if !ok {
-		return true // its server cannot be asked now
+		return PRLinkFailing // its server cannot be asked now
 	}
 	c := prBucketCache(bucket)
-	return c == nil || c.Failing(key, now)
+	switch {
+	case c == nil || c.Failing(key, now):
+		return PRLinkFailing
+	case c.Answered(key, now):
+		return PRLinkCurrent
+	}
+	return PRLinkUnmeasured
 }
 
 // linkSessions annotates the rows with their PRs and records what the poll saw. The order is the

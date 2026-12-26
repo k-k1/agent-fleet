@@ -38,9 +38,11 @@ type Carried struct {
 	// (measured, docs/log/75 §75.10 D), so this is its only record.
 	Plan string `json:"plan,omitempty"`
 	// AskID is the id the interaction had while its modal was up (PendingQuestionCall,
-	// PendingPermissionCall, ReadPendingPlanCall, a Managed handle's), so that folding the session
+	// ReadPendingPlanCall, a Managed handle's), so that folding the session
 	// does not make it another asking. "" when it had none or an older Agent wrote the entry.
 	AskID string `json:"askId,omitempty"`
+	// PutAt is when a permission, which has no AskID, was last put (RFC3339).
+	PutAt string `json:"putAt,omitempty"`
 	// PlanFile is the plan file path recorded for the session (ReadPlanFile) when the plan
 	// was promoted. Remove drops that record with the rest of the session's state, but the
 	// file itself stays on disk, so this is what lets a reviewer session still be pointed at
@@ -102,6 +104,9 @@ func PromoteCarried(sid, reason string) bool {
 		}
 	} else if pm, ok := ReadPendingPermission(sid); ok && strings.TrimSpace(pm) != "" {
 		c.Kind = "permission"
+		if at, ok := PendingPermissionAt(sid); ok {
+			c.PutAt = at.UTC().Format(time.RFC3339Nano)
+		}
 		c.Permission = pm
 	} else {
 		return false

@@ -36,6 +36,10 @@ type mark struct {
 	At string `json:"at,omitempty"`
 }
 
+// readKept is how long the time of a read outlives its subject. A link older than that is told as
+// last seen, with its gap.
+const readKept = 30 * 24 * time.Hour
+
 // before reports that m is of an older read than the one recorded as old.
 func (m mark) before(old mark) bool {
 	at, err := time.Parse(time.RFC3339, m.At)
@@ -180,6 +184,15 @@ func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 			continue
 		}
 		if unread[e.Source] || gaps[k] {
+			next[k] = e
+			continue
+		}
+		// The occurrence is over. The time of its read stays, because a session that comes back from the
+		// archive brings the links it left with.
+		over := mark{At: e.Mark.At}
+		if at, err := time.Parse(time.RFC3339, over.At); err == nil && now.Sub(at) < readKept {
+			changed = changed || e.Mark != over
+			e.Mark = over
 			next[k] = e
 			continue
 		}

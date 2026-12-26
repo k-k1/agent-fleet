@@ -63,12 +63,13 @@ func TestPendingAskOf(t *testing.T) {
 	// Which call claude's dialog is for is not known, so a permission claims no id, running or carried.
 	status.WriteLastToolCall(sid, "Bash", "npm ci", "tool1")
 	status.PublishPermissionPrompt(sid, "")
-	if a, ok := PendingAskOf(m, true); !ok || a.Kind != "permission" || a.ID != "" || a.Put == "" {
-		t.Fatalf("permission: %+v %v", a, ok)
+	live, ok := PendingAskOf(m, true)
+	if !ok || live.Kind != "permission" || live.ID != "" || live.Put == "" {
+		t.Fatalf("permission: %+v %v", live, ok)
 	}
 	status.RemoveCarried(sid)
 	status.PromoteCarried(sid, "stopped")
-	if a, ok := PendingAskOf(m, false); !ok || a.Kind != "permission" || a.ID != "" {
+	if a, ok := PendingAskOf(m, false); !ok || a.Kind != "permission" || a.ID != "" || a.Put != live.Put {
 		t.Fatalf("carried permission: %+v %v", a, ok)
 	}
 }
@@ -211,32 +212,32 @@ func TestOriginOfTheNewerRead(t *testing.T) {
 }
 
 // Whether what a link holds is old is asked of the read that would renew it.
-func TestPRLinkFails(t *testing.T) {
+func TestPRLinkReads(t *testing.T) {
 	old := sessionPRs
 	t.Cleanup(func() { sessionPRs = old })
 	now := time.Now()
 	link := session.WorkItemLink{Provider: "github", Key: "o/r#7", URL: "https://github.com/o/r/pull/7", State: "open"}
 	sessionPRs = branchpr.New(func() (string, error) { return "", errors.New("no token now") })
 	key := branchpr.Key{Repo: "o/r", Number: 7}
-	if PRLinkFails(session.Session{}, link, now) {
+	if PRLinkReads(session.Session{}, link, now) != PRLinkUnmeasured {
 		t.Fatal("nothing was tried yet")
 	}
 	sessionPRs.Lookup([]branchpr.Key{key}, now)
 	for i := 0; i < 500 && !sessionPRs.Failing(key, now); i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !PRLinkFails(session.Session{}, link, now) {
+	if PRLinkReads(session.Session{}, link, now) != PRLinkFailing {
 		t.Fatal("a failing read by number passes for a current one")
 	}
 	// The branch's own read decides for its pull request, however the page is spelled.
 	row := session.Session{PR: &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/O/R/pull/7"}}
-	if PRLinkFails(row, link, now) {
+	if PRLinkReads(row, link, now) != PRLinkCurrent {
 		t.Fatal("the branch was read")
 	}
-	if row.PRUnread = true; !PRLinkFails(row, link, now) {
+	if row.PRUnread = true; PRLinkReads(row, link, now) != PRLinkFailing {
 		t.Fatal("the branch's reads fail")
 	}
-	if link.Key = "nothing"; !PRLinkFails(session.Session{}, link, now) {
+	if link.Key = "nothing"; PRLinkReads(session.Session{}, link, now) != PRLinkFailing {
 		t.Fatal("a link nobody can ask about")
 	}
 }

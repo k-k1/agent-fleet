@@ -44,7 +44,7 @@ type world struct {
 	aws        []cloudlogin.PendingLogin
 	awsUnread  bool
 	ledger     string
-	fails      map[string]bool // by session
+	reads      map[string]sessionx.PRLinkRead // by session
 }
 
 func newWorld(t *testing.T) (*world, *Collector) {
@@ -69,9 +69,11 @@ func (w *world) collector() *Collector {
 			}
 			return l, nil
 		},
-		Ask:         func(m session.Meta, _ bool) (sessionx.Ask, bool) { a, ok := w.asks[m.Name]; return a, ok },
-		TurnEnd:     func(m session.Meta) status.TurnEndRead { return w.ends[m.Name] },
-		LinkFails:   func(s session.Session, _ session.WorkItemLink, _ time.Time) bool { return w.fails[s.Name] },
+		Ask:     func(m session.Meta, _ bool) (sessionx.Ask, bool) { a, ok := w.asks[m.Name]; return a, ok },
+		TurnEnd: func(m session.Meta) status.TurnEndRead { return w.ends[m.Name] },
+		LinkReads: func(s session.Session, _ session.WorkItemLink, _ time.Time) sessionx.PRLinkRead {
+			return w.reads[s.Name]
+		},
 		Current:     func(m session.Meta) bool { return !w.away[m.Name] },
 		SignInEnded: func(m session.Meta, _ bool) bool { return w.authEnded[m.Name] },
 		CopyKind:    func(dir string) (string, error) { return w.kinds[dir], w.kindErr[dir] },
@@ -594,6 +596,27 @@ func TestAnOlderReadDoesNotTurnTheLedgerBack(t *testing.T) {
 		if back := collect(t, c).fact(key); tc.told && back.Version != first.Version {
 			t.Errorf("%s: the same state came back as another occurrence", name)
 		}
+		// Both archived and brought back: what was over is another occurrence, though of the same read.
+		w.rows = nil
+		collect(t, c)
+		w.rows = []session.Session{tc.older, tc.newer}
+		if back := collect(t, c).fact(key); tc.told && back.Version == first.Version {
+			t.Errorf("%s: a state that went away kept its version", name)
+		}
+		// Then only the older one.
+		w.rows = nil
+		collect(t, c)
+		collect(t, c)
+		w.rows = []session.Session{tc.older}
+		if s := collect(t, c); s.fact(key) != nil || len(s.source(SourcePullRequests).Gaps) != 1 {
+			t.Errorf("%s: an outdated read came back from the archive: %+v", name, s)
+		}
+		w.rows = nil
+		w.now = w.now.Add(readKept)
+		collect(t, c)
+		if b, _ := os.ReadFile(w.ledger); strings.TrimSpace(string(b)) != "{}" {
+			t.Errorf("%s: kept for good: %s", name, b)
+		}
 	}
 }
 
@@ -642,13 +665,15 @@ func TestAFailingPullRequestIsLastSeen(t *testing.T) {
 	w.rows = append(w.rows, w.rows[0])
 	w.rows[1].Name = "b"
 	for _, tc := range []struct {
-		fails map[string]bool
-		seen  string
-	}{{map[string]bool{"a": true, "b": true}, SeenLast}, {map[string]bool{"a": true}, SeenNow}, {map[string]bool{"b": true}, SeenNow}} {
-		w.fails = tc.fails
+		a, b sessionx.PRLinkRead
+		seen string
+	}{{sessionx.PRLinkFailing, sessionx.PRLinkFailing, SeenLast}, {sessionx.PRLinkFailing, sessionx.PRLinkCurrent, SeenNow},
+		{sessionx.PRLinkCurrent, sessionx.PRLinkFailing, SeenNow}, {sessionx.PRLinkFailing, sessionx.PRLinkUnmeasured, SeenLast},
+		{sessionx.PRLinkUnmeasured, sessionx.PRLinkFailing, SeenLast}, {sessionx.PRLinkUnmeasured, sessionx.PRLinkUnmeasured, SeenNow}} {
+		w.reads = map[string]sessionx.PRLinkRead{"a": tc.a, "b": tc.b}
 		s := collect(t, c)
 		if f := s.fact("pr:github:o/r#7"); f == nil || f.Seen != tc.seen || (len(s.source(SourcePullRequests).Gaps) == 1) != (tc.seen == SeenLast) {
-			t.Fatalf("%v: %+v", tc.fails, s)
+			t.Fatalf("%v: %+v", w.reads, s)
 		}
 	}
 }

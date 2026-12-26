@@ -141,8 +141,8 @@ type Reads struct {
 	Current func(m session.Meta) bool
 	// SignInEnded is asked only of a stopped session. failed says that its last turn failed.
 	SignInEnded func(m session.Meta, failed bool) bool
-	// LinkFails reports that the reads of the pull request l names fail now, so what l holds is old.
-	LinkFails func(s session.Session, l session.WorkItemLink, now time.Time) bool
+	// LinkReads says whether what l holds of its pull request can be old because its reads fail.
+	LinkReads func(s session.Session, l session.WorkItemLink, now time.Time) sessionx.PRLinkRead
 	// CopyKind tells what dir is: "git", "svn", or "" for a folder without version control.
 	CopyKind func(dir string) (string, error)
 	Copy     func(ctx context.Context, dir string) (gitx.CopyFacts, error)

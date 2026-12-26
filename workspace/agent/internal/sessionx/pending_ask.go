@@ -35,7 +35,7 @@ func PendingAskOf(m session.Meta, alive bool) (Ask, bool) {
 	if !ok {
 		return Ask{}, false
 	}
-	a := Ask{Kind: c.Kind, ID: c.AskID, Plan: c.Plan}
+	a := Ask{Kind: c.Kind, ID: c.AskID, Put: c.PutAt, Plan: c.Plan}
 	if len(c.Questions) > 0 && json.Unmarshal(c.Questions, &a.Questions) != nil {
 		a.Questions = nil
 	}

@@ -20,8 +20,8 @@ type pull struct {
 	facts                      *session.PRFacts
 	at                         time.Time
 	sessions                   []SessionRef
-	// failing: what is held of it is an old answer whose newer reads fail.
-	failing bool
+	// reads is how the reads after the one held stand.
+	reads sessionx.PRLinkRead
 }
 
 func pullKey(id string) string { return "pr:" + id }
@@ -63,7 +63,7 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 				pulls[key] = p
 				order = append(order, key)
 			}
-			p.take(l, v.r.LinkFails(s, l, v.now))
+			p.take(l, v.r.LinkReads(s, l, v.now))
 			p.sessions = append(p.sessions, ref(s))
 			if p.title == "" && s.PR != nil && s.PR.URL != "" && s.PR.URL == l.URL {
 				p.title = s.PR.Title
@@ -86,7 +86,7 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnmeasured, Subject: p.item})
 			continue
 		}
-		fresh := !p.failing && v.now.Sub(p.at) <= prFresh
+		fresh := p.reads != sessionx.PRLinkFailing && v.now.Sub(p.at) <= prFresh
 		why := p.reasons()
 		unknown := p.unknown(fresh, why)
 		switch {
@@ -107,9 +107,10 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 }
 
 // take merges one link into p. Several sessions can hold the same pull request, each with the read
-// it saw: the newest wins, except that merged is final. fails says that reads after l's fail; of two
-// that hold one read, a way that still works is enough.
-func (p *pull) take(l session.WorkItemLink, fails bool) {
+// it saw: the newest wins, except that merged is final. reads is how those
+// after l's stand: of links that hold one read, a way that works settles it, and one not tried yet
+// says nothing against one that fails.
+func (p *pull) take(l session.WorkItemLink, reads sessionx.PRLinkRead) {
 	if p.title == "" {
 		p.title = l.Title
 	}
@@ -127,9 +128,9 @@ func (p *pull) take(l session.WorkItemLink, fails bool) {
 		p.state = l.State
 	}
 	if l.Facts != nil && (p.facts == nil || at.After(p.at)) {
-		p.facts, p.at, p.failing = l.Facts, at, fails
+		p.facts, p.at, p.reads = l.Facts, at, reads
 	} else if l.Facts != nil && at.Equal(p.at) {
-		p.failing = p.failing && fails
+		p.reads = max(p.reads, reads)
 	}
 }
 
