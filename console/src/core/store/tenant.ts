@@ -245,16 +245,22 @@ export const useTenantStore = create<TenantStore>((set) => ({
 
 /** Resolves once a request can name its tenant: a slug is known, or init() has answered that there
  *  is none. A request sent earlier goes to whatever the Control Plane picks, which the caller
- *  cannot learn: something that must stay tied to one workspace waits for this first. */
-export function tenantNamed(): Promise<void> {
+ *  cannot learn: something that must stay tied to one workspace waits for this first. With
+ *  `withinMs` the wait is given up after that long and answers false, leaving nothing subscribed. */
+export function tenantNamed(withinMs?: number): Promise<boolean> {
   const named = (s: TenantStore) => !!s.tenant || s.resolved;
-  if (named(useTenantStore.getState())) return Promise.resolve();
+  if (named(useTenantStore.getState())) return Promise.resolve(true);
   return new Promise((done) => {
-    const stop = useTenantStore.subscribe((s) => {
-      if (!named(s)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (ok: boolean) => {
       stop();
-      done();
+      clearTimeout(timer);
+      done(ok);
+    };
+    const stop = useTenantStore.subscribe((s) => {
+      if (named(s)) finish(true);
     });
+    if (withinMs !== undefined) timer = setTimeout(() => finish(false), withinMs);
   });
 }
 

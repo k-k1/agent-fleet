@@ -3,7 +3,7 @@
 // only once a session was launched from it.
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const deleteMock = vi.fn(async (_id: string) => new Response(null, { status: 204 }));
 const createMock = vi.fn(async (_input: unknown): Promise<unknown> => ({ id: "stashed" }));
@@ -404,9 +404,20 @@ describe("a stash begun before the tenant is named", () => {
   });
 
   it("fails with nothing sent when the name does not come in time, and sends nothing later", async () => {
+    // Every store subscription the wait takes has to be gone once it gave up.
+    const subscribe = useTenantStore.subscribe;
+    let live = 0;
+    const spy = vi.spyOn(useTenantStore, "subscribe").mockImplementation((fn) => {
+      const stop = subscribe(fn);
+      live++;
+      return () => (live--, stop());
+    });
+    onTestFinished(() => spy.mockRestore());
     const p = stashLaunchDraft("app", "x", files());
     await vi.advanceTimersByTimeAsync(STASH_TENANT_WAIT_MS);
     expect(await p).toEqual({ ok: false, reason: "failed" });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(live).toBe(0);
     nameIt("t1");
     await vi.runAllTimersAsync();
     expect(pasteMock).not.toHaveBeenCalled();

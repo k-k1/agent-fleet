@@ -56,7 +56,7 @@ export const pendingMemoUploads = (): string[] => [...inFlight];
  *  halfway would put the header on the rest. */
 export async function stashLaunchDraft(repo: string, prompt: string, files: File[], owner = getTenant()): Promise<StashResult> {
   if (!owner) {
-    if (!(await tenantNamedInTime())) return { ok: false, reason: "failed" };
+    if (!(await tenantNamed(STASH_TENANT_WAIT_MS))) return { ok: false, reason: "failed" };
     owner = getTenant();
   }
   const attachments: MemoAttachment[] = [];
@@ -97,17 +97,6 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
   }
   useMemoStore.getState().bump();
   return { ok: true };
-}
-
-// False when the name did not arrive within STASH_TENANT_WAIT_MS.
-async function tenantNamedInTime(): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), STASH_TENANT_WAIT_MS)));
-  try {
-    return await Promise.race([tenantNamed().then(() => true), late]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // Retried a few times: releasing twice is harmless, and the files of a released stash are
