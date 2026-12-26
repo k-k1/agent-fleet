@@ -154,12 +154,15 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 // repository — never an enclosing one, never one git's ownership check refuses, never
 // one named by the environment.
 func TestCleanupRestoreBranchRepository(t *testing.T) {
-	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG_GLOBAL"} {
+	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG_GLOBAL",
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// A safe.directory of the host's would let the untrusted cases through.
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	newRepo := func(dir string) string {
@@ -168,7 +171,9 @@ func TestCleanupRestoreBranchRepository(t *testing.T) {
 			t.Fatal(err)
 		}
 		gitRun(t, dir, "init", "-q", "-b", "main")
-		gitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
+		// A message of its own: two repositories must never share a commit, or an object
+		// read from the wrong one would pass.
+		gitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "base of "+dir)
 		head, err := gitx.Run(dir, "rev-parse", "HEAD")
 		if err != nil {
 			t.Fatal(err)
@@ -180,28 +185,32 @@ func TestCleanupRestoreBranchRepository(t *testing.T) {
 	head := newRepo(app)
 	other := filepath.Join(home, "other")
 	newRepo(other)
-	// Working copies that are links, into a repository and into a folder whose name
+	// Working copies that are links, into a repository and into one whose folder name
 	// cannot be written in GIT_CEILING_DIRECTORIES.
 	elsewhere := filepath.Join(home, "elsewhere")
 	elsewhereHead := newRepo(elsewhere)
-	odd := filepath.Join(home, "a"+string(filepath.ListSeparator)+"b", "real")
-	oddHead := newRepo(odd)
+	unlistable := filepath.Join(home, "a"+string(filepath.ListSeparator)+"b")
+	unlistableHead := newRepo(unlistable)
 	for link, target := range map[string]string{
-		"linked": filepath.Join(elsewhere, "linked"),
-		"gone":   filepath.Join(elsewhere, "gone"),
-		"odd":    odd,
+		"linked":   filepath.Join(elsewhere, "linked"),
+		"gone":     filepath.Join(elsewhere, "gone"),
+		"odd":      filepath.Join(unlistable, "odd"),
+		"odd-gone": filepath.Join(unlistable, "odd-gone"),
 	} {
-		if link != "odd" {
-			newRepo(target)
-		}
+		newRepo(target)
 		if err := os.Symlink(target, filepath.Join(repos, link)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	linkedHead, err := gitx.Run(filepath.Join(repos, "linked"), "rev-parse", "HEAD")
-	if err != nil {
-		t.Fatal(err)
+	headOf := func(repo string) string {
+		t.Helper()
+		sha, err := gitx.Run(filepath.Join(repos, repo), "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha
 	}
+	linkedHead, oddHead := headOf("linked"), headOf("odd")
 	restoreBeforeBranch = func(dir, name string) {
 		if name == "vanished" {
 			if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
@@ -242,13 +251,16 @@ func TestCleanupRestoreBranchRepository(t *testing.T) {
 		}
 	}
 
-	restore("links", []string{"through-link"}, []string{"vanished", "unwritable"},
+	restore("links", []string{"through-link", "odd-path"}, []string{"vanished", "vanished"},
 		cleanupArchivedBranch{Repo: "linked", Name: "through-link", SHA: linkedHead},
 		cleanupArchivedBranch{Repo: "gone", Name: "vanished", SHA: elsewhereHead},
-		cleanupArchivedBranch{Repo: "odd", Name: "unwritable", SHA: oddHead},
+		cleanupArchivedBranch{Repo: "odd", Name: "odd-path", SHA: oddHead},
+		cleanupArchivedBranch{Repo: "odd-gone", Name: "vanished", SHA: unlistableHead},
 	)
-	if gitx.GitBranchExists(elsewhere, "vanished") {
-		t.Fatal("vanished was created in the repository around the link's target")
+	for _, around := range []string{elsewhere, unlistable} {
+		if gitx.GitBranchExists(around, "vanished") {
+			t.Fatalf("vanished was created in %s, around the link's target", around)
+		}
 	}
 
 	// Git's own switch for its tests: every repository reads as someone else's.
@@ -256,14 +268,17 @@ func TestCleanupRestoreBranchRepository(t *testing.T) {
 	foreign := []cleanupArchivedBranch{
 		{Repo: "app", Name: "foreign", SHA: head},
 		{Repo: "app", Name: "main"},
+		{Repo: "odd", Name: "foreign-odd", SHA: oddHead},
 	}
-	restore("untrusted", nil, []string{"foreign", "main"}, foreign...)
-	real, err := filepath.EvalSymlinks(app)
-	if err != nil {
-		t.Fatal(err)
+	restore("untrusted", nil, []string{"foreign", "main", "foreign-odd"}, foreign...)
+	for _, repo := range []string{"app", "odd"} {
+		real, err := filepath.EvalSymlinks(filepath.Join(repos, repo))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, app, "config", "--file", filepath.Join(home, ".gitconfig"), "--add", "safe.directory", real)
 	}
-	gitRun(t, app, "config", "--file", filepath.Join(home, ".gitconfig"), "safe.directory", real)
-	restore("trusted", []string{"foreign"}, nil, foreign...)
+	restore("trusted", []string{"foreign", "foreign-odd"}, nil, foreign...)
 	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "0")
 
 	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))

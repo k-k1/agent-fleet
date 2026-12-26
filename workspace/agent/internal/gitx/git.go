@@ -1523,18 +1523,34 @@ func GitBranchSHA(dir, branch string) string {
 // writes, because a separate check beforehand leaves a gap. A discovery ceiling, not
 // --git-dir: an explicit git dir also skips git's safe.directory ownership check.
 func ownRepoCmd(dir string, args ...string) (*exec.Cmd, bool) {
-	// git looks for the ceiling above its physical cwd, which for a link is the target's.
-	real, err := filepath.EvalSymlinks(dir)
-	// The ceiling variable is a list with no escape for its separator.
-	if err != nil || strings.ContainsRune(filepath.Dir(real), filepath.ListSeparator) {
+	// git ignores a relative ceiling, and looks for it above its physical cwd, which for a
+	// link is the target's.
+	real, err := filepath.Abs(dir)
+	if err == nil {
+		real, err = filepath.EvalSymlinks(real)
+	}
+	if err != nil {
 		return nil, false
 	}
-	cmd := Cmd(real, args...)
-	// Either of these would name a repository in place of the one found from dir.
-	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
-		return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_COMMON_DIR=")
-	})
-	cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(real))
+	command := func(args ...string) *exec.Cmd {
+		cmd := Cmd(real, args...)
+		// Either of these would name a repository in place of the one found from dir.
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
+			return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_COMMON_DIR=")
+		})
+		return cmd
+	}
+	parent := filepath.Dir(real)
+	// The ceiling variable is a list with no escape for its separator. Under such a parent,
+	// discovery checks the owner first and --git-dir then stops the walk.
+	if strings.ContainsRune(parent, filepath.ListSeparator) {
+		if command("rev-parse", "--git-dir").Run() != nil {
+			return nil, false
+		}
+		return command(append([]string{"--git-dir=.git"}, args...)...), true
+	}
+	cmd := command(args...)
+	cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+parent)
 	return cmd, true
 }
 
