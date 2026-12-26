@@ -118,6 +118,9 @@ func TestStatusSaysATypedSendIsUnderWay(t *testing.T) {
 // Text another send types between the look at the box and the Enter would be submitted by it, with
 // no send told as under way (statusSending) and no turn start: it goes in after the Enter.
 func TestASendWaitsForALoneEnter(t *testing.T) {
+	prevWait := loneEnterWait
+	t.Cleanup(func() { loneEnterWait = prevWait })
+	loneEnterWait = time.Minute // the look below is a slow one
 	for i, body := range []string{`{"seq":[{"t":"text"}]}`, `{"keys":["Up"]}`, `{"prompt":"text"}`} {
 		t.Run(body, func(t *testing.T) {
 			empty, running := startupFrame(t, "erased-after-refusal"), startupFrame(t, "taken-after-refusal")
@@ -153,6 +156,45 @@ func TestASendWaitsForALoneEnter(t *testing.T) {
 				t.Fatalf("the pane read %q, want the lone Enter first and the other send after it", keys)
 			}
 		})
+	}
+}
+
+// A prompt send that is still looking at the pane has typed nothing, and may never: an Enter into an
+// empty box meanwhile is no turn start.
+func TestAnEmptyEnterBesideASendThatOnlyLooks(t *testing.T) {
+	empty, running := startupFrame(t, "erased-after-refusal"), startupFrame(t, "taken-after-refusal")
+	p := newHeldPane(t, "copilot-looking", func(keys string) string {
+		if strings.Count(keys, keyEnter) > 1 {
+			return running // the prompt's own Enter
+		}
+		return empty
+	})
+	m, _ := session.ReadMeta(p.name)
+	sid := session.UUID(m.Dir, m.Name)
+	status.Persist(sid, "idle")
+	before := status.ReadSendBaseline(sid)
+	prevBlocker := sendBlocker
+	t.Cleanup(func() { sendBlocker = prevBlocker })
+	looks := 0
+	sendBlocker = func(n string) string {
+		if looks++; looks == 1 {
+			if rec := postInput(t, p.name, `{"keys":["Enter"]}`); rec.Code != http.StatusOK {
+				t.Errorf("Enter: %d %s", rec.Code, rec.Body)
+			}
+			if st, _ := status.Read(sid); st.Rev != before.Rev {
+				t.Errorf("working written for an Enter that submitted nothing: %+v", st)
+			}
+		}
+		return prevBlocker(n)
+	}
+	if rec := postInput(t, p.name, `{"prompt":"a follow-up"}`); rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if looks == 0 {
+		t.Fatal("control: the send never looked")
+	}
+	if st, _ := status.Read(sid); st.Rev == before.Rev {
+		t.Fatal("control: the prompt recorded no turn start")
 	}
 }
 

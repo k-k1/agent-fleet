@@ -29,9 +29,10 @@ type sendState struct {
 	lone chan struct{}
 }
 
-// loneEnterWait bounds how long a send waits for another's lone Enter: the look at the box, and a
-// key press. Past it the send goes on, and that Enter counts (keySend.alone). A test seam.
-var loneEnterWait = finalLookTimeout + keyTimeout
+// loneEnterWait bounds how long a send waits for another's lone Enter, whose look at the box and
+// key take milliseconds when tmux answers. A prompt send waits under the terminal lock, so it is
+// short: past it the send goes on, and that Enter counts (keySend.alone). A test seam.
+var loneEnterWait = time.Second
 
 // sendStateOf is name's state, made on first use. The caller holds sendsMu.
 func sendStateOf(name string) *sendState {
@@ -57,8 +58,8 @@ type keySend struct {
 
 // beginSend counts a send until its done is called. It first waits, for loneEnterWait at most, for
 // a lone Enter that is on its way into a box read empty: text typed ahead of that Enter would be
-// submitted by it. A caller that takes the terminal lock calls this before it, so that the wait
-// does not eat into what a stop or the next send gives the lock.
+// submitted by it. Called right before the keys, not ahead of the looks before them: a send
+// counted while it only looks makes an Enter into an empty box read as a turn start.
 func beginSend(name string) *keySend {
 	deadline := time.Now().Add(loneEnterWait)
 	sendsMu.Lock()
@@ -179,25 +180,16 @@ func (m *submitMark) release() {
 type promptMarks struct {
 	name, prompt string
 	send         *keySend
-	taken        bool
 	submit       func()
-}
-
-// open counts the send (beginSend). Called before the terminal lock and the looks at the pane.
-func (m *promptMarks) open() {
-	if m.send == nil {
-		m.send = beginSend(m.name)
-	}
 }
 
 // take marks the send, for the last look before the text goes in. A slash command starts no turn,
 // by the rule its working mark follows, so it is not told as one under way.
 func (m *promptMarks) take() {
-	if m.taken {
+	if m.send != nil {
 		return
 	}
-	m.open()
-	m.taken = true
+	m.send = beginSend(m.name)
 	noteUnsent(m.name)
 	if !slashCmdRe.MatchString(strings.TrimSpace(m.prompt)) {
 		m.submit = beginSubmit(m.name)
@@ -214,12 +206,12 @@ func (m *promptMarks) release() {
 		m.submit()
 	}
 	m.send.done()
-	m.send, m.submit, m.taken = nil, nil, false
+	m.send, m.submit = nil, nil
 }
 
 // submitted is keySend.submitted, for a send whose Enter went.
 func (m *promptMarks) submitted() {
-	if m.taken {
+	if m.send != nil {
 		m.send.submitted()
 	}
 }

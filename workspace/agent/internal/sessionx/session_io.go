@@ -939,9 +939,6 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			return typedSend{}, false
 		}
 	}
-	marks := &promptMarks{name: name, prompt: prompt}
-	defer marks.release() // after the working mark is written
-	marks.open()
 	unlock, err := lockComposer(name, pane, true)
 	switch {
 	case errors.Is(err, errInjectStopInProgress):
@@ -985,6 +982,8 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeBlockedErr(w, st, blockedKind)
 		return typedSend{}, false
 	}
+	marks := &promptMarks{name: name, prompt: prompt}
+	defer marks.release() // after the working mark is written
 	if confirmSubmit {
 		meta, ok := session.ReadMeta(name)
 		if !ok {
@@ -1621,11 +1620,9 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	marks := &promptMarks{name: name, prompt: prompt}
 	defer marks.release()
 	submit := func(again bool, until time.Time) error {
-		marks.open()
 		if gated {
 			unlock, err := lockSend(name)
 			if err != nil {
-				marks.release()
 				return fmt.Errorf("%w: %w", errPromptNotTyped, err)
 			}
 			defer unlock()
