@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -76,18 +77,33 @@ type tenantCache struct {
 }
 
 func loadTenantCache() tenantCache {
-	var c tenantCache
-	b, err := os.ReadFile(tenantCachePath())
+	c, err := readTenantCache()
 	if err != nil {
-		return c
-	}
-	if err := json.Unmarshal(b, &c); err != nil {
 		return tenantCache{}
+	}
+	return c
+}
+
+func readTenantCache() (c tenantCache, err error) {
+	if err := readStored(tenantCachePath(), &c); err != nil {
+		return c, err
 	}
 	for i := range c.Servers {
 		c.Servers[i].Origin = OriginTenant
 	}
-	return c
+	return c, nil
+}
+
+// readStored decodes the file into v and leaves v alone when there is none.
+func readStored(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
 }
 
 type optOut struct {
@@ -95,19 +111,21 @@ type optOut struct {
 }
 
 func loadOptOut() map[string]bool {
-	out := map[string]bool{}
-	b, err := os.ReadFile(optOutPath())
+	out, err := readOptOut()
 	if err != nil {
-		return out
+		return map[string]bool{}
 	}
+	return out
+}
+
+func readOptOut() (map[string]bool, error) {
 	var o optOut
-	if err := json.Unmarshal(b, &o); err != nil {
-		return out
-	}
+	err := readStored(optOutPath(), &o)
+	out := map[string]bool{}
 	for _, id := range o.IDs {
 		out[id] = true
 	}
-	return out
+	return out, err
 }
 
 func saveOptOut(ids map[string]bool) error {
@@ -201,6 +219,24 @@ func Load() (Registry, error) {
 		return Registry{}, err
 	}
 	return compose(s, loadTenantCache(), loadOptOut()), nil
+}
+
+// LoadChecked is Load that answers an error when the tenant's servers or the member's opt-outs are
+// stored and cannot be read. Load takes both for empty, which keeps the Console's list usable.
+func LoadChecked() (Registry, error) {
+	s, err := secrets.Load()
+	if err != nil {
+		return Registry{}, err
+	}
+	tc, err := readTenantCache()
+	if err != nil {
+		return Registry{}, err
+	}
+	opted, err := readOptOut()
+	if err != nil {
+		return Registry{}, err
+	}
+	return compose(s, tc, opted), nil
 }
 
 func compose(s *secrets.Data, tc tenantCache, opted map[string]bool) Registry {

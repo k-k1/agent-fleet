@@ -37,6 +37,12 @@ type Carried struct {
 	// Plan is the ExitPlanMode plan body. A pending plan never reaches the transcript
 	// (measured, docs/log/75 §75.10 D), so this is its only record.
 	Plan string `json:"plan,omitempty"`
+	// AskID is the id the interaction had while its modal was up (PendingQuestionCall,
+	// ReadPendingPlanCall, a Managed handle's), so that folding the session
+	// does not make it another asking. "" when it had none or an older Agent wrote the entry.
+	AskID string `json:"askId,omitempty"`
+	// PutAt is when a permission, which has no AskID, was last put (RFC3339).
+	PutAt string `json:"putAt,omitempty"`
 	// PlanFile is the plan file path recorded for the session (ReadPlanFile) when the plan
 	// was promoted. Remove drops that record with the rest of the session's state, but the
 	// file itself stays on disk, so this is what lets a reviewer session still be pointed at
@@ -87,17 +93,17 @@ func PromoteCarried(sid, reason string) bool {
 		return false
 	}
 	c := Carried{CapturedAt: time.Now().Format(time.RFC3339), Reason: reason}
-	if q, ok := ReadPendingQuestion(sid); ok && len(q) > 0 {
-		c.Kind = "question"
+	if q, id, ok := PendingQuestionCall(sid); ok && len(q) > 0 {
+		c.Kind, c.AskID = "question", id
 		c.Questions = append(json.RawMessage(nil), q...)
-	} else if p, ok := ReadPendingPlan(sid); ok && strings.TrimSpace(p) != "" {
-		c.Kind = "plan"
+	} else if p, id, ok := ReadPendingPlanCall(sid); ok && strings.TrimSpace(p) != "" {
+		c.Kind, c.AskID = "plan", id
 		c.Plan = p
 		if pf, ok := ReadPlanFile(sid); ok {
 			c.PlanFile = pf
 		}
-	} else if pm, ok := ReadPendingPermission(sid); ok && strings.TrimSpace(pm) != "" {
-		c.Kind = "permission"
+	} else if pm, at, ok := readPendingPermissionAt(sid); ok && strings.TrimSpace(pm) != "" {
+		c.Kind, c.PutAt = "permission", at.UTC().Format(time.RFC3339Nano)
 		c.Permission = pm
 	} else {
 		return false

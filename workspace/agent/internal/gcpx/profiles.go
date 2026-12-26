@@ -385,13 +385,21 @@ func readProperty(path, section, key string) string {
 }
 
 func readState(root string) map[string]syncedProfile {
+	out, _ := readStateChecked(root)
+	return out
+}
+
+func readStateChecked(root string) (map[string]syncedProfile, error) {
 	out := map[string]syncedProfile{}
 	b, err := os.ReadFile(filepath.Join(root, stateFile))
 	if err != nil {
-		return out
+		return out, err
 	}
-	_ = json.Unmarshal(b, &out)
-	return out
+	err = json.Unmarshal(b, &out)
+	if out == nil {
+		out = map[string]syncedProfile{}
+	}
+	return out, err
 }
 
 func writeState(root string, s map[string]syncedProfile) error {

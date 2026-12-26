@@ -783,6 +783,7 @@ func prLinkFacts(pr *branchpr.PR) *session.PRFacts {
 		ChangesRequested: pr.ChangesRequested, Conflict: pr.Conflict,
 		// Sub-second, so two reads sent within one second still order (session.PRReadStale).
 		Ready: pr.Ready(), ObservedAt: pr.ObservedAt.UTC().Format(time.RFC3339Nano),
+		Head: pr.Head, Unread: prUnread(pr),
 	}
 	// The snapshots recording reads are never the chip's displayed copy, so whether every pending
 	// check is held (known only from the work-item panel's read) is asked of the cache here. The
@@ -794,6 +795,24 @@ func prLinkFacts(pr *branchpr.PR) *session.PRFacts {
 		f.Checks, f.AwaitingApproval, f.Ready, f.ObservedAt = "pending", true, false, at.UTC().Format(time.RFC3339Nano)
 	}
 	return f
+}
+
+// prUnread is session.PRFacts.Unread of pr.
+func prUnread(pr *branchpr.PR) string {
+	var unread []string
+	if pr.State != "open" && pr.State != "draft" {
+		return ""
+	}
+	if pr.ChecksCount.ReadFailed && pr.Checks != "failure" { // one failed check settles it, however many were missed
+		unread = append(unread, session.PRUnreadChecks)
+	}
+	if pr.Mergeable == "UNKNOWN" {
+		unread = append(unread, session.PRUnreadConflict)
+	}
+	if pr.ReviewUnread {
+		unread = append(unread, session.PRUnreadReviews)
+	}
+	return strings.Join(unread, ",")
 }
 
 // prClosedAtFact is the close time a link records (session.PRFacts.ClosedAt), only where it is the

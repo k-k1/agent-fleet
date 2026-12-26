@@ -230,7 +230,7 @@ func (a agentImpl) PendingModal(m session.Meta) (agents.PendingModal, bool) {
 	if len(td.Pending) == 0 {
 		return agents.PendingModal{}, false
 	}
-	return agents.PendingModal{Kind: "question", Questions: td.Pending}, true
+	return agents.PendingModal{Kind: "question", Questions: td.Pending, ID: td.PendingID}, true
 }
 
 func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.LaunchPlan, error) {

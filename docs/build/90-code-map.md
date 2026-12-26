@@ -100,6 +100,7 @@ package's files (and its `deps.go`, where it has one) say what it holds.
 | One agent kind | `internal/agents/<kind>`, one package per kind, shell and ssm included. Kinds are registered in `internal/agentreg` (kind → Agent) and listed, capability-free, in `internal/kinds`, which the packages below the agent packages (bridge, mcpreg) can import. The shared interfaces are `internal/agents`. Adding a kind: [20](20-add-an-agent.md) and [04 §4.3](04-agent.md#43-the-pattern-for-integrating-a-kind) |
 | The managed-only kinds (`ManagedOnly` in `internal/agents`) | lcpp: `internal/harness` and its MCP client `internal/mcpc`. muse: `internal/msp` (the protocol) |
 | Chat and assistants | `internal/chatx`, `internal/assistants`; `assistants.go` embeds the built-in knowledge (`knowledge/af-usage.md`) |
+| What the renewed Assistant speaks from (facts and extracts, no model) | `internal/assistfacts` ([04 §4.5](04-agent.md#45-chat-and-assistants-a-headless-cli)) |
 | Chat bridge | `internal/bridge`, `bridge_operator.go`, `connections_slack.go` |
 | Browser pane | `internal/browserx` ([04 §4.10](04-agent.md#410-the-browser-manager)) |
 | Agent memory | `internal/memoryx` |

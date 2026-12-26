@@ -126,11 +126,11 @@ func removeManagedLedger(m session.Meta, trashed []session.Meta) {
 	cloudruns.Drop(m.Name)
 }
 
-// HandleListSessions returns active and resumable sessions.
-func HandleListSessions(w http.ResponseWriter, r *http.Request) {
-	// Taken before anything is read: an act after this point carries a mark at or above it, so
-	// "the act came after this list" is never missed (session_actmark.go).
-	actMark, hasActMark := takeActMark()
+// SessionRows builds the rows of GET /sessions, newest first. It is a list poll in every respect:
+// it stamps and archives stopped sessions and records turn ends, links and PR reads, whoever
+// calls it. A second reader of the sessions uses it rather than its own walk over the metas, so
+// two views cannot name one session differently.
+func SessionRows(ctx context.Context) []session.Session {
 	metas := map[string]session.Meta{}
 	// Read the source's commit marker and the target's ancestry from one metadata snapshot.
 	WithSessionMetaLock(func() {
@@ -138,10 +138,51 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 			metas[m.Name] = m
 		}
 	})
-	queueGraph := session.NewQueueGraph(metas)
+	return sessionRows(ctx, metas, tmuxx.LiveSessionNames())
+}
 
-	live := tmuxx.LiveSessionNames()
-	paneFacts := terminalPaneFacts(r.Context(), metas, live)
+// Listing is one checked read of the sessions: the rows, the records they were built from, and the
+// names whose record exists and could not be read.
+type Listing struct {
+	Rows       []session.Session
+	Metas      map[string]session.Meta
+	Unreadable []string
+}
+
+// SessionRowsChecked is SessionRows for a reader that must not take a failed read for "no session"
+// or "stopped". It answers an error before the poll has any effect when the records or the running
+// tmux sessions cannot be listed.
+func SessionRowsChecked(ctx context.Context) (Listing, error) {
+	l := Listing{Metas: map[string]session.Meta{}}
+	var err error
+	WithSessionMetaLock(func() {
+		var metas []session.Meta
+		metas, l.Unreadable, err = session.ListMetasChecked()
+		for _, m := range metas {
+			l.Metas[m.Name] = m
+		}
+	})
+	if err != nil {
+		return Listing{}, err
+	}
+	live, err := liveNamesChecked()
+	if err != nil {
+		return Listing{}, err
+	}
+	// A running session whose record is unreadable would be listed as an orphan without a record.
+	for _, name := range l.Unreadable {
+		delete(live, name)
+	}
+	l.Rows = sessionRows(ctx, l.Metas, live)
+	return l, nil
+}
+
+// liveNamesChecked is replaced in tests.
+var liveNamesChecked = tmuxx.LiveSessionNamesChecked
+
+func sessionRows(ctx context.Context, metas map[string]session.Meta, live map[string]bool) []session.Session {
+	queueGraph := session.NewQueueGraph(metas)
+	paneFacts := terminalPaneFacts(ctx, metas, live)
 	hostname, _ := os.Hostname()
 	// A managed session (docs/log/27 P2) has no tmux — the runtime handle decides liveness.
 	// A dead daemon or an Agent restart drops the handle, so the session shows as stopped
@@ -293,6 +334,15 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 	linkSessions(sessions, dirBranch, linkedAt)
 	// Stable order: newest first by creation time.
 	sortSessionsNewestFirst(sessions)
+	return sessions
+}
+
+// HandleListSessions returns active and resumable sessions.
+func HandleListSessions(w http.ResponseWriter, r *http.Request) {
+	// Taken before anything is read: an act after this point carries a mark at or above it, so
+	// "the act came after this list" is never missed (session_actmark.go).
+	actMark, hasActMark := takeActMark()
+	sessions := SessionRows(r.Context())
 	// repoJobs and imageJobs are the only channels telling the CP "no session, but the
 	// workspace IS busy" (docs/log/78). An import takes minutes to hours while GET polling
 	// deliberately does not count as activity, so without this idle-stop kills a running

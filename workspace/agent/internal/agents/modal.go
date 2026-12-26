@@ -55,6 +55,18 @@ type PendingModal struct {
 	Plan string
 	// Text is the prose immediately preceding the question, empty when there is none.
 	Text string
+	// ID names this one asking when the source does, from the same read as the rest. Read it through
+	// AskID.
+	ID string
+}
+
+// AskID is the id of the asking, "" when the kind gives none. A managed question carries the id of
+// its Interaction on the form itself.
+func (p PendingModal) AskID() string {
+	if p.ID == "" && len(p.Questions) > 0 {
+		return p.Questions[0].ID
+	}
+	return p.ID
 }
 
 // ModalReporter is implemented by the kinds whose pending modal is NOT in the status

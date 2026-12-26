@@ -581,6 +581,8 @@ type Session struct {
 	// Workspace without a GitHub connection, for the repository's default branch, and until the
 	// background refresh has answered — the list itself never waits on GitHub (internal/branchpr).
 	PR *branchpr.PR `json:"pr,omitempty"`
+	// PRUnread says PR is absent because no call has answered yet, not because the branch has none.
+	PRUnread bool `json:"-"`
 	// Ports are the TCP ports this session's own processes listen on, reachable on
 	// http://127.0.0.1 — what the row offers to open in the browser pane (#1062). Live sessions
 	// only, attributed by the process's AF_SESSION_NAME, so another session's server never

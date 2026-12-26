@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/afdb"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fsx"
@@ -593,6 +594,8 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /muse/usage", muse.HandleUsage)
 	// Every chip above (and agy's) in one response, for the WS bar's single poll (#3127).
 	mux.HandleFunc("GET /usage/all", usageall.Handle)
+	// What the renewed Assistant speaks from (ADR 0159 decision 3), collected without a model.
+	mux.HandleFunc("GET /assistant/facts", assistfacts.Handle)
 	mux.HandleFunc("GET /codex/settings", codex.HandleSettingsGet)
 	mux.HandleFunc("GET /codex/launch-defaults", codex.HandleLaunchDefaultsGet)
 	mux.HandleFunc("PUT /codex/settings", codex.HandleSettingsPut)

@@ -1010,6 +1010,13 @@ func ReadPendingPermissionToolUseID(sid string) (string, bool) {
 	return id, id != ""
 }
 
+// readPendingPermissionAt is ReadPendingPermission with the time that prompt was put.
+func readPendingPermissionAt(sid string) (detail string, at time.Time, ok bool) {
+	v, at, ok := pendingPerms.ReadAt(sid)
+	detail, _, _ = splitCall(v)
+	return detail, at, ok
+}
+
 // ReadPendingPermissionCommand is ReadPendingPermission plus the command stored with it.
 func ReadPendingPermissionCommand(sid string) (detail, command string, ok bool) {
 	detail, command, _, ok = ReadPendingPermissionCall(sid)
@@ -1029,12 +1036,33 @@ func ReadPendingPermissionCall(sid string) (detail, command, id string, ok bool)
 // A pending AskUserQuestion (the tool_input.questions array), kept only while the
 // session is in the question state so the Console can render and answer it.
 func WritePendingQuestion(sid string, questions json.RawMessage) {
-	_ = pendingQuestions.Write(sid, questions)
+	WritePendingQuestionCall(sid, questions, "")
+}
+
+// pendingQuestion is the stored record: the form and the id of the call that asked are one write, so
+// neither can be of another asking. An older Agent stored the form alone, which is a JSON array.
+type pendingQuestion struct {
+	ID        string          `json:"id"`
+	Questions json.RawMessage `json:"questions"`
+}
+
+// WritePendingQuestionCall is WritePendingQuestion with the tool_use id of the asking call: a hook
+// that runs twice for one call writes one id. Without it each write is an asking of its own.
+func WritePendingQuestionCall(sid string, questions json.RawMessage, toolUseID string) {
+	id := "call:" + toolUseID
+	if toolUseID == "" {
+		id = "rev:" + newRev()
+	}
+	b, err := json.Marshal(pendingQuestion{ID: id, Questions: questions})
+	if err != nil {
+		b = questions
+	}
+	_ = pendingQuestions.Write(sid, b)
 }
 
 func ReadPendingQuestion(sid string) (json.RawMessage, bool) {
-	b, ok := pendingQuestions.Read(sid)
-	return json.RawMessage(b), ok
+	q, _, ok := PendingQuestionCall(sid)
+	return q, ok
 }
 
 func RemovePendingQuestion(sid string) { pendingQuestions.Remove(sid) }
@@ -1046,6 +1074,20 @@ func RemovePendingQuestion(sid string) { pendingQuestions.Remove(sid) }
 func PendingQuestionAt(sid string) (time.Time, bool)   { return pendingQuestions.ModTime(sid) }
 func PendingPlanAt(sid string) (time.Time, bool)       { return pendingPlans.ModTime(sid) }
 func PendingPermissionAt(sid string) (time.Time, bool) { return pendingPerms.ModTime(sid) }
+
+// PendingQuestionCall is ReadPendingQuestion with the id of this one asking, both from one read of
+// the record; "" for a record an older Agent wrote.
+func PendingQuestionCall(sid string) (questions json.RawMessage, id string, ok bool) {
+	b, ok := pendingQuestions.Read(sid)
+	if !ok {
+		return nil, "", false
+	}
+	var rec pendingQuestion
+	if json.Unmarshal(b, &rec) != nil || rec.ID == "" {
+		return json.RawMessage(b), "", true
+	}
+	return rec.Questions, rec.ID, true
+}
 
 // pending-text: the assistant's streaming text for the in-flight turn, accumulated from
 // the MessageDisplay hook. Kept only long enough for a pending AskUserQuestion to show

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +74,26 @@ func (s Store[T]) Read(key string) (T, bool) {
 		return zero, false
 	}
 	return s.dec(b)
+}
+
+// ReadAt is Read with the time the value was written, both of one file: Read and ModTime apart can be
+// of two values, or find the second one gone.
+func (s Store[T]) ReadAt(key string) (v T, at time.Time, ok bool) {
+	f, err := os.Open(s.Path(key))
+	if err != nil {
+		return v, at, false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return v, at, false
+	}
+	b, err := io.ReadAll(f)
+	if err != nil || len(b) == 0 {
+		return v, at, false
+	}
+	v, ok = s.dec(b)
+	return v, fi.ModTime(), ok
 }
 
 // ErrDamaged is wrapped by Load's error for a file that was read and holds no value: empty (values

@@ -1840,6 +1840,9 @@ func readTranscriptFresh(m session.Meta, includeHistory bool) (agents.Transcript
 			td.MissingPrefix = !ok
 		}
 		td.Turns, td.Tasks, td.Pending, td.Mode = p.snapshotWithPrefix(since, prefix.turns)
+		if len(td.Pending) > 0 {
+			td.PendingID, _ = p.openAsk()
+		}
 	})
 	managedEnrich(m, &td)
 	return td, fresh && !td.MissingPrefix

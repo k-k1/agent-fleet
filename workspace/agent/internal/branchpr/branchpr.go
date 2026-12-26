@@ -363,6 +363,37 @@ func (c *Cache) Peek(keys []Key) map[Key]*PR {
 	return out
 }
 
+// Answered reports whether what is held for k, a PR or none, is the provider's current word: it was
+// read, and no read that was due since has failed or been held off. An answer nobody asked again for
+// twice settledTTL is no longer current either.
+func (c *Cache) Answered(k Key, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[k]
+	return e != nil && !e.fetched.IsZero() && now.Sub(e.fetched) < 2*settledTTL && !c.failingLocked(e, now)
+}
+
+// Fresh reports that a read of k itself came through and is not due again, so it speaks against a
+// failure elsewhere. An answer taken over from another key does not: that one's reads may be failing.
+func (c *Cache) Fresh(k Key, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[k]
+	return e != nil && e.fresh(now, c.openTTL)
+}
+
+// Failing reports that a read of k that was due failed or was held off, so what is held for k is old.
+func (c *Cache) Failing(k Key, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[k]
+	return e != nil && c.failingLocked(e, now)
+}
+
+func (c *Cache) failingLocked(e *entry, now time.Time) bool {
+	return !e.fresh(now, c.openTTL) && (e.tried.After(e.fetched) || c.holdUntil.After(e.fetched))
+}
+
 // siblingLocked is the newest read of the PR that the number key k names which some other key
 // holds, with when its call was sent. A session row's branch lookup reads the same PR that a held
 // link names by number, so a link made after that read need not wait for a call of its own. nil

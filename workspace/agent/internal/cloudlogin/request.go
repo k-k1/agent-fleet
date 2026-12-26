@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,6 +41,12 @@ type Backend[S comparable] interface {
 	// recorded against recorded. A request whose state has landed is resolved, however
 	// the login happened.
 	Landed(cur, recorded S, now time.Time) bool
+}
+
+// CheckedBackend is a Backend for which a state it failed to read can look landed.
+type CheckedBackend[S comparable] interface {
+	Backend[S]
+	StateChecked(key string) (S, error)
 }
 
 // Store is one backend's requests and attempts. The zero value is not usable: set Dir,
@@ -85,6 +93,15 @@ type Request[S comparable] struct {
 	// Target is the Waiter.Target every waiter of this request shares: a run for another
 	// target of the same key starts a new request, so one login never serves two owners.
 	Target string `json:"target,omitempty"`
+}
+
+// PendingLogin is one pending request as a reader outside the cloud's own package sees it.
+type PendingLogin struct {
+	ID string
+	// Key is the request key: a sign-in that several profiles share has one.
+	Key     string
+	Profile string
+	Label   string
 }
 
 // cancelMarker is written by the Agent when a request is cancelled, before the request
@@ -406,6 +423,71 @@ func (s *Store[S]) Sweep(now time.Time) []Request[S] {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].FirstAt < out[j].FirstAt })
 	return out
+}
+
+// HasRequests reports whether a request file may exist: only a directory that was read and holds
+// none answers false.
+func (s *Store[S]) HasRequests() bool {
+	entries, err := os.ReadDir(s.dir())
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".request.json") {
+			return true
+		}
+	}
+	return false
+}
+
+// Peek is Sweep for a reader that must tell "none" from "could not be read" and must not settle
+// anything: it removes no file and takes no lock (every request file is renamed into place).
+func (s *Store[S]) Peek(now time.Time) ([]Request[S], error) {
+	entries, err := os.ReadDir(s.dir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Request[S]
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".request.json") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.dir(), e.Name()))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // settled since the listing
+		}
+		if err != nil {
+			return nil, err
+		}
+		var r Request[S]
+		if err := json.Unmarshal(b, &r); err != nil {
+			return nil, err
+		}
+		last, err := time.Parse(time.RFC3339Nano, r.LastAt)
+		if err != nil || r.ID == "" || r.Key == "" {
+			return nil, fmt.Errorf("the login request %s is damaged", e.Name())
+		}
+		if now.Sub(last) >= RequestTTL && !s.attempts.liveFor(r.Key, r.ID) {
+			continue
+		}
+		var cur S
+		if c, ok := s.Backend.(CheckedBackend[S]); ok {
+			if cur, err = c.StateChecked(r.Key); err != nil {
+				return nil, err
+			}
+		} else {
+			cur = s.Backend.State(r.Key)
+		}
+		if s.Backend.Landed(cur, r.Snapshot, now) {
+			continue
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FirstAt < out[j].FirstAt })
+	return out, nil
 }
 
 // ExpiresInSec is how many whole seconds r has left before Sweep drops it, on the Agent's

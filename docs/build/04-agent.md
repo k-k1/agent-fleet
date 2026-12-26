@@ -842,6 +842,29 @@ The same approach as cmux.
   none (the Console's memo Tidy and spoken summary) gets a plain turn: no assistant
   persona (the generic chat persona and output rules still apply), no knowledge, the default available headless agent and its default model.
 
+### The facts of the renewed Assistant
+
+`GET /assistant/facts` (`internal/assistfacts`, [ADR 0159](../decisions/0159-assistant-renewal.md)
+decision 3) answers what waits for the member: sessions, working copies with unsaved work,
+pull requests and ended sign-ins. No model runs, and nothing calls the route yet.
+
+- **What could not be read is said, never left out.** Each of the six `sources` tells
+  whether it was read and names its gaps (`unreadable`, `never_measured`, `stale`, `busy`). An empty list
+  alone does not mean "nothing to do".
+- **A fact has a `key` (the subject) and a `version` (this occurrence).** The ledger
+  `assistant-facts/ledger.json` under `AgentStateDir` gives a state that went away and
+  came back another version. A gap, a failed read or a condition that could not be
+  judged ends no occurrence.
+- **Extracts come only with `?extracts=1`**: the pending question or plan. The final answer
+  of a turn is not among them yet (#7155). The whole text is scanned first and cut
+  afterwards, and a finding drops all of it. The
+  strings of a fact (title, folder, branch, display name, URL) are not scanned: pass each
+  through `assistfacts.Clean` before it reaches a model or a notification.
+- **It is also a poll of the session list**, with the effects of `GET /sessions`: stopped
+  sessions are stamped, a turn end seen first here is told, and pull requests are
+  refreshed in the background. When tmux or the session records cannot be listed it stops
+  before any of that.
+
 ### Which language a prompt is written in
 
 The reader decides ([decisions/0033](../decisions/0033-stored-text-locale.md)): a prompt

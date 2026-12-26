@@ -633,7 +633,7 @@ func decodeHookStdin() hookInput {
 // (PostToolUse→working, idle) — see clearsInteraction for WHICH working counts.
 func applyPendingPayloads(sid, state string, h hookInput) {
 	if state == "question" && len(h.questions) > 0 {
-		status.WritePendingQuestion(sid, h.questions)
+		status.WritePendingQuestionCall(sid, h.questions, h.toolUseID)
 	} else if state != "permission" && clearsInteraction(h.toolName, "AskUserQuestion") {
 		status.RemovePendingQuestion(sid)
 	}

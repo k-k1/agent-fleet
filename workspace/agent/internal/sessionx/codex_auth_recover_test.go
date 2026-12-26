@@ -245,3 +245,19 @@ func TestAuthResumeStepSkipsNoTurnFailure(t *testing.T) {
 		t.Fatal("the episode is still open")
 	}
 }
+
+// A stop deletes the status record, and with it the reason of the last turn. The rollout still says
+// that the login ended, until it is written again.
+func TestSignInEndedOfAStoppedCodex(t *testing.T) {
+	f := newCxAuthFixture(t, "cxar60", cxAuthErr(cxRevoked, `"unauthorized"`), time.Hour)
+	status.Remove(session.UUID(f.m.Dir, f.m.Name))
+	if !SignInEnded(f.m, false) {
+		t.Fatal("an ended login is forgotten with the stop")
+	}
+	f.setLogin(t, f.failedAt.Add(time.Minute))
+	for _, failed := range []bool{false, true} {
+		if SignInEnded(f.m, failed) {
+			t.Fatalf("still ended after a new login (failed %v)", failed)
+		}
+	}
+}

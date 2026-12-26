@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,32 +53,56 @@ const loginsFile = ".agent-fleet-logins.json"
 // readLoginState reads the state of the profile called name. It takes no lock: every file
 // it reads is replaced whole, and a state read mid-change only makes a waiter look again.
 func readLoginState(name string) LoginState {
-	root := ConfigRoot()
-	var st LoginState
-	if sp, ok := readState(root)[name]; ok {
-		sum := sha256.Sum256([]byte(sp.ID + "\x00" + sp.LoginMethod + "\x00" + sp.Account))
-		st.Profile = hex.EncodeToString(sum[:8])
-	}
-	acct := readProperty(configPath(root, name), "core", "account")
-	if acct == "" || !emailRe.MatchString(acct) {
-		return st
-	}
-	st.Account = acct
-	if kind, err := credentialType(root, acct); err == nil && kind == "authorized_user" {
-		st.Credential = true
-	}
-	st.Login = readLogins(root)[acct]
+	st, _ := readLoginStateChecked(name)
 	return st
 }
 
+// readLoginStateChecked also answers the first error met. What it could read is filled in all the
+// same. A file that does not exist is no error, but for the index of the profiles.
+func readLoginStateChecked(name string) (st LoginState, failed error) {
+	note := func(err error) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && failed == nil {
+			failed = err
+		}
+	}
+	root := ConfigRoot()
+	profiles, failed := readStateChecked(root)
+	if sp, ok := profiles[name]; ok {
+		sum := sha256.Sum256([]byte(sp.ID + "\x00" + sp.LoginMethod + "\x00" + sp.Account))
+		st.Profile = hex.EncodeToString(sum[:8])
+	}
+	props, err := readProps(configPath(root, name))
+	note(err)
+	acct := props["core/account"]
+	if acct == "" || !emailRe.MatchString(acct) {
+		return st, failed
+	}
+	st.Account = acct
+	kind, err := credentialType(root, acct)
+	note(err)
+	st.Credential = err == nil && kind == "authorized_user"
+	logins, err := readLoginsChecked(root)
+	note(err)
+	st.Login = logins[acct]
+	return st, failed
+}
+
 func readLogins(root string) map[string]string {
+	out, _ := readLoginsChecked(root)
+	return out
+}
+
+func readLoginsChecked(root string) (map[string]string, error) {
 	out := map[string]string{}
 	b, err := os.ReadFile(filepath.Join(root, loginsFile))
 	if err != nil {
-		return out
+		return out, err
 	}
-	_ = json.Unmarshal(b, &out)
-	return out
+	err = json.Unmarshal(b, &out)
+	if out == nil {
+		out = map[string]string{}
+	}
+	return out, err
 }
 
 // recordLogin marks a completed login of account, for a caller that holds the root's lock.
@@ -99,6 +125,13 @@ type loginBackend struct{}
 
 func (loginBackend) State(key string) LoginState {
 	return readLoginState(strings.TrimPrefix(key, "af-"))
+}
+
+// StateChecked implements cloudlogin.CheckedBackend: Landed takes a missing profile for a changed one.
+// It is asked only while a request waits, so the profile was synced here: a missing index is a lost
+// one, while an index that was read and does not name the profile says that it was removed.
+func (loginBackend) StateChecked(key string) (LoginState, error) {
+	return readLoginStateChecked(strings.TrimPrefix(key, "af-"))
 }
 
 // Landed: a request is settled when

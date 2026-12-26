@@ -144,7 +144,7 @@ func TestWarmOriginsKeepsTheLongerLivedEntry(t *testing.T) {
 	originsOf = func(dirs []string) map[string]string {
 		// While this batch runs, a newer request stores /a.
 		originMu.Lock()
-		originCache["/a"] = originEntry{repo: fresh, expires: originExpiry("/a", now.Add(time.Hour)), gen: gitx.ForgeGeneration()}
+		originCache["/a"] = originEntry{repo: fresh, expires: originExpiry("/a", now.Add(time.Hour)), gen: gitx.ForgeGeneration(), started: time.Now()}
 		originMu.Unlock()
 		return map[string]string{"/a": "https://github.com/o/old.git"}
 	}

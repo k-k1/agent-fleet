@@ -97,6 +97,10 @@ func (c *Cache) Display(prs map[Key]*PR) map[Key]*PR {
 		case "open", "merged", "closed":
 			cp.State = o.State
 		}
+		if cp.State == "merged" && pr.State != "merged" {
+			// The panel names no commit for the state it read, and the snapshot's can be an older one.
+			cp.Head = ""
+		}
 		cp.Draft = o.Draft && cp.State == "open"
 		if o.Title != "" {
 			cp.Title = o.Title

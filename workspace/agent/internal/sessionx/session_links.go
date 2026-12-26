@@ -33,6 +33,9 @@ const (
 	originJitter = originTTL / 2
 )
 
+// originRetry is how soon an origin that could not be read is asked for again.
+const originRetry = time.Minute
+
 // originExpiry is when an origin read at now stops being trusted. The jitter is a hash of dir,
 // not a random draw: a directory keeps its offset across refreshes, so the spread set by the
 // first burst persists instead of drifting back together.
@@ -134,7 +137,9 @@ func (o originRepo) bucket() string {
 type originEntry struct {
 	repo    originRepo
 	expires time.Time
-	gen     uint64 // gitx.ForgeGeneration when read: a forge connection change reclassifies it
+	gen     uint64    // gitx.ForgeGeneration when read: a forge connection change reclassifies it
+	started time.Time // of the read: the newer of two that overlap is kept, whichever finished last
+	unread  bool      // repo is zero because the origin could not be read, not because it is on no provider
 }
 
 var (
@@ -151,6 +156,14 @@ func cachedOriginRepo(dir string, now time.Time) originRepo {
 	warmOrigins([]string{dir}, now)
 	repo, _ := freshOrigin(dir, now)
 	return repo
+}
+
+// originUnread reports that dir's cached origin is missing or was not readable.
+func originUnread(dir string) bool {
+	originMu.Lock()
+	defer originMu.Unlock()
+	e, ok := originCache[dir]
+	return !ok || e.unread
 }
 
 func freshOrigin(dir string, now time.Time) (originRepo, bool) {
@@ -184,14 +197,10 @@ func warmOrigins(dirs []string, now time.Time) {
 	// Read before the origins: a connection changed while they are read leaves these entries
 	// stale rather than classified under the old one.
 	gen := gitx.ForgeGeneration()
+	started := time.Now()
 	origins := originsOf(stale)
-	originMu.Lock()
-	defer originMu.Unlock()
-	for d, e := range originCache {
-		if !now.Before(e.expires) {
-			delete(originCache, d)
-		}
-	}
+	// Classified before the lock: a git that hangs here must not hold up the rows whose origin is known.
+	read := make(map[string]originEntry, len(stale))
 	for _, d := range stale {
 		var repo originRepo
 		if origin, ok := origins[d]; ok {
@@ -203,13 +212,30 @@ func warmOrigins(dirs []string, now time.Time) {
 				repo = originRepo{provider: kind, repo: r, host: host, fp: fp}
 			}
 		}
+		e := originEntry{repo: repo, expires: originExpiry(d, now), gen: gen, started: started}
+		if repo.repo == "" {
+			// The batch does not tell a failed read from no origin.
+			var known bool
+			if e.repo, known = prSnapshotOrigin(d); !known {
+				e.repo, e.unread, e.expires = originRepo{}, true, now.Add(originRetry)
+			}
+		}
+		read[d] = e
+	}
+	originMu.Lock()
+	defer originMu.Unlock()
+	for d, e := range originCache {
+		if !now.Before(e.expires) {
+			delete(originCache, d)
+		}
+	}
+	for _, d := range stale {
 		// A batch that stalled on another directory's git can finish after a newer request
-		// refreshed this one: keep the entry that stays fresh longer.
-		exp := originExpiry(d, now)
-		if cur, ok := originCache[d]; ok && cur.gen == gen && cur.expires.After(exp) {
+		// refreshed this one. Not decided by the expiry: that of a failed read is the shorter one.
+		if cur, ok := originCache[d]; ok && cur.gen == gen && cur.started.After(started) {
 			continue
 		}
-		originCache[d] = originEntry{repo: repo, expires: exp, gen: gen}
+		originCache[d] = read[d]
 	}
 }
 
@@ -261,6 +287,7 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		}
 		o := originOf(s.Dir, now)
 		if o.repo == "" {
+			s.PRUnread = originUnread(s.Dir)
 			continue
 		}
 		keys[i], provider[i], kind[i] = branchpr.Key{Repo: o.repo, Branch: branch}, o.bucket(), o.provider
@@ -268,6 +295,11 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 	}
 	for i := range sessions {
 		rememberBranchAsk(sessions[i].Name, kind[i], provider[i], keys[i])
+		// Asked before the lookup: that starts a refresh, and an answer which lands behind an empty
+		// lookup would make "not read yet" look like "has none".
+		if keys[i].Repo != "" {
+			sessions[i].PRUnread = branchPRUnread(provider[i], keys[i], now)
+		}
 	}
 	prs := map[string]map[branchpr.Key]*branchpr.PR{}
 	if k := ask["github"]; len(k) > 0 {
@@ -287,6 +319,9 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		s := &sessions[i]
 		if keys[i].Repo != "" {
 			s.PR = prs[provider[i]][keys[i]]
+			// Asked again where a PR came back: it may be the answer that was missing, or the old one of
+			// a branch whose reads fail.
+			s.PRUnread = s.PRUnread && (s.PR == nil || branchPRUnread(provider[i], keys[i], now))
 		}
 		if !s.Alive {
 			continue
@@ -296,6 +331,58 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		}
 		s.Ports = ports[s.Name]
 	}
+}
+
+// branchPRUnread reports that no call has answered lately whether k's branch has a PR: the refresh is
+// still to come, fails, or the provider is not connected. Replaced in tests.
+var branchPRUnread = func(bucket string, k branchpr.Key, now time.Time) bool {
+	c := prBucketCache(bucket)
+	return c == nil || !c.Answered(k, now)
+}
+
+// prBucketCache is the PR cache a bucket names, nil for a connection that is no longer there.
+func prBucketCache(bucket string) *branchpr.Cache {
+	switch bucket {
+	case "github":
+		return sessionPRs
+	case "bitbucket":
+		return sessionBBPRs
+	}
+	return forgeBucketCache(bucket)
+}
+
+// PRLinkRead is how the reads that renew a pull request link stand, the more telling the greater.
+type PRLinkRead int
+
+const (
+	PRLinkUnmeasured PRLinkRead = iota // no read of its own says either way now
+	PRLinkFailing                      // what the link holds is old, because newer reads fail
+	PRLinkCurrent
+)
+
+// PRLinkReads says how the reads of the pull request that l, a link of s, names stand: those of the
+// branch while the pull request is the branch's, else those by number.
+func PRLinkReads(s session.Session, l session.WorkItemLink, now time.Time) PRLinkRead {
+	if s.PR != nil {
+		if provider, key, ok := prLinkKey(s.PR); ok && session.SameLinkItem(l, provider, key) && !linkOfAnotherServer(l, provider, s.PR) {
+			if s.PRUnread {
+				return PRLinkFailing
+			}
+			return PRLinkCurrent
+		}
+	}
+	bucket, key, ok := prReadOf(l)
+	if !ok {
+		return PRLinkFailing // its server cannot be asked now
+	}
+	c := prBucketCache(bucket)
+	switch {
+	case c == nil || c.Failing(key, now):
+		return PRLinkFailing
+	case c.Fresh(key, now):
+		return PRLinkCurrent
+	}
+	return PRLinkUnmeasured
 }
 
 // linkSessions annotates the rows with their PRs and records what the poll saw. The order is the

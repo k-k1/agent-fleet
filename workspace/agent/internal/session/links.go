@@ -103,7 +103,19 @@ type PRFacts struct {
 	// ObservedAt is when the provider was asked for these facts (RFC3339, UTC). A card draws
 	// "as of" from it, so it is never later than the read that produced the facts.
 	ObservedAt string `json:"observedAt"`
+	// Head is the commit these facts are of, "" when the read did not say.
+	Head string `json:"head,omitempty"`
+	// Unread names what this read could not tell ("checks", "conflict", "reviews", joined by commas):
+	// the field for it above is then no answer. Only an open PR has any.
+	Unread string `json:"unread,omitempty"`
 }
+
+// The values of PRFacts.Unread.
+const (
+	PRUnreadChecks   = "checks"
+	PRUnreadConflict = "conflict"
+	PRUnreadReviews  = "reviews"
+)
 
 // PRFactsRefresh is how stale a held ObservedAt may get while the facts themselves stay the same.
 // The branch-PR cache re-reads an open PR every two minutes, and rewriting the meta on each read
@@ -160,7 +172,8 @@ func PRFactsDue(held *PRFacts, f PRFacts) bool {
 		return false
 	}
 	same := held.Checks == f.Checks && held.AwaitingApproval == f.AwaitingApproval && held.ChangesRequested == f.ChangesRequested &&
-		held.Conflict == f.Conflict && held.Ready == f.Ready && held.ClosedAt == f.ClosedAt
+		held.Conflict == f.Conflict && held.Ready == f.Ready && held.ClosedAt == f.ClosedAt &&
+		held.Head == f.Head && held.Unread == f.Unread
 	return !same || at.Sub(heldAt) >= PRFactsRefresh
 }
 

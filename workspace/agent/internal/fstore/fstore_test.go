@@ -192,3 +192,18 @@ func TestDeleteReportsAFailedUnlink(t *testing.T) {
 		t.Fatal("deleting an unremovable path = nil, want its error")
 	}
 }
+
+func TestReadAt(t *testing.T) {
+	dir := t.TempDir()
+	s := Strings(func() string { return dir }, "x", ".txt")
+	if _, _, ok := s.ReadAt("k"); ok {
+		t.Fatal("read a value nobody wrote")
+	}
+	if err := s.Write("k", "v"); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := s.ModTime("k")
+	if v, at, ok := s.ReadAt("k"); !ok || v != "v" || !at.Equal(want) || at.IsZero() {
+		t.Fatalf("%q %v %v, want %v", v, at, ok, want)
+	}
+}
