@@ -9,7 +9,7 @@ import (
 )
 
 func TestTenantExternalMemorySQLite(t *testing.T) {
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

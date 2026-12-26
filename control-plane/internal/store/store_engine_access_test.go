@@ -8,7 +8,7 @@ import (
 
 func TestEngineAccessRoundTripAndCascade(t *testing.T) {
 	ctx := context.Background()
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestEngineAccessRoundTripAndCascade(t *testing.T) {
 
 func TestGetMemberEngineAccessMatchesTheWholeTenantRead(t *testing.T) {
 	ctx := context.Background()
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

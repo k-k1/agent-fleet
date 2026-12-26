@@ -21,7 +21,7 @@ type handoffFixture struct {
 func newHandoffFixture(t *testing.T) handoffFixture {
 	t.Helper()
 	ctx := context.Background()
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

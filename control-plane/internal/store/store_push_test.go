@@ -13,7 +13,7 @@ import (
 )
 
 func TestPushSubscriptionsSQLite(t *testing.T) {
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func mustList(t *testing.T, st *SQL, mid string) []PushSubscription {
 }
 
 func TestNotificationHookFiresOncePerRow(t *testing.T) {
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

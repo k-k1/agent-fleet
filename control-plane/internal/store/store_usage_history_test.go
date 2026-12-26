@@ -15,7 +15,7 @@ import (
 )
 
 func TestUsageHistorySQLite(t *testing.T) {
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +443,7 @@ func tenantReaderOf(st *SQL, shape string) tenantReader {
 func TestOverrideRunningSecsSQLite(t *testing.T) {
 	for _, shape := range tenantReadShapes {
 		t.Run(shape, func(t *testing.T) {
-			st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+			st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -459,7 +459,7 @@ func TestOverrideRunningSecsSQLite(t *testing.T) {
 // pins the plan of a database with no statistics (what a deployment has, since nothing runs
 // ANALYZE), not every statistics state.
 func TestTenantOverrideRunningSecsPlanSQLite(t *testing.T) {
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,7 +502,7 @@ func TestTenantOverrideRunningSecsPlanSQLite(t *testing.T) {
 // The read takes the by-launch shape while the deployment's boosted launches before the window's
 // end are at most 3 times the tenant's memberships, and the by-member shape above that.
 func TestTenantOverrideQueryChoice(t *testing.T) {
-	st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func TestTenantOverrideQueryChoiceLargeTenant(t *testing.T) {
 			var st *SQL
 			var err error
 			if shape == "sqlite" {
-				st, err = OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+				st, err = openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 			} else {
 				url, ok := pgtest.Schema(t)
 				if !ok {

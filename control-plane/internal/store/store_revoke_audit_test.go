@@ -13,7 +13,7 @@ import (
 // dialects runs f on SQLite and, when AF_TEST_DATABASE_URL is set, on Postgres.
 func dialects(t *testing.T, f func(t *testing.T, st *SQL, pg bool)) {
 	t.Run("sqlite", func(t *testing.T) {
-		st, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+		st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 		if err != nil {
 			t.Fatal(err)
 		}

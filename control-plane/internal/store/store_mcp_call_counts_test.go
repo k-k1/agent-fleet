@@ -14,7 +14,7 @@ import (
 // is a CASE written once for both), and deleting a membership takes its rows and cursor.
 // Run against Postgres too when AF_TEST_DATABASE_URL is set.
 func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
-	sqlite, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	sqlite, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 // A full first pull (91 days x 130 definitions) folds in one call well within a pull's budget, on
 // both dialects.
 func TestMCPCallFoldOfAFullWindow(t *testing.T) {
-	sqlite, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	sqlite, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

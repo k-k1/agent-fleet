@@ -26,10 +26,11 @@ func providedRouteStores(t *testing.T, f func(t *testing.T, st *SQL, open func()
 			t.Cleanup(func() { st.Close() })
 			return st
 		}
-		st := open()
-		if err := st.Migrate(context.Background()); err != nil {
+		st, err := openMigratedSQLite(path)
+		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { st.Close() })
 		f(t, st, open)
 	})
 	t.Run("postgres", func(t *testing.T) {

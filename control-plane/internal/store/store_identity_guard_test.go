@@ -16,7 +16,7 @@ import (
 func guardStores(t *testing.T) map[string]*SQL {
 	t.Helper()
 	out := map[string]*SQL{}
-	sq, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	sq, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

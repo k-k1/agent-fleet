@@ -13,7 +13,7 @@ import (
 // adopted (ADR 0149 decision 5), on both dialects. Run against Postgres too when
 // AF_TEST_DATABASE_URL is set.
 func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
-	sqlite, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	sqlite, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
