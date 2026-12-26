@@ -27,7 +27,7 @@ Other products fall into two families (official pages read on 2026-12-26; none w
 
 | Family | Products | Shape |
 |---|---|---|
-| A container for one piece of work | [Claude Code Projects](https://code.claude.com/docs/en/projects), [ChatGPT Projects](https://help.openai.com/en/articles/10169521-projects-in-chatgpt) | Instructions, files and memory per project. Claude Code adds a coordinator that turns requests into threads and sees their reports, not each step |
+| A container for one piece of work | [Claude Code Projects](https://code.claude.com/docs/en/projects), [ChatGPT Projects](https://help.openai.com/en/articles/10169521-projects-in-chatgpt), [Codex projects](https://learn.chatgpt.com/codex/projects) | Instructions, files and memory per project. Claude Code adds a coordinator that turns requests into threads and sees their reports, not each step. A Codex project on the desktop is one or more folders; its main chat can run [subagents](https://learn.chatgpt.com/codex/agent-configuration/subagents), and no instructions per project are documented |
 | One agent per person | [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet), [Dots](https://openai.com/index/introducing-dots/), [Muse](https://muse.ai/blog/how-we-designed-muse) | One long-lived assistant across everything, which also starts work by itself |
 
 Work across repositories needs the first. The second is a separate question (#7088).
@@ -100,8 +100,14 @@ Work across repositories needs the first. The second is a separate question (#70
     - *Writing*: a save, change, feedback or forget goes to the session's own repository unless it names another one of the list. The coordinator has none of its own, so it always names one, or the user-wide scope.
     - A repository taken off the list is no longer covered. This is about relevance, not protection: any session's shell can read the store. What a session reads becomes part of its
       conversation, so the warning of decision 11 covers memory too.
+15. **The member can pause a project**, from step 2 on, because a coordinator starts work without the member at hand.
+    - Pausing stops the coordinator, its children wherever they run, and the project's other sessions, at once and resumably, as a stop does today.
+    - While it is paused the Agent refuses new launches into the project, and nothing automatic starts its sessions: no watch, message from another session, or booked resume after a usage limit. What
+      arrives is held or refused as for any session that may not be started. The member can still start a single session by hand.
+    - Lifting the pause starts nothing by itself. The Console shows which sessions the pause stopped and offers to resume them.
+    - Pausing and lifting go through signed routes, as in decision 4. A pause is a brake on ordinary work, not on a session that means to get around it.
 
-Not in the first version: a memory scope and files of the project's own, schedules, triggers of the project's own, and pausing a whole project. Watches and messages between sessions work as
+Not in the first version: a memory scope and files of the project's own, schedules, and triggers of the project's own. Watches and messages between sessions work as
 they do today.
 
 ### What this does not protect
@@ -126,14 +132,15 @@ instructions directly, and can claim the coordinator as its parent to appear in 
 
 1. The object with its instructions and repositories, a list of projects in the Console with an entry to edit one and start sessions from it, delivery of the block, attachments included, and memory across the listed repositories. It is useful
    without a coordinator.
-2. The measurement of open question 4, then the coordinator and the project's view.
-3. Then, from use: a memory scope of the project's own (for what belongs to no single repository), schedules, pausing, export.
+2. The measurement of open question 4, then the coordinator, the project's view and pausing.
+3. Then, from use: a memory scope of the project's own (for what belongs to no single repository), schedules, export.
 
 ## Alternatives set aside
 
 - **Instructions on a working set**, the first draft of this ADR, and **a coordinator in a space**: see Context.
 - **Relying on Claude Code Projects.** Its cloud threads work on GitHub repositories and do not apply a repository's hooks or permission rules. Its local threads do apply those of the
   machine, but both kinds run Claude only, and projects are not available in the terminal CLI that Agent Fleet runs.
+- **Relying on Codex projects.** They run Codex only, and pull request and worktree actions apply to the primary repository of the project.
 - **Binding the Fleet Operator to a project.** It is a chat thread with a tool set of its own and no Agent Fleet memory, and its future is open (#7088).
 - **A repository that holds the shared context.** It works today, but each session has to be told to read it.
 
