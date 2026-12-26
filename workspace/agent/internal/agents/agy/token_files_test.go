@@ -364,6 +364,7 @@ func TestBorrowLoginWhileAnotherRunRefreshes(t *testing.T) {
 		t.Fatal(err)
 	}
 	link, stop, done := TokenPathIn(iso), make(chan struct{}), make(chan error, 1)
+	refreshed := make(chan struct{}, 1)
 	go func() {
 		for {
 			select {
@@ -384,9 +385,19 @@ func TestBorrowLoginWhileAnotherRunRefreshes(t *testing.T) {
 				done <- err
 				return
 			}
+			select {
+			case refreshed <- struct{}{}:
+			default:
+			}
 		}
 	}()
+	// Each borrow starts after a refresh, so that it has a file to replace.
 	for range 200 {
+		select {
+		case <-refreshed:
+		case err := <-done:
+			t.Fatal(err)
+		}
 		if err := BorrowLogin(iso); err != nil {
 			t.Error(err)
 			break
@@ -398,8 +409,38 @@ func TestBorrowLoginWhileAnotherRunRefreshes(t *testing.T) {
 	}
 }
 
-// A sign-in and a disconnect wait for the same lock, so a member's file that never answers a read
-// must not be opened under it.
+// A sign-in and a disconnect wait for the same lock, so a file that never answers must not be opened
+// under it: here the session file of the isolated home.
+func TestBorrowLoginDoesNotOpenAPipe(t *testing.T) {
+	iso := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	writeTestFile(t, unifiedIn(os.Getenv("HOME")), tokenJSON("A", "1"))
+	writeTestFile(t, unifiedSessionIn(os.Getenv("HOME")), "")
+	if err := os.MkdirAll(cliDirIn(iso), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(unifiedSessionIn(iso), 0o600); err != nil {
+		t.Skip(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- BorrowLogin(iso) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantLinkTo(t, TokenPath(), TokenPathIn(iso))
+	case <-time.After(10 * time.Second):
+		// Ends the open, which holds the lock the tests after this one need.
+		if r, err := os.OpenFile(unifiedSessionIn(iso), os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			<-done
+			_ = r.Close()
+		}
+		t.Fatal("still opening the pipe")
+	}
+}
+
+// And here the member's token.
 func TestReturnLoginDoesNotReadAPipe(t *testing.T) {
 	iso := t.TempDir()
 	t.Setenv("HOME", t.TempDir())

@@ -47,10 +47,16 @@ func unifiedSessionIn(home string) string { return filepath.Join(cliDirIn(home),
 // fs denylist).
 func TokenPath() string { return TokenPathIn(paths.HomeDir()) }
 
-// selectToken makes agy under home read the token file called name.
+// selectToken makes agy under home read the token file called name. The session file is only
+// created, never opened when it is there: opening a pipe would wait, with loginMu held.
 func selectToken(home, name string) error {
 	if name == unifiedTokenName {
-		f, err := os.OpenFile(unifiedSessionIn(home), os.O_WRONLY|os.O_CREATE, 0o600)
+		f, err := os.OpenFile(unifiedSessionIn(home), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			if fi, serr := os.Stat(unifiedSessionIn(home)); serr == nil && !fi.IsDir() {
+				return nil
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -131,8 +137,10 @@ func dropOtherToken(home, name string) error {
 
 // returnTokens copies each token agy refreshed under the isolated home to the member's file of the
 // same name. It looks at both names: in a home that runs share, one that started before the member
-// signed in again still refreshes the name that is no longer selected. loginMu must be held, so
-// that no sign-in through the Console lands between the check and the write.
+// signed in again still refreshes the name that is no longer selected. A refresh such a run makes
+// between this and the relinking is dropped with its file; the member's file keeps the refresh
+// token, so agy refreshes once more. loginMu must be held, so that no sign-in through the Console
+// lands between the check and the write.
 func returnTokens(home string) {
 	for _, name := range TokenNames() {
 		returnToken(filepath.Join(cliDirIn(home), name), filepath.Join(cliDirIn(paths.HomeDir()), name))
