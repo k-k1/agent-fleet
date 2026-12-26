@@ -86,7 +86,7 @@ func TestMemoFairSettleSilentMemberFirst(t *testing.T) {
 		r.settleBudget = 300 * time.Millisecond
 		r.retireReserve = 100 * time.Millisecond
 		for i := 1; i <= 3; i++ {
-			r.settle(context.Background(), time.Now())
+			r.Settle(context.Background(), time.Now())
 			if got := e.delivery(d.ID); i < 3 && got.State == store.DeliveryClosed {
 				t.Fatalf("tick %d: closed early: %+v", i, got)
 			}
@@ -119,11 +119,11 @@ func TestMemoFairRetireSilentMemberFirst(t *testing.T) {
 		r := e.runner()
 		r.settleBudget = 300 * time.Millisecond
 		r.retireReserve = 100 * time.Millisecond
-		r.settle(context.Background(), time.Now())
+		r.Settle(context.Background(), time.Now())
 		if got := e.delivery(d.ID); got.RetireResult != "" {
 			t.Fatalf("tick 1 retired behind the silent member: %+v", got)
 		}
-		r.settle(context.Background(), time.Now())
+		r.Settle(context.Background(), time.Now())
 		if got := e.delivery(d.ID); got.RetireResult != "confirmed" {
 			t.Fatalf("a silent member first in line kept the retire behind it pending for 2 ticks: %+v", got)
 		}
@@ -149,7 +149,7 @@ func TestMemoFairSettleKeepsSendsAndStaleClaims(t *testing.T) {
 		r := e.runner()
 		r.settleBudget = 300 * time.Millisecond
 		r.retireReserve = 100 * time.Millisecond
-		sends := r.settle(context.Background(), time.Now())
+		sends := r.Settle(context.Background(), time.Now())
 		if len(sends) != memoQueueSendsPerTick {
 			t.Fatalf("%d sends, want %d", len(sends), memoQueueSendsPerTick)
 		}

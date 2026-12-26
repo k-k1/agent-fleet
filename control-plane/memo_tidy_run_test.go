@@ -43,11 +43,11 @@ func (e *deliveryEnv) tidyAuto(settings map[string]any, n int) (*fakeQueueAgent,
 // (the wakes and the tidy runs) the dispatch answered.
 func (e *deliveryEnv) tidyTick(r *memoQueueRunner, now time.Time) []store.MemoDelivery {
 	ctx := context.Background()
-	sends := r.settle(ctx, now)
-	fired, jobs := r.dispatch(ctx, now, memoQueueSendsPerTick-len(sends))
+	sends := r.Settle(ctx, now)
+	fired, jobs := r.Dispatch(ctx, now, memoQueueSendsPerTick-len(sends))
 	sends = append(sends, fired...)
 	for _, d := range sends {
-		r.send(ctx, d)
+		r.Send(ctx, d)
 	}
 	for _, j := range jobs {
 		j(ctx)
@@ -319,7 +319,7 @@ func TestMemoTidyDispatchNoMarker(t *testing.T) {
 			e.pending("app", "second", fmt.Sprintf("two %d", i))
 		}
 		agent.setTidy(true)
-		_, jobs := e.runner().dispatch(context.Background(), time.Now(), 4)
+		_, jobs := e.runner().Dispatch(context.Background(), time.Now(), 4)
 		agent.setTidy(false)
 		for _, j := range jobs {
 			j(context.Background())
@@ -355,7 +355,7 @@ func TestMemoTidyDispatchNeverMergesAcrossProvenance(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := e.memoSnapshot()
-			_, jobs := e.runner().dispatch(context.Background(), time.Now(), 4)
+			_, jobs := e.runner().Dispatch(context.Background(), time.Now(), 4)
 			for _, j := range jobs {
 				j(context.Background())
 			}
@@ -441,7 +441,7 @@ func TestMemoTidyDispatchDestinationToggledBeforeApply(t *testing.T) {
 			return []any{map[string]any{"op": "move", "id": ids[0], "to": listed}}
 		})
 		r := e.runner()
-		_, jobs := r.dispatch(context.Background(), time.Now(), 4)
+		_, jobs := r.Dispatch(context.Background(), time.Now(), 4)
 		if len(jobs) != 1 {
 			t.Fatalf("%d jobs", len(jobs))
 		}
@@ -470,7 +470,7 @@ func TestMemoTidyDispatchOneRunPerMember(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, js := e.runner().dispatch(context.Background(), time.Now(), 6)
+				_, js := e.runner().Dispatch(context.Background(), time.Now(), 6)
 				jobs[i] = len(js)
 			}()
 		}
@@ -511,14 +511,14 @@ func TestMemoTidyDispatchTakeover(t *testing.T) {
 		agent.tidyReply = mergeFirstTwo("late merge")
 		first := e.runner()
 		now := time.Now()
-		_, jobs := first.dispatch(context.Background(), now, 4)
+		_, jobs := first.Dispatch(context.Background(), now, 4)
 		if len(jobs) != 1 || e.onlyRun(q).State != store.TidyRunRunning {
 			t.Fatal("no run was reserved")
 		}
 		before := e.memoSnapshot()
 
 		// A tick within the bound leaves it, and the queue waits.
-		if sends, _ := e.runner().dispatch(context.Background(), now.Add(memoTidyTakeoverAfter/2), 4); len(sends) != 0 {
+		if sends, _ := e.runner().Dispatch(context.Background(), now.Add(memoTidyTakeoverAfter/2), 4); len(sends) != 0 {
 			t.Fatal("the queue fired while its run was in flight")
 		}
 		if e.onlyRun(q).State != store.TidyRunRunning {
@@ -529,7 +529,7 @@ func TestMemoTidyDispatchTakeover(t *testing.T) {
 		if won, err := e.pauseQueue(q, "test"); err != nil || !won {
 			t.Fatalf("pause: %v %v", won, err)
 		}
-		e.runner().dispatch(context.Background(), now.Add(memoTidyTakeoverAfter+time.Second), 4)
+		e.runner().Dispatch(context.Background(), now.Add(memoTidyTakeoverAfter+time.Second), 4)
 		run := e.onlyRun(q)
 		if run.State != store.TidyRunFailed || run.Reason != "takeover" {
 			t.Fatalf("run: %+v", run)
@@ -556,7 +556,7 @@ func TestMemoTidyDispatchTakeoverThenFires(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		agent, q, ids := e.tidyAuto(nil, 2)
 		now := time.Now()
-		if _, jobs := e.runner().dispatch(context.Background(), now, 4); len(jobs) != 1 {
+		if _, jobs := e.runner().Dispatch(context.Background(), now, 4); len(jobs) != 1 {
 			t.Fatal("no run was reserved")
 		}
 		sends := e.tidyTick(e.runner(), now.Add(memoTidyTakeoverAfter+time.Second))
@@ -662,7 +662,7 @@ func TestMemoTidyDispatchRunNowDuringARun(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		agent, q, ids := e.tidyAuto(nil, 3)
 		agent.tidyReply = mergeFirstTwo("merged")
-		_, jobs := e.runner().dispatch(context.Background(), time.Now(), 4)
+		_, jobs := e.runner().Dispatch(context.Background(), time.Now(), 4)
 		if len(jobs) != 1 {
 			t.Fatalf("%d jobs", len(jobs))
 		}
@@ -705,7 +705,7 @@ func TestMemoTidyDispatchUnseenRule(t *testing.T) {
 		agent, q, ids := e.tidyAuto(nil, 2)
 		r := e.runner()
 		now := time.Now()
-		_, jobs := r.dispatch(context.Background(), now, 4)
+		_, jobs := r.Dispatch(context.Background(), now, 4)
 		jobs[0](context.Background()) // a valid reply with no operation: kept
 		if run := e.onlyRun(q); run.State != store.TidyRunKept {
 			t.Fatalf("run: %+v", run)
@@ -716,7 +716,7 @@ func TestMemoTidyDispatchUnseenRule(t *testing.T) {
 		if _, err := e.st.DB().ExecContext(context.Background(), `UPDATE memo SET body=?, release_body=?, release_hash=? WHERE id=?`, m.Body, m.Body, memoContentHash(m), m.ID); err != nil {
 			t.Fatal(err)
 		}
-		_, jobs = r.dispatch(context.Background(), now, 4)
+		_, jobs = r.Dispatch(context.Background(), now, 4)
 		if len(jobs) != 1 {
 			t.Fatalf("an edited message was not tidied again: %d jobs", len(jobs))
 		}
@@ -728,7 +728,7 @@ func TestMemoTidyDispatchUnseenRule(t *testing.T) {
 			t.Fatalf("the second run read %d items in %d calls, want both messages", len(items), agent.tidyCallCount())
 		}
 		// Nothing is unseen now: the next tick claims.
-		sends, jobs := r.dispatch(context.Background(), now, 4)
+		sends, jobs := r.Dispatch(context.Background(), now, 4)
 		if len(sends) != 1 || len(jobs) != 0 {
 			t.Fatalf("%d sends, %d jobs", len(sends), len(jobs))
 		}
@@ -852,7 +852,7 @@ func TestMemoTidyDispatchRequestShape(t *testing.T) {
 		agent.mu.Lock()
 		agent.report, agent.tidy, agent.refs = true, true, true
 		agent.mu.Unlock()
-		_, jobs := e.runner().dispatch(context.Background(), time.Now(), 4)
+		_, jobs := e.runner().Dispatch(context.Background(), time.Now(), 4)
 		for _, j := range jobs {
 			j(context.Background())
 		}
@@ -902,7 +902,7 @@ func TestMemoTidyDispatchInputBounds(t *testing.T) {
 		agent.mu.Lock()
 		agent.report, agent.tidy, agent.refs = true, true, true
 		agent.mu.Unlock()
-		_, jobs := e.runner().dispatch(context.Background(), time.Now(), 4)
+		_, jobs := e.runner().Dispatch(context.Background(), time.Now(), 4)
 		for _, j := range jobs {
 			j(context.Background())
 		}
@@ -920,7 +920,7 @@ func TestMemoTidyDispatchInputBounds(t *testing.T) {
 				t.Fatalf("%s is unseen after the run", id)
 			}
 		}
-		if sends, jobs := e.runner().dispatch(context.Background(), time.Now(), 4); len(sends) == 0 || len(jobs) != 0 {
+		if sends, jobs := e.runner().Dispatch(context.Background(), time.Now(), 4); len(sends) == 0 || len(jobs) != 0 {
 			t.Fatalf("%d sends, %d jobs after the run", len(sends), len(jobs))
 		}
 		_ = q
@@ -943,7 +943,7 @@ func TestMemoTidyDispatchTextBound(t *testing.T) {
 		agent.mu.Lock()
 		agent.report, agent.tidy, agent.refs = true, true, true
 		agent.mu.Unlock()
-		_, jobs := e.runner().dispatch(context.Background(), time.Now(), 4)
+		_, jobs := e.runner().Dispatch(context.Background(), time.Now(), 4)
 		for _, j := range jobs {
 			j(context.Background())
 		}

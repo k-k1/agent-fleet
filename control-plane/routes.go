@@ -665,7 +665,7 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 // Memo queue (docs/log/21) — per-member notes accumulated across devices, then flushed
 // to a session as one message. Scoped by membership (no workspace build for CRUD).
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {
-	memo := newMemoAPI(cfg.mgr)
+	memo := newMemoAPI(newMemoCP(cfg.mgr))
 	// The face each route is registered with is what the memo cores read the provenance and
 	// the queue rules from (memo_queue.go). It is never taken from the request.
 	console, token := memoViaConsole, memoVia{face: memoFaceToken}

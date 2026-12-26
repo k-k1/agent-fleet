@@ -982,13 +982,13 @@ func (e *deliveryEnv) runner() *memoQueueRunner {
 	// The releases a send schedules write workspace activity from a timer goroutine. Without
 	// this wait the schema drop at the end of the test races that write and can deadlock.
 	e.t.Cleanup(f.waitReleases)
-	return newMemoQueueRunner(e.mgr, f)
+	return memoQueueRunnerFor(e.mgr, f)
 }
 
 // tick is one scheduler tick of queue work: settle, then the sends it answered.
 func (e *deliveryEnv) tick(r *memoQueueRunner, now time.Time) {
-	for _, d := range r.settle(context.Background(), now) {
-		r.send(context.Background(), d)
+	for _, d := range r.Settle(context.Background(), now) {
+		r.Send(context.Background(), d)
 	}
 }
 
@@ -1422,7 +1422,7 @@ func TestMemoDeliveryStaleClaimClosesOnlyByItsState(t *testing.T) {
 		r := e.runner()
 
 		d := e.fired(q)
-		r.settle(context.Background(), e.stale(r))
+		r.Settle(context.Background(), e.stale(r))
 		if got := e.delivery(d.ID); got.State != store.DeliveryClosed || got.Outcome != store.DeliveryNotSent || got.ClosedAt == "" {
 			t.Fatalf("stale claim: %+v", got)
 		}
@@ -1541,7 +1541,7 @@ func TestMemoDeliveryReconcileSendingOnEachAbandonAnswer(t *testing.T) {
 					if aerr != nil {
 						t.Fatal(aerr.message)
 					}
-					if err := reserveDeliveryCreate(context.Background(), res, d.ID); err != nil {
+					if err := reserveDeliveryCreate(context.Background(), memoWorkspaceOf(res), d.ID); err != nil {
 						t.Fatal(err)
 					}
 					if won, err := memoDeliveryMove(context.Background(), e.st, d, store.DeliveryClaimed, store.DeliverySending, "", "", nil); !won || err != nil {
@@ -1638,7 +1638,7 @@ func TestMemoDeliverySettleBoundsSendsPerTick(t *testing.T) {
 			e.pending("app", c, "x")
 			e.fired(q)
 		}
-		if n := len(e.runner().settle(context.Background(), time.Now())); n != memoQueueSendsPerTick {
+		if n := len(e.runner().Settle(context.Background(), time.Now())); n != memoQueueSendsPerTick {
 			t.Fatalf("settle answered %d sends, want %d", n, memoQueueSendsPerTick)
 		}
 	})
@@ -1737,7 +1737,7 @@ func TestMemoDeliveryClosingRule(t *testing.T) {
 					}
 					e.setRuntime(agent, s.state)
 					// A fresh runner every tick: the idle mark is in the database, not in memory.
-					e.runner().settle(context.Background(), time.Now())
+					e.runner().Settle(context.Background(), time.Now())
 					if got := e.delivery(open.ID); got.State != s.want {
 						t.Fatalf("step %d: delivery %s, want %s (%+v)", i, got.State, s.want, got)
 					}
@@ -1906,7 +1906,7 @@ func TestMemoDeliveryQuotaHoldsForParallelSends(t *testing.T) {
 			wg.Add(1)
 			go func(id string) {
 				defer wg.Done()
-				r.send(context.Background(), e.delivery(id))
+				r.Send(context.Background(), e.delivery(id))
 			}(id)
 		}
 		wg.Wait()
@@ -2049,7 +2049,7 @@ func TestMemoDeliverySettleKeepsItsDeadline(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			r.settle(ctx, e.stale(r))
+			r.Settle(ctx, e.stale(r))
 		}()
 		if pg {
 			e.waitForBlockedBy(holder)

@@ -162,7 +162,7 @@ func memoTidyTakeOver(tx store.MemoTxOps, now time.Time) (bool, error) {
 // queues back with the reason tidying. The read takes no lock, so a member with no run costs one query.
 func (r *memoQueueRunner) takeOverTidy(ctx context.Context, membershipID string, now time.Time) {
 	stale := false
-	err := r.mgr.store.MemoRead(ctx, membershipID, func(rd store.MemoWaitOps) error {
+	err := r.cp.Store().MemoRead(ctx, membershipID, func(rd store.MemoWaitOps) error {
 		run, ok, err := rd.RunningTidyRun()
 		if err != nil || !ok {
 			return err
@@ -174,7 +174,7 @@ func (r *memoQueueRunner) takeOverTidy(ctx context.Context, membershipID string,
 	if err != nil || !stale {
 		return
 	}
-	err = r.mgr.store.MemoTx(ctx, membershipID, func(tx store.MemoTxOps) error {
+	err = r.cp.Store().MemoTx(ctx, membershipID, func(tx store.MemoTxOps) error {
 		_, err := memoTidyTakeOver(tx, now)
 		return err
 	})
@@ -304,7 +304,7 @@ func (r *memoQueueRunner) runTidy(ctx context.Context, job *memoTidyJob) {
 		return
 	}
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
-	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
+	env, err := r.cp.AgentSessions(cctx, res.RT)
 	cancel()
 	if err != nil {
 		r.finishTidy(ctx, job, store.TidyRunSkipped, memoTidyReasonNoAgent)
@@ -347,7 +347,7 @@ func (r *memoQueueRunner) runTidy(ctx context.Context, job *memoTidyJob) {
 	}
 	wctx, wcancel := memoWriteCtx(ctx)
 	defer wcancel()
-	out, err := memoTidyApply(wctx, r.mgr.store, memoTidyApplyIn{MembershipID: job.q.MembershipID, QueueID: job.c.ID,
+	out, err := memoTidyApply(wctx, r.cp.Store(), memoTidyApplyIn{MembershipID: job.q.MembershipID, QueueID: job.c.ID,
 		RunID: job.runID, Trigger: store.TidyTriggerAuto, Input: job.input, Destinations: offered, Ops: ops})
 	switch {
 	case errors.Is(err, errMemoTidyNotRunning):
@@ -377,7 +377,7 @@ func tidyCodeOutcome(code string) (state, reason string) {
 
 // callTidy posts the request. The Agent's own bound is 120 s; this waits memoTidyCallWait (or the
 // runner's own, in tests), on the client that has no timeout of its own.
-func (r *memoQueueRunner) callTidy(ctx context.Context, res *resolved, req memoTidyRequest) (int, []byte, error) {
+func (r *memoQueueRunner) callTidy(ctx context.Context, res *memoWorkspace, req memoTidyRequest) (int, []byte, error) {
 	wait := r.tidyCallWait
 	if wait <= 0 {
 		wait = memoTidyCallWait
@@ -385,13 +385,13 @@ func (r *memoQueueRunner) callTidy(ctx context.Context, res *resolved, req memoT
 	cctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	b, _ := json.Marshal(req)
-	hr, err := http.NewRequestWithContext(cctx, http.MethodPost, res.rt.Endpoint()+"/memos/tidy", bytes.NewReader(b))
+	hr, err := http.NewRequestWithContext(cctx, http.MethodPost, res.RT.Endpoint()+"/memos/tidy", bytes.NewReader(b))
 	if err != nil {
 		return 0, nil, err
 	}
 	hr.Header.Set("Content-Type", "application/json")
-	if res.rt.Token() != "" {
-		hr.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		hr.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentLongCallClient.Do(hr)
 	if err != nil {
@@ -415,8 +415,8 @@ func (r *memoQueueRunner) tidyRequest(ctx context.Context, job *memoTidyJob) (me
 		label = job.c.ID
 	}
 	req.Queue = memoTidyWireQueue{ID: job.c.ID, Label: label}
-	cats, cerr := r.mgr.store.ListCategories(ctx, job.q.MembershipID)
-	queues, qerr := r.mgr.store.ListMemoQueues(ctx, job.q.MembershipID)
+	cats, cerr := r.cp.Store().ListCategories(ctx, job.q.MembershipID)
+	queues, qerr := r.cp.Store().ListMemoQueues(ctx, job.q.MembershipID)
 	if cerr != nil || qerr != nil {
 		return req, []string{} // no destination is offered: the model can only merge, split and keep
 	}
@@ -474,7 +474,7 @@ func tidyLabelOK(s string) bool {
 func (r *memoQueueRunner) finishTidy(ctx context.Context, job *memoTidyJob, state, reason string) {
 	wctx, cancel := memoWriteCtx(ctx)
 	defer cancel()
-	err := r.mgr.store.MemoTx(wctx, job.q.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTx(wctx, job.q.MembershipID, func(tx store.MemoTxOps) error {
 		run, ok, err := tx.GetTidyRun(job.runID)
 		if err != nil || !ok || run.State != store.TidyRunRunning {
 			return err

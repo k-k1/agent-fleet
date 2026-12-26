@@ -102,7 +102,7 @@ func TestMemoConfirmPrerequisite(t *testing.T) {
 		if sqlStats.Eligible != 1 || goStats.Eligible != 1 {
 			t.Fatalf("eligible: SQL %+v, Go %+v", sqlStats, goStats)
 		}
-		if ds, _ := runner.dispatch(ctx, now, 1); len(ds) != 1 || !sameIDs(ds[0].MessageIDs, pending.ID) {
+		if ds, _ := runner.Dispatch(ctx, now, 1); len(ds) != 1 || !sameIDs(ds[0].MessageIDs, pending.ID) {
 			t.Fatalf("auto-run after confirmation: %+v", ds)
 		}
 		if rec := e.release(held.ID, memoContentHash(e.memoRow(held.ID))); rec.Code != http.StatusOK {

@@ -78,15 +78,15 @@ type memoMemberWork struct {
 	oldest string
 }
 
-// dispatch fires queues that are open by themselves, at most room deliveries, oldest waiting
+// Dispatch fires queues that are open by themselves, at most room deliveries, oldest waiting
 // message first across a member's queues and across members, one member at a time in turn so
 // that a member with many queues does not starve the others. It answers the claimed deliveries,
 // and the wakes the tick runs in its fire slots.
-func (r *memoQueueRunner) dispatch(ctx context.Context, now time.Time, room int) ([]store.MemoDelivery, []func(context.Context)) {
+func (r *memoQueueRunner) Dispatch(ctx context.Context, now time.Time, room int) ([]store.MemoDelivery, []func(context.Context)) {
 	r.wakeJobs, r.tidyJobs = nil, nil
 	ctx, cancel := context.WithTimeout(ctx, memoDispatchBudget)
 	defer cancel()
-	queues, err := r.mgr.store.ListEnabledMemoQueues(ctx)
+	queues, err := r.cp.Store().ListEnabledMemoQueues(ctx)
 	if err != nil {
 		log.Printf("memo queue: list enabled queues: %v", err)
 		return nil, nil
@@ -94,12 +94,12 @@ func (r *memoQueueRunner) dispatch(ctx context.Context, now time.Time, room int)
 	if len(queues) == 0 {
 		return nil, nil
 	}
-	stats, err := r.mgr.store.ListQueuePendingStats(ctx)
+	stats, err := r.cp.Store().ListQueuePendingStats(ctx)
 	if err != nil {
 		log.Printf("memo queue: pending stats: %v", err)
 		return nil, nil
 	}
-	live, err := r.mgr.store.ListLiveMemoDeliveries(ctx)
+	live, err := r.cp.Store().ListLiveMemoDeliveries(ctx)
 	if err != nil {
 		log.Printf("memo queue: list deliveries: %v", err)
 		return nil, nil
@@ -123,13 +123,13 @@ func (r *memoQueueRunner) dispatch(ctx context.Context, now time.Time, room int)
 		if res == nil {
 			continue
 		}
-		on, known := tenantOn[res.mv.TenantID]
+		on, known := tenantOn[res.MV.TenantID]
 		if !known {
-			on, err = r.mgr.store.GetTenantMemoQueues(ctx, res.mv.TenantID)
+			on, err = r.cp.Store().GetTenantMemoQueues(ctx, res.MV.TenantID)
 			if err != nil {
 				continue
 			}
-			tenantOn[res.mv.TenantID] = on
+			tenantOn[res.MV.TenantID] = on
 		}
 		if !on {
 			continue
@@ -164,10 +164,10 @@ func (r *memoQueueRunner) dispatch(ctx context.Context, now time.Time, room int)
 			break
 		}
 		// What is pending has changed: read it again, and the member's deliveries with it.
-		if stats, err = r.mgr.store.ListQueuePendingStats(ctx); err != nil {
+		if stats, err = r.cp.Store().ListQueuePendingStats(ctx); err != nil {
 			break
 		}
-		if live, err = r.mgr.store.ListLiveMemoDeliveries(ctx); err != nil {
+		if live, err = r.cp.Store().ListLiveMemoDeliveries(ctx); err != nil {
 			break
 		}
 		liveBy = map[string][]store.MemoDelivery{}
@@ -218,7 +218,7 @@ func (r *memoQueueRunner) wakeQueue(ctx context.Context, views map[string]*memoM
 		return
 	}
 	v := r.viewOf(ctx, views, q.MembershipID)
-	if v == nil || v.res.rt.State(ctx) != "stopped" {
+	if v == nil || v.res.RT.State(ctx) != "stopped" {
 		return
 	}
 	r.settleWake(ctx, w, live, now)
@@ -286,12 +286,12 @@ func groupMemoMembers(queues []store.MemoQueue, stats map[string]store.QueuePend
 }
 
 // resolveMember resolves a member's workspace without waking it or asking its Agent.
-func (r *memoQueueRunner) resolveMember(ctx context.Context, membershipID string) *resolved {
-	identityID, ok, err := r.mgr.store.IdentityIDForMembership(ctx, membershipID)
+func (r *memoQueueRunner) resolveMember(ctx context.Context, membershipID string) *memoWorkspace {
+	identityID, ok, err := r.cp.Store().IdentityIDForMembership(ctx, membershipID)
 	if err != nil || !ok {
 		return nil
 	}
-	res, aerr := r.mgr.resolveByMembership(ctx, identityID, membershipID)
+	res, aerr := r.cp.Resolve(ctx, identityID, membershipID)
 	if aerr != nil {
 		return nil
 	}
@@ -307,14 +307,14 @@ func (r *memoQueueRunner) houseKeep(ctx context.Context, w *memoQueueWork, live 
 	if !q.Enabled {
 		// A disabled queue is not draining: turning it on again starts its threshold anew.
 		if q.Draining {
-			if err := r.mgr.store.SetMemoQueueDraining(ctx, q.CategoryID, false); err != nil {
+			if err := r.cp.Store().SetMemoQueueDraining(ctx, q.CategoryID, false); err != nil {
 				log.Printf("memo queue: queue %s: end draining: %v", q.CategoryID, err)
 			}
 		}
 		return
 	}
 	if q.Draining && w.pending.Held == 0 {
-		if err := r.mgr.store.SetMemoQueueDraining(ctx, q.CategoryID, false); err != nil {
+		if err := r.cp.Store().SetMemoQueueDraining(ctx, q.CategoryID, false); err != nil {
 			log.Printf("memo queue: queue %s: end draining: %v", q.CategoryID, err)
 		}
 	}
@@ -334,7 +334,7 @@ func (r *memoQueueRunner) houseKeep(ctx context.Context, w *memoQueueWork, live 
 func (r *memoQueueRunner) checkAfter(ctx context.Context, q store.MemoQueue, now time.Time) {
 	var late, blocked []memoafter.Blocked
 	hours := memoQueueTaskHours(q)
-	err := r.mgr.store.MemoTx(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTx(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
 		late, blocked = nil, nil
 		c, ok, err := tx.GetCategory(q.CategoryID)
 		if err != nil || !ok {
@@ -377,7 +377,7 @@ func turnBad(d store.MemoDelivery) bool { return store.TurnBad(d) }
 // counted again.
 func (r *memoQueueRunner) checkBreaker(ctx context.Context, q store.MemoQueue, now time.Time) {
 	var reason, eventID string
-	err := r.mgr.store.MemoTx(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTx(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
 		cur, ok, err := tx.GetQueue(q.CategoryID)
 		if err != nil || !ok || cur.Paused {
 			return err
@@ -446,7 +446,7 @@ func (r *memoQueueRunner) notifyQueue(ctx context.Context, d store.MemoDelivery,
 // insert, by another Control Plane or a later tick, does nothing.
 func (r *memoQueueRunner) notifyQueueRow(ctx context.Context, q store.MemoQueue, kind, eventID string, payload map[string]any) {
 	label := q.CategoryID
-	if cats, err := r.mgr.store.ListCategories(ctx, q.MembershipID); err == nil {
+	if cats, err := r.cp.Store().ListCategories(ctx, q.MembershipID); err == nil {
 		for _, c := range cats {
 			if c.ID == q.CategoryID {
 				label = c.Repo + "/" + c.Name
@@ -455,7 +455,7 @@ func (r *memoQueueRunner) notifyQueueRow(ctx context.Context, q store.MemoQueue,
 	}
 	payload["queue_id"], payload["label"] = q.CategoryID, label
 	b, _ := json.Marshal(payload)
-	if err := r.mgr.store.InsertNotification(ctx, store.Notification{
+	if err := r.cp.Store().InsertNotification(ctx, store.Notification{
 		EventID: eventID, MembershipID: q.MembershipID, Kind: kind, TargetType: "memo-queue", TargetID: q.CategoryID,
 		DisplayName: label, Payload: string(b), CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
@@ -574,7 +574,7 @@ func (r *memoQueueRunner) fireQueue(ctx context.Context, views map[string]*memoM
 	// tidyKnown is whether this tick has seen the Agent's tidy marker: a running workspace is asked
 	// now, a stopped one is not, and its queue's last finding stands until a running one shows it.
 	tidyKnown, tidyOK := false, false
-	switch res.rt.State(ctx) {
+	switch res.RT.State(ctx) {
 	case "running":
 		// A running workspace is asked now: only an Agent that sends the report is fired into by itself.
 		if !v.liveOK {
@@ -598,10 +598,10 @@ func (r *memoQueueRunner) fireQueue(ctx context.Context, views map[string]*memoM
 		return store.MemoDelivery{}, false
 	}
 	running, limit := -1, 0
-	if !r.mgr.nativeRuntime {
-		limit = r.mgr.sessionLimit(ctx, res)
-		if limit > 0 && res.rt.State(ctx) == "running" {
-			if n, err := r.mgr.countSessions(ctx, res.rt); err == nil {
+	if !r.cp.NativeRuntime() {
+		limit = r.cp.SessionLimit(ctx, res)
+		if limit > 0 && res.RT.State(ctx) == "running" {
+			if n, err := r.cp.CountSessions(ctx, res.RT); err == nil {
 				running = n
 			}
 		}
@@ -609,7 +609,7 @@ func (r *memoQueueRunner) fireQueue(ctx context.Context, views map[string]*memoM
 	var out store.MemoDelivery
 	var job *memoTidyJob
 	claimed := false
-	err := r.mgr.store.MemoTxSwitch(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTxSwitch(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
 		// Everything below is read again behind the membership lock: what the tick read before
 		// the lock (the queue, the tenant switch, a usage limit, the deliveries) may be old.
 		on, err := tx.LockTenantSwitch()
@@ -745,7 +745,7 @@ func (r *memoQueueRunner) setNoReport(ctx context.Context, q store.MemoQueue, at
 	if q.NoReportAt == at || (at != "" && q.NoReportAt != "") {
 		return
 	}
-	if err := r.mgr.store.SetMemoQueueNoReport(ctx, q.CategoryID, at); err != nil {
+	if err := r.cp.Store().SetMemoQueueNoReport(ctx, q.CategoryID, at); err != nil {
 		log.Printf("memo queue: queue %s: note the Agent's report: %v", q.CategoryID, err)
 	}
 }
@@ -762,7 +762,7 @@ func (r *memoQueueRunner) setNoRefs(ctx context.Context, q store.MemoQueue, none
 	}
 	// A clear is written whatever q says: q may be older than the row, and the write changes
 	// nothing when the mark is already empty.
-	if err := r.mgr.store.SetMemoQueueNoRefs(ctx, q.CategoryID, at); err != nil {
+	if err := r.cp.Store().SetMemoQueueNoRefs(ctx, q.CategoryID, at); err != nil {
 		log.Printf("memo queue: queue %s: note the Agent's references: %v", q.CategoryID, err)
 	}
 }
@@ -778,7 +778,7 @@ func (r *memoQueueRunner) setNoTidy(ctx context.Context, q store.MemoQueue, none
 		}
 		at = store.DeliveryTS(time.Now())
 	}
-	if err := r.mgr.store.SetMemoQueueNoTidy(ctx, q.CategoryID, at); err != nil {
+	if err := r.cp.Store().SetMemoQueueNoTidy(ctx, q.CategoryID, at); err != nil {
 		log.Printf("memo queue: queue %s: note the Agent's tidy: %v", q.CategoryID, err)
 	}
 }
@@ -791,10 +791,10 @@ func (r *memoQueueRunner) viewOf(ctx context.Context, views map[string]*memoMemb
 // autoAgentReports is the check of a delivery fired by itself, after its wake: the Agent must
 // send the queue report. It records what it found on the queue, so that a workspace without the
 // report is not woken again for it.
-func (r *memoQueueRunner) autoAgentReports(ctx context.Context, res *resolved, d store.MemoDelivery) bool {
+func (r *memoQueueRunner) autoAgentReports(ctx context.Context, res *memoWorkspace, d store.MemoDelivery) bool {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
-	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
+	env, err := r.cp.AgentSessions(cctx, res.RT)
 	if err != nil {
 		return false // nothing is known of the Agent, and nothing has been sent
 	}
@@ -802,7 +802,7 @@ func (r *memoQueueRunner) autoAgentReports(ctx context.Context, res *resolved, d
 	if !env.ReportsQueue() {
 		at = store.DeliveryTS(time.Now())
 	}
-	if err := r.mgr.store.SetMemoQueueNoReport(ctx, d.QueueID, at); err != nil {
+	if err := r.cp.Store().SetMemoQueueNoReport(ctx, d.QueueID, at); err != nil {
 		log.Printf("memo queue: queue %s: note the Agent's report: %v", d.QueueID, err)
 	}
 	return env.ReportsQueue()
@@ -837,7 +837,7 @@ func (r *memoQueueRunner) settleWake(ctx context.Context, w *memoQueueWork, live
 		MessageIDs: []string{}, CreatedAt: store.DeliveryTS(now), UpdatedAt: store.DeliveryTS(now), ClosedAt: store.DeliveryTS(now), Auto: true}
 	record := false
 	var held []store.MemoDelivery // the deliveries behind the wake, as read under the lock
-	err := r.mgr.store.MemoTxSwitch(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTxSwitch(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
 		// The same conditions as the snapshot above, read again behind the lock: a switch turned
 		// off, a queue disabled or paused, a cap lowered, or a slot freed since this tick read
 		// them makes a wake that nothing needs.
@@ -898,7 +898,7 @@ func (r *memoQueueRunner) settleWake(ctx context.Context, w *memoQueueWork, live
 	}
 	detail := settleWakeDetail(q.CategoryID, held)
 	r.auditSettleWake(ctx, res, q.CategoryID, detail)
-	log.Printf("memo queue: waking workspace %s to settle: %s", res.ws.ContainerName, detail)
+	log.Printf("memo queue: waking workspace %s to settle: %s", res.WS.ContainerName, detail)
 	// The wake itself runs in one of the tick's fire slots, not here: a cold start takes minutes
 	// and the rest of the pass must not wait for it.
 	r.wakeJobs = append(r.wakeJobs, func(ctx context.Context) {
@@ -932,10 +932,10 @@ func settleNeedsAgent(d store.MemoDelivery) bool {
 // recorded outcome, never on the attempt, so two Control Planes reaching the same queue write one
 // entry. Best effort: a failed insert is logged and the wake still runs. The detail names the
 // runs and why each one needed the wake, and carries no memo or instruction text.
-func (r *memoQueueRunner) auditSettleWake(ctx context.Context, res *resolved, queueID, detail string) {
-	a := store.AuditLog{ID: store.NewID(), TenantID: res.mv.TenantID, ActorKind: "system", ActorID: "memo-queue",
-		Action: "workspace.queue_settle_wake", Target: res.ws.ID, Detail: detail, At: store.NowTS()}
-	if err := r.mgr.store.InsertAudit(context.WithoutCancel(ctx), a); err != nil {
+func (r *memoQueueRunner) auditSettleWake(ctx context.Context, res *memoWorkspace, queueID, detail string) {
+	a := store.AuditLog{ID: store.NewID(), TenantID: res.MV.TenantID, ActorKind: "system", ActorID: "memo-queue",
+		Action: "workspace.queue_settle_wake", Target: res.WS.ID, Detail: detail, At: store.NowTS()}
+	if err := r.cp.Store().InsertAudit(context.WithoutCancel(ctx), a); err != nil {
 		log.Printf("memo queue: queue %s: audit the wake to settle: %v", queueID, err)
 	}
 }
@@ -959,16 +959,16 @@ func settleWakeDetail(queueID string, held []store.MemoDelivery) string {
 
 // wakeOnly brings a workspace up and waits for its Agent, for the settle pass of the next tick:
 // the keep-alive is taken first, as a fire's wake does.
-func (r *memoQueueRunner) wakeOnly(ctx context.Context, res *resolved) error {
-	release, err := r.mgr.trackWorkspaceConnection(ctx, res.ws.ID, "")
+func (r *memoQueueRunner) wakeOnly(ctx context.Context, res *memoWorkspace) error {
+	release, err := r.cp.TrackConnection(ctx, res.WS.ID)
 	if err != nil {
 		return fmt.Errorf("keep-alive: %w", err)
 	}
-	r.f.scheduleRelease(release)
-	if aerr := r.f.wsAPI.ensureWorkspaceStartedUnattended(ctx, res); aerr != nil {
+	r.waker.ScheduleRelease(release)
+	if aerr := r.waker.StartUnattended(ctx, res); aerr != nil {
 		return fmt.Errorf("wake: %s", aerr.message)
 	}
-	return r.f.awaitAgentReady(ctx, res.rt)
+	return r.waker.AwaitAgentReady(ctx, res.RT)
 }
 
 // --- Why a queue with notes waiting starts nothing (issue #4257) ---------------------------------
@@ -1309,7 +1309,7 @@ func (r *memoQueueRunner) collectPRSnapshots(tick context.Context, views map[str
 	after := walk.from
 	var except memoExcept
 	lctx, lcancel := context.WithTimeout(tick, memoStoppedLookupBudget)
-	ms, err := r.mgr.store.ListPRSnapshotStoppedMembers(lctx, before, memoPRSnapshotListPages*memoPRSnapshotsListed)
+	ms, err := r.cp.Store().ListPRSnapshotStoppedMembers(lctx, before, memoPRSnapshotListPages*memoPRSnapshotsListed)
 	if err != nil {
 		log.Printf("memo queue: list PR snapshots due of stopped members: %v", err)
 	}
@@ -1332,7 +1332,7 @@ func (r *memoQueueRunner) collectPRSnapshots(tick context.Context, views map[str
 			if v, ok := views[m]; ok && (v == nil || !v.liveOK) {
 				delete(views, m) // the tick's view is of the stopped workspace
 			}
-			ds, err := r.mgr.store.ListPRSnapshotsDue(ctx, before, nil, nil, m, memoPRSnapshotsPerTick-read)
+			ds, err := r.cp.Store().ListPRSnapshotsDue(ctx, before, nil, nil, m, memoPRSnapshotsPerTick-read)
 			if err != nil {
 				log.Printf("memo queue: list PR snapshots due of %s: %v", m, err)
 			}
@@ -1350,7 +1350,7 @@ func (r *memoQueueRunner) collectPRSnapshots(tick context.Context, views map[str
 		if ctx.Err() != nil || read >= memoPRSnapshotsPerTick {
 			break
 		}
-		ds, err := r.mgr.store.ListPRSnapshotsDue(ctx, before, after, except.ids, "", memoPRSnapshotsListed)
+		ds, err := r.cp.Store().ListPRSnapshotsDue(ctx, before, after, except.ids, "", memoPRSnapshotsListed)
 		if err != nil {
 			log.Printf("memo queue: list PR snapshots due: %v", err)
 			break
@@ -1422,7 +1422,7 @@ func (r *memoQueueRunner) readPRSnapshotRow(ctx context.Context, views map[strin
 	// Stamped before it is tried, as the first-turn pass stamps: the next tick goes on with
 	// the ones this one did not reach.
 	sctx, cancel := memoProgressCtx(ctx)
-	err := r.mgr.store.MarkPRTried(sctx, d.ID, store.DeliveryTS(now))
+	err := r.cp.Store().MarkPRTried(sctx, d.ID, store.DeliveryTS(now))
 	cancel()
 	if err != nil {
 		log.Printf("memo queue: delivery %s: stamp the PR snapshot tried: %v", d.ID, err)
@@ -1435,7 +1435,7 @@ func (r *memoQueueRunner) readPRSnapshotRow(ctx context.Context, views map[strin
 // readPRSnapshot asks the Agent for one delivery's snapshot and keeps the answer. The first read
 // names the session; once a snapshot names PRs it is asked by their numbers, so the session may be
 // archived or deleted meanwhile.
-func (r *memoQueueRunner) readPRSnapshot(ctx context.Context, res *resolved, d store.MemoDelivery) {
+func (r *memoQueueRunner) readPRSnapshot(ctx context.Context, res *memoWorkspace, d store.MemoDelivery) {
 	req := memoPRSnapshotRequest{Since: d.ClosedAt}
 	if d.PRState == store.PRStateWaiting {
 		for _, p := range memoafter.ParseSnapshot(d.PRSnapshot) {
@@ -1471,12 +1471,12 @@ func (r *memoQueueRunner) readPRSnapshot(ctx context.Context, res *resolved, d s
 		if len(req.PRs) > 0 && len(prs) != len(req.PRs) {
 			return // a read by number answers every PR it was asked, or nothing is kept
 		}
-		if _, err := r.mgr.store.RecordPRSnapshot(wctx, d.ID, memoafter.EncodeSnapshot(prs), memoafter.SnapshotState(prs), at); err != nil {
+		if _, err := r.cp.Store().RecordPRSnapshot(wctx, d.ID, memoafter.EncodeSnapshot(prs), memoafter.SnapshotState(prs), at); err != nil {
 			log.Printf("memo queue: delivery %s: keep the PR snapshot: %v", d.ID, err)
 		}
 	case status == http.StatusNotFound && req.Session != "" && agentErrCode(body) == agentPRNoSession:
 		// The session is gone before any snapshot was taken: it can never give one.
-		if _, err := r.mgr.store.RecordPRGone(wctx, d.ID, at); err != nil {
+		if _, err := r.cp.Store().RecordPRGone(wctx, d.ID, at); err != nil {
 			log.Printf("memo queue: delivery %s: keep the session gone: %v", d.ID, err)
 		}
 	}
@@ -1484,7 +1484,7 @@ func (r *memoQueueRunner) readPRSnapshot(ctx context.Context, res *resolved, d s
 
 // askPRSnapshot makes the call. ok is false for anything that is not an answer of the Agent's
 // snapshot handler: a network error, a proxy, or an Agent without the route.
-func (r *memoQueueRunner) askPRSnapshot(ctx context.Context, res *resolved, req memoPRSnapshotRequest) (int, []byte, bool) {
+func (r *memoQueueRunner) askPRSnapshot(ctx context.Context, res *memoWorkspace, req memoPRSnapshotRequest) (int, []byte, bool) {
 	req.Forges = true
 	b, err := json.Marshal(req)
 	if err != nil {
@@ -1492,13 +1492,13 @@ func (r *memoQueueRunner) askPRSnapshot(ctx context.Context, res *resolved, req 
 	}
 	cctx, cancel := context.WithTimeout(ctx, memoPRCallWait)
 	defer cancel()
-	hreq, err := http.NewRequestWithContext(cctx, http.MethodPost, res.rt.Endpoint()+"/memos/pr-snapshot", bytes.NewReader(b))
+	hreq, err := http.NewRequestWithContext(cctx, http.MethodPost, res.RT.Endpoint()+"/memos/pr-snapshot", bytes.NewReader(b))
 	if err != nil {
 		return 0, nil, false
 	}
 	hreq.Header.Set("Content-Type", "application/json")
-	if res.rt.Token() != "" {
-		hreq.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	if res.RT.Token() != "" {
+		hreq.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
 	resp, err := agentHTTPClient.Do(hreq)
 	if err != nil {
@@ -1642,12 +1642,12 @@ func (r *memoQueueRunner) prWake(ctx context.Context, views map[string]*memoMemb
 		return false
 	}
 	v := r.viewOf(ctx, views, q.MembershipID)
-	if v == nil || v.res.rt.State(ctx) != "stopped" {
+	if v == nil || v.res.RT.State(ctx) != "stopped" {
 		return false
 	}
 	var due []string
 	wakeID := store.NewID()
-	err := r.mgr.store.MemoTxSwitch(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.cp.Store().MemoTxSwitch(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
 		due = nil
 		if on, err := tx.LockTenantSwitch(); err != nil || !on {
 			return err
@@ -1730,12 +1730,12 @@ func (r *memoQueueRunner) prWake(ctx context.Context, views map[string]*memoMemb
 	}
 	res := v.res
 	detail := "queue " + q.CategoryID + "; runs whose PRs are read: " + strings.Join(due, ", ")
-	a := store.AuditLog{ID: store.NewID(), TenantID: res.mv.TenantID, ActorKind: "system", ActorID: "memo-queue",
-		Action: "workspace.queue_pr_wake", Target: res.ws.ID, Detail: detail, At: store.NowTS()}
-	if err := r.mgr.store.InsertAudit(context.WithoutCancel(ctx), a); err != nil {
+	a := store.AuditLog{ID: store.NewID(), TenantID: res.MV.TenantID, ActorKind: "system", ActorID: "memo-queue",
+		Action: "workspace.queue_pr_wake", Target: res.WS.ID, Detail: detail, At: store.NowTS()}
+	if err := r.cp.Store().InsertAudit(context.WithoutCancel(ctx), a); err != nil {
 		log.Printf("memo queue: queue %s: audit the wake for PRs: %v", q.CategoryID, err)
 	}
-	log.Printf("memo queue: waking workspace %s to read PRs: %s", res.ws.ContainerName, detail)
+	log.Printf("memo queue: waking workspace %s to read PRs: %s", res.WS.ContainerName, detail)
 	r.wakeJobs = append(r.wakeJobs, func(ctx context.Context) {
 		if err := r.wakeOnly(ctx, res); err != nil {
 			log.Printf("memo queue: queue %s: wake to read PRs: %v", q.CategoryID, err)
@@ -1764,7 +1764,7 @@ func (r *memoQueueRunner) notifyPRStale(ctx context.Context, q store.MemoQueue, 
 			if it.Reason != memoafter.WhyPR || it.Delivery == "" || told[it.Delivery] {
 				continue
 			}
-			d, ok, err := r.mgr.store.GetMemoDelivery(ctx, it.Delivery)
+			d, ok, err := r.cp.Store().GetMemoDelivery(ctx, it.Delivery)
 			if err != nil || !ok || d.MembershipID != q.MembershipID {
 				continue
 			}

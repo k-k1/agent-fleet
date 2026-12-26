@@ -174,7 +174,7 @@ func TestMemoForgeReferenceFire(t *testing.T) {
 				r := e.runner()
 				e.tick(r, time.Now())
 				if tc.loseAnswer {
-					r.settle(context.Background(), e.stale(r))
+					r.Settle(context.Background(), e.stale(r))
 				}
 				if tc.held == "" {
 					body, items := e.createdItems(agent, 0)
@@ -225,7 +225,7 @@ func TestMemoForgeReferenceReturnsABatchClaimedByAnOlderControlPlane(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.runner().send(t.Context(), d)
+		e.runner().Send(t.Context(), d)
 		if got := e.delivery(d.ID); got.Outcome != store.DeliveryNotSent || got.SentAt != "" {
 			t.Fatalf("mixed claim reached the Agent: %+v", got)
 		}
@@ -778,12 +778,12 @@ func TestMemoReferenceNeverSentToAnAgentWithoutTheMarker(t *testing.T) {
 		// A fire by itself skips it while the mark is set, and fires what else is waiting.
 		_, plain := memoFaceClient{"console", e.inboxEnv}.create(textMemo("app", "impl", "plain"))
 		later := time.Now().Add(time.Hour) // past the back-off of the refused sends
-		auto, _ := r.dispatch(context.Background(), later, 4)
+		auto, _ := r.Dispatch(context.Background(), later, 4)
 		if len(auto) != 1 || len(auto[0].MessageIDs) != 1 || auto[0].MessageIDs[0] != plain.ID {
 			t.Fatalf("the plain note was not fired alone: %+v", auto)
 		}
 		for _, d := range auto {
-			r.send(context.Background(), d)
+			r.Send(context.Background(), d)
 		}
 		if agent.createCount() != 1 {
 			t.Fatalf("%d creates, want the plain note's", agent.createCount())
@@ -795,12 +795,12 @@ func TestMemoReferenceNeverSentToAnAgentWithoutTheMarker(t *testing.T) {
 		// The Agent is upgraded: a running workspace read clears the mark and the message goes.
 		agent.setRefs(true)
 		r = e.runner() // a new tick reads the workspace again
-		auto, _ = r.dispatch(context.Background(), later, 4)
+		auto, _ = r.Dispatch(context.Background(), later, 4)
 		if got := e.queueRow(q); got.NoRefsAt != "" {
 			t.Fatalf("the mark stayed after the Agent sent the marker: %+v", got)
 		}
 		for _, d := range auto {
-			r.send(context.Background(), d)
+			r.Send(context.Background(), d)
 		}
 		if agent.createCount() != 2 {
 			t.Fatalf("%d creates, want the reference's as the second: %v", agent.createCount(), agent.creates)

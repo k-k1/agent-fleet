@@ -74,7 +74,7 @@ func TestMemoRunNextOrdersTheDispatch(t *testing.T) {
 		older := e.pending("app", "impl", "older")
 		newer := e.pending("app", "impl", "newer")
 		e.setRunNext(newer.ID, true)
-		sends, _ := e.runner().dispatch(context.Background(), time.Now(), 1)
+		sends, _ := e.runner().Dispatch(context.Background(), time.Now(), 1)
 		if len(sends) != 1 || !sameIDs(sends[0].MessageIDs, newer.ID) || sends[0].QueueID != q {
 			t.Fatalf("dispatched %+v, want the marked %s before %s", sends, newer.ID, older.ID)
 		}
@@ -235,7 +235,7 @@ func TestMemoRunNextUnsendableDoesNotBlock(t *testing.T) {
 		good2 := e.pending("app", "auto", "good")
 		big2 := e.pending("app", "auto", strings.Repeat("y", memoDeliveryItemBodyMax+1))
 		e.setRunNext(big2.ID, true)
-		sends, _ := e.runner().dispatch(context.Background(), time.Now(), 4)
+		sends, _ := e.runner().Dispatch(context.Background(), time.Now(), 4)
 		var got []string
 		for _, d := range sends {
 			if d.QueueID == q2 {

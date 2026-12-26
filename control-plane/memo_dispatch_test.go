@@ -42,11 +42,11 @@ func (e *deliveryEnv) autoQueue(repo, name string, settings map[string]any, n in
 func (e *deliveryEnv) autoTick(now time.Time) ([]store.MemoDelivery, []func(context.Context)) {
 	r := e.runner()
 	ctx := context.Background()
-	sends := r.settle(ctx, now)
-	fired, wakes := r.dispatch(ctx, now, memoQueueSendsPerTick-len(sends))
+	sends := r.Settle(ctx, now)
+	fired, wakes := r.Dispatch(ctx, now, memoQueueSendsPerTick-len(sends))
 	sends = append(sends, fired...)
 	for _, d := range sends {
-		r.send(ctx, d)
+		r.Send(ctx, d)
 	}
 	return sends, wakes
 }
@@ -482,11 +482,11 @@ func TestMemoDispatchWakesOnlyToSettle(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := e.runner()
-		sends, wakes := r.dispatch(context.Background(), time.Now(), 2)
+		sends, wakes := r.Dispatch(context.Background(), time.Now(), 2)
 		if len(sends) != 0 || len(wakes) != 1 {
 			t.Fatalf("sends %d, wakes %d", len(sends), len(wakes))
 		}
-		if _, wakes := e.runner().dispatch(context.Background(), time.Now(), 2); len(wakes) != 0 {
+		if _, wakes := e.runner().Dispatch(context.Background(), time.Now(), 2); len(wakes) != 0 {
 			t.Fatal("woke again at once")
 		}
 		n := 0
@@ -523,7 +523,7 @@ func TestMemoDispatchTwoProcessesNeverExceedSlots(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				e.runner().dispatch(context.Background(), time.Now(), 6)
+				e.runner().Dispatch(context.Background(), time.Now(), 6)
 			}()
 		}
 		wg.Wait()
@@ -540,7 +540,7 @@ func TestMemoDispatchOldestFirstAcrossQueues(t *testing.T) {
 		_, qa := e.autoQueue("app", "second", nil, 1)
 		e.ageMemos(2 * time.Second)
 		e.autoQueue("app", "first", nil, 1)
-		sends, _ := e.runner().dispatch(context.Background(), time.Now(), 1)
+		sends, _ := e.runner().Dispatch(context.Background(), time.Now(), 1)
 		if len(sends) != 1 || sends[0].QueueID != qa {
 			t.Fatalf("sends %+v, want the queue whose message is older", sends)
 		}
@@ -553,7 +553,7 @@ func TestMemoDispatchIsBounded(t *testing.T) {
 		_, q := e.autoQueue("app", "impl", nil, 3)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if sends, _ := e.runner().dispatch(ctx, time.Now(), 2); len(sends) != 0 {
+		if sends, _ := e.runner().Dispatch(ctx, time.Now(), 2); len(sends) != 0 {
 			t.Fatal("fired after the pass's time ran out")
 		}
 		if len(e.liveDeliveries(q)) != 0 {
@@ -907,7 +907,7 @@ func TestMemoDispatchLostRefusalIsReadFromTheAbandonAnswer(t *testing.T) {
 						between()
 					}
 					r := e.runner()
-					r.settle(context.Background(), e.stale(r))
+					r.Settle(context.Background(), e.stale(r))
 					return e.delivery(d.ID)
 				}
 				now := time.Now()
@@ -1242,7 +1242,7 @@ func TestMemoDispatchWakeNeedsNoRoomAndIsOncePerWorkspace(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		sends, wakes := e.runner().dispatch(context.Background(), time.Now(), 0)
+		sends, wakes := e.runner().Dispatch(context.Background(), time.Now(), 0)
 		if len(sends) != 0 || len(wakes) != 1 {
 			t.Fatalf("room 0: sends %d, wakes %d, want one wake of the one workspace", len(sends), len(wakes))
 		}

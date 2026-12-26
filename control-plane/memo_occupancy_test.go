@@ -53,7 +53,7 @@ func (a *fakeQueueAgent) child(name, parent string, kv map[string]any) {
 
 // settleNow is one tick's settle on a fresh runner: nothing is kept in memory between ticks, as
 // across a Control Plane restart.
-func (e *deliveryEnv) settleNow(now time.Time) { e.runner().settle(context.Background(), now) }
+func (e *deliveryEnv) settleNow(now time.Time) { e.runner().Settle(context.Background(), now) }
 
 func (e *deliveryEnv) stopWorkspace(agent *fakeQueueAgent, session string, carried string) {
 	e.t.Helper()
@@ -1193,7 +1193,7 @@ func TestMemoOccupancyIdleChildHoldsRunForItsParent(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		agent, d, r := setup(e)
 		for i := 1; i <= 6; i++ {
-			r.settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
+			r.Settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
 		}
 		if got := e.delivery(d.ID); got.State != store.DeliveryOpen || agent.retireCalls() != 0 {
 			t.Fatalf("closed while a child's answer is unread: %+v", got)
@@ -1201,7 +1201,7 @@ func TestMemoOccupancyIdleChildHoldsRunForItsParent(t *testing.T) {
 		// The parent has a turn after the child ended.
 		agent.setRow(d.Session, map[string]any{"lastTurnStartAt": ts(t0.Add(7 * time.Minute))})
 		for i := 7; i <= 9; i++ {
-			r.settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
+			r.Settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
 		}
 		if got := e.delivery(d.ID); got.State != store.DeliveryClosed || got.Outcome != store.DeliveryClean {
 			t.Fatalf("not closed after the parent's turn: %+v", got)
@@ -1211,13 +1211,13 @@ func TestMemoOccupancyIdleChildHoldsRunForItsParent(t *testing.T) {
 		agent, d, r := setup(e)
 		// The parent never reads it: open just before the grace ends, clean after.
 		for i := 1; i <= 3; i++ {
-			r.settle(context.Background(), t0.Add(memoChildGrace-time.Duration(i)*time.Second))
+			r.Settle(context.Background(), t0.Add(memoChildGrace-time.Duration(i)*time.Second))
 		}
 		if got := e.delivery(d.ID); got.State != store.DeliveryOpen || agent.retireCalls() != 0 {
 			t.Fatalf("closed inside the grace: %+v", got)
 		}
 		for i := 0; i < 3; i++ {
-			r.settle(context.Background(), t0.Add(memoChildGrace+time.Duration(i)*time.Second))
+			r.Settle(context.Background(), t0.Add(memoChildGrace+time.Duration(i)*time.Second))
 		}
 		if got := e.delivery(d.ID); got.State != store.DeliveryClosed || got.Outcome != store.DeliveryClean {
 			t.Fatalf("not closed after the grace: %+v", got)
@@ -1276,7 +1276,7 @@ func TestMemoOccupancyPeerMessageInTransitKeepsTheRunOpen(t *testing.T) {
 			agent.child("rev", d.Session, map[string]any{"lastTurnEndAt": ts(t0.Add(-time.Hour)), "pendingPeers": pending(t0)})
 			r := e.runner()
 			for i := 1; i <= 6; i++ {
-				r.settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
+				r.Settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
 			}
 			got := e.delivery(d.ID)
 			if got.State != store.DeliveryOpen || got.HeldBy != "" || agent.retireCalls() != 0 {
@@ -1285,20 +1285,20 @@ func TestMemoOccupancyPeerMessageInTransitKeepsTheRunOpen(t *testing.T) {
 			// One read without it: the spool could not be read that once, or the read caught the
 			// session idle just before the message landed. It must not close the run.
 			agent.setRow("rev", map[string]any{"pendingPeers": nil})
-			r.settle(context.Background(), t0.Add(7*time.Minute))
+			r.Settle(context.Background(), t0.Add(7*time.Minute))
 			if got := e.delivery(d.ID); got.State != store.DeliveryOpen || got.IdleTicks != 1 {
 				t.Fatalf("one read without the message closed the run: %+v", got)
 			}
 			// The message started a turn: a hold.
 			agent.setRow("rev", map[string]any{"state": "working", "progressAgeSec": 5})
-			r.settle(context.Background(), t0.Add(8*time.Minute))
+			r.Settle(context.Background(), t0.Add(8*time.Minute))
 			if got := e.delivery(d.ID); got.State != store.DeliveryOpen || got.HeldBy != store.HeldMachine {
 				t.Fatalf("want held by the turn the message started: %+v", got)
 			}
 			// The turn ended: the usual two clear reads close the run.
 			agent.setRow("rev", map[string]any{"state": "idle", "progressAgeSec": nil})
 			for i := 9; i <= 10; i++ {
-				r.settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
+				r.Settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
 			}
 			if got := e.delivery(d.ID); got.State != store.DeliveryClosed || got.Outcome != store.DeliveryClean {
 				t.Fatalf("not closed after the message landed: %+v", got)
@@ -1313,13 +1313,13 @@ func TestMemoOccupancyPeerMessageInTransitKeepsTheRunOpen(t *testing.T) {
 			agent.setRow(d.Session, map[string]any{"lastTurnEndAt": ts(t0), "pendingPeers": pending(t0.Add(-time.Hour))})
 			r := e.runner()
 			for i := 3; i >= 1; i-- {
-				r.settle(context.Background(), t0.Add(memoPeerHoldBound-time.Duration(i)*time.Second))
+				r.Settle(context.Background(), t0.Add(memoPeerHoldBound-time.Duration(i)*time.Second))
 			}
 			if got := e.delivery(d.ID); got.State != store.DeliveryOpen {
 				t.Fatalf("closed inside the bound: %+v", got)
 			}
 			for i := 0; i < 2; i++ {
-				r.settle(context.Background(), t0.Add(memoPeerHoldBound+time.Duration(i)*time.Second))
+				r.Settle(context.Background(), t0.Add(memoPeerHoldBound+time.Duration(i)*time.Second))
 			}
 			if got := e.delivery(d.ID); got.State != store.DeliveryClosed || got.Outcome != store.DeliveryClean {
 				t.Fatalf("an undeliverable message kept the run open past the bound: %+v", got)
@@ -1333,13 +1333,13 @@ func TestMemoOccupancyPeerMessageInTransitKeepsTheRunOpen(t *testing.T) {
 			agent.child("rev", d.Session, map[string]any{"alive": false, "state": "", "pendingPeers": pending(t0)})
 			r := e.runner()
 			for i := 1; i <= 3; i++ {
-				r.settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
+				r.Settle(context.Background(), t0.Add(time.Duration(i)*time.Minute))
 			}
 			if got := e.delivery(d.ID); got.State != store.DeliveryOpen {
 				t.Fatalf("closed inside the bound: %+v", got)
 			}
 			for i := 0; i < 2; i++ {
-				r.settle(context.Background(), t0.Add(memoPeerHoldBound+time.Duration(i)*time.Second))
+				r.Settle(context.Background(), t0.Add(memoPeerHoldBound+time.Duration(i)*time.Second))
 			}
 			if got := e.delivery(d.ID); got.State != store.DeliveryClosed {
 				t.Fatalf("not closed after the bound: %+v", got)
@@ -1350,7 +1350,7 @@ func TestMemoOccupancyPeerMessageInTransitKeepsTheRunOpen(t *testing.T) {
 		eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 			agent, d := e.openReported(nil)
 			agent.setRow(d.Session, map[string]any{"wakersUnknown": true, "pendingPeers": pending(t0)})
-			e.runner().settle(context.Background(), t0.Add(time.Minute))
+			e.runner().Settle(context.Background(), t0.Add(time.Minute))
 			if got := e.delivery(d.ID); got.State != store.DeliveryOpen || got.HeldBy != store.HeldUnknown {
 				t.Fatalf("want held by unknown: %+v", got)
 			}
@@ -1439,7 +1439,7 @@ func TestMemoOccupancyUnsoundReadKeepsRunOpen(t *testing.T) {
 			for i := 0; i < 3; i++ {
 				r := e.runner()
 				r.staleReadMax = -time.Second // every read is already older than the bound
-				r.settle(context.Background(), time.Now())
+				r.Settle(context.Background(), time.Now())
 			}
 			if got := e.delivery(d.ID); got.State != store.DeliveryOpen || got.IdleTicks != 0 {
 				t.Fatalf("stale lists must reset the count: %+v", got)
