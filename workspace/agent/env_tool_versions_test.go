@@ -421,11 +421,11 @@ func TestConfluenceWrapperVersionSkipsCredentialHelper(t *testing.T) {
 // `| [Name](url) | …`. The link text is the guide's name for the tool.
 var guideToolRowRe = regexp.MustCompile("^\\| \\[([^\\]]+)\\]\\((https?://[^)]+)\\) \\|")
 
-// TestToolSpecsMatchGuide keeps the Toolchains rows' product name and home link in step with
+// TestRepoDocsToolSpecsMatchGuide keeps the Toolchains rows' product name and home link in step with
 // the tool's row in the workspace-image guide: the guide's link must equal the spec's URL and
 // the guide's name must start with the spec's Title ("GitHub CLI (`gh`)" starts with
 // "GitHub CLI"). Without it the Console and the guide drift apart silently.
-func TestToolSpecsMatchGuide(t *testing.T) {
+func TestRepoDocsToolSpecsMatchGuide(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "guide", "ref", "workspace-image.md"))
 	if err != nil {
 		t.Fatal(err)

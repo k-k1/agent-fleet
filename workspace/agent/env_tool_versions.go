@@ -42,7 +42,7 @@ var bakedUVToolRoot = "/usr/local/share/uv/tools"
 type toolSpec struct {
 	Name string // stable key (the wire's `name`); never shown as the product name
 	// Title and URL are the product name and home page, the same text and link as the tool's
-	// row in guide/ref/workspace-image.md (TestToolSpecsMatchGuide keeps them in step). Product
+	// row in guide/ref/workspace-image.md (TestRepoDocsToolSpecsMatchGuide keeps them in step). Product
 	// names are not translated, so they live here rather than in the i18n catalogues.
 	Title string
 	URL   string

@@ -803,7 +803,7 @@ func rollbackScript(t *testing.T, vol, record string) string {
 
 // The runbook's move-back puts a migrated home back on the claim's root — hidden names, a
 // name with a newline, a link, a read-only directory — and a later start migrates it again.
-func TestKubeRollbackScriptMovesTheHomeBack(t *testing.T) {
+func TestRepoDocsKubeRollbackScriptMovesTheHomeBack(t *testing.T) {
 	vol, record := layoutVolume(t)
 	if err := os.WriteFile(filepath.Join(vol, "a\nlost+found"), []byte("nl"), 0o644); err != nil {
 		t.Fatal(err)
@@ -843,7 +843,7 @@ func sortedWith(names []string, more ...string) []string {
 // It refuses, changing nothing, a root that holds anything besides the home (a name with a
 // newline that only looks like the allowed ones included), a home that is a link, and a
 // name on both sides.
-func TestKubeRollbackScriptRefuses(t *testing.T) {
+func TestRepoDocsKubeRollbackScriptRefuses(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		make func(vol, home string) error
@@ -882,7 +882,7 @@ func TestKubeRollbackScriptRefuses(t *testing.T) {
 
 // The record is marked only after every check, and replaced whole: a mark that cannot be
 // written leaves the record saying done and nothing moved, so this version still starts.
-func TestKubeRollbackScriptMarkFailsCleanly(t *testing.T) {
+func TestRepoDocsKubeRollbackScriptMarkFailsCleanly(t *testing.T) {
 	vol, record := layoutVolume(t)
 	if err := runScript(t, homeLayoutScript(vol, record)); err != nil {
 		t.Fatal(err)
@@ -922,7 +922,7 @@ func TestKubeHomeLayoutMarkFailsCleanly(t *testing.T) {
 
 // A move back stopped halfway — mid-move, or after the last move — carries on when run
 // again, and this version refuses to start the half-moved claim meanwhile.
-func TestKubeRollbackScriptResumes(t *testing.T) {
+func TestRepoDocsKubeRollbackScriptResumes(t *testing.T) {
 	vol, record := layoutVolume(t)
 	if err := runScript(t, homeLayoutScript(vol, record)); err != nil {
 		t.Fatal(err)

@@ -414,10 +414,12 @@ npm --prefix console run build
   status after an outage or a broken job.
 
   On a pull request, the `changes` job skips the build and test jobs when every changed
-  path is inert: `docs/` and `guide/` (except the files a test reads, such as
-  `guide/ref/agents.md`), the release notes and the changelogs generated from them, the
+  path is inert: `docs/`, `guide/`, the release notes and the changelogs generated from them, the
   top-level `*.md` files and the docs checker. The list and the reasons are in
   `scripts/ci-changes.sh`. The secret and forbidden-token scans and `docs.yml` still run.
+  The Go and Console tests that read `docs/` or `guide/` run in `docs.yml`'s
+  `docs-against-code` job on every pull request (`make docs-code-tests`): name such a Go test
+  `TestRepoDocs*`, and list a Console one in `DOCS_CONSOLE_TESTS` in the `Makefile`.
   Pushes to `main` always run every job.
 
   `docs.yml` runs `scripts/docs-check.py` on the same triggers. The end-to-end

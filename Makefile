@@ -157,7 +157,7 @@ npm_console = (cd $(CONSOLE) && $(NPM) $(1))
 	fmt fmt-check \
 	vet vet-tags build build-arm64 test test-cp test-agent memoryx-smoke test-structural race race-full k8s-tests postgres-test \
 	console console-install console-deps console-lint console-typecheck console-oxlint console-i18n console-models console-css-dup console-test console-build console-audit console-browser console-pdf-check console-doc-check \
-	docs docs-tests docs-check docs-check-strict docs-stage docs-stage-test \
+	docs docs-tests docs-check docs-check-strict docs-stage docs-stage-test docs-code-tests \
 	model-id-lint forbidden migration-versions ci-changes shell-syntax deploy-tests workspace-tests confluence-golden go-licenses \
 	secrets secret-controls secret-hook-controls secret-history \
 	ci-quick ci
@@ -398,7 +398,27 @@ docs-stage: ## Stage the shipped docs into a temporary directory
 docs-stage-test: ## The stage-docs / pin-md-links regression
 	@deploy/local/stage-docs-test.sh
 
-docs: docs-tests docs-check docs-stage docs-stage-test ## What docs.yml gates on
+# The tests that compare docs/ and guide/ with the code. They stay in their packages, whose
+# unexported tables they read, and also run with the rest of each suite. scripts/ci-changes.sh
+# counts both trees as inert because docs.yml runs this on every PR.
+DOCS_CONSOLE_TESTS = src/agents/guideTable.test.ts
+
+docs-code-tests: console-deps ## The Go and Console tests that read docs/ and guide/
+	@$(call require,$(GO),install Go or point GO= at it)
+	# go test exits 0 when -run matches nothing, so each package has to show a pass.
+	run() {
+	  echo "== $$1 $$2"
+	  out="$$(cd "$$1" && $(GO) test -count=1 -v -run '^TestRepoDocs' "$$2" 2>&1)" || { echo "$$out"; exit 1; }
+	  if ! grep '^--- PASS: TestRepoDocs' <<< "$$out" || grep -q -- '--- SKIP' <<< "$$out"; then
+	    echo "$$out"; echo "docs-code-tests: nothing ran, or a test skipped, in $$1 $$2" >&2; exit 1
+	  fi
+	}
+	run control-plane .
+	run control-plane ./internal/runtime/
+	run workspace/agent .
+	cd $(CONSOLE) && npx vitest run --project=node $(DOCS_CONSOLE_TESTS)
+
+docs: docs-tests docs-check docs-stage docs-stage-test ## The checks of docs.yml that need no Go or Node
 
 ##@ Repository checks
 

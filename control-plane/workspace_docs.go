@@ -62,7 +62,7 @@ func docsSrcDir() string {
 // which is how it gets read during a security review.
 //
 // A shelf missing here is dead in every container while it looks fine in the repository
-// and in the baked image, so TestGuideShelvesCoverTheGuide fails when a top-level
+// and in the baked image, so TestRepoDocsGuideShelvesCoverTheGuide fails when a top-level
 // directory of guide/ is neither listed here nor excluded with a reason.
 var guideShelves = []string{"user", "admin", "operate", "ref", "assets"}
 
