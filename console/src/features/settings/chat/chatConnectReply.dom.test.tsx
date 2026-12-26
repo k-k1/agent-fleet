@@ -259,6 +259,35 @@ describe.each(cases)("$name auto-save", ({ kind, Card, put }) => {
     expect(pressed()).toBe(t("common.on"));
   });
 
+  const textField = () => host!.querySelector<HTMLInputElement>('.ps-row input[type="text"]')!;
+  const type = async (value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(textField(), value);
+      textField().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const blur = () => act(async () => void textField().dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+
+  it("puts back a typed value the reply does not confirm", async () => {
+    await open();
+    put.mockResolvedValue(null);
+    await type("111");
+    await blur();
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(textField().value).toBe("");
+  });
+
+  it("keeps text typed while the status was being read", async () => {
+    await open();
+    put.mockResolvedValue(null);
+    let answer!: (v: unknown) => void;
+    getConnections.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await press(t("common.on"));
+    await type("222");
+    await act(async () => answer(saved(false)));
+    expect(pressed()).toBe(t("common.off"));
+    expect(textField().value).toBe("222");
+  });
+
   it("keeps the toggle for a confirmed reply", async () => {
     await open();
     put.mockResolvedValue({ connected: true, mode: "channel", channelId: "C-a", fullText: true });

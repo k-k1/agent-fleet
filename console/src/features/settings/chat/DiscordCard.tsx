@@ -49,13 +49,14 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
     setChans(null);
   }, [connected]);
 
-  const seed = (v: ChatConn) => {
+  // `sent` is the text field as an unconfirmed save carried it: text typed since then stays.
+  const seed = (v: ChatConn, sent?: string) => {
     setDm(v.mode === "dm");
     setThreads(!!v.threads);
     setReceive(!!v.receive);
     setMirror(v.mirrorInput !== false);
     setFullText(!!v.fullText);
-    setMention(v.mentionUserId || "");
+    setMention((cur) => (sent === undefined || cur === sent ? v.mentionUserId || "" : cur));
     setChannel(v.channelId || "");
     setEvents(Array.isArray(v.events) && v.events.length ? v.events : ALL_EVENTS);
   };
@@ -190,7 +191,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
       const now = await getConnections().catch(() => null);
       if (seq !== saveSeq.current) return;
       const saved = isOk(now) && now.discord?.connected ? now.discord : viewRef.current;
-      if (saved) seed(saved);
+      if (saved) seed(saved, mention);
       reload();
       return;
     }

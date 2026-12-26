@@ -633,7 +633,7 @@ export const admin = {
   "admin.clean_home_unconfirmed": "ホームをクリーンアップできたか確認できませんでした。メンバーの状態と監査ログを確かめてから、必要ならもう一度実行してください。",
   "admin.remove_member_unconfirmed": "メンバーを外せたか確認できませんでした。メンバー一覧を確かめて、必要ならもう一度実行してください。",
   "admin.destroy_unconfirmed": "ワークスペースを破棄できたか確認できませんでした。監査ログを確かめて、必要ならもう一度実行してください。",
-  "admin.delete_member_row_unconfirmed": "メンバーを削除できたか確認できませんでした。メンバー一覧を確かめて、必要ならもう一度実行してください。",
+  "admin.delete_member_row_unconfirmed": "メンバーを完全に削除できたか確認できませんでした。メンバー一覧を確かめて、必要ならもう一度実行してください。",
   "admin.ws_size_unconfirmed": "サイズと上限を保存できたか確認できませんでした。メンバー一覧を確かめて、必要ならもう一度保存してください。",
   "admin.role_unconfirmed": "権限を変更できたか確認できませんでした。メンバー一覧を確かめて、必要ならもう一度実行してください。",
   "admin.grant_title": "{key} を {slug} の管理者にする",
