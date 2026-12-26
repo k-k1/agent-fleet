@@ -5,6 +5,7 @@ const memoQueueDeliveries = vi.fn(async (_id: string, _open?: boolean, _since?: 
 vi.mock("../memo/api.ts", () => ({ memoQueueList: () => memoQueueList(), memoQueueDeliveries: (id: string, o?: boolean, since?: string) => memoQueueDeliveries(id, o, since) }));
 
 const { acquireAutoRuns, reloadAutoRuns, useAutoRunStore } = await import("./store.ts");
+const { queueScope, useQueueSettingsCache } = await import("../memo/queueSettingsCache.ts");
 
 beforeEach(() => {
   memoQueueList.mockClear();
@@ -67,6 +68,31 @@ describe("the slot count and a closing", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(uncounted()).toEqual([]);
     off();
+  });
+
+  // A save moves the cache past the reads in flight without bringing a count of its own.
+  it("keeps the mark when the cache drops the queue list read", async () => {
+    vi.useFakeTimers();
+    const before = memoQueueList.getMockImplementation()!;
+    const wire = { tenantEnabled: true, openRuns: 1, runLimit: 4, queues: [{ categoryId: "c1", repo: "r", category: "x" }] };
+    memoQueueList.mockImplementation(async () => wire);
+    memoQueueDeliveries.mockImplementation(async () => [open]);
+    const off = acquireAutoRuns(queueScope());
+    await vi.advanceTimersByTimeAsync(0);
+    memoQueueDeliveries.mockImplementation(async () => [closed]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    let listed: (v: typeof wire) => void = () => {};
+    memoQueueList.mockImplementationOnce(() => new Promise((r) => (listed = r)));
+    await vi.advanceTimersByTimeAsync(30_000);
+    useQueueSettingsCache.getState().markUnsure(queueScope(), "c1");
+    listed(wire);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uncounted()).toEqual(["d1"]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(uncounted()).toEqual([]);
+    off();
+    useQueueSettingsCache.getState().reset();
+    memoQueueList.mockImplementation(before);
   });
 
   it("keeps the mark of a closing found while the queue list was being read", async () => {
