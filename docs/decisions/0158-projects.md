@@ -45,8 +45,8 @@ Work across repositories needs the first. The second is a separate question (#70
 3. **Work happens in sessions in the repositories**, by default each in its own worktree. SVN has none, so there the existing rules for a
    working copy in use apply. A session belongs to at most one project, recorded in its meta and never derived later from the repository.
 4. **A session joins a project in one of two ways.**
-   - *The member starts it from the project*, as a working session or as the coordinator. The launch goes through a route the CP signs and the Agent verifies (0113). The general
-     create route refuses a project id. An existing session cannot be made the coordinator: it would lack the block, and it might be a child, which cannot start children.
+   - *The member starts it from the project*, as a working session or as the coordinator. The launch goes through a route the CP signs and the Agent verifies (0113). So do
+     creating, editing and deleting a project. The general create route refuses a project id. An existing session cannot be made the coordinator: it would lack the block, and it might be a child, which cannot start children.
    - *The project's current coordinator starts it as a child in a repository of the list.* The Agent derives this from the parent and the directory; the tool takes no project argument.
      A child started anywhere else, and every child of the project's other sessions, follows 0073 alone and does not join.
 5. **The Agent puts one marked block into the first prompt** of the coordinator and of every session of the project: the project's name, its instructions, and
@@ -60,12 +60,12 @@ Work across repositories needs the first. The second is a separate question (#70
 6. **Only a launch with a first task carries the block.** The Agent stores the composed first prompt, with an id, when the session is created.
    - *Attachments*: today the Console creates the session without a prompt and sends the prompt after the uploads. A launch from a project instead hands the Agent the uploaded files' paths
      for the stored prompt, so the block and the task cannot come apart.
-   - *Retries* name the stored prompt, so two requests make one delivery. When the Agent cannot tell whether it arrived, it does not send it again by itself: the Console says that a
+   - *Retries* name the stored prompt, so a repeated request makes one delivery. When the Agent cannot tell whether it arrived, it does not send it again by itself: the Console says that a
      repeat may duplicate the task, and the member decides, as for a moved session (0115).
    - *A working session started without a task* gets no block, and the dialog says so. The Console offers to insert the project's current instructions into the message box
      of a session that has none; the member sees the text and sends it. The same goes for a first task that is a slash command, which text in front would break.
-   - *The coordinator* cannot be started without a task. Shell and SSM sessions cannot be started from a project.
-7. **A change to the instructions reaches new sessions only.** The Console says so where they are edited. A stored first prompt keeps the version it was composed from.
+   - *The coordinator* always starts with a task that can carry the block, so not with a slash command. Shell and SSM sessions cannot be started from a project.
+7. **A change to the instructions reaches new sessions only.** The Console says so where they are edited. A running session gets the new text only if the member inserts it. A stored first prompt keeps the version it was composed from.
 8. **Definitions and session links are stored apart.** The definition is what the member wrote and goes under `AgentConfigDir`, which survives Recreate and Clean home; it is not
    in ui-prefs, which a tab loaded before a new field exists can write back without it. Instructions are at most 16 KiB. Which session belongs to which project goes with
    the session's state. When the coordinator's session is gone, the project has none. Settings export does not include projects at first.
@@ -75,15 +75,16 @@ Work across repositories needs the first. The second is a separate question (#70
    |---|---|
    | Fork | Keeps the project. No second block: the conversation holds what the source had. A fork of the coordinator is an ordinary session of the project |
    | Recreate of a working session, or a fresh start after its transcript is lost | Keeps the project. The conversation is empty, so the Console offers to insert the current instructions (decision 6) |
-   | Move to another agent | The target keeps the project, and its first prompt carries the current block. A moved coordinator is replaced by the target |
+   | Move of a working session to another agent | The target keeps the project. No block is added by itself: the moved conversation may already hold one, and the working copy may have left the list and be shared. The Console offers to insert the current instructions |
+   | Recreate, fresh start or move of the coordinator | Refused by the Agent, not only hidden in the Console, which offers to start a new coordinator instead. Those routes do not need the member's mark, and the first two would leave a coordinator without the block |
    | Launch from a handoff proposal | None, unless the member chooses the project in the dialog |
    | Resume, or later input from anywhere | Keeps the project; no second block |
-   | Replacing the coordinator | The member starts a new one with a first task. The old one stays as an ordinary session of the project. For a coordinator, the Console offers this in place of Recreate. The old one's children stay in the project, but 0073 ties steering and slots to the old parent, and the Console says so |
+   | Replacing the coordinator | The member starts a new one with a first task. The old one stays as an ordinary session of the project. The old one's children stay in the project, but 0073 ties steering and slots to the old parent, and the Console says so |
    | Archive or deletion of the coordinator | The project has none. Restoring the session does not reinstate it |
    | Workspace Recreate | The project and the sessions' membership stay. Listed repositories are missing until linked again. Resuming an old session follows today's rules, which check that the folder exists and not which repository it holds |
    | Deletion of the project | Deletes no session and no working copy. Sessions lose the project; a stored prompt whose delivery has not begun loses its block. The coordinator's folder stays while a session uses it |
 
-   A new coordinator, whether a replacement or a move, is recorded in this order: the session exists, then the project points at it (only if it still points at the one being replaced), then the first prompt is delivered. Otherwise
+   A replacement is recorded in this order: the session exists, then the project points at it (only if it still points at the one being replaced), then the first prompt is delivered. Otherwise
    children it starts in its first turn would not join. A launch that fails leaves the old coordinator in place, and there is never more than one.
 10. **Every other launch carries no project at first**: schedules, message queues, chat threads (`!start` included), the Fleet Operator and `/mcp`.
 11. **The block is part of the conversation**, so it is visible to everybody the session is shared with, and session search finds it. Sharing a repository also shares sessions started there
