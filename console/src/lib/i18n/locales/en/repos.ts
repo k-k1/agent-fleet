@@ -222,6 +222,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "pj.spaces": "Spaces",
   "pj.space_folder_hint": "~/spaces/{folder}",
   "pj.space_launch": "Launch in {name}",
+  "pj.space_quick_launch": "Quick launch in {name}",
   "pj.space_actions": "Actions for space {name}",
   "pj.space_unavailable": "This space is not available in the workspace's list",
   "pj.space_rename": "Rename this space",

@@ -1,8 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { agentOf } from "../../agents/registry.ts";
-import { usedUpKinds } from "../../agents/launchAccess.ts";
-import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
@@ -15,11 +12,10 @@ import { Icon } from "../../ui/Icon.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useFilesStore } from "../files/store.ts";
 import { LaunchKindItems, LaunchSplit } from "../repos/LaunchSplit.tsx";
-import { useLaunchSeed, useLaunchTarget, useSpaceHandoff } from "../repos/store.ts";
 import type { QuickLaunch } from "../repos/useQuickLaunch.ts";
 import type { RepoRailContext } from "../repos/useRepoRail.ts";
-import { useSessionsStore } from "../sessions/store.ts";
-import { spacesOwner, type Space } from "../spaces/store.ts";
+import type { Space } from "../spaces/store.ts";
+import { useSpaceLaunch } from "../spaces/useSpaceLaunch.ts";
 import { TerminalChip } from "../terminals/TerminalChip.tsx";
 
 interface SpaceRowProps {
@@ -45,18 +41,13 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
   const caretRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<RowMenu | null>(null);
-  const [launching, setLaunching] = useState(false);
-  const pending = useRef(false);
   const longPress = useLongPressMenu();
-  const kinds = ctx.launchKinds.filter((kind) => agentOf(kind).caps.runsInDir || kind === "shell");
-  const usedUp = usedUpKinds(ctx.access.kinds);
-  const hasAgents = kinds.some((kind) => agentOf(kind).caps.runsInDir);
-  const canChange = ctx.running && !!space;
-  const canQuick = canChange && !launching && (kinds.length > 0 || usedUp.length > 0);
+  const { kinds, usedUp, hasAgents, canChange, canQuick, launching, unavailable, stillHere, openLaunch, quick } = useSpaceLaunch({
+    folder, space, owner, running: ctx.running, launchKinds: ctx.launchKinds, access: ctx.access, quickLaunch, anchorRef: rowRef,
+  });
   const quickOpen = shown && menu?.kind === "quick" && canQuick;
   const actionsOpen = shown && menu?.kind === "actions";
   const open = quickOpen || actionsOpen;
-  const stillHere = () => !!rowRef.current && spacesOwner() === owner;
   const menuLabel = tr("pj.space_actions", { name: label });
   const close = () => {
     if (menuRef.current?.contains(document.activeElement)) menu?.opener.focus({ preventScroll: true });
@@ -80,32 +71,6 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
     }
   }, [menu, open, shown]);
 
-  const openLaunch = (kind?: string) => {
-    if (!stillHere() || useWorkspaceStore.getState().state !== "running" || useSpaceHandoff.getState().offerId) return;
-    // This is a fresh launch from the row. A first prompt or handoff left in the hub
-    // belongs to the opening that put it there.
-    const seed = useLaunchSeed.getState();
-    seed.clear();
-    seed.setSpace(folder, kind);
-    useSessionsStore.getState().openStart();
-  };
-  const quick = async (kind: string, split: boolean) => {
-    close();
-    if (!stillHere() || pending.current || !canQuick) return;
-    pending.current = true;
-    setLaunching(true);
-    const tick = useSessionsStore.getState().startTick;
-    const launchId = useLaunchTarget.getState().id;
-    try {
-      const result = await quickLaunch({ space: folder }, kind, split);
-      if (result === "dialog" && tick === useSessionsStore.getState().startTick && launchId === useLaunchTarget.getState().id) openLaunch(kind);
-    } catch (e) {
-      if (stillHere()) toast(tr("rp.launch_failed", { err: e instanceof Error ? e.message : String(e) }));
-    } finally {
-      pending.current = false;
-      setLaunching(false);
-    }
-  };
   const copy = (value: string, copied: string) => {
     void copyText(value).then((ok) => {
       if (stillHere()) toast(ok ? copied : tr("common.copy_failed"), ok ? { kind: "success" } : { kind: "error" });
@@ -115,7 +80,6 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
     close();
     if (stillHere()) action();
   };
-  const unavailable = ctx.running && !space ? tr("pj.space_unavailable") : launching ? tr("launch.launching") : undefined;
   const launchLabel = tr("pj.space_launch", { name: label });
 
   return (
@@ -187,7 +151,7 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
           onKeyDown={(e) => { if (e.key === "Tab") close(); }}
         >
           {quickOpen ? (
-            <LaunchKindItems menu kinds={kinds} usedUp={usedUp} onPick={(kind, split) => void quick(kind, split)} />
+            <LaunchKindItems menu kinds={kinds} usedUp={usedUp} onPick={(kind, split) => { close(); void quick(kind, split); }} />
           ) : (
             <>
               <button type="button" className="ui-menu-item" role="menuitem" tabIndex={-1} disabled={!canChange}

@@ -37,6 +37,7 @@ import { foldScopeKey } from "../../lib/foldStore.ts";
 import { AUTORUN_GROUP, activeGroups, activeLaunchCopies, isUnattendedKind, runsMovedInto, visibleRuns } from "./active.ts";
 import type { ActiveGroup } from "./active.ts";
 import { ActiveRepoLaunch } from "./ActiveRepoLaunch.tsx";
+import { ActiveSpaceLaunch } from "./ActiveSpaceLaunch.tsx";
 import { useActiveHeadingMenu } from "./ActiveHeadingMenu.tsx";
 import { useActiveExpanded, useActiveFoldedGroups, useActiveOpenedGroups } from "./store.ts";
 import "../overview/overview.css";
@@ -185,6 +186,7 @@ export const ActiveSection = memo(function ActiveSection() {
                   </button>
                 </h3>
                 {g.kind === "repo" && <ActiveRepoLaunch label={g.hint} copies={launchCopies.get(g.key) ?? []} running={running} kinds={rail.launchKinds} hasAgents={hasAgents} usedUp={usedUp} quickLaunch={quickLaunch} />}
+                {g.kind === "space" && <ActiveSpaceLaunch key={owner} folder={g.hint} label={g.label} space={spaces.find((x) => x.folder === g.hint)} owner={owner} running={running} launchKinds={rail.launchKinds} access={rail.access} quickLaunch={quickLaunch} />}
               </div>
               {!isFolded(g) && (
               <div className="act-cards" role="list">
