@@ -24,13 +24,27 @@ import (
 )
 
 // usageRegistered remembers, for as long as this process lives, the conversations registered to
-// follow, by usageRegisteredKey: a state.json that could not be written must not lose where the
-// slot was. Guarded by usageFoldMu.
+// follow and the newest Seen of each, by usageRegisteredKey: a state.json that could not be
+// written must lose neither where the slot was nor what it had read. Guarded by usageFoldMu.
 var usageRegistered = map[string]usageConvMark{}
 
 func usageRegisteredKey(m session.Meta) string { return usageStatePath() + "\x00" + m.Name + "\x00" }
 
-// restoreRegisteredConvs puts back the registrations a failed save kept out of the state.
+// rememberSeen keeps c.Seen for a pass that follows a failed save. A conversation registered by
+// an earlier process is not in usageRegistered yet, so c is remembered whole.
+func rememberSeen(m session.Meta, id string, c usageConvMark) {
+	key := usageRegisteredKey(m) + id
+	r, ok := usageRegistered[key]
+	if !ok {
+		r = c
+	}
+	r.Seen = c.Seen
+	usageRegistered[key] = r
+}
+
+// restoreRegisteredConvs puts back what a failed save kept out of the state: a registration, or
+// only the newer Seen of one the state holds. Nothing else of a held entry is touched, because
+// the rest of the remembered one is as old as its registration.
 func restoreRegisteredConvs(m session.Meta, st *usageFoldState) (changed bool) {
 	prefix := usageRegisteredKey(m)
 	for key, c := range usageRegistered {
@@ -39,7 +53,12 @@ func restoreRegisteredConvs(m session.Meta, st *usageFoldState) (changed bool) {
 			continue
 		}
 		mark := st.Sessions[m.Name]
-		if _, known := mark.Convs[id]; known {
+		if held, known := mark.Convs[id]; known {
+			if seen := laterUsageTS(held.Seen, c.Seen); seen != held.Seen {
+				held.Seen = seen
+				mark.Convs[id] = held
+				changed = true
+			}
 			continue
 		}
 		if mark.Convs == nil {
@@ -105,11 +124,7 @@ func foldSessionReading(m session.Meta, st *usageFoldState, turns []transcript.T
 			changed = c.see(turns) || changed
 		}
 		st.Sessions[m.Name].Convs[current] = c
-		// The takeover bound is part of what must survive a failed save.
-		if r, ok := usageRegistered[usageRegisteredKey(m)+current]; ok {
-			r.Seen = c.Seen
-			usageRegistered[usageRegisteredKey(m)+current] = r
-		}
+		rememberSeen(m, current, c)
 		var ch bool
 		if n, ch, err = foldConvMark(m, st, current, turns, includeTrailing, true); err != nil {
 			return n, changed || ch, err
@@ -169,6 +184,7 @@ func foldLeftConversation(m session.Meta, st *usageFoldState, reader agents.Usag
 		quiet = true
 	} else {
 		changed = c.see(turns) || changed
+		rememberSeen(m, id, c)
 	}
 	convs[id] = c
 	n, ch, err := foldConvMark(m, st, id, turns, includeTrailing || quiet, false)

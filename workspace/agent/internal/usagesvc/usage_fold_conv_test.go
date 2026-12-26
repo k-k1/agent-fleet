@@ -547,6 +547,87 @@ func TestFoldKeepsTheTakeoverBoundOfAnUnsavedRegistration(t *testing.T) {
 	}
 }
 
+// The registration is saved and what the slot reads afterwards is not: another session taking the
+// conversation up then does not cut off what this slot had read.
+func TestFoldKeepsTheTakeoverBoundAFailedSaveLeftBehind(t *testing.T) {
+	for name, tc := range map[string]struct{ left, restarted bool }{
+		"read while on it":                   {},
+		"read once left":                     {left: true},
+		"read on it by a later process":      {restarted: true},
+		"read once left, by a later process": {left: true, restarted: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			s, m, counted := switching(t)
+			s.convs["B"] = agents.ConversationUsage{Turns: longB, OK: true}
+			if tc.left {
+				s.switchTo("B")
+				wantCounted(t, counted(), 113)
+			}
+			if tc.restarted {
+				clear(usageRegistered)
+			}
+			bound := readUsageFoldState().Sessions[m.Name].Convs["A"].Seen
+
+			// A further call of this slot's, seen while the state cannot be written.
+			s.convs["A"] = agents.ConversationUsage{Turns: append(append([]transcript.Turn{}, heldA...),
+				openCall("msg_d", 256, false, 12), openUser), Live: true, OK: true}
+			blocker := usageStatePath() + ".tmp"
+			if err := os.Mkdir(blocker, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := commitSessionUsageFold(m, false); err == nil {
+				t.Fatal("the failed save was not reported")
+			}
+			if err := os.Remove(blocker); err != nil {
+				t.Fatal(err)
+			}
+			if got := readUsageFoldState().Sessions[m.Name].Convs["A"].Seen; got != bound {
+				t.Fatalf("the saved bound moved to %q; the save did not fail", got)
+			}
+
+			s.switchTo("B")
+			session.WriteMeta(openMeta("ocother-slot"))
+			t.Cleanup(func() { session.RemoveMeta("ocother-slot") })
+			s.other = "A"
+			s.convs["A"] = agents.ConversationUsage{Turns: append(append([]transcript.Turn{}, endedA...),
+				openUser, openCall("msg_d", 256, false, 12),
+				openUser, openCall("msg_y", 128, false, 30), openUser), OK: true}
+			wantCounted(t, counted(), 381) // all but msg_y, which is the other session's
+			wantCounted(t, counted(), 381)
+		})
+	}
+}
+
+// The remembered bound only ever raises the saved one, and brings nothing else of the entry back.
+func TestRestoreRegisteredConvsRaisesOnlySeenOfAHeldEntry(t *testing.T) {
+	const older, newer = "2026-10-04T00:00:09Z", "2026-10-04T00:00:12Z"
+	for name, tc := range map[string]struct {
+		held, remembered, want string
+	}{
+		"newer":           {older, newer, newer},
+		"older":           {newer, older, newer},
+		"same":            {older, older, older},
+		"none saved":      {"", newer, newer},
+		"none remembered": {older, "", older},
+	} {
+		t.Run(name, func(t *testing.T) {
+			UseTempUsageDir(t)
+			m := openMeta("ocheld")
+			usageRegistered[usageRegisteredKey(m)+"A"] = usageConvMark{Mark: usageFoldMark{Groups: 1}, Seen: tc.remembered}
+			st := &usageFoldState{Sessions: map[string]usageFoldMark{m.Name: {Convs: map[string]usageConvMark{
+				"A": {Mark: usageFoldMark{Groups: 5}, Left: true, Quiet: true, Seen: tc.held}}}}}
+			if changed := restoreRegisteredConvs(m, st); changed != (tc.want != tc.held) {
+				t.Errorf("changed = %v", changed)
+			}
+			c := st.Sessions[m.Name].Convs["A"]
+			if c.Seen != tc.want || c.Mark.Groups != 5 || !c.Left || !c.Quiet {
+				t.Errorf("entry = %+v, want Seen %q and the rest as saved", c, tc.want)
+			}
+		})
+	}
+}
+
 // The first save fails and the slot moves on before the next one: the process still knows where
 // it was.
 func TestFoldFollowsAConversationWhoseRegistrationWasNotSaved(t *testing.T) {
