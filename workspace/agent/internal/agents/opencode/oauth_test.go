@@ -126,6 +126,7 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 	t.Cleanup(func() { oauthDaemon, oauthProbe = origDaemon, origProbe })
 	resetOAuthCache()
 	t.Cleanup(resetOAuthCache)
+	isolateOAuthHold(t) // the poll handler and the real oauthDaemon set it
 	return d
 }
 
