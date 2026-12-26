@@ -109,7 +109,7 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
       | Arrives | While paused |
       |---|---|
       | Message from another session | Refused, and the sender is told. One already held stays held, and expires as usual |
-      | An instruction, start or resume by the Assistant (0159), a member-made assistant or `/mcp`, also one the member approved | Refused, with the pause as the reason |
+      | An instruction, an answer to a question or plan, a start or a resume by the Assistant (0159), a member-made assistant or `/mcp`, also one the member approved | Refused, with the pause as the reason |
       | The member's own reply in a chat thread of the session | Taken like input in the Console when the member has resumed the session. It does not resume one |
       | Watch | Waits without starting the session, and expires as usual |
       | Booked resume after a usage limit, or a schedule that reuses the session | Not run, and its history says the project was paused. The Agent decides, because it holds the project: every request of such a run (halt, start, input, stopping after the run) names the session it was meant for and that session's project, and the Agent checks the pause as it carries the request out, also when the session is archived or deleted. Such a schedule gets no replacement session: while the target is missing it does not run, and its history says so until the member points it elsewhere. A stop after the run belongs to that run's turn and does not touch a later one. So a pause set a moment earlier still holds. The Control Plane keeps no copy, and a run may start a stopped workspace only to be refused |
@@ -167,4 +167,4 @@ turn is decided before the coordinator is offered.
   is a place without a repository, a project is one piece of work across repositories.
 - Every session that receives the block spends its tokens.
 - The Fleet Operator and the coordinator overlap until 0159 retires the operator.
-- These records get a note when the part that changes them is built: 0021 (a schedule that reuses a project's session gets no replacement), 0073 (which children join a project, and what a pause refuses), 0108 (memory of listed repositories, and the id) and 0113 (the new signed routes).
+- These records get a note when the part that changes them is built: 0021 (a schedule that reuses a project's session gets no replacement), 0073 (which children join a project, and what a pause refuses), 0097 (a stopped coordinator is not archived for its age), 0108 (memory of listed repositories, and the id) and 0113 (the new signed routes).

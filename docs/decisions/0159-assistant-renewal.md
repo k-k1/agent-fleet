@@ -35,7 +35,7 @@ Two properties of today's assistants stand in the way:
    | Fact | Held by | Action |
    |---|---|---|
    | A session waits for an answer, a plan approval, a permission or a sign-in, or its last turn failed | Agent | Open the session |
-   | A stopped or idle session whose working copy has uncommitted work, or commits not seen on a remote. Sessions of a paused project (0158) are one candidate that says so | Agent | Open the session |
+   | A stopped or idle session whose working copy has uncommitted work, or commits not seen on a remote. Sessions of a paused project (0158) are one candidate that says so | Agent | Open the session, or the paused project |
    | A pull request of the member's sessions has failed checks, a conflict or requested changes, or its checks and reviews are done | Agent | Open it. The launch dialog is offered beside it |
    | An MCP server registered in Agent Fleet whose OAuth sign-in ended or lacks a permission; an agent or cloud sign-in recorded as ended | Agent | Reconnect |
    | A work item of the member's saved queries | Control Plane (cache) | Start a session |
@@ -80,7 +80,7 @@ Two properties of today's assistants stand in the way:
    - **Starting a turn is not approving what it does.** The Assistant may read a session's output or a pull request that contains instructions. So every call that changes something (instructing, starting, stopping or deleting a session, answering a question or a plan,
      changing schedules, memos or Agent Fleet memory, a writing MCP tool) shows the member its target and real arguments and waits for approval. Several calls proposed together can be approved together, each shown in full. An approval covers exactly the calls shown; there is no
      "allow from now on". The Agent enforces this where the call is made; the CLI's own permission mode does not replace it. Only agent kinds and MCP servers for which that has been verified are offered.
-   - **Creating a schedule or changing what it runs is approved in the Console only.** 0021 holds such a change until the member approves it there; the press on the card is that approval, for the version shown. A linked chat gets a link to the card.
+   - **Creating a schedule, or changing what it runs, when, where it delivers, its policies or its gate, is approved in the Console only.** 0021 holds each of these until the member approves it there; the press on the card is that approval, for the version shown. A linked chat gets a link to the card.
    - Approving, saving a source, turning on the daily run and the switch of decision 12 are signed routes in the Console. An approval in a linked chat counts only from the linked account.
    - **A scheduled turn changes nothing by itself, and reads only inside Agent Fleet.** It starts a new conversation each time, so no permission carries over from an earlier one. It has Agent Fleet's own reading tools and nothing else: no changing tool, no web access and none of the member's or the tenant's MCP servers, because even a reading tool sends its arguments out.
      What those servers know reaches it only as the last result of the saved sources of decision 7, with its time, reduced and scanned as in decision 4. It never collects again, and a source that is missing, stopped or turned off is named as such. The Agent checks this at each call, not only in the list of tools. The turn ends with what it proposes, and the member can go on in that conversation.
