@@ -20,9 +20,10 @@ vi.mock("../viewer/MarkdownView.tsx", () => ({
 }));
 
 const api = vi.fn();
+const apiJSON = vi.fn();
 vi.mock("../../core/api/client.ts", () => ({
   api: (path: string) => api(path),
-  apiJSON: vi.fn(async () => ({})),
+  apiJSON: (...args: unknown[]) => apiJSON(...args),
   errText: (e: unknown) => String((e as { message?: string })?.message ?? e),
   // Marks (docs/log/69) look up the reader's login id through the tenant store, which needs
   // this to initialise.
@@ -31,6 +32,8 @@ vi.mock("../../core/api/client.ts", () => ({
 
 import { SharedSessionView } from "./SharedSessionView.tsx";
 import { useHandoffStore, type HandoffOffer } from "./handoffStore.ts";
+import { useSharedSessionsStore, type SharedSession } from "./store.ts";
+import { clearMarks } from "../mirror/scrollMark.ts";
 import { ToastProvider } from "../../ui/ToastProvider.tsx";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { MIRROR_POLL_REST } from "../mirror/pollCadence.ts";
@@ -55,6 +58,8 @@ const PROPOSALS = {
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   api.mockReset();
+  apiJSON.mockReset();
+  apiJSON.mockImplementation(async () => ({}));
   api.mockImplementation(async (path: string) => {
     if (path.includes("/handoff-proposals")) return PROPOSALS;
     if (path.includes("/messages")) return MESSAGES;
@@ -247,6 +252,178 @@ describe("SharedSessionView older page across a session swap (#6935)", () => {
   });
 });
 
+// The pane switches shared sessions in place, so whatever the view holds for the session left
+// must not be stored under, shown on or sent to the one switched to.
+describe("SharedSessionView state across a session swap (#6978)", () => {
+  const view = (id: string) => (
+    <ConfirmProvider>
+      <SharedSessionView sharedSessionId={id} />
+    </ConfirmProvider>
+  );
+
+  async function show(id: string) {
+    await act(async () => root!.render(view(id)));
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  function mount() {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  }
+
+  // Closing the pane, as opposed to swapping it: the next show() is a fresh mount.
+  function close() {
+    act(() => root!.unmount());
+    host!.remove();
+    mount();
+  }
+
+  const writable = (id: string): SharedSession => ({
+    id,
+    ownerUserKey: "a-example-com",
+    name: id,
+    kind: "claude",
+    state: "running",
+    permission: "rw",
+    workspaceState: "running",
+  });
+
+  afterEach(() => useSharedSessionsStore.setState({ sessions: [] }));
+
+  // Every session has one turn of its own; ids listed in silent never answer.
+  function sessions(ids: string[], silent: string[] = []) {
+    useSharedSessionsStore.setState({ sessions: ids.map(writable) });
+    api.mockImplementation(async (path: string) => {
+      if (path.includes("/handoff-proposals")) return { proposals: [] };
+      const id = ids.find((x) => path.includes(`${x}/messages`));
+      if (id && silent.includes(id)) return new Promise(() => {});
+      if (id) return { cursor: 10, firstLine: 0, hasMore: false, messages: [{ role: "assistant", idx: 1, text: `Turn of ${id}` }] };
+      return { sessions: ids.map(writable) };
+    });
+  }
+
+  const textarea = () => host!.querySelector<HTMLTextAreaElement>(".shared-propose textarea")!;
+  const proposeButton = () => host!.querySelector<HTMLButtonElement>(".shared-propose button")!;
+  async function type(text: string) {
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      set.call(textarea(), text);
+      textarea().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("does not cache the previous session's turns under the new one", async () => {
+    sessions(["cache-a", "cache-b"], ["cache-b"]);
+    mount();
+    await show("cache-a");
+    expect(host!.textContent).toContain("Turn of cache-a");
+    await show("cache-b");
+    expect(host!.textContent).not.toContain("Turn of cache-a");
+    close();
+    await show("cache-b");
+    expect(host!.textContent).not.toContain("Turn of cache-a");
+  });
+
+  it("does not carry a typed proposal to the new session", async () => {
+    sessions(["draft-a", "draft-b"]);
+    mount();
+    await show("draft-a");
+    await type("Meant for A");
+    await show("draft-b");
+    expect(textarea().value).toBe("");
+    await act(async () => proposeButton().click());
+    expect(apiJSON).not.toHaveBeenCalled();
+  });
+
+  it("keeps a send still in flight from touching the new session", async () => {
+    sessions(["send-a", "send-b"]);
+    let answer!: (v: unknown) => void;
+    apiJSON.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    mount();
+    await show("send-a");
+    await type("Meant for A");
+    await act(async () => proposeButton().click());
+    await show("send-b");
+    await type("Meant for B");
+    expect(proposeButton().disabled).toBe(false);
+    await act(async () => answer({}));
+    expect(textarea().value).toBe("Meant for B");
+    expect(host!.querySelector(".shared-view-notice")).toBeNull();
+  });
+
+  describe("reading position", () => {
+    const TURN = 100;
+    const VIEWPORT = 150;
+    const tops = new WeakMap<Element, number>();
+    const turnsIn = (el: Element) => Array.from(el.querySelectorAll("[data-turn-idx]"));
+
+    // jsdom has no layout: give the transcript body a viewport of VIEWPORT px over turns of TURN px.
+    beforeEach(() => {
+      clearMarks();
+      const proto = HTMLElement.prototype;
+      vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        const body = this.closest(".shared-view-body");
+        const i = body ? turnsIn(body).indexOf(this) : -1;
+        const top = i < 0 ? 0 : i * TURN - (tops.get(body!) ?? 0);
+        return { top, bottom: top + (i < 0 ? VIEWPORT : TURN) } as DOMRect;
+      });
+      Object.defineProperty(proto, "scrollHeight", { configurable: true, get(this: Element) { return turnsIn(this).length * TURN; } });
+      Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => VIEWPORT });
+      Object.defineProperty(proto, "scrollTop", {
+        configurable: true,
+        get(this: Element) { return tops.get(this) ?? 0; },
+        set(this: Element, v: number) { tops.set(this, Math.max(0, Math.min(v, this.scrollHeight - VIEWPORT))); },
+      });
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      for (const key of ["scrollHeight", "clientHeight", "scrollTop"]) delete (HTMLElement.prototype as unknown as Record<string, unknown>)[key];
+    });
+
+    function longSessions() {
+      api.mockImplementation(async (path: string) => {
+        if (path.includes("/handoff-proposals")) return { proposals: [] };
+        // Turns alternate between roles so that each one stays a block of its own.
+        const messages = Array.from({ length: 6 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", idx: i + 1, text: `line ${i}` }));
+        if (path.includes("/messages")) return { cursor: 10, firstLine: 0, hasMore: false, messages };
+        return { sessions: [] };
+      });
+    }
+
+    const body = () => host!.querySelector<HTMLDivElement>(".shared-view-body")!;
+    async function readAt(top: number) {
+      await act(async () => {
+        body().scrollTop = top;
+        body().dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+    }
+
+    it("comes back to where it was left after a swap away and back", async () => {
+      longSessions();
+      mount();
+      await show("pos-a");
+      expect(body().scrollTop).toBe(450); // the tail
+      await readAt(120);
+      await show("pos-b");
+      await show("pos-a");
+      expect(body().scrollTop).toBe(120);
+    });
+
+    it("comes back to where it was left after the pane was closed", async () => {
+      longSessions();
+      mount();
+      await show("shut-a");
+      await readAt(120);
+      close();
+      await show("shut-a");
+      expect(body().scrollTop).toBe(120);
+    });
+  });
+});
+
 describe("SharedSessionView handoff poll guards (#4786)", () => {
   it("drops a proposal read for the previous session after a pane swaps sessions in place", async () => {
     let resolveOld!: (v: unknown) => void;
@@ -283,7 +460,7 @@ describe("SharedSessionView handoff poll guards (#4786)", () => {
 });
 
 describe("SharedSessionView handoff poll beat", () => {
-  it("keeps the original period after a swap and the tick reads the new session", async () => {
+  it("restarts the period on a swap and the tick reads the new session", async () => {
     vi.useFakeTimers();
     try {
       host = document.createElement("div");
@@ -312,7 +489,9 @@ describe("SharedSessionView handoff poll beat", () => {
       await act(async () => void vi.advanceTimersByTime(2500));
       await act(async () => root!.render(view("catalog-new")));
       expect(reads("catalog-new")).toBe(1);
-      await act(async () => void vi.advanceTimersByTime(2500)); // the original 5 s period ends
+      await act(async () => void vi.advanceTimersByTime(2500)); // the period of the session left ends
+      expect(reads("catalog-new")).toBe(1);
+      await act(async () => void vi.advanceTimersByTime(2500));
       expect(reads("catalog-new")).toBe(2);
       expect(reads("catalog-old")).toBe(1);
       expect(host.textContent).toContain("NEWER-CARD");
