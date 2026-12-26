@@ -519,13 +519,8 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 	dirOf := make(map[string]string, len(sessions))
 	for _, s := range sessions {
 		dirOf[s.Name] = s.Dir
-		// Before any row is judged: one poll can hold two reads of a PR that show different states.
-		if s.PR != nil {
-			if provider, key, ok := prLinkKey(s.PR); ok {
-				notePRRead(prSubject(provider, key, s.PR), s.PR)
-			}
-		}
 	}
+	noteRowPRReads(sessions)
 	var notices []prNoticeHold
 	// While the watch state cannot be read the engine takes no notice input
 	// (watch.Engine.TakesBuiltins), and a merge or close recorded on the link now would be history
@@ -619,6 +614,41 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		return
 	}
 	syncPRNotices(notices, now)
+}
+
+// noteRowPRReads takes the rows' PR reads into their close records before any row is judged: one
+// poll can hold two reads of a PR that show different states or close times, and they are taken in
+// the order they were sent, whatever the order of the rows.
+func noteRowPRReads(sessions []session.Session) {
+	type read struct {
+		subject       watch.SubjectID
+		provider, key string
+		pr            *branchpr.PR
+	}
+	var reads []read
+	for _, s := range sessions {
+		if s.PR == nil {
+			continue
+		}
+		if provider, key, ok := prLinkKey(s.PR); ok {
+			reads = append(reads, read{prSubject(provider, key, s.PR), provider, key, s.PR})
+		}
+	}
+	sort.SliceStable(reads, func(i, j int) bool { return reads[i].pr.ObservedAt.Before(reads[j].pr.ObservedAt) })
+	// Every recorded time first: a read noted before would give the record its own.
+	for _, r := range reads {
+		recallPRCloseTime(r.subject, r.pr, func() (links []session.WorkItemLink) {
+			for _, s := range sessions {
+				if l, ok := heldLink(s.Links, r.provider, r.key); ok {
+					links = append(links, l)
+				}
+			}
+			return links
+		})
+	}
+	for _, r := range reads {
+		notePRRead(r.subject, r.pr)
+	}
 }
 
 // tellClosesNow tells, while the watch engine takes no notice input, each merge or close

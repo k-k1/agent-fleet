@@ -74,6 +74,14 @@ func ClosedAgain(source, pinned, closedAt string) bool {
 	return err == nil && now.After(was)
 }
 
+// closedAfterHeld reports whether pr names a close by a version that is no time and says it follows
+// one timed no earlier than held, the time the cursor has: a later close than the cursor's, although
+// no time of its own shows that yet and only another reader saw the reopen.
+func closedAfterHeld(source, held string, pr *branchpr.PR) bool {
+	return RealCloseTime(source) && pr.ClosedAt != "" && closeTime(pr.ClosedAt) == "" &&
+		held != "" && pr.ClosedAfter != "" && !ClosedAgain(source, pr.ClosedAfter, held)
+}
+
 // closeTime is s where it is a close time, "" for any other version a caller names a close by.
 func closeTime(s string) string {
 	if _, err := time.Parse(time.RFC3339, s); err != nil {
@@ -145,7 +153,8 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 		// A cursor that never saw a time compares with the earlier close the caller knows of:
 		// other readers can have seen this close's time, or the reopen, without the cursor.
 		switch {
-		case cur.Closed != pr.State || ClosedAgain(sourceOf(subject), cmp.Or(own, pr.ClosedAfter), seen):
+		case cur.Closed != pr.State || ClosedAgain(sourceOf(subject), cmp.Or(own, pr.ClosedAfter), seen) ||
+			closedAfterHeld(sourceOf(subject), own, pr):
 			cur.Closed, cur.ClosedAt, cur.ClosedSeen = pr.State, pr.ClosedAt, seen
 		case own == "":
 			// Only a shared record's time: a bare read's could be the previous close's.

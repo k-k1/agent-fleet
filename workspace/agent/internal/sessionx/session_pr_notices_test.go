@@ -1454,7 +1454,7 @@ func TestSettlePRCloseByReadOrderAndRecord(t *testing.T) {
 				t.Fatalf("settled %q, %v, want %q, error %v", got, err, c.want, c.err)
 			}
 			// The engine is not fed a late read another teller overtook, and is fed the rest whatever the record.
-			if pr, nerr := namedPRClose(subject, prOf(c.last)); (pr == nil) != errors.Is(err, errPRReadLate) {
+			if pr, nerr := namedPRClose(subject, prOf(c.last), nil); (pr == nil) != errors.Is(err, errPRReadLate) {
 				t.Fatalf("named %+v, %v, want nothing for a late read alone (%v)", pr, nerr, err)
 			}
 		})
