@@ -32,6 +32,7 @@ func TestEveryTestBinaryIsGuarded(t *testing.T) {
 	}
 	modPath := strings.TrimSpace(string(mod))
 	guard := modPath + "/internal/testguard"
+	testOnly := map[string]bool{guard: true, modPath + "/internal/testshard": true}
 
 	// Not in any main package's dependency graph, and imported by no non-test file.
 	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".", "./internal/msp/gen").Output()
@@ -43,8 +44,8 @@ func TestEveryTestBinaryIsGuarded(t *testing.T) {
 		t.Fatalf("go list -deps returned %d packages: the check is not measuring anything", len(deps))
 	}
 	for _, d := range deps {
-		if d == guard {
-			t.Errorf("%s is in a product binary's dependency graph: it must be imported from _test.go files only", guard)
+		if testOnly[d] {
+			t.Errorf("%s is in a product binary's dependency graph: it must be imported from _test.go files only", d)
 		}
 	}
 
@@ -61,8 +62,8 @@ func TestEveryTestBinaryIsGuarded(t *testing.T) {
 		}
 		pkg, dir, imports, tests := f[0], f[1], strings.Fields(f[2]), strings.Fields(f[3])
 		for _, im := range imports {
-			if im == guard {
-				t.Errorf("%s imports %s from non-test code", pkg, guard)
+			if testOnly[im] {
+				t.Errorf("%s imports %s from non-test code", pkg, im)
 			}
 		}
 		if len(tests) == 0 {

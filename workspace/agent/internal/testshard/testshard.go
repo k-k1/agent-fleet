@@ -1,17 +1,23 @@
-package memoryx
-
-// The package's tests run in several child processes of this test binary at once.
+// Package testshard runs a package's tests in several child processes of its test binary at once.
 //
-// They cannot use t.Parallel: they t.Setenv HOME / CLAUDE_CONFIG_DIR and swap package globals,
-// and they spend their time in real git processes, so serially the package takes minutes. A
-// process boundary isolates both, so the parent lists the tests, hands chunks of them to at most
-// shardCount children and replays each child's output in one piece, which keeps `go test -json`
-// seeing one test at a time. The parent runs inside testguard.Run; the children inherit its
-// guarded environment as helpers.
+// It is for a package whose tests cannot use t.Parallel, because they t.Setenv HOME or
+// CLAUDE_CONFIG_DIR and swap package globals, and which spends its time waiting, on real git
+// processes for example, so that serially it takes minutes. A process boundary isolates both, so
+// the parent lists the tests, hands chunks of them to at most shardCount children and replays
+// each child's output in one piece, which keeps `go test -json` seeing one test at a time. The
+// parent runs inside testguard.Run; the children inherit its guarded environment as helpers.
+//
+// A package uses it from its TestMain, and like testguard it is imported from _test.go files only:
+//
+//	r := testshard.Runner(m)
+//	code := testguard.Run(r, setup)
+//	testshard.Done()
+//	os.Exit(code)
 //
 // A child counts as passed only when it exits 0 and its last line is the done line it prints
 // after m.Run returned: an exit status alone cannot tell a finished run from a test that called
 // os.Exit(0) halfway.
+package testshard
 
 import (
 	"bytes"
@@ -35,12 +41,12 @@ import (
 
 // shardChildEnv marks a child. The parent sets it to "<parent pid>:<nonce>"; the child rewrites
 // it to shardNested at once, so its own helper processes neither shard nor print a done line.
-const shardChildEnv = "AF_MEMORYX_SHARD_CHILD"
+const shardChildEnv = "AF_TEST_SHARD_CHILD"
 
 const shardNested = "nested"
 
 // shardsEnv overrides the child count; 1 is the plain serial run.
-const shardsEnv = "AF_MEMORYX_SHARDS"
+const shardsEnv = "AF_TEST_SHARDS"
 
 // shardKillGraceMax bounds how long past the run's deadline the parent waits before it kills a
 // child: the child gets the remaining time as its own -test.timeout, and its panic names the
@@ -59,6 +65,18 @@ func (shardRunner) Run() int { return runSharded(os.Stdout) }
 // shardDone is the done line of a direct child; empty in any other process.
 var shardDone string
 
+// Runner returns what the binary's TestMain passes to testguard.Run: the sharded run, or m itself
+// in a child and for a run that has to stay in one process (shardableWith). It parses the flags
+// and comes first in TestMain.
+func Runner(m *testing.M) interface{ Run() int } {
+	flag.Parse()
+	shardChildStart()
+	if shardable() {
+		return shardRunner{}
+	}
+	return m
+}
+
 // shardChildStart runs first in TestMain. In a direct child it records the done line and exits
 // when the parent is already gone: the parent-death signal is only armed once the child runs,
 // so a parent killed before that would otherwise leave the child running.
@@ -70,14 +88,15 @@ func shardChildStart() {
 	}
 	os.Setenv(shardChildEnv, shardNested)
 	if strconv.Itoa(os.Getppid()) != ppid {
-		fmt.Fprintln(os.Stderr, "memoryx shard: the parent process is gone")
+		fmt.Fprintln(os.Stderr, "test shard: the parent process is gone")
 		os.Exit(1)
 	}
-	shardDone = "memoryx-shard-done " + nonce
+	shardDone = "test-shard-done " + nonce
 }
 
-// shardChildEnd runs after the tests returned; only then may a child report that it finished.
-func shardChildEnd() {
+// Done comes after testguard.Run in TestMain: only once its tests returned may a child report that
+// it finished.
+func Done() {
 	if shardDone != "" {
 		fmt.Fprintf(os.Stdout, "\n%s\n", shardDone)
 	}
@@ -256,7 +275,7 @@ func shardRunChild(ctx context.Context, nonce string, args ...string) ([]byte, e
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	err := cmd.Run()
-	b, done := shardFinished(buf.Bytes(), "memoryx-shard-done "+nonce)
+	b, done := shardFinished(buf.Bytes(), "test-shard-done "+nonce)
 	if err == nil && !done {
 		err = fmt.Errorf("exited 0 before its tests returned")
 	}
@@ -297,11 +316,11 @@ func runSharded(w io.Writer) int {
 	}
 	out, err := shardRunChild(ctx, nonce, "-test.list", pattern)
 	if err != nil {
-		return fail("memoryx shard: listing the tests failed: %v\n%s", err, out)
+		return fail("test shard: listing the tests failed: %v\n%s", err, out)
 	}
 	names, err := shardSelect(out, shardFlag("test.skip"))
 	if err != nil {
-		return fail("memoryx shard: %v", err)
+		return fail("test shard: %v", err)
 	}
 
 	n := shardCount()
@@ -350,7 +369,7 @@ func runSharded(w io.Writer) int {
 				if runErr != nil {
 					// Also for a child that panicked, was killed or exited early without a
 					// --- FAIL line: this line is then the only trace of which tests it ran.
-					fmt.Fprintf(w, "memoryx shard: child running -test.run %s: %v\n", run, runErr)
+					fmt.Fprintf(w, "test shard: child running -test.run %s: %v\n", run, runErr)
 					failed = true
 				}
 				shardRuns(b, runs)
@@ -368,7 +387,7 @@ func runSharded(w io.Writer) int {
 	if verbose {
 		want := shardWantRuns(shardFlag("test.count"), shardFlag("test.cpu"))
 		if bad := shardMissing(names, runs, want); len(bad) > 0 {
-			return fail("memoryx shard: the run does not match the listed tests:\n\t%s", strings.Join(bad, "\n\t"))
+			return fail("test shard: the run does not match the listed tests:\n\t%s", strings.Join(bad, "\n\t"))
 		}
 	}
 	if len(names) == 0 {

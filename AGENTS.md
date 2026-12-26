@@ -136,7 +136,7 @@ container is busy.
 
 `workspace/agent/internal/memoryx` spends its time in real git processes. Its tests use `t.Setenv`
 and cannot run in parallel, so its `TestMain` runs them in up to `min(4, GOMAXPROCS)` child
-processes (`AF_MEMORYX_SHARDS=1` for the plain serial run): about 30 s on an idle host, 1–2
+processes (`AF_TEST_SHARDS=1` for the plain serial run): about 30 s on an idle host, 1–2
 minutes under load, against 1.5–3.5 minutes serially. A busy host can still stretch that
 past `go test`'s default 10-minute timeout, so keep `-timeout 20m` for the module.
 

@@ -1,4 +1,4 @@
-package memoryx
+package testshard
 
 import (
 	"bytes"
@@ -14,15 +14,24 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
 )
+
+func TestMain(m *testing.M) {
+	r := Runner(m)
+	code := testguard.Run(r, nil)
+	Done()
+	os.Exit(code)
+}
 
 // shardProbeEnv makes the TestShardProbe* tests misbehave; unset, they pass at once. Only the
 // sharded runs started by the tests below set it.
-const shardProbeEnv = "AF_MEMORYX_SHARD_PROBE"
+const shardProbeEnv = "AF_TEST_SHARD_PROBE"
 
 // shardProbePidsEnv names a file the pipehold probe appends its leftover process's pid to, so the
 // test that started it can kill it.
-const shardProbePidsEnv = "AF_MEMORYX_SHARD_PROBE_PIDS"
+const shardProbePidsEnv = "AF_TEST_SHARD_PROBE_PIDS"
 
 // shardProbeHold is how long a stuck probe would hold the run up (a hanging test, a leftover
 // process keeping the pipe open). The runner must end the run in well under it: a fixed
@@ -147,7 +156,7 @@ func TestShardedRunPassesAndRunsEveryTestOnce(t *testing.T) {
 	if n := shardStatusLines(out); n != 1 {
 		t.Errorf("%d status lines, want each child's dropped and one for the run:\n%s", n, out)
 	}
-	if strings.Contains(out, "memoryx-shard-done") {
+	if strings.Contains(out, "test-shard-done") {
 		t.Errorf("a child's done line reached the output:\n%s", out)
 	}
 }
@@ -376,7 +385,7 @@ func TestShardWantRuns(t *testing.T) {
 }
 
 func TestShardFinished(t *testing.T) {
-	const done = "memoryx-shard-done 00"
+	const done = "test-shard-done 00"
 	for _, c := range []struct {
 		in, out string
 		ok      bool
@@ -385,7 +394,7 @@ func TestShardFinished(t *testing.T) {
 		{"partial\n" + done + "\n", "partial", true},
 		{"PASS\n", "PASS\n", false},
 		{"\n" + done + "\nlater\n", "\n" + done + "\nlater\n", false},
-		{"\nmemoryx-shard-done 01\n", "\nmemoryx-shard-done 01\n", false},
+		{"\ntest-shard-done 01\n", "\ntest-shard-done 01\n", false},
 	} {
 		got, ok := shardFinished([]byte(c.in), done)
 		if string(got) != c.out || ok != c.ok {

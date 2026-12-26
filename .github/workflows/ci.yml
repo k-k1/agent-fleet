@@ -410,8 +410,8 @@ jobs:
           # An `if`, because `bash -e` ignores the status of a `!` command.
           if grep -q -- '--- SKIP' "$RUNNER_TEMP/ssh-real.log"; then cat "$RUNNER_TEMP/ssh-real.log"; exit 1; fi
           grep -q -- '--- PASS: TestRealSSHDExecAndEnvironment' "$RUNNER_TEMP/ssh-real.log"
-      - name: memoryx shard runner smoke
-        run: make memoryx-smoke
+      - name: test shard runner smoke
+        run: make shard-smoke
       - name: go vet (build tags)
         run: make vet-tags MODULES=workspace/agent
 
