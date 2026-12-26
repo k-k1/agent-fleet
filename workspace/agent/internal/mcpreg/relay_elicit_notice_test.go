@@ -25,7 +25,7 @@ func captureNotices(t *testing.T) func() []PendingElicitation {
 		got = append(got, p)
 		mu.Unlock()
 	}
-	t.Cleanup(func() { noticeHeld = old })
+	cleanupAfterRelays(t, func() { noticeHeld = old })
 	return func() []PendingElicitation {
 		mu.Lock()
 		defer mu.Unlock()
@@ -80,7 +80,7 @@ func TestElicitRelayDoesNotNotifyARefusedCall(t *testing.T) {
 	flagElicitation(t, ElicitationRelay)
 	old := elicitMaxHeldOne
 	elicitMaxHeldOne = 1
-	t.Cleanup(func() { elicitMaxHeldOne = old })
+	cleanupAfterRelays(t, func() { elicitMaxHeldOne = old })
 	waitCall(t, e.startCall(elicitCallBody, sseHeaders))
 	if got := notices(); len(got) != 0 {
 		t.Fatalf("a refused call was announced: %+v", got)

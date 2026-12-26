@@ -49,6 +49,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -267,8 +268,15 @@ func viaRelay(d ServerDef) bool {
 	return d.Auth == AuthOAuth || d.CatalogRef != nil
 }
 
+// relayServing counts the requests being served by the handlers of every relay of the process. A
+// stop closes the connections and does not wait for their handlers, so a test waits for zero
+// before it puts back a package variable a handler reads.
+var relayServing atomic.Int64
+
 func relayHandler(key string, meter *meterStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		relayServing.Add(1)
+		defer relayServing.Add(-1)
 		serveRelay(w, r, key, meter)
 	})
 }

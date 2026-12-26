@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,7 +38,7 @@ func fakeCaller(t *testing.T, pid int, env string) *[2]*net.TCPAddr {
 		return CallerProc{PID: pid, Start: 7}, true
 	}
 	procRoot = root
-	t.Cleanup(func() { CallerPID, procRoot = oldPID, oldRoot })
+	cleanupAfterRelays(t, func() { CallerPID, procRoot = oldPID, oldRoot })
 	return &seen
 }
 
@@ -103,7 +104,7 @@ func TestElicitRelayLeavesACallUnattributedWithoutALookup(t *testing.T) {
 	flagElicitation(t, ElicitationRelay)
 	old := CallerPID
 	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) { return CallerProc{}, false }
-	t.Cleanup(func() { CallerPID = old })
+	cleanupAfterRelays(t, func() { CallerPID = old })
 	ch := e.startCall(elicitCallBody, sseHeaders)
 	p := waitPending(t, 1)[0]
 	if p.Session != "" {
@@ -135,7 +136,7 @@ func TestElicitRelayAttributesOpenCodeMetadata(t *testing.T) {
 			flagElicitation(t, ElicitationRelay)
 			fakeCaller(t, 77, tc.env)
 			old := SharedOpenCodeCaller
-			t.Cleanup(func() { SharedOpenCodeCaller = old })
+			cleanupAfterRelays(t, func() { SharedOpenCodeCaller = old })
 			var ids []string
 			SharedOpenCodeCaller = func(_ context.Context, pid int, id string) string {
 				if pid != 77 {
@@ -397,7 +398,7 @@ func TestElicitRelayRefusesAFullListBeforeLookingUpTheCaller(t *testing.T) {
 	var lookups atomic.Int32
 	old := CallerPID
 	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) { lookups.Add(1); return CallerProc{}, false }
-	t.Cleanup(func() { CallerPID = old })
+	cleanupAfterRelays(t, func() { CallerPID = old })
 	up := newUpstream(t, jsonAnswer(askThenComplete))
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
@@ -423,7 +424,8 @@ func blockedLookup(t *testing.T) (started <-chan struct{}, release func()) {
 		return CallerProc{}, false
 	}
 	release = func() { relOnce.Do(func() { close(rel) }) }
-	t.Cleanup(func() { release(); CallerPID = old })
+	// release comes first: a stop waits for the lookups, so a blocked one would never let it return.
+	t.Cleanup(func() { release(); settleRelays(t); CallerPID = old })
 	return st, release
 }
 
@@ -440,7 +442,7 @@ func noticesSeen(t *testing.T) chan PendingElicitation {
 	ch := make(chan PendingElicitation, 8)
 	old := noticeHeld
 	noticeHeld = func(p PendingElicitation) { ch <- p }
-	t.Cleanup(func() { noticeHeld = old })
+	cleanupAfterRelays(t, func() { noticeHeld = old })
 	return ch
 }
 
@@ -448,11 +450,12 @@ func noticesSeen(t *testing.T) chan PendingElicitation {
 // it cannot be answered, and nothing has been announced. It appears once its session is settled.
 func TestElicitRelayShowsAHeldCallOnlyAfterTheLookup(t *testing.T) {
 	resetElicitations(t)
-	started, release := blockedLookup(t)
-	notices := noticesSeen(t)
 	up := newUpstream(t, jsonAnswer(askThenComplete))
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
+	notices := noticesSeen(t)
+	// Last, so that a failure releases the lookup before any cleanup stops the relay and waits.
+	started, release := blockedLookup(t)
 	ch := e.startCall(elicitCallBody, sseHeaders)
 	select {
 	case <-started:
@@ -570,7 +573,7 @@ func TestElicitRelayFreesTheSlotWhenTheCLILeavesDuringTheLookup(t *testing.T) {
 func TestCallerSessionDropsAnAnswerAboutAReusedPID(t *testing.T) {
 	fakeCaller(t, 99, "AF_SESSION_NAME=fix-mail\x00")
 	oldHolds, oldRun, oldOC := SessionHoldsPID, CallerRunning, SharedOpenCodeCaller
-	t.Cleanup(func() { SessionHoldsPID, CallerRunning, SharedOpenCodeCaller = oldHolds, oldRun, oldOC })
+	cleanupAfterRelays(t, func() { SessionHoldsPID, CallerRunning, SharedOpenCodeCaller = oldHolds, oldRun, oldOC })
 	SessionHoldsPID = func(string, CallerProc) bool { return true }
 	SharedOpenCodeCaller = func(context.Context, int, string) string { return "oc-slot" }
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
@@ -663,7 +666,7 @@ func TestCallerSessionVerifiesTheClaimedName(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:40000"
 	req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}))
 	old := SessionHoldsPID
-	t.Cleanup(func() { SessionHoldsPID = old })
+	cleanupAfterRelays(t, func() { SessionHoldsPID = old })
 	for _, tc := range []struct {
 		name  string
 		holds func(string, CallerProc) bool
@@ -689,7 +692,7 @@ func TestElicitRelayListsWhetherTheSessionWasVerified(t *testing.T) {
 	fakeCaller(t, 4242, "AF_SESSION_NAME=fix-mail\x00")
 	old := SessionHoldsPID
 	SessionHoldsPID = func(string, CallerProc) bool { return false }
-	t.Cleanup(func() { SessionHoldsPID = old })
+	cleanupAfterRelays(t, func() { SessionHoldsPID = old })
 	ch := e.startCall(elicitCallBody, sseHeaders)
 	p := waitPending(t, 1)[0]
 	if p.Session != "fix-mail" || p.SessionVerified {
@@ -700,4 +703,67 @@ func TestElicitRelayListsWhetherTheSessionWasVerified(t *testing.T) {
 		t.Fatalf("answered %+v %v", got, err)
 	}
 	waitCall(t, ch)
+}
+
+// A hook put back with cleanupAfterRelays is not read any more: neither by a handler looking up
+// the caller of a held call, nor by the lookup the detail log runs beside a logged one. Without
+// that wait a lookup can call the nil CallerPID the restore put back.
+func TestCleanupAfterRelaysWaitsForTheCallerLookups(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		t.Run(map[bool]string{true: "held call", false: "logged call"}[held], func(t *testing.T) {
+			resetElicitations(t)
+			var looked, early atomic.Bool
+			left := make(chan struct{})
+			t.Run("body", func(t *testing.T) {
+				// A held call is looked up by its handler, which a stop does not wait for.
+				answers, body := toolAnswers, toolCallBody(1, "ok")
+				if held {
+					answers, body = jsonAnswer(askThenComplete), elicitCallBody
+				}
+				e := newRelayEnv(t, newUpstream(t, answers))
+				if held {
+					flagElicitation(t, ElicitationRelay)
+				}
+				started := make(chan struct{})
+				old := CallerPID
+				CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) {
+					close(started)
+					time.Sleep(200 * time.Millisecond) // still running when the body has ended
+					looked.Store(true)
+					return CallerProc{}, false
+				}
+				// Looked at as the hook goes back: the env's own cleanup, which runs later, would
+				// wait too and hide a restore that did not.
+				cleanupAfterRelays(t, func() {
+					early.Store(!looked.Load())
+					CallerPID = old
+				})
+				req, err := http.NewRequest(http.MethodPost, e.base+relayPath(), strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set(RelayKeyHeader, e.key)
+				for k, v := range sseHeaders {
+					req.Header.Set(k, v)
+				}
+				// A held call gets no answer: the stop ends it, so no error is reported.
+				go func() {
+					defer close(left)
+					if resp, err := http.DefaultClient.Do(req); err == nil {
+						_, _ = io.Copy(io.Discard, resp.Body)
+						resp.Body.Close()
+					}
+				}()
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the lookup never started")
+				}
+			})
+			if early.Load() {
+				t.Error("the hook was put back with a lookup still running")
+			}
+			<-left
+		})
+	}
 }
