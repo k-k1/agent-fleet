@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
@@ -85,6 +86,38 @@ func credentialGenFrom(v policyView) string {
 	slices.Sort(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:8])
+}
+
+// pinRestsOnHeldAccount reports whether v's pin counts on an account reading that is no longer
+// current. No daemon ran to report a change while the last one was stopped, so such a pin may name
+// a provider the account now pays for (confirmStartAccount).
+func pinRestsOnHeldAccount(v policyView) bool {
+	if !v.restricted || !v.acct.known || oauthCached().known {
+		return false
+	}
+	unknown := v
+	unknown.acct = oauthState{}
+	return credentialGenFrom(v) != credentialGenFrom(unknown)
+}
+
+// confirmStartAccount has the daemon at addr, started but not published, read the account its pin
+// was built on. The reading becomes the held one; when the daemon cannot say by deadline, the old
+// reading is dropped. Either way the caller's comparison of generations refuses the daemon unless
+// the account is still what the pin rests on (pinRestsOnHeldAccount: an unknown one is another
+// generation), and the next start is built on what is known then.
+func confirmStartAccount(addr string, deadline time.Time) {
+	epoch := heldAccountEpoch()
+	for {
+		if st, ok := fetchAccount(addr); ok {
+			holdAccount(st, epoch)
+			return
+		}
+		if !time.Now().Before(deadline) {
+			dropHeldAccount()
+			return
+		}
+		time.Sleep(accountPoll)
+	}
 }
 
 // policyAdmitLocked is Ensure's check under a restriction: nil when nothing is restricted, or the

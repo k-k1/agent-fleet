@@ -445,6 +445,7 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	}
 	cmd.Env, _ = servePolicyEnvFrom(cmd.Env, view)
 	credGen := credentialGenFrom(view)
+	confirmAccount := pinRestsOnHeldAccount(view)
 	if sharedWanted {
 		// Tells the plugins this is af's shared server: no AF_SESSION_SID here, sessions are told
 		// apart by metadata, and shell commands wait for their environment (agent-fleet-shared.js).
@@ -471,6 +472,12 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			// daemon came up leaves the pin and the generation of a custom-only start as they were
 			// (same custom provider list), so the generation comparison cannot detect it. A usage
 			// change can mark a pending restart but does not stop the daemon.
+			//
+			// A pin that rests on an account reading from before this start is confirmed by the
+			// daemon itself first: the account may have changed while none ran.
+			if confirmAccount {
+				confirmStartAccount(addr, deadline)
+			}
 			cur := readServeView()
 			if credGen != credentialGenFrom(cur) || !gated(cur) {
 				_ = cmd.Process.Kill()

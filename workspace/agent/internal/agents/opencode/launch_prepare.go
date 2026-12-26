@@ -110,7 +110,8 @@ const accountMargin = 2 * time.Second
 func accountFresh() bool {
 	oauthMu.Lock()
 	defer oauthMu.Unlock()
-	return oauthCache.known && !oauthAt.IsZero() && time.Since(oauthAt) < oauthStatusTTL-accountMargin
+	age, ok := accountAgeLocked()
+	return ok && oauthCache.known && age < oauthStatusTTL-accountMargin
 }
 
 // waitAccountRead returns once the account view is fresh. A serve that has just started answers

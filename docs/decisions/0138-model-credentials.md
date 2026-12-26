@@ -307,8 +307,10 @@ not see muse or cursor at all.
     last one, whatever its age, until something says the account changed: a sign-in or sign-out the Agent ran, or the
     serve's own `credential.updated` / `credential.switched` event, which also covers an attached TUI. From there to the
     next reading the account is unknown, as before. An expired reading starts a refresh nobody waits for, so a change made
-    by another opencode process, which nothing reports, is seen from the next input on. Measured on 2.6.7: a read made when
-    the event arrives already returns the new state.
+    by another opencode process, which nothing reports, is seen once that lands; a refresh that does not land within
+    another 15 s leaves the account unknown. A serve whose pin rests on an expired reading (one started after an idle
+    stop) reads the account itself before it is published, and is not published if it changed or cannot be told.
+    Measured on 2.6.7: a read made when the event arrives already returns the new state.
   - The launch RECORD (`agents.DefaultLaunchResolver`, used where the launch is recorded) asks the running
     `opencode serve` (itself never starting one) about the directory the session runs in (a session the shared serve runs, never a Terminal, which runs its own opencode in a pane the serve says nothing
     about; `Meta.CWD`, symlinks resolved;

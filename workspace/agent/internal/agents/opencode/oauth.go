@@ -227,7 +227,22 @@ var (
 	oauthMu    sync.Mutex
 	oauthCache oauthState
 	oauthAt    time.Time
+	oauthEpoch uint64 // heldEpoch when the reading in oauthCache began
 )
+
+// accountAgeLocked is the age of the cached view, and false when there is none that counts: never
+// read, expired on purpose, or begun before the account changed. oauthMu is held.
+func accountAgeLocked() (time.Duration, bool) {
+	if oauthAt.IsZero() || oauthEpoch != heldAccountEpoch() {
+		return 0, false
+	}
+	return time.Since(oauthAt), true
+}
+
+func accountCurrentLocked() bool {
+	age, ok := accountAgeLocked()
+	return ok && age < oauthStatusTTL
+}
 
 // oauthStatusTTL thins out the round trips to the daemon: /connections arrives every few
 // seconds.
@@ -251,17 +266,25 @@ func expireOAuthStatus() {
 
 // The held account is the last successful reading, whatever its age, until something says the
 // account may have changed (invalidateOAuthStatus). It has a lock of its own because oauthMu is
-// held over a daemon round trip. heldEpoch counts the drops: a reading that began before one
-// must not bring the old account back.
+// held over a daemon round trip. heldEpoch counts the drops: a reading that began before one is
+// neither held nor current, so it cannot bring the old account back. heldAsked is when an expired
+// reading was first used without a newer one having landed since. heldMu is a leaf lock.
 var (
 	heldMu      sync.Mutex
 	heldAccount oauthState
+	heldAt      time.Time
+	heldAsked   time.Time
 	heldEpoch   uint64
 )
 
+// heldGrace bounds how long an expired reading answers while the refresh it started has not
+// landed: a serve that does not answer leaves the account unknown, not as it was. It is one more
+// TTL, far above the refresh's milliseconds, since one input asks several times.
+const heldGrace = oauthStatusTTL
+
 func dropHeldAccount() {
 	heldMu.Lock()
-	heldAccount = oauthState{}
+	heldAccount, heldAt, heldAsked = oauthState{}, time.Time{}, time.Time{}
 	heldEpoch++
 	heldMu.Unlock()
 }
@@ -276,21 +299,30 @@ func holdAccount(st oauthState, epoch uint64) {
 	heldMu.Lock()
 	defer heldMu.Unlock()
 	if heldEpoch == epoch {
-		heldAccount = st
+		heldAccount, heldAt, heldAsked = st, time.Now(), time.Time{}
 	}
 }
 
 // oauthHeld is the Console-account view for what is already running: input to a live session and
 // the shared serve's credential generation. Age alone is no change of the account, so an expired
 // reading still answers, where oauthCached (a launch's evidence) says unknown; reading it as a
-// change refused the input and restarted the serve. Unknown only until the first reading, and
-// from a sign-in or a sign-out to the reading after it: one the Agent ran, or one the serve
-// reported (noteCredentialEvent). It never waits on the daemon; an expired reading starts a refresh, so a change
-// nobody reported (another process's sign-in) is seen from the next call on.
+// change refused the input and restarted the serve. Unknown until the first reading, from a
+// sign-in or a sign-out to the reading after it (one the Agent ran, or one the serve reported:
+// noteCredentialEvent), and once an expired reading could not be renewed within heldGrace. It
+// never waits on the daemon; an expired reading starts a refresh, so a change nobody reported
+// (another process's sign-in) is seen as soon as that lands.
 func oauthHeld() oauthState {
 	_ = oauthCached() // starts the refresh
 	heldMu.Lock()
 	defer heldMu.Unlock()
+	if heldAccount.known && time.Since(heldAt) >= oauthStatusTTL {
+		if heldAsked.IsZero() {
+			heldAsked = time.Now()
+		}
+		if time.Since(heldAsked) >= heldGrace {
+			return oauthState{}
+		}
+	}
 	return heldAccount
 }
 
@@ -327,7 +359,7 @@ func oauthCached() oauthState {
 	if !oauthMu.TryLock() {
 		return oauthState{}
 	}
-	current := !oauthAt.IsZero() && time.Since(oauthAt) < oauthStatusTTL
+	current := accountCurrentLocked()
 	st := oauthCache
 	oauthMu.Unlock()
 	if !current {
@@ -358,7 +390,7 @@ var refreshOAuthAsync = func() {
 func oauthStatus() oauthState {
 	oauthMu.Lock()
 	defer oauthMu.Unlock()
-	if !oauthAt.IsZero() && time.Since(oauthAt) < oauthStatusTTL {
+	if accountCurrentLocked() {
 		return oauthCache
 	}
 	return readOAuthLocked()
@@ -372,15 +404,36 @@ func readOAuthLocked() oauthState {
 		return oauthCache // stale-if-error: a stopped daemon must not clear the display
 	}
 	genBefore := int(genSnap.Load())
+	st, ok := fetchAccount(addr)
+	if !ok {
+		return oauthCache
+	}
+	oauthCache = st
+	oauthAt = time.Now()
+	oauthEpoch = epoch
+	holdAccount(st, epoch)
+	// The reading belongs to the daemon life it came from only when no daemon was replaced meanwhile.
+	if int(genSnap.Load()) == genBefore {
+		if st.connected {
+			noteAccountID(oauthAt, acctIn, accountBinding(st.id), genBefore)
+		} else {
+			noteAccount(oauthAt, acctOut, genBefore)
+		}
+	}
+	return st
+}
+
+// fetchAccount asks the daemon at addr for the account; false when it could not say.
+func fetchAccount(addr string) (oauthState, bool) {
 	var env envelope[integrationInfo]
 	if err := daemonJSON("GET", addr, "/api/integration/"+oauthIntegrationID, nil, &env); err != nil {
-		return oauthCache
+		return oauthState{}, false
 	}
 	if env.Data.ID == "" {
 		// Right after startup the integration is not registered yet and data:null comes
 		// back. Settling on "not connected" here would briefly show a logged-in user as
 		// disconnected (the same startup race as the start side — see waitOAuthMethod).
-		return oauthCache
+		return oauthState{}, false
 	}
 	st := oauthState{known: true}
 	for _, c := range env.Data.Connections {
@@ -393,18 +446,7 @@ func readOAuthLocked() oauthState {
 			break
 		}
 	}
-	oauthCache = st
-	oauthAt = time.Now()
-	holdAccount(st, epoch)
-	// The reading belongs to the daemon life it came from only when no daemon was replaced meanwhile.
-	if int(genSnap.Load()) == genBefore {
-		if st.connected {
-			noteAccountID(oauthAt, acctIn, accountBinding(st.id), genBefore)
-		} else {
-			noteAccount(oauthAt, acctOut, genBefore)
-		}
-	}
-	return st
+	return st, true
 }
 
 // oauthReadyTimeout bounds the wait for the plugin-registered device method: long enough that
@@ -674,7 +716,7 @@ func oauthReading() (st oauthState, at time.Time) {
 		return oauthState{}, time.Time{}
 	}
 	defer oauthMu.Unlock()
-	if oauthAt.IsZero() || time.Since(oauthAt) >= oauthStatusTTL {
+	if !accountCurrentLocked() {
 		return oauthState{}, time.Time{}
 	}
 	return oauthCache, oauthAt

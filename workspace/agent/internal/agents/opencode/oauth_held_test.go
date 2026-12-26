@@ -46,7 +46,11 @@ func heldFixture(t *testing.T, key string) (d *fakeDaemon, refreshes *int) {
 func ageAccountView() {
 	oauthMu.Lock()
 	oauthAt = time.Now().Add(-oauthStatusTTL - time.Second)
+	at := oauthAt
 	oauthMu.Unlock()
+	heldMu.Lock()
+	heldAt = at
+	heldMu.Unlock()
 }
 
 func waitHeld(t *testing.T, what string, ok func(oauthState) bool) {
@@ -161,59 +165,84 @@ func TestExpiredAccountReadingLeavesTheServeAlone(t *testing.T) {
 	}
 }
 
-// The same start after an idle stop: the account was read by the daemon before, nobody can read it
-// again while none runs, and the pin is built on that reading. The daemon is published and stays
-// admitted once its own first reading says the same.
-func TestAServeStartedOnAnExpiredReadingIsNotReplaced(t *testing.T) {
-	d, _ := heldFixture(t, "oc-key")
-	if err := secrets.Update(func(s *secrets.Data) error { // the start's gate reads the store itself
-		s.Opencode = map[string]string{opencodeKeyEnv: "oc-key"}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	home := t.TempDir()
-	useMajor(t, 2)
-	t.Setenv(standaloneEnv, "")
-	t.Setenv("AF_OPENCODE_SERVE_DISABLE", "")
-	oauthStatus()
-	ageAccountView()
-	probe := oauthProbe
-	t.Cleanup(func() { oauthProbe = probe })
-	oauthProbe = func() (string, bool) { return "", false }
+// The same start after an idle stop: nobody can read the account while no daemon runs, so the pin
+// is built on the reading of the one before, and the new daemon confirms it before it is
+// published. An unchanged account is published at once and stays admitted. One that changed
+// meanwhile, or a daemon that never says, publishes nothing, and the next start is built on what is
+// known then.
+func TestAServeStartedOnAnExpiredReadingConfirmsItFirst(t *testing.T) {
+	for name, tc := range map[string]struct {
+		conns    string // what the new daemon reports; "" for an account it never tells
+		err      error
+		thenHeld oauthState
+	}{
+		"unchanged":                {"[]", nil, oauthState{known: true}},
+		"signed in while stopped":  {`[{"type":"credential","id":"cred_1"}]`, ErrServePolicyMoved, oauthState{known: true, connected: true, id: "cred_1"}},
+		"the daemon does not tell": {"", ErrServePolicyMoved, oauthState{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			heldFixture(t, "oc-key")
+			if err := secrets.Update(func(s *secrets.Data) error { // the start's gate reads the store itself
+				s.Opencode = map[string]string{opencodeKeyEnv: "oc-key"}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			useMajor(t, 2)
+			t.Setenv(standaloneEnv, "")
+			t.Setenv("AF_OPENCODE_SERVE_DISABLE", "")
+			if tc.conns == "" {
+				old := serveStartTimeout
+				t.Cleanup(func() { serveStartTimeout = old })
+				serveStartTimeout = 1500 * time.Millisecond
+			}
+			oauthStatus()
+			gen := credentialGen()
+			ageAccountView()
+			oauthProbe = func() (string, bool) { return "", false } // newFakeDaemon restores it
 
-	started := filepath.Join(home, "spawned")
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\n: > "+started+"\nexec sleep 30\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if _, err := os.Stat(started); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"version":"2.0.28"}`))
-	}))
-	t.Cleanup(srv.Close)
-	t.Setenv(serveAddrEnv, srv.URL)
+			started := filepath.Join(t.TempDir(), "spawned")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\n: > "+started+"\nexec sleep 30\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := os.Stat(started); err != nil {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path != "/api/integration/opencode" {
+					_, _ = w.Write([]byte(`{"version":"2.0.28"}`))
+				} else if tc.conns == "" {
+					_, _ = w.Write([]byte(`{"data":null}`))
+				} else {
+					_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":` + tc.conns + `}}`))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv(serveAddrEnv, srv.URL)
 
-	s := &Supervisor{firstReading: func() {}}
-	t.Cleanup(s.Shutdown)
-	if _, _, err := s.Ensure(); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	oauthProbe = probe
-	oauthStatus()
-	if _, _, err := s.Ensure(); err != nil {
-		t.Errorf("the daemon was refused once the unchanged account was read: %v", err)
-	}
-	d.setConns(signedInConns)
-	invalidateOAuthStatus()
-	oauthStatus()
-	if s.credGen == credentialGen() {
-		t.Error("control: a signed-in account left the daemon's generation current")
+			s := &Supervisor{firstReading: func() {}}
+			t.Cleanup(s.Shutdown)
+			if _, _, err := s.Ensure(); !errors.Is(err, tc.err) || s.Running() != (tc.err == nil) {
+				t.Fatalf("Ensure = %v (running %v), want %v", err, s.Running(), tc.err)
+			}
+			heldMu.Lock()
+			held := heldAccount
+			heldMu.Unlock()
+			if held != tc.thenHeld {
+				t.Errorf("held afterwards: %+v, want %+v", held, tc.thenHeld)
+			}
+			if tc.err == nil {
+				if _, _, err := s.Ensure(); err != nil || s.credGen != gen {
+					t.Errorf("the published daemon is not of the unchanged generation: %v", err)
+				}
+			} else if credentialGen() == gen {
+				t.Error("the next start would be pinned for the old account again")
+			}
+		})
 	}
 }
 
@@ -245,14 +274,64 @@ func TestCredentialEventDropsTheHeldAccount(t *testing.T) {
 	}
 }
 
-// A reading that began before the account changed must not bring the old account back.
-func TestAReadingFromBeforeAChangeIsNotHeld(t *testing.T) {
+// From the moment a change is reported, neither the current view a launch counts nor the held one
+// answers with the old account, and a reading that was under way then brings neither back.
+func TestAReadingFromBeforeAChangeIsNoEvidence(t *testing.T) {
 	heldFixture(t, "")
-	epoch := heldAccountEpoch()
+	named := session.Meta{Kind: session.KindOpencode, Driver: session.DriverManaged, Model: "opencode/x"}
+	check := func(when string, want routes.Launch) {
+		t.Helper()
+		if l := (agentImpl{}).ResolveLaunch(named); l != want {
+			t.Errorf("%s: a launch resolves to %+v, want %+v", when, l, want)
+		}
+		if l := (agentImpl{}).ResolveLiveLaunch(named, freeLaunch); l != want {
+			t.Errorf("%s: live input resolves to %+v, want %+v", when, l, want)
+		}
+	}
+	oauthStatus()
+	check("control: a current reading", freeLaunch)
+	dropHeldAccount() // what the event handler does before it returns
+	check("a change just reported", routes.Launch{})
+
+	asked, answer := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(asked)
+		<-answer
+		_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":[]}}`))
+	}))
+	t.Cleanup(srv.Close)
+	oauthProbe = func() (string, bool) { return srv.URL, true } // newFakeDaemon restores it
+	done := make(chan struct{})
+	go func() { defer close(done); rereadAccount() }()
+	<-asked
 	dropHeldAccount()
-	holdAccount(oauthState{known: true}, epoch)
-	if oauthHeld().known {
-		t.Error("a reading from before the change is held")
+	close(answer)
+	<-done
+	check("a reading that began before the change", routes.Launch{})
+}
+
+// An expired reading answers only while its refresh can still land: past heldGrace without one the
+// account is unknown, for live input and for the generation, until a reading succeeds.
+func TestAnExpiredReadingThatCannotBeRenewedStopsAnswering(t *testing.T) {
+	heldFixture(t, "oc-key")
+	unknown := credentialGen()
+	oauthStatus()
+	gen := credentialGen()
+	ageAccountView()
+	for range 2 {
+		if !oauthHeld().known || credentialGen() != gen {
+			t.Fatal("an expired reading did not answer while its refresh was pending")
+		}
+	}
+	heldMu.Lock()
+	heldAsked = heldAsked.Add(-heldGrace)
+	heldMu.Unlock()
+	if oauthHeld().known || credentialGen() != unknown {
+		t.Error("an expired reading still answers although no refresh landed")
+	}
+	oauthStatus()
+	if !oauthHeld().known || credentialGen() != gen {
+		t.Error("a new reading does not answer again")
 	}
 }
 

@@ -82,6 +82,7 @@ func resetAccountView(t *testing.T) {
 	set := func(st oauthState, at time.Time) {
 		oauthMu.Lock()
 		oauthCache, oauthAt = st, at
+		oauthEpoch = heldAccountEpoch()
 		oauthMu.Unlock()
 	}
 	oauthMu.Lock()
@@ -178,6 +179,7 @@ func TestPrepareLaunchEvidenceStartsAServeOnlyWhenItCouldTell(t *testing.T) {
 			if tc.known {
 				oauthMu.Lock()
 				oauthCache, oauthAt = oauthState{known: true}, time.Now()
+				oauthEpoch = heldAccountEpoch()
 				oauthMu.Unlock()
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -239,6 +241,7 @@ func TestPrepareLaunchEvidenceLeavesAFreshAccountReading(t *testing.T) {
 		at := time.Now().Add(-age)
 		oauthMu.Lock()
 		oauthCache, oauthAt = oauthState{known: true}, at
+		oauthEpoch = heldAccountEpoch()
 		oauthMu.Unlock()
 		return at
 	}
