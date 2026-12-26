@@ -18,7 +18,7 @@
 # Keep recipes short. Once a recipe needs loops, state or non-trivial quoting, move that
 # logic into a script under scripts/ and have the target call it: make's `$$` escaping and
 # .ONESHELL are easy to get wrong, and a script can be shellchecked and tested on its own.
-# deploy-tests, workspace-tests, shell-syntax and console-deps are the first candidates.
+# workspace-tests, shell-syntax and console-deps are the first candidates.
 
 # Make 3.81 (the one macOS ships) ignores .SHELLFLAGS and .ONESHELL, so a failure inside a
 # recipe's loop would be swallowed.
@@ -468,24 +468,22 @@ shell-syntax: ## bash -n over every tracked shell script
 DEPLOY_TESTS = $(filter-out deploy/local/stage-docs-test.sh deploy/local/keep-relocate-test.sh, \
 	$(sort $(wildcard deploy/local/*-test.sh deploy/aws/ecs/*-test.sh deploy/local/*-test.py)))
 
+# How many run at once. Each works in temporary directories of its own with stubbed commands.
+DEPLOY_TEST_JOBS ?= 4
+
+# The largest files first: they take longest, and one started last would run on alone.
+# egress-blocks: the workspace egress policy is generated, and a hand edit that lets one block
+# cover a node address reopens every node to workspaces (ADR 0106).
+# cli-drift-check --tables: fails when a CLI name that only a workflow, the Dockerfile or Go
+# source can hold stops matching cli-manifest.psv (no network).
 deploy-tests: ## Every deployment script test
 	@$(call require_tests,$(DEPLOY_TESTS))
-	failed=
-	run() { name=$$1; shift; echo "== $$name"; "$$@" || failed="$$failed $$name"; }
-	for f in $(DEPLOY_TESTS); do
-	  case "$$f" in *.py) run $$f $(PYTHON) "$$f" ;; *) run $$f "./$$f" ;; esac
+	cmds=()
+	for f in $$(ls -S $(DEPLOY_TESTS)); do
+	  case "$$f" in *.py) cmds+=("$(PYTHON) $$f") ;; *) cmds+=("./$$f") ;; esac
 	done
-	# The workspace egress policy is generated: a hand edit that lets one block cover a
-	# node address reopens every node to workspaces (ADR 0106).
-	run egress-blocks $(PYTHON) deploy/kubernetes/egress-blocks.py
-	# Fails when a CLI name that only a workflow, the Dockerfile or Go source can hold stops
-	# matching cli-manifest.psv (no network).
-	run cli-drift-tables ./deploy/local/cli-drift-check.sh --tables
-	if [ -n "$$failed" ]; then
-	  echo; echo "deploy-tests: FAILED:"
-	  for f in $$failed; do echo "  $$f"; done
-	  exit 1
-	fi
+	./scripts/run-parallel.sh $(DEPLOY_TEST_JOBS) "$${cmds[@]}" \
+	  "$(PYTHON) deploy/kubernetes/egress-blocks.py" "./deploy/local/cli-drift-check.sh --tables"
 
 # Not Go, but what dies when these break is the Workspace: the boot path, and the auth
 # wrappers where a token meets an exec. The golden test needs the real CLI, so it is
