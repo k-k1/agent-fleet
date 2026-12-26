@@ -337,6 +337,14 @@ func holdAccount(st oauthState, r readingStart) bool {
 	return true
 }
 
+// overtaken reports whether a reading begun after r is held and nothing expired it: the account is
+// known then, although r itself was refused or never answered.
+func overtaken(r readingStart) bool {
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	return heldAccount.known && heldRead > r.read && heldRead > heldStale
+}
+
 // currentAccount is the held reading and when it landed, while it is younger than max and nothing
 // expired it; the zero values otherwise. It starts no refresh.
 func currentAccount(max time.Duration) (oauthState, time.Time) {
