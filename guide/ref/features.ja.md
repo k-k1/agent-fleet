@@ -58,7 +58,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | サインイン済みの `jira` をセッションで使う | メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md) |
 | サインイン済みの `confluence`（Jira の接続）をセッションで使う | メンバー | どのセッションでも | [Confluence を使う](../user/integrations/confluence.ja.md) |
 | Microsoft Teams のチャネルとチャットを読み、確認のうえで投稿・送信・返信する | メンバー | 設定 → チャット連携、そのあとどのセッションでも | [Microsoft Teams を使う](../user/integrations/teams.ja.md) |
-| Teams のチャネルでの自分へのメンションを、セッションにウォッチさせる。返信はカードで確認するか、一度許可すればカードなし（Claude Code のターミナル（CLI）） | メンバー | どのセッションでも、エージェントに頼む | [Microsoft Teams を使う](../user/integrations/teams.ja.md#チャネルでのメンションをウォッチさせる) |
+| Teams のチャネルでの自分へのメンションを、セッションにウォッチさせる。返信はカードで確認するか、一度許可すればカードなし（Claude Code のターミナル（CLI）） | メンバー | Teams のツールを使えるセッションに頼む。カードなしの返信にはテナント設定での許可が必要 | [Microsoft Teams を使う](../user/integrations/teams.ja.md#チャネルでのメンションをウォッチさせる) |
 | スケジュールが Teams のチャネルまたはスレッド 1 つに、確認なしで投稿することを許可する（Claude Code のターミナル（CLI）） | メンバー | スケジュール → 詳細・編集 | [Microsoft Teams を使う](../user/integrations/teams.ja.md#スケジュールに自動で投稿させる) |
 | Jira コメントの編集と削除（`jira issue comment edit` / `delete`）| メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md#エージェントに頼む) |
 | Jira 課題へのファイル添付、添付ファイルの一覧表示、ダウンロード、削除（`jira issue attachment`）| メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md#エージェントに頼む) |

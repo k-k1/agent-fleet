@@ -93,9 +93,10 @@ The Control Plane POSTs each push to the endpoint the member's browser registere
 
 ## Notification events
 
-- Only four kinds are pushed: a question, a plan waiting for approval, a permission request and a finished turn. Everything else stays in the notification center.
-- The payload carries the session name, the kind, the tenant, what started the session, and an internal account ID. The browser uses the ID to hide a push meant for an account that is not signed in there. The text of a question is added only when a tenant administrator allows it under the tenant's "Limits & idle" settings, and it is cut short. The setting is stored even while Web Push is off, but the switch itself appears in the Console only once Web Push is on, so set it after switching on.
-- A session on screen in another Console of the same member is not pushed, and members can switch each kind off. Members who are no longer active are never pushed.
+- Web Push covers questions, plans waiting for approval, permission requests, finished turns and failed auto-run turns. Other notifications stay in the notification center.
+- The payload carries the session name, the kind, the tenant, what started the session, and an internal account ID. When the browser can identify a push as being for a different account, it shows a notice without session details. An older service worker or missing account information can leave the details visible.
+- The text of a question is added only when a tenant administrator allows it under the tenant's "Limits & idle" settings, and it is cut short. The setting is stored even while Web Push is off, but the switch itself appears in the Console only once Web Push is on, so set it after switching on.
+- A session on screen in another Console of the same member is not pushed, and members can switch each kind off. A member confirmed inactive at send time is skipped. If the server cannot read the member's status, it can still send to a device the member holds, with the question text omitted.
 - A push the service cannot deliver within an hour is dropped. One member can register up to 20 devices.
 ### Notification queues and drops
 

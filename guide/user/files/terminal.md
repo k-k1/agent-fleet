@@ -17,6 +17,8 @@ The mouse wheel and the scroll bar at the right edge move through earlier output
 
 Full-screen programs such as vim, less, and most agent CLIs handle the wheel themselves.
 
+After an upgrade, restart the Workspace on the new image to get this scrollback. With the older image, hold Shift (Option on macOS) while dragging to select text, then press Enter to copy it.
+
 ## Copy and paste
 
 Drag to select text, then press **Enter to copy it**, as in Windows Terminal. Selecting alone does not copy. **Ctrl+C** also copies selected text, and **Ctrl+V pastes**. Pressing Ctrl+C with no text selected sends the standard interrupt signal to stop the running program.
