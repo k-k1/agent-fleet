@@ -1,11 +1,13 @@
 package agy
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
@@ -64,14 +66,18 @@ func removeIfThere(p string) error {
 	return nil
 }
 
-// BorrowLogin makes agy under home, an isolated one, use the member's login: link puts the member's
-// token file, shared, at the path of the same name there, then that name is selected. In that order
-// a run that starts in between, or a failure, still finds the login used before. A token left under
-// the other name is from before the member signed in again, and is dropped last.
-func BorrowLogin(home string, link func(shared, link string) error) error {
+// BorrowLogin makes agy under home, an isolated one, use the member's login: the member's token file
+// is linked under the same name there, then that name is selected. In that order a run that starts
+// in between, or a failure, still finds the login used before. A token left under the other name is
+// from before the member signed in again, and is dropped last. A token an earlier run refreshed and
+// nobody returned, as after an Agent restart, is returned first.
+func BorrowLogin(home string) error {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	returnToken(home)
 	shared := TokenPath()
 	name := filepath.Base(shared)
-	if err := link(shared, filepath.Join(cliDirIn(home), name)); err != nil {
+	if err := linkToken(shared, filepath.Join(cliDirIn(home), name)); err != nil {
 		return err
 	}
 	if err := selectToken(home, name); err != nil {
@@ -87,11 +93,82 @@ func BorrowLogin(home string, link func(shared, link string) error) error {
 	return nil
 }
 
-// BorrowedToken is the token file agy reads under the isolated home, and the member's file it
-// stands for. agy refreshes a token through a rename, which replaces a link with a real file, so
-// the caller copies it back after a run. It goes by the isolated home's own choice: the member may
-// have signed in again since BorrowLogin, and a refreshed token must not land under the new name.
-func BorrowedToken(home string) (shared, link string) {
-	link = TokenPathIn(home)
-	return filepath.Join(cliDirIn(paths.HomeDir()), filepath.Base(link)), link
+// ReturnLogin ends a run that BorrowLogin prepared home for: a token agy refreshed there goes back
+// to the member, and home holds a link again instead of a copy of the token.
+func ReturnLogin(home string) {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	returnToken(home)
+	link := TokenPathIn(home)
+	_ = linkToken(memberTokenFor(link), link)
+}
+
+// memberTokenFor is the member's file that link, a token under an isolated home, stands for. It goes
+// by the isolated home's name: the member may have signed in again since the login was borrowed, and
+// a refreshed token must not land under the new name.
+func memberTokenFor(link string) string {
+	return filepath.Join(cliDirIn(paths.HomeDir()), filepath.Base(link))
+}
+
+// linkToken makes link a symlink to shared, or nothing when the member has no such file.
+func linkToken(shared, link string) error {
+	if target, err := os.Readlink(link); err == nil && target == shared {
+		return nil
+	}
+	if err := removeIfThere(link); err != nil {
+		return err
+	}
+	if _, err := os.Stat(shared); err != nil {
+		return nil
+	}
+	return os.Symlink(shared, link)
+}
+
+// returnToken copies a token agy refreshed under the isolated home to the member's file it stands
+// for. agy refreshes through a rename, which replaces the link with a real file. The copy is made
+// only while the member's file is still the same login and older: a member who signed in again or
+// disconnected during the run must not get the previous login back. loginMu must be held, so that no
+// sign-in lands between the check and the write.
+func returnToken(home string) {
+	link := TokenPathIn(home)
+	li, err := os.Lstat(link)
+	if err != nil || !li.Mode().IsRegular() {
+		return
+	}
+	shared := memberTokenFor(link)
+	si, err := os.Stat(shared)
+	if err != nil || !li.ModTime().After(si.ModTime()) {
+		return
+	}
+	refreshed, err := os.ReadFile(link)
+	if err != nil {
+		return
+	}
+	current, err := os.ReadFile(shared)
+	if err != nil || !sameLogin(refreshed, current) {
+		return
+	}
+	_ = agents.WriteFileAtomic(shared, refreshed, 0o600)
+}
+
+// sameLogin reports whether two token files come from one sign-in, which the refresh token tells:
+// a sign-in gets its own, and a refresh keeps it (measured on 1.6.4, under both names). The files
+// answer by themselves, so it also holds for a token left from before an Agent restart, for two runs
+// sharing one isolated home, and for a sign-in made in agy's own screen. When in doubt it is false:
+// a refresh that is not copied back costs one more refresh, a wrong copy changes the account.
+func sameLogin(a, b []byte) bool {
+	t := refreshTokenOf(a)
+	return t != "" && t == refreshTokenOf(b)
+}
+
+func refreshTokenOf(b []byte) string {
+	var f struct {
+		Token struct {
+			RefreshToken string `json:"refresh_token"`
+		} `json:"token"`
+	}
+	if json.Unmarshal(b, &f) != nil {
+		return ""
+	}
+	return f.Token.RefreshToken
 }

@@ -567,7 +567,8 @@ echo する。** 呼び出しの step イベントには `ImageName` と `Prompt
    （chat_providers.go）と同じ手であり、後片付けも兼ねる: 会話ストアも presence ロックも回収元
    のファイルもディレクトリごと消えるので、`$CODEX_HOME/generated_images` が 80 MB に育った
    ような溜まり方をしない。トークンが更新されていた場合は先に実体へ畳み戻す（agy は
-   tmp+rename で回すので、symlink が実ファイルに置き換わる）。
+   tmp+rename で回すので、symlink が実ファイルに置き換わる）。実行中に利用者がサインインし直したか
+   切断したときは戻さない。
 2. **`--dangerously-skip-permissions` を渡さず、`permissions.allow` はツール 1 つだけ。**
    print モードは尋ねられないので、allow に無いものは自動拒否になる——`run_command` を
    わざと呼ばせて実測: `denied_actions:[{action:"command"}]`、実行は `CANCELED` で終わる。

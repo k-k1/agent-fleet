@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func legacyIn(home string) string  { return filepath.Join(cliDirIn(home), legacyTokenName) }
@@ -146,6 +147,34 @@ func TestClearLoginKeepsTheChoiceWhenTheTokenStays(t *testing.T) {
 	}
 }
 
+// tokenJSON is a token file as agy 1.6.4 writes it, cut to what matters: refresh names the sign-in,
+// access the last refresh.
+func tokenJSON(refresh, access string) string {
+	return `{"token":{"access_token":"` + access + `","refresh_token":"` + refresh + `"},"auth_method":"consumer"}`
+}
+
+// refreshIn does what agy's refresh does under home: a rename over the token file it reads.
+func refreshIn(t *testing.T, home, body string) {
+	t.Helper()
+	p := TokenPathIn(home)
+	writeTestFile(t, p+".tmp", body)
+	// Only a newer token is returned, and two quick writes can share a timestamp.
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(p+".tmp", future, future); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p+".tmp", p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantLinkTo(t *testing.T, shared, link string) {
+	t.Helper()
+	if target, err := os.Readlink(link); err != nil || target != shared {
+		t.Fatalf("%s -> %q (%v), want a link to %s", link, target, err, shared)
+	}
+}
+
 // An isolated home keeps its files between runs, so it must follow the member's next sign-in.
 func TestBorrowLoginFollowsTheMember(t *testing.T) {
 	real, iso := t.TempDir(), t.TempDir()
@@ -155,46 +184,159 @@ func TestBorrowLoginFollowsTheMember(t *testing.T) {
 	}
 	borrow := func(want string) {
 		t.Helper()
-		var shared, link string
-		before := TokenPathIn(iso)
-		err := BorrowLogin(iso, func(s, l string) error {
-			shared, link = s, l
-			// agy may start in a shared home right now: it must still read the login used before.
-			if TokenPathIn(iso) != before {
-				t.Error("the new name was selected before its token was there")
-			}
-			return nil
-		})
-		if err != nil {
+		if err := BorrowLogin(iso); err != nil {
 			t.Fatal(err)
 		}
-		if shared != filepath.Join(cliDirIn(real), want) || link != filepath.Join(cliDirIn(iso), want) || TokenPathIn(iso) != link {
-			t.Fatalf("shared %s, link %s, agy there reads %s", shared, link, TokenPathIn(iso))
+		if got := filepath.Base(TokenPathIn(iso)); got != want {
+			t.Fatalf("agy there reads %s, want %s", got, want)
 		}
-		if s, l := BorrowedToken(iso); s != shared || l != link {
-			t.Fatalf("BorrowedToken = %s, %s", s, l)
-		}
+		wantLinkTo(t, filepath.Join(cliDirIn(real), want), TokenPathIn(iso))
 	}
-	writeTestFile(t, legacyIn(real), "legacy")
+	writeTestFile(t, legacyIn(real), tokenJSON("A", "1"))
 	borrow(legacyTokenName)
-	writeTestFile(t, legacyIn(iso), "left by a run")
+	refreshIn(t, iso, tokenJSON("A", "2"))
 
-	writeTestFile(t, unifiedIn(real), "unified")
+	writeTestFile(t, unifiedIn(real), tokenJSON("B", "1"))
 	writeTestFile(t, unifiedSessionIn(real), "")
-	// The member signed in during a run: what that run refreshed belongs to the old file.
-	if s, l := BorrowedToken(iso); s != legacyIn(real) || l != legacyIn(iso) {
-		t.Fatalf("BorrowedToken = %s, %s", s, l)
-	}
 	borrow(unifiedTokenName)
+	// The member signed in during a run: what that run refreshed belongs to the old file.
+	if a, b := readTestFile(t, legacyIn(real)), readTestFile(t, unifiedIn(real)); a != tokenJSON("A", "2") || b != tokenJSON("B", "1") {
+		t.Fatalf("the member's tokens: legacy %s, unified %s", a, b)
+	}
 	if fileExists(legacyIn(iso)) {
 		t.Fatal("the previous login's token is still in the isolated home")
 	}
 
+	// A token that cannot be linked must change nothing: a run would start signed out.
 	if err := os.Remove(unifiedSessionIn(real)); err != nil {
 		t.Fatal(err)
 	}
-	if err := BorrowLogin(iso, func(string, string) error { return errors.New("no link") }); err == nil || TokenPathIn(iso) != unifiedIn(iso) {
+	writeTestFile(t, filepath.Join(legacyIn(iso), "unremovable"), "x")
+	if err := BorrowLogin(iso); err == nil || TokenPathIn(iso) != unifiedIn(iso) {
 		t.Fatalf("err = %v, agy there reads %s: a failed link must change nothing", err, TokenPathIn(iso))
 	}
+	if err := os.RemoveAll(legacyIn(iso)); err != nil {
+		t.Fatal(err)
+	}
 	borrow(legacyTokenName)
+}
+
+// What the member did while a run was going decides whether the token it refreshed goes back.
+func TestRefreshedTokenGoesBackToItsOwnLoginOnly(t *testing.T) {
+	signIn := func(t *testing.T, refresh string) {
+		stage := t.TempDir()
+		writeTestFile(t, unifiedIn(stage), tokenJSON(refresh, "1"))
+		writeTestFile(t, unifiedSessionIn(stage), "")
+		if _, err := replaceLogin(stage, os.Getenv("HOME")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refreshed := tokenJSON("A", "2")
+	for name, c := range map[string]struct {
+		during func(t *testing.T)
+		left   string // what the run left in the isolated home
+		want   string // the member's token; "" for none
+	}{
+		"nothing":                 {func(*testing.T) {}, refreshed, refreshed},
+		"signed in again":         {func(t *testing.T) { signIn(t, "B") }, refreshed, tokenJSON("B", "1")},
+		"disconnected":            {func(t *testing.T) { _ = clearLogin() }, refreshed, ""},
+		"a token naming no login": {func(*testing.T) {}, tokenJSON("", "2"), tokenJSON("A", "1")},
+		"a torn token":            {func(*testing.T) {}, refreshed[:20], tokenJSON("A", "1")},
+		"refreshed in a session too": {func(t *testing.T) {
+			writeTestFile(t, TokenPath(), tokenJSON("A", "3"))
+			later := time.Now().Add(time.Hour)
+			if err := os.Chtimes(TokenPath(), later, later); err != nil {
+				t.Fatal(err)
+			}
+		}, refreshed, tokenJSON("A", "3")},
+	} {
+		// The next run is what finds a token whose Agent was restarted before the run returned it.
+		for end, finish := range map[string]func(t *testing.T, iso string){
+			"end of run": func(_ *testing.T, iso string) { ReturnLogin(iso) },
+			"next run": func(t *testing.T, iso string) {
+				if err := BorrowLogin(iso); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run(name+"/"+end, func(t *testing.T) {
+				iso := t.TempDir()
+				t.Setenv("HOME", t.TempDir())
+				signIn(t, "A")
+				if err := os.MkdirAll(cliDirIn(iso), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := BorrowLogin(iso); err != nil {
+					t.Fatal(err)
+				}
+				c.during(t)
+				refreshIn(t, iso, c.left)
+				finish(t, iso)
+				if c.want == "" {
+					if SignedIn() {
+						t.Fatalf("the ended login is back: %s", readTestFile(t, TokenPath()))
+					}
+					if _, err := os.Lstat(unifiedIn(iso)); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("the ended login's token stays in the isolated home (%v)", err)
+					}
+					return
+				}
+				if got := readTestFile(t, TokenPath()); got != c.want {
+					t.Fatalf("the member's token = %s, want %s", got, c.want)
+				}
+				wantLinkTo(t, TokenPath(), TokenPathIn(iso))
+			})
+		}
+	}
+}
+
+// Two one-shots share an isolated home: the first, on the login before, can refresh its token there
+// after the second has borrowed the new one.
+func TestRunOnThePreviousLoginInASharedHome(t *testing.T) {
+	iso := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(cliDirIn(iso), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{"A", "B"} {
+		writeTestFile(t, TokenPath(), tokenJSON(login, "1"))
+		if err := BorrowLogin(iso); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refreshIn(t, iso, tokenJSON("A", "2"))
+	ReturnLogin(iso)
+	if got := readTestFile(t, TokenPath()); got != tokenJSON("B", "1") {
+		t.Fatalf("the member's token = %s", got)
+	}
+}
+
+// The check and the write are one step for a sign-in: whichever comes first, the sign-in stays.
+func TestSignInDuringAReturnStays(t *testing.T) {
+	home, iso, stage := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(cliDirIn(iso), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, legacyIn(stage), tokenJSON("B", "1"))
+	for range 50 {
+		writeTestFile(t, legacyIn(home), tokenJSON("A", "1"))
+		if err := BorrowLogin(iso); err != nil {
+			t.Fatal(err)
+		}
+		refreshIn(t, iso, tokenJSON("A", "2"))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ReturnLogin(iso)
+		}()
+		_, err := replaceLogin(stage, home)
+		<-done
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readTestFile(t, legacyIn(home)); got != tokenJSON("B", "1") {
+			t.Fatalf("the member's token = %s", got)
+		}
+	}
 }

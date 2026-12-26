@@ -602,7 +602,8 @@ feed, not an audit log**; a capability conclusion drawn from it alone would have
    (chat_providers.go), and it doubles as the cleanup: the conversation store, the presence lock
    and the collected sources all die with the directory, so nothing accumulates the way
    `$CODEX_HOME/generated_images` reached 80 MB. A refreshed token is folded back to the real one
-   first (agy rotates by tmp+rename, which replaces the symlink with a real file).
+   first (agy rotates by tmp+rename, which replaces the symlink with a real file), unless the
+   member has signed in again or disconnected since.
 2. **No `--dangerously-skip-permissions`, and `permissions.allow` naming exactly one tool.**
    Print mode cannot prompt, so everything not allow-listed is auto-denied — measured with a
    deliberate `run_command`: `denied_actions:[{action:"command"}]` and the run ends `CANCELED`.

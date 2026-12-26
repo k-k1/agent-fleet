@@ -216,7 +216,7 @@ func (p *agyProvider) Generate(ctx context.Context, req Request) (Result, error)
 	// brain directory and the collected sources all live inside it, so nothing accumulates the
 	// way $CODEX_HOME/generated_images did (80 MB, measured, before the Codex provider swept).
 	defer func() {
-		p.foldRotatedToken(home)
+		agy.ReturnLogin(home)
 		os.RemoveAll(home)
 	}()
 
@@ -407,8 +407,8 @@ func parseRatio(s string) (float64, bool) {
 // contract:
 //
 //   - the OAuth token, as a SYMLINK to the user's real one. The login is the only state shared
-//     with the user's agy, and it is read, never written through (a rotation is folded back by
-//     foldRotatedToken, which is the one thing a throwaway home would otherwise throw away).
+//     with the user's agy, and it is read, never written through (a refreshed token goes back by
+//     agy.ReturnLogin, which is the one thing a throwaway home would otherwise throw away).
 //   - settings.json / config/config.json — workspace trust for the empty working directory,
 //     telemetry off, and permissions.allow naming ONLY the image tool, the subagent hand-off and,
 //     when the request has reference images, one read grant scoped to the working directory. Both files carry the
@@ -442,7 +442,7 @@ func (p *agyProvider) prepareHome(inputs []string) (home string, refs []string, 
 			return "", nil, err
 		}
 	}
-	if err = agy.BorrowLogin(home, os.Symlink); err != nil {
+	if err = agy.BorrowLogin(home); err != nil {
 		return "", nil, err
 	}
 	allow := []string{mcpImageToolName, agySubagentToolName}
@@ -522,28 +522,6 @@ const mcpImageToolName = "generate_image"
 // in print mode otherwise. The subagent's own calls are checked against the same allow-list:
 // a read outside the throwaway working directory is denied and reported in denied_actions.
 const agySubagentToolName = "invoke_subagent"
-
-// foldRotatedToken copies a refreshed OAuth token back to the user's real one. agy refreshes via
-// tmp+rename, which REPLACES the symlink with a real file inside the throwaway home — where it
-// would be deleted a moment later, leaving the user's token as stale as it was. Same reconcile
-// the assistant chat does, minus the re-linking half: this home has no next run.
-func (p *agyProvider) foldRotatedToken(home string) {
-	token, link := agy.BorrowedToken(home)
-	fi, err := os.Lstat(link)
-	if err != nil || fi.Mode()&os.ModeSymlink != 0 {
-		return // still the symlink: nothing was rotated
-	}
-	li, err := os.Stat(link)
-	if err != nil {
-		return
-	}
-	if si, err := os.Stat(token); err == nil && !li.ModTime().After(si.ModTime()) {
-		return // the shared one is at least as new
-	}
-	if b, err := os.ReadFile(link); err == nil {
-		_ = os.WriteFile(token, b, 0o600)
-	}
-}
 
 // envWithHome is os.Environ() with HOME repointed and this host's agy overlay appended
 // (agy.Env — nil where RDRAND is fine or the mask is refused). Both keys are dropped from the

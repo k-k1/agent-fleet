@@ -33,7 +33,8 @@ func accountPath() string {
 // currentLogin numbers the login in use: every install and every logout moves it. A sign-in reads
 // its account line seconds after its install, and by then another one may have replaced the login.
 // The number, not the token file, tells the two apart: a refresh rewrites the token, and the token
-// may name no account. loginMu holds the login's files, the stored account and the number together.
+// may name no account. loginMu holds the login's files, the stored account and the number together,
+// and keeps a token returned by a chat or image run (ReturnLogin) from landing on a new login.
 // Only this process signs in through the Console, so neither needs to outlive it.
 var (
 	loginMu      sync.Mutex
