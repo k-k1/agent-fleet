@@ -3,6 +3,7 @@ package sessionx
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,9 +23,12 @@ type typedAgent struct {
 
 func (a typedAgent) LiveStateTraits() agents.LiveStateTraits {
 	return agents.LiveStateTraits{PolledTurnEnd: true, InputWindow: 30 * time.Second,
-		State:     func(session.Meta) string { return *a.state },
-		TurnMark:  func(session.Meta) (string, bool) { return *a.rows, *a.known },
-		InputSeen: func(_ session.Meta, mark string) (bool, bool) { return *a.known && len(*a.rows) > len(mark), *a.known }}
+		State:    func(session.Meta) string { return *a.state },
+		TurnMark: func(session.Meta) (string, bool) { return *a.rows, *a.known },
+		InputSeen: func(_ session.Meta, mark string) (bool, bool) {
+			known := *a.known && strings.HasPrefix(*a.rows, mark) // else a mark of another chat
+			return known && len(*a.rows) > len(mark), known
+		}}
 }
 
 func newTypedAgent(t *testing.T, name string) (m session.Meta, a typedAgent) {
@@ -182,6 +186,27 @@ func TestTypedInputBehindASendOnItsWay(t *testing.T) {
 	*a.rows += "u"
 	if start, _ := latestTurnStart(m); start == own || start == "" {
 		t.Fatalf("start %q after a typed prompt, want a new one", start)
+	}
+}
+
+// Only a send whose input is surely missing holds the note back. A working record with no mark (an
+// answered dialog, a batch of keys) or with one the source cannot place says nothing about it.
+func TestTypedInputOverAWorkingRecordThatTellsNothing(t *testing.T) {
+	for name, mark := range map[string]string{"no mark": "", "a mark of another chat": "other"} {
+		t.Run(name, func(t *testing.T) {
+			m, a := newTypedAgent(t, "typed-untold")
+			sid := session.UUID(m.Dir, m.Name)
+			status.RecordTurnMark(sid, status.PersistRev(sid, "working"), mark)
+			if got, ok := status.TurnMarkOf(sid); got != mark || ok != (mark != "") {
+				t.Fatalf("control: mark %q %v", got, ok)
+			}
+			own := status.LastTurnStart(sid)
+			NoteTerminalInput(m.Name, []byte("next\r"))
+			*a.rows += "u"
+			if start, _ := latestTurnStart(m); start == own || start == "" {
+				t.Fatalf("start %q after a typed prompt, want a new one", start)
+			}
+		})
 	}
 }
 
