@@ -5,6 +5,7 @@ const memoQueueDeliveries = vi.fn(async (_id: string, _open?: boolean, _since?: 
 vi.mock("../memo/api.ts", () => ({ memoQueueList: () => memoQueueList(), memoQueueDeliveries: (id: string, o?: boolean, since?: string) => memoQueueDeliveries(id, o, since) }));
 
 const { acquireAutoRuns, reloadAutoRuns, useAutoRunStore } = await import("./store.ts");
+const { useQueueSettingsCache } = await import("../memo/queueSettingsCache.ts");
 
 beforeEach(() => {
   memoQueueList.mockClear();
@@ -37,6 +38,43 @@ describe("the shared auto-run feed", () => {
     back();
     acquireAutoRuns("other")();
     expect(useAutoRunStore.getState().deliveries.size).toBe(0);
+  });
+});
+
+describe("the slot count and a closing", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    useQueueSettingsCache.getState().reset();
+  });
+
+  // The badge adds resumed runs to the slot count, so a closing must never be visible beside a count
+  // read before it.
+  it("reads the count again before it publishes a closing found after it", async () => {
+    vi.useFakeTimers();
+    const list = (openRuns: number) => async () => ({ tenantEnabled: true, openRuns, runLimit: 4, queues: [{ categoryId: "c1", repo: "r", category: "x" }] });
+    const before = memoQueueList.getMockImplementation()!;
+    memoQueueList.mockImplementation(list(1));
+    memoQueueDeliveries.mockImplementation(async () => [{ id: "d1", session: "run-a", state: "open" }]);
+    const off = acquireAutoRuns("s");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(memoQueueList).toHaveBeenCalledTimes(1);
+    // The next poll's list still counts the run; it closes before the category is read.
+    memoQueueList.mockImplementationOnce(list(1)).mockImplementation(list(0));
+    memoQueueDeliveries.mockImplementation(async () => [{ id: "d1", session: "run-a", state: "closed", closedAt: "2026-11-01T01:00:00Z" }]);
+    const seen: (number | undefined)[] = [];
+    const unsubscribe = useAutoRunStore.subscribe((s) => {
+      if (s.deliveries.get("run-a")?.state === "closed") seen.push(useQueueSettingsCache.getState().runCapacity?.open);
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((n) => n === 0)).toBe(true);
+    expect(memoQueueList).toHaveBeenCalledTimes(3);
+    // A closing already known asks for nothing more.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(memoQueueList).toHaveBeenCalledTimes(4);
+    unsubscribe();
+    off();
+    memoQueueList.mockImplementation(before);
   });
 });
 

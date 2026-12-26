@@ -68,6 +68,19 @@ function startLoop(scope: string): Loop {
   let current = new Set<string>(); // categories the latest queue list names
   // Bumped when a category leaves the list, so a read begun before cannot land after it returns.
   const epoch = new Map<string, number>();
+  const readOnce = new Set<string>(); // categories this loop has an answer for
+  // The slot count comes with the queue list, which is read before the categories. A closing that a
+  // category read finds may be newer than the count, and the badge would then count a resumed run
+  // both as a slot and as resumed: read the count again before the closing is published.
+  const rereadSlots = async () => {
+    try {
+      const ticket = useQueueSettingsCache.getState().begin();
+      const wire = readMemoQueues(await memoQueueList());
+      if (live && wire) useQueueSettingsCache.getState().publish(scope, ticket, wire);
+    } catch {
+      /* the next poll reads it */
+    }
+  };
   const set = (f: (prev: Map<string, RunDelivery>) => Map<string, RunDelivery>) =>
     useAutoRunStore.setState((s) => {
       const next = f(s.deliveries);
@@ -79,7 +92,14 @@ function startLoop(scope: string): Loop {
     const mine = epoch.get(q.categoryId) ?? 0;
     try {
       const list = readDeliveries(await memoQueueDeliveries(q.categoryId, true, closedLowerBound(useAutoRunStore.getState().deliveries, q.categoryId)));
-      if (!live || !list || !current.has(q.categoryId) || (epoch.get(q.categoryId) ?? 0) !== mine) return;
+      const stale = () => !live || !current.has(q.categoryId) || (epoch.get(q.categoryId) ?? 0) !== mine;
+      if (!list || stale()) return;
+      const known = useAutoRunStore.getState().deliveries;
+      if (readOnce.has(q.categoryId) && list.some((d) => d.session && d.state === "closed" && known.get(d.session)?.state !== "closed")) {
+        await rereadSlots();
+        if (stale()) return;
+      }
+      readOnce.add(q.categoryId);
       set((prev) => {
         const next = new Map(prev);
         const seen = new Set(list.map((d) => d.session));
