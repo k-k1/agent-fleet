@@ -118,7 +118,7 @@ beforeEach(() => {
   stored = {};
   blockFetch = null;
   selected = "";
-  useTenantStore.setState({ tenant: "", resolved: false });
+  useTenantStore.setState({ tenant: "", resolved: true }); // booted, no tenants (dev)
   let n = 0;
   pasteMock.mockReset().mockImplementation(async (f) => {
     n++;
@@ -235,6 +235,26 @@ describe("Save to memo after a tenant switch", () => {
 
     await click(stashBtn());
 
+    expect(createMock).toHaveBeenCalledWith({ kind: "text", repo: "app", body: "本文" }, "t1");
+    expect(promptBox().value).toBe("");
+    expect(note()).toContain("Saved to the memo queue");
+  });
+});
+
+// The Control Plane was unreachable at boot, so no tenant is named yet (#7082).
+describe("Save to memo before the tenant is named", () => {
+  it("holds the save, with the form locked, then saves to the tenant that was named", async () => {
+    useTenantStore.setState({ tenant: "", resolved: false });
+    await render();
+    await type("本文");
+
+    await click(stashBtn());
+
+    expect(createMock).not.toHaveBeenCalled();
+    expect(promptBox().readOnly).toBe(true);
+    selected = "t1";
+    await act(async () => useTenantStore.setState({ tenant: "t1" }));
+    await settle();
     expect(createMock).toHaveBeenCalledWith({ kind: "text", repo: "app", body: "本文" }, "t1");
     expect(promptBox().value).toBe("");
     expect(note()).toContain("Saved to the memo queue");

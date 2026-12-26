@@ -25,6 +25,10 @@ import { t } from "../../lib/i18n/index.ts";
 
 export type StashResult = { ok: true } | { ok: false; reason: "too_large" | "failed" };
 
+/** How long a stash begun before the tenant is named waits for the name. Bounded, because the
+ *  launch dialog is locked meanwhile and no name comes while the Control Plane is down. */
+export const STASH_TENANT_WAIT_MS = 10_000;
+
 /** The waits before each retry of a stash's release. A release that never arrives keeps the
  *  files for the hold's whole lifetime (days) instead of the grace period after the memo. */
 export const STASH_RELEASE_RETRY_MS = [5_000, 30_000, 120_000];
@@ -46,8 +50,15 @@ export const pendingMemoUploads = (): string[] => [...inFlight];
  *  created unless every file uploaded: a memo missing one of the screenshots it was written
  *  around would be cleared from the dialog as if it were whole. `owner` is the tenant every
  *  request goes to; a launch already under way passes the one it was sent to, because the
- *  selection can have moved since. */
+ *  selection can have moved since. An empty one means none is named yet: the name is waited
+ *  for first, and a stash it does not reach in time fails with nothing sent. Without the wait
+ *  the Control Plane would place each headerless request on its own, and a name arriving
+ *  halfway would put the header on the rest. */
 export async function stashLaunchDraft(repo: string, prompt: string, files: File[], owner = getTenant()): Promise<StashResult> {
+  if (!owner) {
+    if (!(await tenantNamedInTime())) return { ok: false, reason: "failed" };
+    owner = getTenant();
+  }
   const attachments: MemoAttachment[] = [];
   // The files are stored held, as the memo composer's are (composerHold.ts): inFlight protects
   // them from this tab's sweep only, and a stash that stalls past the upload's grace period
@@ -86,6 +97,17 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
   }
   useMemoStore.getState().bump();
   return { ok: true };
+}
+
+// False when the name did not arrive within STASH_TENANT_WAIT_MS.
+async function tenantNamedInTime(): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), STASH_TENANT_WAIT_MS)));
+  try {
+    return await Promise.race([tenantNamed().then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Retried a few times: releasing twice is harmless, and the files of a released stash are

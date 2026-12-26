@@ -73,7 +73,8 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useMemoStore } = await import("./store.ts");
 const { readLaunchPrompt, launchAttachKey } = await import("../repos/launchDraft.ts");
 const { readAttachDraft, writeAttachDraft, resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
-const { pendingMemoUploads, stashLaunchDraft, STASH_RELEASE_RETRY_MS, STASH_RELEASE_TIMEOUT_MS } = await import("./launchStash.ts");
+const { pendingMemoUploads, stashLaunchDraft, STASH_RELEASE_RETRY_MS, STASH_RELEASE_TIMEOUT_MS, STASH_TENANT_WAIT_MS } =
+  await import("./launchStash.ts");
 const { registerToastSink } = await import("../../ui/toast.ts");
 const { t: tr } = await import("../../lib/i18n/index.ts");
 import type { Memo } from "../../types/memo.ts";
@@ -362,6 +363,55 @@ describe("races and failures", () => {
     } finally {
       registerToastSink(null);
     }
+  });
+});
+
+// The API client stamps its selection on a request that names no tenant, so a name arriving
+// between the uploads and the create would split one stash over two workspaces (#7082).
+describe("a stash begun before the tenant is named", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    useTenantStore.setState({ tenant: "", resolved: false });
+  });
+  afterEach(() => vi.useRealTimers());
+  const files = () => [new File(["A"], "a.png"), new File(["B"], "b.log")];
+  const nameIt = (slug: string) => {
+    tenant = slug;
+    useTenantStore.setState({ tenant: slug });
+  };
+
+  it("sends nothing until the name arrives, then everything to it", async () => {
+    const p = stashLaunchDraft("app", "x", files());
+    await vi.advanceTimersByTimeAsync(STASH_TENANT_WAIT_MS - 1);
+    expect(pasteMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+    nameIt("t1");
+    expect(await p).toEqual({ ok: true });
+    await vi.runAllTimersAsync();
+    expect(pasteMock.mock.calls.map(([, o]) => o?.tenant)).toEqual(["t1", "t1"]);
+    expect(createdIn).toEqual(["t1"]);
+    expect(holdMock.mock.lastCall?.[1]).toBe("t1");
+  });
+
+  it("goes on without a tenant once init() has answered that there is none", async () => {
+    const p = stashLaunchDraft("app", "x", files());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pasteMock).not.toHaveBeenCalled();
+    useTenantStore.setState({ resolved: true });
+    expect(await p).toEqual({ ok: true });
+    expect(createdIn).toEqual([""]);
+    await vi.runAllTimersAsync();
+  });
+
+  it("fails with nothing sent when the name does not come in time, and sends nothing later", async () => {
+    const p = stashLaunchDraft("app", "x", files());
+    await vi.advanceTimersByTimeAsync(STASH_TENANT_WAIT_MS);
+    expect(await p).toEqual({ ok: false, reason: "failed" });
+    nameIt("t1");
+    await vi.runAllTimersAsync();
+    expect(pasteMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+    expect(holdMock).not.toHaveBeenCalled();
   });
 });
 
