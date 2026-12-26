@@ -745,6 +745,49 @@ describe("a tenant switch around a draft set-aside", () => {
     expect(createdIn).toEqual(["first"]);
   });
 
+  describe("when the name does not come", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      tenant = "";
+      useTenantStore.setState({ tenant: "", resolved: false });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("gives the draft set-aside up in time, keeping the draft and opening nothing", async () => {
+      await draft("書きかけ");
+      let answer: unknown;
+      void startFromMemo(memo()).then((r) => (answer = r));
+      await vi.advanceTimersByTimeAsync(STASH_TENANT_WAIT_MS - 1);
+      expect(answer).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(answer).toEqual({ ok: false, reason: "failed" }));
+      const said: string[] = [];
+      toastDraftStash(answer as Parameters<typeof toastDraftStash>[0], (m) => said.push(m));
+      expect(said).toEqual([tr("memo.start_draft_failed")]);
+      // A name arriving afterwards revives nothing.
+      tenant = "first";
+      useTenantStore.setState({ tenant: "first" });
+      await vi.runAllTimersAsync();
+      expect([...listedIn, ...createdIn]).toEqual([]);
+      expect(pasteMock).not.toHaveBeenCalled();
+      expect(readLaunchPrompt("app")).toBe("書きかけ");
+      expect(await readAttachDraft(launchAttachKey("app"))).toHaveLength(1);
+      expect(useLaunchTarget.getState().target).toBeNull();
+      expect(useLaunchSeed.getState().prompt).toBe("");
+    });
+
+    // Nothing to save is not a failed save: the memo still opens its dialog.
+    it("opens the memo over an empty draft once the wait is given up", async () => {
+      let answer: unknown;
+      void startFromMemo(memo()).then((r) => (answer = r));
+      await vi.advanceTimersByTimeAsync(STASH_TENANT_WAIT_MS);
+      await vi.waitFor(() => expect(answer).toEqual({ ok: true }));
+      expect([...listedIn, ...createdIn]).toEqual([]);
+      expect(useLaunchTarget.getState().target?.name).toBe("app");
+      expect(useLaunchSeed.getState().prompt).toBe("本文");
+    });
+  });
+
   it("opens nothing over an empty draft when it switches during the read", async () => {
     const undo = onGet(1, () => (tenant = "second"));
     try {
