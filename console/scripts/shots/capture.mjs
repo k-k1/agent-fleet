@@ -3039,12 +3039,14 @@ const SCENES = [
     action: `(async () => {${openMember('(secs) => secs.filter((x) => x.classList.contains("ws-size") || (x.nextElementSibling && x.nextElementSibling.classList && x.nextElementSibling.classList.contains("ws-size")))')}})()`,
   },
   {
-    // Member detail: the size editor opened with Change.
+    // Member detail: the machine picker opened with Change, on a pool with three machine classes.
     ...ADMIN_RES_BASE,
+    stubEnv: { ...ADMIN_RES_ENV, SHOT_MACHINE_CLASSES: "1" },
     name: "admin-res-size",
     clip: "#shot-0",
+    verify: `document.querySelectorAll('[data-limit="machine"] .mrow').length > 7`,
     action: `(async () => {${openMember('(secs) => secs.filter((x) => x.classList.contains("ws-size"))')}
-      document.querySelector("#shot-0 .ws-size-edit")?.click();
+      document.querySelector('#shot-0 [data-limit="machine"] .ws-size-edit')?.click();
       await new Promise((r) => setTimeout(r, 800));
     })()`,
   },

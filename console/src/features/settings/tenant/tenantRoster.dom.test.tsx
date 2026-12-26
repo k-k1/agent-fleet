@@ -123,7 +123,7 @@ describe("member roster shows the size actually in effect", () => {
 
   // On a slot runtime the instance is shown even when unset: memory 0 on ecs-ec2 is not "the
   // deployment default" but landing on the smallest step (slotTypeFor(0)), so hiding it would
-  // be the lie — the member detail says the same via `admin.ws_slot_zero`. The "stay silent
+  // be the lie — the member detail says the same on its machine row. The "stay silent
   // when unset" rule applies only to the numeric axes (disk, sessions).
   it("shows the instance even when unset, but prints no zeros on the numeric axes", async () => {
     await mountRoster(SIZING_CLASSES);

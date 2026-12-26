@@ -27,7 +27,7 @@ There are two kinds of limit: "**tenant-wide**" and **per member**.
 ## Set a member's limit
 
 1. Pick a member under "**Tenant settings → Members**" to open the member detail.
-2. On the "**Size and limits**" card (just below the resource meters), press "**Change**".
+2. On the "**Size and limits**" card (just below the resource meters), press "**Change**". Where the card has a "**Session limit**" row of its own, press the one on that row.
 3. Enter a number in "**Max sessions**" under "**Session limit**", and press "**Save**".
 
 The whole form is shown in [Set the workspace size](workspace-size.md#change-the-size).
@@ -44,7 +44,7 @@ What a member sees at the limit is in [See how resources are used](overview.md#w
 
 One member's open memo auto-runs share a limit across all categories. A deployment administrator can set the tenant default from 1 to 10 under "**Admin → Tenants → Limits & idle**", in "**Default open auto-runs per member**" (its own "**Auto-run**" group of the form). The default is 4.
 
-To set a member's override, open "**Tenant settings → Members**", pick the member, then choose "**Size and limits → Change**". Enter 0 to 10 in "**Max open auto-runs**"; 0 uses the tenant default, as for the session limit. An override shows as a `runs≤N` chip on the member's card; an inherited value shows nothing. Changes appear in the audit log.
+To set a member's override, open "**Tenant settings → Members**", pick the member, then press "**Change**" on "**Size and limits**" as above. Enter 0 to 10 in "**Max open auto-runs**"; 0 uses the tenant default, as for the session limit. An override shows as a `runs≤N` chip on the member's card; an inherited value shows nothing. Changes appear in the audit log.
 
 If you lower the limit, existing runs continue. Automatic starts and both "**Run now**" actions wait for the open count to drop below the new limit. The category limit still tops out at 6, and the session limit also applies where the deployment enforces it.
 

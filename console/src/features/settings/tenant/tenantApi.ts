@@ -206,6 +206,8 @@ export type UserLimitsReply = {
   slot_class_effective?: string;
   memo_run_limit?: number;
   memo_run_limit_effective?: number;
+  /** The memory in bytes the next start gets, after the tenant cap and the deployment ceiling. */
+  mem_effective?: number;
   home_resize?: HomeResize | null;
 };
 export const putUserLimits = (body: object): Promise<Reply<UserLimitsReply> | null> =>

@@ -29,6 +29,7 @@ vi.mock("../../../core/api/client.ts", () => ({
 }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 
+import type { Member } from "../parts/adminShared.ts";
 import { MemberView } from "./tenantMemberDetail.tsx";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { setLocale, t } from "../../../lib/i18n/index.ts";
@@ -51,7 +52,7 @@ let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
 async function mount(
-  member: typeof MEMBER & { state?: string; has_workspace?: boolean; slot_class?: string; slot_class_effective?: string; slot_class_default?: string } = MEMBER,
+  member: typeof MEMBER & { state?: string; has_workspace?: boolean; slot_class?: string; slot_class_effective?: string; slot_class_default?: string; next_start?: Member["next_start"] } = MEMBER,
   onRemoved = () => {},
 ) {
   host = document.createElement("div");
@@ -82,6 +83,26 @@ const openEditor = async () => {
   const open = document.querySelector<HTMLButtonElement>(".ws-size .ws-size-edit");
   await act(async () => open!.click());
 };
+
+// The slot pool's card has one row per kind of limit, each with its own editor.
+const openRow = (id: string) =>
+  act(async () => document.querySelector<HTMLButtonElement>(`[data-limit="${id}"] .ws-size-edit`)!.click());
+
+const type = (input: HTMLInputElement, v: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+const sent = () => apiJSON.mock.calls.filter((c) => c[0] === "api/admin/user-limits").at(-1)![2];
+
+// Each machine row as "main|sub", the chosen one marked with "* ".
+const rows = () =>
+  Array.from(document.querySelectorAll(".mrow")).map(
+    (r) =>
+      (r.querySelector<HTMLInputElement>("input")!.checked ? "* " : "") +
+      r.querySelector(".mrow-main")!.textContent + "|" + (r.querySelector(".mrow-sub")?.textContent ?? ""),
+  );
 
 const numbers = () =>
   Array.from(document.querySelectorAll<HTMLInputElement>(".limit-edit input[type=number]")).map(
@@ -347,50 +368,54 @@ describe("member limit editing (ecs-ec2)", () => {
     );
   });
 
-  it("hides the CPU field but still sends the stored cpu_limit back on save", async () => {
+  it("saves the home disk alone and sends every other stored limit back", async () => {
     await mount();
-    await openEditor();
-    // Memory (MB), disk (GB), max sessions, and the inherited auto-run limit.
-    expect(numbers()).toEqual(["4096", "40", "2", "0"]);
-
-    const save = buttonWith("保存");
-    await act(async () => save!.click());
-    const [, , body] = apiJSON.mock.calls.find((c) => c[0] === "api/admin/user-limits")!;
-    expect(body).toMatchObject({ mem_limit: 4096 * 1048576, cpu_limit: 1024, disk_gb: 40 });
+    await openRow("disk");
+    expect(document.querySelector(".limit-edit")!.textContent).toContain("増やすと今ある home がそのまま拡張されます");
+    await type(document.querySelector<HTMLInputElement>(".limit-edit input[type=number]")!, "80");
+    await act(async () => buttonWith("保存")!.click());
+    expect(sent()).toMatchObject({
+      max_sessions: 2, memo_run_limit: 0, mem_limit: 4096 * 1048576, cpu_limit: 1024, disk_gb: 80, slot_class: "",
+    });
+    expect(document.querySelector(".limit-edit")).toBeNull();
   });
 
-  it("presets are the ladder itself and move only the memory axis", async () => {
+  it("offers the ladder with no class heading, and keeps a memory value between two rungs", async () => {
     await mount();
-    await openEditor();
-    const chips = Array.from(document.querySelectorAll<HTMLButtonElement>(".le-presets .chip")).map(
-      (b) => (b.textContent || "").trim(),
-    );
-    expect(chips).toEqual(["8 GiB", "16 GiB", "32 GiB"]);
-
-    await act(async () => buttonWith("16 GiB")!.click());
-    expect(numbers()).toEqual(["16384", "40", "2", "0"]);
+    await openRow("machine");
+    expect(document.querySelector(".mrow-class")).toBeNull();
+    // 4096 MB is not a rung: it stays chosen on its own row, which says where it lands.
+    expect(rows()).toEqual([
+      "* 保存されている設定のまま|搭載 4 GiB 以上 → 8 GiB · m7i.large",
+      "デフォルト|現在は 8 GiB · m7i.large",
+      "メモリ 8 GiB・2 vCPU|m7i.large",
+      "メモリ 16 GiB・4 vCPU|m7i.xlarge",
+      "メモリ 32 GiB・8 vCPU|m7i.2xlarge",
+    ]);
+    expect(buttonWith("保存")!.disabled).toBe(true);
   });
 
-  it("states the instance actually landed on, not a cap, in the memory field", async () => {
+  it("leaves the machine untouched when another limit is saved", async () => {
     await mount();
-    await openEditor();
-    const units = Array.from(document.querySelectorAll(".limit-edit .af-unit")).map((e) =>
-      (e.textContent || "").trim(),
-    );
-    // 4096 MB lands on an m7i.large, and the whole 8 GiB is usable.
-    expect(units).toContain("→ m7i.large（2 vCPU / 8 GiB・専有）");
-    // The disk is stated to be the persistent home, not the work disk — and, since this
-    // runtime can grow one, as something that GROWS rather than as write-once.
-    expect(units.some((u) => u.includes("増やすと今ある home がそのまま拡張されます"))).toBe(true);
-    expect(units.some((u) => u.includes("作業ディスクは停止すると消えます"))).toBe(false);
+    await openRow("sessions");
+    await type(document.querySelector<HTMLInputElement>("#md-max-sessions")!, "5");
+    await act(async () => buttonWith("保存")!.click());
+    expect(sent()).toMatchObject({ max_sessions: 5, mem_limit: 4096 * 1048576, slot_class: "", disk_gb: 40 });
+  });
+
+  it("keeps what is typed in one editor when another one is saved", async () => {
+    await mount();
+    await openRow("disk");
+    await openRow("sessions");
+    await type(document.querySelector<HTMLInputElement>('[data-limit="disk"] input')!, "90");
+    const save = document.querySelector<HTMLButtonElement>('[data-limit="sessions"] .primary')!;
+    await act(async () => save.click());
+    expect(sent()).toMatchObject({ disk_gb: 40 });
+    expect(document.querySelector<HTMLInputElement>('[data-limit="disk"] input')!.value).toBe("90");
   });
 });
 
-// The machine class (docs/log/70 §70.10). Three things:
-//   1. A deployment with a single class shows no picker (never ask a question with one answer).
-//   2. Changing the class redraws the memory chips from that class's ladder and recomputes the
-//      instance landed on: the same MB figure lands on a different instance in another class.
-//   3. The warning about rebuilding home appears only when the CPU architecture changes.
+// Picking a member's machine where the deployment declares classes (#7137).
 const SIZING_CLASSES = {
   ...SIZING_EC2,
   default_slot_class: "standard",
@@ -422,162 +447,125 @@ const SIZING_CLASSES = {
   ],
 };
 
-describe("member machine class", () => {
-  const useSizing = (s: unknown) =>
-    api.mockImplementation((p: string) =>
-      p === "api/admin/workspace-sizing" ? Promise.resolve(s) : Promise.resolve({ running: false, sessions: [] }),
-    );
+describe("member machine", () => {
+  type M = Parameters<typeof mount>[0];
+  let offered: unknown;
+  const open = async (m?: Partial<NonNullable<M>>) => {
+    await mount({ ...MEMBER, ...m } as M);
+    await openRow("machine");
+  };
+  const pick = async (key: string) => {
+    await act(async () => document.querySelector<HTMLInputElement>(`.mrow input[value="${key}"]`)!.click());
+  };
+  const summary = () =>
+    Array.from(document.querySelectorAll(".mnext dt")).map((d) => `${d.textContent}: ${d.nextElementSibling!.textContent}`);
+  const warnings = () => Array.from(document.querySelectorAll(".limit-edit .admin-hint--warn")).map((e) => e.textContent);
+  const save = () => act(async () => buttonWith("保存")!.click());
 
-  it("shows no picker at all on a deployment with only one class", async () => {
-    useSizing(SIZING_EC2);
-    await mount();
-    await openEditor();
-    expect(buttonWith("テナントのデフォルト")).toBeUndefined();
-  });
-
-  it("switches the memory ladder and the instance landed on to the chosen class", async () => {
-    useSizing(SIZING_CLASSES);
-    await mount();
-    await openEditor();
-
-    // The ladder of the default class (the tenant default, standard).
-    const chips = () =>
-      Array.from(document.querySelectorAll<HTMLButtonElement>(".limit-edit .le-presets")).at(-1)!;
-    expect(Array.from(chips().querySelectorAll(".chip")).map((b) => (b.textContent || "").trim())).toEqual([
-      "8 GiB",
-      "16 GiB",
-    ]);
-    let units = Array.from(document.querySelectorAll(".limit-edit .af-unit")).map((e) => (e.textContent || "").trim());
-    expect(units).toContain("→ m7i.large（2 vCPU / 8 GiB・専有）");
-
-    await act(async () => buttonWith("省コスト（Arm）")!.click());
-    // The same 4096 MB lands on an m7g.large in the arm class.
-    units = Array.from(document.querySelectorAll(".limit-edit .af-unit")).map((e) => (e.textContent || "").trim());
-    expect(units).toContain("→ m7g.large（2 vCPU / 8 GiB・専有）");
-
-    // Moving to a class with a different number of steps swaps the chip row too.
-    await act(async () => buttonWith("大きい（Intel）")!.click());
-    expect(Array.from(chips().querySelectorAll(".chip")).map((b) => (b.textContent || "").trim())).toEqual(["32 GiB"]);
-  });
-
-  it("sends slot_class on save", async () => {
-    useSizing(SIZING_CLASSES);
-    await mount();
-    await openEditor();
-    await act(async () => buttonWith("省コスト（Arm）")!.click());
-    await act(async () => buttonWith("保存")!.click());
-    const [, , body] = apiJSON.mock.calls.find((c) => c[0] === "api/admin/user-limits")!;
-    expect(body).toMatchObject({ slot_class: "arm" });
-  });
-
-  // Home is rebuilt only when the architecture changes. Warning on a class change within the
-  // same architecture reads as "something breaks every time" and stops being heeded on the one
-  // occasion something really does break.
-  it("warns only when the CPU architecture changes", async () => {
-    useSizing(SIZING_CLASSES);
-    await mount();
-    await openEditor();
-    const warned = () => !!document.querySelector(".limit-edit .admin-hint.admin-hint--warn");
-    expect(warned()).toBe(false);
-
-    await act(async () => buttonWith("大きい（Intel）")!.click()); // x86_64 → x86_64
-    expect(warned()).toBe(false);
-
-    await act(async () => buttonWith("省コスト（Arm）")!.click()); // x86_64 → arm64
-    expect(warned()).toBe(true);
-  });
-
-  // A member with no stored class follows the TENANT default, not the deployment default: the
-  // baseline of the warning and the ladder shown for "tenant default" are the effective class.
-  it("takes the baseline from the effective class when none is stored", async () => {
-    useSizing(SIZING_CLASSES);
-    const follower = { ...MEMBER, slot_class: "", slot_class_effective: "arm", slot_class_default: "arm" };
-    await mount(follower);
-    await openEditor();
-    const warned = () => !!document.querySelector(".limit-edit .admin-hint.admin-hint--warn");
-    const units = () => Array.from(document.querySelectorAll(".limit-edit .af-unit")).map((e) => (e.textContent || "").trim());
-    expect(units()).toContain("→ m7g.large（2 vCPU / 8 GiB・専有）");
-    expect(warned()).toBe(false);
-
-    await act(async () => buttonWith("省コスト（Arm）")!.click()); // arm64 → arm64
-    expect(warned()).toBe(false);
-
-    await act(async () => buttonWith("標準（Intel）")!.click()); // arm64 → x86_64
-    expect(warned()).toBe(true);
-  });
-
-  // "" means the TENANT default whatever is stored, so its target comes from the CP.
-  it("draws and warns about the tenant default when a different class is stored", async () => {
-    useSizing(SIZING_CLASSES);
-    await mount({ ...MEMBER, slot_class: "standard", slot_class_effective: "standard", slot_class_default: "arm" });
-    await openEditor();
-    const warned = () => !!document.querySelector(".limit-edit .admin-hint.admin-hint--warn");
-    const units = () => Array.from(document.querySelectorAll(".limit-edit .af-unit")).map((e) => (e.textContent || "").trim());
-    expect(warned()).toBe(false);
-    await act(async () => buttonWith("テナントのデフォルト")!.click()); // x86_64 → arm64
-    expect(units()).toContain("→ m7g.large（2 vCPU / 8 GiB・専有）");
-    expect(warned()).toBe(true);
-  });
-
-  it("does not warn when the stored class is already the tenant default's", async () => {
-    useSizing(SIZING_CLASSES);
-    await mount({ ...MEMBER, slot_class: "arm", slot_class_effective: "arm", slot_class_default: "arm" });
-    await openEditor();
-    await act(async () => buttonWith("テナントのデフォルト")!.click()); // arm64 → arm64
-    expect(!!document.querySelector(".limit-edit .admin-hint.admin-hint--warn")).toBe(false);
-  });
-
-  // A stored id the deployment no longer offers is substituted by the CP; the editor must show
-  // the box the member really gets, not the one the dead id would map to.
-  it("draws an unchanged stored class from the effective one", async () => {
-    useSizing(SIZING_CLASSES);
-    await mount({ ...MEMBER, slot_class: "retired", slot_class_effective: "arm", slot_class_default: "arm" });
-    await openEditor();
-    const units = Array.from(document.querySelectorAll(".limit-edit .af-unit")).map((e) => (e.textContent || "").trim());
-    expect(units).toContain("→ m7g.large（2 vCPU / 8 GiB・専有）");
-  });
-});
-
-// `member` is a snapshot taken when its row was clicked — the parent never refreshes it
-// (onChanged reloads the tenant list, not the selection). Re-seeding the editor from that prop
-// after a save shows the values from before the save, which on the machine chips reads as "the
-// setting did not save" while it very much did. Measured on a live deployment
-// (docs/log/70 §70.14.6).
-describe("saved values survive reopening the editor", () => {
   beforeEach(() => {
+    offered = { classes: SIZING_CLASSES.slot_classes, editable: true };
     api.mockImplementation((p: string) =>
-      p === "api/admin/workspace-sizing" ? Promise.resolve(SIZING_CLASSES) : Promise.resolve({ running: false, sessions: [] }),
+      Promise.resolve(
+        p === "api/admin/workspace-sizing" ? SIZING_CLASSES : p.endsWith("/slot-class") ? offered : { running: false, sessions: [] },
+      ),
     );
-    apiJSON.mockImplementation((p: string, _m?: string, b?: Record<string, unknown>) =>
-      p === "api/admin/user-limits" ? Promise.resolve({ user_key: "a-x-com", slot_class: b?.slot_class }) : Promise.resolve({}),
+    apiJSON.mockImplementation((_p: string, _m?: string, b?: Record<string, unknown>) =>
+      Promise.resolve({ user_key: "a-x-com", slot_class: b?.slot_class, slot_class_effective: b?.slot_class || "standard" }),
     );
   });
 
-  it("shows the saved machine class and numbers when reopened after a save", async () => {
-    await mount();
-    await openEditor();
-    await act(async () => buttonWith("省コスト（Arm）")!.click());
-    // Numbers are moved through the chips: assigning .value directly on a controlled input
-    // does not update React's value tracker, so it is not picked up as a change.
-    await act(async () => buttonWith("16 GiB")!.click());
-    await act(async () => buttonWith("保存")!.click());
-
-    // Reopen. The member prop is still stale, which is where implementations diverge.
-    await openEditor();
-    expect(buttonWith("省コスト（Arm）")!.className).toContain("chip--on");
-    expect(buttonWith("テナントのデフォルト")!.className).not.toContain("chip--on");
-    expect(numbers()[0]).toBe("16384");
+  it("lists every rung under its class, with the tenant default naming its machine", async () => {
+    await open({ mem_limit: 0 });
+    expect(Array.from(document.querySelectorAll(".mrow-class")).map((e) => e.textContent)).toEqual([
+      "標準（Intel）", "省コスト（Arm）", "大きい（Intel）",
+    ]);
+    expect(rows()).toEqual([
+      "* テナントのデフォルト|現在は 標準（Intel） · 8 GiB · m7i.large",
+      "メモリ 8 GiB・2 vCPU|m7i.large",
+      "メモリ 16 GiB・4 vCPU|m7i.xlarge",
+      "メモリ 8 GiB・2 vCPU|m7g.large",
+      "メモリ 16 GiB・4 vCPU|m7g.xlarge",
+      "メモリ 32 GiB・8 vCPU|m7i.2xlarge",
+    ]);
   });
 
-  it("stops showing the architecture-change warning right after a save", async () => {
-    await mount();
-    await openEditor();
-    await act(async () => buttonWith("省コスト（Arm）")!.click());
-    expect(!!document.querySelector(".limit-edit .admin-hint.admin-hint--warn")).toBe(true);
-    await act(async () => buttonWith("保存")!.click());
-    await openEditor();
-    // It is already arm, so on reopening there is nothing that would change.
-    expect(!!document.querySelector(".limit-edit .admin-hint.admin-hint--warn")).toBe(false);
+  it("saves the class and the memory of one row together, and shows them after the save", async () => {
+    await open({ mem_limit: 0 });
+    await pick("arm:16384");
+    expect(summary()).toEqual(["現在の設定: 標準（Intel） · 8 GiB · m7i.large", "次の起動から: 省コスト（Arm） · 16 GiB · m7g.xlarge"]);
+    await save();
+    expect(sent()).toMatchObject({ slot_class: "arm", mem_limit: 16384 * 1048576, disk_gb: 40, max_sessions: 2 });
+    // The member prop is a snapshot from before the save; the card and the reopened editor are not.
+    expect(document.querySelector('[data-limit="machine"] .mlim-value')!.textContent).toContain("m7g.xlarge");
+    await openRow("machine");
+    expect(rows().find((r) => r.startsWith("*"))).toBe("* メモリ 16 GiB・4 vCPU|m7g.xlarge");
+    expect(warnings()).toEqual([]);
+  });
+
+  it("tells an unset size apart from the smallest rung of the same class", async () => {
+    await open({ slot_class: "arm", slot_class_effective: "arm", mem_limit: 0 });
+    expect(rows()[0]).toBe("* 保存されている設定のまま|省コスト（Arm） · サイズ指定なし → 省コスト（Arm） · 8 GiB · m7g.large");
+    expect(buttonWith("保存")!.disabled).toBe(true);
+    await pick("arm:8192");
+    expect(buttonWith("保存")!.disabled).toBe(false);
+  });
+
+  it("warns only when the CPU family changes", async () => {
+    await open({ slot_class_effective: "standard", slot_class_default: "arm", slot_class: "standard", mem_limit: 8192 * 1048576 });
+    expect(warnings()).toEqual([]);
+    await pick("big:32768"); // x86_64 → x86_64
+    expect(warnings()).toEqual([]);
+    await pick("arm:8192"); // x86_64 → arm64
+    expect(warnings()).toEqual([t("admin.ws_machine_arch_warn")]);
+    await pick(":0"); // the tenant default is arm here, not the deployment's
+    expect(warnings()).toEqual([t("admin.ws_machine_arch_warn")]);
+    expect(summary()[1]).toContain("m7g.large");
+  });
+
+  it("says when the stored class is gone and what starts instead, without rewriting it", async () => {
+    await open({ slot_class: "retired", slot_class_effective: "arm", slot_class_default: "arm", mem_limit: 8192 * 1048576 });
+    expect(warnings()).toEqual([
+      "保存されている種類「retired」は、このテナントでは使えません。代わりに 省コスト（Arm） · 8 GiB · m7g.large で起動します。",
+    ]);
+    expect(rows()[0]).toMatch(/^\* 保存されている設定のまま/);
+    expect(buttonWith("保存")!.disabled).toBe(true);
+  });
+
+  it("does not offer a declared class the tenant may not use", async () => {
+    offered = { classes: SIZING_CLASSES.slot_classes.slice(0, 1), editable: true };
+    await open({ slot_class: "arm", slot_class_effective: "standard", mem_limit: 8192 * 1048576 });
+    expect(Array.from(document.querySelectorAll(".mrow-class")).map((e) => e.textContent)).toEqual(["標準（Intel）"]);
+    expect(warnings()[0]).toContain("省コスト（Arm）");
+  });
+
+  it("shows a live boost apart from the stored machine, and says when a choice drops it", async () => {
+    await open({
+      slot_class: "standard", slot_class_effective: "standard", mem_limit: 8192 * 1048576,
+      next_start: { slot_class: "standard", mem_mib: 16384, source: "boost", until: "2026-11-17T18:00:00Z" },
+    });
+    const s = summary();
+    expect(s[0]).toBe("現在の設定: 標準（Intel） · 8 GiB · m7i.large");
+    expect(s[1]).toMatch(/^ブースト中: 標準（Intel） · 16 GiB · m7i\.xlarge \(.+ まで\)$/);
+    expect(s[2]).toBe("ブースト終了後: 標準（Intel） · 8 GiB · m7i.large");
+    await pick("arm:8192");
+    expect(summary()[2]).toBe("次の起動から: 省コスト（Arm） · 8 GiB · m7g.large");
+    expect(warnings()[0]).toBe(t("admin.ws_boost_dropped"));
+  });
+
+  it("draws the size the server applies when a tenant cap holds the choice down", async () => {
+    apiJSON.mockResolvedValue({ user_key: "a-x-com", slot_class: "standard", slot_class_effective: "standard", mem_effective: 8192 * 1048576 });
+    await open({ mem_limit: 0 });
+    await pick("standard:16384");
+    await save();
+    expect(document.querySelector('[data-limit="machine"] .mlim-value')!.textContent).toContain("m7i.large");
+  });
+
+  it("keeps the editor open when the save is refused", async () => {
+    apiJSON.mockResolvedValue({ error: { code: "x", message: "no" } });
+    await open({ mem_limit: 0 });
+    await pick("arm:8192");
+    await save();
+    expect(rows().find((r) => r.startsWith("*"))).toBe("* メモリ 8 GiB・2 vCPU|m7g.large");
   });
 });
 
