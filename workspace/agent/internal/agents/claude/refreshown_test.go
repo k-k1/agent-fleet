@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,8 +58,9 @@ func waitFile(t *testing.T, path string) {
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
-// waitEnded waits for the process whose pid dir/file holds to be gone or a zombie.
-func waitEnded(t *testing.T, dir, file, msg string) {
+// runningProc names the process whose pid dir/file holds, with its start time. Call it while that
+// process still runs: once it has ended, its pid may be another process's.
+func runningProc(t *testing.T, dir, file string) refreshHolder {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, file))
 	if err != nil {
@@ -68,14 +70,29 @@ func waitEnded(t *testing.T, dir, file, msg string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pi, ok := procx.Fresh()[pid]
+	if !ok || pi.State == 'Z' {
+		t.Fatalf("%s: process %d is not running", file, pid)
+	}
+	return refreshHolder{pid: pid, start: pi.StartTicks}
+}
+
+// waitEnded waits for p to be gone or a zombie.
+func waitEnded(t *testing.T, p refreshHolder, msg string) {
+	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if pi, ok := procx.Fresh()[pid]; !ok || pi.State == 'Z' {
+		if pi, ok := procx.Fresh()[p.pid]; !ok || pi.StartTicks != p.start || pi.State == 'Z' {
 			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatal(msg)
 		}
 	}
+}
+
+// A process that has taken over the pid does not count as the one that was waited for.
+func TestWaitEndedWhenThePidIsTakenOver(t *testing.T) {
+	waitEnded(t, refreshHolder{pid: os.Getpid(), start: selfStart(t) + 1}, "waited for another process with that pid")
 }
 
 func touch(t *testing.T, path string) {
@@ -129,13 +146,14 @@ func TestKillAfterOwnRefreshLetsTheLoginBeSavedAndNothingElse(t *testing.T) {
 	cmd, cancel, held := startHeld(t, dir)
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
+	child := runningProc(t, dir, "child")
 	cancel()
 	select {
 	case <-held:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the kill did not wait for the process's own refresh")
 	}
-	waitEnded(t, dir, "child", "what the held process had started went on running")
+	waitEnded(t, child, "what the held process had started went on running")
 	if isClosed(done) {
 		t.Fatal("the process was killed before the token arrived")
 	}
@@ -224,12 +242,20 @@ func TestEndPaneAfterRefresh(t *testing.T) {
 	// The release is seen most of a second late on purpose, so that sweeps of the children fall
 	// between it and the kill, as they can on a loaded host.
 	setVar(t, &ownRefreshPoll, 10*childSweep)
+	// A failure can leave a call running, which has to be over before the poll is put back.
+	// Cleanups run last first: after those that kill the fake claudes, before that restore.
+	// "answered" lets go of a claude they miss, the one under the pane's shell.
+	var calls sync.WaitGroup
+	t.Cleanup(func() {
+		_ = os.WriteFile(filepath.Join(dir, "answered"), nil, 0o644)
+		calls.Wait()
+	})
 	asked := 0
 	end := func(root int) chan bool {
 		done := make(chan bool, 1)
-		go func() {
+		calls.Go(func() {
 			done <- EndPaneAfterRefresh(func() []int { asked++; return []int{root} }, time.Minute)
-		}()
+		})
 		return done
 	}
 	want := func(done chan bool, ended bool, what string) {
@@ -278,13 +304,14 @@ func TestEndPaneAfterRefresh(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = pane.Process.Kill() })
 	waitFile(t, filepath.Join(dir, "ready"))
+	claude := runningProc(t, dir, "pid")
 	done := end(pane.Process.Pid)
 	waits(done)
 	touch(t, filepath.Join(dir, "answered"))
 	want(done, true, "the pane's claude")
 	_ = pane.Wait()
 	// The shell's end says nothing about the claude under it.
-	waitEnded(t, dir, "pid", "the pane's claude went on running")
+	waitEnded(t, claude, "the pane's claude went on running")
 	for _, c := range []struct {
 		file string
 		want bool

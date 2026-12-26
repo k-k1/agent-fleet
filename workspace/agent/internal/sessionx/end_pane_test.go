@@ -13,11 +13,14 @@ import (
 )
 
 // refreshingPane starts session name with a claude in the middle of its own token refresh: it saves
-// once cfg/answered is there. Hung up before that, it goes without the save, as the real one does.
+// once cfg/answered is there, and sends a model request 5 s later. Hung up before the save, it goes
+// without it, as the real one does.
 func refreshingPane(t *testing.T, name, cfg string) session.Meta {
 	t.Helper()
 	// TERM is ignored, and so by rm and rmdir too: a held stop ends the claude's children, and one
 	// of those two ended in time would leave the lock behind. The real one releases it itself.
+	// A child that outlasts childGrace is killed all the same, so the shell keeps the request's time
+	// itself, read with builtins: an ended sleep does not bring the request on.
 	script := `#!/bin/sh
 trap '' TERM
 cd "` + cfg + `"
@@ -29,8 +32,10 @@ while [ ! -e answered ]; do sleep 0.02; done
 echo rotated > saved
 rm .oauth_refresh.lock.owner
 rmdir .oauth_refresh.lock
-sleep 5
-touch called
+read up _ < /proc/uptime
+end=$((${up%.*}${up#*.} + 500))
+while read up _ < /proc/uptime; [ ${up%.*}${up#*.} -lt $end ]; do sleep 0.05; done
+: > called
 exec sleep 60
 `
 	bin := filepath.Join(t.TempDir(), "claude")
