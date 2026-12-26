@@ -1047,6 +1047,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "handoff.launch_recovered": "The session {name} had already started from this handoff. It is now marked as taken over.",
   "handoff.take_failed": "Could not secure the handoff, so nothing was launched ({err}).",
   "handoff.accept_unrecorded": "The session started, but the handoff could not be marked as taken over ({err}). Let the sender know.",
+  "handoff.accept_unconfirmed": "Session {name} already started from this handoff, but we could not confirm that it was marked as taken over. Press Launch again to retry recording the handoff.",
   "handoff.confirming_hint": "A launch from this handoff is in progress, or its result is being confirmed.",
   "handoff.unknown_hint": "You launched a session from this handoff, and whether it started could not be confirmed. Taking it over again checks your workspace once more. If the session is not in your workspace you can give the handoff back, but that does not cancel the earlier launch: if it is still being processed, it may start later.",
   "handoff.give_back": "Not in my workspace — give it back",
@@ -1059,6 +1060,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "handoff.give_back_stale": "The handoff changed since this list was loaded. Check it again before giving it back.",
   "handoff.recovery_hint": "This handoff is no longer shared with you, or its session was archived, so it cannot be taken over. Your earlier launch from it still holds it.",
   "handoff.give_back_failed": "Could not give the handoff back ({err}).",
+  "handoff.give_back_unconfirmed": "Could not confirm that the handoff was given back. Check the list.",
   "handoff.take_after_give_back": "The session {name} started from this handoff after you gave it back. The handoff was not changed: check that the same work is not running twice, and let the sender know.",
   // --- sessions overview pane (ADR 0078) ---
   "ovw.by_lane": "By lane",

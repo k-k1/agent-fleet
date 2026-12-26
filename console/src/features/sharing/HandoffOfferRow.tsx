@@ -152,7 +152,10 @@ export function HandoffOfferRow({ offer, onDone }: { offer: HandoffOffer; onDone
     }).catch(() => ({ error: { message: tr("err.network") } }));
     setBusy(false);
     const e = d?.error as { code?: string; message?: string; takeState?: string } | undefined;
-    if (!e) toast(tr("handoff.give_back_done", { who: senderLabel(offer) }), { kind: "success", persist: true });
+    // Success is the reply naming the offer's status; the refresh below keeps the button if
+    // the launch still holds the offer.
+    if (!e && typeof d?.status !== "string") toast(tr("handoff.give_back_unconfirmed"), { kind: "error" });
+    else if (!e) toast(tr("handoff.give_back_done", { who: senderLabel(offer) }), { kind: "success", persist: true });
     else if (e.code === "handoff_give_back_stale") toast(tr("handoff.give_back_stale"), { kind: "error" });
     else if (e.code === "handoff_not_unknown") toast(tr(e.takeState ? "handoff.give_back_too_soon" : "handoff.give_back_not_held"), { kind: "error" });
     else toast(tr("handoff.give_back_failed", { err: errText({ code: e.code, message: e.message }) }));

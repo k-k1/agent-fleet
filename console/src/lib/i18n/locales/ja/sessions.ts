@@ -1057,6 +1057,7 @@ export const sessions = {
   "handoff.launch_recovered": "この引き継ぎからセッション {name} がすでに起動していました。受領済みにしました。",
   "handoff.take_failed": "引き継ぎを確保できなかったため、起動しませんでした（{err}）。",
   "handoff.accept_unrecorded": "セッションは起動しましたが、引き継ぎを受領済みにできませんでした（{err}）。送り手に知らせてください。",
+  "handoff.accept_unconfirmed": "この引き継ぎからセッション {name} はすでに起動していますが、受領済みにできたか確認できませんでした。もう一度起動を押すと、受領の記録を再試行します。",
   "handoff.confirming_hint": "この引き継ぎからの起動が進行中か、起動結果を確認中です。",
   "handoff.unknown_hint": "この引き継ぎから起動しましたが、セッションが起動したか確認できていません。もう一度引き継ぐとワークスペースで再確認します。セッションがワークスペースにないときは引き継ぎを返せますが、先の起動は取り消されません。まだ処理中なら、後から起動することもあります。",
   "handoff.give_back": "ワークスペースにない — 引き継ぎを返す",
@@ -1069,6 +1070,7 @@ export const sessions = {
   "handoff.give_back_stale": "一覧を読み込んだ後に引き継ぎの状態が変わりました。確認し直してから返してください。",
   "handoff.recovery_hint": "この引き継ぎは共有が解除されたか元のセッションがアーカイブされたため、引き継げません。先ほどの起動がまだ確保しています。",
   "handoff.give_back_failed": "引き継ぎを返せませんでした（{err}）。",
+  "handoff.give_back_unconfirmed": "引き継ぎを返せたか確認できませんでした。一覧を確かめてください。",
   "handoff.take_after_give_back": "返した後に、この引き継ぎからセッション {name} が起動していました。引き継ぎはそのままです。同じ作業が二重に動いていないか確認し、送り手に知らせてください。",
   // --- sessions overview pane (ADR 0078) ---
   "ovw.by_lane": "レーン別",
