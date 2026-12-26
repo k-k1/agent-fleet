@@ -38,6 +38,17 @@
   flex: none;
   color: var(--err);
 }
+/* The runs a closed fold hides, on its summary line. The line's own text truncates first. */
+.cloud-run-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  /* The tool row aligns by baseline, which an icon-first box does not have. */
+  align-self: center;
+  gap: 4px;
+  font-size: var(--fs-11);
+  white-space: nowrap;
+}
 /* A group's head is a button that reads like the line it summarises. */
 button.cloud-run-head {
   width: calc(100% - 32px);

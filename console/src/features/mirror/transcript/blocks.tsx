@@ -516,12 +516,15 @@ export function WorkDisclosure({
   responses,
   open,
   onToggle,
+  foldNote,
   children,
 }: {
   tools: number;
   responses: number;
   open: boolean;
   onToggle: () => void;
+  /** What the closed summary says about the host's notes inside (TranscriptCaps.foldNote). */
+  foldNote?: ReactNode;
   children: ReactNode;
 }) {
   const head = useRef<HTMLButtonElement>(null);
@@ -534,6 +537,7 @@ export function WorkDisclosure({
           {tCount("chat.tool_count", tools)}
           {responses > 0 ? tCount("chat.interim_count", responses) : ""}
         </span>
+        {!open && foldNote}
       </button>
       <DisclosureContent open={open} className="mt-work-body">
         {children}
@@ -914,15 +918,18 @@ function ToolTraceWithNote({ p, note, onOpenDiff }: { p: Part; note?: ReactNode;
 // before; two or more collapse (default) into a summary row — "N tools" with a
 // per-tool tally (Edit×3 · Bash×2) — that expands on click to the individual traces,
 // keeping each edit's click-to-diff.
-// `noteOf(i)` is the host's note for the tool at position i (TranscriptCaps.toolNote).
+// `noteOf(i)` is the host's note for the tool at position i (TranscriptCaps.toolNote), and
+// `foldNote` what the collapsed row says about those notes (TranscriptCaps.foldNote).
 export function ToolRun({
   tools,
   onOpenDiff,
   noteOf,
+  foldNote,
 }: {
   tools: { p: Part; i: number }[];
   onOpenDiff?: (p: Part) => void;
   noteOf?: (i: number) => ReactNode | null;
+  foldNote?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   if (tools.length === 1) return <ToolTraceWithNote p={tools[0].p} note={noteOf?.(tools[0].i)} onOpenDiff={onOpenDiff} />;
@@ -949,6 +956,7 @@ export function ToolRun({
         <Icon name={open ? "chevron-down" : "chevron-right"} />
         <span className="mt-tool-name">{tCount("mirror.tools_count", tools.length)}</span>
         <span className="mt-tool-info">{summary}</span>
+        {!open && foldNote}
       </button>
       {open && (
         <div className="mt-toolrun-body">

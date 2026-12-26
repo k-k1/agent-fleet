@@ -70,6 +70,11 @@ What exists, and what does not (measured by reading the code):
 > writes rows too (provider `gcp`, with the project, the account, the impersonated service account and, since it
 > supervises the command, the exit status). The rule on arguments is unchanged.
 
+> Amended (#7162): a closed fold that hides run rows (a collapsed run of tool calls, or the work trace) names
+> the providers, the run count and the failures on its summary line. A run that no call of its own block can
+> take, because a background command from an earlier turn started it, goes to the nearest earlier block with a
+> candidate instead of standing under the latest reply.
+
 - `GET /sessions/{name}/messages` gains `cloudRuns`, the session's rows. The mirror draws each one as a one-line
   row between the turns, by time: "AWS · `prod-admin` · 123456789012 / AdministratorAccess · ap-northeast-1 ·
   `aws s3 ls` · exit 0 · 3 s". A row is shown in the same place by every kind, and a kind whose transcript has

@@ -54,7 +54,7 @@ import { DiscardNotice } from "./parts/DiscardNotice.tsx";
 import { PendingPeersNotice } from "./parts/PendingPeersNotice.tsx";
 import { BackgroundShellsPanel } from "./parts/BackgroundShellsPanel.tsx";
 import { WatchesPanel } from "./parts/WatchesPanel.tsx";
-import { CloudRunGroup, cloudRunCards, placeRuns, toolKey } from "../cloudruns/cloudRuns.tsx";
+import { CloudRunBadge, CloudRunGroup, cloudRunCards, foldedRuns, placeRuns, toolKey } from "../cloudruns/cloudRuns.tsx";
 import { hideUnlinkedCodexCommands } from "../cloudruns/cloudRunsModel.ts";
 import { MirrorConfirmCards } from "../awsconfirm/AwsConfirmCard.tsx";
 import { useAwsConfirmStore } from "../awsconfirm/store.ts";
@@ -497,6 +497,14 @@ function MirrorViewBody({
     };
   }, [placedRuns]);
 
+  const foldNote = useMemo(() => {
+    if (!placedRuns.onTool.size && !placedRuns.inWork.size) return undefined;
+    return (turn: Group, parts: number[], work: boolean) => {
+      const runs = typeof turn.idx === "number" ? foldedRuns(placedRuns, turn.idx, parts, work) : [];
+      return runs.length ? <CloudRunBadge runs={runs} /> : null;
+    };
+  }, [placedRuns]);
+
   const turnChangesById = useMemo(() => new Map(turnChanges.map((c) => [c.turn, c])), [turnChanges]);
 
   const caps = useTranscriptCaps({
@@ -517,6 +525,7 @@ function MirrorViewBody({
     toolCard,
     toolNote,
     workNote,
+    foldNote,
     turnChanges: turnChangesById,
     maxSpend,
   });

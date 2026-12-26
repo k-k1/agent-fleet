@@ -169,7 +169,9 @@ af-aws-exec --profile <name> --account <id> --region <region> -- ./gradlew uploa
 Each `af-aws-exec` invocation records an entry in the session conversation. It records the profile, account, role, region and command summary (for example, `aws s3 ls` or just the program name), or the reason it declined to run. It omits all command arguments because they can contain secrets.
 
 - Entries appear under the shell call in the turn. Multiple invocations in a call collapse into one entry with a count. Expand it to see each invocation. A red count indicates refused invocations.
-- Entries without a matching shell call, such as a background process or a session type whose conversation has no timestamps, are grouped between turns by their start time.
+- A folded tool group or **Working steps** block that holds entries says so on its summary line: the cloud's icon, the number of runs, and any refused runs in red.
+- A run from a background command that started after your next prompt appears under an earlier shell call: the one that launched it when the command names `af-aws-exec`, otherwise the nearest one.
+- Entries without a matching shell call, such as a run you started yourself or a session type whose conversation has no timestamps, are grouped between turns by their start time.
 - Expand a truncated shell call to display its full command.
 
 `af-aws-exec` replaces itself with the command, so the exit status is available to the shell and is absent from the run history. **Settings → AWS profiles/SSM → Recent runs** lists recent runs across sessions.

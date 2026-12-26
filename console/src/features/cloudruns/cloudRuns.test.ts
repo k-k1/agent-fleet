@@ -4,6 +4,7 @@ import {
   providerLabel,
   cloudRunParts,
   cloudRunSummary,
+  foldedRuns,
   hideUnlinkedCodexCommands,
   parseCloudRuns,
   placeRuns,
@@ -235,9 +236,8 @@ describe("placeRuns", () => {
     const g = [groups[0], block("assistant", 1, [bash(cmd)], [1])];
     expect(placeRuns(g, [at(2)]).onTool.get(toolKey(1, 0))).toHaveLength(1);
   });
-  it("leaves loose a run after a member prompt, before any call, or in a block without row times", () => {
+  it("leaves loose a run before any call, or in a block without row times", () => {
     const noTimes = groups.map((g) => ({ ...g, partTs: undefined })) as Group[];
-    expect(placeRuns(groups, [at(45)]).loose).toHaveLength(1);
     expect(placeRuns(groups, [at(1)]).loose).toHaveLength(1);
     expect(placeRuns(noTimes, [at(5)]).loose).toHaveLength(1);
     expect(placeRuns(groups, [at(5, { startedAt: "garbage" })]).loose).toHaveLength(1);
@@ -284,5 +284,82 @@ describe("placeRuns", () => {
     const p = placeRuns(g, [at(5, { provider: "gcp", profile: "dev" }), at(6, { provider: "aws", profile: "dev" })]);
     expect(p.onTool.get(toolKey(1, 0))?.map((r) => r.id)).toEqual(["r5"]);
     expect(p.onTool.get(toolKey(1, 2))?.map((r) => r.id)).toEqual(["r6"]);
+  });
+});
+
+// A background command from an earlier turn starts its run after the member has prompted again.
+describe("placeRuns for a background command's run", () => {
+  const T = (s: number) => new Date(Date.UTC(2026, 9, 30, 12, 0, s)).toISOString();
+  const call = (tool: string, info: string): Part => ({ kind: "tool", tool, info });
+  const bash = (info: string) => call("Bash", info);
+  const block = (role: string, idx: number, parts: Part[], times: number[], extra: Partial<Group> = {}): Group =>
+    ({ role, idx, ts: T(times[0]), parts, partTs: times.map(T), origins: parts.map(() => ""), ...extra }) as unknown as Group;
+  const at = (s: number, extra: Partial<CloudRun> = {}): CloudRun => ({ ...base, id: "r" + s, startedAt: T(s), ...extra });
+  const prompt = (idx: number, s: number, extra: Partial<Group> = {}) => block("user", idx, [{ kind: "text", text: "next" }], [s], extra);
+  const reply = (idx: number, parts: Part[], times: number[]) => block("assistant", idx, parts, times);
+  const where = (g: Group[], run: CloudRun) => {
+    const p = placeRuns(g, [run]);
+    return { onTool: [...p.onTool.keys()], inWork: [...p.inWork.keys()], loose: p.loose.length };
+  };
+  const launcher = reply(1, [bash("./wait-then-deploy.sh"), { kind: "text", text: "started" }], [1, 2]);
+
+  it("takes the earlier call when the run started before the latest block's first call", () => {
+    const g = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [{ kind: "text", text: "checking" }, bash("ls")], [11, 20])];
+    expect(where(g, at(15))).toEqual({ onTool: [toolKey(1, 0)], inWork: [], loose: 0 });
+  });
+  it("takes the earlier call when the new prompt has no reply yet", () => {
+    expect(where([prompt(0, 0), launcher, prompt(2, 10)], at(15))).toEqual({ onTool: [toolKey(1, 0)], inWork: [], loose: 0 });
+  });
+  it("takes the nearest earlier block that has a call, and the named call inside it", () => {
+    const older = reply(1, [bash("af-aws-exec --profile prod-admin -- true")], [1]);
+    const nearer = reply(3, [bash("./deploy.sh")], [6]);
+    const chat = reply(5, [{ kind: "text", text: "sure" }], [11]);
+    expect(where([prompt(0, 0), older, prompt(2, 5), nearer, prompt(4, 10), chat], at(15)).onTool).toEqual([toolKey(3, 0)]);
+    const both = reply(1, [bash("af-aws-exec --profile prod-admin -- true"), bash("ls")], [1, 2]);
+    expect(where([prompt(0, 0), both, prompt(2, 10)], at(15)).onTool).toEqual([toolKey(1, 0)]);
+  });
+  it("uses the work trace of an earlier block whose launch is opaque", () => {
+    const cell = reply(1, [{ kind: "tool", tool: "exec", info: "// @exec:" }], [1]);
+    expect(where([prompt(0, 0), cell, prompt(2, 10)], at(15))).toEqual({ onTool: [], inWork: [1], loose: 0 });
+  });
+  it.each([
+    ["a subagent", { kind: "delegation", tool: "Agent", info: "check" } as Part, {}],
+    ["a Codex cell, for Google Cloud", call("exec", "// @exec:"), { provider: "gcp" }],
+    ["a Codex nested command", { ...bash("./x.sh"), codexExecId: "other" } as Part, {}],
+  ])("does not reach back over %s in the latest block", (_, part, extra) => {
+    const g = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [part], [11])];
+    expect(where(g, at(15, extra))).toEqual({ onTool: [], inWork: [], loose: 1 });
+    // The same launcher only after the run cannot have started it.
+    const later = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }, part], [11, 20])];
+    expect(where(later, at(15, extra)).onTool).toEqual([toolKey(1, 0)]);
+  });
+  it("leaves a run right after the member's own ! command loose", () => {
+    const own = prompt(2, 10, { bash: true });
+    expect(where([prompt(0, 0), launcher, own], at(15))).toEqual({ onTool: [], inWork: [], loose: 1 });
+  });
+  it("does not move a Codex run that names its command onto an older call", () => {
+    expect(where([prompt(0, 0), launcher, prompt(2, 10)], at(15, { codexExecId: "exec-1" }))).toEqual({ onTool: [], inWork: [], loose: 1 });
+  });
+  it("gives a Monitor the run only when the block has no shell call", () => {
+    const monitor = call("Monitor", "until ready; do sleep 5; done; ./deploy.sh");
+    const only = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [monitor], [11])];
+    expect(where(only, at(15)).onTool).toEqual([toolKey(3, 0)]);
+    const both = [prompt(0, 0), reply(1, [bash("./deploy.sh"), call("Monitor", "tail -f log")], [1, 2])];
+    expect(where(both, at(15)).onTool).toEqual([toolKey(1, 0)]);
+  });
+});
+
+describe("foldedRuns", () => {
+  const run = (id: string, s: number): CloudRun => ({ ...base, id, startedAt: "2026-10-30T12:00:0" + s + "Z" });
+  const placement = {
+    onTool: new Map([[toolKey(1, 0), [run("a", 3)]], [toolKey(1, 2), [run("b", 1)]], [toolKey(2, 0), [run("c", 1)]]]),
+    inWork: new Map([[1, [run("w", 2)]]]),
+    loose: [],
+  };
+  const ids = (parts: number[], work: boolean) => foldedRuns(placement, 1, parts, work).map((r) => r.id);
+  it("counts the runs of the folded calls in start order, and the work trace's only when it is folded", () => {
+    expect(ids([0, 1, 2], false)).toEqual(["b", "a"]);
+    expect(ids([0, 1, 2], true)).toEqual(["b", "w", "a"]);
+    expect(ids([1], false)).toEqual([]);
   });
 });
