@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -73,16 +74,58 @@ func TestOwnRepoResolvesLinksBeforeDotDot(t *testing.T) {
 	}
 }
 
-// A parent that may be entered but not listed still serves as the ceiling.
-func TestOwnRepoUnderAnUnreadableParent(t *testing.T) {
-	parent := filepath.Join(t.TempDir(), "parent")
-	app := filepath.Join(parent, "app")
-	ownRepoFixture(t, app)
-	if err := os.Chmod(parent, 0o111); err != nil {
+// A parent holding the ceiling list's separator, with git reached through a wrapper that
+// hands on only the standard descriptors, as one written in Python does.
+func TestOwnRepoUnderAParentHoldingTheSeparator(t *testing.T) {
+	outer := filepath.Join(t.TempDir(), "a"+string(filepath.ListSeparator)+"b")
+	app := filepath.Join(outer, "app")
+	ownRepoFixture(t, outer, app)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\nexec 3>&- 4>&-\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+
 	if !GitCreateBranch(app, "made", "main") || !GitOwnBranchExists(app, "made") {
 		t.Fatal("not created")
+	}
+
+	// Without procfs the ceiling cannot be named, so even a healthy copy is left alone.
+	kept := cwdParent
+	cwdParent = filepath.Join(bin, "no-procfs")
+	if GitOwnBranchExists(app, "made") || GitCreateBranch(app, "other", "main") {
+		t.Fatal("ran with a ceiling git cannot resolve")
+	}
+	cwdParent = kept
+
+	if err := os.RemoveAll(filepath.Join(app, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if GitOwnBranchExists(app, "main") {
+		t.Fatal("main of the enclosing repository was taken for app's")
+	}
+	if GitCreateBranch(app, "stray", "main") || GitBranchExists(outer, "stray") {
+		t.Fatal("stray was created in the enclosing repository")
+	}
+}
+
+// A hook inherits the ceiling and may run git from a folder below the working copy.
+func TestOwnRepoHookRunningGitInASubfolder(t *testing.T) {
+	app := filepath.Join(t.TempDir(), "app")
+	ownRepoFixture(t, app)
+	if err := os.Mkdir(filepath.Join(app, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := "#!/bin/sh\ncd sub && git rev-parse --git-dir >/dev/null\n"
+	if err := os.WriteFile(filepath.Join(app, ".git", "hooks", "reference-transaction"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !GitCreateBranch(app, "made", "main") {
+		t.Fatal("the hook's git did not find the repository")
 	}
 }
