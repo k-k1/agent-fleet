@@ -5,8 +5,9 @@ package main
 // database.
 
 import (
-	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // aggregateUsage must sum per member across days and compute hours.

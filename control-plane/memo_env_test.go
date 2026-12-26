@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -169,6 +170,12 @@ func (e *memoEnv) workspaceFor(who string, agent *capturingAgent) store.Workspac
 	e.cp.setRT(e.members[who], fakeMemoRT{rt: stubRuntime{endpoint: agent.srv.URL, token: "tok"}, ws: ws})
 	return ws
 }
+
+// memoTestClient reaches the in-memory Agents and, for a test that wants a socket, the network.
+var memoTestClient = &http.Client{Transport: inMemTransport{next: http.DefaultTransport}}
+
+// memoTestTextMax is how much of an Agent's text the fake reads.
+const memoTestTextMax = 1 << 20
 
 // fakeMemoRT is a member's runtime and the workspace row it was made for.
 type fakeMemoRT struct {
@@ -359,7 +366,7 @@ func (c *fakeMemoCP) AgentSessions(ctx context.Context, rt runtime.Runtime) (age
 		return agentsession.Envelope{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+rt.Token())
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := memoTestClient.Do(req)
 	if err != nil {
 		return agentsession.Envelope{}, err
 	}
@@ -401,6 +408,36 @@ func (c *fakeMemoCP) SessionLimit(ctx context.Context, res *memoWorkspace) int {
 	_ = json.Unmarshal([]byte(t.Limits), &limits)
 	return limits.MaxSessions
 }
+
+func (c *fakeMemoCP) AgentClient() *http.Client         { return memoTestClient }
+func (c *fakeMemoCP) AgentRelayClient() *http.Client    { return memoTestClient }
+func (c *fakeMemoCP) AgentLongCallClient() *http.Client { return memoTestClient }
+
+func (c *fakeMemoCP) AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rt.Endpoint()+path, bytes.NewReader(body))
+	if err != nil {
+		return "", false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+rt.Token())
+	resp, err := memoTestClient.Do(req)
+	if err != nil {
+		return "", false, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, memoTestTextMax))
+	if resp.StatusCode >= 400 {
+		return "", false, &agentsession.HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
+	}
+	return string(b), err == nil && len(b) < memoTestTextMax, nil
+}
+
+func (c *fakeMemoCP) AgentNotice(membershipID string, n memoAgentNotice) store.Notification {
+	return store.Notification{EventID: "agent:" + n.ID, MembershipID: membershipID, Kind: n.Kind, TargetType: "session",
+		TargetID: n.SessionName, TargetKind: n.SessionKind, DisplayName: n.DisplayName, Payload: "{}", CreatedAt: n.At.UTC().Format(time.RFC3339),
+		OriginRoot: "autorun"}
+}
+
+func (c *fakeMemoCP) ProvidedRouteRefusal(context.Context, string, string) *apiError { return nil }
 
 func (c *fakeMemoCP) TrackConnection(context.Context, string) (func(), error) {
 	return func() {}, nil

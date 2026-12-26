@@ -35,6 +35,11 @@ var (
 	jiraKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*-[1-9][0-9]*$`)
 )
 
+// Providers is the set a saved work item query or a reference may name. The Agent holds the adapters
+// (workspace/agent/internal/workitems); this is only the gate that stops a query being stored
+// which nothing could ever resolve.
+var Providers = map[string]bool{"github": true, "jira": true, "bitbucket": true, "gitlab": true, "gitea": true}
+
 // Error is a refusal, worded for the member.
 type Error struct{ Msg string }
 

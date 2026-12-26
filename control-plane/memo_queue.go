@@ -24,6 +24,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
+	"github.com/k-k1/agent-fleet/control-plane/internal/cronspec"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
@@ -548,10 +549,10 @@ func (in memoQueueIn) validate() (store.MemoQueue, *apiError) {
 	if err := agentkinds.CheckCreateKind(q.AgentKind); err != nil {
 		return q, badQueueSettings(err.Error())
 	}
-	if q.Model != "" && !launchModelRe.MatchString(q.Model) {
+	if q.Model != "" && !agentkinds.LaunchModelRe.MatchString(q.Model) {
 		return q, badQueueSettings("model is not a model id")
 	}
-	if !validRecipeToken(q.Effort) {
+	if !agentkinds.ValidLaunchToken(q.Effort) {
 		return q, badQueueSettings("effort is not an effort level")
 	}
 	if q.Route != "" {
@@ -559,8 +560,8 @@ func (in memoQueueIn) validate() (store.MemoQueue, *apiError) {
 			return q, badQueueSettings(err.Error())
 		}
 	}
-	if q.SpendCapUSD < 0 || q.SpendCapUSD > maxLaunchBudgetUS || q.SpendCapUSD != q.SpendCapUSD {
-		return q, badQueueSettings(fmt.Sprintf("spendCapUsd must be between 0 and %d (0 = no cap)", maxLaunchBudgetUS))
+	if q.SpendCapUSD < 0 || q.SpendCapUSD > agentkinds.MaxLaunchBudgetUSD || q.SpendCapUSD != q.SpendCapUSD {
+		return q, badQueueSettings(fmt.Sprintf("spendCapUsd must be between 0 and %d (0 = no cap)", agentkinds.MaxLaunchBudgetUSD))
 	}
 	if in.Worktree != nil {
 		q.Worktree = *in.Worktree
@@ -602,7 +603,7 @@ func (in memoQueueIn) validate() (store.MemoQueue, *apiError) {
 		if q.OpenAfter != 0 {
 			return q, badQueueSettings("a queue opens in a window or after a number of messages, not both")
 		}
-		if _, err := parseCron(q.OpenCron); err != nil {
+		if _, err := cronspec.Parse(q.OpenCron); err != nil {
 			return q, badQueueSettings("openCron: " + err.Error())
 		}
 		if q.OpenMinutes < 1 || q.OpenMinutes > memoQueueWindowMax {
@@ -1034,9 +1035,9 @@ func memoRefInvalid(format string, a ...any) *apiError {
 	return &apiError{http.StatusBadRequest, errCodeMemoRefInvalid, fmt.Sprintf(format, a...)}
 }
 
-// memoRefNormalize is memoref.Normalize against workItemProviders.
+// memoRefNormalize is memoref.Normalize against memoref.Providers.
 func memoRefNormalize(in memoRefWire) (memoRefWire, *apiError) {
-	r, err := memoref.Normalize(memoref.Ref{Provider: in.Provider, Key: in.Key, URL: in.URL}, func(p string) bool { return workItemProviders[p] })
+	r, err := memoref.Normalize(memoref.Ref{Provider: in.Provider, Key: in.Key, URL: in.URL}, func(p string) bool { return memoref.Providers[p] })
 	if err != nil {
 		return memoRefWire{}, memoRefInvalid("%s", err.Error())
 	}
@@ -1165,10 +1166,10 @@ func memoRecipeCheck(r memorecipe.Recipe, queueKind string) *apiError {
 	if err := agentkinds.CheckCreateKind(r.AgentKind); err != nil {
 		return badMemoRecipe(err.Error())
 	}
-	if r.Model != "" && !launchModelRe.MatchString(r.Model) {
+	if r.Model != "" && !agentkinds.LaunchModelRe.MatchString(r.Model) {
 		return badMemoRecipe("model is not a model id")
 	}
-	if !validRecipeToken(r.Effort) {
+	if !agentkinds.ValidLaunchToken(r.Effort) {
 		return badMemoRecipe("effort is not an effort level")
 	}
 	if r.Route != "" {
@@ -1185,7 +1186,7 @@ func memoRecipeCheck(r memorecipe.Recipe, queueKind string) *apiError {
 
 // memoModelRun is what the model check needs of an effective recipe or of a queue's settings.
 func memoModelRun(kind, model, route string) memomodel.Run {
-	return memomodel.Run{Kind: scheduleInjectKind(kind), Model: model, Route: route}
+	return memomodel.Run{Kind: agentkinds.InjectKind(kind), Model: model, Route: route}
 }
 
 // memoModelRefused is the refusal of a write whose model the Agent says it cannot run. err is for
@@ -1233,7 +1234,7 @@ func memoModelAsk(ctx context.Context, cp memoCP, membershipID string) memomodel
 		if rt.State(ctx) != "running" {
 			return ""
 		}
-		body, whole, err := agentTextWhole(ctx, rt, http.MethodGet, run.Path(), nil)
+		body, whole, err := cp.AgentText(ctx, rt, http.MethodGet, run.Path(), nil)
 		if err != nil || !whole {
 			return ""
 		}

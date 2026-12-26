@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/autorunfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -896,7 +897,7 @@ func readAgentAutorunFile(ctx context.Context, cp memoCP, res *memoWorkspace, re
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentRelayClient.Do(req)
+	resp, err := cp.AgentRelayClient().Do(req)
 	if err != nil {
 		return unreadable(http.StatusBadGateway, "the workspace did not answer")
 	}
@@ -908,7 +909,7 @@ func readAgentAutorunFile(ctx context.Context, cp memoCP, res *memoWorkspace, re
 	if len(body) > memoRepoWireMax {
 		return unreadable(http.StatusBadGateway, "the workspace's answer is larger than any settings file can be")
 	}
-	code := agentErrCode(body)
+	code := agentsession.ErrCode(body)
 	switch {
 	case resp.StatusCode == http.StatusOK:
 		var ok bool
@@ -968,7 +969,7 @@ func readAgentAutorunInstruction(ctx context.Context, cp memoCP, res *memoWorksp
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentRelayClient.Do(req)
+	resp, err := cp.AgentRelayClient().Do(req)
 	if err != nil {
 		return unreadable("the workspace did not answer")
 	}
@@ -980,7 +981,7 @@ func readAgentAutorunInstruction(ctx context.Context, cp memoCP, res *memoWorksp
 	if len(body) > memoRepoInstructionWireMax {
 		return unreadable("the workspace's answer is larger than any instruction can be")
 	}
-	code := agentErrCode(body)
+	code := agentsession.ErrCode(body)
 	switch {
 	case resp.StatusCode == http.StatusOK:
 		var raw struct {

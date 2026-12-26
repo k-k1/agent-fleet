@@ -231,7 +231,7 @@ func TestAwaitAgentReadyToleratesSlowBoot(t *testing.T) {
 	}
 }
 
-// injectDriver follows the kind catalog snapshot, and only exact kind names: the Agent falls an
+// agentkinds.InjectDriver follows the kind catalog snapshot, and only exact kind names: the Agent falls an
 // unknown spelling back to claude, so a variant must not ride as a managed request.
 func TestInjectDriverFollowsTheCatalog(t *testing.T) {
 	for _, e := range agentkinds.All() {
@@ -239,19 +239,19 @@ func TestInjectDriverFollowsTheCatalog(t *testing.T) {
 		if e.ManagedDefault {
 			want = "managed"
 		}
-		if got := injectDriver(e.Kind); got != want {
-			t.Errorf("injectDriver(%q) = %q, want %q", e.Kind, got, want)
+		if got := agentkinds.InjectDriver(e.Kind); got != want {
+			t.Errorf("agentkinds.InjectDriver(%q) = %q, want %q", e.Kind, got, want)
 		}
 	}
 	for _, k := range []string{"codex", "opencode", "copilot", "cursor", "kiro", "lcpp", "muse"} {
-		if got := injectDriver(k); got != "managed" {
-			t.Errorf("injectDriver(%q) = %q, want managed", k, got)
+		if got := agentkinds.InjectDriver(k); got != "managed" {
+			t.Errorf("agentkinds.InjectDriver(%q) = %q, want managed", k, got)
 		}
 	}
 	for _, k := range []string{"", "claude", "agy", "shell", "ssm", "Codex", "CODEX", " codex", "codex ",
 		"kiro-cli", "cursor-agent", "github-copilot", "llamacpp", "llama.cpp", "Muse", "open-code", "antigravity"} {
-		if got := injectDriver(k); got != "" {
-			t.Errorf("injectDriver(%q) = %q, want none", k, got)
+		if got := agentkinds.InjectDriver(k); got != "" {
+			t.Errorf("agentkinds.InjectDriver(%q) = %q, want none", k, got)
 		}
 	}
 }

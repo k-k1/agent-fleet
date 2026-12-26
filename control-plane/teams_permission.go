@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -194,8 +195,8 @@ func teamsRunNote(p store.TeamsPermission) string {
 // teamsRunKind says whether sessions of a schedule's kind can post without a card: the Agent has to
 // tell which session called and when its turn ended (agents.FirstTurnAttributer in the Agent).
 func teamsRunKind(kind string) bool {
-	k := scheduleInjectKind(kind)
-	return k == "claude" && injectDriver(k) == ""
+	k := agentkinds.InjectKind(kind)
+	return k == "claude" && agentkinds.InjectDriver(k) == ""
 }
 
 type teamsPermissionIn struct {

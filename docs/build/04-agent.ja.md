@@ -449,7 +449,7 @@ managed driver は `managedDrivers`（`internal/sessionx/session_turn.go`）に�
   `managedDriver: true` の kind（`console/src/agents/registry.ts`）を managed で起動する。コンテナ内
   MCP の `create_session` は codex・opencode・copilot・cursor・kiro に `managed` を送る（`mcp_fleet_spawn.go` の `create_session`）。
   CP 側の呼び出し元も同じで、CP の MCP の `create_session`（`control-plane/internal/mcpsrv/mcp.go`）と
-  スケジューラの `injectDriver`（`control-plane/scheduler_wake.go`）がこれらに `managed` を送る。
+  スケジューラの `agentkinds.InjectDriver`（`control-plane/internal/agentkinds/launch.go`）がこれらに `managed` を送る。
   driver 無しの素の `POST /sessions` は `tui` になる。
 - 両方の driver を持つ kind を足すときは、4 つの呼び出し側すべてに足すこと。
 

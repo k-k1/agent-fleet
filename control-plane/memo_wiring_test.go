@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -102,6 +105,25 @@ func TestMemoMCPToolsKeepTheirFace(t *testing.T) {
 		if _, ok, err := e.st.GetMemo(ctx, ms[0].ID); err != nil || ok != c.kept {
 			t.Fatalf("after %s's delete: kept %v, want %v, err %v", c.member, ok, c.kept, err)
 		}
+	}
+}
+
+// A queue run's failed turn and the Agent's own event of it are one notification, whichever is
+// stored first: the row AgentNotice builds is the row the outbox drain builds.
+func TestMemoAgentNoticeIsTheOutboxRow(t *testing.T) {
+	t.Parallel()
+	e := newInboxEnv(t)
+	at := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	notice := newMemoCP(e.mgr).AgentNotice("m1", memoAgentNotice{ID: "turn-failed:s1:x", Kind: "turn-failed", SessionName: "s1",
+		SessionKind: "codex", DisplayName: "run", At: at})
+	outbox := agentNotificationRow(agentNotification{ID: "turn-failed:s1:x", Kind: "turn-failed", SessionName: "s1", SessionKind: "codex",
+		DisplayName: "run", CreatedAt: "2026-12-26T09:00:00Z", OriginRoot: json.RawMessage(`"autorun"`)}, "m1")
+	if !reflect.DeepEqual(notice, outbox) {
+		t.Errorf("notice %+v\noutbox %+v", notice, outbox)
+	}
+	if fake := (&fakeMemoCP{}).AgentNotice("m1", memoAgentNotice{ID: "turn-failed:s1:x", Kind: "turn-failed", SessionName: "s1",
+		SessionKind: "codex", DisplayName: "run", At: at}); !reflect.DeepEqual(fake, notice) {
+		t.Errorf("the fake Control Plane builds another row: %+v\nwant %+v", fake, notice)
 	}
 }
 
@@ -233,7 +255,7 @@ func TestMemoCPAdapterOnTheManager(t *testing.T) {
 	if !claim(time.Now().Add(workspacePresenceTTL + time.Second)) {
 		t.Fatal("the released keep-alive still holds the workspace")
 	}
-	if _, err := cp.TrackConnection(ctx, res.WS.ID); !errors.Is(err, errWorkspaceStopping) {
-		t.Fatalf("keep-alive of a stopping workspace: %v, want errWorkspaceStopping", err)
+	if _, err := cp.TrackConnection(ctx, res.WS.ID); !errors.Is(err, agentsession.ErrWorkspaceStopping) {
+		t.Fatalf("keep-alive of a stopping workspace: %v, want agentsession.ErrWorkspaceStopping", err)
 	}
 }

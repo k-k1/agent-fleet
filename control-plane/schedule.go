@@ -23,6 +23,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
+	"github.com/k-k1/agent-fleet/control-plane/internal/cronspec"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -146,7 +147,7 @@ func scheduleToDTO(s store.Schedule) scheduleDTO {
 	// that wants its own zone formats the machine field next_run (RFC 3339 UTC) instead; the
 	// Console does so when the member has chosen a zone or region.
 	if t, err := time.Parse(time.RFC3339, s.NextRun); err == nil {
-		d.NextRunLocal = t.In(scheduleLocation(s.TZ)).Format("2006-01-02 15:04 MST")
+		d.NextRunLocal = t.In(cronspec.Location(s.TZ)).Format("2006-01-02 15:04 MST")
 	}
 	return d
 }
@@ -249,7 +250,7 @@ func scheduleRouteError(kind, route, connection, sessionMode string) (code strin
 	if strings.TrimSpace(sessionMode) == "assistant" {
 		return agentroutes.CodeBadRoute, fmt.Errorf("route does not apply to an assistant schedule, which creates no session")
 	}
-	return agentroutes.CheckCreateRoute(scheduleInjectKind(kind), &agentroutes.Selection{Route: route, Connection: connection})
+	return agentroutes.CheckCreateRoute(agentkinds.InjectKind(kind), &agentroutes.Selection{Route: route, Connection: connection})
 }
 
 // checkScheduleRoute is scheduleRouteError as an API answer.

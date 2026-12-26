@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/cronspec"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -116,7 +118,7 @@ func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 	// claude silently. An assistant fire ignores agent_kind.
 	wakeOnly := sch.SessionMode == scheduleModeWake
 	if sch.SessionMode != "assistant" && !wakeOnly {
-		if err := agentkinds.CheckCreateKind(scheduleInjectKind(sch.AgentKind)); err != nil {
+		if err := agentkinds.CheckCreateKind(agentkinds.InjectKind(sch.AgentKind)); err != nil {
 			return "", "", fmt.Errorf("schedule agent_kind: %w", err)
 		}
 	}
@@ -185,7 +187,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	//    AfterFunc release runs on every path (including the early returns below).
 	releasePresence, presenceErr := f.mgr.trackWorkspaceConnection(ctx, res.ws.ID, "")
 	if presenceErr != nil {
-		if errors.Is(presenceErr, errWorkspaceStopping) {
+		if errors.Is(presenceErr, agentsession.ErrWorkspaceStopping) {
 			if wakeOnly {
 				return "skipped_stopped", "", retryableFireErr(presenceErr)
 			}
@@ -254,7 +256,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	// A restricted member's run goes only to an Agent that enforces the credential policy (D12,
 	// Upgrade). Nothing has been delivered, and a restart of the Workspace upgrades the Agent.
 	if sch.SessionMode != "assistant" && !wakeOnly {
-		if aerr := agentPolicyRefusal(ctx, f.mgr.store, sch.TenantID, scheduleInjectKind(sch.AgentKind), res.rt); aerr != nil {
+		if aerr := agentPolicyRefusal(ctx, f.mgr.store, sch.TenantID, agentkinds.InjectKind(sch.AgentKind), res.rt); aerr != nil {
 			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.code, aerr.message)
 		}
 	}
@@ -455,30 +457,6 @@ func wakeDecision(state, policy string) (shouldWake bool, softStatus string) {
 	}
 }
 
-// scheduleInjectKind defaults a blank agent kind to claude.
-func scheduleInjectKind(kind string) string {
-	if strings.TrimSpace(kind) == "" {
-		return "claude"
-	}
-	return kind
-}
-
-// managedDefaultKinds are the kinds a scheduled launch asks the managed driver for, derived
-// from the kind catalog snapshot. lcpp and muse (managed-only) are in it: the Agent defaults
-// them to managed anyway, so naming it changes nothing there. An older Agent that does not
-// register them folds the kind to claude: an empty driver would have launched a claude TUI,
-// managed is refused (driver_unsupported) — a refusal is the right answer to a kind it cannot run.
-var managedDefaultKinds = agentkinds.ManagedDefaultKinds()
-
-// injectDriver mirrors the Agent-side rule: managed-driver kinds run paneless. The match is
-// exact, so an alternate spelling gets no driver (the Agent falls it back to claude).
-func injectDriver(kind string) string {
-	if managedDefaultKinds[kind] {
-		return "managed"
-	}
-	return ""
-}
-
 // scheduleSource is the injection-origin tag stamped on every prompt this scheduler
 // delivers (create initial_prompt and reuse /input), so the mirror can badge the turn
 // as schedule-driven — and tell a run-now (manual fire) from a timed one. The
@@ -566,7 +544,7 @@ func buildInjectBody(sch store.Schedule, slot time.Time) []byte {
 // buildInjectBodyFor is buildInjectBody for a run that may post to Teams without a card, which
 // teamsNote tells the agent; empty for any other run. teamsSelf: it posts to the member's own chat.
 func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsNote string, teamsSelf bool) []byte {
-	kind := scheduleInjectKind(sch.AgentKind)
+	kind := agentkinds.InjectKind(sch.AgentKind)
 	prompt := schedulePrompt(sch, slot)
 	if teamsNote != "" {
 		prompt = teamsNote + "\n\n" + prompt
@@ -576,7 +554,7 @@ func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsNote string, te
 		"kind":            kind,
 		"model":           sch.Model,
 		"initial_prompt":  prompt,
-		"driver":          injectDriver(kind),
+		"driver":          agentkinds.InjectDriver(kind),
 		"report_to":       scheduleReportToFor(sch),
 		"idempotency_key": scheduleIdempotencyKey(sch.ID, slot),
 		"source":          scheduleSource(sch), // mirror badge: scheduled vs manual fire
@@ -610,7 +588,7 @@ func buildInjectBodyFor(sch store.Schedule, slot time.Time, teamsNote string, te
 // the matched item keys, each checked against a strict pattern (ADR 0021 addendum 2026-11-10).
 // An undefined {{foo}} is passed through literally.
 func expandSchedulePrompt(sch store.Schedule, slot time.Time) string {
-	loc := scheduleLocation(sch.TZ)
+	loc := cronspec.Location(sch.TZ)
 	st := slot.In(loc)
 	lastRun := ""
 	if t, err := time.Parse(time.RFC3339, sch.LastRun); err == nil {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/shareproposal"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -1098,7 +1099,7 @@ func agentShareOperation(ctx context.Context, rt runtime.Runtime, path string, b
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= http.StatusBadRequest {
-		return &agentHTTPError{status: resp.StatusCode, body: strings.TrimSpace(string(payload))}
+		return &agentsession.HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(payload))}
 	}
 	return nil
 }

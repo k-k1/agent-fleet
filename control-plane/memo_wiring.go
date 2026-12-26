@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
@@ -82,6 +84,23 @@ func (c memoCPAdapter) CountSessions(ctx context.Context, rt runtime.Runtime) (i
 
 func (c memoCPAdapter) SessionLimit(ctx context.Context, res *memoWorkspace) int {
 	return c.m.sessionLimit(ctx, resolvedOf(res))
+}
+
+func (c memoCPAdapter) AgentClient() *http.Client         { return agentHTTPClient }
+func (c memoCPAdapter) AgentRelayClient() *http.Client    { return agentRelayClient }
+func (c memoCPAdapter) AgentLongCallClient() *http.Client { return agentLongCallClient }
+
+func (c memoCPAdapter) AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error) {
+	return agentTextWhole(ctx, rt, method, path, body)
+}
+
+func (c memoCPAdapter) AgentNotice(membershipID string, n memoAgentNotice) store.Notification {
+	return agentNotificationRow(agentNotification{ID: n.ID, Kind: n.Kind, SessionName: n.SessionName, SessionKind: n.SessionKind,
+		DisplayName: n.DisplayName, CreatedAt: n.At.UTC().Format(time.RFC3339), OriginRoot: json.RawMessage(`"autorun"`)}, membershipID)
+}
+
+func (c memoCPAdapter) ProvidedRouteRefusal(ctx context.Context, membershipID, route string) *apiError {
+	return providedRouteCreateRefusal(ctx, membershipID, route)
 }
 
 func (c memoCPAdapter) TrackConnection(ctx context.Context, workspaceID string) (func(), error) {

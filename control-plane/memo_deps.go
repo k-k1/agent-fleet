@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -19,6 +20,13 @@ type memoWorkspace struct {
 	// GitEpoch is only carried back to the Control Plane (cachedRT.gitEpoch); nothing in the memo
 	// family reads it.
 	GitEpoch int64
+}
+
+// memoAgentNotice is an event of a queue run's session.
+type memoAgentNotice struct {
+	ID, Kind                              string
+	SessionName, SessionKind, DisplayName string
+	At                                    time.Time
 }
 
 // memoCP is all the memo family may ask of the Control Plane. The family never holds a *manager:
@@ -57,6 +65,22 @@ type memoCP interface {
 	CountSessions(ctx context.Context, rt runtime.Runtime) (int, error)
 	// SessionLimit is the member's concurrent-session cap, 0 for none.
 	SessionLimit(ctx context.Context, res *memoWorkspace) int
+
+	// AgentClient, AgentRelayClient and AgentLongCallClient are the clients for a call to an Agent.
+	// Never use another: only their transport finds a workspace made after this process started.
+	// The first cuts at two minutes; the other two only end with the request's context.
+	AgentClient() *http.Client
+	AgentRelayClient() *http.Client
+	AgentLongCallClient() *http.Client
+	// AgentText asks the Agent and returns the body as text, and whether it was read whole. An
+	// answer of 400 or more is an *agentsession.HTTPError.
+	AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (text string, whole bool, err error)
+	// AgentNotice is the notification row that the Agent's own event of this id would become, so
+	// that the two are one notification whichever is stored first.
+	AgentNotice(membershipID string, n memoAgentNotice) store.Notification
+	// ProvidedRouteRefusal says why the member cannot use a route of this deployment now, nil for
+	// a usable one and for every other route.
+	ProvidedRouteRefusal(ctx context.Context, membershipID, route string) *apiError
 
 	// TrackConnection keeps the workspace from being idle-stopped until release is called.
 	TrackConnection(ctx context.Context, workspaceID string) (release func(), err error)

@@ -1,8 +1,9 @@
 package main
 
 import (
-	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // rootedDataDir must re-base a workspace's on-disk root onto the CURRENT dataRoot

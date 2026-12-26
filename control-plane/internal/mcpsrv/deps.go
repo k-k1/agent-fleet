@@ -102,11 +102,6 @@ type CP interface {
 
 	// --- CP→Agent ---------------------------------------------------------------
 	// AgentText performs an authenticated CP→Agent request and returns the body.
-	//
-	// It deliberately stays in package main (control-plane/mcp_agent_text.go). The
-	// error it returns is *agentHTTPError, whose status/body are UNEXPORTED and are
-	// read back by memo.go through errors.As; moving the type here would leave that
-	// assertion compiling and silently returning false.
 	AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, error)
 
 	// --- Service layers of other families (called as is; no logic here) ---------

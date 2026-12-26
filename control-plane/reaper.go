@@ -102,10 +102,8 @@ const (
 // 0 disables it (any socket counts as presence, attached means watched).
 var presenceGrace = 30 * time.Minute
 
-var errWorkspaceStopping = errors.New("workspace idle stop is in progress")
-
 func workspaceActivityAPIError(err error) *apiError {
-	if errors.Is(err, errWorkspaceStopping) {
+	if errors.Is(err, agentsession.ErrWorkspaceStopping) {
 		return &apiError{http.StatusConflict, "workspace_stopping", "workspace is stopping; retry after it has stopped"}
 	}
 	return &apiError{http.StatusServiceUnavailable, "activity_unavailable", "workspace activity could not be recorded"}
@@ -484,7 +482,7 @@ func (m *manager) recordWorkspaceActivityUntil(ctx context.Context, wsID string,
 		return err
 	}
 	if !accepted {
-		return errWorkspaceStopping
+		return agentsession.ErrWorkspaceStopping
 	}
 	m.mu.Lock()
 	if m.activityProtectedUntil == nil {

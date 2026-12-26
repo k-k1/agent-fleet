@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -167,8 +168,8 @@ func TestMemoOccupancyFailedWatchTurnKeepsDeliveredWorkAndSession(t *testing.T) 
 		}
 
 		// Once opened, the mirror can also report this turn through the Agent's outbox.
-		outbox := agentNotification{ID: "turn-failed:" + d.Session + ":" + failedAt, Kind: "turn-failed", SessionName: d.Session, SessionKind: "agy"}
-		if err := e.st.InsertNotification(context.Background(), agentNotificationRow(outbox, d.MembershipID)); err != nil {
+		outbox := memoAgentNotice{ID: "turn-failed:" + d.Session + ":" + failedAt, Kind: "turn-failed", SessionName: d.Session, SessionKind: "agy"}
+		if err := e.st.InsertNotification(context.Background(), e.cp.AgentNotice(d.MembershipID, outbox)); err != nil {
 			t.Fatal(err)
 		}
 
@@ -201,8 +202,8 @@ func TestMemoOccupancyFailedWatchTurnClosesAfterOutboxAlreadyNotified(t *testing
 		agent, d := e.openReported(nil)
 		now := time.Now()
 		at := now.Format(time.RFC3339Nano)
-		outbox := agentNotification{ID: "turn-failed:" + d.Session + ":" + at, Kind: "turn-failed", SessionName: d.Session, SessionKind: "agy"}
-		if err := e.st.InsertNotification(context.Background(), agentNotificationRow(outbox, d.MembershipID)); err != nil {
+		outbox := memoAgentNotice{ID: "turn-failed:" + d.Session + ":" + at, Kind: "turn-failed", SessionName: d.Session, SessionKind: "agy"}
+		if err := e.st.InsertNotification(context.Background(), e.cp.AgentNotice(d.MembershipID, outbox)); err != nil {
 			t.Fatal(err)
 		}
 		agent.setRow(d.Session, map[string]any{
@@ -212,7 +213,7 @@ func TestMemoOccupancyFailedWatchTurnClosesAfterOutboxAlreadyNotified(t *testing
 		if got := e.delivery(d.ID); got.Outcome != store.DeliveryFailed || retireRequested(got) {
 			t.Fatalf("earlier notification changed the failed close: %+v", got)
 		}
-		if ns := e.notifications(); len(ns) != 1 || ns[0].EventID != agentEventIDPrefix+outbox.ID {
+		if ns := e.notifications(); len(ns) != 1 || ns[0].EventID != e.cp.AgentNotice(d.MembershipID, outbox).EventID {
 			t.Fatalf("outbox and queue did not agree on the notification: %+v", ns)
 		}
 	})
@@ -741,7 +742,7 @@ func TestMemoOccupancyChildGoneAndTreeShape(t *testing.T) {
 	}
 	rows = []agentsession.Session{{Name: "s0"}}
 	for i := 1; i < 5000; i++ {
-		rows = append(rows, agentsession.Session{Name: "s" + itoa(i), Origin: "session", OriginSession: "s" + itoa(i-1)})
+		rows = append(rows, agentsession.Session{Name: "s" + strconv.Itoa(i), Origin: "session", OriginSession: "s" + strconv.Itoa(i-1)})
 	}
 	if tree := deliveryTree(rows, "s0"); len(tree) != 5000 {
 		t.Fatalf("a long chain: %d sessions", len(tree))

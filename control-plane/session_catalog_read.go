@@ -97,7 +97,7 @@ func readAgentCatalog(ctx context.Context, rt runtime.Runtime, since string) (ag
 		if len(b) > 512 {
 			b = b[:512]
 		}
-		return agentCatalog{}, &catalogSyncError{&agentHTTPError{status: resp.StatusCode, body: strings.TrimSpace(string(b))}}
+		return agentCatalog{}, &catalogSyncError{&agentsession.HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}}
 	}
 	if len(b) > agentCatalogMaxBytes {
 		return agentCatalog{}, &catalogSyncError{errCatalogTooLarge}

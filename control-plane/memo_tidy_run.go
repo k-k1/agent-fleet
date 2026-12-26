@@ -25,6 +25,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memotidy"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -35,7 +36,7 @@ const (
 	// budget, 5 minutes), the sessions read (15 s) and the call (150 s), plus a margin.
 	memoTidyTakeoverAfter = 10 * time.Minute
 	// memoTidyCallWait is the Control Plane's wait for the Agent, above the Agent's own 120 s bound.
-	// agentHTTPClient cuts at two minutes, so the call uses agentLongCallClient with this deadline.
+	// AgentClient cuts at two minutes, so the call uses AgentLongCallClient with this deadline.
 	memoTidyCallWait = 150 * time.Second
 	// memoTidyRunsPerTick bounds the runs one tick reserves: the tick waits for every job, and each
 	// may wait for a cold start and a model.
@@ -327,7 +328,7 @@ func (r *memoQueueRunner) runTidy(ctx context.Context, job *memoTidyJob) {
 		return
 	}
 	if status != http.StatusOK {
-		state, reason := tidyCodeOutcome(agentErrCode(body))
+		state, reason := tidyCodeOutcome(agentsession.ErrCode(body))
 		if reason == tidyCodeDenyAll {
 			r.setNoTidy(ctx, job.q, true)
 		}
@@ -393,7 +394,7 @@ func (r *memoQueueRunner) callTidy(ctx context.Context, res *memoWorkspace, req 
 	if res.RT.Token() != "" {
 		hr.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentLongCallClient.Do(hr)
+	resp, err := r.cp.AgentLongCallClient().Do(hr)
 	if err != nil {
 		return 0, nil, err
 	}

@@ -1,14 +1,6 @@
-// The plain CP→Agent HTTP helper and its error type. Both stay in package main for
-// visibility, not ownership: agentHTTPError's status / body are unexported fields, and
-// memo.go reads he.status / he.body after picking the error up with
-// `errors.As(err, &he)`. Moving the type to another package leaves that errors.As
-// compiling but permanently false, which silently kills the fallback for an old Agent
-// with no /turn (agentEndpointMissing) and the forwarding of the Agent's stable error
-// codes (memoAgentError). agentText is the only place that produces the type, so it
-// stays with it; mcpsrv reaches it through CP.AgentText.
-//
-// Callers are memo.go, session_share.go, claude_audit.go and mcpsrv — this is not
-// MCP-specific, and it belongs next to agent_client.go.
+// The plain CP→Agent HTTP helper. Its error is agentsession.HTTPError, a type every family can
+// name: callers read the status and body back with errors.As, which would compile and never match
+// if two packages each had their own.
 
 package main
 
@@ -20,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 )
 
@@ -58,20 +51,7 @@ func agentTextWhole(ctx context.Context, rt runtime.Runtime, method, path string
 	defer resp.Body.Close()
 	b, readErr := io.ReadAll(io.LimitReader(resp.Body, agentTextMax))
 	if resp.StatusCode >= 400 {
-		return "", false, &agentHTTPError{status: resp.StatusCode, body: strings.TrimSpace(string(b))}
+		return "", false, &agentsession.HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
 	}
 	return string(b), readErr == nil && len(b) < agentTextMax, nil
-}
-
-// agentHTTPError keeps the Agent's status/body inspectable by callers that need
-// protocol-level fallback or want to preserve a stable Agent error code. Error()
-// intentionally retains agentText's former text so existing MCP responses do not
-// change merely because the error became typed.
-type agentHTTPError struct {
-	status int
-	body   string
-}
-
-func (e *agentHTTPError) Error() string {
-	return fmt.Sprintf("agent %d: %s", e.status, e.body)
 }
