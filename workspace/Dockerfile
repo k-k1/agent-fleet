@@ -12,8 +12,8 @@ ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # (TestGitleaksPinMatchesCI fails otherwise); bump both together.
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
-ARG BKT_VERSION=0.43.1
-ARG BKT_COMMIT=0dff2773d1e1b88c59c488290201ff730cc639a1
+ARG BKT_VERSION=0.46.0
+ARG BKT_COMMIT=0d4fd4887d7522e669cfd7e0e3740919e3ae3aea
 ARG TEA_VERSION=0.16.0
 ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
 # go-licenses collects the linked modules' licence notices in each Go build stage below. Keep it equal
@@ -387,7 +387,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
 # python3.13, so the day the interpreter's version moves the link does not break: it
 # silently starts the new python, which cannot see the site-packages, and `test -x` still
 # passes (docs/decisions/0068 decision 4). The import name was checked on a real install.
-ARG AWS_MCP_PROXY_VERSION=2.0.1
+ARG AWS_MCP_PROXY_VERSION=2.0.3
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     UV_TOOL_DIR=/usr/local/share/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin \
     UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 \
@@ -588,7 +588,7 @@ RUN set -eux; \
     test "$(/usr/local/libexec/confluence --version)" = "${CONFLUENCE_CLI_VERSION}"
 
 # Pi runs one Managed RPC child per session from this fixed prefix.
-ARG PI_VERSION=1.11.0
+ARG PI_VERSION=1.12.0
 RUN set -eux; \
     npm install --ignore-scripts --no-audit --no-fund --prefix /usr/local/lib/agent-fleet/pi "@earendil-works/pi-coding-agent@${PI_VERSION}"; \
     install -d /tmp/pi-license; \

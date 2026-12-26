@@ -40,7 +40,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | Tool | Purpose | Version | Licence |
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | GitHub command-line access with the Git hosting connection | `2.108.0` | [MIT](https://github.com/cli/cli/blob/v2.108.0/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.43.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.43.1/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Bitbucket pull requests and pipelines with the Git hosting connection | `0.46.0` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.46.0/LICENSE) |
 | [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) | GitLab merge requests and pipelines with the Git hosting connection | `1.141.0` | [MIT](https://gitlab.com/gitlab-org/cli/-/blob/v1.141.0/LICENSE) |
 | [Gitea CLI (`tea`)](https://gitea.com/gitea/tea) | Gitea and Forgejo pull requests and issues with the Git hosting connection | `0.16.0` | [MIT](https://gitea.com/gitea/tea/src/tag/v0.16.0/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | Jira issues with the issue tracker connection | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
@@ -63,7 +63,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [Grok Build (`grok`)](https://grok.com/) | Grok Build's coding agent | `2.0.25` | [Vendor terms](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.13.0` | [Vendor terms](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta's coding agent | `1.5.5-R11585.1` | [Vendor terms](https://dev.meta.ai/legal) |
-| [Pi](https://github.com/earendil-works/pi) | Managed agent with a Gemini API route | `1.11.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE) |
+| [Pi](https://github.com/earendil-works/pi) | Managed agent with a Gemini API route | `1.12.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE) |
 
 ## Utilities
 
@@ -108,7 +108,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 |---|---|---|---|
 | [mcp-grafana](https://github.com/grafana/mcp-grafana) | MCP server for the Grafana integration | `2.10.0` | [Apache-2.0](https://github.com/grafana/mcp-grafana/blob/v2.10.0/LICENSE) |
 | [awslabs.cloudwatch-mcp-server](https://github.com/awslabs/mcp) | MCP server for the Amazon CloudWatch integration | `0.3.2` | [Apache-2.0](https://pypi.org/project/awslabs.cloudwatch-mcp-server/0.3.2/) |
-| [mcp-proxy-for-aws](https://github.com/aws/mcp-proxy-for-aws) | Remote AWS MCP server access with SigV4 signing | `2.0.1` | [Apache-2.0](https://github.com/aws/mcp-proxy-for-aws/blob/v2.0.1/LICENSE) |
+| [mcp-proxy-for-aws](https://github.com/aws/mcp-proxy-for-aws) | Remote AWS MCP server access with SigV4 signing | `2.0.3` | [Apache-2.0](https://github.com/aws/mcp-proxy-for-aws/blob/v2.0.3/LICENSE) |
 
 ## Browser
 

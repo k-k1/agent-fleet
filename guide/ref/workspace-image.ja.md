@@ -40,7 +40,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | Git ホスティング接続による GitHub のコマンドライン操作 | `2.108.0` | [MIT](https://github.com/cli/cli/blob/v2.108.0/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.43.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.43.1/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.46.0` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.46.0/LICENSE) |
 | [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) | Git ホスティング接続による GitLab のマージリクエストとパイプラインの操作 | `1.141.0` | [MIT](https://gitlab.com/gitlab-org/cli/-/blob/v1.141.0/LICENSE) |
 | [Gitea CLI (`tea`)](https://gitea.com/gitea/tea) | Git ホスティング接続による Gitea と Forgejo のプルリクエストと Issue の操作 | `0.16.0` | [MIT](https://gitea.com/gitea/tea/src/tag/v0.16.0/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | 課題管理の接続による Jira の課題操作 | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
@@ -63,7 +63,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | [Grok Build (`grok`)](https://grok.com/) | Grok Build のコーディングエージェント | `2.0.25` | [提供元の規約](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.13.0` | [提供元の規約](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta のコーディングエージェント | `1.5.5-R11585.1` | [提供元の規約](https://dev.meta.ai/legal) |
-| [Pi](https://github.com/earendil-works/pi) | Gemini API 経由で動作するマネージドエージェント | `1.11.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE) |
+| [Pi](https://github.com/earendil-works/pi) | Gemini API 経由で動作するマネージドエージェント | `1.12.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE) |
 
 ## ユーティリティ
 
@@ -108,7 +108,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 |---|---|---|---|
 | [mcp-grafana](https://github.com/grafana/mcp-grafana) | Grafana 連携用の MCP サーバー | `2.10.0` | [Apache-2.0](https://github.com/grafana/mcp-grafana/blob/v2.10.0/LICENSE) |
 | [awslabs.cloudwatch-mcp-server](https://github.com/awslabs/mcp) | Amazon CloudWatch 連携用の MCP サーバー | `0.3.2` | [Apache-2.0](https://pypi.org/project/awslabs.cloudwatch-mcp-server/0.3.2/) |
-| [mcp-proxy-for-aws](https://github.com/aws/mcp-proxy-for-aws) | SigV4 署名による AWS のリモート MCP サーバーへの接続 | `2.0.1` | [Apache-2.0](https://github.com/aws/mcp-proxy-for-aws/blob/v2.0.1/LICENSE) |
+| [mcp-proxy-for-aws](https://github.com/aws/mcp-proxy-for-aws) | SigV4 署名による AWS のリモート MCP サーバーへの接続 | `2.0.3` | [Apache-2.0](https://github.com/aws/mcp-proxy-for-aws/blob/v2.0.3/LICENSE) |
 
 ## ブラウザ
 
