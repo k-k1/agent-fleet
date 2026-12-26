@@ -159,6 +159,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	if !queueTurnFailureCounts(m) {
 		turnEndReason = ""
 	}
+	settleTypedInput(m) // after the state above: an input it showed has its start by now
 	turnStartAt, turnRanFromAt := status.LastTurnStartTimes(session.UUID(m.Dir, m.Name))
 	s := session.Session{
 		Route: m.Route.Clone(), LaunchRoute: m.LaunchRoute.Clone(),

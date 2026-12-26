@@ -201,6 +201,30 @@ func noteTurnStart(sid string, s SessionStatus) {
 	}
 }
 
+// NoteTypedTurnStart records the start of a turn a person typed into the terminal at at, once the
+// CLI's own records show its input. It writes the start alone: the status record keeps what the
+// kind's own source says, as nothing would end a "working" written here. A start recorded at or
+// after at is that turn's or a later one's, and stays. false means nothing could be told or written.
+func NoteTypedTurnStart(sid string, at time.Time) bool {
+	unlock, locked := lockSid(sid)
+	defer unlock()
+	if !locked {
+		return false
+	}
+	recorded := func() bool {
+		cur, ok := turnStarts.Read(sid)
+		if !ok {
+			return false
+		}
+		start, err := time.Parse(time.RFC3339Nano, cur.At)
+		return err == nil && !start.Before(at)
+	}
+	if !recorded() {
+		noteTurnStart(sid, SessionStatus{State: "working", turnStart: true, startAt: at})
+	}
+	return recorded()
+}
+
 // retriedStart reports that a working write naming promptID repeats the start cur, whose status
 // write failed: the store still holds exactly what that start was saved over. Any write gives the
 // record a fresh Rev, and Remove (a stop, a heal) ends the absence it was saved over even when it
