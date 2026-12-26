@@ -321,14 +321,14 @@ func TestMemoRepoRecordWaitsForTheSwitch(t *testing.T) {
 	c, _, _ := e.st.GetCategory(context.Background(), id)
 	rc := memoRepoCheckFrom(c, q, &memoRepoSettingsWire{Found: true, Entry: true, Commit: testCommit}, time.Now())
 	e.memoQueuesOn(false)
-	if err := e.mgr.memoRepoRecord(context.Background(), e.members["a"], rc, id); err != nil {
+	if err := memoRepoRecord(context.Background(), e.mgr, e.members["a"], rc, id); err != nil {
 		t.Fatal(err)
 	}
 	if q, _ := e.queueOf(id); q.RepoCheck.State != "" {
 		t.Fatalf("kept with the switch off: %+v", q.RepoCheck)
 	}
 	e.memoQueuesOn(true)
-	if err := e.mgr.memoRepoRecord(context.Background(), e.members["a"], rc, id); err != nil {
+	if err := memoRepoRecord(context.Background(), e.mgr, e.members["a"], rc, id); err != nil {
 		t.Fatal(err)
 	}
 	if q, _ := e.queueOf(id); q.RepoCheck.State != memoRepoCheckSame {

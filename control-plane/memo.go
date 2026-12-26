@@ -521,7 +521,7 @@ func (a memoAPI) create(via memoVia) func(http.ResponseWriter, *http.Request, st
 			return
 		}
 		v := via
-		v.askModel = a.mgr.memoModelAsk(r.Context(), mv.MembershipID)
+		v.askModel = memoModelAsk(r.Context(), a.mgr, mv.MembershipID)
 		if v.face == memoFaceToken {
 			v.producer, v.producerOrigin = in.Producer, in.ProducerOrigin
 			v.continuation, v.queueDelivery = in.Continuation, in.QueueDelivery
@@ -759,7 +759,7 @@ func (a memoAPI) update(via memoVia) func(http.ResponseWriter, *http.Request, st
 			return
 		}
 		v := via
-		v.askModel = a.mgr.memoModelAsk(r.Context(), mv.MembershipID)
+		v.askModel = memoModelAsk(r.Context(), a.mgr, mv.MembershipID)
 		dto, aerr := memoUpdateFor(r.Context(), a.store, mv.MembershipID, r.PathValue("id"), in, v)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
