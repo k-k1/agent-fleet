@@ -1518,10 +1518,6 @@ func GitBranchSHA(dir, branch string) string {
 	return out
 }
 
-// cwdParent names the parent of the reading process's working directory. A var for tests,
-// which stand in a host without procfs.
-var cwdParent = "/proc/self/cwd/.."
-
 // runOwnRepo runs git on dir's own repository and reports success: a missing or broken .git
 // must not send it up into an enclosing one. Use it for the call that reads or writes,
 // because a separate check beforehand leaves a gap. A discovery ceiling, not --git-dir: an
@@ -1537,14 +1533,11 @@ func runOwnRepo(dir string, args ...string) bool {
 		return false
 	}
 	ceiling := filepath.Dir(real)
-	// The ceiling variable is a list with no escape for its separator, so such a parent is
-	// named as git's own, resolved after the list is split. Only then: hooks inherit the
-	// variable, and in them that name means the parent of whatever folder they are in.
+	// The ceiling variable is a list with no escape for its separator, so such a parent cannot
+	// be written and nothing is run. Do not name it some other way: a descriptor, a temporary
+	// link and /proc/self/cwd each leave a case where git drops the ceiling or a hook, which
+	// inherits it, breaks.
 	if strings.ContainsRune(ceiling, filepath.ListSeparator) {
-		ceiling = cwdParent
-	}
-	// git drops a ceiling it cannot resolve and walks on, so then nothing is run.
-	if _, err := os.Stat(ceiling); err != nil {
 		return false
 	}
 	cmd := Cmd(real, args...)

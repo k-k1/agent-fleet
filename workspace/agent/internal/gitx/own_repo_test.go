@@ -2,7 +2,6 @@ package gitx
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -74,35 +73,15 @@ func TestOwnRepoResolvesLinksBeforeDotDot(t *testing.T) {
 	}
 }
 
-// A parent holding the ceiling list's separator, with git reached through a wrapper that
-// hands on only the standard descriptors, as one written in Python does.
+// A parent holding the ceiling list's separator cannot be written as a ceiling, and git
+// would read the pieces of one as other paths. Nothing is run there.
 func TestOwnRepoUnderAParentHoldingTheSeparator(t *testing.T) {
 	outer := filepath.Join(t.TempDir(), "a"+string(filepath.ListSeparator)+"b")
 	app := filepath.Join(outer, "app")
 	ownRepoFixture(t, outer, app)
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
+	if GitOwnBranchExists(app, "main") || GitCreateBranch(app, "made", "main") || GitBranchExists(app, "made") {
+		t.Fatal("ran without a ceiling")
 	}
-	bin := t.TempDir()
-	wrapper := "#!/bin/sh\nexec 3>&- 4>&-\nexec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
-
-	if !GitCreateBranch(app, "made", "main") || !GitOwnBranchExists(app, "made") {
-		t.Fatal("not created")
-	}
-
-	// Without procfs the ceiling cannot be named, so even a healthy copy is left alone.
-	kept := cwdParent
-	cwdParent = filepath.Join(bin, "no-procfs")
-	if GitOwnBranchExists(app, "made") || GitCreateBranch(app, "other", "main") {
-		t.Fatal("ran with a ceiling git cannot resolve")
-	}
-	cwdParent = kept
-
 	if err := os.RemoveAll(filepath.Join(app, ".git")); err != nil {
 		t.Fatal(err)
 	}
