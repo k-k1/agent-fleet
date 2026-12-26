@@ -18,24 +18,26 @@
 
 **New / Improved**
 
-- **[ターミナル]** 最大 5,000 行のスクロールと、選択したテキストの Enter コピー ([#7055](https://github.com/k-k1/agent-fleet/issues/7055))
+- **[ターミナル]** 最大 5,000 行のスクロール、Enter コピー、シェルと SSM の複数行・長文貼り付け確認 ([#7055](https://github.com/k-k1/agent-fleet/issues/7055))
 - **[Pi]** 3 つすべてのルートでファイルと画像を添付 ([#6962](https://github.com/k-k1/agent-fleet/issues/6962))
 - **[セッション]** 親のスペース内に新しいフォルダを作って子セッションを起動 ([#5619](https://github.com/k-k1/agent-fleet/issues/5619))
-- **[Teams]** ウォッチごとに 1 回の承認でメンションに返信 ([#6900](https://github.com/k-k1/agent-fleet/issues/6900))
+- **[Teams]** ウォッチを 1 回承認すると、通知を処理するターンでスレッドごとに 1 回返信 ([#6900](https://github.com/k-k1/agent-fleet/issues/6900))
 - **[Teams]** クライアントシークレットの有効期限をテナント管理者に通知 ([#6966](https://github.com/k-k1/agent-fleet/issues/6966))
 - **[プルリクエスト]** GitLab Free とドラフトのレビュー通知、強制プッシュ後の重複通知を抑制 ([#6944](https://github.com/k-k1/agent-fleet/issues/6944), [#6945](https://github.com/k-k1/agent-fleet/issues/6945))
-- **[Antigravity]** 使用量上限で拒否されたターンを失敗と記録 ([#5383](https://github.com/k-k1/agent-fleet/issues/5383))
+- **[Antigravity]** 検出した使用量上限による拒否を失敗と記録し、予約済みの再開を維持 ([#5383](https://github.com/k-k1/agent-fleet/issues/5383))
 
 **Fixed**
 
+- **[Cursor]** ターミナル（CLI）で 2 ターン目以降の入力と完了を検出 ([#6921](https://github.com/k-k1/agent-fleet/issues/6921))
+- **[プルリクエスト]** 詳細に待機中の GitHub チェックがあるときの誤った成功表示を修正 ([#6464](https://github.com/k-k1/agent-fleet/issues/6464))
 - **[Antigravity]** 新しい Google サインインに対応し、プランが 1 つなら自動選択、コード拒否時は理由を表示 ([#7064](https://github.com/k-k1/agent-fleet/issues/7064), [#7019](https://github.com/k-k1/agent-fleet/issues/7019))
 - **[Antigravity]** 現在のサインインに対応するアカウント表示と認証情報を保持 ([#7024](https://github.com/k-k1/agent-fleet/issues/7024), [#7074](https://github.com/k-k1/agent-fleet/issues/7074))
-- **[OpenCode]** Zen のみ許可された環境での起動、実行中のターンの継続、サブエージェント完了後の使用量記録 ([#7049](https://github.com/k-k1/agent-fleet/issues/7049), [#7068](https://github.com/k-k1/agent-fleet/issues/7068), [#7100](https://github.com/k-k1/agent-fleet/issues/7100), [#6426](https://github.com/k-k1/agent-fleet/issues/6426), [#7026](https://github.com/k-k1/agent-fleet/issues/7026), [#7106](https://github.com/k-k1/agent-fleet/issues/7106))
+- **[OpenCode]** Zen のみ許可された環境での既存フォルダでの起動、ターンの継続、サブエージェント完了後の使用量記録 ([#7049](https://github.com/k-k1/agent-fleet/issues/7049), [#7068](https://github.com/k-k1/agent-fleet/issues/7068), [#7100](https://github.com/k-k1/agent-fleet/issues/7100), [#6426](https://github.com/k-k1/agent-fleet/issues/6426), [#7026](https://github.com/k-k1/agent-fleet/issues/7026), [#7106](https://github.com/k-k1/agent-fleet/issues/7106))
 - **[エージェント]** Pi のプロンプトと承認画面、Copilot のサインインとモデル読み込みの復旧案内 ([#6961](https://github.com/k-k1/agent-fleet/issues/6961), [#6963](https://github.com/k-k1/agent-fleet/issues/6963), [#6621](https://github.com/k-k1/agent-fleet/issues/6621), [#6996](https://github.com/k-k1/agent-fleet/issues/6996))
 - **[スケジュール]** 一時停止や編集を保持し、使用量上限後の再開の重複を防止 ([#6936](https://github.com/k-k1/agent-fleet/issues/6936), [#6993](https://github.com/k-k1/agent-fleet/issues/6993), [#7030](https://github.com/k-k1/agent-fleet/issues/7030), [#6941](https://github.com/k-k1/agent-fleet/issues/6941))
 - **[ミラー]** 共有ビューの履歴をセッションごとに分離し、拒否された計画を未承認のまま表示 ([#6935](https://github.com/k-k1/agent-fleet/issues/6935), [#6978](https://github.com/k-k1/agent-fleet/issues/6978), [#7039](https://github.com/k-k1/agent-fleet/issues/7039))
-- **[Console]** 画面のテナントに下書きを保存し、サインアウト済みのプッシュ通知の詳細を非表示 ([#6929](https://github.com/k-k1/agent-fleet/issues/6929), [#6983](https://github.com/k-k1/agent-fleet/issues/6983), [#7082](https://github.com/k-k1/agent-fleet/issues/7082), [#5023](https://github.com/k-k1/agent-fleet/issues/5023), [#6910](https://github.com/k-k1/agent-fleet/issues/6910))
-- **[クリーンアップ]** 関連するセッションと、復元できなかったブランチを表示 ([#7042](https://github.com/k-k1/agent-fleet/issues/7042), [#7053](https://github.com/k-k1/agent-fleet/issues/7053), [#7087](https://github.com/k-k1/agent-fleet/issues/7087))
+- **[Console]** テナントが一致しないときの起動・メモ保存を防ぎ、別アカウントと判定できた通知の詳細を非表示 ([#6929](https://github.com/k-k1/agent-fleet/issues/6929), [#6983](https://github.com/k-k1/agent-fleet/issues/6983), [#7082](https://github.com/k-k1/agent-fleet/issues/7082), [#5023](https://github.com/k-k1/agent-fleet/issues/5023), [#6910](https://github.com/k-k1/agent-fleet/issues/6910))
+- **[クリーンアップ]** 関連セッションと復元できなかったブランチを表示し、削除が途中で止まったセッションの誤起動を防止 ([#7042](https://github.com/k-k1/agent-fleet/issues/7042), [#6388](https://github.com/k-k1/agent-fleet/issues/6388), [#7053](https://github.com/k-k1/agent-fleet/issues/7053), [#7087](https://github.com/k-k1/agent-fleet/issues/7087))
 - **[デプロイ]** 交換先 EC2 の確認待ち、シンボリックリンク経由の Compose 保守、読み取れない復元先の検出 ([#7061](https://github.com/k-k1/agent-fleet/issues/7061), [#7029](https://github.com/k-k1/agent-fleet/issues/7029), [#7054](https://github.com/k-k1/agent-fleet/issues/7054))
 
 ## [0.61.0](0.61.0.ja.md) — 2026-12-24
