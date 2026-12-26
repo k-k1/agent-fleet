@@ -220,6 +220,7 @@ export const repos = {
   "pj.spaces": "スペース",
   "pj.space_folder_hint": "~/spaces/{folder}",
   "pj.space_launch": "{name} で起動",
+  "pj.space_quick_launch": "{name} でクイック起動する",
   "pj.space_actions": "スペース {name} の操作",
   "pj.space_unavailable": "ワークスペースの一覧でこのスペースを確認できません",
   "pj.space_rename": "このスペースの名前を変える",

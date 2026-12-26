@@ -132,6 +132,8 @@ Repository headings include the split launch button from **Repositories**, even 
 
 If several local clones share the remote, both controls first ask which folder to use. Both are unavailable while the workspace is stopped or if the base checkout is missing.
 
+Space headings have the same split button, and it starts the session in that space. **Launch** opens the Start screen with the space selected. ▼ starts the selected agent or a shell without a prompt. For an agent, the Start screen opens instead when the launch needs a choice there, such as a route, or when an AI session is already [running in the space](../sessions/spaces.md#concurrent-session-protection); in the latter case, starting from that screen asks you to confirm **Start here anyway**. A shell starts without asking. Both are unavailable while the workspace is stopped or if the workspace's list of spaces does not include the space.
+
 ### Session cards
 
 The view includes running sessions and sessions that stopped within the last 24 hours. A stopped session remains visible regardless of stop time if it has an unanswered question, plan approval, permission request, or untaken handoff. Child sessions of visible sessions are included even if stopped. They appear below the parent when they share a heading, or under their own repository or space.

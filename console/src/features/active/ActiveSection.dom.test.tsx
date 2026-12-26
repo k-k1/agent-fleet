@@ -44,7 +44,7 @@ const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { ViewShownContext } = await import("../../lib/viewShown.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
-const { useLaunchTarget, useReposStore } = await import("../repos/store.ts");
+const { useLaunchSeed, useLaunchTarget, useReposStore } = await import("../repos/store.ts");
 const { spacesOwner, useSpacesStore } = await import("../spaces/store.ts");
 const { setSettings } = await import("../../lib/settings.ts");
 
@@ -414,6 +414,170 @@ describe("ActiveSection", () => {
     });
   });
 
+  describe("space heading launch", () => {
+    const folder = "q3-abcdef";
+    const heading = () => host.querySelector<HTMLElement>(`[data-active-group="s:${folder}"] .act-gtitle`)!;
+    const mainButton = () => heading().querySelector<HTMLButtonElement>(".launch-main")!;
+    const caretButton = () => heading().querySelector<HTMLButtonElement>(".launch-caret")!;
+    const fold = () => heading().querySelector<HTMLButtonElement>(".act-gfold")!;
+    const kindItems = () => [...document.querySelectorAll<HTMLButtonElement>('.launch-menu [role="menuitem"]')];
+    const inSpace = [sess("sp", { space: folder })];
+    let restoreLayout: () => void;
+
+    beforeEach(() => {
+      quickLaunch.mockClear();
+      quickLaunch.mockResolvedValue(undefined);
+      rail.launchKinds = ["claude", "codex"];
+      useLaunchSeed.getState().clear();
+      const layout = vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(function (this: HTMLElement) {
+        return this.parentElement;
+      });
+      restoreLayout = () => layout.mockRestore();
+    });
+
+    afterEach(() => restoreLayout());
+
+    it("opens a clean launch into the space from a folded heading, leaving it folded", async () => {
+      useLaunchSeed.getState().set("other prompt", "other title", "other-session");
+      const tick = useSessionsStore.getState().startTick;
+      await render(inSpace);
+      await act(async () => fold().click());
+      expect(mainButton().getAttribute("aria-label")).toBe("Launch in Q3 report");
+      expect(mainButton().textContent?.trim()).toBe("Launch");
+      expect(mainButton().getAttribute("aria-haspopup")).toBe("dialog");
+      mainButton().focus();
+      await act(async () => mainButton().click());
+      expect(useSessionsStore.getState().startTick).toBe(tick + 1);
+      expect(useLaunchSeed.getState()).toMatchObject({ space: folder, spaceKind: "", prompt: "", title: "", handoffSession: "" });
+      expect(fold().getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(mainButton());
+    });
+
+    it("quick-launches a kind into the space, in a split pane on Ctrl-click, leaving the fold alone", async () => {
+      rail.launchKinds = ["claude", "shell", "ssm"];
+      await render(inSpace);
+      await act(async () => fold().click());
+      expect(caretButton().getAttribute("aria-label")).toBe("Quick launch in Q3 report");
+      await act(async () => caretButton().click());
+      expect(caretButton().getAttribute("aria-expanded")).toBe("true");
+      // The space row's list: the kinds that run in a directory, and the shell.
+      expect(kindItems().map((i) => i.textContent?.trim())).toEqual(["Claude", "Shell"]);
+      expect(document.activeElement).toBe(kindItems()[0]);
+      await act(async () => kindItems()[0].click());
+      expect(quickLaunch).toHaveBeenCalledWith({ space: folder }, "claude", false);
+      expect(kindItems()).toHaveLength(0);
+      expect(document.activeElement).toBe(caretButton());
+      expect(fold().getAttribute("aria-expanded")).toBe("false");
+      await act(async () => caretButton().click());
+      await act(async () => kindItems()[0].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })));
+      expect(quickLaunch).toHaveBeenLastCalledWith({ space: folder }, "claude", true);
+    });
+
+    it("opens the pinned form on the kind when the quick launch hands the choice back (a busy space)", async () => {
+      quickLaunch.mockResolvedValue("dialog");
+      const tick = useSessionsStore.getState().startTick;
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      await act(async () => kindItems()[1].click());
+      expect(useSessionsStore.getState().startTick).toBe(tick + 1);
+      expect(useLaunchSeed.getState()).toMatchObject({ space: folder, spaceKind: "codex" });
+    });
+
+    // The dialog returns focus to whatever holds it when it opens, which must not be a menu item
+    // that is about to unmount.
+    it("moves focus to ▷ when it is pressed with the quick menu open, closing the menu", async () => {
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      expect(document.activeElement).toBe(kindItems()[0]);
+      await act(async () => mainButton().click());
+      expect(kindItems()).toHaveLength(0);
+      expect(document.activeElement).toBe(mainButton());
+      expect(useLaunchSeed.getState()).toMatchObject({ space: folder, spaceKind: "" });
+    });
+
+    it.each(["Escape", "Tab"])("closes the quick menu on %s, returning focus to the caret", async (key) => {
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      await act(async () => kindItems()[0].dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+      expect(kindItems()).toHaveLength(0);
+      expect(document.activeElement).toBe(caretButton());
+      expect(quickLaunch).not.toHaveBeenCalled();
+    });
+
+    it("keeps the caret focused and inert while a quick launch is pending", async () => {
+      let answer: (v: "dialog") => void = () => {};
+      quickLaunch.mockImplementation(() => new Promise<"dialog">((resolve) => { answer = resolve; }));
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      await act(async () => kindItems()[0].click());
+      expect(document.activeElement).toBe(caretButton());
+      expect(caretButton().disabled).toBe(false);
+      expect(caretButton().getAttribute("aria-disabled")).toBe("true");
+      await act(async () => caretButton().click());
+      expect(kindItems()).toHaveLength(0);
+      expect(quickLaunch).toHaveBeenCalledTimes(1);
+      await act(async () => answer("dialog"));
+      expect(caretButton().hasAttribute("aria-disabled")).toBe(false);
+      expect(useLaunchSeed.getState()).toMatchObject({ space: folder, spaceKind: "claude" });
+      // A menu pressed for while it was pending must not open now.
+      expect(kindItems()).toHaveLength(0);
+    });
+
+    // Right after a tenant or member switch the heading is still the previous scope's, while the
+    // spaces list may already be the new one's.
+    it("launches nothing until the session list of this scope has arrived", async () => {
+      const tick = useSessionsStore.getState().startTick;
+      await render(inSpace, "u\0t0");
+      expect(mainButton().disabled).toBe(true);
+      expect(caretButton().disabled).toBe(true);
+      // The folder is in the list: what is missing is the session list, not the space.
+      expect(mainButton().title).toBe("Loading…");
+      await act(async () => mainButton().click());
+      expect(useSessionsStore.getState().startTick).toBe(tick);
+      await render(inSpace);
+      expect(mainButton().disabled).toBe(false);
+      expect(caretButton().disabled).toBe(false);
+    });
+
+    it("closes the quick menu on an outside press without folding the heading", async () => {
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      await act(async () => {
+        for (const type of ["mousedown", "mouseup", "click"]) {
+          fold().dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 }));
+        }
+      });
+      expect(kindItems()).toHaveLength(0);
+      expect(fold().getAttribute("aria-expanded")).toBe("true");
+      expect(quickLaunch).not.toHaveBeenCalled();
+    });
+
+    it("disables both parts while the workspace is stopped, and drops an open menu for good", async () => {
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      await act(async () => useWorkspaceStore.setState({ state: "stopped" }));
+      expect(kindItems()).toHaveLength(0);
+      expect(mainButton().disabled).toBe(true);
+      expect(caretButton().disabled).toBe(true);
+      expect(document.activeElement).toBe(fold());
+      await act(async () => useWorkspaceStore.setState({ state: "running" }));
+      expect(kindItems()).toHaveLength(0);
+      expect(mainButton().disabled).toBe(false);
+    });
+
+    it("disables both parts, saying why, while the spaces list does not have the folder", async () => {
+      useSpacesStore.getState().clear();
+      await render(inSpace);
+      expect(mainButton().disabled).toBe(true);
+      expect(caretButton().disabled).toBe(true);
+      expect(mainButton().title).toBe("This space is not available in the workspace's list");
+      expect(mainButton().getAttribute("aria-description")).toBe("This space is not available in the workspace's list");
+      await act(async () => useSpacesStore.setState({ spaces: LIST.spaces, owner: spacesOwner() }));
+      expect(mainButton().disabled).toBe(false);
+      expect(caretButton().disabled).toBe(false);
+    });
+  });
+
   describe("repository heading launch", () => {
     const remote = { remote: "github.com", remotePath: "acme/app" };
     const base = { ...remote, name: "app-clone", path: "/home/dev/repos/app-clone", branch: "main" };
@@ -465,7 +629,8 @@ describe("ActiveSection", () => {
       const unrelated = { remote: "github.com", remotePath: "other/app", name: "app", path: "/home/dev/repos/app" };
       useReposStore.setState({ repos: [worktree, unrelated, base] });
       await render([sess("wt", { repo: worktree.name, worktree: true }), sess("sp", { space: "q3-abcdef" }), sess("home")]);
-      expect(host.querySelectorAll(".launch-split")).toHaveLength(1);
+      // The repository and the space heading each have one; "Other sessions" has none.
+      expect(host.querySelectorAll(".launch-split")).toHaveLength(2);
       const fold = host.querySelector<HTMLButtonElement>(".act-gfold")!;
       await act(async () => fold.click());
       const button = mainButton();

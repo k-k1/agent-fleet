@@ -423,6 +423,25 @@
   top: var(--sec-head-h, 34px);
   background: var(--leftpane-bg);
 }
+/* The name and counts of a heading are two items of the fold button's row, except on a space
+   heading: its launch button leaves less room, and the counts move under the name when both do
+   not fit, so neither is squeezed out. */
+.act-glabel {
+  display: contents;
+}
+.act-gtitle--space .act-glabel {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  min-width: 0;
+}
+.act-gtitle--space .ovw-gname {
+  max-width: 100%;
+}
+.act-gtitle--space .ovw-gcount {
+  white-space: normal;
+}
 .act-gheading {
   flex: 1;
   min-width: 0;

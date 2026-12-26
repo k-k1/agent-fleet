@@ -37,6 +37,7 @@ import { foldScopeKey } from "../../lib/foldStore.ts";
 import { AUTORUN_GROUP, activeGroups, activeLaunchCopies, isUnattendedKind, runsMovedInto, visibleRuns } from "./active.ts";
 import type { ActiveGroup } from "./active.ts";
 import { ActiveRepoLaunch } from "./ActiveRepoLaunch.tsx";
+import { ActiveSpaceLaunch } from "./ActiveSpaceLaunch.tsx";
 import { useActiveHeadingMenu } from "./ActiveHeadingMenu.tsx";
 import { useActiveExpanded, useActiveFoldedGroups, useActiveOpenedGroups } from "./store.ts";
 import "../overview/overview.css";
@@ -167,15 +168,18 @@ export const ActiveSection = memo(function ActiveSection() {
           {groups.map((g) => (
             <section className="act-group" key={g.key} data-active-group={g.key}>
               {/* The full queue heading is available when its text is truncated. */}
-              <div className="ovw-gtitle act-gtitle" {...headingMenu.bind(g)}>
+              <div className={"ovw-gtitle act-gtitle" + (g.kind === "space" ? " act-gtitle--space" : "")} {...headingMenu.bind(g)}>
                 <h3 className="act-gheading" title={(g.kind === "autorun" ? groupName(g) : g.hint) || undefined}>
                   <button type="button" className="act-gfold" aria-expanded={!isFolded(g)}
                     aria-label={[groupName(g), tr("ovw.group_count", { alive: g.alive, n: g.total }), g.waiting > 0 ? tCount("active.group_waiting_hint", g.waiting) : ""].filter(Boolean).join(", ")}
                     onClick={() => (isUnattendedKind(g.kind) ? toggleOpened(g.key) : toggleGroup(g.key))}>
                     <Icon name={isFolded(g) ? "chevron-right" : "chevron-down"} />
                     <Icon name={GROUP_ICON[g.kind]} />
-                    <span className="ovw-gname">{groupName(g)}</span>
-                    <span className="ovw-gcount">{tr("ovw.group_count", { alive: g.alive, n: g.total })}</span>
+                    {/* No box of its own except on a space heading (overview.css). */}
+                    <span className="act-glabel">
+                      <span className="ovw-gname">{groupName(g)}</span>
+                      <span className="ovw-gcount">{tr("ovw.group_count", { alive: g.alive, n: g.total })}</span>
+                    </span>
                     {g.waiting > 0 && (
                       <span className="act-gwait" title={tCount("active.group_waiting_hint", g.waiting)}>
                         <Icon name="question" />
@@ -185,6 +189,7 @@ export const ActiveSection = memo(function ActiveSection() {
                   </button>
                 </h3>
                 {g.kind === "repo" && <ActiveRepoLaunch label={g.hint} copies={launchCopies.get(g.key) ?? []} running={running} kinds={rail.launchKinds} hasAgents={hasAgents} usedUp={usedUp} quickLaunch={quickLaunch} />}
+                {g.kind === "space" && <ActiveSpaceLaunch key={owner} folder={g.hint} label={g.label} space={spaces.find((x) => x.folder === g.hint)} stale={!listCurrent} owner={owner} running={running} launchKinds={rail.launchKinds} access={rail.access} quickLaunch={quickLaunch} />}
               </div>
               {!isFolded(g) && (
               <div className="act-cards" role="list">
