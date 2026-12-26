@@ -450,7 +450,7 @@ func TestAgyFoldsARotatedTokenBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	refresh := "t=\"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\nprintf '%s' '" + refreshed +
-		"' > \"$t.tmp\"\ntouch -d '+1 minute' \"$t.tmp\"\nmv \"$t.tmp\" \"$t\"\n"
+		"' > \"$t.tmp\"\ntouch -t 203001010000 \"$t.tmp\"\nmv \"$t.tmp\" \"$t\"\n"
 	if err := os.WriteFile(exe, []byte(strings.Replace(string(b), "#!/bin/sh\n", "#!/bin/sh\n"+refresh, 1)), 0o755); err != nil {
 		t.Fatal(err)
 	}

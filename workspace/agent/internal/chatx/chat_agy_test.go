@@ -459,7 +459,7 @@ func TestAgyRunReturnsTheTokenItRefreshed(t *testing.T) {
 				}
 				want := agyTokenJSON("A", "2")
 				script := "#!/bin/sh\nset -e\nt=\"$HOME/.gemini/antigravity-cli/" + filepath.Base(member) + "\"\n" +
-					"printf '%s' '" + want + "' > \"$t.tmp\"\ntouch -d '+1 minute' \"$t.tmp\"\nmv \"$t.tmp\" \"$t\"\n"
+					"printf '%s' '" + want + "' > \"$t.tmp\"\ntouch -t 203001010000 \"$t.tmp\"\nmv \"$t.tmp\" \"$t\"\n"
 				if signIn {
 					want = agyTokenJSON("B", "1")
 					script += "printf '%s' '" + want + "' > '" + member + "'\n"

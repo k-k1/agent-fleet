@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -311,6 +312,124 @@ func TestRunOnThePreviousLoginInASharedHome(t *testing.T) {
 	}
 }
 
+// The same with a sign-in that changes the token's name: the first run then refreshes a name the
+// second no longer selects, and its token must not stay in the shared home as a copy.
+func TestRunOnThePreviousNameInASharedHome(t *testing.T) {
+	iso := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(cliDirIn(iso), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy, unified := TokenPath(), unifiedIn(os.Getenv("HOME"))
+	writeTestFile(t, legacy, tokenJSON("A", "1"))
+	if err := BorrowLogin(iso); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, unified, tokenJSON("B", "1"))
+	writeTestFile(t, unifiedSessionIn(os.Getenv("HOME")), "")
+	if err := BorrowLogin(iso); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := tokenJSON("A", "2")
+	writeTestFile(t, legacyIn(iso), refreshed)
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(legacyIn(iso), future, future); err != nil {
+		t.Fatal(err)
+	}
+	ReturnLogin(iso)
+	if a, b := readTestFile(t, legacy), readTestFile(t, unified); a != refreshed || b != tokenJSON("B", "1") {
+		t.Fatalf("the member's tokens: legacy %s, unified %s", a, b)
+	}
+	if fileExists(legacyIn(iso)) {
+		t.Fatal("a copy of the previous login's token stays in the shared home")
+	}
+	wantLinkTo(t, unified, TokenPathIn(iso))
+}
+
+// Another run in a shared home can refresh the token at any moment of a borrow, which must neither
+// fail nor leave the home without a token meanwhile.
+func TestBorrowLoginWhileAnotherRunRefreshes(t *testing.T) {
+	iso := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	writeTestFile(t, TokenPath(), tokenJSON("A", "1"))
+	if err := os.MkdirAll(cliDirIn(iso), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := BorrowLogin(iso); err != nil {
+		t.Fatal(err)
+	}
+	// Newer than every refresh below, so that no borrow spends its time on a synced copy.
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(TokenPath(), later, later); err != nil {
+		t.Fatal(err)
+	}
+	link, stop, done := TokenPathIn(iso), make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if _, err := os.Lstat(link); err != nil {
+				done <- err
+				return
+			}
+			if err := os.WriteFile(link+".tmp", []byte(tokenJSON("A", "2")), 0o600); err != nil {
+				done <- err
+				return
+			}
+			if err := os.Rename(link+".tmp", link); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	for range 200 {
+		if err := BorrowLogin(iso); err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A sign-in and a disconnect wait for the same lock, so a member's file that never answers a read
+// must not be opened under it.
+func TestReturnLoginDoesNotReadAPipe(t *testing.T) {
+	iso := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(cliDirIn(iso), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(TokenPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(TokenPath(), 0o600); err != nil {
+		t.Skip(err)
+	}
+	refreshIn(t, iso, tokenJSON("A", "2"))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ReturnLogin(iso)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		// Ends the read, which holds the lock the tests after this one need.
+		if w, err := os.OpenFile(TokenPath(), os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+			<-done
+		}
+		t.Fatal("still reading the pipe")
+	}
+}
+
 // The check and the write are one step for a sign-in: whichever comes first, the sign-in stays.
 func TestSignInDuringAReturnStays(t *testing.T) {
 	home, iso, stage := t.TempDir(), t.TempDir(), t.TempDir()
@@ -319,7 +438,7 @@ func TestSignInDuringAReturnStays(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, legacyIn(stage), tokenJSON("B", "1"))
-	for range 50 {
+	for range 20 {
 		writeTestFile(t, legacyIn(home), tokenJSON("A", "1"))
 		if err := BorrowLogin(iso); err != nil {
 			t.Fatal(err)

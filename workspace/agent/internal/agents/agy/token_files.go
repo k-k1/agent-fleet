@@ -74,15 +74,51 @@ func removeIfThere(p string) error {
 func BorrowLogin(home string) error {
 	loginMu.Lock()
 	defer loginMu.Unlock()
-	returnToken(home)
-	shared := TokenPath()
-	name := filepath.Base(shared)
-	if err := linkToken(shared, filepath.Join(cliDirIn(home), name)); err != nil {
+	returnTokens(home)
+	name := filepath.Base(TokenPath())
+	if err := linkToken(home, name); err != nil {
 		return err
 	}
 	if err := selectToken(home, name); err != nil {
 		return err
 	}
+	return dropOtherToken(home, name)
+}
+
+// ReturnLogin ends a run that BorrowLogin prepared home for: a token agy refreshed there goes back
+// to the member, and home holds a link again instead of a copy of the token.
+func ReturnLogin(home string) {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	returnTokens(home)
+	name := filepath.Base(TokenPathIn(home))
+	_ = linkToken(home, name)
+	_ = dropOtherToken(home, name)
+}
+
+// linkToken makes the token file called name under home a symlink to the member's, or removes it
+// when the member has none. The link replaces the file in one step: another run can be using home,
+// and it must neither miss the token nor get in the way by refreshing it at that moment.
+func linkToken(home, name string) error {
+	shared, link := filepath.Join(cliDirIn(paths.HomeDir()), name), filepath.Join(cliDirIn(home), name)
+	if target, err := os.Readlink(link); err == nil && target == shared {
+		return nil
+	}
+	if _, err := os.Stat(shared); err != nil {
+		return removeIfThere(link)
+	}
+	next := link + ".link"
+	if err := removeIfThere(next); err != nil {
+		return err
+	}
+	if err := os.Symlink(shared, next); err != nil {
+		return err
+	}
+	return os.Rename(next, link)
+}
+
+// dropOtherToken removes the token files under home that are not called name.
+func dropOtherToken(home, name string) error {
 	for _, n := range TokenNames() {
 		if n != name {
 			if err := removeIfThere(filepath.Join(cliDirIn(home), n)); err != nil {
@@ -93,51 +129,28 @@ func BorrowLogin(home string) error {
 	return nil
 }
 
-// ReturnLogin ends a run that BorrowLogin prepared home for: a token agy refreshed there goes back
-// to the member, and home holds a link again instead of a copy of the token.
-func ReturnLogin(home string) {
-	loginMu.Lock()
-	defer loginMu.Unlock()
-	returnToken(home)
-	link := TokenPathIn(home)
-	_ = linkToken(memberTokenFor(link), link)
+// returnTokens copies each token agy refreshed under the isolated home to the member's file of the
+// same name. It looks at both names: in a home that runs share, one that started before the member
+// signed in again still refreshes the name that is no longer selected. loginMu must be held, so
+// that no sign-in through the Console lands between the check and the write.
+func returnTokens(home string) {
+	for _, name := range TokenNames() {
+		returnToken(filepath.Join(cliDirIn(home), name), filepath.Join(cliDirIn(paths.HomeDir()), name))
+	}
 }
 
-// memberTokenFor is the member's file that link, a token under an isolated home, stands for. It goes
-// by the isolated home's name: the member may have signed in again since the login was borrowed, and
-// a refreshed token must not land under the new name.
-func memberTokenFor(link string) string {
-	return filepath.Join(cliDirIn(paths.HomeDir()), filepath.Base(link))
-}
-
-// linkToken makes link a symlink to shared, or nothing when the member has no such file.
-func linkToken(shared, link string) error {
-	if target, err := os.Readlink(link); err == nil && target == shared {
-		return nil
-	}
-	if err := removeIfThere(link); err != nil {
-		return err
-	}
-	if _, err := os.Stat(shared); err != nil {
-		return nil
-	}
-	return os.Symlink(shared, link)
-}
-
-// returnToken copies a token agy refreshed under the isolated home to the member's file it stands
-// for. agy refreshes through a rename, which replaces the link with a real file. The copy is made
-// only while the member's file is still the same login and older: a member who signed in again or
-// disconnected during the run must not get the previous login back. loginMu must be held, so that no
-// sign-in lands between the check and the write.
-func returnToken(home string) {
-	link := TokenPathIn(home)
+// returnToken copies link to shared if agy refreshed it: agy does so through a rename, which
+// replaces the link with a real file. The copy is made only while the member's file is still the
+// same login and older: a member who signed in again or disconnected during the run must not get the
+// previous login back. An agy the member runs takes no lock, so what it writes between the check and
+// the write is not seen.
+func returnToken(link, shared string) {
 	li, err := os.Lstat(link)
 	if err != nil || !li.Mode().IsRegular() {
 		return
 	}
-	shared := memberTokenFor(link)
 	si, err := os.Stat(shared)
-	if err != nil || !li.ModTime().After(si.ModTime()) {
+	if err != nil || !si.Mode().IsRegular() || !li.ModTime().After(si.ModTime()) {
 		return
 	}
 	refreshed, err := os.ReadFile(link)
