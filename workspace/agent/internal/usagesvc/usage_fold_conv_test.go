@@ -599,6 +599,50 @@ func TestFoldKeepsTheTakeoverBoundAFailedSaveLeftBehind(t *testing.T) {
 	}
 }
 
+// The merged bound is saved even when the pass has nothing else to save, and only once. A reading
+// that raises nothing leaves nothing behind in the process.
+func TestFoldSavesTheRememberedBoundOnce(t *testing.T) {
+	for name, left := range map[string]bool{"on it": false, "left": true} {
+		t.Run(name, func(t *testing.T) {
+			s, m, counted := switching(t)
+			if left {
+				s.convs["B"] = agents.ConversationUsage{OK: true}
+				s.switchTo("B")
+				counted()
+			}
+			s.convs["A"] = agents.ConversationUsage{Turns: append(append([]transcript.Turn{}, heldA...),
+				openCall("msg_d", 256, false, 12), openUser), Live: true, OK: true}
+			blocker := usageStatePath() + ".tmp"
+			if err := os.Mkdir(blocker, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := commitSessionUsageFold(m, false); err == nil {
+				t.Fatal("the failed save was not reported")
+			}
+			if err := os.Remove(blocker); err != nil {
+				t.Fatal(err)
+			}
+			wantCounted(t, counted(), 1)
+			if got := readUsageFoldState().Sessions[m.Name].Convs["A"].Seen; got != "2026-10-04T00:00:12Z" {
+				t.Fatalf("saved bound = %q, want the one read during the failed save", got)
+			}
+			saved, err := os.Stat(usageStatePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			clear(usageRegistered)
+			counted()
+			// A save renames a new file into place.
+			if now, err := os.Stat(usageStatePath()); err != nil || !os.SameFile(saved, now) {
+				t.Errorf("a pass that changes nothing saved the state again (%v)", err)
+			}
+			if len(usageRegistered) != 0 {
+				t.Errorf("a pass that raised no bound remembered %d conversations", len(usageRegistered))
+			}
+		})
+	}
+}
+
 // The remembered bound only ever raises the saved one, and brings nothing else of the entry back.
 func TestRestoreRegisteredConvsRaisesOnlySeenOfAHeldEntry(t *testing.T) {
 	const older, newer = "2026-10-04T00:00:09Z", "2026-10-04T00:00:12Z"
