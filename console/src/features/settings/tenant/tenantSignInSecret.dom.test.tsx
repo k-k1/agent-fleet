@@ -166,6 +166,23 @@ describe("the expiry date on a sign-in method's form", () => {
     await click(t("common.save"));
     expect(toast).toHaveBeenCalledWith(t("tenant.git_oauth_secret_expires_not_saved"), { kind: "warn" });
   });
+
+  it("says so when an older control plane did not clear the day either", async () => {
+    serve({ ...ENTRA, secret_expires_on: "2027-06-01" });
+    await mount();
+    for (const [answer, warned] of [
+      [{ ...ENTRA }, false],
+      [{ id: "idp1", name: "entra" }, true],
+    ] as const) {
+      toast.mockReset();
+      await click(t("mcp.edit"));
+      await type(dateField()!, "");
+      apiJSON.mockResolvedValue(answer);
+      await click(t("common.save"));
+      expect(sent()).toMatchObject({ secret_expires_on: "", secret_rev: "rev-1" });
+      expect(toast.mock.calls.length > 0).toBe(warned);
+    }
+  });
 });
 
 describe("a sign-in method's row", () => {
@@ -217,5 +234,29 @@ describe("a notice about a sign-in method", () => {
     expect(into.mock.contexts).toEqual([host.querySelector('[data-settings-target="idp1"]')]);
     expect(host.querySelector(".admin-hint--warn")).not.toBeNull();
     expect(useSettingsUI.getState().tenantAppTarget).toBeNull();
+  });
+
+  it("tries again when the rows cannot be read, and keeps those shown", async () => {
+    vi.useFakeTimers();
+    try {
+      serve(ENTRA);
+      await mount();
+      const into = vi.fn();
+      Element.prototype.scrollIntoView = into;
+      const row = () => host.querySelector('[data-settings-target="idp1"]');
+      api.mockRejectedValue(new Error("network"));
+      await act(async () => useSettingsUI.getState().openTenantSettings("signin", { slug: "acme", app: "idp1" }));
+      api.mockResolvedValue({ error: { code: "internal", message: "x" } });
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(row()).not.toBeNull();
+      expect(into).not.toHaveBeenCalled();
+      expect(useSettingsUI.getState().tenantAppTarget).not.toBeNull();
+      serve(ENTRA);
+      await act(async () => vi.advanceTimersByTimeAsync(4_000));
+      expect(into.mock.contexts).toEqual([row()]);
+      expect(useSettingsUI.getState().tenantAppTarget).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

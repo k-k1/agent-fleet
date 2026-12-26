@@ -149,9 +149,10 @@ export function TenantSignInMethods({
   const deployment = useDeploymentProviders();
 
   const load = useCallback(async () => {
-    const res = await getTenantIdps(slug);
-    const read = (isOk(res) && res.providers) || [];
-    setRows(read);
+    const res = await getTenantIdps(slug).catch(() => null);
+    const read = isOk(res) ? res.providers || [] : null;
+    // A failed read does not take away the rows already shown.
+    setRows((cur) => read ?? cur ?? []);
     return read;
   }, [slug]);
   useEffect(() => {
@@ -159,7 +160,7 @@ export function TenantSignInMethods({
   }, [load]);
 
   // A notice about a client secret opens this view on the method's row. The view may be open already
-  // with rows read before the secret expired, so they are read again first.
+  // with rows read before the secret expired, so they are read again first, until that works.
   const rootRef = useRef<HTMLElement>(null);
   const target = useSettingsUI((s) => s.tenantAppTarget);
   const clearTarget = useSettingsUI((s) => s.clearTenantAppTarget);
@@ -167,11 +168,17 @@ export function TenantSignInMethods({
   useEffect(() => {
     if (target?.slug !== slug) return;
     let over = false;
-    load().then(() => {
-      if (!over) setReadFor(target);
-    });
+    let timer: number | undefined;
+    const attempt = async (wait: number) => {
+      const read = await load();
+      if (over) return;
+      if (read) setReadFor(target);
+      else timer = window.setTimeout(() => attempt(Math.min(wait * 2, 60_000)), wait);
+    };
+    attempt(2_000);
     return () => {
       over = true;
+      window.clearTimeout(timer);
     };
   }, [target, slug, load]);
   useEffect(() => {
@@ -207,7 +214,7 @@ export function TenantSignInMethods({
         toast(errText(res.error));
         if (typeof res.error === "object" && res.error.code === "secret_changed") {
           // The rest of the form stays; the day is shown again as it is for the secret stored now.
-          const now = (await load()).find((r) => r.id === form.id);
+          const now = (await load())?.find((r) => r.id === form.id);
           setForm((cur) =>
             cur && now && cur.id === now.id
               ? { ...cur, storedExpires: undefined, secret_expires_on: now.secret_expires_on, secret_rev: now.secret_rev }
@@ -217,8 +224,13 @@ export function TenantSignInMethods({
         return;
       }
       // While the deployment is being updated, a save can reach a control plane that does not know the
-      // field: it stores the rest and answers without it.
-      if (day !== null && (day !== "" || !hasNewSecret(form)) && (!isOk(res) || (res.secret_expires_on || "") !== day)) {
+      // field: it stores the rest and answers without it. It has no secret_rev either, which tells of a
+      // cleared day.
+      if (
+        day !== null &&
+        (day !== "" || !hasNewSecret(form)) &&
+        (!isOk(res) || !res.secret_rev || (res.secret_expires_on || "") !== day)
+      ) {
         toast(tr("tenant.git_oauth_secret_expires_not_saved"), { kind: "warn" });
       }
       setForm(null);
