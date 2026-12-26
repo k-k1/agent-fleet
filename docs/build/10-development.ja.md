@@ -291,7 +291,7 @@ red になる。contract が通った CLI は更新 issue を開かない（版�
   起こし、その 88 % はテスト対象のコードから出る。`t.Setenv`（HOME、`CLAUDE_CONFIG_DIR`）と
   共有グローバル（`AgentMemoryEnabled` など）のため `t.Parallel` は使えないので、パッケージの
   `TestMain` がテストバイナリ自身の子プロセス最大 `min(4, GOMAXPROCS)` 個に分けて回す
-  （`internal/testshard`）。子ごとに環境とグローバルが別で、出力は子ごとに
+  （`internal/testshard`）。子ごとに環境・グローバル・HOME・セッションの置き場所が別で、出力は子ごとに
   まとめて流すので `go test -json` から見ると 1 度に 1 テストのまま。`AF_TEST_SHARDS=N` で数を
   指定でき、`1` は従来の直列実行。カバレッジ・プロファイル・`-test.list`・fuzz・ベンチマーク・
   サブテストを指す `-run` / `-skip` は常に直列。子はテストが戻ったうえで exit 0 したときだけ合格で、
@@ -299,6 +299,8 @@ red になる。contract が通った CLI は更新 issue を開かない（版�
   `workspace-agent` ジョブ）が外から確かめる。実測（#3102）: アイドル時 分割 26 秒 vs 直列 90 秒、
   load 約 11 で 82 秒 vs 208 秒、`-race` は load 9–12 で 132 秒 vs 303 秒。混んだホストでは
   なお数倍に伸びうるので、上の `-timeout 20m` は外さない。git 実行回数の本番コード側は #3255。
+  `workspace/agent/internal/sessionx` も同じ仕組みで回す。テストの大半が待ち時間で、こちらも
+  `t.Parallel` を使えないため（#7151）。
 - CP 側は `httptest` ベースのスモークを多数含む（監査・egress・内部 git の smart-HTTP と LFS
   など）。Postgres のテストは `AF_TEST_DATABASE_URL` が無ければ skip し、CI はこれを設定しない。
 - ⚠️ **マイグレーションを足したら、実 Postgres で 1 度回す** — 理由は
