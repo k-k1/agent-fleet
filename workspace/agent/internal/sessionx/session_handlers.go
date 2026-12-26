@@ -138,9 +138,50 @@ func SessionRows(ctx context.Context) []session.Session {
 			metas[m.Name] = m
 		}
 	})
-	queueGraph := session.NewQueueGraph(metas)
+	return sessionRows(ctx, metas, tmuxx.LiveSessionNames())
+}
 
-	live := tmuxx.LiveSessionNames()
+// Listing is one checked read of the sessions: the rows, the records they were built from, and the
+// names whose record exists and could not be read.
+type Listing struct {
+	Rows       []session.Session
+	Metas      map[string]session.Meta
+	Unreadable []string
+}
+
+// SessionRowsChecked is SessionRows for a reader that must not take a failed read for "no session"
+// or "stopped". It answers an error before the poll has any effect when the records or the running
+// tmux sessions cannot be listed.
+func SessionRowsChecked(ctx context.Context) (Listing, error) {
+	l := Listing{Metas: map[string]session.Meta{}}
+	var err error
+	WithSessionMetaLock(func() {
+		var metas []session.Meta
+		metas, l.Unreadable, err = session.ListMetasChecked()
+		for _, m := range metas {
+			l.Metas[m.Name] = m
+		}
+	})
+	if err != nil {
+		return Listing{}, err
+	}
+	live, err := liveNamesChecked()
+	if err != nil {
+		return Listing{}, err
+	}
+	// A running session whose record is unreadable would be listed as an orphan without a record.
+	for _, name := range l.Unreadable {
+		delete(live, name)
+	}
+	l.Rows = sessionRows(ctx, l.Metas, live)
+	return l, nil
+}
+
+// liveNamesChecked is replaced in tests.
+var liveNamesChecked = tmuxx.LiveSessionNamesChecked
+
+func sessionRows(ctx context.Context, metas map[string]session.Meta, live map[string]bool) []session.Session {
+	queueGraph := session.NewQueueGraph(metas)
 	paneFacts := terminalPaneFacts(ctx, metas, live)
 	hostname, _ := os.Hostname()
 	// A managed session (docs/log/27 P2) has no tmux — the runtime handle decides liveness.

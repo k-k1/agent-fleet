@@ -26,15 +26,17 @@ func (v *view) mcpFacts() ([]Fact, Source) {
 		}
 		st, err := v.r.OAuth(d.ID)
 		if err != nil {
+			// Which shared sign-in it belongs to is not known either, so no fact of this source ends.
+			src.Read = false
 			src.Gaps = append(src.Gaps, Gap{Key: mcpKey(d.ID), Reason: GapUnreadable, Subject: d.Name})
 			continue
 		}
-		var why string
+		var why, missing string
 		switch st.State {
 		case mcpreg.OAuthStateSignInAgain:
 			why = "sign_in_again"
 		case mcpreg.OAuthStateNeedsMoreOAu:
-			why = "needs_permission"
+			why, missing = "needs_permission", st.StepUpScope
 		default:
 			continue
 		}
@@ -47,12 +49,16 @@ func (v *view) mcpFacts() ([]Fact, Source) {
 			}
 			shared[key] = true
 		}
+		if st.Exchanging {
+			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapBusy, Subject: d.Name})
+			continue
+		}
 		title := d.Name
 		if st.GrantGroup != "" && st.GroupLabel != "" && why == "sign_in_again" {
 			title = st.GroupLabel
 		}
 		out = append(out, Fact{Key: key, Kind: KindSignIn, Reasons: []string{why}, Title: title, Provider: "mcp", Item: d.ID,
-			ObservedAt: v.at, Seen: SeenNow, source: SourceMCP, mark: mark{State: why + "|" + st.StepUpScope, Detail: st.GrantGeneration}})
+			ObservedAt: v.at, Seen: SeenNow, source: SourceMCP, mark: mark{State: why + "|" + missing, Detail: st.GrantGeneration}})
 	}
 	return out, src
 }
@@ -78,7 +84,7 @@ func (v *view) cloudFacts() ([]Fact, Source) {
 			if title == "" {
 				title = p.Profile
 			}
-			out = append(out, Fact{Key: "sign_in:" + c.name + ":" + p.Profile, Kind: KindSignIn, Reasons: []string{"sign_in_again"},
+			out = append(out, Fact{Key: "sign_in:" + c.name + ":" + p.Key, Kind: KindSignIn, Reasons: []string{"sign_in_again"},
 				Title: title, Provider: c.name, Item: p.Profile, ObservedAt: v.at, Seen: SeenNow, source: SourceCloud,
 				mark: mark{State: "sign_in_again", Detail: p.ID}})
 		}

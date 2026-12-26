@@ -1,6 +1,9 @@
 package assistfacts
 
 import (
+	"context"
+	"errors"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -18,30 +21,27 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
+// collectTimeout bounds one collection, the wait for the one before it included.
+const collectTimeout = 90 * time.Second
+
+func sidOf(m session.Meta) string { return session.UUID(m.Dir, m.Name) }
+
 var agentCollector = New(Reads{
-	Now:   time.Now,
-	Metas: session.ListMetasChecked,
-	Rows:  sessionx.SessionRows,
-	Ask:   sessionx.PendingAskOf,
-	TurnEnd: func(m session.Meta) status.TurnEndRead {
-		return status.LatestTurnEndExact(session.UUID(m.Dir, m.Name))
+	Now:      time.Now,
+	Sessions: sessionx.SessionRowsChecked,
+	Ask:      sessionx.PendingAskOf,
+	TurnEnd:  func(m session.Meta) status.TurnEndRead { return status.LatestTurnEndExact(sidOf(m)) },
+	TurnStart: func(m session.Meta) string {
+		at, _ := status.LastTurnStartTimes(sidOf(m))
+		return at
 	},
-	Answer: func(m session.Meta) (string, bool) {
-		turns, ok := sessionx.SessionTurns(m)
-		return finalAnswer(turns), ok
-	},
-	CopyKind: func(dir string) string {
-		if gitx.IsGitRepo(dir) {
-			return "git"
-		}
-		if _, err := os.Stat(filepath.Join(dir, ".svn")); err == nil {
-			return "svn"
-		}
-		return ""
-	},
-	Copy: gitx.CopyFactsOf,
+	Turns:       sessionx.SessionTurns,
+	Current:     current,
+	SignInEnded: sessionx.SignInEnded,
+	CopyKind:    copyKind,
+	Copy:        gitx.CopyFactsOf,
 	Servers: func() ([]mcpreg.ServerDef, error) {
-		reg, err := mcpreg.Load()
+		reg, err := mcpreg.LoadChecked()
 		return reg.Servers, err
 	},
 	OAuth:   mcpreg.OAuthStatusOf,
@@ -51,10 +51,31 @@ var agentCollector = New(Reads{
 	Ledger:  NewLedger(),
 })
 
+func current(m session.Meta) bool {
+	now, ok := session.ReadMeta(m.Name)
+	return ok && now.CreatedAt == m.CreatedAt && now.Dir == m.Dir && now.Kind == m.Kind &&
+		!now.Archived && now.Moving == "" && now.MovedTo == "" && now.RetiredAt == ""
+}
+
+func copyKind(dir string) (string, error) {
+	for _, k := range []struct{ entry, kind string }{{".git", "git"}, {".svn", "svn"}} {
+		_, err := os.Stat(filepath.Join(dir, k.entry))
+		if err == nil {
+			return k.kind, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
 // Handle is GET /assistant/facts. Extracts come only with ?extracts=1, so that a caller for which
 // they are switched off never holds them.
 func Handle(w http.ResponseWriter, r *http.Request) {
-	snap, err := agentCollector.Collect(r.Context(), r.URL.Query().Get("extracts") == "1")
+	ctx, cancel := context.WithTimeout(r.Context(), collectTimeout)
+	defer cancel()
+	snap, err := agentCollector.Collect(ctx, r.URL.Query().Get("extracts") == "1")
 	if err != nil {
 		log.Printf("assistant facts: %v", err)
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_facts_failed", "the facts could not be collected")

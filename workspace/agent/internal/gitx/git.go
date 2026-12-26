@@ -609,6 +609,10 @@ func gitStatusEnv(dir string, env []string) (RepoStatus, error) {
 	if err != nil {
 		return s, err
 	}
+	return parseGitStatus(out), nil
+}
+
+func parseGitStatus(out string) (s RepoStatus) {
 	for _, line := range strings.Split(out, "\n") {
 		switch {
 		case strings.HasPrefix(line, "# branch.head "):
@@ -647,7 +651,7 @@ func gitStatusEnv(dir string, env []string) (RepoStatus, error) {
 		s.Branch = "(detached)"
 	}
 	s.Dirty = s.Staged+s.Unstaged+s.Untracked > 0
-	return s, nil
+	return s
 }
 
 // worktreeIntegrationTarget resolves the commit a linked worktree is compared

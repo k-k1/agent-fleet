@@ -1,13 +1,17 @@
 package gitx
 
-import "strings"
+import (
+	"context"
+	"errors"
+	"strings"
+)
 
 // CopyFacts says what a working copy holds that no remote was seen to have.
 type CopyFacts struct {
 	Head   string // the checked-out commit, "" on an unborn branch
 	Branch string
 	Dirty  bool // staged, unstaged or untracked files
-	// OnRemote is HeadOnRemote. HasRemote false means there is nowhere to push, which is not the
+	// OnRemote says a remote-tracking ref holds Head (see HeadOnRemote). HasRemote false means there is nowhere to push, which is not the
 	// same as a commit nobody pushed.
 	OnRemote  bool
 	HasRemote bool
@@ -15,14 +19,21 @@ type CopyFacts struct {
 
 // CopyFactsOf reads dir's CopyFacts. Unlike HeadOnRemote and the repository list it answers an
 // error when any of its git reads fails: a caller that reports unsaved work must be able to say
-// "could not be read" instead of "clean" or "not pushed".
-func CopyFactsOf(dir string) (CopyFacts, error) {
-	st, err := GitStatus(dir)
+// "could not be read" instead of "clean" or "not pushed". Head, branch and changes are of one git
+// call, and the remote is asked about that commit by name, so a branch switch in between cannot
+// pair one commit with the other's answer.
+func CopyFactsOf(ctx context.Context, dir string) (CopyFacts, error) {
+	run := func(args ...string) (string, error) {
+		out, err := CmdContext(ctx, dir, args...).Output()
+		return string(out), err
+	}
+	out, err := run("status", "--porcelain=v2", "--branch")
 	if err != nil {
 		return CopyFacts{}, err
 	}
+	st := parseGitStatus(out)
 	f := CopyFacts{Branch: st.Branch, Dirty: st.Dirty}
-	remotes, err := Run(dir, "remote")
+	remotes, err := run("remote")
 	if err != nil {
 		return CopyFacts{}, err
 	}
@@ -30,11 +41,18 @@ func CopyFactsOf(dir string) (CopyFacts, error) {
 	if st.Unborn {
 		return f, nil
 	}
-	if f.Head, err = Run(dir, "rev-parse", "HEAD"); err != nil {
+	for _, line := range strings.Split(out, "\n") {
+		if oid, ok := strings.CutPrefix(line, "# branch.oid "); ok {
+			f.Head = strings.TrimSpace(oid)
+		}
+	}
+	if f.Head == "" {
+		return CopyFacts{}, errors.New("git status named no commit")
+	}
+	seen, err := run("for-each-ref", "--count=1", "--contains="+f.Head, "--format=%(refname)", "refs/remotes/")
+	if err != nil {
 		return CopyFacts{}, err
 	}
-	if f.OnRemote, err = headOnRemoteEnv(dir, nil); err != nil {
-		return CopyFacts{}, err
-	}
+	f.OnRemote = strings.TrimSpace(seen) != ""
 	return f, nil
 }

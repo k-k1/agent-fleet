@@ -6,6 +6,7 @@ package sessionx
 
 import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -25,6 +26,26 @@ func authRecovererOf(kind string) (agents.AuthTraits, bool) {
 func authBlockedFor(m session.Meta) bool {
 	t, ok := authRecovererOf(m.Kind)
 	return ok && t.Blocked(m)
+}
+
+// SignInEnded reports that the credential m runs on has ended: claude's by its own expiry, or any
+// kind's by a newest turn that failed on it, the latter until the credential is written again. The
+// transcript is read only when failed says that the newest turn did fail.
+func SignInEnded(m session.Meta, failed bool) bool {
+	if ownCredential(m) {
+		return false
+	}
+	if traitsAuthExpired(normalizedTerminalTraits(m.Kind), m) {
+		return true
+	}
+	if !failed {
+		return false
+	}
+	if NormalizeKind(m.Kind) != session.KindClaude {
+		return authBlockedFor(m)
+	}
+	a, ok := abortInfoFor(m)
+	return ok && a.Auth && !claude.AuthOKAt().After(a.At)
 }
 
 // authExpiredFor is the full "refuse on the login" verdict for a session: claude's credentials

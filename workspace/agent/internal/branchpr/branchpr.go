@@ -363,6 +363,14 @@ func (c *Cache) Peek(keys []Key) map[Key]*PR {
 	return out
 }
 
+// Answered reports whether the provider has answered k at least once, a PR or none.
+func (c *Cache) Answered(k Key) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[k]
+	return e != nil && !e.fetched.IsZero()
+}
+
 // siblingLocked is the newest read of the PR that the number key k names which some other key
 // holds, with when its call was sent. A session row's branch lookup reads the same PR that a held
 // link names by number, so a link made after that read need not wait for a call of its own. nil

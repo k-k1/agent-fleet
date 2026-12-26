@@ -9,6 +9,7 @@ package status
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -1046,6 +1047,43 @@ func RemovePendingQuestion(sid string) { pendingQuestions.Remove(sid) }
 func PendingQuestionAt(sid string) (time.Time, bool)   { return pendingQuestions.ModTime(sid) }
 func PendingPlanAt(sid string) (time.Time, bool)       { return pendingPlans.ModTime(sid) }
 func PendingPermissionAt(sid string) (time.Time, bool) { return pendingPerms.ModTime(sid) }
+
+// PendingQuestionCall is ReadPendingQuestion with an id for this one asking: the same question put
+// again has another. The payload holds no id of its own, so its time makes one; id is "" when the
+// file changed while it was read, because text and time could then be of two askings.
+func PendingQuestionCall(sid string) (questions json.RawMessage, id string, ok bool) {
+	before, _ := pendingQuestions.ModTime(sid)
+	if questions, ok = ReadPendingQuestion(sid); !ok {
+		return nil, "", false
+	}
+	if after, found := pendingQuestions.ModTime(sid); found && after.Equal(before) {
+		id = askID(string(questions), strconv.FormatInt(after.UnixNano(), 36))
+	}
+	return questions, id, true
+}
+
+// PendingPermissionID names the pending permission prompt, "" when none is pending. It is made from
+// the stored call when that has a tool_use id, because claude's notification can repeat for one
+// prompt and rewrites the file; without one the file's time has to do.
+func PendingPermissionID(sid string) string {
+	detail, command, toolUseID, ok := ReadPendingPermissionCall(sid)
+	if !ok {
+		return ""
+	}
+	if toolUseID != "" {
+		return askID(detail, command, toolUseID)
+	}
+	at, ok := PendingPermissionAt(sid)
+	if !ok {
+		return ""
+	}
+	return askID(detail, command, strconv.FormatInt(at.UnixNano(), 36))
+}
+
+func askID(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:12])
+}
 
 // pending-text: the assistant's streaming text for the in-flight turn, accumulated from
 // the MessageDisplay hook. Kept only long enough for a pending AskUserQuestion to show

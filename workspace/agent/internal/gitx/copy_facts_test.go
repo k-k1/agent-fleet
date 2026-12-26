@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +21,7 @@ func TestCopyFactsOf(t *testing.T) {
 	}
 	facts := func() CopyFacts {
 		t.Helper()
-		f, err := CopyFactsOf(dir)
+		f, err := CopyFactsOf(context.Background(), dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +55,7 @@ func TestCopyFactsOf(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if f, err := CopyFactsOf(dir); err == nil {
+	if f, err := CopyFactsOf(context.Background(), dir); err == nil {
 		t.Errorf("a repository git cannot read answered %+v", f)
 	}
 }

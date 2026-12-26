@@ -848,16 +848,23 @@ The same approach as cmux.
 decision 3) answers what waits for the member: sessions, working copies with unsaved work,
 pull requests and ended sign-ins. No model runs, and nothing calls the route yet.
 
-- **What could not be read is said, never left out.** Each of the five `sources` tells
-  whether it was read and names its gaps (`unreadable`, `never_measured`). An empty list
+- **What could not be read is said, never left out.** Each of the six `sources` tells
+  whether it was read and names its gaps (`unreadable`, `never_measured`, `stale`, `busy`). An empty list
   alone does not mean "nothing to do".
 - **A fact has a `key` (the subject) and a `version` (this occurrence).** The ledger
   `assistant-facts/ledger.json` under `AgentStateDir` gives a state that went away and
-  came back another version. A failed read ends no occurrence.
+  came back another version. A gap, a failed read or a condition that could not be
+  judged ends no occurrence.
 - **Extracts come only with `?extracts=1`**: the pending question or plan, or the final
-  answer of a turn whose end was observed. The whole text is scanned first and cut
-  afterwards, and a finding drops all of it. `Title` is not scanned: pass it through
-  `assistfacts.Clean` before it reaches a model or a notification.
+  answer of a turn whose end was observed. The transcript's times have to show that the
+  text is of that turn, so agy, cursor and kiro, whose answers carry no time, never have one. The
+  whole text is scanned first and cut afterwards, and a finding drops all of it. The
+  strings of a fact (title, folder, branch, display name, URL) are not scanned: pass each
+  through `assistfacts.Clean` before it reaches a model or a notification.
+- **It is also a poll of the session list**, with the effects of `GET /sessions`: stopped
+  sessions are stamped, a turn end seen first here is told, and pull requests are
+  refreshed in the background. When tmux or the session records cannot be listed it stops
+  before any of that.
 
 ### Which language a prompt is written in
 

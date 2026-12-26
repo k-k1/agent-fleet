@@ -219,6 +219,25 @@ func prFeedbackOwns(role string) bool {
 	return role == session.LinkStarted || role == session.LinkCreated || role == session.LinkWorking
 }
 
+// PRLinkID names the pull request l links to, "" when l names an issue. A forge's id holds the base
+// path of its page: the same key on another server at that host is another pull request. A link
+// whose page does not say gets an id of its own, never one of the two.
+func PRLinkID(l session.WorkItemLink) string {
+	if !prLinkIsPR(l) {
+		return ""
+	}
+	id := prItemID(l.Provider, l.Key)
+	fk, ok := session.ParseForgeLinkKey(l.Provider, l.Key)
+	if !ok {
+		return id
+	}
+	base, ok := forgeLinkBase(l.Provider, fk, l.URL)
+	if !ok {
+		return id + "@?"
+	}
+	return id + "@" + plainEscapes(base)
+}
+
 // prLinkIsPR reports whether l names a pull request rather than an issue.
 func prLinkIsPR(l session.WorkItemLink) bool {
 	if l.State != "" || l.Kind == session.ItemKindPR {

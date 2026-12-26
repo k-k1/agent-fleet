@@ -67,6 +67,12 @@ func forgeSite(host, fp string) (branchpr.ForgeSite, error) {
 		Authorize: func(r *http.Request) { c.Authorize(r) }}, nil
 }
 
+// forgeAnswered is branchpr.Cache.Answered on the cache of one forge connection.
+func forgeAnswered(host, fp string, k branchpr.Key) bool {
+	c := forgePRCache(host, fp)
+	return c != nil && c.Answered(k)
+}
+
 // lookupForgePRs is replaced in tests, like lookupPRs.
 // Rows matched under a connection state that is no longer the host's get no answer this time;
 // their origins are matched again on the next poll (gitx.ForgeGeneration). A cache made for an

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 // prFresh is how old an observation may be and still count as seen now. The PR cache re-reads an
@@ -13,14 +14,19 @@ import (
 const prFresh = session.PRFactsRefresh + 5*time.Minute
 
 type pull struct {
-	provider, item, title, url, head string
-	state                            string
-	facts                            *session.PRFacts
-	at                               time.Time
-	sessions                         []SessionRef
+	provider, item, title, url string
+	state                      string
+	facts                      *session.PRFacts
+	at                         time.Time
+	// head is the commit of the newest row read. That read counts only when it is no older than the
+	// facts: one that a session left on an older branch read must not lend them its commit.
+	head      string
+	headAt    time.Time
+	mergeable string
+	sessions  []SessionRef
 }
 
-func pullKey(provider, item string) string { return "pr:" + provider + ":" + strings.ToLower(item) }
+func pullKey(id string) string { return "pr:" + id }
 
 // pullRequestFacts answers the open pull requests that need a hand, or that have nothing left to
 // wait for. They are read off the sessions' links, where the Agent records each read.
@@ -32,6 +38,9 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 		if gone(s) {
 			continue
 		}
+		if s.PRUnread {
+			src.Gaps = append(src.Gaps, Gap{Key: "branch:" + s.Name, Reason: GapUnmeasured, Subject: s.Display})
+		}
 		for _, l := range s.Links {
 			// Only what the session works on: one that watches or reviews a pull request does not
 			// make it the member's to repair.
@@ -40,10 +49,11 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			default:
 				continue
 			}
-			if l.Kind != session.ItemKindPR && l.State == "" && l.Facts == nil {
+			id := sessionx.PRLinkID(l)
+			if id == "" {
 				continue
 			}
-			key := pullKey(l.Provider, l.Key)
+			key := pullKey(id)
 			p := pulls[key]
 			if p == nil {
 				p = &pull{provider: l.Provider, item: l.Key}
@@ -53,9 +63,11 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			p.take(l)
 			p.sessions = append(p.sessions, ref(s))
 			if s.PR != nil && s.PR.URL != "" && s.PR.URL == l.URL {
-				p.head = s.PR.Head
 				if p.title == "" {
 					p.title = s.PR.Title
+				}
+				if s.PR.ObservedAt.After(p.headAt) {
+					p.head, p.headAt, p.mergeable = s.PR.Head, s.PR.ObservedAt, s.PR.Mergeable
 				}
 			}
 		}
@@ -70,14 +82,26 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnmeasured, Subject: p.item})
 			continue
 		}
+		fresh := v.now.Sub(p.at) <= prFresh
+		if p.headAt.Before(p.at) {
+			p.head, p.mergeable = "", ""
+		}
+		// The provider still computes it, or the read failed: a conflict or "ready" can be missing.
+		unsure := !fresh || p.mergeable == "UNKNOWN"
 		why := p.reasons()
 		if len(why) == 0 {
+			switch {
+			case !fresh:
+				src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapStale, Subject: p.item})
+			case unsure:
+				src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnreadable, Subject: p.item})
+			}
 			continue
 		}
 		f := Fact{Key: key, Kind: KindPullRequest, Reasons: why, Title: p.title, Sessions: p.sessions, Provider: p.provider,
 			Item: p.item, URL: p.url, ObservedAt: stamp(p.at), Seen: SeenLast, source: SourcePullRequests,
-			mark: mark{State: join(why), Detail: p.head}}
-		if v.now.Sub(p.at) <= prFresh {
+			mark: mark{State: join(why), Detail: p.head}, unsure: unsure}
+		if fresh {
 			f.Seen = SeenNow
 		}
 		out = append(out, f)

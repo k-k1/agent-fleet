@@ -287,6 +287,7 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		s := &sessions[i]
 		if keys[i].Repo != "" {
 			s.PR = prs[provider[i]][keys[i]]
+			s.PRUnread = s.PR == nil && branchPRUnread(provider[i], keys[i])
 		}
 		if !s.Alive {
 			continue
@@ -296,6 +297,23 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		}
 		s.Ports = ports[s.Name]
 	}
+}
+
+// branchPRUnread reports that no call has answered yet whether k's branch has a PR: the refresh is
+// still to come, failed, or the provider is not connected. Replaced in tests.
+var branchPRUnread = func(bucket string, k branchpr.Key) bool {
+	switch bucket {
+	case "github":
+		return !sessionPRs.Answered(k)
+	case "bitbucket":
+		return !sessionBBPRs.Answered(k)
+	}
+	site, ok := strings.CutPrefix(bucket, "forge:")
+	if !ok {
+		return true
+	}
+	host, fp, _ := strings.Cut(site, "|")
+	return !forgeAnswered(host, fp, k)
 }
 
 // linkSessions annotates the rows with their PRs and records what the poll saw. The order is the

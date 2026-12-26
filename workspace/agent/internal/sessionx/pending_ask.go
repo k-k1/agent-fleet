@@ -1,12 +1,10 @@
 package sessionx
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"strconv"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -23,39 +21,76 @@ type Ask struct {
 }
 
 // PendingAskOf reads what m waits on without resuming it, sending anything or healing its state.
-// ok is false when nothing readable is pending, which for most Terminal kinds says nothing about
-// the screen: only claude's hooks record what they ask.
-func PendingAskOf(m session.Meta) (Ask, bool) {
+// alive is the liveness of the row the caller describes: a running session is asked for what is up
+// now, a stopped one for what was carried over (status.Carried), as the row itself does. ok is false
+// when nothing readable is pending, which says nothing about the screen.
+func PendingAskOf(m session.Meta, alive bool) (Ask, bool) {
+	if alive {
+		return liveAsk(m)
+	}
+	c, ok := status.ReadCarried(session.UUID(m.Dir, m.Name))
+	if !ok {
+		return Ask{}, false
+	}
+	a := Ask{Kind: c.Kind, ID: c.AskID, Plan: c.Plan}
+	if a.ID == "" {
+		a.ID = "carried:" + c.CapturedAt
+	}
+	if len(c.Questions) > 0 && json.Unmarshal(c.Questions, &a.Questions) != nil {
+		a.Questions = nil
+	}
+	return a, true
+}
+
+func liveAsk(m session.Meta) (Ask, bool) {
 	if m.DriverKind() == session.DriverManaged {
-		if a, ok := managedAsk(m); ok {
-			return a, true
-		}
+		return managedAsk(m)
 	}
-	sid := session.UUID(m.Dir, m.Name)
 	if terminalTraits(m.Kind).HookPending {
-		if raw, ok := status.ReadPendingQuestion(sid); ok && len(raw) > 0 {
-			var qs []transcript.Question
-			if json.Unmarshal(raw, &qs) == nil && len(qs) > 0 {
-				id := ""
-				if at, ok := status.PendingQuestionAt(sid); ok {
-					id = askID("question", raw, strconv.FormatInt(at.UnixNano(), 36))
-				}
-				return Ask{Kind: "question", ID: id, Questions: qs}, true
-			}
-		}
-		if plan, id, ok := status.ReadPendingPlanCall(sid); ok && plan != "" {
-			return Ask{Kind: "plan", ID: id, Plan: plan}, true
-		}
-		if at, ok := status.PendingPermissionAt(sid); ok {
-			return Ask{Kind: "permission", ID: askID("permission", nil, strconv.FormatInt(at.UnixNano(), 36))}, true
-		}
+		return hookAsk(session.UUID(m.Dir, m.Name))
 	}
-	if c, ok := status.ReadCarried(sid); ok {
-		a := Ask{Kind: c.Kind, Plan: c.Plan, ID: askID(c.Kind, append([]byte(c.Plan), c.Questions...), c.CapturedAt)}
-		if len(c.Questions) > 0 && json.Unmarshal(c.Questions, &a.Questions) != nil {
-			a.Questions = nil
+	mr, ok := AgentOf(m.Kind).(agents.ModalReporter)
+	if !ok {
+		return Ask{}, false
+	}
+	// The id is of the form that was read only when it names the same call before and after.
+	id := liveAskID(m, "question")
+	pm, ok := mr.PendingModal(m)
+	if !ok {
+		return Ask{}, false
+	}
+	a := Ask{Kind: pm.Kind, Questions: pm.Questions, Plan: pm.Plan}
+	if pm.Kind == "question" && id != "" && liveAskID(m, "question") == id {
+		a.ID = id
+	}
+	return a, true
+}
+
+// liveAskID is the id of the interaction of that kind that is up in a running session, "" for the
+// kinds whose source names none (agy, copilot, cursor and kiro in a Terminal).
+func liveAskID(m session.Meta, kind string) string {
+	if m.DriverKind() == session.DriverManaged {
+		if a, ok := managedAsk(m); ok && a.Kind == kind {
+			return a.ID
 		}
-		return a, true
+		return ""
+	}
+	if kind == "question" && m.Kind == session.KindCodex {
+		return codex.PendingQuestionID(m)
+	}
+	return ""
+}
+
+func hookAsk(sid string) (Ask, bool) {
+	if raw, id, ok := status.PendingQuestionCall(sid); ok && len(raw) > 0 {
+		a := Ask{Kind: "question", ID: id}
+		return a, json.Unmarshal(raw, &a.Questions) == nil && len(a.Questions) > 0
+	}
+	if plan, id, ok := status.ReadPendingPlanCall(sid); ok && plan != "" {
+		return Ask{Kind: "plan", ID: id, Plan: plan}, true
+	}
+	if _, ok := status.PendingPermissionAt(sid); ok {
+		return Ask{Kind: "permission", ID: status.PendingPermissionID(sid)}, true
 	}
 	return Ask{}, false
 }
@@ -82,11 +117,4 @@ func managedAsk(m session.Meta) (Ask, bool) {
 		return Ask{Kind: "permission", ID: in.ID}, true
 	}
 	return Ask{Kind: "question", ID: in.ID, Questions: in.Questions}, true
-}
-
-func askID(kind string, body []byte, at string) string {
-	h := sha256.New()
-	h.Write([]byte(kind + "\x00" + at + "\x00"))
-	h.Write(body)
-	return hex.EncodeToString(h.Sum(nil)[:12])
 }

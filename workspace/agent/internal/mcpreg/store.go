@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -201,6 +202,24 @@ func Load() (Registry, error) {
 		return Registry{}, err
 	}
 	return compose(s, loadTenantCache(), loadOptOut()), nil
+}
+
+// LoadChecked is Load that answers an error when the tenant's servers or the member's opt-outs are
+// stored and cannot be read. Load takes both for empty, which keeps the Console's list usable.
+func LoadChecked() (Registry, error) {
+	for path, v := range map[string]any{tenantCachePath(): &tenantCache{}, optOutPath(): &optOut{}} {
+		b, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = json.Unmarshal(b, v)
+		}
+		if err != nil {
+			return Registry{}, err
+		}
+	}
+	return Load()
 }
 
 func compose(s *secrets.Data, tc tenantCache, opted map[string]bool) Registry {

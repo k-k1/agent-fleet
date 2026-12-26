@@ -1,7 +1,8 @@
 // Package assistfacts collects what the renewed Assistant speaks from (ADR 0159 decision 3): the
 // member's sessions that wait, working copies with unsaved work, pull requests that need a hand
-// and sign-ins that ended. No model takes part. Everything is read from what the Agent already
-// holds or can read locally; nothing is resumed, answered or fetched for it.
+// and sign-ins that ended. No model takes part, and nothing is resumed or answered. The sessions are
+// read as one poll of the session list, with that poll's effects: it stamps stopped sessions, tells
+// the turn ends it is the first to see, and starts the background refresh of pull requests.
 //
 // Two rules shape the types. A fact never stands for something that was not observed: what could
 // not be read or was never measured is a Gap of its Source, because an empty list would read as
@@ -12,7 +13,6 @@ package assistfacts
 import (
 	"context"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudlogin"
@@ -21,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // Kinds of fact.
@@ -36,6 +37,7 @@ const (
 	SourceSessions      = "sessions"
 	SourceWorkingCopies = "working_copies"
 	SourcePullRequests  = "pull_requests"
+	SourceAgents        = "agent_sign_ins"
 	SourceMCP           = "mcp_sign_ins"
 	SourceCloud         = "cloud_sign_ins"
 )
@@ -50,11 +52,13 @@ const (
 const (
 	GapUnreadable = "unreadable"     // a read failed
 	GapUnmeasured = "never_measured" // nothing has looked yet, or nothing here can
+	GapStale      = "stale"          // the newest observation is too old to say that nothing waits
+	GapBusy       = "busy"           // work is under way, so it was not judged
 )
 
-// Fact is one thing that waits for the member. The strings that come from outside Agent Fleet
-// (Title above all) are other people's text and are not scanned here: they go to a model or a
-// notification only through Clean.
+// Fact is one thing that waits for the member. No string in it was scanned: Title, Folder, Branch,
+// Item, URL and a session's Display can all hold text another person or an agent chose, so each goes
+// to a model or a notification only through Clean. Key is a reference and never text to show.
 type Fact struct {
 	// Key names the subject and stays the same for as long as it exists. Version names this
 	// occurrence of its state.
@@ -84,6 +88,9 @@ type Fact struct {
 
 	source string
 	mark   mark
+	// unsure: part of what decides the state was not read, so a difference from the recorded one
+	// is no change (ledger.go).
+	unsure bool
 }
 
 // SessionRef names a session and the label the Console shows for it.
@@ -123,17 +130,22 @@ type Snapshot struct {
 
 // Reads are the collector's inputs, injectable for tests.
 type Reads struct {
-	Now func() time.Time
-	// Metas are the session records; an error means that they could not be listed.
-	Metas func() (metas []session.Meta, unreadable []string, err error)
-	Rows  func(ctx context.Context) []session.Session
-	Ask   func(m session.Meta) (sessionx.Ask, bool)
-	// TurnEnd is the end of the session's newest turn as recorded or observed.
-	TurnEnd func(m session.Meta) status.TurnEndRead
-	Answer  func(m session.Meta) (text string, ok bool)
+	Now      func() time.Time
+	Sessions func(ctx context.Context) (sessionx.Listing, error)
+	Ask      func(m session.Meta, alive bool) (sessionx.Ask, bool)
+	// TurnEnd is the end of the session's newest turn as recorded or observed, TurnStart when that
+	// turn began (RFC3339, "" when not recorded).
+	TurnEnd   func(m session.Meta) status.TurnEndRead
+	TurnStart func(m session.Meta) string
+	Turns     func(m session.Meta) ([]transcript.Turn, bool)
+	// Current reports that m still names a session of this workspace: not moved, archived, retired
+	// or replaced since m was read.
+	Current func(m session.Meta) bool
+	// SignInEnded is asked only of a stopped session, and Failed of one whose last turn failed.
+	SignInEnded func(m session.Meta, failed bool) bool
 	// CopyKind tells what dir is: "git", "svn", or "" for a folder without version control.
-	CopyKind func(dir string) string
-	Copy     func(dir string) (gitx.CopyFacts, error)
+	CopyKind func(dir string) (string, error)
+	Copy     func(ctx context.Context, dir string) (gitx.CopyFacts, error)
 	Servers  func() ([]mcpreg.ServerDef, error)
 	OAuth    func(id string) (mcpreg.OAuthStatus, error)
 	// AWS and GCP answer read=false when requests exist whose profile is not known.
@@ -147,13 +159,16 @@ type Reads struct {
 // otherwise take the ledger back.
 type Collector struct {
 	reads Reads
-	mu    sync.Mutex
+	// turn holds one token. A channel and not a mutex, so that a caller who gave up stops waiting.
+	turn chan struct{}
 	// answers are the cleaned extracts of finished turns, by session. Reading one parses the whole
 	// transcript.
-	answers map[string]Extract
+	answers map[string]answer
 }
 
-func New(r Reads) *Collector { return &Collector{reads: r, answers: map[string]Extract{}} }
+func New(r Reads) *Collector {
+	return &Collector{reads: r, turn: make(chan struct{}, 1), answers: map[string]answer{}}
+}
 
 // view is what the kinds' builders share.
 type view struct {
@@ -163,32 +178,37 @@ type view struct {
 	rows  []session.Session
 	metas map[string]session.Meta
 	ends  map[string]status.TurnEndRead
+	// asks are what the waiting sessions were read to ask: a fact and its extract must be of the
+	// same asking, so neither reads it again.
+	asks map[string]sessionx.Ask
 }
 
 // Collect reads every source once. An error means that the ledger could not be read: versions
 // made up without it would bring back everything the member put aside.
 func (c *Collector) Collect(ctx context.Context, extracts bool) (Snapshot, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.reads.Now()
-	v := &view{r: c.reads, now: now, at: stamp(now), metas: map[string]session.Meta{}, ends: map[string]status.TurnEndRead{}}
-
-	metas, unreadable, err := c.reads.Metas()
-	sess := Source{Name: SourceSessions, Read: err == nil, ObservedAt: v.at}
-	if err == nil {
-		// The rows first: building them records the turn ends and the PR reads used below.
-		v.rows = c.reads.Rows(ctx)
-		for _, m := range metas {
-			v.metas[m.Name] = m
-			v.ends[m.Name] = c.reads.TurnEnd(m)
-		}
-		sort.Strings(unreadable)
-		for _, n := range unreadable {
-			sess.Gaps = append(sess.Gaps, Gap{Key: sessionKey(n), Reason: GapUnreadable, Subject: n})
-		}
+	select {
+	case c.turn <- struct{}{}:
+		defer func() { <-c.turn }()
+	case <-ctx.Done():
+		return Snapshot{}, ctx.Err()
 	}
-	// A session whose record cannot be read hides its working copy and its pull requests too.
-	whole := err == nil && len(unreadable) == 0
+	now := c.reads.Now()
+	v := &view{r: c.reads, now: now, at: stamp(now), ends: map[string]status.TurnEndRead{}, asks: map[string]sessionx.Ask{}}
+
+	list, err := c.reads.Sessions(ctx)
+	sess := Source{Name: SourceSessions, Read: err == nil, ObservedAt: v.at}
+	v.rows, v.metas = list.Rows, list.Metas
+	for name, m := range v.metas {
+		v.ends[name] = c.reads.TurnEnd(m)
+	}
+	sort.Strings(list.Unreadable)
+	for _, n := range list.Unreadable {
+		sess.Gaps = append(sess.Gaps, Gap{Key: sessionKey(n), Reason: GapUnreadable, Subject: n})
+	}
+	// A session whose record cannot be read hides its working copy, its pull requests and the end
+	// of its agent's sign-in too.
+	whole := err == nil && len(list.Unreadable) == 0
+	agentSrc := Source{Name: SourceAgents, Read: whole, ObservedAt: v.at}
 
 	waiting, signIns := v.sessionFacts()
 	copies, copySrc := v.copyFacts(ctx, whole)
@@ -196,9 +216,12 @@ func (c *Collector) Collect(ctx context.Context, extracts bool) (Snapshot, error
 	mcp, mcpSrc := v.mcpFacts()
 	cloud, cloudSrc := v.cloudFacts()
 
-	snap := Snapshot{CollectedAt: v.at, Facts: []Fact{}, Sources: []Source{sess, copySrc, prSrc, mcpSrc, cloudSrc}}
+	snap := Snapshot{CollectedAt: v.at, Facts: []Fact{}, Sources: []Source{sess, copySrc, prSrc, agentSrc, mcpSrc, cloudSrc}}
 	for _, fs := range [][]Fact{waiting, signIns, mcp, cloud, prs, copies} {
 		snap.Facts = append(snap.Facts, fs...)
+	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err // what a cancelled read missed must not reach the ledger
 	}
 	if err := c.reads.Ledger.version(snap.Facts, snap.Sources, now); err != nil {
 		return Snapshot{}, err

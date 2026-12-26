@@ -35,7 +35,8 @@ type entry struct {
 
 // Ledger remembers which occurrence each fact is. A fact that is no longer seen is forgotten, so
 // the same state returning gets another version; that needs a record, because a fingerprint of the
-// state alone is the same both times. It is guarded by Collector.mu.
+// state alone is the same both times. Only the holder of Collector.turn
+// uses it.
 type Ledger struct {
 	Path func() string
 }
@@ -59,6 +60,11 @@ func (l *Ledger) load() (map[string]entry, error) {
 		log.Printf("assistant facts: the ledger is damaged and starts over: %v", err)
 		return map[string]entry{}, nil
 	}
+	for k, e := range m {
+		if e.Source == "" || e.Mark.State == "" || e.Version == "" || e.Since == "" {
+			delete(m, k) // seen again, it gets a whole entry
+		}
+	}
 	return m, nil
 }
 
@@ -73,6 +79,9 @@ func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 	for i := range facts {
 		f := &facts[i]
 		e, ok := old[f.Key]
+		if ok && f.unsure {
+			f.mark.State = e.Mark.State
+		}
 		switch {
 		case !ok || e.Mark.State != f.mark.State || (e.Mark.Detail != "" && f.mark.Detail != "" && e.Mark.Detail != f.mark.Detail):
 			e = entry{Source: f.source, Mark: f.mark, Version: newVersion(), Since: stamp(now)}
