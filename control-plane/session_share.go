@@ -652,6 +652,9 @@ func sharedTranscriptDTO(payload map[string]any) map[string]any {
 		// compaction summary as an ordinary giant turn.
 		copyAllowed(t, turn, "role", "text", "source", "model", "effort", "ctxWindow", "sidechain",
 			"compact", "inTok", "outTok", "cacheRead", "cacheCreate", "ts", "endTs", "idx", "anchorId")
+		if n, ok := turn["notice"].(map[string]any); ok {
+			t["notice"] = sharedNotice(n)
+		}
 		parts, _ := turn["parts"].([]any)
 		visibleParts := make([]any, 0, len(parts))
 		for _, partRaw := range parts {
@@ -681,6 +684,51 @@ func sharedTranscriptDTO(payload map[string]any) map[string]any {
 	out["messages"] = shared
 	out["answers"] = sharedAnswers(payload["answers"])
 	sharePendingInteraction(out, payload)
+	return out
+}
+
+// sharedNotice is the allowlist for what an Agent notice says as data (transcript.Notice), so the
+// recipient sees the same card as the owner. Every value in it is also in the turn's text, which
+// passes as it is.
+func sharedNotice(notice map[string]any) map[string]any {
+	out := map[string]any{}
+	copyAllowed(out, notice, "kind", "minutes", "detail")
+	sessions, _ := notice["sessions"].([]any)
+	names := make([]string, 0, len(sessions))
+	for _, raw := range sessions {
+		if name, ok := raw.(string); ok {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		out["sessions"] = names
+	}
+	events, _ := notice["events"].([]any)
+	shared := make([]any, 0, len(events))
+	for _, raw := range events {
+		event, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		e := map[string]any{}
+		copyAllowed(e, event, "source", "type", "ref", "url", "count")
+		items, _ := event["items"].([]any)
+		visible := make([]any, 0, len(items))
+		for _, itemRaw := range items {
+			if item, ok := itemRaw.(map[string]any); ok {
+				i := map[string]any{}
+				copyAllowed(i, item, "text", "url")
+				visible = append(visible, i)
+			}
+		}
+		if len(visible) > 0 {
+			e["items"] = visible
+		}
+		shared = append(shared, e)
+	}
+	if len(shared) > 0 {
+		out["events"] = shared
+	}
 	return out
 }
 

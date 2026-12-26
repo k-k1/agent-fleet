@@ -118,7 +118,7 @@ A parent can start a child in the working directory of another child it createdâ
 
 - **Single result message**: A child is asked to send one completion message to its parent when done, without progress updates. If **Messages between sessions** is off, the message is not delivered and the parent checks the child's state and output directly.
 - **Stalled-tree notice**: When a running parent and all its live children remain idle for 15 minutes with no background tasks or in-flight messages, the parent receives one notice naming the idle children so it can check for deadlocks. The message carries the **Stalled-tree notice** badge.
-- **Missing-tools notice** (Managed Codex children): If a child's Agent Fleet tools fail to initialize, the child cannot message its parent. The Agent attempts once to notify the parent immediately and the child once its first turn starts (unless stopped, awaiting input, or scheduled to stop). The parent reads the child's output directly, and the message carries the **Notice** badge.
+- **Missing-tools notice** (Managed Codex children): If a child's Agent Fleet tools fail to initialize, the child cannot message its parent. The Agent attempts once to notify the parent immediately and the child once its first turn starts (unless stopped, awaiting input, or scheduled to stop). The parent reads the child's output directly, and the message carries the **Missing tools** badge.
 
 ### Stalled-tree notice details
 

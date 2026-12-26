@@ -45,6 +45,11 @@ export interface TranscriptCaps {
    */
   workItemRefs?: boolean;
   /**
+   * Name a session in a notice by its title and link it to its chat. Absent → its name as text: a
+   * recipient's session list is not the owner's.
+   */
+  sessionRefs?: boolean;
+  /**
    * Open a loopback URL (`http://localhost:5173/`) in the workspace's preview of that port.
    * Absent → an ordinary external link: a recipient's machine is not the owner's workspace.
    */

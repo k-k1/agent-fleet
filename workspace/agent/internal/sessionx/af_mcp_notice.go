@@ -26,6 +26,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // Seams: tests capture the sends, stage liveness and turn starts, and step the clock.
@@ -64,13 +65,13 @@ func tellAFServerMissing(name, server, reason string) {
 			parentDone = parent == ""
 		}
 		if parentKnown && !parentDone {
-			parentDone = sendAFMissingNotice(parent, afMissingParentNotice(name, server, reason))
+			parentDone = sendAFMissingNotice(parent, afMissingParentNotice(name, server, reason), afMissingData(reason, name))
 		}
 		switch {
 		case up:
 			downSince = -1
 			if !selfDone && afMissingTurnStarted(m) {
-				selfDone = sendAFMissingNotice(name, afMissingSelfNotice(server, reason))
+				selfDone = sendAFMissingNotice(name, afMissingSelfNotice(server, reason), afMissingData(reason))
 			}
 		case ok && !selfDone:
 			// The failure can arrive while resumeThread still holds the handle short of alive,
@@ -97,14 +98,14 @@ func tellAFServerMissing(name, server, reason string) {
 
 // sendAFMissingNotice tries the notice once, and reports whether that was the last try: only a
 // folder being deleted is worth another, because a delete that gives up leaves the session running.
-func sendAFMissingNotice(to, text string) (done bool) {
+func sendAFMissingNotice(to, text string, n *transcript.Notice) (done bool) {
 	m, ok := session.ReadMeta(to)
 	if !ok || !afMissingAlive(m) {
 		log.Printf("af-mcp-missing notice: %s: not running, not told", to)
 		return true
 	}
 	// Recorded before the send so the mirror badges the turn from its first poll.
-	recordInjection(to, text, TurnSourceNotice)
+	recordNotice(to, text, n)
 	if err := afMissingInject(to, text, agents.Origin{Kind: agents.OriginNotice}); err != nil {
 		if refusedForDelete(err) {
 			return false
@@ -114,6 +115,11 @@ func sendAFMissingNotice(to, text string) (done bool) {
 	}
 	recordFleetGraphInstruct(to, TurnSourceNotice, "", "", text)
 	return true
+}
+
+// afMissingData is either notice as data. child is empty for the session's own.
+func afMissingData(reason string, child ...string) *transcript.Notice {
+	return &transcript.Notice{Kind: transcript.NoticeAFMissing, Sessions: child, Detail: prFeedbackText(reason, 300)}
 }
 
 const afMissingOpen = "[agent-fleet:notice kind=af-mcp-missing reply=none] "

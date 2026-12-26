@@ -370,7 +370,7 @@ func sharedCopyNoticeStepOne(child string) bool {
 			pending = append(pending, sib)
 			continue
 		}
-		switch sharedCopyNoticeSend(sib, sharedCopyNoticeText(rec.Parent, child, rec.Dir)) {
+		switch sharedCopyNoticeSend(sib, child, sharedCopyNoticeText(rec.Parent, child, rec.Dir)) {
 		case noticeSent:
 			sharedCopyNoticeMu.Lock()
 			noticeTold[key] = true
@@ -504,8 +504,8 @@ func removeSharedCopyNotice(child string) bool {
 // injection primitive and with the same records as the watch and stalled-tree notices (recorded
 // before the send, so the mirror badges the turn from its first poll). Live only: a Managed sibling
 // stopped since it was seen ready is not started again by the notice, which waits for it instead.
-func sendSharedCopyNotice(sibling, text string) noticeOutcome {
-	recordInjection(sibling, text, TurnSourceNotice)
+func sendSharedCopyNotice(sibling, child, text string) noticeOutcome {
+	recordNotice(sibling, text, &transcript.Notice{Kind: transcript.NoticeSharedCopy, Sessions: []string{child}})
 	err := injectLiveSessionPrompt(sibling, text, agents.Origin{Kind: agents.OriginNotice})
 	if err == nil {
 		recordFleetGraphInstruct(sibling, TurnSourceNotice, "", "", text)

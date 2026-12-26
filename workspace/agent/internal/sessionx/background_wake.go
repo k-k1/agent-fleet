@@ -41,6 +41,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 const (
@@ -334,7 +335,7 @@ func backgroundWakeCount(last *session.BackgroundNudge, now time.Time) int {
 
 func backgroundWakeSend(m session.Meta, p bgWakePeriod, now time.Time) {
 	// Recorded before the send so the mirror badges the turn from its first poll.
-	recordInjection(m.Name, backgroundWakeNotice, TurnSourceNotice)
+	recordNotice(m.Name, backgroundWakeNotice, &transcript.Notice{Kind: transcript.NoticeBackgroundDone})
 	if err := backgroundWakeInject(m.Name, backgroundWakeNotice, agents.Origin{Kind: agents.OriginNotice}); err != nil {
 		bgWakeMu.Lock()
 		if cur := bgWakePeriods[m.Name]; cur != nil {

@@ -75,6 +75,31 @@ export interface Part {
   noShell?: boolean;
 }
 
+/** What an Agent notice says, as data (the Agent's transcript.Notice). The card words it in the
+ *  member's language; the turn's text is what the model was given. Text and URLs in it can come
+ *  from a provider: render them as text, and link a URL only through safeWatchUrl. */
+export interface Notice {
+  kind: string;
+  sessions?: string[]; // names of the sessions it is about
+  minutes?: number;
+  detail?: string;
+  events?: NoticeEvent[];
+}
+
+export interface NoticeEvent {
+  source: string;
+  type: string; // the watch event type ("pr.checks.failed")
+  ref?: string;
+  url?: string;
+  count?: number;
+  items?: NoticeItem[];
+}
+
+export interface NoticeItem {
+  text: string;
+  url?: string;
+}
+
 export interface Turn {
   role: string;
   text?: string;
@@ -109,6 +134,7 @@ export interface Turn {
   // filled only for arrivals without an envelope, i.e. claude's own cross-session channel
   // (docs/log/58 §58.16).
   peerFrom?: string;
+  notice?: Notice; // what an Agent notice says; absent from an older Agent or record
   parts?: Part[];
   sidechain?: boolean;
   compact?: boolean;
@@ -206,6 +232,7 @@ export interface Group {
   queueReason?: string;
   source?: string; // user group origin: "operator" = fleet-operator injected (docs/log/30 ②)
   peerFrom?: string; // sender of a source==="peer" group when the Agent named it (Turn.peerFrom)
+  notice?: Notice; // Turn.notice; a block with one is never folded with another turn
 }
 
 // foldParts output: a run of tool traces, or a single passthrough part.

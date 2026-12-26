@@ -199,7 +199,12 @@ Chat displays a source label on prompts delivered outside direct member input.
 | Stalled-tree notice | An automatic notice to the parent session when all child sessions are waiting |
 | Watch notice | Automatic notice of a change to a watched PR or another watched event ([PR watches from sessions](../user/fleet/pr-feedback.md#pr-watches-from-sessions), [Start child sessions from a session](../user/fleet/child-sessions.md)) |
 | PR feedback | Automatic notice of new review feedback on a pull request ([Tell a session about its pull request's review](../user/fleet/pr-feedback.md)) |
+| Background work | Automatic notice that background work has finished, asking the agent to continue |
+| Missing tools | Automatic notice that a session is running without the Agent Fleet tools ([Start child sessions from a session](../user/fleet/child-sessions.md#notifications-to-the-parent)) |
+| Shared working copy | Automatic notice that another session now works in this session's working copy |
 | Notice | Any other automated notice from the agent |
+
+Automatic notices other than a watch notice appear as a short card that says what happened, with links to the pull request, checks or sessions concerned. **Full text given to the agent** opens the prompt the agent received. Copy copies that full text. Watch notices, and notices recorded by an earlier version, show the full text directly.
 
 ## Right-click menus
 

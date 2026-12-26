@@ -21,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
@@ -397,12 +398,13 @@ func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
 		return errors.New("session " + name + " is retired")
 	}
 	var text string
+	var said *transcript.Notice // nil: the mirror shows the text
 	if sub.Builtin != "" {
 		render, ok := builtinNoticeText[sub.Builtin]
 		if !ok {
 			return errors.New("no notice wording for built-in " + sub.Builtin)
 		}
-		text = render(sub, evs)
+		text, said = render(sub, evs)
 	} else {
 		parts := make([]string, 0, len(evs))
 		for _, ev := range evs {
@@ -410,7 +412,7 @@ func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
 		}
 		text = strings.Join(parts, "\n\n")
 	}
-	recordInjection(name, text, TurnSourceNotice)
+	recordNotice(name, text, said)
 	inject := func() error { return watchInject(name, text, agents.Origin{Kind: agents.OriginNotice}) }
 	if m, ok := session.ReadMeta(name); ok && sub.Builtin == "" {
 		if arm := teamsx.NoticeOf(name, session.UUID(m.Dir, name), sub, evs); arm != nil {
@@ -435,10 +437,11 @@ func (s *watchSink) Notify(sub watch.Subscription, evs []watch.Event) error {
 	return send(sub, evs)
 }
 
-// The wording of each built-in purpose: into the owner session, and for the member. Filled from
+// The wording of each built-in purpose: into the owner session (the text for the model, and what
+// it says as data for the mirror), and for the member. Filled from
 // init functions only and read-only afterwards, so the sink reads them without a lock.
 var (
-	builtinNoticeText   = map[string]func(watch.Subscription, []watch.Event) string{}
+	builtinNoticeText   = map[string]func(watch.Subscription, []watch.Event) (string, *transcript.Notice){}
 	builtinMemberNotice = map[string]func(watch.Subscription, []watch.Event) error{}
 )
 

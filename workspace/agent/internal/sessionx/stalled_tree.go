@@ -40,6 +40,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 const (
@@ -359,7 +360,9 @@ func stalledTreeNudge(t stalledTree, now time.Time, after time.Duration) {
 	prompt := stalledTreeNotice(t.Children, after)
 	// Recorded before the send so the mirror badges the turn from its first poll (see
 	// recordInjection).
-	recordInjection(t.Root, prompt, TurnSourceNotice)
+	recordNotice(t.Root, prompt, &transcript.Notice{
+		Kind: transcript.NoticeStalledTree, Sessions: t.Children, Minutes: int(after / time.Minute),
+	})
 	if err := stalledTreeInject(root.Name, prompt, agents.Origin{Kind: agents.OriginNotice}); err != nil {
 		stalledTreeRetryLater(t.Root, now)
 		log.Printf("stalled-tree: could not deliver the notice to %s: %v", t.Root, err)

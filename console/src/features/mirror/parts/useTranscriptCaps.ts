@@ -116,6 +116,7 @@ export function useTranscriptCaps({
       agentName,
       repo: metaRepo,
       workItemRefs: true,
+      sessionRefs: true,
       previewLinks: true,
       loadPastedImage: (name) => actsRef.current.loadPastedImage!(name),
       fileURL: (p) => actsRef.current.fileURL!(p),
