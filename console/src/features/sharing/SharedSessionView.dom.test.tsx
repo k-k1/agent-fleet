@@ -498,6 +498,18 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
       expect(body().scrollTop).toBe(220);
     });
 
+    it("follows the tail after a jump there, though a restore was on", async () => {
+      longSessions();
+      mount();
+      await show("to-tail");
+      await readAt(120);
+      close();
+      await show("to-tail");
+      await readAt(420); // no input reaches the body; 30px short of the tail
+      await act(async () => resized.forEach((cb) => cb())); // a late height must not pull it back
+      expect(body().scrollTop).toBe(450);
+    });
+
     // A scrollbar drag or a key on the scroller never reaches the handlers inside it.
     it.each(["pointerdown", "keydown"])("ends the restore on a %s on the scroller", async (input) => {
       longSessions();

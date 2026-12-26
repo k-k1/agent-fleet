@@ -439,9 +439,9 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     const el = bodyRef.current;
     if (!el) return;
     rememberMark();
-    // A restore never turns into tail-following by a scroll event: its own write, clamped while the
-    // heights are still arriving, reads as the tail. Reader input ends the restore first.
-    if (restoring.current) return;
+    // The echo of a restore's own write says nothing about the reader: clamped while the heights
+    // are still arriving, it reads as the tail. Any other position (a jump to a mark) counts.
+    if (restoring.current && el.scrollTop === selfTop.current) return;
     const movedUp = el.scrollTop < selfTop.current - 1;
     if (atBottom.current && !movedUp) {
       selfTop.current = el.scrollTop;
