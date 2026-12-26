@@ -100,7 +100,16 @@ func classify(r io.Reader) string {
 // whether the transcript moved while the sessions list was reading it. Terminal route only; the
 // managed driver reports its own end.
 func TurnMark(m session.Meta) (string, bool) {
-	chatID, s, fi, ok := rowMark(m)
+	return turnToken(rowMark(m, summarizeForMark))
+}
+
+// pollMark is agents.LiveStateTraits.PollMark: TurnMark's token without the wait, for a caller
+// that only compares two of them.
+func pollMark(m session.Meta) (string, bool) {
+	return turnToken(rowMark(m, wholeSummary))
+}
+
+func turnToken(chatID string, s rowSummary, fi os.FileInfo, ok bool) (string, bool) {
 	if !ok {
 		return "", false
 	}

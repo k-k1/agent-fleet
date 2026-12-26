@@ -89,17 +89,31 @@ const (
 // markWait is the pause between two of those counts (a test seam).
 var markWait = time.Sleep
 
-// summarizeForMark is summarize for a mark: it waits out a write in progress. ok=false when the
-// file was still empty, unfinished or changing at the last read. A file that is whole then is
-// taken however recent it is: a running turn appends row after row.
+// wholeSummary is one count for a mark: ok=false for a file empty, unfinished or changing under
+// the count. An empty one was truncated for a rewrite, since one not written yet does not exist.
+func wholeSummary(path string) (s rowSummary, fi os.FileInfo, ok bool) {
+	s, fi, ok = summarize(path)
+	return s, fi, ok && !s.torn && (fi == nil || fi.Size() > 0)
+}
+
+// summarizeForMark is wholeSummary with a write in progress waited out. A whole file is taken at
+// once when its modification time is markQuiet old. Otherwise a pause decides: a file it leaves
+// as it was is not being written, whatever that time says, so the last count stands, whole or
+// not. A file that moved through every read is taken if whole at the last: a running turn appends
+// row after row.
 func summarizeForMark(path string) (s rowSummary, fi os.FileInfo, ok bool) {
+	var last os.FileInfo // the file after the read before
 	for read := 1; ; read++ {
-		s, fi, ok = summarize(path)
-		whole := ok && !s.torn && (fi == nil || fi.Size() > 0)
-		quiet := whole && (fi == nil || time.Since(fi.ModTime()) >= markQuiet)
-		if quiet || read == markReads {
-			return s, fi, whole
+		s, fi, ok = wholeSummary(path)
+		if ok && (fi == nil || time.Since(fi.ModTime()) >= markQuiet) {
+			return s, fi, ok
 		}
+		now, err := os.Stat(path)
+		still := last != nil && err == nil && sameWrite(last, now)
+		if still || read == markReads {
+			return s, fi, ok
+		}
+		last = now
 		markWait(markQuiet)
 	}
 }

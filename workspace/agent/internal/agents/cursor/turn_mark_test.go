@@ -149,7 +149,7 @@ func TestTurnReadsKeepTheCount(t *testing.T) {
 	p := transcriptPath(m.Dir, chat)
 	one := promptRow("one")
 	other := strings.Repeat(" ", len(one)-1) + "\n"
-	at := time.Unix(1_800_000_000, 0)
+	at := time.Unix(1_700_000_000, 0)
 	counts := 0
 	prev := scanDone
 	t.Cleanup(func() { scanDone = prev })
@@ -334,7 +334,10 @@ func onMarkWait(t *testing.T, during func(pause int)) *int {
 	prev := markWait
 	t.Cleanup(func() { markWait = prev })
 	pauses := 0
-	markWait = func(time.Duration) {
+	markWait = func(d time.Duration) {
+		if d != markQuiet {
+			t.Errorf("a pause of %v, want %v", d, markQuiet)
+		}
 		pauses++
 		if during != nil {
 			during(pauses)
@@ -343,11 +346,19 @@ func onMarkWait(t *testing.T, during func(pause int)) *int {
 	return &pauses
 }
 
+// justWritten writes body with a modification time ahead of the clock, so that no delay between
+// the write and the read lets the time pass for quiet.
+func justWritten(t *testing.T, path string, rows ...string) {
+	t.Helper()
+	rewrite(t, path, strings.Join(rows, ""), time.Now().Add(time.Hour))
+}
+
 // A rewrite stopped between two rows looks like a whole, shorter history. A mark from it would
 // count too few user rows, and an old one would pass for the new input.
 func TestMarkWaitsOutARewrite(t *testing.T) {
 	const chat = "11111111-1111-4111-8111-111111111122"
 	m, write := markedChat(t, "cu-rewrite", chat)
+	p := transcriptPath(m.Dir, chat)
 	history := []string{promptRow("one"), answerRow, promptRow("two"), answerRow}
 	for label, part := range map[string][]string{
 		"stopped after a row": history[:2],
@@ -355,14 +366,19 @@ func TestMarkWaitsOutARewrite(t *testing.T) {
 		"just truncated":      {""},
 	} {
 		for name, mark := range map[string]func(session.Meta) (string, bool){"turn": TurnMark, "prompt": PromptMark} {
-			write(part...)
-			pauses := onMarkWait(t, func(int) { write(history...) })
+			justWritten(t, p, part...)
+			pauses := onMarkWait(t, func(pause int) {
+				if pause == 1 {
+					write(history...)
+				}
+			})
 			got, ok := mark(m)
 			if rows, fits := markedRows(got, chat); !ok || !fits || rows != 2 {
 				t.Errorf("%s, %s mark: %q ok=%v, want 2 user rows", label, name, got, ok)
 			}
-			if *pauses == 0 {
-				t.Errorf("%s, %s mark: taken without a pause", label, name)
+			// The finished file ends the wait; the bound is not what does.
+			if *pauses == 0 || *pauses >= markReads-1 {
+				t.Errorf("%s, %s mark: %d pauses, want 1 or 2", label, name, *pauses)
 			}
 		}
 	}
@@ -382,27 +398,106 @@ func TestMarkOfAQuietFileTakesNoPause(t *testing.T) {
 	}
 }
 
-// The pauses are bounded: a row that stays unfinished gives no mark, and a file appended to all
-// along gives one, since what the last read saw is whole.
+// A file one pause leaves as it was is not being written: it is judged then, whole or not.
+func TestMarkOfAStillFileTakesOnePause(t *testing.T) {
+	const chat = "11111111-1111-4111-8111-111111111126"
+	m, write := markedChat(t, "cu-still", chat)
+	p := transcriptPath(m.Dir, chat)
+	full := promptRow("two")
+	past := time.Now().Add(-time.Minute)
+	for label, c := range map[string]struct {
+		put  func()
+		mark bool
+	}{
+		"a time ahead of the clock": {func() { justWritten(t, p, full) }, true},
+		"an unfinished row left":    {func() { rewrite(t, p, full[:len(full)/2], past) }, false},
+		"an empty file left":        {func() { rewrite(t, p, "", past) }, false},
+		"an unreadable file": {func() {
+			write()
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		c.put()
+		pauses := onMarkWait(t, nil)
+		if got, ok := TurnMark(m); ok != c.mark || *pauses != 1 {
+			t.Errorf("%s: mark %q ok=%v after %d pauses, want ok=%v after 1", label, got, ok, *pauses, c.mark)
+		}
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The pauses are bounded for a file that keeps moving: one unfinished or changing to the end gives
+// no mark, and one appended to all along gives one, since what the last read saw is whole.
 func TestMarkPausesAreBounded(t *testing.T) {
 	const chat = "11111111-1111-4111-8111-111111111124"
-	m, write := markedChat(t, "cu-bounded", chat)
+	m, _ := markedChat(t, "cu-bounded", chat)
+	p := transcriptPath(m.Dir, chat)
 	full := promptRow("two")
-	write(promptRow("one"), full[:len(full)/2])
-	pauses := onMarkWait(t, nil)
+
+	part := []string{promptRow("one"), full[:4]}
+	justWritten(t, p, part...)
+	pauses := onMarkWait(t, func(int) {
+		part = append(part, "x")
+		justWritten(t, p, part...)
+	})
 	if got, ok := TurnMark(m); ok || *pauses != markReads-1 {
-		t.Errorf("an unfinished row: mark %q ok=%v after %d pauses, want none after %d", got, ok, *pauses, markReads-1)
+		t.Errorf("a growing unfinished row: mark %q ok=%v after %d pauses, want none after %d", got, ok, *pauses, markReads-1)
 	}
 
 	rows := []string{promptRow("one")}
-	write(rows...)
+	justWritten(t, p, rows...)
 	pauses = onMarkWait(t, func(int) {
 		rows = append(rows, answerRow)
-		write(rows...)
+		justWritten(t, p, rows...)
 	})
 	got, ok := TurnMark(m)
-	if n, fits := markedRows(got, chat); !ok || !fits || n != 1 || *pauses > markReads-1 {
-		t.Errorf("an appending turn: mark %q ok=%v after %d pauses, want 1 user row", got, ok, *pauses)
+	if n, fits := markedRows(got, chat); !ok || !fits || n != 1 || *pauses != markReads-1 {
+		t.Errorf("an appending turn: mark %q ok=%v after %d pauses, want 1 user row after %d", got, ok, *pauses, markReads-1)
+	}
+
+	// Written under every count.
+	prev := scanDone
+	t.Cleanup(func() { scanDone = prev })
+	scanDone = func() {
+		rows = append(rows, answerRow)
+		justWritten(t, p, rows...)
+	}
+	rows = append(rows, answerRow)
+	justWritten(t, p, rows...)
+	pauses = onMarkWait(t, nil)
+	if got, ok := TurnMark(m); ok || *pauses != markReads-1 {
+		t.Errorf("a file changing under each count: mark %q ok=%v after %d pauses, want none after %d", got, ok, *pauses, markReads-1)
+	}
+}
+
+// The sessions list compares two marks and never waits for either.
+func TestPollMarkNeverPauses(t *testing.T) {
+	const chat = "11111111-1111-4111-8111-111111111127"
+	m, _ := markedChat(t, "cu-poll", chat)
+	p := transcriptPath(m.Dir, chat)
+	poll := agentImpl{}.LiveStateTraits().PollMark
+	pauses := onMarkWait(t, nil)
+	full := promptRow("two")
+	for label, c := range map[string]struct {
+		body string
+		ok   bool
+	}{"whole": {full, true}, "unfinished": {full[:len(full)/2], false}, "empty": {"", false}} {
+		justWritten(t, p, c.body)
+		if got, ok := poll(m); ok != c.ok || *pauses != 0 {
+			t.Errorf("%s: mark %q ok=%v after %d pauses, want ok=%v at once", label, got, ok, *pauses, c.ok)
+		}
+	}
+	rewrite(t, p, full, time.Now().Add(-time.Minute))
+	got, ok := poll(m)
+	if want := turnMark(t, m); !ok || got != want {
+		t.Errorf("poll mark %q ok=%v, want TurnMark's %q", got, ok, want)
 	}
 }
 
