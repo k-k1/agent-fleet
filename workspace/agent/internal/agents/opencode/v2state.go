@@ -800,14 +800,13 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 		s.turn.Conv = c.Info.ID
 		out[i] = s.turn
 	}
-	// The conversation's own newest answer can still be written while a subagent's turn created
-	// after it is already there. Without the mark the fold would close that answer's row at what it
-	// shows now and never record the steps it adds. The daemon has to list the conversation as
-	// running too: a step the daemon lost mid-way never completes, and would hold every later row
-	// back for good.
-	// A store reading holds it for the whole execution, between two steps too: the next step joins
-	// this same turn, and no later pass would add it to a row already folded.
-	if p := lastMainTurn(out); c.Running && p >= 0 && p < len(out)-1 && out[p].Role == "assistant" && (c.T.offline || writing(c.Msgs)) {
+	// The conversation's own newest answer can still grow while a subagent's turn created after it
+	// is already there. Without the mark the fold would close that answer's row at what it shows
+	// now and never record the steps it adds. It holds for the whole execution, between two steps
+	// too: the next step joins this same turn. The conversation has to be running as well: one whose
+	// server was killed never gets its idle message, and would hold every later row back for good.
+	_, unended := unendedSince(c.Msgs)
+	if p := lastMainTurn(out); c.Running && unended && p >= 0 && p < len(out)-1 && out[p].Role == "assistant" {
 		out[p].Open = true
 	}
 	return out
@@ -818,16 +817,6 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 type v2Child struct {
 	ID string
 	At int64
-}
-
-// writing is whether the newest message of a conversation is an assistant step that has not
-// completed.
-func writing(msgs []v2Msg) bool {
-	if len(msgs) == 0 {
-		return false
-	}
-	last := msgs[len(msgs)-1]
-	return last.Type == "assistant" && last.Time.Completed == 0
 }
 
 // lastMainTurn is the position of the newest turn that is not a subagent's, -1 when there is none.

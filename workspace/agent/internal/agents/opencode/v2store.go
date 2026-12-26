@@ -89,26 +89,34 @@ type v2Conv struct {
 // error; any other failure leaves what was gathered, like the other readers.
 func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	c := v2Conv{T: t, Info: info}
-	var err error
-	var skipped bool
 	var msgStamp uint64
-	if c.Msgs, msgStamp, skipped, err = t.messagesRead(info.ID); daemonGone(err) {
-		return c, err
-	}
-	whole := msgStamp != 0 && err == nil
-	var kidStamps []any
-	c.Skipped = skipped
-	c.Partial = t.offline && err != nil
-	c.Unread = !t.offline && err != nil
-	children := v2Children(c.Msgs)
-	// Asked before the children's messages: one that ends in between is then only re-sent once.
-	// Not from the cache, which can predate the child. The store says nothing about what runs, and
-	// a failed read leaves every child finished.
+	var children []v2Child
 	var running map[string]bool
-	if len(children) > 0 && !t.offline {
+	for again := true; ; again = false {
+		var err error
+		if c.Msgs, msgStamp, c.Skipped, err = t.messagesRead(info.ID); daemonGone(err) {
+			return c, err
+		}
+		c.Partial = t.offline && err != nil
+		c.Unread = !t.offline && err != nil
+		children = v2Children(c.Msgs)
+		// The store says nothing about what runs.
+		if len(children) == 0 || t.offline {
+			break
+		}
+		// Asked before the children's messages: one that ends in between is then only re-sent once.
+		// Not from the cache, which can predate the child. A failed read leaves every child finished.
 		running, err = t.activeNow()
 		c.ActiveUnknown = err != nil
+		// An execution that ended between the two reads is not listed, while the messages still lack
+		// its last figures: with no mark to hold them, the usage fold would record them for good.
+		// Read once more, not until it agrees: a killed server leaves an execution unended.
+		if _, unended := unendedSince(c.Msgs); !again || !unended || c.Unread || c.ActiveUnknown || running[info.ID] {
+			break
+		}
 	}
+	whole := msgStamp != 0 && !c.Partial && !c.Unread
+	var kidStamps []any
 	c.Running = running[info.ID]
 	for _, call := range children {
 		child := call.ID
