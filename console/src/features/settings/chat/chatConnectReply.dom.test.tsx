@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { ConfirmProvider } from "../../../ui/ConfirmProvider.tsx";
 
 const putSlackConn = vi.fn();
+const getConnections = vi.fn();
 const putDiscordConn = vi.fn();
 const toast = vi.fn();
 vi.mock("./chatApi.ts", () => ({
@@ -17,6 +18,7 @@ vi.mock("./chatApi.ts", () => ({
   listDiscordGuilds: () => Promise.resolve({ guilds: [{ name: "g", channels: [{ id: "C-general", name: "general" }] }] }),
   putDiscordConn: (...a: unknown[]) => putDiscordConn(...a),
 }));
+vi.mock("../connect/connectApi.ts", () => ({ getConnections: () => getConnections() }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 const { SlackCard } = await import("./SlackCard.tsx");
@@ -31,8 +33,8 @@ let host: HTMLDivElement | null = null;
 const reload = vi.fn();
 
 const cases = [
-  { name: "SlackCard", Card: SlackCard, put: putSlackConn, sent: "ops.sl_test_sent" as const },
-  { name: "DiscordCard", Card: DiscordCard, put: putDiscordConn, sent: "ops.dc_test_sent" as const },
+  { name: "SlackCard", kind: "slack", Card: SlackCard, put: putSlackConn, sent: "ops.sl_test_sent" as const },
+  { name: "DiscordCard", kind: "discord", Card: DiscordCard, put: putDiscordConn, sent: "ops.dc_test_sent" as const },
 ];
 
 const button = (text: string) => Array.from(host!.querySelectorAll("button")).find((b) => b.textContent?.trim() === text);
@@ -73,6 +75,8 @@ async function verify(Card: typeof SlackCard) {
 beforeEach(() => {
   putSlackConn.mockReset();
   putDiscordConn.mockReset();
+  getConnections.mockReset();
+  getConnections.mockResolvedValue({});
   toast.mockReset();
   reload.mockReset();
 });
@@ -82,17 +86,44 @@ afterEach(async () => {
   root = host = null;
 });
 
-describe.each(cases)("$name connect", ({ Card, put, sent }) => {
-  it.each([null, {}])("claims nothing and keeps connect available when the reply is %j", async (reply) => {
+describe.each(cases)("$name connect", ({ kind, Card, put, sent }) => {
+  it.each([null, {}])("claims nothing and reads the status before connect can be pressed again when the reply is %j", async (reply) => {
     put.mockResolvedValue(reply);
+    let answer!: (v: unknown) => void;
+    getConnections.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     await verify(Card);
     await click(button(t("conn.connect"))!);
     expect(toast.mock.calls).toEqual([[t("conn.connect_unconfirmed"), { kind: "error" }]]);
+    expect(button(t("conn.connect"))?.disabled).toBe(true);
+    await act(async () => answer({ [kind]: { connected: false } }));
     expect(button(t("conn.connect"))?.disabled).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("drops the verified token once a re-read shows the connection, so a disconnect asks for it again", async () => {
+  it.each([
+    ["an error", () => Promise.resolve({ error: { code: "http_502" } })],
+    ["a null body", () => Promise.resolve(null)],
+    ["a rejection", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("keeps connect available when the status read gets %s", async (_, read) => {
+    put.mockResolvedValue(null);
+    getConnections.mockImplementation(read);
+    await verify(Card);
+    await click(button(t("conn.connect"))!);
+    expect(button(t("conn.connect"))?.disabled).toBe(false);
+  });
+
+  // The verified token must not outlive a connection the re-read shows: a later disconnect
+  // would otherwise offer to reconnect with it.
+  it("drops the verified token when the read shows the connection", async () => {
+    put.mockResolvedValue(null);
+    getConnections.mockResolvedValue({ [kind]: { connected: true, mode: "channel" } });
+    await verify(Card);
+    await click(button(t("conn.connect"))!);
+    expect(button(t("conn.connect"))).toBeUndefined();
+    expect(host!.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it("drops the verified token when a later status shows the connection", async () => {
     put.mockResolvedValue(null);
     await verify(Card);
     await click(button(t("conn.connect"))!);

@@ -7,6 +7,8 @@ import { ProviderCard, StatusPill, Hint, DisconnectButton, IssueLink } from "../
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { getLocale, useT } from "../../../lib/i18n/index.ts";
 import { assertBody } from "../workspace/workspaceApi.ts";
+import { getConnections } from "../connect/connectApi.ts";
+import { isOk } from "../api.ts";
 import { inspectSlack, listSlackChannels, putSlackConn, type ChatConn } from "./chatApi.ts";
 import { SettingsPanel, PsRow, CHAT_EVENTS, ALL_EVENTS } from "./chatCardParts.tsx";
 import { useGuardedPoll } from "../../../lib/readGuard.ts";
@@ -118,10 +120,13 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
         toast(tr("conn.connect_failed", { msg: errText(res.error) }));
         return;
       }
-      // Only the saved connection's status confirms the connect. Without it keep the verified
-      // token and destination, so connect can be pressed again, and re-read the status.
+      // Only the saved connection's status confirms the connect. Without it the status is read
+      // while connect stays busy: pressing it over a connection that was saved sends the test
+      // notification again. Anything but "connected" keeps the token and destination to retry.
       if (!res?.connected) {
         toast(tr("conn.connect_unconfirmed"), { kind: "error" });
+        const now = await getConnections().catch(() => null);
+        if (isOk(now) && now.slack?.connected) setLocalSt(now.slack);
         reload();
         return;
       }
