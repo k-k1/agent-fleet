@@ -291,6 +291,14 @@ func gitRefs(t *testing.T, repo string) string {
 
 func swapDefaultAgent(t *testing.T, a defaultPerCallAgent) {
 	t.Helper()
+	// A probe that outlives the launch budget runs on in its goroutine, so an onProbe that changes
+	// process-wide state (routePolicyStore) can do it after the test has put the old value back,
+	// and every later test is judged on it. Give such a probe a budget that load does not reach.
+	if a.onProbe != nil {
+		old := launchResolveBudget
+		launchResolveBudget = time.Minute
+		t.Cleanup(func() { launchResolveBudget = old })
+	}
 	a.perCallAgent = perCallAgent{Agent: AgentOf(session.KindOpencode), launch: &routes.Launch{}}
 	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, a))
 }
