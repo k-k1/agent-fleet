@@ -19,7 +19,7 @@ several views; an MCP server whose sign-in ended shows so in Settings and is not
 
 Two properties of today's assistants stand in the way:
 
-- **Directing sessions by automatic turns is expensive.** Each report makes the operator re-read its whole conversation (completion reports are bundled for that reason, over 60 seconds by default,
+- **Directing sessions by automatic turns is expensive.** Each automatic turn re-reads the operator's whole conversation (completion reports are bundled for that reason, over 60 seconds by default,
   `chatx/chat_report_autoturn.go`), and it then reads the session's output, which the session already paid for.
 - **The conversation is a runner of its own.** For all kinds but lcpp, each turn starts the CLI headless and resumes its conversation (`claude -p --resume`, or an equivalent). The runner has its own compaction, tool wiring and fallback.
   Re-reading the history is not caused by this, since a session sends its history too. The cost is a process start per turn and a second implementation of what sessions do. No token use was measured for this ADR.
@@ -55,7 +55,7 @@ Two properties of today's assistants stand in the way:
    - It refers to facts by key. A key that was not in the input is dropped, and facts it leaves out are still listed below its choice. Links and actions come from the fact, never from the model. A reason is shown only while its fact has the same version.
    - The call has a feature of its own in the usage ledger (0029).
 5. **When it runs.** Opening the view collects Agent Fleet's own facts again and shows the last order with its time. The model is called when the member presses Refresh, and once a day at a set time when the member has turned that on (off by default).
-   The daily run follows the wake policy of schedules, and by default does not start a stopped workspace. Collecting does not count as activity that keeps the workspace running.
+   While the workspace is stopped, Refresh is replaced by a button that says it starts the workspace. The daily run follows the wake policy of schedules, and by default does not start a stopped workspace. Collecting does not count as activity that keeps the workspace running.
 6. **"Later" and "Not needed" are remembered** by the fact's key and version. "Later" hides it until the next day. "Not needed" hides it until its state changes, so checks that fail again after a new push come back. A whole source can be turned off.
 7. **What MCP servers know comes in the second step, read by the Agent and not by a model.** The member picks a server, a tool and fixed arguments (with placeholders for the date), runs it once by hand, sees the result, and saves that as a source. An administrator has to
    enable this for the tenant, as for the watch sources of 0133 §8.
@@ -63,36 +63,41 @@ Two properties of today's assistants stand in the way:
      A model never chooses a tool or an argument here, so text in a mail cannot make it call anything.
    - **Only tools that read can be saved.** A tool that declares itself read-only is offered. For one that declares nothing, the member has to state that it only reads; one that declares it writes is refused. The declaration is the server's word: Agent Fleet cannot
      verify it, and the form recommends credentials that can only read. A call that asks for a confirmation is dropped and reported.
-   - A source is bound to the server's definition, the signed-in account and the tool's own definition. When one of them changes, the source stops until the member runs it by hand and saves it again.
+   - A source is bound to the server's definition, the OAuth sign-in and the tool's own definition, compared at each call; the tenant's switch is checked then too. When one of them changes, the source stops until the member runs it by hand and saves it again.
+     Agent Fleet cannot see a local server change its own login, or whose key a header holds. Such a source runs only on Refresh, never in the daily run, and the form says why.
    - From the results, which are untrusted text, the model may propose work, such as "prepare for the 14:00 meeting". This is a second kind of answer, apart from the order of decision 4: each proposal cites a record of a source, is marked as the model's suggestion,
-     and its only action is the launch dialog. The dialog shows the draft and the quoted source text apart, and the text goes into the first prompt marked as data.
+     and its only action is the launch dialog. The dialog shows the source text next to the draft for the member to compare. The first prompt holds only the draft the member has read and a link to the source, never the source text.
+     A session that then opens the source has its ordinary permissions, as when it is started from a ticket today (0061 decision 5).
    - The Agent, not the model, makes a record's key: from its id when the result is structured, else from the whole result. In the second case "Not needed" holds only while the result stays the same, and the Console says so.
    - Raw results stay in the Agent and are replaced by the next run. They reach no notification, log or Control Plane store. What the Console shows (proposal, short quote, link) passes through the Control Plane like every answer of the Agent, and is not kept there.
 8. **A conversation with the Assistant is an ordinary session** in a folder the Agent manages, outside `~/repos` and `~/spaces`, marked as the Assistant's by a launch the CP signs (0113). The member picks its agent, and can have several conversations.
    - It gets the operator's Agent Fleet tools of today, except those for consulting another assistant and for the work plan. Other sessions do not get them. Of an attached MCP server it gets only the tools the member ticked.
-   - It has no shell and does not write files. This is stricter than today, where a codex chat keeps a read-only shell. Only agent kinds for which it has been verified can be chosen (open question 1).
+   - It has no shell and does not write files. This is stricter than today, where a codex chat keeps a read-only shell. Only agent kinds for which it has been verified can be chosen.
    - **Only the member starts its turns**, by input the Agent can attribute: from the Console with the CP's signature, from Discord or Slack by the linked account, or through a schedule the member made or approved, in the version approved.
      Everything else is refused at each point where input enters (start, input, stored delivery, answers): reports, other sessions, `/mcp` connections, watches, memory notices. Kinds whose own channel between sessions cannot be closed are not offered. An interrupted turn is
      not continued by the Agent; the member resumes it.
    - **Starting a turn is not approving what it does.** The Assistant may read a session's output or a pull request that contains instructions. So every call that changes something (instructing, starting, stopping or deleting a session, answering a question or a plan,
-     changing schedules or memos, a writing MCP tool) shows the member the real arguments and waits for approval, enforced by the Agent and not by the persona (open question 2).
-   - **A scheduled turn only reads.** It has no changing tool at all and ends with what it proposes; the member goes on in that conversation. Scheduled work that changes something is a schedule of an ordinary session.
+     changing schedules or memos, a writing MCP tool) shows the member its target and real arguments and waits for approval. Several calls proposed together can be approved together, each shown in full. An approval covers exactly the calls shown; there is no
+     "allow from now on". The Agent enforces this where the call is made; the CLI's own permission mode does not replace it. Only agent kinds and MCP servers for which that has been verified are offered.
+   - **A scheduled turn only reads, and only inside Agent Fleet.** It starts a new conversation each time, so no permission carries over from an earlier one. It has no changing tool, no web access and no MCP server attached, because even a reading tool sends its arguments out. What
+     MCP servers know reaches it through the saved sources of decision 7. The Agent checks this at each call, not only in the list of tools. The turn ends with what it proposes, and the member can go on in that conversation. Scheduled work that needs more is a schedule of an ordinary session.
    - Agent Fleet memory works as in any session outside a repository: the user-wide scope.
 9. **Automatic direction of sessions ends.** No model turn runs because a session's report reached a conversation, and auto-pilot (answering questions and plans for the member) goes. A finished instruction leaves a notification. A question or a failure leaves one too, and is a candidate.
    - What stays: the Agent's continuation of an interrupted turn in working sessions, which uses no model of its own (`sessionx/abort_resume.go`); a child's answer to its parent, sent only while messages between sessions are on (0073 decision 9); and watches a session set itself.
    - Work that needs several sessions belongs to a parent with child sessions (0073), or to a project's coordinator (0158). Such an answer or watch does wake a coordinator, so the same cost has to be kept in check there.
 10. **Member-made assistants keep running as they do today** until the cost of moving them is measured. A session carries the CLI's own system prompt and tools, so a plain translation may become dearer as a session.
     An assistant with **AF write** can still instruct sessions, but loses the automatic turn on reports, as in decision 9. Member-made assistants can still consult each other; consulting a removed built-in answers that it is gone. One-shot helpers (titles, reply suggestions, tidying memos, spoken summaries) are not conversations and stay as they are.
-11. **What exists moves before anything is removed.**
+11. **What exists moves before anything is removed**, in the order of the numbered rows.
 
     | Today | After |
     |---|---|
-    | Instructions still running for a built-in's conversation | First of all, their reports go to the notification center instead of the conversation. Existing ledger rows keep their ids, so nothing is lost or told twice. The automatic turns of these conversations end at the same moment |
-    | Conversations with the three built-ins | Then they are closed: readable and deletable, no new message. The Console offers a new conversation. A work plan stays readable there and can be copied; sessions have no such pinned plan |
+    | 1. Schedules that run a turn in a built-in's conversation | Held first, not converted: they relied on that conversation's history and tools. The Console lists them beforehand and offers a draft for a scheduled turn of the Assistant (decision 8) or for an ordinary session. The member completes and approves it. Its history records how the turn ended, not only that it started, and old entries keep their link |
+    | 2. The operator's thread in Discord and Slack | Talks to a conversation with the Assistant, with its replies, failures and approvals. A command in the thread starts a new one |
+    | 3. Turns of the built-ins still running or booked | A running one may finish, within its present time limit; approvals it waits for lapse and say so. A booked automatic turn checks at its start and does not run |
+    | 4. Reports still owed to a built-in's conversation | Go to the notification center, corrections of an earlier report included. The event's id is made from the ledger row and the kind of report, and the row is settled only once the notification is stored. A row the conversation already shows counts as told |
+    | 5. Conversations with the three built-ins | Closed: readable and deletable, no new message. The Console offers a new conversation. A work plan stays readable there and can be copied; sessions have no such pinned plan |
     | Schedules that deliver to the operator's conversation | Only that target becomes the notification center. Report off, other chosen targets and `[SILENT]` stay as they are |
-    | Schedules that run a turn in a built-in's conversation | Held, not converted: they relied on that conversation's history and tools. The Console lists them beforehand and offers a draft for a scheduled turn of the Assistant (reading only) or for an ordinary session. The member completes and approves it. Its history records how the turn ended, not only that it started, and old entries keep their link |
-    | The operator's thread in Discord and Slack | Talks to a conversation with the Assistant, with its replies, failures and approvals. A command in the thread starts a new one |
-    | The SRE Assistant's monitoring servers | Attached only when the member chooses them, because their tool definitions cost tokens in every turn. Before the switch the Console lists the connected ones to choose from. Only their reading tools are ticked |
+    | The SRE Assistant's monitoring servers | Attached only when the member chooses them, because their tool definitions cost tokens in every turn, and only for conversations: scheduled monitoring uses a saved source or an ordinary session. Before the switch the Console lists the connected ones to choose from. Only their reading tools are ticked |
     | "Translate / Summarize with assistant" on a file, sending memos to a built-in | Open a conversation with the Assistant, prefilled as today |
 
 12. **One switch pauses everything the Assistant starts by itself**: the daily run, its model call and its MCP reads, and scheduled turns of the Assistant. Refresh and opening the view still work, because the member asks for them. It does not touch projects, whose pause is 0158 decision 15.
@@ -100,21 +105,17 @@ Two properties of today's assistants stand in the way:
 ### What this does not protect
 
 The signed launch guards routes. Every session's shell holds the same `AGENT_TOKEN` and runs as the uid that owns the files (0113), so a session can call what the Assistant's tools call. Decision 8 keeps
-hostile text in what the Assistant reads from turning into actions without the member; it is not a boundary between sessions. An MCP tool that claims to read and writes is not detected.
+hostile text in what the Assistant reads from turning into changes without the member; it is not a boundary between sessions. In a conversation the member attends, a reading tool of an attached server still sends out the arguments the model writes. An MCP tool that claims to read and writes is not detected.
 
-## Open questions
+## Open question
 
-1. **Which agent kinds can hold the conversation.** Seven kinds have assistant chats today, each restricted in its own way. Whether the restrictions of decision 8 hold in a session has to be measured per kind.
-   (a) Offer only the kinds that pass; (b) offer every kind and let its permission mode decide. Recommended: (a).
-2. **How often the member approves.** (a) Each changing call, with a button that allows the same kind of operation until the end of that turn, but never for deleting, for input to a shell, or for answering a plan; (b) each call without exception; (c) only destructive ones. Recommended: (a).
-   (c) is close to today and lets text the Assistant read send instructions to other sessions.
-3. **Member-made assistants.** Compare tokens and time of the same short translation and the same tool-using conversation in both forms, then decide whether they move or keep the headless runner. Until then that runner stays in the code.
+**Member-made assistants.** Compare tokens and time of the same short translation and the same tool-using conversation in both forms, then decide whether they move or keep the headless runner. Until then that runner stays in the code.
 
 ## Order of work
 
 1. Today's candidates from Agent Fleet's own facts, in the present Assistants view (decisions 2 to 6, and 12). Nothing is taken away.
 2. MCP sources (decision 7).
-3. The conversation as a session, offered beside the built-ins. Then the moves of decision 11 in the order of its table, which end the automatic turns of the built-ins.
+3. A measurement of which agent kinds can keep the restrictions of decision 8, of the seven that have assistant chats today. Then the conversation as a session, offered beside the built-ins. Then the moves of decision 11 in the order of its table, which end the automatic turns of the built-ins.
 4. After some use: removal of the three built-ins, of the automatic turns that member-made assistants still have, and of their settings.
 
 ## Alternatives set aside
@@ -128,5 +129,5 @@ hostile text in what the Assistant reads from turning into actions without the m
 ## Consequences
 
 - The three assistants, their settings for automatic turns and the operator pages of the guide go in step 4. Members who rely on automatic direction have to use child sessions or a project.
-- The headless runner stays while member-made assistants use it, so the saving in code comes only after open question 3.
+- The headless runner stays while member-made assistants use it, so the saving in code comes only after the open question is settled.
 - The candidates are only as good as the facts. The usage ledger shows their cost; whether they are useful shows in how often one is opened or dismissed, which is counted in the workspace.
