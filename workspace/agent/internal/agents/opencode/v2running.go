@@ -31,8 +31,7 @@ func markStoreRunning(c *v2Conv, m session.Meta) {
 	}
 	var start time.Time
 	var asked, running bool
-	live := func(msgs []v2Msg) bool {
-		since, open := busySince(msgs)
+	live := func(since int64, open bool) bool {
 		if !open {
 			return false
 		}
@@ -44,13 +43,15 @@ func markStoreRunning(c *v2Conv, m session.Meta) {
 	}
 	var marked []int
 	for i := range c.Kids {
-		if live(c.Kids[i].Msgs) {
+		// Not busySince: a subagent's mark is on the transcript's reading too, where a compaction
+		// adds nothing and would only have /output re-send the turn on every poll.
+		if live(unendedSince(c.Kids[i].Msgs)) {
 			c.Kids[i].Running = true
 			marked = append(marked, i)
 		}
 	}
 	// Only a subagent's turn can sort after the conversation's own answer, as for a daemon read.
-	c.Running = len(c.Kids) > 0 && live(c.Msgs)
+	c.Running = len(c.Kids) > 0 && live(busySince(c.Msgs))
 	if (len(marked) > 0 || c.Running) && c.stamp != 0 {
 		c.stamp = stampOf(c.stamp, c.Running, marked)
 	}
@@ -74,8 +75,8 @@ func unendedSince(msgs []v2Msg) (int64, bool) {
 
 // busySince is unendedSince with a compaction being written counted too: a manual one runs after
 // the idle message, and what it cost is on its message only once it ends. Only the newest message
-// can be one: a compaction a killed server left "running" has the next prompt or compaction behind
-// it.
+// can be one: a compaction is an execution of its own and the daemon lists it as running (measured
+// 2.6.7), so what is behind it means a killed server left it "running".
 func busySince(msgs []v2Msg) (int64, bool) {
 	for i := len(msgs) - 1; i >= 0; i-- {
 		switch msgs[i].Type {

@@ -818,10 +818,10 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	case p >= 0 && out[p].Role == "assistant":
 		out[p].Open = true
 	case usage:
-		// Nothing of the answer to the newest prompt shows yet: its step is empty, or was created
-		// after the messages were read. It will sort somewhere among the subagent turns behind the
-		// prompt and move their numbers. /output must not get this mark: it would re-send those
-		// turns on every poll while a question waits for its answer.
+		// Nothing of the answer to the newest prompt shows yet. The daemon lists a step only once it
+		// says something, dated when the model was asked (measured 2.6.7), so it will sort among the
+		// subagent turns behind the prompt and move their numbers. /output must not get this mark:
+		// it would re-send those turns on every poll while a question waits for its answer.
 		out[p+1].Open = true
 	}
 	return out

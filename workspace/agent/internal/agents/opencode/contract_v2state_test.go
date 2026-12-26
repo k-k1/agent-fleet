@@ -365,6 +365,119 @@ func TestContractV2StateReadsTurnsThroughTheAPI(t *testing.T) {
 		opencodeVersion(t), sum, info.Data.Cost, seen)
 }
 
+// What the ledger's reading waits for (v2TurnsBound). An answer is dated when the model was asked
+// and is not among the messages until it says something, so it can sort ahead of what a subagent
+// said meanwhile. A manual compaction being written is a message with status "running" behind the
+// idle one. The conversation is listed as running during both.
+func TestContractV2StateShowsWhatIsStillToCome(t *testing.T) {
+	stub := &stubProvider{hold: make(chan struct{})}
+	step, compaction := make(chan struct{}), make(chan struct{})
+	addr, dir := startV2Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var hold chan struct{}
+		switch {
+		case bytes.Contains(body, []byte("You MUST summarize")):
+			hold = compaction
+		case bytes.Contains(body, []byte("WAIT")):
+			hold = step
+		}
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		stub.handler(w, r)
+	}), map[string]any{"m": map[string]any{"name": "m", "tool_call": true,
+		"cost": map[string]any{"input": 1, "output": 2}, "limit": map[string]any{"context": 32000, "output": 1000}}}, nil)
+	ses, err := serveCreateSession(addr, dir, "contract")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := apiTarget{Addr: addr, Client: serveClient}
+	// until polls for the newest message that is not framing to be one ok accepts, and says
+	// whether the conversation is listed as running right after.
+	until := func(what string, ok func(v2Msg) bool) (listed bool) {
+		t.Helper()
+		var last v2Msg
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			msgs, err := api.messages(ses)
+			if err != nil || len(msgs) == 0 {
+				continue
+			}
+			if last = msgs[len(msgs)-1]; ok(last) {
+				act, err := api.activeNow()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return act[ses]
+			}
+		}
+		t.Fatalf("%s: never seen; the newest message is %+v", what, last)
+		return false
+	}
+	idle := func(m v2Msg) bool { return m.Type == "idle" }
+
+	req, err := newTurnRequest(addr, ses, agents.TurnInput{Prompt: "please WAIT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		res, err := sendTurn(addr, ses, req, agents.ThreadSettings{Model: "stub/m"})
+		if err == nil {
+			res.Body.Close()
+		}
+		done <- err
+	}()
+	if !until("the prompt", func(m v2Msg) bool { return m.Type == "user" }) {
+		t.Error("a conversation whose answer does not show yet is not listed as running")
+	}
+	const wait = 2 * time.Second // how long the answer keeps the reader waiting
+	time.Sleep(wait)
+	msgs, err := api.messages(ses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := msgs[len(msgs)-1]; last.Type != "user" {
+		t.Logf("the step shows before it says anything: %+v", last)
+	}
+	released := time.Now()
+	close(step)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	until("the turn's end", idle)
+	if msgs, err = api.messages(ses); err != nil {
+		t.Fatal(err)
+	}
+	answered := false
+	for _, m := range msgs {
+		if m.Type == "assistant" {
+			answered = true
+			if at := time.UnixMilli(m.Time.Created); at.After(released.Add(-wait / 2)) {
+				t.Errorf("the answer is dated %v, when it began to show (%v), not when the model was asked", at, released)
+			}
+		}
+	}
+	if !answered {
+		t.Error("no answer after the turn's end")
+	}
+
+	res, err := serveClient.Post(addr+"/api/session/"+ses+"/compact", "application/json", bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if !until("a running compaction", func(m v2Msg) bool { return m.Type == "compaction" && m.Status == "running" && m.Cost == 0 }) {
+		t.Error("a conversation being compacted is not listed as running")
+	}
+	close(compaction)
+	until("the compaction's end", idle)
+}
+
 // TestContractV2Todo measures the ToDo list on the opencode 2 on PATH: the stub model calls
 // `todowrite`, once on a default config and once with experimental.todo on, and the messages the
 // daemon keeps are dumped (OPENCODE_V2_DUMP=<dir>) so the recorded fixtures can be refreshed.
