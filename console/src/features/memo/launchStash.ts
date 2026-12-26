@@ -25,8 +25,9 @@ import { t } from "../../lib/i18n/index.ts";
 
 export type StashResult = { ok: true } | { ok: false; reason: "too_large" | "failed" };
 
-/** How long a stash begun before the tenant is named waits for the name. Bounded, because the
- *  launch dialog is locked meanwhile and no name comes while the Control Plane is down. */
+/** How long a stash, or a draft set-aside, begun before the tenant is named waits for the name.
+ *  Bounded, because a launch dialog is locked or a pick is pending meanwhile and no name comes
+ *  while the Control Plane is down. */
 export const STASH_TENANT_WAIT_MS = 10_000;
 
 /** The waits before each retry of a stash's release. A release that never arrives keeps the
@@ -146,16 +147,22 @@ function releaseStashHolds(names: string[], owner: string): Promise<void> {
  *  and written something else while the save was on the wire.
  *
  *  Every request goes to one tenant, the one selected when this was called (a tab still resolving
- *  its own waits for the name first). If the selection has left it, or was already apart from the
- *  screen's at the start, the answer is "moved" and the caller opens nothing: the dialog would
- *  launch in another tenant. */
+ *  its own waits for the name first; when none comes in time the answer is "failed" over a draft,
+ *  and ok over none, so the caller goes on). If the selection has left it, or was already apart
+ *  from the screen's at the start, the answer is "moved" and the caller opens nothing: the dialog
+ *  would launch in another tenant. */
 export async function stashStoredDraft(
   repo: string,
   restoring?: { body: string; attachments: MemoAttachment[] },
 ): Promise<DraftStashResult> {
   // With no name yet there is nothing to pin to: a request without the header goes wherever the
   // Control Plane picks, and the name arriving later would read as a switch.
-  if (!getTenant()) await tenantNamed();
+  if (!getTenant() && !(await tenantNamed(STASH_TENANT_WAIT_MS))) {
+    // With no draft there is nothing to save, so nothing to report as unsaved.
+    const left = await readStoredDraft(repo);
+    if (!left) return { ok: false, reason: "changed" };
+    return left.text || left.recs.length ? { ok: false, reason: "failed" } : { ok: true };
+  }
   // Read before the next wait: a switch during the draft and memo-list reads must not send the
   // memo to the newly selected tenant.
   const owner = getTenant();
