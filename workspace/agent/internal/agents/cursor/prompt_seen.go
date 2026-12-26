@@ -27,8 +27,9 @@ func PromptMark(m session.Meta) (string, bool) {
 }
 
 // rowMark is the transcript a mark is taken on; fi is nil before it is written. A count taken
-// mid-write would leave an older row past the mark, so an empty file (truncated for a rewrite;
-// one not written yet does not exist) and an unfinished last line give none.
+// mid-write would leave an older row past the mark, so a write in progress is waited out, and an
+// empty file (truncated for a rewrite; one not written yet does not exist) or an unfinished last
+// line that stays gives none.
 func rowMark(m session.Meta) (chatID string, s rowSummary, fi os.FileInfo, ok bool) {
 	if m.DriverKind() == session.DriverManaged {
 		return "", rowSummary{}, nil, false
@@ -37,8 +38,8 @@ func rowMark(m session.Meta) (chatID string, s rowSummary, fi os.FileInfo, ok bo
 	if chatID == "" {
 		return "", rowSummary{}, nil, false
 	}
-	s, fi, ok = summarize(transcriptPath(m.Dir, chatID))
-	if !ok || s.torn || (fi != nil && fi.Size() == 0) {
+	s, fi, ok = summarizeForMark(transcriptPath(m.Dir, chatID))
+	if !ok {
 		return "", rowSummary{}, nil, false
 	}
 	return chatID, s, fi, true

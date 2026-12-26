@@ -242,8 +242,8 @@ func TestTurnReadsRecountAChangingFile(t *testing.T) {
 		}
 	}
 	write(full)
-	if got, ok := TurnMark(m); ok || counts != 2 {
-		t.Errorf("mark %q ok=%v after %d counts, want none after 2", got, ok, counts)
+	if _, _, ok := summarize(p); ok || counts != 2 {
+		t.Errorf("ok=%v after %d counts, want none after 2", ok, counts)
 	}
 	counts = 0
 	write(full)
@@ -326,4 +326,96 @@ func TestTurnReadsAnyContentShape(t *testing.T) {
 	mark := turnMark(t, m)
 	write(`{"role":"user","message":{"content":"text"}}`+"\n", endedRow)
 	checkTurn(t, "a string content", m, mark, true, true, true)
+}
+
+// onMarkWait runs each pause a mark takes, in place of sleeping, and returns how many there were.
+func onMarkWait(t *testing.T, during func(pause int)) *int {
+	t.Helper()
+	prev := markWait
+	t.Cleanup(func() { markWait = prev })
+	pauses := 0
+	markWait = func(time.Duration) {
+		pauses++
+		if during != nil {
+			during(pauses)
+		}
+	}
+	return &pauses
+}
+
+// A rewrite stopped between two rows looks like a whole, shorter history. A mark from it would
+// count too few user rows, and an old one would pass for the new input.
+func TestMarkWaitsOutARewrite(t *testing.T) {
+	const chat = "11111111-1111-4111-8111-111111111122"
+	m, write := markedChat(t, "cu-rewrite", chat)
+	history := []string{promptRow("one"), answerRow, promptRow("two"), answerRow}
+	for label, part := range map[string][]string{
+		"stopped after a row": history[:2],
+		"inside a row":        {history[0], history[1], history[2][:len(history[2])/2]},
+		"just truncated":      {""},
+	} {
+		for name, mark := range map[string]func(session.Meta) (string, bool){"turn": TurnMark, "prompt": PromptMark} {
+			write(part...)
+			pauses := onMarkWait(t, func(int) { write(history...) })
+			got, ok := mark(m)
+			if rows, fits := markedRows(got, chat); !ok || !fits || rows != 2 {
+				t.Errorf("%s, %s mark: %q ok=%v, want 2 user rows", label, name, got, ok)
+			}
+			if *pauses == 0 {
+				t.Errorf("%s, %s mark: taken without a pause", label, name)
+			}
+		}
+	}
+}
+
+// Only a file written just now can be in the middle of a write.
+func TestMarkOfAQuietFileTakesNoPause(t *testing.T) {
+	const chat = "11111111-1111-4111-8111-111111111123"
+	m, _ := markedChat(t, "cu-quiet", chat)
+	pauses := onMarkWait(t, nil)
+	if _, ok := TurnMark(m); !ok || *pauses != 0 {
+		t.Errorf("no file: ok=%v after %d pauses, want a mark at once", ok, *pauses)
+	}
+	rewrite(t, transcriptPath(m.Dir, chat), promptRow("one"), time.Now().Add(-time.Second))
+	if _, ok := TurnMark(m); !ok || *pauses != 0 {
+		t.Errorf("a quiet file: ok=%v after %d pauses, want a mark at once", ok, *pauses)
+	}
+}
+
+// The pauses are bounded: a row that stays unfinished gives no mark, and a file appended to all
+// along gives one, since what the last read saw is whole.
+func TestMarkPausesAreBounded(t *testing.T) {
+	const chat = "11111111-1111-4111-8111-111111111124"
+	m, write := markedChat(t, "cu-bounded", chat)
+	full := promptRow("two")
+	write(promptRow("one"), full[:len(full)/2])
+	pauses := onMarkWait(t, nil)
+	if got, ok := TurnMark(m); ok || *pauses != markReads-1 {
+		t.Errorf("an unfinished row: mark %q ok=%v after %d pauses, want none after %d", got, ok, *pauses, markReads-1)
+	}
+
+	rows := []string{promptRow("one")}
+	write(rows...)
+	pauses = onMarkWait(t, func(int) {
+		rows = append(rows, answerRow)
+		write(rows...)
+	})
+	got, ok := TurnMark(m)
+	if n, fits := markedRows(got, chat); !ok || !fits || n != 1 || *pauses > markReads-1 {
+		t.Errorf("an appending turn: mark %q ok=%v after %d pauses, want 1 user row", got, ok, *pauses)
+	}
+}
+
+// A row counts when a plain JSON decode reads it as a user or turn_ended row, however the word is
+// spelled and whatever the other of the two fields holds.
+func TestTurnReadsDecodeAsJSONDoes(t *testing.T) {
+	for label, rows := range map[string][2]string{
+		"escaped words":       {`{"role":"\u0075ser"}`, `{"type":"turn\u005fended"}`},
+		"a number in another": {`{"role":"user","type":1}`, `{"type":"turn_ended","role":{}}`},
+	} {
+		m, write := markedChat(t, "cu-decode", "11111111-1111-4111-8111-111111111125")
+		mark := turnMark(t, m)
+		write(rows[0]+"\n", rows[1]+"\n")
+		checkTurn(t, label, m, mark, true, true, true)
+	}
 }
