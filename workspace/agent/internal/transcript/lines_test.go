@@ -70,6 +70,14 @@ func TestLineScannerEnvelope(t *testing.T) {
 		{"closed by a bracket", `{"type":"a","x":{"y":"` + pad + `"}]`, "", false},
 		{"bytes before the object", `x{"type":"a","x":"` + pad + `"}`, "", false},
 		{"not an object", `["` + pad + `"]`, "", false},
+		{"damaged inside a discarded string", `{"type":"a","x":"` + pad + `\q"}`, "", false},
+		{"damaged inside a discarded value", `{"type":"a","x":["` + pad + `",]}`, "", false},
+		{"long then short", `{"content":"` + pad + `","content":"s"}`, `{"content":"s"}`, false},
+		{"short then long", `{"content":"s","type":"a","content":"` + pad + `"}`, `{"type":"a"}`, true},
+		{"a repeated key keeps its last value", `{"type":"a","role":"r","type":"b","x":"` + pad + `"}`, `{"type":"b","role":"r"}`, false},
+		{"replaced by an object", `{"content":"s","content":{},"x":"` + pad + `"}`, `{}`, false},
+		{"null leaves the value", `{"content":"s","content":null,"x":"` + pad + `"}`, `{"content":"s"}`, false},
+		{"null leaves the loss", `{"content":"` + pad + `","content":null}`, `{}`, true},
 	} {
 		s := &LineScanner{br: bufio.NewReaderSize(strings.NewReader("a\n"+tc.in+"\nb\n"), 16), max: 1 << 10}
 		var got []string
@@ -87,11 +95,19 @@ func TestLineScannerEnvelope(t *testing.T) {
 	}
 }
 
-func TestLineScannerRecordsALostFieldOnce(t *testing.T) {
-	long := `"content":"` + strings.Repeat("x", 8<<10) + `"`
-	s := &LineScanner{br: bufio.NewReader(strings.NewReader("{" + long + "," + long + "}\n")), max: 1 << 10}
-	if !s.Scan() || !s.Lost("content") || len(s.env.lost) != 1 {
-		t.Fatalf("lost = %q", s.env.lost)
+// A line reduced to its envelope leaves nothing behind for the next long one.
+func TestLineScannerForgetsTheLineBefore(t *testing.T) {
+	pad := strings.Repeat("x", 8<<10)
+	in := `{"type":"a","content":"` + pad + `"}` + "\n" + `{"torn":[{"x":"` + pad + "\n" + `{"role":"u","x":"` + pad + `"}` + "\n"
+	s := &LineScanner{br: bufio.NewReader(strings.NewReader(in)), max: 1 << 10}
+	var got []string
+	var lost []bool
+	for s.Scan() {
+		got = append(got, string(s.Bytes()))
+		lost = append(lost, s.Lost("content"))
+	}
+	if want := []string{`{"type":"a"}`, "", `{"role":"u"}`}; !slices.Equal(got, want) || !slices.Equal(lost, []bool{true, false, false}) {
+		t.Fatalf("got %q, lost %v", got, lost)
 	}
 }
 
@@ -101,7 +117,31 @@ func TestLineScannerDoesNotHoldLongLines(t *testing.T) {
 	s := &LineScanner{br: bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", 4<<20)+"\nok\n"), 256), max: max}
 	for s.Scan() {
 	}
-	if got := cap(s.buf) + cap(s.env.out) + cap(s.env.key) + cap(s.env.tok); got > 8*max+4*maxEnvelopeToken {
+	got := cap(s.buf) + cap(s.env.out) + cap(s.env.key) + cap(s.env.tok) + cap(s.env.check.open)
+	for _, f := range s.env.fields {
+		got += cap(f.val)
+	}
+	if got > 8*max+4*maxEnvelopeToken {
 		t.Errorf("buffer grew to %d bytes for a limit of %d", got, max)
+	}
+}
+
+// Neither a key written over and over nor endless nesting grows the envelope.
+func TestLineScannerBoundsTheEnvelope(t *testing.T) {
+	for name, line := range map[string]string{
+		"repeated keys": "{" + strings.Repeat(`"content":"`+strings.Repeat("o", 1000)+`","type":"a",`, 2000) + `"role":"u"}`,
+		"nesting":       strings.Repeat("[", 4<<20),
+	} {
+		s := &LineScanner{br: bufio.NewReader(strings.NewReader(line + "\n")), max: 1 << 10}
+		if !s.Scan() {
+			t.Fatalf("%s: no line", name)
+		}
+		got := cap(s.env.out) + cap(s.env.key) + cap(s.env.tok) + cap(s.env.check.open)
+		for _, f := range s.env.fields {
+			got += cap(f.val)
+		}
+		if got > 16*maxEnvelopeToken {
+			t.Errorf("%s: the envelope grew to %d bytes", name, got)
+		}
 	}
 }

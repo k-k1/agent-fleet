@@ -80,7 +80,11 @@ func stepsOf(t *testing.T, rows ...string) []answerStep {
 // foldRows is lastAnswerOf over rows as they sit in the file.
 func foldRows(t *testing.T, inFlight bool, byLabel map[string]string, rows ...string) agents.Answer {
 	t.Helper()
-	return lastAnswerOf(stepsOf(t, rows...), inFlight, byLabel)
+	ans, ok := lastAnswerOf(stepsOf(t, rows...), inFlight, byLabel)
+	if !ok {
+		t.Fatal("the answer is unknown")
+	}
+	return ans
 }
 
 func systemRow(t *testing.T, idx int) string {
@@ -623,16 +627,6 @@ func TestLastAnswerOfLateOverwritesReplaceTheOlderCopy(t *testing.T) {
 			t.Fatalf("answer = %+v, want no model: the note's prompt was overwritten by one without it", got)
 		}
 	})
-}
-
-// A row longer than the read limit fails the read; it must not silently drop what follows it.
-func TestAnswerStepsFailOnAnOverlongRow(t *testing.T) {
-	old := answerLineMaxForTest(t, 64<<10)
-	defer old()
-	huge := jsonRow(t, map[string]any{"step_index": 1, "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": strings.Repeat("x", 256<<10)})
-	if _, err := answerStepsFrom(strings.NewReader(huge + "\n")); err == nil {
-		t.Fatal("an overlong row did not fail the read")
-	}
 }
 
 func answerLineMaxForTest(t *testing.T, n int) func() {
