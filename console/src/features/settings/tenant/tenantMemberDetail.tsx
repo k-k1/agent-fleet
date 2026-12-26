@@ -14,7 +14,6 @@
 //	                  does not mend.
 //	  Cannot be undone   ruled off below it: clean home, delete backups, remove, discard,
 //	                     delete.
-import { FieldLabel } from "../../../ui/FieldLabel.tsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errText, type ApiError } from "../../../core/api/client.ts";
 import { getWorkspaceSizing, isDefinitiveRefusal, isOk, type ErrorReply, type MemberStats } from "../api.ts";
@@ -45,11 +44,14 @@ import { fmtDateTime, relTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useNow } from "../../../lib/useNow.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { stateClass, stateInfo, stripLabelTag } from "../../../lib/sessionview.ts";
-import type { HomeResize, Member, WsSizing, WsSlot } from "../parts/adminShared.ts";
-import { fmtG, fmtPct, fmtGbHint, ladderFor, memberClassID, slotFor, slotMemLabel, WS_SIZE_PRESETS, WS_SIZING_FALLBACK } from "../parts/adminShared.ts";
+import type { HomeResize, Member, WsSizing } from "../parts/adminShared.ts";
+import { fmtG, fmtPct, fmtGbHint, WS_SIZE_PRESETS, WS_SIZING_FALLBACK } from "../parts/adminShared.ts";
 import { bootReasonKey } from "../../../core/store/bootInstallReason.ts";
 import { bootFailures, bootSkipped, diskFigureNote, homeFullFigures, memberStopAvailable, nextMemberHomePressure } from "./memberRoster.ts";
 import { MemberAutoStopDetail, MemberIdleDetail, MemberSizeChips } from "./tenantMembers.tsx";
+import { boostWith, boxOf, storedPick } from "./machineChoice.ts";
+import { DiskField, SessionLimitFields, type MemberLimits } from "./memberSizeFields.tsx";
+import { MemberSlotLimits } from "./tenantMemberMachine.tsx";
 import { MemberEngineAccessPanel } from "./tenantEngineAccess.tsx";
 import { useReadGuard } from "../../../lib/readGuard.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
@@ -120,16 +122,12 @@ export function MemberView({
   const [memMb, setMemMb] = useState<number | string>(member.mem_limit ? Math.round(member.mem_limit / 1048576) : 0);
   const [cpuUnits, setCpuUnits] = useState<number | string>(member.cpu_limit ?? 0);
   const [diskGb, setDiskGb] = useState<number | string>(member.disk_gb ?? 0);
-  // Which KIND of machine, where the deployment offers a choice (docs/log/70). "" = the
-  // tenant default, which is a real value here and not "unset means smallest": there
-  // is no numeric fallback for a class.
-  const [slotClass, setSlotClass] = useState<string>(member.slot_class ?? "");
   // `member` is a SNAPSHOT taken when its row was clicked. The parent
   // (TenantDialog / AdminTab) holds it in useState and `onChanged` reloads the tenant
   // LIST, not the selection — so the prop never reflects anything saved from here.
   // Re-seeding the editor from it after a save therefore shows the values from BEFORE
   // the save. It is least visible on the numbers (an old figure looks like a typo) and
-  // most visible on the machine chips, which jump back to "tenant default" and read as
+  // most visible on the machine, which jumps back to "tenant default" and reads as
   // "the setting did not save" — while it very much did.
   //
   // So: keep what the server confirmed and seed from that. The server echo is the right
@@ -296,50 +294,8 @@ export function MemberView({
   // A ladder exists only on the EC2 slot pool; everywhere else the memory number is a
   // cap and keeps the wording it has always had.
   const onSlots = sizing.mem_meaning === "slot" && !!sizing.slots?.length;
-  const slotSpec = (s: WsSlot) => (s.vcpu ? `${s.vcpu} vCPU / ${slotMemLabel(tr, s)}` : slotMemLabel(tr, s));
-  // The machine-class picker exists only where the operator declared more than one
-  // (docs/log/70 §70.10). The memory chips below are then the SELECTED class's ladder, so
-  // switching class re-draws them and "you land on" recomputes — the same number can
-  // land on a different box in a different class, and that is the whole point.
-  const classes = onSlots ? (sizing.slot_classes ?? []) : [];
-  // The class the editor's current pick lands on. "" is drawn from what the CP says "follow the
-  // tenant default" resolves to; the unchanged stored value is drawn from the effective class,
-  // because a stored id the deployment no longer offers is substituted by the CP.
-  const pickedClass = slotClass === (cur.slot_class ?? "") ? memberClassID(cur) : slotClass || (cur.slot_class_default ?? "");
-  const ladder = onSlots ? ladderFor(sizing, pickedClass) : undefined;
-  const landed = onSlots ? slotFor(ladder, +memMb || 0) : null;
-  // Warn only when there is a home to migrate. A member who has never started has
-  // nothing architecture-dependent on disk yet, so the warning would be noise.
-  const classChanged = classes.length > 0 && slotClass !== (cur.slot_class ?? "");
-  const archOf = (id: string) => classes.find((c) => c.id === id)?.arch ?? "";
-  const archChanged =
-    classChanged && archOf(pickedClass || (sizing.default_slot_class ?? "")) !==
-      archOf(memberClassID(cur) || (sizing.default_slot_class ?? ""));
-  const memHint = !landed
-    ? +memMb > 0
-      ? tr("admin.eq_hint", { hint: fmtGbHint(+memMb) })
-      : tr("admin.zero_deploy_default")
-    : +memMb > 0
-      ? tr("admin.ws_slot_lands", { type: landed.instance_type, spec: slotSpec(landed) })
-      : // 0 is NOT "deployment default" here: slotTypeFor(0) lands on the smallest rung.
-        tr("admin.ws_slot_zero", { type: landed.instance_type });
-  const diskDefault = sizing.disk_default_gb ?? 0;
-  const diskHint =
-    sizing.disk_meaning === "home"
-      ? // On a runtime that can grow a home in place, the field is no longer write-once,
-        // and saying it is would send an admin to destroy-and-recreate for a member who
-        // just wants more room. The two directions still differ, which is what the
-        // grow-only wording is for.
-        sizing.disk_grow_only
-        ? tr("admin.ws_disk_home_grow_hint", { n: String(diskDefault) })
-        : tr("admin.ws_disk_home_hint", { n: String(diskDefault) })
-      : sizing.disk_meaning === "quota"
-        ? tr("admin.ws_disk_quota_hint")
-        : +diskGb > 0
-          ? tr("admin.ws_disk_warn")
-          : diskDefault && diskDefault !== 20
-            ? tr("admin.ws_disk_work_hint", { n: String(diskDefault) })
-            : tr("admin.ws_disk_hint");
+  const memHint = +memMb > 0 ? tr("admin.eq_hint", { hint: fmtGbHint(+memMb) }) : tr("admin.zero_deploy_default");
+  const presetOn = (p: (typeof WS_SIZE_PRESETS)[number]) => +memMb === p.mem && +cpuUnits === p.cpu && +diskGb === p.disk;
 
   const stop = async () => {
     setBusy(true);
@@ -461,38 +417,38 @@ export function MemberView({
       setBusy(false);
     }
   };
-  const saveLimit = async () => {
+  // Writes `patch` over the stored limits and answers whether the server confirmed it.
+  const saveLimits = async (patch: Partial<MemberLimits>): Promise<boolean> => {
+    const want: MemberLimits = {
+      max_sessions: cur.max_sessions ?? 0,
+      memo_run_limit: cur.memo_run_limit ?? 0,
+      mem_limit: cur.mem_limit ?? 0,
+      cpu_limit: cur.cpu_limit ?? 0,
+      disk_gb: cur.disk_gb ?? 0,
+      slot_class: cur.slot_class ?? "",
+      ...patch,
+    };
     // Same convention as the session limit: 0 (or blank) = the tenant's default.
-    const runLimit = Number(memoRunLimit) || 0;
+    const runLimit = want.memo_run_limit;
     if (!Number.isInteger(runLimit) || runLimit < 0 || runLimit > 10) {
       toast(tr("admin.memo_run_limit_member_range"), { kind: "error" });
-      return;
+      return false;
     }
-    const res = await putUserLimits({
-      user_key: key,
-      tenant_slug: slug,
-      max_sessions: +limit || 0,
-      memo_run_limit: runLimit,
-      mem_limit: Math.round(+memMb || 0) * 1048576,
-      cpu_limit: Math.round(+cpuUnits || 0),
-      // Sent explicitly rather than omitted: the endpoint writes the whole quota row,
-      // so leaving it out would silently reset a disk quota set elsewhere (MCP/API).
-      disk_gb: Math.round(+diskGb || 0),
-      slot_class: slotClass,
-    });
+    const res = await putUserLimits({ user_key: key, tenant_slug: slug, ...want }).catch(networkFailure);
     if (res && !isOk(res)) {
       toast(errText(res.error));
-      return;
+      return false;
     }
     if (!res?.user_key) {
       toast(tr("admin.ws_size_unconfirmed"), { kind: "error" });
       poll();
       onChanged();
-      return;
+      return false;
     }
     const limits = res;
-    setSavedLimits({
-      max_sessions: +limit || 0,
+    const saved: Member = {
+      ...cur,
+      ...want,
       memo_run_limit: limits.memo_run_limit ?? runLimit,
       memo_run_limit_effective: limits.memo_run_limit_effective ?? (runLimit || cur.memo_run_limit_default),
       // With no override the effective value IS the tenant default as of this save, which may
@@ -500,19 +456,36 @@ export function MemberView({
       // save with an override says nothing about the default, so the last known one is kept:
       // this object replaces the previous saved one, and the member snapshot is older still.
       memo_run_limit_default: runLimit === 0 && limits.memo_run_limit_effective !== undefined ? limits.memo_run_limit_effective : cur.memo_run_limit_default,
-      mem_limit: Math.round(+memMb || 0) * 1048576,
-      cpu_limit: Math.round(+cpuUnits || 0),
-      disk_gb: Math.round(+diskGb || 0),
       // The stored id, not slot_class_effective: this editor edits what is STORED, and
       // the substitution (when there is one) is reported separately rather than
       // silently rewritten into the control.
-      slot_class: typeof limits.slot_class === "string" ? limits.slot_class : slotClass,
+      slot_class: typeof limits.slot_class === "string" ? limits.slot_class : want.slot_class,
       slot_class_effective: typeof limits.slot_class_effective === "string" ? limits.slot_class_effective : undefined,
-    });
+    };
+    // next_start came with the snapshot and names the box from before this save: keep a boost
+    // that outlives the new choice, else draw the size the server says it will apply.
+    if (onSlots) {
+      saved.next_start =
+        boostWith(member.next_start, boxOf(sizing, { ...saved, next_start: undefined }, storedPick(saved))) ??
+        (limits.mem_effective === undefined
+          ? undefined
+          : { slot_class: saved.slot_class_effective ?? "", mem_mib: Math.trunc(limits.mem_effective / 1048576), source: "stored" });
+    }
+    setSavedLimits(saved);
     setResize(limits.home_resize ?? null);
-    setLimitOpen(false);
     poll(); // mem_max reflects the new cap after the next start; refresh sessions/stats
     onChanged();
+    return true;
+  };
+  const saveLimit = async () => {
+    const ok = await saveLimits({
+      max_sessions: +limit || 0,
+      memo_run_limit: Number(memoRunLimit) || 0,
+      mem_limit: Math.round(+memMb || 0) * 1048576,
+      cpu_limit: Math.round(+cpuUnits || 0),
+      disk_gb: Math.round(+diskGb || 0),
+    });
+    if (ok) setLimitOpen(false);
   };
   // Offboarding (docs/log/61 §61.10.6). The membership is deactivated, not deleted:
   // the workspace, its home and its secrets stay put, so a transfer can be undone
@@ -693,32 +666,33 @@ export function MemberView({
           editor hidden at the bottom of the page among the destructive buttons. */}
       <section className="admin-panel ws-size">
         <h4>{tr("admin.ws_size_heading")}</h4>
-        <div className="ws-size-now">
-          <MemberSizeChips m={cur} sizing={sizing} />
-          {!cur.mem_limit && !cur.disk_gb && !cur.max_sessions && !cur.memo_run_limit && (
-            <span className="muted">{tr("admin.ws_size_unset")}</span>
-          )}
-          {/* Hidden while the editor is open: pressing it again re-seeds every field from
-              the stored values, so it would throw away whatever was typed with no warning
-              and no undo. Cancel is the way out, and it says so. */}
-          {!limitOpen && (
-            <button
-              className="ws-size-edit"
-              onClick={() => {
-                setLimit(cur.max_sessions ?? 0);
-                setMemoRunLimit(cur.memo_run_limit ?? 0);
-                setMemMb(cur.mem_limit ? Math.round(cur.mem_limit / 1048576) : 0);
-                setCpuUnits(cur.cpu_limit ?? 0);
-                setDiskGb(cur.disk_gb ?? 0);
-                setSlotClass(cur.slot_class ?? "");
-                setResize(null); // the last save's outcome is about the values being replaced
-                setLimitOpen(true);
-              }}
-            >
-              <Icon name="settings" /> {tr("admin.ws_size_change")}
-            </button>
-          )}
-        </div>
+        {!onSlots && (
+          <div className="ws-size-now">
+            <MemberSizeChips m={cur} sizing={sizing} />
+            {!cur.mem_limit && !cur.disk_gb && !cur.max_sessions && !cur.memo_run_limit && (
+              <span className="muted">{tr("admin.ws_size_unset")}</span>
+            )}
+            {/* Hidden while the editor is open: pressing it again re-seeds every field from
+                the stored values, so it would throw away whatever was typed with no warning
+                and no undo. Cancel is the way out, and it says so. */}
+            {!limitOpen && (
+              <button
+                className="ws-size-edit"
+                onClick={() => {
+                  setLimit(cur.max_sessions ?? 0);
+                  setMemoRunLimit(cur.memo_run_limit ?? 0);
+                  setMemMb(cur.mem_limit ? Math.round(cur.mem_limit / 1048576) : 0);
+                  setCpuUnits(cur.cpu_limit ?? 0);
+                  setDiskGb(cur.disk_gb ?? 0);
+                  setResize(null); // the last save's outcome is about the values being replaced
+                  setLimitOpen(true);
+                }}
+              >
+                <Icon name="settings" /> {tr("admin.ws_size_change")}
+              </button>
+            )}
+          </div>
+        )}
         {/* Next to the size it is about: a full home or a failed install explains why a member
             "with enough disk" cannot start a CLI. Text and icon, never colour alone. */}
         {homeFull && running && homeFigures && (
@@ -741,35 +715,13 @@ export function MemberView({
             {tr("admin.ws_boot_skipped", { list: bootSkippedTools.join(", ") })}
           </p>
         )}
-        {limitOpen && (
+        {onSlots && <MemberSlotLimits key={key} slug={slug} cur={cur} boost={member.next_start} sizing={sizing} save={saveLimits} />}
+        {!onSlots && limitOpen && (
           <div className="limit-edit">
-            {/* Which KIND of machine, above the numbers — it changes what the numbers
-                below mean (docs/log/70 §70.10). The operator's own label is what is shown;
-                the instance type appears only in the "you land on" line. */}
             <div className="le-head">{tr("admin.ws_size_group")}</div>
-            {classes.length > 0 && (
-              <div className="le-presets">
-                <span className="af-cap">{tr("admin.ws_machine")}</span>
-                <button
-                  className={slotClass === "" ? "chip chip--on" : "chip"}
-                  onClick={() => setSlotClass("")}
-                >
-                  {tr("admin.ws_machine_tenant_default")}
-                </button>
-                {classes.map((c) => (
-                  <button
-                    key={c.id}
-                    className={slotClass === c.id ? "chip chip--on" : "chip"}
-                    onClick={() => setSlotClass(c.id)}
-                  >
-                    {c.label}
-                  </button>
-                ))}
-              </div>
-            )}
             <div className="admin-fgrid">
               <label className="admin-fld">
-                <span className="af-cap">{onSlots ? tr("admin.ws_mem_req") : tr("admin.ws_memory")}</span>
+                <span className="af-cap">{tr("admin.ws_memory")}</span>
                 <span className="af-inputwrap">
                   <input {...NO_AUTOFILL} type="number" min="0" step="256" value={memMb} onChange={(e) => setMemMb(e.target.value)} autoFocus />
                   <span className="af-suffix">MB</span>
@@ -789,82 +741,39 @@ export function MemberView({
                   </span>
                 </label>
               )}
-              <label className="admin-fld">
-                <span className="af-cap">{sizing.disk_meaning === "home" ? tr("admin.ws_disk_home") : tr("admin.ws_disk")}</span>
-                <span className="af-inputwrap">
-                  <input {...NO_AUTOFILL} type="number" min="0" step="10" value={diskGb} onChange={(e) => setDiskGb(e.target.value)} />
-                  <span className="af-suffix">GB</span>
-                </span>
-                <span className="af-unit">{diskHint}</span>
-              </label>
+              <DiskField sizing={sizing} value={diskGb} onChange={setDiskGb} />
             </div>
             {/* Presets are a way to PRESENT valid combinations, not a stored size
-                (ADR 0044 decision 1). On a slot pool the valid set is the ladder itself, so
-                the chips become the rungs and touch only the memory axis — offering an
-                in-between value there would just round up silently. */}
+                (ADR 0044 decision 1). */}
             <div className="le-presets">
               <span className="af-cap">{tr("admin.ws_size_preset")}</span>
-              {onSlots
-                ? ladder!.map((s) => (
-                    <button
-                      key={s.instance_type}
-                      className={+memMb === s.mem_mib ? "chip chip--on" : "chip"}
-                      onClick={() => setMemMb(s.mem_mib)}
-                    >
-                      {fmtGbHint(s.mem_mib)}
-                    </button>
-                  ))
-                : WS_SIZE_PRESETS.map((p) => {
-                    const on = +memMb === p.mem && +cpuUnits === p.cpu && +diskGb === p.disk;
-                    return (
-                      <button
-                        key={p.id}
-                        className={on ? "chip chip--on" : "chip"}
-                        onClick={() => { setMemMb(p.mem); setCpuUnits(p.cpu); setDiskGb(p.disk); }}
-                      >
-                        {p.label}
-                      </button>
-                    );
-                  })}
-              <span className="af-unit">
-                {(onSlots
-                  ? ladder!.some((s) => +memMb === s.mem_mib)
-                  : WS_SIZE_PRESETS.some((p) => +memMb === p.mem && +cpuUnits === p.cpu && +diskGb === p.disk))
-                  ? ""
-                  : tr("admin.ws_size_custom")}
-              </span>
+              {WS_SIZE_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  className={presetOn(p) ? "chip chip--on" : "chip"}
+                  onClick={() => { setMemMb(p.mem); setCpuUnits(p.cpu); setDiskGb(p.disk); }}
+                >
+                  {p.label}
+                </button>
+              ))}
+              <span className="af-unit">{WS_SIZE_PRESETS.some(presetOn) ? "" : tr("admin.ws_size_custom")}</span>
             </div>
             {!sizing.cpu_effective && <p className="admin-hint">{tr("admin.ws_cpu_na")}</p>}
-            {onSlots && <p className="admin-hint">{tr("admin.ws_slot_note")}</p>}
-            {/* The one destructive-ish consequence in this editor. `~` is a volume
-                that follows the member, and its ~/.local CLIs, nvm node, Chromium and
-                node_modules are architecture-dependent — a class change across
-                architectures makes the next start reinstall them (docs/log/70 §70.5).
-                Shown only when the architecture actually changes: within one
-                architecture the home is portable and there is nothing to warn about. */}
-            {archChanged && <p className="admin-hint admin-hint--warn">{tr("admin.ws_machine_arch_warn")}</p>}
             <p className="admin-hint">
               {tr("admin.mem_clamp_1")}<b>{tr("admin.ws_mem_hint_bold")}</b>{tr("admin.mem_clamp_2")}
             </p>
-            {/* The session cap is not a size and shares nothing with the three axes above
+            {/* The session cap is not a size and shares nothing with the axes above
                 — different unit, different mechanism, different moment of effect. It rode
                 in the same form only because both are stored on one quota row, and the
                 form read as a pile. It is still saved by the one request below. */}
             <div className="le-head">{tr("admin.session_limit_group")}</div>
-            <div className="admin-fgrid">
-              <div className="admin-fld">
-                <FieldLabel htmlFor="md-max-sessions" plain className="af-cap" info={tr("admin.max_sessions_hint")}>{tr("admin.max_sessions_label")}</FieldLabel>
-                <input {...NO_AUTOFILL} id="md-max-sessions" type="number" min="0" value={limit} onChange={(e) => setLimit(e.target.value)} />
-                <span className="af-unit">{tr("admin.max_sessions_zero")}</span>
-              </div>
-              <div className="admin-fld">
-                <FieldLabel htmlFor="md-memo-run-limit" plain className="af-cap" info={tr("admin.memo_run_limit_member_range")}>{tr("admin.memo_run_limit")}</FieldLabel>
-                <input {...NO_AUTOFILL} id="md-memo-run-limit" type="number" min="0" max="10" value={memoRunLimit} onChange={(e) => setMemoRunLimit(e.target.value)} />
-                <span className="af-unit">
-                  {cur.memo_run_limit_default !== undefined ? tr("admin.memo_run_limit_zero_n", { n: cur.memo_run_limit_default }) : tr("admin.memo_run_limit_zero")}
-                </span>
-              </div>
-            </div>
+            <SessionLimitFields
+              limit={limit}
+              onLimit={setLimit}
+              memoRunLimit={memoRunLimit}
+              onMemoRunLimit={setMemoRunLimit}
+              memoRunDefault={cur.memo_run_limit_default}
+            />
             <div className="le-actions">
               <button className="primary" onClick={saveLimit}>{tr("common.save")}</button>
               <button className="ghost" onClick={() => setLimitOpen(false)}>{tr("common.cancel")}</button>

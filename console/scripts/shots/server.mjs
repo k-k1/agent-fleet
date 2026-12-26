@@ -396,6 +396,7 @@ const exact = {
       { instance_type: "m7i.large", mem_mib: 8192, vcpu: 2 },
       { instance_type: "m7i.xlarge", mem_mib: 16384, vcpu: 4 },
     ],
+    ...(process.env.SHOT_MACHINE_CLASSES ? fx.machineClasses(LOCALE) : {}),
   }),
   "/api/agents/rtk/gain": () => fx.rtkGain(),
   "/api/stats": () => fx.stats(),
@@ -699,6 +700,18 @@ const re = [
   // The tenant administrator's guide pages (SHOT_ADMIN_GUIDE, with SHOTS_ADMIN): a roster with a
   // card that needs attention and the tenant-settings screens with fictional values. Listed
   // first so these win over the plain member routes below.
+  // The machine classes a tenant may use, with the profile's slot_classes above.
+  ...(process.env.SHOT_MACHINE_CLASSES
+    ? [
+        [
+          /^\/api\/admin\/tenants\/[^/]+\/slot-class$/,
+          () => {
+            const c = fx.machineClasses(LOCALE);
+            return { tenant: "demo", slot_class: "", classes: c.slot_classes, default_slot_class: c.default_slot_class, editable: true };
+          },
+        ],
+      ]
+    : []),
   ...(process.env.SHOT_ADMIN_GUIDE
     ? [
         [/^\/api\/admin\/tenants\/[^/]+\/members$/, () => fx.adminGuideMembers()],

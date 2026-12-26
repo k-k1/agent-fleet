@@ -30,7 +30,7 @@ const CLASSES = [
     arch: "x86_64",
     slots: [
       { instance_type: "m7i.large", mem_mib: 8192, vcpu: 2 },
-      { instance_type: "m7i.2xlarge", mem_mib: 32768, vcpu: 8 },
+      { instance_type: "m7i.2xlarge", mem_mib: 32768, usable_mem_mib: 30720, vcpu: 8 },
     ],
   },
   {
@@ -56,9 +56,13 @@ async function mount() {
   });
 }
 
-const chips = () =>
-  Array.from(document.querySelectorAll<HTMLButtonElement>(".machine-picker .le-presets .chip"));
-const chipWith = (t: string) => chips().find((b) => (b.textContent || "").trim() === t);
+const rows = () =>
+  Array.from(document.querySelectorAll(".mrow")).map((r) => ({
+    main: r.querySelector(".mrow-main")!.textContent,
+    sub: r.querySelector(".mrow-sub")?.textContent ?? "",
+    input: r.querySelector<HTMLInputElement>("input")!,
+  }));
+const save = () => document.querySelector<HTMLButtonElement>(".machine-picker .primary")!;
 
 beforeEach(() => {
   apiJSON.mockResolvedValue({});
@@ -88,17 +92,13 @@ describe("tenant default machine class", () => {
       editable: true,
     });
     await mount();
-    expect(chips().map((b) => (b.textContent || "").trim())).toEqual([
-      "デプロイメントのデフォルト",
-      "標準（Intel）",
-      "省コスト（Arm）",
-    ]);
-    expect(chipWith("省コスト（Arm）")!.className).toContain("chip--on");
-    expect(chipWith("デプロイメントのデフォルト")!.className).not.toContain("chip--on");
-    // One line per class saying what it actually buys you.
-    const specs = Array.from(document.querySelectorAll(".machine-specs li")).map((e) => e.textContent || "");
-    expect(specs[0]).toContain("m7i.large–m7i.2xlarge");
-    expect(specs[1]).toContain("arm64");
+    expect(rows().map((r) => r.main)).toEqual(["デプロイメントのデフォルト", "標準（Intel）", "省コスト（Arm）"]);
+    expect(rows().map((r) => r.input.checked)).toEqual([false, false, true]);
+    // One line per row saying what it actually buys you, the default included.
+    expect(rows()[0].sub).toContain("標準（Intel）");
+    expect(rows()[1].sub).toBe("m7i.large–m7i.2xlarge · 8 GiB–30 GiB · x86_64");
+    expect(rows()[2].sub).toBe("m7g.large · 8 GiB · arm64");
+    expect(save().disabled).toBe(true);
   });
 
   it("saves the deployment default as the empty string, clearing the tenant default", async () => {
@@ -111,7 +111,24 @@ describe("tenant default machine class", () => {
     });
     apiJSON.mockResolvedValue({ tenant: "acme", slot_class: "" });
     await mount();
-    await act(async () => chipWith("デプロイメントのデフォルト")!.click());
+    await act(async () => rows()[0].input.click());
+    // Moving through the radios saves nothing by itself.
+    expect(apiJSON).not.toHaveBeenCalled();
+    await act(async () => save().click());
     expect(apiJSON).toHaveBeenCalledWith("api/admin/tenants/acme/slot-class", "PUT", { slot_class: "" });
+    expect(document.querySelector(".saved-note")).not.toBeNull();
+  });
+
+  it.each([
+    ["an empty reply", () => Promise.resolve({})],
+    ["no answer at all", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("does not claim a save on %s", async (_name, reply) => {
+    api.mockResolvedValue({ slot_class: "arm", classes: CLASSES, default_slot_class: "standard", editable: true });
+    apiJSON.mockImplementation(reply);
+    await mount();
+    await act(async () => rows()[1].input.click());
+    await act(async () => save().click());
+    expect(document.querySelector(".saved-note")).toBeNull();
+    expect(save().disabled).toBe(false);
   });
 });

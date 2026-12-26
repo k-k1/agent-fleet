@@ -93,7 +93,7 @@ export const putTenantNetwork = (slug: string, allowedCidrs: string): Promise<Re
 
 export const getTenantMachine = (slug: string): Promise<Reply<MachineView> | null> =>
   rawApi(`api/admin/tenants/${T(slug)}/slot-class`);
-export const putTenantMachine = (slug: string, slotClass: string): Promise<Reply<Ack> | null> =>
+export const putTenantMachine = (slug: string, slotClass: string): Promise<Reply<{ slot_class?: string }> | null> =>
   rawApiJSON(`api/admin/tenants/${T(slug)}/slot-class`, "PUT", { slot_class: slotClass });
 
 export const getTenantBoost = (slug: string): Promise<Reply<BoostPolicy> | null> =>
@@ -206,6 +206,8 @@ export type UserLimitsReply = {
   slot_class_effective?: string;
   memo_run_limit?: number;
   memo_run_limit_effective?: number;
+  /** The memory in bytes the next start gets, after the tenant cap and the deployment ceiling. */
+  mem_effective?: number;
   home_resize?: HomeResize | null;
 };
 export const putUserLimits = (body: object): Promise<Reply<UserLimitsReply> | null> =>

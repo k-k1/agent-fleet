@@ -201,10 +201,9 @@ export interface HomeResize {
   detail?: string;
 }
 
-/** One declared machine class: the operator's own label, a CPU architecture and its
- *  own ladder. The LABEL is what the admin sees — they are choosing "low cost (Arm)",
- *  not an EC2 instance family; the instance type appears only in the "you land on"
- *  line underneath. */
+/** One declared machine class: the operator's own label, a CPU architecture and its own ladder.
+ *  The label leads wherever a class is named, because it carries what the operator wants an admin
+ *  to weigh ("low cost (Arm)"); the instance type is the secondary text. */
 export interface WsSlotClass {
   id: string;
   label: string;

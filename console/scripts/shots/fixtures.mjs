@@ -3185,6 +3185,21 @@ export const adminResTenants = () => ({
   super_admin: false,
 });
 
+// A slot pool with three machine classes (SHOT_MACHINE_CLASSES), each workspace capped 2 GiB below
+// its instance as the Control Plane does by default.
+export const machineClasses = (locale) => {
+  const ja = locale === "ja";
+  const slot = (instance_type, gib, vcpu) => ({ instance_type, mem_mib: gib * 1024, vcpu, usable_mem_mib: (gib - 2) * 1024 });
+  return {
+    default_slot_class: "arm",
+    slot_classes: [
+      { id: "arm", label: ja ? "標準（Arm）" : "Standard (Arm)", arch: "arm64", slots: [slot("m8g.large", 8, 2), slot("m8g.xlarge", 16, 4), slot("m8g.2xlarge", 32, 8)] },
+      { id: "light", label: ja ? "軽量（Arm）" : "Light (Arm)", arch: "arm64", slots: [slot("t4g.medium", 4, 2), slot("t4g.large", 8, 2)] },
+      { id: "intel", label: ja ? "標準（Intel）" : "Standard (Intel)", arch: "x86_64", slots: [slot("m7i.large", 8, 2), slot("m7i.xlarge", 16, 4)] },
+    ],
+  };
+};
+
 export const adminResMembers = () => {
   const base = adminMembers().members;
   return {
@@ -3194,6 +3209,7 @@ export const adminResMembers = () => {
             ...m,
             max_sessions: 4,
             mem_limit: 16384 * 1048576,
+            ...(process.env.SHOT_MACHINE_CLASSES ? { slot_class: "arm", slot_class_effective: "arm", slot_class_default: "arm" } : {}),
             disk_gb: 80,
             idle: {
               enabled: true,

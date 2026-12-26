@@ -225,6 +225,8 @@
 :is(.tenant-modal, .admin-modal) .af-suffix,
 :is(.tenant-modal, .admin-modal) .af-unit,
 :is(.tenant-modal, .admin-modal) .af-val.unset,
+:is(.tenant-modal, .admin-modal) .mrow-sub,
+:is(.tenant-modal, .admin-modal) .mnext dt,
 :is(.tenant-modal, .admin-modal) .admin-hint,
 :is(.tenant-modal, .admin-modal) .admin-hint code {
   color: var(--dialog-muted);
@@ -800,12 +802,9 @@
 
 /* Named sizes fill the three numeric fields above in one click. They are a shortcut,
    not a separate mode, so they sit next to the fields rather than replacing them. */
-/* The tenant's machine picker and Boost panel are the SAME chip row outside .limit-edit, so every
-   rule below names all three (.limit-edit, .machine-picker, .boost-policy). Dropping the `.limit-edit` scope instead would make
-   `.le-presets` a global class, and this stylesheet already learned what two
-   definitions of one global name do to each other (docs/log/70 §70.10 / .view-head). */
+/* The tenant's Boost panel is the same chip row outside .limit-edit, so every rule below names
+   both. Dropping the scope would make `.le-presets` a global class (docs/log/70 §70.10). */
 .limit-edit .le-presets,
-.machine-picker .le-presets,
 .boost-policy .le-presets {
   display: flex;
   align-items: center;
@@ -814,7 +813,6 @@
 }
 
 .limit-edit .le-presets .chip,
-.machine-picker .le-presets .chip,
 .boost-policy .le-presets .chip {
   min-width: 44px;
   padding: 4px 10px;
@@ -828,13 +826,11 @@
 }
 
 .limit-edit .le-presets .chip:hover,
-.machine-picker .le-presets .chip:hover,
 .boost-policy .le-presets .chip:hover {
   border-color: var(--accent);
 }
 
 .limit-edit .le-presets .chip.chip--on,
-.machine-picker .le-presets .chip.chip--on,
 .boost-policy .le-presets .chip.chip--on {
   border-color: var(--accent);
   background: var(--accent);
@@ -857,16 +853,149 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The one-line spec under each machine chip: what the class actually buys. Monospace
-   for the instance types so the ranges line up down the list. */
-.machine-picker .machine-specs {
-  margin: 8px 0 4px;
-  padding-left: 18px;
-  list-style: disc;
+/* One radio row per machine (MachineRows.tsx). The whole row is the label, so it is the tap target. */
+.mrow-set {
+  position: relative;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
-.machine-picker .machine-specs li {
-  margin: 2px 0;
+.mrow-set legend {
+  padding: 0 0 8px;
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+
+.mrow-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 14px;
+}
+
+.mrow-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mrow-group--wide {
+  grid-column: 1 / -1;
+}
+
+.mrow-class {
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+
+.mrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.mrow:hover {
+  border-color: var(--accent);
+}
+
+.mrow--on {
+  border-color: var(--accent);
+  background: var(--active-bg);
+}
+
+.mrow:focus-within:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* The row draws the focus ring. */
+.mrow input:focus {
+  outline: none;
+}
+
+.mrow-set:disabled .mrow {
+  border-color: var(--border);
+  cursor: default;
+}
+
+.mrow input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.mrow-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mrow-main {
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+
+.mrow-sub {
+  font-size: var(--fs-12);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The card's own heading already asks this; the legend is for the radio group's name only. */
+.machine-picker .mrow-set legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.machine-picker .le-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.mnext-live {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* What the choice changes: the stored machine, a live boost, and what follows. */
+.mnext {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-13);
+}
+
+.mnext dt {
+  color: var(--muted);
+}
+
+.mnext dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.mnext .mnext-pick {
+  font-weight: 600;
 }
 
 @media (max-width: 760px) {

@@ -24,7 +24,7 @@ When a member reports that their home is full, some deployments let you grow it 
 2. On the "**Size and limits**" card, press "**Change**".
 3. Enter the values under "**Workspace size**" and press "**Save**".
 
-![Size and limits with Change opened: under Workspace size, the Workspace memory (required) and Workspace home (persistent) fields and the 8 GiB and 16 GiB size buttons, then the Session limit field and the Save button](../../assets/admin-res-size-en-light.webp)
+On a deployment where a workspace gets a whole instance, the card has three rows instead, "**Machine**", "**Workspace home (persistent)**" and "**Session limit**", each with its own "**Change**" and "**Save**". There you pick the instance itself ([Choose the machine](#choose-the-machine)).
 
 | Field | Unit | When 0 |
 |---|---|---|
@@ -33,7 +33,6 @@ When a member reports that their home is full, some deployments let you grow it 
 | Disk | GB | Deployment default |
 
 - The three are set independently. The "**Size**" buttons (S / M / L / XL / 2XL) are a shortcut that fills all three at once.
-- On a deployment where a workspace gets a whole instance, there is no CPU field and the memory field reads "**Workspace memory (required)**". The size buttons become the memory steps, and the amount you enter picks the instance.
 - On AWS Fargate only certain memory and CPU pairs exist. A pair that does not fit is raised, at start, to the smallest valid size that holds it. That is why raising CPU can raise memory too.
 - A value above the deployment's or the tenant's ceiling stops at the ceiling. CPU or disk above the deployment's ceiling is refused when you save.
 - "**Session limit**" on the same form is in [Set session limits](session-limits.md#set-a-members-limit).
@@ -75,8 +74,8 @@ before this was added) are in [af-scratch](../../ref/cli/af-scratch.md#artifact-
 
 When someone asks for more home space, a deployment whose disk field reads "**Workspace home (persistent)**" lets you grow it on the spot. There is no need to ask the deployment administrator.
 
-1. Open "**Size and limits → Change**" in the member detail.
-2. Enter a bigger number (GB) than now in "**Workspace home (persistent)**" and save.
+1. Under "**Size and limits**" in the member detail, press "**Change**" on the "**Workspace home (persistent)**" row.
+2. Enter a bigger number (GB) than now and save.
 3. When the card shows something like **Growing the home from 50 to 80 GiB. The workspace keeps running.**, it has been accepted.
 
 The bigger size reaches the member's screen within a few tens of seconds. Nothing in the home is lost.
@@ -94,8 +93,17 @@ The bigger size reaches the member's screen within a few tens of seconds. Nothin
 
 ## Choose the machine
 
-On some deployments, "**Machine**" appears at the top of "**Workspace size**". It picks the kind of instance, not a size.
-Each kind has its own price and speed, and the names and what they mean are set by the deployment administrator. When unsure, keep the default.
+On a deployment where a workspace gets a whole instance, press "**Change**" on the "**Machine**" row of "**Size and limits**", pick one row and press "**Save**".
+
+![Size and limits with Change opened on the Machine row: one row per instance grouped by kind, then Current setting and From the next start, the Save button, and the home and session limit rows below](../../assets/admin-res-size-en-light.webp)
+
+- Each row is one instance: the memory the workspace can use, the vCPU count, and the instance type under it. The instance itself has a little more memory, which its own services use.
+- "**Tenant default**" follows the tenant's default kind, on its smallest instance. The row says which one that is now.
+- Above "**Save**", "**Current setting**" and "**From the next start**" show what changes. For a boosted member the boost has its own line, and a warning appears when the new choice ends it.
+- "**Keep the saved setting**" appears only when what is stored matches no row, for example a memory amount entered in an earlier version. It stays as it is until you pick another row.
+- When the saved kind is no longer available to the tenant, the form says so and names the instance used instead.
+
+Where the deployment offers several kinds, the rows are grouped by kind. Each kind has its own price and speed, and the names and what they mean are set by the deployment administrator. When unsure, keep the default.
 
 | Where you choose | What it affects |
 |---|---|
@@ -104,7 +112,6 @@ Each kind has its own price and speed, and the names and what they mean are set 
 
 - A member's own choice wins over the tenant default. Changing the tenant default does not affect members with their own machine.
 - The roster card shows the instance type the member lands on at their next start. Hover for the machine's name.
-- The memory number means the same whatever the machine. The machine picks the set of steps, and memory picks the step within it.
 
 **A machine that is cheaper per hour is not necessarily cheaper.** You pay for the time the instance runs, so a slower machine takes longer for the same work.
 
