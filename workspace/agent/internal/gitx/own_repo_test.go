@@ -29,8 +29,8 @@ func ownRepoFixture(t *testing.T, dirs ...string) {
 	}
 }
 
-// A discovery ceiling that is not absolute is ignored by git, so a relative dir has to be
-// resolved before the walk into the enclosing repository can be stopped.
+// A discovery ceiling that is not absolute is ignored by git, so a relative dir must not
+// turn into one.
 func TestOwnRepoBranchFromARelativeDir(t *testing.T) {
 	outer := t.TempDir()
 	ownRepoFixture(t, outer)
@@ -46,10 +46,12 @@ func TestOwnRepoBranchFromARelativeDir(t *testing.T) {
 	}
 }
 
-// ".." after a link means the parent of the link's target, as it does for git -C.
+// ".." after a link means the parent of the link's target, as it does for git -C, both for
+// the repository acted on and for the ceiling.
 func TestOwnRepoResolvesLinksBeforeDotDot(t *testing.T) {
 	base, away := t.TempDir(), t.TempDir()
-	ownRepoFixture(t, filepath.Join(base, "app"), filepath.Join(away, "app"))
+	app := filepath.Join(away, "app")
+	ownRepoFixture(t, away, app, filepath.Join(base, "app"))
 	if err := os.Mkdir(filepath.Join(away, "nested"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -60,42 +62,27 @@ func TestOwnRepoResolvesLinksBeforeDotDot(t *testing.T) {
 	if !GitCreateBranch("link/../app", "made", "main") {
 		t.Fatal("not created")
 	}
-	if !GitBranchExists(filepath.Join(away, "app"), "made") || GitBranchExists(filepath.Join(base, "app"), "made") {
+	if !GitBranchExists(app, "made") || GitBranchExists(filepath.Join(base, "app"), "made") {
 		t.Fatal("made is not in the repository git -C names")
+	}
+	if err := os.RemoveAll(filepath.Join(app, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if GitOwnBranchExists("link/../app", "main") {
+		t.Fatal("main of the repository around the target was taken for app's")
 	}
 }
 
-// A parent holding the list separator is named to git through a temporary link. The link
-// has to be writable as a ceiling itself, or nothing is run.
-func TestOwnRepoCeilingThroughATemporaryLink(t *testing.T) {
-	base := t.TempDir()
-	app := filepath.Join(base, "a"+string(filepath.ListSeparator)+"b", "app")
+// A parent that may be entered but not listed still serves as the ceiling.
+func TestOwnRepoUnderAnUnreadableParent(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "parent")
+	app := filepath.Join(parent, "app")
 	ownRepoFixture(t, app)
-	tmp := filepath.Join(base, "tmp")
-	unlistable := filepath.Join(base, "c"+string(filepath.ListSeparator)+"d")
-	for _, dir := range []string{tmp, unlistable, filepath.Join(base, "relative")} {
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Chmod(parent, 0o111); err != nil {
+		t.Fatal(err)
 	}
-	t.Chdir(base)
-
-	t.Setenv("TMPDIR", tmp)
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
 	if !GitCreateBranch(app, "made", "main") || !GitOwnBranchExists(app, "made") {
 		t.Fatal("not created")
-	}
-	left, err := os.ReadDir(tmp)
-	if err != nil || len(left) != 0 {
-		t.Fatalf("left in TMPDIR: %v %v", left, err)
-	}
-	if !GitBranchExists(app, "made") {
-		t.Fatal("removing the link removed what it named")
-	}
-
-	for _, dir := range []string{unlistable, "relative"} {
-		t.Setenv("TMPDIR", dir)
-		if GitOwnBranchExists(app, "made") || GitCreateBranch(app, "other", "main") {
-			t.Fatalf("ran with a ceiling git cannot read, TMPDIR=%s", dir)
-		}
 	}
 }

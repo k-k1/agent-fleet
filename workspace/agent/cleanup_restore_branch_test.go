@@ -186,7 +186,7 @@ func TestCleanupRestoreBranchRepository(t *testing.T) {
 	other := filepath.Join(home, "other")
 	newRepo(other)
 	// Working copies that are links, into a repository and into one whose folder name
-	// cannot be written in GIT_CEILING_DIRECTORIES.
+	// holds the list separator of GIT_CEILING_DIRECTORIES.
 	elsewhere := filepath.Join(home, "elsewhere")
 	elsewhereHead := newRepo(elsewhere)
 	unlistable := filepath.Join(home, "a"+string(filepath.ListSeparator)+"b")

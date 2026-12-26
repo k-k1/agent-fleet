@@ -25,6 +25,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/forgehost"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -1523,40 +1525,23 @@ func GitBranchSHA(dir, branch string) string {
 // because a separate check beforehand leaves a gap. A discovery ceiling, not --git-dir: an
 // explicit git dir also skips git's safe.directory ownership check.
 func runOwnRepo(dir string, args ...string) bool {
-	// Links first, as git -C resolves them: Abs would cancel a ".." against the link's name.
-	// git looks for the ceiling above this physical path and ignores a relative one.
-	real, err := filepath.EvalSymlinks(dir)
-	if err == nil {
-		real, err = filepath.Abs(real)
-	}
+	// The directory above the one git -C enters. Not filepath.Join, which cancels ".."
+	// against a link's name. O_PATH: it may be searchable without being readable.
+	parent, err := os.OpenFile(dir+"/..", unix.O_PATH|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return false
 	}
-	ceiling := filepath.Dir(real)
-	// The ceiling variable is a list with no escape for its separator, but git resolves a
-	// link named in it, so such a parent is named through a temporary one.
-	if strings.ContainsRune(ceiling, filepath.ListSeparator) {
-		tmp, err := os.MkdirTemp("", "af-ceiling-*")
-		if err != nil {
-			return false
-		}
-		defer os.RemoveAll(tmp) // removes the link, never what it names
-		link := filepath.Join(tmp, "parent")
-		// A link git cannot read as a ceiling would leave the walk open.
-		if !filepath.IsAbs(link) || strings.ContainsRune(link, filepath.ListSeparator) {
-			return false
-		}
-		if os.Symlink(ceiling, link) != nil {
-			return false
-		}
-		ceiling = link
-	}
-	cmd := Cmd(real, args...)
+	defer parent.Close()
+	cmd := Cmd(dir, args...)
 	// Either of these would name a repository in place of the one found from dir.
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
 		return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_COMMON_DIR=")
 	})
-	cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+ceiling)
+	// The ceiling is named as the descriptor git inherits (ExtraFiles starts at 3). git
+	// resolves it, after splitting the list, to the physical path: absolute, free to hold
+	// the separator, and not a file that could be removed before git reads it.
+	cmd.ExtraFiles = []*os.File{parent}
+	cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES=/proc/self/fd/3")
 	return cmd.Run() == nil
 }
 
