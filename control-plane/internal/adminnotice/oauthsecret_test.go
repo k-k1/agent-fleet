@@ -98,6 +98,19 @@ func TestSweepOAuthSecrets(t *testing.T) {
 	}
 }
 
+// The secret of a sign-in method has a notice of its own kind, which names the method and its row.
+func TestSweepTellsOfASignInMethod(t *testing.T) {
+	f := &fakeSecrets{told: map[string]store.Notification{}, list: []store.OAuthSecret{
+		{TenantID: "a", TenantSlug: "sales", Provider: store.SignInSecret("row-1"), Name: "entra", ExpiresOn: "2027-06-05"},
+	}}
+	sweepOAuthSecrets(context.Background(), f, time.Date(2027, 6, 1, 8, 0, 0, 0, time.UTC))
+	n := f.told["a 2"]
+	if n.Kind != "signin-secret-expiry" || n.TargetType != "signin-method" || n.TargetID != "row-1" || n.DisplayName != "entra" ||
+		n.Payload != `{"tenantSlug":"sales","state":"soon","expiresOn":"2027-06-05"}` {
+		t.Errorf("notice = %+v", n)
+	}
+}
+
 // refusalStore fails the writes of a refusal until a time, as a database that is away does.
 type refusalStore struct {
 	fakeSecrets

@@ -353,7 +353,7 @@ func TestTenantGitHubButtonSaysWhichCompanyItIs(t *testing.T) {
 		AllowedOrgs: "acme-sub", AllowedDomains: "@sub.co.jp",
 		Status: "active", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
 	}
-	if err := st.CreateTenantIdP(ctx, row); err != nil {
+	if _, err := st.CreateTenantIdP(ctx, row); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 

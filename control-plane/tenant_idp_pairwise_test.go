@@ -125,7 +125,7 @@ func TestTenantIdPPairwiseSecondRegistrationNeedsLinkClaim(t *testing.T) {
 	// same reason), and a network blip must not stop somebody saving a form.
 	dead := "https://127.0.0.1:1/unreachable"
 	seedTenantIdP(t, st, tn.ID, "ghost", "ghost.example", "active")
-	if err := st.CreateTenantIdP(ctx, store.TenantIdP{
+	if _, err := st.CreateTenantIdP(ctx, store.TenantIdP{
 		ID: store.NewID(), TenantID: tn.ID, Name: "dead1", Issuer: dead, ClientID: "c",
 		SecretEnc: "s", Trust: auth.TrustIssuer, AllowedDomains: "sub.co.jp",
 		Status: "active", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),

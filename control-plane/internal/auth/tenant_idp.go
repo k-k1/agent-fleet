@@ -341,6 +341,7 @@ func BuildTenantProvider(row store.TenantIdP, tn store.TenantRef, secret string)
 		// is never redirected, and discovery may not point the endpoints off the issuer's site.
 		HTTPClient:       NewTenantHTTPClient(oidcClientTimeout),
 		PinEndpointHosts: true,
+		Row:              TenantSecretRef{TenantID: row.TenantID, RowID: row.ID, SecretRev: row.SecretRev},
 	}, nil
 }
 

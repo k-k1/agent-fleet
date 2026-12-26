@@ -23,6 +23,16 @@ describe("clicking a client secret notice", () => {
     expect(useSettingsUI.getState().tenantAppTarget).toBeNull();
   });
 
+  it("about a sign-in method opens the tenant's sign-in methods on its row", async () => {
+    const n = { ...notice({ tenantSlug: "sales", state: "soon" }), kind: "signin-secret-expiry", target: { type: "signin-method", id: "idp1" } };
+    expect((await openNotificationTarget(n, false)).opened).toBe(true);
+    const st = useSettingsUI.getState();
+    expect(st.tenantSection).toBe("signin");
+    expect(st.tenantSlugTarget).toEqual({ slug: "sales" });
+    expect(st.tenantAppTarget).toEqual({ slug: "sales", provider: "idp1" });
+    st.closeTenantSettings();
+  });
+
   it("without a tenant has nowhere to go", async () => {
     const r = await openNotificationTarget(notice({}), false);
     expect(r.opened).toBe(false);

@@ -267,6 +267,11 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
     useSettingsUI.getState().openTenantSettings("git-oauth", { slug: n.payload.tenantSlug, app: n.target.id });
     return { opened: true };
   }
+  // The same about the client secret of one of the tenant's sign-in methods (#7002).
+  if (n.kind === "signin-secret-expiry" && typeof n.payload.tenantSlug === "string" && n.payload.tenantSlug) {
+    useSettingsUI.getState().openTenantSettings("signin", { slug: n.payload.tenantSlug, app: n.target.id });
+    return { opened: true };
+  }
   // A notification of the retired memory review (ADR 0130 decision 2) leads to the change list.
   if (n.kind === "memory-review") {
     openMemoryView("changes");

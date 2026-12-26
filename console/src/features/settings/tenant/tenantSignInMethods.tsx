@@ -1,5 +1,5 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import {
@@ -15,6 +15,9 @@ import { ConfirmDialog } from "../../../ui/ConfirmDialog.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useT, useLocale } from "../../../lib/i18n/index.ts";
+import { guideLinkProps } from "../../../lib/guideDocs.ts";
+import { flashSettingsTarget } from "../parts/useSettingsTarget.ts";
+import { useSettingsUI } from "../store.ts";
 import { Field } from "../parts/mcpForm.tsx";
 import type { TenantLoginFields, TenantIdP } from "./tenantLoginTypes.ts";
 import type { DeployProvider } from "./tenantLoginRules.tsx";
@@ -42,7 +45,52 @@ function idpStatusKey(row: TenantIdP): IdPStatusKey {
   return "admin.idp_state_pending";
 }
 
-const emptyIdP = (): TenantIdP => ({
+// The form's copy of a row. A day belongs to one secret, so the stored secret's and the new one's are
+// entered apart (as on the integration app's card, GitOAuthCard). storedExpires is absent while the
+// day is not touched, and then it is not sent: another administrator may have changed it since.
+type IdPDraft = TenantIdP & { storedExpires?: { day: string; rev?: string }; newExpires?: string };
+
+const hasNewSecret = (form: IdPDraft) => !!(form.client_secret || "").trim();
+
+/** The day the form shows: that of the secret that would be saved. */
+const shownExpires = (form: IdPDraft) =>
+  hasNewSecret(form) ? form.newExpires || "" : (form.storedExpires?.day ?? (form.secret_expires_on || ""));
+
+/** The day a save sets, null for none. */
+function savedExpires(form: IdPDraft): string | null {
+  if (form.kind === "github") return null;
+  return hasNewSecret(form) ? form.newExpires || "" : (form.storedExpires?.day ?? null);
+}
+
+// Entra's secrets always expire, so a day that is not known is worth a word there. Other IdPs' mostly
+// do not. Its clouds: public (two issuer forms), US Government, China, and External ID.
+const ENTRA_ISSUER =
+  /^https:\/\/(login\.microsoftonline\.(com|us)|sts\.windows\.net|login\.partner\.microsoftonline\.cn|[^/]+\.ciamlogin\.com)(\/|$)/i;
+
+const RENEW_ANCHOR = { en: "renew-the-client-secret", ja: "クライアントシークレットを更新する" }; // i18n-exempt (a heading id)
+
+// SecretNote says on a row that its client secret expires soon, has expired or was refused, with the
+// steps. With `unknown`, also that the day is missing for an IdP whose secrets expire.
+function SecretNote({ row, unknown }: { row: TenantIdP; unknown?: boolean }) {
+  const tr = useT();
+  if (row.secret_state) {
+    return (
+      <p className="admin-hint admin-hint--warn" style={{ flexBasis: "100%" }}>
+        {tr(`admin.idp_secret_${row.secret_state}`, { date: row.secret_expires_on || "" })}{" "}
+        <a {...guideLinkProps("admin/access/signin-methods", RENEW_ANCHOR)}>{tr("tenant.git_oauth_secret_steps")}</a>
+      </p>
+    );
+  }
+  // secret_rev is absent from a control plane that does not know the day at all.
+  if (!unknown || !row.secret_rev || row.secret_expires_on || !ENTRA_ISSUER.test(row.issuer)) return null;
+  return (
+    <p className="admin-hint" style={{ flexBasis: "100%" }}>
+      {tr("tenant.git_oauth_secret_expires_unknown")}
+    </p>
+  );
+}
+
+const emptyIdP = (): IdPDraft => ({
   id: "",
   name: "",
   kind: "oidc",
@@ -95,23 +143,55 @@ export function TenantSignInMethods({
   const locale = useLocale();
   const toast = useToast();
   const [rows, setRows] = useState<TenantIdP[] | null>(null);
-  const [form, setForm] = useState<TenantIdP | null>(null);
+  const [form, setForm] = useState<IdPDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDel, setConfirmDel] = useState<TenantIdP | null>(null);
   const deployment = useDeploymentProviders();
 
   const load = useCallback(async () => {
-    const res = await getTenantIdps(slug);
-    setRows((isOk(res) && res.providers) || []);
+    const res = await getTenantIdps(slug).catch(() => null);
+    const read = isOk(res) ? res.providers || [] : null;
+    // A failed read does not take away the rows already shown.
+    setRows((cur) => read ?? cur ?? []);
+    return read;
   }, [slug]);
   useEffect(() => {
     load();
   }, [load]);
 
+  // A notice about a client secret opens this view on the method's row. The view may be open already
+  // with rows read before the secret expired, so they are read again first, until that works.
+  const rootRef = useRef<HTMLElement>(null);
+  const target = useSettingsUI((s) => s.tenantAppTarget);
+  const clearTarget = useSettingsUI((s) => s.clearTenantAppTarget);
+  const [readFor, setReadFor] = useState<typeof target>(null);
+  useEffect(() => {
+    if (target?.slug !== slug) return;
+    let over = false;
+    let timer: number | undefined;
+    const attempt = async (wait: number) => {
+      const read = await load();
+      if (over) return;
+      if (read) setReadFor(target);
+      else timer = window.setTimeout(() => attempt(Math.min(wait * 2, 60_000)), wait);
+    };
+    attempt(2_000);
+    return () => {
+      over = true;
+      window.clearTimeout(timer);
+    };
+  }, [target, slug, load]);
+  useEffect(() => {
+    if (!target || target !== readFor) return;
+    clearTarget();
+    flashSettingsTarget(rootRef.current, target.provider);
+  }, [target, readFor, clearTarget]);
+
   const save = async () => {
     if (!form) return;
     setBusy(true);
     try {
+      const day = savedExpires(form);
       const body = {
         name: form.name.trim(),
         label_ja: (form.label_ja || "").trim(),
@@ -127,11 +207,31 @@ export function TenantSignInMethods({
         allowed_domains: (form.allowed_domains || "").trim(),
         allowed_orgs: (form.allowed_orgs || "").trim(),
         link_claim: (form.link_claim || "").trim(),
+        ...(day === null ? {} : { secret_expires_on: day, ...(hasNewSecret(form) ? {} : { secret_rev: form.storedExpires?.rev }) }),
       };
       const res = await saveTenantIdp(slug, form.id, body);
       if (res && !isOk(res)) {
         toast(errText(res.error));
+        if (typeof res.error === "object" && res.error.code === "secret_changed") {
+          // The rest of the form stays; the day is shown again as it is for the secret stored now.
+          const now = (await load())?.find((r) => r.id === form.id);
+          setForm((cur) =>
+            cur && now && cur.id === now.id
+              ? { ...cur, storedExpires: undefined, secret_expires_on: now.secret_expires_on, secret_rev: now.secret_rev }
+              : cur,
+          );
+        }
         return;
+      }
+      // While the deployment is being updated, a save can reach a control plane that does not know the
+      // field: it stores the rest and answers without it. It has no secret_rev either, which tells of a
+      // cleared day.
+      if (
+        day !== null &&
+        (day !== "" || !hasNewSecret(form)) &&
+        (!isOk(res) || !res.secret_rev || (res.secret_expires_on || "") !== day)
+      ) {
+        toast(tr("tenant.git_oauth_secret_expires_not_saved"), { kind: "warn" });
       }
       setForm(null);
       load();
@@ -291,7 +391,7 @@ export function TenantSignInMethods({
   });
 
   return (
-    <section className="admin-panel">
+    <section className="admin-panel" ref={rootRef}>
       <h4>
         {tr("admin.idp_title")}
         <span className="af-note">{tr("admin.idp_note")}</span>
@@ -334,7 +434,11 @@ export function TenantSignInMethods({
           form && form.id === row.id ? (
             <IdPForm key={row.id} form={form} setForm={setForm} busy={busy} onSave={save} onCancel={() => setForm(null)} />
           ) : (
-            <div key={row.id} className={"adm-mcp-row" + (row.status === "active" && row.usable ? "" : " adm-mcp-row--off")}>
+            <div
+              key={row.id}
+              className={"adm-mcp-row" + (row.status === "active" && row.usable ? "" : " adm-mcp-row--off")}
+              data-settings-target={row.id}
+            >
               <OverlapWarning row={row} />
               {toggles(row.provider_id || "")}
               <span className="as-name mono" title={row.provider_id}>
@@ -372,6 +476,7 @@ export function TenantSignInMethods({
                   {tr("common.delete")}
                 </button>
               </span>
+              <SecretNote row={row} unknown />
             </div>
           ),
         )
@@ -436,14 +541,26 @@ function IdPForm({
   onSave,
   onCancel,
 }: {
-  form: TenantIdP;
-  setForm: (f: TenantIdP) => void;
+  form: IdPDraft;
+  setForm: (f: IdPDraft) => void;
   busy: boolean;
   onSave: () => void;
   onCancel: () => void;
 }) {
   const tr = useT();
-  const set = (patch: Partial<TenantIdP>) => setForm({ ...form, ...patch });
+  const locale = useLocale();
+  const toast = useToast();
+  const set = (patch: Partial<IdPDraft>) => setForm({ ...form, ...patch });
+  const expiresRef = useRef<HTMLInputElement>(null);
+  const expires = shownExpires(form);
+  const save = () => {
+    // A date with a part missing reads as empty, which would clear the stored one.
+    if (expiresRef.current?.validity.badInput) {
+      toast(tr("err.bad_secret_expires_on"), { kind: "warn" });
+      return;
+    }
+    onSave();
+  };
   // The kind decides what is asked for. GitHub has neither an issuer nor a tid (there is one
   // issuer, github.com) and needs an organisation instead; showing those fields anyway would
   // present something unfillable and then reject it with a 400 (docs/log/61 §61.15).
@@ -517,9 +634,37 @@ function IdPForm({
             type="password"
             value={form.client_secret || ""}
             placeholder={form.id && form.has_secret ? "***" : ""}
-            onChange={(e) => set({ client_secret: e.target.value })}
+            // The day entered with a secret that was taken back is not the next one's.
+            onChange={(e) => set({ client_secret: e.target.value, ...(e.target.value.trim() ? {} : { newExpires: "" }) })}
           />
         </Field>
+        {!isGitHub && (
+          <Field
+            label={tr("tenant.git_oauth_secret_expires")}
+            wide
+            hint={
+              hasNewSecret(form) && !expires && (form.secret_expires_on || ENTRA_ISSUER.test(form.issuer.trim()))
+                ? tr("tenant.git_oauth_secret_expires_new")
+                : tr("admin.idp_secret_expires_hint")
+            }
+          >
+            <input
+              ref={expiresRef}
+              type="date"
+              lang={locale}
+              aria-label={tr("tenant.git_oauth_secret_expires")}
+              value={expires}
+              onChange={(e) => {
+                const day = e.target.value;
+                set(
+                  hasNewSecret(form)
+                    ? { newExpires: day }
+                    : { storedExpires: { day, rev: form.storedExpires ? form.storedExpires.rev : form.secret_rev } },
+                );
+              }}
+            />
+          </Field>
+        )}
         <Field
           label={tr("admin.idp_domains")}
           req
@@ -558,7 +703,7 @@ function IdPForm({
       </div>
       <p className="admin-hint">{tr("admin.idp_repend_hint")}</p>
       <div className="admin-actions">
-        <button className="primary" disabled={busy || !valid} onClick={onSave}>
+        <button className="primary" disabled={busy || !valid} onClick={save}>
           {tr("common.save")}
         </button>
         <button className="ghost" disabled={busy} onClick={onCancel}>
@@ -678,6 +823,8 @@ export function SignInMethodRegister() {
               )}
             </span>
           )}
+          {/* The tenant's own administrators may be the ones who can no longer sign in to see it. */}
+          <SecretNote row={row} />
         </div>
       ))}
     </section>

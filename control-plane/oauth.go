@@ -609,6 +609,7 @@ func (c config) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("oauth: provider %s exchange: %v", p.ID(), err)
+		c.tellSecretExpired(r.Context(), p, err)
 		if errors.Is(err, auth.ErrNotAllowed) { // e.g. a tid outside ALLOWED_TIDS
 			loginRedirect(w, r, "forbidden", tenant)
 		} else {

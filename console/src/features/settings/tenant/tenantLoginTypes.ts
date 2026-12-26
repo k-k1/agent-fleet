@@ -44,6 +44,11 @@ export interface TenantIdP {
   // configured, never the value: the value is always read from the token. Only names the CP
   // permits can be written here.
   link_claim?: string;
+  // Kind oidc only, as in GitOAuthApp: the day an admin entered for the client secret (absent when
+  // not known), the stored secret it is for, and what the control plane makes of it.
+  secret_expires_on?: string;
+  secret_rev?: string;
+  secret_state?: "soon" | "expired" | "refused";
   provider_id?: string;
   tenant_slug?: string;
   status?: string;

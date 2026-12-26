@@ -4,19 +4,35 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 )
 
-// OAuthSecret names one stored client secret of a tenant's OAuth app, with what is known of its
-// expiry.
+// OAuthSecret names one stored client secret of a tenant's OAuth app or own sign-in method, with what
+// is known of its expiry.
 type OAuthSecret struct {
+	// Provider is the provider of the OAuth app, or SignInSecret of the sign-in method.
 	TenantID, TenantSlug, Provider string
-	Rev, ExpiresOn, RefusedAt      string
+	// Name is the sign-in method's name, "" for an OAuth app.
+	Name                      string
+	Rev, ExpiresOn, RefusedAt string
 }
 
-// OAuthSecretStore keeps when the client secrets of the tenants' OAuth apps expire and who was
-// told (#6966). The records of who was told go with the tenant or the membership only: a save or a
-// removal of the app that deleted them would lock them after the app, and DeleteTenant locks them
-// before it.
+const signInSecretPrefix = "idp:"
+
+// SignInSecret is the OAuthSecret.Provider of the tenant_idp row id. No provider of an OAuth app has a
+// colon in its name.
+func SignInSecret(id string) string { return signInSecretPrefix + id }
+
+// SignInMethodID is the tenant_idp row whose secret provider names; ok is false for an OAuth app's.
+func SignInMethodID(provider string) (id string, ok bool) {
+	return strings.CutPrefix(provider, signInSecretPrefix)
+}
+
+// OAuthSecretStore keeps when the client secrets of the tenants' OAuth apps (#6966) and of their own
+// sign-in methods (#7002) expire, and who was told. A sign-in method counts only while it is active:
+// nobody signs in with another one. The records of who was told go with the tenant or the membership
+// only: a save or a removal of the app that deleted them would lock them after the app, and
+// DeleteTenant locks them before it.
 type OAuthSecretStore interface {
 	// ListExpiringOAuthSecrets lists the secrets of active tenants that the provider refused as
 	// expired, or whose day is on or before until (YYYY-MM-DD).
@@ -55,14 +71,49 @@ func (s *SQL) oauthSecrets(ctx context.Context, where string, args ...any) ([]OA
 	return out, rows.Err()
 }
 
+func (t *TenantIdP) oauthSecret(slug string) OAuthSecret {
+	return OAuthSecret{TenantID: t.TenantID, TenantSlug: slug, Provider: SignInSecret(t.ID), Name: t.Name,
+		Rev: t.SecretRev, ExpiresOn: t.SecretExpiresOn, RefusedAt: t.SecretRefusedAt}
+}
+
+func (s *SQL) signInSecrets(ctx context.Context, where string, args ...any) ([]OAuthSecret, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+tenantIdPFields+`, t.slug FROM tenant_idp p JOIN tenant t ON t.id=p.tenant_id
+		WHERE t.status='active' AND p.status='active' AND `+where+` ORDER BY t.slug, p.name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OAuthSecret
+	for rows.Next() {
+		var slug string
+		p, err := scanTenantIdP(rows, &slug)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p.oauthSecret(slug))
+	}
+	return out, rows.Err()
+}
+
 func (s *SQL) ListExpiringOAuthSecrets(ctx context.Context, until string) ([]OAuthSecret, error) {
 	secs, err := s.oauthSecrets(ctx, `(g.secret_refused_at<>'' OR (g.secret_expires_on<>'' AND g.secret_expires_on<=?))`, until)
+	if err != nil {
+		return nil, err
+	}
+	signIn, err := s.signInSecrets(ctx, `(p.secret_refused_at<>'' OR (p.secret_expires_on<>'' AND p.secret_expires_on<=?))`, until)
+	secs = append(secs, signIn...)
 	// What the query matched may have belonged to a secret replaced since.
 	return slices.DeleteFunc(secs, func(o OAuthSecret) bool { return o.ExpiresOn == "" && o.RefusedAt == "" }), err
 }
 
 func (s *SQL) GetOAuthSecret(ctx context.Context, tenantID, provider string) (OAuthSecret, bool, error) {
-	out, err := s.oauthSecrets(ctx, `g.tenant_id=? AND g.provider=?`, tenantID, provider)
+	var out []OAuthSecret
+	var err error
+	if id, ok := SignInMethodID(provider); ok {
+		out, err = s.signInSecrets(ctx, `p.tenant_id=? AND p.id=?`, tenantID, id)
+	} else {
+		out, err = s.oauthSecrets(ctx, `g.tenant_id=? AND g.provider=?`, tenantID, provider)
+	}
 	if err != nil || len(out) == 0 {
 		return OAuthSecret{}, false, err
 	}
@@ -75,6 +126,17 @@ func (s *SQL) MarkTenantOAuthSecretRefused(ctx context.Context, tenantID, provid
 		return err
 	}
 	defer tx.Rollback()
+	if id, ok := SignInMethodID(provider); ok {
+		p, ok, err := lockTenantIdP(ctx, tx, tenantID, id)
+		if err != nil || !ok || p.SecretRev != rev || p.SecretRefusedAt != "" {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tenant_idp SET secret_rev=?, secret_sum=?, secret_expires_on=?, secret_refused_at=?
+			WHERE tenant_id=? AND id=?`, p.SecretRev, p.secretSum(), p.SecretExpiresOn, at, tenantID, id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	g, ok, err := lockTenantGitOAuth(ctx, tx, tenantID, provider)
 	if err != nil || !ok || g.SecretRev != rev || g.SecretRefusedAt != "" {
 		return err
@@ -99,8 +161,7 @@ func (s *SQL) TellOAuthSecret(ctx context.Context, sec OAuthSecret, stage int, a
 	share := ""
 	if s.dialect == "postgres" {
 		share = " FOR SHARE"
-	} else if _, err := tx.ExecContext(ctx, `UPDATE tenant_git_oauth SET provider=provider WHERE tenant_id=? AND provider=?`,
-		sec.TenantID, sec.Provider); err != nil {
+	} else if _, err := tx.ExecContext(ctx, `UPDATE tenant SET id=id WHERE id=?`, sec.TenantID); err != nil {
 		return 0, err
 	}
 	tenant, err := queryIDs(ctx, tx, `SELECT id FROM tenant WHERE id=? AND status='active'`+share, sec.TenantID)
@@ -112,11 +173,20 @@ func (s *SQL) TellOAuthSecret(ctx context.Context, sec OAuthSecret, stage int, a
 	if err != nil {
 		return 0, err
 	}
-	g, err := scanTenantGitOAuth(tx.QueryRowContext(ctx, tenantGitOAuthCols+` WHERE tenant_id=? AND provider=?`+share, sec.TenantID, sec.Provider))
+	var rev, expires, refused string
+	if id, ok := SignInMethodID(sec.Provider); ok {
+		var p TenantIdP
+		p, err = scanTenantIdP(tx.QueryRowContext(ctx, tenantIdPCols+` WHERE p.tenant_id=? AND p.id=? AND p.status='active'`+share, sec.TenantID, id))
+		rev, expires, refused = p.SecretRev, p.SecretExpiresOn, p.SecretRefusedAt
+	} else {
+		var g TenantGitOAuth
+		g, err = scanTenantGitOAuth(tx.QueryRowContext(ctx, tenantGitOAuthCols+` WHERE tenant_id=? AND provider=?`+share, sec.TenantID, sec.Provider))
+		rev, expires, refused = g.SecretRev, g.SecretExpiresOn, g.SecretRefusedAt
+	}
 	if err == sql.ErrNoRows {
 		return 0, nil
 	}
-	if err != nil || g.SecretRev != sec.Rev || g.SecretExpiresOn != sec.ExpiresOn || g.SecretRefusedAt != sec.RefusedAt {
+	if err != nil || rev != sec.Rev || expires != sec.ExpiresOn || refused != sec.RefusedAt {
 		return 0, err
 	}
 	expiresOn := sec.ExpiresOn

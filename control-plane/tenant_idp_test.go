@@ -42,7 +42,7 @@ func seedTenantIdP(t *testing.T, st *store.SQL, tenantID, name, domains, status 
 		ClientID: "client-" + name, SecretEnc: "secret-" + name, Trust: auth.TrustIssuer,
 		AllowedDomains: domains, Status: status, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
 	}
-	if err := st.CreateTenantIdP(context.Background(), row); err != nil {
+	if _, err := st.CreateTenantIdP(context.Background(), row); err != nil {
 		t.Fatalf("seed tenant_idp: %v", err)
 	}
 	return row

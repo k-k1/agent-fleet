@@ -182,6 +182,7 @@ func (c config) finishLink(w http.ResponseWriter, r *http.Request, st oauthState
 	pr, err := p.Exchange(r.Context(), code, c.oauthRedirectURI())
 	if err != nil {
 		log.Printf("oauth: link %s exchange: %v", p.ID(), err)
+		c.tellSecretExpired(r.Context(), p, err)
 		if errors.Is(err, auth.ErrNotAllowed) {
 			c.writeLinkResult(w, r, linkErrGate, p.Label(auth.PreferredUILang(r)), next)
 		} else {
