@@ -186,6 +186,12 @@ func waitRecording(t *testing.T, name string) {
 
 // tmux drops what it has not sent to a control client when the session ends, so the end of the
 // output comes from the record: for a browser that keeps up, and for one that acknowledges nothing.
+// The recorder adds a line of its own, which only the record can supply, so the check does not
+// depend on what tmux happened to drop.
+//
+// The pane exits only once its last line is recorded: tmux 3.5a can destroy the pane of a program
+// that has exited with output still unread, which then reaches neither the client nor the record
+// (measured with tmux alone on a loaded host).
 func TestHandlePTY_ControlAttachShowsTheEnd(t *testing.T) {
 	for _, tc := range []struct {
 		bytes, runs int
@@ -194,8 +200,11 @@ func TestHandlePTY_ControlAttachShowsTheEnd(t *testing.T) {
 		for run := range tc.runs {
 			t.Run(fmt.Sprintf("%d bytes, ack %v, %d", tc.bytes, tc.ack, run), func(t *testing.T) {
 				const name = "af-test-control-end"
-				conn := dialControl(t, name, fmt.Sprintf("sh -c 'read x; yes 0123456789012345678 | head -c %d; echo LAST-ERROR'", tc.bytes))
-				if err := tmuxx.RecordPane(tmuxx.SessionPaneID(session.TmuxName(name)), "exec 9<>"+terminalHistoryPath(name)+"; flock 9; cat >&9"); err != nil {
+				script := fmt.Sprintf(`sh -c 'read x; yes 0123456789012345678 | head -c %d; echo LAST-ERROR; `+
+					`until tail -c 100 "$AF_TERMINAL_HISTORY_DIR/%s" | grep -q LAST-ERROR; do sleep 0.02; done'`,
+					tc.bytes, filepath.Base(terminalHistoryPath(name)))
+				conn := dialControl(t, name, script)
+				if err := tmuxx.RecordPane(tmuxx.SessionPaneID(session.TmuxName(name)), "exec 9<>"+terminalHistoryPath(name)+"; flock 9; cat >&9; echo ONLY-IN-RECORD >&9"); err != nil {
 					t.Fatal(err)
 				}
 				waitRecording(t, name)
@@ -222,7 +231,7 @@ func TestHandlePTY_ControlAttachShowsTheEnd(t *testing.T) {
 						typed = conn.WriteJSON(map[string]any{"type": "input", "data": "\r"}) == nil
 					}
 				}
-				if end := strings.TrimSpace(string(out[max(0, len(out)-200):])); !strings.HasSuffix(end, "LAST-ERROR") {
+				if end := strings.TrimSpace(string(out[max(0, len(out)-200):])); !strings.HasSuffix(end, "LAST-ERROR\r\nONLY-IN-RECORD") {
 					t.Fatalf("%d bytes end with %q", len(out), end)
 				}
 				shown := string(out[max(0, bytes.LastIndex(out, []byte("\x1bc"))):])
