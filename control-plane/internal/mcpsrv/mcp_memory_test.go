@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -71,15 +70,7 @@ func memCall(t *testing.T, cp *memCP, scope, tool string, args map[string]any) (
 
 func memStore(t *testing.T) store.Store {
 	t.Helper()
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	if err := st.Migrate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return st
+	return openMigratedCopy(t, context.Background())
 }
 
 // newMemCP seeds a tenant with one member in the store, so the tenant-wide switch has a real row.

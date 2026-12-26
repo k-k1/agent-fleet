@@ -328,6 +328,8 @@ The product is **two Go modules**, run separately (`e2e/` and the release scanne
 - CI also runs the race detector: `ci.yml`'s `go-race` job on the goroutine-heavy packages
   of both modules (the packages are listed in its matrix), and `go-race-nightly.yml` on whole
   modules. Locally: `go test -race -p 2 -timeout 20m ./internal/memoryx/` (about 2 minutes).
+  `make race` also leaves the translated SQLite library uninstrumented (`RACE_FLAGS` in the
+  Makefile); for a store-backed package pass the same `-gcflags`, or it takes about three times as long.
 - `workspace/agent/internal/memoryx` is exec-bound: ~384 tests issue ~16,500 real `git`
   processes, 88 % of them from the code under test. The tests cannot use `t.Parallel`
   (`t.Setenv` of HOME / `CLAUDE_CONFIG_DIR`, shared package globals such as

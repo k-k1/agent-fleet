@@ -85,7 +85,7 @@ CODE_MODULES = $(filter-out e2e,$(MODULES))
 # The modules that ship binaries.
 PRODUCT_MODULES = $(filter control-plane workspace/agent,$(MODULES))
 
-# The product root packages take 400-557 s in CI and internal/memoryx issues ~16,500 real
+# The control-plane root package takes 180-270 s in CI, and internal/memoryx issues ~16,500 real
 # git processes, hence the timeout (AGENTS.md "Running the Go tests").
 GO_TEST_TIMEOUT ?= 20m
 # Empty by default. The suites build packages in parallel and exhaust memory on a shared
@@ -100,6 +100,11 @@ AGENT_BUILD_TAGS := contract contract_live contract_manual
 # loaded 8-core host: memoryx 271 s, sessionx 183 s, mcpsrv 302 s.
 RACE_PKGS_workspace/agent := ./internal/memoryx/ ./internal/testshard/ ./internal/sessionx/ ./internal/memreview/ ./internal/agents/opencode/ ./internal/sshx/
 RACE_PKGS_control-plane   := ./internal/runtime/ ./internal/mcpsrv/
+
+# SQLite itself is C translated to Go, and instrumenting it is most of a store-backed test's time
+# under -race (measured on three mcpsrv tests: 96 s of CPU against 32 s). Only that library is left
+# out: the driver, modernc.org/libc with its locks, and this repository's code stay instrumented.
+RACE_FLAGS := -race -gcflags=modernc.org/sqlite/lib=-race=false
 
 CONSOLE := console
 # AGENTS.md: console/node_modules is ~350 MB per worktree and sessions usually get one
@@ -239,8 +244,8 @@ build-arm64: ## Cross-compile the product modules for linux/arm64
 	  (cd $$d && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build ./...)
 	done
 
-# -timeout: the control-plane root package alone takes 400-557 s on main, close to go
-# test's default 10 minutes, and memoryx stretches to minutes on a loaded host.
+# -timeout: go test's default is 10 minutes. The control-plane root package takes 180-270 s in
+# CI and far longer on a loaded host, where memoryx stretches to minutes as well.
 test: ## go test ./... (the control-plane suite is the slow one)
 	@$(call require,$(GO),install Go or point GO= at it)
 	for d in $(CODE_MODULES); do
@@ -269,12 +274,12 @@ test-structural: ## The golden / contract / catalog tests AGENTS.md lists before
 race: ## go test -race on the goroutine-heavy packages of the product modules
 	@$(call require,$(GO),install Go or point GO= at it)
 	$(if $(strip $(PRODUCT_MODULES)),,$(error race needs a product module in MODULES))
-	$(foreach m,$(PRODUCT_MODULES),(cd $(m) && $(GO) test -race -p 2 -count=1 -timeout $(GO_TEST_TIMEOUT) $(RACE_PKGS_$(m)))
+	$(foreach m,$(PRODUCT_MODULES),(cd $(m) && $(GO) test $(RACE_FLAGS) -p 2 -count=1 -timeout $(GO_TEST_TIMEOUT) $(RACE_PKGS_$(m)))
 	)
 
 race-full: ## Whole product modules under -race (an hour or more; for chasing a flake)
 	@$(call require,$(GO),install Go or point GO= at it)
-	for d in $(PRODUCT_MODULES); do (cd $$d && $(GO) test -race -p 2 -count=1 -timeout 120m ./...); done
+	for d in $(PRODUCT_MODULES); do (cd $$d && $(GO) test $(RACE_FLAGS) -p 2 -count=1 -timeout 120m ./...); done
 
 # The envtest cases skip without kube-apiserver, etcd and kube-controller-manager, so
 # `test` does not run them. This installs the pinned binaries and makes their absence a

@@ -2,7 +2,6 @@ package mcpsrv
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,14 +12,7 @@ import (
 // PROPOSED (not effective) entry plus an audit row — enforcing the human-approval loop.
 func TestMCPEgressProposeAndGate(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer st.Close()
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	st := openMigratedCopy(t, ctx)
 	api := New(testCP{store: st})
 	super := &adminCtx{prin: &mcpPrincipal{patID: "pat1"}, tenant: store.Tenant{ID: "t1"}, isSuper: true, isAdmin: true}
 	tenantAdmin := &adminCtx{prin: &mcpPrincipal{patID: "pat2"}, tenant: store.Tenant{ID: "t1"}, isSuper: false, isAdmin: true}
