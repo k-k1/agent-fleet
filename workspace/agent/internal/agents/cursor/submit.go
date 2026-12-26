@@ -15,6 +15,12 @@ package cursor
 //	  hideIcon: true
 //	  hideKeybindings: true
 //
+// 2026.12.23 draws the composer in a box of a background color, and how far the model row sits
+// under it depends on the terminal it takes itself to be in: two blank rows (one of them the box's
+// padding), or none, the box then edged by half-block characters (measured). Only the color tells
+// the box from what is under it, so what reads the draft is given the capture with its escape
+// sequences (capture-pane -e).
+//
 // The pane is what tells a rejection from a turn under way at send time: the JSONL gets the
 // user row only once the server takes the turn (3-5 s after the Enter, 2026.12.15), and a
 // refused prompt gets none. A turn that started leaves the composer on its placeholder.
@@ -22,6 +28,7 @@ package cursor
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -72,12 +79,12 @@ func PaneWorking(captured string) bool {
 
 // ComposerHolds reports whether the pane's composer still holds the prompt as an unsubmitted
 // draft, given the first and last runes of the prompt (head and tail, whitespace removed).
-// The composer is the last "→" line and the lines that follow it up to the first gap of two
-// blank lines, so the model and directory rows under it never match; a draft wrapped at the
-// pane width is joined back. When the screen has no composer it answers false: the old
-// behaviour (the send counts as delivered) is what an unrecognised screen gets.
-func ComposerHolds(captured, head, tail string) bool {
-	d := squash(composerDraft(captured))
+// frame is read as composerDraft reads it, so the model and directory rows under the composer
+// never match and a draft wrapped at the pane width is joined back. When the screen has no
+// composer it answers false: the old behaviour (the send counts as delivered) is what an
+// unrecognised screen gets.
+func ComposerHolds(frame, head, tail string) bool {
+	d := squash(composerDraft(frame))
 	if d == "" {
 		return false
 	}
@@ -85,7 +92,7 @@ func ComposerHolds(captured, head, tail string) bool {
 }
 
 // ComposerDraft reports whether the composer holds any unsent text, whoever typed it.
-func ComposerDraft(captured string) bool { return composerDraft(captured) != "" }
+func ComposerDraft(frame string) bool { return composerDraft(frame) != "" }
 
 // The placeholder is drawn faint, its first cell in reverse video under the cursor; typed text is
 // not. So a draft that reads like a placeholder, or starts with blank rows, is not taken for an
@@ -95,13 +102,18 @@ var (
 	backgroundSGR = regexp.MustCompile(`\x1b\[(?:4[0-7]|49|48;5;\d+|48;2;\d+;\d+;\d+)m`)
 )
 
+// ghostRow reports whether a composer row, escape sequences kept, shows a placeholder.
+func ghostRow(row string) bool {
+	return composerGhost.MatchString(backgroundSGR.ReplaceAllString(row, ""))
+}
+
 // ComposerEmpty is agents.EmptyComposerReader: the composer row shows its placeholder and no menu
 // has taken its place.
 func (agentImpl) ComposerEmpty(frame string) bool {
 	styled := strings.Split(frame, "\n")
 	captured := agents.AnsiRe.ReplaceAllString(frame, "")
 	top := composerTop(strings.Split(captured, "\n"))
-	return top >= 0 && composerGhost.MatchString(backgroundSGR.ReplaceAllString(styled[top], "")) && paneModal(captured) == ""
+	return top >= 0 && ghostRow(styled[top]) && paneModal(captured) == ""
 }
 
 var _ agents.EmptyComposerReader = agentImpl{}
@@ -113,7 +125,7 @@ func (a agentImpl) TypedDraft(m session.Meta, frame string) string {
 	if !composerAtBottom(captured, cwdForms(m)) || a.ComposerEmpty(frame) {
 		return ""
 	}
-	first, _, _ := strings.Cut(composerDraft(captured), "\n")
+	first, _, _ := strings.Cut(composerDraft(frame), "\n")
 	return first
 }
 
@@ -125,30 +137,40 @@ func TerminalDraft(m session.Meta) bool {
 	if m.DriverKind() == session.DriverManaged {
 		return false
 	}
-	s := tmuxx.CapturePane(session.TmuxName(m.Name))
-	return paneModal(s, cwdForms(m)...) == "" && ComposerDraft(s)
+	frame := tmuxx.CapturePaneStyled(session.TmuxName(m.Name))
+	captured := agents.AnsiRe.ReplaceAllString(frame, "")
+	return paneModal(captured, cwdForms(m)...) == "" && ComposerDraft(frame)
 }
 
-// composerDraft is the text typed into the composer, "" when it is empty or not on screen.
+// composerDraft is the text typed into the composer, "" when it is empty or not on screen. frame
+// is a capture, with its escape sequences or without. With them the rows are those of the box, so
+// a draft holding blank rows is whole; a composer drawn without a box ends at the first gap of
+// two blank rows.
 // The placeholder ("Add a follow-up") and the hint drawn at the right of the first row ("ctrl+c
 // to stop" while a turn runs) are not text: a prompt ending in "stop" or "follow-up" must not
 // match them.
-func composerDraft(captured string) string {
-	lines := strings.Split(captured, "\n")
+func composerDraft(frame string) string {
+	styled := strings.Split(frame, "\n")
+	lines := strings.Split(agents.AnsiRe.ReplaceAllString(frame, ""), "\n")
 	top := composerTop(lines)
-	if top < 0 {
+	// The faint placeholder is an empty box whatever its words and whatever is drawn under it.
+	if top < 0 || ghostRow(styled[top]) {
 		return ""
+	}
+	rows, boxed := lines[top:], false
+	if n := boxRows(styled, top); n > 0 {
+		rows, boxed = rows[:n], true
 	}
 	var draft strings.Builder
 	blanks := 0
-	for i, ln := range lines[top:] {
+	for i, ln := range rows {
 		ln = strings.TrimSpace(ln)
 		if i == 0 {
 			ln = strings.TrimSpace(strings.TrimPrefix(ln, "→"))
 			ln = strings.TrimSpace(strings.TrimSuffix(ln, keyHint))
 		}
 		if ln == "" {
-			if blanks++; blanks >= 2 {
+			if blanks++; blanks >= 2 && !boxed {
 				break
 			}
 			continue
@@ -165,11 +187,75 @@ func composerDraft(captured string) string {
 	return out
 }
 
+// boxRows is how many rows from top on are drawn in the composer's box, known by its background
+// color; 0 when the row at top has none (a capture without escape sequences, or no box).
+func boxRows(styled []string, top int) int {
+	background, n := false, 0
+	for i, row := range styled {
+		// Every row from the first one: tmux may carry a color over a line end unrepeated.
+		boxed := drawsOnBackground(row, &background)
+		if i < top {
+			continue
+		}
+		if !boxed {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// drawsOnBackground reports whether any cell of a styled row is drawn on a background color, and
+// leaves in on whether one is still set at the row's end.
+func drawsOnBackground(row string, on *bool) bool {
+	drawn := false
+	for row != "" {
+		loc := agents.AnsiRe.FindStringIndex(row)
+		if loc == nil {
+			return drawn || *on
+		}
+		drawn = drawn || *on && loc[0] > 0
+		if seq := row[loc[0]:loc[1]]; strings.HasPrefix(seq, "\x1b[") && strings.HasSuffix(seq, "m") {
+			*on = backgroundAfter(seq[2:len(seq)-1], *on)
+		}
+		row = row[loc[1]:]
+	}
+	return drawn
+}
+
+// backgroundAfter is whether a background color is set after an SGR sequence with these
+// parameters.
+func backgroundAfter(params string, on bool) bool {
+	p := strings.Split(params, ";")
+	for i := 0; i < len(p); i++ {
+		n, err := strconv.Atoi(p[i])
+		if err != nil && p[i] != "" {
+			continue // a colon form (4:3); "" is 0, the reset
+		}
+		switch {
+		case n == 0 || n == 49:
+			on = false
+		case n >= 40 && n <= 47 || n >= 100 && n <= 107:
+			on = true
+		case n == 38 || n == 48 || n == 58:
+			// An extended color (text, background, underline): its numbers are not codes of
+			// their own, and only 48 is a background.
+			on = on || n == 48
+			if i+1 < len(p) && p[i+1] == "5" {
+				i += 2 // 5;index
+			} else {
+				i += 4 // 2;r;g;b
+			}
+		}
+	}
+	return on
+}
+
 // SubmitError is the error cursor printed under its composer after refusing a prompt, "" when
 // there is none: the "Error:" row and the lines after it up to the next blank one, without the
 // toast's option rows.
-func SubmitError(captured string) string {
-	lines := strings.Split(captured, "\n")
+func SubmitError(frame string) string {
+	lines := strings.Split(agents.AnsiRe.ReplaceAllString(frame, ""), "\n")
 	// Only below the composer: an "Error:" line above it is transcript prose.
 	top := composerTop(lines)
 	if top < 0 {

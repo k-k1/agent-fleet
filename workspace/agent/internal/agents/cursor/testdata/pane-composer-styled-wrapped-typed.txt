@@ -1,0 +1,24 @@
+  Cursor Agent
+  [2mv2026.12.23-045d656[0m
+  [2mTip: Cursor CLI is now Grok Build! [0m
+  [2mRun `cursor-agent update` to switch.[0m
+
+ [48;5;59m                                      [49m
+ [48;5;59m Reply with the single word ok.       [49m
+ [48;5;59m Do not use tools.                    [49m
+ [48;5;59m                                      [49m
+
+  ok
+
+
+
+ [48;5;233m                                      [49m
+ [48;5;233m → a long draft that must wrap over   [49m
+ [48;5;233m   several rows of the narrow input   [49m
+ [48;5;233m   box for sure[7m [0m[48;5;233m                      [49m
+ [48;5;233m                                      [49m
+
+  [2mAuto[0m [2m·[0m [2m5.4%[0m           [35mRun Everything[39m
+  [2m~/proj · [0m
+  [2mmain[0m
+

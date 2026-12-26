@@ -1,0 +1,24 @@
+
+
+  Cursor Agent
+  [2mv2026.12.23-045d656[0m
+  [2mTip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.[0m
+
+ [48;5;59m                                                                              [49m
+ [48;5;59m Reply with the single word ok. Do not use tools.                             [49m
+ [48;5;59m                                                                              [49m
+
+  ok
+
+
+
+ [48;5;233m                                                                              [49m
+ [48;5;233m [2m→ [0;7m[48;5;233mA[0;2m[48;5;233mdd a follow-up[0m[48;5;233m                                                            [49m
+ [48;5;233m                                                                              [49m
+
+  [2mAuto[0m [2m·[0m [2m5.4%[0m                                                   [35mRun Everything[39m
+  [2m~/proj · main
+
+
+
+

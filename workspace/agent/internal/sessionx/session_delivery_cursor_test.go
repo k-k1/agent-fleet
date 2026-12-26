@@ -101,8 +101,10 @@ case "$1" in
     if [ "$2" = -a ]; then printf '%%3 11 1 100 %s\n' "$(/usr/bin/cut -c2- "` + filepath.Join(bin, "target") + `")"; else printf '1 %%3\n'; fi ;;
   load-buffer) /bin/cat > /dev/null; : > "` + filepath.Join(bin, "pasted") + `" ;;
   capture-pane)
-    if [ -e "` + filepath.Join(bin, "pasted") + `" ]; then /bin/cat "` + filepath.Join(bin, "after.txt") + `"
-    else /bin/cat "` + filepath.Join(bin, "idle.txt") + `"; fi ;;
+    f="` + filepath.Join(bin, "idle.txt") + `"
+    [ -e "` + filepath.Join(bin, "pasted") + `" ] && f="` + filepath.Join(bin, "after.txt") + `"
+    # Escape sequences come only with -e, as in tmux.
+    case " $* " in *" -e "*) /bin/cat "$f" ;; *) /bin/sed 's/\x1b\[[0-9;:]*m//g' "$f" ;; esac ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
@@ -172,5 +174,33 @@ func TestInputToCursorTerminalRefusesAStaleDraft(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(bin, "pasted")); err == nil {
 		t.Error("the prompt was pasted over the stale draft")
+	}
+}
+
+// cursor 2026.12.23's empty box can sit one blank row, or none, above the model row (#7149): a
+// confirmed send goes in, and one as short as a word of that row is not reported held afterwards.
+func TestInputToCursorTerminalSendsIntoAnEmptyBoxedComposer(t *testing.T) {
+	withTempHome(t)
+	prevSleep := cursorSleep
+	cursorSleep = func(d time.Duration) { time.Sleep(d / 50) }
+	t.Cleanup(func() { cursorSleep = prevSleep })
+
+	for name, frame := range map[string]string{
+		"cur_box":  "pane-composer-styled-empty.txt",
+		"cur_half": "pane-composer-styled-halfblock-empty.txt",
+	} {
+		bin := fakeCursorTmux(t, cursorPane(t, frame))
+		if err := os.WriteFile(filepath.Join(bin, "idle.txt"), []byte(cursorPane(t, frame)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCursor})
+		// "proj" is in the directory row of both frames.
+		r := postInput(t, name, `{"prompt":"proj","confirm":true}`)
+		if r.Code != http.StatusOK || strings.Contains(r.Body.String(), "held") {
+			t.Errorf("%s: send into an empty box = %d %s, want a plain 200", frame, r.Code, r.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(bin, "pasted")); err != nil {
+			t.Errorf("%s: nothing was pasted: %v", frame, err)
+		}
 	}
 }
