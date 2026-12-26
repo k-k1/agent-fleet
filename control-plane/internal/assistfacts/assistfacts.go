@@ -12,6 +12,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -66,8 +67,9 @@ const (
 // five minutes while a Console is open and the workspace runs; one missed refresh is not stale.
 const freshFor = 15 * time.Minute
 
-// Fact is one thing that waits for the member. Title and Repo hold text other people chose and were
-// not scanned: they reach a model or a notification only through the Agent's assistfacts.Clean.
+// Fact is one thing that waits for the member. No string in it was scanned, nor was the subject of a
+// Gap: Title, Item, Repo and URL can hold text other people chose, so each reaches a model or a
+// notification only through the Agent's assistfacts.Clean. Key is a reference, never text to show.
 // The error text of a failed run is left out, because it can hold internals of the deployment.
 type Fact struct {
 	// Key names the subject, Version this occurrence of its state (ledger.go).
@@ -101,6 +103,11 @@ type Fact struct {
 	tokens []string
 	// scopes are the reads the subject can come from (ledger.go).
 	scopes []string
+	// at is when the subject was observed, where an older observation can be read after a newer one
+	// (store.LiveTS form); "" elsewhere.
+	at string
+	// superseded: a newer observation said something else, and is no longer there to be told.
+	superseded bool
 }
 
 // Started is a session started for a work item.
@@ -111,7 +118,7 @@ type Started struct {
 
 // Gap is something that belongs in a source and could not be told.
 type Gap struct {
-	// Key names what the gap is about: "query:<id>" for a saved query.
+	// Key names what the gap is about: "query:<id>" for a saved query, or the key the fact would have.
 	Key     string `json:"key"`
 	Reason  string `json:"reason"`
 	Subject string `json:"subject,omitempty"`
@@ -178,7 +185,12 @@ func (c *Collector) Collect(ctx context.Context, mv store.MembershipView) (Snaps
 		if err != nil {
 			return Snapshot{}, err
 		}
-		snap.Facts = slices.DeleteFunc(snap.Facts, func(f Fact) bool { return len(f.Reasons) == 0 })
+		snap.Facts = slices.DeleteFunc(snap.Facts, func(f Fact) bool {
+			if f.superseded {
+				snap.staleGap(f)
+			}
+			return f.superseded || len(f.Reasons) == 0
+		})
 		if !changed {
 			return snap, nil
 		}
@@ -191,6 +203,15 @@ func (c *Collector) Collect(ctx context.Context, mv store.MembershipView) (Snaps
 		}
 	}
 	return Snapshot{}, errContended
+}
+
+// staleGap names an item whose newer observation is gone: what it is now is not known.
+func (s *Snapshot) staleGap(f Fact) {
+	for i := range s.Sources {
+		if s.Sources[i].Name == SourceWorkItems {
+			s.Sources[i].Gaps = append(s.Sources[i].Gaps, Gap{Key: f.Key, Reason: GapStale, Subject: f.Title})
+		}
+	}
 }
 
 // read collects the facts, and the scopes whose silence about a subject does not mean that it ended.
@@ -223,6 +244,14 @@ func (c *Collector) schedules(ctx context.Context, mv store.MembershipView, now 
 	if err != nil {
 		return nil, nil, err
 	}
+	runs, err := c.r.Store.ListLostScheduleRuns(ctx, mv.MembershipID)
+	if err != nil {
+		return nil, nil, err
+	}
+	lost := map[string]store.ScheduleRun{}
+	for _, r := range runs {
+		lost[r.ScheduleID] = r
+	}
 	var out []Fact
 	for _, s := range rows {
 		if c.r.Hidden(s) {
@@ -233,18 +262,22 @@ func (c *Collector) schedules(ctx context.Context, mv store.MembershipView, now 
 			f.Reasons = append(f.Reasons, ReasonApproval)
 			f.tokens = append(f.tokens, "approval:"+strconv.Itoa(s.Generation))
 		}
-		status, err := c.lastOutcome(ctx, s)
-		if err != nil {
-			return nil, nil, err
-		}
-		if c.r.Notable(status) {
+		if status, at := lastOutcome(s, lost[s.ID]); c.r.Notable(status) {
 			reason := ReasonFailed
 			if strings.HasPrefix(status, "skipped") {
 				reason, f.Detail = ReasonSkipped, status
 			}
 			f.Reasons = append(f.Reasons, reason)
 			// Each run is an occurrence of its own, as checks that fail again after a push are.
-			f.tokens = append(f.tokens, reason+":"+s.LastRun)
+			f.tokens = append(f.tokens, reason+":"+at)
+		}
+		// A gate that cannot be evaluated starts nothing and is no run. It is one occurrence for as long
+		// as it fails, however often it is tried.
+		if s.Enabled && !s.ApprovalPending && s.GateKind != "" && strings.HasPrefix(s.GateLastVerdict, "error:") {
+			if !slices.Contains(f.Reasons, ReasonFailed) {
+				f.Reasons = append(f.Reasons, ReasonFailed)
+			}
+			f.tokens = append(f.tokens, "gate")
 		}
 		if len(f.Reasons) > 0 {
 			out = append(out, f)
@@ -253,22 +286,33 @@ func (c *Collector) schedules(ctx context.Context, mv store.MembershipView, now 
 	return out, nil, nil
 }
 
-// lastOutcome is the status of the last run while it still says how the schedule stands, else "".
-func (c *Collector) lastOutcome(ctx context.Context, s store.Schedule) (string, error) {
-	// Armed again since, or paused or edited while it was off: a person has dealt with that run.
-	// The scheduler stamps updated_at with the time of the run.
-	if s.LastRun == "" || s.RearmedAfterRun || (!s.Enabled && !s.ApprovalPending && after(s.UpdatedAt, s.LastRun)) {
-		return "", nil
+// lastOutcome is the status and the time of the last run while it still says how the schedule stands,
+// else "". lost is the run ListLostScheduleRuns has for the schedule, if any.
+func lastOutcome(s store.Schedule, lost store.ScheduleRun) (status, at string) {
+	if lost.FiredAt > s.LastRun {
+		if after(s.UpdatedAt, lost.FiredAt) {
+			return "", ""
+		}
+		return lost.Status, lost.FiredAt
 	}
-	if !strings.HasPrefix(s.LastStatus, "fired") {
-		return s.LastStatus, nil
+	if s.LastRun == "" || s.RearmedAfterRun {
+		return "", ""
 	}
-	// A prompt that was delivered and then dropped before it ran is corrected in the history only.
-	runs, err := c.r.Store.ListScheduleRuns(ctx, s.ID, s.MembershipID, 1)
-	if err != nil || len(runs) == 0 || runs[0].FiredAt != s.LastRun {
-		return s.LastStatus, err
+	// The scheduler stamps updated_at with the time of the run, so a later one is a write of the
+	// settings or a pause: somebody has dealt with that run, and the next one tells whether it helped.
+	touched := after(s.UpdatedAt, s.LastRun)
+	if lost.FiredAt != "" {
+		// When a run was corrected is not recorded. An edit may have come before, so only a schedule
+		// that is off counts as dealt with.
+		if touched && !s.Enabled {
+			return "", ""
+		}
+		return lost.Status, lost.FiredAt
 	}
-	return runs[0].Status, nil
+	if touched {
+		return "", ""
+	}
+	return s.LastStatus, s.LastRun
 }
 
 // queues tells the message queues that need a person.
@@ -288,7 +332,7 @@ func (c *Collector) queues(ctx context.Context, mv store.MembershipView, now tim
 		}
 		for _, w := range []struct {
 			reason string
-			memos  []memosrv.DTO
+			memos  []memosrv.QueueMessage
 		}{{ReasonUnconfirmed, q.Unconfirmed}, {ReasonHeld, q.Held}} {
 			if len(w.memos) == 0 {
 				continue
@@ -299,8 +343,10 @@ func (c *Collector) queues(ctx context.Context, mv store.MembershipView, now tim
 				f.tokens = append(f.tokens, w.reason+":"+m.ID+":"+m.ContentHash[:12])
 			}
 		}
-		f.Reasons = append(f.Reasons, q.Blocked...)
-		f.tokens = append(f.tokens, q.Blocked...)
+		for _, b := range q.Blocked {
+			f.Reasons = append(f.Reasons, b.Reason)
+			f.tokens = append(f.tokens, b.Reason+":"+b.At)
+		}
 		if len(f.Reasons) > 0 {
 			out = append(out, f)
 		}
@@ -355,10 +401,10 @@ func (c *Collector) workItems(ctx context.Context, mv store.MembershipView, now 
 		// An item beyond the rows a query keeps has not ended, whatever else is wrong with the query.
 		open[scope] = q.MatchTotal != 0 || q.LastError != "" || err != nil
 	}
-	started := map[string][]Started{}
+	started := map[string][]store.WorkItemSession{}
 	for _, s := range sessions {
-		k := itemKey(s.Provider, s.ItemKey, s.ItemURL)
-		started[k] = append(started[k], Started{Session: s.SessionName, At: s.CreatedAt})
+		k := itemKey(s.Provider, s.ItemKey, "")
+		started[k] = append(started[k], s)
 	}
 	type found struct {
 		fact Fact
@@ -386,7 +432,7 @@ func (c *Collector) workItems(ctx context.Context, mv store.MembershipView, now 
 			}
 			it.at = at
 			it.fact = Fact{Key: k, Kind: KindWorkItem, Reasons: []string{state}, Title: w.Title, Item: w.Key, Provider: w.Provider,
-				ItemKind: w.Kind, URL: w.URL, Repo: w.Repo, ObservedAt: stamp(at), Seen: how, tokens: []string{state}}
+				ItemKind: w.Kind, URL: w.URL, Repo: w.Repo, ObservedAt: stamp(at), Seen: how, tokens: []string{state}, at: liveTS(at)}
 			if state == "done" {
 				it.fact.Reasons, it.fact.tokens = nil, nil
 			}
@@ -396,21 +442,36 @@ func (c *Collector) workItems(ctx context.Context, mv store.MembershipView, now 
 	var out []Fact
 	for _, k := range order {
 		f := items[k].fact
-		f.Started = started[k]
+		for _, s := range started[itemKey(f.Provider, f.Item, "")] {
+			// The page tells two servers of one host apart. A session from before it was kept, or from
+			// a server without https, has none.
+			if s.ItemURL == "" || page(s.ItemURL) == page(f.URL) {
+				f.Started = append(f.Started, Started{Session: s.SessionName, At: s.CreatedAt})
+			}
+		}
 		sort.SliceStable(f.Started, func(i, j int) bool { return f.Started[i].At > f.Started[j].At })
 		out = append(out, f)
 	}
 	return out, gaps, nil
 }
 
-// itemKey names an item. The key of a self-hosted forge names its server by host only, so there the
-// page is part of it, as in the store.
+// itemKey names an item as the store does (liveIdent): repository names compare without case, and the
+// key of a self-hosted forge names its server by host only, so there the page is part of it.
 func itemKey(provider, key, url string) string {
-	k := KindWorkItem + ":" + provider + ":" + key
+	k := KindWorkItem + ":" + provider + ":" + strings.ToLower(key)
 	if (provider == "gitlab" || provider == "gitea") && url != "" {
 		k += ":" + url
 	}
 	return k
+}
+
+// page is a URL as far as it names a page: a session keeps the item's without query and fragment.
+func page(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return strings.ToLower(u.Host) + u.EscapedPath()
 }
 
 // observed is when the tracker was asked for the row; a row from before that was kept has the time
@@ -422,6 +483,13 @@ func observed(w store.WorkItem) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+func liveTS(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return store.LiveTS(t)
 }
 
 func after(a, b string) bool {

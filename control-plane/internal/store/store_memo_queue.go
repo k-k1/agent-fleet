@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -140,6 +141,10 @@ type MemoQueueStore interface {
 	// ListMemberQueuePendingStats is the same for every queue of one member, enabled or not: the
 	// read that says why a queue with notes waiting starts nothing.
 	ListMemberQueuePendingStats(ctx context.Context, membershipID string) (map[string]QueuePending, error)
+	// ListMemosAwaiting returns the member's held and unconfirmed messages. It writes nothing: a send
+	// reservation that is due to be taken back is answered as it will be then. Messages sent before
+	// retainBefore are left out, as in ListMemos.
+	ListMemosAwaiting(ctx context.Context, membershipID, retainBefore string) ([]Memo, error)
 	// MemoRead runs f with the reads that decide whether a queue may fire, outside a transaction
 	// and without the membership's lock: a display must not queue behind the dispatcher.
 	MemoRead(ctx context.Context, membershipID string, f func(MemoWaitOps) error) error
@@ -668,6 +673,32 @@ func (s *SQL) queuePendingStats(ctx context.Context, cond string, args ...any) (
 			p.Latest = maxReleased
 		}
 		out[id] = p
+	}
+	return out, rows.Err()
+}
+
+func (s *SQL) ListMemosAwaiting(ctx context.Context, membershipID, retainBefore string) ([]Memo, error) {
+	stale := time.Now().UTC().Add(-MemoSendStaleAfter).Format(time.RFC3339)
+	rows, err := s.db.QueryContext(ctx, memoCols+` WHERE membership_id=? AND (sent_at='' OR sent_at>=?)
+		AND (state IN (?,?) OR (state=? AND send_token<>'' AND send_started_at<?)) ORDER BY id`,
+		membershipID, retainBefore, MemoStateHeld, MemoStateUnconfirmed, MemoStatePending, stale)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Memo
+	for rows.Next() {
+		m, err := scanMemo(rows)
+		if err != nil {
+			return nil, err
+		}
+		// What sweepStaleMemoSends will make of it.
+		if m.SendToken != "" && m.SendStartedAt < stale && !strings.HasPrefix(m.SendToken, MemoSendKeepPrefix) {
+			m.State = MemoStateUnconfirmed
+		}
+		if m.State != MemoStatePending {
+			out = append(out, m)
+		}
 	}
 	return out, rows.Err()
 }

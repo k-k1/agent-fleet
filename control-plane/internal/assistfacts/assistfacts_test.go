@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -258,6 +259,129 @@ func TestWorkItemsOfADisabledQueryAreNotTold(t *testing.T) {
 	f.none()
 }
 
+// Two queries hold one item, and the one that saw it last loses it.
+func TestAnOlderObservationDoesNotTakeAnItemBack(t *testing.T) {
+	f := setup(t)
+	f.query("old")
+	f.query("new")
+	f.fetch("old", 0, "a#1=open")
+	f.now = f.now.Add(5 * time.Minute)
+	f.fetch("new", 0, "a#1=in_progress")
+	first := f.reasons("in_progress")
+	f.now = f.now.Add(time.Minute)
+	f.fetch("new", 0)
+	s := f.collect()
+	if len(s.Facts) != 0 {
+		t.Fatalf("an older state is told: %+v", s.Facts)
+	}
+	var g []Gap
+	for _, x := range s.Sources {
+		g = append(g, x.Gaps...)
+	}
+	if len(g) != 1 || g[0].Key != first.Key || g[0].Reason != GapStale {
+		t.Fatalf("gaps = %+v, want the item as stale", g)
+	}
+	f.now = f.now.Add(4 * time.Minute)
+	f.fetch("old", 0, "a#1=in_progress")
+	if got := f.reasons("in_progress"); got.Version != first.Version {
+		t.Error("a state that never changed got another version")
+	}
+
+	// Done by the newer observation: the older one does not open it again, however late.
+	f.now = f.now.Add(time.Minute)
+	f.fetch("new", 0, "a#1=done")
+	f.none()
+	f.now = f.now.Add(time.Minute)
+	f.fetch("new", 0)
+	f.none()
+	f.now = f.now.Add(missingKept + time.Hour)
+	f.none()
+	f.none()
+	f.fetch("old", 0, "a#1=in_progress")
+	if got := f.reasons("in_progress"); got.Version == first.Version {
+		t.Error("a reopened item has the version of the one that ended")
+	}
+}
+
+// The older rows of a query that was off turn up again after the item has gone from every other.
+func TestAnItemThatVanishedIsNotTakenBackByAQueryTurnedOnAgain(t *testing.T) {
+	f := setup(t)
+	f.query("old")
+	f.query("new")
+	enable := func(on bool) {
+		t.Helper()
+		q, _, err := f.st.GetWorkItemQuery(f.ctx, "old")
+		f.ok(err)
+		q.Enabled = on
+		f.ok(f.st.UpdateWorkItemQuery(f.ctx, q))
+	}
+	f.fetch("old", 0, "a#1=open")
+	enable(false)
+	f.now = f.now.Add(time.Minute)
+	f.fetch("new", 0, "a#1=open")
+	f.fact()
+	f.fetch("new", 0)
+	f.none()
+	enable(true)
+	f.none()
+	f.now = f.now.Add(time.Minute)
+	f.fetch("old", 0, "a#1=open")
+	f.reasons("open")
+}
+
+func TestAnOlderObservationOfTheSameStateIsToldAsLastSeen(t *testing.T) {
+	f := setup(t)
+	f.query("old")
+	f.query("new")
+	f.fetch("old", 0, "a#1=open")
+	f.now = f.now.Add(time.Minute)
+	f.fetch("new", 40, "a#1=open")
+	first := f.fact()
+	f.fetch("new", 40)
+	if got := f.fact(); got.Version != first.Version || got.Seen != SeenLast {
+		t.Errorf("fact = %+v, want version %s, last seen", got, first.Version)
+	}
+}
+
+func TestItemKeysCompareLikeTheStoresDo(t *testing.T) {
+	f := setup(t)
+	f.query("q1")
+	f.query("q2")
+	f.fetch("q1", 0, "Acme/Web#1=open")
+	f.fetch("q2", 0, "acme/web#1=open")
+	session := func(name, provider, key, page string) {
+		f.ok(f.st.CreateWorkItemSession(f.ctx, store.WorkItemSession{ID: name, MembershipID: f.mv.MembershipID, Provider: provider,
+			ItemKey: key, SessionName: name, ItemURL: page, CreatedAt: stamp(f.now)}))
+	}
+	session("s1", "github", "ACME/web#1", "")
+	if got := f.fact(); len(got.Started) != 1 {
+		t.Errorf("started = %+v", got.Started)
+	}
+
+	f.query("lab")
+	row := store.WorkItem{ID: "x", MembershipID: f.mv.MembershipID, QueryID: "lab", Provider: "gitlab", Kind: "issue", Key: "git.example/web#1",
+		State: "open", URL: "http://git.example/one/web/-/issues/1", FetchedAt: stamp(f.now), ReadAt: f.now, Comments: -1}
+	f.ok(f.st.ReplaceWorkItems(f.ctx, f.mv.MembershipID, []string{"lab"}, []store.WorkItem{row}))
+	session("here", "gitlab", "git.example/web#1", "https://git.example/one/web/-/issues/1")
+	session("unknown", "gitlab", "git.example/web#1", "")
+	session("elsewhere", "gitlab", "git.example/web#1", "https://git.example/two/web/-/issues/1")
+	for _, x := range f.collect().Facts {
+		if x.Provider != "gitlab" {
+			continue
+		}
+		var names []string
+		for _, s := range x.Started {
+			names = append(names, s.Session)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"here", "unknown"}) {
+			t.Errorf("started = %v", names)
+		}
+		return
+	}
+	t.Error("the item is not told")
+}
+
 // --- schedules ---
 
 func (f *fixture) schedule(edit func(*store.Schedule)) store.Schedule {
@@ -335,6 +459,109 @@ func TestScheduleAFailureAPersonDealtWithIsNotTold(t *testing.T) {
 	f.none()
 	f.ok(f.st.SetScheduleEnabled(f.ctx, "s1", f.mv.MembershipID, true, stamp(f.now.Add(time.Hour)), stamp(f.now.Add(2*time.Minute))))
 	f.none()
+}
+
+func TestScheduleEditedAfterItsFailureIsNotTold(t *testing.T) {
+	f := setup(t)
+	f.schedule(nil)
+	edit := func(e func(*store.Schedule)) {
+		t.Helper()
+		s, _, err := f.st.GetSchedule(f.ctx, "s1")
+		f.ok(err)
+		from := s.Arm()
+		s.UpdatedAt = stamp(f.now)
+		e(&s)
+		f.ok(f.st.UpdateSchedule(f.ctx, s, from))
+	}
+	f.run("error:x")
+	f.reasons(ReasonFailed)
+	f.now = f.now.Add(time.Minute)
+	edit(func(s *store.Schedule) { s.Prompt = "fixed" })
+	f.none()
+	// An edit by a session waits for approval, and does not bring the old failure back.
+	edit(func(s *store.Schedule) { s.Prompt, s.ApprovalPending = "by a session", true })
+	f.reasons(ReasonApproval)
+}
+
+func TestScheduleRunCorrectedAfterAnEditIsTold(t *testing.T) {
+	f := setup(t)
+	f.schedule(nil)
+	f.run("fired")
+	slot := stamp(f.now)
+	f.now = f.now.Add(time.Minute)
+	s, _, err := f.st.GetSchedule(f.ctx, "s1")
+	f.ok(err)
+	from := s.Arm()
+	s.SpecLabel, s.UpdatedAt = "renamed", stamp(f.now)
+	f.ok(f.st.UpdateSchedule(f.ctx, s, from))
+	_, _, err = f.st.MarkScheduleRunNotExecuted(f.ctx, "s1", f.mv.MembershipID, "sess", slot, "error:not executed", "dropped")
+	f.ok(err)
+	f.reasons(ReasonFailed)
+	f.ok(f.st.SetScheduleEnabled(f.ctx, "s1", f.mv.MembershipID, false, "", stamp(f.now)))
+	f.none()
+}
+
+func TestScheduleGateFailures(t *testing.T) {
+	f := setup(t)
+	f.schedule(func(s *store.Schedule) { s.GateKind, s.GateSpec = "work_items", "{}" })
+	f.run("fired")
+	eval := func(verdict string) {
+		t.Helper()
+		f.now = f.now.Add(time.Hour)
+		s, _, err := f.st.GetSchedule(f.ctx, "s1")
+		f.ok(err)
+		ok, err := f.st.RecordScheduleGateEval(f.ctx, "s1", s.NextRun, stamp(f.now.Add(time.Hour)), stamp(f.now), verdict, "{}")
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	lose := func() {
+		t.Helper()
+		f.ok(f.st.AppendScheduleRun(f.ctx, store.ScheduleRun{ID: store.NewID(), ScheduleID: "s1", MembershipID: f.mv.MembershipID,
+			FiredAt: stamp(f.now), Status: store.ScheduleStatusGateLost, Slot: stamp(f.now)}, 50))
+	}
+	eval("error:no such query")
+	first := f.reasons(ReasonFailed)
+	eval("error:no such query")
+	if got := f.fact(); got.Version != first.Version {
+		t.Error("each try of a failing gate is told as news")
+	}
+	s, _, err := f.st.GetSchedule(f.ctx, "s1")
+	f.ok(err)
+	f.ok(f.st.SetScheduleEnabled(f.ctx, "s1", f.mv.MembershipID, false, "", stamp(f.now)))
+	f.none() // paused with its gate still failing
+	f.ok(f.st.SetScheduleEnabled(f.ctx, "s1", f.mv.MembershipID, true, s.NextRun, stamp(f.now)))
+	eval("clear")
+	f.none()
+	eval("error:no such query")
+	if got := f.fact(); got.Version == first.Version {
+		t.Error("a gate that failed again kept the version")
+	}
+	eval("clear")
+	lose()
+	f.reasons(ReasonFailed)
+	resume := func() {
+		t.Helper()
+		f.now = f.now.Add(time.Minute)
+		f.ok(f.st.SetScheduleEnabled(f.ctx, "s1", f.mv.MembershipID, false, "", stamp(f.now)))
+		f.ok(f.st.SetScheduleEnabled(f.ctx, "s1", f.mv.MembershipID, true, stamp(f.now.Add(time.Hour)), stamp(f.now)))
+	}
+	resume()
+	f.none()
+	f.now = f.now.Add(time.Hour)
+	lose() // the next one is lost too, before any run is recorded
+	f.reasons(ReasonFailed)
+	f.now = f.now.Add(time.Hour)
+	f.run("fired")
+	f.none()
+
+	// Corrected, and then the gate fails: the correction must not be lost behind it.
+	_, _, err = f.st.MarkScheduleRunNotExecuted(f.ctx, "s1", f.mv.MembershipID, "sess", stamp(f.now), "error:not executed", "dropped")
+	f.ok(err)
+	f.now = f.now.Add(time.Minute)
+	f.ok(f.st.AppendScheduleRun(f.ctx, store.ScheduleRun{ID: store.NewID(), ScheduleID: "s1", MembershipID: f.mv.MembershipID,
+		FiredAt: stamp(f.now), Status: "error:gate:x", Slot: stamp(f.now)}, 50))
+	f.reasons(ReasonFailed)
 }
 
 func TestScheduleSpentOnceThatFailedIsTold(t *testing.T) {
@@ -457,7 +684,11 @@ func TestQueueWaitThatEndsByItselfIsNotTold(t *testing.T) {
 	f.none()
 	// A lasting reason is told although the window, too, is closed.
 	f.ok(f.st.SetMemoQueueNoReport(f.ctx, f.queueID(), stamp(f.now)))
-	f.reasons("no_report")
+	blocked := f.reasons("no_report")
+	f.ok(f.st.SetMemoQueueNoReport(f.ctx, f.queueID(), stamp(f.now.Add(time.Hour))))
+	if got := f.fact(); got.Version == blocked.Version {
+		t.Error("a condition that ended and came back kept the version")
+	}
 	f.drop("m1")
 	f.none()
 }
@@ -470,12 +701,42 @@ func TestQueueOfAnOrganisationThatTurnedQueuesOff(t *testing.T) {
 	f.reasons("tenant_off")
 }
 
+// The facts are polled: reading them must not sweep, settle or write.
+func TestReadingQueuesWritesNothing(t *testing.T) {
+	f := setup(t)
+	f.queuesOn(true)
+	f.queue(nil)
+	f.message("m1", store.MemoStatePending)
+	f.ok(f.st.CreateMemo(f.ctx, store.Memo{ID: "sent", MembershipID: f.mv.MembershipID, Repo: "web", Kind: "text", Body: "x", CreatedAt: stamp(f.now)}))
+	f.ok(f.st.MarkMemosSent(f.ctx, f.mv.MembershipID, []string{"sent"}, "2020-01-01T00:00:00Z"))
+	f.c = f.collector(&brokenStore{Store: f.st, noTx: t})
+	f.none()
+	if _, ok, err := f.st.GetMemo(f.ctx, "sent"); err != nil || !ok {
+		t.Errorf("an old sent memo was swept: %v", err)
+	}
+}
+
 // --- the collection as a whole ---
 
 type brokenStore struct {
 	store.Store
 	schedules, ledger error
-	onRead            func()
+	onRead, onQueries func()
+	noTx              *testing.T
+}
+
+func (b *brokenStore) MemoTx(ctx context.Context, id string, fn func(store.MemoTxOps) error) error {
+	if b.noTx != nil {
+		b.noTx.Error("a read opened a transaction of the memos")
+	}
+	return b.Store.MemoTx(ctx, id, fn)
+}
+
+func (b *brokenStore) SweepSentMemos(ctx context.Context, before string) error {
+	if b.noTx != nil {
+		b.noTx.Error("a read swept the memos of every member")
+	}
+	return b.Store.SweepSentMemos(ctx, before)
 }
 
 func (b *brokenStore) ListSchedules(ctx context.Context, id string) ([]store.Schedule, error) {
@@ -486,6 +747,13 @@ func (b *brokenStore) ListSchedules(ctx context.Context, id string) ([]store.Sch
 		return nil, b.schedules
 	}
 	return b.Store.ListSchedules(ctx, id)
+}
+
+func (b *brokenStore) ListWorkItemQueries(ctx context.Context, id string) ([]store.WorkItemQuery, error) {
+	if b.onQueries != nil {
+		b.onQueries()
+	}
+	return b.Store.ListWorkItemQueries(ctx, id)
 }
 
 func (b *brokenStore) AssistantFactLedger(ctx context.Context, id string) (string, int64, error) {
@@ -560,11 +828,44 @@ func TestACollectionThatWasOvertakenReadsAgain(t *testing.T) {
 	}
 }
 
+// The same, when the later collection saw the end: this one must not write the start over it.
+func TestAnOvertakenCollectionDoesNotReviveWhatEnded(t *testing.T) {
+	f := setup(t)
+	f.schedule(func(s *store.Schedule) { s.ApprovalPending = true })
+	first := f.fact()
+	f.query("q")
+	f.fetch("q", 0, "a#1=open")
+	overtaken := false
+	other := f.collector(f.st)
+	f.c = f.collector(&brokenStore{Store: f.st, onQueries: func() {
+		if overtaken {
+			return
+		}
+		overtaken = true // the schedules are read, the items are not
+		f.ok(f.st.DeleteSchedule(f.ctx, "s1", f.mv.MembershipID))
+		_, err := other.Collect(f.ctx, f.mv)
+		f.ok(err)
+	}})
+	if got := f.fact(); got.Kind != KindWorkItem {
+		t.Errorf("a schedule that is gone is told: %+v", got)
+	}
+	body, _, err := f.st.AssistantFactLedger(f.ctx, f.mv.MembershipID)
+	if err != nil || strings.Contains(body, first.Version) {
+		t.Errorf("the ledger holds what ended: %s %v", body, err)
+	}
+}
+
 func TestAnotherMembersFactsStayTheirs(t *testing.T) {
 	f := setup(t)
 	f.query("q")
 	f.fetch("q", 0, "a#1=open")
 	f.schedule(func(s *store.Schedule) { s.ApprovalPending = true })
+	f.queuesOn(true)
+	f.queue(nil)
+	f.message("m1", store.MemoStateHeld)
+	if s := f.collect(); len(s.Facts) != 3 {
+		t.Fatalf("facts = %+v, want one of each kind", s.Facts)
+	}
 	f.mv = f.member(f.mv.TenantID, "b")
 	f.none()
 }
@@ -573,6 +874,10 @@ func TestADamagedLedgerStartsOver(t *testing.T) {
 	f := setup(t)
 	if ok, err := f.st.SaveAssistantFactLedger(f.ctx, f.mv.MembershipID, "{", 0); err != nil || !ok {
 		t.Fatal(ok, err)
+	}
+	f.none()
+	if body, _, err := f.st.AssistantFactLedger(f.ctx, f.mv.MembershipID); err != nil || body != "{}" {
+		t.Errorf("the ledger stays damaged while there is nothing to tell: %q %v", body, err)
 	}
 	f.schedule(func(s *store.Schedule) { s.ApprovalPending = true })
 	if first, again := f.fact(), f.fact(); first.Version == "" || first.Version != again.Version {
