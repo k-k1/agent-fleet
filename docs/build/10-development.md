@@ -343,8 +343,9 @@ The product is **two Go modules**, run separately (`e2e/` and the release scanne
   `workspace-agent` job) checks from outside that a failing child fails the run. Measured (#3102): 26 s sharded vs 90 s serial on
   an idle host, 82 s vs 208 s at load ~11, `-race` 132 s vs 303 s at load 9–12. A busy host
   can still stretch it several-fold, so the `-timeout 20m` above stays. The production side
-  of the git exec count is #3255. `workspace/agent/internal/sessionx` runs through the same
-  runner, because its tests mostly wait and cannot use `t.Parallel` either (#7151).
+  of the git exec count is #3255. `workspace/agent/internal/sessionx` and
+  `workspace/agent/internal/agents/opencode` run through the same runner, because their tests
+  mostly wait and cannot use `t.Parallel` either (#7151).
 - The CP side carries many `httptest`-based smoke tests (audit, egress, the internal
   git smart-HTTP and LFS, among others). The Postgres tests skip themselves unless
   `AF_TEST_DATABASE_URL` is set, and CI does not set it.

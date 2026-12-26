@@ -299,7 +299,7 @@ red になる。contract が通った CLI は更新 issue を開かない（版�
   `workspace-agent` ジョブ）が外から確かめる。実測（#3102）: アイドル時 分割 26 秒 vs 直列 90 秒、
   load 約 11 で 82 秒 vs 208 秒、`-race` は load 9–12 で 132 秒 vs 303 秒。混んだホストでは
   なお数倍に伸びうるので、上の `-timeout 20m` は外さない。git 実行回数の本番コード側は #3255。
-  `workspace/agent/internal/sessionx` も同じ仕組みで回す。テストの大半が待ち時間で、こちらも
+  `workspace/agent/internal/sessionx` と `workspace/agent/internal/agents/opencode` も同じ仕組みで回す。テストの大半が待ち時間で、こちらも
   `t.Parallel` を使えないため（#7151）。
 - CP 側は `httptest` ベースのスモークを多数含む（監査・egress・内部 git の smart-HTTP と LFS
   など）。Postgres のテストは `AF_TEST_DATABASE_URL` が無ければ skip し、CI はこれを設定しない。
