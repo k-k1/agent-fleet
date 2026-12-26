@@ -326,8 +326,18 @@ func TestDeployDataRootNamesAreReserved(t *testing.T) {
 	re := regexp.MustCompile(`\$\{?(?:WS_DATA|DATA_DIR)\}?/([A-Za-z0-9._+-]+)`)
 	found := map[string]bool{}
 	err := filepath.WalkDir(filepath.Join("..", "deploy"), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
+		}
+		// Release prose places nothing, and scripts/ci-changes.sh skips this test for it.
+		if d.IsDir() {
+			if path == filepath.Join("..", "deploy", "release", "notes") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), "CHANGELOG.") {
+			return nil
 		}
 		b, err := os.ReadFile(path)
 		if err != nil {
