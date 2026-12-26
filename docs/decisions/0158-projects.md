@@ -12,7 +12,7 @@ English | [日本語](0158-projects.ja.md)
 
 The owner's work often spans several repositories. Nothing in Agent Fleet belongs to such a piece of work as a whole:
 
-- **Instructions have two scopes a member can write.** Settings > Agent instructions reaches everything the member does; `CLAUDE.md` and
+- **Instructions have two scopes a member can write.** Settings > Agent instructions reaches all of the member's work, for the agents that support it (not Cursor); `CLAUDE.md` and
   `AGENTS.md` reach one repository. "The API lives in repository A, its client in B, change A first" fits neither, so the member repeats
   it in every first prompt.
 - **Nothing holds the thread of the work.** A session can start children in other repositories, but nothing says which sessions belong
@@ -34,51 +34,87 @@ Work across repositories needs the first. The second is a separate question (#70
 
 ## Decision
 
-1. **Add a project as an object of its own.** It holds a name, instructions, a list of repositories, one coordinator session, and the
-   sessions that work for it. It belongs to one member. A repository can be in any number of projects.
-2. **The coordinator is an ordinary session**, not a chat thread. The member picks its agent and model as for any session, among the kinds
-   that can start child sessions. It starts work with the child-session tools of 0073 and gains no new power: it cannot approve anything for the
-   member, and it can only message and read sessions it did not start.
-3. **Work happens in sessions in the repositories**, by default each in its own worktree. A session joins a project in two ways: the
-   coordinator starts it, or the member starts it from the project. The session's meta records the project's id, which is never derived later from the repository.
-   A session belongs to at most one project.
-4. **The Agent adds one marked block to the first prompt** of the coordinator and of every session of the project: the project's name, its
-   instructions, and its repositories with their paths. The workspace policy and the repository's own instructions win over it. The
-   block is added before `noteCreateOrigin` records the prompt, because the origin badge is matched by the prompt's text.
-5. **A change to the instructions reaches new sessions only.** The Console says so where they are edited.
-6. **The Agent stores projects in a store of its own**, not in ui-prefs, which a tab loaded before a new field exists writes back without it. Instructions are at
-   most 16 KiB. Routes that change a project require the member's mark (0113), so a session cannot rewrite what later sessions are
-   told through them. As in 0113, the mark guards the route and not the file.
-7. **A project has its own view in the Console**: the conversation with the coordinator, and the project's sessions grouped by what they need
-   (waiting for the member, working, finished).
-8. **Deleting a project deletes no session and no working copy.** Its sessions stay as ordinary ones.
-9. **The name is "project" (プロジェクト).** The Console already uses the word for one repository, among others in memory and in "Project settings" on a repository. Those
-   labels change to "repository" before projects ship. The names of external products' own projects (Google Cloud, Jira, GitLab) stay.
+1. **Add a project as an object of its own.** It holds a name, instructions, a list of repositories, and at most one coordinator session. It
+   belongs to one member and works without a coordinator. A repository can be in any number of projects.
+   - An entry of the list is a base working copy and the identity of its repository. When the folder is missing, or holds another repository
+     (after a Recreate, say), the entry is shown as missing and cannot be launched from until the member links it again.
+   - The list tells agents where things are and offers launch targets. It is not an access limit. Removing an entry changes no session.
+2. **The coordinator is an ordinary session**, not a chat thread. The member picks its agent and model among the kinds that can start child sessions,
+   and it needs session steering (`sessionFleetSpawn`, off by default) to be on. It gains no new power: it steers its own children as in 0073, sees the status of
+   any session, and reads or messages sessions it did not start only while messages between sessions are on. It approves nothing for the member.
+3. **Work happens in sessions in the repositories**, by default each in its own worktree. SVN has none, so there the existing rules for a
+   working copy in use apply. A session belongs to at most one project, recorded in its meta and never derived later from the repository.
+4. **Only two things make a session a member of a project.**
+   - *The member's launch from the project*, or naming its coordinator. Both go through routes the CP signs and the Agent verifies (0113). The general
+     create route refuses a project id.
+   - *A child started by the project's current coordinator.* The Agent derives this from the parent; the tool takes no project argument. Children of
+     the project's other sessions follow 0073 alone and do not join.
+5. **The Agent puts one marked block into the first prompt** of the coordinator and of every session of the project: the project's name, its instructions, and
+   its repositories with their paths.
+   - The order is the origin line, when there is one (`[agent-fleet:spawn …]` has to stay first), then the block, then the task. The Agent composes them from separate
+     fields, escapes names and paths, and neutralizes the block's marker inside the task.
+   - The workspace policy and the repository's own instructions win over the block. The block wins over the member's general instructions, being the more specific. It is
+     never an approval.
+   - The composed text is what is recorded for matching, before delivery. The mirror shows the block apart from what the member typed.
+6. **The block travels with the first prompt, whenever that comes.** A launch with attachments creates the session without a prompt and sends the prompt afterwards, so the
+   Agent keeps the block pending and clears it once a delivery is confirmed; a retry does not add a second one. The coordinator cannot be started without a
+   first task. Shell and SSM sessions cannot be started from a project.
+7. **A change to the instructions reaches new sessions only.** The Console says so where they are edited.
+8. **Definitions and session links are stored apart.** The definition is what the member wrote and goes under `AgentConfigDir`, which survives Recreate and Clean home; it is not
+   in ui-prefs, which a tab loaded before a new field exists can write back without it. Instructions are at most 16 KiB. Which session belongs to which project goes with
+   the session's state. When the coordinator's session is gone, the project has none. Settings export does not include projects at first.
+9. **Life cycle.**
 
-Not in the first version: memory and files per project, schedules, work the coordinator starts by itself, and pausing a whole project.
+   | Event | Membership and block |
+   |---|---|
+   | Fork | Keeps the project; no second block, the conversation holds the old one. A fork of the coordinator is an ordinary session of the project |
+   | Recreate of a session | Keeps the project; the next first prompt carries the current instructions |
+   | Launch from a handoff proposal | None, unless the member chooses the project in the dialog |
+   | Resume, or later input from anywhere | Keeps the project; no second block |
+   | Recreate or replacement of the coordinator | The project points at the new session only once it has launched. Children of the old one stay in the project, but 0073 ties steering and slots to the old parent, and the Console says so |
+   | Archive or deletion of the coordinator | The project has none. Restoring the session does not reinstate it; the member names it again |
+   | Deletion of the project | Deletes no session and no working copy. Sessions lose the project, a pending block is dropped, and the coordinator's folder stays while a session uses it |
+
+10. **Every other launch carries no project at first**: schedules, message queues, chat threads (`!start` included), the Fleet Operator and `/mcp`.
+11. **The block is part of the conversation**, so it is visible to everybody the session is shared with, and session search finds it. Sharing a repository also shares sessions started there
+    later. The project's settings and the launch dialog therefore warn when a repository of the project is shared.
+12. **A project has its own view in the Console**: the conversation with the coordinator, and the project's sessions grouped by the states the Console already
+    shows. An idle or stopped session is not called finished, because nothing records that.
+13. **The name is "project" (プロジェクト).** The Console and the guide already use the word for a repository (its "Project settings", the share dialog) and for a scope of memory.
+    Those become "repository" and "memory scope" before projects ship; stored ids do not change. The names of external products' own projects (Google Cloud, Jira, GitLab) stay.
+
+Not in the first version: memory and files per project, schedules, triggers of the project's own, and pausing a whole project. Watches and messages between sessions work as
+they do today.
+
+### What this does not protect
+
+As in 0113, the mark guards routes. Every session's shell holds the same `AGENT_TOKEN` and runs as the uid that owns the files, so a session can edit the stored
+instructions directly, and can claim the coordinator as its parent to appear in the project. A project is a way to organize work, not a boundary between sessions.
 
 ## Open questions
 
-1. **Where the coordinator runs.** (a) A folder the Agent manages for the project, outside `~/repos` (which Recreate deletes) and outside
-   `~/spaces`; (b) one of the project's repositories. Recommended: (a), because no repository is the natural home of work that spans several.
-2. **The limit on children.** A parent may have 1 to 10 children (default 3), and a stopped child can keep its slot. (a) Keep that limit for coordinators; (b) give projects
-   their own. Recommended: (a) until it is seen to get in the way.
-3. **A launch without a first prompt.** (a) Send no block and say so in the dialog; (b) add it to the first message the member sends.
-   Recommended: (a) for the first version.
-4. **Long conversations.** The block can be lost when a conversation is compacted, which matters most for the coordinator. To be measured before
-   the coordinator is built.
+1. **Where the coordinator runs.** (a) A folder the Agent creates for the project in the home directory, outside `~/repos` (which Recreate deletes) and outside
+   `~/spaces`, and which never moves; (b) one of the project's repositories. Recommended: (a), because no repository is the natural home of work that spans several. Its cost: outside
+   both roots a session has only the user-wide memory, and it must name a repository for every child.
+2. **The limit on children.** A parent may have 1 to 10 children (default 3), and a stopped child keeps its slot until it is archived or deleted. (a) Keep that limit for
+   coordinators; (b) give projects their own. Recommended: (a) until it is seen to get in the way. Sessions the member starts do not count.
+3. **A working session started with no first prompt.** (a) Send no block; (b) add it to the first message sent through the Console. Recommended: (b), because launches with
+   attachments need the same mechanism (decision 6). Text typed straight into the terminal does not pass through it, and the dialog says so.
+4. **Long conversations.** The block can be lost when a conversation is compacted, which matters most for the coordinator. It is measured before
+   the coordinator is built, and how to present the instructions again is decided then.
 
 ## Order of work
 
-1. The object, its instructions and repositories, and sessions the member starts from it.
-2. The coordinator session and the project's view.
-3. Then, from use: memory per project, schedules, pausing.
+1. The object with its instructions and repositories, a list of projects in the Console with an entry to edit one and start sessions from it, and delivery of the block, attachments included. It is useful
+   without a coordinator.
+2. The measurement of open question 4, then the coordinator and the project's view.
+3. Then, from use: memory per project, schedules, pausing, export.
 
 ## Alternatives set aside
 
 - **Instructions on a working set**, the first draft of this ADR, and **a coordinator in a space**: see Context.
-- **Relying on Claude Code Projects.** Its cloud threads need github.com and do not apply a repository's hooks or permission rules, it directs Claude
-  only, and it is not available in the terminal CLI that Agent Fleet runs.
+- **Relying on Claude Code Projects.** Its cloud threads work on GitHub repositories and do not apply a repository's hooks or permission rules. Its local threads do apply those of the
+  machine, but both kinds run Claude only, and projects are not available in the terminal CLI that Agent Fleet runs.
 - **Binding the Fleet Operator to a project.** It is a chat thread with a tool set of its own and no Agent Fleet memory, and its future is open (#7088).
 - **A repository that holds the shared context.** It works today, but each session has to be told to read it.
 
