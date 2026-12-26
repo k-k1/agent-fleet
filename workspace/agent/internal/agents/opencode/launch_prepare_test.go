@@ -88,7 +88,11 @@ func resetAccountView(t *testing.T) {
 	st, at := oauthCache, oauthAt
 	oauthMu.Unlock()
 	set(oauthState{}, time.Time{})
-	t.Cleanup(func() { set(st, at) })
+	dropHeldAccount()
+	t.Cleanup(func() {
+		set(st, at)
+		dropHeldAccount()
+	})
 }
 
 func freeMember(t *testing.T) {

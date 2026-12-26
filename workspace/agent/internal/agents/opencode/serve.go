@@ -115,13 +115,15 @@ type Supervisor struct {
 }
 
 // readAccountAfterPublish is the first account reading of a published daemon's life: the cached
-// view is dropped, then one reading starts in the background.
+// view stops being current, then one reading starts in the background. The account is kept in
+// opencode's own store and a new daemon does not change it, so the last reading is still held:
+// dropping it would make the daemon just started look stale until the reading lands.
 func (s *Supervisor) readAccountAfterPublish() {
 	if s.firstReading != nil {
 		s.firstReading()
 		return
 	}
-	invalidateOAuthStatus()
+	expireOAuthStatus()
 	refreshOAuthAsync()
 }
 
@@ -428,7 +430,7 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	if serveBeforeView != nil {
 		serveBeforeView()
 	}
-	view := readView() // one reading: the gate, the file check, the pin and the generation agree on the connection
+	view := readServeView() // one reading: the gate, the file check, the pin and the generation agree on the connection
 	// The gate above judged the connection on its own reading. Under a restriction the pin is built
 	// from this view, so the connection is judged again on it (serveGateFrom): a key or connection
 	// deleted, a restriction lifted or the route switched ("off" above all) since would otherwise start
@@ -469,7 +471,7 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			// daemon came up leaves the pin and the generation of a custom-only start as they were
 			// (same custom provider list), so the generation comparison cannot detect it. A usage
 			// change can mark a pending restart but does not stop the daemon.
-			cur := readView()
+			cur := readServeView()
 			if credGen != credentialGenFrom(cur) || !gated(cur) {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
@@ -981,11 +983,11 @@ func awaitStop(term, kill func(), exited <-chan struct{}, termWait, killWait tim
 // dispatches to the thread handles. Unlike codex, no attach is needed. A disconnect while the
 // generation is still current means the daemon is gone or wedged: verify via health and reconcile.
 func (s *Supervisor) monitorEvents(addr string, gen int) {
-	for {
+	for resumed := false; ; resumed = true {
 		if s.Generation() != gen {
 			return // superseded generation — its monitor exits quietly
 		}
-		err := s.streamEvents(addr, gen)
+		err := s.streamEvents(addr, gen, resumed)
 		if s.Generation() != gen {
 			return
 		}
@@ -1016,8 +1018,9 @@ func (s *Supervisor) monitorEvents(addr string, gen int) {
 // sseClient has no timeout, and carries the same auth as every other call.
 var sseClient = &http.Client{Transport: authTransport{}}
 
-// streamEvents reads one SSE connection until it breaks. Returns the read error.
-func (s *Supervisor) streamEvents(addr string, gen int) error {
+// streamEvents reads one SSE connection until it breaks. Returns the read error. resumed says an
+// earlier stream of this daemon broke, so events were missed.
+func (s *Supervisor) streamEvents(addr string, gen int, resumed bool) error {
 	// Whatever ends this stream (EOF, a failed or refused reconnect, a hang) leaves a window
 	// in which the daemon can start a tool nobody hears about, so the in-flight sets stop being
 	// trusted the moment the stream is gone, not when the next one connects. A superseded
@@ -1046,6 +1049,9 @@ func (s *Supervisor) streamEvents(addr string, gen int) error {
 	// invisible: the in-flight sets are unknown until a turn boundary shows up on this stream.
 	for _, h := range sharedHandles() {
 		h.tools.Unknown()
+	}
+	if resumed {
+		go rereadAccount() // a credential event may be among the missed ones
 	}
 	return readServeEvents(res.Body, func() bool { return s.Generation() == gen })
 }

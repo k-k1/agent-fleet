@@ -207,7 +207,7 @@ func liveInputRefusal(m session.Meta) error {
 	if cur, st := session.ReadMetaState(m.Name); st == session.MetaOK && cur.Archived {
 		return errSessionArchived
 	}
-	if ref := storedLaunchPolicyRefusal(m); ref != nil {
+	if ref := livePolicyRefusal(m); ref != nil {
 		return &StartRefusalError{&SpawnRefusal{Status: ref.Status, Code: ref.Code, Message: ref.Message}}
 	}
 	return nil

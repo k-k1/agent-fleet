@@ -57,8 +57,9 @@ const liftRestartReason = "the credential policy no longer restricts this Worksp
 // stored and inherited provider keys it is given (by fingerprint, never the key), and whether the
 // engine is allowed. It is computed from those sources, not from a daemon's environment, so the
 // start and every later check agree; the engine's token, minted per call, is left out. It reads
-// local state only: Ensure asks it under its lock.
-func credentialGen() string { return credentialGenFrom(readView()) }
+// local state only: Ensure asks it under its lock. An account reading that merely expired leaves it as
+// it was (readServeView).
+func credentialGen() string { return credentialGenFrom(readServeView()) }
 
 func credentialGenFrom(v policyView) string {
 	p, restricted := v.p, v.restricted

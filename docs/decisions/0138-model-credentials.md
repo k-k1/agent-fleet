@@ -302,6 +302,13 @@ not see muse or cursor at all.
     session and a create under a move's lock never wait. A serve that cannot start leaves the refusal, with the reason.
     Measured on 2.6.7 with an isolated HOME and a loaded host: 8.1 s from no serve to both answers, 2.3 s of it the
     serve's start.
+  - Those reads expire after 15 s, and expiry alone is no change of the account (#7068). A launch counts only a current
+    reading. Input to a live session (`agents.LiveLaunchResolver`) and the shared serve's credential generation use the
+    last one, whatever its age, until something says the account changed: a sign-in or sign-out the Agent ran, or the
+    serve's own `credential.updated` / `credential.switched` event, which also covers an attached TUI. From there to the
+    next reading the account is unknown, as before. An expired reading starts a refresh nobody waits for, so a change made
+    by another opencode process, which nothing reports, is seen from the next input on. Measured on 2.6.7: a read made when
+    the event arrives already returns the new state.
   - The launch RECORD (`agents.DefaultLaunchResolver`, used where the launch is recorded) asks the running
     `opencode serve` (itself never starting one) about the directory the session runs in (a session the shared serve runs, never a Terminal, which runs its own opencode in a pane the serve says nothing
     about; `Meta.CWD`, symlinks resolved;

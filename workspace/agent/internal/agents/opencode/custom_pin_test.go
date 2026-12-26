@@ -24,7 +24,7 @@ func useCustom(t *testing.T, c *secrets.CustomAPIConn) {
 	t.Helper()
 	old := credentialView
 	t.Cleanup(func() { credentialView = old })
-	credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+	credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 		return nil, UsageZen, oauthState{known: true}, c
 	}
 }
@@ -238,7 +238,7 @@ func TestUnrestrictedCustomLaunchRecordsNoBinding(t *testing.T) {
 	old := credentialView
 	t.Cleanup(func() { credentialView = old })
 	reads := 0
-	credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+	credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 		reads++
 		return nil, UsageZen, oauthState{known: true}, selfHosted
 	}

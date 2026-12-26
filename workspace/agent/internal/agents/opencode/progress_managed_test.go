@@ -132,7 +132,7 @@ func TestStreamEndInvalidatesTheInFlightSets(t *testing.T) {
 	s := &Supervisor{}
 	gen := s.Generation()
 
-	_ = s.streamEvents(srv.URL, gen) // returns at EOF
+	_ = s.streamEvents(srv.URL, gen, false) // returns at EOF
 	stale(h)
 	if got, ok := (managedDriver{}).ManagedProgress(m); ok {
 		t.Fatalf("answered %v after the event stream ended", got)
@@ -141,7 +141,7 @@ func TestStreamEndInvalidatesTheInFlightSets(t *testing.T) {
 	// A refused connection is an exit too.
 	h.tools.Reset()
 	srv.Close()
-	_ = s.streamEvents(srv.URL, gen)
+	_ = s.streamEvents(srv.URL, gen, false)
 	stale(h)
 	if got, ok := (managedDriver{}).ManagedProgress(m); ok {
 		t.Fatalf("answered %v after a failed reconnect", got)
@@ -149,7 +149,7 @@ func TestStreamEndInvalidatesTheInFlightSets(t *testing.T) {
 
 	// A superseded generation's monitor leaves the current generation's known state alone.
 	h.tools.Reset()
-	_ = s.streamEvents(srv.URL, gen+1)
+	_ = s.streamEvents(srv.URL, gen+1, false)
 	stale(h)
 	if _, ok := (managedDriver{}).ManagedProgress(m); !ok {
 		t.Fatal("a stale generation's stream end cleared the current generation's state")

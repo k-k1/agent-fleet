@@ -1360,6 +1360,13 @@ func handleServeEvent(data []byte) {
 			// Whoever settled it: the Console, an attached TUI, or an interrupt.
 			h.settleForm(p.ID)
 		}
+	case "credential.updated", "credential.switched":
+		var p struct {
+			IntegrationID string `json:"integrationID"`
+		}
+		if json.Unmarshal(ev.Data, &p) == nil {
+			noteCredentialEvent(p.IntegrationID)
+		}
 	case "session.retry.scheduled":
 		// The next attempt of a failing step is due at "at".
 		var p struct {

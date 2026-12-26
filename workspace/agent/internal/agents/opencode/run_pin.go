@@ -29,7 +29,7 @@ func PinRun(model string) RunPin {
 		// readView leaves the credential sources empty while nothing is restricted; the launch
 		// record needs them all the same (ModelLaunch).
 		v.engines = engineProviderIDs()
-		v.keys, v.pref, v.acct, v.custom = credentialView()
+		v.keys, v.pref, v.acct, v.custom = credentialView(oauthCached)
 	}
 	return RunPin{
 		view:   v,

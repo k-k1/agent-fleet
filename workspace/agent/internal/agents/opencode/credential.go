@@ -87,24 +87,33 @@ type policyView struct {
 	custom     *secrets.CustomAPIConn
 }
 
-func readView() policyView {
+// The account in it is a launch's evidence, so only a current reading counts (oauthCached).
+func readView() policyView { return readViewWith(oauthCached) }
+
+// readServeView is readView for the shared serve's own credentials (its pin, its generation, its
+// environment): the start and every later check must read the account the same way, and a reading
+// that merely expired must not make a running serve look stale (oauthHeld).
+func readServeView() policyView { return readViewWith(oauthHeld) }
+
+func readViewWith(account func() oauthState) policyView {
 	p, restricted := policyRestriction()
 	v := policyView{p: p, restricted: restricted}
 	if restricted {
 		v.engines = engineProviderIDs()
-		v.keys, v.pref, v.acct, v.custom = credentialView()
+		v.keys, v.pref, v.acct, v.custom = credentialView(account)
 	}
 	return v
 }
 
 // credentialView is what the resolution reads: the stored keys, the billing choice, the
-// opencode.ai account as last seen (no daemon round trip) and the custom provider's connection
-// (nil without one), all from one store read. A seam for tests.
-var credentialView = func() (keys map[string]string, pref string, account oauthState, custom *secrets.CustomAPIConn) {
+// opencode.ai account as the caller's reader sees it (oauthCached or oauthHeld, neither a daemon
+// round trip) and the custom provider's connection (nil without one), all from one store read. A
+// seam for tests.
+var credentialView = func(readAccount func() oauthState) (keys map[string]string, pref string, account oauthState, custom *secrets.CustomAPIConn) {
 	if s, err := secrets.Load(); err == nil {
 		keys, custom = s.Opencode, s.CustomAPI
 	}
-	return keys, UsagePref(), oauthCached(), custom
+	return keys, UsagePref(), readAccount(), custom
 }
 
 // reservedProviders are provider ids a custom connection may not take: each already has a route of
@@ -140,7 +149,7 @@ func CustomConnUsable(c *secrets.CustomAPIConn) bool {
 // launch on any other custom provider must not resolve to the route (resolveModel).
 func init() {
 	routepolicy.RegisterEndpoint(routes.RouteCustomAPI, func() string {
-		_, _, _, c := credentialView()
+		_, _, _, c := credentialView(oauthCached)
 		if c = customConn(c, engineProviderIDs()); c != nil {
 			return routepolicy.HostOf(c.URL)
 		}
@@ -156,7 +165,7 @@ func init() {
 // configured model that is unavailable or disabled, and an agent's own model (JSON or Markdown,
 // global or project) overrides it, so nothing read at launch proves which model will run.
 func (agentImpl) ResolveLaunch(m session.Meta) routes.Launch {
-	keys, pref, acct, custom := credentialView()
+	keys, pref, acct, custom := credentialView(oauthCached)
 	return resolveModel(m.Model, keys, pref, acct, engineProviderIDs(), custom)
 }
 
@@ -174,6 +183,23 @@ func (agentImpl) ResolveDefaultLaunch(m session.Meta, start time.Time) (routes.L
 // The store is read under defaultModelBudget, and a read that failed or waited past it is "cannot
 // tell", never "no key": it runs under the Managed input lock and must not wait on a writer.
 func (agentImpl) HoldsDefaultLaunch(m session.Meta, rec routes.Launch) bool {
+	return holdsDefaultLaunch(m, rec, oauthCached)
+}
+
+// ResolveLiveLaunch implements agents.LiveLaunchResolver: ResolveLaunch, and HoldsDefaultLaunch
+// for a session that names no model, on the held account view (oauthHeld).
+func (agentImpl) ResolveLiveLaunch(m session.Meta, rec routes.Launch) routes.Launch {
+	if strings.TrimSpace(m.Model) == "" {
+		if holdsDefaultLaunch(m, rec, oauthHeld) {
+			return rec
+		}
+		return routes.Launch{}
+	}
+	keys, pref, acct, custom := credentialView(oauthHeld)
+	return resolveModel(m.Model, keys, pref, acct, engineProviderIDs(), custom)
+}
+
+func holdsDefaultLaunch(m session.Meta, rec routes.Launch, account func() oauthState) bool {
 	free := routes.Launch{Route: routes.RouteOpencodeZen, Binding: FreeBinding}
 	if rec != free || strings.TrimSpace(m.Model) != "" || m.DriverKind() != session.DriverManaged {
 		return false
@@ -189,14 +215,14 @@ func (agentImpl) HoldsDefaultLaunch(m session.Meta, rec routes.Launch) bool {
 			return false
 		}
 	}
-	pref, acct := defaultModelAccount()
+	pref, acct := defaultModelAccount(account)
 	return resolveModel("opencode/free", keys, pref, acct, nil, nil) == free
 }
 
 // ModelLaunch is ResolveLaunch for an opencode run outside any session (the assistant chat and the
 // one-shots), on model.
 func ModelLaunch(model string) routes.Launch {
-	keys, pref, acct, custom := credentialView()
+	keys, pref, acct, custom := credentialView(oauthCached)
 	return resolveModel(model, keys, pref, acct, engineProviderIDs(), custom)
 }
 
@@ -208,7 +234,7 @@ func ModelLaunch(model string) routes.Launch {
 // forbid-all over their single catalogued route would be unsound.
 func (agentImpl) ModelRoutes(model string) []string {
 	prov, _, ok := splitModel(model)
-	_, pref, _, _ := credentialView()
+	_, pref, _, _ := credentialView(oauthCached)
 	if !ok || pref == UsageOff || pref == UsageOwn {
 		return nil
 	}
@@ -341,7 +367,7 @@ func engineProviderIDs() []string {
 // login, the billing choice and the engine config open now, and bedrock while it is offered and
 // the gateway holds a marked profile for it.
 func (a agentImpl) UsableRoutes() []string {
-	keys, pref, acct, _ := credentialView()
+	keys, pref, acct, _ := credentialView(oauthCached)
 	out := usableOf(keys, pref, acct, HasEngineProviders())
 	for _, r := range a.OfferedRoutes() {
 		if agents.GatewayHolds(r) {

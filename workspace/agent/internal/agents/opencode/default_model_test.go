@@ -20,7 +20,7 @@ func TestDefaultModelLaunchStaysUnresolved(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	oldView := credentialView
 	t.Cleanup(func() { credentialView = oldView })
-	credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+	credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 		return nil, UsageZen, oauthState{known: true}, nil
 	}
 	m := session.Meta{Name: "s", Kind: session.KindOpencode, Dir: t.TempDir()}

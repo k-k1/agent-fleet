@@ -137,7 +137,7 @@ func freeView(t *testing.T) {
 	t.Helper()
 	old := credentialView
 	t.Cleanup(func() { credentialView = old })
-	credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+	credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 		return nil, UsageZen, oauthState{known: true}, nil
 	}
 	storedKeysAre(t, nil, true)
@@ -149,7 +149,7 @@ func accountIs(t *testing.T, pref string, acct oauthState) {
 	t.Helper()
 	old := defaultModelAccount
 	t.Cleanup(func() { defaultModelAccount = old })
-	defaultModelAccount = func() (string, oauthState) { return pref, acct }
+	defaultModelAccount = func(func() oauthState) (string, oauthState) { return pref, acct }
 }
 
 // storedKeysAre makes the record's own read of the credential store answer keys, ok.
@@ -418,7 +418,7 @@ func TestDefaultModelLaunchKeepsAfsOwnView(t *testing.T) {
 			}
 			want = freeLaunch
 		}
-		credentialView = v
+		credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) { return v() }
 		keys, pref, acct, _ := v()
 		storedKeysAre(t, keys, true)
 		accountIs(t, pref, acct)
@@ -521,7 +521,7 @@ func TestDefaultModelLaunchReadsTheStoreOnce(t *testing.T) {
 	serveWith(t, &fakeDirServe{providers: onlyOpencode, def: freeDefault})
 	block := make(chan struct{})
 	defer close(block)
-	credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+	credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 		<-block
 		return nil, UsageZen, oauthState{known: true}, nil
 	}

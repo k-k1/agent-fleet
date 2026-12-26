@@ -116,9 +116,9 @@ func accountFresh() bool {
 // waitAccountRead returns once the account view is fresh. A serve that has just started answers
 // data:null until its integrations are registered, which is no reading (oauthStatus).
 //
-// A view about to expire is waited out, never invalidated: while the view is unknown, input to a
-// live session is refused and a keyed serve looks stale (credentialGen), so dropping a valid one
-// would disturb sessions that have nothing to do with this launch.
+// A view about to expire is waited out, never invalidated: that says the account may have changed,
+// and until the next reading input to a live session is then refused and a keyed serve looks stale
+// (oauthHeld), which would disturb sessions that have nothing to do with this launch.
 func waitAccountRead(ctx context.Context) error {
 	for {
 		if ctx.Err() != nil { // oauthStatus does not take ctx
@@ -136,7 +136,7 @@ func waitAccountRead(ctx context.Context) error {
 	}
 }
 
-// waitAccountDropped returns once the daemon now up has dropped the account view of the one before
+// waitAccountDropped returns once the daemon now up has expired the account view of the one before
 // it (readAccountAfterPublish): a reading made earlier would be thrown away under the caller.
 func (s *Supervisor) waitAccountDropped(ctx context.Context) error {
 	s.mu.Lock()

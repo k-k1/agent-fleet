@@ -83,9 +83,9 @@ var defaultModelStoredKeys = func(ctx context.Context) (map[string]string, bool)
 	return s.Opencode, true
 }
 
-// defaultModelAccount is the billing choice and the opencode.ai account as last seen: neither
+// defaultModelAccount is the billing choice and the opencode.ai account as readAccount sees it: neither
 // reads the credential store or the daemon. A seam for tests.
-var defaultModelAccount = func() (string, oauthState) { return UsagePref(), oauthCached() }
+var defaultModelAccount = func(readAccount func() oauthState) (string, oauthState) { return UsagePref(), readAccount() }
 
 // errNotFreeOnly is why a directory is not proven to offer opencode.ai's free models alone.
 var errNotFreeOnly = errors.New("the directory is not proven to offer opencode.ai's free models alone")
@@ -362,7 +362,7 @@ func resolveDefaultModelLaunch(m session.Meta, start time.Time) (routes.Launch, 
 	// reservedProviders only keeps a custom connection from taking that id; what excludes an
 	// engine is the serve's answer, which must list the built-in opencode provider on
 	// opencode.ai's own endpoint.
-	pref, acct := defaultModelAccount()
+	pref, acct := defaultModelAccount(oauthCached)
 	// Held from before the read: a serve that folds up right after answering is the one the
 	// record would be filed under. Released here unless a record is returned, whose check does it.
 	release := holdServeForLaunch()

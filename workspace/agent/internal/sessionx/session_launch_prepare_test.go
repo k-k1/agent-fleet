@@ -166,6 +166,52 @@ func TestOnlyAStartPreparesTheRuntime(t *testing.T) {
 	}
 }
 
+// heldAgent is a coldAgent that still holds the last reading of its runtime (agents.LiveLaunchResolver).
+type heldAgent struct {
+	coldAgent
+	held routes.Launch
+}
+
+func (a heldAgent) ResolveLiveLaunch(session.Meta, routes.Launch) routes.Launch { return a.held }
+
+// #7068: input to a live session is judged on the reading the kind still holds, where a start of
+// the same session needs a current one. What the held reading says is judged like any other: another
+// payer, or none that can be told, still refuses.
+func TestLiveInputIsJudgedOnTheHeldReading(t *testing.T) {
+	isolateAgentState(t)
+	usePolicy(t, zenOnly)
+	rec := freeLaunch
+	for name, tc := range map[string]struct {
+		held routes.Launch
+		code string
+	}{
+		"unchanged":  {freeLaunch, ""},
+		"signed in":  {routes.Launch{Route: routes.RouteOpencodeAccount, Binding: "b"}, routes.CodePolicyForbidden},
+		"never read": {routes.Launch{}, routes.CodePolicyRequired},
+	} {
+		c := useColdOpencode(t, true)
+		cold := AgentOf(session.KindOpencode).(coldAgent)
+		t.Cleanup(agentreg.SwapForTest(session.KindOpencode, heldAgent{cold, tc.held}))
+		for _, model := range []string{"", "opencode/free"} {
+			m := session.Meta{Name: "held1", Kind: session.KindOpencode, Driver: session.DriverManaged, Dir: t.TempDir(), Model: model, LaunchRoute: &rec}
+			code := ""
+			if err := liveInputRefusal(m); err != nil {
+				var ref *StartRefusalError
+				if !errors.As(err, &ref) {
+					t.Fatalf("%s: %v", name, err)
+				}
+				code = ref.Ref.Code
+			}
+			if code != tc.code || len(c.metas) != 0 {
+				t.Errorf("%s, model %q: live input answered %q after %d preparations, want %q after none", name, model, code, len(c.metas), tc.code)
+			}
+			if ref := storedLaunchPolicyRefusal(m); ref == nil {
+				t.Errorf("%s, model %q: a start was judged on the held reading", name, model)
+			}
+		}
+	}
+}
+
 // Nothing is prepared for a launch it could not allow: a policy without opencode.ai's routes, a
 // model of another provider, a session whose record is on a forbidden route, names none, or is missing.
 func TestNothingIsPreparedForALaunchThatStaysRefused(t *testing.T) {

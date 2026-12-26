@@ -138,7 +138,7 @@ func TestModelRoutes(t *testing.T) {
 	old := credentialView
 	t.Cleanup(func() { credentialView = old })
 	pref := UsageZen
-	credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+	credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 		return nil, pref, oauthState{}, nil
 	}
 	a := agentImpl{}
@@ -174,10 +174,10 @@ func TestUnprovenPayerStillListsModelRoutes(t *testing.T) {
 		"key beside a signed-in account": {map[string]string{"OPENCODE_API_KEY": "oc-1"}, oauthState{known: true, connected: true, id: "c"}},
 		"account state unknown":          {nil, oauthState{}},
 	} {
-		credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+		credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 			return v.keys, UsageZen, v.acct, nil
 		}
-		keys, pref, acct, _ := credentialView()
+		keys, pref, acct, _ := credentialView(oauthCached)
 		if l := resolveModel("opencode/m", keys, pref, acct, nil, nil); l != (routes.Launch{}) {
 			t.Errorf("%s: resolved %+v, want nothing", name, l)
 		}
