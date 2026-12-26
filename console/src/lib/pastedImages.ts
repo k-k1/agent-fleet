@@ -48,12 +48,14 @@ export function isImageName(name: string): boolean {
 
 // An instruction block: a wording immediately followed by what it names. Only the whole block is
 // machine text. A wording with no path after it is the member quoting it, and stays.
+// Neither pattern starts with \s*: the whitespace before a block is trimmed by the caller, since a
+// leading \s* is retried from every position of a long run of blanks (quadratic).
 const ATTACH_BLOCK_RE = new RegExp(
-  "\\s*" + ATTACH_PROMPT_ALT + "(?:\\s*(?:" + PASTED_TOKEN + "|<image\\b[^>]*>|</image>))+",
+  ATTACH_PROMPT_ALT + "(?:\\s*(?:" + PASTED_TOKEN + "|<image\\b[^>]*>|</image>))+",
   "g",
 );
 // The block when nothing but paths follows it to the end of the text.
-const ATTACH_TAIL_RE = new RegExp("\\s*" + ATTACH_PROMPT_ALT + "((?:\\s*" + PASTED_TOKEN + ")+)\\s*$");
+const ATTACH_TAIL_RE = new RegExp(ATTACH_PROMPT_ALT + "((?:\\s*" + PASTED_TOKEN + ")+)\\s*$");
 
 // splitPastedImages pulls the pasted-attachment basenames out of a user turn's text and
 // returns the text with the appended instruction removed (so the bubble shows the user's
@@ -70,8 +72,10 @@ export function splitPastedImages(text: string): { text: string; images: string[
   // one per input. With no block, the bare paths are dropped instead. Codex's <image …> markers
   // go either way, and before the paths: PASTE_PATH_RE would otherwise eat the path="…" inside a
   // tag and leave the rest of the tag in the body.
-  const stripped = text.replace(ATTACH_BLOCK_RE, "");
-  const cleaned = (stripped !== text ? stripped : text.replace(CODEX_IMAGE_TAG_RE, "").replace(PASTE_PATH_RE, ""))
+  const parts = text.split(ATTACH_BLOCK_RE);
+  const cleaned = (parts.length > 1
+    ? parts.map((part, i) => (i < parts.length - 1 ? part.trimEnd() : part)).join("")
+    : text.replace(CODEX_IMAGE_TAG_RE, "").replace(PASTE_PATH_RE, ""))
     .replace(CODEX_IMAGE_TAG_RE, "")
     .trim();
   return { text: cleaned, images, files };
@@ -83,7 +87,7 @@ export function splitPastedImages(text: string): { text: string; images: string[
 export function splitAttachmentTail(text: string): { text: string; paths: string[] } {
   const m = ATTACH_TAIL_RE.exec(text);
   if (!m) return { text, paths: [] };
-  return { text: text.slice(0, m.index), paths: m[1].split(/\s+/).filter(Boolean).map((p) => p.replace(/`/g, "")) };
+  return { text: text.slice(0, m.index).trimEnd(), paths: m[1].split(/\s+/).filter(Boolean).map((p) => p.replace(/`/g, "")) };
 }
 
 // withAttachmentRefs spells an input whose attachments travel beside its text (a Managed send or

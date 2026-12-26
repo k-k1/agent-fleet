@@ -116,6 +116,21 @@ describe("instruction wording the member quotes", () => {
   });
 });
 
+describe("a long run of blanks", () => {
+  // Every bubble goes through these patterns on each poll, so they have to stay linear. A
+  // quadratic one takes tens of seconds on this input.
+  it("does not stall the instruction patterns", () => {
+    const blanks = " ".repeat(100_000);
+    // A pasted path at the end: without one, splitPastedImages returns before the patterns.
+    for (const text of [`a${blanks}x ${P1}`, `${FILE_PROMPT}${blanks}x ${P1}`]) {
+      const started = performance.now();
+      expect(splitPastedImages(text).images).toEqual(["paste-1.png"]);
+      expect(splitAttachmentTail(text).paths).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(5000);
+    }
+  });
+});
+
 describe("splitAttachmentTail", () => {
   it("takes a final block of paths apart, backticks dropped", () => {
     expect(splitAttachmentTail(`look ${FILE_PROMPT} \`${P1}\` ${F1}`)).toEqual({ text: "look", paths: [P1, F1] });
