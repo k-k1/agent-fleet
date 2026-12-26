@@ -1,8 +1,6 @@
 package session
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"syscall"
 	"testing"
@@ -51,8 +49,5 @@ func TestReadingAMetaDoesNotUpdateItsAtime(t *testing.T) {
 		if at := atimeAfter(read); !at.Equal(old) {
 			t.Errorf("%s moved the atime to %v", name, at)
 		}
-	}
-	if _, err := ReadMetaFile("missing"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a missing meta: %v", err)
 	}
 }

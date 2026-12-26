@@ -173,7 +173,7 @@ func (c *actClock) notePane(name string) (flush bool) {
 }
 
 // nextFlush is the act of name the meta does not hold yet. It ends the flush (ok false) when there
-// is none, or when the last write failed: the next key starts another.
+// is none, or when the last write did not reach a meta: the next key starts another.
 func (c *actClock) nextFlush(name string, failed bool) (mark int64, inc string, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -216,12 +216,15 @@ func recordPersonAct(name string) error {
 	if done {
 		return nil
 	}
-	return writePersonAct(name, mark, actMarks.incarnationID())
+	_, err := writePersonAct(name, mark, actMarks.incarnationID())
+	return err
 }
 
-// writePersonAct puts the act (mark, inc) on name's meta, durably.
-func writePersonAct(name string, mark int64, inc string) error {
+// writePersonAct puts the act (mark, inc) on name's meta, durably. held is whether the meta holds
+// it now, written here or before; false without an error is a session that has no meta.
+func writePersonAct(name string, mark int64, inc string) (held bool, err error) {
 	_, wrote, err := updateSessionMetaChecked(name, func(m *session.Meta) bool {
+		held = true
 		// An act of another run is rewritten even when its number is higher: numbers of different
 		// runs are not ordered (the counter may have been restored), the incarnation is what says
 		// the act is this run's.
@@ -235,12 +238,12 @@ func writePersonAct(name string, mark int64, inc string) error {
 		return true
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if wrote {
 		actMarks.noteRecorded(name, mark)
 	}
-	return nil
+	return held, nil
 }
 
 // paneActFlushes counts the pane acts on their way to the disk.
@@ -266,13 +269,13 @@ func notePaneAct(name string) {
 			if !ok {
 				return
 			}
-			if err := writePersonAct(name, mark, inc); err != nil {
+			held, err := writePersonAct(name, mark, inc)
+			if err != nil {
 				log.Printf("act mark: %s: the act could not be recorded: %v", name, err)
-				failed = true
-				continue
 			}
-			// Also when nothing was written: the meta holds it already, or there is no meta.
-			actMarks.noteRecorded(name, mark)
+			if failed = err != nil || !held; !failed {
+				actMarks.noteRecorded(name, mark)
+			}
 		}
 	}()
 }

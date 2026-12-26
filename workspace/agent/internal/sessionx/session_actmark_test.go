@@ -168,8 +168,7 @@ func TestPaneTypingWritesTheMetaOncePerMark(t *testing.T) {
 	if err := os.Chtimes(p, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	// At an unchanged mark a keystroke is a map lookup: it takes neither the gate nor the meta lock
-	// (held here), and writes nothing.
+	// At an unchanged mark a keystroke does not take the meta lock (held here) and writes nothing.
 	sessionLockMu.Lock()
 	done := make(chan struct{})
 	go func() {
@@ -249,6 +248,9 @@ func TestPaneTypingDoesNotWaitForTheMetaWrite(t *testing.T) {
 			last, _ = takeActMark()
 			paneKeyWithin(t, "a", 5*time.Second)
 		}
+		if actMarks.notePane("a") {
+			t.Fatal("a second writer would start while the first is still waiting")
+		}
 		if m, _ := session.ReadMeta("a"); m.PersonActMark != 0 {
 			t.Fatal("control: the meta was written while its lock was held")
 		}
@@ -305,6 +307,21 @@ func TestAPaneActInMemoryIsAfterAListOfAnEarlierRun(t *testing.T) {
 	in.ActIncarnation = actMarks.incarnationID()
 	if actAfterList(m, in) {
 		t.Fatal("control: an act below this run's list was read as after it")
+	}
+}
+
+// A session without a meta keeps no act on disk, and that is not taken for a recorded one: once the
+// meta is back (a restore from the trash), a key at the same mark writes it.
+func TestPaneActIsWrittenOnceTheMetaIsBack(t *testing.T) {
+	newActEnv(t)
+	mark, _ := takeActMark()
+	paneKeyWithin(t, "a", 5*time.Second)
+	WaitPaneActs()
+	writeMeta(t, session.Meta{Name: "a"})
+	paneKeyWithin(t, "a", 5*time.Second)
+	WaitPaneActs()
+	if m, _ := session.ReadMeta("a"); m.PersonActMark != mark {
+		t.Fatalf("mark = %d, want %d", m.PersonActMark, mark)
 	}
 }
 

@@ -240,7 +240,7 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
     A key typed in a terminal pane does not wait for that write (#7069): it is an fsync under the
     lock every session's meta shares, taken by the first key after each list answer, and a busy disk
     held that key for as long as the fsync took. The key is recorded in memory under the read side
-    and goes on; a goroutine (one per session) writes the meta, and the retire judges the higher of
+    and goes on; a goroutine (at most one at a time per session) writes the meta, and the retire judges the higher of
     the two. An act whose write had not finished when the Agent died is lost: a retire decided
     before it and carried out after the restart stops the session (the ordinary, resumable stop).
     `POST /sessions/{name}/retire` takes an optional body `{"ifNoActSince": n}`. Under each

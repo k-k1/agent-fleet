@@ -8,14 +8,15 @@ import (
 )
 
 // readFileNoAtime is os.ReadFile that leaves the access time alone. Only the file's owner may ask
-// for that, so a refusal falls back to an ordinary read.
+// for that, and a filesystem may not know the flag, so any refusal but "no such file" falls back to
+// an ordinary read, whose answer stands.
 func readFileNoAtime(path string) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOATIME, 0)
-	if errors.Is(err, os.ErrPermission) {
-		return os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	if err != nil {
-		return nil, err
+		return os.ReadFile(path)
 	}
 	defer f.Close()
 	return io.ReadAll(f)
