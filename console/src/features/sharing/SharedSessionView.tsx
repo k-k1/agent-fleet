@@ -80,7 +80,24 @@ interface CacheEntry {
 }
 const transcriptCache = new Map<string, CacheEntry>();
 
-export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSessionId: string; headerActions?: ReactNode }) {
+interface SharedSessionViewProps {
+  sharedSessionId: string;
+  headerActions?: ReactNode;
+}
+
+// The pane switches shared sessions in place, so the surface is keyed by session: nothing held for
+// the one being left (transcript, cache write, proposal draft, a read or send still in flight) can
+// be stored under, shown on or sent to the one switched to.
+export function SharedSessionView(props: SharedSessionViewProps) {
+  // This surface subscribes to the backlog itself so the band also appears in a detached tab with
+  // no rail (the polling is refcounted down to a single timer). Out here, not per session: every
+  // new subscriber reads at once, so a swap would add a read of its own.
+  useEffect(() => startHandoffPolling(), []);
+  return <SharedSession key={props.sharedSessionId} {...props} />;
+}
+
+// One instance per shared session: sharedSessionId never changes within it.
+function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProps) {
   const tr = useT();
   const settings = useSettings();
   const meta = useSharedSessionsStore((s) => s.sessions.find((x) => x.id === sharedSessionId));
@@ -114,9 +131,6 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     return o ? senderLabel(o) : "";
   });
   const [offerOpen, setOfferOpen] = useState(false);
-  // This surface subscribes to the backlog itself so the band also appears in a detached tab with
-  // no rail. The polling is refcounted down to a single timer.
-  useEffect(() => startHandoffPolling(), []);
   // The modal currently open (AskUserQuestion / ExitPlanMode). Like the owner-facing answer it
   // arrives outside the transcript: while one is open the Agent removes that question/plan from
   // messages and holds the cursor before it (hidePendingInteraction), so without rendering it here
@@ -153,14 +167,11 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
   const restoring = useRef(false);
   // Whether the first landing for this session (tail or restore) has happened.
   const didInit = useRef(false);
-  // The position being read, recorded whenever scrolling settles. It cannot be measured again on
-  // the way out (see the cleanup note below), so record it while the DOM is still alive.
+  // The position being read, recorded whenever scrolling settles: the fallback for a surface that
+  // measures nothing on the way out (see the mark effect).
   const pendingMark = useRef<ScrollMark | null>(null);
   const markTimer = useRef(0);
   const loadingOlderRef = useRef(false);
-  // Bumped when the pane leaves this session (swap in place, unmount). A page read that started
-  // under an older value is dropped whole: the refs and state it would write are the new session's.
-  const olderGen = useRef(0);
   // The newest whole-transcript interaction map a poll applied, for the pages loaded after it.
   const heldAnswers = useRef<Record<string, InteractionAnswerWire> | null>(null);
   // Set while prepending older history, to keep the reader's position put (below).
@@ -188,23 +199,6 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
   marksReloadRef.current = marks.reload;
 
   useEffect(() => {
-    const entry = transcriptCache.get(sharedSessionId);
-    setTurns(entry?.turns ?? []);
-    setLoaded(!!entry);
-    setHasMore(entry?.hasMore ?? false);
-    setError("");
-    // Pending interactions are not cached, so another session's modal cannot flash here; the
-    // first poll fills them in.
-    setPendingQuestions(null);
-    setPendingText("");
-    setPendingPlan(null);
-    lastPayload.current = ""; // another session's payload must never read as "unchanged"
-    heldAnswers.current = null;
-    unchanged.current = 0;
-    cursor.current = entry?.cursor ?? 0;
-    firstLine.current = entry?.firstLine ?? 0;
-    atBottom.current = true;
-    setShowJump(false); // right after opening another session we are at the tail
     // Kick a list refresh so the header meta fills in if the store is still cold — but
     // never await it. Blocking the first transcript fetch behind a full
     // GET /api/shared-sessions (which probes every owner's Workspace state in turn) was
@@ -278,20 +272,17 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
   // round trips to the owner's Agent every time, doubling the cost of reading a shared history.
   // While the owner's Workspace is stopped they are not fetched, same as the transcript.
   //
-  // gen is bumped on every session swap and on unmount, so a read for the previous session never
-  // lands; a read lands only if it started after the last one that did, so a slow older answer
-  // cannot overwrite a newer one while answers slower than the period still show.
-  const handoffGen = useRef(0);
+  // A read lands only if it started after the last one that did, so a slow older answer cannot
+  // overwrite a newer one while answers slower than the period still show.
   const handoffSeq = useRef(0);
   const handoffApplied = useRef(0);
   const loadHandoffs = async () => {
-    const g = handoffGen.current;
     const n = ++handoffSeq.current;
     const current = useSharedSessionsStore.getState().sessions.find((x) => x.id === sharedSessionId);
     if (current && current.workspaceState !== "running") return;
     marksReloadRef.current();
     const d = await api(`${path}/handoff-proposals`).catch(() => null);
-    if (g !== handoffGen.current || n < handoffApplied.current || !d || d.error) return; // a transient failure must not clear the visible cards
+    if (n < handoffApplied.current || !d || d.error) return; // a transient failure must not clear the visible cards
     handoffApplied.current = n;
     const next = JSON.stringify(Array.isArray(d.proposals) ? d.proposals : []);
     // Unchanged content leaves state alone. Storing a fresh array every time repaints the whole
@@ -301,14 +292,8 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     setHandoffs(JSON.parse(next) as Proposal[]);
   };
   useEffect(() => {
-    handoffGen.current++;
-    seen.current = "";
-    setHandoffs([]); // a pane swaps sessions in place, so never flash the previous one's proposals
     void loadHandoffs();
-    return () => {
-      handoffGen.current++;
-    };
-  }, [sharedSessionId, path]);
+  }, []);
   useInterval(() => void loadHandoffs(), POLL_HANDOFF);
 
   // Remembering the reading position (scrollMark, the mirror's mechanism used as is).
@@ -317,21 +302,23 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
   // The position is held as a turn ([data-turn-idx]), not px: heights settle late and a revisit
   // refetches the tail, so the same px is not guaranteed to be the same content. It is kept only
   // while the tab lives (a reload forgets it, so the next open is the tail), as in the mirror.
-  useEffect(() => {
+  //
+  // A layout effect, declared above the landing one, for both halves. The mark has to be loaded
+  // before the first landing: a revisit paints from the cache on mount, so a passive effect comes
+  // too late and the view stays at the tail. And leaving (swap or close) unmounts this surface;
+  // only a layout cleanup still sees the DOM attached and can measure it.
+  useLayoutEffect(() => {
     restoreMark.current = loadMark(markKey);
-    restoring.current = false;
-    didInit.current = false;
-    interactUntil.current = 0;
-    selfTop.current = 0;
-    pendingMark.current = null;
     return () => {
       window.clearTimeout(markTimer.current);
-      // Swapping to another shared session in the same pane still has the outgoing DOM mounted, so
-      // it can be measured again. Closing the pane or switching to one's own session unmounts this
-      // whole surface, and by the time this cleanup runs the ref is detached (every rect measures
-      // 0). The mirror does not unmount on a swap, so copying only its behaviour loses the position
-      // on the most common path of all: leave mid-read, come back.
-      saveMark(markKey, captureMark(bodyRef.current, atBottom.current) ?? pendingMark.current);
+      if (!didInit.current) return; // never landed: nothing newer than the stored mark
+      // While a restore holds and the view is still where it wrote it, the anchor is the position:
+      // late heights may not reach it yet, and measuring would overwrite it (StrictMode runs this
+      // cleanup right after the landing). Moved off it (a jump to a mark, pane find), measure.
+      const untouched = restoring.current && bodyRef.current?.scrollTop === selfTop.current;
+      const held = untouched ? restoreMark.current : null;
+      // pendingMark covers a surface that measures nothing on the way out (hidden).
+      saveMark(markKey, held ?? captureMark(bodyRef.current, atBottom.current) ?? pendingMark.current);
     };
   }, [markKey]);
 
@@ -342,16 +329,6 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     }
   }, [sharedSessionId, turns, hasMore, loaded]);
 
-  // A layout effect, so no late page can slip in between the swap's commit and a passive effect.
-  // The in-flight read of the session being left can no longer release the lock, so free it here.
-  useLayoutEffect(() => {
-    loadingOlderRef.current = false;
-    setLoadingOlder(false);
-    return () => {
-      olderGen.current++;
-    };
-  }, [sharedSessionId]);
-
   // Older history, one page at a time. The server already supports `before=` (it proxies
   // the query through to the Agent) and the DTO already passes firstLine/hasMore — this
   // just uses them, which is what lets the first fetch stay small.
@@ -360,12 +337,10 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     // "In flight" is tracked in a ref: the loadingOlder state disables the button one render late,
     // so a fast double click fetches the same `before=` twice and stacks the same page twice.
     if (!el || loadingOlderRef.current || firstLine.current <= 0) return;
-    const g = olderGen.current;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     const keep = el.scrollHeight - el.scrollTop; // distance from the bottom, held across the prepend
     const d = await api(`${path}/messages?before=${firstLine.current}&limit=${WINDOW}`).catch(() => null);
-    if (g !== olderGen.current) return;
     if (d && !d.error) {
       const incoming = patchAnswers<SharedTurn>(Array.isArray(d.messages) ? d.messages : [], pageAnswers(d.answers, heldAnswers.current));
       if (typeof d.firstLine === "number") firstLine.current = d.firstLine;
@@ -385,7 +360,7 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     selfTop.current = el.scrollTop;
   };
 
-  // Record the position once scrolling settles, since it cannot be measured on the way out. It
+  // Record the position once scrolling settles (the fallback for the way out). It
   // walks the turns from the top, so do it once after the scrolling stops, not on every event.
   const rememberMark = () => {
     window.clearTimeout(markTimer.current);
@@ -464,6 +439,9 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     const el = bodyRef.current;
     if (!el) return;
     rememberMark();
+    // The echo of a restore's own write says nothing about the reader: clamped while the heights
+    // are still arriving, it reads as the tail. Any other position (a jump to a mark) counts.
+    if (restoring.current && el.scrollTop === selfTop.current) return;
     const movedUp = el.scrollTop < selfTop.current - 1;
     if (atBottom.current && !movedUp) {
       selfTop.current = el.scrollTop;
@@ -472,7 +450,10 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
     }
     const stuck = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
     atBottom.current = stuck;
-    if (stuck) selfTop.current = el.scrollTop;
+    if (stuck) {
+      selfTop.current = el.scrollTop;
+      if (restoring.current) endRestore(); // following again: the old anchor is not the position
+    }
     setShowJump((s) => (s === !stuck ? s : !stuck));
   };
 
@@ -615,10 +596,12 @@ export function SharedSessionView({ sharedSessionId, headerActions }: { sharedSe
         data-swipe-y=""
         ref={bodyRef}
         onScroll={onScroll}
-        // What abandons a position restore. Wheel and touch are caught here; the pointerdown /
-        // keydown below never fire for a wheel.
+        // What abandons a position restore. Wheel and touch never reach the pointerdown / keydown
+        // below; a scrollbar drag and keys on the focused scroller only reach this element.
         onWheelCapture={endRestoreOnInput}
         onTouchStartCapture={endRestoreOnInput}
+        onPointerDownCapture={endRestoreOnInput}
+        onKeyDownCapture={endRestoreOnInput}
         tabIndex={-1}
       >
         {/* Inner wrapper whose height equals the transcript. The ResizeObserver watches it and
