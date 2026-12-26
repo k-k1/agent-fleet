@@ -886,7 +886,7 @@ func v2SessionTurnsBound(msgs []v2Msg, cwd string, born int64, sidechain, usage 
 	costOnly := func(created int64, id, model, route, billing, conn string, cost float64) {
 		if usage && cost > 0 {
 			add(created, transcript.Turn{Role: "assistant", CostOnly: true, CostUSD: cost,
-				TS: msTS(created), Model: model, Route: route, Billing: billing, Connection: conn, AnchorID: id})
+				TS: msTS(created), ExactTS: msExactTS(created), Model: model, Route: route, Billing: billing, Connection: conn, AnchorID: id})
 		}
 	}
 	shownErr := "" // the failure the last assistant run already rendered, so its idle message does not repeat it
@@ -921,7 +921,7 @@ func v2SessionTurnsBound(msgs []v2Msg, cwd string, born int64, sidechain, usage 
 				continue
 			}
 			if copied {
-				t.CostUSD = 0
+				t.CostUSD, t.Copied = 0, true
 			}
 			t.Route = v2RunRoute(run)
 			t.Billing = v2RunBilling(run)
@@ -1072,6 +1072,14 @@ func msTS(ms int64) string {
 		return ""
 	}
 	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+}
+
+// msExactTS is msTS with its fraction (transcript.Turn.ExactTS).
+func msExactTS(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
 }
 
 // --- execution events -----------------------------------------------------------

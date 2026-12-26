@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -85,7 +86,8 @@ type usageFoldMark struct {
 	// conversation id (usage_fold_conv.go). The fields above do not cover those conversations.
 	Convs map[string]usageConvMark `json:"convs,omitempty"`
 	// Keyed is what was recorded of conversations the slot had left (usageRowSig). A fork of one,
-	// opened in the slot, carries those calls again and the watermark does not cover them.
+	// opened in the slot, carries those calls again and the watermark does not cover them. Only a
+	// row the reading shows to be a copy is matched against it.
 	Keyed []string `json:"keyed,omitempty"`
 }
 
@@ -317,6 +319,8 @@ type usageTurnRow struct {
 	// covered and uncovered: the row holds calls a keyed row already recorded (their amounts are
 	// zeroed, see dropKeyedCosts), and calls none did.
 	covered, uncovered bool
+	// copied, original: the turn holds calls a fork copied, and calls of its own.
+	copied, original bool
 	// Orphan marks a cost-only row: the reported cost of CostOnly turns that no logical turn on
 	// their side took in before the next boundary. It is outside the logical turn sequence (Idx
 	// stays 0, so the watermark's Groups never moves) and is identified by OrphanKey, the
@@ -629,6 +633,8 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 				*p = usageTurnRow{}
 			}
 		}
+		cur.copied = cur.copied || t.Copied
+		cur.original = cur.original || !t.Copied
 		cur.covered = cur.covered || covered[i]
 		cur.uncovered = cur.uncovered || !covered[i]
 		cur.noteRoute(t.Route, t.Billing, t.Connection)
@@ -1115,6 +1121,9 @@ func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Tu
 	out := make([]usagex.Record, 0, len(fresh))
 	for _, r := range fresh {
 		recs := usageRecordsOf(m, r)
+		if conv == "" && r.copied && !r.original {
+			recs = slices.DeleteFunc(recs, func(rec usagex.Record) bool { return slices.Contains(mark.Keyed, usageRowSig(rec)) })
+		}
 		if conv != "" && !r.Orphan {
 			for k := range recs {
 				recs[k].Key = fmt.Sprintf("%s%s#%d.%d", usageConvKeyPrefix(m, conv), r.TS, r.Idx, k)
@@ -1123,9 +1132,6 @@ func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Tu
 		out = append(out, recs...)
 	}
 	out = dropGatewayCounted(m, out)
-	if conv == "" && len(mark.Keyed) > 0 {
-		out = slices.DeleteFunc(out, func(r usagex.Record) bool { return slices.Contains(mark.Keyed, usageRowSig(r)) })
-	}
 	// If the rows could not be written, do not advance the watermark. The same turns come
 	// back as a delta on the next pass, so what was missed is always recovered once the
 	// write works again (a partially written batch is dropped by the aggregation side's
@@ -1609,6 +1615,9 @@ func FinalizeSessionUsage(m session.Meta) {
 	if len(st.Sessions[m.Name].Convs) == 0 {
 		delete(st.Sessions, m.Name)
 	}
+	maps.DeleteFunc(usageRegistered, func(key string, _ usageConvMark) bool {
+		return strings.HasPrefix(key, usageRegisteredKey(m))
+	})
 	for k := range st.Subagents {
 		if strings.HasPrefix(k, m.Name+"\x00") {
 			delete(st.Subagents, k)

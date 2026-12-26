@@ -419,7 +419,7 @@ func TestFoldRemembersAHeldConversationBeforeAppending(t *testing.T) {
 // neither by the slot's own watermark nor, with a subagent running in it, by one of its own.
 func TestFoldDoesNotRecordAForkOfALeftConversationAgain(t *testing.T) {
 	closed := append(append([]transcript.Turn{}, endedA...), openUser)
-	own := append(append([]transcript.Turn{}, closed...), openCall("msg_f", 256, false, 40), openUser)
+	own := append(copiedByFork(closed), openCall("msg_f", 256, false, 40), openUser)
 	for name, fork := range map[string][]transcript.Turn{
 		"at rest":                   own,
 		"with a subagent in it too": append(append([]transcript.Turn{}, own...), stillRunning(openTask)),
@@ -442,6 +442,61 @@ func TestFoldDoesNotRecordAForkOfALeftConversationAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// copiedByFork is turns as a fork of their conversation shows them.
+func copiedByFork(turns []transcript.Turn) []transcript.Turn {
+	out := append([]transcript.Turn{}, turns...)
+	for i := range out {
+		out[i].Copied = out[i].Role == "assistant"
+	}
+	return out
+}
+
+// A call of its own is not a copy, whatever it has in common with a recorded one.
+func TestFoldRecordsAnIndependentCallThatMatchesALeftRow(t *testing.T) {
+	s, _, counted := switching(t)
+	s.convs["B"] = agents.ConversationUsage{OK: true}
+	s.switchTo("B")
+	s.convs["A"] = agents.ConversationUsage{Turns: append(append([]transcript.Turn{}, endedA...), openUser), OK: true}
+	wantCounted(t, counted(), 13)
+	rows := len(usagex.ReadRows())
+	// The same second and the same token counts as A's msg_c.
+	s.convs["B"] = agents.ConversationUsage{Turns: []transcript.Turn{openUser, openCall("msg_b", 4, false, 9), openUser}, OK: true}
+	if _, err := commitSessionUsageFold(openMeta("ocswitch"), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(usagex.ReadRows()); got != rows+1 {
+		t.Errorf("B's own call: %d rows appended, want 1", got-rows)
+	}
+}
+
+// The first save fails and the slot moves on before the next one: the process still knows where
+// it was.
+func TestFoldFollowsAConversationWhoseRegistrationWasNotSaved(t *testing.T) {
+	UseTempUsageDir(t)
+	m := openMeta("ocunsaved")
+	s := &switchingOpencode{Agent: agentreg.Of(session.KindOpencode), reads: map[string]int{},
+		convs: map[string]agents.ConversationUsage{"A": {Turns: heldA, Live: true, OK: true}}}
+	s.switchTo("A")
+	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, s))
+	blocker := usageStatePath() + ".tmp"
+	if err := os.MkdirAll(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commitSessionUsageFold(m, false); err == nil {
+		t.Fatal("the failed save was not reported")
+	}
+	s.convs["B"] = agents.ConversationUsage{Turns: longB, OK: true}
+	s.switchTo("B")
+	s.convs["A"] = agents.ConversationUsage{Turns: endedA, OK: true}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commitSessionUsageFold(m, false); err != nil {
+		t.Fatal(err)
+	}
+	wantCounted(t, countedCost(), 125)
 }
 
 // A deleted session has no fold of its own left; the pass still appends what its settle saved.

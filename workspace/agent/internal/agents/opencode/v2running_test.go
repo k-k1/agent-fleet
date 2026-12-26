@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"testing"
 	"time"
 
@@ -292,5 +293,47 @@ func TestV2ConversationUsageReadsTheNamedConversation(t *testing.T) {
 	failRequests(d, 500, onPath("/api/session/ses_a"))
 	if r := read("ses_a"); r.OK {
 		t.Fatalf("a daemon that fails: %+v", r)
+	}
+}
+
+// A paid call with nothing to show keeps the fraction of its time, as a shown answer does: the
+// usage fold bounds a takeover by it.
+func TestV2CostOnlyCallKeepsTheFraction(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931000001}}`,
+		`{"id":"msg_2","type":"assistant","cost":0.5,"time":{"created":1791931000702,"completed":1791931000703},"content":[]}`,
+	}
+	turns, _ := readUsageV2(v2TargetFor(m), m)
+	for _, tn := range turns {
+		if tn.CostOnly {
+			at, err := time.Parse(time.RFC3339Nano, tn.ExactTS)
+			if err != nil || at.UnixMilli() != 1791931000702 {
+				t.Fatalf("cost-only ExactTS = %q", tn.ExactTS)
+			}
+			return
+		}
+	}
+	t.Fatalf("no cost-only turn: %+v", turns)
+}
+
+// The fold matches only a fork's copies against what it recorded of a conversation the slot left.
+func TestV2ReadingMarksAForksCopies(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791930000001}}`,
+		`{"id":"msg_2","type":"assistant","time":{"created":1791930000002,"completed":1791930000003},"content":[{"type":"text","text":"copied"}]}`,
+		`{"id":"msg_3","type":"user","text":"more","time":{"created":1791931000001}}`,
+		`{"id":"msg_4","type":"assistant","time":{"created":1791931000002,"completed":1791931000003},"content":[{"type":"text","text":"own"}]}`,
+	}
+	turns, _ := readUsageV2(v2TargetFor(m), m)
+	var got []bool
+	for _, tn := range turns {
+		if tn.Role == "assistant" {
+			got = append(got, tn.Copied)
+		}
+	}
+	if !slices.Equal(got, []bool{true, false}) {
+		t.Fatalf("copied = %v", got)
 	}
 }

@@ -23,6 +23,35 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
+// usageRegistered remembers, for as long as this process lives, the conversations registered to
+// follow, by usageRegisteredKey: a state.json that could not be written must not lose where the
+// slot was. Guarded by usageFoldMu.
+var usageRegistered = map[string]usageConvMark{}
+
+func usageRegisteredKey(m session.Meta) string { return usageStatePath() + "\x00" + m.Name + "\x00" }
+
+// restoreRegisteredConvs puts back the registrations a failed save kept out of the state.
+func restoreRegisteredConvs(m session.Meta, st *usageFoldState) (changed bool) {
+	prefix := usageRegisteredKey(m)
+	for key, c := range usageRegistered {
+		id, ok := strings.CutPrefix(key, prefix)
+		if !ok {
+			continue
+		}
+		mark := st.Sessions[m.Name]
+		if _, known := mark.Convs[id]; known {
+			continue
+		}
+		if mark.Convs == nil {
+			mark.Convs = map[string]usageConvMark{}
+		}
+		mark.Convs[id] = c
+		st.Sessions[m.Name] = mark
+		changed = true
+	}
+	return changed
+}
+
 // usageConvMark is the watermark of one conversation of a slot.
 type usageConvMark struct {
 	Mark usageFoldMark `json:"mark"`
@@ -43,7 +72,10 @@ type usageConvMark struct {
 // with rows held. ok is whether the reading was whole. changed reports a watermark to save even
 // when no row was appended.
 func foldSessionReading(m session.Meta, st *usageFoldState, turns []transcript.Turn, ok, includeTrailing bool) (n int, changed bool, err error) {
-	if changed, err = replayPendingConvs(st.Sessions[m.Name].Convs); err != nil {
+	restored := restoreRegisteredConvs(m, st)
+	replayed, err := replayPendingConvs(st.Sessions[m.Name].Convs)
+	changed = restored || replayed
+	if err != nil {
 		return 0, changed, err
 	}
 	reader, has := usageConversationsOf(m.Kind)
@@ -63,6 +95,7 @@ func foldSessionReading(m session.Meta, st *usageFoldState, turns []transcript.T
 		}
 		mark.Convs[current] = c
 		st.Sessions[m.Name] = mark
+		usageRegistered[usageRegisteredKey(m)+current] = c
 		tracked, changed = true, true
 	}
 	if tracked {
