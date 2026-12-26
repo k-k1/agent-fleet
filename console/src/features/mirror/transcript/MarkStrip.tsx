@@ -13,6 +13,7 @@
 import { useState } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
+import { jumpIntoView } from "../../../lib/jumpIntoView.ts";
 import { DisclosureContent, readLS, writeLS } from "./blocks.tsx";
 import { MARK_CLASS } from "./markPaint.ts";
 import type { TranscriptMarksWiring } from "./useMarks.ts";
@@ -20,7 +21,7 @@ import type { TranscriptMarksWiring } from "./useMarks.ts";
 function scrollToMark(id: string): boolean {
   const el = document.querySelector<HTMLElement>(`mark.${MARK_CLASS}[data-mark-id="${CSS.escape(id)}"]`);
   if (!el) return false;
-  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  jumpIntoView(el, { block: "center", behavior: "smooth" });
   return true;
 }
 

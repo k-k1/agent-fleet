@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MarkStrip } from "./MarkStrip.tsx";
+import { MARK_CLASS } from "./markPaint.ts";
+import { JUMP_EVENT } from "../../../lib/jumpIntoView.ts";
 import type { TranscriptMark } from "./marks.ts";
 import type { TranscriptMarksWiring } from "./useMarks.ts";
 
@@ -73,6 +75,21 @@ describe("MarkStrip", () => {
     const el = render(<MarkStrip marks={marks} storageKey="s2" />);
     act(() => el.querySelector<HTMLButtonElement>(".mirror-marks-toggle")!.click());
     expect(el.querySelector(".tmark-row-del")).toBeNull();
+  });
+
+  // The view holding a reading position must hear of it (lib/jumpIntoView.ts).
+  it("announces the jump when a row scrolls to its mark, before it scrolls", () => {
+    const el = render(<MarkStrip marks={wiring([mark({})])} storageKey="s-jump" />);
+    const target = document.createElement("mark");
+    target.className = MARK_CLASS;
+    target.dataset.markId = "mk_1";
+    const order: string[] = [];
+    target.scrollIntoView = () => void order.push("scroll");
+    el.addEventListener(JUMP_EVENT, () => order.push("jump")); // heard above the target
+    el.appendChild(target);
+    act(() => el.querySelector<HTMLButtonElement>(".mirror-marks-toggle")!.click());
+    act(() => el.querySelector<HTMLButtonElement>(".tmark-row-btn")!.click());
+    expect(order).toEqual(["jump", "scroll"]);
   });
 
   // Never render an empty strip: a "0" cannot tell "nobody has drawn one yet" apart from "marks
