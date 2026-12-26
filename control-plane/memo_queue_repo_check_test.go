@@ -11,11 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // putRounds gives category rounds of repository app enabled settings with instruction "old".
-func putRounds(e *inboxEnv) string {
+func putRounds(e *memoEnv) string {
 	e.t.Helper()
 	id := e.category("app", "rounds")
 	put := map[string]any{"instruction": "old", "spendCapUsd": 60, "maxActive": 2, "enabled": true}
@@ -25,7 +26,7 @@ func putRounds(e *inboxEnv) string {
 	return id
 }
 
-func (e *inboxEnv) queueDTO(categoryID string) memoQueueDTO {
+func (e *memoEnv) queueDTO(categoryID string) memoQueueDTO {
 	e.t.Helper()
 	for _, q := range decode[memoQueuesWire](e.t, e.do("a", "GET", "/api/memo-queues", nil)).Queues {
 		if q.CategoryID == categoryID {
@@ -194,7 +195,7 @@ func TestMemoRepoRecheck(t *testing.T) {
 	}
 	a.file("version: 1\ncategories:\n  rounds:\n    max_active: 3\n  off:\n    max_active: 3\n")
 	now := time.Now()
-	rc := &memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: func() time.Time { return now }}
+	rc := &memoRepoRechecker{cp: e.cp, every: time.Hour, now: func() time.Time { return now }}
 	rc.tick(context.Background())
 	if got := a.requested(); len(got) != 1 {
 		t.Fatalf("Agent calls %v", got)
@@ -244,7 +245,7 @@ func TestMemoRepoRecheckKeepsTheLaterRead(t *testing.T) {
 			a.file(differs)
 		}
 	}
-	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: e.cp, every: time.Hour, now: time.Now}).tick(context.Background())
 	if got := a.requested(); len(got) != 2 {
 		t.Fatalf("Agent calls %v", got)
 	}
@@ -272,7 +273,7 @@ func TestMemoRepoRecheckDropsAReadOfOldSettings(t *testing.T) {
 		}
 		return time.Now()
 	}
-	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: now}).tick(context.Background())
+	(&memoRepoRechecker{cp: e.cp, every: time.Hour, now: now}).tick(context.Background())
 	if got := a.requested(); calls != 2 || len(got) != 2 {
 		t.Fatalf("now called %d times, Agent calls %v", calls, got)
 	}
@@ -291,12 +292,12 @@ func TestMemoRepoRecheckLeavesTheRuntimeCacheAlone(t *testing.T) {
 	if err := e.st.SetWorkspaceState(context.Background(), "ws-a", "stopped"); err != nil {
 		t.Fatal(err)
 	}
-	e.mgr.mu.Lock()
-	delete(e.mgr.rts, e.members["a"])
-	e.mgr.mu.Unlock()
+	e.cp.mu.Lock()
+	delete(e.cp.rts, e.members["a"])
+	e.cp.mu.Unlock()
 	live := &stubRuntime{endpoint: a.url, token: "tok", state: "stopped"}
-	e.mgr.rtFactory = stubFactory{rt: live}
-	rc := &memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}
+	e.cp.newRT = func(store.Workspace) runtime.Runtime { return live }
+	rc := &memoRepoRechecker{cp: e.cp, every: time.Hour, now: time.Now}
 
 	rc.tick(context.Background())
 	if got := a.requested(); len(got) != 0 {
@@ -307,7 +308,7 @@ func TestMemoRepoRecheckLeavesTheRuntimeCacheAlone(t *testing.T) {
 	if c := e.queueDTO(id).RepoCheck; len(a.requested()) != 1 || c == nil || c.State != memoRepoCheckDiffers {
 		t.Fatalf("running, row says stopped: %v %+v", a.requested(), c)
 	}
-	if _, ok := e.mgr.cachedRTFor(e.members["a"]); ok {
+	if _, ok := e.cp.cachedRTFor(e.members["a"]); ok {
 		t.Fatal("the loop cached a runtime")
 	}
 }
@@ -321,14 +322,14 @@ func TestMemoRepoRecordWaitsForTheSwitch(t *testing.T) {
 	c, _, _ := e.st.GetCategory(context.Background(), id)
 	rc := memoRepoCheckFrom(c, q, &memoRepoSettingsWire{Found: true, Entry: true, Commit: testCommit}, time.Now())
 	e.memoQueuesOn(false)
-	if err := memoRepoRecord(context.Background(), newMemoCP(e.mgr), e.members["a"], rc, id); err != nil {
+	if err := memoRepoRecord(context.Background(), e.cp, e.members["a"], rc, id); err != nil {
 		t.Fatal(err)
 	}
 	if q, _ := e.queueOf(id); q.RepoCheck.State != "" {
 		t.Fatalf("kept with the switch off: %+v", q.RepoCheck)
 	}
 	e.memoQueuesOn(true)
-	if err := memoRepoRecord(context.Background(), newMemoCP(e.mgr), e.members["a"], rc, id); err != nil {
+	if err := memoRepoRecord(context.Background(), e.cp, e.members["a"], rc, id); err != nil {
 		t.Fatal(err)
 	}
 	if q, _ := e.queueOf(id); q.RepoCheck.State != memoRepoCheckSame {
@@ -361,7 +362,7 @@ func TestMemoRepoRecheckStopsWhenTheSwitchGoesOff(t *testing.T) {
 	}
 	a.file("version: 1\ncategories:\n  rounds:\n    max_active: 3\n")
 	a.onServe = func() { e.memoQueuesOn(false) }
-	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: e.cp, every: time.Hour, now: time.Now}).tick(context.Background())
 	if got := a.requested(); len(got) != 1 {
 		t.Fatalf("Agent calls %v", got)
 	}
@@ -374,11 +375,11 @@ func TestMemoRepoRecheckStopsWhenTheSwitchGoesOff(t *testing.T) {
 
 // A member who has never had a workspace gets none from the loop.
 func TestMemoRepoRecheckCreatesNoWorkspace(t *testing.T) {
-	e := newInboxEnv(t)
+	e := newMemoEnv(t)
 	e.memoQueuesOn(true)
-	e.mgr.memoRepoSettings = true
+	e.cp.memoRepoSettings = true
 	putRounds(e)
-	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: e.cp, every: time.Hour, now: time.Now}).tick(context.Background())
 	if _, ok, err := e.st.GetWorkspaceByMembership(context.Background(), e.members["a"]); err != nil || ok {
 		t.Fatalf("workspace created: %v %v", ok, err)
 	}
@@ -393,7 +394,7 @@ func TestMemoRepoCheckHiddenWhenTurnedOff(t *testing.T) {
 	if e.queueDTO(id).RepoCheck == nil {
 		t.Fatal("no read recorded")
 	}
-	e.mgr.memoRepoSettings = false
+	e.cp.memoRepoSettings = false
 	if c := e.queueDTO(id).RepoCheck; c != nil {
 		t.Fatalf("shown with the switch off: %+v", c)
 	}
@@ -404,14 +405,14 @@ func TestMemoRepoRecheckLeavesStoppedWorkspaces(t *testing.T) {
 	e, a := repoEnv(t, "stopped")
 	putRounds(e)
 	a.file("version: 1\ncategories:\n  rounds:\n    max_active: 3\n")
-	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: e.cp, every: time.Hour, now: time.Now}).tick(context.Background())
 	if got := a.requested(); len(got) != 0 {
 		t.Fatalf("Agent calls %v", got)
 	}
 }
 
 // memberQueue gives member who an enabled queue on category name of repository repo.
-func (e *inboxEnv) memberQueue(who, repo, name string) string {
+func (e *memoEnv) memberQueue(who, repo, name string) string {
 	e.t.Helper()
 	rec := e.do(who, "POST", "/api/memo-categories", map[string]any{"repo": repo, "name": name})
 	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
@@ -425,7 +426,7 @@ func (e *inboxEnv) memberQueue(who, repo, name string) string {
 	return id
 }
 
-func (e *inboxEnv) memberRepoCheck(who, categoryID string) store.MemoRepoCheck {
+func (e *memoEnv) memberRepoCheck(who, categoryID string) store.MemoRepoCheck {
 	e.t.Helper()
 	qs, err := e.st.ListMemoQueues(context.Background(), e.members[who])
 	if err != nil {
@@ -498,18 +499,18 @@ func (h hookRuntime) State(ctx context.Context) string {
 	return h.stubRuntime.State(ctx)
 }
 
-func (e *inboxEnv) stateHook(who string, hook func()) {
-	e.mgr.mu.Lock()
-	defer e.mgr.mu.Unlock()
-	c := e.mgr.rts[e.members[who]]
+func (e *memoEnv) stateHook(who string, hook func()) {
+	e.cp.mu.Lock()
+	defer e.cp.mu.Unlock()
+	c := e.cp.rts[e.members[who]]
 	c.rt = hookRuntime{c.rt.(stubRuntime), hook}
-	e.mgr.rts[e.members[who]] = c
+	e.cp.rts[e.members[who]] = c
 }
 
 // rechecker is a rechecker of e with the given bounds that already knows hosts, given as
 // "who/repo" and the remote a read would have named.
-func (e *inboxEnv) rechecker(reads, perHost, prepare int, hosts map[string]string) *memoRepoRechecker {
-	rc := &memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now, reads: reads, perHost: perHost, prepare: prepare}
+func (e *memoEnv) rechecker(reads, perHost, prepare int, hosts map[string]string) *memoRepoRechecker {
+	rc := &memoRepoRechecker{cp: e.cp, every: time.Hour, now: time.Now, reads: reads, perHost: perHost, prepare: prepare}
 	rc.setup()
 	e.learn(rc, hosts)
 	return rc
@@ -517,7 +518,7 @@ func (e *inboxEnv) rechecker(reads, perHost, prepare int, hosts map[string]strin
 
 // learn tells rc hosts as reads would have. A pass forgets a member with no enabled queue, so a
 // member's host is learnt once its queue exists.
-func (e *inboxEnv) learn(rc *memoRepoRechecker, hosts map[string]string) {
+func (e *memoEnv) learn(rc *memoRepoRechecker, hosts map[string]string) {
 	for k, remote := range hosts {
 		who, repo, _ := strings.Cut(k, "/")
 		rc.learnHost(e.members[who], repo, remote)
@@ -774,7 +775,7 @@ func TestMemoRepoRecheckOneReadPerRepository(t *testing.T) {
 	rounds := putRounds(e)
 	other := e.memberQueue("a", "app", "other")
 	a.file(twoCategories)
-	(&memoRepoRechecker{cp: newMemoCP(e.mgr), every: time.Hour, now: time.Now}).tick(context.Background())
+	(&memoRepoRechecker{cp: e.cp, every: time.Hour, now: time.Now}).tick(context.Background())
 	if got := a.requested(); len(got) != 1 {
 		t.Fatalf("Agent calls %v", got)
 	}
@@ -840,7 +841,7 @@ func (s *flakySwitchStore) GetTenantMemoQueues(ctx context.Context, tenantID str
 }
 
 // recorded counts the categories of member a with a read kept.
-func recorded(e *inboxEnv, ids ...string) int {
+func recorded(e *memoEnv, ids ...string) int {
 	n := 0
 	for _, id := range ids {
 		if e.memberRepoCheck("a", id).State == memoRepoCheckDiffers {
@@ -865,8 +866,8 @@ func TestMemoRepoRecheckSwitchErrorSkipsOneQueue(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, a := repoEnv(t, "")
-			flaky := &flakySwitchStore{Store: e.mgr.store}
-			e.mgr.store = flaky
+			flaky := &flakySwitchStore{Store: e.cp.store}
+			e.cp.store = flaky
 			first := putRounds(e)
 			var second string
 			if tc.sameRepo {
@@ -920,7 +921,7 @@ func TestMemoRepoRecheckDecidesFromFreshQueues(t *testing.T) {
 	if c := e.memberRepoCheck("a", id); c.State != memoRepoCheckDiffers {
 		t.Fatalf("first read: %+v", c)
 	}
-	e.mgr.store = staleListStore{e.mgr.store}
+	e.cp.store = staleListStore{e.cp.store}
 	rc.tick(context.Background())
 	if got := a.requested(); len(got) != 1 {
 		t.Fatalf("a queue read moments ago was read again: %v", got)

@@ -34,6 +34,9 @@ type memoCP interface {
 	// refusals themselves. Only WithResolved builds the workspace's runtime.
 	WithMembership(h func(http.ResponseWriter, *http.Request, store.Identity, store.MembershipView)) http.HandlerFunc
 	WithResolved(h func(http.ResponseWriter, *http.Request, *memoWorkspace)) http.HandlerFunc
+	// JSONSameOriginOnly refuses a body that is not JSON and a request that a page other than the
+	// Console made, before h reads anything.
+	JSONSameOriginOnly(h http.HandlerFunc) http.HandlerFunc
 	// VerifyBridge checks a Workspace bridge token under the membership's current bridge epoch
 	// and returns the membership id. SigningRoot is the root its key is derived from.
 	VerifyBridge(ctx context.Context, signKey []byte, token string, verify func([]byte, string) (string, bool)) (string, bool)

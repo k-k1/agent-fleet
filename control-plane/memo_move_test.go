@@ -200,7 +200,7 @@ func TestMemoMoveContinuationRequiresCurrentProducer(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			eachDialect(t, func(t *testing.T, e *inboxEnv) {
+			eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 				q := e.contQueue("impl", 4, nil)
 				root := e.contRoot("impl", contRef)
 				d := e.contRun(q, "launch", store.DeliveryOpen, root.ID)

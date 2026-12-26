@@ -12,7 +12,7 @@ import (
 // call is newer than all of them. created_at has a second's precision and the queue orders by it
 // first, so a test that needs "older" and "newer" used to sleep 1.1 s between the two; on Postgres
 // (real time) that was real wall time, and on SQLite it only worked inside a bubble.
-func (e *inboxEnv) ageMemos(d time.Duration) {
+func (e *memoEnv) ageMemos(d time.Duration) {
 	e.t.Helper()
 	ctx := context.Background()
 	type row struct{ id, created, released string }
@@ -54,7 +54,7 @@ func (e *inboxEnv) ageMemos(d time.Duration) {
 // The helper moves created_at and released_at together and leaves an unreleased message's
 // released_at alone.
 func TestAgeMemosShiftsBothStamps(t *testing.T) {
-	e := newInboxEnv(t)
+	e := newMemoEnv(t)
 	pending := e.tidyRow("r", "q", "released", "member", "", "", store.MemoStatePending)
 	e.ageMemos(2 * time.Second)
 	got := e.memoRow(pending.ID)

@@ -75,15 +75,15 @@ func (a *fakeAutorunAgent) requested() []string {
 
 // repoEnv is member "a" with memo queues on, the switch on, and the fake Agent behind a
 // workspace in state ("" = running).
-func repoEnv(t *testing.T, state string) (*inboxEnv, *fakeAutorunAgent) {
-	e := newInboxEnv(t)
+func repoEnv(t *testing.T, state string) (*memoEnv, *fakeAutorunAgent) {
+	e := newMemoEnv(t)
 	e.memoQueuesOn(true)
-	e.mgr.memoRepoSettings = true
+	e.cp.memoRepoSettings = true
 	return e, e.repoAgent("a", state)
 }
 
 // repoAgent puts a fake Agent behind a workspace of member who, in state ("" = running).
-func (e *inboxEnv) repoAgent(who, state string) *fakeAutorunAgent {
+func (e *memoEnv) repoAgent(who, state string) *fakeAutorunAgent {
 	t := e.t
 	a := &fakeAutorunAgent{status: http.StatusOK}
 	a.url, a.close = registerInMemAgent(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -145,13 +145,13 @@ func (e *inboxEnv) repoAgent(who, state string) *fakeAutorunAgent {
 	if err := e.st.CreateWorkspace(context.Background(), ws); err != nil {
 		t.Fatal(err)
 	}
-	e.mgr.mu.Lock()
-	e.mgr.rts[e.members[who]] = cachedRT{rt: stubRuntime{endpoint: a.url, token: "tok", state: state}, ws: ws}
-	e.mgr.mu.Unlock()
+	e.cp.mu.Lock()
+	e.cp.rts[e.members[who]] = fakeMemoRT{rt: stubRuntime{endpoint: a.url, token: "tok", state: state}, ws: ws}
+	e.cp.mu.Unlock()
 	return a
 }
 
-func (e *inboxEnv) repoSettings(categoryID string) (*httptest.ResponseRecorder, memoRepoSettingsWire) {
+func (e *memoEnv) repoSettings(categoryID string) (*httptest.ResponseRecorder, memoRepoSettingsWire) {
 	e.t.Helper()
 	rec := e.do("a", "GET", "/api/memo-queues/"+categoryID+"/repo-settings", nil)
 	var out memoRepoSettingsWire
@@ -333,7 +333,7 @@ func TestMemoRepoSettingsRefusals(t *testing.T) {
 	e, a := repoEnv(t, "")
 	id := e.category("app", "rounds")
 
-	e.mgr.memoRepoSettings = false
+	e.cp.memoRepoSettings = false
 	if rec, _ := e.repoSettings(id); rec.Code != http.StatusNotFound {
 		t.Errorf("switch off: %d %s", rec.Code, rec.Body.String())
 	}
@@ -347,7 +347,7 @@ func TestMemoRepoSettingsRefusals(t *testing.T) {
 	if _, ok, _ := e.st.GetWorkspaceByMembership(context.Background(), e.members["c"]); ok {
 		t.Errorf("switch off created a workspace")
 	}
-	e.mgr.memoRepoSettings = true
+	e.cp.memoRepoSettings = true
 
 	if rec, _ := e.repoSettings("nope"); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown category: %d", rec.Code)

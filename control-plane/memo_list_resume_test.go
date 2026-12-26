@@ -155,11 +155,11 @@ func (c cutRuntime) State(ctx context.Context) string {
 }
 
 func (e *deliveryEnv) wrapRuntimeOf(member string, cut func()) {
-	e.mgr.mu.Lock()
-	defer e.mgr.mu.Unlock()
-	c := e.mgr.rts[e.members[member]]
+	e.cp.mu.Lock()
+	defer e.cp.mu.Unlock()
+	c := e.cp.rts[e.members[member]]
 	c.rt = cutRuntime{stubRuntime: c.rt.(stubRuntime), cut: cut}
-	e.mgr.rts[e.members[member]] = c
+	e.cp.rts[e.members[member]] = c
 }
 
 // The budget runs out on the last row of a short page, behind an unreached member that used it up:
@@ -260,7 +260,7 @@ func TestMemoAnswerFailedListEndsThePass(t *testing.T) {
 		now := time.Now()
 		e.noPRChain(now.Add(-time.Minute))
 		history := 0
-		e.mgr.store = failedWaitedList{Store: e.mgr.store, history: &history}
+		e.cp.store = failedWaitedList{Store: e.cp.store, history: &history}
 		e.runner().collectAnswers(context.Background(), map[string]*memoMemberView{}, now)
 		if history != 0 {
 			t.Fatalf("the history list was read %d times after the waited-for one failed", history)

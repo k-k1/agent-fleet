@@ -14,16 +14,15 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func (e *deliveryEnv) confirmPrerequisiteRequest(who, path string, in memoConfirmPrerequisiteIn, fetchSite string) *httptest.ResponseRecorder {
+func (e *deliveryEnv) confirmPrerequisiteRequest(who, path string, in memoConfirmPrerequisiteIn) *httptest.ResponseRecorder {
 	e.t.Helper()
 	body, err := json.Marshal(in)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	req := httptest.NewRequest("POST", path, bytes.NewReader(body))
-	req.Header.Set(inboxTestEmailHeader, who+"@example.com")
+	req.Header.Set(memoTestEmailHeader, who+"@example.com")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Sec-Fetch-Site", fetchSite)
 	rec := httptest.NewRecorder()
 	e.mux.ServeHTTP(rec, req)
 	return rec
@@ -51,13 +50,9 @@ func TestMemoConfirmPrerequisite(t *testing.T) {
 		}
 		path := "/api/memos/" + held.ID + "/confirm-prerequisite"
 		in := memoConfirmPrerequisiteIn{PrerequisiteID: pre.ID, DeliveryID: run.ID}
-		press := func(who, path string, in memoConfirmPrerequisiteIn, want int, fetchSite ...string) {
+		press := func(who, path string, in memoConfirmPrerequisiteIn, want int) {
 			t.Helper()
-			site := "same-origin"
-			if len(fetchSite) != 0 {
-				site = fetchSite[0]
-			}
-			if r := e.confirmPrerequisiteRequest(who, path, in, site); r.Code != want {
+			if r := e.confirmPrerequisiteRequest(who, path, in); r.Code != want {
 				t.Fatalf("confirm: %d %s, want %d", r.Code, r.Body.String(), want)
 			}
 		}
@@ -78,7 +73,6 @@ func TestMemoConfirmPrerequisite(t *testing.T) {
 			t.Fatalf("prerequisite before confirmation: %+v", items)
 		}
 		press("c", path, in, http.StatusNotFound)
-		press("a", path, in, http.StatusForbidden, "same-site")
 		press("a", "/api/memos/"+blocked.ID+"/confirm-prerequisite", in, http.StatusConflict)
 		press("a", path, memoConfirmPrerequisiteIn{PrerequisiteID: pre.ID, DeliveryID: "stale"}, http.StatusConflict)
 		if r := e.memoTokenDo("a", "POST", "/internal/memos/"+held.ID+"/confirm-prerequisite", in); r.Code != http.StatusNotFound {
@@ -163,7 +157,7 @@ func TestMemoConfirmPrerequisiteDeliveryOutcomes(t *testing.T) {
 			}
 			in := memoConfirmPrerequisiteIn{PrerequisiteID: pre.ID, DeliveryID: run.ID}
 			path := "/api/memos/" + dep.ID + "/confirm-prerequisite"
-			if r := e.confirmPrerequisiteRequest("a", path, in, "same-origin"); r.Code != tc.want {
+			if r := e.confirmPrerequisiteRequest("a", path, in); r.Code != tc.want {
 				t.Fatalf("%s confirmation: %d %s, want %d", tc.name, r.Code, r.Body.String(), tc.want)
 			}
 			wantEligible := 1

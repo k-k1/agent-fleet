@@ -45,9 +45,9 @@ func (e *deliveryEnv) memberCAgent(serve http.HandlerFunc) <-chan string {
 	if err := e.st.CreateWorkspace(context.Background(), ws); err != nil {
 		e.t.Fatal(err)
 	}
-	e.mgr.mu.Lock()
-	e.mgr.rts[e.members["c"]] = cachedRT{rt: stubRuntime{endpoint: url, token: "tok", state: "running"}, ws: ws}
-	e.mgr.mu.Unlock()
+	e.cp.mu.Lock()
+	e.cp.rts[e.members["c"]] = fakeMemoRT{rt: stubRuntime{endpoint: url, token: "tok", state: "running"}, ws: ws}
+	e.cp.mu.Unlock()
 	return calls
 }
 

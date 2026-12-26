@@ -13,7 +13,7 @@ import (
 
 // A settings PUT names the settings its form was opened on (#4920).
 func TestMemoQueuePutRevision(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		cat := e.category("repo-a", "issues")
 		put := func(revision string, body map[string]any) *httptest.ResponseRecorder {
 			t.Helper()
@@ -124,7 +124,7 @@ func TestMemoQueuePutBeforeTheApprovalCommits(t *testing.T) {
 // The list leaves out a tidy destination whose settings are gone, and the row still names it: the
 // form opened from that list is not an old one.
 func TestMemoQueuePutRevisionWithARemovedTidyDestination(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		dest, cat := e.category("repo-a", "later"), e.category("repo-a", "issues")
 		e.queue(dest)
 		if r := e.do("a", "PUT", "/api/memo-queues/"+cat, map[string]any{"instruction": "x", "spendCapUsd": 0.1, "tidy": true,

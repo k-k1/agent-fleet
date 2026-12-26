@@ -37,7 +37,7 @@ func sameIDs(got []string, want ...string) bool {
 // The list is written by every face, resolves a reference key to the newest message holding it,
 // and refuses whatever could not be satisfied by the queue's order.
 func TestMemoAfterWrite(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		e.queue(e.category("r", "other"))
 		e.category("r", "notes")
@@ -154,7 +154,7 @@ func TestMemoAfterIsPartOfTheRelease(t *testing.T) {
 			t.Fatal("the content hash does not cover the prerequisites")
 		}
 	}
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
 		_, p := console.create(textMemo("r", "q", "prerequisite"))
@@ -498,7 +498,7 @@ func TestMemoAfterBlockedTooLongIsToldOnce(t *testing.T) {
 
 // The sweep keeps a delivered message that a waiting message names, and only that one.
 func TestMemoAfterSweepKeepsAPrerequisite(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		console := memoFaceClient{"console", e}
 		_, p := console.create(textMemo("r", "q", "prerequisite"))
@@ -569,7 +569,7 @@ func (e *deliveryEnv) listed(id string) memoDTO {
 // A tidy run only keeps a message that has or is a prerequisite: a merge of a dependent with its
 // prerequisite drops the whole reply.
 func TestMemoAfterTidyKeepsLinkedMessages(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.queue(q)
 		console := memoFaceClient{"console", e}
@@ -598,7 +598,7 @@ func TestMemoAfterTidyKeepsLinkedMessages(t *testing.T) {
 // A message that leaves every queue (its settings removed, its category deleted or merged into a
 // plain one) waits for nothing: the list is dropped with the state, so the note can still move.
 func TestMemoAfterLeavingTheQueueDropsTheList(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.queue(q)
 		e.category("r", "notes")
@@ -619,7 +619,7 @@ func TestMemoAfterLeavingTheQueueDropsTheList(t *testing.T) {
 
 // Changing what a held message waits for drops the reason it came back for, which named the old list.
 func TestMemoAfterEditClearsTheHeldReason(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		console := memoFaceClient{"console", e}
 		_, p := console.create(textMemo("r", "q", "prerequisite"))
@@ -640,7 +640,7 @@ func TestMemoAfterEditClearsTheHeldReason(t *testing.T) {
 // A claimed message keeps its prerequisite from the sweep: its delivery may not be sent, and the
 // message then waits again.
 func TestMemoAfterSweepKeepsAPrerequisiteOfAClaim(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		console := memoFaceClient{"console", e}
 		_, p := console.create(textMemo("r", "q", "prerequisite"))
@@ -732,7 +732,7 @@ func TestMemoAfterALaterPrerequisiteDispatches(t *testing.T) {
 // The cycle walk follows a link into another category: a cycle that a later merge of the two
 // categories would close is refused when its last link is written.
 func TestMemoAfterCycleAcrossCategories(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q1"))
 		e.queue(e.category("r", "q2"))
 		console := memoFaceClient{"console", e}

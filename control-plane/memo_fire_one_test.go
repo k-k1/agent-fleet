@@ -73,7 +73,7 @@ func TestMemoFireOneRefusals(t *testing.T) {
 		other := e.pending("app", "impl", "older and ready")
 
 		// Held for approval: written by a session, not yet released.
-		held := memoFaceClient{"token", e.inboxEnv}
+		held := memoFaceClient{"token", e.memoEnv}
 		if code, _ := held.create(textMemo("app", "impl", "from a session")); code != http.StatusCreated {
 			t.Fatalf("token create: %d", code)
 		}

@@ -380,7 +380,7 @@ func TestMemoDeferBlockedByTheOpenReference(t *testing.T) {
 }
 
 func TestMemoReturnChecksTheForgeServer(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		for _, base := range []string{"team-b", "team-%61"} {
 			t.Run(base, func(t *testing.T) {
 				q := e.contQueue(base, -1, nil)
