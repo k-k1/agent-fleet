@@ -20,6 +20,7 @@ vi.mock("../../core/api/client.ts", () => ({
 const dismissMock = vi.fn();
 
 const { noteInitialPromptFailures, resetInitialPromptFailuresForTest } = await import("./initialPromptFailure.ts");
+const { setLocale } = await import("../../lib/i18n/index.ts");
 import type { Session } from "../../types/session.ts";
 
 const s = (
@@ -139,14 +140,33 @@ describe("noteInitialPromptFailures", () => {
     expect(String(node)).not.toContain("もう一度指示を送ってください");
   });
 
-  it("names the model load failure of a first prompt left in the input box, and does not ask to send again", () => {
-    noteInitialPromptFailures([s("pending", undefined, "box")]);
-    noteInitialPromptFailures([s("failed", "prompt_left_in_box", "box", "copilot", "model_load_failed")]);
-    expect(toastMock).toHaveBeenCalledTimes(1);
-    const [node] = toastMock.mock.calls[0] as [ReactNode];
-    expect(String(node)).toContain("モデル一覧を取得できない");
-    expect(String(node)).toContain("入力欄に残っている可能性があります");
-    expect(String(node)).not.toContain("もう一度指示を送ってください");
+  // A running session does not recover when the connection does, so submitting in the terminal
+  // fails again: the remedy is to keep a copy of the text and restart the session.
+  it.each([
+    {
+      locale: "ja",
+      reason: ["モデル一覧を取得できない", "入力欄に残っている可能性があります"],
+      remedy: ["コピーして控えて", "停止して再開", "会話を確認"],
+      never: /送信するか|消してください|もう一度指示を送ってください/,
+    },
+    {
+      locale: "en",
+      reason: ["cannot load its models", "may still be in the terminal's input box"],
+      remedy: ["copy any text there", "stop and resume the session", "Check the conversation"],
+      never: /submit or clear/i,
+    },
+  ])("tells a failed model load to copy the left text and restart the session ($locale)", ({ locale, reason, remedy, never }) => {
+    setLocale(locale);
+    try {
+      noteInitialPromptFailures([s("pending", undefined, "box")]);
+      noteInitialPromptFailures([s("failed", "prompt_left_in_box", "box", "copilot", "model_load_failed")]);
+      expect(toastMock).toHaveBeenCalledTimes(1);
+      const text = String(toastMock.mock.calls[0][0]);
+      for (const part of [...reason, ...remedy]) expect(text).toContain(part);
+      expect(text).not.toMatch(never);
+    } finally {
+      setLocale("ja");
+    }
   });
 
   it("keeps the reason's own line for a detail it does not know, inherited property names included", () => {

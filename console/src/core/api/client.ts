@@ -170,7 +170,8 @@ export const isTransientErr = (d: unknown): boolean => {
 // workspace/agent/internal/sessionx/session_submit_gate.go; a Go test pins the phrase). The code
 // stays the same one so every sender still treats the text as possibly typed; the reason rides in
 // the message, and errText then uses a line of its own. It replaces the plain line, which says to
-// clear the input box before anything could say to copy it. A miss only loses the reason.
+// clear the input box before anything could say to copy it. A miss falls back to that line, losing
+// the reason and the copy-and-restart advice.
 const MODEL_LOAD_FAILED_RE = /cannot load its models/;
 
 // errText turns a `res.error` ({code, message}) into a user-facing string.
