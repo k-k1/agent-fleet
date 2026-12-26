@@ -34,7 +34,7 @@ import { hasUnreadConversation, hasUnreadSession, hasUnreadTerminal, pendingNews
 import type { RailBadge } from "./activity/badges.ts";
 import { useAutoRunFeed, useScopedAutoRuns } from "../features/autorun/store.ts";
 import { waitingScheduledCount } from "../features/schedules/scheduledSessions.ts";
-import { buildRuns, failedRunKeys, scopeRuns, waitingRunCount } from "../features/autorun/runs.ts";
+import { buildRuns, failedRunKeys, resumedRunCount, scopeRuns, waitingRunCount } from "../features/autorun/runs.ts";
 import { stepView } from "./barSwipe.ts";
 import { createLongPress } from "../lib/longPress.ts";
 import { isContextMenuKey, menuAnchor } from "../features/project/contextMenuKey.ts";
@@ -506,8 +506,12 @@ function useRailBadges(onScreen: RailView | null, activeShown: boolean): Partial
   // The runs the Auto-run view lists, read here too: the badge cannot wait for the view to mount.
   useAutoRunFeed(true);
   const { queues: runQueues, deliveries: queueRuns, loaded: autoRunsLoaded, runCapacity } = useScopedAutoRuns();
+  const allRuns = useMemo(() => buildRuns(sessions, queueRuns), [sessions, queueRuns]);
   // Waiting and failure cues lead to rows in the active working set.
-  const runs = useMemo(() => scopeRuns(buildRuns(sessions, queueRuns), runQueues, wset), [sessions, queueRuns, runQueues, wset]);
+  const runs = useMemo(() => scopeRuns(allRuns, runQueues, wset), [allRuns, runQueues, wset]);
+  // The run count is member-wide, like the slots it starts from, so it reads the unscoped list. A
+  // resumed run's delivery is closed, so it is not one of those slots and is not counted twice.
+  const resumedRuns = useMemo(() => resumedRunCount(allRuns), [allRuns]);
   const waitingRuns = useMemo(() => waitingRunCount(runs), [runs]);
   const failedAutoRuns = useMemo(() => failedRunKeys(runs), [runs]);
   const repos = useReposStore((s) => s.repos);
@@ -545,7 +549,8 @@ function useRailBadges(onScreen: RailView | null, activeShown: boolean): Partial
   if (pendingHandoffs > 0) out.shared = { tone: "waiting", count: pendingHandoffs };
   // A run's session waits on the member's answer: stays while the view is open, like a waiting
   // session. A failed run is news: the dot clears when the view has been looked at.
-  const openRuns = runCapacity?.open;
+  // No number until the slots are known: the resumed runs alone would read as the total.
+  const openRuns = runCapacity && runCapacity.open + resumedRuns;
   if (waitingRuns > 0) out.autorun = { tone: "waiting", count: waitingRuns, openRuns };
   else if (onScreen !== "autorun" && autoRunsLoaded && pendingNews(failedAutoRuns, acked.autorun).length > 0) {
     out.autorun = { tone: "failed", openRuns: openRuns || undefined };
