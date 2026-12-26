@@ -194,3 +194,76 @@ describe.each(cases)("$name connect", ({ kind, Card, put, sent }) => {
     expect(button(t("conn.connect"))).toBeUndefined();
   });
 });
+
+// Auto-save: a toggle the reply does not confirm must not stay on screen as if it were saved.
+describe.each(cases)("$name auto-save", ({ kind, Card, put }) => {
+  const saved = (fullText: boolean) => ({ [kind]: { connected: true, mode: "channel", channelId: "C-a", fullText } });
+  const fullTextButtons = () => {
+    const rows = Array.from(host!.querySelectorAll<HTMLElement>(".ps-row"));
+    const row = rows.find((r) => r.textContent?.includes(t("ops.dc_fulltext_label")))!;
+    return Array.from(row.querySelectorAll("button"));
+  };
+  const pressed = () => fullTextButtons().find((b) => b.classList.contains("seg-btn--active"))?.textContent?.trim();
+  const press = async (label: string) => click(fullTextButtons().find((b) => b.textContent?.trim() === label)!);
+
+  /** A connected card with its settings open and full text off. */
+  async function open() {
+    getConnections.mockResolvedValue(saved(false));
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root!.render(
+        <ConfirmProvider>
+          <Tab kind={kind} Card={Card} />
+        </ConfirmProvider>,
+      ),
+    );
+    await act(async () => sharedReload());
+    await click(host.querySelector<HTMLButtonElement>("button.ps-disclosure")!);
+    expect(pressed()).toBe(t("common.off"));
+  }
+
+  it.each([null, {}])("reports it and shows what the status read says when the reply is %j", async (reply) => {
+    await open();
+    put.mockResolvedValue(reply);
+    await press(t("common.on"));
+    expect(toast.mock.calls).toEqual([[t("conn.save_unconfirmed"), { kind: "error" }]]);
+    expect(pressed()).toBe(t("common.off"));
+  });
+
+  it("keeps the toggle when the read shows it was saved", async () => {
+    await open();
+    put.mockResolvedValue(null);
+    getConnections.mockResolvedValue(saved(true));
+    await press(t("common.on"));
+    expect(pressed()).toBe(t("common.on"));
+  });
+
+  it("puts the last confirmed value back when the status cannot be read", async () => {
+    await open();
+    put.mockResolvedValue(null);
+    getConnections.mockImplementationOnce(() => Promise.reject(new TypeError("Failed to fetch")));
+    await press(t("common.on"));
+    expect(pressed()).toBe(t("common.off"));
+  });
+
+  it("leaves the form to a later save when one started during the read", async () => {
+    await open();
+    put.mockResolvedValueOnce(null).mockResolvedValue({ connected: true, mode: "channel", channelId: "C-a", fullText: true });
+    let answer!: (v: unknown) => void;
+    getConnections.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await press(t("common.on"));
+    await press(t("common.on"));
+    await act(async () => answer(saved(false)));
+    expect(pressed()).toBe(t("common.on"));
+  });
+
+  it("keeps the toggle for a confirmed reply", async () => {
+    await open();
+    put.mockResolvedValue({ connected: true, mode: "channel", channelId: "C-a", fullText: true });
+    await press(t("common.on"));
+    expect(toast).not.toHaveBeenCalled();
+    expect(pressed()).toBe(t("common.on"));
+  });
+});

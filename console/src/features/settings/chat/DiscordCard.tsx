@@ -1,5 +1,5 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errText, raw } from "../../../core/api/client.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { OnOff } from "../parts/controls.tsx";
@@ -40,25 +40,31 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
   // An unconfirmed connect may turn out saved on the re-read: the verified token must not
   // outlive that, or a later disconnect would offer to reconnect with it.
   const connected = !!view;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const saveSeq = useRef(0);
   useEffect(() => {
     if (!connected) return;
     setInsp(null);
     setChans(null);
   }, [connected]);
 
+  const seed = (v: ChatConn) => {
+    setDm(v.mode === "dm");
+    setThreads(!!v.threads);
+    setReceive(!!v.receive);
+    setMirror(v.mirrorInput !== false);
+    setFullText(!!v.fullText);
+    setMention(v.mentionUserId || "");
+    setChannel(v.channelId || "");
+    setEvents(Array.isArray(v.events) && v.events.length ? v.events : ALL_EVENTS);
+  };
+
   // Seed the detail settings from the live connection, re-seeding only when the
   // connection IDENTITY changes (mode/channel) — not on every status refresh, so a
   // just-toggled value isn't clobbered before the parent reload catches up.
   useEffect(() => {
-    if (!view) return;
-    setDm(view.mode === "dm");
-    setThreads(!!view.threads);
-    setReceive(!!view.receive);
-    setMirror(view.mirrorInput !== false);
-    setFullText(!!view.fullText);
-    setMention(view.mentionUserId || "");
-    setChannel(view.channelId || "");
-    setEvents(Array.isArray(view.events) && view.events.length ? view.events : ALL_EVENTS);
+    if (view) seed(view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view?.mode, view?.channelId]);
 
@@ -170,9 +176,22 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
   // The full payload is sent so the backend's non-pointer fields aren't wiped; no test
   // notification fires on an edit (backend), so per-toggle saves don't spam the channel.
   const persist = async (over: Record<string, unknown> = {}) => {
+    const seq = ++saveSeq.current;
     const res = await putDiscordConn(body("", over));
     if (res && res.error) {
       toast(tr("conn.connect_failed", { msg: errText(res.error) }));
+      return;
+    }
+    // Without the saved status the toggled value is unconfirmed: put the form back to what a
+    // read shows, or else to the last confirmed status. A later save or a disconnect takes
+    // over, as every save carries the whole form.
+    if (!res?.connected) {
+      toast(tr("conn.save_unconfirmed"), { kind: "error" });
+      const now = await getConnections().catch(() => null);
+      if (seq !== saveSeq.current) return;
+      const saved = isOk(now) && now.discord?.connected ? now.discord : viewRef.current;
+      if (saved) seed(saved);
+      reload();
       return;
     }
     setLocalSt(res);
@@ -180,6 +199,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
   };
 
   const disconnect = async () => {
+    saveSeq.current++;
     await raw("api/connections/discord", { method: "DELETE" });
     setLocalSt(null);
     reload();

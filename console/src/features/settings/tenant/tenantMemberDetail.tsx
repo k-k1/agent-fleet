@@ -352,6 +352,14 @@ export function MemberView({
         poll();
         return;
       }
+      // Here and below, only the field the CP's success reply carries confirms the action: a
+      // null or empty body says nothing, so the dialog stays and the state is read again.
+      if (!res?.stopped) {
+        toast(tr("admin.stop_ws_unconfirmed"), { kind: "error" });
+        poll();
+        onChanged();
+        return;
+      }
       setConfirmStop(false);
       poll();
       onChanged();
@@ -409,10 +417,17 @@ export function MemberView({
         }
         return;
       }
+      if (!res?.cleaned) {
+        toast(tr("admin.clean_home_unconfirmed"), { kind: "error" });
+        poll();
+        onChanged();
+        void loadBackups();
+        return;
+      }
       setConfirmClean(false);
       // On Fargate the erase is a task that takes minutes: the CP answers once the workspace
       // is stopped and records the outcome in the audit log, so say that rather than "done".
-      if (isOk(res) && res.pending) toast(tr("admin.clean_home_started"), { kind: "success", persist: true });
+      if (res.pending) toast(tr("admin.clean_home_started"), { kind: "success", persist: true });
       poll();
       onChanged();
       void loadBackups();
@@ -469,26 +484,32 @@ export function MemberView({
       toast(errText(res.error));
       return;
     }
-    const limits = isOk(res) ? res : null;
+    if (!res?.user_key) {
+      toast(tr("admin.ws_size_unconfirmed"), { kind: "error" });
+      poll();
+      onChanged();
+      return;
+    }
+    const limits = res;
     setSavedLimits({
       max_sessions: +limit || 0,
-      memo_run_limit: limits?.memo_run_limit ?? runLimit,
-      memo_run_limit_effective: limits?.memo_run_limit_effective ?? (runLimit || cur.memo_run_limit_default),
+      memo_run_limit: limits.memo_run_limit ?? runLimit,
+      memo_run_limit_effective: limits.memo_run_limit_effective ?? (runLimit || cur.memo_run_limit_default),
       // With no override the effective value IS the tenant default as of this save, which may
       // differ from the one read when the page opened (another admin changed it meanwhile). A
       // save with an override says nothing about the default, so the last known one is kept:
       // this object replaces the previous saved one, and the member snapshot is older still.
-      memo_run_limit_default: runLimit === 0 && limits?.memo_run_limit_effective !== undefined ? limits.memo_run_limit_effective : cur.memo_run_limit_default,
+      memo_run_limit_default: runLimit === 0 && limits.memo_run_limit_effective !== undefined ? limits.memo_run_limit_effective : cur.memo_run_limit_default,
       mem_limit: Math.round(+memMb || 0) * 1048576,
       cpu_limit: Math.round(+cpuUnits || 0),
       disk_gb: Math.round(+diskGb || 0),
       // The stored id, not slot_class_effective: this editor edits what is STORED, and
       // the substitution (when there is one) is reported separately rather than
       // silently rewritten into the control.
-      slot_class: typeof limits?.slot_class === "string" ? limits.slot_class : slotClass,
-      slot_class_effective: typeof limits?.slot_class_effective === "string" ? limits.slot_class_effective : undefined,
+      slot_class: typeof limits.slot_class === "string" ? limits.slot_class : slotClass,
+      slot_class_effective: typeof limits.slot_class_effective === "string" ? limits.slot_class_effective : undefined,
     });
-    setResize(limits?.home_resize ?? null);
+    setResize(limits.home_resize ?? null);
     setLimitOpen(false);
     poll(); // mem_max reflects the new cap after the next start; refresh sessions/stats
     onChanged();
@@ -507,8 +528,13 @@ export function MemberView({
         toast(errText(res.error));
         return;
       }
+      if (!res?.removed) {
+        toast(tr("admin.remove_member_unconfirmed"), { kind: "error" });
+        onChanged();
+        return;
+      }
       setConfirmRemove(false);
-      if (isOk(res) && res.pending) toast(tr("admin.remove_purge_started"), { kind: "success", persist: true });
+      if (res.pending) toast(tr("admin.remove_purge_started"), { kind: "success", persist: true });
       onRemoved();
     } finally {
       setBusy(false);
@@ -528,10 +554,16 @@ export function MemberView({
         toast(errText(res.error));
         return;
       }
+      if (!res?.destroyed) {
+        toast(tr("admin.destroy_unconfirmed"), { kind: "error" });
+        poll();
+        onChanged();
+        return;
+      }
       setConfirmDestroy(false);
       // pending: removing the EFS home is a Fargate task; the outcome goes to the audit log.
-      if (isOk(res) && res.pending) toast(tr("admin.destroy_started"), { kind: "success", persist: true });
-      if (isOk(res) && res.leftovers?.length) toast(tr("admin.destroy_leftovers", { list: res.leftovers.join(", ") }), { kind: "warn", persist: true });
+      if (res.pending) toast(tr("admin.destroy_started"), { kind: "success", persist: true });
+      if (res.leftovers?.length) toast(tr("admin.destroy_leftovers", { list: res.leftovers.join(", ") }), { kind: "warn", persist: true });
       // The detail holds a snapshot of the member (has_workspace included), so going back to the
       // list and reloading is what lets the next open offer "Delete member for good".
       onRemoved();
@@ -554,6 +586,11 @@ export function MemberView({
         toast(errText(res.error));
         return;
       }
+      if (!res?.deleted) {
+        toast(tr("admin.delete_member_row_unconfirmed"), { kind: "error" });
+        onChanged();
+        return;
+      }
       setConfirmPurgeRow(false);
       onRemoved(); // the row itself is gone, so do not leave the detail open
     } finally {
@@ -563,7 +600,16 @@ export function MemberView({
   const setRoleTo = async (newRole: string) => {
     setBusy(true);
     try {
-      await putMembershipRole(slug, key, newRole);
+      const res = await putMembershipRole(slug, key, newRole);
+      if (res && !isOk(res)) {
+        toast(errText(res.error));
+        return;
+      }
+      if (!res?.role) {
+        toast(tr("admin.role_unconfirmed"), { kind: "error" });
+        onChanged();
+        return;
+      }
       setMemberRole(newRole);
       setConfirmGrant(false);
       onChanged();

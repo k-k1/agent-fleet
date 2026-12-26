@@ -183,24 +183,25 @@ export const getMemberHomeBackups = (slug: string, key: string): Promise<Reply<H
   rawApi(`api/admin/tenants/${T(slug)}/members/${T(key)}/home-backups`);
 export const deleteMemberHomeBackups = (slug: string, key: string): Promise<Reply<{ deleted?: number }> | null> =>
   rawApiJSON(`api/admin/tenants/${T(slug)}/members/${T(key)}/home-backups`, "DELETE", {});
-export const deleteMemberRow = (slug: string, key: string): Promise<Reply<Ack> | null> =>
+export const deleteMemberRow = (slug: string, key: string): Promise<Reply<{ deleted?: string }> | null> =>
   rawApiJSON(`api/admin/tenants/${T(slug)}/members/${T(key)}`, "DELETE", {});
 
 const who = (slug: string, key: string) => ({ tenant_slug: slug, user_key: key });
-export const stopMemberWorkspace = (slug: string, key: string): Promise<Reply<Ack> | null> =>
+export const stopMemberWorkspace = (slug: string, key: string): Promise<Reply<{ stopped?: string }> | null> =>
   rawApiJSON("api/admin/stop-workspace", "POST", who(slug, key));
 export const rotateMemberGitToken = (slug: string, key: string): Promise<Reply<{ workspace?: string }> | null> =>
   rawApiJSON("api/admin/rotate-git-token", "POST", who(slug, key));
-export const cleanMemberHome = (slug: string, key: string): Promise<Reply<{ pending?: boolean }> | null> =>
+export const cleanMemberHome = (slug: string, key: string): Promise<Reply<{ cleaned?: string; pending?: boolean }> | null> =>
   rawApiJSON("api/admin/clean-home", "POST", who(slug, key));
 export const destroyMemberWorkspace = (
   slug: string,
   key: string,
-): Promise<Reply<{ pending?: boolean; leftovers?: string[] }> | null> =>
+): Promise<Reply<{ destroyed?: string; pending?: boolean; leftovers?: string[] }> | null> =>
   rawApiJSON("api/admin/workspaces", "DELETE", who(slug, key));
-export const removeMembership = (slug: string, key: string, purge: boolean): Promise<Reply<{ pending?: boolean }> | null> =>
+export const removeMembership = (slug: string, key: string, purge: boolean): Promise<Reply<{ removed?: string; pending?: boolean }> | null> =>
   rawApiJSON("api/admin/memberships", "DELETE", { ...who(slug, key), purge });
 export type UserLimitsReply = {
+  user_key?: string;
   slot_class?: string;
   slot_class_effective?: string;
   memo_run_limit?: number;
@@ -209,7 +210,7 @@ export type UserLimitsReply = {
 };
 export const putUserLimits = (body: object): Promise<Reply<UserLimitsReply> | null> =>
   rawApiJSON("api/admin/user-limits", "PUT", body);
-export const putMembershipRole = (slug: string, key: string, role: string): Promise<Reply<Ack> | null> =>
+export const putMembershipRole = (slug: string, key: string, role: string): Promise<Reply<{ role?: string }> | null> =>
   rawApiJSON("api/admin/membership-role", "PUT", { user_key: key, tenant_slug: slug, role });
 
 // --- EC2 slot pool --------------------------------------------------------------------------------------

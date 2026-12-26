@@ -77,7 +77,7 @@ describe("member detail: Force-stop", () => {
 
   it("stops a starting workspace and says the start is cancelled", async () => {
     stats = { running: false, starting: true };
-    apiJSON.mockResolvedValue({ stopped: true });
+    apiJSON.mockResolvedValue({ stopped: "a-x-com" });
     await mount();
     await act(async () => buttonWith("ワークスペースを強制停止")!.click());
     expect(document.body.textContent).toContain("起動を取りやめます");
