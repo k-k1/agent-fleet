@@ -15,7 +15,7 @@
 // possible answer.
 import { useCallback, useEffect, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
-import { isOk } from "../api.ts";
+import { isOk, type ErrorReply } from "../api.ts";
 import { getTenantMachine, putTenantMachine } from "./tenantApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -61,15 +61,20 @@ export function TenantMachineView({ slug }: { slug: string }) {
   const save = async () => {
     setBusy(true);
     try {
-      const res = await putTenantMachine(slug, pick);
+      const res = await putTenantMachine(slug, pick).catch((): ErrorReply => ({ error: { code: "network" } }));
       if (res && !isOk(res)) {
         toast(errText(res.error));
         return;
       }
-      setView((v) => v && { ...v, slot_class: pick });
+      // Only the stored value in the reply confirms the write; an empty body says nothing.
+      const stored = res?.slot_class;
+      if (typeof stored !== "string") {
+        toast(tr("tenant.machine_unconfirmed"), { kind: "error" });
+        return;
+      }
+      setView((v) => v && { ...v, slot_class: stored });
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
-      load();
     } finally {
       setBusy(false);
     }
@@ -80,7 +85,9 @@ export function TenantMachineView({ slug }: { slug: string }) {
     const last = c.slots[c.slots.length - 1];
     if (!first) return c.arch;
     const range = first === last ? first.instance_type : `${first.instance_type}–${last.instance_type}`;
-    return `${range} · ${fmtGbHint(first.mem_mib)}–${fmtGbHint(last.mem_mib)} · ${c.arch}`;
+    // The memory a workspace can use, as in the member's picker, not what the instance carries.
+    const [low, high] = [first, last].map((s) => fmtGbHint(s.usable_mem_mib || s.mem_mib));
+    return `${range} · ${low === high ? low : `${low}–${high}`} · ${c.arch}`;
   };
 
   // From the offered set only: the tenant may not be allowed the deployment's default, and the

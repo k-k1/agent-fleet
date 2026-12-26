@@ -30,7 +30,7 @@ const CLASSES = [
     arch: "x86_64",
     slots: [
       { instance_type: "m7i.large", mem_mib: 8192, vcpu: 2 },
-      { instance_type: "m7i.2xlarge", mem_mib: 32768, vcpu: 8 },
+      { instance_type: "m7i.2xlarge", mem_mib: 32768, usable_mem_mib: 30720, vcpu: 8 },
     ],
   },
   {
@@ -96,8 +96,8 @@ describe("tenant default machine class", () => {
     expect(rows().map((r) => r.input.checked)).toEqual([false, false, true]);
     // One line per row saying what it actually buys you, the default included.
     expect(rows()[0].sub).toContain("標準（Intel）");
-    expect(rows()[1].sub).toContain("m7i.large–m7i.2xlarge");
-    expect(rows()[2].sub).toContain("arm64");
+    expect(rows()[1].sub).toBe("m7i.large–m7i.2xlarge · 8 GiB–30 GiB · x86_64");
+    expect(rows()[2].sub).toBe("m7g.large · 8 GiB · arm64");
     expect(save().disabled).toBe(true);
   });
 
@@ -116,5 +116,19 @@ describe("tenant default machine class", () => {
     expect(apiJSON).not.toHaveBeenCalled();
     await act(async () => save().click());
     expect(apiJSON).toHaveBeenCalledWith("api/admin/tenants/acme/slot-class", "PUT", { slot_class: "" });
+    expect(document.querySelector(".saved-note")).not.toBeNull();
+  });
+
+  it.each([
+    ["an empty reply", () => Promise.resolve({})],
+    ["no answer at all", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("does not claim a save on %s", async (_name, reply) => {
+    api.mockResolvedValue({ slot_class: "arm", classes: CLASSES, default_slot_class: "standard", editable: true });
+    apiJSON.mockImplementation(reply);
+    await mount();
+    await act(async () => rows()[1].input.click());
+    await act(async () => save().click());
+    expect(document.querySelector(".saved-note")).toBeNull();
+    expect(save().disabled).toBe(false);
   });
 });

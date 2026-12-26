@@ -225,6 +225,8 @@
 :is(.tenant-modal, .admin-modal) .af-suffix,
 :is(.tenant-modal, .admin-modal) .af-unit,
 :is(.tenant-modal, .admin-modal) .af-val.unset,
+:is(.tenant-modal, .admin-modal) .mrow-sub,
+:is(.tenant-modal, .admin-modal) .mnext dt,
 :is(.tenant-modal, .admin-modal) .admin-hint,
 :is(.tenant-modal, .admin-modal) .admin-hint code {
   color: var(--dialog-muted);
@@ -853,6 +855,7 @@
 
 /* One radio row per machine (MachineRows.tsx). The whole row is the label, so it is the tap target. */
 .mrow-set {
+  position: relative;
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -914,6 +917,16 @@
   outline-offset: 1px;
 }
 
+/* The row draws the focus ring. */
+.mrow input:focus {
+  outline: none;
+}
+
+.mrow-set:disabled .mrow {
+  border-color: var(--border);
+  cursor: default;
+}
+
 .mrow input {
   flex: none;
   width: 16px;
@@ -955,6 +968,12 @@
   margin: 12px 0;
 }
 
+.mnext-live {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 /* What the choice changes: the stored machine, a live boost, and what follows. */
 .mnext {
   display: grid;
@@ -972,6 +991,7 @@
 
 .mnext dd {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .mnext .mnext-pick {

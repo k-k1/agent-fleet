@@ -27,7 +27,8 @@ vi.mock("../../../core/api/client.ts", () => ({
   setUser: () => {},
   isTransientErr: () => false,
 }));
-vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
+const toast = vi.fn();
+vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (...args: unknown[]) => toast(...args) }));
 
 import type { Member } from "../parts/adminShared.ts";
 import { MemberView } from "./tenantMemberDetail.tsx";
@@ -112,6 +113,7 @@ const numbers = () =>
 beforeEach(() => {
   api.mockReset();
   apiJSON.mockReset();
+  toast.mockReset();
   api.mockResolvedValue({ running: false, sessions: [] });
   apiJSON.mockResolvedValue({ user_key: "a-x-com", destroyed: "a-x-com", deleted: "a-x-com" });
 });
@@ -395,12 +397,24 @@ describe("member limit editing (ecs-ec2)", () => {
     expect(buttonWith("保存")!.disabled).toBe(true);
   });
 
-  it("leaves the machine untouched when another limit is saved", async () => {
-    await mount();
+  // A size that is not a multiple of the field's step, and a retry of the stored one.
+  it("saves any whole number of gigabytes, the stored one included", async () => {
+    await mount({ ...MEMBER, disk_gb: 75 });
+    await openRow("disk");
+    await act(async () => buttonWith("保存")!.click());
+    expect(sent()).toMatchObject({ disk_gb: 75 });
+    await openRow("disk");
+    await type(document.querySelector<HTMLInputElement>(".limit-edit input[type=number]")!, "128");
+    await act(async () => buttonWith("保存")!.click());
+    expect(sent()).toMatchObject({ disk_gb: 128 });
+  });
+
+  it("leaves the machine and the other limits untouched when one is saved", async () => {
+    await mount({ ...MEMBER, slot_class: "arm", memo_run_limit: 3 });
     await openRow("sessions");
     await type(document.querySelector<HTMLInputElement>("#md-max-sessions")!, "5");
     await act(async () => buttonWith("保存")!.click());
-    expect(sent()).toMatchObject({ max_sessions: 5, mem_limit: 4096 * 1048576, slot_class: "", disk_gb: 40 });
+    expect(sent()).toMatchObject({ max_sessions: 5, memo_run_limit: 3, mem_limit: 4096 * 1048576, slot_class: "arm", disk_gb: 40 });
   });
 
   it("keeps what is typed in one editor when another one is saved", async () => {
@@ -408,10 +422,44 @@ describe("member limit editing (ecs-ec2)", () => {
     await openRow("disk");
     await openRow("sessions");
     await type(document.querySelector<HTMLInputElement>('[data-limit="disk"] input')!, "90");
-    const save = document.querySelector<HTMLButtonElement>('[data-limit="sessions"] .primary')!;
-    await act(async () => save.click());
-    expect(sent()).toMatchObject({ disk_gb: 40 });
+    await type(document.querySelector<HTMLInputElement>("#md-max-sessions")!, "5");
+    const save = (row: string) => document.querySelector<HTMLButtonElement>(`[data-limit="${row}"] .primary`)!;
+    await act(async () => save("sessions").click());
+    expect(sent()).toMatchObject({ disk_gb: 40, max_sessions: 5 });
     expect(document.querySelector<HTMLInputElement>('[data-limit="disk"] input')!.value).toBe("90");
+    // The editor that stayed open must not write back the limit saved meanwhile.
+    await act(async () => save("disk").click());
+    expect(sent()).toMatchObject({ disk_gb: 90, max_sessions: 5 });
+  });
+
+  it("sends one save at a time, so neither writes back the other's old value", async () => {
+    await mount();
+    await openRow("disk");
+    await openRow("sessions");
+    await act(async () => {
+      for (const b of document.querySelectorAll<HTMLButtonElement>(".mlim .primary")) b.click();
+    });
+    expect(apiJSON.mock.calls.filter((c) => c[0] === "api/admin/user-limits")).toHaveLength(1);
+  });
+
+  it("keeps the editor open when the save gets no answer", async () => {
+    await mount();
+    await openRow("disk");
+    apiJSON.mockRejectedValue(new TypeError("Failed to fetch"));
+    await act(async () => buttonWith("保存")!.click());
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".limit-edit")).not.toBeNull();
+    expect(buttonWith("保存")!.disabled).toBe(false);
+  });
+
+  it("carries the keyboard focus into the editor and back to its button", async () => {
+    await mount();
+    const button = () => document.querySelector<HTMLButtonElement>('[data-limit="disk"] .ws-size-edit')!;
+    button().focus();
+    await openRow("disk");
+    expect(document.activeElement).toBe(document.querySelector('[data-limit="disk"] .mlim-body'));
+    await act(async () => buttonWith("キャンセル")!.click());
+    expect(document.activeElement).toBe(button());
   });
 });
 
@@ -538,10 +586,44 @@ describe("member machine", () => {
     expect(warnings()[0]).toContain("省コスト（Arm）");
   });
 
+  it("offers nothing until the tenant's classes are known, nor when they cannot be read", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const good = offered;
+    offered = new Promise((r) => (answer = r));
+    await open({ slot_class: "arm", slot_class_effective: "standard", mem_limit: 8192 * 1048576 });
+    expect(rows()).toEqual([]);
+    expect(buttonWith("保存")).toBeUndefined();
+    await act(async () => answer({ error: { code: "x" } }));
+    expect(rows()).toEqual([]);
+    expect(warnings()).toEqual([t("admin.ws_machine_load_failed")]);
+    offered = good;
+    await act(async () => buttonWith("再読み込み")!.click());
+    expect(rows()).toHaveLength(6);
+  });
+
+  it("shows the boost again when a choice that shadowed it is undone", async () => {
+    apiJSON.mockImplementation((_p: string, _m?: string, b?: Record<string, unknown>) =>
+      Promise.resolve({ user_key: "a-x-com", slot_class: b?.slot_class, slot_class_effective: b?.slot_class, mem_effective: 8192 * 1048576 }),
+    );
+    await open({
+      slot_class: "standard", slot_class_effective: "standard", mem_limit: 8192 * 1048576,
+      next_start: { slot_class: "standard", mem_mib: 16384, source: "boost", until: "2099-01-01T00:00:00Z" },
+    });
+    const card = () => document.querySelector('[data-limit="machine"] .mlim-value')!.textContent;
+    await pick("arm:8192");
+    await save();
+    expect(card()).toContain("m7g.large");
+    await openRow("machine");
+    await pick("standard:8192");
+    await save();
+    // The Control Plane kept the boost all along and applies it to the original class again.
+    expect(card()).toContain("m7i.xlarge");
+  });
+
   it("shows a live boost apart from the stored machine, and says when a choice drops it", async () => {
     await open({
       slot_class: "standard", slot_class_effective: "standard", mem_limit: 8192 * 1048576,
-      next_start: { slot_class: "standard", mem_mib: 16384, source: "boost", until: "2026-11-17T18:00:00Z" },
+      next_start: { slot_class: "standard", mem_mib: 16384, source: "boost", until: "2099-01-01T00:00:00Z" },
     });
     const s = summary();
     expect(s[0]).toBe("現在の設定: 標準（Intel） · 8 GiB · m7i.large");
@@ -557,7 +639,12 @@ describe("member machine", () => {
     await open({ mem_limit: 0 });
     await pick("standard:16384");
     await save();
+    expect(sent()).toMatchObject({ slot_class: "standard", mem_limit: 16384 * 1048576 });
+    expect(document.querySelector(".limit-edit")).toBeNull();
     expect(document.querySelector('[data-limit="machine"] .mlim-value')!.textContent).toContain("m7i.large");
+    await openRow("machine");
+    expect(rows().find((r) => r.startsWith("*"))).toBe("* メモリ 16 GiB・4 vCPU|m7i.xlarge");
+    expect(summary()[0]).toBe("現在の設定: 標準（Intel） · 8 GiB · m7i.large");
   });
 
   it("keeps the editor open when the save is refused", async () => {

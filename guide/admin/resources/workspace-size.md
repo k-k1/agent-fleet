@@ -74,8 +74,8 @@ before this was added) are in [af-scratch](../../ref/cli/af-scratch.md#artifact-
 
 When someone asks for more home space, a deployment whose disk field reads "**Workspace home (persistent)**" lets you grow it on the spot. There is no need to ask the deployment administrator.
 
-1. Open "**Size and limits → Change**" in the member detail.
-2. Enter a bigger number (GB) than now in "**Workspace home (persistent)**" and save.
+1. Under "**Size and limits**" in the member detail, press "**Change**" on the "**Workspace home (persistent)**" row.
+2. Enter a bigger number (GB) than now and save.
 3. When the card shows something like **Growing the home from 50 to 80 GiB. The workspace keeps running.**, it has been accepted.
 
 The bigger size reaches the member's screen within a few tens of seconds. Nothing in the home is lost.

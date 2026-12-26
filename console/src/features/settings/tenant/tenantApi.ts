@@ -93,7 +93,7 @@ export const putTenantNetwork = (slug: string, allowedCidrs: string): Promise<Re
 
 export const getTenantMachine = (slug: string): Promise<Reply<MachineView> | null> =>
   rawApi(`api/admin/tenants/${T(slug)}/slot-class`);
-export const putTenantMachine = (slug: string, slotClass: string): Promise<Reply<Ack> | null> =>
+export const putTenantMachine = (slug: string, slotClass: string): Promise<Reply<{ slot_class?: string }> | null> =>
   rawApiJSON(`api/admin/tenants/${T(slug)}/slot-class`, "PUT", { slot_class: slotClass });
 
 export const getTenantBoost = (slug: string): Promise<Reply<BoostPolicy> | null> =>

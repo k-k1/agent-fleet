@@ -474,6 +474,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.machine_note":
     "Which machine this tenant's members land on when they have no choice of their own. A per-member choice is made from the member's page and wins over this.",
   "tenant.machine_deploy_default": "Deployment default",
+  "tenant.machine_unconfirmed": "Could not confirm the save. Reopen this page to check.",
   "tenant.machine_member_note":
     "Members who chose a machine themselves are unaffected. The change reaches each member at their next workspace start.",
   "tenant.boost_title": "Boost",
@@ -554,6 +555,8 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.ws_machine_resolves": "Currently {box}",
   "admin.ws_at_least": "instance of {mem} or more",
   "admin.ws_no_size": "no size set",
+  "admin.ws_machine_load_failed": "Could not load the machines this tenant may use.",
+  "admin.ws_machine_retry": "Try again",
   "admin.ws_machine_unusable": "The saved machine “{name}” is not available to this tenant. The workspace starts on {box} instead.",
   "admin.ws_row_size": "{mem} memory · {n} vCPU",
   "admin.ws_row_mem": "{mem} memory",

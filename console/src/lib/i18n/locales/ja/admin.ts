@@ -472,6 +472,7 @@ export const admin = {
   "tenant.machine_note":
     "このテナントのメンバーが、自分の指定を持たないときに載るマシンです。メンバー毎の指定はメンバー詳細から行い、そちらが優先されます。",
   "tenant.machine_deploy_default": "デプロイメントのデフォルト",
+  "tenant.machine_unconfirmed": "保存できたか確認できませんでした。開き直して確認してください。",
   "tenant.machine_member_note":
     "自分で種類を選んでいるメンバーは、ここを変えても影響を受けません。反映は各メンバーの次回起動時です。",
   "tenant.boost_title": "ブースト",
@@ -552,6 +553,8 @@ export const admin = {
   "admin.ws_machine_resolves": "現在は {box}",
   "admin.ws_at_least": "搭載 {mem} 以上",
   "admin.ws_no_size": "サイズ指定なし",
+  "admin.ws_machine_load_failed": "このテナントで使えるマシンの種類を読み込めませんでした。",
+  "admin.ws_machine_retry": "再読み込み",
   "admin.ws_machine_unusable": "保存されている種類「{name}」は、このテナントでは使えません。代わりに {box} で起動します。",
   "admin.ws_row_size": "メモリ {mem}・{n} vCPU",
   "admin.ws_row_mem": "メモリ {mem}",

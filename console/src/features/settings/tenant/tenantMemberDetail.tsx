@@ -434,7 +434,7 @@ export function MemberView({
       toast(tr("admin.memo_run_limit_member_range"), { kind: "error" });
       return false;
     }
-    const res = await putUserLimits({ user_key: key, tenant_slug: slug, ...want });
+    const res = await putUserLimits({ user_key: key, tenant_slug: slug, ...want }).catch(networkFailure);
     if (res && !isOk(res)) {
       toast(errText(res.error));
       return false;
@@ -466,10 +466,10 @@ export function MemberView({
     // that outlives the new choice, else draw the size the server says it will apply.
     if (onSlots) {
       saved.next_start =
-        boostWith(cur, boxOf(sizing, { ...saved, next_start: undefined }, storedPick(saved))) ??
+        boostWith(member.next_start, boxOf(sizing, { ...saved, next_start: undefined }, storedPick(saved))) ??
         (limits.mem_effective === undefined
           ? undefined
-          : { slot_class: saved.slot_class_effective ?? "", mem_mib: Math.round(limits.mem_effective / 1048576), source: "stored" });
+          : { slot_class: saved.slot_class_effective ?? "", mem_mib: Math.trunc(limits.mem_effective / 1048576), source: "stored" });
     }
     setSavedLimits(saved);
     setResize(limits.home_resize ?? null);
@@ -715,7 +715,7 @@ export function MemberView({
             {tr("admin.ws_boot_skipped", { list: bootSkippedTools.join(", ") })}
           </p>
         )}
-        {onSlots && <MemberSlotLimits key={key} slug={slug} cur={cur} sizing={sizing} save={saveLimits} />}
+        {onSlots && <MemberSlotLimits key={key} slug={slug} cur={cur} boost={member.next_start} sizing={sizing} save={saveLimits} />}
         {!onSlots && limitOpen && (
           <div className="limit-edit">
             <div className="le-head">{tr("admin.ws_size_group")}</div>

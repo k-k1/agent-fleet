@@ -33,10 +33,10 @@ export const pickKey = (p: MachinePick) => `${p.slotClass}:${p.memMib}`;
 
 export const storedPick = (m: Member): MachinePick => ({
   slotClass: m.slot_class ?? "",
-  memMib: m.mem_limit ? Math.round(m.mem_limit / 1048576) : 0,
+  memMib: Math.trunc((m.mem_limit ?? 0) / 1048576),
 });
 
-/** offered is the set this tenant may use, null while unknown (then every declared class). */
+/** offered is the set this tenant may use; null where the deployment declares no classes. */
 export function machineChoices(sizing: WsSizing, offered: WsSlotClass[] | null, m: Member): MachineChoices {
   const stored = storedPick(m);
   const declared = sizing.slot_classes ?? [];
@@ -73,17 +73,19 @@ export function boxOf(sizing: WsSizing, m: Member, pick: MachinePick): MachineBo
   const id =
     pick.slotClass === (m.slot_class ?? "") ? memberClassID(m) : pick.slotClass || (m.slot_class_default ?? "");
   const classes = sizing.slot_classes ?? [];
-  const cls = classes.find((c) => c.id === (id || sizing.default_slot_class)) ?? classes.find((c) => c.id === sizing.default_slot_class);
+  const cls = classes.find((c) => c.id === (id || sizing.default_slot_class)) ?? classes.find((c) => c.id === sizing.default_slot_class) ?? classes[0];
   // The Control Plane's own answer for the stored choice has the memory caps applied.
   const ns = m.next_start?.source === "stored" && pickKey(pick) === pickKey(storedPick(m)) ? m.next_start : undefined;
   const slot = slotFor(ladderFor(sizing, id), ns ? ns.mem_mib : pick.memMib);
   return slot ? { slot, cls } : null;
 }
 
-/** The live boost, if the next start would still use it with this choice. The Control Plane drops
- *  one that belongs to another class or is no bigger than the chosen box (overlaySizeOverrides). */
-export function boostWith(m: Member, box: MachineBox | null): Member["next_start"] | undefined {
-  const ns = m.next_start;
+/** The live boost, if the next start would still use it with this choice. The Control Plane skips
+ *  one that belongs to another class or is no bigger than the chosen box (overlaySizeOverrides).
+ *  It skips the row without deleting it, so a later choice can bring the same boost back: ns must
+ *  be the boost as first read, not what an earlier save on this screen left of it. */
+export function boostWith(ns: Member["next_start"], box: MachineBox | null): Member["next_start"] | undefined {
   if (!ns || ns.source === "stored" || !box) return undefined;
+  if (ns.until && Date.parse(ns.until) <= Date.now()) return undefined;
   return ns.slot_class === (box.cls?.id ?? "") && ns.mem_mib > box.slot.mem_mib ? ns : undefined;
 }
