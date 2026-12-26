@@ -2281,14 +2281,14 @@ func HandleSessionStatus(w http.ResponseWriter, r *http.Request) {
 		"name": name, "kind": meta.Kind, "alive": alive, "status": state,
 		"ready": sessionInputReady(meta, alive),
 	}
-	// A typed send under way, read before the start below: one no longer under way has written it.
-	// The Control Plane keeps no answer read meanwhile, as that input's turn is not recorded yet.
-	if submitInFlight(name) {
+	// A typed send under way, and the start of the latest turn as GET /sessions lists it. The
+	// Control Plane's answer read asks here when answer-turns did not carry them, and keeps no
+	// answer while a send is under way, as that input's turn is not recorded yet.
+	start, sending := latestTurnStart(meta)
+	if sending {
 		resp["sending"] = true
 	}
-	// The start of the latest turn, as GET /sessions lists it: the Control Plane's answer read
-	// checks it again for one session without listing them all.
-	if start := status.LastTurnStart(session.UUID(meta.Dir, name)); start != "" {
+	if start != "" {
 		resp["lastTurnStartAt"] = start
 	}
 	if r.URL.Query().Get("limit_resume") == "1" {
