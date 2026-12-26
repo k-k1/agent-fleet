@@ -94,18 +94,27 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
 13. **The name is "project" (プロジェクト).** The Console and the guide already use the word for a repository (its "Project settings", the share dialog) and for a scope of memory.
     Those become "repository" and "memory scope" before projects ship; stored ids do not change. The names of external products' own projects (Google Cloud, Jira, GitLab) stay.
 14. **A session of a project can use the memory of every repository in the list**, the coordinator included, when Agent memory is on (off by default). 0108 picks one repository from the session's
-    folder; this adds the listed ones, found by the identity in the list.
-    - *Reading*: `memory_search` and `memory_read` cover them, and each result names its repository, because two can hold a memory of the same name. `memory_index` stays as it
-      is, the session's own repository and the user-wide scope: it has a size budget, and other repositories would push out the session's own entries. It says which others can be searched.
-    - *Writing*: a save, change, feedback or forget goes to the session's own repository unless it names another one of the list. The coordinator has none of its own, so it always names one, or the user-wide scope.
-    - A repository taken off the list is no longer covered. This is about relevance, not protection: any session's shell can read the store. What a session reads becomes part of its
+    folder; this adds the memory of each listed base working copy, by the id 0108 gives it. Two clones of one remote therefore have two memories, as today, and are told apart by their folder.
+    - *Reading*: `memory_search` and `memory_read` cover them, and each result names its repository. `memory_read` takes that name; when a memory's name exists in several and none is given, the session's own wins,
+      and without one of its own the call is refused with the candidates. `memory_index` stays as it is, the session's own repository and the user-wide scope: it has a size budget, and other repositories
+      would push out the session's own entries. It says which others can be searched.
+    - *Writing*: a save, change, feedback or forget goes to the session's own repository unless it names another one of the list. A session outside any repository (the coordinator, or a fork of it) always names one, or the user-wide scope.
+    - The session's own scope follows its folder and does not depend on the list. Taking a repository off the list, or its folder being missing or replaced, ends only what the list added. This is about relevance, not protection: any session's shell can read the store. What a session reads becomes part of its
       conversation, so the warning of decision 11 covers memory too.
 15. **The member can pause a project**, from step 2 on, because a coordinator starts work without the member at hand.
-    - Pausing stops the coordinator, its children wherever they run, and the project's other sessions, at once and resumably, as a stop does today.
-    - While it is paused the Agent refuses new launches into the project, and nothing automatic starts its sessions: no watch, message from another session, or booked resume after a usage limit. What
-      arrives is held or refused as for any session that may not be started. The member can still start a single session by hand.
-    - Lifting the pause starts nothing by itself. The Console shows which sessions the pause stopped and offers to resume them.
-    - Pausing and lifting go through signed routes, as in decision 4. A pause is a brake on ordinary work, not on a session that means to get around it.
+    - Pausing stops every session recorded in the project and every child of one, wherever it runs, at once and resumably, as a stop does today. The pause is recorded first and checked where a session is created, so a child being started at that moment is refused or stopped too.
+    - While it is paused, new launches into the project are refused, by the member too. The member can resume an existing session by hand. It then takes the member's input only.
+    - The Agent checks the pause wherever a session is started, given input or handed something stored:
+
+      | Arrives | While paused |
+      |---|---|
+      | Message from another session | Refused, and the sender is told. One already held stays held until its normal expiry |
+      | Watch | Waits without starting the session, and expires as usual |
+      | Booked resume after a usage limit, or a schedule that reuses the session | Not run; its history says the project was paused |
+
+    - Lifting the pause starts nothing. What was held is delivered to a session only after the member has resumed it.
+    - Stopped sessions keep ageing towards auto-archive during a pause. The Console shows which sessions the pause stopped, the archived ones too, and offers to resume or restore them.
+    - Pausing, lifting and resuming by hand go through signed routes, as in decision 4. A pause is a brake on ordinary work, not on a session that means to get around it.
 
 Not in the first version: a memory scope and files of the project's own, schedules, and triggers of the project's own. Watches and messages between sessions work as
 they do today.
