@@ -478,6 +478,51 @@ func TestTeamsPermissionEndsWithAHeldSchedule(t *testing.T) {
 	})
 }
 
+// An Agent from before #7030 deletes by id alone, so its delete can take a schedule a person has since
+// given a permission. A delete that spares the row, paused or another member's, spares the permission.
+func TestTeamsPermissionEndsWithAnUnlessPausedDelete(t *testing.T) {
+	eachTeamsDialect(t, func(e *teamsEnv) {
+		p := e.give(1)
+		if !e.open(teamsTestSlot) {
+			t.Fatal("the run did not open")
+		}
+		openRuns := func() (n int) {
+			e.must(e.st.DB().QueryRowContext(e.ctx, `SELECT COUNT(*) FROM teams_permission_run WHERE closed_at=0`).Scan(&n))
+			return n
+		}
+		spared := func(when, membershipID string) {
+			t.Helper()
+			ok, err := e.st.DeleteScheduleUnlessPaused(e.ctx, e.sid, membershipID)
+			e.must(err)
+			if _, kept := e.permission(); ok || !kept || openRuns() != 1 || len(e.ends(p)) != 0 {
+				t.Fatalf("%s: deleted=%v kept=%v open runs=%d ends=%q", when, ok, kept, openRuns(), e.ends(p))
+			}
+		}
+		spared("another member's", "someone-else")
+		_, err := e.st.DB().ExecContext(e.ctx, `UPDATE schedule SET enabled=0 WHERE id=?`, e.sid)
+		e.must(err)
+		spared("paused", e.mid)
+		_, err = e.st.DB().ExecContext(e.ctx, `UPDATE schedule SET enabled=1 WHERE id=?`, e.sid)
+		e.must(err)
+
+		repair := e.breakAudit("teams.permission_end")
+		if ok, err := e.st.DeleteScheduleUnlessPaused(e.ctx, e.sid, e.mid); ok || err == nil {
+			t.Fatalf("the end row could not be written: deleted=%v err=%v", ok, err)
+		}
+		if _, kept := e.permission(); !kept || openRuns() != 1 || countRows(t, e.st, "schedule") != 1 || len(e.ends(p)) != 0 {
+			t.Fatalf("half a delete: kept=%v open runs=%d ends=%q", kept, openRuns(), e.ends(p))
+		}
+		repair()
+
+		ok, err := e.st.DeleteScheduleUnlessPaused(e.ctx, e.sid, e.mid)
+		e.must(err)
+		want := []string{"membership/" + e.mid + " schedule_deleted"}
+		if got := e.ends(p); !ok || !reflect.DeepEqual(got, want) || countRows(t, e.st, "schedule") != 0 {
+			t.Fatalf("deleted=%v ends=%q", ok, got)
+		}
+	})
+}
+
 // Another writer can end a permission while the delete of its schedule waits for that row: the
 // permission ends once, so it gets one row. SQLite has one writer, so only Postgres can get there.
 func TestTeamsPermissionEndedDuringAScheduleDelete(t *testing.T) {
