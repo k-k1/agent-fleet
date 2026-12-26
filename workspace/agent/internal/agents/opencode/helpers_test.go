@@ -34,6 +34,7 @@ func stubTerminalSlots(t *testing.T, fn func() []session.Meta) {
 	terminalSlots = fn
 	t.Cleanup(func() {
 		reconcileInflight.Wait()
+		restoreInflight.Wait()
 		idleWatch.stop()
 		terminalSlots = old
 	})
@@ -65,4 +66,19 @@ func freePortForTest(t *testing.T) string {
 	}
 	defer l.Close()
 	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+}
+
+// seedAccount makes st the account reading that landed at at, for the card and for what is judged
+// on it. The zero state is "never read".
+func seedAccount(st oauthState, at time.Time) {
+	oauthMu.Lock()
+	oauthCache, oauthAt = st, at
+	oauthMu.Unlock()
+	dropHeldAccount()
+	if st.known {
+		holdAccount(st, startReading())
+		heldMu.Lock()
+		heldAt = at
+		heldMu.Unlock()
+	}
 }

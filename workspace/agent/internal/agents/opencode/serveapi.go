@@ -20,6 +20,7 @@ package opencode
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -167,8 +168,17 @@ func passwordFor(u *url.URL) string {
 // --- health ---------------------------------------------------------------------
 
 // healthyV2 accepts only a JSON /api/info that carries a version of major 2 or later.
-func healthyV2(addr string) bool {
-	body, ok := fetchJSON(addr + "/api/info")
+func healthyV2(addr string) bool { return healthyCtx(context.Background(), addr) }
+
+// healthyBy is healthy for a probe whose answer must arrive by deadline.
+func healthyBy(addr string, deadline time.Time) bool {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	return healthyCtx(ctx, addr)
+}
+
+func healthyCtx(ctx context.Context, addr string) bool {
+	body, ok := fetchJSON(ctx, addr+"/api/info")
 	if !ok {
 		return false
 	}
@@ -184,8 +194,12 @@ func healthyV2(addr string) bool {
 }
 
 // fetchJSON is a 200 whose Content-Type is JSON; anything else (an HTML page, 401) is not.
-func fetchJSON(u string) ([]byte, bool) {
-	res, err := serveClient.Get(u)
+func fetchJSON(ctx context.Context, u string) ([]byte, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, false
+	}
+	res, err := serveClient.Do(req)
 	if err != nil {
 		return nil, false
 	}

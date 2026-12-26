@@ -542,7 +542,7 @@ func TestRestoreTerminalEnvsPutsEveryLiveSlot(t *testing.T) {
 	}
 	t.Cleanup(func() { paneEnv = oldEnv })
 
-	restoreTerminalEnvs(d.srv.URL)
+	restoreTerminalEnvs(context.Background(), d.srv.URL)
 	if d.envs["ses_a"]["AF_SESSION_NAME"] != "a" {
 		t.Errorf("slot a's environment not restored after the retries: %v", d.envs)
 	}

@@ -79,16 +79,8 @@ func useColdServe(t *testing.T, c *coldServe) {
 // resetAccountView makes the account state unknown, as in an Agent that has just started.
 func resetAccountView(t *testing.T) {
 	t.Helper()
-	set := func(st oauthState, at time.Time) {
-		oauthMu.Lock()
-		oauthCache, oauthAt = st, at
-		oauthMu.Unlock()
-	}
-	oauthMu.Lock()
-	st, at := oauthCache, oauthAt
-	oauthMu.Unlock()
-	set(oauthState{}, time.Time{})
-	t.Cleanup(func() { set(st, at) })
+	resetOAuthCache()
+	t.Cleanup(resetOAuthCache)
 }
 
 func freeMember(t *testing.T) {
@@ -172,9 +164,7 @@ func TestPrepareLaunchEvidenceStartsAServeOnlyWhenItCouldTell(t *testing.T) {
 			c := &coldServe{}
 			useColdServe(t, c)
 			if tc.known {
-				oauthMu.Lock()
-				oauthCache, oauthAt = oauthState{known: true}, time.Now()
-				oauthMu.Unlock()
+				seedAccount(oauthState{known: true}, time.Now())
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -227,15 +217,13 @@ func TestPrepareLaunchEvidenceLeavesAFreshAccountReading(t *testing.T) {
 	c := &coldServe{dir: &fakeDirServe{providers: onlyOpencode, def: freeDefault, settleAfter: 3}}
 	useColdServe(t, c)
 	readAt := func() time.Time {
-		oauthMu.Lock()
-		defer oauthMu.Unlock()
-		return oauthAt
+		heldMu.Lock()
+		defer heldMu.Unlock()
+		return heldAt
 	}
 	aged := func(age time.Duration) time.Time {
 		at := time.Now().Add(-age)
-		oauthMu.Lock()
-		oauthCache, oauthAt = oauthState{known: true}, at
-		oauthMu.Unlock()
+		seedAccount(oauthState{known: true}, at)
 		return at
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

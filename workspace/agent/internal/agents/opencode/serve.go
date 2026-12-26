@@ -50,6 +50,10 @@ import (
 // serveStartTimeout bounds the wait for a spawned daemon to answer its probe.
 var serveStartTimeout = 20 * time.Second
 
+// restoreLeast is the least time the first process of a start has to restore the Terminal
+// environments, also when it answered late. Within what callers allow beyond serveStartTimeout.
+var restoreLeast = 5 * time.Second
+
 // serveBeforeView runs between the connection gate and the policy reading a spawn builds its pin
 // from. A seam for tests of a policy that moves in that gap; nil in production.
 var serveBeforeView func()
@@ -115,13 +119,15 @@ type Supervisor struct {
 }
 
 // readAccountAfterPublish is the first account reading of a published daemon's life: the cached
-// view is dropped, then one reading starts in the background.
+// view stops being current, then one reading starts in the background. The account is kept in
+// opencode's own store and a new daemon does not change it, so the last reading is still held:
+// dropping it would make the daemon just started look stale until the reading lands.
 func (s *Supervisor) readAccountAfterPublish() {
 	if s.firstReading != nil {
 		s.firstReading()
 		return
 	}
-	invalidateOAuthStatus()
+	expireOAuthStatus()
 	refreshOAuthAsync()
 }
 
@@ -300,6 +306,13 @@ func (s *Supervisor) Disabled() bool { return os.Getenv("AF_OPENCODE_SERVE_DISAB
 // must not wait on the supervisor).
 var genSnap atomic.Int64
 
+// serveStarting is true from the spawn of a daemon until it is published or given up.
+var serveStarting atomic.Bool
+
+// serveSpawns counts the daemons spawned. A reading over which it did not move, begun while none was
+// starting, came from no unpublished daemon.
+var serveSpawns atomic.Int64
+
 // Generation returns the current runtime generation (§7).
 func (s *Supervisor) Generation() int {
 	s.mu.Lock()
@@ -330,6 +343,27 @@ func (s *Supervisor) Ensure() (string, int, error) { return s.ensure(false) }
 // unconnected makes logging in impossible forever (chicken and egg). Every other entry
 // point must pass false.
 func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
+	var start serveStart
+	addr, gen, err := s.ensureOnce(allowUnauthed, &start)
+	if errors.Is(err, errServeAccountRead) {
+		addr, gen, err = s.ensureOnce(allowUnauthed, &start) // on the reading the first start took
+	}
+	return addr, gen, err
+}
+
+// serveStart is what the processes of one start share.
+type serveStart struct {
+	// by is the deadline, set by the first process: a caller's own budget allows for one
+	// serveStartTimeout. Zero until then.
+	by time.Time
+	// shared is whether the daemon starts the shared way. The answer can take a tmux call, which
+	// the second process has no time of its own for.
+	shared bool
+}
+
+// ensureOnce is one attempt of ensure, with at most one process.
+func (s *Supervisor) ensureOnce(allowUnauthed bool, start *serveStart) (string, int, error) {
+	second := !start.by.IsZero()
 	if s.Disabled() {
 		return "", 0, errors.New("opencode serve is disabled (AF_OPENCODE_SERVE_DISABLE=1)")
 	}
@@ -391,7 +425,10 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	prevPassword := servePassword()
 	// Decided once: the password policy and the environment flag must agree, and a second read
 	// could see a Terminal slot come or go in between.
-	sharedWanted := sharedTUI() || sharedTerminals() > 0
+	if !second {
+		start.shared = sharedDaemonWanted()
+	}
+	sharedWanted := start.shared
 	password, err := nextServePassword(prevPassword, sharedWanted)
 	if err != nil {
 		return "", 0, fmt.Errorf("opencode serve のパスワードを用意できません / cannot prepare the opencode serve password: %w", err)
@@ -443,23 +480,41 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	}
 	cmd.Env, _ = servePolicyEnvFrom(cmd.Env, view)
 	credGen := credentialGenFrom(view)
+	// The pin opens a provider only on a current account reading, and after an idle stop there is
+	// none: no daemon ran to report a change. This one then reads the account before it is
+	// published, and is replaced by one pinned on that reading when it matters, rather than under
+	// the first turn. The older reading is dropped: the pin does not rest on it.
+	needsAccount := startNeedsAccount(view)
+	if needsAccount {
+		dropHeldAccount()
+	}
 	if sharedWanted {
 		// Tells the plugins this is af's shared server: no AF_SESSION_SID here, sessions are told
 		// apart by metadata, and shell commands wait for their environment (agent-fleet-shared.js).
 		cmd.Env = append(cmd.Env, sharedServeEnv+"=1")
 	}
 	cmd.Dir = paths.HomeDir()
+	if second && !time.Now().Before(start.by) {
+		return "", 0, errServeStartTimeout // no time is left for it
+	}
 	spawn := stampNow()
+	serveStarting.Store(true)
+	serveSpawns.Add(1)
+	defer serveStarting.Store(false)
 	tail, err := agents.StartWithStderrTail(cmd)
 	if err != nil {
 		return "", 0, fmt.Errorf("opencode serve の起動に失敗しました / failed to start opencode serve: %w", err)
 	}
 	defer tail.Settle() // after any failure snapshot; see StderrTail.Release
 	began := time.Now()
-	deadline := began.Add(serveStartTimeout)
+	if !second {
+		start.by = began.Add(serveStartTimeout)
+	}
+	deadline := start.by
 	for time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
-		if healthy(addr) {
+		// A probe that hangs ends with the start: nothing is published on an answer after it.
+		if healthyBy(addr, deadline) {
 			// The candidate was built from a policy read before the file check and the spawn. A
 			// policy accepted meanwhile finds no daemon up (onPolicyChange) and restarts nothing, so
 			// the generation is compared with the current one before the daemon is published: one
@@ -469,11 +524,22 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			// daemon came up leaves the pin and the generation of a custom-only start as they were
 			// (same custom provider list), so the generation comparison cannot detect it. A usage
 			// change can mark a pending restart but does not stop the daemon.
-			cur := readView()
+			//
+			// A replacement on the account just read must fit in the same deadline. When it may not,
+			// this daemon is published on its cautious pin, and the next Ensure replaces it.
+			took := time.Since(began)
+			replace := needsAccount && readStartAccount(addr, deadline) && time.Until(deadline) > 2*took
+			cur := readServeView()
+			if needsAccount && !replace {
+				cur.acct = view.acct // the pin assumed the least, whatever was read
+			}
 			if credGen != credentialGenFrom(cur) || !gated(cur) {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
 				tail.Release()
+				if replace {
+					return "", 0, errServeAccountRead
+				}
 				return "", 0, ErrServePolicyMoved
 			}
 			started = true
@@ -490,9 +556,15 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			}
 			// Environments go back BEFORE the daemon counts as up: the Console polls Resume and
 			// the reconnecting TUIs submit as soon as they can.
-			restoreTerminalEnvs(addr)
+			// It has the rest of the start's time; what is left out is put when the session asks.
+			restoreBy := deadline
+			if least := time.Now().Add(restoreLeast); !second && restoreBy.Before(least) {
+				restoreBy = least
+			}
+			restoreTerminalEnvsBy(addr, restoreBy)
 			s.gen++
 			genSnap.Store(int64(s.gen))
+			serveStarting.Store(false) // before the first reading of its life starts below
 			s.cmd = cmd
 			s.up = true
 			s.stopping = false
@@ -519,12 +591,14 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 		}
 	}
 	log.Printf("opencode serve: start attempt gave up after %v (pid %d, %s)", time.Since(began).Round(time.Millisecond), cmd.Process.Pid, s.sinceOldExit())
-	err = tail.Wrap(errors.New("opencode serve が時間内に起動しませんでした / opencode serve did not start in time")) // before the kill adds noise
+	err = tail.Wrap(errServeStartTimeout) // before the kill adds noise
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait() // reap: waitDaemon is only started on success — Kill alone leaves a zombie
 	tail.Release()
 	return "", 0, err
 }
+
+var errServeStartTimeout = errors.New("opencode serve が時間内に起動しませんでした / opencode serve did not start in time")
 
 // ErrServePolicyMoved: the credential policy changed while the shared serve was starting, so the
 // daemon started for the old one was stopped instead of published; the caller retries.
@@ -1046,6 +1120,12 @@ func (s *Supervisor) streamEvents(addr string, gen int) error {
 	// invisible: the in-flight sets are unknown until a turn boundary shows up on this stream.
 	for _, h := range sharedHandles() {
 		h.tools.Unknown()
+	}
+	// A reading taken from here on is covered by this stream, one from before is not: a credential
+	// event may be among the missed ones (oauthHeldLive).
+	if stream := accountStreamUp(gen); stream != 0 {
+		defer accountStreamDown(stream)
+		coverAccount(stream)
 	}
 	return readServeEvents(res.Body, func() bool { return s.Generation() == gen })
 }

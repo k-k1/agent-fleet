@@ -83,20 +83,11 @@ func TestOAuthCachedIsCurrentOnly(t *testing.T) {
 	refreshes := 0
 	oldRefresh := refreshOAuthAsync
 	refreshOAuthAsync = func() { refreshes++ }
-	oauthMu.Lock()
-	oldCache, oldAt := oauthCache, oauthAt
-	oauthMu.Unlock()
 	t.Cleanup(func() {
 		refreshOAuthAsync = oldRefresh
-		oauthMu.Lock()
-		oauthCache, oauthAt = oldCache, oldAt
-		oauthMu.Unlock()
+		resetOAuthCache()
 	})
-	seed := func(st oauthState, at time.Time) {
-		oauthMu.Lock()
-		oauthCache, oauthAt = st, at
-		oauthMu.Unlock()
-	}
+	seed := seedAccount
 	resolve := func() routes.Launch { return resolveModel("opencode/m", nil, UsageZen, oauthCached(), nil, nil) }
 	accountA := routes.Launch{Route: routes.RouteOpencodeAccount, Binding: credbind.Account(routes.RouteOpencodeAccount, "cred-A")}
 
@@ -121,14 +112,17 @@ func TestOAuthCachedIsCurrentOnly(t *testing.T) {
 	if got := resolveModel("opencode/m", map[string]string{opencodeKeyEnv: "k"}, UsageZen, oauthCached(), nil, nil); got != (routes.Launch{}) {
 		t.Errorf("expired signed-out view with a key: %+v, want unknown", got)
 	}
-	// A refresh in flight holds the lock over the daemon call: unknown, not a wait.
-	seed(oauthState{known: true, connected: true, id: "cred-A"}, time.Now())
-	oauthMu.Lock()
-	start := time.Now()
-	st := oauthCached()
-	oauthMu.Unlock()
-	if st.known || time.Since(start) > time.Second {
-		t.Errorf("during a refresh: %+v after %v", st, time.Since(start))
+	// A refresh in flight holds oauthMu over the daemon call. The launch waits for it in neither case,
+	// and only the age of the reading decides whether there is an answer.
+	for age, known := range map[time.Duration]bool{0: true, 2 * oauthStatusTTL: false} {
+		seed(oauthState{known: true, connected: true, id: "cred-A"}, time.Now().Add(-age))
+		oauthMu.Lock()
+		start := time.Now()
+		st := oauthCached()
+		oauthMu.Unlock()
+		if st.known != known || time.Since(start) > time.Second {
+			t.Errorf("during a refresh, a reading aged %v: %+v after %v", age, st, time.Since(start))
+		}
 	}
 }
 
@@ -138,7 +132,7 @@ func TestModelRoutes(t *testing.T) {
 	old := credentialView
 	t.Cleanup(func() { credentialView = old })
 	pref := UsageZen
-	credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+	credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 		return nil, pref, oauthState{}, nil
 	}
 	a := agentImpl{}
@@ -174,10 +168,10 @@ func TestUnprovenPayerStillListsModelRoutes(t *testing.T) {
 		"key beside a signed-in account": {map[string]string{"OPENCODE_API_KEY": "oc-1"}, oauthState{known: true, connected: true, id: "c"}},
 		"account state unknown":          {nil, oauthState{}},
 	} {
-		credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+		credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 			return v.keys, UsageZen, v.acct, nil
 		}
-		keys, pref, acct, _ := credentialView()
+		keys, pref, acct, _ := credentialView(oauthCached)
 		if l := resolveModel("opencode/m", keys, pref, acct, nil, nil); l != (routes.Launch{}) {
 			t.Errorf("%s: resolved %+v, want nothing", name, l)
 		}

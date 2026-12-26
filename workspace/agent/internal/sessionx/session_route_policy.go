@@ -238,6 +238,16 @@ func forbiddenModelRoute(a agents.Agent, model string, p routepolicy.Policy) str
 // the record it carries, so a credential that changed after the create judged it is refused. A
 // create under a move's lock asks this directly, since it must not wait.
 func storedLaunchPolicyRefusal(m session.Meta) *agents.RouteRefusal {
+	return recordPolicyRefusal(m, false)
+}
+
+// livePolicyRefusal is storedLaunchPolicyRefusal for input to a session that is running: a kind
+// whose credential reading can grow old answers on the one it still holds (agents.LiveLaunchResolver).
+func livePolicyRefusal(m session.Meta) *agents.RouteRefusal {
+	return recordPolicyRefusal(m, true)
+}
+
+func recordPolicyRefusal(m session.Meta, live bool) *agents.RouteRefusal {
 	if !modelKind(m.Kind) {
 		return nil
 	}
@@ -273,15 +283,21 @@ func storedLaunchPolicyRefusal(m session.Meta) *agents.RouteRefusal {
 	if !ok {
 		return nil
 	}
-	cur, _ := withinBudget(m.Kind+" ResolveLaunch", func() routes.Launch { return cr.ResolveLaunch(m) })
+	resolve := func() routes.Launch { return cr.ResolveLaunch(m) }
+	lr, ok := a.(agents.LiveLaunchResolver)
+	live = live && ok
+	if live {
+		resolve = func() routes.Launch { return lr.ResolveLiveLaunch(m, *rec) }
+	}
+	cur, _ := withinBudget(m.Kind+" ResolveLaunch", resolve)
 	_, perCall := a.(agents.PerCallRouter)
 	_, oneRoute := a.(agents.OneRouteResolver)
 	if perCall && !oneRoute {
 		switch {
-		case cur.Route == "" && storedDefaultHolds(a, m, *rec):
+		case cur.Route == "" && !live && storedDefaultHolds(a, m, *rec):
 			// A session that named no model and was launched on a route its folder proved (the
 			// record deferredDefaultRefusal gave it): nothing but af's own credentials can have
-			// changed it since, and those are read without a probe.
+			// changed it since, and those are read without a probe. ResolveLiveLaunch covers it.
 		case cur.Route == "":
 			return requiredRefusal(m.Kind, p, "the route of its current model cannot be told")
 		case !p.Allows(cur.Route):

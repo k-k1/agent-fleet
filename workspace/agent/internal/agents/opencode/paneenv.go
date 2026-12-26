@@ -43,7 +43,7 @@ var paneEnv = func(name string) (map[string]string, bool) {
 	if pane == "" {
 		return nil, false
 	}
-	out, err := tmuxx.Cmd("display-message", "-p", "-t", pane, "#{pane_pid}").Output()
+	out, err := tmuxx.Output("display-message", "-p", "-t", pane, "#{pane_pid}")
 	if err != nil {
 		return nil, false
 	}

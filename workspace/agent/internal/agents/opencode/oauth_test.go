@@ -137,6 +137,10 @@ func resetOAuthCache() {
 	oauthCache = oauthState{}
 	oauthAt = time.Time{}
 	oauthMu.Unlock()
+	dropHeldAccount()
+	heldMu.Lock()
+	heldStreamGen = 0
+	heldMu.Unlock()
 }
 
 func (d *fakeDaemon) set(status string) {

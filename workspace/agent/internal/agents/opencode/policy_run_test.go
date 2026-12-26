@@ -42,7 +42,7 @@ func TestRunPolicyEnvIsolatesAStandaloneRun(t *testing.T) {
 	t.Setenv("AF_SECRET_KEY", "")
 	oldView := credentialView
 	t.Cleanup(func() { credentialView = oldView })
-	credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+	credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 		return map[string]string{"OPENROUTER_API_KEY": "or"}, UsageZen, oauthState{known: true, connected: true}, nil
 	}
 	own := `{"model":"openrouter/x","experimental":{"policies":[{"action":"tool.use","resource":"shell:*","effect":"deny"}]}}`

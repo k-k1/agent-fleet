@@ -1,15 +1,18 @@
 package opencode
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
@@ -57,8 +60,9 @@ const liftRestartReason = "the credential policy no longer restricts this Worksp
 // stored and inherited provider keys it is given (by fingerprint, never the key), and whether the
 // engine is allowed. It is computed from those sources, not from a daemon's environment, so the
 // start and every later check agree; the engine's token, minted per call, is left out. It reads
-// local state only: Ensure asks it under its lock.
-func credentialGen() string { return credentialGenFrom(readView()) }
+// local state only: Ensure asks it under its lock. An account reading that merely expired leaves it as
+// it was (readServeView).
+func credentialGen() string { return credentialGenFrom(readServeView()) }
 
 func credentialGenFrom(v policyView) string {
 	p, restricted := v.p, v.restricted
@@ -85,6 +89,48 @@ func credentialGenFrom(v policyView) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:8])
 }
+
+// startNeedsAccount reports whether a serve pinned on v would be replaced as soon as the account is
+// read: the account is not known now, and v's pin differs from a signed-out account's.
+func startNeedsAccount(v policyView) bool {
+	if !v.restricted || v.acct.known {
+		return false
+	}
+	out := v
+	out.acct = oauthState{known: true}
+	return credentialGenFrom(v) != credentialGenFrom(out)
+}
+
+// startAccountWait bounds how long a start waits for its daemon to report the account. A variable
+// for tests.
+var startAccountWait = 5 * time.Second
+
+// readStartAccount has the daemon at addr, started but not published yet, read the account, which
+// becomes the held one. It ends at the earlier of startAccountWait and deadline, cancelling the
+// request; false then, and nothing that answers later counts. A daemon that has just started
+// answers data:null until its integrations are registered.
+func readStartAccount(addr string, deadline time.Time) bool {
+	if d := time.Now().Add(startAccountWait); d.Before(deadline) {
+		deadline = d
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	for {
+		begun := startReading()
+		if st, ok := fetchAccount(ctx, addr); ok && ctx.Err() == nil {
+			return holdAccount(st, begun)
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(accountPoll):
+		}
+	}
+}
+
+// errServeAccountRead: the serve that was starting reported an account its pin was not built on, so
+// it was stopped before it was published; the next start is pinned on that reading.
+var errServeAccountRead = fmt.Errorf("%w (the opencode.ai account was read)", ErrServePolicyMoved)
 
 // policyAdmitLocked is Ensure's check under a restriction: nil when nothing is restricted, or the
 // daemon (if any) is this supervisor's own and of the wanted generation. A daemon of another

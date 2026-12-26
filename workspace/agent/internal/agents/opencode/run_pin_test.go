@@ -112,7 +112,7 @@ func TestRunPinUnrestrictedLaunchIsModelLaunch(t *testing.T) {
 	useIsolationPolicy(t, routepolicy.Policy{})
 	old := credentialView
 	t.Cleanup(func() { credentialView = old })
-	credentialView = func() (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
+	credentialView = func(func() oauthState) (map[string]string, string, oauthState, *secrets.CustomAPIConn) {
 		return map[string]string{"ANTHROPIC_API_KEY": "sk-test"}, UsageZen, oauthState{known: true}, selfHosted
 	}
 	for _, model := range []string{"anthropic/claude-x", "mine/m", "opencode/free"} {

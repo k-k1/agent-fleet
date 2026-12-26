@@ -121,6 +121,17 @@ type DefaultLaunchHolder interface {
 	HoldsDefaultLaunch(m session.Meta, rec routes.Launch) bool
 }
 
+// LiveLaunchResolver is an optional capability of a CredentialResolver whose ResolveLaunch counts
+// only a recent reading of its runtime (opencode: the account its shared serve reports).
+// ResolveLiveLaunch answers for input to a session that is already running: what ResolveLaunch, or
+// HoldsDefaultLaunch on rec for a session that names no model, would say on the last reading for as
+// long as nothing says the credential changed since. A reading that grew old between two messages
+// is no change, and must not refuse the second. Like them it never waits on the runtime. The zero
+// Launch when it cannot tell.
+type LiveLaunchResolver interface {
+	ResolveLiveLaunch(m session.Meta, rec routes.Launch) routes.Launch
+}
+
 // OneRouteResolver marks a CredentialResolver whose launch with no selection runs on exactly the
 // one route its current login mode or connection resolves to (ADR 0138 D11b: agy, copilot,
 // cursor, kiro, muse and codex by their login mode, lcpp by its connection). Under a restriction

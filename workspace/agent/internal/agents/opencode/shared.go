@@ -34,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -342,7 +343,11 @@ func tagSharedSession(addr, ses, sid, name string) error {
 
 // putEnvironment replaces the session's shell environment with vars.
 func putEnvironment(addr, ses string, vars map[string]string) error {
-	return apiJSON("PUT", sessionPathURL(addr, ses)+"/environment", map[string]any{"variables": vars}, nil)
+	return putEnvironmentCtx(context.Background(), addr, ses, vars)
+}
+
+func putEnvironmentCtx(ctx context.Context, addr, ses string, vars map[string]string) error {
+	return apiJSONCtx(ctx, serveClient, "PUT", sessionPathURL(addr, ses)+"/environment", map[string]any{"variables": vars}, nil)
 }
 
 // --- launch ---------------------------------------------------------------------
@@ -545,9 +550,14 @@ func (agentImpl) GracefulStop(m session.Meta) bool {
 // that has just started (the environment is lost with the process). It is a warm-up, not the
 // guarantee: the server plugin makes every shell command ask the Agent to confirm its session's
 // environment first (putEnvironmentFor, once per session and server generation), so a PUT that
-// fails here leaves the command refused rather than run with the server's environment.
-func restoreTerminalEnvs(addr string) {
+// fails here leaves the command refused rather than run with the server's environment. So it may
+// also end early, with ctx.
+func restoreTerminalEnvs(ctx context.Context, addr string) {
 	for _, m := range terminalSlots() {
+		if ctx.Err() != nil {
+			log.Printf("opencode: environments not all restored: %v", ctx.Err())
+			return
+		}
 		ses := sids.Read(session.UUID(m.Dir, m.Name))
 		if ses == "" {
 			continue
@@ -558,8 +568,8 @@ func restoreTerminalEnvs(addr string) {
 			continue
 		}
 		var err error
-		for try := 0; try < 3; try++ {
-			if err = putEnvironment(addr, ses, vars); err == nil {
+		for try := 0; try < 3 && ctx.Err() == nil; try++ {
+			if err = putEnvironmentCtx(ctx, addr, ses, vars); err == nil {
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -567,6 +577,28 @@ func restoreTerminalEnvs(addr string) {
 		if err != nil {
 			log.Printf("opencode: %s: restore environment: %v", m.Name, err)
 		}
+	}
+}
+
+// restoreInflight counts the restores a start may have left behind. Only tests wait on it.
+var restoreInflight sync.WaitGroup
+
+// restoreTerminalEnvsBy is restoreTerminalEnvs for a start, which holds the supervisor's lock: it
+// returns at deadline, also while a tmux call hangs, and nothing is PUT after that. The call left
+// behind ends on its own (tmuxx.OneShotTimeout).
+func restoreTerminalEnvsBy(addr string, deadline time.Time) {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	done := make(chan struct{})
+	restoreInflight.Add(1)
+	go func() {
+		defer restoreInflight.Done()
+		defer close(done)
+		restoreTerminalEnvs(ctx, addr)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
