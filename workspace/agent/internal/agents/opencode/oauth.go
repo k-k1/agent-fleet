@@ -310,6 +310,19 @@ func startReading() readingStart {
 	return readingStart{heldReads, heldEpoch, heldStream}
 }
 
+// startCover is startReading for the reading event stream n still needs; false when n ended or has
+// one. Both are decided in one step: a reading numbered after n ended would pass for one that
+// depends on no stream.
+func startCover(n uint64) (readingStart, bool) {
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	if heldStream != n || heldSeen == n {
+		return readingStart{}, false
+	}
+	heldReads++
+	return readingStart{heldReads, heldEpoch, n}, true
+}
+
 // holdAccount holds st, the reading begun at r; false, and nothing held, when since then the account
 // changed, a later reading landed, or the event stream it began on ended: a change in that gap was
 // reported to nobody, so this answer may be from before it and must not renew the account.
@@ -365,16 +378,14 @@ const coverTimeout = 30 * time.Second
 // coverAccount reads the account in the background until one reading was begun on stream n, so the
 // held reading is one whose later changes the stream reports.
 func coverAccount(n uint64) {
-	pending := func() bool {
-		heldMu.Lock()
-		defer heldMu.Unlock()
-		return heldStream == n && heldSeen != n
-	}
 	reconcileInflight.Add(1)
 	go func() {
 		defer reconcileInflight.Done()
-		for end := time.Now().Add(coverTimeout); pending() && time.Now().Before(end); time.Sleep(accountPoll) {
-			begun := startReading()
+		for end := time.Now().Add(coverTimeout); time.Now().Before(end); time.Sleep(accountPoll) {
+			begun, needed := startCover(n)
+			if !needed {
+				return
+			}
 			if addr, up := oauthProbe(); up {
 				if st, ok := fetchAccount(context.Background(), addr); ok {
 					holdAccount(st, begun)

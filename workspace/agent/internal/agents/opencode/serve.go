@@ -437,9 +437,6 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 			log.Printf("opencode serve: starting while the previous daemon is still exiting")
 		}
 	}
-	if !startBy.IsZero() && !time.Now().Before(*startBy) {
-		return "", 0, errServeStartTimeout // no time is left for a second process
-	}
 	cmd := exec.Command(spec.Bin, "serve", "--hostname", host, "--port", port)
 	// Provider keys are env-injected (auth.go) — the same set a TUI launch gets, so
 	// managed turns authenticate identically. Re-keying requires a Restart (§7). The
@@ -480,6 +477,10 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 		cmd.Env = append(cmd.Env, sharedServeEnv+"=1")
 	}
 	cmd.Dir = paths.HomeDir()
+	second := !startBy.IsZero()
+	if second && !time.Now().Before(*startBy) {
+		return "", 0, errServeStartTimeout // no time is left for it
+	}
 	spawn := stampNow()
 	serveStarting.Store(true)
 	serveSpawns.Add(1)
@@ -490,7 +491,7 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 	}
 	defer tail.Settle() // after any failure snapshot; see StderrTail.Release
 	began := time.Now()
-	if startBy.IsZero() {
+	if !second {
 		*startBy = began.Add(serveStartTimeout)
 	}
 	deadline := *startBy
@@ -539,7 +540,14 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 			}
 			// Environments go back BEFORE the daemon counts as up: the Console polls Resume and
 			// the reconnecting TUIs submit as soon as they can.
-			restoreTerminalEnvs(addr)
+			// A second process has only the rest of the start's time for it; what is left out is
+			// put when the session asks (restoreTerminalEnvs).
+			restore, restored := context.Background(), func() {}
+			if second {
+				restore, restored = context.WithDeadline(restore, deadline)
+			}
+			restoreTerminalEnvs(restore, addr)
+			restored()
 			s.gen++
 			genSnap.Store(int64(s.gen))
 			serveStarting.Store(false) // before the first reading of its life starts below

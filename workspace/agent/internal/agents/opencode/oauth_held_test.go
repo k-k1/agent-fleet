@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -469,7 +470,7 @@ func blockedAccount(t *testing.T) (asked chan chan string) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(quit) }) // a failed test leaves reads unanswered; Close would wait for them
+	t.Cleanup(func() { close(quit) })                           // a failed test leaves reads unanswered; Close would wait for them
 	oauthProbe = func() (string, bool) { return srv.URL, true } // newFakeDaemon restores it
 	return asked
 }
@@ -552,6 +553,32 @@ func TestAReadingOfAnEndedStreamRenewsNothing(t *testing.T) {
 	reconcileInflight.Wait()
 	if !oauthCached().connected || !oauthHeldLive().connected {
 		t.Error("the new stream's reading does not count")
+	}
+}
+
+// The worker of a stream may run on only after the stream ended. It then takes no reading at all:
+// one tied to no stream would be held like any other.
+func TestAnEndedStreamTakesNoReading(t *testing.T) {
+	heldFixture(t, "")
+	a := accountStreamUp(0)
+	begun, ok := startCover(a)
+	if !ok || begun.stream != a {
+		t.Fatalf("a connected stream's reading = %+v, %v, want one tied to stream %d", begun, ok, a)
+	}
+	accountStreamDown(a)
+	if begun, ok := startCover(a); ok {
+		t.Errorf("an ended stream began the reading %+v", begun)
+	}
+	asked := blockedAccount(t)
+	coverAccount(a)
+	reconcileInflight.Wait()
+	if len(asked) != 0 {
+		t.Error("the worker of an ended stream asked the daemon")
+	}
+	b := accountStreamUp(0)
+	defer accountStreamDown(b)
+	if _, ok := startCover(a); ok {
+		t.Error("an ended stream began a reading once the next one was up")
 	}
 }
 
@@ -651,7 +678,7 @@ func TestAReadingFromBeforeTheExpiryIsNoLaunchEvidence(t *testing.T) {
 
 // The second process of a start gets what is left of the start's time, not a new allowance: a
 // caller gives up after about one serveStartTimeout, and nothing may be published after that, a
-// probe answered late included.
+// probe answered late included. Restoring the environments is a warm-up, so it is cut short.
 func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 	heldFixture(t, "oc-key")
 	if err := secrets.Update(func(s *secrets.Data) error {
@@ -669,35 +696,58 @@ func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var probe atomic.Int64 // how long the daemon takes to answer its probe
+	quit := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := os.Stat(running); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		time.Sleep(1500 * time.Millisecond) // past the deadline below
+		if strings.HasSuffix(r.URL.Path, "/environment") {
+			<-quit // the restore hangs
+			return
+		}
+		time.Sleep(time.Duration(probe.Load()))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"version":"2.0.28"}`))
 	}))
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(quit) })
 	t.Setenv(serveAddrEnv, srv.URL)
+	slot := terminalMeta(t, "slot")
+	sids.Write(session.UUID(slot.Dir, slot.Name), "ses_slot")
+	t.Cleanup(func() { sids.Remove(session.UUID(slot.Dir, slot.Name)) })
+	stubTerminalSlots(t, func() []session.Meta { return []session.Meta{slot} })
+	oldEnv, oldBefore := paneEnv, serveBeforeView
+	paneEnv = func(name string) (map[string]string, bool) { return map[string]string{"AF_SESSION_NAME": name}, true }
+	t.Cleanup(func() { paneEnv, serveBeforeView = oldEnv, oldBefore })
 	oauthStatus()
 
 	s := &Supervisor{firstReading: func() {}}
 	t.Cleanup(s.Shutdown)
-	spawns := serveSpawns.Load()
-	deadline := time.Now().Add(-time.Second)
-	if _, _, err := s.ensureOnce(false, &deadline); err == nil || serveSpawns.Load() != spawns {
-		t.Errorf("a process was started with no time left (err %v)", err)
+	// attempt is the second process of a start that has left still to go.
+	attempt := func(left time.Duration) (spawned int64, err error) {
+		_ = os.Remove(running)
+		before, begun := serveSpawns.Load(), time.Now()
+		deadline := begun.Add(left)
+		_, _, err = s.ensureOnce(false, &deadline)
+		if d := time.Since(begun); d > serveStartTimeout/2 {
+			t.Errorf("the second process was given %v", d)
+		}
+		return serveSpawns.Load() - before, err
 	}
-	begun := time.Now()
-	deadline = begun.Add(time.Second) // set by the first process
-	if _, _, err := s.ensureOnce(false, &deadline); err == nil || s.up {
-		t.Errorf("a daemon that answered after the deadline was published (err %v)", err)
+
+	serveBeforeView = func() { time.Sleep(400 * time.Millisecond) } // the time runs out during the preparation
+	if n, err := attempt(300 * time.Millisecond); err == nil || n != 0 {
+		t.Errorf("no time left: %d processes started, err %v", n, err)
 	}
-	if serveSpawns.Load() != spawns+1 {
-		t.Fatal("no process was started")
+	serveBeforeView = nil
+	probe.Store(int64(1500 * time.Millisecond))
+	if n, err := attempt(time.Second); err == nil || s.up || n != 1 {
+		t.Errorf("a probe answered after the deadline: published %v, %d processes started, err %v", s.up, n, err)
 	}
-	if d := time.Since(begun); d > serveStartTimeout/2 {
-		t.Errorf("the second process was given %v", d)
+	probe.Store(0)
+	if n, err := attempt(2 * time.Second); err != nil || !s.up || n != 1 {
+		t.Errorf("a restore that hangs: published %v, %d processes started, err %v", s.up, n, err)
 	}
 }
