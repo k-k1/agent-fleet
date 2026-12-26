@@ -247,7 +247,7 @@ func TestV2ConversationUsageReadsTheNamedConversation(t *testing.T) {
 
 	d.active = []string{"ses_kid"}
 	r := read("ses_a")
-	if !r.OK || !r.Live || r.Gone || len(r.Turns) == 0 {
+	if !r.OK || !r.Live || r.Unsure || len(r.Turns) == 0 {
 		t.Fatalf("running subagent: %+v", r)
 	}
 	open := 0
@@ -263,25 +263,25 @@ func TestV2ConversationUsageReadsTheNamedConversation(t *testing.T) {
 		t.Errorf("open turns = %d, want the running subagent's newest", open)
 	}
 
+	// The newest record dates the conversation, not the newest turn's start.
 	d.active = nil
-	if r := read("ses_a"); !r.OK || r.Live {
+	d.messages["ses_kid"] = []string{
+		`{"id":"msg_c1","type":"user","text":"child work","time":{"created":1791931000004}}`,
+		`{"id":"msg_c2","type":"assistant","time":{"created":1791931000005,"completed":1791931900009},"content":[{"type":"text","text":"done"}]}`,
+	}
+	if r := read("ses_a"); !r.OK || r.Live || r.Unsure || r.LastActive.UnixMilli() != 1791931900009 {
 		t.Fatalf("finished: %+v", r)
 	}
 
 	// Without the daemon's list nothing says the conversation finished.
 	d.activeSt = 500
-	if r := read("ses_a"); r.OK {
+	if r := read("ses_a"); !r.OK || !r.Unsure {
 		t.Fatalf("no active list: %+v", r)
 	}
 	d.activeSt = 0
 
-	// Neither the daemon nor the store has it.
-	openTestStore(t)
-	if r := read("ses_nowhere"); !r.Gone || r.OK {
-		t.Fatalf("deleted: %+v", r)
-	}
 	failRequests(d, 500, onPath("/api/session/ses_a"))
-	if r := read("ses_a"); r.Gone || r.OK {
+	if r := read("ses_a"); r.OK {
 		t.Fatalf("a daemon that fails: %+v", r)
 	}
 }

@@ -614,19 +614,35 @@ func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 }
 
 // conversationUsageV2 is conversation id for the ledger, whatever conversation the slot is on
-// now (agents.UsageConversations).
+// now (agents.UsageConversations). A failed read is never taken as "gone": the store this process
+// opens need not be the one the slot's server writes.
 func conversationUsageV2(t apiTarget, m session.Meta, id string) agents.ConversationUsage {
 	c, err := t.conversationByID(id)
 	if err != nil {
-		return agents.ConversationUsage{Gone: errors.Is(err, statusError(http.StatusNotFound))}
+		return agents.ConversationUsage{}
 	}
 	markStoreRunning(&c, m)
-	return agents.ConversationUsage{
-		// The id was recorded from this slot's own reading, so its calls ran on this slot's server.
-		Turns: v2TurnsBound(c, true, ledgerBinder(m)),
-		Live:  c.Running || slices.ContainsFunc(c.Kids, func(k v2Kid) bool { return k.Running }),
-		OK:    !c.Partial && !c.Unread && !c.KidUnread && !c.ActiveUnknown,
+	var last int64
+	seen := func(msgs []v2Msg) {
+		for _, msg := range msgs {
+			last = max(last, msg.Time.Created, msg.Time.Completed)
+		}
 	}
+	seen(c.Msgs)
+	for _, k := range c.Kids {
+		seen(k.Msgs)
+	}
+	r := agents.ConversationUsage{
+		// The id was recorded from this slot's own reading, so its calls ran on this slot's server.
+		Turns:  v2TurnsBound(c, true, ledgerBinder(m)),
+		Live:   c.Running || slices.ContainsFunc(c.Kids, func(k v2Kid) bool { return k.Running }),
+		Unsure: c.ActiveUnknown,
+		OK:     !c.Partial && !c.Unread && !c.KidUnread,
+	}
+	if last > 0 {
+		r.LastActive = time.UnixMilli(last)
+	}
+	return r
 }
 
 // settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler), which no later pass follows.

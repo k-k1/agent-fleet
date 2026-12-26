@@ -186,7 +186,7 @@ func storeConversation(id string) (v2Conv, error) {
 }
 
 // conversationByID reads conversation id and no other: through t, and from the store when the
-// daemon cannot be reached or no longer has it. The store's "not found" is the error then.
+// daemon cannot be reached or does not have it.
 func (t apiTarget) conversationByID(id string) (v2Conv, error) {
 	if !t.offline {
 		info, err := t.sessionInfo(id)

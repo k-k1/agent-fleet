@@ -3,6 +3,7 @@ package usagesvc
 // A slot that leaves a conversation with rows held back (opencode's /new while a subagent runs).
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -58,9 +59,15 @@ func (s *switchingOpencode) ConversationUsage(_ session.Meta, id string) agents.
 	s.reads[id]++
 	c, ok := s.convs[id]
 	if !ok {
-		return agents.ConversationUsage{Gone: true}
+		return agents.ConversationUsage{}
 	}
 	c.Turns = s.stamped(id)
+	// As a finished call's completion is, unless the test says otherwise.
+	for _, t := range c.Turns {
+		if at, err := time.Parse(time.RFC3339, t.TS); err == nil && c.LastActive.IsZero() {
+			c.LastActive = at
+		}
+	}
 	return c
 }
 
@@ -157,14 +164,13 @@ func TestFoldGoesBackToAConversation(t *testing.T) {
 }
 
 // With nothing left running, the last turn still waits out the quiet spell: the conversation gets
-// no next prompt, and a subagent's answer can wake it and add to that turn.
+// no next prompt, and a subagent's answer can wake it and add to that turn. The spell is counted
+// from the newest record, not from when the turn began.
 func TestFoldWaitsBeforeTakingTheLastTurnOfAConversationLeft(t *testing.T) {
 	s, _, counted := switching(t)
 	s.convs["B"] = agents.ConversationUsage{Turns: longB, OK: true}
 	s.switchTo("B")
-	recent := append([]transcript.Turn{}, endedA...)
-	recent[len(recent)-1].TS = time.Now().UTC().Format(time.RFC3339)
-	s.convs["A"] = agents.ConversationUsage{Turns: recent, OK: true}
+	s.convs["A"] = agents.ConversationUsage{Turns: endedA, LastActive: time.Now(), OK: true}
 	wantCounted(t, counted(), 121)
 	wantCounted(t, counted(), 121)
 
@@ -203,18 +209,22 @@ func TestFoldKeepsReadingALiveConversation(t *testing.T) {
 	wantCounted(t, counted(), 125)
 }
 
-// Once another session is on it, that session records it.
-func TestFoldLeavesAConversationToTheSessionThatTookItUp(t *testing.T) {
+// Once another session is on it, that session records what it adds. What this one had already
+// seen is still taken: the other can leave again before it folds anything.
+func TestFoldTakesWhatItSawOfAConversationAnotherSessionTookUp(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	s, m, counted := switching(t)
+	s, _, counted := switching(t)
 	s.convs["B"] = agents.ConversationUsage{Turns: longB, OK: true}
 	s.switchTo("B")
 	session.WriteMeta(openMeta("ocother-slot"))
 	s.other = "A"
-	s.convs["A"] = agents.ConversationUsage{Turns: endedA, OK: true}
-	wantCounted(t, counted(), 113)
-	if c := readUsageFoldState().Sessions[m.Name].Convs; len(c) != 0 {
-		t.Errorf("still followed: %+v", c)
+	later := append(append([]transcript.Turn{}, endedA...), openUser, openCall("msg_y", 128, false, 30), openUser)
+	s.convs["A"] = agents.ConversationUsage{Turns: later, Live: true, Unsure: true, OK: true}
+	wantCounted(t, counted(), 125)
+	reads := s.reads["A"]
+	wantCounted(t, counted(), 125)
+	if s.reads["A"] != reads {
+		t.Errorf("read again after it was handed over")
 	}
 }
 
@@ -241,14 +251,119 @@ func TestFoldSettleTakesTheLeftConversationsBehindAFailedReading(t *testing.T) {
 	wantCounted(t, countedCost(), 13)
 }
 
-func TestFoldForgetsAConversationThatIsGone(t *testing.T) {
-	s, m, counted := switching(t)
+// The slot's server may write a store this process does not open, so "cannot be read" is never
+// "gone".
+func TestFoldKeepsFollowingAConversationThatCannotBeRead(t *testing.T) {
+	s, _, counted := switching(t)
 	s.convs["B"] = agents.ConversationUsage{Turns: longB, OK: true}
 	s.switchTo("B")
 	delete(s.convs, "A")
 	wantCounted(t, counted(), 113)
-	if c := readUsageFoldState().Sessions[m.Name].Convs; len(c) != 0 {
-		t.Errorf("a deleted conversation is still followed: %+v", c)
+	s.convs["A"] = agents.ConversationUsage{Turns: endedA, OK: true}
+	wantCounted(t, counted(), 125)
+}
+
+// Without the list of what runs, an ordinary pass records nothing. A settle has no later one.
+func TestFoldSettleTakesAWholeReadingWhoseStateIsUnknown(t *testing.T) {
+	s, m, counted := switching(t)
+	s.convs["B"] = agents.ConversationUsage{Turns: longB, OK: true}
+	s.switchTo("B")
+	s.convs["A"] = agents.ConversationUsage{Turns: endedA, Unsure: true, OK: true}
+	wantCounted(t, counted(), 113)
+	FinalizeSessionUsage(m)
+	wantCounted(t, countedCost(), 125)
+}
+
+// Nothing of a conversation could be recorded when it was first held, so its watermark gets its
+// first time later. The slot's has to get it too, or the next conversation's first turn, numbered
+// within the slot's count, is taken for an old one.
+func TestFoldCountsTheNextConversationAfterOneHeldFromItsFirstAnswer(t *testing.T) {
+	UseTempUsageDir(t)
+	m := openMeta("ocfirst")
+	s := &switchingOpencode{Agent: agentreg.Of(session.KindOpencode), reads: map[string]int{},
+		convs: map[string]agents.ConversationUsage{}}
+	s.switchTo("A")
+	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, s))
+	fold := func(turns []transcript.Turn) {
+		t.Helper()
+		s.convs[s.on] = agents.ConversationUsage{Turns: turns, OK: true}
+		if _, err := commitSessionUsageFold(m, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fold([]transcript.Turn{openUser, stillRunning(openCall("msg_a", 1, false, 1))})
+	wantCounted(t, countedCost(), 0)
+	fold([]transcript.Turn{openUser, openCall("msg_a", 1, false, 1), openUser})
+	wantCounted(t, countedCost(), 1)
+	s.switchTo("B")
+	fold([]transcript.Turn{openUser, openCall("msg_b1", 16, false, 20), openUser})
+	wantCounted(t, countedCost(), 17)
+}
+
+// A watermark that cannot be saved stops the append: the positional row would otherwise be read
+// again, keyed, once the slot is elsewhere.
+func TestFoldAppendsNothingOfAFollowedConversationUnsaved(t *testing.T) {
+	s, m, counted := switching(t)
+	s.convs["A"] = agents.ConversationUsage{Turns: endedA, OK: true}
+	blocker := usageStatePath() + ".tmp"
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rows := len(usagex.ReadRows())
+	if _, err := commitSessionUsageFold(m, false); err == nil {
+		t.Fatal("the failed save was not reported")
+	}
+	if got := len(usagex.ReadRows()); got != rows {
+		t.Fatalf("appended %d rows without a saved watermark", got-rows)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	s.convs["B"] = agents.ConversationUsage{Turns: longB, OK: true}
+	s.switchTo("B")
+	wantCounted(t, counted(), 125)
+}
+
+// A batch saved and not appended is appended by the next pass, whatever the reading says then.
+func TestFoldReplaysAFollowedConversationsUnappendedBatch(t *testing.T) {
+	s, m, counted := switching(t)
+	s.convs["A"] = agents.ConversationUsage{Turns: append(append([]transcript.Turn{}, endedA...), openUser), OK: true}
+	raw := usagex.RawDir()
+	if err := os.Rename(raw, raw+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(raw, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commitSessionUsageFold(m, false); err == nil {
+		t.Fatal("the failed append was not reported")
+	}
+	if err := os.Remove(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(raw+".away", raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(s.convs, "A")
+	wantCounted(t, counted(), 13)
+}
+
+// An archived session is still swept after its settle. Its keyed rows are outside the (ref, idx)
+// high-water, so it must not be read from zero again.
+func TestFoldDoesNotRecordAgainAfterSettlingAFollowedSlot(t *testing.T) {
+	s, m, counted := switching(t)
+	s.convs["B"] = agents.ConversationUsage{OK: true}
+	s.switchTo("B")
+	s.convs["A"] = agents.ConversationUsage{Turns: endedA, Live: true, OK: true}
+	wantCounted(t, counted(), 9) // keyed rows; the last turn can still grow
+	s.convs["A"] = agents.ConversationUsage{Turns: append(append([]transcript.Turn{}, endedA...), openUser), OK: true}
+	s.switchTo("A")
+	wantCounted(t, counted(), 13)
+	FinalizeSessionUsage(m)
+	rows := len(usagex.ReadRows())
+	wantCounted(t, counted(), 13)
+	if got := len(usagex.ReadRows()); got != rows {
+		t.Errorf("swept after the settle: %d rows appended", got-rows)
 	}
 }
 

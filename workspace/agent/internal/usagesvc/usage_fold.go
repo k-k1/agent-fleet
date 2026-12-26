@@ -1046,12 +1046,13 @@ func recordsKeyedCosts(kind string) bool {
 // can be verified without a real transcript. The count is the number of rows
 // appended to the ledger. A reconciliation can update the watermark on its own.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
-	return foldTurnsIntoMark(m, st, turns, includeTrailing, "")
+	return foldTurnsIntoMark(m, st, turns, includeTrailing, "", usagex.AppendRows)
 }
 
 // foldTurnsIntoMark is foldSessionUsageWithTurns for the watermark st holds under m.Name. conv,
 // when set, is the conversation the slot has left that the turns are of: its rows are keyed by it.
-func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool, conv string) (int, error) {
+// emit writes the rows; the watermark advances only when it succeeds.
+func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool, conv string, emit func([]usagex.Record) error) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
 	keyed := recordsKeyedCosts(m.Kind)
@@ -1125,7 +1126,7 @@ func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Tu
 	// (ref, idx) deduplication — usage_dedup.go). Advancing it means these turns never
 	// appear as a delta again and never reach the ledger, since the ledger has no way to
 	// pick up what was missed.
-	if err := usagex.AppendRows(out); err != nil {
+	if err := emit(out); err != nil {
 		return 0, err
 	}
 	// The watermark only goes up (a flip to a shorter transcript must not lower it).
@@ -1595,7 +1596,11 @@ func FinalizeSessionUsage(m session.Meta) {
 	}
 	// The ledger has the ref baked in already, so a deleted session's watermark is not
 	// kept: keeping it grows state.json monotonically with sessions that no longer exist.
-	delete(st.Sessions, m.Name)
+	// One that followed conversations is kept: an archived session is still swept, and reading it
+	// from zero would record the keyed rows again, which the (ref, idx) high-water does not drop.
+	if len(st.Sessions[m.Name].Convs) == 0 {
+		delete(st.Sessions, m.Name)
+	}
 	for k := range st.Subagents {
 		if strings.HasPrefix(k, m.Name+"\x00") {
 			delete(st.Subagents, k)

@@ -595,9 +595,12 @@ type UsageConversations interface {
 // ConversationUsage is one conversation read for the fold.
 type ConversationUsage struct {
 	Turns []transcript.Turn
-	Live  bool // it, or a subagent of it, can still be writing
-	Gone  bool // no source has it any more
-	OK    bool // read whole, as UsageSource.Turns reports it
+	// LastActive is the newest time any record of it, or of a subagent, carries. A turn's own
+	// time is when it began.
+	LastActive time.Time
+	Live       bool // it, or a subagent of it, can still be writing
+	Unsure     bool // nothing says whether it can, so Live and the turns' Open marks mean nothing
+	OK         bool // every message was read
 }
 
 // UsageMissMemo is an optional Agent capability for the usage fold ONLY: it may remember that a
