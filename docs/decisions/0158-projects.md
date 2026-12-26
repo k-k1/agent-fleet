@@ -93,8 +93,15 @@ Work across repositories needs the first. The second is a separate question (#70
     shows. An idle or stopped session is not called finished, because nothing records that.
 13. **The name is "project" (プロジェクト).** The Console and the guide already use the word for a repository (its "Project settings", the share dialog) and for a scope of memory.
     Those become "repository" and "memory scope" before projects ship; stored ids do not change. The names of external products' own projects (Google Cloud, Jira, GitLab) stay.
+14. **A session of a project can use the memory of every repository in the list**, the coordinator included, when Agent memory is on (off by default). 0108 picks one repository from the session's
+    folder; this adds the listed ones, found by the identity in the list.
+    - *Reading*: `memory_search` and `memory_read` cover them, and each result names its repository, because two can hold a memory of the same name. `memory_index` stays as it
+      is, the session's own repository and the user-wide scope: it has a size budget, and other repositories would push out the session's own entries. It says which others can be searched.
+    - *Writing*: a save, change, feedback or forget goes to the session's own repository unless it names another one of the list. The coordinator has none of its own, so it always names one, or the user-wide scope.
+    - A repository taken off the list is no longer covered. This is about relevance, not protection: any session's shell can read the store. What a session reads becomes part of its
+      conversation, so the warning of decision 11 covers memory too.
 
-Not in the first version: memory and files per project, schedules, triggers of the project's own, and pausing a whole project. Watches and messages between sessions work as
+Not in the first version: a memory scope and files of the project's own, schedules, triggers of the project's own, and pausing a whole project. Watches and messages between sessions work as
 they do today.
 
 ### What this does not protect
@@ -105,8 +112,8 @@ instructions directly, and can claim the coordinator as its parent to appear in 
 ## Open questions
 
 1. **Where the coordinator runs.** (a) A folder the Agent creates for the project in the home directory, outside `~/repos` (which Recreate deletes) and outside
-   `~/spaces`, and which never moves; (b) one of the project's repositories. Recommended: (a), because no repository is the natural home of work that spans several. Its cost: outside
-   both roots a session has only the user-wide memory, and it must name a repository for every child.
+   `~/spaces`, and which never moves; (b) one of the project's repositories. Recommended: (a), because no repository is the natural home of work that spans several. Its cost: the
+   coordinator must name a repository for every child. Memory is not a cost: outside both roots a session has only the user-wide scope today, and decision 14 adds the listed repositories.
 2. **The limit on children.** A parent may have 1 to 10 children (default 3), and a stopped child keeps its slot until it is archived or deleted. (a) Keep that limit for
    coordinators; (b) give projects their own. Recommended: (a) until it is seen to get in the way. Sessions the member starts do not count.
 3. **A working session started with no first task.** (a) Send no block, say so, and offer to insert the instructions into the message box; (b) have the Agent add the block to
@@ -117,10 +124,10 @@ instructions directly, and can claim the coordinator as its parent to appear in 
 
 ## Order of work
 
-1. The object with its instructions and repositories, a list of projects in the Console with an entry to edit one and start sessions from it, and delivery of the block, attachments included. It is useful
+1. The object with its instructions and repositories, a list of projects in the Console with an entry to edit one and start sessions from it, delivery of the block, attachments included, and memory across the listed repositories. It is useful
    without a coordinator.
 2. The measurement of open question 4, then the coordinator and the project's view.
-3. Then, from use: memory per project, schedules, pausing, export.
+3. Then, from use: a memory scope of the project's own (for what belongs to no single repository), schedules, pausing, export.
 
 ## Alternatives set aside
 
