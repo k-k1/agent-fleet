@@ -311,14 +311,6 @@ jobs:
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
-      - name: gofmt
-        run: make fmt-check MODULES=control-plane
-      - name: go vet
-        run: make vet MODULES=control-plane
-      - name: go build
-        run: make build MODULES=control-plane
-      - name: cross-compile for arm64
-        run: make build-arm64 MODULES=control-plane
       # The tests spend most of their time waiting, much of it on SQLite files in t.TempDir()
       # (#5129), so those go to memory. Go's own build files stay on disk.
       - name: tmpfs for the test databases
@@ -330,6 +322,28 @@ jobs:
           TMPDIR: /mnt/test-tmp
           GOTMPDIR: ${{ runner.temp }}
         run: make test MODULES=control-plane
+
+  # Everything the control-plane job does not need for its go test, which is the longest step in
+  # this file. A required check on main, like the job it was split from.
+  control-plane-checks:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+      - name: gofmt
+        run: make fmt-check MODULES=control-plane
+      - name: go vet
+        run: make vet MODULES=control-plane
+      - name: go build
+        run: make build MODULES=control-plane
+      - name: cross-compile for arm64
+        run: make build-arm64 MODULES=control-plane
       - name: go test (kubernetes adapter against a real control plane)
         env:
           AF_K8S_TEST_BIN_DIR: ${{ runner.temp }}/af-k8s-test
