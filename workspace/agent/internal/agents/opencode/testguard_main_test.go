@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/testshard"
 )
 
 // TestMain keeps every test of this package off the workspace's live tmux server, HOME and
@@ -30,7 +31,9 @@ func TestMain(m *testing.M) {
 		return srv.URL, "", nil, func() {}, nil
 	}
 	pinNoHostOpencode()
-	code := testguard.Run(m, nil)
+	r := testshard.Runner(m)
+	code := testguard.Run(r, nil)
+	testshard.Done()
 	srv.Close()
 	os.Exit(code)
 }
