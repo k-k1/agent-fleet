@@ -97,6 +97,7 @@ func isolateOAuthHold(t *testing.T) {
 // user while they are still approving in the browser.
 func TestDependentsHoldsDuringTheOAuthFlow(t *testing.T) {
 	isolateOAuthHold(t)
+	resetLaunchHolds(t)
 	if got := dependents(); got != 0 {
 		t.Fatalf("dependents = %d, want 0 on an idle workspace", got)
 	}
@@ -120,6 +121,7 @@ func TestDependentsHoldsDuringTheOAuthFlow(t *testing.T) {
 // loop's decision and the stop).
 func TestStopIfIdleRefusesWhileNeeded(t *testing.T) {
 	isolateOAuthHold(t)
+	resetLaunchHolds(t) // so that the OAuth hold is what refuses
 	oauthTouch()
 	s := &Supervisor{up: true, watching: true}
 	if s.stopIfIdle() {
