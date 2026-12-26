@@ -399,6 +399,17 @@ jobs:
         run: make memoryx-smoke
       - name: go vet (build tags)
         run: make vet-tags MODULES=workspace/agent
+
+  # The Workspace image's shell scripts and CLI wrappers. Apart from workspace-agent because they
+  # need nothing that job builds and take minutes, which its go test would otherwise delay.
+  # A required check on main, like the job it was split from.
+  workspace-scripts:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
       - name: workspace script gates
         run: make workspace-tests
       - uses: actions/setup-node@v7
