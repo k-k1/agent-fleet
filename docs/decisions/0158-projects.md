@@ -98,7 +98,7 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
     - *Reading*: `memory_search` and `memory_read` cover them, and each result carries that id next to the repository's name. `memory_read` takes the id. Without one it looks in the session's own repository, then the user-wide scope, as today, and then in the
       listed ones; a name found in several of those is refused with the candidates. `memory_index` stays as it is, the session's own repository and the user-wide scope: it has a size budget, and other repositories
       would push out the session's own entries. It says which others can be searched.
-    - *Writing*: a save, change, feedback or forget goes to the session's own repository unless it gives the id of another one of the list. Whoever acts on a memory it read there gives the id it was read with. A session outside any repository (the coordinator, or a fork of it) always gives one, or the user-wide scope.
+    - *Writing*: a save, change, feedback or forget goes where its scope or id says: the user-wide scope, as today, or a repository of the list. With neither it goes to the session's own repository; a scope and an id that disagree are refused. Whoever acts on a memory it read there gives the id it was read with. A session outside any repository (the coordinator, or a fork of it) always gives an id or the user-wide scope.
     - The session's own scope follows its folder and does not depend on the list. Taking a repository off the list, or its folder being missing or replaced, ends only what the list added. This is about relevance, not protection: any session's shell can read the store. What a session reads becomes part of its
       conversation, so the warning of decision 11 covers memory too.
 15. **The member can pause a project**, from step 2 on, because a coordinator starts work without the member at hand.
@@ -110,11 +110,11 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
       |---|---|
       | Message from another session | Refused, and the sender is told. One already held stays held, and expires as usual |
       | Watch | Waits without starting the session, and expires as usual |
-      | Booked resume after a usage limit, or a schedule that reuses the session | Not run, and its history says the project was paused. The Control Plane checks this before anything else, so it neither halts a session the member resumed nor creates a replacement for one that was archived; the Agent refuses such a halt too |
+      | Booked resume after a usage limit, or a schedule that reuses the session | Not run, and its history says the project was paused. The Agent decides, because it holds the project: every request of such a run (halt, start, input, and creating a replacement for a missing target) names the session it was meant for, and the Agent checks the pause for it, archived or not, as it carries the request out. So a pause set a moment earlier still holds. The Control Plane keeps no copy, and a run may start a stopped workspace only to be refused |
 
-    - Lifting the pause starts no turn, not even in a session the member resumed during it. For each session with something held, the Console offers to take it up; only that press, after the lift, starts or feeds the session. Until then its messages and watches stay held.
+    - Lifting the pause starts no turn, not even in a session the member resumed during it. For each session with something held, the Console offers to take it up; only that press, after the lift, starts or feeds the session. It goes through a signed route bound to that session, running or stopped. Until then its messages and watches stay held.
     - Stopped sessions keep ageing towards auto-archive during a pause. The Console shows which sessions the pause stopped, the archived ones too, and offers to resume or restore them.
-    - Pausing, lifting and resuming by hand go through signed routes, as in decision 4. A pause is a brake on ordinary work, not on a session that means to get around it.
+    - Pausing, lifting, resuming by hand and taking up what was held go through signed routes, as in decision 4. A pause is a brake on ordinary work, not on a session that means to get around it.
 
 Not in the first version: a memory scope and files of the project's own, schedules, and triggers of the project's own. Watches and messages between sessions work as
 they do today.
