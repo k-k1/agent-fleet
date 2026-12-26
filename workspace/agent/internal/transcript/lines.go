@@ -27,7 +27,12 @@ type LineScanner struct {
 
 // NewLineScanner returns a LineScanner over r.
 func NewLineScanner(r io.Reader) *LineScanner {
-	return &LineScanner{br: bufio.NewReaderSize(r, 64<<10), max: maxLogLine}
+	return NewLineScannerLimit(r, maxLogLine)
+}
+
+// NewLineScannerLimit is NewLineScanner for a caller that needs longer lines whole.
+func NewLineScannerLimit(r io.Reader, max int) *LineScanner {
+	return &LineScanner{br: bufio.NewReaderSize(r, 64<<10), max: max}
 }
 
 // Scan reads the next line. It answers false at the end of r; a final line without a newline is
@@ -70,13 +75,18 @@ func (s *LineScanner) Scan() bool {
 
 // Bytes is the line Scan read, without its line ending. For a line past the limit it is a JSON
 // object of the envelope fields only (envelopeKeys, those with a short scalar value), and empty when
-// the line is not one whole object. It is valid until the next Scan.
+// the line is not one whole, valid object. It is valid until the next Scan.
 func (s *LineScanner) Bytes() []byte { return s.line }
+
+// Long reports that the line was past the limit, so Bytes is at most its envelope.
+func (s *LineScanner) Long() bool { return s.long }
 
 // Lost reports that the line was past the limit and that its top-level field was too long for the
 // envelope: the field missing from Bytes was written, not absent.
 func (s *LineScanner) Lost(field string) bool {
-	return s.long && slices.Contains(s.env.lost, `"`+field+`"`)
+	return s.long && slices.ContainsFunc(s.env.fields, func(f envelopeField) bool {
+		return f.lost && f.key == `"`+field+`"`
+	})
 }
 
 // Err is the read error that ended the scan, nil at the end of the input.
@@ -98,35 +108,50 @@ var envelopeKeys = map[string]bool{
 	`"type"`: true, `"role"`: true, `"kind"`: true, `"source"`: true, `"step_index"`: true, `"content"`: true,
 }
 
-// Bounds of what an envelope keeps: a longer value is lost, and maxEnvelope holds an object that
-// repeats its fields.
-const (
-	maxEnvelopeToken = 4 << 10
-	maxEnvelope      = 32 << 10
-)
+// maxEnvelopeToken is the longest value an envelope keeps; a longer one is lost.
+const maxEnvelopeToken = 4 << 10
 
 // envelope reduces a JSON object, fed to it a piece at a time, to its envelopeKeys. It follows the
 // nesting and the strings, so a key of the same name inside a payload is not taken and the fields'
-// order does not matter. It does not validate what it discards.
+// order does not matter. What it discards is still validated: a row a decode would reject is no
+// record at any length.
 type envelope struct {
-	out    []byte   // the object being rebuilt
-	key    []byte   // the top-level key whose value is being read
-	tok    []byte   // the key or scalar being read at the top level
-	lost   []string // the envelope keys whose value was too long
+	check  jsonCheck
+	fields []envelopeField // the envelope keys written, in the order first seen
+	out    []byte          // the object being rebuilt
+	key    []byte          // the top-level key whose value is being read
+	tok    []byte          // the key or scalar being read at the top level
 	depth  int
 	inStr  bool
 	esc    bool
 	value  bool // past the top level's ':'
-	closed bool // the top-level object ended
-	bad    bool // something other than one object
+	opened bool // past the first byte that is not a space
+	isObj  bool // that byte was '{'
+}
+
+// envelopeField is what the last value written under an envelope key left.
+type envelopeField struct {
+	key  string // quotes included
+	val  []byte // empty when the value is not kept
+	lost bool   // that value was too long to keep
 }
 
 func (e *envelope) reset() {
-	*e = envelope{out: append(e.out[:0], '{'), key: e.key[:0], tok: e.tok[:0], lost: e.lost[:0]}
+	*e = envelope{check: e.check, fields: e.fields[:0], out: e.out[:0], key: e.key[:0], tok: e.tok[:0]}
+	e.check.reset()
 }
 
 func (e *envelope) write(p []byte) {
-	for _, c := range p {
+	for i := 0; i < len(p); i++ {
+		// The plain bytes of a discarded string change nothing, and they are most of a long line.
+		if e.check.st == jsonString && (e.depth != 1 || len(e.tok) > maxEnvelopeToken) {
+			if n := plainRun(p[i:]); n > 0 {
+				i += n - 1
+				continue
+			}
+		}
+		c := p[i]
+		e.check.write(c)
 		if e.inStr {
 			e.keep(c)
 			switch {
@@ -142,8 +167,8 @@ func (e *envelope) write(p []byte) {
 		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
 			continue
 		}
-		if e.closed || e.depth == 0 && c != '{' {
-			e.bad = true
+		if !e.opened {
+			e.opened, e.isObj = true, c == '{'
 		}
 		switch c {
 		case '"':
@@ -154,8 +179,6 @@ func (e *envelope) write(p []byte) {
 		case '}', ']':
 			if e.depth == 1 {
 				e.field()
-				e.closed = true
-				e.bad = e.bad || c != '}'
 			}
 			e.depth--
 		case ':':
@@ -173,6 +196,16 @@ func (e *envelope) write(p []byte) {
 	}
 }
 
+// plainRun is how many bytes at the start of p a JSON string takes as they are.
+func plainRun(p []byte) int {
+	for i, c := range p {
+		if c == '"' || c == '\\' || c < 0x20 {
+			return i
+		}
+	}
+	return len(p)
+}
+
 // keep adds c to the top level's token, one byte past the bound so that field sees it overran.
 func (e *envelope) keep(c byte) {
 	if e.depth == 1 && len(e.tok) <= maxEnvelopeToken {
@@ -180,28 +213,46 @@ func (e *envelope) keep(c byte) {
 	}
 }
 
-// field ends a top-level field. A value that is an object or an array left no token.
+// field ends a top-level field. As in a decode of the whole line, the last value written under a
+// key is the one that counts, and a null leaves what was there. A value that is an object or an
+// array left no token.
 func (e *envelope) field() {
-	switch {
-	case !e.value || !envelopeKeys[string(e.key)] || len(e.tok) == 0:
-	case len(e.tok) > maxEnvelopeToken:
-		if !slices.Contains(e.lost, string(e.key)) {
-			e.lost = append(e.lost, string(e.key))
+	if e.value && envelopeKeys[string(e.key)] && string(e.tok) != "null" {
+		f := e.slot()
+		f.val, f.lost = f.val[:0], len(e.tok) > maxEnvelopeToken
+		if !f.lost {
+			f.val = append(f.val, e.tok...)
 		}
-	case len(e.out)+len(e.key)+len(e.tok) < maxEnvelope:
-		if len(e.out) > 1 {
-			e.out = append(e.out, ',')
-		}
-		e.out = append(append(append(e.out, e.key...), ':'), e.tok...)
 	}
 	e.tok, e.value = e.tok[:0], false
 }
 
-// object is the rebuilt object, nil when the input was not one whole object: a torn or damaged row
-// is no record.
+// slot is the field kept for the current key, one per envelope key, which bounds the envelope.
+func (e *envelope) slot() *envelopeField {
+	for i := range e.fields {
+		if e.fields[i].key == string(e.key) {
+			return &e.fields[i]
+		}
+	}
+	e.fields = append(e.fields, envelopeField{key: string(e.key)})
+	return &e.fields[len(e.fields)-1]
+}
+
+// object is the rebuilt object, nil when the input was not one whole, valid object: a torn or
+// damaged row is no record.
 func (e *envelope) object() []byte {
-	if !e.closed || e.bad {
+	if !e.isObj || !e.check.done() {
 		return nil
+	}
+	e.out = append(e.out[:0], '{')
+	for _, f := range e.fields {
+		if len(f.val) == 0 {
+			continue
+		}
+		if len(e.out) > 1 {
+			e.out = append(e.out, ',')
+		}
+		e.out = append(append(append(e.out, f.key...), ':'), f.val...)
 	}
 	return append(e.out, '}')
 }

@@ -9,7 +9,6 @@ package agy
 // transcript file alone, and an answer is replaced only by a newer COMPLETED one.
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -24,6 +23,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 var _ agents.AnswerReader = agentImpl{}
@@ -32,9 +32,10 @@ var _ agents.AnswerReader = agentImpl{}
 // Agent sees conversations come and go.
 const answerCacheMax = 256
 
-// answerLineLimit bounds one transcript row: a tool step can carry a whole file or command
-// output. A longer row makes the read fail rather than drop the rows after it. A variable so a
-// test can lower it.
+// answerLineLimit bounds one transcript row read whole: a tool step can carry a whole file or
+// command output. A longer row is read from its envelope alone (transcript.LineScanner), which
+// places it in its turn; only a planner row like that leaves the newest answer unknown (see
+// lastAnswerOf). A variable so a test can lower it.
 var answerLineLimit = 64 << 20
 
 // LastAnswer reads the conversation's full transcript, re-parsing it only when it changed. The
@@ -46,7 +47,8 @@ var answerLineLimit = 64 << 20
 // so it is read once more and, if the file is still moving, reported as a failed read (the
 // caller keeps the previous card and retries) rather than published. Every snapshot that may be
 // incomplete is a failed read, never an empty or older answer: a file that is missing, a last
-// line that is only half written, a conversation id that cannot be read. Only the full log is
+// line that is only half written, a conversation id that cannot be read, or a newest answer that
+// sits in a row too long to read. Only the full log is
 // read (transcript_full.jsonl): the short one (transcript.jsonl) drops the steps before a
 // checkpoint, and would publish a result without the earlier answer or model switch while the
 // full log is being replaced. Before the first prompt there is no conversation yet, which is
@@ -81,13 +83,13 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 		c, hit := answerCache[path]
 		answerCacheMu.Unlock()
 		if hit && sameTranscriptFile(c.fi, fi) && (c.inFlight == inFlight || inFlight) {
-			return c.ans, true
+			return c.ans, c.known
 		}
 		steps, err := readAnswerSteps(path)
 		if err != nil {
 			return agents.Answer{}, false
 		}
-		ans := lastAnswerOf(steps, inFlight, cachedModelIDsByLabel())
+		ans, known := lastAnswerOf(steps, inFlight, cachedModelIDsByLabel())
 		answerAfterRead()
 		after, err := os.Stat(path)
 		if err != nil || !sameTranscriptFile(fi, after) || inFlightNow() != inFlight {
@@ -102,9 +104,9 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 				}
 			}
 		}
-		answerCache[path] = answerCacheEntry{fi: fi, inFlight: inFlight, ans: ans}
+		answerCache[path] = answerCacheEntry{fi: fi, inFlight: inFlight, ans: ans, known: known}
 		answerCacheMu.Unlock()
-		return ans, true
+		return ans, known
 	}
 	return agents.Answer{}, false
 }
@@ -140,6 +142,7 @@ type answerCacheEntry struct {
 	fi       os.FileInfo
 	inFlight bool
 	ans      agents.Answer
+	known    bool // false caches a failed read that only a change to the file can lift
 }
 
 var (
@@ -170,6 +173,8 @@ type answerStep struct {
 	recorded  bool // a planner row of a build that records its calls: a text row without any is final
 	done      bool // a planner whose status says it finished
 	from, to  string
+	lost      bool // the row's text was too long to keep
+	unread    bool // a planner that may be an answer, in a row too long to say
 }
 
 // answerRow is one transcript_full.jsonl row (the fields the answer rules read). created_at
@@ -197,8 +202,7 @@ func readAnswerSteps(path string) ([]answerStep, error) {
 
 func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 	var steps []answerStep
-	sc := bufio.NewScanner(rd)
-	sc.Buffer(make([]byte, 0, 64*1024), answerLineLimit)
+	sc := transcript.NewLineScannerLimit(rd, answerLineLimit)
 	next := 0
 	// Whether the last non-blank line failed to decode: a row the CLI is still writing (with or
 	// without its newline yet) or a corrupt one. A bad row in the middle is skipped, as the
@@ -206,7 +210,8 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 	// one is not a result.
 	lastBad := false
 	for sc.Scan() {
-		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+		// A damaged over-long row has no envelope; it is a bad row, not a blank line.
+		if !sc.Long() && len(bytes.TrimSpace(sc.Bytes())) == 0 {
 			continue
 		}
 		var r answerRow
@@ -224,6 +229,7 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 		case r.Type == "USER_INPUT":
 			st.kind = answerStepUser
 			st.from, st.to, _ = modelSwitch(r.Content)
+			st.lost = sc.Lost("content")
 		case r.Source == "MODEL" && r.Type == "PLANNER_RESPONSE":
 			st.kind = answerStepPlanner
 			st.text = strings.TrimSpace(r.Content)
@@ -237,6 +243,9 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 			// judged by the steps after it. Only a list counts (an empty one is the explicit "no
 			// calls"); null or any other value is not evidence.
 			st.recorded = r.CreatedAt != "" || st.model != "" || isList
+			// The envelope has neither the calls nor the status, so only an empty text still says
+			// what a long row is.
+			st.unread = sc.Long() && (st.text != "" || sc.Lost("content"))
 		case r.Type == "SYSTEM_MESSAGE":
 			st.kind = answerStepWake
 		case r.Type == "ERROR_MESSAGE":
@@ -277,11 +286,13 @@ func toolCallsOf(raw json.RawMessage) (calls, isList bool) {
 
 type answerCandidate struct {
 	text, at, model string
+	unread          bool // the row was too long to read: if it wins, the answer is unknown
 	valid           bool // dropped when the turn goes on, fails or goes unfinished after it
 	proven          bool // the row says by itself that it is final (see lastAnswerOf)
 }
 
-// lastAnswerOf folds the transcript's steps into the newest completed answer.
+// lastAnswerOf folds the transcript's steps into the newest completed answer. ok is false when
+// that cannot be told, because the newest one may sit in a row that was too long to read.
 //
 // An answer is the last text planner row (text, no tool call, finished) of a turn; a turn is
 // the run of steps between two things that start one: a prompt, or a SYSTEM_MESSAGE (a
@@ -307,19 +318,29 @@ type answerCandidate struct {
 // tell a notification-only wake apart if that changes).
 //
 // Rows are ordered by step index, and the last copy of an index replaces the earlier ones, as
-// in the mirror: a prompt later overwritten by a tool row must not still close a turn.
+// in the mirror: a prompt later overwritten by a tool row must not still close a turn. A later
+// copy of a prompt that was too long to read says nothing new about the one already read.
+//
+// A planner row too long to read stands where an answer would: a tool step or an error after it
+// still shows that it was none, and a later readable answer still replaces it. While it is the
+// newest one, the answer before it is no longer current, so there is none to give.
 //
 // The model is the one the row records; a row without one takes the model the prompts' switch
 // notes name, so a later switch never relabels an earlier answer. A conversation that never
 // switched records none, and the card then says which model the session is set to run.
-func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) agents.Answer {
+func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) (ans agents.Answer, ok bool) {
 	sort.SliceStable(steps, func(i, j int) bool { return steps[i].index < steps[j].index })
 	live := make([]answerStep, 0, len(steps))
-	for i, st := range steps {
-		if i+1 < len(steps) && st.real && steps[i+1].real && steps[i+1].index == st.index {
+	for _, st := range steps {
+		n := len(live)
+		if n == 0 || !st.real || !live[n-1].real || live[n-1].index != st.index {
+			live = append(live, st)
 			continue
 		}
-		live = append(live, st)
+		if st.kind == answerStepUser && st.lost && live[n-1].kind == answerStepUser && !live[n-1].lost {
+			continue
+		}
+		live[n-1] = st
 	}
 	// The first switch note names the model every earlier turn ran with ("None" = the default
 	// before any choice, which is no name).
@@ -333,6 +354,7 @@ func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) 
 		}
 	}
 	var best agents.Answer
+	unknown := false
 	var cands []answerCandidate
 	invalidate := func() {
 		for i := range cands {
@@ -347,7 +369,11 @@ func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) 
 				continue
 			}
 			if c := cands[i]; c.proven || closed || !inFlight {
-				best = agents.Answer{Say: agents.SayLine(c.text), At: c.at, Model: c.model}
+				unknown = c.unread
+				best = agents.Answer{}
+				if !c.unread {
+					best = agents.Answer{Say: agents.SayLine(c.text), At: c.at, Model: c.model}
+				}
 			}
 			break
 		}
@@ -365,6 +391,10 @@ func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) 
 		case answerStepWork, answerStepFailure:
 			invalidate()
 		case answerStepPlanner:
+			if st.unread {
+				cands = append(cands, answerCandidate{unread: true, valid: true})
+				continue
+			}
 			if st.calls || !st.done || st.text == "" {
 				invalidate()
 				continue
@@ -377,7 +407,7 @@ func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) 
 		}
 	}
 	closeTurn(false)
-	return best
+	return best, !unknown
 }
 
 // trustedTime is s when it is an RFC 3339 instant, "" otherwise: the card prints an age from
