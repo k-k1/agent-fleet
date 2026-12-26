@@ -469,8 +469,37 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
       expect(body().scrollTop).toBe(120);
     });
 
+    it("does not take the restore's own scroll event for the tail while heights are arriving", async () => {
+      longSessions();
+      mount();
+      await show("echo");
+      await readAt(120);
+      close();
+      turnHeight = 30; // 30px of scroll: the restore lands clamped, at the bottom of what is there
+      await show("echo");
+      expect(body().scrollTop).toBe(30);
+      await act(async () => void body().dispatchEvent(new Event("scroll", { bubbles: true })));
+      turnHeight = 100;
+      await act(async () => resized.forEach((cb) => cb()));
+      expect(body().scrollTop).toBe(120);
+    });
+
+    // A jump to a mark or a pane-find hit scrolls the body without any input reaching it.
+    it("saves where a jump took a restored view", async () => {
+      longSessions();
+      mount();
+      await show("jumped");
+      await readAt(120);
+      close();
+      await show("jumped");
+      await readAt(220);
+      close();
+      await show("jumped");
+      expect(body().scrollTop).toBe(220);
+    });
+
     // A scrollbar drag or a key on the scroller never reaches the handlers inside it.
-    it.each(["pointerdown", "keydown"])("saves where the reader went after a %s ended the restore", async (input) => {
+    it.each(["pointerdown", "keydown"])("ends the restore on a %s on the scroller", async (input) => {
       longSessions();
       mount();
       await show(`drag-${input}`);
@@ -479,6 +508,8 @@ describe("SharedSessionView state across a session swap (#6978)", () => {
       await show(`drag-${input}`);
       await act(async () => void body().dispatchEvent(new Event(input, { bubbles: true })));
       await readAt(220);
+      await act(async () => resized.forEach((cb) => cb())); // a late height must not pull them back
+      expect(body().scrollTop).toBe(220);
       close();
       await show(`drag-${input}`);
       expect(body().scrollTop).toBe(220);

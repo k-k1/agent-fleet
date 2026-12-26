@@ -312,9 +312,11 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     return () => {
       window.clearTimeout(markTimer.current);
       if (!didInit.current) return; // never landed: nothing newer than the stored mark
-      // While a restore holds, the anchor is the position: late heights may not reach it yet, and
-      // measuring would overwrite it (StrictMode runs this cleanup right after the landing).
-      const held = restoring.current && !atBottom.current ? restoreMark.current : null;
+      // While a restore holds and the view is still where it wrote it, the anchor is the position:
+      // late heights may not reach it yet, and measuring would overwrite it (StrictMode runs this
+      // cleanup right after the landing). Moved off it (a jump to a mark, pane find), measure.
+      const untouched = restoring.current && bodyRef.current?.scrollTop === selfTop.current;
+      const held = untouched ? restoreMark.current : null;
       // pendingMark covers a surface that measures nothing on the way out (hidden).
       saveMark(markKey, held ?? captureMark(bodyRef.current, atBottom.current) ?? pendingMark.current);
     };
@@ -437,6 +439,9 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     const el = bodyRef.current;
     if (!el) return;
     rememberMark();
+    // A restore never turns into tail-following by a scroll event: its own write, clamped while the
+    // heights are still arriving, reads as the tail. Reader input ends the restore first.
+    if (restoring.current) return;
     const movedUp = el.scrollTop < selfTop.current - 1;
     if (atBottom.current && !movedUp) {
       selfTop.current = el.scrollTop;
