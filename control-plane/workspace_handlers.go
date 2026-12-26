@@ -1219,7 +1219,7 @@ func checkCreateRoute(kind string, p routeSelectionPeek) *apiError {
 }
 
 // sessionLimit is the member's concurrent-session cap: the member's own, else the tenant's
-// max sessions, 0 for none. A queue fire reads it too (internal/memosrv/delivery.go).
+// max sessions, 0 for none. A queue fire reads it too (internal/memosrv/delivery_routes.go).
 func (m *manager) sessionLimit(ctx context.Context, res *resolved) int {
 	if ul, ok, _ := m.store.GetUserLimit(ctx, res.mv.MembershipID); ok && ul.MaxSessions > 0 {
 		return ul.MaxSessions

@@ -11,7 +11,7 @@ import (
 
 // A run that hands its message back (ADR 0137, addendum 2026-11-19, part B). The delivery's
 // session asks for it with defer_queue_item, which only records the request on the delivery; a
-// clean close made on a running Agent's report applies it (control-plane/internal/memosrv/delivery.go), and a
+// clean close made on a running Agent's report applies it (control-plane/internal/memosrv/delivery_occupancy.go), and a
 // person's "return to queue" on a closed run uses the same transition. Both run behind the
 // membership lock.
 //

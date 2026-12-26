@@ -351,7 +351,7 @@ type Session struct {
 	QueueReplaces  []string `json:"queueReplaces,omitempty"`
 	QueueSuccessor string   `json:"queueSuccessor,omitempty"`
 	// QueueDelivery is the ID of the queue launch this root owns. Reconciliation uses it when
-	// the Agent cannot say what became of a create (internal/memosrv/delivery.go). QueueReplaces recovers the
+	// the Agent cannot say what became of a create (internal/memosrv/delivery_settle.go). QueueReplaces recovers the
 	// launch name if the root moved.
 	// Dropped here, a create whose answer was lost is closed as unknown although its session
 	// exists. No DB-mirror column: that lookup only happens with the Agent answering.

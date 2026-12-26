@@ -10,7 +10,7 @@ import (
 )
 
 // Message queues, step 1c (ADR 0137 section 6). A delivery is one fire of a queue. The rules
-// that move it live in the API layer (control-plane/internal/memosrv/delivery.go). This file gives them two
+// that move it live in the API layer (control-plane/internal/memosrv/delivery*.go). This file gives them two
 // guarantees: a slot is reserved inside MemoTx, behind the membership row's lock, so two
 // reservations of one member never read the same free slot; and every move of a delivery's
 // state is one conditional write on the delivery's own row, so of two writers that both saw a
