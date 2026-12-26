@@ -31,6 +31,7 @@ describe("Copilot sign-in failure strings", () => {
         errors["err.copilot_sign_in"],
         errors["err.prompt_left_in_box_model_failed"],
         sessions["start.initial_prompt_copilot_sign_in"],
+        sessions["start.initial_prompt_left_model_load_failed"],
       ]) {
         for (const want of remedy) expect(text).toContain(want);
         expect(text).not.toContain("/login");
@@ -39,7 +40,11 @@ describe("Copilot sign-in failure strings", () => {
 
     // Stopping the session can lose what is still in the terminal's input box.
     it(`say to copy a held prompt before stopping the session (${locale})`, () => {
-      for (const text of [errors["err.copilot_sign_in"], errors["err.prompt_left_in_box_model_failed"]]) {
+      for (const text of [
+        errors["err.copilot_sign_in"],
+        errors["err.prompt_left_in_box_model_failed"],
+        sessions["start.initial_prompt_left_model_load_failed"],
+      ]) {
         expect(text).toMatch(copy);
         expect(text.search(copy)).toBeLessThan(text.indexOf(remedy[2]));
       }
