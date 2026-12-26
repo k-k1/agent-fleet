@@ -745,6 +745,81 @@ describe("a tenant switch around a draft set-aside", () => {
     expect(createdIn).toEqual(["first"]);
   });
 
+  describe("when the name does not come", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      tenant = "";
+      useTenantStore.setState({ tenant: "", resolved: false });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("gives the draft set-aside up in time, keeping the draft and opening nothing", async () => {
+      await draft("書きかけ");
+      let answer: unknown;
+      void startFromMemo(memo()).then((r) => (answer = r));
+      await vi.advanceTimersByTimeAsync(STASH_TENANT_WAIT_MS - 1);
+      expect(answer).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(answer).toEqual({ ok: false, reason: "failed" }));
+      const said: string[] = [];
+      toastDraftStash(answer as Parameters<typeof toastDraftStash>[0], (m) => said.push(m));
+      expect(said).toEqual([tr("memo.start_draft_failed")]);
+      // A name arriving afterwards revives nothing.
+      tenant = "first";
+      useTenantStore.setState({ tenant: "first" });
+      await vi.runAllTimersAsync();
+      expect([...listedIn, ...createdIn]).toEqual([]);
+      expect(pasteMock).not.toHaveBeenCalled();
+      expect(readLaunchPrompt("app")).toBe("書きかけ");
+      expect(await readAttachDraft(launchAttachKey("app"))).toHaveLength(1);
+      expect(useLaunchTarget.getState().target).toBeNull();
+      expect(useLaunchSeed.getState().prompt).toBe("");
+    });
+
+    // Either half alone is a draft that was not saved.
+    it.each([
+      ["only text", () => Promise.resolve(localStorage.setItem("af.launch-prompt.app", "書きかけ"))],
+      ["only a file", () => writeAttachDraft(launchAttachKey("app"), [{ name: "paste-1.png", type: "image/png", image: true, path: "", file: image() }])],
+    ])("gives up over a draft of %s too", async (_name, arrange) => {
+      await arrange();
+      let answer: unknown;
+      void startFromMemo(memo()).then((r) => (answer = r));
+      await vi.advanceTimersByTimeAsync(STASH_TENANT_WAIT_MS);
+      await vi.waitFor(() => expect(answer).toEqual({ ok: false, reason: "failed" }));
+      expect(useLaunchTarget.getState().target).toBeNull();
+    });
+
+    // A draft rewritten under every read cannot be called empty.
+    it("opens nothing when the draft keeps changing under the read", async () => {
+      const orig = IDBObjectStore.prototype.get;
+      IDBObjectStore.prototype.get = function (this: IDBObjectStore, q: IDBValidKey | IDBKeyRange) {
+        const req = orig.call(this, q);
+        void writeAttachDraft(launchAttachKey("app"), [{ name: "paste-1.png", type: "image/png", image: true, path: "", file: image() }]);
+        return req;
+      };
+      let answer: unknown;
+      try {
+        void startFromMemo(memo()).then((r) => (answer = r));
+        await vi.advanceTimersByTimeAsync(STASH_TENANT_WAIT_MS);
+        await vi.waitFor(() => expect(answer).toEqual({ ok: false, reason: "changed" }));
+      } finally {
+        IDBObjectStore.prototype.get = orig;
+      }
+      expect(useLaunchTarget.getState().target).toBeNull();
+    });
+
+    // Nothing to save is not a failed save: the memo still opens its dialog.
+    it("opens the memo over an empty draft once the wait is given up", async () => {
+      let answer: unknown;
+      void startFromMemo(memo()).then((r) => (answer = r));
+      await vi.advanceTimersByTimeAsync(STASH_TENANT_WAIT_MS);
+      await vi.waitFor(() => expect(answer).toEqual({ ok: true }));
+      expect([...listedIn, ...createdIn]).toEqual([]);
+      expect(useLaunchTarget.getState().target?.name).toBe("app");
+      expect(useLaunchSeed.getState().prompt).toBe("本文");
+    });
+  });
+
   it("opens nothing over an empty draft when it switches during the read", async () => {
     const undo = onGet(1, () => (tenant = "second"));
     try {
