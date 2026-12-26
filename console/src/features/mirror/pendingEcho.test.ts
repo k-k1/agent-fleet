@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { echoLanded, echoNeedsResync, ECHO_RESYNC_MS, withoutDiscarded, withoutStoppedEcho } from "./pendingEcho.ts";
+import { echoLanded, echoNeedsResync, ECHO_RESYNC_MS, newMessageID, withoutDiscarded, withoutRemoved, withoutStoppedEcho } from "./pendingEcho.ts";
 
 const notNoise = () => false;
 
@@ -247,11 +247,11 @@ describe("withoutStoppedEcho (issue #3290)", () => {
 describe("picking the echo when two differ only in what claude strips", () => {
   const e = (id: number, text: string, cleansInvisible = true) => ({ id, text, sinceIdx: 0, cleansInvisible });
   it("a discard sweeps the echo with exactly its text, not the first lenient match", () => {
-    const out = withoutDiscarded([e(1, "x\u200by"), e(2, "xy")], ["xy"]);
+    const out = withoutDiscarded([e(1, "x\u200by"), e(2, "xy")], [{ id: "q", text: "xy" }]);
     expect(out.map((x) => x.id)).toEqual([1]);
   });
   it("a discard still sweeps an echo it matches only leniently", () => {
-    expect(withoutDiscarded([e(1, "x\u200by")], ["xy"])).toEqual([]);
+    expect(withoutDiscarded([e(1, "x\u200by")], [{ id: "q", text: "xy" }])).toEqual([]);
   });
   it("a stop drops the echo with exactly its text, not the newer lenient match", () => {
     const out = withoutStoppedEcho([e(1, "xy"), e(2, "x\u200by")], "xy", new Set([1, 2]));
@@ -262,6 +262,39 @@ describe("picking the echo when two differ only in what claude strips", () => {
   });
   it("a discard leaves an echo of another CLI that differs only in invisible characters", () => {
     const echoes = [e(1, "x\u2028y", false)];
-    expect(withoutDiscarded(echoes, ["xy"])).toBe(echoes);
+    expect(withoutDiscarded(echoes, [{ id: "q", text: "xy" }])).toBe(echoes);
+  });
+});
+
+describe("a Pi /skill: echo", () => {
+  const block = (name: string) => `<skill name="${name}" location="/s/${name}/SKILL.md">\nReferences are relative to /s/${name}.\n\nbody\n</skill>`;
+  const echo = { text: "/skill:af-aws list the profiles", sinceIdx: 0 };
+  it("lands on the turn Pi logs: the skill file's text, then the args", () => {
+    for (const text of [block("af-aws") + "\n\nlist the profiles", block("af-aws")]) {
+      expect(echoLanded(echo, [{ role: "user", text, idx: 1 }], notNoise)).toBe(true);
+    }
+  });
+  it("does not land on another skill's turn, or on a message that only quotes a block", () => {
+    expect(echoLanded(echo, [{ role: "user", text: block("af-gcp"), idx: 1 }], notNoise)).toBe(false);
+    expect(echoLanded(echo, [{ role: "user", text: "see " + block("af-aws"), idx: 1 }], notNoise)).toBe(false);
+  });
+});
+
+describe("echoes and queue entries under a Console id", () => {
+  const e = (id: number, messageID: string, extra: object = {}) => ({ id, text: "look", sinceIdx: 0, messageID, ...extra });
+  const [a, b] = [newMessageID(), newMessageID()];
+  it("a discard sweeps the echo with that id, not the first with the same text", () => {
+    expect(withoutDiscarded([e(1, a), e(2, b)], [{ id: b, text: "look" }]).map((x) => x.id)).toEqual([1]);
+  });
+  it("a discard sweeps an unconfirmed echo it names by id: it did arrive", () => {
+    expect(withoutDiscarded([e(1, a, { resend: { prompt: "look" } })], [{ id: a, text: "look" }])).toEqual([]);
+  });
+  it("another tab's entry with the same text takes nothing", () => {
+    const echoes = [e(1, a)];
+    expect(withoutDiscarded(echoes, [{ id: b, text: "look" }])).toBe(echoes);
+    expect(withoutRemoved(echoes, { id: b, text: "look" })).toBe(echoes);
+  });
+  it("removing an entry drops the echo with its id", () => {
+    expect(withoutRemoved([e(1, a), e(2, b)], { id: b, text: "look" }).map((x) => x.id)).toEqual([1]);
   });
 });

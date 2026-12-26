@@ -4,6 +4,7 @@ import { splitPastedImages } from "../../../lib/pastedImages.ts";
 import { queueEntries } from "../stopQueue.ts";
 import { STUDIO_SIGNAL_PREFIX, STUDIO_SIGNAL_SUFFIX } from "../transcript/model.ts";
 import { groupWithQueue } from "./mirrorGroups.ts";
+import { newMessageID } from "../pendingEcho.ts";
 
 const path = (n: number) => `/home/dev/.cache/agent-fleet/pasted/k/paste-${n}.png`;
 const echoText = (n: number) => `look Open the following file(s) with the Read tool: ${path(n)}`;
@@ -86,5 +87,38 @@ describe("groupWithQueue pairs an echo with its queue entry", () => {
     // The echo takes its exact copy (second in the queue), so "xy" keeps its own row ahead of
     // it; taking "xy" instead would leave the exact copy as a second "x\u200by".
     expect(g.map((b) => b.text).join("\n")).toBe("xy\n\nx\u200by");
+  });
+});
+
+describe("attachments beside the text (Managed)", () => {
+  const item = (id: string, n: number, text = "look") => ({ id, text, attachments: [path(n)], state: "queued" as const });
+  const shown = (g: ReturnType<typeof groupWithQueue>) => g.map((b) => splitPastedImages(b.text));
+
+  it("draws them on a waiting input that has no text", () => {
+    const echo = { id: 1, text: "", sinceIdx: 0, attachmentPaths: [path(1)] };
+    for (const g of [
+      groupWithQueue([], [echo], []),
+      groupWithQueue([], [{ ...echo, resend: { prompt: "" } }], []),
+      groupWithQueue([], [], queueEntries([item("q", 1, "")], [])),
+    ]) {
+      expect(shown(g)).toEqual([{ text: "", images: ["paste-1.png"], files: [] }]);
+    }
+  });
+
+  it("tells two waiting inputs with the same text apart by their id", () => {
+    const [a, b] = [newMessageID(), newMessageID()];
+    const echo = { id: 1, text: "look", sinceIdx: 0, attachmentPaths: [path(2)], messageID: b };
+    const g = groupWithQueue([], [echo], queueEntries([item(a, 1), item(b, 2)], []));
+    expect(g.map((x) => [x.queueId, splitPastedImages(x.text).images])).toEqual([
+      [a, ["paste-1.png"]],
+      [b, ["paste-2.png"]],
+    ]);
+  });
+
+  it("pairs the launch echo, which holds the composed prompt, with its entry", () => {
+    const echo = { id: 1, text: echoText(1), sinceIdx: -1, launch: true };
+    const g = groupWithQueue([], [echo], queueEntries([item("af_1", 1)], []));
+    expect(g).toHaveLength(1);
+    expect(g[0].queued).toBe(true);
   });
 });

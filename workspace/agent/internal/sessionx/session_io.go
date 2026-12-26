@@ -327,7 +327,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	// reason as /turn's handleManagedTurn. {keys}/{seq} (raw TUI driving) stays tui-only.
 	if len(body.Keys) == 0 && len(body.Seq) == 0 {
 		if meta, ok := session.ReadMeta(name); ok && meta.DriverKind() == session.DriverManaged {
-			handleManagedInputPrompt(lease, w, meta, body.Prompt, body.ReportTo, body.Source, body.PeerFrom,
+			handleManagedInputPrompt(lease, w, meta, body.Prompt, nil, "", body.ReportTo, body.Source, body.PeerFrom,
 				scheduleRefOf(body.Source, body.ScheduleID, body.ScheduleSlot), delivery,
 				!autoPeer && r.Context().Value(autoInputKey{}) == nil && deliberateInput(body.Source, body.PeerFrom, body.ScheduleID, body.ScheduleSlot, body.ScheduleDelivery != nil))
 			return
@@ -815,13 +815,13 @@ func writePeerErr(w http.ResponseWriter, err error) {
 // start op (session_turn.go) — same ThreadHandle.Send delivery, but keeps /input's
 // report_to contract (addInstruction / recordOperatorInjection) that /turn doesn't
 // carry, so send_to_session's docs/log/30 auto-report keeps working for managed sessions.
-func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool) {
+func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool) {
 	if err := lease.Check(meta.Name); err != nil {
 		writeGateErr(w, err)
 		return
 	}
 	prompt = strings.TrimSpace(prompt)
-	if prompt == "" {
+	if prompt == "" && len(attachments) == 0 {
 		httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "prompt, keys or seq is required")
 		return
 	}
@@ -852,8 +852,8 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	}
 	// The origin is what the stop rules read (ADR 0105): only member input ends a stop episode,
 	// and a discard lists the rest by origin rather than putting it back in the input box.
-	in := agents.TurnInput{Prompt: prompt, Origin: turnOrigin(badgeOriginOf(peerFrom, reportTo, source), peerFrom),
-		Schedule: sched}
+	in := agents.TurnInput{Prompt: prompt, Attachments: attachments, ClientMessageID: clientMessageID,
+		Origin: turnOrigin(badgeOriginOf(peerFrom, reportTo, source), peerFrom), Schedule: sched}
 	// The ledger row is raised BEFORE the send, marked sending, and the prompt carries its id
 	// (#1257): the queue may hold the prompt behind a turn and drop it, during the send or
 	// long after, and the drop names the row. The send's outcome settles the sending mark.
@@ -877,6 +877,7 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 		return
 	}
 	chatx.MarkInstrSent(meta.Name, in.Instr)
+	acceptedTurns.add(meta.Name, clientMessageID)
 	markSessionWorking(meta.Name)
 	cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	// The usage-limit auto-resume's "resumed" notice, same as the TUI path above: Send having
@@ -886,7 +887,7 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	notifyRateLimitResumeDelivered(meta.Name, prompt, source, sched.ID, time.Now())
 	// Peer (ADR 0041 decision 4), report_to / schedule (ledger raised above) and MCP input
 	// are not the member's own typing: no Discord mirror, no "user" arrow.
-	if typedByMember(peerFrom, reportTo, source, delivery != nil) {
+	if typedByMember(peerFrom, reportTo, source, delivery != nil) && prompt != "" {
 		mirrorUserInputAsync(meta.Name, prompt) // docs/log/37 Fix ②: Console-input mirror
 		fleetgraph.RecordInstruct("user", meta.Name, "", prompt)
 	}

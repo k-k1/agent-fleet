@@ -12,6 +12,8 @@ import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { dismissToast } from "../../ui/toast.ts";
 import { AttachChips } from "../mirror/parts/AttachChips.tsx";
+import { isManagedSession } from "../../types/session.ts";
+import { useSessionsStore } from "../sessions/store.ts";
 import { openSessionChat, openSessionTerminal } from "../sessions/open.ts";
 import { deliverLaunchPrompt, uploadLaunchFiles, type LaunchFile } from "./launchDelivery.ts";
 import {
@@ -174,7 +176,8 @@ function RetryDialog({ draft, dialog }: { draft: HeldLaunchDraft; dialog: Dialog
         }
         phase("sending");
         posted = true;
-        const result = await deliverLaunchPrompt(session, kind, prompt.trim(), uploaded, deliveryToast, signal);
+        const managed = isManagedSession(useSessionsStore.getState().sessions.find((s) => s.name === session));
+        const result = await deliverLaunchPrompt(session, kind, prompt.trim(), uploaded, deliveryToast, signal, managed);
         if (result.unknown) return;
         if (!result.ok && !await markLaunchDraftDelivery(key, false) && onScreen()) reportStatus("unavailable");
         if (!result.ok) return;

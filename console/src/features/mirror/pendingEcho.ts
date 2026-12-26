@@ -25,7 +25,18 @@ export interface PendingEcho {
   requireUserTurn?: boolean;
   /** The original wire prompt, kept even when a retry is refused. */
   resend?: { prompt: string; sending?: boolean };
+  /** The clientMessageID this input was sent under. A Managed queue entry and discard carry it
+   *  back as their id, and a retry sends it again so the Agent can tell it from a new input. */
+  messageID?: string;
 }
+
+// The "msg" prefix is the one opencode leaves alone (normalizeMsgID), so the id comes back as sent.
+const CONSOLE_MESSAGE_ID = "msg_console_";
+export const newMessageID = (): string =>
+  CONSOLE_MESSAGE_ID + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
+/** Whether a queue entry id is one a Console minted. Such an entry belongs to the one echo with
+ *  that id; its text cannot say which, since two inputs may differ only in their files. */
+export const isConsoleMessageID = (id: string): boolean => id.startsWith(CONSOLE_MESSAGE_ID);
 
 // sameEchoText reports whether text is this echo's prompt as the CLI logs or hands it back.
 function sameEchoText(e: PendingEcho, text: string): boolean {
@@ -85,8 +96,14 @@ function slashName(text: string): string | null {
   const name = first.split(/\s+/, 1)[0];
   return name.length > 1 ? name : null;
 }
+// Pi logs "/skill:name args" as the skill file's text followed by the args (pi agent-session.js
+// _expandSkillCommand), so only the block's name can reconcile that echo.
+const PI_SKILL_RE = /^<skill name="([^"]+)" location="[^"]*">\n[\s\S]*?\n<\/skill>(?:\n\n|\s*$)/;
+
 function commandTurnName(text: string): string | null {
   const s = (text || "").replace(/^\s+/, "");
+  const skill = PI_SKILL_RE.exec(s);
+  if (skill) return "/skill:" + skill[1];
   // Tag order varies by command type/CLI build: built-ins log <command-name> first,
   // skills (measured on 2.1.215) log <command-message> first. Require a command tag at the
   // start (so prose merely quoting the tag can't match), then take the name wherever
@@ -145,19 +162,31 @@ function pickEcho<E extends PendingEcho>(order: number[], echoes: E[], text: str
 
 // withoutDiscarded drops the echoes whose input a discard threw away (ADR 0105 decision 4, any
 // reason). Such an input never becomes a transcript turn, so its echo would sit at "Pending"
-// for good. One echo per discarded text: two identical sends discarded once leave one echo.
-// The discarded text is what went on the wire, so the studio signal is stripped like
-// echoLanded does before comparing.
-export function withoutDiscarded<E extends PendingEcho>(echoes: E[], texts: string[]): E[] {
-  if (!texts.length || !echoes.length) return echoes;
+// for good. An entry under a Console's id drops exactly that echo, an unconfirmed one included,
+// since the discard proves it arrived. Any other entry is matched by text, one echo per
+// discarded text; the discarded text is what went on the wire, so the studio signal is stripped
+// like echoLanded does before comparing.
+export function withoutDiscarded<E extends PendingEcho>(echoes: E[], items: { id: string; text: string }[]): E[] {
+  if (!items.length || !echoes.length) return echoes;
   const out = [...echoes];
-  for (const text of texts) {
-    const bare = stripStudioSignal(text);
-    // The discard names a queued input. Its text alone cannot identify an unconfirmed send.
-    const i = pickEcho(out.map((_, j) => j), out, bare, (e) => !e.launch && !e.resend);
+  for (const item of items) {
+    const bare = stripStudioSignal(item.text);
+    // A text alone cannot identify an unconfirmed send.
+    const i = isConsoleMessageID(item.id)
+      ? out.findIndex((e) => e.messageID === item.id)
+      : pickEcho(out.map((_, j) => j), out, bare, (e) => !e.launch && !e.resend);
     if (i >= 0) out.splice(i, 1);
   }
   return out.length === echoes.length ? echoes : out;
+}
+
+// withoutRemoved drops the echo of a queue entry the member took out.
+export function withoutRemoved<E extends PendingEcho>(echoes: E[], item: { id: string; text: string }): E[] {
+  const text = item.text.trim();
+  const i = isConsoleMessageID(item.id)
+    ? echoes.findIndex((e) => e.messageID === item.id)
+    : echoes.findIndex((e) => !e.resend && e.text.trim() === text);
+  return i < 0 ? echoes : [...echoes.slice(0, i), ...echoes.slice(i + 1)];
 }
 
 // withoutStoppedEcho drops the echo of a prompt a stop took back out of the CLI's input box

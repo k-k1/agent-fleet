@@ -36,9 +36,12 @@ export function originLabel(o: TurnOrigin | undefined): string {
 }
 
 // One line of a discarded input, cut short: the notice says what was dropped, not all of it.
+// Attached files lead it by name: an attachment-only input has no text, and a long one would
+// cut them off.
 const PREVIEW = 80;
-const preview = (s: string): string => {
-  const one = s.replace(/\s+/g, " ").trim();
+const preview = (it: { text: string; attachments?: string[] }): string => {
+  const names = (it.attachments || []).map((p) => p.split("/").pop() || p);
+  const one = [names.length ? `[${names.join(", ")}]` : "", it.text].join(" ").replace(/\s+/g, " ").trim();
   return one.length > PREVIEW ? one.slice(0, PREVIEW - 1) + "…" : one;
 };
 
@@ -104,13 +107,13 @@ export function DiscardNotice({
               {member.length > 0 && (
                 <li className="md-item md-yours">
                   <span className="md-origin">{tCount("mirror.discarded_yours", member.length)}</span>
-                  {left > 0 && <span className="md-text muted">{preview(member[restored].text)}</span>}
+                  {left > 0 && <span className="md-text muted">{preview(member[restored])}</span>}
                 </li>
               )}
               {others.map((it) => (
                 <li className="md-item" key={it.id}>
                   <span className="md-origin">{originLabel(it.origin)}</span>
-                  <span className="md-text muted">{preview(it.text)}</span>
+                  <span className="md-text muted">{preview(it)}</span>
                 </li>
               ))}
             </ul>

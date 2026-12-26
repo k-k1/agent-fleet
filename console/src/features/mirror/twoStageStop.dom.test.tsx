@@ -296,6 +296,21 @@ describe("stop and discard the queue", () => {
     expect(toasts()).toEqual([]);
   });
 
+  // A launch or a Terminal send writes the attachment paths into the prompt, so that is what a
+  // stop hands back.
+  it("puts a taken-back prompt's attachments on the composer as chips", async () => {
+    const path = "/home/dev/.cache/agent-fleet/pasted/k/paste-1-build.log";
+    turn = () => answer({
+      ...T.interrupt_tui_restored,
+      response: { ...T.interrupt_tui_restored.response, restored: `read it Open the following file(s) with the Read tool: ${path}` },
+    });
+    await mount("tui");
+    await clearComposer();
+    await click($(".mirror-stop"));
+    expect(composer()!.value).toBe("read it");
+    expect($(".mirror-attach")?.textContent).toContain("paste-1-build.log");
+  });
+
   // The composer is judged when the answer arrives, not when Stop was pressed.
   const typeInto = async (text: string) => {
     await act(async () => {
@@ -626,7 +641,10 @@ describe("unconfirmed chat delivery", () => {
     expect($(".mirror-turn.user")?.textContent).toContain("maybe delivered");
     await typeDraft("another draft");
     await repoll();
-    expect(turnBodies).toEqual([{ op: "start", prompt: "maybe delivered" }]);
+    // Every retry carries the first send's id, so the Agent can tell it from a new input.
+    const sent = { op: "start", prompt: "maybe delivered", clientMessageID: expect.stringMatching(/^msg_console_/) };
+    expect(turnBodies).toEqual([sent]);
+    const id = (turnBodies[0] as { clientMessageID: string }).clientMessageID;
 
     turn = async () => refused;
     await click(resend());
@@ -640,7 +658,7 @@ describe("unconfirmed chat delivery", () => {
       resend()!.click();
     });
     expect(resend()?.disabled).toBe(true);
-    expect(turnBodies).toEqual(Array(3).fill({ op: "start", prompt: "maybe delivered" }));
+    expect(turnBodies).toEqual(Array(3).fill({ ...sent, clientMessageID: id }));
     await act(async () => acknowledge());
     expect(resend()).toBeNull();
     expect($(".mt-unconfirmed")).toBeNull();
@@ -699,8 +717,9 @@ describe("unconfirmed chat delivery", () => {
     let finish!: () => void;
     turn = () => new Promise((resolve) => { finish = () => resolve(unconfirmed); });
     await mount();
-    const request = { op: "start", prompt: "", attachments: [path] };
+    const request = { op: "start", prompt: "", attachments: [path], clientMessageID: expect.stringMatching(/^msg_console_/) };
     expect(turnBodies).toEqual([request]);
+    const first = turnBodies[0];
     await act(async () => root!.unmount());
     host?.remove();
     finish();
@@ -711,7 +730,8 @@ describe("unconfirmed chat delivery", () => {
     expect(turnBodies).toEqual([request]);
     turn = async () => accepted;
     await click(resend());
-    expect(turnBodies).toEqual([request, request]);
+    // Same id after a remount: it is kept with the unconfirmed echo in sessionStorage.
+    expect(turnBodies).toEqual([first, first]);
   });
 
   it("restores the draft on a definite refusal", async () => {
@@ -866,5 +886,21 @@ describe("delivering a queued child report", () => {
     expect($(".mt-queue-requeue")).toBeNull();
     expect($(".mt-queue-remove")).toBeTruthy();
     expect($(".mirror-stop-count")).toBeNull();
+  });
+});
+
+describe("a discarded input that is attachments only", () => {
+  it("is named in the notice and comes back as chips", async () => {
+    const path = "/home/dev/.cache/agent-fleet/pasted/k/paste-1-build.log";
+    messages = {
+      status: "idle", messages: [],
+      discardedInputs: [{ id: "d-att", at: "2026-01-01T00:00:00Z", reason: "second_stop", items: [{ id: "q-att", text: "", attachments: [path], origin: { kind: "member" } }] }],
+    };
+    await mount();
+    await clearComposer();
+    expect($(".mirror-discard .md-yours .md-text")?.textContent).toBe("[paste-1-build.log]");
+    await click($(".mirror-discard .md-restore"));
+    expect(composer()!.value).toBe("");
+    expect($(".mirror-attach")?.textContent).toContain("paste-1-build.log");
   });
 });
