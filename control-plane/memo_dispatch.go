@@ -799,13 +799,13 @@ func (r *memoQueueRunner) autoAgentReports(ctx context.Context, res *resolved, d
 		return false // nothing is known of the Agent, and nothing has been sent
 	}
 	at := ""
-	if !env.reportsQueue() {
+	if !env.ReportsQueue() {
 		at = store.DeliveryTS(time.Now())
 	}
 	if err := r.mgr.store.SetMemoQueueNoReport(ctx, d.QueueID, at); err != nil {
 		log.Printf("memo queue: queue %s: note the Agent's report: %v", d.QueueID, err)
 	}
-	return env.reportsQueue()
+	return env.ReportsQueue()
 }
 
 // --- Wakes made only to settle ---------------------------------------------------------------------

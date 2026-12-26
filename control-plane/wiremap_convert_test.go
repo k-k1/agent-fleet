@@ -29,7 +29,7 @@ import (
 // born from a conversion.
 //
 // A name suffix (`…Wire`) cannot tell them apart: types that predate CONTRACT-MAP, such as
-// `sessionWire`, spell it the same way, so picking by name mixes "needs a proof" with "was
+// `agentCatalogWire`, spell it the same way, so picking by name mixes "needs a proof" with "was
 // always a struct". Whether a type replaced a map is provenance, not naming, so the
 // provenance goes into the comment and the machine reads that.
 const wiremapConvertedMarker = "was: map[string]any"

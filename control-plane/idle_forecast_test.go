@@ -3,6 +3,8 @@ package main
 import (
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 )
 
 // TestHoldersOf pins the vocabulary of "why has it not stopped" — the inputs and their
@@ -14,7 +16,7 @@ func TestHoldersOf(t *testing.T) {
 	past := now.Add(-time.Minute).Format(time.RFC3339)
 
 	t.Run("empty when there is nothing", func(t *testing.T) {
-		got := holdersOf([]sessionWire{{Alive: true, State: stateIdle}}, false, now, 0, 0, 0)
+		got := holdersOf([]agentsession.Session{{Alive: true, State: agentsession.StateIdle}}, false, now, 0, 0, 0)
 		if len(got) != 0 {
 			t.Errorf("holders = %+v, want empty", got)
 		}
@@ -22,18 +24,18 @@ func TestHoldersOf(t *testing.T) {
 
 	t.Run("waiting for a human is not a reason to stay up", func(t *testing.T) {
 		// The point of docs/log/75: a pending question does not keep the workspace up.
-		for _, st := range []string{stateQuestion, statePlan, statePermission, stateBlocked, stateAuth, stateSpendLimit, stateLimited} {
-			if got := holdersOf([]sessionWire{{Alive: true, Name: "s1", State: st}}, false, now, 0, 0, 0); len(got) != 0 {
+		for _, st := range []string{agentsession.StateQuestion, agentsession.StatePlan, agentsession.StatePermission, agentsession.StateBlocked, agentsession.StateAuth, agentsession.StateSpendLimit, agentsession.StateLimited} {
+			if got := holdersOf([]agentsession.Session{{Alive: true, Name: "s1", State: st}}, false, now, 0, 0, 0); len(got) != 0 {
 				t.Errorf("state %q is being treated as a reason to stay up: %+v", st, got)
 			}
 		}
 	})
 
 	t.Run("lists working, background work and presence separately", func(t *testing.T) {
-		got := holdersOf([]sessionWire{
-			{Alive: true, Name: "s2", State: stateWorking},
-			{Alive: true, Name: "s1", State: stateIdle, BackgroundBusy: true},
-			{Alive: false, Name: "s9", State: stateWorking}, // a stopped session does not count
+		got := holdersOf([]agentsession.Session{
+			{Alive: true, Name: "s2", State: agentsession.StateWorking},
+			{Alive: true, Name: "s1", State: agentsession.StateIdle, BackgroundBusy: true},
+			{Alive: false, Name: "s9", State: agentsession.StateWorking}, // a stopped session does not count
 		}, true, now, 0, 0, 0)
 		if len(got) != 3 {
 			t.Fatalf("holders = %+v, want 3", got)
@@ -55,27 +57,27 @@ func TestHoldersOf(t *testing.T) {
 	// reaper will not stop — it promises a stop that never comes, which docs/log/75
 	// decision 11 forbids.
 	t.Run("lists every state the reaper reads as busy", func(t *testing.T) {
-		for _, st := range []string{stateWorking, stateCompacting} {
-			s := sessionWire{Alive: true, Name: "s1", State: st}
-			got := holdersOf([]sessionWire{s}, false, now, 0, 0, 0)
+		for _, st := range []string{agentsession.StateWorking, agentsession.StateCompacting} {
+			s := agentsession.Session{Alive: true, Name: "s1", State: st}
+			got := holdersOf([]agentsession.Session{s}, false, now, 0, 0, 0)
 			if len(got) != 1 || got[0].Kind != "working" {
-				t.Errorf("state %q: holders = %+v, want working (holdsWorkspace=%v)", st, got, holdsWorkspace(s, 0))
+				t.Errorf("state %q: holders = %+v, want working (holdsWorkspace=%v)", st, got, agentsession.HoldsWorkspace(s, 0))
 			}
-			if !holdsWorkspace(s, 0) {
+			if !agentsession.HoldsWorkspace(s, 0) {
 				t.Errorf("state %q is no longer busy on the reaper side (the premise changed)", st)
 			}
 		}
 	})
 
 	t.Run("a pin is explained before working", func(t *testing.T) {
-		got := holdersOf([]sessionWire{{Alive: true, Name: "s1", State: stateWorking, KeepAwakeUntil: future}}, false, now, 0, 0, 0)
+		got := holdersOf([]agentsession.Session{{Alive: true, Name: "s1", State: agentsession.StateWorking, KeepAwakeUntil: future}}, false, now, 0, 0, 0)
 		if len(got) != 1 || got[0].Kind != "pin" || got[0].Until != future {
 			t.Errorf("holders = %+v, want pin (the correct explanation is: release it and it stops)", got)
 		}
 	})
 
 	t.Run("an expired pin is not a reason", func(t *testing.T) {
-		got := holdersOf([]sessionWire{{Alive: true, Name: "s1", State: stateIdle, KeepAwakeUntil: past}}, false, now, 0, 0, 0)
+		got := holdersOf([]agentsession.Session{{Alive: true, Name: "s1", State: agentsession.StateIdle, KeepAwakeUntil: past}}, false, now, 0, 0, 0)
 		if len(got) != 0 {
 			t.Errorf("holders = %+v, want empty", got)
 		}

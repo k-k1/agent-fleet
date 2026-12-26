@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -252,7 +253,7 @@ func TestEventsHubCancelledSubscriberDoesNotHurtOthers(t *testing.T) {
 	n := len(stay.rec.frames()["sessions"])
 	stay.waitSessionFrames(t, n+3)
 	for _, f := range stay.rec.frames()["sessions"] {
-		var p struct{ Sessions []sessionWire }
+		var p struct{ Sessions []agentsession.Session }
 		if err := json.Unmarshal(f, &p); err != nil || len(p.Sessions) != 1 || !p.Sessions[0].Alive {
 			t.Fatalf("remaining subscriber got a degraded frame %s (%v)", f, err)
 		}
@@ -280,7 +281,7 @@ func TestEventsHubMemberCompositionLeavesSnapshotUntouched(t *testing.T) {
 	}
 	res2 := *res
 	res2.mv = store.MembershipView{MembershipID: m2.ID}
-	snap := &hubSnapshot{sessions: []sessionWire{{Name: "s", Kind: "claude", Alive: true}}}
+	snap := &hubSnapshot{sessions: []agentsession.Session{{Name: "s", Kind: "claude", Alive: true}}}
 	raw, _ := json.Marshal(snap.sessions)
 
 	ja, _ := json.Marshal(a.memberSessions(ctx, res, snap))

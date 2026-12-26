@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -98,7 +99,7 @@ func TestMirrorDropsAStoppedAtThatIsNotATime(t *testing.T) {
 	if err := st.CreateWorkspace(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
-	rows := sessionRows([]sessionWire{
+	rows := sessionRows([]agentsession.Session{
 		{Name: "good", Kind: "claude", StoppedAt: "2026-11-26T10:00:00Z"},
 		{Name: "nul", Kind: "claude", StoppedAt: "2026-11-26T10:00:00Z\x00"},
 		{Name: "junk", Kind: "claude", StoppedAt: "yesterday"},

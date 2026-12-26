@@ -43,7 +43,7 @@ import (
 	"testing"
 )
 
-// cpContractFamilies returns the control-plane families. The sessionWire table stays in
+// cpContractFamilies returns the control-plane families. The agentsession.Session table stays in
 // contract_session_test.go.
 func cpContractFamilies() []contractFamily {
 	return []contractFamily{

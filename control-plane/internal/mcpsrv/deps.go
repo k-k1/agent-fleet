@@ -174,7 +174,7 @@ type Resolved struct {
 }
 
 // Session is the Agent's live session as the admin tools report it — the subset of
-// the CP's sessionWire that reaches an MCP answer.
+// the CP's agentsession.Session that reaches an MCP answer.
 type Session struct {
 	Name    string
 	Display string

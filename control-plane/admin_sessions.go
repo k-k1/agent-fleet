@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -84,7 +85,7 @@ func (a adminAPI) allSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 // adminSessionRowOf tags one session with the member that owns it, for the overview.
-func adminSessionRowOf(tenant, userKey, email, wsState string, s sessionWire) adminSessionRow {
+func adminSessionRowOf(tenant, userKey, email, wsState string, s agentsession.Session) adminSessionRow {
 	return adminSessionRow{
 		Tenant: tenant, UserKey: userKey, Email: email, WorkspaceState: wsState,
 		Name: s.Name, Kind: s.Kind, Label: s.Label, Repo: s.Repo, Dir: s.Dir,
@@ -96,8 +97,8 @@ func adminSessionRowOf(tenant, userKey, email, wsState string, s sessionWire) ad
 // mirroredAdminSession is a DB-mirror row as the admin lists show it while the Agent is not
 // answering. Both admin session lists build their fallback rows here, so neither can drop a
 // field the other keeps.
-func mirroredAdminSession(r0 store.SessionRow) sessionWire {
-	return sessionWire{
+func mirroredAdminSession(r0 store.SessionRow) agentsession.Session {
+	return agentsession.Session{
 		Name: r0.Name, Kind: r0.Kind, Dir: r0.Dir, Repo: r0.Repo, Label: r0.Label,
 		Started: fmtStarted(r0.CreatedAt), CreatedAt: r0.CreatedAt, StoppedAt: r0.StoppedAt, Alive: false, Resumable: true,
 		Origin: r0.Origin, OriginSession: r0.OriginSession, ScheduleID: r0.ScheduleID, QueueCategoryID: r0.QueueCategoryID,
@@ -124,7 +125,7 @@ func (m *manager) tenantsInScope(ctx context.Context, tenantID string) ([]store.
 // sessionsForOverview returns a workspace's sessions for the admin overview: live
 // from the Agent when running (with a computed Started), else the DB mirror marked
 // stopped/resumable. Mirrors workspaceAPI.sessionsList so the two views agree.
-func (m *manager) sessionsForOverview(ctx context.Context, ws store.Workspace, rt runtime.Runtime, state string) []sessionWire {
+func (m *manager) sessionsForOverview(ctx context.Context, ws store.Workspace, rt runtime.Runtime, state string) []agentsession.Session {
 	if state == "running" {
 		if list, err := m.agentSessions(ctx, rt); err == nil {
 			for i := range list {
@@ -140,7 +141,7 @@ func (m *manager) sessionsForOverview(ctx context.Context, ws store.Workspace, r
 	if err != nil {
 		return nil
 	}
-	out := make([]sessionWire, 0, len(rows))
+	out := make([]agentsession.Session, 0, len(rows))
 	for _, r0 := range rows {
 		w := mirroredAdminSession(r0)
 		w.State = r0.State

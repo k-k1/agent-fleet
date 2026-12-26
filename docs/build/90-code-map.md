@@ -83,7 +83,7 @@ as its context (the root `.dockerignore`).
 | Sharing and handoff | `session_share*.go`, `session_handoff.go` |
 | Work items | `workitems*.go` |
 | The guide in containers | `workspace_docs.go` (staging) and `docs_bridge.go` (the pull path) |
-| Idle stop | `reaper.go` (with `connRegistry`), `session_activity.go`, `idle_forecast.go` |
+| Idle stop | `reaper.go` (with `connRegistry`), `internal/agentsession/activity.go`, `idle_forecast.go` |
 
 ## 90.4 `workspace/agent/`
 

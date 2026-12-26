@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -292,7 +293,7 @@ func (e *inboxEnv) badges(who string) map[string]inboxOriginRef {
 		e.t.Fatalf("sessions: %d %s", r.Code, r.Body.String())
 	}
 	var out struct {
-		Sessions []sessionWire `json:"sessions"`
+		Sessions []agentsession.Session `json:"sessions"`
 	}
 	if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil || len(out.Sessions) == 0 {
 		e.t.Fatalf("sessions: %v %s", err, r.Body.String())

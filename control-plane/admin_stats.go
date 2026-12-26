@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -188,7 +189,7 @@ func (a adminAPI) memberSessions(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		rows = nil
 	}
-	out := make([]sessionWire, 0, len(rows))
+	out := make([]agentsession.Session, 0, len(rows))
 	for _, r0 := range rows {
 		out = append(out, mirroredAdminSession(r0))
 	}

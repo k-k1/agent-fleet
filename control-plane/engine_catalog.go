@@ -657,7 +657,7 @@ func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
 // 🔴 This is the ONLY projection of a catalogue row the Agent ever sees, and therefore the only
 // one the image generation pane can be built from (ADR 0081 decision 5 — no second,
 // browser-authenticated catalogue). A field `store.EngineModel` holds and this function does not
-// emit is a field that does not exist downstream, and nothing goes red: the same way sessionWire
+// emit is a field that does not exist downstream, and nothing goes red: the same way agentsession.Session
 // silently dropped fields. `trained_words`, `license_name`, `license_url` and `source_url` were
 // exactly that until ADR 0081 — the store had them, the row never carried them.
 func engineCatalogModelRow(m store.EngineModel, warm string) map[string]any {

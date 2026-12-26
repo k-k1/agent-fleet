@@ -3,7 +3,7 @@
 // The CP keeps no image types of its own (ADR 0081 decision 1, ADR 0100): the catalogue's
 // family facts, the studio's draft and its If-Match version are the Agent's vocabulary. A
 // relay that decoded into a CP struct would drop whatever the struct lacks — the trap
-// sessionWire already fell into — so these pin byte-for-byte passage both ways.
+// agentsession.Session already fell into — so these pin byte-for-byte passage both ways.
 package main
 
 import (

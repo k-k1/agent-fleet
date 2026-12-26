@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -32,15 +33,15 @@ func TestRetargetDuringAFireWins(t *testing.T) {
 		mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 		for _, c := range []struct {
 			name, id string
-			sessions []sessionWire
+			sessions []agentsession.Session
 			during   func(r *http.Request) bool // the Agent call the retarget lands in
 			fired    string                     // where the first fire went
 		}{
 			{"it sends to the old target", "sch_send",
-				[]sessionWire{{Name: "old", Alive: true, State: "idle"}, {Name: "new", Alive: true, State: "idle"}},
+				[]agentsession.Session{{Name: "old", Alive: true, State: "idle"}, {Name: "new", Alive: true, State: "idle"}},
 				func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/input") }, "old"},
 			{"it recreates the old target", "sch_recreate",
-				[]sessionWire{{Name: "new", Alive: true, State: "idle"}},
+				[]agentsession.Session{{Name: "new", Alive: true, State: "idle"}},
 				func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/sessions" }, "recreated"},
 		} {
 			t.Run(c.name, func(t *testing.T) {

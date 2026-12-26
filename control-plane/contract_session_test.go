@@ -1,7 +1,7 @@
 package main
 
 // contract_session_test.go — the smallest instance of a typed contract (family:
-// sessionWire), the second leg of docs/log/23's "triple manual sync" diagnosis.
+// agentsession.Session), the second leg of docs/log/23's "triple manual sync" diagnosis.
 //
 // The Console's `console/src/types/session.ts` is a HAND-WRITTEN TS type with no
 // mechanical relationship to Go's `sessionWire`. Fix a json tag on one side and the
@@ -22,6 +22,8 @@ package main
 
 import (
 	"reflect"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 )
 
 // consoleSessionTS is where the Console's hand-written type lives. Existence is checked
@@ -38,7 +40,7 @@ const consoleSessionTS = "../console/src/types/session.ts"
 
 // --- 1. swap check: pin the Go field ↔ json key BINDING ---
 
-// sessionWireBinding is sessionWire's "Go field name → json key".
+// sessionWireBinding is agentsession.Session's "Go field name → json key".
 //
 // The binding, not the set of json keys: swapping the json tags of two same-typed fields
 // (Branch / CurrentBranch, ExitReason / Carried) leaves the key set on the wire byte for
@@ -150,7 +152,7 @@ var sessionWireBinding = map[string]string{
 // --- 2. exemption tables for the correspondence check (the family list itself is
 // cpContractFamilies in contract_wire_test.go) ---
 
-// consoleOnlyExempt holds the keys the Console's Session declares that Go's sessionWire
+// consoleOnlyExempt holds the keys the Console's Session declares that Go's agentsession.Session
 // INTENTIONALLY does not emit. Every addition must carry its reason; this is not a place
 // to park "not fixed yet".
 //
@@ -165,7 +167,7 @@ var consoleOnlyExempt = map[string]string{
 		"neither sessionWire nor the Agent's session.Session has such a key (the actual working directory is dir).",
 }
 
-// goOnlyExempt is the mirror image: keys sessionWire emits that the Console's Session
+// goOnlyExempt is the mirror image: keys agentsession.Session emits that the Console's Session
 // type INTENTIONALLY does not declare. Same rule about reasons.
 //
 // All three below are holes. `started` in particular is patched locally by the Console —
@@ -203,14 +205,14 @@ var goOnlyExempt = map[string]string{
 	"pendingPeers": "read only by the Control Plane's queue hold (#5270); the Console does not draw it",
 }
 
-// sessionContractFamily describes the sessionWire family. The body of the check lives in
+// sessionContractFamily describes the agentsession.Session family. The body of the check lives in
 // checkContractFamily (contract_wire_test.go), table-driven so other families reuse it.
 // The assertions are (1) the binding, (2) the pinned TS scan, and (3) the comparison in
 // both directions plus the four-way lifecycle.
 func sessionContractFamily() contractFamily {
 	return contractFamily{
 		name:    "sessionWire",
-		goType:  reflect.TypeOf(sessionWire{}),
+		goType:  reflect.TypeOf(agentsession.Session{}),
 		binding: sessionWireBinding,
 		tsPath:  consoleSessionTS,
 		tsName:  "Session",

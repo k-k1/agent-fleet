@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -847,7 +848,7 @@ func TestMemoReferenceIsPartOfWhatWasSent(t *testing.T) {
 // A later version of the marker still means the Agent can show a reference, and a clear of the
 // queue's mark is written even when the queue row the tick read is older than the database.
 func TestMemoReferenceMarkerVersionAndStaleClear(t *testing.T) {
-	if (agentSessionsEnvelope{}).showsReferences() || !(agentSessionsEnvelope{QueueRefs: 1}).showsReferences() || !(agentSessionsEnvelope{QueueRefs: 2}).showsReferences() {
+	if (agentsession.Envelope{}).ShowsReferences() || !(agentsession.Envelope{QueueRefs: 1}).ShowsReferences() || !(agentsession.Envelope{QueueRefs: 2}).ShowsReferences() {
 		t.Fatal("showsReferences")
 	}
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {

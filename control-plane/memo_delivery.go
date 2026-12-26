@@ -37,6 +37,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
@@ -697,9 +698,9 @@ type memoMemberView struct {
 	// instead when the workspace is stopped, and mirror then holds the DB mirror's rows. With
 	// neither, nothing is known of the sessions this tick: a workspace that runs but does not
 	// answer, or one that is starting or stopping, proves no session done.
-	live     []sessionWire
+	live     []agentsession.Session
 	liveOK   bool
-	mirror   []sessionWire
+	mirror   []agentsession.Session
 	mirrorOK bool
 	// report is set when the Agent that answered sends the queue report (queueReport): only
 	// then do the rows say what would start a session, and may a delivery be closed on it and
@@ -851,15 +852,15 @@ func (r *memoQueueRunner) viewWait(ctx context.Context, views map[string]*memoMe
 		}
 		v.readAt = store.DeliveryTS(time.Now())
 		cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
-		var env agentSessionsEnvelope
+		var env agentsession.Envelope
 		env, err = r.mgr.agentSessionsEnv(cctx, res.rt)
 		cancel()
 		v.readDone = time.Now()
-		v.live, v.liveOK, v.report = env.Sessions, err == nil, err == nil && env.reportsQueue()
-		v.refs = err == nil && env.showsReferences()
-		v.tidy = err == nil && env.showsTidy()
-		v.prs = err == nil && env.readsPRs()
-		v.defers = err == nil && env.readsDefers()
+		v.live, v.liveOK, v.report = env.Sessions, err == nil, err == nil && env.ReportsQueue()
+		v.refs = err == nil && env.ShowsReferences()
+		v.tidy = err == nil && env.ShowsTidy()
+		v.prs = err == nil && env.ReadsPRs()
+		v.defers = err == nil && env.ReadsDefers()
 		if v.liveOK {
 			v.actMark = env.ActMark
 			if env.ActMark > 0 {
@@ -875,9 +876,9 @@ func (r *memoQueueRunner) viewWait(ctx context.Context, views map[string]*memoMe
 		v.mirrorOK = true
 		for _, s := range rows {
 			// A row the mirror still records as running says nothing about an end.
-			row := sessionWire{Name: s.Name, Kind: s.Kind, Carried: s.Carried, Alive: s.State == "running",
+			row := agentsession.Session{Name: s.Name, Kind: s.Kind, Carried: s.Carried, Alive: s.State == "running",
 				Origin: s.Origin, OriginSession: s.OriginSession, StoppedLimit: s.Move.StoppedLimit}
-			row.applyMirrorMove(s.Move)
+			row.ApplyMirrorMove(s.Move)
 			v.mirror = append(v.mirror, row)
 		}
 	}
@@ -1008,7 +1009,7 @@ func (r *memoQueueRunner) closeIfDoneUnreported(ctx context.Context, v *memoMemb
 		r.markIdle(ctx, d, 0)
 		return
 	}
-	var row *sessionWire
+	var row *agentsession.Session
 	if len(tree) != 0 {
 		row = tree[0]
 	}
@@ -1025,7 +1026,7 @@ func (r *memoQueueRunner) closeIfDoneUnreported(ctx context.Context, v *memoMemb
 		} else {
 			r.markIdle(ctx, d, 0)
 		}
-	case row.State == stateIdle && row.CarriedLive == "" && sessionActivityAt(*row, now, 0) == activityIdleWait:
+	case row.State == agentsession.StateIdle && row.CarriedLive == "" && agentsession.ActivityAt(*row, now, 0) == agentsession.ActivityIdleWait:
 		if d.IdleTicks >= 1 {
 			r.closeOpen(ctx, d, store.DeliveryClean)
 		} else {
@@ -1041,8 +1042,8 @@ func (r *memoQueueRunner) closeIfDoneUnreported(ctx context.Context, v *memoMemb
 // deliveryTree walks the run's current sessions. A committed move replaces a node while both
 // its earlier and current names can still have children. A pending move leaves the source in
 // place.
-func deliveryTree(rows []sessionWire, root string) []*sessionWire {
-	byName := make(map[string]*sessionWire, len(rows))
+func deliveryTree(rows []agentsession.Session, root string) []*agentsession.Session {
+	byName := make(map[string]*agentsession.Session, len(rows))
 	next := map[string]string{}
 	for i := range rows {
 		s := &rows[i]
@@ -1084,7 +1085,7 @@ func deliveryTree(rows []sessionWire, root string) []*sessionWire {
 		}
 	}
 	head = byName[head.Name]
-	children := map[string][]*sessionWire{}
+	children := map[string][]*agentsession.Session{}
 	for i := range rows {
 		s := &rows[i]
 		if s.Origin == "session" && s.OriginSession != "" {
@@ -1100,7 +1101,7 @@ func deliveryTree(rows []sessionWire, root string) []*sessionWire {
 		}
 	}
 	seen := map[string]bool{head.Name: true}
-	out := []*sessionWire{head}
+	out := []*agentsession.Session{head}
 	for i := 0; i < len(out); i++ {
 		for _, child := range children[out[i].Name] {
 			if !seen[child.Name] {
@@ -1112,7 +1113,7 @@ func deliveryTree(rows []sessionWire, root string) []*sessionWire {
 	return out
 }
 
-func treeMovePending(tree []*sessionWire) bool {
+func treeMovePending(tree []*agentsession.Session) bool {
 	for _, s := range tree {
 		if s.Moving != "" || (len(s.QueueReplaces) != 0 && s.InitialPromptState == "pending") {
 			return true
@@ -1122,7 +1123,7 @@ func treeMovePending(tree []*sessionWire) bool {
 }
 
 // treeMoveKey ties a clear read and its retire condition to the replacements it saw.
-func treeMoveKey(tree []*sessionWire) string {
+func treeMoveKey(tree []*agentsession.Session) string {
 	var owners []string
 	for _, s := range tree {
 		if len(s.QueueReplaces) != 0 {
@@ -1133,7 +1134,7 @@ func treeMoveKey(tree []*sessionWire) string {
 	return strings.Join(owners, ",")
 }
 
-func deliveryFirstTurn(rows []sessionWire, owner *sessionWire, launch string) *sessionQueueTurn {
+func deliveryFirstTurn(rows []agentsession.Session, owner *agentsession.Session, launch string) *agentsession.QueueTurn {
 	if owner != nil && owner.QueueTurn != nil {
 		return owner.QueueTurn
 	}
@@ -1151,7 +1152,7 @@ func (r *memoQueueRunner) deliveryRootStillMissing(ctx context.Context, v *memoM
 	read, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
 	env, err := r.mgr.agentSessionsEnv(read, v.res.rt)
-	return err == nil && (!v.report || env.reportsQueue()) && len(deliveryTree(env.Sessions, d.CurrentSession())) == 0
+	return err == nil && (!v.report || env.ReportsQueue()) && len(deliveryTree(env.Sessions, d.CurrentSession())) == 0
 }
 
 // hold ranks (store Held*): what is shown for a tree is the strongest reason found in it.
@@ -1160,21 +1161,21 @@ var memoHoldRank = map[string]int{"": 0, store.HeldUnknown: 1, store.HeldWakers:
 // sessionHold is why one session of a delivery's tree keeps the delivery open, "" when it does
 // not (ADR 0137 section 6, the table). bgMax is 0 as the rule has always been: the reaper's
 // background bound is about the workspace, not about a task.
-func sessionHold(s sessionWire, now time.Time) string {
+func sessionHold(s agentsession.Session, now time.Time) string {
 	why := ""
-	switch act := sessionActivityAt(s, now, 0); {
+	switch act := agentsession.ActivityAt(s, now, 0); {
 	case !s.Alive:
 		// Stopped with the interaction carried: a person still has to answer.
 		if s.Carried != "" {
 			why = store.HeldPerson
 		}
-	case act == activityMachineBusy || busyState(s.State):
+	case act == agentsession.ActivityMachineBusy || agentsession.BusyState(s.State):
 		// A busy row whose progress has lapsed is not classed busy by the reaper, but it still
 		// has its slot: the overdue retire, not the reading of one row, ends such a task.
 		why = store.HeldMachine
-	case act == activityHumanWait:
+	case act == agentsession.ActivityHumanWait:
 		why = store.HeldPerson
-	case act == activityUnknown:
+	case act == agentsession.ActivityUnknown:
 		why = store.HeldUnknown
 	}
 	// The launch prompt is not typed yet (a CLI install in the pane takes minutes): the session
@@ -1189,9 +1190,9 @@ func sessionHold(s sessionWire, now time.Time) string {
 	}
 	if why == "" {
 		switch memoSessionLimit(s) {
-		case stateLimited:
+		case agentsession.StateLimited:
 			why = store.HeldLimit
-		case stateSpendLimit:
+		case agentsession.StateSpendLimit:
 			why = store.HeldPerson
 		}
 	}
@@ -1207,24 +1208,24 @@ func sessionHold(s sessionWire, now time.Time) string {
 // sessionProgress reports whether the row shows work going on that is not a stale one: a busy
 // row whose progress is fresh, or a background job younger than the progress bound. The keep-awake
 // pin is a person's wish and not progress.
-func sessionProgress(s sessionWire) bool {
+func sessionProgress(s agentsession.Session) bool {
 	if !s.Alive {
 		return false
 	}
 	if s.BackgroundBusy {
-		return !backgroundLapsed(s, busyProgressLapse)
+		return !agentsession.BackgroundLapsed(s, agentsession.BusyProgressLapse)
 	}
-	return busyState(s.State) && !progressLapsed(s)
+	return agentsession.BusyState(s.State) && !agentsession.ProgressLapsed(s)
 }
 
 // memoSessionLimit reads confirmed provider evidence. A stopped window or spend limit can
 // still hold a run before or without a booking. A spend limit needs the member to act.
-func memoSessionLimit(s sessionWire) string {
+func memoSessionLimit(s agentsession.Session) string {
 	switch {
-	case s.State == stateSpendLimit || (!s.Alive && s.StoppedLimit == stateSpendLimit):
-		return stateSpendLimit
-	case s.State == stateLimited || s.RateLimitResumeAt != "" || (!s.Alive && s.StoppedLimit == stateLimited):
-		return stateLimited
+	case s.State == agentsession.StateSpendLimit || (!s.Alive && s.StoppedLimit == agentsession.StateSpendLimit):
+		return agentsession.StateSpendLimit
+	case s.State == agentsession.StateLimited || s.RateLimitResumeAt != "" || (!s.Alive && s.StoppedLimit == agentsession.StateLimited):
+		return agentsession.StateLimited
 	default:
 		return ""
 	}
@@ -1234,7 +1235,7 @@ func memoSessionLimit(s sessionWire) string {
 // (limited, or a booked resume), as ",a,b," or "". It is kept apart from the strongest hold of
 // treeHold: a parent that waits for a limit while its child works is held by a machine, and the
 // limit still has to stop a new session of that kind.
-func treeLimitKinds(tree []*sessionWire) string {
+func treeLimitKinds(tree []*agentsession.Session) string {
 	set := map[string]bool{}
 	for _, s := range tree {
 		if s.Archived || memoSessionLimit(*s) == "" {
@@ -1255,7 +1256,7 @@ func treeLimitKinds(tree []*sessionWire) string {
 
 // treeHold is the strongest hold in a tree, the session that has it, and whether any session of
 // it shows progress. An archived session of the tree holds nothing.
-func treeHold(tree []*sessionWire, now time.Time, awaitHandover bool) (why, session string, progress bool) {
+func treeHold(tree []*agentsession.Session, now time.Time, awaitHandover bool) (why, session string, progress bool) {
 	for _, s := range tree {
 		if s.Archived {
 			continue
@@ -1275,7 +1276,7 @@ func treeHold(tree []*sessionWire, now time.Time, awaitHandover bool) (why, sess
 }
 
 // handoverNeedsAttention covers a recorded failure or uncertain send before any observed turn.
-func handoverNeedsAttention(s *sessionWire) bool {
+func handoverNeedsAttention(s *agentsession.Session) bool {
 	return len(s.QueueReplaces) != 0 && s.LastTurnStartAt == "" &&
 		(s.InitialPromptState == "failed" || s.InitialPromptState == "unknown")
 }
@@ -1306,7 +1307,7 @@ func clipRunes(s string, n int) string {
 // treeHeldDetail is the JSON the delivery keeps for a hold: the holders of the sessions of the
 // tree that are held by wakers, only when wakers is the tree's strongest hold, "" otherwise (and
 // for an Agent that lists none). Another hold outranking wakers must not leave a stale name behind.
-func treeHeldDetail(tree []*sessionWire, why string, now time.Time) string {
+func treeHeldDetail(tree []*agentsession.Session, why string, now time.Time) string {
 	if why != store.HeldWakers {
 		return ""
 	}
@@ -1367,8 +1368,8 @@ const memoClockSkew = time.Minute
 // as just ended. It reads only the Agent's turn
 // times on the rows, so every Control Plane and every restart answers alike. Times that do not
 // parse prove nothing: when in doubt, answer false.
-func childAnswerUnread(tree []*sessionWire, now time.Time) bool {
-	byName := map[string]*sessionWire{}
+func childAnswerUnread(tree []*agentsession.Session, now time.Time) bool {
+	byName := map[string]*agentsession.Session{}
 	for _, s := range tree {
 		byName[s.Name] = s
 	}
@@ -1407,7 +1408,7 @@ const memoPeerHoldBound = 15 * time.Minute
 // memoPeerHoldBound. Both times are the Agent's, read as childAnswerUnread reads them: one up to
 // memoClockSkew ahead counts as now, one further ahead is a bad clock and starts no bound. A
 // queue time that does not parse cannot be bounded and keeps nothing open.
-func peerInTransit(s sessionWire, now time.Time) bool {
+func peerInTransit(s agentsession.Session, now time.Time) bool {
 	p := s.PendingPeers
 	if p == nil || p.Count <= 0 {
 		return false
@@ -1426,7 +1427,7 @@ func peerInTransit(s sessionWire, now time.Time) bool {
 
 // treePeerInTransit reports whether a peer message is on its way to a member of the tree
 // (peerInTransit). An archived member receives nothing.
-func treePeerInTransit(tree []*sessionWire, now time.Time) bool {
+func treePeerInTransit(tree []*agentsession.Session, now time.Time) bool {
 	for _, s := range tree {
 		if !s.Archived && peerInTransit(*s, now) {
 			return true
@@ -1491,7 +1492,7 @@ func (r *memoQueueRunner) closeIfDoneReported(ctx context.Context, v *memoMember
 	moving := treeMovePending(tree)
 	root := tree[0]
 	failed := !moving && root.LastTurnEndAt != "" && root.LastTurnEndReason == "turn-failed" &&
-		(!root.Alive || root.State == stateIdle)
+		(!root.Alive || root.State == agentsession.StateIdle)
 	inTransit := why == "" && treePeerInTransit(tree, now)
 	unread := why == "" && (childAnswerUnread(tree, now) || inTransit || moving)
 	gen, numbered := v.gens[d.ID]
@@ -1565,7 +1566,7 @@ func (r *memoQueueRunner) closeIfDoneReported(ctx context.Context, v *memoMember
 // memoCloseFailed frees the queue slot and keeps the session and delivered memos
 // with the run. Partial tool work makes an automatic hand-back unsafe.
 // Any work or wait in the tree stays with the live session for the member to pick up.
-func memoCloseFailed(tx store.MemoTxOps, id string, root *sessionWire) error {
+func memoCloseFailed(tx store.MemoTxOps, id string, root *agentsession.Session) error {
 	d, ok, err := tx.GetDelivery(id)
 	if err != nil || !ok || d.State != store.DeliveryOpen {
 		return err
@@ -1714,7 +1715,7 @@ func (r *memoQueueRunner) markOverdue(ctx context.Context, cache map[string]map[
 }
 
 // retireOverdue retires the tree of an overdue delivery that still has its slot, once no session
-// of the tree has shown progress for busyProgressLapse. It frees nothing by itself: the ordinary
+// of the tree has shown progress for agentsession.BusyProgressLapse. It frees nothing by itself: the ordinary
 // rule does, when the next report says that nothing holds the tree. An unconfirmed retire is
 // repeated on the next tick, a confirmed one is not (progress seen later clears the record).
 func (r *memoQueueRunner) retireOverdue(ctx context.Context, v *memoMemberView, d store.MemoDelivery, progress bool, now time.Time) {
@@ -1725,7 +1726,7 @@ func (r *memoQueueRunner) retireOverdue(ctx context.Context, v *memoMemberView, 
 	if d.ProgressSeenAt > last {
 		last = d.ProgressSeenAt
 	}
-	if last > store.DeliveryTS(now.Add(-busyProgressLapse)) {
+	if last > store.DeliveryTS(now.Add(-agentsession.BusyProgressLapse)) {
 		return
 	}
 	// Whatever the answer, only a retry-worthy one is repeated: a complete retire, a person who
@@ -1924,7 +1925,7 @@ func (r *memoQueueRunner) retireOne(ctx context.Context, views map[string]*memoM
 		cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 		env, err := r.mgr.agentSessionsEnv(cctx, v.res.rt)
 		cancel()
-		if err != nil || !env.reportsQueue() {
+		if err != nil || !env.ReportsQueue() {
 			return
 		}
 		tree = deliveryTree(env.Sessions, d.CurrentSession())
@@ -2020,7 +2021,7 @@ func (r *memoQueueRunner) collectClosedTurns(ctx context.Context, views map[stri
 		if v == nil || !v.liveOK || !v.report {
 			continue
 		}
-		var owner *sessionWire
+		var owner *agentsession.Session
 		if tree := deliveryTree(v.live, d.CurrentSession()); len(tree) != 0 {
 			owner = tree[0]
 		}
@@ -2675,7 +2676,7 @@ func (r *memoQueueRunner) readAnswerRow(ctx context.Context, views map[string]*m
 // transcript read, or resumes and then archives it (no row to compare), is not read as the run. A
 // transcript read back to its first line that holds no answer before the pin keeps unknown.
 func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d store.MemoDelivery) {
-	var row *sessionWire
+	var row *agentsession.Session
 	for i := range v.live {
 		if v.live[i].Name == d.CurrentSession() {
 			row = &v.live[i]
@@ -2803,7 +2804,7 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 		if json.Unmarshal(body, &reply) != nil || reply.Messages == nil || reply.Name != d.CurrentSession() {
 			return // a cut answer, or one about another session, decides nothing
 		}
-		if reply.Status != stateIdle && reply.Status != "stopped" {
+		if reply.Status != agentsession.StateIdle && reply.Status != "stopped" {
 			// Working again: what it says mid-turn is not what the run ended with. Checked before
 			// the format, so a session working again ends the read rather than having it read again.
 			return
@@ -2866,7 +2867,7 @@ var memoAnswerPinKinds = map[string]bool{"claude": true, "codex": true, "opencod
 // before can be stamped as the end of a turn that has not yet taken its input: pinned to it, the
 // read would drop the run's own input and answer. So their lastTurnEndAt is never used; the Agent
 // sends turnEndReadAt when it knows the end is that turn's.
-func memoRootTurnEnd(root *sessionWire) string {
+func memoRootTurnEnd(root *agentsession.Session) string {
 	if memoAnswerPinKinds[root.Kind] {
 		return root.LastTurnEndAt
 	}
@@ -3343,11 +3344,11 @@ func (r *memoQueueRunner) send(ctx context.Context, d store.MemoDelivery) {
 	}
 	if planHasReference(plan) {
 		version := r.agentReferenceVersion(ctx, res, d)
-		if version < queueRefsVersion {
+		if version < agentsession.QueueRefsVersion {
 			notSent("the Agent cannot show a reference, so a delivery that holds one is not sent to it")
 			return
 		}
-		if forge && version < queueForgeRefsVersion {
+		if forge && version < agentsession.QueueForgeRefsVersion {
 			r.closeCreateRefusal(ctx, d, store.DeliveryClaimed, store.DeliveryRefusal{
 				Status: http.StatusConflict, Code: "queue_forge_refs_unsupported",
 				Message: "restart the workspace with an Agent that supports GitLab and Gitea / Forgejo references",
@@ -3452,13 +3453,13 @@ func (r *memoQueueRunner) agentShowsTidy(ctx context.Context, res *resolved, d s
 		return false
 	}
 	at := ""
-	if !env.showsTidy() {
+	if !env.ShowsTidy() {
 		at = store.DeliveryTS(time.Now())
 	}
 	if err := r.mgr.store.SetMemoQueueNoTidy(ctx, d.QueueID, at); err != nil {
 		log.Printf("memo queue: queue %s: note the Agent's tidy: %v", d.QueueID, err)
 	}
-	return env.showsTidy()
+	return env.ShowsTidy()
 }
 
 // agentReferenceVersion is the check of a delivery that holds a reference, made after the wake
@@ -3473,7 +3474,7 @@ func (r *memoQueueRunner) agentReferenceVersion(ctx context.Context, res *resolv
 		return 0
 	}
 	at := ""
-	if !env.showsReferences() {
+	if !env.ShowsReferences() {
 		at = store.DeliveryTS(time.Now())
 	}
 	if err := r.mgr.store.SetMemoQueueNoRefs(ctx, d.QueueID, at); err != nil {
@@ -3489,7 +3490,7 @@ func (r *memoQueueRunner) agentRunsSpaces(ctx context.Context, res *resolved) bo
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
 	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
-	return err == nil && env.runsSpaces()
+	return err == nil && env.RunsSpaces()
 }
 
 // startSending moves a claimed delivery to sending, with the quota check in the same

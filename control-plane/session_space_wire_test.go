@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 )
 
 // The Agent states "no space" as "space":"" and omits the field when it did not judge the row.
@@ -19,7 +21,7 @@ func TestSessionWireKeepsEmptySpaceApartFromAbsent(t *testing.T) {
 		{"not judged", `{"name":"a"}`, false, ""},
 		{"null", `{"name":"a","space":null}`, false, ""},
 	} {
-		var w sessionWire
+		var w agentsession.Session
 		if err := json.Unmarshal([]byte(tc.in), &w); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -49,7 +51,7 @@ func TestSessionWireRelaysSpaceFromRoot(t *testing.T) {
 		{"stated with no space", `{"name":"a","space":"","spaceFromRoot":true}`, true},
 		{"absent", `{"name":"a","space":"notes"}`, false},
 	} {
-		var w sessionWire
+		var w agentsession.Session
 		if err := json.Unmarshal([]byte(tc.in), &w); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

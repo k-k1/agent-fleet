@@ -2,7 +2,7 @@
 //
 // sessionsPayload answers from the Agent while the Workspace runs and from the DB mirror
 // while it is stopped. The Console routes a studio-bound session to the studio pane by
-// sessionWire.studio (ADR 0100 decision 10), so the key has to cross both: the relay
+// agentsession.Session.studio (ADR 0100 decision 10), so the key has to cross both: the relay
 // (TestAgentSessionsRelayKeepsFields) and the mirror write/read that this file drives.
 package main
 
