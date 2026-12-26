@@ -33,6 +33,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -196,7 +197,7 @@ type memoDeferCheck struct {
 
 // deferCheck reads whether the request of d still stands: no turn of the tree started after the
 // call, and the session holds no PR that is open or merged in an answer newer than the call.
-func (r *memoQueueRunner) deferCheck(ctx context.Context, v *memoMemberView, d store.MemoDelivery, tree []*sessionWire) *memoDeferCheck {
+func (r *memoQueueRunner) deferCheck(ctx context.Context, v *memoMemberView, d store.MemoDelivery, tree []*agentsession.Session) *memoDeferCheck {
 	out := &memoDeferCheck{at: d.DeferAt, session: d.DeferSession, moveKey: d.DeferMoveKey}
 	requester := d.DeferSession
 	if requester == "" {
@@ -234,7 +235,7 @@ func (r *memoQueueRunner) deferCheck(ctx context.Context, v *memoMemberView, d s
 
 // treeTurnStartedAfter reports whether a session of the tree started a turn after at. A stamp
 // that does not parse counts as after: the request is not applied on a doubt.
-func treeTurnStartedAfter(tree []*sessionWire, at time.Time) bool {
+func treeTurnStartedAfter(tree []*agentsession.Session, at time.Time) bool {
 	for _, s := range tree {
 		if s.LastTurnStartAt == "" {
 			continue
@@ -334,7 +335,7 @@ func (r *memoQueueRunner) deferRecheck(ctx context.Context, v *memoMemberView, d
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	env, err := r.mgr.agentSessionsEnv(cctx, v.res.rt)
 	cancel()
-	if err != nil || !env.reportsQueue() {
+	if err != nil || !env.ReportsQueue() {
 		return "wait"
 	}
 	tree := deliveryTree(env.Sessions, d.CurrentSession())
@@ -342,7 +343,7 @@ func (r *memoQueueRunner) deferRecheck(ctx context.Context, v *memoMemberView, d
 		return store.DeferDroppedUnread
 	}
 	fresh := *v
-	fresh.defers, fresh.prs = env.readsDefers(), env.readsPRs()
+	fresh.defers, fresh.prs = env.ReadsDefers(), env.ReadsPRs()
 	return r.deferCheck(ctx, &fresh, d, tree).result
 }
 

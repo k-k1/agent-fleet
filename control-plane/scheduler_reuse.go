@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -179,7 +180,7 @@ func (f *wakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, nam
 // deliverReuse resolves the overlap policy against the target's live state, then sends
 // the prompt (resuming the session if it is stopped). A non-empty skipStatus means the
 // overlap policy declined to deliver this fire (recorded, not an error).
-func (f *wakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch store.Schedule, target *sessionWire, slot time.Time) (skipStatus string, err error) {
+func (f *wakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch store.Schedule, target *agentsession.Session, slot time.Time) (skipStatus string, err error) {
 	body := reuseSendBody(sch, slot)
 	alive := target.Alive
 	if target.Alive && sessionBusy(target.State) {
@@ -466,7 +467,7 @@ func respHasCode(body []byte, code string) bool {
 
 // findSessionByName returns the session with the given name, or nil. An empty name never
 // matches (a reuse schedule with no adopted session yet).
-func findSessionByName(sessions []sessionWire, name string) *sessionWire {
+func findSessionByName(sessions []agentsession.Session, name string) *agentsession.Session {
 	if name == "" {
 		return nil
 	}
@@ -701,7 +702,7 @@ func calendarCrossed(started, slot time.Time, calendar string) bool {
 // and 12). A prompt sent to a session on another route, or one whose route the Agent did not
 // report, would run on that session's bill while the schedule says otherwise: a silently ignored
 // selection. A schedule with no route sends exactly as before.
-func reuseRouteMismatch(sch store.Schedule, cur *sessionWire) error {
+func reuseRouteMismatch(sch store.Schedule, cur *agentsession.Session) error {
 	want := scheduleRouteBody(sch)
 	if want == nil {
 		return nil

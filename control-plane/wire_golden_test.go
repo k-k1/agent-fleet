@@ -4,7 +4,7 @@
 // Why it exists (ADR 0067 decision 6): the route table (routes_golden_test.go) only guards
 // that an endpoint is there, not the shape of the JSON coming out of it. When a struct is
 // moved into internal/, a retyped json tag, a field left behind or a mistaken type breaks
-// the Console alone without the Go compiler making a sound. sessionWire has hit this three
+// the Console alone without the Go compiler making a sound. agentsession.Session has hit this three
 // times (Title / driver / color, context, the exit fields).
 //
 // The point is to go red when a json tag changes, not to cover values — round-trip tests
@@ -30,6 +30,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 )
 
 var updateWireGolden = flag.Bool("update-wire-golden", false,
@@ -56,7 +58,7 @@ func wireGoldenTypes() []struct {
 	}{
 		// Session list / SSE. This is a relay that decodes the Agent's answer and re-emits
 		// it, so a field missing here is dropped silently (it has happened three times).
-		{"sessionWire", reflect.TypeOf(sessionWire{})},
+		{"sessionWire", reflect.TypeOf(agentsession.Session{})},
 		// What the catalog sync reads from the Agent's GET /sessions/catalog; its delta
 		// protocol (cursor / delta / deleted) is agreed with workspace/agent's CatalogResponse.
 		{"agentCatalogWire", reflect.TypeOf(agentCatalogWire{})},
@@ -137,7 +139,7 @@ func TestWireShapeGolden(t *testing.T) {
 // it captured something: if wireShape breaks by silently returning empty, the golden stays
 // green and protects nothing.
 func TestWireShapeGoldenCoversSessionWire(t *testing.T) {
-	lines := wireShape(t, "sessionWire", reflect.TypeOf(sessionWire{}))
+	lines := wireShape(t, "sessionWire", reflect.TypeOf(agentsession.Session{}))
 	for _, want := range []string{
 		"sessionWire.exitCode number,omitempty",      // the docs/log/26 exit chip
 		"sessionWire.color string,omitempty",         // SSM background colour

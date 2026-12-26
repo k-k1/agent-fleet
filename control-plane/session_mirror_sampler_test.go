@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -129,7 +130,7 @@ func TestSampleDoesNotOverwriteANewerMirrorWriteWithASlowOlderRead(t *testing.T)
 	<-arrived // A is in flight, its read already started
 
 	// B: a list handler reads and writes after A started.
-	if err := mgr.mirrorSessions(ctx, ws.ID, time.Now(), []sessionWire{{Name: "new", Kind: "claude", Carried: "question"}}); err != nil {
+	if err := mgr.mirrorSessions(ctx, ws.ID, time.Now(), []agentsession.Session{{Name: "new", Kind: "claude", Carried: "question"}}); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -168,9 +169,9 @@ func TestAdminSessionListsCarryOriginAndScheduleID(t *testing.T) {
 	}
 	// The overview's fallback and its row copy, mirrored and live.
 	over := mgr.sessionsForOverview(ctx, ws, stubRuntime{}, "stopped")
-	live := sessionWire{Name: "live", Alive: true, Origin: "schedule", ScheduleID: "sch-2"}
+	live := agentsession.Session{Name: "live", Alive: true, Origin: "schedule", ScheduleID: "sch-2"}
 	for _, c := range []struct {
-		w           sessionWire
+		w           agentsession.Session
 		origin, sch string
 		wantInJSON  bool
 	}{
@@ -274,9 +275,9 @@ func TestQueueCategoryIDSurvivesTheMirrorIntoTheStoppedList(t *testing.T) {
 func TestMovedPromptPendingSurvivesTheStoppedList(t *testing.T) {
 	ctx := context.Background()
 	_, mgr, _, _, ws := usageHourFixture(t)
-	row := sessionWire{Name: "replacement", Kind: "codex", Origin: "queue",
+	row := agentsession.Session{Name: "replacement", Kind: "codex", Origin: "queue",
 		QueueReplaces: []string{"source"}, InitialPromptState: "pending"}
-	if err := mgr.store.ReplaceSessions(ctx, ws.ID, sessionRows([]sessionWire{row, {Name: "plain", InitialPromptState: "pending"}})); err != nil {
+	if err := mgr.store.ReplaceSessions(ctx, ws.ID, sessionRows([]agentsession.Session{row, {Name: "plain", InitialPromptState: "pending"}})); err != nil {
 		t.Fatal(err)
 	}
 	api := workspaceAPI{memberAuth: memberAuth{mgr: mgr}}

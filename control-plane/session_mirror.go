@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -46,7 +47,7 @@ func (g *sessionMirrorGate) entry(wsID string) *mirrorEntry {
 // mirrorSessions writes list into the mirror unless a read that started later has already
 // been written. readStart is taken BEFORE the Agent request is sent. A rejected write is
 // not an error: the mirror already holds something newer.
-func (m *manager) mirrorSessions(ctx context.Context, wsID string, readStart time.Time, list []sessionWire) error {
+func (m *manager) mirrorSessions(ctx context.Context, wsID string, readStart time.Time, list []agentsession.Session) error {
 	e := m.sessionMirror.entry(wsID)
 	e.mu.Lock()
 	defer e.mu.Unlock()

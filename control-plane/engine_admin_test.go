@@ -1937,7 +1937,7 @@ func TestEngineAdminEditsAModelsTrainedWords(t *testing.T) {
 
 // The licence and the provenance reach the Agent too (ADR 0081 decision 5). They were in
 // store.EngineModel from the start and engineCatalogModelRow never carried them, so the pane
-// that names a model's licence beside it had nothing to name — the sessionWire failure, one
+// that names a model's licence beside it had nothing to name — the agentsession.Session failure, one
 // relay function further down.
 func TestEngineCatalogRowCarriesLicenceAndSource(t *testing.T) {
 	t.Parallel()

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -797,11 +798,11 @@ type tierClocks struct {
 
 // tier1For picks the clock for one session from its activity class. Anything
 // that must not be folded away comes back on=false.
-func (c tierClocks) tier1For(s sessionWire) (time.Duration, bool) {
-	switch sessionActivity(s, c.bgMax) {
-	case activityIdleWait:
+func (c tierClocks) tier1For(s agentsession.Session) (time.Duration, bool) {
+	switch agentsession.ActivityOf(s, c.bgMax) {
+	case agentsession.ActivityIdleWait:
 		return c.session, c.sessionOn
-	case activityHumanWait:
+	case agentsession.ActivityHumanWait:
 		return c.interaction, c.interactionOn
 	}
 	return 0, false
@@ -847,16 +848,16 @@ func (rp *reaper) sweepWorkspace(ctx context.Context, ws store.Workspace, cl tie
 	defer rp.mgr.recordLimitsFromEnvelope(ctx, ws, env, now)
 	sessions := env.Sessions
 	// busy = is there a reason to keep this workspace awake. Which state counts as
-	// which lives in sessionActivity (session_activity.go) and nowhere else;
+	// which lives in agentsession.ActivityOf (internal/agentsession/activity.go) and nowhere else;
 	// deciding it inline here too means two places to keep in sync every time a
 	// state is added, and that has drifted before.
 	// A repo import (docs/log/78) is work even with zero sessions. Miss it and the
 	// workspace stops in the middle of an hour-long clone/checkout, leaving a
 	// half-made working copy — the interruption is detectable, the lost time is not
 	// recoverable. An image job is the same case: the queue dies with the container.
-	busy := env.jobsRunning()
+	busy := env.JobsRunning()
 	for _, s := range sessions {
-		if holdsWorkspace(s, cl.bgMax) {
+		if agentsession.HoldsWorkspace(s, cl.bgMax) {
 			busy = true
 		}
 		// How long before folding depends on the class: a turn that simply ended
@@ -868,7 +869,7 @@ func (rp *reaper) sweepWorkspace(ctx context.Context, ws store.Workspace, cl tie
 		// running job, so they are out of tier 1 (to protect one, use the "never
 		// auto-stop" pin). Everything else — agent sessions, claude and managed
 		// (codex / opencode / …) alike — has a resumable halt and may be folded.
-		if !on || !tier1Foldable(s.Kind) || !tier1Reapable(s, cl.bgMax) {
+		if !on || !agentsession.Tier1Foldable(s.Kind) || !agentsession.Tier1Reapable(s, cl.bgMax) {
 			continue
 		}
 		key := ws.ID + "|" + s.Name
@@ -1031,7 +1032,7 @@ func (rp *reaper) stopWorkspaceIf(ctx context.Context, rt runtime.Runtime, ws st
 		log.Printf("idle-stop: refresh sessions %s: %v", ws.ContainerName, err)
 		return false
 	}
-	if env.holdsWorkspace(bgMax) {
+	if env.HoldsWorkspace(bgMax) {
 		return false
 	}
 	_, lastSeen, seen := rp.mgr.conns.snapshot(ws.ID)
@@ -1082,7 +1083,7 @@ func (rp *reaper) stopWorkspaceIf(ctx context.Context, rt runtime.Runtime, ws st
 	// The drain can take seconds, and work can start inside the workspace meanwhile without
 	// passing through the CP (an agent pressing Generate in a studio). Ask the Agent once more
 	// right before the irreversible Stop.
-	if env, err := rp.mgr.agentSessionsEnv(lease.Context(), rt); err != nil || env.holdsWorkspace(bgMax) {
+	if env, err := rp.mgr.agentSessionsEnv(lease.Context(), rt); err != nil || env.HoldsWorkspace(bgMax) {
 		return false
 	}
 	if err := rp.mgr.stopRecorded(lease.Context(), ws, rt, true); err != nil {
@@ -1201,5 +1202,5 @@ func (rp *reaper) homeIdleFor(wsID, dbLastActive string, hibTO time.Duration) bo
 	return time.Since(last) >= hibTO
 }
 
-// The predicates tier 1 and tier 2 consult live in session_activity.go
-// (sessionActivity / holdsWorkspace / tier1Reapable).
+// The predicates tier 1 and tier 2 consult live in internal/agentsession/activity.go
+// (agentsession.ActivityOf / agentsession.HoldsWorkspace / agentsession.Tier1Reapable).

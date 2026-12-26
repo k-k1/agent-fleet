@@ -310,8 +310,8 @@ func (r *memoQueueRunner) runTidy(ctx context.Context, job *memoTidyJob) {
 		r.finishTidy(ctx, job, store.TidyRunSkipped, memoTidyReasonNoAgent)
 		return
 	}
-	r.setNoTidy(ctx, job.q, !env.showsTidy())
-	if !env.showsTidy() {
+	r.setNoTidy(ctx, job.q, !env.ShowsTidy())
+	if !env.ShowsTidy() {
 		r.finishTidy(ctx, job, store.TidyRunSkipped, memoTidyReasonNoMarker)
 		return
 	}

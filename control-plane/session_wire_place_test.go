@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -133,10 +134,10 @@ func TestMirrorPlaceColumnTolerance(t *testing.T) {
 	if err := st.CreateWorkspace(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
-	rows := sessionRows([]sessionWire{
-		{Name: "ok", Kind: "claude", Place: &sessionPlaceWire{Kind: "home"}},
+	rows := sessionRows([]agentsession.Session{
+		{Name: "ok", Kind: "claude", Place: &agentsession.Place{Kind: "home"}},
 		{Name: "bad", Kind: "claude"},
-		{Name: "nokind", Kind: "claude", Place: &sessionPlaceWire{ID: "app"}},
+		{Name: "nokind", Kind: "claude", Place: &agentsession.Place{ID: "app"}},
 		{Name: "rawnokind", Kind: "claude"},
 	})
 	if err := st.ReplaceSessions(ctx, ws.ID, rows); err != nil {

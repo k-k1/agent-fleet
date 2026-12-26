@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -731,21 +732,21 @@ func TestMemoOccupancyChildGoneAndTreeShape(t *testing.T) {
 		}
 	})
 
-	rows := []sessionWire{{Name: "root", Origin: "session", OriginSession: "b"}}
+	rows := []agentsession.Session{{Name: "root", Origin: "session", OriginSession: "b"}}
 	rows = append(rows,
-		sessionWire{Name: "a", Origin: "session", OriginSession: "root"},
-		sessionWire{Name: "b", Origin: "session", OriginSession: "a"})
+		agentsession.Session{Name: "a", Origin: "session", OriginSession: "root"},
+		agentsession.Session{Name: "b", Origin: "session", OriginSession: "a"})
 	if tree := deliveryTree(rows, "root"); len(tree) != 3 {
 		t.Fatalf("a cycle through the root: %d sessions", len(tree))
 	}
-	rows = []sessionWire{{Name: "s0"}}
+	rows = []agentsession.Session{{Name: "s0"}}
 	for i := 1; i < 5000; i++ {
-		rows = append(rows, sessionWire{Name: "s" + itoa(i), Origin: "session", OriginSession: "s" + itoa(i-1)})
+		rows = append(rows, agentsession.Session{Name: "s" + itoa(i), Origin: "session", OriginSession: "s" + itoa(i-1)})
 	}
 	if tree := deliveryTree(rows, "s0"); len(tree) != 5000 {
 		t.Fatalf("a long chain: %d sessions", len(tree))
 	}
-	rows = []sessionWire{{Name: "x", Origin: "session", OriginSession: "y"}, {Name: "y", Origin: "session", OriginSession: "x"}, {Name: "root"}}
+	rows = []agentsession.Session{{Name: "x", Origin: "session", OriginSession: "y"}, {Name: "y", Origin: "session", OriginSession: "x"}, {Name: "root"}}
 	if tree := deliveryTree(rows, "root"); len(tree) != 1 {
 		t.Fatalf("a cycle that does not touch the root: %d", len(tree))
 	}
@@ -1129,16 +1130,16 @@ func TestMemoHeldWakersToleratesNoDetail(t *testing.T) {
 func TestTreeHeldDetailBounds(t *testing.T) {
 	now := time.Now()
 	long := strings.Repeat("あ", 200)
-	holders := []sessionWakerHolder{{ID: "", Source: "x"}, {ID: "   ", Source: "x"}, {ID: " " + long + " ", Source: " s "}}
+	holders := []agentsession.WakerHolder{{ID: "", Source: "x"}, {ID: "   ", Source: "x"}, {ID: " " + long + " ", Source: " s "}}
 	for i := 0; i < 8; i++ {
-		holders = append(holders, sessionWakerHolder{ID: "w" + string(rune('0'+i)), Source: "github"})
+		holders = append(holders, agentsession.WakerHolder{ID: "w" + string(rune('0'+i)), Source: "github"})
 	}
-	row := &sessionWire{Name: "s", Alive: true, State: "idle", Wakers: &sessionWakers{Watches: 11, Holders: holders}}
+	row := &agentsession.Session{Name: "s", Alive: true, State: "idle", Wakers: &agentsession.Wakers{Watches: 11, Holders: holders}}
 	if got := sessionHold(*row, now); got != store.HeldWakers {
 		t.Fatalf("setup: hold %q", got)
 	}
 	var out []memoHeldWakerDTO
-	raw := treeHeldDetail([]*sessionWire{row}, store.HeldWakers, now)
+	raw := treeHeldDetail([]*agentsession.Session{row}, store.HeldWakers, now)
 	if !utf8.ValidString(raw) || json.Unmarshal([]byte(raw), &out) != nil {
 		t.Fatalf("not valid JSON/UTF-8: %q", raw)
 	}
@@ -1154,7 +1155,7 @@ func TestTreeHeldDetailBounds(t *testing.T) {
 		}
 	}
 	// A stronger hold elsewhere in the tree: nothing is kept.
-	if got := treeHeldDetail([]*sessionWire{row}, store.HeldMachine, now); got != "" {
+	if got := treeHeldDetail([]*agentsession.Session{row}, store.HeldMachine, now); got != "" {
 		t.Fatalf("kept under another hold: %q", got)
 	}
 }
@@ -1227,12 +1228,12 @@ func TestMemoOccupancyIdleChildHoldsRunForItsParent(t *testing.T) {
 func TestMemoChildAnswerUnreadBounds(t *testing.T) {
 	now := time.Now()
 	f := func(x time.Time) string { return x.UTC().Format(time.RFC3339Nano) }
-	mk := func(pStart, cEnd string) []*sessionWire {
-		return []*sessionWire{{Name: "p", Alive: true, LastTurnStartAt: pStart},
+	mk := func(pStart, cEnd string) []*agentsession.Session {
+		return []*agentsession.Session{{Name: "p", Alive: true, LastTurnStartAt: pStart},
 			{Name: "c", Alive: true, Origin: "session", OriginSession: "p", LastTurnEndAt: cEnd}}
 	}
 	for name, c := range map[string]struct {
-		tree []*sessionWire
+		tree []*agentsession.Session
 		at   time.Time
 		want bool
 	}{
@@ -1379,15 +1380,15 @@ func TestMemoOccupancyPeerMessageInTransitKeepsTheRunOpen(t *testing.T) {
 func TestMemoPeerInTransitBounds(t *testing.T) {
 	now := time.Now()
 	f := func(x time.Time) string { return x.UTC().Format(time.RFC3339Nano) }
-	row := func(count int, newest, end string) sessionWire {
-		s := sessionWire{Name: "m", LastTurnEndAt: end}
+	row := func(count int, newest, end string) agentsession.Session {
+		s := agentsession.Session{Name: "m", LastTurnEndAt: end}
 		if newest != "" || count != 0 {
-			s.PendingPeers = &sessionPendingPeers{Count: count, NewestAt: newest}
+			s.PendingPeers = &agentsession.PendingPeers{Count: count, NewestAt: newest}
 		}
 		return s
 	}
 	for name, c := range map[string]struct {
-		row  sessionWire
+		row  agentsession.Session
 		at   time.Time
 		want bool
 	}{
@@ -1514,7 +1515,7 @@ func TestMemoOccupancyStaleReadResetsOnExpiredContext(t *testing.T) {
 // for minutes) and still holds its delivery: closing on it would stop it mid-install.
 func TestSessionHoldPendingInitialPrompt(t *testing.T) {
 	now := time.Now()
-	row := sessionWire{Name: "s", Alive: true, State: "idle", InitialPromptState: "pending"}
+	row := agentsession.Session{Name: "s", Alive: true, State: "idle", InitialPromptState: "pending"}
 	if got := sessionHold(row, now); got != store.HeldMachine {
 		t.Errorf("hold = %q, want %q", got, store.HeldMachine)
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -236,13 +237,13 @@ func (u *usageSampler) counters(ctx context.Context, ws store.Workspace, rt runt
 			continue
 		}
 		alive++
-		// sessionActivity (session_activity.go) is the ONE definition of "running". The
+		// agentsession.ActivityOf (internal/agentsession/activity.go) is the ONE definition of "running". The
 		// point of this metric is that the set the reaper reads as "do not stop this
 		// workspace" and the dark cells of the heatmap mean the same thing; copying the
 		// predicate here leaves one of the two stale the next time a state is added. A
 		// keepAwake pin counting as machineBusy is intended — a pin left dark all weekend
 		// is exactly the waste this screen exists to show.
-		if sessionActivity(s, bgMax) == activityMachineBusy {
+		if agentsession.ActivityOf(s, bgMax) == agentsession.ActivityMachineBusy {
 			busy++
 		}
 	}

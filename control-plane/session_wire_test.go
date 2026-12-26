@@ -1,6 +1,6 @@
-// session_wire_test.go — drop regression for the sessionWire relay.
+// session_wire_test.go — drop regression for the agentsession.Session relay.
 //
-// sessionWire decodes the Agent's /sessions response and re-emits it, so a field that the
+// agentsession.Session decodes the Agent's /sessions response and re-emits it, so a field that the
 // Agent wire (workspace/agent/internal/session.Session) has and this struct does not is
 // dropped silently — an accident that has already cost title, driver and the
 // color/context/exit fields. Round-trips a whole Agent-shaped JSON body and pins that the

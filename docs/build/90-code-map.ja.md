@@ -74,7 +74,7 @@ source_of_truth: "コード"
 | 共有と引き継ぎ | `session_share*.go`・`session_handoff.go` |
 | ワークアイテム | `workitems*.go` |
 | コンテナ内のガイド | `workspace_docs.go`（ステージ）と `docs_bridge.go`（取得経路）|
-| アイドル停止 | `reaper.go`（`connRegistry` を含む）・`session_activity.go`・`idle_forecast.go` |
+| アイドル停止 | `reaper.go`（`connRegistry` を含む）・`internal/agentsession/activity.go`・`idle_forecast.go` |
 
 ## 90.4 `workspace/agent/`
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -120,7 +121,7 @@ func TestMemoAnswerPinPolledKinds(t *testing.T) {
 		{"agy", seen, seen}, {"copilot", seen, seen}, {"cursor", seen, seen}, {"kiro", seen, seen},
 		{"copilot", "", ""}, {"claude", "", end}, {"claude", seen, end},
 	} {
-		if got := memoRootTurnEnd(&sessionWire{Kind: tc.kind, LastTurnEndAt: end, TurnEndReadAt: tc.seen}); got != tc.want {
+		if got := memoRootTurnEnd(&agentsession.Session{Kind: tc.kind, LastTurnEndAt: end, TurnEndReadAt: tc.seen}); got != tc.want {
 			t.Errorf("%s, read at %q: %q, want %q", tc.kind, tc.seen, got, tc.want)
 		}
 	}

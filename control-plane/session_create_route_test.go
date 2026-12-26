@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -171,29 +172,29 @@ func TestFireReuseRefusesATargetOnAnotherRoute(t *testing.T) {
 	sel := &agentroutes.Selection{Route: "anthropic-api", Connection: "ANTHROPIC_API_KEY@0123456789abcdef"}
 	bed := &agentroutes.Selection{Route: "bedrock", Connection: "p1@us-east-1#00112233aabbccdd"}
 	for name, tc := range map[string]struct {
-		target  sessionWire
+		target  agentsession.Session
 		route   string
 		conn    string
 		wantErr bool
 	}{
-		"target has no selection":    {sessionWire{Name: "t", Alive: true, State: "idle"}, "anthropic-api", "", true},
-		"target on another route":    {sessionWire{Name: "t", Alive: true, State: "idle", Route: &agentroutes.Selection{Route: "anthropic-subscription"}}, "anthropic-api", "", true},
-		"another connection":         {sessionWire{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "OTHER_KEY", true},
-		"same route, any connection": {sessionWire{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "", false},
-		"same route and slot":        {sessionWire{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "ANTHROPIC_API_KEY", false},
-		"bound, same instance":       {sessionWire{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "ANTHROPIC_API_KEY@0123456789abcdef", false},
-		"bound, another instance":    {sessionWire{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "ANTHROPIC_API_KEY@fedcba9876543210", true},
-		"bound, target bare":         {sessionWire{Name: "t", Alive: true, State: "idle", Route: &agentroutes.Selection{Route: "anthropic-api", Connection: "ANTHROPIC_API_KEY"}}, "anthropic-api", "ANTHROPIC_API_KEY@0123456789abcdef", true},
-		"no route on the schedule":   {sessionWire{Name: "t", Alive: true, State: "idle"}, "", "", false},
+		"target has no selection":    {agentsession.Session{Name: "t", Alive: true, State: "idle"}, "anthropic-api", "", true},
+		"target on another route":    {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: &agentroutes.Selection{Route: "anthropic-subscription"}}, "anthropic-api", "", true},
+		"another connection":         {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "OTHER_KEY", true},
+		"same route, any connection": {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "", false},
+		"same route and slot":        {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "ANTHROPIC_API_KEY", false},
+		"bound, same instance":       {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "ANTHROPIC_API_KEY@0123456789abcdef", false},
+		"bound, another instance":    {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: sel}, "anthropic-api", "ANTHROPIC_API_KEY@fedcba9876543210", true},
+		"bound, target bare":         {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: &agentroutes.Selection{Route: "anthropic-api", Connection: "ANTHROPIC_API_KEY"}}, "anthropic-api", "ANTHROPIC_API_KEY@0123456789abcdef", true},
+		"no route on the schedule":   {agentsession.Session{Name: "t", Alive: true, State: "idle"}, "", "", false},
 		// A bedrock session stores its connection bound to the profile's identity.
-		"bedrock, profile and region": {sessionWire{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@us-east-1", false},
-		"bedrock, profile's own":      {sessionWire{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@", false},
-		"bedrock, the same binding":   {sessionWire{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@us-east-1#00112233aabbccdd", false},
-		"bedrock, another binding":    {sessionWire{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@us-east-1#ffffffffffffffff", true},
-		"bedrock, another region":     {sessionWire{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@eu-west-1", true},
-		"bedrock, another profile":    {sessionWire{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p2@", true},
+		"bedrock, profile and region": {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@us-east-1", false},
+		"bedrock, profile's own":      {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@", false},
+		"bedrock, the same binding":   {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@us-east-1#00112233aabbccdd", false},
+		"bedrock, another binding":    {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@us-east-1#ffffffffffffffff", true},
+		"bedrock, another region":     {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p1@eu-west-1", true},
+		"bedrock, another profile":    {agentsession.Session{Name: "t", Alive: true, State: "idle", Route: bed}, "bedrock", "p2@", true},
 	} {
-		a := &fakeAgent{sessions: []sessionWire{tc.target}}
+		a := &fakeAgent{sessions: []agentsession.Session{tc.target}}
 		sch := store.Schedule{ID: "sch_rt", SessionMode: "reuse", ReuseTarget: "t", Prompt: "go", Route: tc.route, RouteConnection: tc.conn}
 		f, res, _, ctx := newReuseFixture(t, a, sch)
 		status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())

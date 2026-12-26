@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushhub"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 )
@@ -235,7 +236,7 @@ type hubSnapshot struct {
 	state     string
 	workspace map[string]any
 	stats     map[string]any
-	sessions  []sessionWire
+	sessions  []agentsession.Session
 }
 
 // eventsHub is keyed by workspace id. Only rt and ws of the resolved value are read to build a
@@ -244,11 +245,11 @@ type eventsHub = pushhub.Hub[*resolved, *hubSnapshot]
 
 // cloneSessions returns a list the caller may write into (applyInboxOrigins does). An empty
 // list stays empty rather than null.
-func cloneSessions(l []sessionWire) []sessionWire {
+func cloneSessions(l []agentsession.Session) []agentsession.Session {
 	if l == nil {
 		return nil
 	}
-	return append(make([]sessionWire, 0, len(l)), l...)
+	return append(make([]agentsession.Session, 0, len(l)), l...)
 }
 
 // memberSessions applies this member's inbox origins to a copy of the shared list. The copy is

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -126,7 +127,7 @@ func TestSharedSessionsCancelledCallerDoesNotFailOthers(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	type result struct {
-		env agentSessionsEnvelope
+		env agentsession.Envelope
 		err error
 	}
 	resB := make(chan result, 1)

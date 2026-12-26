@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 )
 
@@ -45,14 +46,14 @@ type sharedSessionsKey struct {
 }
 
 type sharedSessionsEntry struct {
-	env     agentSessionsEnvelope
+	env     agentsession.Envelope
 	readAt  time.Time // when the read started — what the DB mirror orders by
 	expires time.Time
 }
 
 type sharedSessionsCall struct {
 	done   chan struct{}
-	env    agentSessionsEnvelope
+	env    agentsession.Envelope
 	readAt time.Time
 	err    error
 }
@@ -66,7 +67,7 @@ type sessionsShare struct {
 	// ttl overrides sharedSessionsTTL when non-zero (tests that tick faster than production).
 	ttl time.Duration
 	// fetch and now are test seams; nil means agentSessionsEnvQuery and time.Now.
-	fetch func(ctx context.Context, rt runtime.Runtime, query string) (agentSessionsEnvelope, error)
+	fetch func(ctx context.Context, rt runtime.Runtime, query string) (agentsession.Envelope, error)
 	now   func() time.Time
 }
 
@@ -105,7 +106,7 @@ func (s *sessionsShare) invalidate() {
 // A failed read is returned to the callers waiting on it and never stored. The read runs on a
 // context of its own, so one caller going away neither cancels nor fails the others; a caller
 // whose own ctx ends stops waiting and gets ctx.Err().
-func (m *manager) agentSessionsShared(ctx context.Context, rt runtime.Runtime) (agentSessionsEnvelope, time.Time, error) {
+func (m *manager) agentSessionsShared(ctx context.Context, rt runtime.Runtime) (agentsession.Envelope, time.Time, error) {
 	s := &m.sessionsShare
 	key := sharedSessionsKey{endpoint: rt.Endpoint(), token: rt.Token()}
 	s.mu.Lock()
@@ -127,10 +128,10 @@ func (m *manager) agentSessionsShared(ctx context.Context, rt runtime.Runtime) (
 	select {
 	case <-c.done:
 	case <-ctx.Done():
-		return agentSessionsEnvelope{}, time.Time{}, ctx.Err()
+		return agentsession.Envelope{}, time.Time{}, ctx.Err()
 	}
 	if c.err != nil {
-		return agentSessionsEnvelope{}, time.Time{}, c.err
+		return agentsession.Envelope{}, time.Time{}, c.err
 	}
 	return cloneEnvelope(c.env), c.readAt, nil
 }
@@ -170,11 +171,11 @@ func (m *manager) runSharedSessions(rt runtime.Runtime, key sharedSessionsKey, c
 // cloneEnvelope copies the session slice so a caller may write into its elements' top-level
 // fields (applyInboxOrigins does). Fields that hold pointers or raw JSON are shared and must be
 // replaced, never edited in place.
-func cloneEnvelope(e agentSessionsEnvelope) agentSessionsEnvelope {
+func cloneEnvelope(e agentsession.Envelope) agentsession.Envelope {
 	// nil stays nil and an empty list stays empty: {"sessions":[]} must not become null, which the
 	// Console ignores as "no list".
 	if e.Sessions != nil {
-		e.Sessions = append(make([]sessionWire, 0, len(e.Sessions)), e.Sessions...)
+		e.Sessions = append(make([]agentsession.Session, 0, len(e.Sessions)), e.Sessions...)
 	}
 	return e
 }

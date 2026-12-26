@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -583,7 +584,7 @@ func (a workspaceAPI) recordInboxOrigin(ctx context.Context, res *resolved, o *i
 // applyInboxOrigins sets each session's provenance badge from the CP's own record, and only
 // from it: what the workspace reports is dropped, since an agent can call the Agent without
 // the CP and give any session any value.
-func (a workspaceAPI) applyInboxOrigins(ctx context.Context, mv store.MembershipView, list []sessionWire) []sessionWire {
+func (a workspaceAPI) applyInboxOrigins(ctx context.Context, mv store.MembershipView, list []agentsession.Session) []agentsession.Session {
 	rec, err := a.mgr.store.ListInboxSessionOrigins(ctx, mv.MembershipID)
 	for i := range list {
 		list[i].InboxOrigin = nil

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -142,7 +143,7 @@ func TestReusePolicyDefaults(t *testing.T) {
 	if !sessionBusy("working") || !sessionBusy("question") || sessionBusy("idle") {
 		t.Error("sessionBusy mismatch")
 	}
-	sessions := []sessionWire{{Name: "a"}, {Name: "b"}}
+	sessions := []agentsession.Session{{Name: "a"}, {Name: "b"}}
 	if findSessionByName(sessions, "b") == nil || findSessionByName(sessions, "x") != nil || findSessionByName(sessions, "") != nil {
 		t.Error("findSessionByName mismatch")
 	}
@@ -191,7 +192,7 @@ func TestReuseSendBodyRequestsConfirm(t *testing.T) {
 // configurable session list, so fireReuse can be driven end-to-end without a real Agent.
 type fakeAgent struct {
 	mu        sync.Mutex
-	sessions  []sessionWire
+	sessions  []agentsession.Session
 	newName   string // name returned by POST /sessions
 	inputs    []string
 	archived  []string
@@ -326,7 +327,7 @@ func newReuseFixture(t *testing.T, a *fakeAgent, sch store.Schedule) (*wakeFirer
 
 func TestFireReusePinnedSendsToExisting(t *testing.T) {
 	t.Parallel()
-	a := &fakeAgent{sessions: []sessionWire{{Name: "my-sess", Alive: true, State: "idle"}}}
+	a := &fakeAgent{sessions: []agentsession.Session{{Name: "my-sess", Alive: true, State: "idle"}}}
 	sch := store.Schedule{ID: "sch_p", SessionMode: "reuse", ReuseTarget: "my-sess", OwnerConv: "conv1", Prompt: "go"}
 	f, res, st, ctx := newReuseFixture(t, a, sch)
 
@@ -466,7 +467,7 @@ func TestFireReusePinnedArchivedRecreateStillRecreates(t *testing.T) {
 // only, so retargeting a pinned schedule to the session its target was handed over to cannot fail it.
 func TestReuseRouteMismatchIgnoresAgentKind(t *testing.T) {
 	t.Parallel()
-	cur := &sessionWire{Name: "successor", Kind: "codex", Route: &agentroutes.Selection{Route: "anthropic-subscription"}}
+	cur := &agentsession.Session{Name: "successor", Kind: "codex", Route: &agentroutes.Selection{Route: "anthropic-subscription"}}
 	if err := reuseRouteMismatch(store.Schedule{AgentKind: "claude"}, cur); err != nil {
 		t.Fatalf("no route named, different kind: %v", err)
 	}
@@ -497,7 +498,7 @@ func TestFireReuseManagedFirstFireCreates(t *testing.T) {
 func TestFireReuseManagedRotates(t *testing.T) {
 	t.Parallel()
 	a := &fakeAgent{
-		sessions: []sessionWire{{Name: "old-sess", Alive: true, State: "idle"}},
+		sessions: []agentsession.Session{{Name: "old-sess", Alive: true, State: "idle"}},
 		newName:  "new-sess",
 	}
 	// every_runs=1 with run_count already at 1 => the next fire rotates.
@@ -526,7 +527,7 @@ func TestFireReuseManagedRotates(t *testing.T) {
 
 func TestFireReuseOverlapSkip(t *testing.T) {
 	t.Parallel()
-	a := &fakeAgent{sessions: []sessionWire{{Name: "busy", Alive: true, State: "working"}}}
+	a := &fakeAgent{sessions: []agentsession.Session{{Name: "busy", Alive: true, State: "working"}}}
 	sch := store.Schedule{ID: "sch_o", SessionMode: "reuse", ReuseTarget: "busy", OverlapPolicy: "skip", Prompt: "go"}
 	f, res, st, ctx := newReuseFixture(t, a, sch)
 
@@ -546,7 +547,7 @@ func TestFireReuseOverlapSkip(t *testing.T) {
 
 func TestFireReuseOverlapQueueSends(t *testing.T) {
 	t.Parallel()
-	a := &fakeAgent{sessions: []sessionWire{{Name: "busy", Alive: true, State: "working"}}}
+	a := &fakeAgent{sessions: []agentsession.Session{{Name: "busy", Alive: true, State: "working"}}}
 	sch := store.Schedule{ID: "sch_q", SessionMode: "reuse", ReuseTarget: "busy", OverlapPolicy: "queue", Prompt: "go"}
 	f, res, _, ctx := newReuseFixture(t, a, sch)
 
@@ -564,7 +565,7 @@ func TestFireReuseOverlapQueueSends(t *testing.T) {
 // /start the session, wait for /status ready, and deliver exactly one /input.
 func TestFireReuseResumesStoppedTargetThenSends(t *testing.T) {
 	t.Parallel()
-	a := &fakeAgent{sessions: []sessionWire{{Name: "pinned", Alive: false, State: "stopped"}}}
+	a := &fakeAgent{sessions: []agentsession.Session{{Name: "pinned", Alive: false, State: "stopped"}}}
 	sch := store.Schedule{ID: "sch_stop", SessionMode: "reuse", ReuseTarget: "pinned", OwnerConv: "conv1", Prompt: "go"}
 	f, res, st, ctx := newReuseFixture(t, a, sch)
 	f.readyInterval = time.Millisecond // no need to slow the poll
@@ -593,7 +594,7 @@ func TestFireReuseResumesStoppedTargetThenSends(t *testing.T) {
 func TestFireReuseUnreadyTargetErrorsNotSilentFire(t *testing.T) {
 	t.Parallel()
 	a := &fakeAgent{
-		sessions: []sessionWire{{Name: "zombie", Alive: true, State: "idle"}},
+		sessions: []agentsession.Session{{Name: "zombie", Alive: true, State: "idle"}},
 		unready:  map[string]bool{"zombie": true},
 	}
 	sch := store.Schedule{ID: "sch_zomb", SessionMode: "reuse", ReuseTarget: "zombie", OwnerConv: "conv1", Prompt: "go"}
@@ -619,7 +620,7 @@ func TestFireReuseUnreadyTargetErrorsNotSilentFire(t *testing.T) {
 // arming before the send would cancel the very stop the schedule asked for.
 func TestFireReuseArmsStopAfterTheSend(t *testing.T) {
 	t.Parallel()
-	a := &fakeAgent{sessions: []sessionWire{{Name: "nightly", Alive: true, State: "idle"}}}
+	a := &fakeAgent{sessions: []agentsession.Session{{Name: "nightly", Alive: true, State: "idle"}}}
 	sch := store.Schedule{
 		ID: "sch_stop", SessionMode: "reuse", ReuseTarget: "nightly",
 		Prompt: "run the nightly checks", StopAfterRun: true,
@@ -641,7 +642,7 @@ func TestFireReuseArmsStopAfterTheSend(t *testing.T) {
 // behaviour every schedule written before it was created against.
 func TestFireReuseWithoutStopAfterRunDoesNotArm(t *testing.T) {
 	t.Parallel()
-	a := &fakeAgent{sessions: []sessionWire{{Name: "nightly", Alive: true, State: "idle"}}}
+	a := &fakeAgent{sessions: []agentsession.Session{{Name: "nightly", Alive: true, State: "idle"}}}
 	sch := store.Schedule{ID: "sch_plain", SessionMode: "reuse", ReuseTarget: "nightly", Prompt: "go"}
 	f, res, _, ctx := newReuseFixture(t, a, sch)
 
@@ -686,7 +687,7 @@ func TestFireReuseCreateCarriesStopAfterRun(t *testing.T) {
 // Agent reads the start as the member's own (#4249).
 func TestFireReuseStartIsMarkedAutomatic(t *testing.T) {
 	t.Parallel()
-	a := &fakeAgent{sessions: []sessionWire{{Name: "pinned", Alive: false, State: "stopped"}}}
+	a := &fakeAgent{sessions: []agentsession.Session{{Name: "pinned", Alive: false, State: "stopped"}}}
 	sch := store.Schedule{ID: "sch_auto", SessionMode: "reuse", ReuseTarget: "pinned", OwnerConv: "conv1", Prompt: "go"}
 	f, res, _, ctx := newReuseFixture(t, a, sch)
 	f.readyInterval = time.Millisecond
@@ -714,7 +715,7 @@ func (r reuseFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 // run's recorded outcome: nothing is sent, the run counter does not advance, and the member is told.
 func TestScheduleRunRecordsTheRetiredRefusal(t *testing.T) {
 	a := &fakeAgent{
-		sessions: []sessionWire{{Name: "pinned", Alive: false, State: "stopped"}},
+		sessions: []agentsession.Session{{Name: "pinned", Alive: false, State: "stopped"}},
 		// What the Agent answers (httpx.WriteErr) for an automatic start of a retired session.
 		startRefuse: map[string]string{"pinned": `{"error":{"code":"session_retired","message":"session_retired: this session was retired; resume it from the Console first"}}`},
 	}

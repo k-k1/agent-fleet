@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -47,9 +48,9 @@ const rawSnapshot = `{"v":1,"kinds":{
 // image jobs decode the same, and the busy decision taken from them is the same.
 func TestLimitSnapshotNeverAffectsTheEnvelope(t *testing.T) {
 	t.Parallel()
-	decode := func(body string) agentSessionsEnvelope {
+	decode := func(body string) agentsession.Envelope {
 		t.Helper()
-		var env agentSessionsEnvelope
+		var env agentsession.Envelope
 		if err := json.NewDecoder(strings.NewReader(body)).Decode(&env); err != nil {
 			t.Fatalf("decode %q: %v", body, err)
 		}
@@ -75,7 +76,7 @@ func TestLimitSnapshotNeverAffectsTheEnvelope(t *testing.T) {
 			if !reflect.DeepEqual(env.Sessions, plain.Sessions) || env.RepoJobs != 1 || env.ImageJobs != 2 {
 				t.Fatalf("envelope changed: %+v", env)
 			}
-			if env.holdsWorkspace(0) != plain.holdsWorkspace(0) || env.jobsRunning() != plain.jobsRunning() {
+			if env.HoldsWorkspace(0) != plain.HoldsWorkspace(0) || env.JobsRunning() != plain.JobsRunning() {
 				t.Fatal("the snapshot changed a busy decision")
 			}
 			got := parseLimitSnapshot(env.Limits, limitNow)
@@ -112,9 +113,9 @@ func TestLimitSnapshotMalformedKindIsUnknownAlone(t *testing.T) {
 func TestOldEnvelopeIgnoresTheSnapshot(t *testing.T) {
 	t.Parallel()
 	var old struct {
-		Sessions  []sessionWire `json:"sessions"`
-		RepoJobs  int           `json:"repoJobs"`
-		ImageJobs int           `json:"imageJobs"`
+		Sessions  []agentsession.Session `json:"sessions"`
+		RepoJobs  int                    `json:"repoJobs"`
+		ImageJobs int                    `json:"imageJobs"`
 	}
 	if err := json.Unmarshal([]byte(agentEnvelopeBase+`,"limits":`+validSnapshot()+`}`), &old); err != nil {
 		t.Fatal(err)
@@ -126,7 +127,7 @@ func TestOldEnvelopeIgnoresTheSnapshot(t *testing.T) {
 
 func TestLimitSessionsOf(t *testing.T) {
 	t.Parallel()
-	var env agentSessionsEnvelope
+	var env agentsession.Envelope
 	_ = json.Unmarshal([]byte(agentEnvelopeBase+`}`), &env)
 	got := limitSessionsOf(env.Sessions)
 	want := []limitSessionWire{
@@ -181,7 +182,7 @@ func openLimitStore(t *testing.T) *store.SQL {
 func (f *limitFixture) observe(t *testing.T, who string, raw string) {
 	t.Helper()
 	m := &manager{store: f.st}
-	var env agentSessionsEnvelope
+	var env agentsession.Envelope
 	if err := json.Unmarshal([]byte(agentEnvelopeBase+`,"limits":`+raw+`}`), &env); err != nil {
 		t.Fatal(err)
 	}

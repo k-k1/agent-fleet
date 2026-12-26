@@ -195,7 +195,6 @@ scheduler_assistant.go
 scheduler_gate.go
 scheduler_reuse.go
 scheduler_wake.go
-session_activity.go
 session_catalog_read.go
 session_catalog_sync.go
 session_handoff.go

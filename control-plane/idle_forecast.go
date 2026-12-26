@@ -3,6 +3,8 @@ package main
 import (
 	"sort"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 )
 
 // idleForecast answers "when does this workspace stop, and if it doesn't, who is holding
@@ -48,37 +50,37 @@ type idleHolder struct {
 	// LapseAt is when a "background" hold stops counting (the period's start plus
 	// background_hold_max, on this process's clock); absent when the bound is off. For "working":
 	// when this hold stops counting if nothing moves: the last sign of
-	// progress plus busyProgressLapse, on this process's clock. Set only when the Agent reported
+	// progress plus agentsession.BusyProgressLapse, on this process's clock. Set only when the Agent reported
 	// a progress age (absent = the hold never lapses for this row).
 	LapseAt string `json:"lapseAt,omitempty"`
 }
 
 // holdersOf builds the reasons not to stop from one sweep's session list and presence. A
 // pure function, fed the same inputs as the reaper's own decision and ordered the same way.
-func holdersOf(sessions []sessionWire, watched bool, now time.Time, repoJobs, imageJobs int, bgMax time.Duration) []idleHolder {
+func holdersOf(sessions []agentsession.Session, watched bool, now time.Time, repoJobs, imageJobs int, bgMax time.Duration) []idleHolder {
 	var out []idleHolder
 	for _, s := range sessions {
 		if !s.Alive {
 			continue
 		}
 		switch {
-		case keepAwake(s.KeepAwakeUntil, now):
+		case agentsession.KeepAwake(s.KeepAwakeUntil, now):
 			// A pin is checked before working: something the user declared explicitly
 			// explains more than a turn that happens to be running right now, and it
 			// points at the action that ends it (remove the pin).
 			out = append(out, idleHolder{Kind: "pin", Session: s.Name, Until: s.KeepAwakeUntil})
-		case s.BackgroundBusy && !backgroundLapsed(s, bgMax):
-			// Same predicate as sessionActivityAt: a lapsed background row is not a holder.
+		case s.BackgroundBusy && !agentsession.BackgroundLapsed(s, bgMax):
+			// Same predicate as agentsession.ActivityAt: a lapsed background row is not a holder.
 			out = append(out, backgroundHolder(s, now, bgMax))
 		case s.BackgroundBusy:
 			// Lapsed: no holder, and not the working arm below either — the reaper does not
 			// read state for a BackgroundBusy row.
-		case busyState(s.State) && !progressLapsed(s):
+		case agentsession.BusyState(s.State) && !agentsession.ProgressLapsed(s):
 			// Never enumerate state names here — go through the same predicate the
-			// reaper's busy check (sessionActivity) uses. Listing them by hand made
+			// reaper's busy check (agentsession.ActivityOf) uses. Listing them by hand made
 			// compacting machineBusy for the reaper while the screen showed empty
 			// holders and a StopAt (docs/log/75 decision 11). A busy row whose progress
-			// lapsed (progressLapsed) is not a holder, exactly as in sessionActivity.
+			// lapsed (agentsession.ProgressLapsed) is not a holder, exactly as in agentsession.ActivityOf.
 			out = append(out, workingHolder(s, now))
 		}
 	}
@@ -105,18 +107,18 @@ func holdersOf(sessions []sessionWire, watched bool, now time.Time, repoJobs, im
 
 // workingHolder is the "working" holder for a row the reaper counts as busy. lapseAt is derived
 // from the Agent-computed age and this process's clock, never from the Agent's absolute time,
-// for the same skew reason progressLapsed reads the age only.
-func workingHolder(s sessionWire, now time.Time) idleHolder {
+// for the same skew reason agentsession.ProgressLapsed reads the age only.
+func workingHolder(s agentsession.Session, now time.Time) idleHolder {
 	h := idleHolder{Kind: "working", Session: s.Name, Since: s.StateSince}
 	if s.ProgressAt != "" {
-		h.LapseAt = now.Add(busyProgressLapse - time.Duration(s.ProgressAgeSec)*time.Second).Format(time.RFC3339)
+		h.LapseAt = now.Add(agentsession.BusyProgressLapse - time.Duration(s.ProgressAgeSec)*time.Second).Format(time.RFC3339)
 	}
 	return h
 }
 
 // backgroundHolder is the "background" holder for a row the reaper counts as busy. lapseAt comes
 // from the Agent-computed age and this process's clock, like workingHolder's.
-func backgroundHolder(s sessionWire, now time.Time, bgMax time.Duration) idleHolder {
+func backgroundHolder(s agentsession.Session, now time.Time, bgMax time.Duration) idleHolder {
 	h := idleHolder{Kind: "background", Session: s.Name, Since: s.BackgroundSince}
 	if bgMax > 0 && s.BackgroundSince != "" {
 		h.LapseAt = now.Add(bgMax - time.Duration(s.BackgroundAgeSec)*time.Second).Format(time.RFC3339)

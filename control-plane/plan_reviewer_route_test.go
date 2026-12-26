@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 )
 
 func TestPlanReviewerRouteIsJSONSameOriginOnly(t *testing.T) {
@@ -43,8 +45,8 @@ func TestPlanReviewerRouteIsJSONSameOriginOnly(t *testing.T) {
 // The relay must tell an Agent that predates planReviewers (field absent) from one that holds
 // no link ([]): the Console trusts its local cache only in the first case.
 func TestSessionWireKeepsPlanReviewersAbsentVersusEmpty(t *testing.T) {
-	var old, empty, full sessionWire
-	for in, out := range map[string]*sessionWire{
+	var old, empty, full agentsession.Session
+	for in, out := range map[string]*agentsession.Session{
 		`{"name":"a"}`:                    &old,
 		`{"name":"a","planReviewers":[]}`: &empty,
 		`{"name":"a","planReviewers":[{"path":"/p","reviewer":"b"}]}`: &full,
@@ -53,7 +55,7 @@ func TestSessionWireKeepsPlanReviewersAbsentVersusEmpty(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	enc := func(s sessionWire) string { b, _ := json.Marshal(s); return string(b) }
+	enc := func(s agentsession.Session) string { b, _ := json.Marshal(s); return string(b) }
 	if strings.Contains(enc(old), "planReviewers") {
 		t.Errorf("absent became present: %s", enc(old))
 	}
@@ -65,12 +67,12 @@ func TestSessionWireKeepsPlanReviewersAbsentVersusEmpty(t *testing.T) {
 	}
 }
 
-// The automatic re-review state (#2810) rides the same relay: a field sessionWire does not
+// The automatic re-review state (#2810) rides the same relay: a field agentsession.Session does not
 // carry vanishes between the Agent and the Console, and the Console would show a loop that
 // has no count and no reason for stopping.
 func TestSessionWireRelaysThePlanAutoState(t *testing.T) {
 	in := `{"name":"a","planReviewers":[{"path":"/p","reviewer":"b","auto":{"enabled":false,"max":3,"round":2,"verdict":"changes-requested","verdictAt":"2026-11-01T10:00:00Z","plan":"abc","stop":"max_rounds","gen":4,"inflight":true,"prompt":"R {path}"}}]}`
-	var w sessionWire
+	var w agentsession.Session
 	if err := json.Unmarshal([]byte(in), &w); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +82,7 @@ func TestSessionWireRelaysThePlanAutoState(t *testing.T) {
 			t.Errorf("relay dropped %s: %s", want, b)
 		}
 	}
-	var bare sessionWire
+	var bare agentsession.Session
 	_ = json.Unmarshal([]byte(`{"name":"a","planReviewers":[{"path":"/p","reviewer":"b"}]}`), &bare)
 	if b, _ := json.Marshal(bare); strings.Contains(string(b), `"auto"`) {
 		t.Errorf("a link that never had the setting gained one: %s", b)

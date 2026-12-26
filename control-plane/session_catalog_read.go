@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 )
 
@@ -50,7 +51,7 @@ func catalogSyncAPIError(err error) *apiError {
 
 // agentCatalog is one answer of GET /sessions/catalog.
 type agentCatalog struct {
-	sessions []sessionWire
+	sessions []agentsession.Session
 	// cursor is where the Agent's catalog stood when it answered; empty from an Agent that
 	// does not speak the delta protocol. Hand it back as `since` on the next read.
 	cursor string
@@ -64,10 +65,10 @@ type agentCatalog struct {
 // agentCatalogWire is the Agent's GET /sessions/catalog body as the sync reads it
 // (workspace/agent session.CatalogResponse). Both modules pin their half in wire.golden.
 type agentCatalogWire struct {
-	Sessions []sessionWire `json:"sessions"`
-	Cursor   string        `json:"cursor"`
-	Delta    bool          `json:"delta"`
-	Deleted  []string      `json:"deleted"`
+	Sessions []agentsession.Session `json:"sessions"`
+	Cursor   string                 `json:"cursor"`
+	Delta    bool                   `json:"delta"`
+	Deleted  []string               `json:"deleted"`
 }
 
 // readAgentCatalog fetches GET /sessions/catalog with its own size limit, reading one byte

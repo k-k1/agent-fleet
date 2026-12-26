@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -56,7 +57,7 @@ var agyUnitID = regexp.MustCompile(`^(gemini|claude_gpt|argon):(5h|7d)$`)
 
 // limitSessionStates are the session limit states the board shows, the second of decision
 // 6's two axes. A blocked session says nothing about other models or kinds.
-var limitSessionStates = map[string]bool{stateLimited: true, stateSpendLimit: true, stateBlocked: true, stateAuth: true}
+var limitSessionStates = map[string]bool{agentsession.StateLimited: true, agentsession.StateSpendLimit: true, agentsession.StateBlocked: true, agentsession.StateAuth: true}
 
 // limitSnapshotWire is the "limits" member of the Agent's GET /sessions envelope.
 type limitSnapshotWire struct {
@@ -220,7 +221,7 @@ type limitSessionWire struct {
 
 // limitSessionsOf reduces the reaper's session list to the limit states, without session
 // names: the board says what a member's sessions ran into, not which sessions they run.
-func limitSessionsOf(sessions []sessionWire) []limitSessionWire {
+func limitSessionsOf(sessions []agentsession.Session) []limitSessionWire {
 	seen := map[limitSessionWire]bool{}
 	out := []limitSessionWire{}
 	for _, s := range sessions {
@@ -230,7 +231,7 @@ func limitSessionsOf(sessions []sessionWire) []limitSessionWire {
 		e := limitSessionWire{Kind: s.Kind, State: s.State}
 		// Only a limited session can carry a resume time. spend_limit never does: waiting
 		// does not clear it, and a time next to it would say it does.
-		if s.State == stateLimited {
+		if s.State == agentsession.StateLimited {
 			if at, _, ok := limitTS(s.RateLimitResumeAt); ok {
 				e.ResumeAt = at
 			}
@@ -255,7 +256,7 @@ func limitSessionsOf(sessions []sessionWire) []limitSessionWire {
 // recordLimitsFromEnvelope stores what one reaper read says about the member's limits. It runs
 // after every idle and busy decision of the sweep has been taken from the same envelope, and
 // nothing it does (a failed parse, a failed write) reaches back into them.
-func (m *manager) recordLimitsFromEnvelope(ctx context.Context, ws store.Workspace, env agentSessionsEnvelope, now time.Time) {
+func (m *manager) recordLimitsFromEnvelope(ctx context.Context, ws store.Workspace, env agentsession.Envelope, now time.Time) {
 	if on, err := m.store.LimitBoardEnabled(ctx, ws.TenantID); err != nil || !on {
 		return
 	}
@@ -371,7 +372,7 @@ func projectLimits(level string, obs []store.LimitObservation, ss *store.LimitSe
 				continue
 			}
 			sv := limitSessionView{State: s.State}
-			if s.State == stateLimited {
+			if s.State == agentsession.StateLimited {
 				sv.ResumeAt = s.ResumeAt
 			}
 			k := kindOf(s.Kind)

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -104,7 +105,7 @@ func TestMemoMoveKeepsMovedChildThroughStoppedWorkspace(t *testing.T) {
 
 		ctx := context.Background()
 		ws, _, _ := e.st.GetWorkspaceByMembership(ctx, e.members["a"])
-		rows := sessionRows([]sessionWire{{Name: d.Session, Origin: "queue"}, {
+		rows := sessionRows([]agentsession.Session{{Name: d.Session, Origin: "queue"}, {
 			Name: "new-review", Origin: "session", OriginSession: d.Session, QueueReplaces: []string{"review", "first-review"}, Carried: "question",
 		}})
 		if err := e.st.ReplaceSessions(ctx, ws.ID, rows); err != nil {
@@ -156,7 +157,7 @@ func TestMemoMoveStoppedMirrorCannotCountClearReadForNewOwner(t *testing.T) {
 		}
 		ctx := context.Background()
 		ws, _, _ := e.st.GetWorkspaceByMembership(ctx, e.members["a"])
-		rows := sessionRows([]sessionWire{{Name: d.Session, QueueSuccessor: "latest"}, {
+		rows := sessionRows([]agentsession.Session{{Name: d.Session, QueueSuccessor: "latest"}, {
 			Name: "latest", Origin: "queue", QueueReplaces: []string{d.Session},
 		}})
 		if err := e.st.ReplaceSessions(ctx, ws.ID, rows); err != nil {
@@ -292,9 +293,9 @@ func TestMemoMoveUnbookedLimitHoldsSlotAndDispatch(t *testing.T) {
 		row  map[string]any
 		hold string
 	}{
-		{"stopped window limit", map[string]any{"alive": false, "stoppedLimit": stateLimited}, store.HeldLimit},
-		{"stopped spend limit", map[string]any{"alive": false, "stoppedLimit": stateSpendLimit}, store.HeldPerson},
-		{"live spend limit", map[string]any{"alive": true, "state": stateSpendLimit}, store.HeldPerson},
+		{"stopped window limit", map[string]any{"alive": false, "stoppedLimit": agentsession.StateLimited}, store.HeldLimit},
+		{"stopped spend limit", map[string]any{"alive": false, "stoppedLimit": agentsession.StateSpendLimit}, store.HeldPerson},
+		{"live spend limit", map[string]any{"alive": true, "state": agentsession.StateSpendLimit}, store.HeldPerson},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -448,7 +449,7 @@ func TestMemoMoveMirrorLimitVetoesAStaleClearReport(t *testing.T) {
 		}
 		ctx := context.Background()
 		ws, _, _ := e.st.GetWorkspaceByMembership(ctx, e.members["a"])
-		rows := sessionRows([]sessionWire{{Name: "replacement", Origin: "queue", QueueReplaces: []string{d.Session}, StoppedLimit: stateLimited}})
+		rows := sessionRows([]agentsession.Session{{Name: "replacement", Origin: "queue", QueueReplaces: []string{d.Session}, StoppedLimit: agentsession.StateLimited}})
 		if err := e.st.ReplaceSessions(ctx, ws.ID, rows); err != nil {
 			t.Fatal(err)
 		}
