@@ -450,7 +450,10 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
     }
     const stuck = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
     atBottom.current = stuck;
-    if (stuck) selfTop.current = el.scrollTop;
+    if (stuck) {
+      selfTop.current = el.scrollTop;
+      if (restoring.current) endRestore(); // following again: the old anchor is not the position
+    }
     setShowJump((s) => (s === !stuck ? s : !stuck));
   };
 
