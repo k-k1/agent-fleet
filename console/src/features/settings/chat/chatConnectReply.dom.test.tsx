@@ -47,9 +47,13 @@ const click = async (b: HTMLButtonElement) => {
   });
 };
 
+// The shared reload as another card on the tab would start it.
+let sharedReload: () => void;
+
 /** The card fed from the shared snapshot, as ChatTab does. */
 function Tab({ kind, Card }: { kind: "slack" | "discord"; Card: typeof SlackCard }) {
   const { conns, reload: read } = useConnections();
+  sharedReload = read;
   return (
     <Card
       st={conns?.[kind]}
@@ -141,14 +145,18 @@ describe.each(cases)("$name connect", ({ kind, Card, put, sent }) => {
     expect(host!.querySelector('input[type="password"]')).toBeNull();
   });
 
-  it("ends the form on its own read, before the shared one has landed", async () => {
+  // Another card's reload supersedes a shared read that is still out, so the card must not
+  // depend on one: its own answer ends the form although nothing has reached the shared snapshot.
+  it("ends the form on its own read when a shared reload started while it was out", async () => {
     put.mockResolvedValue(null);
-    getConnections
-      .mockResolvedValueOnce({ [kind]: { connected: true, mode: "channel" } })
-      .mockReturnValue(new Promise(() => {}));
+    let answer!: (v: unknown) => void;
+    getConnections.mockReturnValueOnce(new Promise((resolve) => (answer = resolve))).mockReturnValue(new Promise(() => {}));
     await verify(Card, kind);
     await click(button(t("conn.connect"))!);
+    await act(async () => sharedReload());
+    await act(async () => answer({ [kind]: { connected: true, mode: "channel" } }));
     expect(button(t("conn.connect"))).toBeUndefined();
+    expect(put).toHaveBeenCalledTimes(1);
   });
 
   // A connection saved late shows on a later read; a disconnect then must ask for the token.
