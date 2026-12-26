@@ -141,6 +141,10 @@ type ScheduleRun struct {
 	Origin string
 }
 
+// ScheduleStatusGateLost is the run row of a gated fire that was claimed and lost in a crash. The
+// schedule's own last_run and last_status do not show it.
+const ScheduleStatusGateLost = "error:gate:not_delivered"
+
 // What a fire came from. Only a timed fire opens a permission to post to Teams (ADR 0154).
 const (
 	ScheduleOriginTimer   = "timer"
@@ -243,6 +247,10 @@ type ScheduleStore interface {
 	// AppendScheduleRun inserts a run-history row and trims that schedule's history to
 	// the keepN most recent rows so a frequent schedule cannot grow it without bound.
 	AppendScheduleRun(ctx context.Context, run ScheduleRun, keepN int) error
+	// ListLostScheduleRuns returns, oldest first, the runs of a member that did not happen although
+	// last_status does not say so: the last run, corrected after it was recorded as fired, and gated
+	// fires lost since. Only ScheduleID, FiredAt and Status are filled besides the member.
+	ListLostScheduleRuns(ctx context.Context, membershipID string) ([]ScheduleRun, error)
 	// ListScheduleRuns returns a schedule's most-recent runs (newest first), scoped by
 	// membership so a member only sees their own schedule's history.
 	ListScheduleRuns(ctx context.Context, scheduleID, membershipID string, limit int) ([]ScheduleRun, error)
@@ -929,6 +937,27 @@ func (s *SQL) MarkScheduleRunSilent(ctx context.Context, scheduleID, membershipI
 		`SELECT COUNT(*) FROM schedule_run WHERE schedule_id=? AND membership_id=? AND session=? AND slot=?`,
 		scheduleID, membershipID, session, slot).Scan(&n)
 	return n > 0, false, err
+}
+
+func (s *SQL) ListLostScheduleRuns(ctx context.Context, membershipID string) ([]ScheduleRun, error) {
+	// A gate can record a lost fire and make the next one in the same second: that one is over.
+	rows, err := s.db.QueryContext(ctx, `SELECT r.schedule_id, r.fired_at, r.status FROM schedule_run r
+		JOIN schedule s ON s.id=r.schedule_id AND s.membership_id=r.membership_id
+		WHERE r.membership_id=? AND ((r.fired_at=s.last_run AND s.last_status LIKE 'fired%' AND r.status NOT LIKE 'fired%' AND r.status NOT LIKE 'error:gate:%')
+			OR (r.fired_at>s.last_run AND r.status=?)) ORDER BY r.fired_at`, membershipID, ScheduleStatusGateLost)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ScheduleRun
+	for rows.Next() {
+		r := ScheduleRun{MembershipID: membershipID}
+		if err := rows.Scan(&r.ScheduleID, &r.FiredAt, &r.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func (s *SQL) ListScheduleRuns(ctx context.Context, scheduleID, membershipID string, limit int) ([]ScheduleRun, error) {

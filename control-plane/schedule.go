@@ -529,8 +529,10 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		if a.holdTokenWrites && viaScheduleToken(r) {
 			sch.ApprovalPending = true
 		}
+		// Only here: a time after the last run says that somebody changed what runs, and the
+		// Assistant then stops telling that run's failure.
+		sch.UpdatedAt = store.NowTS()
 	}
-	sch.UpdatedAt = store.NowTS()
 	if err := a.store.UpdateSchedule(r.Context(), sch, before.Arm()); err != nil {
 		if errors.Is(err, store.ErrScheduleChanged) {
 			// The same refusal covers two cases the member answers differently. With the generation

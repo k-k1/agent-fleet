@@ -127,6 +127,7 @@ source_of_truth: "`control-plane/internal/store/migrations/*.sql` と `migration
 | `teams_reply_permission` / `teams_reply_claim` | メンバーが 1 つの見張りについて許可した、カードなしの返信（[decisions/0155](../decisions/0155-teams-mention-sessions.ja.md) 決定 4）。許可と、返信ごとに答えたメッセージの id を持ち、同じメッセージに 2 度答えないようにする。本文は持たない |
 | `mcp_server` | テナント配布の MCP サーバ：remote の定義だけで、**stdio 用の command・引数・環境の列を意図して持たない**（[decisions/0031](../decisions/0031-mcp-registry.ja.md)）。ヘッダは封印する。`user_secret=1` はヘッダ名だけを配り、値は各メンバーが入れる。`auth=oauth` は資格情報を配らない（各メンバーがサインインする）。任意のテナントのクライアントシークレット（`oauth_secret_enc`）も封印し、配らない（[decisions/0119](../decisions/0119-mcp-client-oauth.ja.md)） |
 | `work_item_query` / `work_item_cache` / `work_item_session` | ワークアイテムの受信箱（[decisions/0061](../decisions/0061-work-item-inbox.ja.md)）：保存したクエリ、**秘密でない**チケットのメタデータのキャッシュ（本文・コメント・トークンは持たない。ワークスペースが停止中でもレールを描くため）、どのチケットからどのセッションを始めたかの台帳。台帳はキャッシュへの外部キーを意図して持たない。キャッシュは揮発するクエリ結果だから |
+| `assistant_fact_ledger` | 会員ごとに JSON 1 件：`GET /api/assistant/facts` の各事実がどの発生かの記録。終わってから戻った状態に別の version を付けるため（[decisions/0159](../decisions/0159-assistant-renewal.ja.md)）。`rev` は比較してから書くためのカウンタ |
 
 `schema_migrations` は適用済みの版を記録する（§6.5）。
 

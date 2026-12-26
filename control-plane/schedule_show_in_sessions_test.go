@@ -99,3 +99,28 @@ func TestScheduleShowInSessionsOnTokenFace(t *testing.T) {
 		t.Fatalf("after second approval: %+v", done)
 	}
 }
+
+// updated_at after the last run tells the Assistant that somebody dealt with that run's failure, so
+// a patch that changes nothing a run does must leave it.
+func TestScheduleUpdatedAtMovesOnlyWithWhatRuns(t *testing.T) {
+	api, ctx, mv := newSchedAPITest(t)
+	const past = "2020-01-01T00:00:00Z"
+	var d scheduleDTO
+	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	for _, c := range []struct {
+		body  string
+		moves bool
+	}{{`{}`, false}, {`{"show_in_sessions":true}`, false}, {`{"prompt":"another"}`, true}} {
+		if err := api.store.SetScheduleEnabled(ctx, d.ID, mv.MembershipID, true, "2099-01-01T00:00:00Z", past); err != nil {
+			t.Fatal(err)
+		}
+		rr := doTokenJSON(api.update, mv, "PATCH", c.body, d.ID)
+		after, ok, err := api.store.GetSchedule(ctx, d.ID)
+		if rr.Code != http.StatusOK || !ok || err != nil {
+			t.Fatalf("%s: code=%d ok=%v err=%v", c.body, rr.Code, ok, err)
+		}
+		if moved := after.UpdatedAt != past; moved != c.moves {
+			t.Errorf("%s: updated_at = %s, moved = %v, want %v", c.body, after.UpdatedAt, moved, c.moves)
+		}
+	}
+}

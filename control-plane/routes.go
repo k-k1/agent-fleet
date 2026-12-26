@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
@@ -55,6 +56,7 @@ func buildMux(cfg config) *http.ServeMux {
 	registerMemoRoutes(mux, cfg)
 	registerInboxRoutes(mux, cfg)
 	registerWorkItemRoutes(mux, cfg)
+	registerAssistantFactRoutes(mux, cfg)
 	registerScheduleRoutes(mux, cfg)
 	registerWatchIngressRoutes(mux, cfg)
 	registerMCPServerRoutes(mux, cfg)
@@ -661,6 +663,13 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("DELETE /api/work-item-queries/{id}", wi.withMembership(wi.deleteQuery))
 	mux.HandleFunc("POST /api/work-item-sessions", wi.withMembership(wi.createSession))
 	mux.HandleFunc("DELETE /api/work-item-sessions/{id}", wi.withMembership(wi.deleteSession))
+}
+
+// The Control Plane's facts for the renewed Assistant (ADR 0159 decision 3). They come from its
+// database alone, so the route never builds, starts or asks a workspace.
+func registerAssistantFactRoutes(mux *http.ServeMux, cfg config) {
+	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: scheduleNotifyStatus, Hidden: isWakeSchedule})
+	mux.HandleFunc("GET /api/assistant/facts", memberAuth{cfg.mgr}.withMembership(c.Handle))
 }
 
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {

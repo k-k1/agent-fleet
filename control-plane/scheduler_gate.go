@@ -317,7 +317,7 @@ func (sc *scheduler) gateStep(ctx context.Context, sch store.Schedule, slot, now
 	// before that fire was recorded: its fingerprint now reads as fired though no session may
 	// exist. Say so once (the verdict is overwritten below). The loss is deliberate, at-most-once.
 	if sch.GateLastVerdict == gateVerdictClaimed {
-		status := "error:gate:not_delivered"
+		status := store.ScheduleStatusGateLost
 		run := store.ScheduleRun{ID: store.NewID(), ScheduleID: sch.ID, MembershipID: sch.MembershipID, FiredAt: nowRFC,
 			Status: status, Trigger: "scheduled", Slot: slot.UTC().Format(time.RFC3339)}
 		if err := sc.store.AppendScheduleRun(ctx, run, scheduleRunKeep); err != nil {
