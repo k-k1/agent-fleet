@@ -458,16 +458,18 @@ func TestABrokenEventStreamEndsTheHeldReadingForLiveInput(t *testing.T) {
 func blockedAccount(t *testing.T) (asked chan chan string) {
 	t.Helper()
 	asked = make(chan chan string, 4)
+	quit := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer := make(chan string, 1)
 		asked <- answer
 		select {
 		case conns := <-answer:
 			_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":` + conns + `}}`))
-		case <-r.Context().Done():
+		case <-quit:
 		}
 	}))
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(quit) }) // a failed test leaves reads unanswered; Close would wait for them
 	oauthProbe = func() (string, bool) { return srv.URL, true } // newFakeDaemon restores it
 	return asked
 }
@@ -482,10 +484,8 @@ func TestTheAccountReadingThatBeganLastDecides(t *testing.T) {
 
 	a := accountStreamUp(0)
 	coverAccount(a)
+	defer accountStreamDown(a)
 	first := <-asked
-	accountStreamDown(a)
-	b := accountStreamUp(0)
-	defer accountStreamDown(b)
 	expireOAuthStatus()
 	done := make(chan struct{})
 	go func() { defer close(done); oauthStatus() }()
@@ -519,6 +519,39 @@ func TestTheAccountReadingThatBeganLastDecides(t *testing.T) {
 	}
 	if st := oauthStatus(); !st.connected {
 		t.Errorf("the card still shows the earlier read: %+v", st)
+	}
+}
+
+// A read of a stream that ended may answer from before a change in the gap, which nobody was told of.
+// Landing while the read of the new stream is pending, it must not renew the account for anyone.
+func TestAReadingOfAnEndedStreamRenewsNothing(t *testing.T) {
+	heldFixture(t, "")
+	oauthStatus() // signed out
+	ageAccountView()
+	asked := blockedAccount(t)
+	a := accountStreamUp(0)
+	coverAccount(a)
+	first := <-asked
+	accountStreamDown(a)
+	b := accountStreamUp(0)
+	defer accountStreamDown(b)
+	coverAccount(b)
+	second := <-asked
+	first <- `[]`
+	// The worker of the ended stream is done once only the other one is left to wait for; give a
+	// wrong renewal the time to show.
+	for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if st := oauthCached(); st.known {
+			t.Fatalf("a launch counts the ended stream's reading: %+v", st)
+		}
+		if st := oauthHeldLive(); st.known {
+			t.Fatalf("live input counts the ended stream's reading: %+v", st)
+		}
+	}
+	second <- `[{"type":"credential","id":"cred_1"}]`
+	reconcileInflight.Wait()
+	if !oauthCached().connected || !oauthHeldLive().connected {
+		t.Error("the new stream's reading does not count")
 	}
 }
 
@@ -584,8 +617,41 @@ func TestAnExpiredReadingIsNoLaunchEvidence(t *testing.T) {
 	}
 }
 
+// A published daemon expires the view while an earlier read may be in flight, holding oauthMu. That
+// read keeps answering for the running sessions, but a launch waits for one begun after the expiry.
+func TestAReadingFromBeforeTheExpiryIsNoLaunchEvidence(t *testing.T) {
+	heldFixture(t, "")
+	asked := blockedAccount(t)
+	read := make(chan struct{})
+	go func() { defer close(read); oauthStatus() }()
+	answer := <-asked
+	expired := make(chan struct{})
+	go func() { defer close(expired); expireOAuthStatus() }()
+	stale := func() bool { heldMu.Lock(); defer heldMu.Unlock(); return heldStale == heldReads }
+	for deadline := time.Now().Add(5 * time.Second); !stale(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the expiry waits for the read")
+		}
+	}
+	answer <- `[]`
+	<-read
+	<-expired
+	if accountFresh() || oauthCached().known {
+		t.Error("a launch counts a reading begun before the expiry")
+	}
+	if !oauthHeldLive().known {
+		t.Error("the reading does not answer for a live session")
+	}
+	go func() { (<-asked) <- `[]` }()
+	oauthStatus()
+	if !accountFresh() {
+		t.Error("the reading after the expiry does not count")
+	}
+}
+
 // The second process of a start gets what is left of the start's time, not a new allowance: a
-// caller gives up after about one serveStartTimeout, and nothing may be published after that.
+// caller gives up after about one serveStartTimeout, and nothing may be published after that, a
+// probe answered late included.
 func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 	heldFixture(t, "oc-key")
 	if err := secrets.Update(func(s *secrets.Data) error {
@@ -597,21 +663,36 @@ func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 	useMajor(t, 2)
 	t.Setenv(standaloneEnv, "")
 	t.Setenv("AF_OPENCODE_SERVE_DISABLE", "")
+	running := filepath.Join(t.TempDir(), "running")
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\n: > "+running+"\nexec sleep 30\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv(serveAddrEnv, "http://127.0.0.1:"+freePortForTest(t)) // never answers
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := os.Stat(running); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		time.Sleep(1500 * time.Millisecond) // past the deadline below
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"2.0.28"}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv(serveAddrEnv, srv.URL)
 	oauthStatus()
 
 	s := &Supervisor{firstReading: func() {}}
 	t.Cleanup(s.Shutdown)
 	spawns := serveSpawns.Load()
+	deadline := time.Now().Add(-time.Second)
+	if _, _, err := s.ensureOnce(false, &deadline); err == nil || serveSpawns.Load() != spawns {
+		t.Errorf("a process was started with no time left (err %v)", err)
+	}
 	begun := time.Now()
-	deadline := begun.Add(500 * time.Millisecond) // set by the first process
-	if _, _, err := s.ensureOnce(false, &deadline); err == nil {
-		t.Error("a daemon that never answered was published")
+	deadline = begun.Add(time.Second) // set by the first process
+	if _, _, err := s.ensureOnce(false, &deadline); err == nil || s.up {
+		t.Errorf("a daemon that answered after the deadline was published (err %v)", err)
 	}
 	if serveSpawns.Load() != spawns+1 {
 		t.Fatal("no process was started")

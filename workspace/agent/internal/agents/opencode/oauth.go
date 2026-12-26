@@ -253,7 +253,7 @@ func invalidateOAuthStatus() {
 // current any more, and the last one is still held.
 func expireOAuthStatus() {
 	heldMu.Lock()
-	heldExpired = true
+	heldStale = heldReads
 	heldMu.Unlock()
 	oauthMu.Lock()
 	oauthAt = time.Time{}
@@ -267,7 +267,8 @@ func expireOAuthStatus() {
 //     last number given out): one overtaken by a later one is not held.
 //   - heldEpoch counts the drops: a reading that began before one is not held, so it cannot bring
 //     the old account back.
-//   - heldExpired says the reading is not current although it is young (expireOAuthStatus).
+//   - heldStale is the last reading begun before expireOAuthStatus: up to it a reading is not
+//     current, however young, and also when it lands later.
 //   - heldAsked is when an expired reading was first used without a newer one having landed since.
 //   - heldStream numbers the serve's event streams, 0 while none is connected, and heldSeen is the
 //     stream that was connected when the held reading began: only while they are the same would a
@@ -276,7 +277,7 @@ var (
 	heldMu        sync.Mutex
 	heldAccount   oauthState
 	heldAt        time.Time
-	heldExpired   bool
+	heldStale     uint64
 	heldAsked     time.Time
 	heldRead      uint64
 	heldReads     uint64
@@ -309,15 +310,16 @@ func startReading() readingStart {
 	return readingStart{heldReads, heldEpoch, heldStream}
 }
 
-// holdAccount holds st, the reading begun at r; false, and nothing held, when the account changed
-// or a later reading landed since.
+// holdAccount holds st, the reading begun at r; false, and nothing held, when since then the account
+// changed, a later reading landed, or the event stream it began on ended: a change in that gap was
+// reported to nobody, so this answer may be from before it and must not renew the account.
 func holdAccount(st oauthState, r readingStart) bool {
 	heldMu.Lock()
 	defer heldMu.Unlock()
-	if heldEpoch != r.epoch || r.read < heldRead {
+	if heldEpoch != r.epoch || r.read < heldRead || r.stream != 0 && r.stream != heldStream {
 		return false
 	}
-	heldAccount, heldAt, heldExpired, heldAsked = st, time.Now(), false, time.Time{}
+	heldAccount, heldAt, heldAsked = st, time.Now(), time.Time{}
 	heldRead, heldSeen = r.read, r.stream
 	return true
 }
@@ -327,7 +329,7 @@ func holdAccount(st oauthState, r readingStart) bool {
 func currentAccount(max time.Duration) (oauthState, time.Time) {
 	heldMu.Lock()
 	defer heldMu.Unlock()
-	if !heldAccount.known || heldExpired || time.Since(heldAt) >= max {
+	if !heldAccount.known || heldRead <= heldStale || time.Since(heldAt) >= max {
 		return oauthState{}, time.Time{}
 	}
 	return heldAccount, heldAt

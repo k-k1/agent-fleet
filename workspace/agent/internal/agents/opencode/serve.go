@@ -437,6 +437,9 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 			log.Printf("opencode serve: starting while the previous daemon is still exiting")
 		}
 	}
+	if !startBy.IsZero() && !time.Now().Before(*startBy) {
+		return "", 0, errServeStartTimeout // no time is left for a second process
+	}
 	cmd := exec.Command(spec.Bin, "serve", "--hostname", host, "--port", port)
 	// Provider keys are env-injected (auth.go) — the same set a TUI launch gets, so
 	// managed turns authenticate identically. Re-keying requires a Restart (§7). The
@@ -493,7 +496,8 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 	deadline := *startBy
 	for time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
-		if healthy(addr) {
+		// A probe that hangs ends with the start: nothing is published on an answer after it.
+		if healthyBy(addr, deadline) {
 			// The candidate was built from a policy read before the file check and the spawn. A
 			// policy accepted meanwhile finds no daemon up (onPolicyChange) and restarts nothing, so
 			// the generation is compared with the current one before the daemon is published: one
@@ -565,12 +569,14 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 		}
 	}
 	log.Printf("opencode serve: start attempt gave up after %v (pid %d, %s)", time.Since(began).Round(time.Millisecond), cmd.Process.Pid, s.sinceOldExit())
-	err = tail.Wrap(errors.New("opencode serve が時間内に起動しませんでした / opencode serve did not start in time")) // before the kill adds noise
+	err = tail.Wrap(errServeStartTimeout) // before the kill adds noise
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait() // reap: waitDaemon is only started on success — Kill alone leaves a zombie
 	tail.Release()
 	return "", 0, err
 }
+
+var errServeStartTimeout = errors.New("opencode serve が時間内に起動しませんでした / opencode serve did not start in time")
 
 // ErrServePolicyMoved: the credential policy changed while the shared serve was starting, so the
 // daemon started for the old one was stopped instead of published; the caller retries.
