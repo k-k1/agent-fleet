@@ -8,8 +8,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // inboxStores is the SQLite store, and the Postgres one where AF_TEST_DATABASE_URL is set.
@@ -25,7 +23,7 @@ func inboxStores(t *testing.T) map[string]*SQL {
 	}
 	t.Cleanup(func() { lite.Close() })
 	out["sqlite"] = lite
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := migratedPostgres(t); ok {
 		pg, err := OpenPostgres(url)
 		if err != nil {
 			t.Fatal(err)
@@ -918,7 +916,7 @@ func TestInboxSendRechecksUnderLock(t *testing.T) {
 // locking the participant before the mailbox this deadlocked on Postgres (SQLSTATE 40P01);
 // both have to finish now. Postgres only: SQLite runs one transaction at a time.
 func TestInboxReadAndClaimDoNotDeadlock(t *testing.T) {
-	dsn, ok := pgtest.Schema(t)
+	dsn, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL: the deadlock needs Postgres row locks")
 	}
@@ -1003,7 +1001,7 @@ func TestInboxReadAndClaimDoNotDeadlock(t *testing.T) {
 // trigger: SQLite runs one transaction at a time and has none of these races.
 func inboxPG(t *testing.T) (*SQL, context.Context) {
 	t.Helper()
-	dsn, ok := pgtest.Schema(t)
+	dsn, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL: the race needs Postgres row locks")
 	}

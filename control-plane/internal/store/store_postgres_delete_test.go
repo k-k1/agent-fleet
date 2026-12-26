@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"testing"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // TestPostgresDeleteCascade runs the two irreversible deletes against a REAL Postgres.
@@ -17,7 +15,7 @@ import (
 //
 // Skipped unless AF_TEST_DATABASE_URL is set — see TestPostgresStore for the harness.
 func TestPostgresDeleteCascade(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run the Postgres cascade test")
 	}

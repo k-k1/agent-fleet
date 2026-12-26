@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // The two-way rule: an identity linked to a tenant IdP holds no ACTIVE membership in another
@@ -22,7 +20,7 @@ func guardStores(t *testing.T) map[string]*SQL {
 	}
 	t.Cleanup(func() { sq.Close() })
 	out["sqlite"] = sq
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := migratedPostgres(t); ok {
 		pg, err := OpenPostgres(url)
 		if err != nil {
 			t.Fatal(err)

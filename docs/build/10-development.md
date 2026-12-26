@@ -365,13 +365,18 @@ af-db down    # stop it before the next heavy build
   disposable Postgres you run yourself. On a shared host, a unix socket avoids port
   collisions. With trust auth, expect 3 PASS and 1 SKIP.
 
-  The tests never touch `public`: every test that migrates or writes rows takes a fresh,
-  uniquely named schema from `pgtest.Schema` (`control-plane/internal/pgtest`), whose
-  connections have `search_path` set to it alone, and drops it when the test ends. So
-  overlapping runs — two sessions on one database, or `go test ./...` running packages in
-  parallel — cannot drop each other's tables, and a schema left behind fails the test. A new
-  Postgres test goes through that helper rather than reading `AF_TEST_DATABASE_URL` itself,
-  and the URL must not set `search_path`.
+  The tests never touch the tables of the database in the URL. A test that needs a migrated
+  store takes a database of its own from `storetest.MigratedPostgres` (`migratedPostgres`
+  inside `internal/store`): the migrations run once per test binary, on a template database,
+  and each test gets a clone of it. The role in the URL therefore needs `CREATEDB`. A test of
+  the migrations themselves takes an empty, uniquely named schema from `pgtest.Schema`
+  (`control-plane/internal/pgtest`), whose connections have `search_path` set to it alone.
+  Both are dropped when the test ends, and a failed drop fails the test. So overlapping runs —
+  two sessions on one database, or `go test ./...` running packages in parallel — cannot drop
+  each other's tables. A new Postgres test goes through one of these helpers rather than
+  reading `AF_TEST_DATABASE_URL` itself, and the URL must not set `search_path`. A package
+  that uses the clones calls `storetest.Cleanup` in its `TestMain`, which drops the template;
+  a run that is killed leaves it behind, named `aftdb_<pid>_<random>`.
 
 - **Console**, from the repository root:
 

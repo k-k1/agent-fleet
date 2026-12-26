@@ -6,8 +6,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 type noticeEnv struct {
@@ -183,7 +181,7 @@ func TestWorkspaceNoticeSync(t *testing.T) {
 		run(t, st)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := migratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run the Postgres notice test")
 		}
@@ -200,7 +198,7 @@ func TestWorkspaceNoticeSync(t *testing.T) {
 // can never be taken on a value a concurrent write has already replaced (the evaluation then
 // sees the new one next time round).
 func TestWorkspaceNoticeEvaluationHoldsTheSourceRow(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run the Postgres lock test")
 	}

@@ -16,15 +16,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 // handoffDialects runs f on a fresh recovery fixture per dialect.
 func handoffDialects(t *testing.T, f func(t *testing.T, h *handoffRecovery)) {
 	t.Run("sqlite", func(t *testing.T) { f(t, newHandoffRecovery(t)) })
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := storetest.MigratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run the Postgres half")
 		}

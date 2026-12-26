@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 // ssmAPIStores opens SQLite always and Postgres, in a schema of its own, when
@@ -25,7 +25,7 @@ func ssmAPIStores(t *testing.T) map[string]*store.SQL {
 	}
 	t.Cleanup(func() { lite.Close() })
 	out := map[string]*store.SQL{"sqlite": lite}
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := storetest.MigratedPostgres(t); ok {
 		pg, err := store.OpenPostgres(url)
 		if err != nil {
 			t.Fatalf("open postgres schema: %v", err)

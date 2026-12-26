@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 func TestProposeAllowlistSQLite(t *testing.T) {
@@ -21,7 +19,7 @@ func TestProposeAllowlistSQLite(t *testing.T) {
 }
 
 func TestProposeAllowlistPostgres(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 	}

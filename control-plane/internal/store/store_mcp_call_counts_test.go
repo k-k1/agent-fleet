@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // The fold keeps the higher of each count and keeps a set flag set, on both dialects (the merge
@@ -20,7 +18,7 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 	}
 	t.Cleanup(func() { sqlite.Close() })
 	stores := map[string]*SQL{"sqlite": sqlite}
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := migratedPostgres(t); ok {
 		pg, err := OpenPostgres(url)
 		if err != nil {
 			t.Fatalf("open postgres: %v", err)
@@ -154,7 +152,7 @@ func TestMCPCallFoldOfAFullWindow(t *testing.T) {
 	}
 	t.Cleanup(func() { sqlite.Close() })
 	stores := map[string]*SQL{"sqlite": sqlite}
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := migratedPostgres(t); ok {
 		pg, err := OpenPostgres(url)
 		if err != nil {
 			t.Fatalf("open postgres: %v", err)

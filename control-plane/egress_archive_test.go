@@ -19,8 +19,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 // memSink is an in-memory sink; failPut makes every Put fail the way an unreachable bucket would.
@@ -252,7 +252,7 @@ func (f failDay) Put(ctx context.Context, k string, b io.ReadSeeker, n int64) er
 func archiveDialects(t *testing.T, f func(t *testing.T, st *store.SQL)) {
 	t.Run("sqlite", func(t *testing.T) { f(t, openLimitStore(t)) })
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := storetest.MigratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run the Postgres half")
 		}

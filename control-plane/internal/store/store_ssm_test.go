@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // ssmStores opens SQLite always and Postgres, in a schema of its own, when
@@ -26,7 +24,7 @@ func ssmStores(t *testing.T) map[string]*SQL {
 		t.Fatalf("migrate sqlite: %v", err)
 	}
 	out := map[string]*SQL{"sqlite": lite}
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		return out
 	}

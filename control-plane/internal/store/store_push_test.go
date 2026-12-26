@@ -8,8 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 func TestPushSubscriptionsSQLite(t *testing.T) {
@@ -22,7 +20,7 @@ func TestPushSubscriptionsSQLite(t *testing.T) {
 }
 
 func TestPushSubscriptionsPostgres(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 	}
@@ -39,7 +37,7 @@ func TestPushSubscriptionsPostgres(t *testing.T) {
 // transaction (as DDL would hold it; a row lock does not block a plain SELECT), the read with the
 // status runs out its deadline while the row alone answers.
 func TestPushRowReadIgnoresMembershipLockPostgres(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 	}
@@ -102,7 +100,7 @@ func TestPushRefusalKeepsANewerRegistrationPostgres(t *testing.T) {
 }
 
 func checkPushRefusalKeepsNewer(t *testing.T, newer int) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 	}

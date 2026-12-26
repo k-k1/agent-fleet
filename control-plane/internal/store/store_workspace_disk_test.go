@@ -4,14 +4,12 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // The conditional upsert is dialect-sensitive, so the same refusal of an older reading is
 // checked on Postgres as well (skipped without AF_TEST_DATABASE_URL).
 func TestPostgresWorkspaceDiskKeepsTheNewerReading(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run the Postgres test")
 	}
@@ -72,7 +70,7 @@ func TestPostgresWorkspaceDiskKeepsTheNewerReading(t *testing.T) {
 // Put racing a Destroy that has not committed would succeed once the delete lands and leave a
 // row with no workspace. The foreign key makes the insert wait for the delete and fail.
 func TestPostgresWorkspaceDiskCannotOutliveAnUncommittedDestroy(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run the Postgres test")
 	}

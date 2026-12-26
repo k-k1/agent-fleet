@@ -321,13 +321,18 @@ af-db down    # 次の重いビルドの前に止める
   `AF_TEST_DATABASE_URL` で指す。共有ホストでは unix socket にするとポートが衝突しない。
   trust 認証なら 3 PASS・1 SKIP になる。
 
-  テストは `public` に触れない。マイグレーションや行の書き込みをするテストはどれも
-  `pgtest.Schema`（`control-plane/internal/pgtest`）から一意な名前の新しいスキーマを受け取り、
-  その接続は `search_path` がそのスキーマだけに設定され、テストの終わりに削除される。だから
-  重なった実行——1 つのデータベースを共有する 2 セッションや、パッケージを並列に走らせる
-  `go test ./...`——が互いのテーブルを消すことはなく、スキーマが残ればテストが落ちる。
-  Postgres のテストを足すときは `AF_TEST_DATABASE_URL` を自分で読まずにこのヘルパーを通す。
-  URL に `search_path` を含めてはならない。
+  テストは URL のデータベースにあるテーブルに触れない。マイグレーション済みのストアが要るテストは
+  `storetest.MigratedPostgres`（`internal/store` の中では `migratedPostgres`）から専用の
+  データベースを受け取る。マイグレーションはテストバイナリごとに 1 回だけテンプレートの
+  データベースに適用され、各テストはその複製を使う。そのため URL のロールには `CREATEDB` が要る。
+  マイグレーション自体のテストは `pgtest.Schema`（`control-plane/internal/pgtest`）から一意な名前の
+  空のスキーマを受け取り、その接続は `search_path` がそのスキーマだけに設定される。どちらも
+  テストの終わりに削除され、削除に失敗すればテストが落ちる。だから重なった実行——1 つの
+  データベースを共有する 2 セッションや、パッケージを並列に走らせる `go test ./...`——が互いの
+  テーブルを消すことはない。Postgres のテストを足すときは `AF_TEST_DATABASE_URL` を自分で読まずに
+  このどちらかを通す。URL に `search_path` を含めてはならない。複製を使うパッケージは `TestMain` で
+  `storetest.Cleanup` を呼び、これがテンプレートを削除する。途中で止められた実行では
+  `aftdb_<pid>_<乱数>` という名前で残る。
 
 - **Console**（リポジトリ直下から）:
 

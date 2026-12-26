@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/usagehist"
 )
 
@@ -24,7 +23,7 @@ func TestUsageHistorySQLite(t *testing.T) {
 }
 
 func TestUsageHistoryPostgres(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 	}
@@ -37,7 +36,7 @@ func TestUsageHistoryPostgres(t *testing.T) {
 }
 
 func TestUsageLaunchWritersSerializePostgres(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 	}
@@ -586,7 +585,7 @@ func TestTenantOverrideQueryChoiceLargeTenant(t *testing.T) {
 			if shape == "sqlite" {
 				st, err = openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 			} else {
-				url, ok := pgtest.Schema(t)
+				url, ok := migratedPostgres(t)
 				if !ok {
 					t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 				}
@@ -654,7 +653,7 @@ func TestTenantOverrideQueryChoiceLargeTenant(t *testing.T) {
 func TestOverrideRunningSecsPostgres(t *testing.T) {
 	for _, shape := range tenantReadShapes {
 		t.Run(shape, func(t *testing.T) {
-			url, ok := pgtest.Schema(t)
+			url, ok := migratedPostgres(t)
 			if !ok {
 				t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 			}

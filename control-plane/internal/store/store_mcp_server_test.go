@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 func TestMCPServerOAuthClientSQLite(t *testing.T) {
@@ -31,7 +29,7 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 }
 
 func TestMCPServerOAuthClientPostgres(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 	}

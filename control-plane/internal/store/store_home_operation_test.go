@@ -5,8 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // homeOpStores is the SQLite store, and the Postgres one where AF_TEST_DATABASE_URL is set:
@@ -21,7 +19,7 @@ func homeOpStores(t *testing.T) map[string]*SQL {
 	}
 	t.Cleanup(func() { lite.Close() })
 	out["sqlite"] = lite
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := migratedPostgres(t); ok {
 		pg, err := OpenPostgres(url)
 		if err != nil {
 			t.Fatal(err)
