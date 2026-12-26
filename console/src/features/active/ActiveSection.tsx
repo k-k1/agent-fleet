@@ -175,8 +175,11 @@ export const ActiveSection = memo(function ActiveSection() {
                     onClick={() => (isUnattendedKind(g.kind) ? toggleOpened(g.key) : toggleGroup(g.key))}>
                     <Icon name={isFolded(g) ? "chevron-right" : "chevron-down"} />
                     <Icon name={GROUP_ICON[g.kind]} />
-                    <span className="ovw-gname">{groupName(g)}</span>
-                    <span className="ovw-gcount">{tr("ovw.group_count", { alive: g.alive, n: g.total })}</span>
+                    {/* No box of its own except on a space heading (overview.css). */}
+                    <span className="act-glabel">
+                      <span className="ovw-gname">{groupName(g)}</span>
+                      <span className="ovw-gcount">{tr("ovw.group_count", { alive: g.alive, n: g.total })}</span>
+                    </span>
                     {g.waiting > 0 && (
                       <span className="act-gwait" title={tCount("active.group_waiting_hint", g.waiting)}>
                         <Icon name="question" />
@@ -186,7 +189,7 @@ export const ActiveSection = memo(function ActiveSection() {
                   </button>
                 </h3>
                 {g.kind === "repo" && <ActiveRepoLaunch label={g.hint} copies={launchCopies.get(g.key) ?? []} running={running} kinds={rail.launchKinds} hasAgents={hasAgents} usedUp={usedUp} quickLaunch={quickLaunch} />}
-                {g.kind === "space" && <ActiveSpaceLaunch key={owner} folder={g.hint} label={g.label} space={listCurrent ? spaces.find((x) => x.folder === g.hint) : undefined} owner={owner} running={running} launchKinds={rail.launchKinds} access={rail.access} quickLaunch={quickLaunch} />}
+                {g.kind === "space" && <ActiveSpaceLaunch key={owner} folder={g.hint} label={g.label} space={spaces.find((x) => x.folder === g.hint)} stale={!listCurrent} owner={owner} running={running} launchKinds={rail.launchKinds} access={rail.access} quickLaunch={quickLaunch} />}
               </div>
               {!isFolded(g) && (
               <div className="act-cards" role="list">

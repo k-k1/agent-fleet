@@ -699,7 +699,7 @@
   font-size: 0.85em;
 }
 .launch-main:hover:not(:disabled),
-.launch-caret:hover:not(:disabled) {
+.launch-caret:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--active-bg);
 }
 .launch-main:disabled,

@@ -530,6 +530,8 @@ describe("ActiveSection", () => {
       await render(inSpace, "u\0t0");
       expect(mainButton().disabled).toBe(true);
       expect(caretButton().disabled).toBe(true);
+      // The folder is in the list: what is missing is the session list, not the space.
+      expect(mainButton().title).toBe("Loading…");
       await act(async () => mainButton().click());
       expect(useSessionsStore.getState().startTick).toBe(tick);
       await render(inSpace);

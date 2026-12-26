@@ -20,6 +20,9 @@ export interface SpaceLaunchOptions {
   /** The workspace the controls were drawn for (spacesOwner). */
   owner: string;
   running: boolean;
+  /** The row or heading may still be another workspace's (its session list has not arrived):
+   *  nothing is launched until it has. */
+  stale?: boolean;
   launchKinds: string[];
   access: RepoRailContext["access"];
   quickLaunch: QuickLaunch;
@@ -27,7 +30,7 @@ export interface SpaceLaunchOptions {
   anchorRef: RefObject<HTMLElement | null>;
 }
 
-export function useSpaceLaunch({ folder, space, owner, running, launchKinds, access, quickLaunch, anchorRef }: SpaceLaunchOptions) {
+export function useSpaceLaunch({ folder, space, owner, running, stale, launchKinds, access, quickLaunch, anchorRef }: SpaceLaunchOptions) {
   const tr = useT();
   const toast = useToast();
   const [launching, setLaunching] = useState(false);
@@ -35,10 +38,10 @@ export function useSpaceLaunch({ folder, space, owner, running, launchKinds, acc
   const kinds = launchKinds.filter((kind) => agentOf(kind).caps.runsInDir || kind === "shell");
   const usedUp = usedUpKinds(access.kinds);
   const hasAgents = kinds.some((kind) => agentOf(kind).caps.runsInDir);
-  const canChange = running && !!space;
+  const canChange = running && !!space && !stale;
   const canQuick = canChange && !launching && (kinds.length > 0 || usedUp.length > 0);
   const stillHere = () => !!anchorRef.current && spacesOwner() === owner;
-  const unavailable = running && !space ? tr("pj.space_unavailable") : launching ? tr("launch.launching") : undefined;
+  const unavailable = !running ? undefined : stale ? tr("common.loading") : !space ? tr("pj.space_unavailable") : launching ? tr("launch.launching") : undefined;
 
   const openLaunch = (kind?: string) => {
     if (!stillHere() || useWorkspaceStore.getState().state !== "running" || useSpaceHandoff.getState().offerId) return;
