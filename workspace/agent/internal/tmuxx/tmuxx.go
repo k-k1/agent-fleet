@@ -584,6 +584,19 @@ func CapturePaneID(pane string) string {
 	return string(out)
 }
 
+// CapturePaneStyled is CapturePane with the escape sequences kept.
+func CapturePaneStyled(tn string) string {
+	pane := SessionPaneID(tn)
+	if pane == "" {
+		return "" // an empty -t would read whichever pane tmux calls current
+	}
+	out, err := CapturePaneStyledContext(context.Background(), pane)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
 // LiveSessionNames returns the set of currently-running claude_* tmux session slugs, and an
 // empty set when tmux cannot be asked. Shared by the session list and the branch-switch guard so
 // both agree on what "running" means. A decision that destroys something uses

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -200,6 +201,7 @@ func TestTypedDraft(t *testing.T) {
 	for name, c := range map[string]struct{ frame, want string }{
 		"typed":                             {strings.Replace(typed, "Add a follow-up", "fix the", 1), "fix the"},
 		"a placeholder":                     {readPane(t, "pane-composer-styled-empty.txt"), ""},
+		"a draft that starts blank":         {readPane(t, "pane-composer-styled-blank-rows.txt"), "after blank lines"},
 		"a placeholder no list here names":  {strings.Replace(readPane(t, "pane-composer-styled-empty.txt"), "lan, search, build anything", "ick a task", 1), ""},
 		"an approval menu":                  {readPane(t, "pane-approval.txt"), ""},
 		"a menu's row, no composer below":   {"  Pick a model\n\n  → Auto\n    Composer 2.5\n", ""},
@@ -208,6 +210,101 @@ func TestTypedDraft(t *testing.T) {
 	} {
 		if got := (agentImpl{}).TypedDraft(m, c.frame); got != c.want {
 			t.Errorf("%s: TypedDraft = %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// The styled captures of 2026.12.23: under the composer's box come the model and directory rows,
+// with no, one or two blank rows between, and none of them is the draft.
+func TestComposerDraftOnTheBoxedComposer(t *testing.T) {
+	empty := readPane(t, "pane-composer-styled-empty.txt")
+	noBox := backgroundSGR.ReplaceAllString(empty, "")
+	for name, c := range map[string]struct {
+		frame string
+		want  bool
+	}{
+		"empty at launch":                  {empty, false},
+		"empty, half-block edges":          {readPane(t, "pane-composer-styled-halfblock-empty.txt"), false},
+		"typed, half-block edges":          {readPane(t, "pane-composer-styled-halfblock-typed.txt"), true},
+		"empty after a turn":               {readPane(t, "pane-composer-styled-after-turn.txt"), false},
+		"empty while a turn runs":          {readPane(t, "pane-composer-styled-working.txt"), false},
+		"a placeholder no list here names": {strings.Replace(empty, "lan, search, build anything", "ick a task", 1), false},
+		"a placeholder, no box color":      {noBox, false},
+		"a box in a bright basic color":    {strings.ReplaceAll(strings.Replace(empty, "lan, search, build anything", "ick a task", 1), "48;5;233m", "100m"), false},
+		"the placeholder's words, typed":   {readPane(t, "pane-composer-styled-typed-placeholder.txt"), true},
+		"another placeholder, turn runs":   {strings.Replace(readPane(t, "pane-composer-styled-working.txt"), "dd a follow-up", "dd one more", 1), false},
+		"a draft that starts blank":        {readPane(t, "pane-composer-styled-blank-rows.txt"), true},
+		"a wrapped draft":                  {readPane(t, "pane-composer-styled-wrapped-typed.txt"), true},
+	} {
+		if got := ComposerDraft(c.frame); got != c.want {
+			t.Errorf("%s: ComposerDraft = %v, want %v (draft %q)", name, got, c.want, composerDraft(c.frame))
+		}
+	}
+}
+
+// Nothing under the box is held, however short the prompt: before the box was read, a prompt
+// that the model or directory row happens to contain stayed "held" after it had gone in.
+func TestComposerHoldsOnTheBoxedComposer(t *testing.T) {
+	for _, f := range []string{
+		"pane-composer-styled-after-turn.txt", "pane-composer-styled-working.txt",
+		"pane-composer-styled-halfblock-empty.txt",
+	} {
+		for _, s := range []string{"Auto", "RunEverything", "main"} {
+			if ComposerHolds(readPane(t, f), s, s) {
+				t.Errorf("%s: ComposerHolds(%q) = true, want false", f, s)
+			}
+		}
+	}
+	typedMark := readPane(t, "pane-composer-styled-typed-placeholder.txt")
+	if !ComposerHolds(typedMark, "Addafollow-u", "dafollow-up") {
+		t.Error("typed text that reads like the placeholder was not held")
+	}
+	halfTyped := readPane(t, "pane-composer-styled-halfblock-typed.txt")
+	if !ComposerHolds(halfTyped, "sayhelloinon", "lloinoneword") || ComposerHolds(halfTyped, "▀▀▀▀", "Auto") {
+		t.Errorf("half-block draft = %q", composerDraft(halfTyped))
+	}
+	wrapped := readPane(t, "pane-composer-styled-wrapped-typed.txt")
+	if !ComposerHolds(wrapped, "alongdrafttha", "boxforsure") {
+		t.Error("a wrapped draft in the box was not held")
+	}
+	if ComposerHolds(wrapped, "Auto", "RunEverything") {
+		t.Error("the rows under the box read as the draft")
+	}
+	// A refused prompt comes back into the box, with the error under the model and directory rows.
+	rejected := wrapped + "\n  \x1b[31mError: Named models unavailable\x1b[39m\n"
+	if !ComposerHolds(rejected, "alongdrafttha", "boxforsure") || ComposerHolds(rejected, "Error:", "unavailable") {
+		t.Errorf("rejected draft = %q", composerDraft(rejected))
+	}
+	if got := SubmitError(rejected); got != "Error: Named models unavailable" {
+		t.Errorf("SubmitError on a styled frame = %q", got)
+	}
+}
+
+// tmux does not have to repeat a color on the next row, and a foreground color's numbers are not
+// a background.
+func TestBoxRows(t *testing.T) {
+	for name, c := range map[string]struct {
+		frame string
+		want  int
+	}{
+		"color ends at a blank row":  {"\x1b[48;5;233m → a\n\n   b\n\x1b[49m\n  Auto\n", 1},
+		"color carried to next row":  {"\x1b[48;5;233m → a\n   b\n\x1b[49m  Auto\n", 2},
+		"color set above the box":    {"\x1b[48;5;233m   \n → a\n   b\n\x1b[49m  Auto\n", 2},
+		"truecolor":                  {" \x1b[48;2;30;30;30m → a \x1b[49m\n  Auto\n", 1},
+		"basic color":                {" \x1b[100m → a \x1b[0m\n  Auto\n", 1},
+		"foreground truecolor":       {"\x1b[38;2;48;100;40m → a\x1b[39m\n  Auto\n", 0},
+		"foreground 256, background": {"\x1b[38;5;40;48;5;233m → a \x1b[0m\n  Auto\n", 1},
+		"reset with no parameter":    {"\x1b[48;5;233m → a \x1b[m\n  Auto\n", 1},
+		"colon underline":            {"\x1b[48;5;233m\x1b[4:3m → a\n   b \x1b[0m\n  Auto\n", 2},
+		"no color":                   {"  → a\n  b\n", 0},
+	} {
+		styled := strings.Split(c.frame, "\n")
+		top := composerTop(strings.Split(agents.AnsiRe.ReplaceAllString(c.frame, ""), "\n"))
+		if top < 0 {
+			t.Fatalf("%s: no composer row", name)
+		}
+		if got := boxRows(styled, top); got != c.want {
+			t.Errorf("%s: boxRows = %d, want %d", name, got, c.want)
 		}
 	}
 }

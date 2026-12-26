@@ -574,7 +574,7 @@ const (
 // cursorCapture and cursorSleep are the pane read and the wait of confirmCursorSubmit, swapped
 // by its tests.
 var (
-	cursorCapture = tmuxx.CapturePane
+	cursorCapture = tmuxx.CapturePaneStyled
 	cursorSleep   = time.Sleep
 )
 
