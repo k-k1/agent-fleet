@@ -391,13 +391,12 @@ func TestDeliberateManagedStartIsOrderedAgainstARetire(t *testing.T) {
 	k := carriedKinds[1]
 	m := session.Meta{Name: "s", Kind: k.kind, Driver: k.driver, Dir: t.TempDir()}
 	session.WriteMeta(m)
-	var launched sync.WaitGroup
-	launched.Add(1)
+	launched := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
 	prev := managedDrivers[session.KindCodex]
 	managedDrivers[session.KindCodex] = &gatedDriver{Driver: prev, h: actHandle{c.handle}, onResume: func() {
-		once.Do(launched.Done)
+		once.Do(func() { close(launched) })
 		<-release
 	}}
 	// Retire first, so the session is marked; the input then starts it and holds the read side
@@ -407,7 +406,12 @@ func TestDeliberateManagedStartIsOrderedAgainstARetire(t *testing.T) {
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- postTo(t, HandleSessionInput, "s", "input", `{"prompt":"go on"}`) }()
-	launched.Wait()
+	// A refused start never reaches the driver: fail with its answer instead of waiting for it.
+	select {
+	case <-launched:
+	case rec := <-done:
+		t.Fatalf("the input answered without launching: %d %s", rec.Code, rec.Body)
+	}
 	retired := make(chan struct{})
 	go func() { postRetireIf(t, "s", -1); close(retired) }() // waits behind the start's read side
 	select {
