@@ -689,6 +689,21 @@ tmux 3.5a で実測: 素の OSC も tmux のパススルー包み（`ESC P tmux;
   `404 chat_assistant_not_found`。名指ししないリクエスト（Console のメモ整理と読み上げ要約）は素のターン
   になる: アシスタントの persona も knowledge も無く（汎用のチャット persona と出力ルールは付く）、使える headless エージェントの既定とそのモデル既定で動く。
 
+### 刷新後のアシスタントが使う事実
+
+`GET /assistant/facts`（`internal/assistfacts`、[ADR 0159](../decisions/0159-assistant-renewal.ja.md)
+の決定 3）は、利用者を待っているものを返す。セッション、未保存の作業がある作業コピー、プルリクエスト、
+切れたサインインの 4 種類。モデルは動かさない。このルートを呼ぶものはまだ無い。
+
+- **読めなかったものは省かずに伝える。** 5 つの `sources` は、読めたかどうかと、欠けているもの
+  （`unreadable`・`never_measured`）を持つ。一覧が空なだけでは「やることが無い」を意味しない。
+- **事実は `key`（対象）と `version`（今回の発生）を持つ。** `AgentStateDir` の
+  `assistant-facts/ledger.json` に記録し、いったん消えて戻った状態には別の version を付ける。
+  読み取りの失敗では、発生は終わらない。
+- **抜粋は `?extracts=1` のときだけ返す。** 回答待ちの質問か計画、または終わりを観測できたターンの
+  最終回答。全文を検査してから切り詰め、検出があれば全文を落とす。`Title` は検査していないので、
+  モデルや通知に渡す前に `assistfacts.Clean` を通す。
+
 ### prompt をどの言語で書くか
 
 決めるのは読み手です（[decisions/0033](../decisions/0033-stored-text-locale.ja.md)）。

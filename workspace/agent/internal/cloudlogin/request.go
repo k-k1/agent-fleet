@@ -87,6 +87,14 @@ type Request[S comparable] struct {
 	Target string `json:"target,omitempty"`
 }
 
+// PendingLogin is one pending request as a reader outside the cloud's own package sees it.
+type PendingLogin struct {
+	ID      string
+	Profile string
+	Label   string
+	LastAt  string
+}
+
 // cancelMarker is written by the Agent when a request is cancelled, before the request
 // file goes. Waiters react only to the marker naming their own request.
 type cancelMarker[S comparable] struct {

@@ -108,6 +108,19 @@ func HandleLoginList(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, loginListWire{Requests: out})
 }
 
+// PendingLogins lists the sign-ins a run waits for. read is false when there are requests but the
+// Settings profiles they belong to are not known, so an empty list is not "none".
+func PendingLogins(now time.Time) (out []cloudlogin.PendingLogin, read bool) {
+	settings := loginSettings()
+	reqs := logins.Sweep(now)
+	for _, req := range reqs {
+		if sp, ok := settingsFor(req, settings); ok {
+			out = append(out, cloudlogin.PendingLogin{ID: req.ID, Profile: sp.Name, Label: sp.Label, LastAt: req.LastAt})
+		}
+	}
+	return out, len(reqs) == 0 || settings != nil
+}
+
 // HandleLoginStart is POST /aws-login/{id}/start: a new attempt, which ends the one
 // running before it for the same sso-session.
 func HandleLoginStart(w http.ResponseWriter, r *http.Request) {

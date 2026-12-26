@@ -90,6 +90,7 @@ source_of_truth: "コード"
 | 1 つのエージェント種別 | `internal/agents/<kind>`（種別ごとに 1 パッケージ。shell と ssm も含む）。種別の登録は `internal/agentreg`（kind → Agent）で、capability を持たない種別の一覧が `internal/kinds`。こちらはエージェントのパッケージより下のパッケージ（bridge・mcpreg）からも import できる。共通のインタフェースは `internal/agents`。種別の追加は [20](20-add-an-agent.ja.md) と [04 §4.3](04-agent.ja.md#43-エージェント種別を統合する型) |
 | managed 専用の種別（`internal/agents` の `ManagedOnly`）| lcpp: `internal/harness` とその MCP クライアント `internal/mcpc`。muse: `internal/msp`（プロトコル）|
 | チャットとアシスタント | `internal/chatx`・`internal/assistants`。組み込みの知識（`knowledge/af-usage.md`）を embed するのは `assistants.go` |
+| 刷新後のアシスタントが話す材料（事実と抜粋。モデルは使わない） | `internal/assistfacts`（[04 §4.5](04-agent.ja.md#45-チャットとアシスタントheadless-cli)） |
 | チャットブリッジ | `internal/bridge`・`bridge_operator.go`・`connections_slack.go` |
 | ブラウザペイン | `internal/browserx`（[04 §4.10](04-agent.ja.md#410-browsermanager)）|
 | エージェントメモリ | `internal/memoryx` |

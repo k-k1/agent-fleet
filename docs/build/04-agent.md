@@ -842,6 +842,23 @@ The same approach as cmux.
   none (the Console's memo Tidy and spoken summary) gets a plain turn: no assistant
   persona (the generic chat persona and output rules still apply), no knowledge, the default available headless agent and its default model.
 
+### The facts of the renewed Assistant
+
+`GET /assistant/facts` (`internal/assistfacts`, [ADR 0159](../decisions/0159-assistant-renewal.md)
+decision 3) answers what waits for the member: sessions, working copies with unsaved work,
+pull requests and ended sign-ins. No model runs, and nothing calls the route yet.
+
+- **What could not be read is said, never left out.** Each of the five `sources` tells
+  whether it was read and names its gaps (`unreadable`, `never_measured`). An empty list
+  alone does not mean "nothing to do".
+- **A fact has a `key` (the subject) and a `version` (this occurrence).** The ledger
+  `assistant-facts/ledger.json` under `AgentStateDir` gives a state that went away and
+  came back another version. A failed read ends no occurrence.
+- **Extracts come only with `?extracts=1`**: the pending question or plan, or the final
+  answer of a turn whose end was observed. The whole text is scanned first and cut
+  afterwards, and a finding drops all of it. `Title` is not scanned: pass it through
+  `assistfacts.Clean` before it reaches a model or a notification.
+
 ### Which language a prompt is written in
 
 The reader decides ([decisions/0033](../decisions/0033-stored-text-locale.md)): a prompt
