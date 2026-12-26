@@ -107,7 +107,11 @@ func RecreateParent(name string) (string, bool) {
 //
 // tomb, when the delete recorded one for this folder, comes first as RecreateDeleted: it is
 // the only candidate that also brings back the uncommitted work.
+//
+// git is kept to parent's own repository (PinOwnRepo): a parent that has lost it answers
+// nothing, never the candidates of a repository around it.
 func ResolveRecreate(parent, name string, branches []string, trashSHA func(branch string) string, tomb *WorktreeTombstone) []RecreateCandidate {
+	defer PinOwnRepo(parent)()
 	deleted := deletedCandidate(parent, tomb)
 	names := validBranchNames(parent, branches)
 	if len(names) == 0 {
@@ -213,7 +217,11 @@ func branchOccupants(parent string) map[string]string {
 // RecreateWorktreeAt adds a worktree of parent at exactly dir from candidate c, or, when
 // newBranch is set, on newBranch started at c's commit (the way past a branch that is checked
 // out elsewhere). The caller has validated dir and newBranch; dir must not exist.
+//
+// git is kept to parent's own repository (PinOwnRepo): once that is gone the add fails, and
+// neither it nor the cleanup after a failure writes to a repository around it.
 func RecreateWorktreeAt(parent, dir string, c RecreateCandidate, newBranch string) error {
+	defer PinOwnRepo(parent)()
 	if _, err := os.Lstat(dir); err == nil {
 		return ErrRecreatePathExists
 	}

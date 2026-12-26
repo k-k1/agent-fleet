@@ -1519,34 +1519,10 @@ func GitBranchSHA(dir, branch string) string {
 }
 
 // runOwnRepo runs git on dir's own repository and reports success: a missing or broken .git
-// must not send it up into an enclosing one. Use it for the call that reads or writes,
-// because a separate check beforehand leaves a gap. A discovery ceiling, not --git-dir: an
-// explicit git dir also skips git's safe.directory ownership check.
+// must not send it up into an enclosing one (ownRepoCmd). Use it for the call that reads or
+// writes, because a separate check beforehand leaves a gap.
 func runOwnRepo(dir string, args ...string) bool {
-	// git looks for the ceiling above its physical cwd, which for a link is the target's,
-	// and ignores a relative one. Links first: Abs would cancel a ".." against a link's name.
-	real, err := filepath.EvalSymlinks(dir)
-	if err == nil {
-		real, err = filepath.Abs(real)
-	}
-	if err != nil {
-		return false
-	}
-	ceiling := filepath.Dir(real)
-	// The ceiling variable is a list with no escape for its separator, so such a parent cannot
-	// be written and nothing is run. Do not name it some other way: a descriptor, a temporary
-	// link and /proc/self/cwd each leave a case where git drops the ceiling or a hook, which
-	// inherits it, breaks.
-	if strings.ContainsRune(ceiling, filepath.ListSeparator) {
-		return false
-	}
-	cmd := Cmd(real, args...)
-	// Either of these would name a repository in place of the one found from dir.
-	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
-		return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_COMMON_DIR=")
-	})
-	cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+ceiling)
-	return cmd.Run() == nil
+	return ownRepoCmd(context.Background(), dir, args...).Run() == nil
 }
 
 // GitOwnBranchExists is GitBranchExists asked of dir's own repository only.
