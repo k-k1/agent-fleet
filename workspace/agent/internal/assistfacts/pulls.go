@@ -1,6 +1,7 @@
 package assistfacts
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -18,12 +19,7 @@ type pull struct {
 	state                      string
 	facts                      *session.PRFacts
 	at                         time.Time
-	// head is the commit of the newest row read. That read counts only when it is no older than the
-	// facts: one that a session left on an older branch read must not lend them its commit.
-	head      string
-	headAt    time.Time
-	mergeable string
-	sessions  []SessionRef
+	sessions                   []SessionRef
 }
 
 func pullKey(id string) string { return "pr:" + id }
@@ -49,11 +45,16 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			default:
 				continue
 			}
-			id := sessionx.PRLinkID(l)
+			id, placed := sessionx.PRLinkID(l)
 			if id == "" {
 				continue
 			}
 			key := pullKey(id)
+			if !placed {
+				// Taken for the same as another link, one server's merge would hide the other's failure.
+				src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnmeasured, Subject: l.Key})
+				continue
+			}
 			p := pulls[key]
 			if p == nil {
 				p = &pull{provider: l.Provider, item: l.Key}
@@ -62,13 +63,8 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			}
 			p.take(l)
 			p.sessions = append(p.sessions, ref(s))
-			if s.PR != nil && s.PR.URL != "" && s.PR.URL == l.URL {
-				if p.title == "" {
-					p.title = s.PR.Title
-				}
-				if s.PR.ObservedAt.After(p.headAt) {
-					p.head, p.headAt, p.mergeable = s.PR.Head, s.PR.ObservedAt, s.PR.Mergeable
-				}
+			if p.title == "" && s.PR != nil && s.PR.URL != "" && s.PR.URL == l.URL {
+				p.title = s.PR.Title
 			}
 		}
 	}
@@ -83,24 +79,20 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			continue
 		}
 		fresh := v.now.Sub(p.at) <= prFresh
-		if p.headAt.Before(p.at) {
-			p.head, p.mergeable = "", ""
+		unknown := p.unknown(fresh)
+		switch {
+		case !fresh:
+			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapStale, Subject: p.item})
+		case len(unknown) > 0:
+			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnreadable, Subject: p.item})
 		}
-		// The provider still computes it, or the read failed: a conflict or "ready" can be missing.
-		unsure := !fresh || p.mergeable == "UNKNOWN"
 		why := p.reasons()
 		if len(why) == 0 {
-			switch {
-			case !fresh:
-				src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapStale, Subject: p.item})
-			case unsure:
-				src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnreadable, Subject: p.item})
-			}
 			continue
 		}
 		f := Fact{Key: key, Kind: KindPullRequest, Reasons: why, Title: p.title, Sessions: p.sessions, Provider: p.provider,
 			Item: p.item, URL: p.url, ObservedAt: stamp(p.at), Seen: SeenLast, source: SourcePullRequests,
-			mark: mark{State: join(why), Detail: p.head}, unsure: unsure}
+			mark: mark{State: join(why), Detail: p.facts.Head}, unknown: unknown}
 		if fresh {
 			f.Seen = SeenNow
 		}
@@ -148,6 +140,20 @@ func (p *pull) reasons() (why []string) {
 		why = append(why, "ready")
 	}
 	return why
+}
+
+// unknown are the reasons the read behind p could not judge. "ready" needs all of the others.
+func (p *pull) unknown(fresh bool) (reasons []string) {
+	for _, r := range []struct{ part, reason string }{{session.PRUnreadChecks, "checks_failed"},
+		{session.PRUnreadConflict, "conflict"}, {session.PRUnreadReviews, "changes_requested"}} {
+		if !fresh || slices.Contains(strings.Split(p.facts.Unread, ","), r.part) {
+			reasons = append(reasons, r.reason)
+		}
+	}
+	if len(reasons) > 0 {
+		reasons = append(reasons, "ready")
+	}
+	return reasons
 }
 
 func join(s []string) string { return strings.Join(s, ",") }

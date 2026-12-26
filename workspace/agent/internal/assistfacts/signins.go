@@ -18,8 +18,19 @@ func (v *view) mcpFacts() ([]Fact, Source) {
 		src.Read = false
 		return nil, src
 	}
-	var out []Fact
-	shared := map[string]bool{}
+	type signIn struct {
+		fact  Fact
+		group string
+		busy  bool
+	}
+	// shared is what was read of one grant that several servers use.
+	type shared struct {
+		state, generation string
+		busy              bool
+	}
+	var order []string
+	byKey := map[string]*signIn{}
+	groups := map[string]*shared{}
 	for _, d := range defs {
 		if !d.Enabled || d.Transport != mcpreg.TransportHTTP {
 			continue
@@ -31,34 +42,51 @@ func (v *view) mcpFacts() ([]Fact, Source) {
 			src.Gaps = append(src.Gaps, Gap{Key: mcpKey(d.ID), Reason: GapUnreadable, Subject: d.Name})
 			continue
 		}
+		ended := st.State == mcpreg.OAuthStateSignInAgain
+		// The members are read one after the other. One that is being signed in, or that saw another
+		// state of the grant than the one before it, leaves the whole group unjudged this time.
+		if st.GrantGroup != "" {
+			g := groups[st.GrantGroup]
+			if g == nil {
+				g = &shared{state: st.State, generation: st.GrantGeneration}
+				groups[st.GrantGroup] = g
+			}
+			g.busy = g.busy || st.Exchanging || g.generation != st.GrantGeneration ||
+				ended != (g.state == mcpreg.OAuthStateSignInAgain)
+		}
 		var why, missing string
-		switch st.State {
-		case mcpreg.OAuthStateSignInAgain:
+		switch {
+		case ended:
 			why = "sign_in_again"
-		case mcpreg.OAuthStateNeedsMoreOAu:
+		case st.State == mcpreg.OAuthStateNeedsMoreOAu:
 			why, missing = "needs_permission", st.StepUpScope
 		default:
 			continue
 		}
-		key := mcpKey(d.ID)
+		key, title := mcpKey(d.ID), d.Name
 		// One shared sign-in covers all its servers, so signing in again once repairs them all.
-		if st.GrantGroup != "" && why == "sign_in_again" {
+		if st.GrantGroup != "" && ended {
 			key = "sign_in:mcp-group:" + st.GrantGroup
-			if shared[key] {
-				continue
+			if st.GroupLabel != "" {
+				title = st.GroupLabel
 			}
-			shared[key] = true
 		}
-		if st.Exchanging {
-			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapBusy, Subject: d.Name})
+		if byKey[key] != nil {
 			continue
 		}
-		title := d.Name
-		if st.GrantGroup != "" && st.GroupLabel != "" && why == "sign_in_again" {
-			title = st.GroupLabel
+		order = append(order, key)
+		byKey[key] = &signIn{group: st.GrantGroup, busy: st.Exchanging,
+			fact: Fact{Key: key, Kind: KindSignIn, Reasons: []string{why}, Title: title, Provider: "mcp", Item: d.ID,
+				ObservedAt: v.at, Seen: SeenNow, source: SourceMCP, mark: mark{State: why + "|" + missing, Detail: st.GrantGeneration}}}
+	}
+	var out []Fact
+	for _, key := range order {
+		x := byKey[key]
+		if x.busy || (x.group != "" && groups[x.group].busy) {
+			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapBusy, Subject: x.fact.Title})
+			continue
 		}
-		out = append(out, Fact{Key: key, Kind: KindSignIn, Reasons: []string{why}, Title: title, Provider: "mcp", Item: d.ID,
-			ObservedAt: v.at, Seen: SeenNow, source: SourceMCP, mark: mark{State: why + "|" + missing, Detail: st.GrantGeneration}})
+		out = append(out, x.fact)
 	}
 	return out, src
 }

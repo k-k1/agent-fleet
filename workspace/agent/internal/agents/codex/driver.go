@@ -1317,7 +1317,7 @@ func managedEnrich(m session.Meta, td *agents.TranscriptData) {
 		for i := range qs {
 			qs[i].ID = inter.ID
 		}
-		td.Pending = qs
+		td.Pending, td.PendingID = qs, inter.ID
 	}
 	td.Queued = append(td.Queued, h.queuedPrompts()...)
 	if modeSet != "" {

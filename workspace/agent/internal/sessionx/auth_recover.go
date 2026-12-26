@@ -29,8 +29,9 @@ func authBlockedFor(m session.Meta) bool {
 }
 
 // SignInEnded reports that the credential m runs on has ended: claude's by its own expiry, or any
-// kind's by a newest turn that failed on it, the latter until the credential is written again. The
-// transcript is read only when failed says that the newest turn did fail.
+// kind's by a newest turn that failed on it, the latter until the credential is written again. failed
+// is what the status record says of the newest turn. It decides only for claude: a stop deletes the
+// record, and the other kinds find their newest failure in their own log.
 func SignInEnded(m session.Meta, failed bool) bool {
 	if ownCredential(m) {
 		return false
@@ -38,13 +39,14 @@ func SignInEnded(m session.Meta, failed bool) bool {
 	if traitsAuthExpired(normalizedTerminalTraits(m.Kind), m) {
 		return true
 	}
+	if authBlockedFor(m) {
+		return true
+	}
 	if !failed {
 		return false
 	}
-	if NormalizeKind(m.Kind) != session.KindClaude {
-		return authBlockedFor(m)
-	}
-	a, ok := abortInfoFor(m)
+	// Only claude writes the log this reads; any other kind was judged above.
+	a, ok := claudeAbortInfo(session.UUID(m.Dir, m.Name))
 	return ok && a.Auth && !claude.AuthOKAt().After(a.At)
 }
 

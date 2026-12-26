@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -33,9 +32,6 @@ func PendingAskOf(m session.Meta, alive bool) (Ask, bool) {
 		return Ask{}, false
 	}
 	a := Ask{Kind: c.Kind, ID: c.AskID, Plan: c.Plan}
-	if a.ID == "" {
-		a.ID = "carried:" + c.CapturedAt
-	}
 	if len(c.Questions) > 0 && json.Unmarshal(c.Questions, &a.Questions) != nil {
 		a.Questions = nil
 	}
@@ -53,32 +49,11 @@ func liveAsk(m session.Meta) (Ask, bool) {
 	if !ok {
 		return Ask{}, false
 	}
-	// The id is of the form that was read only when it names the same call before and after.
-	id := liveAskID(m, "question")
 	pm, ok := mr.PendingModal(m)
 	if !ok {
 		return Ask{}, false
 	}
-	a := Ask{Kind: pm.Kind, Questions: pm.Questions, Plan: pm.Plan}
-	if pm.Kind == "question" && id != "" && liveAskID(m, "question") == id {
-		a.ID = id
-	}
-	return a, true
-}
-
-// liveAskID is the id of the interaction of that kind that is up in a running session, "" for the
-// kinds whose source names none (agy, copilot, cursor and kiro in a Terminal).
-func liveAskID(m session.Meta, kind string) string {
-	if m.DriverKind() == session.DriverManaged {
-		if a, ok := managedAsk(m); ok && a.Kind == kind {
-			return a.ID
-		}
-		return ""
-	}
-	if kind == "question" && m.Kind == session.KindCodex {
-		return codex.PendingQuestionID(m)
-	}
-	return ""
+	return Ask{Kind: pm.Kind, ID: pm.AskID(), Questions: pm.Questions, Plan: pm.Plan}, true
 }
 
 func hookAsk(sid string) (Ask, bool) {

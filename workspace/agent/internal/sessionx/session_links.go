@@ -135,6 +135,7 @@ type originEntry struct {
 	repo    originRepo
 	expires time.Time
 	gen     uint64 // gitx.ForgeGeneration when read: a forge connection change reclassifies it
+	unread  bool   // repo is zero because the origin could not be read, not because it is on no provider
 }
 
 var (
@@ -151,6 +152,14 @@ func cachedOriginRepo(dir string, now time.Time) originRepo {
 	warmOrigins([]string{dir}, now)
 	repo, _ := freshOrigin(dir, now)
 	return repo
+}
+
+// originUnread reports that dir's cached origin is missing or was not readable.
+func originUnread(dir string) bool {
+	originMu.Lock()
+	defer originMu.Unlock()
+	e, ok := originCache[dir]
+	return !ok || e.unread
 }
 
 func freshOrigin(dir string, now time.Time) (originRepo, bool) {
@@ -203,13 +212,18 @@ func warmOrigins(dirs []string, now time.Time) {
 				repo = originRepo{provider: kind, repo: r, host: host, fp: fp}
 			}
 		}
+		unread := false
+		if repo.repo == "" {
+			_, known := prSnapshotOrigin(d)
+			unread = !known
+		}
 		// A batch that stalled on another directory's git can finish after a newer request
 		// refreshed this one: keep the entry that stays fresh longer.
 		exp := originExpiry(d, now)
 		if cur, ok := originCache[d]; ok && cur.gen == gen && cur.expires.After(exp) {
 			continue
 		}
-		originCache[d] = originEntry{repo: repo, expires: exp, gen: gen}
+		originCache[d] = originEntry{repo: repo, expires: exp, gen: gen, unread: unread}
 	}
 }
 
@@ -261,6 +275,7 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		}
 		o := originOf(s.Dir, now)
 		if o.repo == "" {
+			s.PRUnread = originUnread(s.Dir)
 			continue
 		}
 		keys[i], provider[i], kind[i] = branchpr.Key{Repo: o.repo, Branch: branch}, o.bucket(), o.provider
@@ -268,6 +283,11 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 	}
 	for i := range sessions {
 		rememberBranchAsk(sessions[i].Name, kind[i], provider[i], keys[i])
+		// Asked before the lookup: that starts a refresh, and an answer which lands behind an empty
+		// lookup would make "not read yet" look like "has none".
+		if keys[i].Repo != "" {
+			sessions[i].PRUnread = branchPRUnread(provider[i], keys[i], now)
+		}
 	}
 	prs := map[string]map[branchpr.Key]*branchpr.PR{}
 	if k := ask["github"]; len(k) > 0 {
@@ -287,7 +307,7 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		s := &sessions[i]
 		if keys[i].Repo != "" {
 			s.PR = prs[provider[i]][keys[i]]
-			s.PRUnread = s.PR == nil && branchPRUnread(provider[i], keys[i])
+			s.PRUnread = s.PRUnread && s.PR == nil
 		}
 		if !s.Alive {
 			continue
@@ -299,21 +319,21 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 	}
 }
 
-// branchPRUnread reports that no call has answered yet whether k's branch has a PR: the refresh is
-// still to come, failed, or the provider is not connected. Replaced in tests.
-var branchPRUnread = func(bucket string, k branchpr.Key) bool {
+// branchPRUnread reports that no call has answered lately whether k's branch has a PR: the refresh is
+// still to come, fails, or the provider is not connected. Replaced in tests.
+var branchPRUnread = func(bucket string, k branchpr.Key, now time.Time) bool {
 	switch bucket {
 	case "github":
-		return !sessionPRs.Answered(k)
+		return !sessionPRs.Answered(k, now)
 	case "bitbucket":
-		return !sessionBBPRs.Answered(k)
+		return !sessionBBPRs.Answered(k, now)
 	}
 	site, ok := strings.CutPrefix(bucket, "forge:")
 	if !ok {
 		return true
 	}
 	host, fp, _ := strings.Cut(site, "|")
-	return !forgeAnswered(host, fp, k)
+	return !forgeAnswered(host, fp, k, now)
 }
 
 // linkSessions annotates the rows with their PRs and records what the poll saw. The order is the

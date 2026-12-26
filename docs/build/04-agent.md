@@ -856,9 +856,11 @@ pull requests and ended sign-ins. No model runs, and nothing calls the route yet
   came back another version. A gap, a failed read or a condition that could not be
   judged ends no occurrence.
 - **Extracts come only with `?extracts=1`**: the pending question or plan, or the final
-  answer of a turn whose end was observed. The transcript's times have to show that the
-  text is of that turn, so agy, cursor and kiro, whose answers carry no time, never have one. The
-  whole text is scanned first and cut afterwards, and a finding drops all of it. The
+  answer of a turn that the agent itself reported complete (`TurnEndCompleted`: its Stop
+  hook, or the driver's completion). An interrupted turn and an end inferred by a poll have
+  none, and neither has opencode in a Terminal, whose plugin reports both ends alike. The
+  answer's time has to lie within the recorded turn, so agy, cursor and kiro, whose
+  answers carry no time, never have one. The whole text is scanned first and cut afterwards, and a finding drops all of it. The
   strings of a fact (title, folder, branch, display name, URL) are not scanned: pass each
   through `assistfacts.Clean` before it reaches a model or a notification.
 - **It is also a poll of the session list**, with the effects of `GET /sessions`: stopped

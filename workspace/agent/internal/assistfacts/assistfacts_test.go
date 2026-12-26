@@ -221,6 +221,8 @@ func TestWorkingCopies(t *testing.T) {
 		"no commit":   {copy: gitx.CopyFacts{HasRemote: true}},
 		"a squash-merged head whose branch is gone": {copy: unpushed,
 			row: session.Session{PR: &branchpr.PR{State: "merged", Head: "c1"}}},
+		"a squash-merged head only a link knows": {copy: unpushed,
+			row: session.Session{PRUnread: true, Links: []session.WorkItemLink{{State: "merged", Facts: &session.PRFacts{Head: "c1"}}}}},
 		"a commit after the merge": {copy: unpushed,
 			row: session.Session{PR: &branchpr.PR{State: "merged", Head: "c0"}}, want: "unpushed"},
 	} {
@@ -259,6 +261,13 @@ func TestWorkingCopySharedAndBusy(t *testing.T) {
 	w.rows[1].State = "idle"
 	if f := collect(t, c).fact("copy:/r/a"); f == nil || f.Version != idle.Version {
 		t.Fatalf("a turn that left the changes alone made another occurrence: %+v", f)
+	}
+	// The id of the copy becomes known, is unreadable for a while, and is another after a new clone.
+	for i, id := range []string{"wc1", "", "wc1", "wc2"} {
+		w.rows[0].WorkingCopyID = id
+		if f := collect(t, c).fact("copy:/r/a"); f == nil || (f.Version == idle.Version) != (i < 3) {
+			t.Fatalf("copy id %q (%d): %+v, first %+v", id, i, f, idle)
+		}
 	}
 }
 
@@ -382,15 +391,32 @@ func TestSignIns(t *testing.T) {
 	if gaps := s.source(SourceMCP).Gaps; len(gaps) != 1 || gaps[0].Key != "sign_in:mcp:busy" {
 		t.Fatalf("gaps %+v", gaps)
 	}
+	// Signing in at any member is signing in for the group, whichever is read first; and members
+	// that saw two states of the grant do not add up to one.
+	g1, g2 := w.oauth["g1"], w.oauth["g2"]
+	for name, change := range map[string]func(*mcpreg.OAuthStatus){
+		"exchanging": func(s *mcpreg.OAuthStatus) { s.Exchanging = true },
+		"connected":  func(s *mcpreg.OAuthStatus) { s.State = mcpreg.OAuthStateConnected },
+		"generation": func(s *mcpreg.OAuthStatus) { s.GrantGeneration = "next" },
+	} {
+		for _, id := range []string{"g1", "g2"} {
+			w.oauth["g1"], w.oauth["g2"] = g1, g2
+			st := w.oauth[id]
+			change(&st)
+			w.oauth[id] = st
+			s := collect(t, c)
+			if s.fact("sign_in:mcp-group:g") != nil || len(s.source(SourceMCP).Gaps) != 2 {
+				t.Errorf("%s at %s: %+v", name, id, s.source(SourceMCP))
+			}
+		}
+	}
 }
 
 func TestVersions(t *testing.T) {
 	const key = "pr:github:o/r#7"
-	at := time.Date(2026, 12, 26, 2, 55, 0, 0, time.UTC)
 	failing := func() []session.Session {
-		r := prRow("a", session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: "2026-12-26T02:55:00Z"})
-		r.PR = &branchpr.PR{URL: "https://github.com/O/r/pull/7", Head: "h1", ObservedAt: at}
-		return []session.Session{r}
+		// No row holds the pull request as its branch's: the link alone has to tell the commit.
+		return []session.Session{prRow("a", session.LinkWorking, "open", &session.PRFacts{Checks: "failure", Head: "h1", ObservedAt: "2026-12-26T02:55:00Z"})}
 	}
 	w, c := newWorld(t)
 	w.rows = failing()
@@ -405,15 +431,12 @@ func TestVersions(t *testing.T) {
 	same("seen again")
 	c = w.collector()
 	same("after a restart")
-	w.rows[0].PR = nil
+	w.rows[0].Links[0].Facts.Head = ""
 	same("while the commit is not known")
 	w.rows = failing()
 	same("once it is known again")
 
-	w.rows[0].PR.Head = "h2"
-	w.rows[0].PR.ObservedAt = at.Add(-time.Hour)
-	same("a commit of a read older than the facts")
-	w.rows[0].PR.ObservedAt = at
+	w.rows[0].Links[0].Facts.Head = "h2"
 	pushed := collect(t, c).fact(key)
 	if pushed.Version == first.Version {
 		t.Fatal("a failure on another commit kept the version")
@@ -434,25 +457,33 @@ func TestReadyThatCannotBeJudged(t *testing.T) {
 	w, c := newWorld(t)
 	f := &session.PRFacts{Checks: "success", Ready: true, ObservedAt: "2026-12-26T02:55:00Z"}
 	w.rows = []session.Session{prRow("a", session.LinkWorking, "open", f)}
-	pr := &branchpr.PR{URL: "https://github.com/O/r/pull/7", Head: "h1", Mergeable: "MERGEABLE", ObservedAt: w.now}
-	w.rows[0].PR = pr
 	first := collect(t, c).fact(key)
-	f.Ready, pr.Mergeable = false, "UNKNOWN"
-	if s := collect(t, c); s.fact(key) != nil || len(s.source(SourcePullRequests).Gaps) != 1 {
-		t.Fatalf("mergeability unknown: %+v", s)
+	for _, part := range []string{session.PRUnreadChecks, session.PRUnreadConflict, session.PRUnreadReviews} {
+		f.Ready, f.Unread = false, part
+		if s := collect(t, c); s.fact(key) != nil || len(s.source(SourcePullRequests).Gaps) != 1 {
+			t.Fatalf("%s unread: %+v", part, s)
+		}
 	}
-	f.Ready, pr.Mergeable = true, "MERGEABLE"
+	f.Ready, f.Unread = true, ""
 	if back := collect(t, c).fact(key); back == nil || back.Version != first.Version {
 		t.Fatalf("an unknown answer in between made another occurrence: %+v", back)
 	}
 	// A second reason that comes and goes with what could be read is no news either.
 	f.Ready, f.Checks, f.Conflict = false, "failure", true
 	both := collect(t, c).fact(key)
-	f.Conflict, pr.Mergeable = false, "UNKNOWN"
-	if g := collect(t, c).fact(key); g == nil || g.Version != both.Version {
-		t.Fatalf("a conflict that could not be judged made another occurrence: %+v", g)
+	f.Conflict, f.Unread = false, session.PRUnreadConflict
+	s := collect(t, c)
+	if g := s.fact(key); g == nil || g.Version != both.Version || len(s.source(SourcePullRequests).Gaps) != 1 {
+		t.Fatalf("a conflict that could not be judged: %+v", s)
 	}
-	pr.Mergeable = "MERGEABLE"
+	// What was read is news all the same.
+	f.ChangesRequested = true
+	if g := collect(t, c).fact(key); g == nil || g.Version == both.Version {
+		t.Fatalf("a new reason was hidden by one that could not be judged: %+v", g)
+	}
+	f.ChangesRequested, f.Conflict, f.Unread = false, true, ""
+	both = collect(t, c).fact(key)
+	f.Conflict = false
 	if g := collect(t, c).fact(key); g == nil || g.Version == both.Version {
 		t.Fatalf("a conflict known to be gone kept the version: %+v", g)
 	}
@@ -474,6 +505,12 @@ func TestPullRequestsOfTwoServersAreTwo(t *testing.T) {
 	s := collect(t, c)
 	if len(s.Facts) != 1 || !strings.Contains(s.Facts[0].URL, "/new/") {
 		t.Fatalf("the other server's merge hid it: %+v", s.Facts)
+	}
+	for i := range w.rows {
+		w.rows[i].Links[0].URL, w.rows[i].Links[0].Kind = "", session.ItemKindPR
+	}
+	if s := collect(t, c); len(s.Facts) != 0 || len(s.source(SourcePullRequests).Gaps) != 2 {
+		t.Fatalf("links that do not say their server: %+v", s)
 	}
 }
 
@@ -576,6 +613,24 @@ func TestACallerThatGaveUpDoesNotWait(t *testing.T) {
 	}
 }
 
+// A read that ignores its context must not hold the caller past it, nor reach the ledger later.
+func TestAHangingReadReleasesTheCaller(t *testing.T) {
+	w, c := newWorld(t)
+	w.rows = []session.Session{{Name: "a", Alive: true, State: "question"}}
+	started, release := make(chan struct{}), make(chan struct{})
+	c.reads.TurnEnd = func(session.Meta) status.TurnEndRead { close(started); <-release; return status.TurnEndRead{} }
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-started; cancel() }()
+	if _, err := c.Collect(ctx, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	close(release)
+	c.turn <- struct{}{} // free once the read has returned
+	if _, err := os.Stat(w.ledger); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a collection nobody waited for wrote the ledger: %v", err)
+	}
+}
+
 const (
 	turnStart = "2026-12-26T01:50:00Z"
 	turnEnd   = "2026-12-26T02:00:00Z"
@@ -586,7 +641,7 @@ func said(text string) []transcript.Turn {
 }
 
 func (w *world) finished(name, text string) {
-	w.ends[name] = status.TurnEndRead{Rev: "r1", At: turnEnd, Exact: true}
+	w.ends[name] = status.TurnEndRead{Rev: "r1", At: turnEnd, Exact: true, Completed: true}
 	w.starts[name], w.turns[name] = turnStart, said(text)
 }
 
@@ -598,7 +653,7 @@ func TestExtracts(t *testing.T) {
 		{Name: "done", Alive: true, State: "idle"}, {Name: "asks", Alive: true, State: "question"},
 		{Name: "busy", Alive: true, State: "working"}, {Name: "leaks", Resumable: true},
 		{Name: "unseen", Resumable: true, Dir: "/r/u"}, {Name: "stale", Resumable: true},
-		{Name: "failed", Resumable: true}, {Name: "guessed", Resumable: true},
+		{Name: "failed", Resumable: true}, {Name: "guessed", Resumable: true}, {Name: "interrupted", Resumable: true},
 	}
 	w.kinds["/r/u"], w.copies["/r/u"] = "git", gitx.CopyFacts{Dirty: true}
 	w.asks["asks"] = sessionx.Ask{Kind: "question", Questions: []transcript.Question{{Question: "Which one?", Options: []transcript.Option{{Label: "A"}, {Label: "B"}}}}}
@@ -608,6 +663,8 @@ func TestExtracts(t *testing.T) {
 	w.finished("busy", "half an answer")
 	w.finished("failed", "half an answer")
 	w.finished("guessed", "an answer")
+	w.finished("interrupted", "first I look at X")
+	w.ends["interrupted"] = status.TurnEndRead{At: turnEnd, Exact: true}
 	w.ends["failed"] = status.TurnEndRead{At: turnEnd, Exact: true, Reason: status.TurnEndReasonFailed}
 	w.ends["guessed"] = status.TurnEndRead{At: turnEnd}
 	w.ends["stale"] = status.TurnEndRead{At: "2026-12-20T02:00:00Z", Exact: true}
@@ -619,7 +676,7 @@ func TestExtracts(t *testing.T) {
 	if e := s.extract("asks"); e == nil || e.Kind != "question" || e.Text != "Which one?\n- A\n- B" {
 		t.Errorf("asks: %+v", e)
 	}
-	for name, want := range map[string]string{"leaks": MissingWithheld, "unseen": MissingUnobserved, "failed": MissingUnfinished, "guessed": MissingUnobserved} {
+	for name, want := range map[string]string{"leaks": MissingWithheld, "unseen": MissingUnobserved, "failed": MissingUnfinished, "guessed": MissingUnobserved, "interrupted": MissingUnobserved} {
 		if e := s.extract(name); e == nil || e.Text != "" || e.Missing != want {
 			t.Errorf("%s: %+v, want missing %s", name, e, want)
 		}
@@ -635,6 +692,18 @@ func TestExtracts(t *testing.T) {
 	if e := collect(t, c).extract("done"); w.turnsRead != reads || e.Text == "" {
 		t.Errorf("transcripts read again without a new turn: %d then %d", reads, w.turnsRead)
 	}
+	// The next turn begins while the other sources are read: the cached answer is no longer the last.
+	held := w.ends["done"]
+	c.reads.Servers = func() ([]mcpreg.ServerDef, error) {
+		w.ends["done"] = status.TurnEndRead{Rev: "r1b"}
+		return nil, nil
+	}
+	if e := collect(t, c).extract("done"); w.turnsRead != reads || e == nil || e.Text != "" || e.Missing != MissingUnobserved {
+		t.Errorf("cached answer of a turn that was overtaken: %+v", e)
+	}
+	c.reads.Servers = func() ([]mcpreg.ServerDef, error) { return nil, nil }
+	w.ends["done"] = held
+
 	// Moved to another workspace after the rows were built: neither read nor served from the cache.
 	w.away["done"] = true
 	if e := collect(t, c).extract("done"); e != nil {
@@ -643,7 +712,7 @@ func TestExtracts(t *testing.T) {
 	w.away["done"] = false
 
 	// A turn that starts while the transcript is read: what was read is not a final answer.
-	w.ends["done"] = status.TurnEndRead{Rev: "r2", At: turnEnd, Exact: true}
+	w.ends["done"] = status.TurnEndRead{Rev: "r2", At: turnEnd, Exact: true, Completed: true}
 	w.onTurns = func() { w.ends["done"] = status.TurnEndRead{Rev: "r3"} }
 	if e := collect(t, c).extract("done"); e == nil || e.Missing != MissingUnobserved || e.Text != "" {
 		t.Errorf("answer of a turn that was overtaken: %+v", e)
@@ -670,7 +739,14 @@ func TestExtractsAreLimited(t *testing.T) {
 
 func TestFinalAnswer(t *testing.T) {
 	turn := func(role, text, ts string) transcript.Turn { return transcript.Turn{Role: role, Text: text, TS: ts} }
-	before := []transcript.Turn{turn("user", "p", "2026-12-26T01:00:00Z"), turn("assistant", "previous", "2026-12-26T01:10:00Z")}
+	parts := func(kv ...string) transcript.Turn {
+		x := turn("assistant", "all of it", turnEnd)
+		for i := 0; i < len(kv); i += 2 {
+			x.Parts = append(x.Parts, transcript.Part{Kind: kv[i], Text: kv[i+1]})
+		}
+		return x
+	}
+	before := []transcript.Turn{turn("user", "p", "2026-12-26T01:49:58Z"), turn("assistant", "previous", "2026-12-26T01:49:59.9Z")}
 	side := turn("assistant", "helper", turnEnd)
 	side.Sidechain = true
 	open := turn("assistant", "so far", turnEnd)
@@ -679,21 +755,28 @@ func TestFinalAnswer(t *testing.T) {
 		turns []transcript.Turn
 		want  string
 	}{
-		"this turn's last text":    {append(append(before, said("one")...), turn("assistant", "two", turnEnd), turn("assistant", "", turnEnd), side), "two"},
-		"no text in this turn":     {append(before, turn("user", "do it", turnStart)), ""},
-		"the log lags a turn":      {before, ""},
-		"the next turn has begun":  {append(said("one"), turn("user", "next", "2026-12-26T02:00:30Z"), turn("assistant", "later", "2026-12-26T02:00:40Z")), ""},
-		"the next prompt is there": {append(said("one"), turn("user", "next", "2026-12-26T02:00:30Z")), ""},
-		"still open":               {append(said("one"), open), ""},
-		"a log without times":      {[]transcript.Turn{turn("user", "do it", ""), turn("assistant", "one", "")}, ""},
-		"empty":                    {nil, ""},
+		"this turn's last text":        {append(append(before, said("one")...), turn("assistant", "two", turnEnd), turn("assistant", "", turnEnd), side), "two"},
+		"no text in this turn":         {append(before, turn("user", "do it", turnStart)), ""},
+		"the log lags a quick turn":    {before, ""},
+		"the next turn a second later": {append(said("one"), turn("user", "next", "2026-12-26T02:00:01Z"), turn("assistant", "later", "2026-12-26T02:00:02Z")), ""},
+		"the next prompt is there":     {append(said("one"), turn("user", "next", "2026-12-26T02:00:01Z")), ""},
+		"still open":                   {append(said("one"), open), ""},
+		"ends on a tool call":          {append(said("one"), parts("text", "I look at X", "tool", "")), ""},
+		"what was said on the way":     {append(said("one"), parts("text", "I look at X", "tool", "", "text", "It is", "text", "done")), "It is\n\ndone"},
+		"a log without times":          {[]transcript.Turn{turn("user", "do it", ""), turn("assistant", "one", "")}, ""},
+		"empty":                        {nil, ""},
 	} {
-		if got, ok := finalAnswer(tc.turns, turnStart, turnEnd); got != tc.want && ok || ok != (tc.want != "") {
+		now := time.Date(2026, 12, 26, 2, 1, 0, 0, time.UTC)
+		if got, ok := finalAnswer(tc.turns, turnStart, turnEnd, now); got != tc.want && ok || ok != (tc.want != "") {
 			t.Errorf("%s: %q %v, want %q", name, got, ok, tc.want)
 		}
 	}
-	if _, ok := finalAnswer(said("one"), "", turnEnd); ok {
+	end := time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)
+	if _, ok := finalAnswer(said("one"), "", turnEnd, end.Add(time.Minute)); ok {
 		t.Error("answered without knowing when the turn began")
+	}
+	if _, ok := finalAnswer(said("one"), turnStart, turnEnd, end.Add(time.Second)); ok {
+		t.Error("answered while the log may still be behind")
 	}
 }
 

@@ -71,7 +71,10 @@ func RunSessionStatusHook(args []string) {
 	// end is then taken for the old one's (status.PersistWorkingSince). Stop records none: the
 	// pane reverse-heal reads an end's prompt id as claude's (claude.PaneMayReopen).
 	var codexTurn string
-	if sid == "" || codexMarker {
+	// claude and codex run their Stop hook only for a turn that ran to its end, never for an
+	// interrupted one. Any other caller (opencode's plugin) reports idle for both.
+	stopHook := sid == "" || codexMarker
+	if stopHook {
 		in := decodeHookStdin()
 		if codexMarker {
 			// codex: status stays keyed by the baked-in slot sid; only capture codex's
@@ -206,7 +209,11 @@ func RunSessionStatusHook(args []string) {
 		if h.agentID == "" {
 			status.ResetCalls(sid)
 		}
-		status.PersistTurnEndFor(sid, state, turnEndReasonFor(notifyState), turnPromptID(sid, h))
+		persist := status.PersistTurnEndFor
+		if stopHook {
+			persist = status.PersistStopHookEnd
+		}
+		persist(sid, state, turnEndReasonFor(notifyState), turnPromptID(sid, h))
 		if !codexMarker {
 			// A finished turn means the transcript has real content; a later missing jsonl is
 			// then a deletion, not a session that never talked (claude.ErrTranscriptLost).
@@ -633,7 +640,7 @@ func decodeHookStdin() hookInput {
 // (PostToolUse→working, idle) — see clearsInteraction for WHICH working counts.
 func applyPendingPayloads(sid, state string, h hookInput) {
 	if state == "question" && len(h.questions) > 0 {
-		status.WritePendingQuestion(sid, h.questions)
+		status.WritePendingQuestionCall(sid, h.questions, h.toolUseID)
 	} else if state != "permission" && clearsInteraction(h.toolName, "AskUserQuestion") {
 		status.RemovePendingQuestion(sid)
 	}

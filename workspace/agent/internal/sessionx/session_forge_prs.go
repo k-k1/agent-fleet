@@ -68,9 +68,9 @@ func forgeSite(host, fp string) (branchpr.ForgeSite, error) {
 }
 
 // forgeAnswered is branchpr.Cache.Answered on the cache of one forge connection.
-func forgeAnswered(host, fp string, k branchpr.Key) bool {
+func forgeAnswered(host, fp string, k branchpr.Key, now time.Time) bool {
 	c := forgePRCache(host, fp)
-	return c != nil && c.Answered(k)
+	return c != nil && c.Answered(k, now)
 }
 
 // lookupForgePRs is replaced in tests, like lookupPRs.

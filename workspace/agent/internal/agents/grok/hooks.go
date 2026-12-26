@@ -137,6 +137,10 @@ func settleHook(slot, event string, in hookInput, launch terminalLaunch) (bool, 
 	if err := launches.Write(slot, launch); err != nil {
 		return false, err
 	}
-	status.PersistTurnEndFor(slot, "idle", reason, launch.PromptID)
+	persist := status.PersistTurnEndFor
+	if event == "Stop" {
+		persist = status.PersistStopHookEnd
+	}
+	persist(slot, "idle", reason, launch.PromptID)
 	return true, nil
 }

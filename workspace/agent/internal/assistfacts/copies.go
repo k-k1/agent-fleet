@@ -25,11 +25,13 @@ func stateless(s session.Session) bool {
 
 // copyFacts answers the working copies that hold work no remote was seen to have, one fact per
 // copy however many sessions share it. A copy in which any session is busy is a gap: its work is
-// under way, not left behind, and not gone either.
+// under way, not left behind, and not gone either. A shell never says whether it is busy; a copy with
+// one open is told as it is now, because a gap would hide its work for as long as the shell stays up.
 func (v *view) copyFacts(ctx context.Context, whole bool) ([]Fact, Source) {
 	src := Source{Name: SourceWorkingCopies, Read: whole, ObservedAt: v.at}
 	type copyOf struct {
 		dir  string
+		id   string
 		rows []session.Session
 		busy bool
 	}
@@ -46,6 +48,9 @@ func (v *view) copyFacts(ctx context.Context, whole bool) ([]Fact, Source) {
 			order = append(order, s.Dir)
 		}
 		c.rows = append(c.rows, s)
+		if c.id == "" {
+			c.id = s.WorkingCopyID
+		}
 		if s.Alive && ((s.State != "idle" && !stateless(s)) || s.BackgroundBusy) {
 			c.busy = true
 		}
@@ -100,8 +105,7 @@ func (v *view) copyFacts(ctx context.Context, whole bool) ([]Fact, Source) {
 			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnmeasured, Subject: folder})
 			continue
 		}
-		unsure := false
-		var why []string
+		var why, unknown []string
 		if r.facts.Dirty {
 			why = append(why, "uncommitted")
 		}
@@ -110,7 +114,7 @@ func (v *view) copyFacts(ctx context.Context, whole bool) ([]Fact, Source) {
 			case !r.facts.HasRemote:
 				why = append(why, "no_remote")
 			case mergeUnread(c.rows):
-				unsure = true
+				unknown = []string{"unpushed"}
 				src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnmeasured, Subject: folder})
 			default:
 				why = append(why, "unpushed")
@@ -120,7 +124,7 @@ func (v *view) copyFacts(ctx context.Context, whole bool) ([]Fact, Source) {
 			continue
 		}
 		f := Fact{Key: key, Kind: KindWorkingCopy, Reasons: why, Folder: folder, Branch: r.facts.Branch,
-			ObservedAt: v.at, Seen: SeenNow, source: SourceWorkingCopies, mark: mark{State: join(why), Detail: r.facts.Head}, unsure: unsure}
+			ObservedAt: v.at, Seen: SeenNow, source: SourceWorkingCopies, mark: mark{State: join(why), Detail: r.facts.Head, Of: c.id}, unknown: unknown}
 		for _, s := range c.rows {
 			f.Sessions = append(f.Sessions, ref(s))
 		}
@@ -130,7 +134,8 @@ func (v *view) copyFacts(ctx context.Context, whole bool) ([]Fact, Source) {
 }
 
 // copyKey is the folder, not the copy's own id: the id reads as "" when its marker cannot be read,
-// which would make another fact of the same work.
+// which would make another fact of the same work. A known id tells a new clone in the folder from the
+// one before it (mark.Of).
 func copyKey(dir string) string { return "copy:" + dir }
 
 // mergeUnread reports that a pull request of these sessions is recorded merged while the one of the
@@ -142,7 +147,7 @@ func mergeUnread(rows []session.Session) bool {
 			continue
 		}
 		for _, l := range s.Links {
-			if l.State == "merged" {
+			if l.State == "merged" && (l.Facts == nil || l.Facts.Head == "") {
 				return true
 			}
 		}
@@ -157,6 +162,11 @@ func mergedHead(rows []session.Session, head string) bool {
 	for _, s := range rows {
 		if s.PR != nil && s.PR.State == "merged" && s.PR.Head != "" && s.PR.Head == head {
 			return true
+		}
+		for _, l := range s.Links {
+			if l.State == "merged" && l.Facts != nil && l.Facts.Head == head {
+				return true
+			}
 		}
 	}
 	return false

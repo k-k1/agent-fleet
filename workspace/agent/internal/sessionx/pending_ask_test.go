@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -20,18 +24,22 @@ func TestPendingAskOf(t *testing.T) {
 		t.Fatalf("nothing pending, got %+v", a)
 	}
 	q := json.RawMessage(`[{"question":"Which?","options":[{"label":"A"}]}]`)
-	status.WritePendingQuestion(sid, q)
+	status.WritePendingQuestionCall(sid, q, "tool1")
 	one, ok := PendingAskOf(m, true)
 	if !ok || one.Kind != "question" || one.ID == "" || len(one.Questions) != 1 || one.Questions[0].Options[0].Label != "A" {
 		t.Fatalf("question: %+v %v", one, ok)
 	}
+	if raw, ok := status.ReadPendingQuestion(sid); !ok || string(raw) != string(q) {
+		t.Fatalf("the Console's form: %s", raw)
+	}
+	// A hook that runs twice for one call is one asking, whatever the file's time says.
+	time.Sleep(20 * time.Millisecond)
+	status.WritePendingQuestionCall(sid, q, "tool1")
 	if again, _ := PendingAskOf(m, true); again.ID != one.ID {
-		t.Fatal("reading twice changed the id")
+		t.Fatal("the same call has another id")
 	}
 	// The same words asked again are another asking: an answer to the first must not fit it.
-	status.RemovePendingQuestion(sid)
-	time.Sleep(20 * time.Millisecond)
-	status.WritePendingQuestion(sid, q)
+	status.WritePendingQuestionCall(sid, q, "tool2")
 	two, _ := PendingAskOf(m, true)
 	if two.ID == one.ID {
 		t.Fatal("the question put again kept its id")
@@ -53,17 +61,131 @@ func TestPendingAskOf(t *testing.T) {
 	}
 	status.RemovePendingPlan(sid)
 
-	// claude can notify twice for one prompt, which rewrites the file.
-	status.WritePendingPermissionCall(sid, "Bash", "npm ci", "tool1")
+	// claude can notify twice for one dialog, which writes the payload again without its call.
+	status.WriteLastToolCall(sid, "Bash", "npm ci", "tool1")
+	status.PublishPermissionPrompt(sid, "")
 	first, ok := PendingAskOf(m, true)
-	time.Sleep(20 * time.Millisecond)
-	status.WritePendingPermissionCall(sid, "Bash", "npm ci", "tool1")
-	if again, _ := PendingAskOf(m, true); !ok || first.Kind != "permission" || again.ID != first.ID {
+	status.PublishPermissionPrompt(sid, "")
+	if again, _ := PendingAskOf(m, true); !ok || first.Kind != "permission" || first.ID == "" || again.ID != first.ID {
 		t.Fatalf("permission notified twice: %+v then %+v", first, again)
 	}
-	status.WritePendingPermissionCall(sid, "Bash", "npm ci", "tool2")
-	if next, _ := PendingAskOf(m, true); next.ID == first.ID {
-		t.Fatal("the next call's prompt has the same id")
+	status.WriteLastToolCall(sid, "Bash", "npm ci", "tool2")
+	status.PublishPermissionPrompt(sid, "")
+	second, _ := PendingAskOf(m, true)
+	// Settled, then one more from a tool that records no call.
+	status.RemovePendingPermission(sid)
+	status.PublishPermissionPrompt(sid, "")
+	third, _ := PendingAskOf(m, true)
+	if second.ID == first.ID || third.ID == second.ID || third.ID == "" {
+		t.Fatalf("three dialogs: %q %q %q", first.ID, second.ID, third.ID)
+	}
+}
+
+// Records of an older Agent hold no id. A made-up one would read as another asking.
+func TestPendingAskOfOlderRecords(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "ask2", Dir: "/w", Kind: session.KindClaude}
+	sid := session.UUID(m.Dir, m.Name)
+	dir := filepath.Join(paths.AgentStateDir(), "pending-question")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, sid+".json"), []byte(`[{"question":"Which?"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := PendingAskOf(m, true); !ok || a.ID != "" || len(a.Questions) != 1 {
+		t.Fatalf("live: %+v %v", a, ok)
+	}
+	status.PromoteCarried(sid, "halt")
+	if a, ok := PendingAskOf(m, false); !ok || a.ID != "" || len(a.Questions) != 1 {
+		t.Fatalf("carried: %+v %v", a, ok)
+	}
+}
+
+// The end of a turn counts as completed only where the agent said so.
+func TestTurnEndCompleted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for name, tc := range map[string]struct {
+		end  func(sid string)
+		want bool
+	}{
+		"managed, completed": {func(sid string) { agents.MarkTurnEnd(sid, agents.TurnCompleted) }, true},
+		"managed, cancelled": {func(sid string) { agents.MarkTurnEnd(sid, agents.TurnCancelled) }, false},
+		"managed, failed":    {func(sid string) { agents.MarkTurnEnd(sid, agents.TurnFailed) }, false},
+		"a Stop hook":        {func(sid string) { status.PersistStopHookEnd(sid, "idle", "", "") }, true},
+		"a failed Stop":      {func(sid string) { status.PersistStopHookEnd(sid, "idle", status.TurnEndReasonFailed, "") }, false},
+		"opencode's plugin":  {func(sid string) { RunSessionStatusHook([]string{"idle", sid}) }, false},
+	} {
+		sid := session.UUID("/w", name)
+		status.Persist(sid, "working")
+		tc.end(sid)
+		if end := status.LatestTurnEndExact(sid); end.At == "" || end.Completed != tc.want {
+			t.Errorf("%s: %+v, want completed %v", name, end, tc.want)
+		}
+	}
+}
+
+// One read gives the form and the id, and the first of two causes of "no pull request" is a gap.
+func TestBranchPRUnread(t *testing.T) {
+	resetOriginCache(t)
+	now := time.Now()
+	oldLookup, oldUnread, oldOrigin := lookupPRs, branchPRUnread, originOf
+	t.Cleanup(func() { lookupPRs, branchPRUnread, originOf = oldLookup, oldUnread, oldOrigin })
+	originOf = func(string, time.Time) originRepo { return originRepo{provider: "github", repo: "o/r"} }
+	answered := false
+	branchPRUnread = func(string, branchpr.Key, time.Time) bool { return !answered }
+	lookupPRs = func([]branchpr.Key, time.Time) map[branchpr.Key]*branchpr.PR {
+		answered = true // the refresh this lookup starts lands right behind it
+		return nil
+	}
+	rows := []session.Session{{Name: "a", Dir: "/w", Branch: "b"}}
+	annotateLinks(rows, nil, now)
+	if !rows[0].PRUnread {
+		t.Fatal("an answer that landed behind the lookup made an empty read look like none")
+	}
+	annotateLinks(rows, nil, now)
+	if rows[0].PRUnread {
+		t.Fatal("answered none, still unread")
+	}
+	c := branchpr.New(func() (string, error) { return "", nil })
+	if c.Answered(branchpr.Key{Repo: "o/r", Branch: "b"}, now) {
+		t.Fatal("never asked, reads as answered")
+	}
+}
+
+// An origin that could not be read is not "on no provider".
+func TestOriginUnread(t *testing.T) {
+	resetOriginCache(t)
+	old := prSnapshotOrigin
+	t.Cleanup(func() { prSnapshotOrigin = old })
+	originsOf = func([]string) map[string]string { return nil }
+	prSnapshotOrigin = func(dir string) (originRepo, bool) { return originRepo{}, dir != "/failed" }
+	rows := []session.Session{{Name: "a", Dir: "/failed", Branch: "b"}, {Name: "b", Dir: "/none", Branch: "b"}}
+	annotateLinks(rows, nil, time.Now())
+	if !rows[0].PRUnread || rows[1].PRUnread {
+		t.Fatalf("failed %v, none %v", rows[0].PRUnread, rows[1].PRUnread)
+	}
+}
+
+func TestPRFactsOfOneRead(t *testing.T) {
+	pr := &branchpr.PR{Number: 7, State: "open", Provider: "github", Head: "h1", Mergeable: "UNKNOWN", ReviewUnread: true, ObservedAt: time.Now()}
+	pr.ChecksCount.ReadFailed = true
+	f := prLinkFacts(pr)
+	if f == nil || f.Head != "h1" || f.Unread != "checks,conflict,reviews" {
+		t.Fatalf("%+v", f)
+	}
+	later := *f
+	later.ObservedAt = time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)
+	if session.PRFactsDue(f, later) {
+		t.Fatal("the same facts are written again")
+	}
+	later.Head = "h2"
+	if !session.PRFactsDue(f, later) {
+		t.Fatal("another commit is not written")
+	}
+	pr.State = "merged"
+	if f := prLinkFacts(pr); f.Unread != "" {
+		t.Fatalf("merged: %+v", f)
 	}
 }
 

@@ -363,12 +363,13 @@ func (c *Cache) Peek(keys []Key) map[Key]*PR {
 	return out
 }
 
-// Answered reports whether the provider has answered k at least once, a PR or none.
-func (c *Cache) Answered(k Key) bool {
+// Answered reports whether the provider said lately what k names, a PR or none. An answer is asked
+// again after settledTTL at the latest, so one twice as old means that those calls fail.
+func (c *Cache) Answered(k Key, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.entries[k]
-	return e != nil && !e.fetched.IsZero()
+	return e != nil && !e.fetched.IsZero() && now.Sub(e.fetched) < 2*settledTTL
 }
 
 // siblingLocked is the newest read of the PR that the number key k names which some other key

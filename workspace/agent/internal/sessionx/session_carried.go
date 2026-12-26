@@ -398,7 +398,7 @@ func pendingModalCarried(m session.Meta) (status.Carried, bool) {
 			c.Questions = raw
 		}
 	}
-	c.AskID = liveAskID(m, c.Kind)
+	c.AskID = pm.AskID()
 	return c, true
 }
 

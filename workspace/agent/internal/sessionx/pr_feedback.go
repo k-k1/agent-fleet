@@ -220,22 +220,23 @@ func prFeedbackOwns(role string) bool {
 }
 
 // PRLinkID names the pull request l links to, "" when l names an issue. A forge's id holds the base
-// path of its page: the same key on another server at that host is another pull request. A link
-// whose page does not say gets an id of its own, never one of the two.
-func PRLinkID(l session.WorkItemLink) string {
+// path of its page: the same key on another server at that host is another pull request. placed is
+// false when the page does not say which server it is on: such a link must not be taken for the same
+// pull request as any other.
+func PRLinkID(l session.WorkItemLink) (id string, placed bool) {
 	if !prLinkIsPR(l) {
-		return ""
+		return "", false
 	}
-	id := prItemID(l.Provider, l.Key)
+	id = prItemID(l.Provider, l.Key)
 	fk, ok := session.ParseForgeLinkKey(l.Provider, l.Key)
 	if !ok {
-		return id
+		return id, true
 	}
 	base, ok := forgeLinkBase(l.Provider, fk, l.URL)
 	if !ok {
-		return id + "@?"
+		return id, false
 	}
-	return id + "@" + plainEscapes(base)
+	return id + "@" + plainEscapes(base), true
 }
 
 // prLinkIsPR reports whether l names a pull request rather than an issue.

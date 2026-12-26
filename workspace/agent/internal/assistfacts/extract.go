@@ -1,6 +1,8 @@
 package assistfacts
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,7 +26,7 @@ const (
 
 // Why an extract has no text.
 const (
-	MissingUnobserved = "unobserved" // no end of the turn was seen, or the transcript does not show which text is its answer
+	MissingUnobserved = "unobserved" // the turn was not seen to complete, or the transcript does not show which text is its answer
 	MissingUnfinished = "unfinished" // the turn failed or was stopped, so it has no final answer
 	MissingUnreadable = "unreadable"
 	MissingWithheld   = "withheld" // the scan found a secret, or could not vouch for the text
@@ -66,7 +68,7 @@ type answer struct {
 
 // extracts answers one extract for each session a fact names, in the order of the facts, then for
 // those whose turn ended recently.
-func (c *Collector) extracts(v *view, facts []Fact) (out []Extract, left int) {
+func (c *Collector) extracts(ctx context.Context, v *view, facts []Fact) (out []Extract, left int) {
 	rows := map[string]session.Session{}
 	var order []string
 	seen := map[string]bool{}
@@ -95,6 +97,9 @@ func (c *Collector) extracts(v *view, facts []Fact) (out []Extract, left int) {
 	for _, name := range order {
 		s, listed := rows[name]
 		m, known := v.metas[name]
+		if ctx.Err() != nil {
+			return nil, 0 // nobody waits for it any more
+		}
 		if !listed || !known || !v.says(s) {
 			continue
 		}
@@ -107,6 +112,10 @@ func (c *Collector) extracts(v *view, facts []Fact) (out []Extract, left int) {
 		// archived while the other sources were read is no longer this workspace's to quote.
 		if !v.r.Current(m) {
 			continue
+		}
+		// Nor is an answer the last one once another turn has begun.
+		if e.Kind == "answer" && v.r.TurnEnd(m) != of {
+			e = Extract{Session: name, Kind: e.Kind, Missing: MissingUnobserved}
 		}
 		if e.Kind == "answer" && (e.Text != "" || e.Missing == MissingWithheld) {
 			keep[name] = answer{of: of, e: e}
@@ -148,6 +157,10 @@ func (c *Collector) extractOf(v *view, s session.Session, m session.Meta) (Extra
 	case end.Reason != "":
 		e.Missing = MissingUnfinished
 		return e, end
+	case !end.Completed:
+		// Interrupted, or inferred from an idle screen: its last text may be half of an answer.
+		e.Missing = MissingUnobserved
+		return e, end
 	}
 	if held, ok := c.answers[s.Name]; ok && held.of == end {
 		return held.e, end
@@ -157,8 +170,8 @@ func (c *Collector) extractOf(v *view, s session.Session, m session.Meta) (Extra
 		e.Missing = MissingUnreadable
 		return e, end
 	}
-	text, ok := finalAnswer(turns, v.r.TurnStart(m), end.At)
-	if !ok || v.r.TurnEnd(m) != end {
+	text, ok := finalAnswer(turns, v.r.TurnStart(m), end.At, v.now)
+	if !ok {
 		e.Missing = MissingUnobserved
 		return e, end
 	}
@@ -189,41 +202,65 @@ func askText(a sessionx.Ask) string {
 	return b.String()
 }
 
-// turnSlack is how far the transcript's clock and the status record's may be apart for one moment:
-// the record keeps whole seconds, and a hook writes it just before or after the agent writes its log.
-const turnSlack = 3 * time.Second
+// answerSettle is how long after its turn's end an answer is quoted: an agent can run its Stop hook
+// before the last lines of its log are written, and until then the newest text is an interim one.
+const answerSettle = 10 * time.Second
 
 // finalAnswer is the last thing the agent itself said in the turn that ran from start to end. ok is
 // false when the transcript does not show that it is that turn's: the log can lag behind the record
-// (its newest turn is then the one before) or run ahead of it (the next one has begun), and either
-// way the text is well formed and wrong. A log without times therefore never answers.
-func finalAnswer(turns []transcript.Turn, start, end string) (text string, ok bool) {
+// (its newest text is then of the turn before) or run ahead of it (the next one has begun), and
+// either way the text is well formed and wrong. Both are written on this host's clock, and a turn's
+// text is said after its start and before its end, so the time of the text itself decides, with no
+// allowance. A log without times therefore never answers.
+func finalAnswer(turns []transcript.Turn, start, end string, now time.Time) (text string, ok bool) {
 	from, err1 := time.Parse(time.RFC3339, start)
 	to, err2 := time.Parse(time.RFC3339, end)
-	if err1 != nil || err2 != nil {
+	if err1 != nil || err2 != nil || now.Sub(to) < answerSettle {
 		return "", false
 	}
-	var said *transcript.Turn
 	for i := len(turns) - 1; i >= 0; i-- {
 		t := &turns[i]
 		if t.Sidechain || t.CostOnly {
 			continue
 		}
-		if t.Open {
+		if t.Open || t.Role != "assistant" {
 			return "", false
 		}
-		if t.Role == "assistant" && said == nil && strings.TrimSpace(t.Text) != "" {
-			said = t
-		}
-		if t.Role != "user" {
-			continue
-		}
-		asked, err := time.Parse(time.RFC3339, t.TS)
-		if err != nil || said == nil || asked.Before(from.Add(-turnSlack)) {
+		text, more := closingText(t)
+		if text == "" {
+			if more {
+				continue
+			}
 			return "", false
 		}
-		at, err := time.Parse(time.RFC3339, said.TS)
-		return said.Text, err == nil && !at.Before(asked) && !at.After(to.Add(turnSlack))
+		at, err := time.Parse(time.RFC3339, t.TS)
+		return text, err == nil && !at.Before(from) && !at.After(to)
 	}
 	return "", false
+}
+
+// closingText is the text t ends on. What stands before a tool call was said on the way, and a turn
+// that ends on the call itself is not finished. more: t says nothing either way, look before it.
+func closingText(t *transcript.Turn) (text string, more bool) {
+	if len(t.Parts) == 0 {
+		return strings.TrimSpace(t.Text), true
+	}
+	var said []string
+	for i := len(t.Parts) - 1; i >= 0; i-- {
+		switch p := t.Parts[i]; p.Kind {
+		case "text":
+			said = append(said, p.Text)
+			continue
+		case "thinking", "userfile":
+			continue
+		}
+		return joinSaid(said), false
+	}
+	return joinSaid(said), true
+}
+
+// joinSaid joins parts collected from the last to the first.
+func joinSaid(said []string) string {
+	slices.Reverse(said)
+	return strings.TrimSpace(strings.Join(said, "\n\n"))
 }

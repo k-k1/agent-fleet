@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -40,6 +41,12 @@ type Backend[S comparable] interface {
 	// recorded against recorded. A request whose state has landed is resolved, however
 	// the login happened.
 	Landed(cur, recorded S, now time.Time) bool
+}
+
+// CheckedBackend is a Backend for which a state it failed to read can look landed.
+type CheckedBackend[S comparable] interface {
+	Backend[S]
+	StateChecked(key string) (S, error)
 }
 
 // Store is one backend's requests and attempts. The zero value is not usable: set Dir,
@@ -459,11 +466,22 @@ func (s *Store[S]) Peek(now time.Time) ([]Request[S], error) {
 		if err := json.Unmarshal(b, &r); err != nil {
 			return nil, err
 		}
-		if r.ID == "" || s.Backend.Landed(s.Backend.State(r.Key), r.Snapshot, now) {
+		last, err := time.Parse(time.RFC3339Nano, r.LastAt)
+		if err != nil || r.ID == "" || r.Key == "" {
+			return nil, fmt.Errorf("the login request %s is damaged", e.Name())
+		}
+		if now.Sub(last) >= RequestTTL && !s.attempts.liveFor(r.Key, r.ID) {
 			continue
 		}
-		last, perr := time.Parse(time.RFC3339Nano, r.LastAt)
-		if (perr != nil || now.Sub(last) >= RequestTTL) && !s.attempts.liveFor(r.Key, r.ID) {
+		var cur S
+		if c, ok := s.Backend.(CheckedBackend[S]); ok {
+			if cur, err = c.StateChecked(r.Key); err != nil {
+				return nil, err
+			}
+		} else {
+			cur = s.Backend.State(r.Key)
+		}
+		if s.Backend.Landed(cur, r.Snapshot, now) {
 			continue
 		}
 		out = append(out, r)

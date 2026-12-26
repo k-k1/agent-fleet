@@ -10,6 +10,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
@@ -18,12 +20,46 @@ import (
 
 // mark is what makes two sightings of a fact the same occurrence.
 type mark struct {
-	// State is what holds. A change of it is a new occurrence.
+	// State is what holds, the reasons joined by commas. A change of it is a new occurrence.
 	State string `json:"state"`
 	// Detail tells two occurrences of one state apart: the commit, the asking, the turn. "" is
 	// "not known at this sighting" and is no difference, because the commit of a pull request is
 	// known only while the cache holds it, which after a restart it does not.
 	Detail string `json:"detail,omitempty"`
+	// Of is the subject's own id where the key is only its place: a folder can hold another clone
+	// later. "" is "not known", as for Detail.
+	Of string `json:"of,omitempty"`
+}
+
+// follow reports whether a fact seen as m, of which unknown could not be judged, is the occurrence
+// recorded as old, and answers the mark to keep for it. A recorded reason that is missing now has
+// ended only if it was judged; a new one is news whatever else was not.
+func (old mark) follow(m mark, unknown []string) (mark, bool) {
+	had, has := strings.Split(old.State, ","), strings.Split(m.State, ",")
+	for _, r := range has {
+		if !slices.Contains(had, r) {
+			return m, false
+		}
+	}
+	for _, r := range had {
+		if !slices.Contains(has, r) && !slices.Contains(unknown, r) {
+			return m, false
+		}
+	}
+	keep := old
+	for _, x := range []struct {
+		held *string
+		seen string
+	}{{&keep.Detail, m.Detail}, {&keep.Of, m.Of}} {
+		if x.seen == "" {
+			continue
+		}
+		if *x.held != "" && *x.held != x.seen {
+			return m, false
+		}
+		*x.held = x.seen
+	}
+	return keep, true
 }
 
 type entry struct {
@@ -79,15 +115,15 @@ func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 	for i := range facts {
 		f := &facts[i]
 		e, ok := old[f.Key]
-		if ok && f.unsure {
-			f.mark.State = e.Mark.State
+		m, same := f.mark, false
+		if ok {
+			m, same = e.Mark.follow(f.mark, f.unknown)
 		}
-		switch {
-		case !ok || e.Mark.State != f.mark.State || (e.Mark.Detail != "" && f.mark.Detail != "" && e.Mark.Detail != f.mark.Detail):
-			e = entry{Source: f.source, Mark: f.mark, Version: newVersion(), Since: stamp(now)}
-			changed = true
-		case e.Mark.Detail == "" && f.mark.Detail != "":
-			e.Mark.Detail = f.mark.Detail
+		if !same {
+			e = entry{Source: f.source, Version: newVersion(), Since: stamp(now)}
+		}
+		if !same || e.Mark != m {
+			e.Mark = m
 			changed = true
 		}
 		f.Version, f.Since = e.Version, e.Since

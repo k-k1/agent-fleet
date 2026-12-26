@@ -88,9 +88,8 @@ type Fact struct {
 
 	source string
 	mark   mark
-	// unsure: part of what decides the state was not read, so a difference from the recorded one
-	// is no change (ledger.go).
-	unsure bool
+	// unknown are the reasons this observation could not judge: their absence says nothing (ledger.go).
+	unknown []string
 }
 
 // SessionRef names a session and the label the Console shows for it.
@@ -141,7 +140,7 @@ type Reads struct {
 	// Current reports that m still names a session of this workspace: not moved, archived, retired
 	// or replaced since m was read.
 	Current func(m session.Meta) bool
-	// SignInEnded is asked only of a stopped session, and Failed of one whose last turn failed.
+	// SignInEnded is asked only of a stopped session. failed says that its last turn failed.
 	SignInEnded func(m session.Meta, failed bool) bool
 	// CopyKind tells what dir is: "git", "svn", or "" for a folder without version control.
 	CopyKind func(dir string) (string, error)
@@ -185,13 +184,35 @@ type view struct {
 
 // Collect reads every source once. An error means that the ledger could not be read: versions
 // made up without it would bring back everything the member put aside.
+//
+// The caller waits no longer than ctx. The session list and the transcripts are read by code that
+// takes no context, so a read that hangs there (a dead mount) keeps the turn until it returns, and
+// later callers are answered with their own timeout. One hung collection is all there ever is.
 func (c *Collector) Collect(ctx context.Context, extracts bool) (Snapshot, error) {
 	select {
 	case c.turn <- struct{}{}:
-		defer func() { <-c.turn }()
 	case <-ctx.Done():
 		return Snapshot{}, ctx.Err()
 	}
+	type result struct {
+		snap Snapshot
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-c.turn }()
+		snap, err := c.collect(ctx, extracts)
+		done <- result{snap, err}
+	}()
+	select {
+	case r := <-done:
+		return r.snap, r.err
+	case <-ctx.Done():
+		return Snapshot{}, ctx.Err()
+	}
+}
+
+func (c *Collector) collect(ctx context.Context, extracts bool) (Snapshot, error) {
 	now := c.reads.Now()
 	v := &view{r: c.reads, now: now, at: stamp(now), ends: map[string]status.TurnEndRead{}, asks: map[string]sessionx.Ask{}}
 
@@ -227,7 +248,7 @@ func (c *Collector) Collect(ctx context.Context, extracts bool) (Snapshot, error
 		return Snapshot{}, err
 	}
 	if extracts {
-		snap.Extracts, snap.ExtractsLeft = c.extracts(v, snap.Facts)
+		snap.Extracts, snap.ExtractsLeft = c.extracts(ctx, v, snap.Facts)
 	}
 	return snap, nil
 }

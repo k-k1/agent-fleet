@@ -9,7 +9,6 @@ package status
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -73,6 +72,10 @@ type SessionStatus struct {
 	// (sessionx.idleEndsThisTurn). False for an end a poll took on elapsed time alone, which can be
 	// the previous turn's idle. Read it through LatestTurnEndExact.
 	TurnEndExact bool `json:"turnEndExact,omitempty"`
+	// TurnEndCompleted says the agent itself told that the turn ran to its end: its Stop hook, or the
+	// driver's completion. An empty TurnEndReason alone does not, because an interrupted turn and an
+	// end inferred by a poll have none either.
+	TurnEndCompleted bool `json:"turnEndCompleted,omitempty"`
 	// TurnEndLimit qualifies TurnEndReasonFailed: a usage limit refused the turn (TurnEndSeen.Limit).
 	// It is in the record, beside the reason, so that no reader can get the one without the other.
 	TurnEndLimit bool `json:"turnEndLimit,omitempty"`
@@ -137,6 +140,7 @@ var (
 	lastPlanIDs  = fstore.Strings(paths.AgentStateDir, "pending-plan", ".last")
 	planFiles    = fstore.Strings(paths.AgentStateDir, "plan-file", ".txt")
 	pendingPerms = fstore.Strings(paths.AgentStateDir, "pending-perm", ".txt")
+	permAsks     = fstore.Strings(paths.AgentStateDir, "pending-perm", ".ask") // PendingPermissionID
 	lastTools    = fstore.Strings(paths.AgentStateDir, "pending-perm", ".tool")
 	// publishedTools is the last-tool record a permission prompt last published (PublishPermissionPrompt).
 	publishedTools = fstore.Strings(paths.AgentStateDir, "pending-perm", ".published")
@@ -303,7 +307,13 @@ func PersistTurnEndReason(sid, state, reason string) {
 // PersistTurnEndFor is PersistTurnEndReason that also closes turn promptID in the ledger
 // (SessionStatus.PromptID). An empty promptID writes no ledger entry.
 func PersistTurnEndFor(sid, state, reason, promptID string) {
-	persistTurnEnd(sid, state, reason, promptID, false)
+	persistTurnEnd(sid, state, reason, promptID, false, false)
+}
+
+// PersistStopHookEnd is PersistTurnEndFor for the hook an agent runs when its turn stopped: with no
+// reason, the turn completed.
+func PersistStopHookEnd(sid, state, reason, promptID string) {
+	persistTurnEnd(sid, state, reason, promptID, false, reason == "")
 }
 
 // SettlePolledTurnEnd is PersistTurnEnd for an end a poll inferred for the working revision rev.
@@ -341,12 +351,12 @@ func SettlePolledTurnEnd(sid, rev string, exact bool) bool {
 // PersistManagedTurnCompleted records a driver's positive completion event. Other idle writes
 // include inferred poll results and cancellations whose wire reason is also empty.
 func PersistManagedTurnCompleted(sid string) {
-	persistTurnEnd(sid, "idle", "", "", true)
+	persistTurnEnd(sid, "idle", "", "", true, true)
 }
 
 // persistTurnEnd writes an end its caller was told of (a hook, or the driver that ran the turn), so
 // it is always exact; an end a poll inferred goes through SettlePolledTurnEnd.
-func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) {
+func persistTurnEnd(sid, state, reason, promptID string, managedCompleted, completed bool) {
 	cur, _ := Read(sid)
 	observed := observedTurnEnd(sid, cur.Rev)
 	// Taken here, before any wait for the lock: a duplicate Stop that reached this point in the
@@ -370,7 +380,7 @@ func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) 
 	_ = WriteCompletionKey(sid, at)
 	persistLocked(sid, SessionStatus{
 		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, TurnEndExact: true, PromptID: promptID,
-		managedCompleted: managedCompleted,
+		managedCompleted: managedCompleted, TurnEndCompleted: completed,
 	})
 }
 
@@ -578,6 +588,7 @@ type TurnEndRead struct {
 	At, Reason string // "" when no end is known
 	Exact      bool   // SessionStatus.TurnEndExact
 	Limit      bool   // SessionStatus.TurnEndLimit
+	Completed  bool   // SessionStatus.TurnEndCompleted
 }
 
 // LatestTurnEndExact is LatestTurnEnd with the revision it was read at and whether the end is
@@ -588,7 +599,7 @@ func LatestTurnEndExact(sid string) TurnEndRead {
 	case !ok:
 		return TurnEndRead{}
 	case st.TurnEnd:
-		return TurnEndRead{Rev: st.Rev, At: st.TurnEndAt, Reason: st.TurnEndReason, Exact: st.TurnEndExact, Limit: st.TurnEndLimit}
+		return TurnEndRead{Rev: st.Rev, At: st.TurnEndAt, Reason: st.TurnEndReason, Exact: st.TurnEndExact, Limit: st.TurnEndLimit, Completed: st.TurnEndCompleted}
 	case st.State != "working":
 		return TurnEndRead{Rev: st.Rev}
 	}
@@ -717,6 +728,7 @@ func Remove(sid string) {
 	RemovePendingPermission(sid)
 	lastTools.Remove(sid)
 	publishedTools.Remove(sid)
+	permAsks.Remove(sid)
 	callLogs.Remove(sid)
 	planFiles.Remove(sid)
 }
@@ -986,6 +998,13 @@ func PublishPermissionPrompt(sid, message string) {
 	if message == "" {
 		message = "Claude needs your permission"
 	}
+	// A prompt while one is pending, with no call recorded since, is the notification repeating for
+	// the same dialog. Any other is a dialog of its own.
+	if _, pending := pendingPerms.Read(sid); !pending || ok {
+		if permAsks.Write(sid, "rev:"+newRev()) != nil {
+			permAsks.Remove(sid)
+		}
+	}
 	if err := pendingPerms.Write(sid, joinCall(message, command, toolUseID)); err != nil || !ok {
 		return
 	}
@@ -1030,12 +1049,33 @@ func ReadPendingPermissionCall(sid string) (detail, command, id string, ok bool)
 // A pending AskUserQuestion (the tool_input.questions array), kept only while the
 // session is in the question state so the Console can render and answer it.
 func WritePendingQuestion(sid string, questions json.RawMessage) {
-	_ = pendingQuestions.Write(sid, questions)
+	WritePendingQuestionCall(sid, questions, "")
+}
+
+// pendingQuestion is the stored record: the form and the id of the call that asked are one write, so
+// neither can be of another asking. An older Agent stored the form alone, which is a JSON array.
+type pendingQuestion struct {
+	ID        string          `json:"id"`
+	Questions json.RawMessage `json:"questions"`
+}
+
+// WritePendingQuestionCall is WritePendingQuestion with the tool_use id of the asking call: a hook
+// that runs twice for one call writes one id. Without it each write is an asking of its own.
+func WritePendingQuestionCall(sid string, questions json.RawMessage, toolUseID string) {
+	id := "call:" + toolUseID
+	if toolUseID == "" {
+		id = "rev:" + newRev()
+	}
+	b, err := json.Marshal(pendingQuestion{ID: id, Questions: questions})
+	if err != nil {
+		b = questions
+	}
+	_ = pendingQuestions.Write(sid, b)
 }
 
 func ReadPendingQuestion(sid string) (json.RawMessage, bool) {
-	b, ok := pendingQuestions.Read(sid)
-	return json.RawMessage(b), ok
+	q, _, ok := PendingQuestionCall(sid)
+	return q, ok
 }
 
 func RemovePendingQuestion(sid string) { pendingQuestions.Remove(sid) }
@@ -1048,41 +1088,28 @@ func PendingQuestionAt(sid string) (time.Time, bool)   { return pendingQuestions
 func PendingPlanAt(sid string) (time.Time, bool)       { return pendingPlans.ModTime(sid) }
 func PendingPermissionAt(sid string) (time.Time, bool) { return pendingPerms.ModTime(sid) }
 
-// PendingQuestionCall is ReadPendingQuestion with an id for this one asking: the same question put
-// again has another. The payload holds no id of its own, so its time makes one; id is "" when the
-// file changed while it was read, because text and time could then be of two askings.
+// PendingQuestionCall is ReadPendingQuestion with the id of this one asking, both from one read of
+// the record; "" for a record an older Agent wrote.
 func PendingQuestionCall(sid string) (questions json.RawMessage, id string, ok bool) {
-	before, _ := pendingQuestions.ModTime(sid)
-	if questions, ok = ReadPendingQuestion(sid); !ok {
+	b, ok := pendingQuestions.Read(sid)
+	if !ok {
 		return nil, "", false
 	}
-	if after, found := pendingQuestions.ModTime(sid); found && after.Equal(before) {
-		id = askID(string(questions), strconv.FormatInt(after.UnixNano(), 36))
+	var rec pendingQuestion
+	if json.Unmarshal(b, &rec) != nil || rec.ID == "" {
+		return json.RawMessage(b), "", true
 	}
-	return questions, id, true
+	return rec.Questions, rec.ID, true
 }
 
-// PendingPermissionID names the pending permission prompt, "" when none is pending. It is made from
-// the stored call when that has a tool_use id, because claude's notification can repeat for one
-// prompt and rewrites the file; without one the file's time has to do.
+// PendingPermissionID names the permission dialog that is up, "" when none is or its id could not be
+// kept. It stays the same when claude's notification repeats for one dialog (PublishPermissionPrompt).
 func PendingPermissionID(sid string) string {
-	detail, command, toolUseID, ok := ReadPendingPermissionCall(sid)
-	if !ok {
+	if _, ok := pendingPerms.Read(sid); !ok {
 		return ""
 	}
-	if toolUseID != "" {
-		return askID(detail, command, toolUseID)
-	}
-	at, ok := PendingPermissionAt(sid)
-	if !ok {
-		return ""
-	}
-	return askID(detail, command, strconv.FormatInt(at.UnixNano(), 36))
-}
-
-func askID(parts ...string) string {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	return hex.EncodeToString(sum[:12])
+	id, _ := permAsks.Read(sid)
+	return id
 }
 
 // pending-text: the assistant's streaming text for the in-flight turn, accumulated from

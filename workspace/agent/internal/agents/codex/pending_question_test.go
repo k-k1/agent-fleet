@@ -268,3 +268,20 @@ func startPaneProcess(t *testing.T) (int, time.Time) {
 	}
 	return cmd.Process.Pid, start
 }
+
+// With two questions open the form and the id have to be of the same one.
+func TestPendingModalNamesTheQuestionItShows(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "cx-two", Dir: t.TempDir(), Kind: session.KindCodex}
+	asked := time.Date(2026, 9, 30, 2, 25, 47, 0, time.UTC)
+	writeSlotRollout(t, m, "01a0ee31-0000-7000-8000-000000000002",
+		taskStarted("2026-09-30T02:25:41.600Z", "t1"),
+		userSays("2026-09-30T02:25:41.644Z", "ask me"),
+		askUser(asked.Format(time.RFC3339Nano), "call_a", "Which animal?"),
+		askUser(asked.Add(time.Second).Format(time.RFC3339Nano), "call_b", "Which colour?"))
+	fakeTmuxSession(t, asked.Add(-time.Minute))
+	pm, ok := agentImpl{}.PendingModal(m)
+	if !ok || len(pm.Questions) != 1 || pm.Questions[0].Question != "Which colour?" || pm.AskID() != "call_b" {
+		t.Fatalf("%+v %v", pm, ok)
+	}
+}

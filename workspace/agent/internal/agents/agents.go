@@ -345,6 +345,10 @@ type TranscriptData struct {
 	// request_user_input / opencode question tool), or nil. Surfaced like claude's
 	// pending questions so the Console can render it interactively.
 	Pending []transcript.Question
+	// PendingID is the id of the call that asks Pending, from the same read, where the form does not
+	// carry it: a question in codex's rollout has an id of its own, which names the field ("fruit")
+	// and is the same each time it is asked.
+	PendingID string
 	// PendingApproval is the tool approval currently awaiting allow/deny, or nil. It is a
 	// DIFFERENT channel from Pending: a question asks the member to choose and the agent
 	// carries on either way, while an approval blocks a tool until it is answered. Only a

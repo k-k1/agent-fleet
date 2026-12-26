@@ -1,6 +1,7 @@
 package cloudlogin
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,10 @@ type peekBackend struct{ Backend[string] }
 
 func (peekBackend) State(string) string                      { return "s" }
 func (peekBackend) Landed(cur, rec string, _ time.Time) bool { return cur != rec }
+
+type checkedPeekBackend struct{ peekBackend }
+
+func (checkedPeekBackend) StateChecked(string) (string, error) { return "", errors.New("io") }
 
 // Sweep answers nothing and deletes the file for each of the unreadable cases here.
 func TestPeekSettlesNothingAndSaysWhatItCouldNotRead(t *testing.T) {
@@ -37,6 +42,18 @@ func TestPeekSettlesNothingAndSaysWhatItCouldNotRead(t *testing.T) {
 	expired := put("c", Request[string]{ID: "c", Key: "c", FirstAt: at, LastAt: now.Add(-2 * RequestTTL).Format(time.RFC3339Nano), Snapshot: "s"})
 	if got, err := s.Peek(now); err != nil || len(got) != 1 || got[0].ID != "a" || !s.HasRequests() {
 		t.Fatalf("%+v %v", got, err)
+	}
+	// A state that could not be read is not a login that landed.
+	unread := &Store[string]{Dir: "peek-test", Backend: checkedPeekBackend{}}
+	if got, err := unread.Peek(now); err == nil {
+		t.Fatalf("a state that cannot be read: %+v", got)
+	}
+	undated := put("e", Request[string]{ID: "e", Key: "e", FirstAt: at, LastAt: "?", Snapshot: "s"})
+	if got, err := s.Peek(now); err == nil {
+		t.Fatalf("a damaged request: %+v", got)
+	}
+	if err := os.Remove(undated); err != nil {
+		t.Fatal(err)
 	}
 	broken := filepath.Join(s.dir(), "d.request.json")
 	if err := os.WriteFile(broken, []byte("{"), 0o600); err != nil {
