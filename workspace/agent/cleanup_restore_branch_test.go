@@ -63,12 +63,27 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// "gone" and "taken" are repositories until their .git vanishes mid-restore. The
+	// enclosing one already holds a branch of the name "taken" is asked for.
+	for _, name := range []string{"gone", "taken"} {
+		dir := filepath.Join(outer, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, dir, "init", "-q", "-b", "main")
+	}
+	gitRun(t, outer, "branch", "theirs")
 	// A linked worktree has a .git file rather than a directory.
 	gitRun(t, app, "worktree", "add", "-q", "--detach", filepath.Join(outer, "app@wt"))
 	// "raced" appears between the restore's decision to create it and its own git call.
 	restoreBeforeBranch = func(dir, name string) {
-		if name == "raced" {
+		switch name {
+		case "raced":
 			gitRun(t, dir, "branch", name, head)
+		case "vanished", "theirs":
+			if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	t.Cleanup(func() { restoreBeforeBranch = nil })
@@ -87,6 +102,8 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 			{Repo: "hollow", Name: "lost", SHA: outerHead},
 			{Repo: "app@wt", Name: "viawt", SHA: head},
 			{Repo: "app", Name: "raced", SHA: head},
+			{Repo: "gone", Name: "vanished", SHA: outerHead},
+			{Repo: "taken", Name: "theirs", SHA: outerHead},
 		},
 	}
 	if err := writeCleanupArchive(&man, nil); err != nil {
@@ -108,11 +125,13 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 		{"repo": "removed", "name": "orphan"},
 		{"repo": "plain", "name": "stray"},
 		{"repo": "hollow", "name": "lost"},
+		{"repo": "gone", "name": "vanished"},
+		{"repo": "taken", "name": "theirs"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("branchesFailed = %v, want %v", got, want)
 	}
-	for _, name := range []string{"stray", "lost"} {
+	for _, name := range []string{"stray", "lost", "vanished"} {
 		if gitx.GitBranchExists(outer, name) {
 			t.Fatalf("%s was created in the enclosing repository", name)
 		}

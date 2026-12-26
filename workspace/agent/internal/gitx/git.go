@@ -1518,9 +1518,20 @@ func GitBranchSHA(dir, branch string) string {
 	return out
 }
 
-// GitCreateBranch creates a local branch at sha (restore path). Reports success.
+// ownGitDir pins git to dir's own .git (a directory, or a linked worktree's file). Without
+// it, git that finds .git missing or broken walks up and acts on an enclosing repository.
+// Pin the call that reads or writes: a separate check beforehand leaves a gap.
+const ownGitDir = "--git-dir=.git"
+
+// GitOwnBranchExists is GitBranchExists asked of dir's own repository only.
+func GitOwnBranchExists(dir, branch string) bool {
+	return OK(dir, ownGitDir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+}
+
+// GitCreateBranch creates a local branch at sha in dir's own repository (restore path).
+// Reports success.
 func GitCreateBranch(dir, branch, sha string) bool {
-	return Cmd(dir, "branch", branch, sha).Run() == nil
+	return Cmd(dir, ownGitDir, "branch", branch, sha).Run() == nil
 }
 
 // MergedLocalBranches returns dir's local branches already contained in HEAD (safe to
