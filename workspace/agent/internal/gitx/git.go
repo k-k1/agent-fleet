@@ -1007,9 +1007,11 @@ func WorktreeParent(dir string) string {
 // a delete records it as its tombstone's Parent: the folder above a common git directory called
 // .git (WorktreeParent), or the common git directory itself for a repository with no working
 // copy of its own (a bare repository, a --separate-git-dir copy), whose parent folder is no
-// repository at all. "" when git does not answer.
+// repository at all. "" when git does not answer. git is kept to dir's own repository: a
+// worktree that has just lost its .git must not answer with a repository around it, which a
+// recreate would then write to.
 func worktreeHome(dir string) string {
-	raw, err := Cmd(dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	raw, err := ownRepoCmd(context.Background(), dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	// Only git's line end is dropped: a directory name may end in a space.
 	out := strings.TrimSuffix(string(raw), "\n")
 	if err != nil || out == "" {

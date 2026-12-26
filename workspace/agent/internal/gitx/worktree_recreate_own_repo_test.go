@@ -101,6 +101,21 @@ func TestRecreateWorktreeAtStaysOnTheParentsRepository(t *testing.T) {
 	}
 }
 
+// A nested folder's parent is found through the worktree between them. That one losing its .git
+// must not make ~/repos the parent.
+func TestWorktreeHomeStaysOnTheWorktreesRepository(t *testing.T) {
+	parent, outer, _ := enclosedRecreateFixture(t)
+	mid := filepath.Join(outer, "app@mid")
+	gitAt(t, parent, "worktree", "add", "-q", "-b", "mid", mid, "main")
+	if got := worktreeHome(mid); got != realPath(parent) {
+		t.Fatalf("worktreeHome = %q, want %q", got, parent)
+	}
+	loseGitDir(t, mid)
+	if got := worktreeHome(mid); got != "" {
+		t.Fatalf("worktreeHome = %q, want none without the worktree's .git", got)
+	}
+}
+
 // A pin ends with its holders: the folder is then run as any other.
 func TestPinOwnRepoReleases(t *testing.T) {
 	parent, _, _ := enclosedRecreateFixture(t)

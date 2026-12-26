@@ -32,19 +32,28 @@ func TestRecreateReportsABaseCloneLostMidway(t *testing.T) {
 		},
 	}
 	ways := []struct {
-		name   string
-		status int
-		post   func(t *testing.T, e tombstoneEnv, out any)
+		name string
+		// only, when set, is the one loss the way can be asked for after.
+		only string
+		post func(t *testing.T, e tombstoneEnv, out any)
 	}{
-		{"restore", http.StatusConflict, func(t *testing.T, e tombstoneEnv, out any) {
+		{"restore", "", func(t *testing.T, e tombstoneEnv, out any) {
 			do(t, e.srv, "POST", "/cleanup/archives/"+worktreeArchives(t, e.srv)[0].ID+"/restore", nil, http.StatusConflict, out)
 		}},
-		{"recreate", http.StatusNotFound, func(t *testing.T, e tombstoneEnv, out any) {
+		{"recreate", "", func(t *testing.T, e tombstoneEnv, out any) {
 			do(t, e.srv, "POST", "/repos/app@wt-x/recreate", map[string]any{"source": "deleted", "branch": "wt-x"}, http.StatusNotFound, out)
+		}},
+		// With the clone gone, the folder's name is all that is left to offer. The name asked for
+		// is taken in ~/repos, which must not be what answers.
+		{"recreate on a new branch", "before the candidates", func(t *testing.T, e tombstoneEnv, out any) {
+			do(t, e.srv, "POST", "/repos/app@wt-x/recreate", map[string]any{"source": "new", "branch": "wt-x", "new_branch": "wt-x"}, http.StatusNotFound, out)
 		}},
 	}
 	for loss, arrange := range losses {
 		for _, way := range ways {
+			if way.only != "" && way.only != loss {
+				continue
+			}
 			t.Run(way.name+" "+loss, func(t *testing.T) {
 				e := tombstoneSetup(t)
 				// An inherited one would name the repository in place of the one found from a folder.

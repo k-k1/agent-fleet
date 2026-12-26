@@ -161,7 +161,9 @@ func recreateWorktreeGated(w http.ResponseWriter, r *http.Request, req recreateR
 	if recreateParentChecked != nil {
 		recreateParentChecked()
 	}
-	// The clone can have lost its repository since recreateTarget found it.
+	// The clone can have lost its repository since recreateTarget found it. Pinned for the whole
+	// request: the branch name checks below must not read a repository around it either.
+	defer gitx.PinOwnRepo(parent)()
 	missing := func() bool {
 		if gitx.IsRepositoryHome(parent) {
 			return false
@@ -189,6 +191,9 @@ func recreateWorktreeGated(w http.ResponseWriter, r *http.Request, req recreateR
 	nb := strings.TrimSpace(req.NewBranch)
 	if nb != "" {
 		if !gitx.ValidBranchName(parent, nb) {
+			if missing() {
+				return
+			}
 			httpx.WriteErr(w, http.StatusBadRequest, "bad_branch", "invalid branch name")
 			return
 		}
