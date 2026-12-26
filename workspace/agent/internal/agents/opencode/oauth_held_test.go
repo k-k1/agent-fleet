@@ -696,6 +696,7 @@ func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var puts atomic.Int64
 	var probe atomic.Int64 // how long the daemon takes to answer its probe
 	quit := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -703,7 +704,12 @@ func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		if r.URL.Path == eventURL("") {
+			w.WriteHeader(http.StatusNotFound) // no stream, so no reads of its own beside the test
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/environment") {
+			puts.Add(1)
 			<-quit // the restore hangs
 			return
 		}
@@ -717,22 +723,40 @@ func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 	slot := terminalMeta(t, "slot")
 	sids.Write(session.UUID(slot.Dir, slot.Name), "ses_slot")
 	t.Cleanup(func() { sids.Remove(session.UUID(slot.Dir, slot.Name)) })
-	stubTerminalSlots(t, func() []session.Meta { return []session.Meta{slot} })
-	oldEnv, oldBefore := paneEnv, serveBeforeView
-	paneEnv = func(name string) (map[string]string, bool) { return map[string]string{"AF_SESSION_NAME": name}, true }
-	t.Cleanup(func() { paneEnv, serveBeforeView = oldEnv, oldBefore })
+	// A tmux call hangs until the test closes the channel stored for it; nil answers at once.
+	var listHangs, paneHangs atomic.Pointer[chan struct{}]
+	wait := func(p *atomic.Pointer[chan struct{}]) {
+		if c := p.Load(); c != nil {
+			<-*c
+		}
+	}
+	stubTerminalSlots(t, func() []session.Meta { wait(&listHangs); return []session.Meta{slot} })
+	oldEnv, oldBefore, oldLeast := paneEnv, serveBeforeView, restoreLeast
+	paneEnv = func(name string) (map[string]string, bool) {
+		wait(&paneHangs)
+		return map[string]string{"AF_SESSION_NAME": name}, true
+	}
+	t.Cleanup(func() {
+		restoreInflight.Wait()
+		paneEnv, serveBeforeView, restoreLeast = oldEnv, oldBefore, oldLeast
+	})
 	oauthStatus()
 
-	s := &Supervisor{firstReading: func() {}}
-	t.Cleanup(s.Shutdown)
-	// attempt is the second process of a start that has left still to go.
+	var s *Supervisor
+	// attempt is one process of a start: the second, with left still to go, or the first (0).
 	attempt := func(left time.Duration) (spawned int64, err error) {
+		t.Helper()
 		_ = os.Remove(running)
+		s = &Supervisor{firstReading: func() {}}
+		t.Cleanup(s.Shutdown)
 		before, begun := serveSpawns.Load(), time.Now()
-		deadline := begun.Add(left)
-		_, _, err = s.ensureOnce(false, &deadline)
-		if d := time.Since(begun); d > serveStartTimeout/2 {
-			t.Errorf("the second process was given %v", d)
+		start := serveStart{shared: true}
+		if left > 0 {
+			start.by = begun.Add(left)
+		}
+		_, _, err = s.ensureOnce(false, &start)
+		if d := time.Since(begun); d > 10*time.Second { // half of the real serveStartTimeout
+			t.Errorf("the process was given %v", d)
 		}
 		return serveSpawns.Load() - before, err
 	}
@@ -747,7 +771,85 @@ func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 		t.Errorf("a probe answered after the deadline: published %v, %d processes started, err %v", s.up, n, err)
 	}
 	probe.Store(0)
-	if n, err := attempt(2 * time.Second); err != nil || !s.up || n != 1 {
-		t.Errorf("a restore that hangs: published %v, %d processes started, err %v", s.up, n, err)
+	if n, err := attempt(1500 * time.Millisecond); err != nil || !s.up || n != 1 || puts.Load() == 0 {
+		t.Errorf("a restore whose PUT hangs: published %v, %d processes started, %d PUTs, err %v", s.up, n, puts.Load(), err)
+	}
+	s.Shutdown()
+
+	oldTimeout := serveStartTimeout
+	t.Cleanup(func() { serveStartTimeout = oldTimeout })
+	serveStartTimeout = 1500 * time.Millisecond
+	for name, hangs := range map[string]*atomic.Pointer[chan struct{}]{"listing the sessions": &listHangs, "reading the pane": &paneHangs} {
+		for _, left := range []time.Duration{1500 * time.Millisecond, 0} {
+			restoreLeast = time.Second
+			if left > 0 {
+				restoreLeast = 8 * time.Second // not for the second process
+			}
+			answer := make(chan struct{})
+			hangs.Store(&answer)
+			sent, begun := puts.Load(), time.Now()
+			n, err := attemptWithin(attempt, left, 5*time.Second)
+			if err != nil || n != 1 {
+				t.Errorf("%s hangs, %v left: %d processes started, err %v after %v", name, left, n, err, time.Since(begun))
+			}
+			hangs.Store(nil)
+			close(answer)
+			restoreInflight.Wait()
+			if puts.Load() != sent {
+				t.Errorf("%s hangs, %v left: an environment was PUT after the deadline", name, left)
+			}
+			s.Shutdown()
+		}
+	}
+
+	// A first process that answers just in time still gets restoreLeast for the restore.
+	restoreLeast = 2 * time.Second
+	probe.Store(int64(time.Second))
+	slow := make(chan struct{})
+	paneHangs.Store(&slow)
+	time.AfterFunc(1900*time.Millisecond, func() { close(slow) })
+	sent := puts.Load()
+	if n, err := attempt(0); err != nil || n != 1 || puts.Load() == sent {
+		t.Errorf("a late first process: %d processes started, %d PUTs, err %v", n, puts.Load()-sent, err)
+	}
+}
+
+// attemptWithin fails an attempt that does not return in time, as one waiting on tmux would.
+func attemptWithin(attempt func(time.Duration) (int64, error), left, limit time.Duration) (n int64, err error) {
+	done := make(chan struct{})
+	go func() { defer close(done); n, err = attempt(left) }()
+	select {
+	case <-done:
+		return n, err
+	case <-time.After(limit):
+		return 0, errors.New("the start still waits")
+	}
+}
+
+// A second process takes over how the first one was to start: asking tmux again could hang.
+func TestTheSecondProcessDoesNotAskTmuxAgain(t *testing.T) {
+	heldFixture(t, "oc-key")
+	useMajor(t, 2)
+	t.Setenv(standaloneEnv, "1") // only live panes can ask for the shared way then
+	t.Setenv("AF_OPENCODE_SERVE_DISABLE", "")
+	t.Setenv(serveAddrEnv, "http://127.0.0.1:"+freePortForTest(t))
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.Opencode = map[string]string{opencodeKeyEnv: "oc-key"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Int64
+	stubTerminalSlots(t, func() []session.Meta { asked.Add(1); return nil })
+	oldBefore := serveBeforeView
+	t.Cleanup(func() { serveBeforeView = oldBefore })
+	reached := false
+	serveBeforeView = func() { reached = true }
+	start := serveStart{by: time.Now().Add(-time.Second)} // ends before the spawn
+	if _, _, err := (&Supervisor{}).ensureOnce(false, &start); err == nil || !reached {
+		t.Fatalf("the preparation was not reached (err %v)", err)
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("tmux was asked %d times", n)
 	}
 }

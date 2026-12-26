@@ -50,6 +50,10 @@ import (
 // serveStartTimeout bounds the wait for a spawned daemon to answer its probe.
 var serveStartTimeout = 20 * time.Second
 
+// restoreLeast is the least time the first process of a start has to restore the Terminal
+// environments, also when it answered late. Within what callers allow beyond serveStartTimeout.
+var restoreLeast = 5 * time.Second
+
 // serveBeforeView runs between the connection gate and the policy reading a spawn builds its pin
 // from. A seam for tests of a policy that moves in that gap; nil in production.
 var serveBeforeView func()
@@ -339,17 +343,27 @@ func (s *Supervisor) Ensure() (string, int, error) { return s.ensure(false) }
 // unconnected makes logging in impossible forever (chicken and egg). Every other entry
 // point must pass false.
 func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
-	var deadline time.Time
-	addr, gen, err := s.ensureOnce(allowUnauthed, &deadline)
+	var start serveStart
+	addr, gen, err := s.ensureOnce(allowUnauthed, &start)
 	if errors.Is(err, errServeAccountRead) {
-		addr, gen, err = s.ensureOnce(allowUnauthed, &deadline) // on the reading the first start took
+		addr, gen, err = s.ensureOnce(allowUnauthed, &start) // on the reading the first start took
 	}
 	return addr, gen, err
 }
 
-// ensureOnce is one attempt of ensure. startBy is the start's deadline, set by the first attempt that
-// spawns a process and shared by the next: a caller's own budget allows for one serveStartTimeout.
-func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string, int, error) {
+// serveStart is what the processes of one start share.
+type serveStart struct {
+	// by is the deadline, set by the first process: a caller's own budget allows for one
+	// serveStartTimeout. Zero until then.
+	by time.Time
+	// shared is whether the daemon starts the shared way. The answer can take a tmux call, which
+	// the second process has no time of its own for.
+	shared bool
+}
+
+// ensureOnce is one attempt of ensure, with at most one process.
+func (s *Supervisor) ensureOnce(allowUnauthed bool, start *serveStart) (string, int, error) {
+	second := !start.by.IsZero()
 	if s.Disabled() {
 		return "", 0, errors.New("opencode serve is disabled (AF_OPENCODE_SERVE_DISABLE=1)")
 	}
@@ -411,7 +425,10 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 	prevPassword := servePassword()
 	// Decided once: the password policy and the environment flag must agree, and a second read
 	// could see a Terminal slot come or go in between.
-	sharedWanted := sharedTUI() || sharedTerminals() > 0
+	if !second {
+		start.shared = sharedDaemonWanted()
+	}
+	sharedWanted := start.shared
 	password, err := nextServePassword(prevPassword, sharedWanted)
 	if err != nil {
 		return "", 0, fmt.Errorf("opencode serve のパスワードを用意できません / cannot prepare the opencode serve password: %w", err)
@@ -477,8 +494,7 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 		cmd.Env = append(cmd.Env, sharedServeEnv+"=1")
 	}
 	cmd.Dir = paths.HomeDir()
-	second := !startBy.IsZero()
-	if second && !time.Now().Before(*startBy) {
+	if second && !time.Now().Before(start.by) {
 		return "", 0, errServeStartTimeout // no time is left for it
 	}
 	spawn := stampNow()
@@ -492,9 +508,9 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 	defer tail.Settle() // after any failure snapshot; see StderrTail.Release
 	began := time.Now()
 	if !second {
-		*startBy = began.Add(serveStartTimeout)
+		start.by = began.Add(serveStartTimeout)
 	}
-	deadline := *startBy
+	deadline := start.by
 	for time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
 		// A probe that hangs ends with the start: nothing is published on an answer after it.
@@ -540,14 +556,12 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, startBy *time.Time) (string,
 			}
 			// Environments go back BEFORE the daemon counts as up: the Console polls Resume and
 			// the reconnecting TUIs submit as soon as they can.
-			// A second process has only the rest of the start's time for it; what is left out is
-			// put when the session asks (restoreTerminalEnvs).
-			restore, restored := context.Background(), func() {}
-			if second {
-				restore, restored = context.WithDeadline(restore, deadline)
+			// It has the rest of the start's time; what is left out is put when the session asks.
+			restoreBy := deadline
+			if least := time.Now().Add(restoreLeast); !second && restoreBy.Before(least) {
+				restoreBy = least
 			}
-			restoreTerminalEnvs(restore, addr)
-			restored()
+			restoreTerminalEnvsBy(addr, restoreBy)
 			s.gen++
 			genSnap.Store(int64(s.gen))
 			serveStarting.Store(false) // before the first reading of its life starts below

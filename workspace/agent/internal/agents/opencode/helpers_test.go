@@ -34,6 +34,7 @@ func stubTerminalSlots(t *testing.T, fn func() []session.Meta) {
 	terminalSlots = fn
 	t.Cleanup(func() {
 		reconcileInflight.Wait()
+		restoreInflight.Wait()
 		idleWatch.stop()
 		terminalSlots = old
 	})

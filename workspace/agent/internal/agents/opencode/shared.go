@@ -34,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -576,6 +577,28 @@ func restoreTerminalEnvs(ctx context.Context, addr string) {
 		if err != nil {
 			log.Printf("opencode: %s: restore environment: %v", m.Name, err)
 		}
+	}
+}
+
+// restoreInflight counts the restores a start may have left behind. Only tests wait on it.
+var restoreInflight sync.WaitGroup
+
+// restoreTerminalEnvsBy is restoreTerminalEnvs for a start, which holds the supervisor's lock: it
+// returns at deadline, also while a tmux call hangs, and nothing is PUT after that. The call left
+// behind ends on its own (tmuxx.OneShotTimeout).
+func restoreTerminalEnvsBy(addr string, deadline time.Time) {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	done := make(chan struct{})
+	restoreInflight.Add(1)
+	go func() {
+		defer restoreInflight.Done()
+		defer close(done)
+		restoreTerminalEnvs(ctx, addr)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
