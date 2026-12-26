@@ -14,7 +14,7 @@ English | [日本語](0139-light-slots-rightsizing-boost.ja.md)
   `gpt-6.1-sol`): rounds 1 and 2, 11 and 3 findings, each checked against the tree and folded into
   this text.
 - Tracking: #4340.
-- Follow-ups: #4332, #4333, #4334, #4335
+- Follow-ups: #4332, #4333, #4334, #4335, #7139
 - Related: [0045](0045-ec2-persistent-workspace.md) decision 8 (a slot is exclusive to one member;
   co-tenancy rejected) and decision 21 (size is one axis, memory; the ladder is declared by the operator) /
   [0074](0074-engine-instance-classes.md) (a stored choice wins; a change reaches the NEXT instance) /
@@ -439,3 +439,78 @@ The tenant-wide `GET /api/admin/usage/history?tenant=` is shown too (#4493): und
   member detail shows the member's own line under the cloud cost card, as its own card: those are dollars over
   a chosen period, these are hours in the current month (ADR 0048 decision 2). The detail reads the tenant's
   answer instead of a second endpoint, so both screens count by the same rule, each as of its own read.
+
+## Addendum — co-tenancy tried on real instances, and the bar for building it (2026-12-27)
+
+Decision 1 stands: a slot is still exclusive, and nothing below is built. The owner asked for "shared by
+default, exclusive for named members" for about ten people who only use spaces, and chose to verify first
+and build only past a bar (#7139). This records what the verification found, the shape it leaves, and the bar.
+
+**How it was run.** A throwaway VPC and cluster in a sandbox account, with the launch template of
+`40-ec2-pool.yaml` as it is at `441269993`, on `r8g.large` (16 GiB, arm64) in one AZ. The tasks were small
+Python servers shaped like the workspace task (`awsvpc`, Service Connect, 2 GiB hard cap, home as a host
+bind), not workspaces. The Control Plane was not involved. Everything was deleted afterwards.
+
+### Measured
+
+- **Density.** Without ENI trunking the box took 2 tasks and refused the third. With it, all 6 placed tasks
+  ran; more were not tried. Six Service Connect sidecars used about 46 MiB each.
+- **Trunking can be limited to one IAM role, but the deployer cannot switch it on for another role.** AWS
+  answers "Only the root user can view or modify the account settings for another user". The slot role
+  could set it for itself, given `ecs:PutAccountSetting`. The account stayed `disabled`, and only an
+  instance launched after the change got a trunk. The setting outlives the role: a role recreated under the same
+  name still had it, and only that role (or root) could remove it.
+- **Homes.** Six volumes attached at `/dev/sdf` to `/dev/sdk` and mounted with the shipped `af-mount`. A
+  device name in use was refused by EC2, so a fixed list of names can arbitrate seats. One home left and came
+  back while the other five tasks kept running, and two homes came back after the box was stopped and started.
+- **The task-ENI check is wrong on a trunked box, in both directions.** `instancesHoldTaskENI` looks for
+  `:ecs:` in the interfaces `DescribeInstances` returns. The trunk carries that text with no task running,
+  and across a stop, so the box would read as occupied for ever. The branch interfaces of the tasks are not
+  in that answer at all, so skipping the trunk would read an occupied box as free. A branch interface was
+  gone about 50 s after its task stopped.
+- **A forced deregistration cuts off everybody on the box.** About 35 s after it, the trunk was gone and both
+  services read 0 running tasks, while both containers were still running, without a network.
+- **CPU and memory contention slow the neighbours but do not stop them.** With eight busy loops in one task,
+  a neighbour's fixed CPU job went from 175 to 209 ms and its home fsync median from 0.4 to 1.1 ms. A task
+  that passed its 2 GiB cap had its process killed; the neighbours went on.
+- **The root disk is the hole.** One task filled the 40 GiB root. Running neighbours could still write to
+  their homes, but not to the root, and no new container could be created. The workspace user can do the same
+  through `/var/tmp`. An `overlay2.size` limit on an xfs data root mounted with `pquota` stopped the writer at
+  its limit, and a neighbour started and wrote normally. That was a second Docker daemon on a loop device,
+  not the ECS agent's own daemon.
+- **IMDS stayed blocked** for a task on the trunked box, while the host reached it.
+
+### Not measured
+
+Whether a real workspace doing light work fits a 2 GiB seat. The parts are known: the workspace image's
+Chromium peaked at about 510 MiB on two pages; on a working workspace a Claude process averaged about 260 MiB
+and the largest `workspace-agent` process was 328 MiB (RSS). Also not measured: traffic between neighbours while a
+member leaves, x86 types, more than 6 seats, and a slot that enables trunking during its own first boot.
+
+### The shape, if it is built
+
+- A shared class inside `ecs-ec2`, declared with its memory per seat, for one tenant per box. Seats are device
+  names, and the seats' caps never add up to more than the box.
+- **Occupancy comes from ECS tasks and branch interfaces**, not from `instancesHoldTaskENI`.
+- **No path for one member may deregister, stop or terminate a shared box** while another member is on it. For
+  one member, the most a rescue may do is stop that member's task and release that home. Box-wide steps need
+  every home dormant and a lock per box.
+- **A per-container disk limit is a precondition**, not an improvement.
+- Shared boxes use their own slot role, so that trunking does not reach exclusive slots.
+- One set of boxes per AZ, because a home cannot leave its AZ (ADR 0045 decision 16).
+- The shared kernel and the container's `SYS_ADMIN` need a security review before acceptance.
+
+### The bar
+
+Build it when two to four weeks of the usage history (decision 3) show that a 2 GiB seat is enough, **and** the
+projected saving over `t4g.medium` slots is at least $80 a month. Estimated for ten members, two `r8g.large`
+boxes up 220 h a month, 40 GiB roots, homes excluded:
+
+| Hours per member per month | `t4g.medium` each | Two shared `r8g.large` |
+|---|---|---|
+| 40 | $56 | $70 |
+| 80 | $73 | $70 |
+| 160 | $108 | $70 |
+
+At ten members the saving is at most about $38 a month. Until the bar is met, light members use the exclusive light
+class of decision 2.
