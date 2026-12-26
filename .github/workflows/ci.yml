@@ -296,7 +296,9 @@ jobs:
           POSTGRES_DB: aftest
         ports:
           - 5432:5432
+        # Test data only: on tmpfs, a commit's fsync does not wait for the runner's disk.
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -317,7 +319,16 @@ jobs:
         run: make build MODULES=control-plane
       - name: cross-compile for arm64
         run: make build-arm64 MODULES=control-plane
+      # The tests spend most of their time waiting, much of it on SQLite files in t.TempDir()
+      # (#5129), so those go to memory. Go's own build files stay on disk.
+      - name: tmpfs for the test databases
+        run: |
+          sudo mkdir /mnt/test-tmp
+          sudo mount -t tmpfs -o size=6g,mode=1777 tmpfs /mnt/test-tmp
       - name: go test
+        env:
+          TMPDIR: /mnt/test-tmp
+          GOTMPDIR: ${{ runner.temp }}
         run: make test MODULES=control-plane
       - name: go test (kubernetes adapter against a real control plane)
         env:
