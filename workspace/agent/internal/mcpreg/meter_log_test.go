@@ -182,7 +182,7 @@ func TestRelayLogsTheCaller(t *testing.T) {
 	e := newRelayEnv(t, up)
 	fakeCaller(t, 99, "AF_SESSION_NAME=fix-mail\x00")
 	oldHolds := SessionHoldsPID
-	t.Cleanup(func() { SessionHoldsPID = oldHolds })
+	cleanupAfterRelays(t, func() { SessionHoldsPID = oldHolds })
 	var verified atomic.Bool
 	verified.Store(true)
 	SessionHoldsPID = func(name string, _ CallerProc) bool { return verified.Load() && name == "fix-mail" }

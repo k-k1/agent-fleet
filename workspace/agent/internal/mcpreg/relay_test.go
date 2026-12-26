@@ -116,6 +116,38 @@ func okFor(tokens ...string) func(http.ResponseWriter, *http.Request, int) {
 	}
 }
 
+// relayStops are the stops of the relays newRelayEnv started for the tests still running. No
+// test with a relay runs in parallel (they all use t.Setenv).
+var relayStops []func()
+
+// settleRelays stops those relays and waits for their handlers to return. A stop also waits for
+// the caller lookups of its store, so afterwards nothing reads the hooks a test replaced.
+func settleRelays(t *testing.T) {
+	t.Helper()
+	for _, stop := range relayStops {
+		stop() // running one again does nothing
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for relayServing.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Errorf("%d relay handlers still running after the stop", relayServing.Load())
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// cleanupAfterRelays is t.Cleanup for putting back a variable that a relay's handlers or caller
+// lookups read. Cleanups run last in, first out, so one registered after newRelayEnv would
+// otherwise run while that relay is still up.
+func cleanupAfterRelays(t *testing.T, restore func()) {
+	t.Helper()
+	t.Cleanup(func() {
+		settleRelays(t)
+		restore()
+	})
+}
+
 type relayEnv struct {
 	t    *testing.T
 	up   *upstream
@@ -154,7 +186,13 @@ func newRelayEnv(t *testing.T, up *upstream) *relayEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(stop)
+	// Registered before the stop is run by anything, so a variable saved before this env was
+	// made (and put back after this) is put back with nothing of the relay left running.
+	relayStops = append(relayStops, stop)
+	t.Cleanup(func() {
+		settleRelays(t)
+		relayStops = relayStops[:len(relayStops)-1]
+	})
 	base, key, _ := relayEndpoint()
 	return &relayEnv{t: t, up: up, as: as, base: strings.TrimSuffix(base, relayPathPrefix), key: key, stop: stop}
 }
