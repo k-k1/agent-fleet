@@ -30,7 +30,7 @@ What exists:
    |---|---|---|
    | Ordinary | Fonts, icons, line numbers, speech speed, keyboard | Proposes; several can be approved together |
    | Careful: cost, or something that happens later | Default model, suggestions that call a model, number of child sessions, spending cap, days until a stopped session is archived, notifications | Proposes one at a time, with a fixed text on what it causes |
-   | Member only | Skipping permission prompts, letting sessions start or message others, whatever needs the member's mark today (memory consolidation, sending conversations to a vendor for training), which service reads aloud and what it reads, sign-ins, connections and tokens, MCP servers, agent instructions and skills, SSH, sharing a preview, Danger zone, the Assistant's own approvals, sources, daily run and pause | Links to it, nothing else |
+   | Member only | Skipping permission prompts, letting sessions start or message others, whatever needs the member's mark today (memory consolidation, sending conversations to a vendor for training), which service reads aloud and what it reads, sign-ins, connections and tokens, MCP servers, agent instructions and skills, SSH, sharing a preview, Danger zone, the Assistant's own approvals, sources, session extracts, unasked messages (daily and during the day) and pause | Links to it, nothing else |
 
    The third class holds what loosens a permission, sends data out or destroys it, also indirectly: the display language is in it, because it can select the speech service, and with it whether text goes to AWS. The Assistant reads other people's text (0159 decision 8), and one careless press there could not be taken back. Tenant and deployment settings are not in the list.
 3. **A setting is changed by a conditional write.** The request names items, each with the value the member saw and the new one. The side that holds them checks class, allowed values and every current value, and writes, all under one lock. If one value differs, nothing is written.
@@ -63,7 +63,7 @@ What exists:
    - **They write only where decision 3 holds**: the preferences, and the agent instructions once their text, switch and targets are saved together under the same condition. Cloud profiles are added, as today, and work while the workspace is stopped. Workspace settings and notification choices are shown next to
      the present ones with a link to each item, and the member changes them there. So no preview is opened or shared from a file.
    - Every session can write to the backup folder, so a file, its date and its name are untrusted. Values are checked against the list. Careful items are not ticked.
-   - Member-only items are listed apart and each needs its own confirmation; the instructions are shown in full, with where they apply. Skipping permission prompts, and the Assistant's approvals, sources, daily run and pause, are never restored from a file.
+   - Member-only items are listed apart and each needs its own confirmation; the instructions are shown in full, with where they apply. Skipping permission prompts, and the Assistant's approvals, sources, session extracts, unasked messages and pause, are never restored from a file.
    - What cannot be brought back is listed: a profile of the same name with other contents, deletions, items of another browser. The Assistant can link to this screen, not use it.
 
 ### What this does not protect
