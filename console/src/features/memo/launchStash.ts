@@ -147,10 +147,10 @@ function releaseStashHolds(names: string[], owner: string): Promise<void> {
  *  and written something else while the save was on the wire.
  *
  *  Every request goes to one tenant, the one selected when this was called (a tab still resolving
- *  its own waits for the name first, and gives up as "failed" when a draft is there and no name
- *  comes in time). If the selection has left it, or was already apart from the
- *  screen's at the start, the answer is "moved" and the caller opens nothing: the dialog would
- *  launch in another tenant. */
+ *  its own waits for the name first; when none comes in time the answer is "failed" over a draft,
+ *  and ok over none, so the caller goes on). If the selection has left it, or was already apart
+ *  from the screen's at the start, the answer is "moved" and the caller opens nothing: the dialog
+ *  would launch in another tenant. */
 export async function stashStoredDraft(
   repo: string,
   restoring?: { body: string; attachments: MemoAttachment[] },
