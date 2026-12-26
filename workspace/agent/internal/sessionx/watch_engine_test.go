@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/teamsx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
@@ -144,7 +145,10 @@ func TestWatchSinkWordsABuiltinByItsPurpose(t *testing.T) {
 		t.Fatal("a built-in without a member notification reported success")
 	}
 	var got []watch.Event
-	builtinNoticeText["test-purpose"] = func(_ watch.Subscription, e []watch.Event) string { got = e; return "worded" }
+	builtinNoticeText["test-purpose"] = func(_ watch.Subscription, e []watch.Event) (string, *transcript.Notice) {
+		got = e
+		return "worded", &transcript.Notice{Kind: "test"}
+	}
 	builtinMemberNotice["test-purpose"] = func(_ watch.Subscription, e []watch.Event) error { got = e; return nil }
 	t.Cleanup(func() { delete(builtinNoticeText, "test-purpose"); delete(builtinMemberNotice, "test-purpose") })
 	if err := s.Inject(sub, evs); err != nil || len(f.sent) != 1 || f.sent[0] != "a|worded" || len(got) != 2 {

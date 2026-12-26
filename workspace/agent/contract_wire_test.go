@@ -417,7 +417,7 @@ func agentContractFamilies() []contractFamily {
 			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
 			tsName:  "Turn",
 			tsKeys: keySet("role", "text", "ts", "endTs", "idx", "anchorId", "pending", "resend",
-				"queued", "queueId", "queueActionable", "queueRestorable", "queueSteerTurnId", "queueSteerState", "queueReason", "source", "peerFrom",
+				"queued", "queueId", "queueActionable", "queueRestorable", "queueSteerTurnId", "queueSteerState", "queueReason", "source", "peerFrom", "notice",
 				"parts", "sidechain", "compact", "bash", "cmd", "model", "effort", "ctxWindow",
 				"branch", "cwd", "inTok", "outTok", "cacheRead", "cacheCreate"),
 			tsOnly: map[string]string{
@@ -439,6 +439,38 @@ func agentContractFamilies() []contractFamily {
 			},
 			goOnly: map[string]string{},
 		},
+
+		// What an Agent notice says, as data for the chat view's card.
+		{
+			name:    "transcript.Notice",
+			goType:  reflect.TypeOf(transcript.Notice{}),
+			binding: transcriptNoticeBinding,
+			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
+			tsName:  "Notice",
+			tsKeys:  keySet("kind", "sessions", "minutes", "detail", "events"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
+		},
+		{
+			name:    "transcript.NoticeEvent",
+			goType:  reflect.TypeOf(transcript.NoticeEvent{}),
+			binding: transcriptNoticeEventBinding,
+			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
+			tsName:  "NoticeEvent",
+			tsKeys:  keySet("source", "type", "ref", "url", "count", "items"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
+		},
+		{
+			name:    "transcript.NoticeItem",
+			goType:  reflect.TypeOf(transcript.NoticeItem{}),
+			binding: transcriptNoticeItemBinding,
+			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
+			tsName:  "NoticeItem",
+			tsKeys:  keySet("text", "url"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
+		},
 	}
 }
 
@@ -452,11 +484,21 @@ var transcriptPartBinding = map[string]string{
 
 var transcriptTurnBinding = map[string]string{
 	"Role": "role", "Parts": "parts", "Text": "text", "Source": "source",
-	"PeerFrom": "peerFrom", "Model": "model", "Effort": "effort", "CtxWindow": "ctxWindow",
+	"PeerFrom": "peerFrom", "Notice": "notice", "Model": "model", "Effort": "effort", "CtxWindow": "ctxWindow",
 	"Sidechain": "sidechain", "Branch": "branch", "Cwd": "cwd", "InTok": "inTok",
 	"OutTok": "outTok", "CacheRead": "cacheRead", "CacheCreate": "cacheCreate",
 	"TS": "ts", "Idx": "idx", "AnchorID": "anchorId", "EndTS": "endTs", "Compact": "compact",
 }
+
+var transcriptNoticeBinding = map[string]string{
+	"Kind": "kind", "Sessions": "sessions", "Minutes": "minutes", "Detail": "detail", "Events": "events",
+}
+
+var transcriptNoticeEventBinding = map[string]string{
+	"Source": "source", "Type": "type", "Ref": "ref", "URL": "url", "Count": "count", "Items": "items",
+}
+
+var transcriptNoticeItemBinding = map[string]string{"Text": "text", "URL": "url"}
 
 var agentMemChangeViewBinding = map[string]string{
 	"Commit": "commit", "At": "at", "Op": "op", "Scope": "scope", "Project": "project",
@@ -588,7 +630,7 @@ func TestContractFamilies(t *testing.T) {
 	fams := agentContractFamilies()
 	// Guard the population being scanned (the #320 shape): a family that silently
 	// disappears is caught here.
-	if len(fams) != 29 {
+	if len(fams) != 32 {
 		t.Fatalf("only %d families - one has dropped out of the table (if you added one, fix the count too)", len(fams))
 	}
 	for _, f := range fams {

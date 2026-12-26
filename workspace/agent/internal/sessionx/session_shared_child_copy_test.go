@@ -40,7 +40,7 @@ func childCopyEnv(t *testing.T) (env *spawnEnv, wt string, alive map[string]bool
 	kick, send, ready := sharedCopyNoticeKick, sharedCopyNoticeSend, sharedCopyNoticeReady
 	sharedCopyNoticeKick = func() {}
 	sends = &[]noticeSend{}
-	sharedCopyNoticeSend = func(sibling, text string) noticeOutcome {
+	sharedCopyNoticeSend = func(sibling, _, text string) noticeOutcome {
 		*sends = append(*sends, noticeSend{sibling, text})
 		return noticeSent
 	}
@@ -229,7 +229,7 @@ func TestSharedCopyNoticeRetryAndFailedWriteBack(t *testing.T) {
 	}
 	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl", "impl2"})
 	refuse := true
-	sharedCopyNoticeSend = func(sibling, text string) noticeOutcome {
+	sharedCopyNoticeSend = func(sibling, _, text string) noticeOutcome {
 		*sends = append(*sends, noticeSend{sibling, text})
 		if sibling == "impl2" && refuse {
 			return noticeRetry
@@ -532,7 +532,7 @@ func TestSharedCopyNoticeLoopResumesAtBoot(t *testing.T) {
 	t.Cleanup(func() { sharedCopyNoticePoll = poll })
 	var mu = make(chan struct{}, 1)
 	mu <- struct{}{}
-	sharedCopyNoticeSend = func(sibling, text string) noticeOutcome {
+	sharedCopyNoticeSend = func(sibling, _, text string) noticeOutcome {
 		<-mu
 		*sends = append(*sends, noticeSend{sibling, text})
 		mu <- struct{}{}

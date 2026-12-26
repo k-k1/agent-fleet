@@ -131,10 +131,13 @@ type Turn struct {
 	// envelope (`[agent-fleet:peer from=…]`), which the Console can read instead. This field
 	// is for a delivery that has NO envelope, i.e. claude's own cross-session channel
 	// (docs/log/58 §58.16), where `origin.name` is the only place the name comes from.
-	PeerFrom  string `json:"peerFrom,omitempty"`
-	Model     string `json:"model,omitempty"`     // assistant only: the model that answered
-	Effort    string `json:"effort,omitempty"`    // assistant only: reasoning effort/variant (codex reasoning_effort, opencode variant); "" when the agent records none (claude)
-	CtxWindow int    `json:"ctxWindow,omitempty"` // assistant only: the model's real context-window size when the agent records it (codex model_context_window; opencode the declared provider limit); 0 = let the Console guess from the model name
+	PeerFrom string `json:"peerFrom,omitempty"`
+	// Notice is what an Agent notice says, as data, for the chat view to word (notice.go). Set
+	// with Source, from the same record; nil for a turn whose record has none.
+	Notice    *Notice `json:"notice,omitempty"`
+	Model     string  `json:"model,omitempty"`     // assistant only: the model that answered
+	Effort    string  `json:"effort,omitempty"`    // assistant only: reasoning effort/variant (codex reasoning_effort, opencode variant); "" when the agent records none (claude)
+	CtxWindow int     `json:"ctxWindow,omitempty"` // assistant only: the model's real context-window size when the agent records it (codex model_context_window; opencode the declared provider limit); 0 = let the Console guess from the model name
 	// ContextSnapshot is the session-level reading attached to the last parsed turn.
 	// It can mark the context unknown while preserving every turn's billing fields.
 	ContextSnapshot *Context `json:"-"`

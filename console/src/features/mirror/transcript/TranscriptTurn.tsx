@@ -17,6 +17,7 @@ import { t as tr, useT } from "../../../lib/i18n/index.ts";
 import { splitCommandArgs, splitPastedImages } from "../../../lib/pastedImages.ts";
 import { MarkdownView } from "../../viewer/MarkdownView.tsx";
 import { FoldedUserText } from "./FoldedUserText.tsx";
+import { NoticeCard, noticeLines } from "./NoticeCard.tsx";
 import { textOfParts, workSplit, type WorkSplit } from "../mirrorParts.ts";
 import { looksForeign, translatableTexts, turnTranslateKey } from "../translate.ts";
 import { authResolved, footTime } from "../turnTime.ts";
@@ -49,12 +50,20 @@ const NOTICE_LABEL = {
   "stalled-tree": "mirror.from_notice",
   watch: "mirror.from_notice_watch",
   "pr-feedback": "mirror.from_notice_pr_feedback",
+  "background-done": "mirror.from_notice_background",
+  "limit-resume": "mirror.from_auto_resume",
+  "af-mcp-missing": "mirror.from_notice_af_missing",
+  "shared-copy": "mirror.from_notice_shared_copy",
   other: "mirror.from_notice_other",
 } as const;
 const NOTICE_TITLE = {
   "stalled-tree": "mirror.from_notice_title",
   watch: "mirror.from_notice_watch_title",
   "pr-feedback": "mirror.from_notice_pr_feedback_title",
+  "background-done": "mirror.from_notice_other_title",
+  "limit-resume": "mirror.from_notice_other_title",
+  "af-mcp-missing": "mirror.from_notice_other_title",
+  "shared-copy": "mirror.from_notice_other_title",
   other: "mirror.from_notice_other_title",
 } as const;
 
@@ -675,26 +684,34 @@ function TranscriptTurnImpl({
             // Split off any pasted-image references so the bubble shows the user's words
             // plus clickable thumbnails, not the machine-facing paths.
             const { text, images, files } = splitPastedImages(userText);
+            const body = text && (
+              <MarkdownView
+                source={text}
+                breaks
+                baseDir={turn.cwd}
+                repo={caps.repo}
+                onOpenFile={caps.openFile}
+                onOpenImage={caps.openImage}
+                workItemRefs={caps.workItemRefs}
+                previewLinks={caps.previewLinks}
+                // A user bubble renders the block's text rather than its parts, so the root
+                // is empty on a block that folded two or more turns (see groupTurns).
+                markRoot={caps.marks ? turn.bodyRoot : undefined}
+                markKind=""
+              />
+            );
+            // An Agent notice whose data this Console can word is a card with the text one click
+            // away. Any other notice (an older Agent or record, an unknown kind) is its text.
+            const lines = turn.notice ? noticeLines(turn.notice) : [];
+            if (lines.length > 0)
+              return (
+                <NoticeCard key={workId} lines={lines} sessionRefs={caps.sessionRefs}>
+                  {body}
+                </NoticeCard>
+              );
             return (
               <>
-                {text && (
-                  <FoldedUserText key={workId}>
-                    <MarkdownView
-                      source={text}
-                      breaks
-                      baseDir={turn.cwd}
-                      repo={caps.repo}
-                      onOpenFile={caps.openFile}
-                      onOpenImage={caps.openImage}
-                      workItemRefs={caps.workItemRefs}
-            previewLinks={caps.previewLinks}
-                      // A user bubble renders the block's text rather than its parts, so the root
-                      // is empty on a block that folded two or more turns (see groupTurns).
-                      markRoot={caps.marks ? turn.bodyRoot : undefined}
-                      markKind=""
-                    />
-                  </FoldedUserText>
-                )}
+                {body && <FoldedUserText key={workId}>{body}</FoldedUserText>}
                 {renderAttachments(images, files)}
               </>
             );

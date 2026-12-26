@@ -67,17 +67,21 @@ export function peerIntentOf(text: string): PeerIntent | null {
 }
 
 // noticeKindOf reads the notice kind out of the leading `[agent-fleet:notice kind=… …]` envelope
-// (stalled_tree.go, notice.go, pr_feedback.go). Every notice turn carries the same origin tag, so
+// (stalled_tree.go, notice.go, pr_feedback.go, …). Every notice turn carries the same origin tag, so
 // the kind lives only in this text. Anchored at the start and confined to the bracket (no "]"
 // inside), so a body that merely quotes an envelope is never read. Anything else — no kind, an
 // unknown kind, no envelope — is "other": the badge then says plainly "Notice" instead of guessing.
 const NOTICE_ENVELOPE_RE = /^\[agent-fleet:notice ([^\]]{0,400})\]/;
-export type NoticeKind = "stalled-tree" | "watch" | "pr-feedback" | "other";
+const NOTICE_KINDS = ["stalled-tree", "watch", "pr-feedback", "background-done", "limit-resume", "af-mcp-missing"] as const;
+export type NoticeKind = (typeof NOTICE_KINDS)[number] | "shared-copy" | "other";
+// The shared-copy notice has an envelope of its own (shared_copy_notice.go).
+const SHARED_COPY_RE = /^\[agent-fleet:shared-working-copy id=[^\]\s]+\]/;
 export function noticeKindOf(text: string): { kind: NoticeKind } {
   const head = NOTICE_ENVELOPE_RE.exec(text)?.[1] ?? "";
   const kind = /(?:^|\s)kind=([a-z-]+)(?=\s|$)/.exec(head)?.[1];
-  if (kind === "stalled-tree" || kind === "watch" || kind === "pr-feedback") return { kind };
-  return { kind: "other" };
+  const known = NOTICE_KINDS.find((k) => k === kind);
+  if (known) return { kind: known };
+  return { kind: SHARED_COPY_RE.test(text) ? "shared-copy" : "other" };
 }
 
 // spawnParentOf reads the parent session's name out of the envelope the Agent prepends to the
@@ -395,7 +399,10 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
       !t.resend &&
       // An automated notice or a message from another session needs its own bubble.
       // Folding it into the member's prompt would share the badge, copy text and fork target.
-      // A notice envelope can be typed by the member, so use the source tag for notices.
+      // A notice envelope can be typed by the member, so use the source tag for notices, and the
+      // data the Agent recorded for one that arrives as a schedule's prompt (limit-resume).
+      !last.notice &&
+      !t.notice &&
       !(t.role === "user" && (last.source === "notice" || t.source === "notice" || fromSession(last) || fromSession(t)))
     ) {
       last.parts.push(...parts);
@@ -465,6 +472,7 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
         queueReason: t.queueReason,
         source: t.source,
         peerFrom: t.peerFrom,
+        notice: t.notice,
       });
     }
   }

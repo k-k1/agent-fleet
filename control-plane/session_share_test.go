@@ -122,6 +122,32 @@ func TestSharedTranscriptDTOAllowsContentAndRejectsEveryUnknownCoordinate(t *tes
 	}
 }
 
+// The recipient words an Agent notice from the same data as the owner; a field nobody allowed
+// stays out at every level.
+func TestSharedTranscriptDTOPassesNoticeByAllowlist(t *testing.T) {
+	v := map[string]any{"messages": []any{
+		map[string]any{"role": "user", "text": "CI failed", "source": "notice", "notice": map[string]any{
+			"kind": "pr-feedback", "path": "/secret/a", "events": []any{map[string]any{
+				"source": "github", "type": "pr.checks.failed", "ref": "o/r#1", "url": "https://github.com/o/r/pull/1", "count": float64(2),
+				"path": "/secret/b", "items": []any{map[string]any{"text": "build", "url": "https://github.com/o/r/runs/1", "path": "/secret/c"}},
+			}},
+		}},
+		map[string]any{"role": "user", "text": "idle", "source": "notice", "notice": map[string]any{
+			"kind": "stalled-tree", "sessions": []any{"child1"}, "minutes": float64(15), "detail": "why",
+		}},
+		map[string]any{"role": "user", "text": "typed"},
+	}}
+	got, _ := json.Marshal(sharedTranscriptDTO(v)["messages"])
+	want := `[{"notice":{"events":[{"count":2,"items":[{"text":"build","url":"https://github.com/o/r/runs/1"}],` +
+		`"ref":"o/r#1","source":"github","type":"pr.checks.failed","url":"https://github.com/o/r/pull/1"}],"kind":"pr-feedback"},` +
+		`"parts":[],"role":"user","source":"notice","text":"CI failed"},` +
+		`{"notice":{"detail":"why","kind":"stalled-tree","minutes":15,"sessions":["child1"]},"parts":[],"role":"user","source":"notice","text":"idle"},` +
+		`{"parts":[],"role":"user","text":"typed"}]`
+	if string(got) != want {
+		t.Fatalf("shared notice\n got %s\nwant %s", got, want)
+	}
+}
+
 // A pending question or plan is deliberately kept out of the transcript
 // (hidePendingInteraction), so unless it passes this allowlist the recipient sees nothing at
 // all for as long as the question is up. Only the body and the options pass; coordinates and

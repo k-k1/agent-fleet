@@ -510,3 +510,64 @@
 .mirror-turn .markdown > :last-child {
   margin-bottom: 0;
 }
+/* An Agent notice in words (NoticeCard): what happened, then its items, then the text the model
+   got, folded away. */
+.mt-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mt-notice-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.mt-notice-line > .codicon {
+  align-self: flex-start;
+  line-height: inherit;
+}
+.mt-notice-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mt-notice-what a {
+  color: var(--accent);
+}
+.mt-notice-ref {
+  margin-left: 6px;
+}
+.mt-notice-items {
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+.mirror-turn-body .mt-notice-session {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mirror-turn-body .mt-notice-session:hover {
+  text-decoration: underline;
+}
+.mirror-turn-body .mt-notice-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: var(--fs-12);
+  cursor: pointer;
+}
+.mirror-turn-body .mt-notice-toggle:hover {
+  color: var(--fg);
+}
+.mt-notice-text {
+  padding: 2px 0 4px 18px;
+  color: var(--muted);
+}

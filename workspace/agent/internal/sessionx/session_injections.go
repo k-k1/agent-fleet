@@ -135,6 +135,9 @@ const maxOperatorInjections = 100
 type injectedPrompt struct {
 	Text   string `json:"text"`
 	Source string `json:"source"`
+	// Notice is what an Agent notice says, as data (transcript.Notice). A record an older Agent
+	// wrote has none, and the mirror shows the turn's text.
+	Notice *transcript.Notice `json:"notice,omitempty"`
 }
 
 // injectionStore holds, per session, the distinct prompt texts injected into it and their
@@ -162,20 +165,35 @@ var injectionMu sync.Mutex
 // — measured: 524ms.
 func recordInjection(name, text, source string) {
 	text = strings.TrimSpace(text)
-	if !session.ValidName(name) || text == "" {
+	var n *transcript.Notice
+	if scheduleInjectionSource(source) != "" && strings.HasPrefix(text, rateLimitResumeNotice) && isRateLimitResumePrompt(text) {
+		// The usage-limit resume arrives through /input as a schedule's prompt, so this is the
+		// one notice recognised by its text: the fixed wording behind the Agent's own prefix.
+		n = &transcript.Notice{Kind: transcript.NoticeLimitResume}
+	}
+	storeInjection(name, injectedPrompt{Text: text, Source: source, Notice: n})
+}
+
+// recordNotice is recordInjection for an Agent notice, with what it says as data for the mirror.
+func recordNotice(name, text string, n *transcript.Notice) {
+	storeInjection(name, injectedPrompt{Text: strings.TrimSpace(text), Source: TurnSourceNotice, Notice: n})
+}
+
+func storeInjection(name string, in injectedPrompt) {
+	if !session.ValidName(name) || in.Text == "" {
 		return
 	}
 	injectionMu.Lock()
 	defer injectionMu.Unlock()
 	list, _ := injectionStore.Read(name)
 	for i, e := range list {
-		if e.Text == text {
-			list[i].Source = source // latest origin wins for the same text
+		if e.Text == in.Text {
+			list[i] = in // latest origin wins for the same text
 			_ = injectionStore.Write(name, list)
 			return
 		}
 	}
-	list = append(list, injectedPrompt{Text: text, Source: source})
+	list = append(list, in)
 	if len(list) > maxOperatorInjections {
 		list = list[len(list)-maxOperatorInjections:]
 	}
@@ -256,12 +274,12 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 	if !ok || len(list) == 0 {
 		return
 	}
-	bySource := make(map[string]string, len(list))
+	byText := make(map[string]injectedPrompt, len(list))
 	for _, e := range list {
-		bySource[e.Text] = e.Source
+		byText[e.Text] = e
 		// claude is typed the shaped form (claude.ShapePrompt), so that is what its turn records.
 		if q := claude.ShapePrompt(e.Text); q != e.Text {
-			bySource[q] = e.Source
+			byText[q] = e
 		}
 	}
 	for i := range turns {
@@ -269,21 +287,21 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 			continue
 		}
 		text := strings.TrimSpace(turns[i].Text)
-		src, hit := bySource[text]
+		rec, hit := byText[text]
 		if !hit {
 			if slash := claude.CommandSlashForm(text); slash != "" {
-				src, hit = bySource[slash]
+				rec, hit = byText[slash]
 			}
 		}
 		if !hit {
 			// A held operator or scheduled prompt delivered after a restart carries a queue-time
 			// mark the recorded text does not (agents.MarkHeldInstruction).
 			if orig, ok := agents.StripHeldMark(text); ok {
-				src, hit = bySource[strings.TrimSpace(orig)]
+				rec, hit = byText[strings.TrimSpace(orig)]
 			}
 		}
 		if hit {
-			turns[i].Source = src
+			turns[i].Source, turns[i].Notice = rec.Source, rec.Notice
 		}
 	}
 }
