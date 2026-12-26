@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -81,6 +82,13 @@ type usageFoldMark struct {
 	// time). While it is unchanged the transcript is not parsed again. Empty: never recorded
 	// (older state.json, or a kind with no cheap stamp), so the next pass parses once.
 	Stamp string `json:"stamp,omitempty"`
+	// Convs is the watermark of every conversation of this slot that has had rows held back, by
+	// conversation id (usage_fold_conv.go). The fields above do not cover those conversations.
+	Convs map[string]usageConvMark `json:"convs,omitempty"`
+	// Keyed is what was recorded of conversations the slot had left (usageRowSig). A fork of one,
+	// opened in the slot, carries those calls again and the watermark does not cover them. Only a
+	// row the reading shows to be a copy is matched against it.
+	Keyed []string `json:"keyed,omitempty"`
 }
 
 // piUsageMigration records the boundary of positional charges whose native IDs
@@ -311,6 +319,8 @@ type usageTurnRow struct {
 	// covered and uncovered: the row holds calls a keyed row already recorded (their amounts are
 	// zeroed, see dropKeyedCosts), and calls none did.
 	covered, uncovered bool
+	// copied, original: the turn holds calls a fork copied, and calls of its own.
+	copied, original bool
 	// Orphan marks a cost-only row: the reported cost of CostOnly turns that no logical turn on
 	// their side took in before the next boundary. It is outside the logical turn sequence (Idx
 	// stays 0, so the watermark's Groups never moves) and is identified by OrphanKey, the
@@ -623,6 +633,8 @@ func foldCoveredTurnRows(turns []transcript.Turn, includeTrailing bool, covered 
 				*p = usageTurnRow{}
 			}
 		}
+		cur.copied = cur.copied || t.Copied
+		cur.original = cur.original || !t.Copied
 		cur.covered = cur.covered || covered[i]
 		cur.uncovered = cur.uncovered || !covered[i]
 		cur.noteRoute(t.Route, t.Billing, t.Connection)
@@ -707,7 +719,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 		load = sessionx.UsageSettleSourceOf(m, load)
 	}
 	skip := stamp != "" && !includeTrailing && st.Sessions[m.Name].Stamp == stamp
-	n, seen, empty, renumbered := 0, false, false, false
+	n, seen, empty, changed := 0, false, false, false
 	if !skip {
 		turns, ok := load()
 		if !ok && recordsKeyedCosts(m.Kind) {
@@ -720,13 +732,10 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 		// be brought up to date) is never recorded as seen: the next pass reads again.
 		seen = ok && len(turns) > 0
 		var err error
-		before := st.Sessions[m.Name]
-		if n, err = foldSessionUsageWithTurns(m, st, turns, includeTrailing); err != nil {
-			return n, false, err
+		if n, changed, err = foldSessionReading(m, st, turns, ok, includeTrailing); err != nil {
+			// What an earlier conversation of the pass did append is saved.
+			return n, n > 0, err
 		}
-		// A renumbering with nothing to append still has to be saved.
-		after := st.Sessions[m.Name]
-		renumbered = after.KeyedReconciled != before.KeyedReconciled || after.PiLegacy != before.PiLegacy
 	}
 	// The subagent sources carry their own stamps (usageAgentMark.Stamp), so this stays cheap
 	// for a session whose files have not changed.
@@ -735,7 +744,7 @@ func foldSessionUsageMode(m session.Meta, st *usageFoldState, includeTrailing, f
 	if err == nil && empty && stamp == "" && len(srcs) == 0 && n == 0 && !subDirty {
 		sessionx.UsageMissNote(m)
 	}
-	dirty := n > 0 || subDirty || renumbered
+	dirty := n > 0 || subDirty || changed
 	if err == nil && seen && stamp != "" {
 		// A session whose turns are all one open trailing turn has no mark yet; the empty one
 		// created here is deliberate (nothing folded, stamp only) and changes no watermark.
@@ -1046,6 +1055,13 @@ func recordsKeyedCosts(kind string) bool {
 // can be verified without a real transcript. The count is the number of rows
 // appended to the ledger. A reconciliation can update the watermark on its own.
 func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool) (int, error) {
+	return foldTurnsIntoMark(m, st, turns, includeTrailing, "", usagex.AppendRows)
+}
+
+// foldTurnsIntoMark is foldSessionUsageWithTurns for the watermark st holds under m.Name. conv,
+// when set, is the conversation the slot has left that the turns are of: its rows are keyed by it.
+// emit writes the rows; the watermark advances only when it succeeds.
+func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Turn, includeTrailing bool, conv string, emit func([]usagex.Record) error) (int, error) {
 	mark := st.Sessions[m.Name]
 	var covered map[int]bool
 	keyed := recordsKeyedCosts(m.Kind)
@@ -1104,7 +1120,16 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	}
 	out := make([]usagex.Record, 0, len(fresh))
 	for _, r := range fresh {
-		out = append(out, usageRecordsOf(m, r)...)
+		recs := usageRecordsOf(m, r)
+		if conv == "" && r.copied && !r.original {
+			recs = dropRecordedCopies(recs, mark.Keyed)
+		}
+		if conv != "" && !r.Orphan {
+			for k := range recs {
+				recs[k].Key = fmt.Sprintf("%s%s#%d.%d", usageConvKeyPrefix(m, conv), r.TS, r.Idx, k)
+			}
+		}
+		out = append(out, recs...)
 	}
 	out = dropGatewayCounted(m, out)
 	// If the rows could not be written, do not advance the watermark. The same turns come
@@ -1113,7 +1138,7 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 	// (ref, idx) deduplication — usage_dedup.go). Advancing it means these turns never
 	// appear as a delta again and never reach the ledger, since the ledger has no way to
 	// pick up what was missed.
-	if err := usagex.AppendRows(out); err != nil {
+	if err := emit(out); err != nil {
 		return 0, err
 	}
 	// The watermark only goes up (a flip to a shorter transcript must not lower it).
@@ -1126,6 +1151,8 @@ func foldSessionUsageWithTurns(m session.Meta, st *usageFoldState, turns []trans
 
 		KeyedReconciled: mark.KeyedReconciled,
 		PiLegacy:        mark.PiLegacy,
+		Convs:           mark.Convs,
+		Keyed:           mark.Keyed,
 	}
 	for _, r := range fresh {
 		if r.Orphan {
@@ -1499,6 +1526,7 @@ func foldAllSessions(force bool) int {
 		dropUsageStateCache()
 		usageFoldMu.Unlock()
 	}()
+	replayPendingUsage()
 	n := 0
 	for _, m := range session.ListMetas() {
 		// Keep folding the rest when one session fails: one broken transcript stopping
@@ -1582,7 +1610,14 @@ func FinalizeSessionUsage(m session.Meta) {
 	}
 	// The ledger has the ref baked in already, so a deleted session's watermark is not
 	// kept: keeping it grows state.json monotonically with sessions that no longer exist.
-	delete(st.Sessions, m.Name)
+	// One that followed conversations is kept: an archived session is still swept, and reading it
+	// from zero would record the keyed rows again, which the (ref, idx) high-water does not drop.
+	if len(st.Sessions[m.Name].Convs) == 0 {
+		delete(st.Sessions, m.Name)
+	}
+	maps.DeleteFunc(usageRegistered, func(key string, _ usageConvMark) bool {
+		return strings.HasPrefix(key, usageRegisteredKey(m))
+	})
 	for k := range st.Subagents {
 		if strings.HasPrefix(k, m.Name+"\x00") {
 			delete(st.Subagents, k)

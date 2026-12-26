@@ -153,6 +153,15 @@ type Turn struct {
 	// the parent's turn and past its end, so later turns can follow it. /output keeps its cursor
 	// at the earliest one, and the usage fold records nothing from there on.
 	Open bool `json:"-"`
+	// Conv is the conversation a usage reading was taken of, set only by a kind whose slot can
+	// leave one while the fold holds rows of it back (agents.UsageConversations). Ledger-only.
+	Conv string `json:"-"`
+	// ConvRecorded: Conv was the slot's recorded conversation when it was read, not one found some
+	// other way. Ledger-only.
+	ConvRecorded bool `json:"-"`
+	// Copied: the call was copied into this conversation by a fork; it ran in the source one.
+	// Ledger-only.
+	Copied bool `json:"-"`
 	// ReqID names the API response this row came out of, for parsers whose agent writes ONE
 	// response as several rows and repeats the SAME usage numbers on each of them (claude:
 	// thinking, text and tool_use rows share a requestId and every one of them carries the

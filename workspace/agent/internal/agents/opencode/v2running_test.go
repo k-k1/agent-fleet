@@ -1,12 +1,15 @@
 package opencode
 
 import (
+	"encoding/json"
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -74,11 +77,15 @@ func TestV2StoreMarksAnUnfinishedSubagent(t *testing.T) {
 			if want := map[bool]int{true: 1}[tc.open]; open != want {
 				t.Errorf("open turns = %d, want %d", open, want)
 			}
-			// The usage ledger's reading is not held back.
+			// The usage ledger's reading is held back the same.
+			var held int
 			for _, tn := range usageTurnsV2(v2TargetFor(m), m) {
 				if tn.Open {
-					t.Errorf("the ledger's reading has an open turn: %q", tn.AnchorID)
+					held++
 				}
+			}
+			if held != open {
+				t.Errorf("the ledger's reading has %d open turns, the transcript's %d", held, open)
 			}
 		})
 	}
@@ -113,6 +120,43 @@ func TestV2StoreMarkGoesWithTheWriter(t *testing.T) {
 		writer = step.writer
 		if got := open(); got != step.want {
 			t.Fatalf("read %d: open turns = %d, want %d", i, got, step.want)
+		}
+	}
+}
+
+// The caller's own answer can still be written with its subagent's turns behind it, after the
+// subagent has ended. It is held too, and that mark alone goes with the writer.
+func TestV2StoreMarksTheWritingCaller(t *testing.T) {
+	childMsgs := []string{
+		`{"id":"msg_c1","type":"user","text":"child task","time":{"created":1791931541420}}`,
+		`{"id":"msg_c2","type":"assistant","time":{"created":1791931541430,"completed":1791931541440},"content":[{"type":"text","text":"hi"}]}`,
+		`{"id":"msg_c3","type":"idle","outcome":"succeeded","time":{"created":1791931541450}}`,
+	}
+	t.Setenv("HOME", t.TempDir())
+	_, m, _, child := subagentConversation(t, childMsgs)
+	parent := []json.RawMessage{
+		json.RawMessage(`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931541400}}`),
+		json.RawMessage(`{"id":"msg_2","type":"assistant","time":{"created":1791931541410},"content":[` +
+			`{"type":"tool","id":"call_1","name":"subagent","state":{"status":"running","input":{},"metadata":{"sessionID":"` + child + `"}}}]}`),
+	}
+	storeSubagentConversation(t, parent, child, childMsgs)
+	useTarget(t, deadDaemon(t))
+	var writer int64
+	writerSince(t, &writer)
+	for i, step := range []struct {
+		writer int64
+		want   string
+	}{{1791931541000, "msg_2"}, {0, ""}, {1791931600000, ""}, {1791931541000, "msg_2"}} {
+		writer = step.writer
+		got, _ := readTranscript(m)
+		var open string
+		for _, tn := range got.Turns {
+			if tn.Open {
+				open += tn.AnchorID
+			}
+		}
+		if open != step.want {
+			t.Fatalf("read %d: open = %q, want %q", i, open, step.want)
 		}
 	}
 }
@@ -177,5 +221,119 @@ func TestV2StoreWriterFollowsTheSlotsServer(t *testing.T) {
 	l.Close()
 	if pid, ok := storeWriterPID(routed); !ok || pid != os.Getpid() {
 		t.Errorf("routed writer = (%d, %v), want its own server", pid, ok)
+	}
+}
+
+// The fold reads a conversation the slot has left by its id, wherever the slot is now.
+func TestV2ConversationUsageReadsTheNamedConversation(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931000001}}`,
+		`{"id":"msg_2","type":"assistant","time":{"created":1791931000002,"completed":1791931000003},"content":[{"type":"tool","id":"call_s","name":"subagent","state":{"status":"completed","input":{},"metadata":{"sessionID":"ses_kid"}}}]}`,
+	}
+	d.addSession(t, "ses_kid", "ses_a", "1791931000002", "")
+	d.messages["ses_kid"] = []string{`{"id":"msg_c1","type":"user","text":"child work","time":{"created":1791931000004}}`}
+	// A reading says whether it is of the recorded conversation.
+	turns, _ := readUsageV2(v2TargetFor(m), m)
+	if len(turns) == 0 || turns[0].Conv != "ses_a" || !turns[0].ConvRecorded {
+		t.Fatalf("recorded reading: %+v", turns)
+	}
+	sids.Write(session.UUID(m.Dir, m.Name), "")
+	if turns, _ := readUsageV2(v2TargetFor(m), m); len(turns) == 0 || turns[0].ConvRecorded {
+		t.Fatalf("a conversation found by directory: %+v", turns)
+	}
+	// The slot is on a new conversation.
+	d.addSession(t, "ses_b", "", "1791931900000", "")
+	d.messages["ses_b"] = []string{}
+	sids.Write(session.UUID(m.Dir, m.Name), "ses_b")
+
+	read := func(id string) agents.ConversationUsage {
+		t.Helper()
+		return agentImpl{}.ConversationUsage(m, id)
+	}
+	if got := (agentImpl{}).RecordedConversation(m); got != "ses_b" {
+		t.Fatalf("recorded = %q", got)
+	}
+
+	d.active = []string{"ses_kid"}
+	r := read("ses_a")
+	if !r.OK || !r.Live || r.Unsure || len(r.Turns) == 0 {
+		t.Fatalf("running subagent: %+v", r)
+	}
+	open := 0
+	for _, tn := range r.Turns {
+		if tn.Conv != "ses_a" {
+			t.Errorf("turn %q is of %q", tn.AnchorID, tn.Conv)
+		}
+		if tn.Open {
+			open++
+		}
+	}
+	if open != 1 {
+		t.Errorf("open turns = %d, want the running subagent's newest", open)
+	}
+
+	// The newest record dates the conversation, not the newest turn's start.
+	d.active = nil
+	d.messages["ses_kid"] = []string{
+		`{"id":"msg_c1","type":"user","text":"child work","time":{"created":1791931000004}}`,
+		`{"id":"msg_c2","type":"assistant","time":{"created":1791931000005,"completed":1791931900009},"content":[{"type":"text","text":"done"}]}`,
+	}
+	if r := read("ses_a"); !r.OK || r.Live || r.Unsure || r.LastActive.UnixMilli() != 1791931900009 {
+		t.Fatalf("finished: %+v", r)
+	}
+
+	// Without the daemon's list nothing says the conversation finished.
+	d.activeSt = 500
+	if r := read("ses_a"); !r.OK || !r.Unsure {
+		t.Fatalf("no active list: %+v", r)
+	}
+	d.activeSt = 0
+
+	failRequests(d, 500, onPath("/api/session/ses_a"))
+	if r := read("ses_a"); r.OK {
+		t.Fatalf("a daemon that fails: %+v", r)
+	}
+}
+
+// A paid call with nothing to show keeps the fraction of its time, as a shown answer does: the
+// usage fold bounds a takeover by it.
+func TestV2CostOnlyCallKeepsTheFraction(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791931000001}}`,
+		`{"id":"msg_2","type":"assistant","cost":0.5,"time":{"created":1791931000702,"completed":1791931000703},"content":[]}`,
+	}
+	turns, _ := readUsageV2(v2TargetFor(m), m)
+	for _, tn := range turns {
+		if tn.CostOnly {
+			at, err := time.Parse(time.RFC3339Nano, tn.ExactTS)
+			if err != nil || at.UnixMilli() != 1791931000702 {
+				t.Fatalf("cost-only ExactTS = %q", tn.ExactTS)
+			}
+			return
+		}
+	}
+	t.Fatalf("no cost-only turn: %+v", turns)
+}
+
+// The fold matches only a fork's copies against what it recorded of a conversation the slot left.
+func TestV2ReadingMarksAForksCopies(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{
+		`{"id":"msg_1","type":"user","text":"go","time":{"created":1791930000001}}`,
+		`{"id":"msg_2","type":"assistant","time":{"created":1791930000002,"completed":1791930000003},"content":[{"type":"text","text":"copied"}]}`,
+		`{"id":"msg_3","type":"user","text":"more","time":{"created":1791931000001}}`,
+		`{"id":"msg_4","type":"assistant","time":{"created":1791931000002,"completed":1791931000003},"content":[{"type":"text","text":"own"}]}`,
+	}
+	turns, _ := readUsageV2(v2TargetFor(m), m)
+	var got []bool
+	for _, tn := range turns {
+		if tn.Role == "assistant" {
+			got = append(got, tn.Copied)
+		}
+	}
+	if !slices.Equal(got, []bool{true, false}) {
+		t.Fatalf("copied = %v", got)
 	}
 }

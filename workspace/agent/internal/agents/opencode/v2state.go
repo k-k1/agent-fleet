@@ -54,6 +54,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -607,8 +608,46 @@ func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
 
 // readUsageV2 is usageTurnsV2 with whether the conversation was read whole.
 func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
+	id := SlotSessionID(m) // before the read: /new can move the record while it runs
 	c, err := t.conversation(m)
-	return usageOfConv(c, err, m)
+	markStoreRunning(&c, m) // the fold records a row once; a settle takes everything and needs none
+	turns, ok := usageOfConv(c, err, m)
+	for i := range turns {
+		turns[i].ConvRecorded = id != "" && turns[i].Conv == id
+	}
+	return turns, ok
+}
+
+// conversationUsageV2 is conversation id for the ledger, whatever conversation the slot is on
+// now (agents.UsageConversations). A failed read is never taken as "gone": the store this process
+// opens need not be the one the slot's server writes.
+func conversationUsageV2(t apiTarget, m session.Meta, id string) agents.ConversationUsage {
+	c, err := t.conversationByID(id)
+	if err != nil {
+		return agents.ConversationUsage{}
+	}
+	markStoreRunning(&c, m)
+	var last int64
+	seen := func(msgs []v2Msg) {
+		for _, msg := range msgs {
+			last = max(last, msg.Time.Created, msg.Time.Completed)
+		}
+	}
+	seen(c.Msgs)
+	for _, k := range c.Kids {
+		seen(k.Msgs)
+	}
+	r := agents.ConversationUsage{
+		// The id was recorded from this slot's own reading, so its calls ran on this slot's server.
+		Turns:  v2TurnsBound(c, true, ledgerBinder(m)),
+		Live:   c.Running || slices.ContainsFunc(c.Kids, func(k v2Kid) bool { return k.Running }),
+		Unsure: c.ActiveUnknown,
+		OK:     !c.Partial && !c.Unread && !c.KidUnread,
+	}
+	if last > 0 {
+		r.LastActive = time.UnixMilli(last)
+	}
+	return r
 }
 
 // settleUsageV2 is readUsageV2 for a settle (agents.UsageSettler), which no later pass follows.
@@ -758,6 +797,7 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	out := make([]transcript.Turn, len(all))
 	for i, s := range all {
 		s.turn.Idx = i
+		s.turn.Conv = c.Info.ID
 		out[i] = s.turn
 	}
 	// The conversation's own newest answer can still be written while a subagent's turn created
@@ -765,7 +805,9 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	// shows now and never record the steps it adds. The daemon has to list the conversation as
 	// running too: a step the daemon lost mid-way never completes, and would hold every later row
 	// back for good.
-	if p := lastMainTurn(out); c.Running && p >= 0 && p < len(out)-1 && out[p].Role == "assistant" && writing(c.Msgs) {
+	// A store reading holds it for the whole execution, between two steps too: the next step joins
+	// this same turn, and no later pass would add it to a row already folded.
+	if p := lastMainTurn(out); c.Running && p >= 0 && p < len(out)-1 && out[p].Role == "assistant" && (c.T.offline || writing(c.Msgs)) {
 		out[p].Open = true
 	}
 	return out
@@ -844,7 +886,7 @@ func v2SessionTurnsBound(msgs []v2Msg, cwd string, born int64, sidechain, usage 
 	costOnly := func(created int64, id, model, route, billing, conn string, cost float64) {
 		if usage && cost > 0 {
 			add(created, transcript.Turn{Role: "assistant", CostOnly: true, CostUSD: cost,
-				TS: msTS(created), Model: model, Route: route, Billing: billing, Connection: conn, AnchorID: id})
+				TS: msTS(created), ExactTS: msExactTS(created), Model: model, Route: route, Billing: billing, Connection: conn, AnchorID: id})
 		}
 	}
 	shownErr := "" // the failure the last assistant run already rendered, so its idle message does not repeat it
@@ -879,7 +921,7 @@ func v2SessionTurnsBound(msgs []v2Msg, cwd string, born int64, sidechain, usage 
 				continue
 			}
 			if copied {
-				t.CostUSD = 0
+				t.CostUSD, t.Copied = 0, true
 			}
 			t.Route = v2RunRoute(run)
 			t.Billing = v2RunBilling(run)
@@ -1030,6 +1072,14 @@ func msTS(ms int64) string {
 		return ""
 	}
 	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+}
+
+// msExactTS is msTS with its fraction (transcript.Turn.ExactTS).
+func msExactTS(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
 }
 
 // --- execution events -----------------------------------------------------------

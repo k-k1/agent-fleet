@@ -71,8 +71,11 @@ type v2Conv struct {
 	// reads the store for the first and logs the second.
 	Unread, KidUnread bool
 	// Running: the daemon listed the conversation itself as running when its subagents were read.
-	// Only asked when it has subagents, and never from the store, which says nothing about it.
+	// Only asked when it has subagents. The store says nothing about it: for a store reading,
+	// markStoreRunning says.
 	Running bool
+	// ActiveUnknown: the daemon did not say what runs, so no mark means anything.
+	ActiveUnknown bool
 	// Skipped: the store left out a message or part row it could not decode. Unlike Partial it
 	// does not hide the reading from a reader that shows it, and an ordinary pass may account it
 	// (a row that never decodes would otherwise block a standalone session's usage for good); a
@@ -103,7 +106,8 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 	// a failed read leaves every child finished.
 	var running map[string]bool
 	if len(children) > 0 && !t.offline {
-		running, _ = t.activeNow()
+		running, err = t.activeNow()
+		c.ActiveUnknown = err != nil
 	}
 	c.Running = running[info.ID]
 	for _, call := range children {
@@ -179,6 +183,24 @@ func storeConversation(id string) (v2Conv, error) {
 		return v2Conv{}, err
 	}
 	return apiTarget{offline: true}.readConv(info)
+}
+
+// conversationByID reads conversation id and no other: through t, and from the store when the
+// daemon cannot be reached or does not have it.
+func (t apiTarget) conversationByID(id string) (v2Conv, error) {
+	if !t.offline {
+		info, err := t.sessionInfo(id)
+		if err == nil {
+			var c v2Conv
+			if c, err = t.readConv(info); !daemonGone(err) {
+				return c, nil
+			}
+		}
+		if !daemonGone(err) && !errors.Is(err, statusError(http.StatusNotFound)) {
+			return v2Conv{}, err
+		}
+	}
+	return storeConversation(id)
 }
 
 // openV2Store opens the database the v2 opencode of this workspace writes.
@@ -299,7 +321,12 @@ func storeRows(tx *sql.Tx, ses string) (msgs []v2Msg, skipped bool, err error) {
 		var msg v2Msg
 		if json.Unmarshal([]byte(data), &msg) != nil {
 			skipped = true // not a reason to show nothing, but a reason not to account the rest
-			continue
+			if typ != "idle" {
+				continue
+			}
+			// The row's type alone says an execution ended; without it the conversation reads as
+			// unfinished and every later row is held back (markStoreRunning).
+			msg = v2Msg{}
 		}
 		msg.ID, msg.Type = id, typ
 		if typ == "assistant" {

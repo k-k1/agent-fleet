@@ -113,6 +113,14 @@ func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 	}}, true
 }
 
+// RecordedConversation implements agents.UsageConversations.
+func (agentImpl) RecordedConversation(m session.Meta) string { return SlotSessionID(m) }
+
+// ConversationUsage implements agents.UsageConversations.
+func (agentImpl) ConversationUsage(m session.Meta, id string) agents.ConversationUsage {
+	return conversationUsageV2(v2TargetFor(m), m, id)
+}
+
 // SettleUsage implements agents.UsageSettler (settleUsageV2).
 func (agentImpl) SettleUsage(m session.Meta) ([]transcript.Turn, bool) {
 	return settleUsageV2(v2TargetFor(m), m)
