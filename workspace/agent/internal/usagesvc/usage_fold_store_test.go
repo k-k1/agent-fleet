@@ -94,6 +94,7 @@ func TestFoldStoreReadWaitsForARunningSubagent(t *testing.T) {
 		during, after []row
 		// recorded is the output tokens in the ledger while the subagent runs, and once it has ended.
 		recorded, total int
+		cost            float64 // in the ledger once it has ended
 	}{
 		{
 			// The caller's step is not over while its subagent runs.
@@ -169,6 +170,52 @@ func TestFoldStoreReadWaitsForARunningSubagent(t *testing.T) {
 			recorded: 11, total: 18,
 		},
 		{
+			// The subagent answers after the caller's next step was created and before the step
+			// has anything to show. The step sorts ahead of that answer once it does.
+			name: "a step that shows nothing yet",
+			during: []row{
+				{"ses_1", "msg_1", "user", user(0, "go")},
+				{"ses_1", "msg_2", "assistant", done(1, 11, spawn)},
+				{"ses_1", "msg_3", "idle", idle(2)},
+				{"ses_kid", "msg_k1", "user", user(3, "child task")},
+				{"ses_1", "msg_4", "user", user(4, "meanwhile")},
+				{"ses_1", "msg_5", "assistant", running(5, "")},
+				{"ses_kid", "msg_k2", "assistant", done(6, 7, text)},
+				{"ses_kid", "msg_k3", "idle", idle(8)},
+				{"ses_kid", "msg_k4", "user", user(9, "another task")},
+				{"ses_kid", "msg_k5", "idle", idle(10)},
+			},
+			after: []row{
+				{"ses_1", "msg_5", "assistant", done(5, 13, text)},
+				{"ses_1", "msg_6", "idle", idle(12)},
+				{"ses_1", "msg_7", "user", user(13, "next")},
+			},
+			recorded: 11, total: 31,
+		},
+		{
+			// A manual compaction runs after the caller's idle, and its cost joins the answer that
+			// the subagent's closes.
+			name: "a compaction that is still running",
+			during: []row{
+				{"ses_1", "msg_1", "user", user(0, "go")},
+				{"ses_1", "msg_2", "assistant", done(1, 11, spawn)},
+				{"ses_1", "msg_3", "idle", idle(2)},
+				{"ses_kid", "msg_k1", "user", user(3, "child task")},
+				{"ses_1", "msg_4", "user", user(4, "meanwhile")},
+				{"ses_1", "msg_5", "assistant", done(5, 13, text)},
+				{"ses_1", "msg_6", "idle", idle(7)},
+				{"ses_1", "msg_7", "compaction", fmt.Sprintf(`{"time":{"created":%d},"status":"running","reason":"manual"}`, now+8)},
+				{"ses_kid", "msg_k2", "assistant", done(9, 7, text)},
+				{"ses_kid", "msg_k3", "idle", idle(11)},
+			},
+			after: []row{
+				{"ses_1", "msg_7", "compaction", fmt.Sprintf(`{"time":{"created":%d},"status":"completed","reason":"manual","cost":0.5}`, now+8)},
+				{"ses_1", "msg_8", "idle", idle(12)},
+				{"ses_1", "msg_9", "user", user(13, "next")},
+			},
+			recorded: 11, total: 31, cost: 0.5,
+		},
+		{
 			// The type column still says the subagent ended.
 			name: "an end that cannot be decoded",
 			during: []row{
@@ -226,6 +273,13 @@ func TestFoldStoreReadWaitsForARunningSubagent(t *testing.T) {
 			store(tc.after)
 			if got := fold(); got != tc.total {
 				t.Fatalf("once it ended: %d output tokens recorded, want %d (rows %+v)", got, tc.total, usagex.ReadRows())
+			}
+			var cost float64
+			for _, r := range usagex.ReadRows() {
+				cost += r.CostUSD
+			}
+			if cost != tc.cost {
+				t.Fatalf("once it ended: $%v recorded, want $%v (rows %+v)", cost, tc.cost, usagex.ReadRows())
 			}
 		})
 	}

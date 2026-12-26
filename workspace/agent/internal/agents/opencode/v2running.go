@@ -32,7 +32,7 @@ func markStoreRunning(c *v2Conv, m session.Meta) {
 	var start time.Time
 	var asked, running bool
 	live := func(msgs []v2Msg) bool {
-		since, open := unendedSince(msgs)
+		since, open := busySince(msgs)
 		if !open {
 			return false
 		}
@@ -67,6 +67,25 @@ func unendedSince(msgs []v2Msg) (int64, bool) {
 			return 0, false
 		case "user", "assistant":
 			return msgs[i].Time.Created, true
+		}
+	}
+	return 0, false
+}
+
+// busySince is unendedSince with a compaction being written counted too: a manual one runs after
+// the idle message, and what it cost is on its message only once it ends. Only the newest message
+// can be one: a compaction a killed server left "running" has the next prompt or compaction behind
+// it.
+func busySince(msgs []v2Msg) (int64, bool) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		switch msgs[i].Type {
+		case "compaction":
+			if msgs[i].Status == "running" {
+				return msgs[i].Time.Created, true
+			}
+			return unendedSince(msgs[:i])
+		case "idle", "user", "assistant":
+			return unendedSince(msgs[:i+1])
 		}
 	}
 	return 0, false

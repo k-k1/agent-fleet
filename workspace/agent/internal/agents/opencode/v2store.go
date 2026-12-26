@@ -74,7 +74,8 @@ type v2Conv struct {
 	// Only asked when it has subagents. The store says nothing about it: for a store reading,
 	// markStoreRunning says.
 	Running bool
-	// ActiveUnknown: the daemon did not say what runs, so no mark means anything.
+	// ActiveUnknown: the daemon did not say what runs, so no mark means anything, and an ordinary
+	// usage pass takes nothing of the reading (readUsageV2).
 	ActiveUnknown bool
 	// Skipped: the store left out a message or part row it could not decode. Unlike Partial it
 	// does not hide the reading from a reader that shows it, and an ordinary pass may account it
@@ -108,10 +109,11 @@ func (t apiTarget) readConv(info *v2SessionInfo) (v2Conv, error) {
 		// Not from the cache, which can predate the child. A failed read leaves every child finished.
 		running, err = t.activeNow()
 		c.ActiveUnknown = err != nil
-		// An execution that ended between the two reads is not listed, while the messages still lack
-		// its last figures: with no mark to hold them, the usage fold would record them for good.
-		// Read once more, not until it agrees: a killed server leaves an execution unended.
-		if _, unended := unendedSince(c.Msgs); !again || !unended || c.Unread || c.ActiveUnknown || running[info.ID] {
+		// An execution or a compaction that ended between the two reads is not listed, while the
+		// messages still lack its last figures: with no mark to hold them, the usage fold would
+		// record them for good. Read once more, not until it agrees: a killed server leaves an
+		// execution unended.
+		if _, busy := busySince(c.Msgs); !again || !busy || c.Unread || c.ActiveUnknown || running[info.ID] {
 			break
 		}
 	}
