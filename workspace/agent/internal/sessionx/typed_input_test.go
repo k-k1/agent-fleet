@@ -96,7 +96,7 @@ func TestTypedInputTheListSettles(t *testing.T) {
 // An Enter into a running turn or its dialog starts no turn: moving the start would drop a hand-back
 // made in between.
 func TestTypedInputIntoARunningTurnIsNoStart(t *testing.T) {
-	for _, state := range []string{"working", "question"} {
+	for _, state := range []string{"working", "question", "permission", "plan"} {
 		m, a := newTypedAgent(t, "typed-running-"+state)
 		*a.state = state
 		NoteTerminalInput(m.Name, []byte("steer\r"))
@@ -112,12 +112,16 @@ func TestTypedInputKeepsTheOlderMark(t *testing.T) {
 	m, a := newTypedAgent(t, "typed-twice")
 	NoteTerminalInput(m.Name, []byte("one\r"))
 	ageTypedInput(m.Name, 10*time.Second)
+	// The first input lands right before the second look. A send under way keeps that look from
+	// settling it, as an input landing just after the settle would.
+	done := beginSubmit(m.Name)
+	*a.rows += "u"
 	second := time.Now()
 	NoteTerminalInput(m.Name, []byte("\r"))
+	done()
 	typedMu.Lock()
 	mark := typedInputs[m.Name].mark
 	typedMu.Unlock()
-	*a.rows += "u"
 	if at := typedStart(t, m); mark != "u" || at.Before(second) {
 		t.Fatalf("mark %q, start %s", mark, at)
 	}
@@ -161,6 +165,26 @@ func TestTypedInputGivesWayToASend(t *testing.T) {
 	}
 }
 
+// A send's input takes a moment to reach the source, which reads idle until then. An Enter into the
+// box in between must not take that input for its own and move the send's start.
+func TestTypedInputBehindASendOnItsWay(t *testing.T) {
+	m, a := newTypedAgent(t, "typed-behind-send")
+	sid := session.UUID(m.Dir, m.Name)
+	status.RecordTurnMark(sid, status.PersistInput(sid), *a.rows)
+	own := status.LastTurnStart(sid)
+	NoteTerminalInput(m.Name, []byte("\r"))
+	*a.rows += "u"
+	if start, _ := latestTurnStart(m); start != own || own == "" {
+		t.Fatalf("start %q, want the send's %q", start, own)
+	}
+	// Its input shown and its turn over, the record still says working: a typed prompt is a turn.
+	NoteTerminalInput(m.Name, []byte("next\r"))
+	*a.rows += "u"
+	if start, _ := latestTurnStart(m); start == own || start == "" {
+		t.Fatalf("start %q after a typed prompt, want a new one", start)
+	}
+}
+
 // A slow source must not hold the person's key, and what it tells too late is not used.
 func TestTypedInputDoesNotWaitForASlowSource(t *testing.T) {
 	m, a := newTypedAgent(t, "typed-slow")
@@ -170,11 +194,7 @@ func TestTypedInputDoesNotWaitForASlowSource(t *testing.T) {
 	t.Cleanup(func() { typedLookWait = prev })
 	slow := slowTyped{a, release}
 	t.Cleanup(agentreg.SwapForTest(session.KindCursor, slow))
-	began := time.Now()
-	NoteTerminalInput(m.Name, []byte("\r"))
-	if took := time.Since(began); took > 5*time.Second {
-		t.Fatalf("the key waited %s", took)
-	}
+	NoteTerminalInput(m.Name, []byte("\r")) // returns although the source answers only below
 	close(release)
 	typedMu.Lock()
 	defer typedMu.Unlock()

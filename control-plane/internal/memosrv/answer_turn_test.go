@@ -151,3 +151,62 @@ func TestMemoAnswerListedTurnBeforeTheCloseWrite(t *testing.T) {
 		}
 	})
 }
+
+// A read made again after the boundary format changed takes the turn its own tail carries, not the
+// one of the tail it dropped, and reads the list only when that one names no start.
+func TestMemoAnswerCarriedTurnReadAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start time.Duration // the start the second tail carries, from the close; 0: none
+		class string
+		lists int // list reads past the tick's own
+	}{
+		{"the run's own turn", -time.Hour, store.AnswerDone, 0},
+		{"a turn since the first tail", 2 * time.Second, store.AnswerUnknown, 0},
+		{"no start carried", 0, store.AnswerDone, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				closed := now.Add(-10 * time.Minute)
+				at := func(d time.Duration) string { return closed.Add(d).UTC().Format(time.RFC3339Nano) }
+				agent, _, da, _ := e.noPRChain(closed)
+				agent.setSlim(true)
+				e.setCloseTurnStart(da.ID, at(-time.Hour), 7, 7)
+				agent.addSession("q-a", map[string]any{"alive": true, "state": "idle", "kind": "agy", "lastTurnStartAt": at(-time.Hour)})
+				agent.setTurnStart("", true)
+				var listed int
+				agent.setAnswer("q-a", func() (int, any) {
+					n := len(agent.answerCalls)
+					if n == 1 {
+						listed = agent.sessionsCalls
+					}
+					text := func(role, text string) []map[string]any {
+						return []map[string]any{{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}}
+					}
+					turn := map[string]any{"startAt": at(-time.Hour)}
+					if n > 2 {
+						turn = map[string]any{}
+						if tc.start != 0 {
+							turn["startAt"] = at(tc.start)
+						}
+					}
+					reply := map[string]any{"name": "q-a", "status": "idle", "stepIndexed": n > 1, "firstLine": 300, "hasMore": true,
+						"turn": turn, "messages": text("user", "P")}
+					if n%2 == 0 {
+						reply["firstLine"], reply["hasMore"], reply["messages"] = 0, false, text("assistant", "Done: before P")
+					}
+					return http.StatusOK, reply
+				})
+				e.settleNow(now)
+				got := e.delivery(da.ID)
+				agent.mu.Lock()
+				defer agent.mu.Unlock()
+				if got.AnswerClass != tc.class || len(agent.answerCalls) != 4 || agent.statusCalls != 0 || agent.sessionsCalls-listed != tc.lists {
+					t.Fatalf("kept %q %q after %d transcript, %d status and %d list reads", got.AnswerHead, got.AnswerClass,
+						len(agent.answerCalls), agent.statusCalls, agent.sessionsCalls-listed)
+				}
+			})
+		})
+	}
+}

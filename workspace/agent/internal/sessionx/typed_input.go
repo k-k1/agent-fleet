@@ -75,6 +75,9 @@ func NoteTerminalInput(name string, b []byte) {
 func lookBeforeTyped(m session.Meta, at time.Time) *typedInput {
 	t, _ := typedTraits(m)
 	settleTypedInput(m)
+	if sentInputPending(m, t) {
+		return nil // the next input the source shows is that send's, whose start is written
+	}
 	typedMu.Lock()
 	prev := typedInputs[m.Name]
 	typedMu.Unlock()
@@ -92,6 +95,21 @@ func lookBeforeTyped(m session.Meta, at time.Time) *typedInput {
 		return nil
 	}
 	return &typedInput{at: at, mark: mark}
+}
+
+// sentInputPending reports that the last send went in and wrote its turn start, but the source surely
+// does not show its input yet: the state still reads idle then, as over an ended turn.
+func sentInputPending(m session.Meta, t agents.LiveStateTraits) bool {
+	sid := session.UUID(m.Dir, m.Name)
+	if st, ok := status.Read(sid); !ok || st.State != "working" {
+		return false
+	}
+	mark, ok := status.TurnMarkOf(sid)
+	if !ok {
+		return false
+	}
+	seen, known := t.InputSeen(m, mark)
+	return known && !seen
 }
 
 // settleTypedInput writes the turn start of the last typed Enter once the source shows its input.
