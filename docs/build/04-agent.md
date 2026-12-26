@@ -237,6 +237,12 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
     of that session's retire gate. So "the act came after that list" is exactly
     `personActMark >= n`. Order is decided by this number alone: no clocks are compared and nothing
     is inferred from the session's state.
+    A key typed in a terminal pane does not wait for that write (#7069): it is an fsync under the
+    lock every session's meta shares, taken by the first key after each list answer, and a busy disk
+    held that key for as long as the fsync took. The key is recorded in memory under the read side
+    and goes on; a goroutine (one per session) writes the meta, and the retire judges the higher of
+    the two. An act whose write had not finished when the Agent died is lost: a retire decided
+    before it and carried out after the restart stops the session (the ordinary, resumable stop).
     `POST /sessions/{name}/retire` takes an optional body `{"ifNoActSince": n}`. Under each
     member's gate, before anything is marked, a member that carries no mark and whose
     `personActMark >= n` is released from this retire: the same write a person's start after the

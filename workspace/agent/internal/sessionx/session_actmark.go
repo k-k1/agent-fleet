@@ -32,6 +32,14 @@ package sessionx
 // (actAfterList). Nothing is refused on a mismatch: each session is judged with what its meta knows.
 // The one gap left: an act recorded under a third incarnation (or none) is compared by number, so
 // it needs two restarts with the retire still pending and a rolled-back counter.
+//
+// A key typed into a terminal pane is recorded in memory first and reaches the meta from a
+// goroutine (notePaneAct): the meta write is an fsync under the lock every session's meta shares,
+// and a key that waited for it stalled for as long as the disk was busy (#7069). A retire judges
+// the higher of the two (actAfterList), so in this process the order is as exact as with the meta
+// alone. What is lost is an act whose write had not finished when the Agent died: a retire decided
+// before that act and carried out after the restart does not see it, and stops the session (the
+// ordinary, resumable stop).
 
 import (
 	"crypto/rand"
@@ -66,6 +74,11 @@ type actClock struct {
 	// recorded is the mark each session's meta already holds from an act, so a keystroke at an
 	// unchanged mark costs a map lookup and no write.
 	recorded map[string]int64
+	// acted is the mark of each session's last pane key in this run, set before the key goes on.
+	// It is at or above what the meta holds while the write is on its way.
+	acted map[string]int64
+	// flushing marks the sessions whose act a goroutine is writing to the meta now.
+	flushing map[string]bool
 }
 
 var actMarks actClock
@@ -77,7 +90,7 @@ func (c *actClock) loadLocked() {
 	st, _ := actMarkStore.Read(actMarkKey)
 	c.cur = max(st.Reserved, time.Now().UnixMilli())
 	c.reserved = max(st.Reserved, c.cur)
-	c.recorded = map[string]int64{}
+	c.recorded, c.acted, c.flushing = map[string]int64{}, map[string]int64{}, map[string]bool{}
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	c.incarnation = hex.EncodeToString(b[:])
@@ -135,9 +148,55 @@ func (c *actClock) noteRecorded(name string, mark int64) {
 	}
 }
 
+// paneActed reports whether a pane key of name is already recorded, in memory at least, at the
+// current mark, and nothing is left to write for it.
+func (c *actClock) paneActed(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loadLocked()
+	return c.acted[name] >= c.cur && (c.recorded[name] >= c.cur || c.flushing[name])
+}
+
+// notePane records a pane key at the current mark in memory. flush is true when the caller must
+// start the write to the meta: one runs per session at a time, and it takes up a later mark itself
+// (nextFlush).
+func (c *actClock) notePane(name string) (flush bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loadLocked()
+	c.acted[name] = c.cur
+	if c.recorded[name] >= c.cur || c.flushing[name] {
+		return false
+	}
+	c.flushing[name] = true
+	return true
+}
+
+// nextFlush is the act of name the meta does not hold yet. It ends the flush (ok false) when there
+// is none, or when the last write failed: the next key starts another.
+func (c *actClock) nextFlush(name string, failed bool) (mark int64, inc string, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loadLocked()
+	if failed || c.acted[name] <= c.recorded[name] {
+		delete(c.flushing, name)
+		return 0, "", false
+	}
+	return c.acted[name], c.incarnation, true
+}
+
+// lastActed is the mark of name's last pane key in this run, 0 when there is none.
+func (c *actClock) lastActed(name string) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loadLocked()
+	return c.acted[name]
+}
+
 // resetActMarks forgets the in-memory state so the next use reads the disk again: a restart, for a
-// test.
+// test. Acts on their way to the disk land first.
 func resetActMarks() {
+	WaitPaneActs()
 	actMarks.mu.Lock()
 	defer actMarks.mu.Unlock()
 	actMarks.loaded = false
@@ -157,8 +216,12 @@ func recordPersonAct(name string) error {
 	if done {
 		return nil
 	}
+	return writePersonAct(name, mark, actMarks.incarnationID())
+}
+
+// writePersonAct puts the act (mark, inc) on name's meta, durably.
+func writePersonAct(name string, mark int64, inc string) error {
 	_, wrote, err := updateSessionMetaChecked(name, func(m *session.Meta) bool {
-		inc := actMarks.incarnationID()
 		// An act of another run is rewritten even when its number is higher: numbers of different
 		// runs are not ordered (the counter may have been restored), the incarnation is what says
 		// the act is this run's.
@@ -178,6 +241,40 @@ func recordPersonAct(name string) error {
 		actMarks.noteRecorded(name, mark)
 	}
 	return nil
+}
+
+// paneActFlushes counts the pane acts on their way to the disk.
+var paneActFlushes sync.WaitGroup
+
+// WaitPaneActs blocks until every pane act noted so far has been written (test-only): a write that
+// outlives a test would resolve its path under the next one's home.
+func WaitPaneActs() { paneActFlushes.Wait() }
+
+// notePaneAct records a pane key without waiting for the disk. The caller holds the read side of
+// name's retire gate, which orders the in-memory record against a retire's check. The write itself
+// needs no gate: it only repeats on the meta what actAfterList already sees.
+func notePaneAct(name string) {
+	if !actMarks.notePane(name) {
+		return
+	}
+	paneActFlushes.Add(1)
+	go func() {
+		defer paneActFlushes.Done()
+		failed := false
+		for {
+			mark, inc, ok := actMarks.nextFlush(name, failed)
+			if !ok {
+				return
+			}
+			if err := writePersonAct(name, mark, inc); err != nil {
+				log.Printf("act mark: %s: the act could not be recorded: %v", name, err)
+				failed = true
+				continue
+			}
+			// Also when nothing was written: the meta holds it already, or there is no meta.
+			actMarks.noteRecorded(name, mark)
+		}
+	}()
 }
 
 // notePersonAct records an act under the read side of name's retire gate. A failure is logged and
@@ -217,8 +314,9 @@ func holdPersonRelaunch(name string) (release func(), err error) {
 var paneActHold = 30 * time.Second
 
 // NotePersonActPane is notePersonAct for the terminal pane's writer, and reports whether the bytes
-// may go on to the PTY. It takes no lock and writes nothing while the meta holds the current mark.
-// Otherwise it waits for the read side, without holding anything meanwhile, and records under it.
+// may go on to the PTY. It takes no gate and writes nothing while the act is recorded at the current
+// mark. Otherwise it waits for the read side, without holding anything meanwhile, and records under
+// it in memory (notePaneAct): never make a key wait for the meta lock or a disk write here.
 // Failing to take the read side proves nothing about the session (a pending retire also stops new
 // readers while a long /start holds one) and a retired mark in the meta may be an older retire's, so
 // no key goes on unrecorded because of either: once the retire that holds the write side is done
@@ -226,7 +324,7 @@ var paneActHold = 30 * time.Second
 // retired session" state. The retire stops the session, which ends the pane, within seconds; a key
 // that waits longer than paneActHold is dropped.
 func NotePersonActPane(name string) (deliver bool) {
-	if _, done := actMarks.current(name); done {
+	if actMarks.paneActed(name) {
 		return true
 	}
 	g := retireGate(name)
@@ -238,9 +336,7 @@ func NotePersonActPane(name string) (deliver bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	defer g.RUnlock()
-	if err := recordPersonAct(name); err != nil {
-		log.Printf("act mark: %s: the act could not be recorded: %v", name, err)
-	}
+	notePaneAct(name)
 	return true
 }
 
@@ -288,7 +384,8 @@ func focusReportsOnly(b []byte) bool {
 }
 
 // actAfterList reports whether a person's act on m came after the session list a retire was decided
-// on, as far as this Agent can tell. in carries the list's mark and incarnation.
+// on, as far as this Agent can tell. in carries the list's mark and incarnation. A pane key of this
+// run counts from memory, as its write to m may still be on its way.
 //   - A mark above this run's counter was not handed out by it: read as an act (a restored older
 //     state file).
 //   - The list is of an earlier run and the act was recorded in this one: the list was taken before
@@ -303,6 +400,9 @@ func actAfterList(m session.Meta, in *retireIntent) bool {
 		return true
 	}
 	cur := actMarks.incarnationID()
+	if acted := actMarks.lastActed(m.Name); acted > 0 {
+		m.PersonActMark, m.PersonActIncarnation = max(m.PersonActMark, acted), cur
+	}
 	if in.ActIncarnation != "" && in.ActIncarnation != cur && m.PersonActIncarnation == cur {
 		return true
 	}
