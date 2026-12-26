@@ -244,8 +244,8 @@ build-arm64: ## Cross-compile the product modules for linux/arm64
 	  (cd $$d && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build ./...)
 	done
 
-# -timeout: the control-plane root package alone takes 180-270 s in CI and far
-# longer on a loaded host, where go test's default 10 minutes is close, and memoryx stretches to minutes on a loaded host.
+# -timeout: go test's default is 10 minutes. The control-plane root package takes 180-270 s in
+# CI and far longer on a loaded host, where memoryx stretches to minutes as well.
 test: ## go test ./... (the control-plane suite is the slow one)
 	@$(call require,$(GO),install Go or point GO= at it)
 	for d in $(CODE_MODULES); do
