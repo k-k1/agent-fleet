@@ -131,7 +131,7 @@ function startLoop(scope: string): Loop {
       const covered = useAutoRunStore.getState().closedSinceCount;
       const wire = readMemoQueues(await memoQueueList());
       if (!live || !wire || mine !== gen) return;
-      // A dropped read leaves the older count in force, and the marks with it.
+      // A dropped read does not say which count is in force, so the marks wait for the next one.
       const published = useQueueSettingsCache.getState().publish(scope, ticket, wire);
       if (published && covered.size) useAutoRunStore.setState((s) => ({ closedSinceCount: new Set([...s.closedSinceCount].filter((id) => !covered.has(id))) }));
       const now = new Set(wire.queues.map((q) => q.categoryId));
