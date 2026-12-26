@@ -149,9 +149,11 @@ type Turn struct {
 	CacheCreate int `json:"cacheCreate,omitempty"`
 	// Open marks a turn that can still grow although the session's live state does not say so:
 	// the last turn of a subagent its agent reports as running, or the running parent's own
-	// newest answer while a subagent turn follows it. opencode runs a subagent beside
-	// the parent's turn and past its end, so later turns can follow it. /output keeps its cursor
-	// at the earliest one, and the usage fold records nothing from there on.
+	// newest answer while a subagent turn follows it. In a usage reading it is also the first
+	// subagent turn behind a running parent's prompt that no answer shows for yet: that answer
+	// can still sort ahead of it. opencode runs a subagent beside the parent's turn and past its
+	// end, so later turns can follow it. /output keeps its cursor at the earliest one, and the
+	// usage fold records nothing from there on.
 	Open bool `json:"-"`
 	// Conv is the conversation a usage reading was taken of, set only by a kind whose slot can
 	// leave one while the fold holds rows of it back (agents.UsageConversations). Ledger-only.

@@ -606,7 +606,9 @@ func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
 	return turns
 }
 
-// readUsageV2 is usageTurnsV2 with whether the conversation was read whole.
+// readUsageV2 is usageTurnsV2 with whether the fold may record the reading: the conversation was
+// read whole, and the daemon said what runs. Without that list no turn is marked Open, and a row
+// recorded while it can still grow loses the rest for good; the next pass reads again.
 func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	id := SlotSessionID(m) // before the read: /new can move the record while it runs
 	c, err := t.conversation(m)
@@ -615,7 +617,7 @@ func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
 	for i := range turns {
 		turns[i].ConvRecorded = id != "" && turns[i].Conv == id
 	}
-	return turns, ok
+	return turns, ok && !c.ActiveUnknown
 }
 
 // conversationUsageV2 is conversation id for the ledger, whatever conversation the slot is on
@@ -805,9 +807,22 @@ func v2TurnsBound(c v2Conv, usage bool, bind bindFn) []transcript.Turn {
 	// now and never record the steps it adds. It holds for the whole execution, between two steps
 	// too: the next step joins this same turn. The conversation has to be running as well: one whose
 	// server was killed never gets its idle message, and would hold every later row back for good.
-	_, unended := unendedSince(c.Msgs)
-	if p := lastMainTurn(out); c.Running && unended && p >= 0 && p < len(out)-1 && out[p].Role == "assistant" {
+	_, growing := unendedSince(c.Msgs)
+	if usage {
+		// A running compaction's cost joins the newest answer's row too. It adds nothing /output
+		// sends, so only the ledger's reading waits for it.
+		_, growing = busySince(c.Msgs)
+	}
+	switch p := lastMainTurn(out); {
+	case !c.Running || !growing || p == len(out)-1:
+	case p >= 0 && out[p].Role == "assistant":
 		out[p].Open = true
+	case usage:
+		// Nothing of the answer to the newest prompt shows yet. The daemon lists a step only once it
+		// says something, dated when the model was asked (measured 2.6.7), so it will sort among the
+		// subagent turns behind the prompt and move their numbers. /output must not get this mark:
+		// it would re-send those turns on every poll while a question waits for its answer.
+		out[p+1].Open = true
 	}
 	return out
 }
