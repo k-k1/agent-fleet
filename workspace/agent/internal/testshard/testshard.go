@@ -29,6 +29,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -255,12 +256,33 @@ func shardFlag(name string) string {
 	return ""
 }
 
+// shardHome makes a HOME and a sessions dir of a child's own and returns the variables naming them,
+// and a func that removes them. Tests that do not set their own share the guard's, and in children
+// running at the same time they would clear and read each other's files. A HOME outside the guard's
+// scratch root stays as it is: a contract binary keeps the real one on purpose.
+func shardHome() (env []string, drop func(), err error) {
+	root := os.Getenv("AF_TESTGUARD_ROOT")
+	if root == "" {
+		return nil, func() {}, nil
+	}
+	dir, err := os.MkdirTemp(root, "shard-")
+	if err != nil {
+		return nil, nil, err
+	}
+	env = []string{"AF_SESSIONS_DIR=" + filepath.Join(dir, "sessions")}
+	if strings.HasPrefix(os.Getenv("HOME"), root+string(filepath.Separator)) {
+		env = append(env, "HOME="+filepath.Join(dir, "home"))
+	}
+	return env, func() { _ = os.RemoveAll(dir) }, nil
+}
+
 // shardChild is a child command. It dies with the parent (Pdeathsig fires when the thread that
 // started it exits, which is why every caller holds its OS thread until the child is reaped),
 // and it is killed when ctx ends.
-func shardChild(ctx context.Context, nonce string, args ...string) *exec.Cmd {
+func shardChild(ctx context.Context, nonce string, home []string, args ...string) *exec.Cmd {
 	c := exec.CommandContext(ctx, os.Args[0], args...)
 	c.Env = append(os.Environ(), fmt.Sprintf("%s=%d:%s", shardChildEnv, os.Getpid(), nonce))
+	c.Env = append(c.Env, home...)
 	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	c.WaitDelay = shardWaitDelay
 	return c
@@ -269,12 +291,17 @@ func shardChild(ctx context.Context, nonce string, args ...string) *exec.Cmd {
 // shardRunChild runs one child and returns its output without the done line, and an error
 // unless it exited 0 after its tests returned.
 func shardRunChild(ctx context.Context, nonce string, args ...string) ([]byte, error) {
+	home, drop, err := shardHome()
+	if err != nil {
+		return nil, err
+	}
+	defer drop()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	cmd := shardChild(ctx, nonce, args...)
+	cmd := shardChild(ctx, nonce, home, args...)
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
-	err := cmd.Run()
+	err = cmd.Run()
 	b, done := shardFinished(buf.Bytes(), "test-shard-done "+nonce)
 	if err == nil && !done {
 		err = fmt.Errorf("exited 0 before its tests returned")

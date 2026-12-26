@@ -139,6 +139,7 @@ and cannot run in parallel, so its `TestMain` runs them in up to `min(4, GOMAXPR
 processes (`AF_TEST_SHARDS=1` for the plain serial run): about 30 s on an idle host, 1–2
 minutes under load, against 1.5–3.5 minutes serially. A busy host can still stretch that
 past `go test`'s default 10-minute timeout, so keep `-timeout 20m` for the module.
+`internal/sessionx` runs the same way, because its 2400 tests mostly wait.
 
 Expect the `control-plane` root package to take about 400–557 s in CI (measured on `main`
 on 2026-11-24, up from 95–115 s), against `go test`'s default 10-minute timeout, so the
