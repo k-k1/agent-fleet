@@ -168,7 +168,7 @@ export const ActiveSection = memo(function ActiveSection() {
           {groups.map((g) => (
             <section className="act-group" key={g.key} data-active-group={g.key}>
               {/* The full queue heading is available when its text is truncated. */}
-              <div className="ovw-gtitle act-gtitle" {...headingMenu.bind(g)}>
+              <div className={"ovw-gtitle act-gtitle" + (g.kind === "space" ? " act-gtitle--space" : "")} {...headingMenu.bind(g)}>
                 <h3 className="act-gheading" title={(g.kind === "autorun" ? groupName(g) : g.hint) || undefined}>
                   <button type="button" className="act-gfold" aria-expanded={!isFolded(g)}
                     aria-label={[groupName(g), tr("ovw.group_count", { alive: g.alive, n: g.total }), g.waiting > 0 ? tCount("active.group_waiting_hint", g.waiting) : ""].filter(Boolean).join(", ")}
@@ -186,7 +186,7 @@ export const ActiveSection = memo(function ActiveSection() {
                   </button>
                 </h3>
                 {g.kind === "repo" && <ActiveRepoLaunch label={g.hint} copies={launchCopies.get(g.key) ?? []} running={running} kinds={rail.launchKinds} hasAgents={hasAgents} usedUp={usedUp} quickLaunch={quickLaunch} />}
-                {g.kind === "space" && <ActiveSpaceLaunch key={owner} folder={g.hint} label={g.label} space={spaces.find((x) => x.folder === g.hint)} owner={owner} running={running} launchKinds={rail.launchKinds} access={rail.access} quickLaunch={quickLaunch} />}
+                {g.kind === "space" && <ActiveSpaceLaunch key={owner} folder={g.hint} label={g.label} space={listCurrent ? spaces.find((x) => x.folder === g.hint) : undefined} owner={owner} running={running} launchKinds={rail.launchKinds} access={rail.access} quickLaunch={quickLaunch} />}
               </div>
               {!isFolded(g) && (
               <div className="act-cards" role="list">

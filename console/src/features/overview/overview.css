@@ -423,6 +423,16 @@
   top: var(--sec-head-h, 34px);
   background: var(--leftpane-bg);
 }
+/* A space's name stays readable beside its launch button: the counts take only the width the
+   name leaves (the fold button's accessible name still states them). Basis 0, not a large
+   flex-shrink: a shrink ratio still takes a sub-pixel off the name, which is enough to draw its
+   ellipsis. */
+.act-gtitle--space .ovw-gcount {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .act-gheading {
   flex: 1;
   min-width: 0;

@@ -703,7 +703,8 @@
   background: var(--active-bg);
 }
 .launch-main:disabled,
-.launch-caret:disabled {
+.launch-caret:disabled,
+.launch-caret[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }

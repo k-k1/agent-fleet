@@ -68,12 +68,16 @@ export function ActiveSpaceLaunch({ label, ...options }: ActiveSpaceLaunchProps)
           "aria-haspopup": "dialog",
           ...(canChange && !launching && hasAgents ? { title: launchLabel } : null),
         }}
-        caretDisabled={!canQuick}
+        // Stays focusable while a launch is pending: a focused button that turns disabled drops
+        // the keyboard to <body>, and the form that may follow would have nowhere to return to.
+        // The menu cannot open then (canQuick).
+        caretDisabled={!canQuick && !launching}
         caretProps={{
           "aria-label": tr("pj.space_quick_launch", { name: label }),
           "aria-description": unavailable,
           "aria-haspopup": "menu",
           "aria-expanded": open,
+          "aria-disabled": launching || undefined,
         }}
         onMain={() => {
           setWanted(false);

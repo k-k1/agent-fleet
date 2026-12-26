@@ -504,6 +504,52 @@ describe("ActiveSection", () => {
       expect(quickLaunch).not.toHaveBeenCalled();
     });
 
+    it("keeps the caret focused and inert while a quick launch is pending", async () => {
+      let answer: (v: "dialog") => void = () => {};
+      quickLaunch.mockImplementation(() => new Promise<"dialog">((resolve) => { answer = resolve; }));
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      await act(async () => kindItems()[0].click());
+      expect(document.activeElement).toBe(caretButton());
+      expect(caretButton().disabled).toBe(false);
+      expect(caretButton().getAttribute("aria-disabled")).toBe("true");
+      await act(async () => caretButton().click());
+      expect(kindItems()).toHaveLength(0);
+      expect(quickLaunch).toHaveBeenCalledTimes(1);
+      await act(async () => answer("dialog"));
+      expect(caretButton().hasAttribute("aria-disabled")).toBe(false);
+      expect(useLaunchSeed.getState()).toMatchObject({ space: folder, spaceKind: "claude" });
+      // A menu pressed for while it was pending must not open now.
+      expect(kindItems()).toHaveLength(0);
+    });
+
+    // Right after a tenant or member switch the heading is still the previous scope's, while the
+    // spaces list may already be the new one's.
+    it("launches nothing until the session list of this scope has arrived", async () => {
+      const tick = useSessionsStore.getState().startTick;
+      await render(inSpace, "u\0t0");
+      expect(mainButton().disabled).toBe(true);
+      expect(caretButton().disabled).toBe(true);
+      await act(async () => mainButton().click());
+      expect(useSessionsStore.getState().startTick).toBe(tick);
+      await render(inSpace);
+      expect(mainButton().disabled).toBe(false);
+      expect(caretButton().disabled).toBe(false);
+    });
+
+    it("closes the quick menu on an outside press without folding the heading", async () => {
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      await act(async () => {
+        for (const type of ["mousedown", "mouseup", "click"]) {
+          fold().dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 }));
+        }
+      });
+      expect(kindItems()).toHaveLength(0);
+      expect(fold().getAttribute("aria-expanded")).toBe("true");
+      expect(quickLaunch).not.toHaveBeenCalled();
+    });
+
     it("disables both parts while the workspace is stopped, and drops an open menu for good", async () => {
       await render(inSpace);
       await act(async () => caretButton().click());
