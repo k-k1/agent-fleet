@@ -2,7 +2,7 @@
 
 English | [日本語](0160-settings-links-backup-assistant.ja.md)
 
-- Status: **proposed** (2026-12-26). Nothing is built
+- Status: **accepted** (2026-12-26). Decided with the owner. Nothing is built
 - Tracking: #7117
 - Related: [0159](0159-assistant-renewal.md) (the Assistant and its approvals) / [0060](0060-settings-export-import.md) (the export file) /
   [0113](0113-member-origin-mark.md) (telling a member's write from a session's)
@@ -70,10 +70,12 @@ What exists:
 
 A session runs as the uid that owns `ui-prefs.json` and the backups, and can edit or delete them without asking (`docs/build/07-security.md` §7.5.1). The classes limit the Assistant, not a session with a shell. A press shows that the member pressed, not that they read the card.
 
-## Open questions
+## Settled by the owner
 
-1. **Skipping permission prompts**: the draft lets the Assistant only link to it. The alternative is the second class.
-2. **MCP servers in the backup.** They are the most work to type again, but addresses and arguments can hold a key. The draft leaves them out and says so. Listing the names the member gave them, scanned like other free text, is possible too.
+On 2026-12-26 the owner took the recommended answer to the two questions this record had left open.
+
+1. **The Assistant only links to skipping permission prompts** (decision 2). Set aside: proposing it one at a time, like the careful class.
+2. **MCP servers are not in the backup**, and the file says so (decision 7). They are the most work to type again, but addresses and arguments can hold a key. Set aside: listing the names the member gave them.
 
 ## Order of work
 
