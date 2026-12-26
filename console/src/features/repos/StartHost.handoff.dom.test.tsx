@@ -577,6 +577,31 @@ describe("launching from a received handoff", () => {
         expect(seq()).toEqual(["take"]);
       });
 
+      // The session exists, and the accept may or may not have landed: no take, which could only
+      // call the offer already decided or start the work a second time.
+      it.each([
+        ["a null body", { status: 200, body: null } as Answer],
+        ["no body", { status: 200, raw: "" } as Answer],
+      ])("takes nothing and keeps the accept and the take when the accept gets %s", async (_, lost) => {
+        await finishAfterSwitch();
+        routes({ "/offer-1/accept": lost });
+        await pressLaunch();
+        expect(seq()).toEqual(["accept"]);
+        expect(document.body.textContent).toContain(t("handoff.accept_unconfirmed", { name: "s-k" }));
+        expect(document.body.textContent).not.toContain(t("handoff.launch_recovered", { name: "s-k" }));
+        // The next press sends the same accept again.
+        fetchMock.mockClear();
+        routes({ "/offer-1/accept": lost });
+        await pressLaunch();
+        expect(posts("/offer-1/accept")[0]).toEqual({ sessionName: "s-k", token: "tok-k" });
+        // And the take's token is still held for when the accept cannot be sent at all.
+        fetchMock.mockClear();
+        routes({ "/offer-1/accept": "network-error", "/offer-1/take": { status: 200, body: { status: "accepted", sessionName: "s-k" } } });
+        await pressLaunch();
+        expect(posts("/offer-1/take")[0]).toEqual({ token: "tok-k" });
+        expect(document.body.textContent).toContain(t("handoff.launch_recovered", { name: "s-k" }));
+      });
+
       it("falls back to the token take when the accept cannot be sent", async () => {
         await finishAfterSwitch();
         routes({ "/offer-1/accept": "network-error", "/offer-1/take": { status: 200, body: { status: "accepted", sessionName: "s-k" } } });

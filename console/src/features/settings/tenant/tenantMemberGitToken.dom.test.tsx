@@ -80,6 +80,16 @@ describe("member detail: rotate git token", () => {
     expect(toast).toHaveBeenCalledWith(expect.stringContaining("再起動"), { kind: "error" });
   });
 
+  // api() hands a JSON null body on as is, and turns an empty 2xx body into {}.
+  it.each([null, {}])("keeps the dialog open and claims nothing when the reply is %j", async (reply) => {
+    apiJSON.mockResolvedValue(reply);
+    await mount();
+    await act(async () => buttonWith("git トークンを再発行")!.click());
+    await act(async () => buttonWith("再発行する")!.click());
+    expect(toast.mock.calls).toEqual([[expect.stringContaining("確認できませんでした"), { kind: "error" }]]);
+    expect(buttonWith("再発行する")).toBeDefined();
+  });
+
   it("keeps the dialog open when the CP refuses", async () => {
     apiJSON.mockResolvedValue({ error: { code: "audit_unavailable", message: "nothing was done" } });
     await mount();

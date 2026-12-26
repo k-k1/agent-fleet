@@ -126,6 +126,7 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 	t.Cleanup(func() { oauthDaemon, oauthProbe = origDaemon, origProbe })
 	resetOAuthCache()
 	t.Cleanup(resetOAuthCache)
+	isolateOAuthHold(t) // the poll handler and the real oauthDaemon set it
 	return d
 }
 
@@ -376,6 +377,22 @@ func TestOAuthCancelFallsBackToLegacyAttemptRoute(t *testing.T) {
 	doJSON(t, HandleOAuthCancel, "POST", "/connections/opencode/oauth/cancel", `{"flow_id":"att_1"}`)
 	if got := d.deletes(); len(got) != 1 || got[0] != legacyAttemptPath {
 		t.Errorf("the legacy attempt was not deleted: %v", got)
+	}
+}
+
+// The poll handler sets the OAuth hold. The fixture has to take it away with the test, or it is
+// demand for every later test in the process.
+func TestFakeDaemonRestoresTheOAuthHold(t *testing.T) {
+	isolateOAuthHold(t)
+	t.Run("poll", func(t *testing.T) {
+		newFakeDaemon(t)
+		doJSON(t, HandleOAuthPoll, "POST", "/connections/opencode/oauth/poll", `{"flow_id":"att_1"}`)
+		if !oauthBusy() {
+			t.Fatal("control: a poll must set the hold, or the check below proves nothing")
+		}
+	})
+	if oauthBusy() {
+		t.Fatal("the OAuth hold outlived the test that polled")
 	}
 }
 

@@ -168,13 +168,22 @@ async function launchWatched(
     }));
     if (!sameScope()) return { ok: false };
     const code = (d?.error as HandoffErrorBody | undefined)?.code;
-    if (!d?.error) {
+    // Only the accepted status settles it: an empty reply must not forget the accept.
+    if (d?.status === "accepted") {
       lostAccepts.delete(offerId);
       lostTakes.delete(offerId);
       notify(t("handoff.launch_recovered", { name: pending.sessionName }), { kind: "success" });
       void useHandoffStore.getState().refresh();
       void useSessionsStore.getState().refresh();
       return { ok: true, name: pending.sessionName };
+    }
+    // No answer either way: the session exists and the accept may have landed, so a take could
+    // only refuse it as already decided or start the work again. Keep both for the next press.
+    if (!d?.error) {
+      notify(t("handoff.accept_unconfirmed", { name: pending.sessionName }), { kind: "error" });
+      void useHandoffStore.getState().refresh();
+      void useSessionsStore.getState().refresh();
+      return { ok: false };
     }
     // A decided offer answers for itself below; any other failure keeps the accept for a retry.
     if (code === "handoff_already_decided" || code === "not_found" || code === "handoff_not_taken") lostAccepts.delete(offerId);
