@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -813,13 +814,16 @@ func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 			}
 			answer := make(chan struct{})
 			hangs.Store(&answer)
+			release := sync.OnceFunc(func() {
+				hangs.Store(nil)
+				close(answer)
+			})
 			sent, begun := puts.Load(), time.Now()
-			n, err := attemptWithin(attempt, left, 5*time.Second)
+			n, err := attemptWithin(attempt, left, 5*time.Second, release)
 			if err != nil || n != 1 {
 				t.Errorf("%s hangs, %v left: %d processes started, err %v after %v", name, left, n, err, time.Since(begun))
 			}
-			hangs.Store(nil)
-			close(answer)
+			release()
 			restoreInflight.Wait()
 			if puts.Load() != sent {
 				t.Errorf("%s hangs, %v left: an environment was PUT after the deadline", name, left)
@@ -840,15 +844,40 @@ func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 	}
 }
 
-// attemptWithin fails an attempt that does not return in time, as one waiting on tmux would.
-func attemptWithin(attempt func(time.Duration) (int64, error), left, limit time.Duration) (n int64, err error) {
-	done := make(chan struct{})
-	go func() { defer close(done); n, err = attempt(left) }()
+// attemptWithin fails an attempt that does not return in time, as one waiting on tmux would. It
+// then calls release to end that wait and returns only once the attempt is over, so a late one
+// cannot run into the next case.
+func attemptWithin(attempt func(time.Duration) (int64, error), left, limit time.Duration, release func()) (int64, error) {
+	type result struct {
+		n   int64
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		n, err := attempt(left)
+		done <- result{n, err}
+	}()
 	select {
-	case <-done:
-		return n, err
+	case r := <-done:
+		return r.n, r.err
 	case <-time.After(limit):
+		release()
+		<-done
 		return 0, errors.New("the start still waits")
+	}
+}
+
+func TestALateAttemptIsReleasedAndWaitedFor(t *testing.T) {
+	hang := make(chan struct{})
+	var over atomic.Bool
+	_, err := attemptWithin(func(time.Duration) (int64, error) {
+		<-hang
+		time.Sleep(50 * time.Millisecond) // work left after the hung call answers
+		over.Store(true)
+		return 1, nil
+	}, 0, time.Millisecond, func() { close(hang) })
+	if err == nil || !over.Load() {
+		t.Errorf("err %v, attempt over %v", err, over.Load())
 	}
 }
 
