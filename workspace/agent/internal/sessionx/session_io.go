@@ -1020,7 +1020,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		}
 	}
 	teamsx.CloseRun(name)
-	if err := typeLineAndSubmitGuarded(name, pane, prompt, lastLookThen(guard, marks.take), func() error { return dialogBeforeEnter(name, pane, plan) }); err != nil {
+	if err := typeLineAndSubmitGuarded(marks, pane, lastLookThen(guard, marks.take), func() error { return dialogBeforeEnter(name, pane, plan) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
@@ -1032,7 +1032,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	// A slash command (/plan, /model, …) isn't a turn — don't optimistically mark the
 	// session working, or codex sticks on "in progress" (no Stop hook fires to clear it).
 	// Real prompts still mark working so the chip reacts before the agent's own hook.
-	if !slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
+	if marks.startsTurn() {
 		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre, prompt: shapedPrompt(name, prompt), at: at, plan: plan}
 		// The same predicate decides that a stop-after-turn arm is superseded (docs/log/85):
 		// what releases the arm is new WORK arriving, and a slash command starts none.
@@ -1143,7 +1143,7 @@ func rememberCodexTUIMode(name, prompt string, keys []string) {
 // as a plain Go call (no HTTP round trip) for server-side orchestration (e.g.
 // disconnectRemoteControl's /remote-control, deliverInitialPrompt's launch task).
 func typeLineAndSubmit(name, pane, text string) error {
-	return typeLineAndSubmitGuarded(name, pane, text, nil, nil)
+	return typeLineAndSubmitGuarded(&promptMarks{name: name, prompt: text}, pane, nil, nil)
 }
 
 // submitPause is typeLineAndSubmitGuarded's wait between the text and the Enter. A test seam: a
@@ -1151,33 +1151,40 @@ func typeLineAndSubmit(name, pane, text string) error {
 var submitPause = time.Sleep
 
 // typeLineAndSubmitGuarded is typeLineAndSubmit with typePromptText's guard: the last look before
-// the text goes out, after every wait on the way there. A kind with an agents.SubmitGate is asked
-// here too, and a prompt its CLI kept in the composer comes back as errPromptNotTyped: nothing was
-// submitted, and a retry cannot duplicate the text, which the next look refuses on (sign-in) or
-// which was erased (errSubmitHeld, errSubmitStopped). errSubmitLeft comes without
-// errPromptNotTyped: the text goes out with the next Enter.
+// the text goes out, after every wait on the way there. marks names the send and its text, and is
+// told whether that text goes in behind a draft (promptMarks.startsTurn). A kind with an
+// agents.SubmitGate is asked here too, and a prompt its CLI kept in the composer comes back as
+// errPromptNotTyped: nothing was submitted, and a retry cannot duplicate the text, which the next
+// look refuses on (sign-in) or which was erased (errSubmitHeld, errSubmitStopped). errSubmitLeft
+// comes without errPromptNotTyped: the text goes out with the next Enter.
 //
 // beforeEnter, when set, runs after the text went in and immediately before the Enter (a send
 // whose guard refuses on a pending dialog passes dialogBeforeEnter). Its error skips the Enter and
 // is returned as it is, without errPromptNotTyped: the text may be in the composer.
-func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func() error) error {
+func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnter func() error) error {
+	name, text := marks.name, marks.prompt
 	kind := promptKind(name)
 	gate, gated := submitGate(kind)
 	var look submitLook
 	var mark uint64
-	if gated {
-		inner := guard
-		guard = func() error {
-			// Ahead of the caller's guard, whose own checks have to stay the last ones.
+	looks := func() error {
+		// Ahead of the caller's guard, whose own checks have to stay the last ones.
+		if gated {
+			mark = stopMark(name) // before any read of the pane, which a stop can come in on
+		}
+		marks.lookAtBox(pane)
+		if gated {
 			var err error
-			mark = stopMark(name)
-			if look, err = lookBeforeSubmit(gate, pane, text); err != nil || inner == nil {
+			if look, err = lookBeforeSubmit(gate, pane, marks.startsTurn()); err != nil {
 				return err
 			}
-			return inner()
 		}
+		if guard == nil {
+			return nil
+		}
+		return guard()
 	}
-	if err := typePromptText(name, pane, text, guard); err != nil {
+	if err := typePromptText(name, pane, text, looks); err != nil {
 		return err
 	}
 	delay := inputSubmitDelay(name)
@@ -1206,7 +1213,7 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 	// lands before the Enter sees a draft in the box and takes nothing. A slash command starts no
 	// turn and must not replace the prompt a stop could interrupt (issue #3345).
 	var mine *submittedPrompt
-	if !slashCmdRe.MatchString(strings.TrimSpace(text)) {
+	if marks.startsTurn() {
 		if m, ok := session.ReadMeta(name); ok && restoresInterruptedPrompt(m.Kind) {
 			// The stopped prompt comes back into the box as it was typed, so remember that form.
 			sp := rememberSubmitted(name, pane, shapedPrompt(name, text))
@@ -1220,7 +1227,7 @@ func typeLineAndSubmitGuarded(name, pane, text string, guard, beforeEnter func()
 		return enterErr(err, out)
 	}
 	// A slash command is copilot's own and starts no turn: nothing to watch.
-	if !gated || slashCmdRe.MatchString(strings.TrimSpace(text)) {
+	if !gated || !marks.startsTurn() {
 		return nil
 	}
 	typed := shapedPrompt(name, text)
@@ -1662,7 +1669,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		// in the store that was just rejected. The connector check reads the live pane.
 		// The plan pending as the keys start is kept for the retype's look (confirmPromptDelivery).
 		plan = pendingPlanOf(name)
-		err := typeLineAndSubmitGuarded(name, pane, prompt, lastLookThen(last, marks.take), nil)
+		err := typeLineAndSubmitGuarded(marks, pane, lastLookThen(last, marks.take), nil)
 		if errors.Is(err, errPromptNotTyped) {
 			marks.release()
 		}
@@ -1798,7 +1805,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
 	// unless a hook has already said more than that.
-	markSessionWorkingSince(name, before, initialTurnMark(name, raised, pre), !slashCmdRe.MatchString(strings.TrimSpace(prompt)))
+	markSessionWorkingSince(name, before, initialTurnMark(name, raised, pre), marks.startsTurn())
 	marks.submitted()
 	marks.release()
 	// Delivery confirmation (docs/log/38): after typing and the nudge, check for evidence

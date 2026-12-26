@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 func startupFrame(t *testing.T, name string) string {
@@ -162,5 +164,16 @@ func TestEraseKeys(t *testing.T) {
 		if got := a.EraseKeys(c.text, c.draft) != nil; got != c.want {
 			t.Errorf("%s: erasable = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestTypedDraft(t *testing.T) {
+	for name, want := range map[string]string{"held": "reply with OK only", "erased-after-refusal": ""} {
+		if got := (agentImpl{}).TypedDraft(session.Meta{}, startupFrame(t, name)); got != want {
+			t.Errorf("%s: TypedDraft = %q, want %q", name, got, want)
+		}
+	}
+	if got := (agentImpl{}).TypedDraft(session.Meta{}, "no composer here\n"); got != "" {
+		t.Errorf("a screen with no composer read as the draft %q", got)
 	}
 }

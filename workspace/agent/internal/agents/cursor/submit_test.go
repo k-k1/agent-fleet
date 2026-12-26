@@ -1,8 +1,11 @@
 package cursor
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // The captures are cursor 2026.10.16 panes of one send ("say hello in one word", pasted, 200 ms,
@@ -184,6 +187,27 @@ func TestComposerEmpty(t *testing.T) {
 	} {
 		if got := (agentImpl{}).ComposerEmpty(c.frame); got != c.want {
 			t.Errorf("%s: ComposerEmpty = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// Only text that is surely typed: a slash command sent behind it is then taken for a prompt.
+func TestTypedDraft(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	m := session.Meta{Name: "cursor-draft", Dir: filepath.Join(home, "proj"), Kind: session.KindCursor}
+	typed := readPane(t, "pane-composer-styled-typed-placeholder.txt")
+	for name, c := range map[string]struct{ frame, want string }{
+		"typed":                             {strings.Replace(typed, "Add a follow-up", "fix the", 1), "fix the"},
+		"a placeholder":                     {readPane(t, "pane-composer-styled-empty.txt"), ""},
+		"a placeholder no list here names":  {strings.Replace(readPane(t, "pane-composer-styled-empty.txt"), "lan, search, build anything", "ick a task", 1), ""},
+		"an approval menu":                  {readPane(t, "pane-approval.txt"), ""},
+		"a menu's row, no composer below":   {"  Pick a model\n\n  → Auto\n    Composer 2.5\n", ""},
+		"an error printed under the prompt": {readPane(t, "pane-submit-rejected.txt"), ""},
+		"no composer":                       {"no composer here\n", ""},
+	} {
+		if got := (agentImpl{}).TypedDraft(m, c.frame); got != c.want {
+			t.Errorf("%s: TypedDraft = %q, want %q", name, got, c.want)
 		}
 	}
 }

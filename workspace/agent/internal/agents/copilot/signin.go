@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // A copilot TUI without a working sign-in still draws its composer, so PaneMode reads it as ready,
@@ -16,6 +17,7 @@ import (
 var (
 	_ agents.SubmitGate          = agentImpl{}
 	_ agents.EmptyComposerReader = agentImpl{}
+	_ agents.TypedDraftReader    = agentImpl{}
 )
 
 const (
@@ -141,6 +143,13 @@ func (agentImpl) ComposerDraft(pane string) (string, bool) {
 func (agentImpl) ComposerEmpty(frame string) bool {
 	_, draft, ok := composerBox(agents.AnsiRe.ReplaceAllString(frame, ""))
 	return ok && draft == ""
+}
+
+// TypedDraft is agents.TypedDraftReader. The composer draws no placeholder (measured on 1.0.128).
+func (agentImpl) TypedDraft(_ session.Meta, frame string) string {
+	_, draft, _ := composerBox(agents.AnsiRe.ReplaceAllString(frame, ""))
+	first, _, _ := strings.Cut(draft, "\n")
+	return first
 }
 
 // SubmitRefusal is agents.SubmitGate. The code has its own entry in the Console's catalogues.

@@ -224,7 +224,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 		return nil
 	}
 	teamsx.CloseRun(name)
-	err = typeLineAndSubmitGuarded(name, pane, prompt, guard, func() error { return dialogBeforeEnter(name, pane, plan) })
+	err = typeLineAndSubmitGuarded(marks, pane, guard, func() error { return dialogBeforeEnter(name, pane, plan) })
 	if err == nil || !errors.Is(err, errPromptNotTyped) {
 		lift()
 	}
@@ -247,7 +247,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 	}
 	// A slash command isn't a turn — don't optimistically mark working (mirrors submitPromptTUI),
 	// and for the same reason it does not supersede a stop-after-turn arm (docs/log/85).
-	if !slashCmdRe.MatchString(prompt) {
+	if marks.startsTurn() {
 		markSessionWorkingFrom(name, pre)
 		if agentNotice(origin) {
 			rearmAfterNotice(name)

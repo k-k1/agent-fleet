@@ -216,3 +216,78 @@ func TestLateStartKeepsWhatTheTurnAlreadyDid(t *testing.T) {
 		t.Fatalf("ranFrom = %v, want the first record of the turn %v (a user message and another turn's aside)", got, want)
 	}
 }
+
+// The turn's first items can carry no time until after it asked for its hand-back. The length the
+// host gives the turn then says when it began, unless that lies before the input went out.
+func TestLateStartWithUntimedFirstItems(t *testing.T) {
+	const ago = -10 * time.Minute // far apart, so that a slow host moves nothing past anything else
+	for name, tc := range map[string]struct {
+		ran     time.Duration // the length told at the end, 0 for none
+		timed   bool          // the turn's first item carries its time
+		overdue bool          // the hand-back still reads as overtaken
+	}{
+		"length told":                       {ran: 9 * time.Minute},
+		"no length":                         {overdue: true},
+		"longer than the input was out":     {ran: 20 * time.Minute, overdue: true},
+		"length from after the first item":  {ran: time.Minute, timed: true},
+		"too long, but the first item told": {ran: 20 * time.Minute, timed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			h := &threadHandle{}
+			host := newTestHandle(t, h)
+			starts := make(chan string, 1)
+			host.Handle(msp.MethodTurnStart, func(m msptest.Message) (any, *msp.Error) {
+				var p msp.TurnStartParams
+				if err := json.Unmarshal(m.Params, &p); err != nil {
+					t.Error(err)
+				}
+				starts <- p.CommandID
+				return msp.TurnStartResult{Disposition: msp.TurnStartDispositionQueued}, nil
+			})
+			if err := h.Send(memberInput("waits", "cm-waits")); err != nil {
+				t.Fatal(err)
+			}
+			id := <-starts
+			now := time.Now()
+			sent, handBack := now.Add(ago), now.Add(ago/2)
+			h.mu.Lock()
+			h.startingAt = sent
+			h.mu.Unlock()
+			host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{TurnID: "foreign", CommandID: "foreign", SessionID: h.sid})
+			waitEvent(t, h, agents.TurnRunning)
+			// Read only now, long after it ended: the hand-back lies before this end.
+			completed(t, h, host, "foreign", msp.TurnTerminalCompleted, agents.TurnCompleted)
+			at := func(d time.Duration) *string { s := now.Add(d).UTC().Format(time.RFC3339Nano); return &s }
+			first := msp.Item{ItemID: "call", Kind: msp.ItemKindToolCall, TurnID: &id}
+			if tc.timed {
+				first.RecordedAt = at(ago + 2*time.Minute)
+			}
+			for _, it := range []msp.Item{first, {ItemID: "reply", Kind: msp.ItemKindAgentMessage, TurnID: &id, RecordedAt: at(ago / 4)}} {
+				it.Status, it.Revision = msp.ItemStatusCompleted, 1
+				host.Notify(msp.NotificationItemCompleted, msp.ItemCompletedParams{SessionID: h.sid, Item: it})
+			}
+			end := msp.TurnCompletedParams{TurnID: id, SessionID: h.sid, Terminal: msp.TurnTerminalCompleted}
+			if tc.ran > 0 {
+				ms := tc.ran.Milliseconds()
+				end.DurationMs = &ms
+			}
+			host.Notify(msp.NotificationTurnCompleted, end)
+			waitEvent(t, h, agents.TurnCompleted)
+			start, ranFrom := status.LastTurnStartTimes(h.slotSid)
+			if s, err := time.Parse(time.RFC3339Nano, start); err != nil || !s.After(handBack) {
+				t.Fatalf("control: the start %v (%v) lies before the hand-back %v", start, err, handBack)
+			}
+			got, err := time.Parse(time.RFC3339Nano, ranFrom)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Before(sent) {
+				t.Fatalf("ranFrom %v lies before the input went out at %v", got, sent)
+			}
+			if got.After(handBack) != tc.overdue {
+				t.Fatalf("ranFrom %v, hand-back %v: overtaken=%v, want %v", got, handBack, !tc.overdue, tc.overdue)
+			}
+		})
+	}
+}

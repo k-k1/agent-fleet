@@ -928,6 +928,7 @@ func (h *threadHandle) settleIdle(gen uint64) {
 }
 
 func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
+	readAt := time.Now() // before anything here that can wait
 	st := agents.TurnCompleted
 	switch p.Terminal {
 	case msp.TurnTerminalFailed:
@@ -1007,17 +1008,14 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		// attributed to that turn's input. Not at the pump, where the host may never get the input.
 		// Its time is when the input went out, or the end of the turn it waited behind. That end
 		// is stamped when it was read, which a slow reader does after this turn already ran, so
-		// the turn's own first record goes with it: a hand-back the turn asked for is judged
+		// the turn's own first sign goes with it: a hand-back the turn asked for is judged
 		// against that, and must not read as made before it started.
 		at := sentAt
 		end, _ := status.LatestTurnEnd(h.slotSid)
 		if ahead, err := time.Parse(time.RFC3339Nano, end); err == nil && ahead.After(at) {
 			at = ahead
 		}
-		var ranFrom time.Time
-		if !firstRecorded.Before(sentAt) {
-			ranFrom = firstRecorded // zero, or a record older than the input, is not used
-		}
+		ranFrom := earliestSince(sentAt, firstRecorded, turnBegan(p, readAt))
 		agents.MarkTurnStartRunAt(h.slotSid, *unseen, at, ranFrom)
 	}
 	agents.MarkTurnEndErr(h.slotSid, st, failure)
@@ -1026,6 +1024,29 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 	// turn/start ack that only the reader can deliver — the reader would stall until the call
 	// timed out, with every notification behind it.
 	go h.pump()
+}
+
+// turnBegan is when a turn whose completion was read at readAt began, by the length the host gives
+// it; zero when it gives none. It is there also when the turn's first items carry no time. The host
+// counts from the turn's own start, not from the input's arrival: measured on 1.4.28, a turn queued
+// for 13.8 s and then run for 11.6 s says 11660 ms. The read is never earlier than the end, so the
+// result is never earlier than the start, and a hand-back from before the turn stays before it.
+func turnBegan(p msp.TurnCompletedParams, readAt time.Time) time.Time {
+	if p.DurationMs == nil || *p.DurationMs <= 0 {
+		return time.Time{}
+	}
+	return readAt.Add(-time.Duration(*p.DurationMs) * time.Millisecond)
+}
+
+// earliestSince is the earliest of times that is not before from, zero when there is none.
+func earliestSince(from time.Time, times ...time.Time) time.Time {
+	var first time.Time
+	for _, t := range times {
+		if !t.IsZero() && !t.Before(from) && (first.IsZero() || t.Before(first)) {
+			first = t
+		}
+	}
+	return first
 }
 
 // settleHeadLocked releases the head once the turn it became has ended. A head still waiting

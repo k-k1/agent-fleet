@@ -63,7 +63,8 @@ func newHeldPane(t *testing.T, name string, screen func(keys string) string) *he
 	captureBootPane = paneScreen(p, screen)
 	prevStyled := captureStyledPane
 	t.Cleanup(func() { captureStyledPane = prevStyled })
-	captureStyledPane = captureBootPane
+	// Looked up at each read: a test that replaces captureBootPane later replaces both.
+	captureStyledPane = func(ctx context.Context, pane string) (string, error) { return captureBootPane(ctx, pane) }
 	submitCheckWindow, submitCheckEvery = 2*time.Second, 20*time.Millisecond
 	submitSettle, heldEnterEvery = 300*time.Millisecond, 100*time.Millisecond
 	enterObserve = 50 * time.Millisecond

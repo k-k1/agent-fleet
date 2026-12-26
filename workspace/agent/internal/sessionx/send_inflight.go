@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -179,19 +181,58 @@ func (m *submitMark) release() {
 // promptMarks are the marks of a send that types a prompt and presses Enter.
 type promptMarks struct {
 	name, prompt string
+	behindDraft  bool // the box held a draft when it was last looked at (lookAtBox)
 	send         *keySend
 	submit       func()
 }
 
-// take marks the send, for the last look before the text goes in. A slash command starts no turn,
-// by the rule its working mark follows, so it is not told as one under way.
+// startsTurn reports that the send is a prompt. A slash command starts no turn, unless it goes in
+// behind a draft: the CLI then takes the two as one prompt. Everything that treats a command
+// differently from a prompt asks here, after lookAtBox.
+func (m *promptMarks) startsTurn() bool {
+	return m.behindDraft || !slashCmdRe.MatchString(strings.TrimSpace(m.prompt))
+}
+
+// lookAtBox reads whether the prompt is about to be typed behind a draft. Only a slash command
+// needs the answer, so nothing else pays for the read.
+func (m *promptMarks) lookAtBox(pane string) {
+	m.behindDraft = false
+	m.behindDraft = !m.startsTurn() && holdsPromptDraft(m.name, pane)
+}
+
+// holdsPromptDraft reports that pane's composer surely holds the start of an ordinary prompt. When
+// in doubt, false: a working mark written for a real command has no turn end to clear it. So a
+// draft counts only from a letter or a digit on; "/" and "!" and the like can start a command, a
+// shell line or another mode of the CLI.
+func holdsPromptDraft(name, pane string) bool {
+	m, ok := session.ReadMeta(name)
+	if !ok {
+		return false
+	}
+	a, _ := RegisteredAgent(m.Kind)
+	composer, ok := a.(agents.TypedDraftReader)
+	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), finalLookTimeout)
+	defer cancel()
+	frame, err := captureStyledPane(ctx, pane)
+	if err != nil {
+		return false
+	}
+	first, _ := utf8.DecodeRuneInString(composer.TypedDraft(m, frame))
+	return unicode.IsLetter(first) || unicode.IsDigit(first)
+}
+
+// take marks the send, for the last look before the text goes in. One that starts no turn is not
+// told as under way, by the rule its working mark follows.
 func (m *promptMarks) take() {
 	if m.send != nil {
 		return
 	}
 	m.send = beginSend(m.name)
 	noteUnsent(m.name)
-	if !slashCmdRe.MatchString(strings.TrimSpace(m.prompt)) {
+	if m.startsTurn() {
 		m.submit = beginSubmit(m.name)
 	}
 }

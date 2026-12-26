@@ -72,7 +72,7 @@ func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m se
 		return false
 	}
 	teamsx.CloseRun(m.Name)
-	if err := typeLineAndSubmitGuarded(m.Name, pane, prompt, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
+	if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt}, pane, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, m.Kind)
@@ -284,7 +284,7 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 		_ = tmuxx.Cmd("send-keys", "-t", pane, "Enter").Run()
 	} else {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)
-		if err := typeLineAndSubmitGuarded(m.Name, pane, prompt, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
+		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt}, pane, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
 			return false, fmt.Errorf("delivery retry: %w", err)
 		}
 	}
