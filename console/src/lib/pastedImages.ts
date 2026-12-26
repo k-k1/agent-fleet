@@ -19,7 +19,15 @@ export const IMG_PROMPT = "Open the following image(s) with the Read tool:";
 export const IMG_PROMPT_GENERIC = "Look at the following image file(s):";
 // i18n-exempt: legacy agent-facing prompt, only stripped from older turns, never shown (docs/log/28 §4)
 export const IMG_PROMPT_LEGACY = "次の画像を Read ツールで開いて確認してください:";
-const ATTACH_PROMPTS = [FILE_PROMPT, FILE_PROMPT_GENERIC, IMG_PROMPT, IMG_PROMPT_GENERIC, IMG_PROMPT_LEGACY];
+// The heading codex's Managed driver puts above non-image attachment paths (agents/codex
+// buildInput).
+// i18n-exempt: agent-facing text the Console only strips (docs/log/28 §4)
+export const CODEX_FILES_PROMPT = "添付ファイル:";
+const ATTACH_PROMPTS = [FILE_PROMPT, FILE_PROMPT_GENERIC, IMG_PROMPT, IMG_PROMPT_GENERIC, IMG_PROMPT_LEGACY, CODEX_FILES_PROMPT];
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const ATTACH_PROMPT_ALT = "(?:" + ATTACH_PROMPTS.map(escapeRe).join("|") + ")";
+// One pasted path as it follows an instruction wording: bare, or backticked by claude's copy.
+const PASTED_TOKEN = "`?[^\\s`<>]*/pasted/[^\\s/`]+/paste-\\d+[\\w.-]*`?";
 // Matches our pasted-attachment paths (…/pasted/<key>/paste-<n>[-name].<ext>),
 // capturing the basename. Images keep the bare paste-<n>.<ext> form; other files
 // carry a sanitized copy of their original name for the agent's benefit.
@@ -38,6 +46,17 @@ export function isImageName(name: string): boolean {
   return /\.(png|jpe?g|gif|webp)$/i.test(name);
 }
 
+// An instruction block: a wording immediately followed by what it names. Only the whole block is
+// machine text. A wording with no path after it is the member quoting it, and stays.
+// Neither pattern starts with \s*: the whitespace before a block is trimmed by the caller, since a
+// leading \s* is retried from every position of a long run of blanks (quadratic).
+const ATTACH_BLOCK_RE = new RegExp(
+  ATTACH_PROMPT_ALT + "(?:\\s*(?:" + PASTED_TOKEN + "|<image\\b[^>]*>|</image>))+",
+  "g",
+);
+// The block when nothing but paths follows it to the end of the text.
+const ATTACH_TAIL_RE = new RegExp(ATTACH_PROMPT_ALT + "((?:\\s*" + PASTED_TOKEN + ")+)\\s*$");
+
 // splitPastedImages pulls the pasted-attachment basenames out of a user turn's text and
 // returns the text with the appended instruction removed (so the bubble shows the user's
 // words + thumbnails / file chips, not the machine-facing paths). images are the
@@ -49,20 +68,34 @@ export function splitPastedImages(text: string): { text: string; images: string[
   let m: RegExpExecArray | null;
   while ((m = PASTE_PATH_RE.exec(text))) (isImageName(m[1]) ? images : files).push(m[1]);
   if (!images.length && !files.length) return { text, images, files };
-  // Trim the instruction (any known wording) plus the trailing paths; fall back to
-  // stripping the paths alone. When several instruction wordings are present, cut at the one that
-  // appears FIRST in the text: following the order of ATTACH_PROMPTS instead would cut at a later
-  // wording, leaving the earlier one in the body or trimming more of the body than intended.
-  // Codex's <image …> transport markers are stripped whether or not an instruction was found,
-  // since they can appear before it.
-  const found = ATTACH_PROMPTS.map((p) => text.indexOf(p)).filter((i) => i >= 0);
-  const idx = found.length ? Math.min(...found) : -1;
-  // Remove the tags before the paths: if PASTE_PATH_RE eats the path="…" inside a tag first, the
-  // rest of the <image …> tag is left behind in the body.
-  const cleaned = (idx >= 0 ? text.slice(0, idx) : text.replace(CODEX_IMAGE_TAG_RE, "").replace(PASTE_PATH_RE, ""))
+  // Remove each instruction block, wherever it is: a bubble that folded two waiting inputs holds
+  // one per input. With no block, the bare paths are dropped instead. Codex's <image …> markers
+  // go either way, and before the paths: PASTE_PATH_RE would otherwise eat the path="…" inside a
+  // tag and leave the rest of the tag in the body.
+  const parts = text.split(ATTACH_BLOCK_RE);
+  const cleaned = (parts.length > 1
+    ? parts.map((part, i) => (i < parts.length - 1 ? part.trimEnd() : part)).join("")
+    : text.replace(CODEX_IMAGE_TAG_RE, "").replace(PASTE_PATH_RE, ""))
     .replace(CODEX_IMAGE_TAG_RE, "")
     .trim();
   return { text: cleaned, images, files };
+}
+
+// splitAttachmentTail takes a prompt that goes back into the composer apart into the member's
+// words and the attached paths. Only a final instruction block of paths alone counts, so a text
+// the member wrote is never rewritten; anything else comes back unchanged with no paths.
+export function splitAttachmentTail(text: string): { text: string; paths: string[] } {
+  const m = ATTACH_TAIL_RE.exec(text);
+  if (!m) return { text, paths: [] };
+  return { text: text.slice(0, m.index).trimEnd(), paths: m[1].split(/\s+/).filter(Boolean).map((p) => p.replace(/`/g, "")) };
+}
+
+// withAttachmentRefs spells an input whose attachments travel beside its text (a Managed send or
+// queue entry) the way a logged turn does, so the bubble draws them. Only our pasted uploads are
+// added: splitPastedImages could not strip any other path back out.
+export function withAttachmentRefs(text: string, paths: string[] | undefined): string {
+  const pasted = (paths || []).filter((p) => p.search(PASTE_PATH_RE) >= 0);
+  return buildImagePrompt(text, pasted);
 }
 
 // The tail buildImagePrompt appends for claude: the instruction, then attachment paths only

@@ -805,6 +805,8 @@ export interface TurnOpts {
   /** Queue entry or discard id. */
   id?: string;
   turnId?: string;
+  /** start / steer: the idempotency key a retry sends again (Managed only). */
+  clientMessageID?: string;
 }
 export async function sessionTurn(
   session: string,
@@ -825,6 +827,7 @@ export async function sessionTurn(
   if (op === "start" || op === "steer") {
     body.prompt = prompt;
     if (attachments?.length) body.attachments = attachments;
+    if (opts?.clientMessageID) body.clientMessageID = opts.clientMessageID;
   } else if (op === "interrupt") {
     if (opts?.discardQueue) body.discard_queue = true;
   } else if (opts?.id) {

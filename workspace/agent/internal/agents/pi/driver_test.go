@@ -1362,3 +1362,33 @@ for line in sys.stdin:
         else:
             emit({"type": "agent_settled", "aborted": False})
 `
+
+// "Send now" from the pre-send queue asks for a steer. Pi has none, so the input has to wait in
+// the runtime queue: an error would put it back and it would only be refused again.
+func TestManagedPiSteerWaitsBehindTheRunningTurn(t *testing.T) {
+	d, meta := managedPiFixture(t)
+	h, err := d.Resume(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(agents.TurnInput{Prompt: "fixture approval first"}); err != nil {
+		t.Fatal(err)
+	}
+	inter := waitForPiApproval(t, h)
+	if err := h.Steer(agents.TurnInput{Prompt: "then this", ClientMessageID: "msg_console_next"}); err != nil {
+		t.Fatal(err)
+	}
+	history, _ := (agentImpl{}).Transcript(meta)
+	if len(history.QueuedItems) != 1 || history.QueuedItems[0].ID != "msg_console_next" {
+		t.Fatalf("queued = %+v", history.QueuedItems)
+	}
+	if err := h.Respond(agents.InteractionReply{ID: inter.ID, Decision: agents.DecisionAllow, Scope: agents.ScopeOnce}); err != nil {
+		t.Fatal(err)
+	}
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	waitForPiTurn(t, h, agents.TurnCompleted)
+	history, _ = (agentImpl{}).Transcript(meta)
+	if len(history.QueuedItems) != 0 || !slices.ContainsFunc(history.Turns, func(turn transcript.Turn) bool { return turn.Text == "then this" }) {
+		t.Fatalf("the steered input did not run: %+v", history)
+	}
+}

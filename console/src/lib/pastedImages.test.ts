@@ -10,6 +10,8 @@ import {
   IMG_PROMPT,
   IMG_PROMPT_LEGACY,
   quoteImagePaths,
+  splitAttachmentTail,
+  withAttachmentRefs,
 } from "./pastedImages.ts";
 
 const P1 = "/home/u/.cache/agent-fleet/pasted/abc/paste-1.png";
@@ -90,6 +92,61 @@ describe("splitPastedImages", () => {
       files: [],
     });
     expect(samePastedPrompt(landed, "確認して")).toBe(true);
+  });
+});
+
+describe("instruction wording the member quotes", () => {
+  const quoted = `What does "${FILE_PROMPT_GENERIC}" mean?`;
+  it("stays in the text; only the block that names a path goes", () => {
+    for (const kind of ["claude", "pi"]) {
+      const { text, images } = splitPastedImages(buildImagePrompt(quoted, [P1], kind));
+      expect(text).toBe(quoted);
+      expect(images).toEqual(["paste-1.png"]);
+    }
+    // Pi's echo holds no paths, so the logged turn has to reduce to the member's own words.
+    expect(samePastedPrompt(buildImagePrompt(quoted, [P1], "pi"), quoted)).toBe(true);
+  });
+  it("removes one block per input when two waiting inputs share a bubble", () => {
+    const folded = `${buildImagePrompt("first", [P1])}\n\n${buildImagePrompt("second", [F1])}`;
+    expect(splitPastedImages(folded)).toEqual({ text: "first\n\nsecond", images: ["paste-1.png"], files: ["paste-3-server.log"] });
+  });
+  it("strips codex's heading over non-image files, markers included", () => {
+    const landed = `read it\n\n添付ファイル:\n${F1}<image name=[Image #1] path="${P1}"></image>`;
+    expect(splitPastedImages(landed).text).toBe("read it");
+  });
+});
+
+describe("a long run of blanks", () => {
+  // Every bubble goes through these patterns on each poll, so they have to stay linear. A
+  // quadratic one takes tens of seconds on this input.
+  it("does not stall the instruction patterns", () => {
+    const blanks = " ".repeat(100_000);
+    // A pasted path at the end: without one, splitPastedImages returns before the patterns.
+    for (const text of [`a${blanks}x ${P1}`, `${FILE_PROMPT}${blanks}x ${P1}`]) {
+      const started = performance.now();
+      expect(splitPastedImages(text).images).toEqual(["paste-1.png"]);
+      expect(splitAttachmentTail(text).paths).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(5000);
+    }
+  });
+});
+
+describe("splitAttachmentTail", () => {
+  it("takes a final block of paths apart, backticks dropped", () => {
+    expect(splitAttachmentTail(`look ${FILE_PROMPT} \`${P1}\` ${F1}`)).toEqual({ text: "look", paths: [P1, F1] });
+    expect(splitAttachmentTail(buildImagePrompt("", [P1], "pi"))).toEqual({ text: "", paths: [P1] });
+  });
+  it("leaves a text alone when anything follows the paths, or nothing is named", () => {
+    for (const text of [`look ${FILE_PROMPT} ${P1} and tell me`, `quote ${FILE_PROMPT}`, `run ${P1}`]) {
+      expect(splitAttachmentTail(text)).toEqual({ text, paths: [] });
+    }
+  });
+});
+
+describe("withAttachmentRefs", () => {
+  it("adds only pasted uploads, which splitPastedImages can take out again", () => {
+    expect(withAttachmentRefs("", [P1, "/home/dev/notes.txt"])).toBe(buildImagePrompt("", [P1]));
+    expect(withAttachmentRefs("x", undefined)).toBe("x");
   });
 });
 

@@ -22,10 +22,11 @@ import { agentOf } from "../../../agents/registry.ts";
 import type { BackgroundShell, SessionWatch, Discard, InteractionAnswer, QueueItem, TurnResult } from "../../../core/api/client.ts";
 import type { Attachment } from "../../../lib/attachDraft.ts";
 import { toastSendFailure } from "../../../lib/authExpiredToast.tsx";
+import { splitAttachmentTail } from "../../../lib/pastedImages.ts";
 import { t as tr, tCount } from "../../../lib/i18n/index.ts";
 import { subscribeLaunchSeed, takeLaunchSeed } from "../../../lib/launchSeed.ts";
 import type { useToast } from "../../../ui/ToastProvider.tsx";
-import { echoLanded, withoutDiscarded, withoutStoppedEcho } from "../pendingEcho.ts";
+import { echoLanded, newMessageID, withoutDiscarded, withoutRemoved, withoutStoppedEcho } from "../pendingEcho.ts";
 import { closeStep, restoreStep } from "../stopQueue.ts";
 import { getSendEchoes, nextEchoId, sweptDiscards, type SendEcho } from "./sendEcho.ts";
 import { isNoise } from "../transcript/model.ts";
@@ -77,8 +78,8 @@ export function useMirrorActions({
   // reason so the caller can drop its optimistic echo AND tell the user why.
   // Only managed sessions pass attachments; the driver turns them into API attachments
   // (docs/log/27 §10.2-3).
-  const postInput = (text: string, op: "start" | "steer", attachments?: string[]): Promise<TurnResult> =>
-    sessionTurn(session, op, text, attachments);
+  const postInput = (text: string, op: "start" | "steer", attachments?: string[], clientMessageID?: string): Promise<TurnResult> =>
+    sessionTurn(session, op, text, attachments, { clientMessageID });
 
   // wsDown: the workspace isn't running, so nothing can receive an agent-bound action —
   // it would just 502, and helpers that optimistically flip the UI to "working" would leave
@@ -116,7 +117,7 @@ export function useMirrorActions({
 
   // The same turn operation is used for fresh prompts and explicit retries. Set the lock
   // before the first await so two clicks in one render cannot both send.
-  const submitPrompt = async (prompt: string, paths: string[] | undefined): Promise<TurnResult> => {
+  const submitPrompt = async (prompt: string, paths: string[] | undefined, messageID: string | undefined): Promise<TurnResult> => {
     sendingRef.current = true;
     setSending(true);
     const previousStatus = statusRef.current;
@@ -126,7 +127,7 @@ export function useMirrorActions({
     setStatus("working");
     scroll.armFollow();
     try {
-      const result = await postInput(prompt, op, paths);
+      const result = await postInput(prompt, op, paths, messageID);
       // An immediate retry must not steer based on our optimistic status after a failed start.
       if (!result.ok && liveRef.current.echoKey === echoKey && lastPayloadRef.current === previousPoll) {
         statusRef.current = previousStatus;
@@ -153,13 +154,13 @@ export function useMirrorActions({
 
     const id = nextEchoId();
     const echo: SendEcho = {
-      id, text: trimmed, sinceIdx: newestIdx(), attachmentPaths: paths, at: Date.now(),
+      id, text: trimmed, sinceIdx: newestIdx(), attachmentPaths: paths, at: Date.now(), messageID: newMessageID(),
       cleansInvisible: agentOf(kind).caps.cleansInvisibleInput,
       requireUserTurn: !!composer,
     };
     applyEchoes((p) => [...p, echo]);
     const prompt = composer?.wire || trimmed;
-    const res = await submitPrompt(prompt, paths);
+    const res = await submitPrompt(prompt, paths, echo.messageID);
     if (res.ok) {
       if (composer) applyEchoes((p) => p.map((e) => e.id === id ? { ...e, requireUserTurn: false } : e));
       return "sent";
@@ -186,7 +187,7 @@ export function useMirrorActions({
     if (!echo?.resend || echo.resend.sending || echoLanded(echo, turns, isNoise)) return;
     const { prompt } = echo.resend;
     applyEchoes((p) => p.map((e) => e.id === id ? { ...e, resend: { prompt, sending: true } } : e));
-    const res = await submitPrompt(prompt, echo.attachmentPaths);
+    const res = await submitPrompt(prompt, echo.attachmentPaths, echo.messageID);
     applyEchoes((p) => p.map((e) => e.id !== id ? e : {
       ...e,
       at: Date.now(),
@@ -297,8 +298,7 @@ export function useMirrorActions({
     }
     setHistIdx(null);
     // The stop took up to a second: what was typed meanwhile wins over the stopped prompt.
-    setDraft((d) => (d.trim() ? d : text));
-    inputRef.current?.focus();
+    intoComposer(text, undefined, true);
   };
 
   // sendInterrupt stops the running turn — the equivalent of turn/interrupt, which under tui
@@ -351,8 +351,8 @@ export function useMirrorActions({
     const fresh = discards.filter((d) => !swept!.has(d.id));
     if (!fresh.length) return;
     for (const d of fresh) swept.add(d.id);
-    const texts = fresh.flatMap((d) => d.items.map((i) => i.text));
-    applyEchoes((p) => withoutDiscarded(p, texts));
+    const items = fresh.flatMap((d) => d.items);
+    applyEchoes((p) => withoutDiscarded(p, items));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discards, session, stateSession]);
 
@@ -365,12 +365,18 @@ export function useMirrorActions({
   // drop the resend as a duplicate (decision 5).
   const intoDraft = (item: QueueItem) => {
     setHistIdx(null);
-    setDraft(item.text);
-    if (item.attachments?.length) {
+    intoComposer(item.text, item.attachments);
+  };
+
+  // A prompt that was sent with its attachment paths written into the text (the launch dialog,
+  // a Terminal send) comes back as words and chips, not as the instruction and paths.
+  const intoComposer = (text: string, paths: string[] | undefined, keep = false) => {
+    const tail = splitAttachmentTail(text);
+    const all = [...(paths || []), ...tail.paths];
+    setDraft((d) => (keep && d.trim() ? d : tail.text));
+    if (all.length) {
       attach.revive(
-        item.attachments.map(
-          (p): Attachment => ({ id: "", name: p.split("/").pop() || p, type: "", image: false, path: p, url: "" }),
-        ),
+        all.map((p): Attachment => ({ id: "", name: p.split("/").pop() || p, type: "", image: false, path: p, url: "" })),
       );
     }
     inputRef.current?.focus();
@@ -394,11 +400,7 @@ export function useMirrorActions({
       if (gone) {
         // The optimistic echo of this input would otherwise wait forever for a turn that will
         // never come.
-        const text = gone.text.trim();
-        applyEchoes((p) => {
-          const i = p.findIndex((e) => !e.resend && e.text.trim() === text);
-          return i < 0 ? p : [...p.slice(0, i), ...p.slice(i + 1)];
-        });
+        applyEchoes((p) => withoutRemoved(p, gone));
         // The bubble offers "back to input" on member input only; this keeps a stale bubble
         // from putting a peer's envelope into the draft all the same (decision 4).
         if (restore && isMemberOrigin(gone.origin)) intoDraft(gone);

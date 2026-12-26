@@ -68,6 +68,10 @@ type turnReq struct {
 	// ClientMessageID is an AF-assigned idempotency key (docs/log/27 §4) that lets a managed
 	// driver's ledger dedupe resends. Empty means the driver assigns one.
 	ClientMessageID string `json:"clientMessageID"`
+	// FirstInstruction marks the Console's first input to a session it has just launched, sent
+	// here rather than to /input because it carries attachments. A Managed start is then
+	// delivered as /input delivers it (blocker check, chat mirror, session graph).
+	FirstInstruction bool `json:"first_instruction"`
 	// ConfirmSubmit asks for the prompt to be verified where the Terminal kind can do it (claude's
 	// transcript, opencode's store). The success reply carries submit_confirmed so callers can
 	// detect an older Agent; it is false when such a check could not reach a verdict.
@@ -281,6 +285,16 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 		handleQueueEdit(w, d, meta, req)
 		return
 	}
+	// A retry of an input already taken is answered before anything resumes or marks working.
+	if (req.Op == "start" || req.Op == "steer") && acceptedTurns.has(meta.Name, req.ClientMessageID) {
+		writeTurnSent(w, meta.Name, req, true)
+		return
+	}
+	if req.Op == "start" && req.FirstInstruction {
+		handleManagedInputPrompt(lease, w, meta, req.Prompt, req.Attachments, req.ClientMessageID, "", "", "",
+			agents.ScheduleRef{}, nil, true)
+		return
+	}
 	// An interrupt delivers nothing, so the credential policy does not stand in its way.
 	// The Console's own start / steer is the member's message and starts a retired session; an
 	// interrupt delivers nothing and never does.
@@ -328,6 +342,7 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 			writeRuntimeErr(w, err)
 			return
 		}
+		acceptedTurns.add(meta.Name, req.ClientMessageID)
 		// The optimistic working mark has the same motive as on tui: a poll right after the
 		// send must not read a stale idle.
 		markSessionWorking(meta.Name)

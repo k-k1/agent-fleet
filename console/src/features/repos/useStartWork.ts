@@ -26,6 +26,7 @@ import { openSessionChat, openSessionTerminal } from "../sessions/open.ts";
 import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 import { stashLaunchDraft } from "../memo/launchStash.ts";
 import { useSpacesStore } from "../spaces/store.ts";
+import { isManagedSession } from "../../types/session.ts";
 
 export interface StartTarget {
   /** Working-copy path ("" = home / repo-less). */
@@ -280,7 +281,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
         seed = "";
         retryFiles = uploaded;
       } else {
-        const result = await deliverLaunchPrompt(res.name, kind, prompt, uploaded, deliveryToast);
+        const result = await deliverLaunchPrompt(res.name, kind, prompt, uploaded, deliveryToast, undefined, isManagedSession(res));
         promptLost = !result.ok;
         seed = result.seed;
         if (promptLost && !current()) retryFiles = uploaded;

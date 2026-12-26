@@ -868,9 +868,9 @@ func (h *threadHandle) setState(state agents.TurnState) {
 	}
 }
 
-func (h *threadHandle) Steer(agents.TurnInput) error {
-	return errors.New("Pi steering is unavailable")
-}
+// Steer queues like Send: the driver takes no input into a running turn. Refusing it failed
+// every send made while Pi was busy, since the Console asks for a steer then.
+func (h *threadHandle) Steer(in agents.TurnInput) error { return h.Send(in) }
 
 func (h *threadHandle) UpdateSettings(settings agents.ThreadSettings) error {
 	if !settings.ClearModel && !settings.ClearEffort && settings.Effort == "" && settings.Mode == "" &&

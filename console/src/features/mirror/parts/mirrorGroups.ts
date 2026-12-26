@@ -1,6 +1,6 @@
-import { buildImagePrompt, quoteImagePaths, withoutClaudeInvisible } from "../../../lib/pastedImages.ts";
+import { quoteImagePaths, samePastedPrompt, withAttachmentRefs, withoutClaudeInvisible } from "../../../lib/pastedImages.ts";
 import type { QueueItem } from "../../../core/api/client.ts";
-import { echoLanded } from "../pendingEcho.ts";
+import { echoLanded, isConsoleMessageID } from "../pendingEcho.ts";
 import { actionable, injectionSource, inQueueOrder, restorable, type queueEntries } from "../stopQueue.ts";
 import { coalesceUserActions, groupTurns, isNoise, stripStudioSignal } from "../transcript/model.ts";
 import type { Turn } from "../transcript/types.ts";
@@ -60,22 +60,33 @@ export function groupWithQueue(
   breaks: number[] = [],
 ) {
   const queuedLeft = [...queueShown];
-  const takeQueued = (text: string, cleansInvisible = false) => {
-    const i = queuedLeft.findIndex((q) =>
-      q.item?.origin?.kind !== "peer" && sameQueuedPrompt(q.text, text, cleansInvisible));
+  // Which queue entry an echo stands for. An entry under a Console's id belongs to the echo with
+  // that id and to no other: two waiting inputs may differ only in their files. The launch echo
+  // has no id and holds the composed prompt, so it is compared with the entry composed the same
+  // way.
+  const takeQueued = (e: SendEcho, cleansInvisible = false) => {
+    const i = queuedLeft.findIndex((q) => {
+      if (q.item?.origin?.kind === "peer") return false;
+      if (e.launch) {
+        return sameQueuedPrompt(q.text, e.text) ||
+          (!!q.item?.attachments?.length && samePastedPrompt(withAttachmentRefs(q.text, q.item.attachments), e.text));
+      }
+      if (q.item && isConsoleMessageID(q.item.id)) return q.item.id === e.messageID;
+      return sameQueuedPrompt(q.text, e.text, cleansInvisible);
+    });
     if (i < 0) return null;
     return queuedLeft.splice(i, 1)[0];
   };
   const shown = pendingSends.filter((e) => !echoLanded(e, turns, isNoise)); // hide at render the instant the real turn lands
   // Every echo takes its exact copy before any takes one that differs only in invisible
   // characters, so a lenient match never steals an entry another echo matches exactly.
-  const exact = shown.map((e) => e.resend ? null : takeQueued(e.text));
+  const exact = shown.map((e) => e.resend ? null : takeQueued(e));
   const echoRows = shown
     .map((e, n) => {
-      const q = exact[n] ?? (!e.resend && e.cleansInvisible ? takeQueued(e.text, true) : null);
+      const q = exact[n] ?? (!e.resend && e.cleansInvisible ? takeQueued(e, true) : null);
       const turn: Turn = {
         role: "user",
-        text: e.resend && e.attachmentPaths?.length ? buildImagePrompt(e.text, e.attachmentPaths) : e.text,
+        text: withAttachmentRefs(e.text, e.attachmentPaths),
         idx: 1e9 + e.id,
         pending: true,
         queued: !!q,
@@ -87,7 +98,7 @@ export function groupWithQueue(
   const queuedRows = queuedLeft.map((q, i) => {
     const turn: Turn = {
       role: "user",
-      text: q.text,
+      text: withAttachmentRefs(q.text, q.item?.attachments),
       idx: 2e9 + i,
       queued: true,
       ...(q.item ? { ...queueTurn(q.item), ...injectionSource(q.item) } : {}),

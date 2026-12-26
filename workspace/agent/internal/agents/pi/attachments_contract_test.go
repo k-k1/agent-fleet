@@ -40,20 +40,27 @@ func TestPiReadToolImageReachesEveryRoute(t *testing.T) {
 		name, model string
 		configure   func(*testing.T, *runtimeConfig)
 		image       func(data string) string // The adapter's spelling of an image in a request.
+		header      string                   // The request header that carries the route's credential.
+		credential  string
+		asksFor     func(path, body string) bool // Whether the request names the route's model.
 	}{
 		{
 			name: routes.RouteOpenAIAPI, model: "openai/gpt-6-luna",
 			configure: func(_ *testing.T, c *runtimeConfig) {
 				c.MemberAPI = &memberAPIKey{Route: openAIAPI, Key: "fixture-openai-key"}
 			},
-			image: func(data string) string { return `"image_url":"data:image/png;base64,` + data },
+			image:  func(data string) string { return `"image_url":"data:image/png;base64,` + data },
+			header: "Authorization", credential: "Bearer fixture-openai-key",
+			asksFor: func(_, body string) bool { return strings.Contains(body, `"model":"gpt-6-luna"`) },
 		},
 		{
 			name: routes.RouteGeminiAPI, model: "google/gemini-4-hydrogen",
 			configure: func(_ *testing.T, c *runtimeConfig) {
 				c.MemberAPI = &memberAPIKey{Route: geminiAPI, Key: "fixture-gemini-key"}
 			},
-			image: func(data string) string { return `"inlineData":{"mimeType":"image/png","data":"` + data },
+			image:  func(data string) string { return `"inlineData":{"mimeType":"image/png","data":"` + data },
+			header: "X-Goog-Api-Key", credential: "fixture-gemini-key",
+			asksFor: func(path, _ string) bool { return strings.Contains(path, "/models/gemini-4-hydrogen:") },
 		},
 		{
 			name: routes.RouteChatGPTSubscription, model: "openai/gpt-6-luna",
@@ -67,7 +74,9 @@ func TestPiReadToolImageReachesEveryRoute(t *testing.T) {
 					Route: routes.RouteChatGPTSubscription, Connection: "fixture-connection",
 				}}
 			},
-			image: func(data string) string { return `"image_url":"data:image/png;base64,` + data },
+			image:  func(data string) string { return `"image_url":"data:image/png;base64,` + data },
+			header: "Authorization", credential: "Bearer fixture-access",
+			asksFor: func(_, body string) bool { return strings.Contains(body, `"model":"gpt-6-luna"`) },
 		},
 	} {
 		for _, allow := range []bool{true, false} {
@@ -87,6 +96,12 @@ func TestPiReadToolImageReachesEveryRoute(t *testing.T) {
 					if r.Method != http.MethodPost || err != nil {
 						http.NotFound(w, r)
 						return
+					}
+					if got := r.Header.Get(route.header); got != route.credential {
+						t.Errorf("%s = %q, want the route's own credential", route.header, got)
+					}
+					if !route.asksFor(r.URL.Path, string(body)) {
+						t.Errorf("the request to %s does not ask for the route's model", r.URL.Path)
 					}
 					select {
 					case received <- string(body):
@@ -202,10 +217,11 @@ func TestPiTurnWithSeveralLargeImagesSettles(t *testing.T) {
 				t.Fatalf("model requests = %d", len(received))
 			}
 			<-received
-			// Without all five pictures the turn's events may never pass the frame limit.
-			results := <-received
-			if images := strings.Count(results, `"inlineData"`); images != len(files) || len(results) <= maxRPCLine {
-				t.Fatalf("images = %d in %d bytes, too few to cross the frame limit", images, len(results))
+			// The turn's end events repeat the picture data, so the data alone has to be past the
+			// frame limit: without all of it those events might pass under.
+			images, size := inlineImages(t, <-received)
+			if images != len(files) || size <= maxRPCLine {
+				t.Fatalf("images = %d with %d bytes of data, too few to cross the frame limit", images, size)
 			}
 			return
 		case <-child.rpc.done:
@@ -216,17 +232,41 @@ func TestPiTurnWithSeveralLargeImagesSettles(t *testing.T) {
 	}
 }
 
+// inlineImages counts the pictures in a Gemini request and sums their encoded data.
+func inlineImages(t *testing.T, request string) (count, size int) {
+	t.Helper()
+	var body any
+	if err := json.Unmarshal([]byte(request), &body); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			if inline, ok := v["inlineData"].(map[string]any); ok {
+				data, _ := inline["data"].(string)
+				count, size = count+1, size+len(data)
+			}
+			for _, item := range v {
+				walk(item)
+			}
+		}
+	}
+	walk(body)
+	return count, size
+}
+
 func startContractPi(t *testing.T, bin, model string, configure func(*testing.T, *runtimeConfig)) (*piRuntime, <-chan struct{}, context.Context) {
 	t.Helper()
 	config := runtimeConfig{
 		Name: "pi-attachment-contract", Bin: bin,
 		Dir: t.TempDir(), AgentDir: t.TempDir(), SessionDir: t.TempDir(),
 		Model: model, ApproveTools: true,
-		// The dead proxy keeps a request the override missed from leaving the host.
-		Env: []string{
-			"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),
-			"HTTPS_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost",
-		},
+		Env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()},
 	}
 	configure(t, &config)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -298,13 +338,57 @@ func contractPNG(t *testing.T) (string, string) {
 	return path, base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
-// redirectedPi wraps bin so both providers point at the fixture. The member routes build a
-// private agent directory at launch, so the override can only be written from inside the launch.
+// netGuard is preloaded into Pi's Node process. It refuses every TCP connection that leaves the
+// loopback interface and writes it down, so a request the provider override missed stays on the
+// host whether or not Pi honours a proxy setting.
+const netGuard = `
+const fs = require("node:fs");
+const net = require("node:net");
+const log = %q;
+fs.appendFileSync(log, "loaded\n");
+const connect = net.Socket.prototype.connect;
+net.Socket.prototype.connect = function (...args) {
+  const first = Array.isArray(args[0]) ? args[0][0] : args[0];
+  let host, local = false;
+  if (typeof first === "object") { host = first.host; local = !!first.path; }
+  else if (typeof first === "string" && Number.isNaN(Number(first))) local = true;
+  else host = args[1];
+  if (local || !host || typeof host !== "string" || ["127.0.0.1", "localhost", "::1"].includes(host)) {
+    return connect.apply(this, args);
+  }
+  fs.appendFileSync(log, "blocked " + host + "\n");
+  process.nextTick(() => this.destroy(new Error("contract test: no network")));
+  return this;
+};
+`
+
+// redirectedPi wraps bin so both providers point at the fixture and nothing else is reachable.
+// The member routes build a private agent directory at launch, so the override can only be
+// written from inside the launch.
 func redirectedPi(t *testing.T, bin, url string) string {
 	t.Helper()
-	wrapper := filepath.Join(t.TempDir(), "pi")
+	dir := t.TempDir()
+	log, guard := filepath.Join(dir, "net.log"), filepath.Join(dir, "guard.cjs")
+	if err := os.WriteFile(guard, fmt.Appendf(nil, netGuard, log), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Registered before the child, so it reads the log after the child has stopped.
+	t.Cleanup(func() {
+		got, err := os.ReadFile(log)
+		if err != nil || !strings.HasPrefix(string(got), "loaded\n") {
+			t.Errorf("the network guard did not load: %v", err)
+		}
+		for line := range strings.Lines(string(got)) {
+			// Pi asks its own site at start. That is refused like everything else, and is not a
+			// model request that missed the override.
+			if host, ok := strings.CutPrefix(strings.TrimSpace(line), "blocked "); ok && host != "pi.dev" {
+				t.Errorf("Pi tried to reach %s", host)
+			}
+		}
+	})
+	wrapper := filepath.Join(dir, "pi")
 	models := fmt.Sprintf(`{"providers":{"openai":{"baseUrl":"%[1]s/v1"},"google":{"baseUrl":"%[1]s/v1beta"}}}`, url)
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' '%s' > \"$PI_CODING_AGENT_DIR/models.json\"\nexec %s \"$@\"\n", models, bin)
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' '%s' > \"$PI_CODING_AGENT_DIR/models.json\"\nNODE_OPTIONS='--require=%s' exec %s \"$@\"\n", models, guard, bin)
 	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
