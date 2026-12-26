@@ -57,14 +57,14 @@ func (c *Collector) extracts(ctx context.Context, v *view, facts []Fact) (out []
 		if ctx.Err() != nil {
 			return nil, 0 // nobody waits for it any more
 		}
-		if len(out) == maxExtracts {
-			left++
-			continue
-		}
 		name := f.Sessions[0].Name
 		// A session that was moved away or archived while the other sources were read is no longer
 		// this workspace's to quote.
 		if !v.r.Current(v.metas[name]) {
+			continue
+		}
+		if len(out) == maxExtracts {
+			left++
 			continue
 		}
 		e := Extract{Session: name, Kind: f.Reasons[0]}

@@ -33,6 +33,7 @@ var agentCollector = New(Reads{
 	TurnEnd:     func(m session.Meta) status.TurnEndRead { return status.LatestTurnEndExact(sidOf(m)) },
 	Current:     current,
 	SignInEnded: sessionx.SignInEnded,
+	LinkFails:   sessionx.PRLinkFails,
 	CopyKind:    copyKind,
 	Copy:        gitx.CopyFactsOf,
 	Servers: func() ([]mcpreg.ServerDef, error) {

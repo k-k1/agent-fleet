@@ -370,10 +370,19 @@ func (c *Cache) Answered(k Key, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.entries[k]
-	if e == nil || e.fetched.IsZero() || now.Sub(e.fetched) >= 2*settledTTL {
-		return false
-	}
-	return e.fresh(now, c.openTTL) || (!e.tried.After(e.fetched) && !c.holdUntil.After(e.fetched))
+	return e != nil && !e.fetched.IsZero() && now.Sub(e.fetched) < 2*settledTTL && !c.failingLocked(e, now)
+}
+
+// Failing reports that a read of k that was due failed or was held off, so what is held for k is old.
+func (c *Cache) Failing(k Key, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[k]
+	return e != nil && c.failingLocked(e, now)
+}
+
+func (c *Cache) failingLocked(e *entry, now time.Time) bool {
+	return !e.fresh(now, c.openTTL) && (e.tried.After(e.fetched) || c.holdUntil.After(e.fetched))
 }
 
 // siblingLocked is the newest read of the PR that the number key k names which some other key

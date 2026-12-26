@@ -1,6 +1,7 @@
 package assistfacts
 
 import (
+	"cmp"
 	"sort"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -63,7 +64,8 @@ func (v *view) sessionFacts() (waiting, signIns []Fact) {
 					v.asks[s.Name] = a
 				}
 			}
-			f.mark = mark{State: why, Detail: f.AskID}
+			// Shown once too often rather than taken for the dialog before it.
+			f.mark = mark{State: why, Detail: cmp.Or(f.AskID, v.asks[s.Name].Put)}
 			waiting = append(waiting, f)
 			continue
 		}

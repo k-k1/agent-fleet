@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -14,7 +15,10 @@ type Ask struct {
 	Kind string // "question" | "plan" | "permission"
 	// ID names this one asking: the same question put twice has two ids. "" when the kind gives
 	// nothing to tell them apart by.
-	ID        string
+	ID string
+	// Put is when an asking without an id was last put, "" when not known. A notification that repeats
+	// moves it, so it says that something may be new and never which asking it is.
+	Put       string
 	Questions []transcript.Question
 	Plan      string
 }
@@ -64,8 +68,9 @@ func hookAsk(sid string) (Ask, bool) {
 	if plan, id, ok := status.ReadPendingPlanCall(sid); ok && plan != "" {
 		return Ask{Kind: "plan", ID: id, Plan: plan}, true
 	}
-	if _, id, ok := status.PendingPermissionAsk(sid); ok {
-		return Ask{Kind: "permission", ID: id}, true
+	if at, ok := status.PendingPermissionAt(sid); ok {
+		// No id: claude's notification does not say which call its dialog is for.
+		return Ask{Kind: "permission", Put: at.UTC().Format(time.RFC3339Nano)}, true
 	}
 	return Ask{}, false
 }

@@ -827,17 +827,7 @@ const recordSep = "\x00"
 func splitCall(v string) (detail, command, toolUseID string) {
 	detail, rest, _ := strings.Cut(v, recordSep)
 	command, toolUseID, _ = strings.Cut(rest, recordSep)
-	toolUseID, _, _ = strings.Cut(toolUseID, recordSep) // a pending prompt's fourth part (promptAsk)
 	return detail, command, toolUseID
-}
-
-// promptAsk is the id of the dialog a pending permission record is about and the words of the
-// notification it was written for, its fourth and fifth parts; "" for a record without them.
-func promptAsk(v string) (id, prompt string) {
-	if parts := strings.Split(v, recordSep); len(parts) == 5 {
-		return parts[3], parts[4]
-	}
-	return "", ""
 }
 
 func joinCall(detail, command, toolUseID string) string {
@@ -979,19 +969,13 @@ func ReadToolCallLog(sid string) (ToolCallLog, error) {
 // so a later prompt from a tool with no permtool hook does not inherit it, and only once the
 // payload was written. Which call a dialog belongs to is not decided from this record at all
 // (see the calls log).
-//
-// It runs under the session lock, so that two hooks for one dialog do not both take themselves for
-// the first. Without the lock the prompt is published with no id, which claims nothing.
 func PublishPermissionPrompt(sid, message string) {
-	unlock, locked := lockSid(sid)
-	defer unlock()
 	raw, ok := lastTools.Read(sid)
 	if ok {
 		if prev, done := publishedTools.Read(sid); done && prev == raw {
 			ok = false
 		}
 	}
-	prompt := message
 	command, toolUseID := "", ""
 	if ok {
 		if d, c, id := splitCall(raw); d != "" {
@@ -1001,22 +985,7 @@ func PublishPermissionPrompt(sid, message string) {
 	if message == "" {
 		message = "Claude needs your permission"
 	}
-	ask := ""
-	prev, pending := pendingPerms.Read(sid)
-	prevAsk, prevPrompt := promptAsk(prev)
-	switch {
-	case !locked:
-	case ok:
-		ask = "call:" + newRev()
-	case !pending || prevPrompt != prompt:
-		ask = "rev:" + newRev()
-	case strings.HasPrefix(prevAsk, "call:"):
-		// The same words again and no call recorded since: the notification repeats for one dialog. The
-		// next call of the tool would have left a record. Where the first one left none, this one can be
-		// another dialog, and gets no id.
-		ask = prevAsk
-	}
-	if err := pendingPerms.Write(sid, strings.Join([]string{message, command, toolUseID, ask, prompt}, recordSep)); err != nil || !ok {
+	if err := pendingPerms.Write(sid, joinCall(message, command, toolUseID)); err != nil || !ok {
 		return
 	}
 	_ = publishedTools.Write(sid, raw)
@@ -1111,19 +1080,6 @@ func PendingQuestionCall(sid string) (questions json.RawMessage, id string, ok b
 		return json.RawMessage(b), "", true
 	}
 	return rec.Questions, rec.ID, true
-}
-
-// PendingPermissionAsk is ReadPendingPermission with the id of the dialog, both from one read of the
-// record. The id stays the same when claude's notification repeats for one dialog
-// (PublishPermissionPrompt), and is "" when it could not be told.
-func PendingPermissionAsk(sid string) (detail, id string, ok bool) {
-	v, ok := pendingPerms.Read(sid)
-	if !ok {
-		return "", "", false
-	}
-	detail, _, _ = splitCall(v)
-	id, _ = promptAsk(v)
-	return detail, id, true
 }
 
 // pending-text: the assistant's streaming text for the in-flight turn, accumulated from

@@ -60,23 +60,16 @@ func TestPendingAskOf(t *testing.T) {
 	}
 	status.RemovePendingPlan(sid)
 
-	// claude can notify twice for one dialog, which writes the payload again without its call.
+	// Which call claude's dialog is for is not known, so a permission claims no id, running or carried.
 	status.WriteLastToolCall(sid, "Bash", "npm ci", "tool1")
 	status.PublishPermissionPrompt(sid, "")
-	first, ok := PendingAskOf(m, true)
-	status.PublishPermissionPrompt(sid, "")
-	if again, _ := PendingAskOf(m, true); !ok || first.Kind != "permission" || first.ID == "" || again.ID != first.ID {
-		t.Fatalf("permission notified twice: %+v then %+v", first, again)
+	if a, ok := PendingAskOf(m, true); !ok || a.Kind != "permission" || a.ID != "" || a.Put == "" {
+		t.Fatalf("permission: %+v %v", a, ok)
 	}
-	status.WriteLastToolCall(sid, "Bash", "npm ci", "tool2")
-	status.PublishPermissionPrompt(sid, "")
-	second, _ := PendingAskOf(m, true)
-	// Settled, then one more from a tool that records no call.
-	status.RemovePendingPermission(sid)
-	status.PublishPermissionPrompt(sid, "")
-	third, _ := PendingAskOf(m, true)
-	if second.ID == first.ID || third.ID == second.ID || third.ID == "" {
-		t.Fatalf("three dialogs: %q %q %q", first.ID, second.ID, third.ID)
+	status.RemoveCarried(sid)
+	status.PromoteCarried(sid, "stopped")
+	if a, ok := PendingAskOf(m, false); !ok || a.Kind != "permission" || a.ID != "" {
+		t.Fatalf("carried permission: %+v %v", a, ok)
 	}
 }
 
@@ -186,6 +179,74 @@ func TestOriginSecondRead(t *testing.T) {
 	<-done
 	if !free {
 		t.Error("the cache is locked while git runs")
+	}
+}
+
+// Two reads of one origin overlap: the one that began last counts, whichever ends last.
+func TestOriginOfTheNewerRead(t *testing.T) {
+	for _, newerFails := range []bool{true, false} {
+		resetOriginCache(t)
+		old := prSnapshotOrigin
+		t.Cleanup(func() { prSnapshotOrigin = old })
+		originsOf = func([]string) map[string]string { return nil }
+		now := time.Now()
+		asked, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		answer := func(fails bool) (originRepo, bool) {
+			if fails {
+				return originRepo{}, false
+			}
+			return originRepo{provider: "github", repo: "o/r"}, true
+		}
+		prSnapshotOrigin = func(string) (originRepo, bool) { close(asked); <-release; return answer(!newerFails) }
+		go func() { warmOrigins([]string{"/w"}, now); close(done) }()
+		<-asked
+		prSnapshotOrigin = func(string) (originRepo, bool) { return answer(newerFails) }
+		warmOrigins([]string{"/w"}, now)
+		close(release)
+		<-done
+		if originUnread("/w") != newerFails {
+			t.Errorf("newer read fails %v: the older one was kept", newerFails)
+		}
+	}
+}
+
+// Whether what a link holds is old is asked of the read that would renew it.
+func TestPRLinkFails(t *testing.T) {
+	old := sessionPRs
+	t.Cleanup(func() { sessionPRs = old })
+	now := time.Now()
+	link := session.WorkItemLink{Provider: "github", Key: "o/r#7", URL: "https://github.com/o/r/pull/7", State: "open"}
+	sessionPRs = branchpr.New(func() (string, error) { return "", errors.New("no token now") })
+	key := branchpr.Key{Repo: "o/r", Number: 7}
+	if PRLinkFails(session.Session{}, link, now) {
+		t.Fatal("nothing was tried yet")
+	}
+	sessionPRs.Lookup([]branchpr.Key{key}, now)
+	for i := 0; i < 500 && !sessionPRs.Failing(key, now); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !PRLinkFails(session.Session{}, link, now) {
+		t.Fatal("a failing read by number passes for a current one")
+	}
+	// The branch's own read decides for its pull request, however the page is spelled.
+	row := session.Session{PR: &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/O/R/pull/7"}}
+	if PRLinkFails(row, link, now) {
+		t.Fatal("the branch was read")
+	}
+	if row.PRUnread = true; !PRLinkFails(row, link, now) {
+		t.Fatal("the branch's reads fail")
+	}
+	if link.Key = "nothing"; !PRLinkFails(session.Session{}, link, now) {
+		t.Fatal("a link nobody can ask about")
+	}
+}
+
+func TestPRUnread(t *testing.T) {
+	missed := branchpr.ChecksCount{ReadFailed: true}
+	for checks, want := range map[string]string{"failure": "", "success": session.PRUnreadChecks, "": session.PRUnreadChecks} {
+		if got := prUnread(&branchpr.PR{State: "open", Checks: checks, ChecksCount: missed}); got != want {
+			t.Errorf("%q with some unread: %q, want %q", checks, got, want)
+		}
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"sync"
 	"testing"
-	"time"
 )
 
 // Publishing a prompt never removes or rewrites the last-tool record: it is the answer path's
@@ -65,82 +64,6 @@ func TestPublishPermissionPromptFailedWrite(t *testing.T) {
 	PublishPermissionPrompt(sid, "")
 	if id, _ := ReadPendingPermissionToolUseID(sid); id != "toolu_q" {
 		t.Errorf("retry: %q", id)
-	}
-}
-
-// Which dialog a prompt is of: kept only where nothing else could have asked in the same words.
-func TestPendingPermissionAsk(t *testing.T) {
-	isolate(t)
-	sid := "s-ask"
-	publish := func(call, message string) string {
-		t.Helper()
-		if call != "" {
-			WriteLastToolCall(sid, "Bash · x", "x", call)
-		}
-		PublishPermissionPrompt(sid, message)
-		_, id, ok := PendingPermissionAsk(sid)
-		if !ok {
-			t.Fatal("nothing pending")
-		}
-		return id
-	}
-	a := publish("t1", "use Bash")
-	if again := publish("", "use Bash"); a == "" || again != a || publish("", "use Bash") != a {
-		t.Fatalf("a repeated notification: %q then %q", a, again)
-	}
-	b := publish("t2", "use Bash")
-	if b == "" || b == a {
-		t.Fatalf("the next call: %q after %q", b, a)
-	}
-	c := publish("", "use WebFetch")
-	if c == "" || c == b {
-		t.Fatalf("another tool: %q after %q", c, b)
-	}
-	if d := publish("", "use WebFetch"); d != "" {
-		t.Fatalf("a repeat or another dialog of a tool that records no call: %q", d)
-	}
-	RemovePendingPermission(sid)
-	if e := publish("", "use WebFetch"); e == "" || e == c {
-		t.Fatalf("after the first was over: %q", e)
-	}
-	// Another hook is at it: which dialog came first is not known.
-	unlock, _ := lockSid(sid)
-	if f := publish("t3", "use Bash"); f != "" {
-		t.Fatalf("an id without the lock: %q", f)
-	}
-	unlock()
-	WritePendingPermission(sid, "written by an older Agent")
-	if d, id, ok := PendingPermissionAsk(sid); !ok || d != "written by an older Agent" || id != "" {
-		t.Fatalf("%q %q %v", d, id, ok)
-	}
-}
-
-// Text and id are one record however the hooks and a carry-over interleave, and hooks that run at
-// once for one dialog agree on its id.
-func TestPendingPermissionAskConcurrent(t *testing.T) {
-	isolate(t)
-	// Past lockWait a hook publishes with no id, which a loaded machine reaches here.
-	defer func(d time.Duration) { lockWait = d }(lockWait)
-	lockWait = time.Minute
-	sid := "s-ask-race"
-	for i := range 20 {
-		WriteLastToolCall(sid, "Bash · "+strconv.Itoa(i), "x", "t"+strconv.Itoa(i))
-		ids := make([]string, 4)
-		var wg sync.WaitGroup
-		for j := range ids {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				PublishPermissionPrompt(sid, "use Bash")
-				_, ids[j], _ = PendingPermissionAsk(sid)
-			}()
-		}
-		wg.Wait()
-		for _, id := range ids {
-			if id == "" || id != ids[0] {
-				t.Fatalf("one dialog, ids %q", ids)
-			}
-		}
 	}
 }
 

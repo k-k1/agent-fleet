@@ -63,20 +63,23 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 				pulls[key] = p
 				order = append(order, key)
 			}
-			p.take(l)
+			p.take(l, v.r.LinkFails(s, l, v.now))
 			p.sessions = append(p.sessions, ref(s))
-			if s.PR != nil && s.PR.URL != "" && s.PR.URL == l.URL {
-				p.failing = p.failing || s.PRUnread
-				if p.title == "" {
-					p.title = s.PR.Title
-				}
+			if p.title == "" && s.PR != nil && s.PR.URL != "" && s.PR.URL == l.URL {
+				p.title = s.PR.Title
 			}
 		}
 	}
 	var out []Fact
 	for _, key := range order {
 		p := pulls[key]
+		seenAt := ""
+		if !p.at.IsZero() {
+			seenAt = p.at.UTC().Format(time.RFC3339Nano)
+		}
 		if p.state == "merged" || p.state == "closed" {
+			// Another session's link can still say "open" when this one is gone.
+			out = append(out, Fact{Key: key, Item: p.item, source: SourcePullRequests, mark: mark{At: seenAt}})
 			continue
 		}
 		if p.facts == nil {
@@ -94,7 +97,7 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 		}
 		f := Fact{Key: key, Kind: KindPullRequest, Reasons: why, Title: p.title, Sessions: p.sessions, Provider: p.provider,
 			Item: p.item, URL: p.url, ObservedAt: stamp(p.at), Seen: SeenLast, source: SourcePullRequests,
-			mark: mark{State: join(why), Detail: p.facts.Head}, unknown: unknown}
+			mark: mark{State: join(why), Detail: p.facts.Head, At: seenAt}, unknown: unknown}
 		if fresh {
 			f.Seen = SeenNow
 		}
@@ -104,8 +107,9 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 }
 
 // take merges one link into p. Several sessions can hold the same pull request, each with the read
-// it saw: the newest wins, except that merged is final.
-func (p *pull) take(l session.WorkItemLink) {
+// it saw: the newest wins, except that merged is final. fails says that reads after l's fail; of two
+// that hold one read, a way that still works is enough.
+func (p *pull) take(l session.WorkItemLink, fails bool) {
 	if p.title == "" {
 		p.title = l.Title
 	}
@@ -123,7 +127,9 @@ func (p *pull) take(l session.WorkItemLink) {
 		p.state = l.State
 	}
 	if l.Facts != nil && (p.facts == nil || at.After(p.at)) {
-		p.facts, p.at = l.Facts, at
+		p.facts, p.at, p.failing = l.Facts, at, fails
+	} else if l.Facts != nil && at.Equal(p.at) {
+		p.failing = p.failing && fails
 	}
 }
 

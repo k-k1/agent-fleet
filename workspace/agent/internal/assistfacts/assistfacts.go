@@ -90,6 +90,8 @@ type Fact struct {
 	mark   mark
 	// unknown are the reasons this observation could not judge: their absence says nothing (ledger.go).
 	unknown []string
+	// superseded: a newer read of the subject was told before, and its place is a gap (Ledger.version).
+	superseded bool
 }
 
 // SessionRef names a session and the label the Console shows for it.
@@ -139,6 +141,8 @@ type Reads struct {
 	Current func(m session.Meta) bool
 	// SignInEnded is asked only of a stopped session. failed says that its last turn failed.
 	SignInEnded func(m session.Meta, failed bool) bool
+	// LinkFails reports that the reads of the pull request l names fail now, so what l holds is old.
+	LinkFails func(s session.Session, l session.WorkItemLink, now time.Time) bool
 	// CopyKind tells what dir is: "git", "svn", or "" for a folder without version control.
 	CopyKind func(dir string) (string, error)
 	Copy     func(ctx context.Context, dir string) (gitx.CopyFacts, error)
@@ -246,11 +250,26 @@ func (c *Collector) collect(ctx context.Context, extracts bool) (Snapshot, error
 	if err := c.reads.Ledger.version(snap.Facts, snap.Sources, now); err != nil {
 		return Snapshot{}, err
 	}
-	snap.Facts = slices.DeleteFunc(snap.Facts, func(f Fact) bool { return len(f.Reasons) == 0 })
+	snap.Facts = slices.DeleteFunc(snap.Facts, func(f Fact) bool {
+		if f.superseded {
+			snap.staleGap(f)
+		}
+		return f.superseded || len(f.Reasons) == 0
+	})
 	if extracts {
 		snap.Extracts, snap.ExtractsLeft = c.extracts(ctx, v, snap.Facts)
 	}
 	return snap, nil
+}
+
+// staleGap names f's subject as a gap of its source, unless it is one already.
+func (s *Snapshot) staleGap(f Fact) {
+	for i := range s.Sources {
+		src := &s.Sources[i]
+		if src.Name == f.source && !slices.ContainsFunc(src.Gaps, func(g Gap) bool { return g.Key == f.Key }) {
+			src.Gaps = append(src.Gaps, Gap{Key: f.Key, Reason: GapStale, Subject: f.Item})
+		}
+	}
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }

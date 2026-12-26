@@ -773,7 +773,7 @@ func prUnread(pr *branchpr.PR) string {
 	if pr.State != "open" && pr.State != "draft" {
 		return ""
 	}
-	if pr.ChecksCount.ReadFailed {
+	if pr.ChecksCount.ReadFailed && pr.Checks != "failure" { // one failed check settles it, however many were missed
 		unread = append(unread, session.PRUnreadChecks)
 	}
 	if pr.Mergeable == "UNKNOWN" {

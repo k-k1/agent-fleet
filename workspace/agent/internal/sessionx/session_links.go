@@ -137,8 +137,9 @@ func (o originRepo) bucket() string {
 type originEntry struct {
 	repo    originRepo
 	expires time.Time
-	gen     uint64 // gitx.ForgeGeneration when read: a forge connection change reclassifies it
-	unread  bool   // repo is zero because the origin could not be read, not because it is on no provider
+	gen     uint64    // gitx.ForgeGeneration when read: a forge connection change reclassifies it
+	started time.Time // of the read: the newer of two that overlap is kept, whichever finished last
+	unread  bool      // repo is zero because the origin could not be read, not because it is on no provider
 }
 
 var (
@@ -196,6 +197,7 @@ func warmOrigins(dirs []string, now time.Time) {
 	// Read before the origins: a connection changed while they are read leaves these entries
 	// stale rather than classified under the old one.
 	gen := gitx.ForgeGeneration()
+	started := time.Now()
 	origins := originsOf(stale)
 	// Classified before the lock: a git that hangs here must not hold up the rows whose origin is known.
 	read := make(map[string]originEntry, len(stale))
@@ -210,7 +212,7 @@ func warmOrigins(dirs []string, now time.Time) {
 				repo = originRepo{provider: kind, repo: r, host: host, fp: fp}
 			}
 		}
-		e := originEntry{repo: repo, expires: originExpiry(d, now), gen: gen}
+		e := originEntry{repo: repo, expires: originExpiry(d, now), gen: gen, started: started}
 		if repo.repo == "" {
 			// The batch does not tell a failed read from no origin.
 			var known bool
@@ -229,8 +231,8 @@ func warmOrigins(dirs []string, now time.Time) {
 	}
 	for _, d := range stale {
 		// A batch that stalled on another directory's git can finish after a newer request
-		// refreshed this one: keep the entry that stays fresh longer.
-		if cur, ok := originCache[d]; ok && cur.gen == gen && cur.expires.After(read[d].expires) {
+		// refreshed this one. Not decided by the expiry: that of a failed read is the shorter one.
+		if cur, ok := originCache[d]; ok && cur.gen == gen && cur.started.After(started) {
 			continue
 		}
 		originCache[d] = read[d]
@@ -334,18 +336,35 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 // branchPRUnread reports that no call has answered lately whether k's branch has a PR: the refresh is
 // still to come, fails, or the provider is not connected. Replaced in tests.
 var branchPRUnread = func(bucket string, k branchpr.Key, now time.Time) bool {
+	c := prBucketCache(bucket)
+	return c == nil || !c.Answered(k, now)
+}
+
+// prBucketCache is the PR cache a bucket names, nil for a connection that is no longer there.
+func prBucketCache(bucket string) *branchpr.Cache {
 	switch bucket {
 	case "github":
-		return !sessionPRs.Answered(k, now)
+		return sessionPRs
 	case "bitbucket":
-		return !sessionBBPRs.Answered(k, now)
+		return sessionBBPRs
 	}
-	site, ok := strings.CutPrefix(bucket, "forge:")
+	return forgeBucketCache(bucket)
+}
+
+// PRLinkFails reports that what l, a link of s, holds of its pull request is old because newer reads
+// fail: those of the branch while the pull request is the branch's, else those by number.
+func PRLinkFails(s session.Session, l session.WorkItemLink, now time.Time) bool {
+	if s.PR != nil {
+		if provider, key, ok := prLinkKey(s.PR); ok && session.SameLinkItem(l, provider, key) && !linkOfAnotherServer(l, provider, s.PR) {
+			return s.PRUnread
+		}
+	}
+	bucket, key, ok := prReadOf(l)
 	if !ok {
-		return true
+		return true // its server cannot be asked now
 	}
-	host, fp, _ := strings.Cut(site, "|")
-	return !forgeAnswered(host, fp, k, now)
+	c := prBucketCache(bucket)
+	return c == nil || c.Failing(key, now)
 }
 
 // linkSessions annotates the rows with their PRs and records what the poll saw. The order is the

@@ -31,6 +31,16 @@ type mark struct {
 	Of string `json:"of,omitempty"`
 	// Held are earlier reasons no read has judged since.
 	Held string `json:"held,omitempty"`
+	// At is when the subject was read, where the source can hand out an older read after a newer one
+	// (the pull request links of several sessions); "" elsewhere.
+	At string `json:"at,omitempty"`
+}
+
+// before reports that m is of an older read than the one recorded as old.
+func (m mark) before(old mark) bool {
+	at, err := time.Parse(time.RFC3339, m.At)
+	held, err2 := time.Parse(time.RFC3339, old.At)
+	return err == nil && err2 == nil && at.Before(held)
 }
 
 // follow reports whether a fact seen as m, of which unknown could not be judged, is the occurrence
@@ -63,11 +73,11 @@ func (old mark) follow(m mark, unknown []string) (keep mark, same bool) {
 		case slices.Contains(has, r):
 		case slices.Contains(unknown, r):
 			hold = append(hold, r)
-		case slices.Contains(had, r):
+		default:
 			same = false
 		}
 	}
-	keep.State, keep.Held = m.State, join(hold)
+	keep.State, keep.Held, keep.At = m.State, join(hold), m.At
 	return keep, same
 }
 
@@ -113,7 +123,7 @@ func (l *Ledger) load() (map[string]entry, error) {
 		return map[string]entry{}, nil
 	}
 	for k, e := range m {
-		if e.Source == "" || e.Mark.State+e.Mark.Held == "" || e.Version == "" || e.Since == "" {
+		if e.Source == "" || e.Mark.State+e.Mark.Held+e.Mark.At == "" || e.Version == "" || e.Since == "" {
 			delete(m, k) // seen again, it gets a whole entry
 		}
 	}
@@ -121,7 +131,8 @@ func (l *Ledger) load() (map[string]entry, error) {
 }
 
 // version fills Version and Since of facts and records them. A fact without reasons is no fact to
-// tell: it says what was judged of a subject of which something else could not be.
+// tell: it says what was judged of its subject. One of an older read than the ledger has seen is
+// marked superseded and changes nothing.
 func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 	old, err := l.load()
 	if err != nil {
@@ -133,11 +144,16 @@ func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 		f := &facts[i]
 		e, ok := old[f.Key]
 		told[f.Key] = true
+		if ok && f.mark.before(e.Mark) {
+			f.superseded = true
+			next[f.Key] = e
+			continue
+		}
 		m, same := f.mark, false
 		if ok {
 			m, same = e.Mark.follow(f.mark, f.unknown)
 		}
-		if m.State+m.Held == "" {
+		if m.State+m.Held+m.At == "" {
 			changed = changed || ok
 			continue
 		}

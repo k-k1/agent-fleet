@@ -58,7 +58,7 @@ func readLoginState(name string) LoginState {
 }
 
 // readLoginStateChecked also answers the first error met. What it could read is filled in all the
-// same; a file that does not exist is no error.
+// same. A file that does not exist is no error, but for the index of the profiles.
 func readLoginStateChecked(name string) (st LoginState, failed error) {
 	note := func(err error) {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) && failed == nil {
@@ -66,8 +66,7 @@ func readLoginStateChecked(name string) (st LoginState, failed error) {
 		}
 	}
 	root := ConfigRoot()
-	profiles, err := readStateChecked(root)
-	note(err)
+	profiles, failed := readStateChecked(root)
 	if sp, ok := profiles[name]; ok {
 		sum := sha256.Sum256([]byte(sp.ID + "\x00" + sp.LoginMethod + "\x00" + sp.Account))
 		st.Profile = hex.EncodeToString(sum[:8])
@@ -132,9 +131,6 @@ func (loginBackend) State(key string) LoginState {
 // It is asked only while a request waits, so the profile was synced here: a missing index is a lost
 // one, while an index that was read and does not name the profile says that it was removed.
 func (loginBackend) StateChecked(key string) (LoginState, error) {
-	if _, err := os.Stat(filepath.Join(ConfigRoot(), stateFile)); err != nil {
-		return LoginState{}, err
-	}
 	return readLoginStateChecked(strings.TrimPrefix(key, "af-"))
 }
 

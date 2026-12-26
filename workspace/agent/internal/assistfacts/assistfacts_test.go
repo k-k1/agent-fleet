@@ -44,6 +44,7 @@ type world struct {
 	aws        []cloudlogin.PendingLogin
 	awsUnread  bool
 	ledger     string
+	fails      map[string]bool // by session
 }
 
 func newWorld(t *testing.T) (*world, *Collector) {
@@ -70,6 +71,7 @@ func (w *world) collector() *Collector {
 		},
 		Ask:         func(m session.Meta, _ bool) (sessionx.Ask, bool) { a, ok := w.asks[m.Name]; return a, ok },
 		TurnEnd:     func(m session.Meta) status.TurnEndRead { return w.ends[m.Name] },
+		LinkFails:   func(s session.Session, _ session.WorkItemLink, _ time.Time) bool { return w.fails[s.Name] },
 		Current:     func(m session.Meta) bool { return !w.away[m.Name] },
 		SignInEnded: func(m session.Meta, _ bool) bool { return w.authEnded[m.Name] },
 		CopyKind:    func(dir string) (string, error) { return w.kinds[dir], w.kindErr[dir] },
@@ -534,6 +536,8 @@ func TestPartialReadsInARow(t *testing.T) {
 			{failed: true, changes: true, conflict: true}}, true},
 		"ended while another was held": {[]read{{failed: true, conflict: true}, {unread: session.PRUnreadConflict}, {failed: true, conflict: true}}, false},
 		"held with nothing to tell":    {[]read{{conflict: true}, {unread: session.PRUnreadConflict}, {conflict: true}}, true},
+		"held, then known to be gone":  {[]read{{failed: true, conflict: true}, {failed: true, unread: session.PRUnreadConflict}, {failed: true}}, false},
+		"held, then back":              {[]read{{failed: true, conflict: true}, {failed: true, unread: session.PRUnreadConflict}, {failed: true, conflict: true}}, true},
 		"another commit":               {[]read{{conflict: true}, {head: "h2", unread: session.PRUnreadConflict}, {conflict: true}}, false},
 	} {
 		w, c := newWorld(t)
@@ -558,6 +562,52 @@ func TestPartialReadsInARow(t *testing.T) {
 		if (last == version) != tc.same {
 			t.Errorf("%s: %s then %s, want the same: %v", name, last, version, tc.same)
 		}
+	}
+}
+
+// The session with the newest read can go away, and another one still holds an older read.
+func TestAnOlderReadDoesNotTurnTheLedgerBack(t *testing.T) {
+	const key, early, late = "pr:github:o/r#7", "2026-12-26T02:50:00Z", "2026-12-26T02:55:00Z"
+	h1 := prRow("a", session.LinkWorking, "open", &session.PRFacts{Head: "h1", Checks: "failure", ObservedAt: early})
+	more := prRow("a", session.LinkWorking, "open", &session.PRFacts{Head: "h2", Checks: "failure", Conflict: true, ObservedAt: early})
+	for name, tc := range map[string]struct {
+		older, newer session.Session
+		told         bool
+	}{
+		"another commit":         {h1, prRow("b", session.LinkWorking, "open", &session.PRFacts{Head: "h2", Checks: "failure", ObservedAt: late}), true},
+		"a reason that is over":  {more, prRow("b", session.LinkWorking, "open", &session.PRFacts{Head: "h2", Checks: "failure", ObservedAt: late}), true},
+		"nothing left to tell":   {h1, prRow("b", session.LinkWorking, "open", &session.PRFacts{Head: "h2", Checks: "pending", ObservedAt: late}), false},
+		"merged in the meantime": {h1, prRow("b", session.LinkWorking, "merged", &session.PRFacts{Head: "h2", ObservedAt: late}), false},
+	} {
+		w, c := newWorld(t)
+		w.rows = []session.Session{tc.older, tc.newer}
+		first := collect(t, c).fact(key)
+		if (first != nil) != tc.told {
+			t.Fatalf("%s: %+v", name, first)
+		}
+		w.rows = w.rows[:1]
+		s := collect(t, c)
+		if gaps := s.source(SourcePullRequests).Gaps; s.fact(key) != nil || len(gaps) != 1 || gaps[0].Key != key || gaps[0].Reason != GapStale {
+			t.Errorf("%s: an outdated read was told: %+v", name, s)
+		}
+		w.rows = []session.Session{tc.older, tc.newer}
+		if back := collect(t, c).fact(key); tc.told && back.Version != first.Version {
+			t.Errorf("%s: the same state came back as another occurrence", name)
+		}
+	}
+}
+
+// A permission has no id, and the next dialog must not pass for the one before it.
+func TestPermissionWithoutAnID(t *testing.T) {
+	w, c := newWorld(t)
+	w.rows = []session.Session{{Name: "a", Alive: true, State: "permission"}}
+	w.asks["a"] = sessionx.Ask{Kind: "permission", Put: "1"}
+	one := collect(t, c).fact("session:a")
+	same := collect(t, c).fact("session:a")
+	w.asks["a"] = sessionx.Ask{Kind: "permission", Put: "2"}
+	two := collect(t, c).fact("session:a")
+	if one.AskID != "" || same.Version != one.Version || two.Version == one.Version {
+		t.Fatalf("%+v, %+v, %+v", one, same, two)
 	}
 }
 
@@ -589,11 +639,17 @@ func TestReadyThatIsDeniedHasEnded(t *testing.T) {
 func TestAFailingPullRequestIsLastSeen(t *testing.T) {
 	w, c := newWorld(t)
 	w.rows = []session.Session{prRow("a", session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: "2026-12-26T02:55:00Z"})}
-	w.rows[0].Links[0].URL = "https://example.com/7"
-	w.rows[0].PR, w.rows[0].PRUnread = &branchpr.PR{URL: "https://example.com/7", State: "open"}, true
-	s := collect(t, c)
-	if f := s.fact("pr:github:o/r#7"); f == nil || f.Seen != SeenLast {
-		t.Fatalf("%+v", s)
+	w.rows = append(w.rows, w.rows[0])
+	w.rows[1].Name = "b"
+	for _, tc := range []struct {
+		fails map[string]bool
+		seen  string
+	}{{map[string]bool{"a": true, "b": true}, SeenLast}, {map[string]bool{"a": true}, SeenNow}, {map[string]bool{"b": true}, SeenNow}} {
+		w.fails = tc.fails
+		s := collect(t, c)
+		if f := s.fact("pr:github:o/r#7"); f == nil || f.Seen != tc.seen || (len(s.source(SourcePullRequests).Gaps) == 1) != (tc.seen == SeenLast) {
+			t.Fatalf("%v: %+v", tc.fails, s)
+		}
 	}
 }
 
@@ -783,7 +839,8 @@ func TestExtractsAreLimited(t *testing.T) {
 		n := "s" + string(rune('a'+i))
 		w.rows = append(w.rows, session.Session{Name: n, Alive: true, State: "question"})
 	}
-	if s := collect(t, c); len(s.Extracts) != maxExtracts || s.ExtractsLeft != 3 {
+	w.away[w.rows[len(w.rows)-1].Name] = true // has nothing left to quote
+	if s := collect(t, c); len(s.Extracts) != maxExtracts || s.ExtractsLeft != 2 {
 		t.Fatalf("%d extracts, %d left", len(s.Extracts), s.ExtractsLeft)
 	}
 }
