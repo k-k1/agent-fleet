@@ -48,6 +48,21 @@ type answerTurnsReply struct {
 	FirstLine   int          `json:"firstLine"`
 	HasMore     bool         `json:"hasMore"`
 	StepIndexed bool         `json:"stepIndexed,omitempty"`
+	// Turn is never omitted: its absence tells the Control Plane that this Agent predates it.
+	Turn answerTurnState `json:"turn"`
+}
+
+// answerTurnState is the session's latest turn as the page's transcript was read (latestTurnStart).
+// It is taken after the transcript, so a person's input the page shows is never missing from it:
+// the read then needs no second request that could fail or come too late.
+type answerTurnState struct {
+	StartAt string `json:"startAt,omitempty"`
+	Sending bool   `json:"sending,omitempty"`
+}
+
+func answerTurnStateOf(m session.Meta) answerTurnState {
+	start, sending := latestTurnStart(m)
+	return answerTurnState{StartAt: start, Sending: sending}
 }
 
 // headOf is what the answer read takes from s: its first line that holds anything, without the
@@ -197,7 +212,7 @@ func HandleSessionAnswerTurns(w http.ResponseWriter, r *http.Request) {
 			}
 			httpx.WriteJSON(w, http.StatusOK, answerTurnsReply{
 				Name: name, Messages: slimTurns(td.Turns[from:to]), Status: state, FirstLine: first, HasMore: from > 0,
-				StepIndexed: true,
+				StepIndexed: true, Turn: answerTurnStateOf(meta),
 			})
 			return
 		}
@@ -211,5 +226,6 @@ func HandleSessionAnswerTurns(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, answerTurnsReply{
 		Name: name, Messages: slimTurns(turns), Status: state, FirstLine: lo, HasMore: lo > 0,
+		Turn: answerTurnStateOf(meta),
 	})
 }

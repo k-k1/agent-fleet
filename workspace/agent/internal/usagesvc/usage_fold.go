@@ -1085,10 +1085,11 @@ func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Tu
 		}
 	}
 	// Nothing from the first turn that can still grow on is recorded (transcript.Turn.Open: a
-	// running opencode subagent's newest, or the running parent's own newest answer with a subagent turn
-	// behind it). What that subagent adds later sorts at or after it, so
-	// the rows ahead of it keep their numbers; a row recorded past it would be moved along and
-	// appended again, and the late turn skipped. A settle takes everything.
+	// running opencode subagent's newest, the running parent's own newest answer with a subagent
+	// turn behind it, or the first subagent turn behind a prompt whose answer does not show yet).
+	// What is added later sorts right before it (that answer) or after it, so the rows ahead of it
+	// keep their numbers; a row recorded past it would be moved along and appended again, and the
+	// late turn skipped. A settle takes everything.
 	// The open turn itself stays in: it is what closes the row ahead of it, as a prompt or as the
 	// other side's turn, and nothing can come between the two any more. An answer is not recorded
 	// by that, because the group it is in is never closed.

@@ -48,6 +48,8 @@ func TestV2StoreMarksAnUnfinishedSubagent(t *testing.T) {
 		{"succeeded", []string{prompt, ended, idle("succeeded")}, before, false},
 		{"failed", []string{prompt, ended, idle("failed")}, before, false},
 		{"interrupted", []string{prompt, step, idle("interrupted")}, before, false},
+		{"ended, and compacting", []string{prompt, ended, idle("succeeded"),
+			`{"id":"msg_c4","type":"compaction","status":"running","reason":"manual","time":{"created":1791931541460}}`}, before, false},
 		{"left behind by a server that is gone", []string{prompt, step}, after, false},
 		{"nothing is running", []string{prompt, step}, 0, false},
 	} {

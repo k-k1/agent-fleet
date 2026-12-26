@@ -1510,6 +1510,7 @@ func (r *QueueRunner) closeIfDoneReported(ctx context.Context, v *memoMemberView
 		o.RunSession = tree[0].Name
 	}
 	o.RootTurnEndAt = memoRootTurnEnd(tree[0])
+	o.RootTurnStartAt = tree[0].LastTurnStartAt
 	if t := deliveryFirstTurn(v.live, tree[0], d.Session); t != nil && t.EndedAt != "" {
 		o.TurnOutcome, o.TurnMs, o.TurnEndedAt = t.Outcome, t.Ms, t.EndedAt
 	}
@@ -2082,6 +2083,12 @@ type memoAnswerReply struct {
 	FirstLine   *int              `json:"firstLine"`
 	HasMore     bool              `json:"hasMore"`
 	StepIndexed bool              `json:"stepIndexed"`
+	// Turn is the session's latest turn, taken after the page's transcript was read. nil from an
+	// Agent that predates it, and from /messages.
+	Turn *struct {
+		StartAt string `json:"startAt"`
+		Sending bool   `json:"sending"`
+	} `json:"turn"`
 }
 
 // collectAnswers reads the answers that are due: first those a pending message waits for, then
@@ -2688,6 +2695,9 @@ func (r *QueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d store
 			st, err := time.Parse(time.RFC3339Nano, start)
 			return err == nil && !st.Before(pin.End)
 		}
+		if later, known := memoTurnSinceClose(d, start); known {
+			return later
+		}
 		return memoTurnAfterClose(start, d.ClosedAt)
 	}
 	if row != nil && turnAfter(row.LastTurnStartAt) {
@@ -2722,9 +2732,15 @@ func (r *QueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d store
 	// person's turn that began and ended between the list and the transcript is cut by no stamp.
 	// There a session with no turn start anywhere passes, as it does at the top. A send still under
 	// way has not written its turn's start yet, so nothing is decided until it has.
+	//
+	// An Agent whose reply carries the latest turn (memoAnswerReply.Turn) answers the check with the
+	// tail itself, for every read without a pin as well: no second request can fail or fall past
+	// the window. Only the tail's counts: a turn that started after it is in no page read.
 	untimed := false
+	var turn *memoAnswerReply
 	keep := func(head, class string) {
-		if restarted || untimed {
+		carried := turn != nil && turn.Turn != nil
+		if restarted || untimed || (carried && !pinned) {
 			// A read that needs no read again is kept without this check's answer when none
 			// comes (below), so the check must not outlast the window.
 			cctx := ctx
@@ -2733,11 +2749,17 @@ func (r *QueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d store
 				cctx, cancel = context.WithDeadline(ctx, closed.Add(memoAnswerWindow-memoAnswerStoreSlack))
 				defer cancel()
 			}
-			start, sending, ok := r.askTurnStart(cctx, v.res, d.CurrentSession())
+			var start string
+			var sending, ok bool
+			if carried {
+				start, sending, ok = turn.Turn.StartAt, turn.Turn.Sending, true
+			} else {
+				start, sending, ok = r.askTurnStart(cctx, v.res, d.CurrentSession())
+			}
 			if ok && sending {
 				return
 			}
-			if ok && start == "" {
+			if ok && start == "" && (!carried || restarted) {
 				// An Agent from before /status carried the start (a rollback in between): the
 				// session list has carried it longer, so it is read again from there.
 				var listed bool
@@ -2761,7 +2783,10 @@ func (r *QueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d store
 			if !ok || (start == "" && restarted) {
 				return
 			}
-			if turnAfter(start) {
+			// The pin alone passes a turn typed just before the close's read and seen only after
+			// it. Such a turn of a kind with times is cut by its stamps instead.
+			later, _ := memoTurnSinceClose(d, start)
+			if turnAfter(start) || later {
 				head, class = "", store.AnswerUnknown
 			}
 		}
@@ -2817,7 +2842,7 @@ func (r *QueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d store
 			if restarted && !reflect.DeepEqual(end, tailEnd) {
 				return
 			}
-			tailEnd = end
+			tailEnd, turn = end, &reply
 		} else if *indexed != reply.StepIndexed {
 			if restarted {
 				return
@@ -2885,6 +2910,23 @@ func memoAnswerPin(d store.MemoDelivery) (memoafter.Pin, bool) {
 	}
 	t, err := time.Parse(time.RFC3339Nano, d.CloseTurnEndAt)
 	return memoafter.NewPin(t), err == nil
+}
+
+// memoTurnSinceClose reports whether start is another turn's than the latest one the read a clean
+// close was based on saw: both are the Agent's own stamps of the same record, so a turn that began
+// right after that read is told too, ahead of the close's own write. known is false when that read
+// saw no start, or the close was not made on it (memoAnswerPin).
+func memoTurnSinceClose(d store.MemoDelivery, start string) (later, known bool) {
+	if d.CloseStartGen == 0 || d.CloseStartGen != d.HeldGen ||
+		(d.Outcome != store.DeliveryClean && d.Outcome != store.DeliveryDeferred) {
+		return false, false
+	}
+	seen, err := time.Parse(time.RFC3339Nano, d.CloseTurnStartAt)
+	if err != nil {
+		return false, false
+	}
+	st, err := time.Parse(time.RFC3339Nano, start)
+	return err == nil && !st.Equal(seen), true
 }
 
 // memoTurnAfterClose reports whether the session's latest turn (the Agent's clock) started after
