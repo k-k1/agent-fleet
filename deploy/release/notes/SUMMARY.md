@@ -25,10 +25,12 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 - **[teams]** Approve replies to mentions once for a watch ([#6900](https://github.com/k-k1/agent-fleet/issues/6900))
 - **[teams]** Notify tenant administrators about client secret expiry ([#6966](https://github.com/k-k1/agent-fleet/issues/6966))
 - **[pull requests]** GitLab Free and draft review feedback, and fewer duplicate notifications after a force push ([#6944](https://github.com/k-k1/agent-fleet/issues/6944), [#6945](https://github.com/k-k1/agent-fleet/issues/6945))
-- **[agy]** Mark quota-refused turns as failed and explain refused sign-ins ([#5383](https://github.com/k-k1/agent-fleet/issues/5383), [#7019](https://github.com/k-k1/agent-fleet/issues/7019), [#7064](https://github.com/k-k1/agent-fleet/issues/7064))
+- **[agy]** Mark quota-refused turns as failed ([#5383](https://github.com/k-k1/agent-fleet/issues/5383))
 
 **Fixed**
 
+- **[agy]** Handle the updated Google sign-in, choose a sole plan and report rejected codes ([#7064](https://github.com/k-k1/agent-fleet/issues/7064), [#7019](https://github.com/k-k1/agent-fleet/issues/7019))
+- **[agy]** Keep the displayed account and the credentials with the current sign-in ([#7024](https://github.com/k-k1/agent-fleet/issues/7024), [#7074](https://github.com/k-k1/agent-fleet/issues/7074))
 - **[opencode]** Launch under Zen-only policy, keep running turns alive, and record subagent usage when it is complete ([#7049](https://github.com/k-k1/agent-fleet/issues/7049), [#7068](https://github.com/k-k1/agent-fleet/issues/7068), [#7100](https://github.com/k-k1/agent-fleet/issues/7100), [#6426](https://github.com/k-k1/agent-fleet/issues/6426), [#7026](https://github.com/k-k1/agent-fleet/issues/7026), [#7106](https://github.com/k-k1/agent-fleet/issues/7106))
 - **[agents]** Pi prompt and approval controls, and Copilot sign-in and model recovery guidance ([#6961](https://github.com/k-k1/agent-fleet/issues/6961), [#6963](https://github.com/k-k1/agent-fleet/issues/6963), [#6621](https://github.com/k-k1/agent-fleet/issues/6621), [#6996](https://github.com/k-k1/agent-fleet/issues/6996))
 - **[schedules]** Keep paused and edited resumes, and avoid duplicate wake-ups ([#6936](https://github.com/k-k1/agent-fleet/issues/6936), [#6993](https://github.com/k-k1/agent-fleet/issues/6993), [#7030](https://github.com/k-k1/agent-fleet/issues/7030), [#6941](https://github.com/k-k1/agent-fleet/issues/6941))
