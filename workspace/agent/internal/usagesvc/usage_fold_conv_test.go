@@ -448,9 +448,35 @@ func TestFoldDoesNotRecordAForkOfALeftConversationAgain(t *testing.T) {
 func copiedByFork(turns []transcript.Turn) []transcript.Turn {
 	out := append([]transcript.Turn{}, turns...)
 	for i := range out {
-		out[i].Copied = out[i].Role == "assistant"
+		if out[i].Role == "assistant" {
+			out[i].Copied, out[i].CostUSD = true, 0
+		}
 	}
 	return out
+}
+
+// A compaction run in a fork adds its cost to the copied answer's row: the copy is not recorded
+// again, the cost is.
+func TestFoldRecordsWhatAForkAddsToACopiedRow(t *testing.T) {
+	s, _, counted := switching(t)
+	s.convs["B"] = agents.ConversationUsage{OK: true}
+	s.switchTo("B")
+	s.convs["A"] = agents.ConversationUsage{Turns: append(append([]transcript.Turn{}, endedA...), openUser), OK: true}
+	wantCounted(t, counted(), 13)
+	tokens := func() (in int) {
+		for _, r := range usagex.ReadRows() {
+			in += r.In
+		}
+		return in
+	}
+	before := tokens()
+	compaction := transcript.Turn{Role: "assistant", CostOnly: true, CostUSD: 512, AnchorID: "msg_compact", TS: "2026-10-04T00:00:39Z"}
+	s.convs["fork"] = agents.ConversationUsage{Turns: append(copiedByFork(endedA), compaction, openUser), OK: true}
+	s.switchTo("fork")
+	wantCounted(t, counted(), 525)
+	if got := tokens(); got != before {
+		t.Errorf("copied tokens recorded again: %d, want %d", got, before)
+	}
 }
 
 // A call of its own is not a copy, whatever it has in common with a recorded one.
@@ -468,6 +494,56 @@ func TestFoldRecordsAnIndependentCallThatMatchesALeftRow(t *testing.T) {
 	}
 	if got := len(usagex.ReadRows()); got != rows+1 {
 		t.Errorf("B's own call: %d rows appended, want 1", got-rows)
+	}
+}
+
+// The bound of a takeover is remembered with the registration: what the other session adds before
+// the save recovers stays its own.
+func TestFoldKeepsTheTakeoverBoundOfAnUnsavedRegistration(t *testing.T) {
+	for name, more := range map[string]bool{"seen at registration": false, "seen by a later unsaved pass": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			UseTempUsageDir(t)
+			m := openMeta("octaken")
+			s := &switchingOpencode{Agent: agentreg.Of(session.KindOpencode), reads: map[string]int{},
+				convs: map[string]agents.ConversationUsage{"A": {Turns: heldA, Live: true, OK: true}}}
+			s.switchTo("A")
+			t.Cleanup(agentreg.SwapForTest(session.KindOpencode, s))
+			blocker := usageStatePath() + ".tmp"
+			if err := os.MkdirAll(blocker, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			fail := func() {
+				t.Helper()
+				if _, err := commitSessionUsageFold(m, false); err == nil {
+					t.Fatal("the failed save was not reported")
+				}
+			}
+			fail()
+			seen, want := endedA, 125.0
+			if more {
+				// A further call of this slot's, seen while the state still cannot be written.
+				s.convs["A"] = agents.ConversationUsage{Turns: append(append([]transcript.Turn{}, heldA...),
+					openCall("msg_d", 256, false, 12), openUser), Live: true, OK: true}
+				fail()
+				seen = append(append([]transcript.Turn{}, endedA...), openUser, openCall("msg_d", 256, false, 12))
+				want = 381
+			}
+			s.convs["B"] = agents.ConversationUsage{Turns: longB, OK: true}
+			s.switchTo("B")
+			session.WriteMeta(openMeta("ocother-slot"))
+			t.Cleanup(func() { session.RemoveMeta("ocother-slot") })
+			s.other = "A"
+			s.convs["A"] = agents.ConversationUsage{Turns: append(append([]transcript.Turn{}, seen...),
+				openUser, openCall("msg_y", 128, false, 30), openUser), OK: true}
+			if err := os.Remove(blocker); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := commitSessionUsageFold(m, false); err != nil {
+				t.Fatal(err)
+			}
+			wantCounted(t, countedCost(), want)
+		})
 	}
 }
 

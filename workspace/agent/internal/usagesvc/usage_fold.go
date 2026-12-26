@@ -1122,7 +1122,7 @@ func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Tu
 	for _, r := range fresh {
 		recs := usageRecordsOf(m, r)
 		if conv == "" && r.copied && !r.original {
-			recs = slices.DeleteFunc(recs, func(rec usagex.Record) bool { return slices.Contains(mark.Keyed, usageRowSig(rec)) })
+			recs = dropRecordedCopies(recs, mark.Keyed)
 		}
 		if conv != "" && !r.Orphan {
 			for k := range recs {

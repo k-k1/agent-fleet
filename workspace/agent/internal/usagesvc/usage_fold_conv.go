@@ -105,6 +105,11 @@ func foldSessionReading(m session.Meta, st *usageFoldState, turns []transcript.T
 			changed = c.see(turns) || changed
 		}
 		st.Sessions[m.Name].Convs[current] = c
+		// The takeover bound is part of what must survive a failed save.
+		if r, ok := usageRegistered[usageRegisteredKey(m)+current]; ok {
+			r.Seen = c.Seen
+			usageRegistered[usageRegisteredKey(m)+current] = r
+		}
 		var ch bool
 		if n, ch, err = foldConvMark(m, st, current, turns, includeTrailing, true); err != nil {
 			return n, changed || ch, err
@@ -274,6 +279,23 @@ func foldConvMark(m session.Meta, st *usageFoldState, id string, turns []transcr
 	c.Pending = nil
 	convs[id] = c
 	return n, true, nil
+}
+
+// dropRecordedCopies removes from a row of copied calls what keyed says was recorded already. A
+// copy carries no cost (the reading zeroes it), so a cost on such a row is what this conversation
+// added to it, a compaction for one: that stays, without the tokens.
+func dropRecordedCopies(recs []usagex.Record, keyed []string) []usagex.Record {
+	out := recs[:0]
+	for _, r := range recs {
+		if slices.Contains(keyed, usageRowSig(r)) {
+			if r.CostUSD == 0 {
+				continue
+			}
+			r.In, r.Out, r.CacheRead, r.CacheCreate, r.Spend, r.Ctx = 0, 0, 0, 0, 0, 0
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // usageConvKeyPrefix starts the ledger key of every row of conversation id recorded once left.
