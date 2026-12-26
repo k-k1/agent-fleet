@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -335,7 +336,7 @@ func TestWorkspaceIdleStopClaimRejectsLaterActivity(t *testing.T) {
 		t.Fatalf("claim=%v err=%v", claimed, err)
 	}
 	managerA := &manager{store: st, conns: newConnRegistry()}
-	if err := managerA.touchWorkspace(ctx, ws.ID); !errors.Is(err, errWorkspaceStopping) {
+	if err := managerA.touchWorkspace(ctx, ws.ID); !errors.Is(err, agentsession.ErrWorkspaceStopping) {
 		t.Fatalf("activity after stop claim error=%v, want workspace stopping", err)
 	}
 	if err := st.ReleaseWorkspaceIdleStop(ctx, ws.ID, lease.token); err != nil {

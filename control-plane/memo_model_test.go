@@ -396,9 +396,9 @@ func TestMemoModelAnswerCutOffIsSilent(t *testing.T) {
 			_, _ = w.Write([]byte(refusal))
 			switch mode.Load() {
 			case "under the limit":
-				_, _ = w.Write(bytes.Repeat([]byte(" "), agentTextMax-len(refusal)-1))
+				_, _ = w.Write(bytes.Repeat([]byte(" "), memoTestTextMax-len(refusal)-1))
 			case "over the limit": // what is read of it parses, the whole does not
-				_, _ = w.Write(append(bytes.Repeat([]byte(" "), agentTextMax-len(refusal)), 'x'))
+				_, _ = w.Write(append(bytes.Repeat([]byte(" "), memoTestTextMax-len(refusal)), 'x'))
 			}
 			if mode.Load() == "hangs" {
 				w.(http.Flusher).Flush()

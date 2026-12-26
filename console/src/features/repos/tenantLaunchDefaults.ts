@@ -77,7 +77,7 @@ export function tenantBudget(st: MemberUIState, _kind: string, s: Settings): str
 }
 
 export const MAX_OWN_BUDGET = 10000;
-// Same pattern as launchModelRe in control-plane/tenant_member_defaults.go. Spaces and
+// Same pattern as LaunchModelRe in control-plane/internal/agentkinds/launch.go. Spaces and
 // parentheses are for agy's older CLI, whose id is its display name ("Gemini 3.5 Flash (Medium)").
 const MODEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._:/@#[\]() -]{0,98}[A-Za-z0-9._:/@#[\]()-])?$/;
 

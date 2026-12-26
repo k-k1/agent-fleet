@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/cronspec"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -46,7 +48,7 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 		return "", "", fmt.Errorf("list sessions: %w", err)
 	}
 	pinned := sch.ReuseTarget != ""
-	loc := scheduleLocation(sch.TZ)
+	loc := cronspec.Location(sch.TZ)
 
 	// Effective current session name: the adopted reuse_session if we have one, else the
 	// operator-named pinned target on its first fire.
@@ -557,14 +559,14 @@ func reuseSendBody(sch store.Schedule, slot time.Time) []byte {
 // buildReuseCreateBody marshals the create_session body for a reuse session — the same
 // fields as a new-mode fire plus a title so the created session is recognizable.
 func buildReuseCreateBody(sch store.Schedule, slot time.Time, title string) []byte {
-	kind := scheduleInjectKind(sch.AgentKind)
+	kind := agentkinds.InjectKind(sch.AgentKind)
 	body := map[string]any{
 		"dir":             sch.Repo,
 		"title":           title,
 		"kind":            kind,
 		"model":           sch.Model,
 		"initial_prompt":  schedulePrompt(sch, slot),
-		"driver":          injectDriver(kind),
+		"driver":          agentkinds.InjectDriver(kind),
 		"report_to":       scheduleReportToFor(sch),
 		"idempotency_key": scheduleIdempotencyKey(sch.ID, slot),
 		"source":          scheduleSource(sch), // mirror badge: scheduled vs manual fire

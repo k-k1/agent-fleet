@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -567,7 +568,7 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 		if a.keys[key] == "" {
 			a.keys[key] = "reserved"
 		}
-		w.Header().Set(createKeyHeader, key)
+		w.Header().Set(agentsession.CreateKeyHeader, key)
 		_, _ = io.WriteString(w, `{"status":"reserved"}`)
 	case r.Method == "POST" && strings.HasPrefix(path, "/sessions-idempotency/") && strings.HasSuffix(path, "/abandon"):
 		key := strings.TrimSuffix(strings.TrimPrefix(path, "/sessions-idempotency/"), "/abandon")
@@ -576,7 +577,7 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// session_handlers.go writeCreateState, after createLedger.abandon.
-		w.Header().Set(createKeyHeader, key)
+		w.Header().Set(agentsession.CreateKeyHeader, key)
 		switch a.keys[key] {
 		case "reserved", "abandoned":
 			a.keys[key] = "abandoned"
@@ -633,8 +634,8 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if sp, _ := body["space"].(map[string]any); a.spaces && sp["folder"] == "gone" {
 			a.keys[key] = "refused"
-			w.Header().Set(createKeyHeader, key)
-			w.Header().Set(createOutcomeHeader, "refused")
+			w.Header().Set(agentsession.CreateKeyHeader, key)
+			w.Header().Set(agentsession.CreateOutcomeHeader, "refused")
 			agentErr(w, http.StatusNotFound, "space_not_found")
 			return
 		}
@@ -655,14 +656,14 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 			if a.createMode == "refuse" {
 				a.keys[key] = "refused"
 			}
-			w.Header().Set(createKeyHeader, key)
-			w.Header().Set(createOutcomeHeader, "refused")
+			w.Header().Set(agentsession.CreateKeyHeader, key)
+			w.Header().Set(agentsession.CreateOutcomeHeader, "refused")
 			agentErr(w, http.StatusServiceUnavailable, "memory_pressure")
 			return
 		}
 		if a.keys[key] == "done" {
-			w.Header().Set(createKeyHeader, key)
-			w.Header().Set(createOutcomeHeader, "created")
+			w.Header().Set(agentsession.CreateKeyHeader, key)
+			w.Header().Set(agentsession.CreateOutcomeHeader, "created")
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, a.bodies[key])
 			return
@@ -686,8 +687,8 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, `{"error":"upstream timed out"}`)
 			return
 		}
-		w.Header().Set(createKeyHeader, key)
-		w.Header().Set(createOutcomeHeader, "created")
+		w.Header().Set(agentsession.CreateKeyHeader, key)
+		w.Header().Set(agentsession.CreateOutcomeHeader, "created")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, a.bodies[key])
 	case r.Method == "GET" && strings.HasPrefix(path, "/sessions/") && strings.HasSuffix(path, "/status"):
@@ -740,8 +741,8 @@ func (a *fakeQueueAgent) refuseCreate(w http.ResponseWriter, key string, body ma
 		_ = c.Close()
 		return
 	}
-	w.Header().Set(createKeyHeader, key)
-	w.Header().Set(createOutcomeHeader, "refused")
+	w.Header().Set(agentsession.CreateKeyHeader, key)
+	w.Header().Set(agentsession.CreateOutcomeHeader, "refused")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
@@ -1494,18 +1495,18 @@ func TestMemoDeliveryReconcileSendingOnEachAbandonAnswer(t *testing.T) {
 		{name: "200 done", mode: "lost", want: store.DeliveryOpen, msg: store.MemoStateDelivered},
 		{name: "202 in flight", mode: "crash", want: store.DeliverySending, msg: store.MemoStateClaimed,
 			override: func(w http.ResponseWriter, key string) {
-				w.Header().Set(createKeyHeader, key)
+				w.Header().Set(agentsession.CreateKeyHeader, key)
 				w.WriteHeader(http.StatusAccepted)
 			}},
 		{name: "404 not created", mode: "crash", want: store.DeliveryClosed, outcome: store.DeliveryNotSent, msg: store.MemoStatePending},
 		{name: "503 session found", mode: "lost", want: store.DeliveryOpen, msg: store.MemoStateDelivered,
 			override: func(w http.ResponseWriter, key string) {
-				w.Header().Set(createKeyHeader, key)
+				w.Header().Set(agentsession.CreateKeyHeader, key)
 				agentErr(w, http.StatusServiceUnavailable, "create_outcome_unknown")
 			}},
 		{name: "503 no session", mode: "crash", want: store.DeliveryClosed, outcome: store.DeliveryUnknown, msg: store.MemoStateUnconfirmed,
 			override: func(w http.ResponseWriter, key string) {
-				w.Header().Set(createKeyHeader, key)
+				w.Header().Set(agentsession.CreateKeyHeader, key)
 				agentErr(w, http.StatusServiceUnavailable, "create_outcome_unknown")
 			}},
 		{name: "a proxy's 503 without the key", mode: "crash", want: store.DeliverySending, msg: store.MemoStateClaimed,
@@ -1537,7 +1538,7 @@ func TestMemoDeliveryReconcileSendingOnEachAbandonAnswer(t *testing.T) {
 					if aerr != nil {
 						t.Fatal(aerr.message)
 					}
-					if err := reserveDeliveryCreate(context.Background(), res, d.ID); err != nil {
+					if err := reserveDeliveryCreate(context.Background(), e.cp, res, d.ID); err != nil {
 						t.Fatal(err)
 					}
 					if won, err := memoDeliveryMove(context.Background(), e.st, d, store.DeliveryClaimed, store.DeliverySending, "", "", nil); !won || err != nil {
@@ -1997,7 +1998,7 @@ func TestMemoDeliveryRefusalWithoutHeadersSettlesAtOnce(t *testing.T) {
 		// create is in flight, and the slot is kept.
 		agent.createMode = "proxy"
 		agent.abandonOverride = func(w http.ResponseWriter, key string) {
-			w.Header().Set(createKeyHeader, key)
+			w.Header().Set(agentsession.CreateKeyHeader, key)
 			w.WriteHeader(http.StatusAccepted)
 		}
 		d = e.fired(q)

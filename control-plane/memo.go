@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memomodel"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
@@ -902,7 +903,7 @@ func (a memoAPI) flushVia(w http.ResponseWriter, r *http.Request, res *memoWorks
 			return
 		}
 	}
-	out, aerr := memoFlushFor(r.Context(), a.store, res.RT, res.MV.MembershipID, in.SessionName, in.IDs, in.Text, keep, via)
+	out, aerr := memoFlushFor(r.Context(), a.cp, a.store, res.RT, res.MV.MembershipID, in.SessionName, in.IDs, in.Text, keep, via)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -1185,7 +1186,7 @@ func (a memoAPI) deleteCategory(via memoVia) func(http.ResponseWriter, *http.Req
 // keep sends the same text but settles without stamping: the rows stay unsent (a queue message
 // stays waiting), keep their place and are not swept. The reservation still guards the rows
 // while the send is in flight, so a concurrent flush of them is refused as usual.
-func memoFlushFor(ctx context.Context, st store.MemoStore, rt runtime.Runtime, membershipID, sessionName string, ids []string, textOverride string, keep bool, via memoVia) (map[string]any, *apiError) {
+func memoFlushFor(ctx context.Context, cp memoCP, st store.MemoStore, rt runtime.Runtime, membershipID, sessionName string, ids []string, textOverride string, keep bool, via memoVia) (map[string]any, *apiError) {
 	sessionName = strings.TrimSpace(sessionName)
 	if sessionName == "" {
 		return nil, &apiError{http.StatusBadRequest, "bad_session", "sessionName is required"}
@@ -1280,7 +1281,7 @@ func memoFlushFor(ctx context.Context, st store.MemoStore, rt runtime.Runtime, m
 	if o := memos[0]; o.OriginItemID != "" {
 		message = memoOriginLine(o) + "\n\n" + message
 	}
-	sendErr := sendMemoPrompt(ctx, rt, sessionName, message)
+	sendErr := sendMemoPrompt(ctx, cp, rt, sessionName, message)
 	sentAt := store.NowTS()
 	if err := memoSettleSend(context.WithoutCancel(ctx), st, membershipID, token, memos, sendErr, sentAt, keep); err != nil {
 		// The outcome is known but not recorded. The rows keep the reservation until
@@ -1371,10 +1372,10 @@ func memoSettleSend(ctx context.Context, st store.MemoStore, membershipID, token
 // the Control Plane during a rollout, hence the narrow fallback when /turn itself is
 // absent (a plain 404/405 rather than a structured Agent error). Neither an older
 // /turn that ignored the flag nor legacy /input can confirm submission.
-func sendMemoPrompt(ctx context.Context, rt runtime.Runtime, sessionName, prompt string) *apiError {
+func sendMemoPrompt(ctx context.Context, cp memoCP, rt runtime.Runtime, sessionName, prompt string) *apiError {
 	path := "/sessions/" + url.PathEscape(sessionName)
 	payload, _ := json.Marshal(map[string]any{"op": "start", "prompt": prompt, "confirm_submit": true})
-	body, err := agentText(ctx, rt, http.MethodPost, path+"/turn", payload)
+	body, _, err := cp.AgentText(ctx, rt, http.MethodPost, path+"/turn", payload)
 	switch {
 	case err == nil:
 		var ack struct {
@@ -1389,7 +1390,7 @@ func sendMemoPrompt(ctx context.Context, rt runtime.Runtime, sessionName, prompt
 		return memoAgentError(err)
 	default:
 		legacy, _ := json.Marshal(map[string]string{"prompt": prompt})
-		if _, err := agentText(ctx, rt, http.MethodPost, path+"/input", legacy); err != nil {
+		if _, _, err := cp.AgentText(ctx, rt, http.MethodPost, path+"/input", legacy); err != nil {
 			return memoAgentError(err)
 		}
 	}
@@ -1399,8 +1400,8 @@ func sendMemoPrompt(ctx context.Context, rt runtime.Runtime, sessionName, prompt
 // agentEndpointMissing distinguishes an old Agent with no /turn route from a real
 // structured 404/405 (for example, an unknown session), which must reach the user.
 func agentEndpointMissing(err error) bool {
-	var he *agentHTTPError
-	if !errors.As(err, &he) || (he.status != http.StatusNotFound && he.status != http.StatusMethodNotAllowed) {
+	var he *agentsession.HTTPError
+	if !errors.As(err, &he) || (he.Status != http.StatusNotFound && he.Status != http.StatusMethodNotAllowed) {
 		return false
 	}
 	var envelope struct {
@@ -1408,14 +1409,14 @@ func agentEndpointMissing(err error) bool {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
-	return json.Unmarshal([]byte(he.body), &envelope) != nil || envelope.Error.Code == ""
+	return json.Unmarshal([]byte(he.Body), &envelope) != nil || envelope.Error.Code == ""
 }
 
 // memoAgentError preserves the Agent's stable error code so the Console can show
 // its localized message (question_pending, not_running, runtime_failed, ...).
 // Transport and non-JSON failures retain the memo-specific gateway fallback.
 func memoAgentError(err error) *apiError {
-	var he *agentHTTPError
+	var he *agentsession.HTTPError
 	if errors.As(err, &he) {
 		var envelope struct {
 			Error struct {
@@ -1423,8 +1424,8 @@ func memoAgentError(err error) *apiError {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if json.Unmarshal([]byte(he.body), &envelope) == nil && envelope.Error.Code != "" {
-			return &apiError{he.status, envelope.Error.Code, envelope.Error.Message}
+		if json.Unmarshal([]byte(he.Body), &envelope) == nil && envelope.Error.Code != "" {
+			return &apiError{he.Status, envelope.Error.Code, envelope.Error.Message}
 		}
 	}
 	return &apiError{http.StatusBadGateway, "flush_failed", err.Error()}

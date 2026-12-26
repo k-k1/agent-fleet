@@ -25,23 +25,21 @@ import (
 // Endpoint()) uses http.DefaultClient. Outbound calls from such a file (an IdP,
 // bitbucket.org) must carry their own client instead (bbHTTPClient / oidcHTTPClient).
 func TestAgentCallsUseTheSharedClient(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
 	checked := 0
-	for _, e := range entries {
-		name := e.Name()
+	err := filepath.WalkDir(".", func(name string, e os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
+			return nil
 		}
 		src, err := os.ReadFile(filepath.Clean(name))
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		body := string(src)
 		if !strings.Contains(body, "Endpoint()") {
-			continue
+			return nil
 		}
 		checked++
 		for i, line := range strings.Split(body, "\n") {
@@ -51,12 +49,17 @@ func TestAgentCallsUseTheSharedClient(t *testing.T) {
 			}
 			if strings.Contains(code, "http.DefaultClient") {
 				t.Errorf("%s:%d: http.DefaultClient is used on a CP->Agent path. "+
-					"Use agentHTTPClient (or agentLongCallClient for long calls) - "+
+					"Use agentHTTPClient (or agentLongCallClient for long calls), in a package under "+
+					"internal/ through its CP interface - "+
 					"the fallback to Cloud Map lives on the Transport, so with a plain client "+
 					"any workspace created after the CP started becomes no such host.\n\t%s",
 					name, i+1, strings.TrimSpace(line))
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if checked == 0 {
 		t.Fatal("no file references Endpoint() - the check is measuring nothing")

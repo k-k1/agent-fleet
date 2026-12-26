@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -591,7 +592,7 @@ func (f *handoffLife) recipientWorkspace() *recipientCreate {
 	rc := &recipientCreate{}
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reserve") {
-			w.Header().Set(createKeyHeader, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/sessions-idempotency/"), "/reserve"))
+			w.Header().Set(agentsession.CreateKeyHeader, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/sessions-idempotency/"), "/reserve"))
 			return
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/sessions" {
@@ -601,8 +602,8 @@ func (f *handoffLife) recipientWorkspace() *recipientCreate {
 			rc.bodies = append(rc.bodies, b)
 			f.mu.Unlock()
 			if key, _ := b["idempotency_key"].(string); key != "" {
-				w.Header().Set(createKeyHeader, key)
-				w.Header().Set(createOutcomeHeader, "created")
+				w.Header().Set(agentsession.CreateKeyHeader, key)
+				w.Header().Set(agentsession.CreateOutcomeHeader, "created")
 			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "taken-over"})

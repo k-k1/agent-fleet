@@ -148,7 +148,7 @@ func TestSendMemoPromptUsesSemanticTurn(t *testing.T) {
 	defer closeSrv()
 
 	rt := stubRuntime{endpoint: srvURL, token: "tok"}
-	if aerr := sendMemoPrompt(context.Background(), rt, "codex_one", prompt); aerr != nil {
+	if aerr := sendMemoPrompt(context.Background(), &fakeMemoCP{}, rt, "codex_one", prompt); aerr != nil {
 		t.Fatalf("sendMemoPrompt: %v", aerr)
 	}
 }
@@ -175,7 +175,7 @@ func TestSendMemoPromptFallsBackForOldAgent(t *testing.T) {
 	}))
 	defer closeSrv()
 
-	if aerr := sendMemoPrompt(context.Background(), stubRuntime{endpoint: srvURL}, "s1", "memo"); !memoSendUnknown(aerr) || aerr.code != "delivery_unconfirmed" {
+	if aerr := sendMemoPrompt(context.Background(), &fakeMemoCP{}, stubRuntime{endpoint: srvURL}, "s1", "memo"); !memoSendUnknown(aerr) || aerr.code != "delivery_unconfirmed" {
 		t.Fatalf("legacy success without confirmation: %#v", aerr)
 	}
 	if got := strings.Join(paths, ","); got != "/sessions/s1/turn,/sessions/s1/input" {
@@ -208,7 +208,7 @@ func TestSendMemoPromptDoesNotRetryUnconfirmedTurn(t *testing.T) {
 				_, _ = w.Write([]byte(reply))
 			}))
 			defer closeSrv()
-			aerr := sendMemoPrompt(context.Background(), stubRuntime{endpoint: srvURL}, "s1", "memo")
+			aerr := sendMemoPrompt(context.Background(), &fakeMemoCP{}, stubRuntime{endpoint: srvURL}, "s1", "memo")
 			if !memoSendUnknown(aerr) || calls != 1 {
 				t.Fatalf("outcome = %#v, requests = %d, want unknown after one attempt", aerr, calls)
 			}
@@ -226,7 +226,7 @@ func TestSendMemoPromptPreservesStructuredAgentError(t *testing.T) {
 	}))
 	defer closeSrv()
 
-	aerr := sendMemoPrompt(context.Background(), stubRuntime{endpoint: srvURL}, "s1", "memo")
+	aerr := sendMemoPrompt(context.Background(), &fakeMemoCP{}, stubRuntime{endpoint: srvURL}, "s1", "memo")
 	if aerr == nil || aerr.status != http.StatusConflict || aerr.code != "question_pending" {
 		t.Fatalf("error = %#v", aerr)
 	}

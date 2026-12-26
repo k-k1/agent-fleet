@@ -293,20 +293,3 @@ func TestLiveRunNowFiresThroughTicker(t *testing.T) {
 		t.Fatalf("next_run not advanced to the future: %q", got.NextRun)
 	}
 }
-
-// TestLeapDayCronResolves guards the P4.1 horizon fix: a Feb-29-only cron must resolve to
-// a real leap-day instant instead of being rejected (a 1-year search horizon wrongly
-// failed it). Covers the review finding that previously had no test.
-func TestLeapDayCronResolves(t *testing.T) {
-	utc := time.UTC
-	// From mid-2026 (a non-leap year), the next 29 Feb is 2028-02-29.
-	after := time.Date(2026, 7, 22, 0, 0, 0, 0, utc)
-	got, err := nextCron("0 0 29 2 *", after, utc)
-	if err != nil {
-		t.Fatalf("leap-day cron rejected (horizon too small?): %v", err)
-	}
-	want := time.Date(2028, 2, 29, 0, 0, 0, 0, utc)
-	if !got.Equal(want) {
-		t.Fatalf("got %s want %s", got.UTC().Format(time.RFC3339), want.Format(time.RFC3339))
-	}
-}

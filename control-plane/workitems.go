@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
@@ -40,11 +41,6 @@ const (
 	// workItemsFetchTimeout bounds one Agent round trip (which fans out to the provider).
 	workItemsFetchTimeout = 30 * time.Second
 )
-
-// workItemProviders is the set a saved query may name. The Agent holds the adapters
-// (workspace/agent/internal/workitems); this is only the gate that stops a query being stored
-// which nothing could ever resolve.
-var workItemProviders = map[string]bool{"github": true, "jira": true, "bitbucket": true, "gitlab": true, "gitea": true}
 
 // workItemFetchInFlight guards against stacking refreshes: every open tab's SSE tick
 // asks whether a refresh is due, and without this each of them would spawn one.
@@ -1029,7 +1025,7 @@ func validateWorkItemQuery(mv store.MembershipView, in workItemQueryDTO) (store.
 	if q.Provider == "" {
 		q.Provider = "github"
 	}
-	if !workItemProviders[q.Provider] {
+	if !memoref.Providers[q.Provider] {
 		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_provider", "provider must be github, jira, bitbucket, gitlab or gitea"}
 	}
 	if q.Query == "" {

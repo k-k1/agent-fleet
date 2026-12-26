@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -872,9 +873,9 @@ func reserveHandoffCreate(ctx context.Context, res *resolved, take handoffTakeRe
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	switch {
-	case resp.StatusCode == http.StatusOK && resp.Header.Get(createKeyHeader) == key:
+	case resp.StatusCode == http.StatusOK && resp.Header.Get(agentsession.CreateKeyHeader) == key:
 		return nil
-	case resp.StatusCode == http.StatusNotFound && resp.Header.Get(createKeyHeader) == "":
+	case resp.StatusCode == http.StatusNotFound && resp.Header.Get(agentsession.CreateKeyHeader) == "":
 		return nil
 	default:
 		return failed
@@ -903,7 +904,7 @@ func confirmHandoffTake(ctx context.Context, st store.Store, mv store.Membership
 // settleHandoffCreate settles a confirmed take from the Agent's answer to its create, so the
 // offer no longer depends on the Console hearing that answer (issue #2040). Only the Agent's
 // own word moves it, and that word is the answer's create headers naming this take's key
-// (createKeyHeader / createOutcomeHeader, which a proxy in between does not write):
+// (agentsession.CreateKeyHeader / agentsession.CreateOutcomeHeader, which a proxy in between does not write):
 //   - created with a session name: the offer is accepted with that session;
 //   - refused: no session came of it, nor ever will under this key (the Agent keeps a durable
 //     key refused for good, and only the create that owns the key reports an outcome), so the
@@ -920,8 +921,8 @@ func settleHandoffCreate(ctx context.Context, mgr *manager, res *resolved, take 
 	ctx = context.WithoutCancel(ctx)
 	key := handoffCreateKey(take.OfferID, take.Token)
 	outcome := ""
-	if h.Get(createKeyHeader) == key {
-		outcome = h.Get(createOutcomeHeader)
+	if h.Get(agentsession.CreateKeyHeader) == key {
+		outcome = h.Get(agentsession.CreateOutcomeHeader)
 	}
 	switch {
 	case outcome == "created" && status >= 200 && status < 300:
@@ -947,14 +948,6 @@ func settleHandoffCreate(ctx context.Context, mgr *manager, res *resolved, take 
 		log.Printf("handoff: offer %s left taken after create status %d (outcome %q)", take.OfferID, status, outcome)
 	}
 }
-
-// createKeyHeader and createOutcomeHeader are the Agent's create headers
-// (workspace/agent sessionx createOutcomeWriter): the key the answer is about, and created or
-// refused.
-const (
-	createKeyHeader     = "X-AF-Create-Key"
-	createOutcomeHeader = "X-AF-Create-Outcome"
-)
 
 // acceptTake settles a take as accepted by the session it created and records the decision.
 // accepted=false means the offer is no longer held by this take.
@@ -1050,7 +1043,7 @@ func (a sessionHandoffAPI) writeTaken(w http.ResponseWriter, ident store.Identit
 //   - anything else (the Agent is unreachable, has no record of the key — it was never
 //     reserved there, as with an Agent from before reserveHandoffCreate — its record is
 //     unreadable, or it is too old to abandon; every answer must name the key in
-//     createKeyHeader):
+//     agentsession.CreateKeyHeader):
 //     handoff_launch_unknown, and the take stays.
 //
 // The Agent is asked only on the recipient's own press, in their own workspace (ADR 0057
@@ -1112,7 +1105,7 @@ func (a sessionHandoffAPI) reconcileTake(w http.ResponseWriter, r *http.Request,
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.Header.Get(createKeyHeader) != key {
+	if resp.Header.Get(agentsession.CreateKeyHeader) != key {
 		// Not the Agent's answer about this key (an Agent from before abandon, or something
 		// in between): it proves nothing either way.
 		unknown()
@@ -1145,7 +1138,7 @@ func (a sessionHandoffAPI) reconcileTake(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusOK, map[string]any{"status": "accepted", "sessionName": s.Name})
 	case resp.StatusCode == http.StatusAccepted:
 		writeHandoffErr(w, http.StatusConflict, "handoff_being_taken", "the recipient is starting a session from this handoff", offerStatusDetail("pending"))
-	case resp.StatusCode == http.StatusNotFound && agentErrCode(b) == "not_created":
+	case resp.StatusCode == http.StatusNotFound && agentsession.ErrCode(b) == "not_created":
 		// The Agent recorded the key as abandoned: the confirmed create never ran and never
 		// will (a late one is refused), so the take can go.
 		if _, err := a.mgr.store.ReleaseSessionHandoffOffer(ctx, o.ID, mv.MembershipID, token); err != nil {
@@ -1156,17 +1149,6 @@ func (a sessionHandoffAPI) reconcileTake(w http.ResponseWriter, r *http.Request,
 	default:
 		unknown()
 	}
-}
-
-// agentErrCode is the error code of an Agent's JSON error answer, "" for anything else.
-func agentErrCode(body []byte) string {
-	var e struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(body, &e)
-	return e.Error.Code
 }
 
 // retake takes the offer under a new token after reconcileTake gave a stale take back.

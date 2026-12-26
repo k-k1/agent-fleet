@@ -18,7 +18,7 @@ func TestInMemAgentCancelledBeforeSendRunsNoHandler(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url+"/sessions", nil)
-	if _, err := agentHTTPClient.Do(req); err == nil {
+	if _, err := memoTestClient.Do(req); err == nil {
 		t.Fatal("a request with a cancelled context was answered")
 	}
 	closeAgent() // waits for any handler the call started
@@ -40,7 +40,7 @@ func TestInMemAgentCancelDuringTheCallIsAnError(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url+"/sessions", nil)
-		resp, err := agentHTTPClient.Do(req)
+		resp, err := memoTestClient.Do(req)
 		if err == nil {
 			resp.Body.Close()
 			t.Fatalf("a call that got no answer returned %d", resp.StatusCode)
@@ -84,7 +84,7 @@ func TestInMemAgentCloseDrainsAndRefuses(t *testing.T) {
 		firstErr := make(chan error, 1)
 		go func() {
 			req, _ := http.NewRequest(http.MethodGet, url+"/sessions", nil)
-			resp, err := agentHTTPClient.Do(req)
+			resp, err := memoTestClient.Do(req)
 			if err == nil {
 				resp.Body.Close()
 			}
@@ -100,7 +100,7 @@ func TestInMemAgentCloseDrainsAndRefuses(t *testing.T) {
 		default:
 		}
 		req, _ := http.NewRequest(http.MethodGet, url+"/sessions", nil)
-		if resp, err := agentHTTPClient.Do(req); err == nil {
+		if resp, err := memoTestClient.Do(req); err == nil {
 			resp.Body.Close()
 			t.Error("a call arriving during close was served")
 		}
@@ -117,7 +117,7 @@ func TestInMemAgentClosedRefusesCalls(t *testing.T) {
 	url, closeAgent := registerInMemAgent(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	closeAgent()
 	req, _ := http.NewRequest(http.MethodGet, url+"/sessions", nil)
-	if _, err := agentHTTPClient.Do(req); err == nil {
+	if _, err := memoTestClient.Do(req); err == nil {
 		t.Fatal("a closed Agent answered")
 	}
 }

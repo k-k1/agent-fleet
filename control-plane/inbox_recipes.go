@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -37,10 +38,7 @@ const (
 // the Console. A repository elsewhere has no canonical identity here and is refused.
 var inboxRepoHosts = map[string]bool{"github.com": true, "bitbucket.org": true}
 
-var (
-	inboxRepoSegment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
-	inboxRecipeToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$`)
-)
+var inboxRepoSegment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 
 // canonicalRepoIdentity turns what a sender typed into "host/owner/repo", or reports false.
 // It accepts the identity itself, an https URL and the two ssh forms, and keeps nothing of a
@@ -114,8 +112,6 @@ type inboxAttachmentIn struct {
 	Share       *inboxShareConfirm `json:"share"`
 }
 
-func validRecipeToken(s string) bool { return s == "" || inboxRecipeToken.MatchString(s) }
-
 // prepareAttachments validates a send's attachments into what the store creates with the
 // item. ids are the recipients' membership ids, keys their user keys, in the same order.
 func (a inboxAPI) prepareAttachments(r *http.Request, mv store.MembershipView, ids, keys []string, in []inboxAttachmentIn) (store.InboxSendExtras, *apiError) {
@@ -136,7 +132,7 @@ func (a inboxAPI) prepareAttachments(r *http.Request, mv store.MembershipView, i
 			if rc.Prompt == "" || len(rc.Prompt) > inboxRecipePromptMax {
 				return out, &apiError{http.StatusBadRequest, errCodeInboxAttachmentInvalid, "a recipe needs a prompt of at most 16 KiB"}
 			}
-			if !validRecipeToken(rc.Kind) || !validRecipeToken(rc.Model) || !validRecipeToken(rc.Effort) {
+			if !agentkinds.ValidLaunchToken(rc.Kind) || !agentkinds.ValidLaunchToken(rc.Model) || !agentkinds.ValidLaunchToken(rc.Effort) {
 				return out, &apiError{http.StatusBadRequest, errCodeInboxAttachmentInvalid, "the suggested kind, model or effort is not valid"}
 			}
 			repo, ok := canonicalRepoIdentity(rc.Repo)

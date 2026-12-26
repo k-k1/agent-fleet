@@ -560,7 +560,7 @@ and each declares its process model in `Capabilities.ProcessModel`
   (`console/src/agents/registry.ts`) as managed. The in-container MCP `create_session`
   sends `managed` for codex, opencode, copilot, cursor and kiro (`create_session` in `mcp_fleet_spawn.go`), and
   so do the CP's own callers: its MCP `create_session` (`control-plane/internal/mcpsrv/mcp.go`)
-  and the scheduler's `injectDriver` (`control-plane/scheduler_wake.go`). A bare
+  and the scheduler's `agentkinds.InjectDriver` (`control-plane/internal/agentkinds/launch.go`). A bare
   `POST /sessions` with no driver gets `tui`.
 - A new kind with both drivers must be added to all four callers.
 

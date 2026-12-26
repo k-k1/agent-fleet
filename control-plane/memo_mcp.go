@@ -51,7 +51,7 @@ func memoRefFromMCP(r *mcpsrv.MemoRef) *memoRefWire {
 }
 
 func (f memoMCPFace) MemoFlush(ctx context.Context, rt runtime.Runtime, membershipID, sessionName string, ids []string) (map[string]any, error) {
-	out, aerr := memoFlushFor(ctx, f.cp.Store(), rt, membershipID, sessionName, ids, "", false, memoVia{face: memoFaceMCP})
+	out, aerr := memoFlushFor(ctx, f.cp, f.cp.Store(), rt, membershipID, sessionName, ids, "", false, memoVia{face: memoFaceMCP})
 	if aerr != nil {
 		return nil, errors.New(aerr.message)
 	}

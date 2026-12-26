@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -62,8 +63,8 @@ func newHandoffFakeAgent(t *testing.T) *handoffFakeAgent {
 			f.bodies = append(f.bodies, body)
 			key, _ := body["idempotency_key"].(string)
 			owned := func(outcome string) {
-				w.Header().Set(createKeyHeader, key)
-				w.Header().Set(createOutcomeHeader, outcome)
+				w.Header().Set(agentsession.CreateKeyHeader, key)
+				w.Header().Set(agentsession.CreateOutcomeHeader, outcome)
 			}
 			switch {
 			case f.abandoned[key]:
@@ -117,13 +118,13 @@ func newHandoffFakeAgent(t *testing.T) *handoffFakeAgent {
 			}
 			key := keyOf(r.URL.Path, "reserve")
 			if f.reserveFails {
-				w.Header().Set(createKeyHeader, key)
+				w.Header().Set(agentsession.CreateKeyHeader, key)
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = io.WriteString(w, `{"error":{"code":"create_outcome_unknown"}}`)
 				return
 			}
 			f.reserved[key] = true
-			w.Header().Set(createKeyHeader, key)
+			w.Header().Set(agentsession.CreateKeyHeader, key)
 			_, _ = io.WriteString(w, `{"status":"reserved"}`)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/abandon"):
 			key := keyOf(r.URL.Path, "abandon")
@@ -131,7 +132,7 @@ func newHandoffFakeAgent(t *testing.T) *handoffFakeAgent {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			w.Header().Set(createKeyHeader, key)
+			w.Header().Set(agentsession.CreateKeyHeader, key)
 			name, ok := f.keys[key]
 			switch {
 			case f.abandon == "creating":

@@ -70,7 +70,7 @@ const (
 	// reconciles the delivery from its state.
 	memoDeliveryWriteWait = 30 * time.Second
 	// memoDeliverySendMargin is the part of a fire's time budget beyond the wait for the
-	// Agent: the reservation, the create (agentHTTPClient's two minutes) and slack.
+	// Agent: the reservation, the create (AgentClient's two minutes) and slack.
 	memoDeliverySendMargin = 10 * time.Minute
 )
 
@@ -902,13 +902,13 @@ func (r *memoQueueRunner) reconcileSending(ctx context.Context, v *memoMemberVie
 		}
 	case status == http.StatusAccepted:
 		// A create is in flight: the slot stays, and the next tick asks again.
-	case status == http.StatusNotFound && agentErrCode(body) == "not_created":
+	case status == http.StatusNotFound && agentsession.ErrCode(body) == "not_created":
 		if ref := abandonedCreateRefusal(body); ref != nil {
 			r.closeRefused(ctx, d, *ref)
 			return
 		}
 		r.closeNotSent(ctx, d, store.DeliverySending)
-	case status == http.StatusServiceUnavailable && agentErrCode(body) == "create_outcome_unknown":
+	case status == http.StatusServiceUnavailable && agentsession.ErrCode(body) == "create_outcome_unknown":
 		// No record, an unreadable one, or a create cut off by a restart: the session may
 		// exist. Look for it by the delivery it carries, in a list read after the answer.
 		cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
@@ -945,13 +945,13 @@ func (r *memoQueueRunner) abandon(ctx context.Context, res *memoWorkspace, deliv
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentRelayClient.Do(req)
+	resp, err := r.cp.AgentRelayClient().Do(req)
 	if err != nil {
 		return 0, nil, false
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.Header.Get(createKeyHeader) != key {
+	if resp.Header.Get(agentsession.CreateKeyHeader) != key {
 		return 0, nil, false
 	}
 	return resp.StatusCode, b, true
@@ -1241,7 +1241,7 @@ func treeLimitKinds(tree []*agentsession.Session) string {
 		if s.Archived || memoSessionLimit(*s) == "" {
 			continue
 		}
-		set[scheduleInjectKind(s.Kind)] = true
+		set[agentkinds.InjectKind(s.Kind)] = true
 	}
 	if len(set) == 0 {
 		return ""
@@ -1533,7 +1533,7 @@ func (r *memoQueueRunner) closeIfDoneReported(ctx context.Context, v *memoMember
 			return err // closed meanwhile, or a later read is kept: that one decides
 		}
 		if failed {
-			return memoCloseFailed(tx, d.ID, root)
+			return memoCloseFailed(r.cp, tx, d.ID, root)
 		}
 		if why != "" {
 			// The row as it is now, behind the lock: what an overdue retire decides on, not the
@@ -1566,7 +1566,7 @@ func (r *memoQueueRunner) closeIfDoneReported(ctx context.Context, v *memoMember
 // memoCloseFailed frees the queue slot and keeps the session and delivered memos
 // with the run. Partial tool work makes an automatic hand-back unsafe.
 // Any work or wait in the tree stays with the live session for the member to pick up.
-func memoCloseFailed(tx store.MemoTxOps, id string, root *agentsession.Session) error {
+func memoCloseFailed(cp memoCP, tx store.MemoTxOps, id string, root *agentsession.Session) error {
 	d, ok, err := tx.GetDelivery(id)
 	if err != nil || !ok || d.State != store.DeliveryOpen {
 		return err
@@ -1583,11 +1583,10 @@ func memoCloseFailed(tx store.MemoTxOps, id string, root *agentsession.Session) 
 	}
 	// Use the Agent's outbox identity so a later poll of the same failure can
 	// still report to a bridge without creating a second Console notification.
-	return tx.InsertNotification(agentNotificationRow(agentNotification{
+	return tx.InsertNotification(cp.AgentNotice(d.MembershipID, memoAgentNotice{
 		ID: "turn-failed:" + root.Name + ":" + root.LastTurnEndAt, Kind: "turn-failed",
-		SessionName: root.Name, SessionKind: root.Kind, DisplayName: root.Display,
-		CreatedAt: now.UTC().Format(time.RFC3339), OriginRoot: json.RawMessage(`"autorun"`),
-	}, d.MembershipID))
+		SessionName: root.Name, SessionKind: root.Kind, DisplayName: root.Display, At: now,
+	}))
 }
 
 // closeIfDoneKept decides while the workspace is stopped, from the report last kept. A delivery
@@ -1830,19 +1829,19 @@ func (r *memoQueueRunner) retire(ctx context.Context, res *memoWorkspace, sessio
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := r.cp.AgentClient().Do(req)
 	if err != nil {
 		log.Printf("memo queue: retire %s: %v", session, err)
 		return retireRepeat
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode == http.StatusConflict && agentErrCode(b) == "retire_not_root" {
+	if resp.StatusCode == http.StatusConflict && agentsession.ErrCode(b) == "retire_not_root" {
 		log.Printf("memo queue: retire %s: the Agent says it is not a root, which a delivery's session always is", session)
 		return retireFault
 	}
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("memo queue: retire %s: the Agent answered %s (%s)", session, resp.Status, agentErrCode(b))
+		log.Printf("memo queue: retire %s: the Agent answered %s (%s)", session, resp.Status, agentsession.ErrCode(b))
 		return retireRepeat
 	}
 	var out retireWire
@@ -2781,12 +2780,12 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 		}
 		switch {
 		case status == http.StatusOK:
-		case slim && page == 0 && status == http.StatusNotFound && agentErrCode(body) == "":
+		case slim && page == 0 && status == http.StatusNotFound && agentsession.ErrCode(body) == "":
 			slim, pageSize, maxPages = false, memoAnswerPage, memoAnswerPages
 			limit = pageSize
 			page--
 			continue
-		case status == http.StatusBadRequest && agentErrCode(body) == "unsupported_kind" && row != nil:
+		case status == http.StatusBadRequest && agentsession.ErrCode(body) == "unsupported_kind" && row != nil:
 			r.keepAnswer(ctx, d, "", store.AnswerUnknown)
 			return
 		default:
@@ -2920,7 +2919,7 @@ func (r *memoQueueRunner) askTranscript(ctx context.Context, res *memoWorkspace,
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := r.cp.AgentClient().Do(req)
 	if err != nil {
 		return 0, nil, false
 	}
@@ -2946,7 +2945,7 @@ func (r *memoQueueRunner) askTurnStart(ctx context.Context, res *memoWorkspace, 
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := r.cp.AgentClient().Do(req)
 	if err != nil {
 		return "", false, false
 	}
@@ -3139,7 +3138,7 @@ func abandonedCreateRefusal(body []byte) *store.DeliveryRefusal {
 
 // memoRefusalRecipe is the effective recipe a delivery's create is sent with, as a refusal keeps it.
 func memoRefusalRecipe(kind, model, effort, route string) string {
-	return strings.Join([]string{scheduleInjectKind(kind), model, effort, route}, "|")
+	return strings.Join([]string{agentkinds.InjectKind(kind), model, effort, route}, "|")
 }
 
 // refusedBefore says whether message id was refused already under its current release: the
@@ -3312,12 +3311,12 @@ func (r *memoQueueRunner) Send(ctx context.Context, d store.MemoDelivery) {
 			return
 		}
 	}
-	kind := scheduleInjectKind(plan.q.AgentKind)
+	kind := agentkinds.InjectKind(plan.q.AgentKind)
 	if err := agentkinds.CheckCreateKind(kind); err != nil {
 		notSent("agent kind: " + err.Error())
 		return
 	}
-	if aerr := providedRouteCreateRefusal(ctx, d.MembershipID, plan.q.Route); aerr != nil {
+	if aerr := r.cp.ProvidedRouteRefusal(ctx, d.MembershipID, plan.q.Route); aerr != nil {
 		notSent("route: " + aerr.message)
 		return
 	}
@@ -3378,7 +3377,7 @@ func (r *memoQueueRunner) Send(ctx context.Context, d store.MemoDelivery) {
 		}
 		running = n
 	}
-	if err := reserveDeliveryCreate(ctx, res, d.ID); err != nil {
+	if err := reserveDeliveryCreate(ctx, r.cp, res, d.ID); err != nil {
 		notSent("reserve the key: " + err.Error())
 		return
 	}
@@ -3398,8 +3397,8 @@ func (r *memoQueueRunner) Send(ctx context.Context, d store.MemoDelivery) {
 	}
 	key := memoDeliveryKey(d.ID)
 	outcome := ""
-	if h.Get(createKeyHeader) == key {
-		outcome = h.Get(createOutcomeHeader)
+	if h.Get(agentsession.CreateKeyHeader) == key {
+		outcome = h.Get(agentsession.CreateOutcomeHeader)
 	}
 	switch {
 	case outcome == "created" && status >= 200 && status < 300 && sessionNameOf(body) != "":
@@ -3590,7 +3589,7 @@ func (r *memoQueueRunner) wake(ctx context.Context, res *memoWorkspace, d store.
 func (r *memoQueueRunner) wakeAndWait(ctx context.Context, res *memoWorkspace) string {
 	release, err := r.cp.TrackConnection(ctx, res.WS.ID)
 	if err != nil {
-		if errors.Is(err, errWorkspaceStopping) {
+		if errors.Is(err, agentsession.ErrWorkspaceStopping) {
 			return "the workspace is stopping"
 		}
 		return "keep-alive: " + err.Error()
@@ -3622,7 +3621,7 @@ func (r *memoQueueRunner) wakeAndWait(ctx context.Context, res *memoWorkspace) s
 // that abandon can later answer "not created" for it. Only an answer that names the key counts:
 // an Agent without the route could never settle the key, and a create there could not be
 // reconciled, so nothing is sent to it.
-func reserveDeliveryCreate(ctx context.Context, res *memoWorkspace, deliveryID string) error {
+func reserveDeliveryCreate(ctx context.Context, cp memoCP, res *memoWorkspace, deliveryID string) error {
 	key := memoDeliveryKey(deliveryID)
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
@@ -3634,13 +3633,13 @@ func reserveDeliveryCreate(ctx context.Context, res *memoWorkspace, deliveryID s
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentRelayClient.Do(req)
+	resp, err := cp.AgentRelayClient().Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode != http.StatusOK || resp.Header.Get(createKeyHeader) != key {
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(agentsession.CreateKeyHeader) != key {
 		return fmt.Errorf("the Agent answered %s without the key", resp.Status)
 	}
 	return nil
@@ -3656,7 +3655,7 @@ func (r *memoQueueRunner) create(ctx context.Context, res *memoWorkspace, body [
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := r.cp.AgentClient().Do(req)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -3742,9 +3741,9 @@ type memoDeliveryItem struct {
 // setting says. The common bucket has neither, so its sessions start where the Agent starts them.
 func memoDeliveryCreateBody(d store.MemoDelivery, p memoSendPlan) []byte {
 	place, _ := memoQueuePlace(p.c.Repo)
-	kind := scheduleInjectKind(p.q.AgentKind)
+	kind := agentkinds.InjectKind(p.q.AgentKind)
 	body := memoDeliveryCreate{
-		Dir: place.dir, Worktree: p.q.Worktree && place.dir != "", Kind: kind, Driver: injectDriver(kind),
+		Dir: place.dir, Worktree: p.q.Worktree && place.dir != "", Kind: kind, Driver: agentkinds.InjectDriver(kind),
 		Model: p.q.Model, Effort: p.q.Effort, SpendCapUSD: p.q.SpendCapUSD,
 		IdempotencyKey: memoDeliveryKey(d.ID), IdempotencyDurable: true, Source: "queue",
 		QueueDelivery: memoDeliveryEnvelope{ID: d.ID, Queue: p.c.ID, Label: p.c.Repo + "/" + p.c.Name,

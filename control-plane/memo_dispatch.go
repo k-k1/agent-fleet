@@ -24,6 +24,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/cronspec"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoafter"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memoref"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -468,13 +471,13 @@ func (r *memoQueueRunner) notifyQueueRow(ctx context.Context, q store.MemoQueue,
 // windowOpen reports whether now lies within openMinutes after a time the cron matches, in the
 // queue's zone (UTC when it names none).
 func windowOpen(q store.MemoQueue, now time.Time) bool {
-	f, err := parseCron(q.OpenCron)
+	f, err := cronspec.Parse(q.OpenCron)
 	if err != nil || q.OpenMinutes < 1 {
 		return false
 	}
-	t := now.In(scheduleLocation(q.TZ)).Truncate(time.Minute)
+	t := now.In(cronspec.Location(q.TZ)).Truncate(time.Minute)
 	for i := 0; i < q.OpenMinutes; i++ {
-		if cronMatch(f, t.Add(-time.Duration(i)*time.Minute)) {
+		if cronspec.Match(f, t.Add(-time.Duration(i)*time.Minute)) {
 			return true
 		}
 	}
@@ -500,7 +503,7 @@ func openCheck(q store.MemoQueue, pending store.QueuePending, now time.Time) (op
 			return true, false, nil
 		}
 		w := &memoWaiting{Reason: waitWindowClosed}
-		if next, err := nextCron(q.OpenCron, now, scheduleLocation(q.TZ)); err == nil {
+		if next, err := cronspec.Next(q.OpenCron, now, cronspec.Location(q.TZ)); err == nil {
 			w.Until = untilOf(next)
 		}
 		return false, false, w
@@ -1128,7 +1131,7 @@ func autoHeld(tx store.MemoWaitOps, q store.MemoQueue, now time.Time) (*memoWait
 	if until, ok := notSentBackoff(recent); ok && now.Before(until) {
 		return &memoWaiting{Reason: waitBackoff, Until: untilOf(until)}, nil
 	}
-	n, err := tx.CountLimitedDeliveries(scheduleInjectKind(q.AgentKind))
+	n, err := tx.CountLimitedDeliveries(agentkinds.InjectKind(q.AgentKind))
 	if err != nil || n == 0 {
 		return nil, err
 	}
@@ -1474,7 +1477,7 @@ func (r *memoQueueRunner) readPRSnapshot(ctx context.Context, res *memoWorkspace
 		if _, err := r.cp.Store().RecordPRSnapshot(wctx, d.ID, memoafter.EncodeSnapshot(prs), memoafter.SnapshotState(prs), at); err != nil {
 			log.Printf("memo queue: delivery %s: keep the PR snapshot: %v", d.ID, err)
 		}
-	case status == http.StatusNotFound && req.Session != "" && agentErrCode(body) == agentPRNoSession:
+	case status == http.StatusNotFound && req.Session != "" && agentsession.ErrCode(body) == agentPRNoSession:
 		// The session is gone before any snapshot was taken: it can never give one.
 		if _, err := r.cp.Store().RecordPRGone(wctx, d.ID, at); err != nil {
 			log.Printf("memo queue: delivery %s: keep the session gone: %v", d.ID, err)
@@ -1500,7 +1503,7 @@ func (r *memoQueueRunner) askPRSnapshot(ctx context.Context, res *memoWorkspace,
 	if res.RT.Token() != "" {
 		hreq.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := agentHTTPClient.Do(hreq)
+	resp, err := r.cp.AgentClient().Do(hreq)
 	if err != nil {
 		return 0, nil, false
 	}
