@@ -430,7 +430,7 @@ func (a memoAPI) loadRepoFile(ctx context.Context, res *resolved, categoryID str
 	if res.rt.State(ctx) != "running" {
 		return memoRepoLoaded{}, &apiError{http.StatusConflict, "workspace_not_running", "your workspace must be running to read the repository's settings"}
 	}
-	file, aerr := a.mgr.agentAutorunFile(ctx, res, c.Repo)
+	file, aerr := readAgentAutorunFile(ctx, a.mgr, res, c.Repo)
 	if aerr != nil {
 		return memoRepoLoaded{}, aerr
 	}
@@ -458,7 +458,7 @@ func memoRepoEntry(content, category string) (e *autorunfile.Entry, errs, warns 
 // commit the settings file was read at, and stands in the entry as instruction. A file that
 // cannot be used is an error on the instruction_file line. errs is set when the entry cannot be
 // compared; aerr when the workspace could not be asked.
-func (m *manager) memoRepoReadEntry(ctx context.Context, res *resolved, repo string, file agentAutorunFile, category string) (
+func memoRepoReadEntry(ctx context.Context, m *manager, res *resolved, repo string, file agentAutorunFile, category string) (
 	e *autorunfile.Entry, errs, warns []autorunfile.Issue, aerr *apiError) {
 	e, errs, warns = memoRepoEntry(file.Content, category)
 	if e == nil || len(errs) > 0 {
@@ -468,7 +468,7 @@ func (m *manager) memoRepoReadEntry(ctx context.Context, res *resolved, repo str
 	if !ok {
 		return e, errs, warns, nil
 	}
-	content, found, why, aerr := m.agentAutorunInstruction(ctx, res, repo, file.Commit, v.Str)
+	content, found, why, aerr := readAgentAutorunInstruction(ctx, m, res, repo, file.Commit, v.Str)
 	if aerr != nil {
 		return nil, nil, nil, aerr
 	}
@@ -501,12 +501,12 @@ func (m *manager) memoRepoReadEntry(ctx context.Context, res *resolved, repo str
 
 // memoRepoEvaluate fills what the file says against the member's settings: the findings and the
 // difference. The caller has filled the file's own fields.
-func (m *manager) memoRepoEvaluate(ctx context.Context, res *resolved, c store.MemoCategory, file agentAutorunFile,
+func memoRepoEvaluate(ctx context.Context, m *manager, res *resolved, c store.MemoCategory, file agentAutorunFile,
 	cur store.MemoQueue, hasQueue bool, out *memoRepoSettingsWire) *apiError {
 	if !file.Found {
 		return nil
 	}
-	e, errs, warns, aerr := m.memoRepoReadEntry(ctx, res, c.Repo, file, c.Name)
+	e, errs, warns, aerr := memoRepoReadEntry(ctx, m, res, c.Repo, file, c.Name)
 	if aerr != nil {
 		return aerr
 	}
@@ -553,14 +553,14 @@ func (a memoAPI) repoSettings(w http.ResponseWriter, r *http.Request, res *resol
 		Remote: file.Remote, Branch: file.Branch, Commit: file.Commit, Found: file.Found, Queue: hasQueue,
 		ApprovedCommit: cur.RepoCommit, ApprovedAt: cur.RepoApprovedAt,
 		Errors: []autorunfile.Issue{}, Warnings: []autorunfile.Issue{}, Diffs: []memoRepoDiff{}}
-	if aerr := a.mgr.memoRepoEvaluate(ctx, res, c, file, cur, hasQueue, &out); aerr != nil {
+	if aerr := memoRepoEvaluate(ctx, a.mgr, res, c, file, cur, hasQueue, &out); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	out.ApprovalTag = memoRepoApprovalTag(c, cur, hasQueue, out.Diffs)
 	if hasQueue {
 		// What the member was shown is the queue's latest read; a failed write only leaves an older one.
-		_ = a.mgr.memoRepoRecord(ctx, res.mv.MembershipID, memoRepoCheckFrom(c, cur, &out, started), c.ID)
+		_ = memoRepoRecord(ctx, a.mgr, res.mv.MembershipID, memoRepoCheckFrom(c, cur, &out, started), c.ID)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -649,7 +649,7 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		writeAPIErr(w, memoRepoStale(changed))
 		return
 	}
-	e, errs, _, aerr := a.mgr.memoRepoReadEntry(ctx, res, ld.c.Repo, ld.file, ld.c.Name)
+	e, errs, _, aerr := memoRepoReadEntry(ctx, a.mgr, res, ld.c.Repo, ld.file, ld.c.Name)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -659,7 +659,7 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		return
 	}
 	var out memoQueueDTO
-	models := memomodel.New(a.mgr.memoModelAsk(ctx, res.mv.MembershipID))
+	models := memomodel.New(memoModelAsk(ctx, a.mgr, res.mv.MembershipID))
 	approve := func(tx store.MemoTxOps) error {
 		// Read again behind the tenant row's lock: the switch may have been turned off while the
 		// workspace read the file, and turning it off waits for this transaction.
@@ -879,10 +879,10 @@ func decodeAgentAutorunFile(body []byte) (agentAutorunFile, bool) {
 		Found: *raw.Found, Content: *raw.Content}, true
 }
 
-// agentAutorunFile asks the workspace Agent for the settings file. Every message is the Control
+// readAgentAutorunFile asks the workspace Agent for the settings file. Every message is the Control
 // Plane's own: what the Agent says is never repeated, because a failed fetch's text carries
 // git's output, and only a well-formed code is named.
-func (m *manager) agentAutorunFile(ctx context.Context, res *resolved, repo string) (agentAutorunFile, *apiError) {
+func readAgentAutorunFile(ctx context.Context, m *manager, res *resolved, repo string) (agentAutorunFile, *apiError) {
 	var out agentAutorunFile
 	unreadable := func(status int, msg string) (agentAutorunFile, *apiError) {
 		return agentAutorunFile{}, &apiError{status, errCodeMemoQueueRepoUnreadable, msg}
@@ -949,11 +949,11 @@ type agentAutorunInstruction struct {
 // memoRepoWireMax does the settings file's.
 const memoRepoInstructionWireMax = 6*memoQueueInstructionMax + 8<<10
 
-// agentAutorunInstruction asks the workspace Agent for the file at p in commit, the commit the
+// readAgentAutorunInstruction asks the workspace Agent for the file at p in commit, the commit the
 // settings file was read at. why is set when the file is there but cannot be an instruction; aerr
 // when the workspace could not answer. As for the settings file, the Agent's text is never
 // repeated.
-func (m *manager) agentAutorunInstruction(ctx context.Context, res *resolved, repo, commit, p string) (
+func readAgentAutorunInstruction(ctx context.Context, m *manager, res *resolved, repo, commit, p string) (
 	content string, found bool, why string, aerr *apiError) {
 	unreadable := func(msg string) (string, bool, string, *apiError) {
 		return "", false, "", &apiError{http.StatusBadGateway, errCodeMemoQueueRepoUnreadable, msg}
@@ -1079,7 +1079,7 @@ func memoRepoCheckFrom(c store.MemoCategory, cur store.MemoQueue, out *memoRepoS
 // read compared them (its basis is not theirs any more), so a read taken against old settings
 // never replaces one taken against the current ones. Between two reads of the same basis the one
 // that began later stays.
-func (m *manager) memoRepoRecord(ctx context.Context, membershipID string, rc store.MemoRepoCheck, categoryID string) error {
+func memoRepoRecord(ctx context.Context, m *manager, membershipID string, rc store.MemoRepoCheck, categoryID string) error {
 	return m.store.MemoTxSwitch(ctx, membershipID, func(tx store.MemoTxOps) error {
 		if on, err := tx.LockTenantSwitch(); err != nil || !on {
 			return err
@@ -1477,7 +1477,7 @@ func (rc *memoRepoRechecker) readQueue(ctx context.Context, res *resolved, membe
 	}
 	if !r.read {
 		r.started = rc.now()
-		f, aerr := rc.mgr.agentAutorunFile(ctx, res, d.c.Repo)
+		f, aerr := readAgentAutorunFile(ctx, rc.mgr, res, d.c.Repo)
 		if aerr != nil {
 			// The last read stays as it was: an unreachable remote says nothing about the file.
 			log.Printf("memo repo recheck: %s: %s", membershipID, aerr.code)
@@ -1491,11 +1491,11 @@ func (rc *memoRepoRechecker) readQueue(ctx context.Context, res *resolved, membe
 		}
 	}
 	out := memoRepoSettingsWire{Found: r.f.Found, Commit: r.f.Commit}
-	if aerr := rc.mgr.memoRepoEvaluate(ctx, res, d.c, r.f, d.q, true, &out); aerr != nil {
+	if aerr := memoRepoEvaluate(ctx, rc.mgr, res, d.c, r.f, d.q, true, &out); aerr != nil {
 		log.Printf("memo repo recheck: %s: %s", membershipID, aerr.code)
 		return
 	}
-	if err := rc.mgr.memoRepoRecord(ctx, membershipID, memoRepoCheckFrom(d.c, d.q, &out, r.started), d.c.ID); err != nil {
+	if err := memoRepoRecord(ctx, rc.mgr, membershipID, memoRepoCheckFrom(d.c, d.q, &out, r.started), d.c.ID); err != nil {
 		log.Printf("memo repo recheck: %s: record: %v", membershipID, err)
 	}
 }

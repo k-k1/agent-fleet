@@ -891,3 +891,20 @@ func watchWakeFailureReason(status string) string {
 		return ""
 	}
 }
+
+// memoQueueTick is the queue work of a scheduler tick. settle runs first: it reconciles and
+// closes, and answers the claimed deliveries this tick should send. send runs each of them in
+// one of the tick's fire slots.
+type memoQueueTick interface {
+	settle(ctx context.Context, now time.Time) []store.MemoDelivery
+	// dispatch fires the queues that are open by themselves, at most room deliveries, and
+	// answers the claimed ones for the tick to send (memo_dispatch.go).
+	dispatch(ctx context.Context, now time.Time, room int) ([]store.MemoDelivery, []func(context.Context))
+	send(ctx context.Context, d store.MemoDelivery)
+}
+
+// withQueue arms the scheduler's queue work.
+func (sc *scheduler) withQueue(q memoQueueTick) *scheduler {
+	sc.queue = q
+	return sc
+}
