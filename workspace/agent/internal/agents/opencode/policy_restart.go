@@ -106,9 +106,11 @@ func startNeedsAccount(v policyView) bool {
 var startAccountWait = 5 * time.Second
 
 // readStartAccount has the daemon at addr, started but not published yet, read the account, which
-// becomes the held one. It ends at the earlier of startAccountWait and deadline, cancelling the
-// request; false then, and nothing that answers later counts. A daemon that has just started
-// answers data:null until its integrations are registered.
+// becomes the held one. A reading begun later (the Connections card's) that landed first is of the
+// same daemon and newer, so it counts instead; an answer refused for any other reason is asked for
+// again. It ends at the earlier of startAccountWait and deadline, cancelling the request; false then,
+// and nothing that answers later counts. A daemon that has just started answers data:null until its
+// integrations are registered.
 func readStartAccount(addr string, deadline time.Time) bool {
 	if d := time.Now().Add(startAccountWait); d.Before(deadline) {
 		deadline = d
@@ -117,8 +119,11 @@ func readStartAccount(addr string, deadline time.Time) bool {
 	defer cancel()
 	for {
 		begun := startReading()
-		if st, ok := fetchAccount(ctx, addr); ok && ctx.Err() == nil {
-			return holdAccount(st, begun)
+		if st, ok := fetchAccount(ctx, addr); ok && ctx.Err() == nil && holdAccount(st, begun) {
+			return true
+		}
+		if overtaken(begun) {
+			return true
 		}
 		select {
 		case <-ctx.Done():
