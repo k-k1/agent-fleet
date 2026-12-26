@@ -62,6 +62,15 @@ type EmptyComposerReader interface {
 	ComposerEmpty(frame string) bool
 }
 
+// TypedDraftReader is an optional Agent capability for a Terminal kind whose composer shows typed
+// text apart from its placeholder. TypedDraft is the first row of the text surely typed into m's
+// composer, "" when it is empty, is not on screen or cannot be told: a slash command typed behind
+// a draft is an ordinary prompt, while a command taken for a prompt is marked as a turn that never
+// started. frame is captured as for EmptyComposerReader.
+type TypedDraftReader interface {
+	TypedDraft(m session.Meta, frame string) string
+}
+
 // SubmitGate is an optional Agent capability for a kind whose Terminal TUI draws its composer
 // while it cannot run what is typed there: without a working sign-in, or still starting up. Such a
 // failure reaches neither a hook nor the transcript, so all of it is read off the captured pane.

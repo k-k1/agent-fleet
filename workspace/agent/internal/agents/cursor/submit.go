@@ -106,6 +106,19 @@ func (agentImpl) ComposerEmpty(frame string) bool {
 
 var _ agents.EmptyComposerReader = agentImpl{}
 
+// TypedDraft is agents.TypedDraftReader. The working directory has to close the frame: it is what
+// tells the composer from a menu, whose selected row starts with "→" as well.
+func (a agentImpl) TypedDraft(m session.Meta, frame string) string {
+	captured := agents.AnsiRe.ReplaceAllString(frame, "")
+	if !composerAtBottom(captured, cwdForms(m)) || a.ComposerEmpty(frame) {
+		return ""
+	}
+	first, _, _ := strings.Cut(composerDraft(captured), "\n")
+	return first
+}
+
+var _ agents.TypedDraftReader = agentImpl{}
+
 // TerminalDraft is ComposerDraft for a Terminal pane that shows no modal: a menu row also
 // starts with "→", and the free-text gate answers for it.
 func TerminalDraft(m session.Meta) bool {

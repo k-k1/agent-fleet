@@ -513,3 +513,86 @@ func TestEnterOnAnEmptyComposerStartsNoTurn(t *testing.T) {
 		})
 	}
 }
+
+// A slash command typed behind a draft goes in as one prompt with it, so it is told as under way and
+// records a turn start. In doubt it stays a command, which starts no turn.
+func TestASlashCommandBehindADraftIsAPrompt(t *testing.T) {
+	const drafted = "reply with OK only" // the draft of the "held" frame
+	for i, tc := range []struct {
+		name, frame, draft string
+		inject, starts     bool
+	}{
+		{name: "a draft", frame: "held", draft: drafted, starts: true},
+		{name: "a draft, injected", frame: "held", draft: drafted, inject: true, starts: true},
+		{name: "a draft that is not ASCII", frame: "held", draft: "これを直して", starts: true},
+		{name: "an empty box", frame: "erased-after-refusal"},
+		{name: "an empty box, injected", frame: "erased-after-refusal", inject: true},
+		{name: "the start of a command", frame: "held", draft: "/help"},
+		{name: "a shell line", frame: "held", draft: "!ls"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, running := startupFrame(t, tc.frame), startupFrame(t, "taken-after-refusal")
+			if tc.draft != "" {
+				if !strings.Contains(before, drafted) {
+					t.Fatal("control: the frame holds no draft")
+				}
+				before = strings.Replace(before, drafted, tc.draft, 1)
+			}
+			p := newHeldPane(t, fmt.Sprintf("copilot-behind-draft-%d", i), func(keys string) string {
+				if strings.Contains(keys, keyEnter) {
+					return running
+				}
+				return before
+			})
+			m, _ := session.ReadMeta(p.name)
+			sid := session.UUID(m.Dir, m.Name)
+			status.Persist(sid, "idle")
+			start := status.LastTurnStart(sid)
+			prevPause := submitPause
+			t.Cleanup(func() { submitPause = prevPause })
+			told := false
+			submitPause = func(d time.Duration) {
+				told = told || submitInFlight(p.name)
+				prevPause(d)
+			}
+			if tc.inject {
+				if err := injectSessionPrompt(p.name, "/model", agents.Origin{}); err != nil {
+					t.Fatal(err)
+				}
+			} else if rec := postInput(t, p.name, `{"prompt":"/model"}`); rec.Code != http.StatusOK {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			if got := p.keys(); !strings.Contains(got, "/model") || !strings.Contains(got, keyEnter) {
+				t.Fatalf("control: the pane read %q", got)
+			}
+			st, _ := status.Read(sid)
+			moved := status.LastTurnStart(sid) != start
+			if told != tc.starts || moved != tc.starts || (st.State == "working") != tc.starts {
+				t.Fatalf("sending=%v turn start moved=%v state=%q, want a turn: %v", told, moved, st.State, tc.starts)
+			}
+		})
+	}
+}
+
+// Signed out, copilot throws a prompt away and runs a command. A command behind a draft is a
+// prompt, so it is refused before it is typed.
+func TestSignedOutRefusesASlashCommandBehindADraft(t *testing.T) {
+	const prompt = "\n❯"
+	signedOut := copilotFrame(t, "signed-out")
+	if strings.Count(signedOut, prompt) != 1 {
+		t.Fatalf("control: %d composers in the frame", strings.Count(signedOut, prompt))
+	}
+	drafted := strings.Replace(signedOut, prompt, prompt+" fix the", 1)
+	for i, tc := range []struct {
+		frame string
+		code  int
+	}{{signedOut, http.StatusOK}, {drafted, http.StatusConflict}} {
+		p := newHeldPane(t, fmt.Sprintf("copilot-signed-out-draft-%d", i), func(string) string { return tc.frame })
+		if rec := postInput(t, p.name, `{"prompt":"/login"}`); rec.Code != tc.code {
+			t.Fatalf("%d: %d %s, want %d", i, rec.Code, rec.Body, tc.code)
+		}
+		if typed := p.keys() != ""; typed != (tc.code == http.StatusOK) {
+			t.Fatalf("%d: typed=%v with answer %d", i, typed, tc.code)
+		}
+	}
+}

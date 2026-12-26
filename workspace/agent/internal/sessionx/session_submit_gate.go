@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -146,15 +145,14 @@ type submitLook struct {
 	refused  bool // a startup refusal already stood on screen, so one seen later proves nothing
 }
 
-// lookBeforeSubmit judges the pane right before text is typed: err refuses it. An unreadable pane
-// refuses nothing.
-func lookBeforeSubmit(g agents.SubmitGate, pane, text string) (look submitLook, err error) {
+// lookBeforeSubmit judges the pane right before a send types: err refuses it. startsTurn is
+// promptMarks.startsTurn. An unreadable pane refuses nothing.
+func lookBeforeSubmit(g agents.SubmitGate, pane string, startsTurn bool) (look submitLook, err error) {
 	s, ok := gatePane(pane)
 	if !ok {
 		return submitLook{}, nil
 	}
-	slash := slashCmdRe.MatchString(strings.TrimSpace(text))
-	if g.PromptStuck(s) || (g.SignedOut(s) && !slash) {
+	if g.PromptStuck(s) || (g.SignedOut(s) && startsTurn) {
 		return submitLook{}, gateRefusal(g)
 	}
 	draft, read := g.ComposerDraft(s)
