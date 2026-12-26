@@ -443,3 +443,37 @@ func TestShardMissingCatchesLostAndDuplicatedTests(t *testing.T) {
 		t.Fatalf("shardMissing = %q, want %q", got, want)
 	}
 }
+
+// Children running at once do not see each other's HOME and sessions dir, and nothing is left of
+// them. A HOME outside the guard's root is not replaced.
+func TestShardHomeIsTheChildsOwn(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AF_TESTGUARD_ROOT", root)
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	a, dropA, err := shardHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, dropB, err := shardHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a) != 2 || len(b) != 2 || a[0] == b[0] || a[1] == b[1] {
+		t.Fatalf("envs %q and %q, want a sessions dir and a HOME each, all different", a, b)
+	}
+	dropA()
+	dropB()
+	if left, _ := os.ReadDir(root); len(left) != 0 {
+		t.Errorf("%d entries left in the root", len(left))
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	c, dropC, err := shardHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dropC()
+	if len(c) != 1 || !strings.HasPrefix(c[0], "AF_SESSIONS_DIR=") {
+		t.Errorf("env %q, want only the sessions dir when HOME is not the guard's", c)
+	}
+}

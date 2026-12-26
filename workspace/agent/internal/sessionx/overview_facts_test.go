@@ -14,6 +14,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/testshard"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
@@ -33,7 +34,8 @@ import (
 // session_inferred_links_test.go stub them back. PR notifications go nowhere unless a test
 // captures them (session_pr_notices_test.go).
 func TestMain(m *testing.M) {
-	os.Exit(testguard.Run(m, func() {
+	r := testshard.Runner(m)
+	code := testguard.Run(r, func() {
 		overviewFactsRead = func(session.Meta) (agents.TranscriptData, bool) { return agents.TranscriptData{}, false }
 		overviewAnswerRead = func(session.Meta, bool) (agents.Answer, bool, bool) { return agents.Answer{}, false, false }
 		lookupPRs = func([]branchpr.Key, time.Time) map[branchpr.Key]*branchpr.PR { return nil }
@@ -52,7 +54,9 @@ func TestMain(m *testing.M) {
 		// A CP that finds every row it is asked about to be the session's own resume still, so a test
 		// that replaces dropRateLimitSchedule sees the deletes of a session's end as well.
 		dropSessionResume = func(_, id string) (bool, error) { return false, dropRateLimitSchedule(id) }
-	}))
+	})
+	testshard.Done()
+	os.Exit(code)
 }
 
 func userTurn(text string) transcript.Turn { return transcript.Turn{Role: "user", Text: text} }
