@@ -243,11 +243,15 @@ func beginPolledRead(m session.Meta) polledRead {
 		return polledRead{} // nothing to tell: do not pay for the source's position
 	}
 	if m.DriverKind() != session.DriverManaged && t.TurnMark != nil {
-		from, ok := t.TurnMark(m)
+		read := t.TurnMark
+		if t.PollMark != nil {
+			read = t.PollMark
+		}
+		from, ok := read(m)
 		if !ok {
 			return polledRead{}
 		}
-		r.from, r.mark = from, func() (string, bool) { return t.TurnMark(m) }
+		r.from, r.mark = from, func() (string, bool) { return read(m) }
 	}
 	r.at = time.Now() // after both: what they show was written before it
 	return r

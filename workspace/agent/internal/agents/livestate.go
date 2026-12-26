@@ -62,6 +62,10 @@ type LiveStateTraits struct {
 	// Set together with TurnMark and InputWindow. A PolledTurnEnd kind sets EndedAfter too;
 	// without PolledTurnEnd (opencode, whose hook reports turns) the pair is for delivery alone.
 	InputSeen func(m session.Meta, mark string) (seen, known bool)
+	// PollMark is TurnMark for the sessions list, which only compares two of them to tell whether
+	// the source moved while it was read. A kind whose TurnMark may wait sets it, nil means
+	// TurnMark: the list reads row after row, so a wait there holds every row behind it.
+	PollMark func(m session.Meta) (mark string, ok bool)
 	// PromptSeen is InputSeen for one send, identified by its text rather than by time alone:
 	// whether the source holds prompt, as typed, written at or after since. A send that asks to be
 	// confirmed waits on it (sessionx.confirmSourceSubmit), so it must not count another prompt

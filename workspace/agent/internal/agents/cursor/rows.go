@@ -15,9 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
-// rowSummary is what the turn reads need from a transcript.
+// rowSummary is what the turn reads need from a transcript. Summarizing a conversation drops no
+// user row (read from the 2026.12.23 bundle, not measured): a full write puts the archived
+// messages ahead of the current ones and leaves the summaries out.
 type rowSummary struct {
 	users [][8]byte // for each user row, a fingerprint of it and the user rows ahead of it
 	ended int       // user rows ahead of the last turn_ended row, 0 without one
@@ -74,6 +77,47 @@ func summarize(path string) (s rowSummary, fi os.FileInfo, ok bool) {
 	return rowSummary{}, nil, false
 }
 
+// markQuiet is how long the transcript has to have been left alone before a mark trusts its
+// count, and markReads how many counts a mark gets for that. cursor writes a rewrite in several
+// calls, so a reader between two of them sees part of the history, and a part that ends after a
+// row looks whole: a mark from it counts too few rows, and an old row passes for the new input.
+const (
+	markQuiet = 50 * time.Millisecond
+	markReads = 4
+)
+
+// markWait is the pause between two of those counts (a test seam).
+var markWait = time.Sleep
+
+// wholeSummary is one count for a mark: ok=false for a file empty, unfinished or changing under
+// the count. An empty one was truncated for a rewrite, since one not written yet does not exist.
+func wholeSummary(path string) (s rowSummary, fi os.FileInfo, ok bool) {
+	s, fi, ok = summarize(path)
+	return s, fi, ok && !s.torn && (fi == nil || fi.Size() > 0)
+}
+
+// summarizeForMark is wholeSummary with a write in progress waited out. A whole file is taken at
+// once when its modification time is markQuiet old. Otherwise a pause decides: a file it leaves
+// as it was is not being written, whatever that time says, so the last count stands, whole or
+// not. A file that moved through every read is taken if whole at the last: a running turn appends
+// row after row.
+func summarizeForMark(path string) (s rowSummary, fi os.FileInfo, ok bool) {
+	var last os.FileInfo // the file after the read before
+	for read := 1; ; read++ {
+		s, fi, ok = wholeSummary(path)
+		if ok && (fi == nil || time.Since(fi.ModTime()) >= markQuiet) {
+			return s, fi, ok
+		}
+		now, err := os.Stat(path)
+		still := last != nil && err == nil && sameWrite(last, now)
+		if still || read == markReads {
+			return s, fi, ok
+		}
+		last = now
+		markWait(markQuiet)
+	}
+}
+
 // sameWrite reports whether two stats show the same file with nothing written in between.
 func sameWrite(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
@@ -111,16 +155,19 @@ func scanFile(path string) (s rowSummary, before, after os.FileInfo, ok bool) {
 
 // readRows calls fn with each user and turn_ended row of r until fn returns true. ok reports
 // whether r was read that far, torn that its last line is not finished JSON. Only the two fields
-// that tell the rows apart are decoded, so a row whose content changed shape is still counted.
+// that tell the rows apart are decoded, whatever type they hold, so a row whose content changed
+// shape is still counted.
 func readRows(r io.Reader, fn func(data []byte, user, ended bool) bool) (torn, ok bool) {
 	br := bufio.NewReader(r)
 	for {
 		data, err := br.ReadBytes('\n')
-		// The cheap filter spares the decode of the assistant rows.
-		if bytes.Contains(data, []byte(`"user"`)) || bytes.Contains(data, []byte(`"turn_ended"`)) {
+		// The cheap filter spares the decode of the assistant rows. Either word spelled with escapes
+		// holds `\u00`.
+		if bytes.Contains(data, []byte(`"user"`)) || bytes.Contains(data, []byte(`"turn_ended"`)) ||
+			bytes.Contains(data, []byte(`\u00`)) {
 			var row struct {
-				Role string `json:"role"`
-				Type string `json:"type"`
+				Role any `json:"role"`
+				Type any `json:"type"`
 			}
 			if json.Unmarshal(data, &row) == nil {
 				user, ended := row.Role == "user", row.Type == "turn_ended"
