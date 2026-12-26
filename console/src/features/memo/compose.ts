@@ -5,7 +5,7 @@ import type { Memo } from "../../types/memo.ts";
 import { memoReference } from "./reference.ts";
 
 // Concatenate the selected memos directly, grouped by category, mirroring the server's
-// buildFlushMessage (memo.go) so an unedited send is byte-for-byte the server flush.
+// buildFlushMessage (internal/memosrv/memo.go) so an unedited send is byte-for-byte the server flush.
 // A lone memo skips the scaffolding (see below), and a reference is one line after the text (or in its
 // place when the note has none), as memoRefLine writes it — keep both sides in step.
 /** How a selection is sent (ADR 0111 decision 3): a memo taken in from the inbox goes in a

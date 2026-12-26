@@ -67,7 +67,7 @@ source_of_truth: "コード"
 | egress | `egress*.go`（[03 §3.8](03-control-plane.ja.md#38-egress-統制の-cp-側)）|
 | agent が `/internal/` 配下で呼ぶ口 | `*_bridge.go`。たとえば docs・メモ・定時実行・AWS プロファイル（[05 §5.2](05-api.ja.md#52-内部面cp--agent)）|
 | 監査・メトリクス・使用量・費用 | `audit.go`（読む側。書く側は `auditActionTarget` で、分類は `relays_*.go` の各行の `audit`）・`claude_audit.go`・`metrics.go`・`usage*.go`・`cloudcost.go`・`cost_*.go` |
-| メモ・通知・定時実行 | `memo*.go`・`notification.go`・`schedule*.go`・`scheduler*.go`（[03 §3.6](03-control-plane.ja.md#36-memo-キュー)・[§3.7](03-control-plane.ja.md#37-バックグラウンドジョブ)）|
+| メモ・通知・定時実行 | `internal/memosrv`（継ぎ目は `memo_wiring.go`）・`notification.go`・`schedule*.go`・`scheduler*.go`（[03 §3.6](03-control-plane.ja.md#36-memo-キュー)・[§3.7](03-control-plane.ja.md#37-バックグラウンドジョブ)）|
 | MCP | `internal/mcpsrv`（`/mcp` のツールサーバとテナントのサーバ配布）と `mcp_wiring.go`（[03 §3.5](03-control-plane.ja.md#35-mcp-サーバ)）|
 | 自前エンジン | `engines.go` と `engine_*.go`。Workspace が呼ぶゲートウェイは `engine_gateway.go`（[03 §3.9](03-control-plane.ja.md#39-自前エンジン)）|
 | 音声合成 | `tts*.go`・`enkana*.go` |

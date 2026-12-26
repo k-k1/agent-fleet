@@ -546,7 +546,7 @@ agent は `secrets.enc` を読み、`secrets.json` を移行しないので、�
 | `af-token-signing-root/v<N>` | token signing root at `AF_TOKEN_SIGN_VERSION` >= 1 (`bridge_epoch.go`); the master itself at version 0 |
 | `af-git-token-sign/v1` | git HTTP token (`git_http.go`) |
 | `af-git-oauth-token-sign/v1` | Git OAuth bridge token (`git_oauth_bridge.go`) |
-| `af-memo-token-sign/v1` | memo token (`memo_bridge.go`) |
+| `af-memo-token-sign/v1` | memo token (`internal/memosrv/bridge.go`) |
 | `af-schedule-token-sign/v1` | schedule token (`schedule_bridge.go`) |
 | `af-mcp-token-sign/v1` | MCP token (`internal/mcpsrv/mcp_server_bridge.go`) |
 | `af-docs-token-sign/v1` | docs token (`docs_bridge.go`) |

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
 	"net/http"
@@ -663,7 +664,7 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 }
 
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {
-	registerMemoRoutesFor(mux, newMemoCP(cfg.mgr))
+	memosrv.RegisterRoutes(mux, newMemoCP(cfg.mgr))
 }
 
 // Scheduled execution (docs/log/38 + ADR0021) — operator-authored cron/interval/once tasks.

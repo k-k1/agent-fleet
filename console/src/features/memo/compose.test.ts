@@ -1,5 +1,5 @@
 // composeMemoMessage builds the text the send modal opens with. It mirrors the server's
-// buildFlushMessage (control-plane/memo.go), so the two must stay in step — including the
+// buildFlushMessage (control-plane/internal/memosrv/memo.go), so the two must stay in step — including the
 // single-memo case, where the list scaffolding is dropped entirely.
 import { describe, expect, it } from "vitest";
 import { composeMemoMessage, splitForSend } from "./compose.ts";

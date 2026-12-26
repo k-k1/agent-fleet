@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"hash/fnv"
 	"log"
 	"strconv"
@@ -157,7 +158,7 @@ type scheduler struct {
 	// gated schedule is never fired.
 	gateStore  schedGateStore
 	gateRunner schedGateRunner
-	// queue is the message queues' work (memo_delivery.go). Unset, the tick does none.
+	// queue is the message queues' work (internal/memosrv/delivery.go). Unset, the tick does none.
 	queue                memoQueueTick
 	pendingLimitResumeID func(context.Context, string, string) string
 }
@@ -190,7 +191,7 @@ func (sc *scheduler) tick(ctx context.Context) { sc.tickAt(ctx, time.Now().UTC()
 // tick: enough that one cold wake (up to ~5 min) or assistant turn (up to ~8 min)
 // no longer delays every other schedule until it finishes, small enough not to
 // stampede the host with simultaneous container wakes.
-const schedulerMaxConcurrentFires = 4
+const schedulerMaxConcurrentFires = 2 * memosrv.SendsPerTick
 
 // tickAt is tick with an injected clock so the jitter gate is unit-testable.
 // Due schedules fire CONCURRENTLY (capped); the tick still waits for them all, so
@@ -199,7 +200,7 @@ const schedulerMaxConcurrentFires = 4
 // was for a re-attempt, which cannot start until this tick's attempt has returned.
 //
 // The message queues ride the same tick (ADR 0137 section 6): their reconciliation runs first,
-// bounded by its own deadline, and their sends take at most memoQueueSendsPerTick of the fire
+// bounded by its own deadline, and their sends take at most memosrv.SendsPerTick of the fire
 // slots, after the schedules have been handed theirs.
 func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 	var sends []store.MemoDelivery
@@ -207,7 +208,7 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 	if sc.queue != nil {
 		sends = sc.queue.Settle(ctx, now)
 		// The fires a queue makes by itself share the sends' part of the tick.
-		if room := memoQueueSendsPerTick - len(sends); room > 0 {
+		if room := memosrv.SendsPerTick - len(sends); room > 0 {
 			var fired []store.MemoDelivery
 			fired, wakes = sc.queue.Dispatch(ctx, now, room)
 			sends = append(sends, fired...)
@@ -717,7 +718,7 @@ func watchWakeFailureReason(status string) string {
 type memoQueueTick interface {
 	Settle(ctx context.Context, now time.Time) []store.MemoDelivery
 	// Dispatch fires the queues that are open by themselves, at most room deliveries, and
-	// answers the claimed ones for the tick to send (memo_dispatch.go).
+	// answers the claimed ones for the tick to send (internal/memosrv/dispatch.go).
 	Dispatch(ctx context.Context, now time.Time, room int) ([]store.MemoDelivery, []func(context.Context))
 	Send(ctx context.Context, d store.MemoDelivery)
 }

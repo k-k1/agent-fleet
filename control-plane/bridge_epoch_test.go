@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 	"io"
@@ -30,7 +31,7 @@ func bridgeFamilies() []struct {
 		key    func(root []byte) []byte
 		verify func([]byte, string) (string, bool)
 	}{
-		{"AF_MEMO_TOKEN", memoSignKey, verifyMemoToken},
+		{"AF_MEMO_TOKEN", memosrv.SignKey, memosrv.VerifyToken},
 		{"AF_SCHEDULE_TOKEN", scheduleSignKey, verifyScheduleToken},
 		{"AF_MCP_TOKEN", mcpsrv.MCPSignKey, mcpsrv.VerifyMCPToken},
 		{"AF_DOCS_TOKEN", docsSignKey, verifyDocsToken},
@@ -57,18 +58,18 @@ func envValue(env, name string) string {
 
 // Epoch 0 is the key itself: a token minted before the epoch existed keeps verifying.
 func TestBridgeKeyEpochZeroIsLegacy(t *testing.T) {
-	key := memoSignKey([]byte("master-key-for-bridge-tests-00000"))
+	key := memosrv.SignKey([]byte("master-key-for-bridge-tests-00000"))
 	if string(bridgeKeyAt(key, 0)) != string(key) {
 		t.Fatal("epoch 0 must be the family key unchanged, or every running workspace loses its tokens on upgrade")
 	}
 	if string(bridgeKeyAt(key, 1)) == string(key) || string(bridgeKeyAt(key, 1)) == string(bridgeKeyAt(key, 2)) {
 		t.Fatal("epochs must give distinct keys")
 	}
-	legacy := mintMemoToken(key, "M-1")
-	if _, ok := verifyMemoToken(bridgeKeyAt(key, 0), legacy); !ok {
+	legacy := memosrv.MintToken(key, "M-1")
+	if _, ok := memosrv.VerifyToken(bridgeKeyAt(key, 0), legacy); !ok {
 		t.Fatal("a legacy token must verify at epoch 0")
 	}
-	if _, ok := verifyMemoToken(bridgeKeyAt(key, 1), legacy); ok {
+	if _, ok := memosrv.VerifyToken(bridgeKeyAt(key, 1), legacy); ok {
 		t.Fatal("a legacy token must not verify at epoch 1")
 	}
 }
@@ -156,8 +157,8 @@ func TestBridgeTokensDieOnRotationRemovalAndReactivation(t *testing.T) {
 		t.Fatal("tokens minted after the re-activation must work")
 	}
 	// Never across memberships: a token for another id does not verify under this one's key.
-	other := mintMemoToken(bridgeKeyAt(memoSignKey(mgr.tokenSigningRoot()), 0), "someone-else")
-	if _, ok := mgr.verifyBridge(ctx, memoSignKey(mgr.tokenSigningRoot()), other, verifyMemoToken); ok {
+	other := memosrv.MintToken(bridgeKeyAt(memosrv.SignKey(mgr.tokenSigningRoot()), 0), "someone-else")
+	if _, ok := mgr.verifyBridge(ctx, memosrv.SignKey(mgr.tokenSigningRoot()), other, memosrv.VerifyToken); ok {
 		t.Fatal("a token for a membership the store does not know verified")
 	}
 }
@@ -212,8 +213,8 @@ func TestTokenSigningVersion(t *testing.T) {
 	if string(v1) == string(master) || string(v1) == string(v2) {
 		t.Fatal("versions must derive distinct roots, none equal to the credential master")
 	}
-	tok := mintMemoToken(memoSignKey(v1), "M-1")
-	if _, ok := verifyMemoToken(memoSignKey(v2), tok); ok {
+	tok := memosrv.MintToken(memosrv.SignKey(v1), "M-1")
+	if _, ok := memosrv.VerifyToken(memosrv.SignKey(v2), tok); ok {
 		t.Fatal("rotating the version must invalidate the tokens of the previous one")
 	}
 	t.Setenv(tokenSignVersionEnv, "2")

@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"log"
 	"net/http"
 	"net/url"
@@ -386,8 +387,8 @@ func (v inboxView) attachments(ctx context.Context, it store.InboxItem, mine sto
 
 // inboxTakeInWire is the answer of a take-in.
 type inboxTakeInWire struct {
-	Memo    memoDTO `json:"memo"`
-	Created bool    `json:"created"`
+	Memo    memosrv.DTO `json:"memo"`
+	Created bool        `json:"created"`
 }
 
 // takeIn (POST /api/inbox/items/{id}/take-in) copies the item's recipe into the caller's
@@ -448,7 +449,7 @@ func (a inboxAPI) takeIn(w http.ResponseWriter, r *http.Request, ident store.Ide
 			ActorKind: "user", ActorID: ident.ID, Action: "inbox.take_in", Target: id, Detail: "kind=" + it.Kind,
 			HTTPStatus: status, At: store.NowTS()})
 	}
-	writeJSON(w, status, inboxTakeInWire{Memo: memoToDTO(memo), Created: res.Created})
+	writeJSON(w, status, inboxTakeInWire{Memo: memosrv.ToDTO(memo), Created: res.Created})
 }
 
 // attachmentAudit names what a send attached, for its audit row: kinds and whether a share

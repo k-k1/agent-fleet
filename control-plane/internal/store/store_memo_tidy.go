@@ -9,7 +9,7 @@ import (
 
 // Tidy runs (ADR 0137 section 8). A run is one row of memo_tidy_run, and what it changes in the
 // memo table goes through the MemoTx writes below. The rules that decide what a run may do live in
-// control-plane/internal/memotidy and control-plane/memo_tidy.go.
+// control-plane/internal/memotidy and control-plane/internal/memosrv/tidy.go.
 
 // Run states (memo_tidy_run.state).
 const (

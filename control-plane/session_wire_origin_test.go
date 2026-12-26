@@ -2,7 +2,7 @@
 //
 // The Console classifies runs (auto-run views vs. the Sessions list) by origin and
 // originSession. While the Workspace is stopped the DB mirror is the only source, so both
-// keys have to be written by sessionRows and read back by the stopped path.
+// keys have to be written by agentsession.Rows and read back by the stopped path.
 package main
 
 import (

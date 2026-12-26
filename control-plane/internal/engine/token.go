@@ -7,7 +7,7 @@ package engine
 //
 //   - The ISSUING token is per-membership, deterministic and injected into the Workspace's
 //     environment at container start, exactly like AF_MEMO_TOKEN and AF_SCHEDULE_TOKEN
-//     (memo_bridge.go). Only the Agent ever sees it, and all it can do is ask for the
+//     (internal/memosrv/bridge.go). Only the Agent ever sees it, and all it can do is ask for the
 //     second kind.
 //   - The SESSION token is what actually opens the engine: expiring, and good for nothing but
 //     `engine:<key>`. It is the value that ends up in opencode.json's

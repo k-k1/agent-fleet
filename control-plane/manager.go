@@ -223,7 +223,7 @@ type manager struct {
 
 	// publicBaseURL is PUBLIC_BASE_URL verbatim (scheme + host). Injected into each
 	// workspace as AF_CP_BASE_URL so the in-container fleet operator can reach
-	// the CP's /internal/memos bridge over the public hairpin (memo_bridge.go). Empty
+	// the CP's /internal/memos bridge over the public hairpin (internal/memosrv/bridge.go). Empty
 	// (no PUBLIC_BASE_URL) = the memo bridge is not reachable, so it is not injected.
 	publicBaseURL string
 
@@ -254,7 +254,7 @@ type manager struct {
 	devIdPSw     devIdPSwitch
 	// memoRepoSettings is AF_MEMO_QUEUE_REPO_SETTINGS: the routes that compare a repository's
 	// queue settings file with the member's settings and apply what the member approves
-	// (memo_queue_repo.go). On by default.
+	// (internal/memosrv/queue_repo.go). On by default.
 	memoRepoSettings bool
 }
 

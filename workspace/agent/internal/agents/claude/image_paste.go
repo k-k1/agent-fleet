@@ -9,7 +9,7 @@ import (
 
 // readToolInstructions are the attachment lines an image-bearing claude prompt ends with
 // ("<instruction> <paths>"): console/src/lib/pastedImages.ts FILE_PROMPT (also sent by the
-// memo flush, control-plane/memo.go) and the older IMG_PROMPT wording.
+// memo flush, control-plane/internal/memosrv/memo.go) and the older IMG_PROMPT wording.
 var readToolInstructions = []string{
 	"Open the following file(s) with the Read tool:",
 	"Open the following image(s) with the Read tool:",

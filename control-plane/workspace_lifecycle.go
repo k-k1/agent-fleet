@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
 	"os"
@@ -613,7 +614,7 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 	}
 	// Memo bridge: inject the CP public base + this membership's memo token so the
 	// in-container fleet operator can read/write the memo queue over the public
-	// hairpin (memo_bridge.go). Deterministic token → idempotent re-injection. Requires
+	// hairpin (internal/memosrv/bridge.go). Deterministic token → idempotent re-injection. Requires
 	// PUBLIC_BASE_URL (else the bridge is unreachable, so we inject nothing).
 	// The tokens below are minted under the membership's current bridge epoch (issue #3452).
 	// When the epoch cannot be read nothing is injected, as for the git token: a token minted
@@ -629,7 +630,7 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 	if m.publicBaseURL != "" && ws.MembershipID != "" && epochOK {
 		env = append(env,
 			"AF_CP_BASE_URL="+m.publicBaseURL,
-			"AF_MEMO_TOKEN="+mintMemoToken(at(memoSignKey(root)), ws.MembershipID),
+			"AF_MEMO_TOKEN="+memosrv.MintToken(at(memosrv.SignKey(root)), ws.MembershipID),
 			// Schedule bridge (docs/log/38 P3): separate per-membership token so the
 			// operator MCP can drive /internal/schedules over the same hairpin. A
 			// distinct credential from the memo token — a leak is scoped to schedules.

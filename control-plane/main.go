@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
 	"net"
@@ -661,7 +662,7 @@ func main() {
 	// interval, in running workspaces only, so the Console can say the file differs (#4881). Off
 	// (0) by default: every read fetches origin's default branch in the member's workspace.
 	if every := intervalOff(os.Getenv("AF_MEMO_QUEUE_REPO_RECHECK"), 0); every > 0 && mgr.memoRepoSettings {
-		go (&memoRepoRechecker{cp: newMemoCP(mgr), every: every, now: time.Now}).run(context.Background())
+		go memosrv.NewRepoRechecker(newMemoCP(mgr), every).Run(context.Background())
 		log.Printf("memo queue repo settings: re-read every %s", every)
 	}
 
