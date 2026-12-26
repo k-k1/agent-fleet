@@ -748,9 +748,9 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 # `disableAutoUpdate || channel==="static"`). The baked CLI is held twice: AF's launch flag
 # `--disable-auto-update` (every path) plus the entrypoint re-pinning `channel:"static"` in
 # cli-config.json (details: docs/log/40 Track B).
-ARG CURSOR_VERSION=2026.12.15-99da7c2
-ARG CURSOR_SHA256_X64=af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343
-ARG CURSOR_SHA256_ARM64=9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c
+ARG CURSOR_VERSION=2026.12.23-045d656
+ARG CURSOR_SHA256_X64=a3e30342107d18925ec8f0caaddfdaea187ea05b7d8498259c34e3bbb5635094
+ARG CURSOR_SHA256_ARM64=9e4036633c7f34754a335156876a5bd257c97387e8f2de39277205ecbaaa004d
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -810,9 +810,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 # `app.disableAutoupdates` in ~/.kiro/settings/cli.json, so it is held at runtime (the
 # entrypoint re-pins it on every start, plus the per-kind ensureSettings). Unlike copilot's
 # COPILOT_AUTO_UPDATE, a build ENV cannot stop it.
-ARG KIRO_VERSION=3.13.0
-ARG KIRO_SHA256_X64=19440f0d36c9812a8707687c57f35bce4568d2d4cec5ef7d2e078c89f8b77cd4
-ARG KIRO_SHA256_ARM64=cdb6f2963c436e84bac844c43d84d350d918620f1caf14a31cc3abf5a268ec6e
+ARG KIRO_VERSION=3.14.0
+ARG KIRO_SHA256_X64=71ff4460f103fc482eb5e4a44906e8355b95b3ce6594f26e62f1c93744360c40
+ARG KIRO_SHA256_ARM64=0888cb091d73c16e2a101c31190a9d81ac2ee9003c7e5a467c7de42ef54a8d9e
 # Muse Code (kind="muse", ADR 0095 decision 8). Proprietary, so it is not in the distributed
 # image (BAKE_AGENT_CLIS=0 by default; the reasons are under "Distribution knobs" above and in
 # NOTICE). The default path is the per-user on-demand install (workspace-agent install-muse),

@@ -59,9 +59,9 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | [opencode](https://github.com/anomalyco/opencode) | 多くのモデル提供元で動く、オープンソースのコーディングエージェント | `2.6.7` | [MIT](https://github.com/anomalyco/opencode/blob/v2.6.7/LICENSE) |
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.129` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.129/LICENSE.md) |
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.6.4` | [提供元の規約](https://antigravity.google/terms) |
-| [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor のコーディングエージェント | `2026.12.15-99da7c2` | [提供元の規約](https://cursor.com/terms-of-service) |
+| [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor のコーディングエージェント | `2026.12.23-045d656` | [提供元の規約](https://cursor.com/terms-of-service) |
 | [Grok Build (`grok`)](https://grok.com/) | Grok Build のコーディングエージェント | `2.0.25` | [提供元の規約](https://x.ai/legal/terms-of-service) |
-| [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.13.0` | [提供元の規約](https://kiro.dev/license/) |
+| [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.14.0` | [提供元の規約](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta のコーディングエージェント | `1.5.5-R11585.1` | [提供元の規約](https://dev.meta.ai/legal) |
 | [Pi](https://github.com/earendil-works/pi) | Gemini API 経由で動作するマネージドエージェント | `1.11.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE) |
 
