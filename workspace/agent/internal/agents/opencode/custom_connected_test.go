@@ -247,7 +247,7 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 			// before the fake daemon's hooks are put back under it.
 			oauthMu.Lock()
 			oauthAt = time.Now()
-			oauthEpoch = heldAccountEpoch()
+			oauthEpoch = startReading().epoch
 			oauthMu.Unlock()
 			t.Cleanup(invalidateOAuthStatus)
 			t.Cleanup(func() {

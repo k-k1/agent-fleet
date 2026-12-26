@@ -233,7 +233,7 @@ var (
 // accountAgeLocked is the age of the cached view, and false when there is none that counts: never
 // read, expired on purpose, or begun before the account changed. oauthMu is held.
 func accountAgeLocked() (time.Duration, bool) {
-	if oauthAt.IsZero() || oauthEpoch != heldAccountEpoch() {
+	if oauthAt.IsZero() || oauthEpoch != startReading().epoch {
 		return 0, false
 	}
 	return time.Since(oauthAt), true
@@ -266,15 +266,22 @@ func expireOAuthStatus() {
 
 // The held account is the last successful reading, whatever its age, until something says the
 // account may have changed (invalidateOAuthStatus). It has a lock of its own because oauthMu is
-// held over a daemon round trip. heldEpoch counts the drops: a reading that began before one is
-// neither held nor current, so it cannot bring the old account back. heldAsked is when an expired
-// reading was first used without a newer one having landed since. heldMu is a leaf lock.
+// held over a daemon round trip. heldMu is a leaf lock and guards all of this:
+//   - heldEpoch counts the drops: a reading that began before one is neither held nor current, so
+//     it cannot bring the old account back.
+//   - heldAsked is when an expired reading was first used without a newer one having landed since.
+//   - heldStream numbers the serve's event streams, 0 while none is connected, and heldSeen is the
+//     stream that was connected when the held reading began: only while they are the same would a
+//     change since then have been reported.
 var (
 	heldMu      sync.Mutex
 	heldAccount oauthState
 	heldAt      time.Time
 	heldAsked   time.Time
 	heldEpoch   uint64
+	heldSeen    uint64
+	heldStream  uint64
+	heldStreams uint64 // the last number given out
 )
 
 // heldGrace bounds how long an expired reading answers while the refresh it started has not
@@ -289,39 +296,99 @@ func dropHeldAccount() {
 	heldMu.Unlock()
 }
 
-func heldAccountEpoch() uint64 {
+// readingStart is what a reading must still find when it lands: taken before the daemon is asked.
+type readingStart struct{ epoch, stream uint64 }
+
+func startReading() readingStart {
 	heldMu.Lock()
 	defer heldMu.Unlock()
-	return heldEpoch
+	return readingStart{heldEpoch, heldStream}
 }
 
-func holdAccount(st oauthState, epoch uint64) {
+// holdAccount holds st, the reading begun at r; false, and nothing held, when the account changed
+// since.
+func holdAccount(st oauthState, r readingStart) bool {
 	heldMu.Lock()
 	defer heldMu.Unlock()
-	if heldEpoch == epoch {
-		heldAccount, heldAt, heldAsked = st, time.Now(), time.Time{}
+	if heldEpoch != r.epoch {
+		return false
+	}
+	heldAccount, heldAt, heldAsked, heldSeen = st, time.Now(), time.Time{}, r.stream
+	return true
+}
+
+// accountStreamUp records that an event stream of the serve is connected, and returns its number.
+func accountStreamUp() uint64 {
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	heldStreams++
+	heldStream = heldStreams
+	return heldStream
+}
+
+// accountStreamDown ends stream n; nothing once a later stream took over.
+func accountStreamDown(n uint64) {
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	if heldStream == n {
+		heldStream = 0
 	}
 }
 
-// oauthHeld is the Console-account view for what is already running: input to a live session and
-// the shared serve's credential generation. Age alone is no change of the account, so an expired
-// reading still answers, where oauthCached (a launch's evidence) says unknown; reading it as a
-// change refused the input and restarted the serve. Unknown until the first reading, from a
-// sign-in or a sign-out to the reading after it (one the Agent ran, or one the serve reported:
+// coverTimeout bounds coverAccount's retries: a serve that has just started reports no account
+// until its integrations are registered.
+const coverTimeout = 30 * time.Second
+
+// coverAccount reads the account in the background until one reading was begun on stream n, so the
+// held reading is one whose later changes the stream reports. It touches the held reading only: a
+// read under oauthMu would make the current one look unknown to a launch judged meanwhile.
+func coverAccount(n uint64) {
+	pending := func() bool {
+		heldMu.Lock()
+		defer heldMu.Unlock()
+		return heldStream == n && heldSeen != n
+	}
+	reconcileInflight.Add(1)
+	go func() {
+		defer reconcileInflight.Done()
+		for end := time.Now().Add(coverTimeout); pending() && time.Now().Before(end); time.Sleep(accountPoll) {
+			begun := startReading()
+			if addr, up := oauthProbe(); up {
+				if st, ok := fetchAccount(addr); ok {
+					holdAccount(st, begun)
+				}
+			}
+		}
+	}()
+}
+
+// oauthHeld is the Console-account view for the shared serve's credential generation. Age alone is
+// no change of the account, so an expired reading still answers, where oauthCached (a launch's
+// evidence) says unknown and the serve was restarted for it. Unknown until the first reading, from
+// a sign-in or a sign-out to the reading after it (one the Agent ran, or one the serve reported:
 // noteCredentialEvent), and once an expired reading could not be renewed within heldGrace. It
 // never waits on the daemon; an expired reading starts a refresh, so a change nobody reported
 // (another process's sign-in) is seen as soon as that lands.
-func oauthHeld() oauthState {
+func oauthHeld() oauthState { return heldView(false) }
+
+// oauthHeldLive is oauthHeld for input to a live session. An expired reading answers there only
+// while the event stream has been connected without a break since it was taken: after a break, a
+// sign-in in an attached TUI may be among the events nobody received. The generation does not ask
+// for that, since a gap is no reason to restart the serve.
+func oauthHeldLive() oauthState { return heldView(true) }
+
+func heldView(live bool) oauthState {
 	_ = oauthCached() // starts the refresh
 	heldMu.Lock()
 	defer heldMu.Unlock()
-	if heldAccount.known && time.Since(heldAt) >= oauthStatusTTL {
-		if heldAsked.IsZero() {
-			heldAsked = time.Now()
-		}
-		if time.Since(heldAsked) >= heldGrace {
-			return oauthState{}
-		}
+	if !heldAccount.known || time.Since(heldAt) < oauthStatusTTL {
+		return heldAccount
+	}
+	if heldAsked.IsZero() {
+		heldAsked = time.Now()
+	}
+	if time.Since(heldAsked) >= heldGrace || live && (heldStream == 0 || heldSeen != heldStream) {
+		return oauthState{}
 	}
 	return heldAccount
 }
@@ -335,17 +402,12 @@ func noteCredentialEvent(integrationID string) {
 		return
 	}
 	dropHeldAccount()
+	reconcileInflight.Add(1)
 	go func() {
+		defer reconcileInflight.Done()
 		invalidateOAuthStatus()
 		oauthStatus()
 	}()
-}
-
-// rereadAccount reads the account again whatever the age of the view.
-func rereadAccount() {
-	oauthMu.Lock()
-	defer oauthMu.Unlock()
-	readOAuthLocked()
 }
 
 // oauthCached is the Console-account view for a create's launch record, which must not wait on
@@ -398,22 +460,24 @@ func oauthStatus() oauthState {
 
 // readOAuthLocked is oauthStatus past its TTL check: one reading of the daemon. oauthMu is held.
 func readOAuthLocked() oauthState {
-	epoch := heldAccountEpoch()
+	begun := startReading()
 	addr, up := oauthProbe()
 	if !up {
 		return oauthCache // stale-if-error: a stopped daemon must not clear the display
 	}
 	genBefore := int(genSnap.Load())
 	st, ok := fetchAccount(addr)
-	if !ok {
+	if !ok || !holdAccount(st, begun) {
+		// Also a reading the account changed under: it is no evidence for the ledger below either.
 		return oauthCache
 	}
 	oauthCache = st
 	oauthAt = time.Now()
-	oauthEpoch = epoch
-	holdAccount(st, epoch)
+	oauthEpoch = begun.epoch
 	// The reading belongs to the daemon life it came from only when no daemon was replaced meanwhile.
-	if int(genSnap.Load()) == genBefore {
+	// One from a daemon not published yet belongs to no life: its start event is stamped with its
+	// spawn, so an earlier line with a later time would read as a clock that went back.
+	if !serveStarting.Load() && int(genSnap.Load()) == genBefore {
 		if st.connected {
 			noteAccountID(oauthAt, acctIn, accountBinding(st.id), genBefore)
 		} else {

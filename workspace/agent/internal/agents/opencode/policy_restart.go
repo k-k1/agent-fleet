@@ -1,9 +1,11 @@
 package opencode
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -88,37 +90,44 @@ func credentialGenFrom(v policyView) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// pinRestsOnHeldAccount reports whether v's pin counts on an account reading that is no longer
-// current. No daemon ran to report a change while the last one was stopped, so such a pin may name
-// a provider the account now pays for (confirmStartAccount).
-func pinRestsOnHeldAccount(v policyView) bool {
-	if !v.restricted || !v.acct.known || oauthCached().known {
+// startNeedsAccount reports whether a serve pinned on v would be replaced as soon as the account is
+// read: the account is not known now, and v's pin differs from a signed-out account's.
+func startNeedsAccount(v policyView) bool {
+	if !v.restricted || v.acct.known {
 		return false
 	}
-	unknown := v
-	unknown.acct = oauthState{}
-	return credentialGenFrom(v) != credentialGenFrom(unknown)
+	out := v
+	out.acct = oauthState{known: true}
+	return credentialGenFrom(v) != credentialGenFrom(out)
 }
 
-// confirmStartAccount has the daemon at addr, started but not published, read the account its pin
-// was built on. The reading becomes the held one; when the daemon cannot say by deadline, the old
-// reading is dropped. Either way the caller's comparison of generations refuses the daemon unless
-// the account is still what the pin rests on (pinRestsOnHeldAccount: an unknown one is another
-// generation), and the next start is built on what is known then.
-func confirmStartAccount(addr string, deadline time.Time) {
-	epoch := heldAccountEpoch()
-	for {
-		if st, ok := fetchAccount(addr); ok {
-			holdAccount(st, epoch)
-			return
-		}
-		if !time.Now().Before(deadline) {
-			dropHeldAccount()
-			return
-		}
-		time.Sleep(accountPoll)
+// startAccountWait bounds how long a start waits for its daemon to report the account. A variable
+// for tests.
+var startAccountWait = 5 * time.Second
+
+// readStartAccount has the daemon that just started, not published yet, read the account. It gives
+// up at the earlier of startAccountWait and deadline, also under a request that hangs; the account
+// then stays unknown and the daemon keeps the pin that assumes the least.
+func readStartAccount(deadline time.Time) {
+	if d := time.Now().Add(startAccountWait); d.Before(deadline) {
+		deadline = d
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		_ = waitAccountRead(ctx)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
+
+// errServeAccountRead: the serve that was starting reported an account its pin was not built on, so
+// it was stopped before anything used it; the next start is pinned on that reading.
+var errServeAccountRead = fmt.Errorf("%w (the opencode.ai account was read)", ErrServePolicyMoved)
 
 // policyAdmitLocked is Ensure's check under a restriction: nil when nothing is restricted, or the
 // daemon (if any) is this supervisor's own and of the wanted generation. A daemon of another

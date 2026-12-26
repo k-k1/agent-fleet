@@ -302,6 +302,9 @@ func (s *Supervisor) Disabled() bool { return os.Getenv("AF_OPENCODE_SERVE_DISAB
 // must not wait on the supervisor).
 var genSnap atomic.Int64
 
+// serveStarting is true from the spawn of a daemon until it is published or given up.
+var serveStarting atomic.Bool
+
 // Generation returns the current runtime generation (§7).
 func (s *Supervisor) Generation() int {
 	s.mu.Lock()
@@ -332,6 +335,14 @@ func (s *Supervisor) Ensure() (string, int, error) { return s.ensure(false) }
 // unconnected makes logging in impossible forever (chicken and egg). Every other entry
 // point must pass false.
 func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
+	addr, gen, err := s.ensureOnce(allowUnauthed)
+	if errors.Is(err, errServeAccountRead) {
+		addr, gen, err = s.ensureOnce(allowUnauthed) // on the reading the first start took
+	}
+	return addr, gen, err
+}
+
+func (s *Supervisor) ensureOnce(allowUnauthed bool) (string, int, error) {
 	if s.Disabled() {
 		return "", 0, errors.New("opencode serve is disabled (AF_OPENCODE_SERVE_DISABLE=1)")
 	}
@@ -430,7 +441,7 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	if serveBeforeView != nil {
 		serveBeforeView()
 	}
-	view := readServeView() // one reading: the gate, the file check, the pin and the generation agree on the connection
+	view := readView() // one reading: the gate, the file check, the pin and the generation agree on the connection
 	// The gate above judged the connection on its own reading. Under a restriction the pin is built
 	// from this view, so the connection is judged again on it (serveGateFrom): a key or connection
 	// deleted, a restriction lifted or the route switched ("off" above all) since would otherwise start
@@ -445,7 +456,14 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	}
 	cmd.Env, _ = servePolicyEnvFrom(cmd.Env, view)
 	credGen := credentialGenFrom(view)
-	confirmAccount := pinRestsOnHeldAccount(view)
+	// The pin opens a provider only on a current account reading, and after an idle stop there is
+	// none: no daemon ran to report a change. This one then reads the account before it is
+	// published, and is replaced by one pinned on that reading when it matters, rather than under
+	// the first turn. The older reading is dropped: the pin does not rest on it.
+	needsAccount := startNeedsAccount(view)
+	if needsAccount {
+		dropHeldAccount()
+	}
 	if sharedWanted {
 		// Tells the plugins this is af's shared server: no AF_SESSION_SID here, sessions are told
 		// apart by metadata, and shell commands wait for their environment (agent-fleet-shared.js).
@@ -453,6 +471,8 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	}
 	cmd.Dir = paths.HomeDir()
 	spawn := stampNow()
+	serveStarting.Store(true)
+	defer serveStarting.Store(false)
 	tail, err := agents.StartWithStderrTail(cmd)
 	if err != nil {
 		return "", 0, fmt.Errorf("opencode serve の起動に失敗しました / failed to start opencode serve: %w", err)
@@ -472,17 +492,17 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			// daemon came up leaves the pin and the generation of a custom-only start as they were
 			// (same custom provider list), so the generation comparison cannot detect it. A usage
 			// change can mark a pending restart but does not stop the daemon.
-			//
-			// A pin that rests on an account reading from before this start is confirmed by the
-			// daemon itself first: the account may have changed while none ran.
-			if confirmAccount {
-				confirmStartAccount(addr, deadline)
+			if needsAccount {
+				readStartAccount(deadline)
 			}
 			cur := readServeView()
 			if credGen != credentialGenFrom(cur) || !gated(cur) {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
 				tail.Release()
+				if needsAccount {
+					return "", 0, errServeAccountRead
+				}
 				return "", 0, ErrServePolicyMoved
 			}
 			started = true
@@ -502,6 +522,7 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			restoreTerminalEnvs(addr)
 			s.gen++
 			genSnap.Store(int64(s.gen))
+			serveStarting.Store(false) // before the first reading of its life starts below
 			s.cmd = cmd
 			s.up = true
 			s.stopping = false
@@ -990,11 +1011,11 @@ func awaitStop(term, kill func(), exited <-chan struct{}, termWait, killWait tim
 // dispatches to the thread handles. Unlike codex, no attach is needed. A disconnect while the
 // generation is still current means the daemon is gone or wedged: verify via health and reconcile.
 func (s *Supervisor) monitorEvents(addr string, gen int) {
-	for resumed := false; ; resumed = true {
+	for {
 		if s.Generation() != gen {
 			return // superseded generation — its monitor exits quietly
 		}
-		err := s.streamEvents(addr, gen, resumed)
+		err := s.streamEvents(addr, gen)
 		if s.Generation() != gen {
 			return
 		}
@@ -1025,9 +1046,8 @@ func (s *Supervisor) monitorEvents(addr string, gen int) {
 // sseClient has no timeout, and carries the same auth as every other call.
 var sseClient = &http.Client{Transport: authTransport{}}
 
-// streamEvents reads one SSE connection until it breaks. Returns the read error. resumed says an
-// earlier stream of this daemon broke, so events were missed.
-func (s *Supervisor) streamEvents(addr string, gen int, resumed bool) error {
+// streamEvents reads one SSE connection until it breaks. Returns the read error.
+func (s *Supervisor) streamEvents(addr string, gen int) error {
 	// Whatever ends this stream (EOF, a failed or refused reconnect, a hang) leaves a window
 	// in which the daemon can start a tool nobody hears about, so the in-flight sets stop being
 	// trusted the moment the stream is gone, not when the next one connects. A superseded
@@ -1057,9 +1077,11 @@ func (s *Supervisor) streamEvents(addr string, gen int, resumed bool) error {
 	for _, h := range sharedHandles() {
 		h.tools.Unknown()
 	}
-	if resumed {
-		go rereadAccount() // a credential event may be among the missed ones
-	}
+	// A reading taken from here on is covered by this stream, one from before is not: a credential
+	// event may be among the missed ones (oauthHeldLive).
+	stream := accountStreamUp()
+	defer accountStreamDown(stream)
+	coverAccount(stream)
 	return readServeEvents(res.Body, func() bool { return s.Generation() == gen })
 }
 

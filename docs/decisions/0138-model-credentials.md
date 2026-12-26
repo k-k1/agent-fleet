@@ -308,8 +308,11 @@ not see muse or cursor at all.
     serve's own `credential.updated` / `credential.switched` event, which also covers an attached TUI. From there to the
     next reading the account is unknown, as before. An expired reading starts a refresh nobody waits for, so a change made
     by another opencode process, which nothing reports, is seen once that lands; a refresh that does not land within
-    another 15 s leaves the account unknown. A serve whose pin rests on an expired reading (one started after an idle
-    stop) reads the account itself before it is published, and is not published if it changed or cannot be told.
+    another 15 s leaves the account unknown. After a break in the serve's event stream an expired reading no longer
+    counts for live input until one is taken on the new stream; the generation keeps it. A provider pin is only ever
+    built on a current reading: a serve started without one (after an idle stop) is pinned as if the account might be
+    signed in, reads it before it is published (for at most 5 s), and is replaced then, not under the first turn, when the
+    reading opens a provider.
     Measured on 2.6.7: a read made when the event arrives already returns the new state.
   - The launch RECORD (`agents.DefaultLaunchResolver`, used where the launch is recorded) asks the running
     `opencode serve` (itself never starting one) about the directory the session runs in (a session the shared serve runs, never a Terminal, which runs its own opencode in a pane the serve says nothing

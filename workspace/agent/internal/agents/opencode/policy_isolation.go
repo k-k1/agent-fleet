@@ -119,7 +119,7 @@ func allowedServeProviders(p routepolicy.Policy, keys map[string]string, pref st
 // inherited provider variables the policy forbids removed, the config sources that could replace
 // the pin unset, and the inline pin added. ok is false while nothing is restricted.
 func servePolicyEnv(base []string) (env []string, ok bool) {
-	return servePolicyEnvFrom(base, readServeView())
+	return servePolicyEnvFrom(base, readView())
 }
 
 func servePolicyEnvFrom(base []string, v policyView) (env []string, ok bool) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ func heldFixture(t *testing.T, key string) (d *fakeDaemon, refreshes *int) {
 	d = newFakeDaemon(t)
 	isolatedHome(t)
 	t.Setenv("AF_SECRET_KEY", "")
+	noteDaemonStart(stampNow(), nil, int(genSnap.Load())) // account readings are recorded for this life
 	useIsolationPolicy(t, zenOnlyPolicy)
 	stubUsagePref(t, UsageZen)
 	keys := map[string]string{}
@@ -39,6 +41,8 @@ func heldFixture(t *testing.T, key string) (d *fakeDaemon, refreshes *int) {
 		return keys, UsageZen, read(), nil
 	}
 	refreshOAuthAsync = func() { *refreshes++ }
+	stream := accountStreamUp()
+	t.Cleanup(func() { accountStreamDown(stream) })
 	return d, refreshes
 }
 
@@ -51,6 +55,17 @@ func ageAccountView() {
 	heldMu.Lock()
 	heldAt = at
 	heldMu.Unlock()
+}
+
+// accountEvents counts the account observations recorded for the ledger.
+func accountEvents() (n int) {
+	evs, _ := readBindEvents()
+	for _, e := range evs {
+		if e.Kind == evAccount {
+			n++
+		}
+	}
+	return n
 }
 
 func waitHeld(t *testing.T, what string, ok func(oauthState) bool) {
@@ -165,20 +180,21 @@ func TestExpiredAccountReadingLeavesTheServeAlone(t *testing.T) {
 	}
 }
 
-// The same start after an idle stop: nobody can read the account while no daemon runs, so the pin
-// is built on the reading of the one before, and the new daemon confirms it before it is
-// published. An unchanged account is published at once and stays admitted. One that changed
-// meanwhile, or a daemon that never says, publishes nothing, and the next start is built on what is
-// known then.
-func TestAServeStartedOnAnExpiredReadingConfirmsItFirst(t *testing.T) {
+// The same start after an idle stop: no daemon ran to report a change, so no process is ever
+// started on the old reading. The first one is pinned as if the account might be signed in and
+// reads it; when that opens the provider, a second one pinned on the reading is what gets
+// published. A daemon that does not tell in time, its request hanging included, is published on the
+// cautious pin.
+func TestAServeStartedOnAnExpiredReadingReadsTheAccountFirst(t *testing.T) {
+	const signedIn = `[{"type":"credential","id":"cred_1"}]`
 	for name, tc := range map[string]struct {
-		conns    string // what the new daemon reports; "" for an account it never tells
-		err      error
-		thenHeld oauthState
+		conns  string // what the new daemon reports; "" for an account it never tells
+		spawns int
+		opened bool // the published pin opens the opencode provider
 	}{
-		"unchanged":                {"[]", nil, oauthState{known: true}},
-		"signed in while stopped":  {`[{"type":"credential","id":"cred_1"}]`, ErrServePolicyMoved, oauthState{known: true, connected: true, id: "cred_1"}},
-		"the daemon does not tell": {"", ErrServePolicyMoved, oauthState{}},
+		"unchanged":               {"[]", 2, true},
+		"signed in while stopped": {signedIn, 1, false},
+		"the request hangs":       {"", 1, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			heldFixture(t, "oc-key")
@@ -191,56 +207,80 @@ func TestAServeStartedOnAnExpiredReadingConfirmsItFirst(t *testing.T) {
 			useMajor(t, 2)
 			t.Setenv(standaloneEnv, "")
 			t.Setenv("AF_OPENCODE_SERVE_DISABLE", "")
+			oldWait := startAccountWait
+			t.Cleanup(func() { startAccountWait = oldWait })
 			if tc.conns == "" {
-				old := serveStartTimeout
-				t.Cleanup(func() { serveStartTimeout = old })
-				serveStartTimeout = 1500 * time.Millisecond
+				startAccountWait = 300 * time.Millisecond
 			}
 			oauthStatus()
-			gen := credentialGen()
 			ageAccountView()
-			oauthProbe = func() (string, bool) { return "", false } // newFakeDaemon restores it
 
-			started := filepath.Join(t.TempDir(), "spawned")
+			dir := t.TempDir()
+			pins, running := filepath.Join(dir, "pins"), filepath.Join(dir, "running")
 			bin := t.TempDir()
-			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\n: > "+started+"\nexec sleep 30\n"), 0o755); err != nil {
+			script := "#!/bin/sh\necho \"$" + routeConfigKey + "\" >> " + pins + "\n: > " + running + "\nexec sleep 30\n"
+			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			release := make(chan struct{})
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if _, err := os.Stat(started); err != nil {
+				if _, err := os.Stat(running); err != nil {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Path != "/api/integration/opencode" {
+				switch {
+				case r.URL.Path == eventURL(""):
+					w.WriteHeader(http.StatusNotFound)
+				case r.URL.Path != "/api/integration/opencode":
 					_, _ = w.Write([]byte(`{"version":"2.0.28"}`))
-				} else if tc.conns == "" {
-					_, _ = w.Write([]byte(`{"data":null}`))
-				} else {
+				case tc.conns == "":
+					<-release
+				default:
+					_ = os.Remove(running) // the next process has to come up for itself
 					_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":` + tc.conns + `}}`))
 				}
 			}))
 			t.Cleanup(srv.Close)
+			t.Cleanup(func() { close(release) })
 			t.Setenv(serveAddrEnv, srv.URL)
+			oauthProbe = func() (string, bool) { // newFakeDaemon restores it
+				_, err := os.Stat(running)
+				return srv.URL, err == nil
+			}
 
 			s := &Supervisor{firstReading: func() {}}
 			t.Cleanup(s.Shutdown)
-			if _, _, err := s.Ensure(); !errors.Is(err, tc.err) || s.Running() != (tc.err == nil) {
-				t.Fatalf("Ensure = %v (running %v), want %v", err, s.Running(), tc.err)
+			recorded := accountEvents()
+			start := time.Now()
+			if _, _, err := s.Ensure(); err != nil {
+				t.Fatalf("Ensure: %v", err)
 			}
-			heldMu.Lock()
-			held := heldAccount
-			heldMu.Unlock()
-			if held != tc.thenHeld {
-				t.Errorf("held afterwards: %+v, want %+v", held, tc.thenHeld)
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("the start took %v", d)
 			}
-			if tc.err == nil {
-				if _, _, err := s.Ensure(); err != nil || s.credGen != gen {
-					t.Errorf("the published daemon is not of the unchanged generation: %v", err)
-				}
-			} else if credentialGen() == gen {
-				t.Error("the next start would be pinned for the old account again")
+			b, err := os.ReadFile(pins)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+			if len(lines) != tc.spawns {
+				t.Fatalf("%d processes were started, want %d:\n%s", len(lines), tc.spawns, b)
+			}
+			if strings.Contains(lines[0], `"opencode"`) {
+				t.Errorf("the first process was pinned on the old reading: %s", lines[0])
+			}
+			if got := strings.Contains(lines[len(lines)-1], `"opencode"`); got != tc.opened {
+				t.Errorf("the published pin opens opencode = %v, want %v: %s", got, tc.opened, lines[len(lines)-1])
+			}
+			if s.credGen != credentialGen() {
+				t.Error("the published daemon is stale at once")
+			}
+			// A start event is stamped with its spawn, so an account line written before it would read
+			// as a clock that went back.
+			if n := accountEvents(); n != recorded {
+				t.Errorf("reading an unpublished daemon wrote %d account events", n-recorded)
 			}
 		})
 	}
@@ -252,9 +292,9 @@ func TestCredentialEventDropsTheHeldAccount(t *testing.T) {
 	d, _ := heldFixture(t, "")
 	oauthStatus()
 	d.setConns(signedInConns)
-	epoch := heldAccountEpoch()
+	epoch := startReading().epoch
 	handleServeEvent([]byte(`{"type":"credential.updated","data":{"integrationID":"github","credentialID":"c"}}`))
-	if heldAccountEpoch() != epoch {
+	if startReading().epoch != epoch {
 		t.Error("another integration's credential dropped the account")
 	}
 	for _, ev := range []string{
@@ -297,16 +337,20 @@ func TestAReadingFromBeforeAChangeIsNoEvidence(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(asked)
 		<-answer
-		_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":[]}}`))
+		_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":[{"type":"credential","id":"cred_1"}]}}`))
 	}))
 	t.Cleanup(srv.Close)
 	oauthProbe = func() (string, bool) { return srv.URL, true } // newFakeDaemon restores it
 	done := make(chan struct{})
-	go func() { defer close(done); rereadAccount() }()
+	go func() { defer close(done); oauthStatus() }()
 	<-asked
+	recorded := accountEvents()
 	dropHeldAccount()
 	close(answer)
 	<-done
+	if accountEvents() != recorded {
+		t.Error("a reading the account changed under was recorded as evidence")
+	}
 	check("a reading that began before the change", routes.Launch{})
 }
 
@@ -335,17 +379,67 @@ func TestAnExpiredReadingThatCannotBeRenewedStopsAnswering(t *testing.T) {
 	}
 }
 
-// Events are not replayed, so a stream that comes back reads the account again: a credential
-// event may have been missed.
-func TestAResumedEventStreamReadsTheAccountAgain(t *testing.T) {
-	d, _ := heldFixture(t, "")
+// Events are not replayed, so after a break in the stream an expired reading no longer answers for
+// live input, however pending the read that follows the reconnect is; the serve's generation stays.
+// A reading taken on the new stream answers again.
+func TestABrokenEventStreamEndsTheHeldReadingForLiveInput(t *testing.T) {
+	heldFixture(t, "")
+	named := session.Meta{Kind: session.KindOpencode, Driver: session.DriverManaged, Model: "opencode/x"}
+	live := func() routes.Launch { return (agentImpl{}).ResolveLiveLaunch(named, freeLaunch) }
 	oauthStatus()
-	d.setConns(signedInConns)
+	gen := credentialGen()
+
+	release, asked := make(chan struct{}), make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/integration/opencode" {
+			select {
+			case asked <- struct{}{}:
+			default:
+			}
+			<-release
+			_, _ = w.Write([]byte(`{"data":{"id":"opencode","connections":[]}}`))
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
 	}))
 	t.Cleanup(srv.Close)
+	oauthProbe = func() (string, bool) { return srv.URL, true } // newFakeDaemon restores it
 	s := &Supervisor{}
-	_ = s.streamEvents(srv.URL, s.Generation(), true)
-	waitHeld(t, "a resumed stream", func(st oauthState) bool { return st.connected })
+	ended := make(chan struct{})
+	go func() { defer close(ended); _ = s.streamEvents(srv.URL, s.Generation()) }()
+	<-asked // the new stream is up, and its account read hangs
+	if live() != freeLaunch {
+		t.Error("a reading still within its lifetime was refused")
+	}
+	ageAccountView()
+	for range 2 {
+		if l := live(); l != (routes.Launch{}) {
+			t.Errorf("an expired reading from before the break answers: %+v", l)
+		}
+	}
+	if credentialGen() != gen {
+		t.Error("a break in the stream made the serve look stale")
+	}
+	close(release)
+	heldNow := func() (uint64, uint64) { heldMu.Lock(); defer heldMu.Unlock(); return heldSeen, heldStream }
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if seen, stream := heldNow(); seen == stream {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the reading of the new stream never landed")
+		}
+	}
+	ageAccountView()
+	if live() != freeLaunch {
+		t.Error("an expired reading taken on the connected stream does not answer")
+	}
+	srv.CloseClientConnections()
+	<-ended
+	if live() != (routes.Launch{}) {
+		t.Error("an expired reading answers while no stream is connected")
+	}
+	reconcileInflight.Wait()
 }

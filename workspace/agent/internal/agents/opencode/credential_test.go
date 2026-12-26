@@ -95,7 +95,7 @@ func TestOAuthCachedIsCurrentOnly(t *testing.T) {
 	seed := func(st oauthState, at time.Time) {
 		oauthMu.Lock()
 		oauthCache, oauthAt = st, at
-		oauthEpoch = heldAccountEpoch()
+		oauthEpoch = startReading().epoch
 		oauthMu.Unlock()
 	}
 	resolve := func() routes.Launch { return resolveModel("opencode/m", nil, UsageZen, oauthCached(), nil, nil) }

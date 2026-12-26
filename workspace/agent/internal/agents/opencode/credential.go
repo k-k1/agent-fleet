@@ -90,9 +90,9 @@ type policyView struct {
 // The account in it is a launch's evidence, so only a current reading counts (oauthCached).
 func readView() policyView { return readViewWith(oauthCached) }
 
-// readServeView is readView for the shared serve's own credentials (its pin, its generation, its
-// environment): the start and every later check must read the account the same way, and a reading
-// that merely expired must not make a running serve look stale (oauthHeld).
+// readServeView is readView for the check of a daemon against the credentials it was started with
+// (credentialGen): a reading that merely expired must not make a running serve look stale
+// (oauthHeld). A pin is built on readView: what opens a provider needs a current reading.
 func readServeView() policyView { return readViewWith(oauthHeld) }
 
 func readViewWith(account func() oauthState) policyView {
@@ -187,15 +187,15 @@ func (agentImpl) HoldsDefaultLaunch(m session.Meta, rec routes.Launch) bool {
 }
 
 // ResolveLiveLaunch implements agents.LiveLaunchResolver: ResolveLaunch, and HoldsDefaultLaunch
-// for a session that names no model, on the held account view (oauthHeld).
+// for a session that names no model, on the held account view (oauthHeldLive).
 func (agentImpl) ResolveLiveLaunch(m session.Meta, rec routes.Launch) routes.Launch {
 	if strings.TrimSpace(m.Model) == "" {
-		if holdsDefaultLaunch(m, rec, oauthHeld) {
+		if holdsDefaultLaunch(m, rec, oauthHeldLive) {
 			return rec
 		}
 		return routes.Launch{}
 	}
-	keys, pref, acct, custom := credentialView(oauthHeld)
+	keys, pref, acct, custom := credentialView(oauthHeldLive)
 	return resolveModel(m.Model, keys, pref, acct, engineProviderIDs(), custom)
 }
 
