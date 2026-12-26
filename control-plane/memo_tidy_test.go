@@ -21,7 +21,7 @@ import (
 
 // tidyRow inserts a message of member a straight into a queue with the given provenance and
 // producer, in state pending or held, the way a face would have left it.
-func (e *inboxEnv) tidyRow(repo, category, body, prov, producer, origin, state string) store.Memo {
+func (e *memoEnv) tidyRow(repo, category, body, prov, producer, origin, state string) store.Memo {
 	e.t.Helper()
 	m := store.Memo{ID: store.NewID(), MembershipID: e.members["a"], Repo: repo, Category: category, Kind: "text", Body: body,
 		CreatedAt: store.NowTS(), State: state, Provenance: prov, Producer: producer, ProducerOrigin: origin}
@@ -35,7 +35,7 @@ func (e *inboxEnv) tidyRow(repo, category, body, prov, producer, origin, state s
 }
 
 // tidyQueue turns category cat into a queue with tidy on and the listed destinations.
-func (e *inboxEnv) tidyQueue(cat string, dests ...string) memoQueueDTO {
+func (e *memoEnv) tidyQueue(cat string, dests ...string) memoQueueDTO {
 	e.t.Helper()
 	rec := e.do("a", "PUT", "/api/memo-queues/"+cat, map[string]any{"instruction": "do it", "tidy": true, "tidyDestinations": dests})
 	if rec.Code != http.StatusOK {
@@ -52,7 +52,7 @@ func tidyItems(rows ...store.Memo) []memoTidyItem {
 	return out
 }
 
-func (e *inboxEnv) tidyApply(queue, trigger string, rows []store.Memo, dests []string, ops ...memotidy.Op) memoTidyApplyOut {
+func (e *memoEnv) tidyApply(queue, trigger string, rows []store.Memo, dests []string, ops ...memotidy.Op) memoTidyApplyOut {
 	e.t.Helper()
 	out, err := memoTidyApply(context.Background(), e.st, memoTidyApplyIn{MembershipID: e.members["a"], QueueID: queue, Trigger: trigger,
 		Input: tidyItems(rows...), Destinations: dests, Ops: ops})
@@ -62,7 +62,7 @@ func (e *inboxEnv) tidyApply(queue, trigger string, rows []store.Memo, dests []s
 	return out
 }
 
-func (e *inboxEnv) allMemos() map[string]store.Memo {
+func (e *memoEnv) allMemos() map[string]store.Memo {
 	e.t.Helper()
 	rows, err := e.st.ListMemos(context.Background(), e.members["a"], "")
 	if err != nil {
@@ -75,7 +75,7 @@ func (e *inboxEnv) allMemos() map[string]store.Memo {
 	return out
 }
 
-func (e *inboxEnv) queueRow(cat string) store.MemoQueue {
+func (e *memoEnv) queueRow(cat string) store.MemoQueue {
 	e.t.Helper()
 	qs, err := e.st.ListMemoQueues(context.Background(), e.members["a"])
 	if err != nil {
@@ -90,7 +90,7 @@ func (e *inboxEnv) queueRow(cat string) store.MemoQueue {
 	return store.MemoQueue{}
 }
 
-func (e *inboxEnv) undo(runID string) *httptest.ResponseRecorder {
+func (e *memoEnv) undo(runID string) *httptest.ResponseRecorder {
 	return e.do("a", "POST", "/api/memo-tidy-runs/"+runID+"/undo", nil)
 }
 
@@ -101,7 +101,7 @@ type tidyBlocked struct {
 	} `json:"error"`
 }
 
-func (e *inboxEnv) runs(cat string) memoTidyRunsWire {
+func (e *memoEnv) runs(cat string) memoTidyRunsWire {
 	e.t.Helper()
 	rec := e.do("a", "GET", "/api/memo-queues/"+cat+"/tidy-runs", nil)
 	if rec.Code != http.StatusOK {
@@ -118,7 +118,7 @@ func move(id, to string) memotidy.Op { return memotidy.Op{Op: memotidy.OpMove, I
 // A merge, a split, three moves and a keep apply together, every pending row's release still matches
 // its content, no row is deleted, the queue's settings are untouched, and the undo puts all of it back.
 func TestMemoTidyApplyAndUndoRoundTrip(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		listed, unlisted, plain := e.category("r", "listed"), e.category("r", "unlisted"), e.category("r", "plain")
 		e.queue(listed)
@@ -252,7 +252,7 @@ func TestMemoTidyApplyAndUndoRoundTrip(t *testing.T) {
 
 // The listing is read when the reply is applied, not when it was asked for.
 func TestMemoTidyMoveIsDecidedAtApplyTime(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q, dest := e.category("r", "q"), e.category("r", "dest")
 		e.queue(dest)
 		e.tidyQueue(q, dest)
@@ -286,7 +286,7 @@ func TestMemoTidyMoveIsDecidedAtApplyTime(t *testing.T) {
 // The manual Tidy takes held messages too, and a result takes its sources' state: a move never
 // releases a held message and a derived message of any held source is held.
 func TestMemoTidyManualResultsTakeTheSourcesState(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q, dest := e.category("r", "q"), e.category("r", "dest")
 		e.queue(dest)
 		e.tidyQueue(q, dest)
@@ -362,7 +362,7 @@ func TestMemoTidyNoMergeAcrossGroups(t *testing.T) {
 
 	// End to end: a refused merge changes nothing, and a derived message of a session's notes does
 	// not merge with a member's.
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		mem := e.tidyRow("r", "q", "mine", "member", "", "", store.MemoStatePending)
@@ -392,7 +392,7 @@ func TestMemoTidyNoMergeAcrossGroups(t *testing.T) {
 // An invalid reply, and an input that is no longer what the run read, leave every row as it was
 // except the seen mark, and the queue's row identical.
 func TestMemoTidyRefusedReplyLeavesTheQueueAsItWas(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q, dest := e.category("r", "q"), e.category("r", "dest")
 		e.queue(dest)
 		e.tidyQueue(q, dest)
@@ -482,7 +482,7 @@ func TestMemoTidyRefusedReplyLeavesTheQueueAsItWas(t *testing.T) {
 
 // A run in which nothing changes is kept, and one that cannot find its queue is dropped.
 func TestMemoTidyKeptAndNoQueue(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		a := e.tidyRow("r", "q", "a", "member", "", "", store.MemoStatePending)
@@ -507,7 +507,7 @@ func TestMemoTidyKeptAndNoQueue(t *testing.T) {
 
 // A move of messages that cannot become two open messages of one reference in a queue.
 func TestMemoTidyMoveRespectsTheReferenceRule(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q, dest := e.category("r", "q"), e.category("r", "dest")
 		e.queue(dest)
 		e.tidyQueue(q, dest)
@@ -533,7 +533,7 @@ func TestMemoTidyMoveRespectsTheReferenceRule(t *testing.T) {
 
 // Undo is refused whole, naming each message, and nothing changes, whatever stops it.
 func TestMemoTidyUndoIsRefusedWholeAndNamesTheMessages(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q, dest := e.category("r", "q"), e.category("r", "dest")
 		e.queue(dest)
 		e.tidyQueue(q, dest)
@@ -643,7 +643,7 @@ func TestMemoTidyUndoIsRefusedWholeAndNamesTheMessages(t *testing.T) {
 	})
 }
 
-func (e *inboxEnv) getRun(id string) (store.MemoTidyRun, bool, error) {
+func (e *memoEnv) getRun(id string) (store.MemoTidyRun, bool, error) {
 	var r store.MemoTidyRun
 	var ok bool
 	err := e.st.MemoTx(context.Background(), e.members["a"], func(tx store.MemoTxOps) (err error) {
@@ -656,7 +656,7 @@ func (e *inboxEnv) getRun(id string) (store.MemoTidyRun, bool, error) {
 // An undo puts a message back as pending only when its release still matches, and as held or a
 // plain note otherwise.
 func TestMemoTidyUndoRestoresUnderTheSameRule(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q, dest := e.category("r", "q"), e.category("r", "dest")
 		e.queue(dest)
 		e.tidyQueue(q, dest)
@@ -704,7 +704,7 @@ func TestMemoTidyUndoRestoresUnderTheSameRule(t *testing.T) {
 
 // memoTidyWritePathChecks is run at the end of TestMemoQueueInvariantOnEveryWritePath. A superseded
 // row keeps its place, stays locked and never becomes held or pending, whatever writes to it. A derived row is a message like any other. Both are collected by the retention sweep.
-func memoTidyWritePathChecks(t *testing.T, e *inboxEnv) {
+func memoTidyWritePathChecks(t *testing.T, e *memoEnv) {
 	console, tok, mcp := memoFaceClient{"console", e}, memoFaceClient{"token", e}, memoFaceClient{"mcp", e}
 	q := e.category("r", "tq")
 	e.tidyQueue(q)
@@ -804,7 +804,7 @@ func memoTidyWritePathChecks(t *testing.T, e *inboxEnv) {
 
 // The retention sweep collects a superseded source and keeps its derived message.
 func TestMemoTidyRetentionCollectsSupersededSources(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		a := e.tidyRow("r", "q", "a", "member", "", "", store.MemoStatePending)
@@ -834,7 +834,7 @@ func TestMemoTidyRetentionCollectsSupersededSources(t *testing.T) {
 // A write that clears sent_at or the run id of a superseded row fails on the database's CHECK, and
 // the unique index allows one running run per member.
 func TestMemoTidyDatabaseHoldsTheSchemaRules(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		ctx := context.Background()
 		q := e.category("r", "q")
 		e.tidyQueue(q)
@@ -907,7 +907,7 @@ func TestMemoTidyDatabaseHoldsTheSchemaRules(t *testing.T) {
 
 // A member's deletion removes their runs.
 func TestMemoTidyMembershipDeletionRemovesRuns(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		ctx := context.Background()
 		if err := e.st.MemoTx(ctx, e.members["b"], func(tx store.MemoTxOps) error {
 			return tx.InsertTidyRun(store.MemoTidyRun{ID: "run-b", QueueID: "x", Trigger: "auto", State: store.TidyRunFailed, CreatedAt: memoNow(), UpdatedAt: memoNow()})
@@ -930,7 +930,7 @@ func TestMemoTidyMembershipDeletionRemovesRuns(t *testing.T) {
 
 // The settings: omitted means off, destinations are validated, and the mark is read-only.
 func TestMemoTidySettings(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q, d1, d2, plain := e.category("r", "q"), e.category("r", "d1"), e.category("r", "d2"), e.category("r", "plain")
 		e.queue(d1)
 		e.queue(d2)
@@ -997,7 +997,7 @@ func TestMemoTidySettings(t *testing.T) {
 }
 
 // foreignQueue is a queue of member b.
-func (e *inboxEnv) foreignQueue() string {
+func (e *memoEnv) foreignQueue() string {
 	e.t.Helper()
 	rec := e.do("b", "POST", "/api/memo-categories", map[string]any{"repo": "r", "name": "theirs"})
 	id := decode[memoCategoryDTO](e.t, rec).ID
@@ -1010,7 +1010,7 @@ func (e *inboxEnv) foreignQueue() string {
 // The undo and the run list are the Console's: nothing of them is on the token face, and another
 // member's run is not reachable.
 func TestMemoTidyRoutesAreConsoleOnly(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		a := e.tidyRow("r", "q", "a", "member", "", "", store.MemoStatePending)
@@ -1054,7 +1054,7 @@ func TestMemoTidyRoutesAreConsoleOnly(t *testing.T) {
 // The statements of a binary before this migration, run against a superseded row: whatever it
 // does, the row is never pending afterwards, and a statement that clears sent_at is refused.
 func TestMemoTidyOlderWriterCannotReviveASupersededRow(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		ctx := context.Background()
 		q := e.category("r", "q")
 		e.tidyQueue(q)
@@ -1120,7 +1120,7 @@ func TestMemoTidyOlderWriterCannotReviveASupersededRow(t *testing.T) {
 // A derived message under an older binary: its statements work on it as on any message, the
 // derived columns survive them, and the older claim refuses it instead of sending it.
 func TestMemoTidyOlderWriterAndADerivedRow(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		ctx := context.Background()
 		q := e.category("r", "q")
 		e.tidyQueue(q)
@@ -1157,7 +1157,7 @@ func TestMemoTidyOlderWriterAndADerivedRow(t *testing.T) {
 }
 
 func TestMemoTidyDailyUsedCountsEveryRun(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		ctx := context.Background()
 		q := e.category("r", "q")
 		e.tidyQueue(q)

@@ -14,7 +14,7 @@ import (
 // with AF_TEST_DATABASE_URL, on Postgres.
 
 // acceptQueue makes a category a queue with the switch set and answers its id.
-func (e *inboxEnv) acceptQueue(name string, on bool) string {
+func (e *memoEnv) acceptQueue(name string, on bool) string {
 	e.t.Helper()
 	cat := e.category("r", name)
 	rec := e.do("a", "PUT", "/api/memo-queues/"+cat, map[string]any{"instruction": "do it", "acceptOwnSessions": on})
@@ -25,7 +25,7 @@ func (e *inboxEnv) acceptQueue(name string, on bool) string {
 }
 
 // fromSession is a create on the token face the way the Agent's relay sends it.
-func (e *inboxEnv) fromSession(category, body, origin string, extra map[string]any) (int, memoDTO) {
+func (e *memoEnv) fromSession(category, body, origin string, extra map[string]any) (int, memoDTO) {
 	e.t.Helper()
 	m := textMemo("r", category, body)
 	m["producer"], m["producerOrigin"] = "sess-1", origin
@@ -37,7 +37,7 @@ func (e *inboxEnv) fromSession(category, body, origin string, extra map[string]a
 }
 
 func TestMemoQueueAcceptOwnSessionsSettings(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		cat := e.category("r", "q")
 		put := func(body map[string]any) memoQueueDTO {
 			rec := e.do("a", "PUT", "/api/memo-queues/"+cat, body)
@@ -70,7 +70,7 @@ func TestMemoQueueAcceptOwnSessionsSettings(t *testing.T) {
 
 // A row that predates the column reads as off.
 func TestMemoQueueAcceptOwnSessionsDefaultsOffInTheDatabase(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		cat := e.category("r", "q")
 		rec := e.do("a", "PUT", "/api/memo-queues/"+cat, map[string]any{"instruction": "x"})
 		if rec.Code != 200 {
@@ -85,7 +85,7 @@ func TestMemoQueueAcceptOwnSessionsDefaultsOffInTheDatabase(t *testing.T) {
 
 // The matrix of the rule on create: the switch x the producer origin x the face.
 func TestMemoQueueAcceptOwnSessionsMatrix(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		on, off := e.acceptQueue("on", true), e.acceptQueue("off", false)
 		_, _ = on, off
 		origins := []string{"user", "queue", "schedule", "session", "operator", "handoff", "unknown", "", "User", " user "}
@@ -143,7 +143,7 @@ func TestMemoQueueAcceptOwnSessionsMatrix(t *testing.T) {
 // A pending row accepted by the switch keeps every invariant of a pending row, with and without
 // a reference: the release_* copy, the hash, and the one-open-message-per-reference rule.
 func TestMemoQueueAcceptOwnSessionsPendingInvariants(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.acceptQueue("on", true)
 		for _, ref := range []map[string]any{nil, ghRef("1")} {
 			extra := map[string]any{}
@@ -178,7 +178,7 @@ func TestMemoQueueAcceptOwnSessionsPendingInvariants(t *testing.T) {
 
 // Point 3: a change through the token face to a pending message.
 func TestMemoQueueAcceptOwnSessionsChange(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.acceptQueue("on", true)
 		e.acceptQueue("off", false)
 		tok := memoFaceClient{"token", e}
@@ -232,7 +232,7 @@ func TestMemoQueueAcceptOwnSessionsChange(t *testing.T) {
 
 // A move between a category with the switch and one without follows the destination's switch.
 func TestMemoQueueAcceptOwnSessionsMove(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.acceptQueue("on", true)
 		e.acceptQueue("off", false)
 		tok := memoFaceClient{"token", e}
@@ -271,7 +271,7 @@ func TestMemoQueueAcceptOwnSessionsMove(t *testing.T) {
 
 // The marker is in the list answer, and a press or an edit by the member removes it.
 func TestMemoQueueAcceptOwnSessionsMarkerInList(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.acceptQueue("on", true)
 		_, d := e.fromSession("on", "marked", "user", nil)
 		_, h := e.fromSession("on", "unmarked", "schedule", nil)
@@ -296,7 +296,7 @@ func TestMemoQueueAcceptOwnSessionsMarkerInList(t *testing.T) {
 // session is cut at the rate limit, an identical message is dropped, the body cap and the
 // envelope refusal hold, and the queue's daily cap is a fire-side bound the switch does not touch.
 func TestMemoQueueAcceptOwnSessionsBurstIsBounded(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.acceptQueue("on", true)
 		for i := 0; i < memoQueueRatePerMinute; i++ {
 			if code, _ := e.fromSession("on", fmt.Sprintf("burst %d", i), "user", nil); code != http.StatusCreated {
@@ -322,7 +322,7 @@ func TestMemoQueueAcceptOwnSessionsBurstIsBounded(t *testing.T) {
 // Turning the switch on or off later does not touch the rows already there: a message the
 // switch accepted stays pending when it goes off, and a held one stays held when it goes on.
 func TestMemoQueueAcceptOwnSessionsToggleKeepsRows(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		cat := e.acceptQueue("q", true)
 		put := func(on bool) {
 			if r := e.do("a", "PUT", "/api/memo-queues/"+cat, map[string]any{"instruction": "do it", "acceptOwnSessions": on}); r.Code != 200 {

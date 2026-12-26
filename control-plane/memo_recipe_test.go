@@ -143,7 +143,7 @@ func TestMemoRecipeOverMCP(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		e.queueWith("app", "impl", nil)
 		s := func(v string) *string { return &v }
-		d := cpDeps{e.mgr}
+		d := memoMCPFace{e.cp}
 		out, err := d.MemoCreate(context.Background(), store.MembershipView{MembershipID: e.members["a"]}, "conn-1", "app", "impl", "text", "hello", "", nil, nil, "",
 			mcpsrv.MemoRecipe{Effort: s("high")}, false)
 		if err != nil || out.(memoDTO).Effort != "high" || out.(memoDTO).State != store.MemoStateHeld {
@@ -253,7 +253,7 @@ func TestMemoRecipeOtherAgent(t *testing.T) {
 // A tidy run never merges messages whose effective recipes differ, and what it derives keeps the
 // recipe of its sources.
 func TestMemoRecipeInTidy(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		row := func(body, effort string) store.Memo {
@@ -293,7 +293,7 @@ func TestMemoRecipeInTidy(t *testing.T) {
 
 // A continuation runs as the message it continues unless it names a recipe of its own.
 func TestMemoRecipeContinuationInherits(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", -1, nil)
 		body := contMemo("impl", "part 1", "acme/app#1")
 		body["effort"], body["model"] = "high", "m1"
@@ -691,7 +691,7 @@ func assertMemoRecipeHeld(t *testing.T, row store.Memo, category, rawReason stri
 // A move out of every queue by a tidy run drops the recipe, and the undo puts it back. Messages
 // that ask for different recipes are never merged, even when they would run the same.
 func TestMemoRecipeTidyMoveOutAndExplicitMerge(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		plain := e.category("r", "plain")
 		e.tidyQueue(q)
@@ -835,7 +835,7 @@ func TestMemoRecipeExplicitIsKeptAndRouteIsNotInherited(t *testing.T) {
 			}
 		}
 	})
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		if rec := e.do("a", "PUT", "/api/memo-queues/"+q, map[string]any{"instruction": "do it", "tidy": true, "effort": "high"}); rec.Code != http.StatusOK {
@@ -864,7 +864,7 @@ func TestMemoRecipeExplicitIsKeptAndRouteIsNotInherited(t *testing.T) {
 // An undo whose home category is no longer a queue leaves a plain note with no recipe, even when
 // the row carried one in the queue it was moved to.
 func TestMemoRecipeUndoIntoAPlainHomeCarriesNoRecipe(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		home, dest := e.category("r", "home"), e.category("r", "dest")
 		e.queue(dest)
 		e.tidyQueue(home, dest)

@@ -993,9 +993,9 @@ func TestMemoOccupancyClosedTurnsProgressSurvivesTheDeadline(t *testing.T) {
 		if err := e.st.CreateWorkspace(context.Background(), ws); err != nil {
 			t.Fatal(err)
 		}
-		e.mgr.mu.Lock()
-		e.mgr.rts[e.members["c"]] = cachedRT{rt: stubRuntime{endpoint: slowURL, token: "tok", state: "running"}, ws: ws}
-		e.mgr.mu.Unlock()
+		e.cp.mu.Lock()
+		e.cp.rts[e.members["c"]] = fakeMemoRT{rt: stubRuntime{endpoint: slowURL, token: "tok", state: "running"}, ws: ws}
+		e.cp.mu.Unlock()
 		insert := func(membership, queue, session string, closedAgo time.Duration) string {
 			id := store.NewID()
 			ts := store.DeliveryTS(time.Now().Add(-closedAgo))

@@ -32,7 +32,7 @@ func opSplit(id string, texts ...string) map[string]any {
 func opMove(id, to string) map[string]any { return map[string]any{"op": "move", "id": id, "to": to} }
 
 // manualApply posts the approved preview of member who.
-func (e *inboxEnv) manualApply(who, repo, category string, rows []store.Memo, ops ...map[string]any) *httptest.ResponseRecorder {
+func (e *memoEnv) manualApply(who, repo, category string, rows []store.Memo, ops ...map[string]any) *httptest.ResponseRecorder {
 	e.t.Helper()
 	if ops == nil {
 		ops = []map[string]any{}
@@ -41,7 +41,7 @@ func (e *inboxEnv) manualApply(who, repo, category string, rows []store.Memo, op
 }
 
 // snapshot is every memo of member a without the seen mark, which a run writes whatever it does.
-func (e *inboxEnv) snapshot() map[string]store.Memo {
+func (e *memoEnv) snapshot() map[string]store.Memo {
 	out := e.allMemos()
 	for id, m := range out {
 		m.TidySeenHash = ""
@@ -50,7 +50,7 @@ func (e *inboxEnv) snapshot() map[string]store.Memo {
 	return out
 }
 
-func (e *inboxEnv) runCount(cat string) int { return len(e.runs(cat).Runs) }
+func (e *memoEnv) runCount(cat string) int { return len(e.runs(cat).Runs) }
 
 type tidyErr struct {
 	Error struct {
@@ -64,7 +64,7 @@ type tidyErr struct {
 // setting is off: the effects are the ones an automatic run has, the answer carries every message the
 // run touched, and the run list's undo takes it all back.
 func TestMemoTidyManualApplyAndUndo(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		listed, unlisted, plain := e.category("r", "listed"), e.category("r", "unlisted"), e.category("r", "plain")
 		e.queue(listed)
@@ -131,7 +131,7 @@ func TestMemoTidyManualApplyAndUndo(t *testing.T) {
 
 // A manual run is never refused by the daily cap and does not use up the automatic runs' budget.
 func TestMemoTidyManualIgnoresTheDailyCap(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -156,7 +156,7 @@ func TestMemoTidyManualIgnoresTheDailyCap(t *testing.T) {
 // A held message can be tidied by hand: a derived message from sources that mix waiting and
 // approval-pending ones waits for approval, and a held message stays held when moved.
 func TestMemoTidyManualHeldSources(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		listed := e.category("r", "listed")
 		e.queue(listed)
@@ -184,7 +184,7 @@ func TestMemoTidyManualHeldSources(t *testing.T) {
 // A message that differs from the preview refuses the whole call and changes nothing: no run, no
 // seen mark, no row.
 func TestMemoTidyManualStaleChangesNothing(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		a := e.tidyRow("r", "q", "a", "member", "", "", store.MemoStatePending)
@@ -214,7 +214,7 @@ func TestMemoTidyManualStaleChangesNothing(t *testing.T) {
 // The messages are what the member saw, but a change between this route's read and apply's lock is
 // caught by apply as well.
 func TestMemoTidyManualStaleInsideApply(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		a := e.tidyRow("r", "q", "a", "member", "", "", store.MemoStatePending)
@@ -232,7 +232,7 @@ func TestMemoTidyManualStaleInsideApply(t *testing.T) {
 // A reply the validator refuses answers 400 with its code, and the rows are what they were except
 // the seen marks; a reply that is not of the agreed shape never reaches a run.
 func TestMemoTidyManualInvalidChangesNothing(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		a := e.tidyRow("r", "q", "from me", "member", "", "", store.MemoStatePending)
@@ -279,7 +279,7 @@ func TestMemoTidyManualInvalidChangesNothing(t *testing.T) {
 // A category that is no auto-run category, another member's category or message, and a message of
 // another category are 404 and change nothing.
 func TestMemoTidyManualScope(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		e.category("r", "plain")
@@ -310,7 +310,7 @@ func TestMemoTidyManualScope(t *testing.T) {
 
 // Bad bodies are 400 before anything is read, and an automatic run in flight is a 409 with no change.
 func TestMemoTidyManualBodyAndBusy(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		a := e.tidyRow("r", "q", "a", "member", "", "", store.MemoStatePending)
@@ -347,7 +347,7 @@ func TestMemoTidyManualBodyAndBusy(t *testing.T) {
 
 // The route is the Console's: the token face has none (the existing /mcp test names no tidy tool).
 func TestMemoTidyManualApplyIsConsoleOnly(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		a := e.tidyRow("r", "q", "a", "member", "", "", store.MemoStatePending)
@@ -396,7 +396,7 @@ func TestMemoTidyDestinationsAreSharedRule(t *testing.T) {
 // Like undo, the manual apply does not read the tenant's memo-queue switch: queue rows exist, and
 // what is in them can be tidied whatever the switch says now.
 func TestMemoTidyManualIgnoresTheTenantSwitch(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.tidyQueue(q)
 		a := e.tidyRow("r", "q", "a", "member", "", "", store.MemoStatePending)
@@ -411,7 +411,7 @@ func TestMemoTidyManualIgnoresTheTenantSwitch(t *testing.T) {
 // The run in the apply answer carries the same undo verdict the run list gives right after: an applied
 // run nothing blocks says undoable, a kept run does not.
 func TestMemoTidyManualApplyAnswersUndoVerdict(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		if rec := e.do("a", "PUT", "/api/memo-queues/"+q, map[string]any{"instruction": "x", "tidy": false}); rec.Code != 200 {
 			t.Fatalf("queue: %d %s", rec.Code, rec.Body.String())

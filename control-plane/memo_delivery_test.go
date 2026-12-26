@@ -28,10 +28,10 @@ import (
 // AF_TEST_DATABASE_URL, on Postgres. The Agent is a fake that implements the Agent slice's
 // contract (#4162) and answers reserve and abandon the way workspace/agent's sessionx does.
 
-// deliveryEnv is an inboxEnv plus a second store handle on the same database: a second
+// deliveryEnv is an memoEnv plus a second store handle on the same database: a second
 // Control Plane process.
 type deliveryEnv struct {
-	*inboxEnv
+	*memoEnv
 	other   *store.SQL
 	virtual bool // the test runs in a synctest bubble
 }
@@ -49,7 +49,7 @@ func newSQLiteDeliveryEnv(t *testing.T) *deliveryEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { lite2.Close() })
-	return &deliveryEnv{inboxEnv: newInboxEnvOn(t, lite), other: lite2}
+	return &deliveryEnv{memoEnv: newMemoEnvOn(t, lite), other: lite2}
 }
 
 // eachDeliveryVirtual runs f on SQLite inside a testing/synctest bubble, so the pass's budgets,
@@ -128,7 +128,7 @@ func eachPostgresDelivery(t *testing.T, f func(t *testing.T, e *deliveryEnv)) {
 		t.Fatalf("open postgres: %v", err)
 	}
 	t.Cleanup(func() { pg2.Close() })
-	e := &deliveryEnv{inboxEnv: newInboxEnvOn(t, pg), other: pg2}
+	e := &deliveryEnv{memoEnv: newMemoEnvOn(t, pg), other: pg2}
 	e.memoQueuesOn(true)
 	t.Run("postgres", func(t *testing.T) {
 		e.t = t
@@ -972,17 +972,13 @@ func (e *deliveryEnv) useQueueAgent(state string) *fakeQueueAgent {
 
 func (e *deliveryEnv) setRuntime(a *fakeQueueAgent, state string) {
 	ws, _, _ := e.st.GetWorkspaceByMembership(context.Background(), e.members["a"])
-	e.mgr.mu.Lock()
-	e.mgr.rts[e.members["a"]] = cachedRT{rt: stubRuntime{endpoint: a.srv.URL, token: "tok", state: state}, ws: ws}
-	e.mgr.mu.Unlock()
+	e.cp.mu.Lock()
+	e.cp.rts[e.members["a"]] = fakeMemoRT{rt: stubRuntime{endpoint: a.srv.URL, token: "tok", state: state}, ws: ws}
+	e.cp.mu.Unlock()
 }
 
 func (e *deliveryEnv) runner() *memoQueueRunner {
-	f := &wakeFirer{mgr: e.mgr, wsAPI: newWorkspaceAPI(e.mgr, true), settle: time.Millisecond, readyTimeout: time.Second}
-	// The releases a send schedules write workspace activity from a timer goroutine. Without
-	// this wait the schema drop at the end of the test races that write and can deadlock.
-	e.t.Cleanup(f.waitReleases)
-	return memoQueueRunnerFor(e.mgr, f)
+	return newMemoQueueRunner(e.cp, fakeMemoWaker{cp: e.cp, ready: time.Second}, time.Second)
 }
 
 // tick is one scheduler tick of queue work: settle, then the sends it answered.
@@ -1246,7 +1242,7 @@ func TestMemoDeliveryFireRefusals(t *testing.T) {
 			t.Fatalf("nothing pending: %d %s", rec.Code, rec.Body.String())
 		}
 		// A held message is not fired: it waits for the member's release.
-		held := memoFaceClient{"token", e.inboxEnv}
+		held := memoFaceClient{"token", e.memoEnv}
 		if code, _ := held.create(textMemo("app", "impl", "from a session")); code != http.StatusCreated {
 			t.Fatalf("token create: %d", code)
 		}
@@ -1537,11 +1533,11 @@ func TestMemoDeliveryReconcileSendingOnEachAbandonAnswer(t *testing.T) {
 				} else {
 					// The CP reserved the key and moved to sending, then died before the create.
 					d = e.delivery(e.fired(q).ID)
-					res, aerr := e.mgr.resolveByMembership(context.Background(), mustIdentity(e, "a"), e.members["a"])
+					res, aerr := e.cp.Resolve(context.Background(), mustIdentity(e, "a"), e.members["a"])
 					if aerr != nil {
 						t.Fatal(aerr.message)
 					}
-					if err := reserveDeliveryCreate(context.Background(), memoWorkspaceOf(res), d.ID); err != nil {
+					if err := reserveDeliveryCreate(context.Background(), res, d.ID); err != nil {
 						t.Fatal(err)
 					}
 					if won, err := memoDeliveryMove(context.Background(), e.st, d, store.DeliveryClaimed, store.DeliverySending, "", "", nil); !won || err != nil {

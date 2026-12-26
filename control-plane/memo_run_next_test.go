@@ -628,7 +628,7 @@ func TestMemoRunNextTidyUndoLeavesTheDestinationsMark(t *testing.T) {
 // already waiting (same item, or the same text from inside the workspace) leaves that one as it is,
 // a create outside every queue is refused rather than dropped, and no face's edit sets the mark.
 func TestMemoRunNextOnCreate(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		e.category("r", "notes")
 		for i, c := range faces(e) {

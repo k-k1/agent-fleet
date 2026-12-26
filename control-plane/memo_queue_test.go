@@ -21,22 +21,22 @@ import (
 // AF_TEST_DATABASE_URL, on Postgres, through the three faces: the Console (/api/memos*), the
 // token face (/internal/memos*) and /mcp (cpDeps, the CP side of the /mcp memo tools).
 
-// memoQueueEnvs is an inbox test env per dialect.
-func memoQueueEnvs(t *testing.T) map[string]*inboxEnv {
+// memoQueueEnvs is a memoEnv per dialect.
+func memoQueueEnvs(t *testing.T) map[string]*memoEnv {
 	t.Helper()
 	lite, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { lite.Close() })
-	out := map[string]*inboxEnv{"sqlite": newInboxEnvOn(t, lite)}
+	out := map[string]*memoEnv{"sqlite": newMemoEnvOn(t, lite)}
 	if url, ok := pgtest.Schema(t); ok {
 		pg, err := store.OpenPostgres(url)
 		if err != nil {
 			t.Fatalf("open postgres: %v", err)
 		}
 		t.Cleanup(func() { pg.Close() })
-		out["postgres"] = newInboxEnvOn(t, pg)
+		out["postgres"] = newMemoEnvOn(t, pg)
 	}
 	for _, e := range out {
 		e.memoQueuesOn(true)
@@ -45,16 +45,16 @@ func memoQueueEnvs(t *testing.T) map[string]*inboxEnv {
 }
 
 // memoQueuesOn sets the tenant switch of members a, b and c (tenant T1).
-func (e *inboxEnv) memoQueuesOn(on bool) {
+func (e *memoEnv) memoQueuesOn(on bool) {
 	e.t.Helper()
 	if err := e.st.SetTenantMemoQueues(context.Background(), e.t1.ID, on); err != nil {
 		e.t.Fatal(err)
 	}
 }
 
-// eachDialect runs f per dialect. The tests that use it are not parallel: dropping several
+// eachMemoDialect runs f per dialect. The tests that use it are not parallel: dropping several
 // test schemas at once runs a local Postgres out of lock memory (SQLSTATE 53200).
-func eachDialect(t *testing.T, f func(t *testing.T, e *inboxEnv)) {
+func eachMemoDialect(t *testing.T, f func(t *testing.T, e *memoEnv)) {
 	for name, e := range memoQueueEnvs(t) {
 		t.Run(name, func(t *testing.T) {
 			e.t = t
@@ -67,14 +67,14 @@ func eachDialect(t *testing.T, f func(t *testing.T, e *inboxEnv)) {
 // /mcp face answers 200 or 409/400 read from its error, which is all a tool caller sees).
 type memoFaceClient struct {
 	name string
-	e    *inboxEnv
+	e    *memoEnv
 }
 
-func faces(e *inboxEnv) []memoFaceClient {
+func faces(e *memoEnv) []memoFaceClient {
 	return []memoFaceClient{{"console", e}, {"token", e}, {"mcp", e}}
 }
 
-func workspaceFaces(e *inboxEnv) []memoFaceClient {
+func workspaceFaces(e *memoEnv) []memoFaceClient {
 	return []memoFaceClient{{"token", e}, {"mcp", e}}
 }
 
@@ -136,7 +136,7 @@ func (c memoFaceClient) create(body map[string]any) (int, memoDTO) {
 	if c.name == "mcp" {
 		s := func(k string) string { v, _ := body[k].(string); return v }
 		runNext, _ := body["runNext"].(bool)
-		out, err := cpDeps{c.e.mgr}.MemoCreate(context.Background(), c.mv(), "conn-1", s("repo"), s("category"), s("kind"), s("body"), s("refPath"), mcpRefOf(body["reference"]), mcpAfterOf(body["after"]), s("startAfter"), mcpsrv.MemoRecipe{}, runNext)
+		out, err := memoMCPFace{c.e.cp}.MemoCreate(context.Background(), c.mv(), "conn-1", s("repo"), s("category"), s("kind"), s("body"), s("refPath"), mcpRefOf(body["reference"]), mcpAfterOf(body["after"]), s("startAfter"), mcpsrv.MemoRecipe{}, runNext)
 		if err != nil {
 			return mcpStatus(err), memoDTO{}
 		}
@@ -164,7 +164,7 @@ func (c memoFaceClient) update(id string, patch map[string]any) (int, memoDTO) {
 		if v, ok := patch["position"].(int); ok {
 			pos = &v
 		}
-		out, err := cpDeps{c.e.mgr}.MemoUpdate(context.Background(), c.e.members["a"], id, sp("repo"), sp("category"), sp("body"), sp("refPath"), pos, mcpRefOf(patch["reference"]), mcpAfterPtrOf(patch["after"]), sp("startAfter"), mcpsrv.MemoRecipe{})
+		out, err := memoMCPFace{c.e.cp}.MemoUpdate(context.Background(), c.e.members["a"], id, sp("repo"), sp("category"), sp("body"), sp("refPath"), pos, mcpRefOf(patch["reference"]), mcpAfterPtrOf(patch["after"]), sp("startAfter"), mcpsrv.MemoRecipe{})
 		if err != nil {
 			return mcpStatus(err), memoDTO{}
 		}
@@ -178,21 +178,21 @@ func (c memoFaceClient) update(id string, patch map[string]any) (int, memoDTO) {
 
 func (c memoFaceClient) del(id string) int {
 	if c.name == "mcp" {
-		return mcpStatus(cpDeps{c.e.mgr}.MemoDelete(context.Background(), c.e.members["a"], id))
+		return mcpStatus(memoMCPFace{c.e.cp}.MemoDelete(context.Background(), c.e.members["a"], id))
 	}
 	return c.http("DELETE", "/memos/"+id, nil).Code
 }
 
 func (c memoFaceClient) flush(ids ...string) int {
 	if c.name == "mcp" {
-		_, err := cpDeps{c.e.mgr}.MemoFlush(context.Background(), c.e.mgr.rts[c.e.members["a"]].rt, c.e.members["a"], "s1", ids)
+		_, err := memoMCPFace{c.e.cp}.MemoFlush(context.Background(), c.e.cp.rts[c.e.members["a"]].rt, c.e.members["a"], "s1", ids)
 		return mcpStatus(err)
 	}
 	return c.http("POST", "/memos/flush", map[string]any{"sessionName": "s1", "ids": ids}).Code
 }
 
 // row reads a memo as stored.
-func (e *inboxEnv) memoRow(id string) store.Memo {
+func (e *memoEnv) memoRow(id string) store.Memo {
 	e.t.Helper()
 	m, ok, err := e.st.GetMemo(context.Background(), id)
 	if err != nil || !ok {
@@ -203,7 +203,7 @@ func (e *inboxEnv) memoRow(id string) store.Memo {
 
 // assertPendingReleaseMatches is the invariant: a pending message's release_hash is its
 // current content hash. It is checked after every write path below.
-func (e *inboxEnv) assertPendingReleaseMatches() {
+func (e *memoEnv) assertPendingReleaseMatches() {
 	e.t.Helper()
 	rows, err := e.st.ListMemos(context.Background(), e.members["a"], "")
 	if err != nil {
@@ -217,7 +217,7 @@ func (e *inboxEnv) assertPendingReleaseMatches() {
 }
 
 // category creates a category for "a" through the Console and answers its id.
-func (e *inboxEnv) category(repo, name string) string {
+func (e *memoEnv) category(repo, name string) string {
 	e.t.Helper()
 	rec := e.do("a", "POST", "/api/memo-categories", map[string]any{"repo": repo, "name": name})
 	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
@@ -227,7 +227,7 @@ func (e *inboxEnv) category(repo, name string) string {
 }
 
 // queue makes a category a queue through the Console.
-func (e *inboxEnv) queue(categoryID string) memoQueueDTO {
+func (e *memoEnv) queue(categoryID string) memoQueueDTO {
 	e.t.Helper()
 	rec := e.do("a", "PUT", "/api/memo-queues/"+categoryID, map[string]any{"instruction": "implement it and open a PR"})
 	if rec.Code != http.StatusOK {
@@ -236,11 +236,11 @@ func (e *inboxEnv) queue(categoryID string) memoQueueDTO {
 	return decode[memoQueueDTO](e.t, rec)
 }
 
-func (e *inboxEnv) release(id, hash string) *httptest.ResponseRecorder {
+func (e *memoEnv) release(id, hash string) *httptest.ResponseRecorder {
 	return e.do("a", "POST", "/api/memos/release", map[string]any{"items": []map[string]any{{"id": id, "contentHash": hash}}})
 }
 
-func (e *inboxEnv) setState(id, state string) {
+func (e *memoEnv) setState(id, state string) {
 	e.t.Helper()
 	if _, err := e.st.DB().ExecContext(context.Background(), `UPDATE memo SET state=?, sent_at=CASE WHEN ?='superseded' THEN ? ELSE sent_at END, tidy_run_id=CASE WHEN ?='superseded' THEN 'run' ELSE tidy_run_id END WHERE id=?`, state, state, store.NowTS(), state, id); err != nil {
 		e.t.Fatal(err)
@@ -254,7 +254,7 @@ func textMemo(repo, category, body string) map[string]any {
 // --- Settings ------------------------------------------------------------------------------
 
 func TestMemoQueueSettings(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		if r := e.do("a", "GET", "/api/memo-queues", nil); r.Code != 200 || strings.TrimSpace(r.Body.String()) != `{"tenantEnabled":true,"openRuns":0,"runLimit":4,"repoSettings":false,"queues":[]}` {
 			t.Fatalf("empty list: %d %s", r.Code, r.Body.String())
 		}
@@ -337,7 +337,7 @@ func TestMemoQueueSettings(t *testing.T) {
 // nothing becomes a queue and nothing is released.
 func TestMemoQueueTokenFaceHasNoSettingsOrRelease(t *testing.T) {
 	t.Parallel()
-	e := newInboxEnv(t)
+	e := newMemoEnv(t)
 	e.memoQueuesOn(true)
 	cat := e.category("r", "q")
 	e.queue(cat)
@@ -374,7 +374,7 @@ func TestMemoQueueTokenFaceHasNoSettingsOrRelease(t *testing.T) {
 // --- Provenance and entering state ---------------------------------------------------------
 
 func TestMemoQueueProvenanceAndEnteringState(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("repo-a", "q"))
 		e.category("repo-a", "plain")
 		wantProv := map[string]string{"console": "member", "token": "workspace", "mcp": "mcp"}
@@ -422,7 +422,7 @@ func TestMemoQueueProvenanceAndEnteringState(t *testing.T) {
 // --- Release -------------------------------------------------------------------------------
 
 func TestMemoQueueReleaseBoundToContentHash(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		for _, f := range workspaceFaces(e) {
 			_, m := f.create(textMemo("r", "q", "work from "+f.name))
@@ -501,7 +501,7 @@ func TestMemoQueueReleaseBoundToContentHash(t *testing.T) {
 // held, leaves the rest held, and still refuses the whole request when a stale hash is among the
 // named ones.
 func TestMemoQueueReleaseOfASubsetLeavesTheRestHeld(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		tok := memoFaceClient{"token", e}
 		_, a := tok.create(textMemo("r", "q", "start now"))
@@ -549,7 +549,7 @@ func TestMemoQueueReleaseOfASubsetLeavesTheRestHeld(t *testing.T) {
 // release does not match its content: the release is one conditional write on the row. Both
 // requests must answer as one of the two orders allows, and the edit always lands.
 func TestMemoQueueReleaseRacesAnEdit(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		tok := memoFaceClient{"token", e}
 		for i := 0; i < 15; i++ {
@@ -583,7 +583,7 @@ func TestMemoQueueReleaseRacesAnEdit(t *testing.T) {
 // --- What the token face and /mcp may not do -----------------------------------------------
 
 func TestMemoQueueWorkspaceFacesCannotFlushDeleteOrRenameAQueue(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		qcat := e.category("r", "q")
 		e.queue(qcat)
 		pcat := e.category("r", "plain")
@@ -649,7 +649,7 @@ func TestMemoQueueWorkspaceFacesCannotFlushDeleteOrRenameAQueue(t *testing.T) {
 // A message from claimed on is not changed by any face, and a Console flush of queue messages
 // still works and marks them delivered.
 func TestMemoQueueDeliveredAndClaimedAreLocked(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		e.workspaceFor("a", newCapturingAgent(t))
 		tok := memoFaceClient{"token", e}
@@ -692,7 +692,7 @@ func TestMemoQueueDeliveredAndClaimedAreLocked(t *testing.T) {
 // --- The invariant on every other write path -----------------------------------------------
 
 func TestMemoQueueInvariantOnEveryWritePath(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
 
 		// Settings created: the member's own notes enter pending, the rest held.
@@ -801,7 +801,7 @@ func TestMemoQueueInvariantOnEveryWritePath(t *testing.T) {
 // A memo the member already sent by hand enters a queue as delivered, never as pending: it was
 // delivered once, and a pending one would be fired again.
 func TestMemoQueueSentMemoEntersAsDelivered(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.workspaceFor("a", newCapturingAgent(t))
 		cat := e.category("r", "later")
 		console := memoFaceClient{"console", e}
@@ -825,7 +825,7 @@ func TestMemoQueueSentMemoEntersAsDelivered(t *testing.T) {
 
 // An inbox memo is never in a queue: not by a move, a merge, or the category becoming one.
 func TestMemoQueueRefusesInboxMemo(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		qcat := e.category("r", "q")
 		e.queue(qcat)
 		_, m := memoFaceClient{"console", e}.create(textMemo("r", "notes", "taken in"))
@@ -857,7 +857,7 @@ func TestMemoQueueRefusesInboxMemo(t *testing.T) {
 // --- Bounds on a create into a queue from inside the workspace or /mcp ----------------------
 
 func TestMemoQueueCreateBounds(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		big := strings.Repeat("x", memoQueueBodyMax+1)
 		for _, f := range workspaceFaces(e) {
@@ -927,7 +927,7 @@ type hookAgent struct {
 }
 
 // useHookAgent puts a hookAgent behind member "a"'s workspace runtime.
-func (e *inboxEnv) useHookAgent() *hookAgent {
+func (e *memoEnv) useHookAgent() *hookAgent {
 	e.t.Helper()
 	h := &hookAgent{}
 	h.url, h.close = registerInMemAgent(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -956,9 +956,9 @@ func (e *inboxEnv) useHookAgent() *hookAgent {
 	}))
 	e.t.Cleanup(h.close)
 	e.workspaceFor("a", newCapturingAgent(e.t))
-	c := e.mgr.rts[e.members["a"]]
+	c := e.cp.rts[e.members["a"]]
 	c.rt = stubRuntime{endpoint: h.url, token: "tok"}
-	e.mgr.rts[e.members["a"]] = c
+	e.cp.rts[e.members["a"]] = c
 	return h
 }
 
@@ -966,7 +966,7 @@ func (e *inboxEnv) useHookAgent() *hookAgent {
 // with an edit, so a text nobody sent can never be counted as a delivered message; and a queue
 // message the member sends cannot be rewritten while it is in flight.
 func TestMemoQueueFlushReservesWhatItSends(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		h := e.useHookAgent()
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
@@ -1008,7 +1008,7 @@ func TestMemoQueueFlushReservesWhatItSends(t *testing.T) {
 // A flush with keep sends the text and settles without stamping: a note stays unsent, a queue
 // message stays waiting, and during the send the reservation still refuses a second flush.
 func TestMemoFlushKeepSendsWithoutStamping(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		h := e.useHookAgent()
 		console := memoFaceClient{"console", e}
@@ -1101,7 +1101,7 @@ func TestMemoFlushKeepSendsWithoutStamping(t *testing.T) {
 // only releases it: a held or pending message stays as it was, where the same leftover of a plain
 // send makes it unconfirmed.
 func TestMemoQueueKeptReservationReclaimLeavesStateAlone(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		h := e.useHookAgent()
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
@@ -1177,7 +1177,7 @@ func TestMemoQueueKeptReservationReclaimLeavesStateAlone(t *testing.T) {
 // A send the Agent refuses leaves every row as it was: a note unsent, a pending message
 // pending under its release, a held one held, and no reservation behind.
 func TestMemoQueueRefusedFlushLeavesRowsAsTheyWere(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		h := e.useHookAgent()
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
@@ -1202,7 +1202,7 @@ func TestMemoQueueRefusedFlushLeavesRowsAsTheyWere(t *testing.T) {
 }
 
 func TestMemoQueueUnconfirmedFlushSettlement(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		h := e.useHookAgent()
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
@@ -1250,7 +1250,7 @@ func TestMemoQueueUnconfirmedFlushSettlement(t *testing.T) {
 
 // A claimed message belongs to its delivery: the Console neither deletes nor sends it.
 func TestMemoQueueClaimedIsNotDeletedOrSent(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		h := e.useHookAgent()
 		for _, f := range faces(e) {
@@ -1277,7 +1277,7 @@ func TestMemoQueueClaimedIsNotDeletedOrSent(t *testing.T) {
 // are refused by the database, so what the member released cannot change under it; against a
 // held message or a plain note they work as before.
 func TestMemoQueueOlderWriterCannotChangeAPendingMessage(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
 		_, pending := console.create(textMemo("r", "q", "member released"))
@@ -1331,7 +1331,7 @@ func TestMemoQueueOlderWriterCannotChangeAPendingMessage(t *testing.T) {
 // The rate bound counts creates, not the messages still in a queue: moving a message out, or
 // deleting it, does not give its create back.
 func TestMemoQueueRateCountsCreates(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		tok := memoFaceClient{"token", e}
 		for i := 0; i < memoQueueRatePerMinute; i++ {
@@ -1355,7 +1355,7 @@ func TestMemoQueueRateCountsCreates(t *testing.T) {
 // Concurrent creates cannot pass the bound together: the count and the log are in the
 // transaction that holds the membership lock.
 func TestMemoQueueRateHoldsUnderConcurrentCreates(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		var wg sync.WaitGroup
 		var mu sync.Mutex
@@ -1384,7 +1384,7 @@ func TestMemoQueueRateHoldsUnderConcurrentCreates(t *testing.T) {
 // A flush in flight owns its rows: a second flush of them is refused, so two flushes can never
 // settle each other's rows, and the first one's outcome is the row's.
 func TestMemoQueueOverlappingFlushesDoNotSettleEachOther(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		h := e.useHookAgent()
 		console := memoFaceClient{"console", e}
@@ -1421,12 +1421,12 @@ func TestMemoQueueOverlappingFlushesDoNotSettleEachOther(t *testing.T) {
 // unconfirmed, never pending again, so it is not fired a second time; a plain note stays
 // unsent as before.
 func TestMemoQueueUnknownSendOutcomeIsUnconfirmed(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		e.workspaceFor("a", newCapturingAgent(t))
-		c := e.mgr.rts[e.members["a"]]
+		c := e.cp.rts[e.members["a"]]
 		c.rt = stubRuntime{endpoint: "http://127.0.0.1:1", token: "tok"}
-		e.mgr.rts[e.members["a"]] = c
+		e.cp.rts[e.members["a"]] = c
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
 		_, pending := console.create(textMemo("r", "q", "released"))
 		_, held := tok.create(textMemo("r", "q", "waiting"))
@@ -1454,7 +1454,7 @@ func TestMemoQueueUnknownSendOutcomeIsUnconfirmed(t *testing.T) {
 // takes it back: a queue message becomes unconfirmed, a plain note is unsent again, and
 // nothing is marked sent that was never sent.
 func TestMemoQueueReservationLeftByACrashIsTakenBack(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		console := memoFaceClient{"console", e}
 		e.workspaceFor("a", newCapturingAgent(t))
@@ -1500,7 +1500,7 @@ func TestMemoQueueReservationLeftByACrashIsTakenBack(t *testing.T) {
 // a rollout. Existing queues are listed, deleted and released whatever the switch says, and
 // turning it off deletes nothing.
 func TestMemoQueueTenantSwitchGatesCreatingAQueue(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		if on, err := e.st.GetTenantMemoQueues(context.Background(), e.t2.ID); err != nil || on {
 			t.Fatalf("an untouched tenant: on=%v err=%v, want off", on, err)
 		}
@@ -1544,7 +1544,7 @@ func TestMemoQueueTenantSwitchGatesCreatingAQueue(t *testing.T) {
 // The settle never marks a queue message delivered when its text is not what the flush sent,
 // whatever let the text change: the reservation is the first guard, this is the second.
 func TestMemoQueueSettleDeliversOnlyTheSentText(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		_, m := memoFaceClient{"token", e}.create(textMemo("r", "q", "B, never sent"))
 		if _, err := e.st.DB().ExecContext(context.Background(), `UPDATE memo SET send_token='t1', send_started_at=? WHERE id=?`, store.NowTS(), m.ID); err != nil {
@@ -1567,7 +1567,7 @@ func TestMemoQueueSettleDeliversOnlyTheSentText(t *testing.T) {
 // the token face. Each such change is refused, and the settle records exactly what was sent.
 // A change that keeps a plain note plain still goes through, as it always did.
 func TestMemoQueueNoChangeRidesASendInFlight(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		e.queue(e.category("r2", "plain"))
 		h := e.useHookAgent()
@@ -1645,7 +1645,7 @@ func TestCreateCategoryConcurrentSameName(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e := newInboxEnvOn(t, st)
+	e := newMemoEnvOn(t, st)
 	const n = 10
 	for round := 0; round < 30; round++ {
 		name := fmt.Sprintf("race-%d", round)

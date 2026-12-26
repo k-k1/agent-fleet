@@ -10,7 +10,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func (e *inboxEnv) categoryRows(repo string) []store.MemoCategory {
+func (e *memoEnv) categoryRows(repo string) []store.MemoCategory {
 	e.t.Helper()
 	all, err := e.st.ListCategories(context.Background(), e.members["a"])
 	if err != nil {
@@ -28,7 +28,7 @@ func (e *inboxEnv) categoryRows(repo string) []store.MemoCategory {
 // A note filed under a new name by any face makes the category row, at the end of its repo's
 // order; a second note under the same name makes no second row.
 func TestMemoCreateMakesTheCategoryRow(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.category("r", "first")
 		faces := append([]memoFaceClient{{"console", e}}, workspaceFaces(e)...)
 		for i, f := range faces {
@@ -64,7 +64,7 @@ func TestMemoCreateMakesTheCategoryRow(t *testing.T) {
 
 // A note that fails validation leaves no row.
 func TestMemoCreateRejectedLeavesNoCategoryRow(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		for _, f := range workspaceFaces(e) {
 			if code, _ := f.create(textMemo("r", "ghost-"+f.name, "")); code < 400 {
 				t.Fatalf("%s empty body: %d", f.name, code)
@@ -78,7 +78,7 @@ func TestMemoCreateRejectedLeavesNoCategoryRow(t *testing.T) {
 
 // Concurrent notes under one new name yield one row and no error.
 func TestMemoCreateSameNewCategoryConcurrently(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		var wg sync.WaitGroup
 		for i := 0; i < 8; i++ {
 			wg.Add(1)
@@ -100,7 +100,7 @@ func TestMemoCreateSameNewCategoryConcurrently(t *testing.T) {
 // Moving a note to a new name through an update makes the row too, on every face; an update the
 // queue rules reject leaves none.
 func TestMemoUpdateMakesTheCategoryRow(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		for _, f := range []memoFaceClient{{"console", e}, {"token", e}, {"mcp", e}} {
 			_, m := f.create(textMemo("r", "", "note "+f.name))
 			name := "moved-" + f.name

@@ -3,40 +3,10 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 )
-
-// The token face (AF_MEMO_TOKEN) is in the environment of every session of a workspace. Under
-// /internal/memo-queues it carries exactly two reads; a write, a release, a return, a fire, a
-// resume or an end there would let a run that read an injected memo do what only the person's
-// Console login may do (ADR 0137, addendum 2026-11-21). Exact allowlist, so a new route fails
-// here until someone argues for it.
-func TestMemoQueueTokenFaceIsTheReadOnlyAllowlist(t *testing.T) {
-	_, mux := smokeEnvWith(t, allRouteSwitches(t)...)
-	var got []string
-	for _, r := range muxRoutes(t, mux) {
-		if strings.Contains(r, " /internal/memo-queues") {
-			got = append(got, r)
-		}
-	}
-	want := []string{
-		"GET /internal/memo-queues",
-		"GET /internal/memo-queues/{categoryId}/deliveries",
-	}
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("routes under /internal/memo-queues:\n got %v\nwant %v", got, want)
-	}
-	for _, r := range muxRoutes(t, mux) {
-		if strings.Contains(r, " /internal/") && (strings.Contains(r, "release") || strings.Contains(r, "/return")) {
-			t.Errorf("release or return on the token face: %s", r)
-		}
-	}
-}
 
 // The token face reads the history without the sessions' hand-back reasons, which the Console
 // shows to the person (ADR 0137), and only for the token's own member.

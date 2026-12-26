@@ -11,7 +11,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func (e *inboxEnv) queueOf(categoryID string) (store.MemoQueue, bool) {
+func (e *memoEnv) queueOf(categoryID string) (store.MemoQueue, bool) {
 	e.t.Helper()
 	qs, err := e.st.ListMemoQueues(context.Background(), e.members["a"])
 	if err != nil {
@@ -25,7 +25,7 @@ func (e *inboxEnv) queueOf(categoryID string) (store.MemoQueue, bool) {
 	return store.MemoQueue{}, false
 }
 
-func (e *inboxEnv) approve(categoryID string, body map[string]any) *httptest.ResponseRecorder {
+func (e *memoEnv) approve(categoryID string, body map[string]any) *httptest.ResponseRecorder {
 	e.t.Helper()
 	return e.do("a", "POST", "/api/memo-queues/"+categoryID+"/repo-settings/approve", body)
 }
@@ -49,7 +49,7 @@ categories:
     enabled: false
 `
 
-func approveEnv(t *testing.T) (*inboxEnv, *fakeAutorunAgent, string) {
+func approveEnv(t *testing.T) (*memoEnv, *fakeAutorunAgent, string) {
 	e, a := repoEnv(t, "")
 	id := e.category("app", "rounds")
 	put := map[string]any{"instruction": "implement it", "spendCapUsd": 60, "maxActive": 2, "model": "claude-opus-5-5",
@@ -314,11 +314,11 @@ func TestMemoRepoApproveRefusals(t *testing.T) {
 		t.Errorf("invalid file: %d %s", rec.Code, rec.Body.String())
 	}
 	a.file(approveFile)
-	e.mgr.memoRepoSettings = false
+	e.cp.memoRepoSettings = false
 	if rec := e.approve(id, approveBody(out, "batch")); rec.Code != http.StatusNotFound {
 		t.Errorf("switch off: %d %s", rec.Code, rec.Body.String())
 	}
-	e.mgr.memoRepoSettings = true
+	e.cp.memoRepoSettings = true
 	e.memoQueuesOn(false)
 	if rec := e.approve(id, approveBody(out, "batch")); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), errCodeMemoQueuesDisabled) {
 		t.Errorf("tenant off: %d %s", rec.Code, rec.Body.String())
@@ -406,7 +406,7 @@ func TestMemoRepoExportRoute(t *testing.T) {
 		strings.Contains(rec.Body.String(), "QQQQ") || !strings.Contains(rec.Body.String(), errCodeMemoQueueRepoExportName) {
 		t.Errorf("credential name: %d %s", rec.Code, rec.Body.String())
 	}
-	e.mgr.memoRepoSettings = false
+	e.cp.memoRepoSettings = false
 	if rec := e.do("a", "GET", "/api/memo-queues/"+id+"/repo-settings/export", nil); rec.Code != http.StatusNotFound {
 		t.Errorf("switch off: %d", rec.Code)
 	}
@@ -416,7 +416,7 @@ func TestMemoRepoExportRoute(t *testing.T) {
 func TestMemoQueuesListSaysRepoSettings(t *testing.T) {
 	e, _ := repoEnv(t, "")
 	for _, on := range []bool{true, false} {
-		e.mgr.memoRepoSettings = on
+		e.cp.memoRepoSettings = on
 		rec := e.do("a", "GET", "/api/memo-queues", nil)
 		if out := decode[memoQueuesWire](t, rec); rec.Code != http.StatusOK || out.RepoSettings != on {
 			t.Errorf("on=%v: %d %s", on, rec.Code, rec.Body.String())

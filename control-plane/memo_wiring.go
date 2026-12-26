@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -38,6 +39,10 @@ func (c memoCPAdapter) WithResolved(h func(http.ResponseWriter, *http.Request, *
 	return memberAuth{c.m}.withResolved(func(w http.ResponseWriter, r *http.Request, res *resolved) {
 		h(w, r, memoWorkspaceOf(res))
 	})
+}
+
+func (c memoCPAdapter) JSONSameOriginOnly(h http.HandlerFunc) http.HandlerFunc {
+	return jsonSameOriginOnly(h)
 }
 
 func (c memoCPAdapter) VerifyBridge(ctx context.Context, signKey []byte, token string, verify func([]byte, string) (string, bool)) (string, bool) {
@@ -103,4 +108,26 @@ func (w memoWakerAdapter) AwaitAgentReady(ctx context.Context, rt runtime.Runtim
 // memoQueueRunnerFor is the queue runner that wakes and waits through f.
 func memoQueueRunnerFor(m *manager, f *wakeFirer) *memoQueueRunner {
 	return newMemoQueueRunner(newMemoCP(m), memoWakerAdapter{f}, f.readyTimeout)
+}
+
+func (d cpDeps) memos() memoMCPFace { return memoMCPFace{newMemoCP(d.m)} }
+
+func (d cpDeps) MemoList(ctx context.Context, membershipID string) (any, error) {
+	return d.memos().MemoList(ctx, membershipID)
+}
+
+func (d cpDeps) MemoCreate(ctx context.Context, mv store.MembershipView, connection, repo, category, kind, body, refPath string, ref *mcpsrv.MemoRef, after []string, startAfter string, recipe mcpsrv.MemoRecipe, runNext bool) (any, error) {
+	return d.memos().MemoCreate(ctx, mv, connection, repo, category, kind, body, refPath, ref, after, startAfter, recipe, runNext)
+}
+
+func (d cpDeps) MemoUpdate(ctx context.Context, membershipID, id string, repo, category, body, refPath *string, position *int, ref *mcpsrv.MemoRef, after *[]string, startAfter *string, recipe mcpsrv.MemoRecipe) (any, error) {
+	return d.memos().MemoUpdate(ctx, membershipID, id, repo, category, body, refPath, position, ref, after, startAfter, recipe)
+}
+
+func (d cpDeps) MemoFlush(ctx context.Context, rt runtime.Runtime, membershipID, sessionName string, ids []string) (map[string]any, error) {
+	return d.memos().MemoFlush(ctx, rt, membershipID, sessionName, ids)
+}
+
+func (d cpDeps) MemoDelete(ctx context.Context, membershipID, id string) error {
+	return d.memos().MemoDelete(ctx, membershipID, id)
 }

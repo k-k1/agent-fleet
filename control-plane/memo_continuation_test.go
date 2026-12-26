@@ -19,7 +19,7 @@ import (
 const contRef = "acme/app#5"
 
 // contQueue makes category name a queue with continuationMax max (-1 leaves it at the default).
-func (e *inboxEnv) contQueue(name string, max int, extra map[string]any) string {
+func (e *memoEnv) contQueue(name string, max int, extra map[string]any) string {
 	e.t.Helper()
 	cat := e.category("r", name)
 	body := map[string]any{"instruction": "do it"}
@@ -42,7 +42,7 @@ func contMemo(category, body, key string) map[string]any {
 }
 
 // contRoot is a message the member wrote in the Console (pending, released by nobody else).
-func (e *inboxEnv) contRoot(category, key string) store.Memo {
+func (e *memoEnv) contRoot(category, key string) store.Memo {
 	e.t.Helper()
 	rec := e.do("a", "POST", "/api/memos", contMemo(category, "part 1 of "+key, key))
 	if rec.Code != http.StatusCreated {
@@ -53,7 +53,7 @@ func (e *inboxEnv) contRoot(category, key string) store.Memo {
 
 // contRun is an open delivery of queue q that holds messages ids and whose session is session,
 // with the messages delivered the way a fire leaves them: state, delivery and sent_at set, the release kept.
-func (e *inboxEnv) contRun(q, session string, state string, ids ...string) string {
+func (e *memoEnv) contRun(q, session string, state string, ids ...string) string {
 	e.t.Helper()
 	id := store.NewID()
 	ts := store.DeliveryTS(time.Now())
@@ -72,7 +72,7 @@ func (e *inboxEnv) contRun(q, session string, state string, ids ...string) strin
 }
 
 // contSend is the create the relay sends for a continuation claim.
-func (e *inboxEnv) contSend(category, body, key, origin, producer, delivery string) store.Memo {
+func (e *memoEnv) contSend(category, body, key, origin, producer, delivery string) store.Memo {
 	e.t.Helper()
 	m := contMemo(category, body, key)
 	m["producer"], m["producerOrigin"], m["continuation"], m["queueDelivery"] = producer, origin, true, delivery
@@ -83,7 +83,7 @@ func (e *inboxEnv) contSend(category, body, key, origin, producer, delivery stri
 	return e.memoRow(decode[memoDTO](e.t, rec).ID)
 }
 
-func (e *inboxEnv) chainRow(id string) (admitted, stopped int, found bool) {
+func (e *memoEnv) chainRow(id string) (admitted, stopped int, found bool) {
 	e.t.Helper()
 	err := e.st.DB().QueryRowContext(context.Background(), `SELECT admitted, stopped FROM memo_chain WHERE id=?`, id).Scan(&admitted, &stopped)
 	return admitted, stopped, err == nil
@@ -102,7 +102,7 @@ func contHeldReason(t *testing.T, m store.Memo) string {
 
 // The chain is bounded by M counted from the root: M continuations in, the next one held.
 func TestMemoContinuationAdmitsUpToMThenHolds(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 2, nil)
 		root := e.contRoot("impl", contRef)
 		given := root
@@ -137,7 +137,7 @@ func TestMemoContinuationAdmitsUpToMThenHolds(t *testing.T) {
 
 // Past M is held, and so is everything the release does not cover.
 func TestMemoContinuationWalls(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 4, nil)
 		other := e.contQueue("other", 4, nil)
 		cases := []struct {
@@ -247,7 +247,7 @@ func TestMemoContinuationWalls(t *testing.T) {
 
 // A queue whose continuation_max is 0 never admits one.
 func TestMemoContinuationOffAndTheDefaultAndTheCeiling(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		off := e.contQueue("off", 0, nil)
 		root := e.contRoot("off", contRef)
 		d := e.contRun(off, "run-1", store.DeliveryOpen, root.ID)
@@ -292,7 +292,7 @@ func TestMemoContinuationOffAndTheDefaultAndTheCeiling(t *testing.T) {
 // A claim from a session a person started follows the switch only: no chain is written, and a
 // message the switch accepted is the root of a chain only because the switch is on.
 func TestMemoContinuationForgedUserClaimFollowsTheSwitchOnly(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		for _, on := range []bool{false, true} {
 			name := "sw-off"
 			if on {
@@ -342,7 +342,7 @@ func TestMemoContinuationForgedUserClaimFollowsTheSwitchOnly(t *testing.T) {
 
 // The Console face never reads the claim, even a complete one: a Console note stays the member's own, with no chain.
 func TestMemoContinuationClaimIsTokenFaceOnly(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 4, nil)
 		root := e.contRoot("impl", contRef)
 		d := e.contRun(q, "run-1", store.DeliveryOpen, root.ID)
@@ -369,7 +369,7 @@ func TestMemoContinuationClaimIsTokenFaceOnly(t *testing.T) {
 // What happens to a continuation: a Console edit keeps its chain, a token-face edit holds it and
 // leaves the count spent, a person's release starts a fresh chain, and a move ends it.
 func TestMemoContinuationLifecycle(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 1, nil)
 		e.category("r", "elsewhere")
 		root := e.contRoot("impl", contRef)
@@ -431,7 +431,7 @@ func TestMemoContinuationIsKeptByATidy(t *testing.T) {
 // The URL of an admitted continuation is the given message's, whatever the claim sent: the
 // work item is the provider and key, and the next session and the Console link follow the URL.
 func TestMemoContinuationTakesTheGivenURL(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 4, nil)
 		root := e.contRoot("impl", contRef)
 		d := e.contRun(q, "run-1", store.DeliveryOpen, root.ID)
@@ -450,7 +450,7 @@ func TestMemoContinuationTakesTheGivenURL(t *testing.T) {
 }
 
 func TestMemoForgeContinuationKeepsTheApprovedKeyAndPage(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 2, nil)
 		const key = "git.example/Acme/app#12"
 		const page = "https://git.example/team-a/Acme/app/-/issues/12"
@@ -486,7 +486,7 @@ func TestMemoForgeContinuationKeepsTheApprovedKeyAndPage(t *testing.T) {
 
 // A delivery that is overdue, waiting to be retired or past the queue's bound admits nothing.
 func TestMemoContinuationNeedsALiveDelivery(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 4, nil)
 		for i, set := range []string{"overdue_at='2026-11-20T00:00:00Z'", "retire_pending=1", "opened_at='2020-01-01T00:00:00Z'"} {
 			root := e.contRoot("impl", "acme/app#"+string(rune('1'+i))+"0")
@@ -505,7 +505,7 @@ func TestMemoContinuationNeedsALiveDelivery(t *testing.T) {
 // A rename of the queue keeps the chain and what admitted the child, and a move to another
 // queue ends the chain without making the child a root there.
 func TestMemoContinuationRenameAndMove(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 1, nil)
 		other := e.contQueue("other", 4, nil)
 		root := e.contRoot("impl", contRef)
@@ -541,7 +541,7 @@ func TestMemoContinuationRenameAndMove(t *testing.T) {
 
 // A chain row belongs to one work item: a person editing a child's reference ends its use.
 func TestMemoContinuationReferenceEditEndsTheChain(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 4, nil)
 		root := e.contRoot("impl", contRef)
 		c1 := e.contSend("impl", "p2", contRef, "queue", "run-1", e.contRun(q, "run-1", store.DeliveryOpen, root.ID))
@@ -559,7 +559,7 @@ func TestMemoContinuationReferenceEditEndsTheChain(t *testing.T) {
 // A switch-accepted message starts a chain only while the switch is on. A chain already
 // started goes on within its M after the switch is turned off.
 func TestMemoContinuationSwitchRootNeedsTheSwitchNow(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("sw", 4, map[string]any{"acceptOwnSessions": true})
 		ref := map[string]any{"reference": map[string]any{"provider": "github", "key": "acme/app#21", "url": "https://example.test/acme/app#21"}}
 		_, a := e.fromSession("sw", "note a", "user", ref)
@@ -589,7 +589,7 @@ func TestMemoContinuationSwitchRootNeedsTheSwitchNow(t *testing.T) {
 // A PUT that leaves continuationMax out keeps the stored value: an older Console tab must not
 // turn a member's 0 back into the default.
 func TestMemoContinuationMaxSurvivesAnOmittingPut(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 0, nil)
 		if rec := e.do("a", "PUT", "/api/memo-queues/"+q, map[string]any{"instruction": "changed"}); rec.Code != http.StatusOK {
 			t.Fatal(rec.Body.String())
@@ -605,7 +605,7 @@ func TestMemoContinuationMaxSurvivesAnOmittingPut(t *testing.T) {
 // A root stopped before its first continuation exists is kept whole by a tidy, and the next
 // continuation is held. The count's place is taken once per delivery, even at M-1.
 func TestMemoContinuationStopRootAndTidyAndLastPlace(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 1, nil)
 		root := e.contRoot("impl", contRef)
 		if rec := e.do("a", "POST", "/api/memos/"+root.ID+"/stop-chain", nil); rec.Code != http.StatusOK {
@@ -650,7 +650,7 @@ func TestMemoContinuationStopRootAndTidyAndLastPlace(t *testing.T) {
 
 // The member's removal takes the chain rows with the rest of their memo tables.
 func TestMemoContinuationChainRowsGoWithTheMember(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 4, nil)
 		root := e.contRoot("impl", contRef)
 		e.contSend("impl", "p2", contRef, "queue", "run-1", e.contRun(q, "run-1", store.DeliveryOpen, root.ID))
@@ -669,7 +669,7 @@ func TestMemoContinuationChainRowsGoWithTheMember(t *testing.T) {
 // A rename of the queue's own category rewrites the release copy and hash and keeps who approved:
 // a switch-accepted or tidy-made message does not become the member's own.
 func TestMemoContinuationRenameKeepsEveryApprover(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("sw", 4, map[string]any{"acceptOwnSessions": true})
 		_, a := e.fromSession("sw", "by the switch", "user", map[string]any{"reference": map[string]any{"provider": "github", "key": "acme/app#41", "url": "https://example.test/acme/app#41"}})
 		b := e.contRoot("sw", "acme/app#42")
@@ -698,7 +698,7 @@ func TestMemoContinuationRenameKeepsEveryApprover(t *testing.T) {
 
 // Merging a category into another ends the chain of the rows that move.
 func TestMemoContinuationMergeEndsTheChain(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl3", 4, nil)
 		e.contQueue("impl", 4, nil)
 		root := e.contRoot("impl3", contRef)
@@ -715,7 +715,7 @@ func TestMemoContinuationMergeEndsTheChain(t *testing.T) {
 // Deleting a queue's settings and making them again leaves an old run's message with no release:
 // the old open delivery must not read it as a fresh root.
 func TestMemoContinuationOldRunAfterSettingsDeleteAndRecreate(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 4, nil)
 		root := e.contRoot("impl", contRef)
 		d := e.contRun(q, "run-1", store.DeliveryOpen, root.ID)
@@ -754,7 +754,7 @@ func (t *txFlip) GetDelivery(id string) (store.MemoDelivery, bool, error) {
 func (t *txFlip) TakeDeliveryContinuation(string) (bool, error) { return false, nil }
 
 func TestMemoContinuationLostRaceToOverdueSaysDelivery(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 4, nil)
 		root := e.contRoot("impl", contRef)
 		d := e.contRun(q, "run-1", store.DeliveryOpen, root.ID)
@@ -777,7 +777,7 @@ func TestMemoContinuationLostRaceToOverdueSaysDelivery(t *testing.T) {
 // Two runs of one chain race for its last place: one child is pending, the other create is
 // answered with it (one open message per reference), and the loser's delivery is not spent.
 func TestMemoContinuationRaceForTheLastPlace(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.contQueue("impl", 2, nil)
 		root := e.contRoot("impl", contRef)
 		c1 := e.contSend("impl", "p2", contRef, "queue", "run-1", e.contRun(q, "run-1", store.DeliveryOpen, root.ID))
@@ -834,7 +834,7 @@ func TestMemoContinuationRaceForTheLastPlace(t *testing.T) {
 // A message a switch or a tidy made pending keeps that approver through a move or a merge into
 // another queue, and so roots no chain there: a continuation from its run is held.
 func TestMemoContinuationMovedApproverRootsNothingElsewhere(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		src := e.contQueue("src", 4, map[string]any{"acceptOwnSessions": true})
 		dst := e.contQueue("dst", 4, nil) // the switch is off here
 		ref := func(n string) map[string]any {
@@ -887,7 +887,7 @@ func TestMemoContinuationMovedApproverRootsNothingElsewhere(t *testing.T) {
 // member approved in one queue and a session then moves to a queue whose switch is on is the
 // switch's there, so with the switch turned off it starts no chain.
 func TestMemoContinuationTokenMoveTakesTheDestinationsApprover(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.contQueue("a-src", 4, nil) // the switch is off: the session's message is held
 		dst := e.contQueue("a-dst", 4, map[string]any{"acceptOwnSessions": true})
 		ref := map[string]any{"reference": map[string]any{"provider": "github", "key": "acme/app#61", "url": "https://example.test/acme/app#61"}}

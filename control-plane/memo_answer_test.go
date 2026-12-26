@@ -918,9 +918,9 @@ func (e *deliveryEnv) stoppedMembers(q string, n, rows int, closedAt time.Time, 
 		if err := e.st.CreateWorkspace(ctx, ws); err != nil {
 			e.t.Fatal(err)
 		}
-		e.mgr.mu.Lock()
-		e.mgr.rts[mem.ID] = cachedRT{rt: stubRuntime{state: "stopped"}, ws: ws}
-		e.mgr.mu.Unlock()
+		e.cp.mu.Lock()
+		e.cp.rts[mem.ID] = fakeMemoRT{rt: stubRuntime{state: "stopped"}, ws: ws}
+		e.cp.mu.Unlock()
 		ids = append(ids, e.otherMemberChains(q, name, rows, closedAt.Add(-time.Duration(i)*time.Minute), prState)...)
 	}
 	views := func() map[string]*memoMemberView {
@@ -1001,9 +1001,9 @@ func (e *deliveryEnv) queueAgentFor(member, state string) *fakeQueueAgent {
 // setRuntimeOf is setRuntime for member's workspace.
 func (e *deliveryEnv) setRuntimeOf(member string, a *fakeQueueAgent, state string) {
 	ws, _, _ := e.st.GetWorkspaceByMembership(context.Background(), e.members[member])
-	e.mgr.mu.Lock()
-	e.mgr.rts[e.members[member]] = cachedRT{rt: stubRuntime{endpoint: a.srv.URL, token: "tok", state: state}, ws: ws}
-	e.mgr.mu.Unlock()
+	e.cp.mu.Lock()
+	e.cp.rts[e.members[member]] = fakeMemoRT{rt: stubRuntime{endpoint: a.srv.URL, token: "tok", state: state}, ws: ws}
+	e.cp.mu.Unlock()
 }
 
 // recordStopped records member's workspace as stopped, whatever its runtime says.
@@ -1138,9 +1138,9 @@ func (e *deliveryEnv) setFlipRuntime(member string, a *fakeQueueAgent, then stri
 func (e *deliveryEnv) setFlipRuntimeAt(member string, a *fakeQueueAgent, then string, block bool, gate *atomic.Bool) (calls, ran *atomic.Int32) {
 	ws, _, _ := e.st.GetWorkspaceByMembership(context.Background(), e.members[member])
 	calls, ran = &atomic.Int32{}, &atomic.Int32{}
-	e.mgr.mu.Lock()
-	defer e.mgr.mu.Unlock()
-	e.mgr.rts[e.members[member]] = cachedRT{rt: flipRuntime{stubRuntime: stubRuntime{endpoint: a.srv.URL, token: "tok", state: "running"}, calls: calls, then: then, block: block, gate: gate, ran: ran}, ws: ws}
+	e.cp.mu.Lock()
+	defer e.cp.mu.Unlock()
+	e.cp.rts[e.members[member]] = fakeMemoRT{rt: flipRuntime{stubRuntime: stubRuntime{endpoint: a.srv.URL, token: "tok", state: "running"}, calls: calls, then: then, block: block, gate: gate, ran: ran}, ws: ws}
 	return calls, ran
 }
 
@@ -1375,10 +1375,10 @@ func TestMemoAnswerPRFailedRetryDoesNotQueueOnTheBuildLock(t *testing.T) {
 			t.Fatalf("the PR pass did not record c: %v", r.prFailed)
 		}
 		id := e.members["c"]
-		e.mgr.mu.Lock()
-		delete(e.mgr.rts, id)
-		e.mgr.mu.Unlock()
-		bl := e.mgr.buildLockFor(id)
+		e.cp.mu.Lock()
+		delete(e.cp.rts, id)
+		e.cp.mu.Unlock()
+		bl := e.cp.buildLockFor(id)
 		bl.Lock()
 		defer bl.Unlock()
 		done := make(chan struct{})
@@ -1523,10 +1523,10 @@ func TestMemoRuntimeStateDoesNotQueueOnTheBuildLock(t *testing.T) {
 		e.noPRChain(time.Now().Add(-time.Minute))
 		e.queueAgentFor("c", "stopped")
 		id := e.members["c"]
-		e.mgr.mu.Lock()
-		delete(e.mgr.rts, id)
-		e.mgr.mu.Unlock()
-		bl := e.mgr.buildLockFor(id)
+		e.cp.mu.Lock()
+		delete(e.cp.rts, id)
+		e.cp.mu.Unlock()
+		bl := e.cp.buildLockFor(id)
 		bl.Lock()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -1679,9 +1679,9 @@ func TestMemoAnswerPRFailedMemberRetriedInBothLists(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("c's workspace: %v %v", ok, err)
 		}
-		e.mgr.mu.Lock()
-		e.mgr.rts[e.members["c"]] = cachedRT{rt: stubRuntime{endpoint: agent.srv.URL, token: "tok", state: "running"}, ws: ws}
-		e.mgr.mu.Unlock()
+		e.cp.mu.Lock()
+		e.cp.rts[e.members["c"]] = fakeMemoRT{rt: stubRuntime{endpoint: agent.srv.URL, token: "tok", state: "running"}, ws: ws}
+		e.cp.mu.Unlock()
 		r.collectAnswers(context.Background(), views, now)
 		for _, id := range ids {
 			if got := e.delivery(id); got.AnswerClass != store.AnswerDone {
@@ -2343,9 +2343,9 @@ func TestMemoStartWatchPublishesBeforeTheFirstRoundIsDone(t *testing.T) {
 		a := e.queueAgentFor("c", "stopped")
 		ws, _, _ := e.st.GetWorkspaceByMembership(context.Background(), e.members["c"])
 		release := make(chan struct{})
-		e.mgr.mu.Lock()
-		e.mgr.rts[e.members["c"]] = cachedRT{rt: gatedRuntime{stubRuntime: stubRuntime{endpoint: a.srv.URL, token: "tok"}, release: release}, ws: ws}
-		e.mgr.mu.Unlock()
+		e.cp.mu.Lock()
+		e.cp.rts[e.members["c"]] = fakeMemoRT{rt: gatedRuntime{stubRuntime: stubRuntime{endpoint: a.srv.URL, token: "tok"}, release: release}, ws: ws}
+		e.cp.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		w := e.runner().watchStarts(ctx, []string{e.members["c"]})

@@ -100,7 +100,7 @@ func TestMemoModelRefusedOnCreate(t *testing.T) {
 		body["model"] = "opus"
 		e.wantModelRefused("from a session", e.memoTokenDo("a", "POST", "/internal/memos", body))
 		model := "opus"
-		_, err := cpDeps{e.mgr}.MemoCreate(context.Background(), store.MembershipView{MembershipID: e.members["a"]}, "conn-1",
+		_, err := memoMCPFace{e.cp}.MemoCreate(context.Background(), store.MembershipView{MembershipID: e.members["a"]}, "conn-1",
 			"app", "codexq", "text", "x", "", nil, nil, "", mcpsrv.MemoRecipe{Model: &model}, false)
 		if err == nil || !strings.Contains(err.Error(), "no model opus") {
 			t.Errorf("/mcp: %v", err)
@@ -251,7 +251,7 @@ func TestMemoModelRefusedOnMCPUpdate(t *testing.T) {
 		before := e.memoRow(id)
 		update := func(model string) error {
 			body := "two"
-			_, err := cpDeps{e.mgr}.MemoUpdate(context.Background(), e.members["a"], id, nil, nil, &body, nil, nil, nil, nil, nil, mcpsrv.MemoRecipe{Model: &model})
+			_, err := memoMCPFace{e.cp}.MemoUpdate(context.Background(), e.members["a"], id, nil, nil, &body, nil, nil, nil, nil, nil, mcpsrv.MemoRecipe{Model: &model})
 			return err
 		}
 		if err := update("opus"); err == nil || !strings.Contains(err.Error(), "no model opus") {
@@ -407,26 +407,26 @@ func TestMemoModelAnswerCutOffIsSilent(t *testing.T) {
 		}))
 		defer srv.Close()
 		ws, _, _ := e.st.GetWorkspaceByMembership(context.Background(), e.members["a"])
-		e.mgr.mu.Lock()
-		e.mgr.rts[e.members["a"]] = cachedRT{rt: stubRuntime{endpoint: srv.URL, token: "tok", state: ""}, ws: ws}
-		e.mgr.mu.Unlock()
+		e.cp.mu.Lock()
+		e.cp.rts[e.members["a"]] = fakeMemoRT{rt: stubRuntime{endpoint: srv.URL, token: "tok", state: ""}, ws: ws}
+		e.cp.mu.Unlock()
 		defer e.setRuntime(a, "")
 		run := memomodel.Run{Kind: "codex", Model: "opus"}
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		defer cancel()
-		if why := memoModelAsk(ctx, newMemoCP(e.mgr), e.members["a"])(run); why != "" {
+		if why := memoModelAsk(ctx, e.cp, e.members["a"])(run); why != "" {
 			t.Errorf("an answer still open at the deadline refused the model: %q", why)
 		}
 		mode.Store("cut")
-		if why := memoModelAsk(context.Background(), newMemoCP(e.mgr), e.members["a"])(run); why != "" {
+		if why := memoModelAsk(context.Background(), e.cp, e.members["a"])(run); why != "" {
 			t.Errorf("a cut off answer refused the model: %q", why)
 		}
 		mode.Store("over the limit")
-		if why := memoModelAsk(context.Background(), newMemoCP(e.mgr), e.members["a"])(run); why != "" {
+		if why := memoModelAsk(context.Background(), e.cp, e.members["a"])(run); why != "" {
 			t.Errorf("an answer longer than what is read refused the model: %q", why)
 		}
 		mode.Store("under the limit")
-		if why := memoModelAsk(context.Background(), newMemoCP(e.mgr), e.members["a"])(run); why != "no model opus" {
+		if why := memoModelAsk(context.Background(), e.cp, e.members["a"])(run); why != "no model opus" {
 			t.Errorf("control: %q", why)
 		}
 	})

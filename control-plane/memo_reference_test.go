@@ -38,7 +38,7 @@ func ghRef(n string) map[string]any {
 	return refOf("github", "acme/app#"+n, "https://github.com/acme/app/issues/"+n)
 }
 
-func (e *inboxEnv) memoCount(repo, category string) int {
+func (e *memoEnv) memoCount(repo, category string) int {
 	e.t.Helper()
 	rows, err := e.st.ListMemos(context.Background(), e.members["a"], "")
 	if err != nil {
@@ -54,7 +54,7 @@ func (e *inboxEnv) memoCount(repo, category string) int {
 }
 
 func TestMemoReferenceValidation(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		long := strings.Repeat("a", memoref.URLMax)
 		for _, c := range []struct {
 			name string
@@ -107,7 +107,7 @@ func TestMemoReferenceValidation(t *testing.T) {
 }
 
 func TestMemoForgeReferenceUsesTheServerBase(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("app", "impl"))
 		add := func(base, repo string) memoDTO {
 			page := "https://git.example/" + base + "/" + repo + "/-/issues/12"
@@ -241,7 +241,7 @@ func TestMemoForgeReferenceReturnsABatchClaimedByAnOlderControlPlane(t *testing.
 // provenance are the ones the face gives a message without a reference: a reference changes
 // neither, and a reference-only message from a session gets no exemption from the press.
 func TestMemoReferenceRoundTripAndState(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		for _, c := range []struct {
 			face  string
@@ -308,7 +308,7 @@ func TestMemoReferenceRoundTripAndState(t *testing.T) {
 // released message back to held, the Console's own change keeps the state, and the card's old
 // hash no longer releases anything.
 func TestMemoReferenceIsPartOfTheRelease(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
 		seq := 100
@@ -379,7 +379,7 @@ func TestMemoReferenceIsPartOfTheRelease(t *testing.T) {
 
 // One open message per (queue, reference): every way a second one could appear.
 func TestMemoReferenceOneOpenMessagePerQueue(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		q := e.category("r", "q")
 		e.queue(q)
 		console, tok := memoFaceClient{"console", e}, memoFaceClient{"token", e}
@@ -514,7 +514,7 @@ func TestMemoReferenceOneOpenMessagePerQueue(t *testing.T) {
 	})
 }
 
-func (e *inboxEnv) listMemos(repo, category string) []store.Memo {
+func (e *memoEnv) listMemos(repo, category string) []store.Memo {
 	e.t.Helper()
 	rows, err := e.st.ListMemos(context.Background(), e.members["a"], "")
 	if err != nil {
@@ -529,7 +529,7 @@ func (e *inboxEnv) listMemos(repo, category string) []store.Memo {
 	return out
 }
 
-func (e *inboxEnv) markSent(id string) {
+func (e *memoEnv) markSent(id string) {
 	e.t.Helper()
 	if err := e.st.MarkMemosSent(context.Background(), e.members["a"], []string{id}, store.NowTS()); err != nil {
 		e.t.Fatal(err)
@@ -538,7 +538,7 @@ func (e *inboxEnv) markSent(id string) {
 
 // setStateKeepingRelease moves a row to a state the way the delivery statements do, keeping the
 // pending row's copy of its release (the CHECK of migration 0131 and 0138).
-func (e *inboxEnv) setStateKeepingRelease(id, state string) {
+func (e *memoEnv) setStateKeepingRelease(id, state string) {
 	e.t.Helper()
 	if _, err := e.st.DB().ExecContext(context.Background(), `UPDATE memo SET state=?, sent_at=CASE WHEN ?='superseded' THEN ? ELSE sent_at END, tidy_run_id=CASE WHEN ?='superseded' THEN 'run' ELSE tidy_run_id END WHERE id=?`, state, state, store.NowTS(), state, id); err != nil {
 		e.t.Fatal(err)
@@ -548,7 +548,7 @@ func (e *inboxEnv) setStateKeepingRelease(id, state string) {
 // Two adds of one reference at once leave one message, and every answer names it. The database's
 // partial unique index holds even when the check of the API is skipped.
 func TestMemoReferenceConcurrentAddsLeaveOne(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		const n = 8
 		var wg sync.WaitGroup
@@ -620,7 +620,7 @@ func TestMemoReferenceConcurrentAddsLeaveOne(t *testing.T) {
 // A pending row's copy of the released reference is held by the database: a write that leaves
 // another reference under a release is refused, the way it is for the body.
 func TestMemoReferenceReleaseCopyIsChecked(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		_, m := memoFaceClient{"console", e}.create(refMemo("r", "q", "x", ghRef("3")))
 		if got := e.memoRow(m.ID); got.State != store.MemoStatePending {
@@ -673,7 +673,7 @@ func TestMemoReferenceFireWorkItem(t *testing.T) {
 		agent := e.useQueueAgent("")
 		agent.setRefs(true)
 		r := e.runner()
-		console := memoFaceClient{"console", e.inboxEnv}
+		console := memoFaceClient{"console", e.memoEnv}
 		add := func(body string, ref map[string]any) memoDTO {
 			code, m := console.create(refMemo("app", "impl", body, ref))
 			if code != http.StatusCreated {
@@ -745,7 +745,7 @@ func TestMemoReferenceNeverSentToAnAgentWithoutTheMarker(t *testing.T) {
 		agent.report = true // it reports the queue, and still cannot show a reference
 		agent.mu.Unlock()
 		r := e.runner()
-		_, ref := memoFaceClient{"console", e.inboxEnv}.create(refMemo("app", "impl", "", ghRef("21")))
+		_, ref := memoFaceClient{"console", e.memoEnv}.create(refMemo("app", "impl", "", ghRef("21")))
 
 		// The press claims it (nothing yet says the Agent cannot), and the send finds out.
 		d := e.fired(q)
@@ -776,7 +776,7 @@ func TestMemoReferenceNeverSentToAnAgentWithoutTheMarker(t *testing.T) {
 			t.Fatalf("the second press: %+v, %d creates", got, agent.createCount())
 		}
 		// A fire by itself skips it while the mark is set, and fires what else is waiting.
-		_, plain := memoFaceClient{"console", e.inboxEnv}.create(textMemo("app", "impl", "plain"))
+		_, plain := memoFaceClient{"console", e.memoEnv}.create(textMemo("app", "impl", "plain"))
 		later := time.Now().Add(time.Hour) // past the back-off of the refused sends
 		auto, _ := r.Dispatch(context.Background(), later, 4)
 		if len(auto) != 1 || len(auto[0].MessageIDs) != 1 || auto[0].MessageIDs[0] != plain.ID {
@@ -813,7 +813,7 @@ func TestMemoReferenceNeverSentToAnAgentWithoutTheMarker(t *testing.T) {
 		// The queue's own reason, with no back-off from the refused send in the way: only
 		// references wait, and the mark is set.
 		q2 := e.queueWith("app", "impl2", map[string]any{"enabled": true})
-		memoFaceClient{"console", e.inboxEnv}.create(refMemo("app", "impl2", "", ghRef("22")))
+		memoFaceClient{"console", e.memoEnv}.create(refMemo("app", "impl2", "", ghRef("22")))
 		if err := e.st.SetMemoQueueNoRefs(context.Background(), q2, store.NowTS()); err != nil {
 			t.Fatal(err)
 		}
@@ -868,7 +868,7 @@ func TestMemoReferenceMarkerVersionAndStaleClear(t *testing.T) {
 // set, change, clear, refuse, and the duplicate. Whatever they write enters held with provenance
 // mcp, a reference-only message included.
 func TestMemoReferenceMCPTools(t *testing.T) {
-	eachDialect(t, func(t *testing.T, e *inboxEnv) {
+	eachMemoDialect(t, func(t *testing.T, e *memoEnv) {
 		e.queue(e.category("r", "q"))
 		f := memoFaceClient{"mcp", e}
 
