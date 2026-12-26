@@ -578,3 +578,250 @@ func TestAForgeCloseTimedByThePreviousOneIsNotLostWithItsRecordUnwritten(t *test
 		})
 	}
 }
+
+// A second close told under a version the record made, whose write is lost with the process, is not
+// told again under its own time: the engine's cursor still has the version. A reopen read after the
+// restart ends that, or the close after it would pass for the lost one.
+func TestAForgeCloseWhoseRecordWasLostWithTheProcessIsToldOnce(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for name, answered := range map[string]string{"previous close's time": first, "no time": ""} {
+		for _, then := range []string{"its own time", "the same again", "closed again"} {
+			t.Run(name+", then "+then, func(t *testing.T) {
+				bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+					f.hold("a", "open")
+					f.row("a", f.pr("open", ""))
+					f.row("a", f.pr("closed", first))
+					f.row("a", f.pr("open", ""))
+					unwritableRecords(t, func() { f.row("a", f.pr("closed", answered)) })
+					f.want("while unwritable", "pr-closed:a", "pr-closed:a")
+					f.restart()
+					if then == "closed again" {
+						f.row("a", f.pr("open", ""))
+						f.row("a", f.pr("closed", answered))
+						f.want("a third close", "pr-closed:a", "pr-closed:a", "pr-closed:a")
+						return
+					}
+					if then == "the same again" {
+						f.row("a", f.pr("closed", answered))
+					}
+					f.row("a", f.pr("closed", second))
+					f.watched("a", f.pr("closed", second))
+					f.row("a", f.pr("closed", second))
+					f.want(then, "pr-closed:a", "pr-closed:a")
+				})
+			})
+		}
+	}
+}
+
+// The cursor's lost close is not taken over a read timed later than the cursor's: the PR was closed
+// once more while nothing read it open, and that close is told.
+func TestAForgeLostCloseIsNotTakenForALaterOne(t *testing.T) {
+	const first, second, third = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z", "2026-12-01T02:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", first))
+		f.row("a", f.pr("open", ""))
+		unwritableRecords(t, func() {
+			f.row("a", f.pr("closed", first))
+			f.row("a", f.pr("closed", second))
+		})
+		f.want("two closes", "pr-closed:a", "pr-closed:a")
+		f.restart()
+		f.row("a", f.pr("closed", third))
+		f.want("three closes", "pr-closed:a", "pr-closed:a", "pr-closed:a")
+	})
+}
+
+// The close time the record could not write, or never had (a record from before times were kept), is
+// on the link: a second close read first is told against it.
+func TestAForgeSecondCloseIsToldWhenOnlyALinkHasTheFirstOnesTime(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for _, reader := range []string{"list", "tick"} {
+		for _, lost := range []string{"write failed", "upgrade"} {
+			t.Run(reader+", "+lost, func(t *testing.T) {
+				bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+					read := func(state, closedAt string) {
+						if reader == "tick" {
+							f.watched("a", f.pr(state, closedAt))
+						} else {
+							f.row("a", f.pr(state, closedAt))
+						}
+					}
+					f.hold("a", "open")
+					read("open", "")
+					read("closed", "")
+					if lost == "write failed" {
+						unwritableRecords(t, func() { read("closed", first) })
+					} else {
+						read("closed", first)
+						subject := prSubject(f.provider, f.key, f.pr("closed", first))
+						old := prCloseID{State: "closed"}
+						if err := prCloseIDs.Write(prCloseIDKey(subject), old); err != nil {
+							t.Fatal(err)
+						}
+						// The old record was last written before the link read the time.
+						past := time.Now().Add(-time.Minute)
+						if err := os.Chtimes(prCloseIDs.Path(prCloseIDKey(subject)), past, past); err != nil {
+							t.Fatal(err)
+						}
+					}
+					f.restart()
+					read("closed", second)
+					read("closed", second)
+					f.want("both closes", "pr-closed:a", "pr-closed:a")
+				})
+			})
+		}
+	}
+}
+
+// A link that read its close time before the record last wrote the close may hold an earlier close's
+// time, which must not make this close's own time read as a second one.
+func TestAForgeCloseIsNotTimedByALinkReadBeforeIt(t *testing.T) {
+	const previous, own = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", ""))
+		UpdateSessionMeta("a", func(m *session.Meta) bool {
+			m.Links[0].Facts = &session.PRFacts{ClosedAt: previous,
+				ObservedAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)}
+			return true
+		})
+		f.restart()
+		f.row("a", f.pr("closed", own))
+		f.row("a", f.pr("closed", own))
+		f.want("one close", "pr-closed:a")
+	})
+}
+
+// Two closes with a reopen between them, both read without a time, are two closes.
+func TestAForgeSecondCloseWithoutATimeIsTold(t *testing.T) {
+	for _, reader := range []string{"list", "tick"} {
+		t.Run(reader, func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				read := func(state string) {
+					if reader == "tick" {
+						f.watched("a", f.pr(state, ""))
+					} else {
+						f.row("a", f.pr(state, ""))
+					}
+				}
+				f.hold("a", "open")
+				for _, state := range []string{"open", "closed", "closed", "open", "closed", "closed"} {
+					read(state)
+				}
+				f.want("two closes", "pr-closed:a", "pr-closed:a")
+				f.restart()
+				read("closed")
+				f.want("after a restart", "pr-closed:a", "pr-closed:a")
+				read("open")
+				read("closed")
+				f.want("three closes", "pr-closed:a", "pr-closed:a", "pr-closed:a")
+			})
+		})
+	}
+}
+
+// The reopen only the PR feedback tick read reaches the record and not the notices' cursor. A second
+// close the list poll first reads with the first one's time is still told.
+func TestAForgeCloseAfterAReopenOnlyTheTickReadIsToldFromThePreviousTime(t *testing.T) {
+	const first = "2026-12-01T00:00:00Z"
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.row("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", first))
+		f.watched("a", f.pr("open", ""))
+		f.row("a", f.pr("closed", first))
+		f.row("a", f.pr("closed", first))
+		f.want("second close", "pr-closed:a", "pr-closed:a")
+	})
+}
+
+// One poll can hold two reads of a PR with different close times. They are taken in the order they
+// were sent, whatever the order of the rows.
+func TestAForgePollTakesItsReadsInTheOrderTheyWereSent(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	for _, newerFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newer row first %v", newerFirst), func(t *testing.T) {
+			bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+				f.hold("a", "open")
+				f.hold("b", "open")
+				f.row("a", f.pr("open", ""))
+				f.row("a", f.pr("closed", ""))
+				older, newer := f.pr("closed", first), f.pr("closed", second)
+				rows := append(prRowsOf(older, "a"), prRowsOf(newer, "b")...)
+				if newerFirst {
+					slices.Reverse(rows)
+				}
+				f.poll(rows)
+				subject := prSubject(f.provider, f.key, newer)
+				id, _, err := prCloseIDs.Load(prCloseIDKey(subject))
+				if err != nil || id.Version != second || id.After != first {
+					t.Fatalf("record %+v, %v, want the newer read's close after the older one's time", id, err)
+				}
+			})
+		})
+	}
+}
+
+// The subscription of a PR belongs to its strongest holder, and is fed the newest read of it on the
+// poll, whichever row holds that.
+func TestAForgePollFeedsTheNewestReadOfAPR(t *testing.T) {
+	bothForges(t, func(t *testing.T, f *forgeNoticeFixture) {
+		f.hold("a", "open")
+		f.hold("b", "open")
+		f.row("a", f.pr("open", ""))
+		older := f.pr("open", "")
+		newer := f.pr("closed", "2026-12-01T00:00:00Z")
+		f.poll(append(prRowsOf(older, "a"), prRowsOf(newer, "b")...))
+		f.want("told on this poll", "pr-closed:a")
+	})
+}
+
+// The same through the whole feedback tick, whose reads reach the close record before the links are
+// judged: the links' time has to get there first.
+func TestAForgeTickRecallsALinksCloseTimeBeforeItsRead(t *testing.T) {
+	const first, second = "2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"
+	f, prs := forgeFeedback(t, map[string]string{"gt.example": "https://gt.example"})
+	notices := capturePRNotices(t)
+	resetPRCloses()
+	link := session.WorkItemLink{Provider: "gitea", Key: "gt.example/o/r#3", Role: session.LinkWorking, State: "open",
+		At: f.now.UTC().Format(time.RFC3339), URL: "https://gt.example/o/r/pulls/3"}
+	f.session("s1", link)
+	f.now = time.Now() // the clock the record's file time is judged against
+	read := func(state, closedAt string) {
+		t.Helper()
+		prs["o/r"] = &branchpr.PR{Number: 3, State: state, Provider: "gitea", Repo: "o/r", URL: link.URL,
+			ClosedAt: closedAt, Head: "h1"}
+		f.now = f.now.Add(prClosedRecheck + time.Minute) // a closed link is rechecked that often
+		prFeedbackTick(f.now)
+	}
+	read("open", "")
+	read("closed", "")
+	unwritableRecords(t, func() {
+		for range 3 {
+			read("closed", first)
+		}
+	})
+	if m, _ := session.ReadMeta("s1"); m.Links[0].Facts == nil || m.Links[0].Facts.ClosedAt != first {
+		t.Fatalf("setup: link %+v, want the first close's time on it", m.Links[0])
+	}
+	resetPRCloses()
+	resetPRLinkReads()
+	prNoticesSent.Clear()
+	for range 3 {
+		read("closed", second)
+	}
+	var got []string
+	for _, n := range *notices {
+		if n.ev.Kind == prClosedNotice {
+			got = append(got, n.once)
+		}
+	}
+	if len(got) != 2 || !strings.HasSuffix(got[1], "|"+second) {
+		t.Fatalf("close notices %q, want both closes", got)
+	}
+}

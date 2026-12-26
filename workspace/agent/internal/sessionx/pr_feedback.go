@@ -964,6 +964,7 @@ func prFeedbackTick(now time.Time) {
 	e.SyncBuiltins(prFeedbackCIPurpose, ci)
 	e.SyncBuiltins(prFeedbackReviewPurpose, review)
 	e.SyncBuiltins(prFeedbackConflictPurpose, conflict)
+	recallWatchedCloseTimes(watched)
 	for _, w := range watched {
 		observePRRead(e, prSubject(w.provider, w.linkKey, w.pr), w.pr, now)
 	}
@@ -1050,12 +1051,30 @@ func logFirstRead(name string, w *prWatched, l session.WorkItemLink, state strin
 	log.Printf("pr-feedback: first read of %s %s for session %s, state %s, %s after it was linked", w.provider, w.linkKey, name, state, after)
 }
 
+// recallWatchedCloseTimes gives each watched PR's close record the time its holders' links have
+// (recallPRCloseTime), before the reads are taken into the records.
+func recallWatchedCloseTimes(watched []*prWatched) {
+	for _, w := range watched {
+		recallPRCloseTime(prSubject(w.provider, w.linkKey, w.pr), w.pr, func() (links []session.WorkItemLink) {
+			for _, h := range w.holders {
+				if m, ok := session.ReadMeta(h.name); ok {
+					if l, held := heldLink(session.LinksOf(m), w.provider, w.linkKey); held {
+						links = append(links, l)
+					}
+				}
+			}
+			return links
+		})
+	}
+}
+
 // recordWatchedLinkStates writes a held link's PR state when it moved, so a merged PR drops out of
 // the watch and a closed one is only rechecked (heldPRLinks, pickHeldPRLinks) and the row shows the
 // state it has, and its merge conditions with it or when they are due (session.RecordPRRead). Only
 // this tick's answers are written; an answer older than the read the link holds writes and tells
 // nothing. A holder on the PR's branch is left to recordBranchPRs, which reads the same answer.
 func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
+	recallWatchedCloseTimes(watched)
 	for _, w := range watched {
 		state := prLinkState(w.pr)
 		facts := prLinkFacts(w.pr)

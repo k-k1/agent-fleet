@@ -102,6 +102,18 @@ func prSubject(provider, key string, pr *branchpr.PR) watch.SubjectID {
 // states were. A link recorded open or draft is therefore not baselined, so a merge that
 // happened while the Agent was down is still told.
 func syncPRNotices(holds []prNoticeHold, now time.Time) {
+	// The newest read of each PR is judged and fed for every holder: one poll can hold reads of one
+	// PR that name different states or close times.
+	newest := map[watch.SubjectID]*branchpr.PR{}
+	for _, h := range holds {
+		subject := prSubject(h.provider, h.key, h.pr)
+		if pr := newest[subject]; pr == nil || h.pr.ObservedAt.After(pr.ObservedAt) {
+			newest[subject] = h.pr
+		}
+	}
+	for i, h := range holds {
+		holds[i].pr = newest[prSubject(h.provider, h.key, h.pr)]
+	}
 	sort.SliceStable(holds, func(i, j int) bool { return prHoldBefore(holds[i], holds[j]) })
 	var specs []watch.BuiltinSpec
 	var fed []prNoticeHold
@@ -201,7 +213,7 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 		if !at.IsZero() && at.Before(reads[subject].at) {
 			return nil, cur, false
 		}
-		named, err := namedPRClose(subject, pr)
+		named, err := namedPRClose(subject, pr, cur)
 		if err != nil {
 			return nil, cur, false
 		}
@@ -225,15 +237,22 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 // shares (settlePRClose), with the times the record has for it. errPRReadLate is the one error: such
 // a read is no observation. A record that cannot be written is used all the same: the engine would
 // otherwise keep the bare read's time and take the record's next answer for the same close, and a
-// close held back until the write works is lost if the PR reads open first. The price is that an
-// afterVersion, which no read gives again, can be told twice across a restart before the write. When
-// the record cannot be read, pr goes to the engine as it is: its link may hold the close already, so
-// an observation skipped for that could be lost.
-func namedPRClose(subject watch.SubjectID, pr *branchpr.PR) (*branchpr.PR, error) {
+// close held back until the write works is lost if the PR reads open first. When the record cannot
+// be read, pr goes to the engine as it is: its link may hold the close already, so
+// an observation skipped for that could be lost. cursor is the subject's, which remembers the close
+// a record lost that way (settlePRCloseID).
+func namedPRClose(subject watch.SubjectID, pr *branchpr.PR, cursor json.RawMessage) (*branchpr.PR, error) {
 	if !hasPRCloseID(subject, pr) {
 		return pr, nil
 	}
-	id, err := settlePRCloseID(subject, pr)
+	var cur watch.PRCursor
+	_ = json.Unmarshal(cursor, &cur)
+	held := ""
+	// Not a close the cursor timed earlier than this read says: that one is over.
+	if cur.Closed == pr.State && !watch.ClosedAgain(prSubjectSource(subject), cur.ClosedSeen, pr.ClosedAt) {
+		held = cur.ClosedAt
+	}
+	id, err := settlePRCloseID(subject, pr, held)
 	if errors.Is(err, errPRReadLate) {
 		return nil, err
 	}
