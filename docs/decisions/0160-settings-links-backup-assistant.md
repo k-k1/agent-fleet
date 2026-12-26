@@ -21,43 +21,49 @@ What exists:
 
 ## Decision
 
-1. **One list describes every item in Settings**: a stable id, its section and place, its label, who holds it, its class (decision 2), its allowed values, and when a change takes effect.
+1. **One list describes every item in Settings**: a stable id, its section and place, its label, who holds it, its class (decision 2), its allowed values, whether it may be written to a file, and when a change takes effect.
    - An item is what the member operates, not a storage key. One key holds an agent's default model and its permission prompts; they are two items. Changing the model also resets the effort, and that is part of the item's change.
    - The list lives with the Console's code. The part the Agent needs is generated from it and checked in, with a test on both sides. A test fails when a control in Settings has no entry.
 2. **Three classes say what the Assistant may do.** An item without a class counts as the third.
 
    | Class | Examples | The Assistant |
    |---|---|---|
-   | Ordinary | Display, reading aloud, language, keyboard | Proposes; several can be approved together |
+   | Ordinary | Theme, fonts, layout, reading speed, keyboard | Proposes; several can be approved together |
    | Careful: cost, or something that happens later | Default model, suggestions that call a model, number of child sessions, spending cap, days until a stopped session is archived, notifications | Proposes one at a time, with a fixed text on what it causes |
-   | Member only | Skipping permission prompts, letting sessions start or message others, whatever needs the member's mark today (memory consolidation, sending conversations to a vendor for training), sign-ins, connections and tokens, MCP servers, agent instructions and skills, SSH, sharing a preview, Danger zone, the Assistant's own approvals, sources and pause | Links to it, nothing else |
+   | Member only | Skipping permission prompts, letting sessions start or message others, whatever needs the member's mark today (memory consolidation, sending conversations to a vendor for training), which service reads aloud and what it reads, sign-ins, connections and tokens, MCP servers, agent instructions and skills, SSH, sharing a preview, Danger zone, the Assistant's own approvals, sources and pause | Links to it, nothing else |
 
-   The third class holds what loosens a permission, sends data out or destroys it. The Assistant reads other people's text (0159 decision 8), and one careless press there could not be taken back. Tenant and deployment settings are not in the list.
+   The third class holds what loosens a permission, sends data out or destroys it, also indirectly: the display language is in it, because it can select the speech service, and with it whether text goes to AWS. The Assistant reads other people's text (0159 decision 8), and one careless press there could not be taken back. Tenant and deployment settings are not in the list.
 3. **A setting is changed by a conditional write.** The request names items, each with the value the member saw and the new one. The side that holds them checks class, allowed values and every current value, and writes, all under one lock. If one value differs, nothing is written.
    - The Console's own controls move to this write first. They then send only what changed, so tabs no longer undo each other. A save of the whole file, from a tab opened before the update, is refused and asks for a reload.
-   - It starts with the preferences the Agent holds, through a signed route. Items in the browser are changed by the Console itself. Items held elsewhere can only be linked to, until their holder offers the same write.
+   - **Editing, approving a proposal and restoring from a file are three signed routes** over the same write. The route, not a field in the request, says which rules hold: only editing may change a member-only item freely, and only the other two make a copy first (decision 7).
+   - It starts with the preferences the Agent holds. Items in the browser are changed by the Console itself. Items held elsewhere can only be linked to, until their holder offers the same write.
 4. **The Assistant proposes, and the member's press makes the change.** Its tool takes ids and new values, checks them against the list and stores a proposal. It cannot write a setting.
    - The card shows the label, the value now, the new value, everything that changes with it, when it takes effect and a link. These come from the list and the current state; the Assistant's reason is marked as its own words.
-   - On the press, the Console sends **the change it is showing**, not the number of a stored proposal. A proposal that another session altered afterwards therefore changes nothing. The change is refused when a value moved, and a second press finds it already made.
+   - On the press, the Console sends **the change it is showing**, not the number of a stored proposal. A proposal that another session altered afterwards therefore changes nothing. The press also names the version of the preferences the card was drawn from. When they were saved since, even back to the same values, nothing is written and the card is drawn again for a new press. So an old card cannot repeat its change.
    - Settings are approved in the Console only, not in Discord or Slack, which get a link to the card. This is narrower than 0159 decision 8.
    - A scheduled turn may leave a proposal, under the rules of 0159. No setting changes without a press.
-5. **A change can be undone.** The Agent keeps the last 100 changes made this way. Undo proposes the earlier value on the same kind of card, with the item's own class and checks. It restores the value, not what the setting did meanwhile: a session archived in between stays archived. The history is a convenience, not evidence, because a session can edit it.
+5. **A change can be undone.** The Agent keeps the last 100 changes made this way. Undo proposes the earlier value on the same kind of card, with the item's own class and checks, and only while the item still has the value that change gave it. It restores the value, not what the setting did meanwhile: a session archived in between stays archived. The history is a convenience, not evidence, because a session can edit it.
 6. **An item has an address.** `?settings=<id>` on the Console's own URL opens the dialog there, unfolds what hides the item, scrolls to it and flashes it.
    - In text the Assistant writes, a reference to an id becomes a link whose label comes from the list. An unknown id stays plain text. In a linked chat it is the full URL.
    - **A link only opens.** It carries no value. Today unfolding the llama.cpp settings saves a default model by itself (`useAutoConcreteModel`); such saves on display have to go first.
    - When the item is not offered to this member or cannot be read now, the section opens and says why.
    - A link to a proposal also names the workspace, and another member or workspace gets no card.
-7. **The Agent backs up the settings it holds, by itself**: preferences and the agent instructions, in `~/.config/agent-fleet/settings-backup/`, which Recreate and Clean home keep. No browser has to be open.
-   - Before the first change of a day it copies the state so far; the last 30 such copies stay. Before each import, restore and change the Assistant proposed it makes another; the last 20 of those stay, counted apart. Later changes never overwrite a copy.
-   - When that second copy fails, the import, restore or proposed change is refused. When the daily one fails, the change goes through and Settings shows it. A file that cannot be read is an error, never an empty state to copy.
-   - **No connections, tokens or keys.** Only fields the list names are written. Learned replies and prompt history are left out, because they hold text the member once sent. Free text is scanned as in 0117, and a field with a finding is left out. A scan does not find everything, so the tab says that the file is private.
-   - Each file names what it leaves out, by fixed names.
-   - It is a copy. Editing it changes nothing.
-8. **The download covers the rest.** What the Control Plane holds is in its database and does not go away with the workspace, but neither has it earlier versions. The export by hand gains workspace settings and notification choices (never a browser's push address), and is offered as the copy to keep elsewhere,
-   because the automatic one lies on the workspace's own storage. A part that could not be read is named and not written as empty. The format becomes version 2 of 0060; version 1 can still be read.
-9. **Restore and import share one screen that shows each difference**, and change only what is ticked, by the write of decision 3 where it exists. Today's import ticks everything and checks little more than the type of a value.
+7. **The Agent backs up the settings it holds, by itself**: preferences and the agent instructions, in `~/.config/agent-fleet/settings-backup/`, which Recreate and Clean home keep. No browser has to be open. The CLIs' own settings, MCP servers and what the Control Plane or a browser holds are not in it.
+   - It copies the state just before the first change after an hour without one, so each sitting at the settings leaves the state it started from. The last 50 such copies stay. Before a restore, an import and a change the Assistant proposed it makes another when they change what the Agent holds;
+     the last 20 of those stay, counted apart. A copy is never overwritten. Learned data that is saved while the member works does not count as a change.
+   - When the second kind of copy fails, the restore, import or proposed change is refused. When the first kind fails, the change goes through and Settings shows it. A file that cannot be read is an error, never an empty state to copy.
+   - **No connections, tokens or keys.** Only items the list allows in a file are written. Learned replies and prompt history are left out, because they hold text the member once sent. Free text is scanned as in 0117, and a field with a finding is left out.
+     A scan does not find everything, so the tab says that the file is private.
+   - Each file names the kinds of things it leaves out, by fixed names. It is a copy: editing it changes nothing.
+8. **The download by hand covers more, and is the copy to keep elsewhere**, because the automatic one lies on the workspace's own storage. It holds what today's export holds, plus workspace settings and notification choices (never a browser's push address). The Control Plane keeps no earlier versions, so a download
+   is the only record of how its settings were.
+   - Learned replies and prompt history become a part of their own, not ticked. The instructions and other free text are scanned as above, and the tab asks the member to read them before giving the file to others. 0060 decision 2 stays: no secrets.
+   - A part that could not be read is named and not written as empty. The format becomes version 2 of 0060; version 1 can still be read.
+9. **Restore and import share one screen that shows each difference**, and change only what is ticked. Today's import ticks everything and checks little more than the type of a value.
+   - **They write only where decision 3 holds**: the preferences, and the agent instructions once their text, switch and targets are saved together under the same condition. Cloud profiles are added, as today, and work while the workspace is stopped. Workspace settings and notification choices are shown next to
+     the present ones with a link to each item, and the member changes them there. So no preview is opened or shared from a file.
    - Every session can write to the backup folder, so a file, its date and its name are untrusted. Values are checked against the list. Careful items are not ticked.
-   - Member-only items are listed apart and each needs its own confirmation; the agent instructions are shown in full, with where they apply. Making a preview public, skipping permission prompts, and the Assistant's approvals, sources and pause are never restored from a file.
+   - Member-only items are listed apart and each needs its own confirmation; the instructions are shown in full, with where they apply. Skipping permission prompts, and the Assistant's approvals, sources and pause, are never restored from a file.
    - What cannot be brought back is listed: a profile of the same name with other contents, deletions, items of another browser. The Assistant can link to this screen, not use it.
 
 ### What this does not protect
@@ -67,7 +73,7 @@ A session runs as the uid that owns `ui-prefs.json` and the backups, and can edi
 ## Open questions
 
 1. **Skipping permission prompts**: the draft lets the Assistant only link to it. The alternative is the second class.
-2. **MCP servers in the backup.** They are the most work to type again, but addresses and arguments can hold a key. The draft lists only their names.
+2. **MCP servers in the backup.** They are the most work to type again, but addresses and arguments can hold a key. The draft leaves them out and says so. Listing the names the member gave them, scanned like other free text, is possible too.
 
 ## Order of work
 
@@ -89,4 +95,4 @@ A session runs as the uid that owns `ui-prefs.json` and the backups, and can edi
 
 - Every new item needs an entry and a class, and a place that a link can find.
 - Step 2 changes how every preference is saved, before anything new is visible. It also removes the lost updates between tabs.
-- A mistaken change to a setting the Control Plane holds is repaired from a download, if there is one.
+- A mistaken change to a setting the Control Plane holds is repaired by hand, with a download as the record, if there is one.
