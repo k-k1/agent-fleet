@@ -72,10 +72,6 @@ type SessionStatus struct {
 	// (sessionx.idleEndsThisTurn). False for an end a poll took on elapsed time alone, which can be
 	// the previous turn's idle. Read it through LatestTurnEndExact.
 	TurnEndExact bool `json:"turnEndExact,omitempty"`
-	// TurnEndCompleted says the agent itself told that the turn ran to its end: its Stop hook, or the
-	// driver's completion. An empty TurnEndReason alone does not, because an interrupted turn and an
-	// end inferred by a poll have none either.
-	TurnEndCompleted bool `json:"turnEndCompleted,omitempty"`
 	// TurnEndLimit qualifies TurnEndReasonFailed: a usage limit refused the turn (TurnEndSeen.Limit).
 	// It is in the record, beside the reason, so that no reader can get the one without the other.
 	TurnEndLimit bool `json:"turnEndLimit,omitempty"`
@@ -140,7 +136,6 @@ var (
 	lastPlanIDs  = fstore.Strings(paths.AgentStateDir, "pending-plan", ".last")
 	planFiles    = fstore.Strings(paths.AgentStateDir, "plan-file", ".txt")
 	pendingPerms = fstore.Strings(paths.AgentStateDir, "pending-perm", ".txt")
-	permAsks     = fstore.Strings(paths.AgentStateDir, "pending-perm", ".ask") // PendingPermissionID
 	lastTools    = fstore.Strings(paths.AgentStateDir, "pending-perm", ".tool")
 	// publishedTools is the last-tool record a permission prompt last published (PublishPermissionPrompt).
 	publishedTools = fstore.Strings(paths.AgentStateDir, "pending-perm", ".published")
@@ -307,13 +302,7 @@ func PersistTurnEndReason(sid, state, reason string) {
 // PersistTurnEndFor is PersistTurnEndReason that also closes turn promptID in the ledger
 // (SessionStatus.PromptID). An empty promptID writes no ledger entry.
 func PersistTurnEndFor(sid, state, reason, promptID string) {
-	persistTurnEnd(sid, state, reason, promptID, false, false)
-}
-
-// PersistStopHookEnd is PersistTurnEndFor for the hook an agent runs when its turn stopped: with no
-// reason, the turn completed.
-func PersistStopHookEnd(sid, state, reason, promptID string) {
-	persistTurnEnd(sid, state, reason, promptID, false, reason == "")
+	persistTurnEnd(sid, state, reason, promptID, false)
 }
 
 // SettlePolledTurnEnd is PersistTurnEnd for an end a poll inferred for the working revision rev.
@@ -351,12 +340,12 @@ func SettlePolledTurnEnd(sid, rev string, exact bool) bool {
 // PersistManagedTurnCompleted records a driver's positive completion event. Other idle writes
 // include inferred poll results and cancellations whose wire reason is also empty.
 func PersistManagedTurnCompleted(sid string) {
-	persistTurnEnd(sid, "idle", "", "", true, true)
+	persistTurnEnd(sid, "idle", "", "", true)
 }
 
 // persistTurnEnd writes an end its caller was told of (a hook, or the driver that ran the turn), so
 // it is always exact; an end a poll inferred goes through SettlePolledTurnEnd.
-func persistTurnEnd(sid, state, reason, promptID string, managedCompleted, completed bool) {
+func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) {
 	cur, _ := Read(sid)
 	observed := observedTurnEnd(sid, cur.Rev)
 	// Taken here, before any wait for the lock: a duplicate Stop that reached this point in the
@@ -380,7 +369,7 @@ func persistTurnEnd(sid, state, reason, promptID string, managedCompleted, compl
 	_ = WriteCompletionKey(sid, at)
 	persistLocked(sid, SessionStatus{
 		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, TurnEndExact: true, PromptID: promptID,
-		managedCompleted: managedCompleted, TurnEndCompleted: completed,
+		managedCompleted: managedCompleted,
 	})
 }
 
@@ -588,7 +577,6 @@ type TurnEndRead struct {
 	At, Reason string // "" when no end is known
 	Exact      bool   // SessionStatus.TurnEndExact
 	Limit      bool   // SessionStatus.TurnEndLimit
-	Completed  bool   // SessionStatus.TurnEndCompleted
 }
 
 // LatestTurnEndExact is LatestTurnEnd with the revision it was read at and whether the end is
@@ -599,7 +587,7 @@ func LatestTurnEndExact(sid string) TurnEndRead {
 	case !ok:
 		return TurnEndRead{}
 	case st.TurnEnd:
-		return TurnEndRead{Rev: st.Rev, At: st.TurnEndAt, Reason: st.TurnEndReason, Exact: st.TurnEndExact, Limit: st.TurnEndLimit, Completed: st.TurnEndCompleted}
+		return TurnEndRead{Rev: st.Rev, At: st.TurnEndAt, Reason: st.TurnEndReason, Exact: st.TurnEndExact, Limit: st.TurnEndLimit}
 	case st.State != "working":
 		return TurnEndRead{Rev: st.Rev}
 	}
@@ -728,7 +716,6 @@ func Remove(sid string) {
 	RemovePendingPermission(sid)
 	lastTools.Remove(sid)
 	publishedTools.Remove(sid)
-	permAsks.Remove(sid)
 	callLogs.Remove(sid)
 	planFiles.Remove(sid)
 }
@@ -840,7 +827,17 @@ const recordSep = "\x00"
 func splitCall(v string) (detail, command, toolUseID string) {
 	detail, rest, _ := strings.Cut(v, recordSep)
 	command, toolUseID, _ = strings.Cut(rest, recordSep)
+	toolUseID, _, _ = strings.Cut(toolUseID, recordSep) // a pending prompt's fourth part (promptAsk)
 	return detail, command, toolUseID
+}
+
+// promptAsk is the id of the dialog a pending permission record is about and the words of the
+// notification it was written for, its fourth and fifth parts; "" for a record without them.
+func promptAsk(v string) (id, prompt string) {
+	if parts := strings.Split(v, recordSep); len(parts) == 5 {
+		return parts[3], parts[4]
+	}
+	return "", ""
 }
 
 func joinCall(detail, command, toolUseID string) string {
@@ -982,13 +979,19 @@ func ReadToolCallLog(sid string) (ToolCallLog, error) {
 // so a later prompt from a tool with no permtool hook does not inherit it, and only once the
 // payload was written. Which call a dialog belongs to is not decided from this record at all
 // (see the calls log).
+//
+// It runs under the session lock, so that two hooks for one dialog do not both take themselves for
+// the first. Without the lock the prompt is published with no id, which claims nothing.
 func PublishPermissionPrompt(sid, message string) {
+	unlock, locked := lockSid(sid)
+	defer unlock()
 	raw, ok := lastTools.Read(sid)
 	if ok {
 		if prev, done := publishedTools.Read(sid); done && prev == raw {
 			ok = false
 		}
 	}
+	prompt := message
 	command, toolUseID := "", ""
 	if ok {
 		if d, c, id := splitCall(raw); d != "" {
@@ -998,14 +1001,22 @@ func PublishPermissionPrompt(sid, message string) {
 	if message == "" {
 		message = "Claude needs your permission"
 	}
-	// A prompt while one is pending, with no call recorded since, is the notification repeating for
-	// the same dialog. Any other is a dialog of its own.
-	if _, pending := pendingPerms.Read(sid); !pending || ok {
-		if permAsks.Write(sid, "rev:"+newRev()) != nil {
-			permAsks.Remove(sid)
-		}
+	ask := ""
+	prev, pending := pendingPerms.Read(sid)
+	prevAsk, prevPrompt := promptAsk(prev)
+	switch {
+	case !locked:
+	case ok:
+		ask = "call:" + newRev()
+	case !pending || prevPrompt != prompt:
+		ask = "rev:" + newRev()
+	case strings.HasPrefix(prevAsk, "call:"):
+		// The same words again and no call recorded since: the notification repeats for one dialog. The
+		// next call of the tool would have left a record. Where the first one left none, this one can be
+		// another dialog, and gets no id.
+		ask = prevAsk
 	}
-	if err := pendingPerms.Write(sid, joinCall(message, command, toolUseID)); err != nil || !ok {
+	if err := pendingPerms.Write(sid, strings.Join([]string{message, command, toolUseID, ask, prompt}, recordSep)); err != nil || !ok {
 		return
 	}
 	_ = publishedTools.Write(sid, raw)
@@ -1102,14 +1113,17 @@ func PendingQuestionCall(sid string) (questions json.RawMessage, id string, ok b
 	return rec.Questions, rec.ID, true
 }
 
-// PendingPermissionID names the permission dialog that is up, "" when none is or its id could not be
-// kept. It stays the same when claude's notification repeats for one dialog (PublishPermissionPrompt).
-func PendingPermissionID(sid string) string {
-	if _, ok := pendingPerms.Read(sid); !ok {
-		return ""
+// PendingPermissionAsk is ReadPendingPermission with the id of the dialog, both from one read of the
+// record. The id stays the same when claude's notification repeats for one dialog
+// (PublishPermissionPrompt), and is "" when it could not be told.
+func PendingPermissionAsk(sid string) (detail, id string, ok bool) {
+	v, ok := pendingPerms.Read(sid)
+	if !ok {
+		return "", "", false
 	}
-	id, _ := permAsks.Read(sid)
-	return id
+	detail, _, _ = splitCall(v)
+	id, _ = promptAsk(v)
+	return detail, id, true
 }
 
 // pending-text: the assistant's streaming text for the in-flight turn, accumulated from

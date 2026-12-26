@@ -129,7 +129,12 @@ func (loginBackend) State(key string) LoginState {
 }
 
 // StateChecked implements cloudlogin.CheckedBackend: Landed takes a missing profile for a changed one.
+// It is asked only while a request waits, so the profile was synced here: a missing index is a lost
+// one, while an index that was read and does not name the profile says that it was removed.
 func (loginBackend) StateChecked(key string) (LoginState, error) {
+	if _, err := os.Stat(filepath.Join(ConfigRoot(), stateFile)); err != nil {
+		return LoginState{}, err
+	}
 	return readLoginStateChecked(strings.TrimPrefix(key, "af-"))
 }
 

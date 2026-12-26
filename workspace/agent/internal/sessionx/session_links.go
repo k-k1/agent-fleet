@@ -33,6 +33,9 @@ const (
 	originJitter = originTTL / 2
 )
 
+// originRetry is how soon an origin that could not be read is asked for again.
+const originRetry = time.Minute
+
 // originExpiry is when an origin read at now stops being trusted. The jitter is a hash of dir,
 // not a random draw: a directory keeps its offset across refreshes, so the spread set by the
 // first burst persists instead of drifting back together.
@@ -194,13 +197,8 @@ func warmOrigins(dirs []string, now time.Time) {
 	// stale rather than classified under the old one.
 	gen := gitx.ForgeGeneration()
 	origins := originsOf(stale)
-	originMu.Lock()
-	defer originMu.Unlock()
-	for d, e := range originCache {
-		if !now.Before(e.expires) {
-			delete(originCache, d)
-		}
-	}
+	// Classified before the lock: a git that hangs here must not hold up the rows whose origin is known.
+	read := make(map[string]originEntry, len(stale))
 	for _, d := range stale {
 		var repo originRepo
 		if origin, ok := origins[d]; ok {
@@ -212,18 +210,30 @@ func warmOrigins(dirs []string, now time.Time) {
 				repo = originRepo{provider: kind, repo: r, host: host, fp: fp}
 			}
 		}
-		unread := false
+		e := originEntry{repo: repo, expires: originExpiry(d, now), gen: gen}
 		if repo.repo == "" {
-			_, known := prSnapshotOrigin(d)
-			unread = !known
+			// The batch does not tell a failed read from no origin.
+			var known bool
+			if e.repo, known = prSnapshotOrigin(d); !known {
+				e.repo, e.unread, e.expires = originRepo{}, true, now.Add(originRetry)
+			}
 		}
+		read[d] = e
+	}
+	originMu.Lock()
+	defer originMu.Unlock()
+	for d, e := range originCache {
+		if !now.Before(e.expires) {
+			delete(originCache, d)
+		}
+	}
+	for _, d := range stale {
 		// A batch that stalled on another directory's git can finish after a newer request
 		// refreshed this one: keep the entry that stays fresh longer.
-		exp := originExpiry(d, now)
-		if cur, ok := originCache[d]; ok && cur.gen == gen && cur.expires.After(exp) {
+		if cur, ok := originCache[d]; ok && cur.gen == gen && cur.expires.After(read[d].expires) {
 			continue
 		}
-		originCache[d] = originEntry{repo: repo, expires: exp, gen: gen, unread: unread}
+		originCache[d] = read[d]
 	}
 }
 
@@ -307,7 +317,9 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		s := &sessions[i]
 		if keys[i].Repo != "" {
 			s.PR = prs[provider[i]][keys[i]]
-			s.PRUnread = s.PRUnread && s.PR == nil
+			// Asked again where a PR came back: it may be the answer that was missing, or the old one of
+			// a branch whose reads fail.
+			s.PRUnread = s.PRUnread && (s.PR == nil || branchPRUnread(provider[i], keys[i], now))
 		}
 		if !s.Alive {
 			continue

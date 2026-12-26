@@ -100,8 +100,8 @@ func PromoteCarried(sid, reason string) bool {
 		if pf, ok := ReadPlanFile(sid); ok {
 			c.PlanFile = pf
 		}
-	} else if pm, ok := ReadPendingPermission(sid); ok && strings.TrimSpace(pm) != "" {
-		c.Kind, c.AskID = "permission", PendingPermissionID(sid)
+	} else if pm, id, ok := PendingPermissionAsk(sid); ok && strings.TrimSpace(pm) != "" {
+		c.Kind, c.AskID = "permission", id
 		c.Permission = pm
 	} else {
 		return false

@@ -20,6 +20,8 @@ type pull struct {
 	facts                      *session.PRFacts
 	at                         time.Time
 	sessions                   []SessionRef
+	// failing: what is held of it is an old answer whose newer reads fail.
+	failing bool
 }
 
 func pullKey(id string) string { return "pr:" + id }
@@ -63,8 +65,11 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			}
 			p.take(l)
 			p.sessions = append(p.sessions, ref(s))
-			if p.title == "" && s.PR != nil && s.PR.URL != "" && s.PR.URL == l.URL {
-				p.title = s.PR.Title
+			if s.PR != nil && s.PR.URL != "" && s.PR.URL == l.URL {
+				p.failing = p.failing || s.PRUnread
+				if p.title == "" {
+					p.title = s.PR.Title
+				}
 			}
 		}
 	}
@@ -78,17 +83,14 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnmeasured, Subject: p.item})
 			continue
 		}
-		fresh := v.now.Sub(p.at) <= prFresh
-		unknown := p.unknown(fresh)
+		fresh := !p.failing && v.now.Sub(p.at) <= prFresh
+		why := p.reasons()
+		unknown := p.unknown(fresh, why)
 		switch {
 		case !fresh:
 			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapStale, Subject: p.item})
 		case len(unknown) > 0:
 			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapUnreadable, Subject: p.item})
-		}
-		why := p.reasons()
-		if len(why) == 0 {
-			continue
 		}
 		f := Fact{Key: key, Kind: KindPullRequest, Reasons: why, Title: p.title, Sessions: p.sessions, Provider: p.provider,
 			Item: p.item, URL: p.url, ObservedAt: stamp(p.at), Seen: SeenLast, source: SourcePullRequests,
@@ -125,32 +127,38 @@ func (p *pull) take(l session.WorkItemLink) {
 	}
 }
 
+// reasons are what the read behind p found. A part it could not read keeps an earlier value on the
+// link, which can be of another commit, so nothing is told from it.
 func (p *pull) reasons() (why []string) {
-	if p.facts.Checks == "failure" {
+	if p.facts.Checks == "failure" && !p.unread(session.PRUnreadChecks) {
 		why = append(why, "checks_failed")
 	}
-	if p.facts.Conflict {
+	if p.facts.Conflict && !p.unread(session.PRUnreadConflict) {
 		why = append(why, "conflict")
 	}
-	if p.facts.ChangesRequested {
+	if p.facts.ChangesRequested && !p.unread(session.PRUnreadReviews) {
 		why = append(why, "changes_requested")
 	}
 	// "ready" is the checks and reviews being done. Whether this member may merge is not known.
-	if len(why) == 0 && p.facts.Ready && p.state == "open" {
+	if len(why) == 0 && p.facts.Unread == "" && p.facts.Ready && p.state == "open" {
 		why = append(why, "ready")
 	}
 	return why
 }
 
-// unknown are the reasons the read behind p could not judge. "ready" needs all of the others.
-func (p *pull) unknown(fresh bool) (reasons []string) {
+func (p *pull) unread(part string) bool { return slices.Contains(split(p.facts.Unread), part) }
+
+// unknown are the reasons the read behind p could not judge. "ready" needs all parts, but one of
+// them is enough to deny it.
+func (p *pull) unknown(fresh bool, why []string) (reasons []string) {
 	for _, r := range []struct{ part, reason string }{{session.PRUnreadChecks, "checks_failed"},
 		{session.PRUnreadConflict, "conflict"}, {session.PRUnreadReviews, "changes_requested"}} {
-		if !fresh || slices.Contains(strings.Split(p.facts.Unread, ","), r.part) {
+		if !fresh || p.unread(r.part) {
 			reasons = append(reasons, r.reason)
 		}
 	}
-	if len(reasons) > 0 {
+	denied := len(why) > 0 || p.state != "open" || (p.facts.Checks != "success" && !p.unread(session.PRUnreadChecks))
+	if !fresh || (len(reasons) > 0 && !denied) {
 		reasons = append(reasons, "ready")
 	}
 	return reasons

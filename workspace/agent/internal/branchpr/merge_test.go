@@ -233,3 +233,37 @@ func TestHeldReadAnswersOnlyForANewerHeldReadOfTheSameHead(t *testing.T) {
 		}
 	}
 }
+
+// The panel's state comes without a commit, and the snapshot's commit can be one from before a force
+// push: put together they would call unmerged work merged.
+func TestDisplayMergedNamesNoCommit(t *testing.T) {
+	c, t0 := heldPR()
+	c.NoteRead("o/r", 7, Read{At: t0.Add(time.Second), State: "merged", Title: "new"})
+	if got := shown(c); got.State != "merged" || got.Head != "" {
+		t.Fatalf("%s at %q", got.State, got.Head)
+	}
+}
+
+func TestAnswered(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		e    entry
+		hold time.Time
+		want bool
+	}{
+		"never read":              {entry{}, time.Time{}, false},
+		"none, just read":         {entry{fetched: now.Add(-time.Minute), tried: now.Add(-time.Minute)}, time.Time{}, true},
+		"none, due again":         {entry{fetched: now.Add(-11 * time.Minute), tried: now.Add(-11 * time.Minute)}, time.Time{}, true},
+		"none, failed since":      {entry{fetched: now.Add(-11 * time.Minute), tried: now.Add(-time.Minute)}, time.Time{}, false},
+		"none, held off since":    {entry{fetched: now.Add(-11 * time.Minute)}, now.Add(time.Minute), false},
+		"fresh, others held off":  {entry{fetched: now.Add(-time.Minute)}, now.Add(time.Minute), true},
+		"open, failed since":      {entry{pr: &PR{State: "open"}, fetched: now.Add(-5 * time.Minute), tried: now.Add(-time.Minute)}, time.Time{}, false},
+		"nobody asked for a time": {entry{fetched: now.Add(-21 * time.Minute)}, time.Time{}, false},
+	} {
+		c := New(func() (string, error) { return "", nil })
+		c.entries[chipKey], c.holdUntil = &tc.e, tc.hold
+		if got := c.Answered(chipKey, now); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

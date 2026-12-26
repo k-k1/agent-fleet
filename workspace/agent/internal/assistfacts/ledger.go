@@ -29,24 +29,16 @@ type mark struct {
 	// Of is the subject's own id where the key is only its place: a folder can hold another clone
 	// later. "" is "not known", as for Detail.
 	Of string `json:"of,omitempty"`
+	// Held are earlier reasons no read has judged since.
+	Held string `json:"held,omitempty"`
 }
 
 // follow reports whether a fact seen as m, of which unknown could not be judged, is the occurrence
-// recorded as old, and answers the mark to keep for it. A recorded reason that is missing now has
-// ended only if it was judged; a new one is news whatever else was not.
-func (old mark) follow(m mark, unknown []string) (mark, bool) {
-	had, has := strings.Split(old.State, ","), strings.Split(m.State, ",")
-	for _, r := range has {
-		if !slices.Contains(had, r) {
-			return m, false
-		}
-	}
-	for _, r := range had {
-		if !slices.Contains(has, r) && !slices.Contains(unknown, r) {
-			return m, false
-		}
-	}
-	keep := old
+// recorded as old, and answers the mark to record for it. A reason that is missing now has ended
+// only if it was judged; until then it is held, through a new occurrence too, so that it is no news
+// when it can be read again. Another commit or another clone starts over.
+func (old mark) follow(m mark, unknown []string) (keep mark, same bool) {
+	keep, same = old, true
 	for _, x := range []struct {
 		held *string
 		seen string
@@ -59,7 +51,31 @@ func (old mark) follow(m mark, unknown []string) (mark, bool) {
 		}
 		*x.held = x.seen
 	}
-	return keep, true
+	had, held, has := split(old.State), split(old.Held), split(m.State)
+	for _, r := range has {
+		if !slices.Contains(had, r) && !slices.Contains(held, r) {
+			same = false
+		}
+	}
+	var hold []string
+	for _, r := range append(slices.Clone(had), held...) {
+		switch {
+		case slices.Contains(has, r):
+		case slices.Contains(unknown, r):
+			hold = append(hold, r)
+		case slices.Contains(had, r):
+			same = false
+		}
+	}
+	keep.State, keep.Held = m.State, join(hold)
+	return keep, same
+}
+
+func split(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }
 
 type entry struct {
@@ -97,27 +113,33 @@ func (l *Ledger) load() (map[string]entry, error) {
 		return map[string]entry{}, nil
 	}
 	for k, e := range m {
-		if e.Source == "" || e.Mark.State == "" || e.Version == "" || e.Since == "" {
+		if e.Source == "" || e.Mark.State+e.Mark.Held == "" || e.Version == "" || e.Since == "" {
 			delete(m, k) // seen again, it gets a whole entry
 		}
 	}
 	return m, nil
 }
 
-// version fills Version and Since of facts and records them.
+// version fills Version and Since of facts and records them. A fact without reasons is no fact to
+// tell: it says what was judged of a subject of which something else could not be.
 func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 	old, err := l.load()
 	if err != nil {
 		return err
 	}
-	next := make(map[string]entry, len(facts))
+	next, told := make(map[string]entry, len(facts)), map[string]bool{}
 	changed := false
 	for i := range facts {
 		f := &facts[i]
 		e, ok := old[f.Key]
+		told[f.Key] = true
 		m, same := f.mark, false
 		if ok {
 			m, same = e.Mark.follow(f.mark, f.unknown)
+		}
+		if m.State+m.Held == "" {
+			changed = changed || ok
+			continue
 		}
 		if !same {
 			e = entry{Source: f.source, Version: newVersion(), Since: stamp(now)}
@@ -138,7 +160,7 @@ func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 		}
 	}
 	for k, e := range old {
-		if _, seen := next[k]; seen {
+		if told[k] {
 			continue
 		}
 		if unread[e.Source] || gaps[k] {

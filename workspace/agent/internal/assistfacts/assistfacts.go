@@ -12,6 +12,7 @@ package assistfacts
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
@@ -21,7 +22,6 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // Kinds of fact.
@@ -132,11 +132,8 @@ type Reads struct {
 	Now      func() time.Time
 	Sessions func(ctx context.Context) (sessionx.Listing, error)
 	Ask      func(m session.Meta, alive bool) (sessionx.Ask, bool)
-	// TurnEnd is the end of the session's newest turn as recorded or observed, TurnStart when that
-	// turn began (RFC3339, "" when not recorded).
-	TurnEnd   func(m session.Meta) status.TurnEndRead
-	TurnStart func(m session.Meta) string
-	Turns     func(m session.Meta) ([]transcript.Turn, bool)
+	// TurnEnd is the end of the session's newest turn as recorded or observed.
+	TurnEnd func(m session.Meta) status.TurnEndRead
 	// Current reports that m still names a session of this workspace: not moved, archived, retired
 	// or replaced since m was read.
 	Current func(m session.Meta) bool
@@ -160,13 +157,10 @@ type Collector struct {
 	reads Reads
 	// turn holds one token. A channel and not a mutex, so that a caller who gave up stops waiting.
 	turn chan struct{}
-	// answers are the cleaned extracts of finished turns, by session. Reading one parses the whole
-	// transcript.
-	answers map[string]answer
 }
 
 func New(r Reads) *Collector {
-	return &Collector{reads: r, turn: make(chan struct{}, 1), answers: map[string]answer{}}
+	return &Collector{reads: r, turn: make(chan struct{}, 1)}
 }
 
 // view is what the kinds' builders share.
@@ -185,7 +179,7 @@ type view struct {
 // Collect reads every source once. An error means that the ledger could not be read: versions
 // made up without it would bring back everything the member put aside.
 //
-// The caller waits no longer than ctx. The session list and the transcripts are read by code that
+// The caller waits no longer than ctx. The session list is read by code that
 // takes no context, so a read that hangs there (a dead mount) keeps the turn until it returns, and
 // later callers are answered with their own timeout. One hung collection is all there ever is.
 func (c *Collector) Collect(ctx context.Context, extracts bool) (Snapshot, error) {
@@ -213,6 +207,11 @@ func (c *Collector) Collect(ctx context.Context, extracts bool) (Snapshot, error
 }
 
 func (c *Collector) collect(ctx context.Context, extracts bool) (Snapshot, error) {
+	// The turn and the end of ctx can come together, and the list below does things (it stamps, it
+	// tells): nothing of it for a caller who has gone.
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	now := c.reads.Now()
 	v := &view{r: c.reads, now: now, at: stamp(now), ends: map[string]status.TurnEndRead{}, asks: map[string]sessionx.Ask{}}
 
@@ -247,6 +246,7 @@ func (c *Collector) collect(ctx context.Context, extracts bool) (Snapshot, error
 	if err := c.reads.Ledger.version(snap.Facts, snap.Sources, now); err != nil {
 		return Snapshot{}, err
 	}
+	snap.Facts = slices.DeleteFunc(snap.Facts, func(f Fact) bool { return len(f.Reasons) == 0 })
 	if extracts {
 		snap.Extracts, snap.ExtractsLeft = c.extracts(ctx, v, snap.Facts)
 	}

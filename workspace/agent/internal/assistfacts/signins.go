@@ -21,16 +21,20 @@ func (v *view) mcpFacts() ([]Fact, Source) {
 	type signIn struct {
 		fact  Fact
 		group string
-		busy  bool
 	}
 	// shared is what was read of one grant that several servers use.
 	type shared struct {
-		state, generation string
-		busy              bool
+		state, generation, label string
+		members                  []string
+		busy                     bool
 	}
 	var order []string
 	byKey := map[string]*signIn{}
 	groups := map[string]*shared{}
+	var groupOrder []string
+	busy := func(key, subject string) {
+		src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapBusy, Subject: subject})
+	}
 	for _, d := range defs {
 		if !d.Enabled || d.Transport != mcpreg.TransportHTTP {
 			continue
@@ -48,11 +52,19 @@ func (v *view) mcpFacts() ([]Fact, Source) {
 		if st.GrantGroup != "" {
 			g := groups[st.GrantGroup]
 			if g == nil {
-				g = &shared{state: st.State, generation: st.GrantGeneration}
+				g = &shared{state: st.State, generation: st.GrantGeneration, label: d.Name}
+				if st.GroupLabel != "" {
+					g.label = st.GroupLabel
+				}
 				groups[st.GrantGroup] = g
+				groupOrder = append(groupOrder, st.GrantGroup)
 			}
+			g.members = append(g.members, d.ID)
 			g.busy = g.busy || st.Exchanging || g.generation != st.GrantGeneration ||
 				ended != (g.state == mcpreg.OAuthStateSignInAgain)
+		} else if st.Exchanging {
+			busy(mcpKey(d.ID), d.Name) // whatever its state reads as meanwhile
+			continue
 		}
 		var why, missing string
 		switch {
@@ -66,7 +78,7 @@ func (v *view) mcpFacts() ([]Fact, Source) {
 		key, title := mcpKey(d.ID), d.Name
 		// One shared sign-in covers all its servers, so signing in again once repairs them all.
 		if st.GrantGroup != "" && ended {
-			key = "sign_in:mcp-group:" + st.GrantGroup
+			key = groupKey(st.GrantGroup)
 			if st.GroupLabel != "" {
 				title = st.GroupLabel
 			}
@@ -75,23 +87,32 @@ func (v *view) mcpFacts() ([]Fact, Source) {
 			continue
 		}
 		order = append(order, key)
-		byKey[key] = &signIn{group: st.GrantGroup, busy: st.Exchanging,
+		byKey[key] = &signIn{group: st.GrantGroup,
 			fact: Fact{Key: key, Kind: KindSignIn, Reasons: []string{why}, Title: title, Provider: "mcp", Item: d.ID,
 				ObservedAt: v.at, Seen: SeenNow, source: SourceMCP, mark: mark{State: why + "|" + missing, Detail: st.GrantGeneration}}}
 	}
 	var out []Fact
 	for _, key := range order {
 		x := byKey[key]
-		if x.busy || (x.group != "" && groups[x.group].busy) {
-			src.Gaps = append(src.Gaps, Gap{Key: key, Reason: GapBusy, Subject: x.fact.Title})
-			continue
+		if x.group == "" || !groups[x.group].busy {
+			out = append(out, x.fact)
 		}
-		out = append(out, x.fact)
+	}
+	// Told for the group and not for a fact: a group caught in between can have none.
+	for _, id := range groupOrder {
+		if g := groups[id]; g.busy {
+			busy(groupKey(id), g.label)
+			for _, m := range g.members {
+				busy(mcpKey(m), g.label)
+			}
+		}
 	}
 	return out, src
 }
 
 func mcpKey(id string) string { return "sign_in:mcp:" + id }
+
+func groupKey(id string) string { return "sign_in:mcp-group:" + id }
 
 // cloudFacts answers the cloud sign-ins a run is waiting for. A sign-in nobody asked for is not
 // told, and the end of a renewable one is not known in advance.

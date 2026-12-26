@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -102,30 +101,7 @@ func TestPendingAskOfOlderRecords(t *testing.T) {
 	}
 }
 
-// The end of a turn counts as completed only where the agent said so.
-func TestTurnEndCompleted(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for name, tc := range map[string]struct {
-		end  func(sid string)
-		want bool
-	}{
-		"managed, completed": {func(sid string) { agents.MarkTurnEnd(sid, agents.TurnCompleted) }, true},
-		"managed, cancelled": {func(sid string) { agents.MarkTurnEnd(sid, agents.TurnCancelled) }, false},
-		"managed, failed":    {func(sid string) { agents.MarkTurnEnd(sid, agents.TurnFailed) }, false},
-		"a Stop hook":        {func(sid string) { status.PersistStopHookEnd(sid, "idle", "", "") }, true},
-		"a failed Stop":      {func(sid string) { status.PersistStopHookEnd(sid, "idle", status.TurnEndReasonFailed, "") }, false},
-		"opencode's plugin":  {func(sid string) { RunSessionStatusHook([]string{"idle", sid}) }, false},
-	} {
-		sid := session.UUID("/w", name)
-		status.Persist(sid, "working")
-		tc.end(sid)
-		if end := status.LatestTurnEndExact(sid); end.At == "" || end.Completed != tc.want {
-			t.Errorf("%s: %+v, want completed %v", name, end, tc.want)
-		}
-	}
-}
-
-// One read gives the form and the id, and the first of two causes of "no pull request" is a gap.
+// "No pull request" is an answer only where one was read.
 func TestBranchPRUnread(t *testing.T) {
 	resetOriginCache(t)
 	now := time.Now()
@@ -147,6 +123,15 @@ func TestBranchPRUnread(t *testing.T) {
 	if rows[0].PRUnread {
 		t.Fatal("answered none, still unread")
 	}
+	// A PR still held although the reads after it fail is not a current answer.
+	lookupPRs = func(keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
+		return map[branchpr.Key]*branchpr.PR{keys[0]: {Number: 7, State: "open"}}
+	}
+	for _, answered = range []bool{false, true} {
+		if annotateLinks(rows, nil, now); rows[0].PR == nil || rows[0].PRUnread == answered {
+			t.Fatalf("held PR, answered lately %v: unread %v", answered, rows[0].PRUnread)
+		}
+	}
 	c := branchpr.New(func() (string, error) { return "", nil })
 	if c.Answered(branchpr.Key{Repo: "o/r", Branch: "b"}, now) {
 		t.Fatal("never asked, reads as answered")
@@ -164,6 +149,43 @@ func TestOriginUnread(t *testing.T) {
 	annotateLinks(rows, nil, time.Now())
 	if !rows[0].PRUnread || rows[1].PRUnread {
 		t.Fatalf("failed %v, none %v", rows[0].PRUnread, rows[1].PRUnread)
+	}
+}
+
+// The second read may find what the batch missed: it is kept, and a failure is asked again soon. A
+// git that hangs there holds up no directory whose origin is known.
+func TestOriginSecondRead(t *testing.T) {
+	resetOriginCache(t)
+	old := prSnapshotOrigin
+	t.Cleanup(func() { prSnapshotOrigin = old })
+	now := time.Now()
+	originsOf = func([]string) map[string]string { return nil }
+	prSnapshotOrigin = func(dir string) (originRepo, bool) {
+		if dir == "/failed" {
+			return originRepo{}, false
+		}
+		return originRepo{provider: "github", repo: "o/r"}, true
+	}
+	warmOrigins([]string{"/found", "/failed"}, now)
+	if r, ok := freshOrigin("/found", now); !ok || r.repo != "o/r" || originUnread("/found") {
+		t.Errorf("found: %+v %v", r, ok)
+	}
+	if _, ok := freshOrigin("/failed", now.Add(originRetry)); ok || !originUnread("/failed") {
+		t.Error("a failed read is kept as long as a good one")
+	}
+
+	asked, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	prSnapshotOrigin = func(string) (originRepo, bool) { close(asked); <-release; return originRepo{}, false }
+	go func() { warmOrigins([]string{"/hangs"}, now); close(done) }()
+	<-asked
+	free := originMu.TryLock()
+	if free {
+		originMu.Unlock()
+	}
+	close(release)
+	<-done
+	if !free {
+		t.Error("the cache is locked while git runs")
 	}
 }
 

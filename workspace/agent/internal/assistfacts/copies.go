@@ -120,7 +120,7 @@ func (v *view) copyFacts(ctx context.Context, whole bool) ([]Fact, Source) {
 				why = append(why, "unpushed")
 			}
 		}
-		if len(why) == 0 {
+		if len(why)+len(unknown) == 0 {
 			continue
 		}
 		f := Fact{Key: key, Kind: KindWorkingCopy, Reasons: why, Folder: folder, Branch: r.facts.Branch,
@@ -143,6 +143,9 @@ func copyKey(dir string) string { return "copy:" + dir }
 // whether an unpushed commit is the one that was merged cannot be told.
 func mergeUnread(rows []session.Session) bool {
 	for _, s := range rows {
+		if s.PR != nil && s.PR.State == "merged" && s.PR.Head == "" {
+			return true // merged by a read that names no commit (branchpr.Cache.Display)
+		}
 		if !s.PRUnread {
 			continue
 		}

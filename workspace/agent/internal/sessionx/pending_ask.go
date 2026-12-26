@@ -64,8 +64,8 @@ func hookAsk(sid string) (Ask, bool) {
 	if plan, id, ok := status.ReadPendingPlanCall(sid); ok && plan != "" {
 		return Ask{Kind: "plan", ID: id, Plan: plan}, true
 	}
-	if _, ok := status.PendingPermissionAt(sid); ok {
-		return Ask{Kind: "permission", ID: status.PendingPermissionID(sid)}, true
+	if _, id, ok := status.PendingPermissionAsk(sid); ok {
+		return Ask{Kind: "permission", ID: id}, true
 	}
 	return Ask{}, false
 }

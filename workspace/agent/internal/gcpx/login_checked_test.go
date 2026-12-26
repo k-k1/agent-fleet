@@ -11,8 +11,8 @@ import (
 func TestStateCheckedTellsAFailedRead(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	b := loginBackend{}
-	if _, err := b.StateChecked("af-dev"); err != nil {
-		t.Fatalf("no files: %v", err)
+	if _, err := b.StateChecked("af-dev"); err == nil {
+		t.Fatal("a missing index reads as a removed profile")
 	}
 	root := ConfigRoot()
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -25,6 +25,12 @@ func TestStateCheckedTellsAFailedRead(t *testing.T) {
 	held, err := b.StateChecked("af-dev")
 	if err != nil || held.Profile == "" {
 		t.Fatalf("%+v %v", held, err)
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cur, err := b.StateChecked("af-dev"); err != nil || !b.Landed(cur, held, time.Now()) {
+		t.Fatalf("%+v %v: want a removed profile to settle its request", cur, err)
 	}
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
