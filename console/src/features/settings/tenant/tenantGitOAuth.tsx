@@ -178,14 +178,13 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const slugRef = useRef(slug);
   slugRef.current = slug;
-  const loadedRef = useRef(loaded);
-  loadedRef.current = loaded;
   // Answers can arrive out of order. Each read has a number, and one that began before what is on
   // screen was read or saved is dropped.
-  const seq = useRef({ last: 0, shown: 0 });
+  // `slug` is the tenant of that list, noted at once: the next answer can come before it is drawn.
+  const seq = useRef({ last: 0, shown: 0, slug: "" });
 
   /** Reads and shows the list; null when it could not be read, its answer was too old to show, or
-   * `wanted` turned it down while this tenant's cards were on screen. */
+   * `wanted` turned it down after this tenant's cards had been read. */
   const load = useCallback(async (opts?: RequestInit, wanted?: (apps: GitOAuthApp[]) => boolean): Promise<GitOAuthApp[] | null> => {
     const n = ++seq.current.last;
     try {
@@ -195,8 +194,9 @@ export function TenantGitOAuthView({ slug }: { slug: string }) {
       // A list that was turned down could take a field away from under an edit. It is not numbered as
       // shown either, so that an earlier read still in flight is kept. With no cards yet it is shown:
       // there is nothing to take away, and it is better than staying on "loading".
-      if (wanted && !wanted(read) && loadedRef.current?.slug === slug) return null;
+      if (wanted && !wanted(read) && seq.current.slug === slug) return null;
       seq.current.shown = n;
+      seq.current.slug = slug;
       setLoaded({ slug, apps: read });
       return read;
     } catch {

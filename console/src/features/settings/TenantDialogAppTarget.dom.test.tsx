@@ -154,11 +154,24 @@ describe("TenantDialog opened from a client secret notice", () => {
     expect(useSettingsUI.getState().tenantAppTarget).not.toBeNull();
   });
 
+  // Both of the mount's reads can answer before the first one is drawn.
+  it("turns an older control plane's list down before the cards are drawn", async () => {
+    const answer = api.getMockImplementation()!;
+    let reads = 0;
+    api.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.endsWith("/git-oauth")) failing = ++reads === 1 ? "" : "comes from an older control plane";
+      return answer(path, opts);
+    });
+    useSettingsUI.getState().openTenantSettings("git-oauth", { slug: "acme", app: "teams" });
+    await mount();
+    expect(reads).toBe(2);
+    expect(document.querySelector('input[type="date"]')).not.toBeNull();
+  });
+
   // A turned-down list must not count as shown, or what was asked for before it is thrown away.
   it("shows a read begun before the list it turned down", async () => {
     await mount();
     await open("acme");
-    const answer = api.getMockImplementation()!;
     let release: (() => void) | undefined;
     api.mockImplementationOnce(
       () => new Promise((ok) => { release = () => ok({ providers: [{ ...card("acme"), client_id: "replaced" }] }); }),
@@ -168,7 +181,6 @@ describe("TenantDialog opened from a client secret notice", () => {
     await flush();
     expect(release).toBeDefined();
     failing = "comes from an older control plane";
-    api.mockImplementation(answer);
     await open("acme");
     await act(async () => release!());
     await flush();
