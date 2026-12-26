@@ -81,7 +81,7 @@ export function MirrorOverlays({
             writeDraft("af.mirror-draft." + name, draft);
             bumpSessions();
             openTargetInNew({ content: { kind: "terminal", chat: true }, session: name });
-            toast(tr("mirror.fork_at_done"));
+            toast(tr("mirror.fork_at_done"), { kind: "success" });
           }}
           onClose={() => setForkAtTarget(null)}
         />

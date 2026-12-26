@@ -233,7 +233,7 @@ export function MarkdownView({
 
     const previewWiring = previewLinks
       ? {
-          onError: (message: string) => toast(message),
+          onError: (message: string) => toast(message, { kind: "error" }),
           openMenu: hasPortMenu ? (port: number, path: string, x: number, y: number) => openPortMenuRef.current?.(port, path, x, y) : undefined,
         }
       : undefined;
@@ -243,7 +243,7 @@ export function MarkdownView({
       baseDir,
       (p, line, column, openInNew) => onOpenFileRef.current?.(p, line, column, openInNew),
       (p) => onOpenDirRef.current?.(p),
-      (message) => toast(message),
+      (message) => toast(message, { kind: "error" }),
       hasPathMenu ? (target, x, y) => openPathMenuRef.current?.(target, x, y) : undefined,
       previewWiring,
       // Read per click: absent on a surface without a lightbox, so its image links keep the File-pane route.
@@ -270,7 +270,7 @@ export function MarkdownView({
       linkifyRefs(
         el,
         repo,
-        (message) => toast(message),
+        (message) => toast(message, { kind: "error" }),
         (name, openInNew) => {
           const cb = onOpenSessionRef.current;
           if (cb) cb(name, openInNew);
@@ -330,7 +330,7 @@ export function MarkdownView({
           onOpenDirRef.current
             ? onOpenDirRef.current(p)
             : useFilesStore.getState().revealInFiles(p, { focus: true }),
-        (message) => toast(message),
+        (message) => toast(message, { kind: "error" }),
         hasPathMenu ? (target, x, y) => openPathMenuRef.current?.(target, x, y) : undefined,
         workDir,
       );
@@ -343,7 +343,7 @@ export function MarkdownView({
           onOpenDirRef.current
             ? onOpenDirRef.current(p)
             : useFilesStore.getState().revealInFiles(p, { focus: true }),
-        (message) => toast(message),
+        (message) => toast(message, { kind: "error" }),
         hasPathMenu ? (target, x, y) => openPathMenuRef.current?.(target, x, y) : undefined,
       );
     }

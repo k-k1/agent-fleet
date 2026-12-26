@@ -64,7 +64,7 @@ describe("tenant Workspace SSH switch", () => {
     await act(async () => save().click());
     expect(confirm).not.toHaveBeenCalled();
     expect(apiJSON).toHaveBeenCalledWith("api/admin/tenants/acme/ssh", "PUT", { enabled: true });
-    expect(toast).toHaveBeenCalledWith(t("admin.saved"));
+    expect(toast).toHaveBeenCalledWith(t("admin.saved"), { kind: "success" });
   });
 
   it("asks before turning it off, and does nothing when the answer is no", async () => {
@@ -100,7 +100,7 @@ describe("tenant Workspace SSH switch", () => {
     expect(save().disabled).toBe(false);
     await act(async () => save().click());
     expect(apiJSON).toHaveBeenCalledTimes(2);
-    expect(toast).toHaveBeenLastCalledWith(t("admin.saved"));
+    expect(toast).toHaveBeenLastCalledWith(t("admin.saved"), { kind: "success" });
   });
 
   it("reports a failed load when the read answers a JSON null", async () => {

@@ -715,6 +715,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.stash_to_memo_hint": "Move this prompt and its attachments into the memo queue and empty the box. \"Start with this\" on the memo brings them back.",
   "launch.stash_done": "Saved to the memo queue. Use \"Start with this\" on the memo to pick it up again.",
   "launch.stash_failed": "Could not save to a memo. Your prompt is still here.",
+  "launch.stash_moved": "The Console and the workspace it talks to disagree about the current tenant, so nothing was saved. Your prompt and attachments are still here. A reload can lose them, so copy the prompt and keep your own copy of the files before you reload the page and try again.",
   "launch.stash_too_large": "An attachment is too large to save to a memo. Your prompt is still here.",
   "launch.memo_attach_missing": "{count} of the memo's attachments could not be loaded.",
   "launch.start_short": "Start · {what}",

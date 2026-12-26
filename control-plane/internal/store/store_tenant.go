@@ -316,6 +316,24 @@ func (s *SQL) ListTenants(ctx context.Context) ([]Tenant, error) {
 	return out, rows.Err()
 }
 
+// ErrTenantGone is returned by a write for a tenant that has been deleted.
+var ErrTenantGone = errors.New("store: the tenant no longer exists")
+
+// lockTenantTx locks the tenant's row and says whether it is still there. On Postgres NO KEY UPDATE,
+// not UPDATE: a session or inbox share locks its membership and then checks the tenant foreign key (a
+// key share), which must not wait for this transaction while this one waits for that membership.
+func (s *SQL) lockTenantTx(ctx context.Context, tx *sqlTx, tenantID string) (found bool, err error) {
+	if s.dialect != "postgres" {
+		return affected(tx.ExecContext(ctx, `UPDATE tenant SET status=status WHERE id=?`, tenantID))
+	}
+	var one int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=? FOR NO KEY UPDATE`, tenantID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // DeleteTenant removes an EMPTY tenant: whatever inactive memberships are left, the
 // tenant's own configuration rows, and the tenant itself — in one transaction.
 //
@@ -332,18 +350,12 @@ func (s *SQL) DeleteTenant(ctx context.Context, tenantID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if s.dialect == "postgres" {
-		// The tenant row first, before any membership or child row: the order of a limit write
-		// (tenant, membership, epoch), of the MCP OAuth grant and of the memo transactions that
-		// switch on the tenant. Children first and the tenant last meets them the other way
-		// round (40P01). NO KEY UPDATE, not UPDATE: a session or inbox share locks its membership
-		// and then checks the tenant foreign key (a key share), which must not wait for this
-		// transaction while this one waits for that membership. The final DELETE FROM tenant
-		// takes the full lock once the children are gone.
-		var one int
-		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=? FOR NO KEY UPDATE`, tenantID).Scan(&one); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
+	// The tenant row first, before any membership or child row: the order of a limit write
+	// (tenant, membership, epoch), of the MCP OAuth grant and of the memo transactions that
+	// switch on the tenant. Children first and the tenant last meets them the other way
+	// round (40P01). The final DELETE FROM tenant takes the full lock once the children are gone.
+	if _, err := s.lockTenantTx(ctx, tx, tenantID); err != nil {
+		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM membership WHERE tenant_id=?`, tenantID)
 	if err != nil {

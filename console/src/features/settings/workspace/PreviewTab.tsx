@@ -166,16 +166,16 @@ export function PreviewTab() {
       });
       if (isOk(fresh)) {
         setAu(fresh);
-        toast(tr("env.devidp_rotate_lost_reloaded"));
+        toast(tr("env.devidp_rotate_lost_reloaded"), { kind: "error" });
       } else {
         setAu((prev) => (prev ? { ...prev, devIdpClientId: "" } : prev));
-        toast(tr("env.devidp_rotate_lost_unknown"));
+        toast(tr("env.devidp_rotate_lost_unknown"), { kind: "error" });
       }
       return;
     }
     if (isOk(res)) {
       setAu((prev) => (prev ? { ...prev, devIdpClientId: res.devIdpClientId } : prev));
-      toast(tr("env.devidp_rotated"));
+      toast(tr("env.devidp_rotated"), { kind: "success", persist: true });
     } else {
       const why = res?.error ? errText(res.error) : "";
       toast(why ? `${tr("common.save_failed")}: ${why}` : tr("common.save_failed"));
@@ -208,7 +208,7 @@ export function PreviewTab() {
       // While stopped there are no issued URLs to throw away, so a successful reissue
       // changes nothing on screen. Always say which of the two happened, or the button
       // looks dead.
-      toast(tr(res.previewReissued ? "env.preview_reissue_done" : "env.preview_reissue_nothing"));
+      toast(tr(res.previewReissued ? "env.preview_reissue_done" : "env.preview_reissue_nothing"), res.previewReissued ? { kind: "success", persist: true } : { kind: "info" });
     } else toast(tr("common.save_failed"));
   };
 

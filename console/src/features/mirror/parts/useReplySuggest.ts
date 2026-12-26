@@ -24,6 +24,7 @@ import {
 } from "../../../lib/suggestCycle.ts";
 import { useChipMenu } from "../SuggestChipMenu.tsx";
 import type { SuggestChip } from "./SuggestRow.tsx";
+import type { ToastOptions } from "../../../ui/ToastProvider.tsx";
 
 const q = encodeURIComponent;
 
@@ -58,7 +59,7 @@ export function useReplySuggest({
   modSend: boolean;
   lastReplyText: string;
   send: (override?: string) => Promise<void>;
-  toast: (m: string) => void;
+  toast: (m: string, opts?: ToastOptions) => void;
   /** Returns true if the Workspace is stopped, and shows a toast as a side effect. */
   wsDown: () => boolean;
 }) {
@@ -145,7 +146,7 @@ export function useReplySuggest({
       setLlmSuggestions([...new Set(list)]);
       // Zero candidates means either no backend (none of claude/codex/opencode) or too little
       // conversation. Silence would look broken, so say so; the Layer A chips stay as they are.
-      if (!list.length) toast(tr("mirror.suggest_none"));
+      if (!list.length) toast(tr("mirror.suggest_none"), { kind: "error" });
     } catch {
       toast(tr("mirror.suggest_failed")); // generation failed (including the feature being off) — learned chips stay
     } finally {

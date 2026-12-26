@@ -10,7 +10,7 @@ import { errDetail, errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { useApiLoad } from "../parts/useApiLoad.ts";
 import { getMemoryProjects, getProjectMovePreview, moveMemoryProject } from "./memoryApi.ts";
-import { useToast } from "../../../ui/ToastProvider.tsx";
+import { useToast, type ToastOptions } from "../../../ui/ToastProvider.tsx";
 import { Button } from "../../../ui/Button.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { WizardFrame, GroupedPreview, type WizardStep } from "./memoryWizard.tsx";
@@ -40,7 +40,7 @@ export function ProjectMovePanel({ reload, onChanged, onClose }: { reload: numbe
   const [again, setAgain] = useState(0);
   const [result, setResult] = useState<string | null>(null);
   // The outcome is both toasted and kept in the frame until the choice changes.
-  const notify = (msg: string, opts?: { kind?: "success" }) => {
+  const notify = (msg: string, opts?: ToastOptions) => {
     toast(msg, opts);
     setResult(msg);
   };
@@ -120,14 +120,13 @@ export function ProjectMovePanel({ reload, onChanged, onClose }: { reload: numbe
             res.stopped
               ? tr(key, { n: counts.moved, name: res.stopped, pending, error: errDetail(res.error) })
               : errDetail(res.error),
+            { kind: "error" },
           );
           return;
         }
         setProgress({ done: Math.min(at + MOVE_BATCH, todo.length), total: todo.length });
       }
-      notify(tr(counts.skipped ? "mem.pm_done_skipped" : "mem.pm_done", { n: counts.moved, skipped: counts.skipped }), {
-        kind: counts.skipped ? undefined : "success",
-      });
+      notify(tr(counts.skipped ? "mem.pm_done_skipped" : "mem.pm_done", { n: counts.moved, skipped: counts.skipped }), counts.skipped ? { kind: "warn", persist: true } : { kind: "success" });
     } catch {
       // The request may or may not have reached the Agent: re-read what is there now.
       notify(tr("mem.pm_failed"));

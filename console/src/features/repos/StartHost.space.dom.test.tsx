@@ -727,7 +727,7 @@ describe("Start hub — the draft's files and the memo it came from", () => {
     await attachToHub(file);
     await click([...document.querySelectorAll<HTMLButtonElement>(".start-row")].find((b) => b.textContent?.includes("app"))!);
     await click(document.querySelector<HTMLButtonElement>(".launch-stash-btn")!);
-    expect(stashLaunchDraft).toHaveBeenCalledWith("app", "あとでやる", [file]);
+    expect(stashLaunchDraft).toHaveBeenCalledWith("app", "あとでやる", [file], expect.any(String));
   });
 
   it("refuses the send key and keeps the files in a home dialog whose agent cannot take them", async () => {

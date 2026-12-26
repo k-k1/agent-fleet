@@ -180,7 +180,7 @@ export function MemorySnapshotsTab() {
       toast(errText(res.error));
       return;
     }
-    toast(on ? tr("mem.codex_enabled") : tr("mem.codex_disabled_toast"));
+    toast(on ? tr("mem.codex_enabled") : tr("mem.codex_disabled_toast"), { kind: "success" });
     setReload((n) => n + 1);
   };
 
@@ -193,7 +193,7 @@ export function MemorySnapshotsTab() {
         toast(errDetail(res.error));
         return;
       }
-      toast(res.committed ? tr("mem.snapshot_taken") : tr("mem.snapshot_unchanged"));
+      toast(res.committed ? tr("mem.snapshot_taken") : tr("mem.snapshot_unchanged"), res.committed ? { kind: "success" } : { kind: "info" });
       setReload((n) => n + 1);
     } finally {
       setBusy(false);
@@ -209,7 +209,7 @@ export function MemorySnapshotsTab() {
     // The list failed to reload while this jump was out: selecting now would show a row beside the error.
     if (snapErrRef.current) return;
     if (!hit) {
-      toast(tr("mem.jump_none"));
+      toast(tr("mem.jump_none"), { kind: "error" });
       return;
     }
     // The history is newest-first, so insert while keeping `at` descending rather than

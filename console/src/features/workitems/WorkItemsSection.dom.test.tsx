@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { t } from "../../lib/i18n/index.ts";
+import { useToastLog } from "../../lib/toastLog.ts";
 
 const workItemList = vi.fn();
 const workItemRefresh = vi.fn();
@@ -2701,7 +2702,10 @@ describe("WorkItemsSection — the sessions a ticket was started in (#1108)", ()
     await settle();
     expect(clientRaw).toHaveBeenCalled();
     expect(openChat).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain(t("wi.restored_not_listed", { name: "古い調査" }));
+    // Half done: restored but not opened, so it warns and stays in the notification center.
+    const said = t("wi.restored_not_listed", { name: "古い調査" });
+    expect(document.querySelector(".ui-toast-warn")?.textContent).toContain(said);
+    expect(useToastLog.getState().items.map((i) => i.message)).toContain(said);
   });
 
   it("opens a restored session by the kind the list gives it", async () => {

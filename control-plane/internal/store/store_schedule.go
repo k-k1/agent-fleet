@@ -199,8 +199,8 @@ type ScheduleStore interface {
 	MarkManualFirePending(ctx context.Context, id, membershipID, origin, nextRun, updatedAt string) error
 	DeleteSchedule(ctx context.Context, id, membershipID string) error
 	// DeleteScheduleUnlessPaused is DeleteSchedule for a caller that must leave a row a person paused:
-	// the check and the delete are one statement. false means no row was deleted: it is paused, or
-	// there is none.
+	// the check and the delete are one transaction that holds the row. false means no row was deleted:
+	// it is paused, or there is none.
 	DeleteScheduleUnlessPaused(ctx context.Context, id, membershipID string) (bool, error)
 	// DeleteLimitResume is DeleteSchedule for a caller that must leave a row a person has made into
 	// another schedule: the row goes only while it is the usage-limit resume b describes, paused or
@@ -658,8 +658,12 @@ func deleteScheduleTx(ctx context.Context, tx *sqlTx, actorKind, actorID, id, co
 const scheduleNotPaused = `((enabled=1 AND next_run<>'' AND approval_pending=0) OR (last_run<>'' AND rearmed_after_run=0))`
 
 func (s *SQL) DeleteScheduleUnlessPaused(ctx context.Context, id, membershipID string) (bool, error) {
-	return affected(s.db.ExecContext(ctx,
-		`DELETE FROM schedule WHERE id=? AND membership_id=? AND `+scheduleNotPaused, id, membershipID))
+	deleted := false
+	err := s.teamsTx(ctx, func(tx *sqlTx, _ func(Notification) error) (err error) {
+		deleted, err = deleteScheduleTx(ctx, tx, "membership", membershipID, id, `membership_id=? AND `+scheduleNotPaused, membershipID)
+		return err
+	})
+	return deleted && err == nil, err
 }
 
 func (s *SQL) CancelDueWakeSchedules(ctx context.Context, membershipID, nowRFC string) error {

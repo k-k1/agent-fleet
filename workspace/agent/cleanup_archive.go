@@ -73,6 +73,13 @@ type cleanupArchivedBranch struct {
 	SHA  string `json:"sha"`
 }
 
+// cleanupMissedBranch is an archived branch a restore could not recreate. The restore
+// answers with them so that "restored" is not read as "everything is back".
+type cleanupMissedBranch struct {
+	Repo string `json:"repo"`
+	Name string `json:"name"`
+}
+
 type cleanupManifest struct {
 	ID       string                   `json:"id"`
 	At       string                   `json:"at"` // RFC3339
@@ -828,6 +835,10 @@ func restoreTerminalHistory(s cleanupArchivedSession, meta session.Meta, payload
 // win at to exercise the race.
 var restoreAfterStage func()
 
+// restoreBeforeBranch, when set, runs just before a restore creates an archived branch.
+// Tests only: it is the point a concurrent restore has to win at.
+var restoreBeforeBranch func(dir, branch string)
+
 func restoreCleanupArchive(id string) (map[string]any, error) {
 	if !validArchiveID(id) {
 		return nil, fmt.Errorf("invalid archive id")
@@ -1021,20 +1032,33 @@ func restoreCleanupArchive(id string) (map[string]any, error) {
 	for _, entry := range entries {
 		restoreTerminalHistory(entry.record, entry.meta, payloads)
 	}
+	var missed []cleanupMissedBranch
 	for _, b := range m.Branches {
 		dir, ok := gitx.ResolveRepoDir(b.Repo)
-		if !ok || b.SHA == "" {
-			continue
-		}
-		// Only create if absent; ignore errors (e.g. SHA gone after a GC).
-		if !gitx.GitBranchExists(dir, b.Name) {
+		// Pinned to the folder's own .git (a directory, or a linked worktree's file): when
+		// that is missing or broken, git would walk up and act on an enclosing repository.
+		ok = ok && gitx.OK(dir, "--git-dir=.git", "rev-parse", "--git-dir")
+		if ok && b.SHA != "" {
+			if restoreBeforeBranch != nil {
+				restoreBeforeBranch(dir, b.Name)
+			}
 			if gitx.GitCreateBranch(dir, b.Name, b.SHA) {
 				branches = append(branches, b.Name)
+				continue
 			}
 		}
+		// Asked after the attempt, not before: a branch that is there, including one a
+		// concurrent restore has just created, is not missed.
+		if ok && gitx.GitBranchExists(dir, b.Name) {
+			continue
+		}
+		missed = append(missed, cleanupMissedBranch{Repo: b.Repo, Name: b.Name})
 	}
 	restored["sessions"] = sessions
 	restored["branches"] = branches
+	if len(missed) > 0 {
+		restored["branchesFailed"] = missed
+	}
 	if m.Worktree != nil {
 		if err := restoreDeletedWorktree(root, id, archiveInfo, *m.Worktree); err != nil {
 			return nil, err

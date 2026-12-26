@@ -250,7 +250,7 @@ function GlobalIdentity() {
         toast(tr("common.save_failed_msg", { msg: String(res.error.message || res.error) }));
         return;
       }
-      toast(tr("git.global_identity_saved"));
+      toast(tr("git.global_identity_saved"), { kind: "success" });
     } finally {
       setBusy(false);
     }

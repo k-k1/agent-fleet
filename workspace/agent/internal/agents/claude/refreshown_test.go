@@ -19,19 +19,27 @@ import (
 // heldScript is a claude in the middle of its own refresh: the lock and the owner record, a child,
 // then once "answered" is there the save and the release in the real one's order, and a model
 // request a while later.
+//
+// A held stop ends the holder's children, with SIGTERM and then SIGKILL. Only the first child is
+// there to be ended: the commands after it stand for work the real claude does in its own process.
+// So a removal is repeated until the file is gone, and the shell keeps the request's time itself,
+// read with builtins: an ended sleep neither brings the request on nor puts it off.
 const heldScript = `cd "$CLAUDE_CONFIG_DIR"
 set -- $(cat /proc/$$/stat)
 mkdir .oauth_refresh.lock
 echo "{\"pid\":$$,\"procStart\":\"${22}\"}" > .oauth_refresh.lock.owner
 sleep 600 &
 echo $! > child
+echo $$ > pid
 touch ready
 while [ ! -e answered ]; do sleep 0.02; done
 echo rotated > saved
-rm .oauth_refresh.lock.owner
-rmdir .oauth_refresh.lock
-sleep 5
-touch called
+while [ -e .oauth_refresh.lock.owner ]; do rm -f .oauth_refresh.lock.owner; done
+while [ -e .oauth_refresh.lock ]; do rmdir .oauth_refresh.lock; done
+read up _ < /proc/uptime
+end=$((${up%.*}${up#*.} + 500))
+while read up _ < /proc/uptime; [ ${up%.*}${up#*.} -lt $end ]; do sleep 0.05; done
+: > called
 exec sleep 60
 `
 
@@ -48,6 +56,27 @@ func waitFile(t *testing.T, path string) {
 }
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// waitEnded waits for the process whose pid dir/file holds to be gone or a zombie.
+func waitEnded(t *testing.T, dir, file, msg string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if pi, ok := procx.Fresh()[pid]; !ok || pi.State == 'Z' {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(msg)
+		}
+	}
+}
 
 func touch(t *testing.T, path string) {
 	t.Helper()
@@ -106,16 +135,7 @@ func TestKillAfterOwnRefreshLetsTheLoginBeSavedAndNothingElse(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the kill did not wait for the process's own refresh")
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, "child"))
-	child, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	for deadline := time.Now().Add(20 * time.Second); child > 0; time.Sleep(5 * time.Millisecond) {
-		if pi, ok := procx.Fresh()[child]; !ok || pi.State == 'Z' {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("what the held process had started went on running")
-		}
-	}
+	waitEnded(t, dir, "child", "what the held process had started went on running")
 	if isClosed(done) {
 		t.Fatal("the process was killed before the token arrived")
 	}
@@ -201,6 +221,9 @@ func TestKillAfterOwnRefreshWhenTheLockCannotBeRead(t *testing.T) {
 
 func TestEndPaneAfterRefresh(t *testing.T) {
 	dir, lock := refreshEnv(t, heldScript)
+	// The release is seen most of a second late on purpose, so that sweeps of the children fall
+	// between it and the kill, as they can on a loaded host.
+	setVar(t, &ownRefreshPoll, 10*childSweep)
 	asked := 0
 	end := func(root int) chan bool {
 		done := make(chan bool, 1)
@@ -260,6 +283,8 @@ func TestEndPaneAfterRefresh(t *testing.T) {
 	touch(t, filepath.Join(dir, "answered"))
 	want(done, true, "the pane's claude")
 	_ = pane.Wait()
+	// The shell's end says nothing about the claude under it.
+	waitEnded(t, dir, "pid", "the pane's claude went on running")
 	for _, c := range []struct {
 		file string
 		want bool

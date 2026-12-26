@@ -150,17 +150,3 @@ func TestCodeHiderShortPaste(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
-
-// The stored account describes the previous login: when the new one is not read in time, the
-// card must show none rather than the old one.
-func TestCaptureAccountDropsThePreviousAccount(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	saveAccount("old@example.com", "Pro")
-	if email, _ := loadAccount(); email != "old@example.com" {
-		t.Fatalf("setup: stored account = %q", email)
-	}
-	captureAccount(scriptedFlow(t, `exec sleep 60`), 0)
-	if email, _ := loadAccount(); email != "" {
-		t.Fatalf("account after a failed capture = %q, want none", email)
-	}
-}

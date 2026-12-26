@@ -168,7 +168,7 @@ export function AttachmentView({ item, att }: { item: InboxItem; att: InboxAttac
       setBusy(true);
       const res = await useInboxStore.getState().takeIn(item.id);
       setBusy(false);
-      toast(res.ok ? tr("inbox.taken_in") : tr("inbox.take_in_failed"), res.ok ? { kind: "success" } : undefined);
+      toast(res.ok ? tr("inbox.taken_in") : tr("inbox.take_in_failed"), res.ok ? { kind: "success" } : { kind: "error" });
     };
     return (
       <div className="inbox-attachment inbox-recipe">

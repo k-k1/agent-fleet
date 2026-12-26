@@ -76,7 +76,7 @@ export function SpendBudgetModal({ s, onClose }: SpendBudgetModalProps) {
       if (resume && r.spendCapHitAt) {
         // The Agent priced the transcript afresh and the cap is still at or under it.
         if (spend && typeof r.spendUsd === "number") setSpend({ ...spend, spendUsd: r.spendUsd });
-        toast(tr("sess.budget_still_over", { spend: fmtSpend(r.spendUsd ?? spent) }));
+        toast(tr("sess.budget_still_over", { spend: fmtSpend(r.spendUsd ?? spent) }), { kind: "error" });
         return;
       }
       if (resume) {

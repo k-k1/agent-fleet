@@ -497,6 +497,7 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM schedule_run WHERE membership_id=?`, id},
 		// The schedule first, as every other writer locks it before its permission to post. Its
 		// permission, runs and claims go with it (ON DELETE CASCADE); the lines name them anyway.
+		// endTeamsPermissionsOfMembershipTx has already ended the permissions, for the audit log.
 		{`DELETE FROM schedule WHERE membership_id=?`, id},
 		{`DELETE FROM teams_permission WHERE membership_id=?`, id},
 		{`DELETE FROM teams_permission_run WHERE membership_id=?`, id},
@@ -601,12 +602,30 @@ func (s *SQL) deleteMembershipTx(ctx context.Context, tx *sqlTx, membershipID st
 			return err
 		}
 	}
+	if err := endTeamsPermissionsOfMembershipTx(ctx, tx, membershipID); err != nil {
+		return err
+	}
 	for _, stmt := range membershipCascade(membershipID) {
 		if _, err := tx.ExecContext(ctx, stmt.sql, stmt.args...); err != nil {
 			return fmt.Errorf("%s: %w", stmt.sql, err)
 		}
 	}
 	return nil
+}
+
+// endTeamsPermissionsOfMembershipTx ends the member's permissions to post and to reply in Teams
+// without a confirmation, each with its audit row. Deactivation already did, but the caller read
+// the status before the membership lock: a member re-activated since can have given one again,
+// and the cascade would drop it without a trace. Under that lock no new one can be given.
+// The schedules are locked before their permissions, or this deadlocks with a schedule edit.
+func endTeamsPermissionsOfMembershipTx(ctx context.Context, tx *sqlTx, membershipID string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE schedule SET id=id WHERE membership_id=?`, membershipID); err != nil {
+		return err
+	}
+	if err := deleteTeamsPermissions(ctx, tx, "membership_id=?", membershipID, TeamsRunMemberRemoved, "system", ""); err != nil {
+		return err
+	}
+	return deleteTeamsReplies(ctx, tx, "membership_id=?", []any{membershipID}, TeamsRunMemberRemoved, "system", "")
 }
 
 // EmailHasActiveMembership answers the entry gate's membership term (decision 16).

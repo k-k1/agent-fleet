@@ -244,7 +244,7 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir, session: sco
       await load();
       if (restored > 0) onRestored?.();
       if (failed > 0) {
-        toast(t("arch.restored_some", { restored, failed }));
+        toast(t("arch.restored_some", { restored, failed }), { kind: "error" });
       } else {
         toast(t("arch.restored_n", { restored }), { kind: "success" });
       }

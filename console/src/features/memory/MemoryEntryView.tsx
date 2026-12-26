@@ -311,7 +311,7 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
         `api/agents/memory/entries/member-latest?scope=${scope}&project=${encodeURIComponent(project)}&name=${encodeURIComponent(name)}`,
       ).catch(() => null);
       if (!latest || latest.error) toast(latest?.error ? errDetail(latest.error) : tr("mem.af_failed"));
-      else if (!latest.commit || !latest.live || !latest.revertible) toast(tr("mem.br_forget_unavailable", { name }));
+      else if (!latest.commit || !latest.live || !latest.revertible) toast(tr("mem.br_forget_unavailable", { name }), { kind: "error" });
       else
         ok = await askConfirm({
           title: tr("mem.af_forget_title"),

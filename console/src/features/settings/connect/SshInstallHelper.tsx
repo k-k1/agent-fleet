@@ -48,7 +48,7 @@ export function SshInstallHelper() {
   const copy = (text: string, done: string) => {
     if (!navigator.clipboard?.writeText) return toast(tr("common.copy_failed"));
     navigator.clipboard.writeText(text).then(
-      () => toast(done),
+      () => toast(done, { kind: "success" }),
       () => toast(tr("common.copy_failed")),
     );
   };

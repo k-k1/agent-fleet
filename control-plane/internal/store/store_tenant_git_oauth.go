@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"strings"
 )
 
 // TenantGitOAuth is one tenant's OAuth app for a git provider (docs/log/71, migration
@@ -56,7 +57,8 @@ type TenantGitOAuthStore interface {
 	PutTenantGitOAuth(ctx context.Context, row TenantGitOAuth) error
 	// SaveTenantGitOAuth is PutTenantGitOAuth for an administrator's save. With keep, the secret in
 	// row is ignored and the one stored when the row is written stays, so that a save which does not
-	// name a secret cannot bring back one replaced meanwhile. It returns the row as written.
+	// name a secret cannot bring back one replaced meanwhile. It returns the row as written, or
+	// ErrTenantGone for the Teams app of a tenant deleted meanwhile.
 	SaveTenantGitOAuth(ctx context.Context, row TenantGitOAuth, keep *KeptSecret) (TenantGitOAuth, error)
 	DeleteTenantGitOAuth(ctx context.Context, tenantID, provider string) error
 	// SetTenantGitOAuthAppType records what a client_id turned out to be. It writes only
@@ -189,6 +191,16 @@ func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *Ke
 		return g, err
 	}
 	defer tx.Rollback()
+	if g.Provider == teamsProvider {
+		// DeleteTenant ends permissions to post member by member, so no order of them suits both. It
+		// locks the tenant first too, and so only one of the two runs. The table has no foreign key to
+		// the tenant: a save that waited for the delete would leave its secret behind.
+		if found, err := s.lockTenantTx(ctx, tx, g.TenantID); err != nil {
+			return g, err
+		} else if !found {
+			return g, ErrTenantGone
+		}
+	}
 	old, existed, err := lockTenantGitOAuth(ctx, tx, g.TenantID, g.Provider)
 	if err != nil {
 		return g, err
@@ -243,18 +255,24 @@ func (s *SQL) SaveTenantGitOAuth(ctx context.Context, g TenantGitOAuth, keep *Ke
 		return g, err
 	}
 	if g.Provider == teamsProvider {
-		// The own chat and channels each have a setting of their own.
+		// The own chat and channels each have a setting of their own. One call for both: it takes the
+		// permissions in one order, and a member being removed or deleted takes them in the same.
+		var ended []string
+		endedArgs := []any{g.TenantID}
 		for _, k := range []struct {
 			which string
 			keep  bool
 		}{{"channel_id<>?", allowed && TeamsUnattendedAllowed(g)}, {"channel_id=?", self && TeamsSelfAllowed(g)}} {
-			where, args := "tenant_id=? AND "+k.which, []any{g.TenantID, TeamsSelfChannel}
+			cond := k.which
+			endedArgs = append(endedArgs, TeamsSelfChannel)
 			if k.keep {
-				where, args = where+" AND (client_id<>? OR directory_id<>?)", append(args, g.ClientID, g.DirectoryID)
+				cond += " AND (client_id<>? OR directory_id<>?)"
+				endedArgs = append(endedArgs, g.ClientID, g.DirectoryID)
 			}
-			if err := deleteTeamsPermissionsWhere(ctx, tx, where, args, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
-				return g, err
-			}
+			ended = append(ended, "("+cond+")")
+		}
+		if err := deleteTeamsPermissionsWhere(ctx, tx, "tenant_id=? AND ("+strings.Join(ended, " OR ")+")", endedArgs, TeamsRunSwitchedOff, "user", g.UpdatedBy); err != nil {
+			return g, err
 		}
 		where, args := "tenant_id=?", []any{g.TenantID}
 		if allowed && TeamsUnattendedAllowed(g) {
@@ -280,6 +298,12 @@ func (s *SQL) DeleteTenantGitOAuth(ctx context.Context, tenantID, provider strin
 		return err
 	}
 	defer tx.Rollback()
+	if provider == teamsProvider {
+		// As SaveTenantGitOAuth does, against DeleteTenant.
+		if _, err := s.lockTenantTx(ctx, tx, tenantID); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_git_oauth WHERE tenant_id=? AND provider=?`, tenantID, provider); err != nil {
 		return err
 	}

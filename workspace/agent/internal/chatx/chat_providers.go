@@ -1280,10 +1280,7 @@ func (agyChat) Send(ctx context.Context, c *ChatConversation, prompt string) (_ 
 	cmd := exec.CommandContext(ctx, "agy", args...)
 	cmd.Dir = wd
 	cmd.Env = agy.Env(envWith("HOME=" + home))
-	// agy may refresh the OAuth token via tmp+rename, replacing the symlink with a
-	// diverging real file — fold a rotated token back to the shared one (as for codex).
-	sharedToken, homeToken := agy.BorrowedToken(home)
-	defer reconcileChatCreds(sharedToken, homeToken)
+	defer agy.ReturnLogin(home)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -1406,11 +1403,7 @@ func chatAgyHome(c *ChatConversation) (home, wd string, err error) {
 			return "", "", err
 		}
 	}
-	err = agy.BorrowLogin(home, func(shared, link string) error {
-		reconcileChatCreds(shared, link)
-		return nil
-	})
-	if err != nil {
+	if err := agy.BorrowLogin(home); err != nil {
 		return "", "", err
 	}
 	// agy's own state dir stays outside the fence: it spills a large MCP result to
@@ -2580,8 +2573,7 @@ func oneShotOnAgy(ctx context.Context, call *usagex.Call, run oneShotRun) (strin
 	cmd := exec.CommandContext(ctx, "agy", args...)
 	cmd.Dir = wdir
 	cmd.Env = agy.Env(envWith("HOME=" + home))
-	sharedToken, homeToken := agy.BorrowedToken(home)
-	defer reconcileChatCreds(sharedToken, homeToken)
+	defer agy.ReturnLogin(home)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("agy execution failed: %s", cliErr(err))

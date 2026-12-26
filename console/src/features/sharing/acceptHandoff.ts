@@ -39,6 +39,7 @@ import type { LaunchResult } from "../repos/LaunchModal.tsx";
 import type { HandoffTake } from "../repos/useStartWork.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useHandoffStore } from "./handoffStore.ts";
+import type { ToastOptions } from "../../ui/ToastProvider.tsx";
 
 const offerPath = (id: string, verb: string) => `api/session-handoff-offers/${encodeURIComponent(id)}/${verb}`;
 
@@ -139,7 +140,7 @@ const lostAccepts = new Map<string, { token: string; sessionName: string; scope:
 export async function launchFromHandoffOffer(
   offerId: string,
   launch: (take: HandoffTake) => Promise<LaunchResult>,
-  notify: (msg: string) => void,
+  notify: (msg: string, opts?: ToastOptions) => void,
 ): Promise<LaunchResult> {
   const watch = scopeWatch();
   try {
@@ -152,12 +153,12 @@ export async function launchFromHandoffOffer(
 async function launchWatched(
   offerId: string,
   launch: (take: HandoffTake) => Promise<LaunchResult>,
-  notify: (msg: string) => void,
+  notify: (msg: string, opts?: ToastOptions) => void,
   watch: ReturnType<typeof scopeWatch>,
 ): Promise<LaunchResult> {
   const sameScope = watch.same;
   if (!watch.agreed) {
-    notify(t("handoff.scope_mismatch"));
+    notify(t("handoff.scope_mismatch"), { kind: "error" });
     return { ok: false };
   }
   const pending = lostAccepts.get(offerId);
@@ -170,7 +171,7 @@ async function launchWatched(
     if (!d?.error) {
       lostAccepts.delete(offerId);
       lostTakes.delete(offerId);
-      notify(t("handoff.launch_recovered", { name: pending.sessionName }));
+      notify(t("handoff.launch_recovered", { name: pending.sessionName }), { kind: "success" });
       void useHandoffStore.getState().refresh();
       void useSessionsStore.getState().refresh();
       return { ok: true, name: pending.sessionName };
@@ -190,7 +191,7 @@ async function launchWatched(
   if (taken?.status === "accepted" && typeof taken?.sessionName === "string" && taken.sessionName) {
     // The lost launch did create its session; the CP has now accepted the offer with it.
     lostTakes.delete(offerId);
-    notify(t("handoff.launch_recovered", { name: taken.sessionName }));
+    notify(t("handoff.launch_recovered", { name: taken.sessionName }), { kind: "success" });
     void useHandoffStore.getState().refresh();
     void useSessionsStore.getState().refresh();
     return { ok: true, name: taken.sessionName };
@@ -231,14 +232,14 @@ async function launchWatched(
       if (r.ok && r.name) lostAccepts.set(offerId, { token, sessionName: r.name, scope: watch.key() });
     } else if (r.unknown) {
       lostTakes.set(offerId, token);
-      notify(t("handoff.launch_unknown"));
+      notify(t("handoff.launch_unknown"), { kind: "error" });
     } else if (r.ok) {
       const d = await apiJSON(offerPath(offerId, "accept"), "POST", { sessionName: r.name || "", token }).catch(() => ({
         error: { message: t("err.network") },
       }));
       if (d?.error) {
         const e = d.error as HandoffErrorBody;
-        notify(t("handoff.accept_unrecorded", { err: e.offerStatus || errText({ code: e.code, message: e.message }) }));
+        notify(t("handoff.accept_unrecorded", { err: e.offerStatus || errText({ code: e.code, message: e.message }) }), { kind: "error" });
       }
     } else {
       // Best-effort: an unreleased take stops holding the offer after the CP's take window.
@@ -248,7 +249,7 @@ async function launchWatched(
       if ((rel?.error as HandoffErrorBody | undefined)?.code === "handoff_launch_unknown") {
         r = { ...r, unknown: true };
         lostTakes.set(offerId, token);
-        notify(t("handoff.launch_unknown"));
+        notify(t("handoff.launch_unknown"), { kind: "error" });
       }
     }
     void useHandoffStore.getState().refresh();

@@ -196,7 +196,7 @@ export function useSessionActions(): SessionActions {
     const failed = results.length - done;
     // A failed row survives — don't close its pane either.
     for (const r of results) if (r.ok) closeSessionPanes(r.s.name);
-    toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }));
+    toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }), failed ? { kind: "error" } : { kind: "success", persist: true });
     void refreshSessions();
   };
 
@@ -226,7 +226,7 @@ export function useSessionActions(): SessionActions {
     const done = results.filter((r) => r.ok).length;
     const failed = results.length - done;
     for (const r of results) if (r.ok) closeSessionPanes(r.s.name);
-    toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }));
+    toast(failed ? t("clean.run_done", { done, failed }) : t("clean.run_done_ok", { done }), failed ? { kind: "error" } : { kind: "success", persist: true });
     void refreshSessions();
   };
 
@@ -269,7 +269,7 @@ export function useSessionActions(): SessionActions {
         if (typeof j?.error?.code === "string" && j.error.code.startsWith("cli_install_")) msg += t("common.detail_sep") + errText(j.error);
         else if (j?.error?.message) msg += t("common.detail_sep") + j.error.message;
       } catch {}
-      toast(msg);
+      toast(msg, { kind: "error" });
       void refreshSessions();
       return;
     }
@@ -319,6 +319,7 @@ export function useSessionActions(): SessionActions {
           : code === "session_retired"
             ? t("sess.switch_retired")
             : (SWITCH_REFUSALS.has(code) && tMaybe("err." + code)) || j?.error?.message || t("sess.switch_failed"),
+        { kind: "error" },
       );
       return;
     }

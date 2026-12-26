@@ -4,7 +4,7 @@ import type { ChangeEvent, ReactNode, RefObject } from "react";
 import { raw, rawJSON } from "../../../core/api/client.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
-import { useToast } from "../../../ui/ToastProvider.tsx";
+import { useToast, type ToastOptions } from "../../../ui/ToastProvider.tsx";
 import { useSettings, setSetting } from "../../../lib/settings.ts";
 import { SSM_HOST_COLORS, hostColorBase, termBackground } from "../../../lib/termcolor.ts";
 import { useT, t, type MsgKey } from "../../../lib/i18n/index.ts";
@@ -50,7 +50,7 @@ const errMsg = (e: unknown): string => String((e as { message?: unknown } | null
 
 // postJSON POSTs/PUTs and surfaces failures loudly (a stale CP without the routes
 // returns 404 non-JSON, which would otherwise be swallowed). Returns true on success.
-export async function postJSON(path: string, method: string, body: unknown, toast: (msg: string) => void): Promise<boolean> {
+export async function postJSON(path: string, method: string, body: unknown, toast: (msg: string, opts?: ToastOptions) => void): Promise<boolean> {
   let res;
   try {
     res = await rawJSON(path, method, body);
@@ -62,7 +62,7 @@ export async function postJSON(path: string, method: string, body: unknown, toas
     const j: SsmFailBody = await res.json().catch(() => null);
     // A sign-in refusal (ADR 0125) says what to do about it in the member's words.
     const known = signInSaveError(j?.error?.code);
-    toast(known ? t(known) : t("ssm.save_failed_http", { status: res.status, detail: failDetailOf(res, j) }));
+    toast(known ? t(known) : t("ssm.save_failed_http", { status: res.status, detail: failDetailOf(res, j) }), { kind: "error" });
     return false;
   }
   return true;
@@ -72,7 +72,7 @@ export async function postJSON(path: string, method: string, body: unknown, toas
 // a refused delete leaves the row, and its form and marks with it. "in_use" is the server
 // refusing a profile that hosts still use (409 ssm_profile_in_use), which means this
 // page's host list is stale.
-export async function deleteRow(path: string, toast: (msg: string) => void): Promise<"ok" | "in_use" | "failed"> {
+export async function deleteRow(path: string, toast: (msg: string, opts?: ToastOptions) => void): Promise<"ok" | "in_use" | "failed"> {
   let res;
   try {
     res = await raw(path, { method: "DELETE" });
@@ -83,7 +83,7 @@ export async function deleteRow(path: string, toast: (msg: string) => void): Pro
   if (!res.ok) {
     const j: SsmFailBody = await res.json().catch(() => null);
     if (j?.error?.code === "ssm_profile_in_use" && Array.isArray(j.hosts)) {
-      toast(profileInUse(j.hosts, Array.isArray(j.profiles) ? j.profiles : []));
+      toast(profileInUse(j.hosts, Array.isArray(j.profiles) ? j.profiles : []), { kind: "error" });
       return "in_use";
     }
     toast(t("ssm.delete_failed_http", { status: res.status, detail: failDetailOf(res, j) }));
@@ -478,13 +478,13 @@ function ProfileSection({
     // a profile nothing uses any more can never be deleted from this page.
     const using = (hosts || []).filter((h) => h.profileId === id).map((h) => String(h.alias));
     if (using.length > 0) {
-      toast(profileInUse(using));
+      toast(profileInUse(using), { kind: "error" });
       reload();
       return;
     }
     const dependents = (profiles || []).filter((x) => isChained(x) && x.sourceProfileId === id).map((x) => String(x.label));
     if (dependents.length > 0) {
-      toast(profileInUse([], dependents));
+      toast(profileInUse([], dependents), { kind: "error" });
       return;
     }
     const ok = await askConfirm({

@@ -1086,6 +1086,8 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "clean.purge": "Delete permanently",
   "clean.restored": "Restored.",
   "clean.restore_failed": "Couldn't restore.",
+  "clean.restore_branches_missed": "Couldn't recreate these branches: {branches}",
+  "clean.restore_unconfirmed": "Couldn't confirm the result of the restore.",
   "clean.restore_incomplete": "The restore stopped part way. What came back stays; restore again to finish it.",
   "clean.purge_title": "Permanently delete this trash archive?",
   "clean.purge_body": "This archive can no longer be restored (reclaims its space).",

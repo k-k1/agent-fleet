@@ -691,7 +691,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
           if (!adoptHold(res.name, owner)) return; // the composer is gone
           setDrafts((cur) => [...cur, { owner, image: { path: res.path!, name: res.name! }, absent: [], told: [] }]);
         } else {
-          toast(res.status === 413 ? t("memo.image_too_large") : t("memo.image_failed"));
+          toast(res.status === 413 ? t("memo.image_too_large") : t("memo.image_failed"), { kind: "error" });
         }
       }
     } catch {
@@ -908,7 +908,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   const clearFinished = async (c: MemoCategory) => {
     const { picked, kept } = clearableOf(c);
     if (picked.length === 0) {
-      toast(t("memo.clear_finished_none"));
+      toast(t("memo.clear_finished_none"), { kind: "info" });
       return;
     }
     const ok = await askConfirm({
@@ -972,7 +972,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
         return;
       }
       bumpMemos();
-      toast(t("memo.cat_deleted"));
+      toast(t("memo.cat_deleted"), { kind: "success", persist: true });
     } catch {
       toast(t("common.delete_failed"));
     }
@@ -1051,7 +1051,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
     arr.push(placed);
     setMemos(arr);
     void persistGroups(arr, dedupeGroups([from, { repo, category }])).then((ok) => {
-      if (ok && category) toast(t("memo.moved", { cat: category }));
+      if (ok && category) toast(t("memo.moved", { cat: category }), { kind: "success" });
     });
   };
 
@@ -1194,7 +1194,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
             toast(t("memo.tidyop_replaced_all"), { kind: "warn" });
             return;
           }
-          if (dropped > 0) toast(t("memo.tidyop_replaced_some", { count: dropped }));
+          if (dropped > 0) toast(t("memo.tidyop_replaced_some", { count: dropped }), { kind: "warn", persist: true });
           setTidy(tidyable);
         }}
       />
@@ -1869,7 +1869,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                   className="ui-menu-item"
                   onClick={() =>
                     runMemoMenu(() =>
-                      void copyText(memoMenu.m.body).then((ok) => toast(t(ok ? "memo.copied" : "common.copy_failed"), ok ? { kind: "success" } : undefined)),
+                      void copyText(memoMenu.m.body).then((ok) => toast(t(ok ? "memo.copied" : "common.copy_failed"), ok ? { kind: "success" } : { kind: "error" })),
                     )
                   }
                 >

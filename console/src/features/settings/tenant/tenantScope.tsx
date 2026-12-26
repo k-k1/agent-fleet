@@ -244,7 +244,7 @@ export function TenantLimits({
     const unread = tenant?.memo_run_limit === undefined && !runLimitRef.current?.validity.badInput;
     const runLimit = memoRunLimit === "" && unread ? undefined : Number(memoRunLimit);
     if (runLimit !== undefined && (!Number.isInteger(runLimit) || runLimit < 1 || runLimit > 10)) {
-      toast(tr("admin.memo_run_limit_range"));
+      toast(tr("admin.memo_run_limit_range"), { kind: "error" });
       return;
     }
     const res = await putTenantLimits(slug, {

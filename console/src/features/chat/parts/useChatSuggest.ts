@@ -20,6 +20,7 @@ import { useChipMenu } from "../../mirror/SuggestChipMenu.tsx";
 import { chatSuggestReplies } from "../api.ts";
 import { splitPastedImages } from "../../../lib/pastedImages.ts";
 import type { Conversation } from "../../../types/chat.ts";
+import type { ToastOptions } from "../../../ui/ToastProvider.tsx";
 
 // useChatSuggest owns the reply-suggestion strip above the composer: the candidate list
 // (✨ = on-demand LLM candidates merged ahead of lib/quickReplies' learned ones), the
@@ -49,7 +50,7 @@ export function useChatSuggest({
   setInput: (v: string) => void;
   setHistIdx: (v: number | null) => void;
   send: (override?: string) => void;
-  toast: (msg: string) => void;
+  toast: (msg: string, opts?: ToastOptions) => void;
 }) {
   // Reply suggestions v2: LLM candidates fetched by the ✨ button (merged into the Layer A chip
   // row) and the in-flight flag.
@@ -175,7 +176,7 @@ export function useChatSuggest({
       }
       const list = Array.isArray(j?.suggestions) ? j.suggestions.filter((x): x is string => typeof x === "string") : [];
       setLlmSuggestions(list);
-      if (!list.length) toast(t("chat.suggest_none"));
+      if (!list.length) toast(t("chat.suggest_none"), { kind: "error" });
     } catch {
       toast(t("chat.suggest_failed"));
     } finally {

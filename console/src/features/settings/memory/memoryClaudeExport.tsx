@@ -12,10 +12,10 @@ import { errDetail, errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { useApiLoad } from "../parts/useApiLoad.ts";
 import { applyClaudeExport, getClaudeExportPreview, getClaudeExportSources } from "./memoryApi.ts";
-import { useToast } from "../../../ui/ToastProvider.tsx";
+import { useToast, type ToastOptions } from "../../../ui/ToastProvider.tsx";
 import { Button } from "../../../ui/Button.tsx";
 import { useT, tMaybe } from "../../../lib/i18n/index.ts";
-import { WizardFrame, GroupedPreview, Findings, type WizardStep } from "./memoryWizard.tsx";
+import { WizardFrame, GroupedPreview, Findings, runToast, type WizardStep } from "./memoryWizard.tsx";
 import type {
   ClaudeExportPreview,
   ClaudeExportSource,
@@ -48,7 +48,7 @@ export function ClaudeExportPanel({ reload, onClose }: { reload: number; onClose
   const [kept, setKept] = useState<string[]>([]);
   const [result, setResult] = useState<string | null>(null);
   // The outcome is both toasted and kept in the frame until another project is picked.
-  const notify = (msg: string, opts?: { kind?: "success" }) => {
+  const notify = (msg: string, opts?: ToastOptions) => {
     toast(msg, opts);
     setResult(msg);
   };
@@ -121,9 +121,13 @@ export function ClaudeExportPanel({ reload, onClose }: { reload: number; onClose
         ...results.map((r) => r.kept ?? ""),
         res.indexKept ?? "",
       ].filter(Boolean));
-      notify(tr(skipped ? "mem.ce_done_skipped" : "mem.ce_done", { n: done, skipped }) + (indexFailed ? " " + tr("mem.ce_index_failed") : ""), {
-        kind: skipped || indexFailed ? undefined : "success",
-      });
+      const removed = results.some((r) => r.result === "removed");
+      const writeFailed = indexFailed || results.some((r) => r.reason === "write_failed");
+      notify(
+        tr(skipped ? "mem.ce_done_skipped" : "mem.ce_done", { n: done, skipped }) + (indexFailed ? " " + tr("mem.ce_index_failed") : ""),
+        // A rewritten MEMORY.md is work done even when no memory file was.
+        runToast(done + (res.index === "written" ? 1 : 0), skipped, writeFailed, removed),
+      );
     } catch {
       // The request may or may not have reached the Agent: re-read what is there now.
       notify(tr("mem.ce_failed"));

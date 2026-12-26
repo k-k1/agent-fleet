@@ -176,7 +176,7 @@ export function RecreateWorktreeModal({ dir, sessions, onClose, onChanged }: Rec
         }
       }
       if (restored > 0) onChanged();
-      if (failed > 0) toast(tr("arch.restored_some", { restored, failed }));
+      if (failed > 0) toast(tr("arch.restored_some", { restored, failed }), { kind: "error" });
       else if (restored > 0) toast(tr("arch.restored_n", { restored }), { kind: "success" });
       onClose();
     } finally {

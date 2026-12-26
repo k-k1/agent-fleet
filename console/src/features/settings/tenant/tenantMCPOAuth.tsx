@@ -50,7 +50,7 @@ export function TenantMCPOAuthView({ slug }: { slug: string }) {
       setView(res);
       assertBody(res);
       setEnabled(res.enabled);
-      toast(tr("admin.saved"));
+      toast(tr("admin.saved"), { kind: "success" });
     } catch {
       toast(tr("tenant.mcp_oauth_save_failed"));
     } finally {
