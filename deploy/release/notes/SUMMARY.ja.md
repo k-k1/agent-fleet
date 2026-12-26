@@ -29,7 +29,7 @@
 **Fixed**
 
 - **[Cursor]** ターミナル（CLI）で 2 ターン目以降の入力と完了を検出 ([#6921](https://github.com/k-k1/agent-fleet/issues/6921))
-- **[プルリクエスト]** 詳細に待機中の GitHub チェックがあるときの誤った成功表示を修正 ([#6464](https://github.com/k-k1/agent-fleet/issues/6464))
+- **[プルリクエスト]** 同じコミットの詳細に待機中の GitHub チェックがあるときの誤った成功表示を修正 ([#6464](https://github.com/k-k1/agent-fleet/issues/6464))
 - **[Antigravity]** 新しい Google サインインに対応し、プランが 1 つなら自動選択、コード拒否時は理由を表示 ([#7064](https://github.com/k-k1/agent-fleet/issues/7064), [#7019](https://github.com/k-k1/agent-fleet/issues/7019))
 - **[Antigravity]** 現在のサインインに対応するアカウント表示と認証情報を保持 ([#7024](https://github.com/k-k1/agent-fleet/issues/7024), [#7074](https://github.com/k-k1/agent-fleet/issues/7074))
 - **[OpenCode]** Zen のみ許可された環境での既存フォルダでの起動、ターンの継続、サブエージェント完了後の使用量記録 ([#7049](https://github.com/k-k1/agent-fleet/issues/7049), [#7068](https://github.com/k-k1/agent-fleet/issues/7068), [#7100](https://github.com/k-k1/agent-fleet/issues/7100), [#6426](https://github.com/k-k1/agent-fleet/issues/6426), [#7026](https://github.com/k-k1/agent-fleet/issues/7026), [#7106](https://github.com/k-k1/agent-fleet/issues/7106))

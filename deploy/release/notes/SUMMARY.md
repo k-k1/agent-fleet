@@ -30,7 +30,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 **Fixed**
 
 - **[cursor]** Detect delivery and turn completion in later Terminal (CLI) turns ([#6921](https://github.com/k-k1/agent-fleet/issues/6921))
-- **[pull requests]** Preserve GitHub CI waits seen in the detail panel ([#6464](https://github.com/k-k1/agent-fleet/issues/6464))
+- **[pull requests]** Preserve GitHub CI waits seen in the detail panel for the same commit ([#6464](https://github.com/k-k1/agent-fleet/issues/6464))
 - **[agy]** Handle the updated Google sign-in, choose a sole plan and report rejected codes ([#7064](https://github.com/k-k1/agent-fleet/issues/7064), [#7019](https://github.com/k-k1/agent-fleet/issues/7019))
 - **[agy]** Keep the displayed account and the credentials with the current sign-in ([#7024](https://github.com/k-k1/agent-fleet/issues/7024), [#7074](https://github.com/k-k1/agent-fleet/issues/7074))
 - **[opencode]** Start in existing directories under a Zen-only policy and keep turns and subagent usage intact ([#7049](https://github.com/k-k1/agent-fleet/issues/7049), [#7068](https://github.com/k-k1/agent-fleet/issues/7068), [#7100](https://github.com/k-k1/agent-fleet/issues/7100), [#6426](https://github.com/k-k1/agent-fleet/issues/6426), [#7026](https://github.com/k-k1/agent-fleet/issues/7026), [#7106](https://github.com/k-k1/agent-fleet/issues/7106))
