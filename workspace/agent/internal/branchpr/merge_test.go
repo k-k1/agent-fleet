@@ -267,3 +267,23 @@ func TestAnswered(t *testing.T) {
 		}
 	}
 }
+
+// A number's entry starts with the answer another key holds, whose own reads may be failing.
+func TestATakenOverAnswerIsNotFresh(t *testing.T) {
+	c, _ := heldPR()
+	number, now := Key{Repo: "o/r", Number: 7}, time.Now()
+	if !c.Fresh(number, now) {
+		t.Fatal("a read of its own")
+	}
+	delete(c.entries, number)
+	c.holdUntil = now.Add(time.Minute) // no read starts
+	if c.Lookup([]Key{number}, now)[number] == nil {
+		t.Fatal("nothing was taken over")
+	}
+	if c.Fresh(number, now) {
+		t.Fatal("counts as a read of its own")
+	}
+	if c.Fresh(chipKey, now.Add(openTTL)) {
+		t.Fatal("fresh although a read is due")
+	}
+}

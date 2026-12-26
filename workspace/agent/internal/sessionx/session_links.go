@@ -355,7 +355,7 @@ func prBucketCache(bucket string) *branchpr.Cache {
 type PRLinkRead int
 
 const (
-	PRLinkUnmeasured PRLinkRead = iota // no read has ended yet
+	PRLinkUnmeasured PRLinkRead = iota // no read of its own says either way now
 	PRLinkFailing                      // what the link holds is old, because newer reads fail
 	PRLinkCurrent
 )
@@ -379,7 +379,7 @@ func PRLinkReads(s session.Session, l session.WorkItemLink, now time.Time) PRLin
 	switch {
 	case c == nil || c.Failing(key, now):
 		return PRLinkFailing
-	case c.Answered(key, now):
+	case c.Fresh(key, now):
 		return PRLinkCurrent
 	}
 	return PRLinkUnmeasured

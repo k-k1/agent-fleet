@@ -36,8 +36,9 @@ type mark struct {
 	At string `json:"at,omitempty"`
 }
 
-// readKept is how long the time of a read outlives its subject. A link older than that is told as
-// last seen, with its gap.
+// readKept is how long the time of a read outlives its subject, from when that was first missed: the read
+// of a merged pull request is old already, because nothing reads it again. A link that comes back
+// later is told as last seen, with its gap.
 const readKept = 30 * 24 * time.Hour
 
 // before reports that m is of an older read than the one recorded as old.
@@ -97,6 +98,8 @@ type entry struct {
 	Mark    mark   `json:"mark"`
 	Version string `json:"version"`
 	Since   string `json:"since"`
+	// Gone is when the subject was first missed, "" while it is there (readKept).
+	Gone string `json:"gone,omitempty"`
 }
 
 // Ledger remembers which occurrence each fact is. A fact that is no longer seen is forgotten, so
@@ -148,6 +151,9 @@ func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 		f := &facts[i]
 		e, ok := old[f.Key]
 		told[f.Key] = true
+		if e.Gone != "" {
+			e.Gone, changed = "", true
+		}
 		if ok && f.mark.before(e.Mark) {
 			f.superseded = true
 			next[f.Key] = e
@@ -189,10 +195,13 @@ func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 		}
 		// The occurrence is over. The time of its read stays, because a session that comes back from the
 		// archive brings the links it left with.
-		over := mark{At: e.Mark.At}
-		if at, err := time.Parse(time.RFC3339, over.At); err == nil && now.Sub(at) < readKept {
-			changed = changed || e.Mark != over
-			e.Mark = over
+		was := e
+		e.Mark = mark{At: e.Mark.At}
+		if e.Gone == "" {
+			e.Gone = stamp(now)
+		}
+		if gone, err := time.Parse(time.RFC3339, e.Gone); err == nil && e.Mark.At != "" && now.Sub(gone) < readKept {
+			changed = changed || e != was
 			next[k] = e
 			continue
 		}

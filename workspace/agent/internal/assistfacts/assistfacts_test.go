@@ -611,7 +611,19 @@ func TestAnOlderReadDoesNotTurnTheLedgerBack(t *testing.T) {
 		if s := collect(t, c); s.fact(key) != nil || len(s.source(SourcePullRequests).Gaps) != 1 {
 			t.Errorf("%s: an outdated read came back from the archive: %+v", name, s)
 		}
+		// It counts from the time they were gone, however old the read is by then.
+		w.now = w.now.Add(2 * readKept)
+		collect(t, c)
 		w.rows = nil
+		collect(t, c)
+		w.now = w.now.Add(readKept - time.Minute)
+		collect(t, c)
+		w.rows = []session.Session{tc.older}
+		if s := collect(t, c); s.fact(key) != nil {
+			t.Errorf("%s: an old read that was archived just now came back: %+v", name, s)
+		}
+		w.rows = nil
+		collect(t, c)
 		w.now = w.now.Add(readKept)
 		collect(t, c)
 		if b, _ := os.ReadFile(w.ledger); strings.TrimSpace(string(b)) != "{}" {

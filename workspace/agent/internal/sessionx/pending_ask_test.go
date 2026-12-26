@@ -229,6 +229,10 @@ func TestPRLinkReads(t *testing.T) {
 	if PRLinkReads(session.Session{}, link, now) != PRLinkFailing {
 		t.Fatal("a failing read by number passes for a current one")
 	}
+	// Taken over from the branch whose reads fail, with none of its own yet, is no proof against them.
+	if sessionPRs.Fresh(key, now) {
+		t.Fatal("never read, yet fresh")
+	}
 	// The branch's own read decides for its pull request, however the page is spelled.
 	row := session.Session{PR: &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/O/R/pull/7"}}
 	if PRLinkReads(row, link, now) != PRLinkCurrent {

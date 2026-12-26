@@ -1010,6 +1010,13 @@ func ReadPendingPermissionToolUseID(sid string) (string, bool) {
 	return id, id != ""
 }
 
+// readPendingPermissionAt is ReadPendingPermission with the time that prompt was put.
+func readPendingPermissionAt(sid string) (detail string, at time.Time, ok bool) {
+	v, at, ok := pendingPerms.ReadAt(sid)
+	detail, _, _ = splitCall(v)
+	return detail, at, ok
+}
+
 // ReadPendingPermissionCommand is ReadPendingPermission plus the command stored with it.
 func ReadPendingPermissionCommand(sid string) (detail, command string, ok bool) {
 	detail, command, _, ok = ReadPendingPermissionCall(sid)
