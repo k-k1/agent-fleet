@@ -5,13 +5,12 @@ const memoQueueDeliveries = vi.fn(async (_id: string, _open?: boolean, _since?: 
 vi.mock("../memo/api.ts", () => ({ memoQueueList: () => memoQueueList(), memoQueueDeliveries: (id: string, o?: boolean, since?: string) => memoQueueDeliveries(id, o, since) }));
 
 const { acquireAutoRuns, reloadAutoRuns, useAutoRunStore } = await import("./store.ts");
-const { useQueueSettingsCache } = await import("../memo/queueSettingsCache.ts");
 
 beforeEach(() => {
   memoQueueList.mockClear();
   memoQueueDeliveries.mockClear();
 });
-afterEach(() => useAutoRunStore.setState({ queues: [], deliveries: new Map(), loaded: false, scope: "" }));
+afterEach(() => useAutoRunStore.setState({ queues: [], deliveries: new Map(), closedSinceCount: new Set(), loaded: false, scope: "" }));
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -42,39 +41,84 @@ describe("the shared auto-run feed", () => {
 });
 
 describe("the slot count and a closing", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    useQueueSettingsCache.getState().reset();
-  });
+  afterEach(() => vi.useRealTimers());
 
-  // The badge adds resumed runs to the slot count, so a closing must never be visible beside a count
-  // read before it.
-  it("reads the count again before it publishes a closing found after it", async () => {
+  const open = { id: "d1", session: "run-a", state: "open" };
+  const closed = { id: "d1", session: "run-a", state: "closed", closedAt: "2026-11-01T01:00:00Z" };
+  const uncounted = () => [...useAutoRunStore.getState().closedSinceCount];
+
+  // The badge adds resumed runs to the slot count, and the count of a poll is read before its
+  // categories: a closing found there must not be added until a later count has been read.
+  it("marks a closing until a queue list read after it lands, without a request of its own", async () => {
     vi.useFakeTimers();
-    const list = (openRuns: number) => async () => ({ tenantEnabled: true, openRuns, runLimit: 4, queues: [{ categoryId: "c1", repo: "r", category: "x" }] });
-    const before = memoQueueList.getMockImplementation()!;
-    memoQueueList.mockImplementation(list(1));
-    memoQueueDeliveries.mockImplementation(async () => [{ id: "d1", session: "run-a", state: "open" }]);
+    memoQueueDeliveries.mockImplementation(async () => [open]);
     const off = acquireAutoRuns("s");
     await vi.advanceTimersByTimeAsync(0);
-    expect(memoQueueList).toHaveBeenCalledTimes(1);
-    // The next poll's list still counts the run; it closes before the category is read.
-    memoQueueList.mockImplementationOnce(list(1)).mockImplementation(list(0));
-    memoQueueDeliveries.mockImplementation(async () => [{ id: "d1", session: "run-a", state: "closed", closedAt: "2026-11-01T01:00:00Z" }]);
-    const seen: (number | undefined)[] = [];
-    const unsubscribe = useAutoRunStore.subscribe((s) => {
-      if (s.deliveries.get("run-a")?.state === "closed") seen.push(useQueueSettingsCache.getState().runCapacity?.open);
+    memoQueueDeliveries.mockImplementation(async () => [closed]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(uncounted()).toEqual(["d1"]);
+    expect(memoQueueList).toHaveBeenCalledTimes(2);
+    // A failed list read brings no count, so the mark stays.
+    memoQueueList.mockImplementationOnce(async () => {
+      throw new Error("offline");
     });
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(seen.length).toBeGreaterThan(0);
-    expect(seen.every((n) => n === 0)).toBe(true);
-    expect(memoQueueList).toHaveBeenCalledTimes(3);
-    // A closing already known asks for nothing more.
+    expect(uncounted()).toEqual(["d1"]);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(memoQueueList).toHaveBeenCalledTimes(4);
-    unsubscribe();
+    expect(uncounted()).toEqual([]);
+    off();
+  });
+
+  it("keeps the mark of a closing found while the queue list was being read", async () => {
+    vi.useFakeTimers();
+    const before = memoQueueList.getMockImplementation()!;
+    const two = { tenantEnabled: true, queues: [{ categoryId: "c1", repo: "r", category: "x" }, { categoryId: "c2", repo: "r", category: "y" }] };
+    memoQueueList.mockImplementation(async () => two);
+    memoQueueDeliveries.mockImplementation(async (id) => (id === "c1" ? [open] : [{ ...open, id: "d2", session: "run-b" }]));
+    const off = acquireAutoRuns("s");
+    await vi.advanceTimersByTimeAsync(0);
+    // c1 closes on the next poll; c2's read of that poll is still in flight at the one after.
+    let answer: (v: unknown) => void = () => {};
+    const slow = new Promise<unknown>((r) => (answer = r));
+    memoQueueDeliveries.mockImplementation((id) => (id === "c1" ? Promise.resolve([closed]) : slow));
+    await vi.advanceTimersByTimeAsync(30_000);
+    let listed: (v: typeof two) => void = () => {};
+    memoQueueList.mockImplementationOnce(() => new Promise((r) => (listed = r)));
+    await vi.advanceTimersByTimeAsync(30_000);
+    answer([{ ...closed, id: "d2", session: "run-b" }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uncounted()).toEqual(["d1", "d2"]);
+    listed(two);
+    await vi.advanceTimersByTimeAsync(0);
+    // That read began after d1's closing was known, and before d2's.
+    expect(uncounted()).toEqual(["d2"]);
     off();
     memoQueueList.mockImplementation(before);
+  });
+
+  it("marks a run first seen closed on a later read, not the history of the first one", async () => {
+    vi.useFakeTimers();
+    memoQueueDeliveries.mockImplementation(async () => [closed]);
+    const off = acquireAutoRuns("s");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uncounted()).toEqual([]);
+    memoQueueDeliveries.mockImplementation(async () => [closed, { ...closed, id: "d2", session: "run-b" }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(uncounted()).toEqual(["d2"]);
+    off();
+  });
+
+  it("marks a run known open that closed while the poll was paused", async () => {
+    vi.useFakeTimers();
+    memoQueueDeliveries.mockImplementation(async () => [open]);
+    const first = acquireAutoRuns("s");
+    await vi.advanceTimersByTimeAsync(0);
+    first();
+    memoQueueDeliveries.mockImplementation(async () => [closed]);
+    const back = acquireAutoRuns("s");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uncounted()).toEqual(["d1"]);
+    back();
   });
 });
 

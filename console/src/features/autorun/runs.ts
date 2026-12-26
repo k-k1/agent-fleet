@@ -66,8 +66,9 @@ export function runRootName(s: Session, byName: Map<string, Session>): string {
 export const waitingRunCount = (runs: RunRow[]): number => runs.filter((r) => r.state === "waiting").length;
 
 /** Runs listed as running that hold no slot (their delivery is closed): the Auto-run icon adds
- *  them to the slot count. */
-export const resumedRunCount = (runs: RunRow[]): number => runs.filter((r) => r.resumed).length;
+ *  them to the slot count. `stillCounted` names deliveries the count may still hold. */
+export const resumedRunCount = (runs: RunRow[], stillCounted: ReadonlySet<string>): number =>
+  runs.filter((r) => r.resumed && !stillCounted.has(r.deliveryId)).length;
 
 /** One key per failed run: the Auto-run icon's red dot, acknowledged by opening the view. */
 export const failedRunKeys = (runs: RunRow[]): string[] => runs.filter((r) => r.failed && r.deliveryId).map((r) => r.deliveryId);

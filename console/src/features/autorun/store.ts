@@ -19,13 +19,17 @@ interface AutoRunStore {
   tenantEnabled: boolean;
   /** A run's session name -> what its queue reported. */
   deliveries: Map<string, RunDelivery>;
+  /** Ids of deliveries whose closing was found after the slot count in force was asked for. The
+   *  count, read before the categories, may still hold them, so the badge does not add them as
+   *  resumed runs until a later queue list has been read. */
+  closedSinceCount: Set<string>;
   /** True once a queue list has been read for this scope: "nothing yet" is not "no failures". */
   loaded: boolean;
   /** The tenant and account the data above was read for. */
   scope: string;
 }
 
-export const useAutoRunStore = create<AutoRunStore>(() => ({ queues: [], tenantEnabled: false, deliveries: new Map(), loaded: false, scope: "" }));
+export const useAutoRunStore = create<AutoRunStore>(() => ({ queues: [], tenantEnabled: false, deliveries: new Map(), closedSinceCount: new Set(), loaded: false, scope: "" }));
 
 interface Loop {
   scope: string;
@@ -69,18 +73,6 @@ function startLoop(scope: string): Loop {
   // Bumped when a category leaves the list, so a read begun before cannot land after it returns.
   const epoch = new Map<string, number>();
   const readOnce = new Set<string>(); // categories this loop has an answer for
-  // The slot count comes with the queue list, which is read before the categories. A closing that a
-  // category read finds may be newer than the count, and the badge would then count a resumed run
-  // both as a slot and as resumed: read the count again before the closing is published.
-  const rereadSlots = async () => {
-    try {
-      const ticket = useQueueSettingsCache.getState().begin();
-      const wire = readMemoQueues(await memoQueueList());
-      if (live && wire) useQueueSettingsCache.getState().publish(scope, ticket, wire);
-    } catch {
-      /* the next poll reads it */
-    }
-  };
   const set = (f: (prev: Map<string, RunDelivery>) => Map<string, RunDelivery>) =>
     useAutoRunStore.setState((s) => {
       const next = f(s.deliveries);
@@ -92,14 +84,16 @@ function startLoop(scope: string): Loop {
     const mine = epoch.get(q.categoryId) ?? 0;
     try {
       const list = readDeliveries(await memoQueueDeliveries(q.categoryId, true, closedLowerBound(useAutoRunStore.getState().deliveries, q.categoryId)));
-      const stale = () => !live || !current.has(q.categoryId) || (epoch.get(q.categoryId) ?? 0) !== mine;
-      if (!list || stale()) return;
+      if (!live || !list || !current.has(q.categoryId) || (epoch.get(q.categoryId) ?? 0) !== mine) return;
+      // Closings this read found, as opposed to the history a first read brings. Marked before they
+      // are published, so none is ever visible unmarked beside the older count.
       const known = useAutoRunStore.getState().deliveries;
-      if (readOnce.has(q.categoryId) && list.some((d) => d.session && d.state === "closed" && known.get(d.session)?.state !== "closed")) {
-        await rereadSlots();
-        if (stale()) return;
-      }
+      const found = list.filter((d) => {
+        const was = known.get(d.session);
+        return d.session && d.state === "closed" && (was ? was.state !== "closed" : readOnce.has(q.categoryId));
+      });
       readOnce.add(q.categoryId);
+      if (found.length) useAutoRunStore.setState((s) => ({ closedSinceCount: new Set([...s.closedSinceCount, ...found.map((d) => d.id)]) }));
       set((prev) => {
         const next = new Map(prev);
         const seen = new Set(list.map((d) => d.session));
@@ -133,9 +127,12 @@ function startLoop(scope: string): Loop {
     const mine = gen;
     try {
       const ticket = useQueueSettingsCache.getState().begin();
+      // Closings known now are older than this read, so its slot count leaves them out.
+      const covered = useAutoRunStore.getState().closedSinceCount;
       const wire = readMemoQueues(await memoQueueList());
       if (!live || !wire || mine !== gen) return;
       useQueueSettingsCache.getState().publish(scope, ticket, wire);
+      if (covered.size) useAutoRunStore.setState((s) => ({ closedSinceCount: new Set([...s.closedSinceCount].filter((id) => !covered.has(id))) }));
       const now = new Set(wire.queues.map((q) => q.categoryId));
       for (const id of current) {
         if (now.has(id)) continue;
@@ -195,7 +192,7 @@ export function acquireAutoRuns(scope: string): () => void {
   // Another tenant's or account's runs are not this scope's. The same scope keeps what it knew
   // across a pause of the poll: a closed run that left the newest fifty has nowhere else to
   // get its category and duration from.
-  if (useAutoRunStore.getState().scope !== scope) useAutoRunStore.setState({ queues: [], tenantEnabled: false, deliveries: new Map(), loaded: false, scope });
+  if (useAutoRunStore.getState().scope !== scope) useAutoRunStore.setState({ queues: [], tenantEnabled: false, deliveries: new Map(), closedSinceCount: new Set(), loaded: false, scope });
   if (!loop) loop = startLoop(scope);
   let released = false;
   return () => {
@@ -226,7 +223,7 @@ export function useScopedAutoRuns(): Omit<AutoRunStore, "scope"> & Pick<MemoQueu
   const settings = useQueueSettings(scope);
   return st.scope === scope ? { ...st, queues: settings.queues, tenantEnabled: settings.tenantEnabled, runCapacity: settings.runCapacity } : EMPTY;
 }
-const EMPTY = { queues: [] as MemoQueue[], tenantEnabled: false, deliveries: new Map<string, RunDelivery>(), loaded: false };
+const EMPTY = { queues: [] as MemoQueue[], tenantEnabled: false, deliveries: new Map<string, RunDelivery>(), closedSinceCount: new Set<string>(), loaded: false };
 
 /** Keeps the queues and their runs current while `on`. Safe to call from several places. */
 export function useAutoRunFeed(on: boolean): void {

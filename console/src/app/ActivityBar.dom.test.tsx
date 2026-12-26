@@ -82,7 +82,7 @@ beforeEach(() => {
   useSeenStore.setState({ map: {} });
   useSchedulesStore.setState({ failed: [], failedAll: null });
   useRailAck.setState({ acked: {} });
-  useAutoRunStore.setState({ queues: [], deliveries: new Map(), loaded: false, scope: "" });
+  useAutoRunStore.setState({ queues: [], deliveries: new Map(), closedSinceCount: new Set(), loaded: false, scope: "" });
   useMemoryStore.getState().reset();
   useHandoffStore.setState({ owned: [], received: [], receivedAt: 0 });
   useMemoStore.setState({ tick: 0, panels: 0, waiting: null, scope: "" });
@@ -259,6 +259,17 @@ describe("ActivityBar auto-run view", () => {
       await mount();
       expect(count()?.textContent).toBe("2");
       expect(cue()).toBeNull();
+    });
+
+    it("does not add a closing the slot count may still hold", async () => {
+      useSessionsStore.setState({ sessions: [run("c", "working")] });
+      served([closed("c")]);
+      useAutoRunStore.setState({ closedSinceCount: new Set(["d-c"]) });
+      capacity(1);
+      await mount();
+      expect(count()?.textContent).toBe("1");
+      await act(async () => useAutoRunStore.setState({ closedSinceCount: new Set() }));
+      expect(count()?.textContent).toBe("2");
     });
 
     it("shows no count of resumed runs alone while the slots are unknown", async () => {

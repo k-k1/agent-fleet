@@ -505,13 +505,13 @@ function useRailBadges(onScreen: RailView | null, activeShown: boolean): Partial
   const pendingHandoffs = useHandoffStore((s) => pendingHandoffCount(s.received));
   // The runs the Auto-run view lists, read here too: the badge cannot wait for the view to mount.
   useAutoRunFeed(true);
-  const { queues: runQueues, deliveries: queueRuns, loaded: autoRunsLoaded, runCapacity } = useScopedAutoRuns();
+  const { queues: runQueues, deliveries: queueRuns, closedSinceCount, loaded: autoRunsLoaded, runCapacity } = useScopedAutoRuns();
   const allRuns = useMemo(() => buildRuns(sessions, queueRuns), [sessions, queueRuns]);
   // Waiting and failure cues lead to rows in the active working set.
   const runs = useMemo(() => scopeRuns(allRuns, runQueues, wset), [allRuns, runQueues, wset]);
   // The run count is member-wide, like the slots it starts from, so it reads the unscoped list. A
   // resumed run's delivery is closed, so it is not one of those slots.
-  const resumedRuns = useMemo(() => resumedRunCount(allRuns), [allRuns]);
+  const resumedRuns = useMemo(() => resumedRunCount(allRuns, closedSinceCount), [allRuns, closedSinceCount]);
   const waitingRuns = useMemo(() => waitingRunCount(runs), [runs]);
   const failedAutoRuns = useMemo(() => failedRunKeys(runs), [runs]);
   const repos = useReposStore((s) => s.repos);
