@@ -12,8 +12,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 const teamsTestSlot = "2026-12-22T09:00:00Z"
@@ -55,7 +53,7 @@ func eachTeamsDialect(t *testing.T, f func(e *teamsEnv)) {
 		run(t, st)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := migratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 		}

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // The daily call limit and revision of a tenant MCP definition, and the revisions members' Agents
@@ -19,7 +17,7 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 	}
 	t.Cleanup(func() { sqlite.Close() })
 	stores := map[string]*SQL{"sqlite": sqlite}
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := migratedPostgres(t); ok {
 		pg, err := OpenPostgres(url)
 		if err != nil {
 			t.Fatalf("open postgres: %v", err)

@@ -13,8 +13,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 func TestMCPCatalogStatusSQLite(t *testing.T) {
@@ -48,7 +46,7 @@ func openCatalogStatusSQLite(t *testing.T) *SQL {
 
 func openCatalogStatusPostgres(t *testing.T) *SQL {
 	t.Helper()
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 	}

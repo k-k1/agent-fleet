@@ -4,8 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 func TestTenantWatchSourcesSQLite(t *testing.T) {
@@ -18,7 +16,7 @@ func TestTenantWatchSourcesSQLite(t *testing.T) {
 }
 
 func TestTenantWatchSourcesPostgres(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 	}

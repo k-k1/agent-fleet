@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -72,9 +73,10 @@ func buildTemplate() {
 	templateDB, templateErr = os.ReadFile(path)
 }
 
-// Cleanup removes the template directory; called from TestMain because a
-// t.TempDir() would vanish with the first test that triggered the build.
+// Cleanup removes the SQLite template directory and the Postgres template database; called from
+// TestMain because a t.Cleanup would remove them with the first test that triggered the build.
 func Cleanup() {
+	pgtest.Cleanup()
 	if templateDir != "" {
 		_ = os.RemoveAll(templateDir)
 	}

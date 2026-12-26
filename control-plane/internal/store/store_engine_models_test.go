@@ -5,8 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 func engineModelStore(t *testing.T) *SQL {
@@ -412,7 +410,7 @@ func TestEngineModelTrainedWordsRoundTrip(t *testing.T) {
 // migrations for these columns.
 func TestEngineModelLayerWidthsSurviveEveryWriter(t *testing.T) {
 	stores := map[string]*SQL{"sqlite": engineModelStore(t)}
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := migratedPostgres(t); ok {
 		pg, err := OpenPostgres(url)
 		if err != nil {
 			t.Fatalf("open postgres: %v", err)

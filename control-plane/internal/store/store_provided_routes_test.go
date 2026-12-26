@@ -8,7 +8,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/providedroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routeprice"
 )
@@ -34,7 +33,7 @@ func providedRouteStores(t *testing.T, f func(t *testing.T, st *SQL, open func()
 		f(t, st, open)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := migratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run the Postgres half")
 		}

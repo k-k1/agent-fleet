@@ -22,7 +22,6 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memorecipe"
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -117,7 +116,7 @@ func (e *deliveryEnv) waitForBlockedBy(holderPID int) {
 }
 
 func eachPostgresDelivery(t *testing.T, f func(t *testing.T, e *deliveryEnv)) {
-	url, ok := pgtest.Schema(t)
+	url, ok := storetest.MigratedPostgres(t)
 	if !ok {
 		return
 	}

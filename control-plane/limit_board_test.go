@@ -16,9 +16,9 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 var limitNow = time.Date(2026, 10, 12, 12, 0, 0, 0, time.UTC)
@@ -567,7 +567,7 @@ var _ runtime.Runtime = (*limitSweepRuntime)(nil)
 // Both dialects for the board's read path, end to end through the projection.
 func TestLimitBoardPostgres(t *testing.T) {
 	t.Parallel()
-	url, ok := pgtest.Schema(t)
+	url, ok := storetest.MigratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run the Postgres half")
 	}
@@ -643,7 +643,7 @@ func TestUsageObservationLatePostFromBeforeAReloginIsRefused(t *testing.T) {
 func notifyDialects(t *testing.T, f func(t *testing.T, st *store.SQL)) {
 	t.Run("sqlite", func(t *testing.T) { f(t, openLimitStore(t)) })
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := storetest.MigratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run the Postgres half")
 		}

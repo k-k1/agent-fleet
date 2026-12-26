@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // MarkScheduleRunNotExecuted (#1257) rewrites exactly the run of that session and slot, once:
@@ -81,7 +79,7 @@ func TestMarkScheduleRunNotExecuted(t *testing.T) {
 		run(t, st)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := migratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 		}
@@ -161,7 +159,7 @@ func TestScheduleDeliveryAndSilentRun(t *testing.T) {
 		run(t, st)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := migratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 		}

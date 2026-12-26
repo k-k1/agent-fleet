@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 const workspacePresetPath = "/api/admin/mcp-servers/google-workspace"
@@ -125,7 +125,7 @@ func TestWorkspaceMCPPresetRefusesDeletedTenant(t *testing.T) {
 		checkWorkspaceMCPPresetRefusesDeletedTenant(t, p3Store(t))
 	})
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := storetest.MigratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 		}

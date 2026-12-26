@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 const inboxTestEmailHeader = "X-Test-Email"
@@ -689,7 +689,7 @@ func TestInboxRemovalReconcilesOnRead(t *testing.T) {
 // memory (SQLSTATE 53200).
 func eachDialect(t *testing.T, f func(t *testing.T, e *inboxEnv)) {
 	envs := map[string]*inboxEnv{"sqlite": newInboxEnv(t)}
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := storetest.MigratedPostgres(t); ok {
 		pg, err := store.OpenPostgres(url)
 		if err != nil {
 			t.Fatalf("open postgres: %v", err)

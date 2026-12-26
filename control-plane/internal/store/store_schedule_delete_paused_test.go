@@ -4,8 +4,6 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // A pause, or an edit into another schedule, that commits while the conditional delete is under way
@@ -13,7 +11,7 @@ import (
 // earlier read (#6936, #6993). Postgres only: SQLite runs
 // one write at a time, so there the pause is over before the delete begins.
 func TestConditionalDeleteSeesAWriteThatCommitsMeanwhile(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := migratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL: the race needs Postgres row locks")
 	}

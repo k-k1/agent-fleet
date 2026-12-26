@@ -24,8 +24,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 // pgProxy sits between a replica's pool and the database, and stands for the network: it passes
@@ -281,7 +281,7 @@ type replicaEnv struct {
 
 func newReplicaEnv(t *testing.T) *replicaEnv {
 	t.Helper()
-	dsn, ok := pgtest.Schema(t)
+	dsn, ok := storetest.MigratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run the Postgres half")
 	}

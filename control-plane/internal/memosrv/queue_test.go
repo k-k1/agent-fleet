@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -32,7 +31,7 @@ func memoQueueEnvs(t *testing.T) map[string]*memoEnv {
 	}
 	t.Cleanup(func() { lite.Close() })
 	out := map[string]*memoEnv{"sqlite": newMemoEnvOn(t, lite)}
-	if url, ok := pgtest.Schema(t); ok {
+	if url, ok := storetest.MigratedPostgres(t); ok {
 		pg, err := store.OpenPostgres(url)
 		if err != nil {
 			t.Fatalf("open postgres: %v", err)
@@ -1638,7 +1637,7 @@ func TestMemoQueueNoChangeRidesASendInFlight(t *testing.T) {
 // one 201 and one 200 with the same row, and never a 500 from the unique index. The race is
 // only real on Postgres (SQLite serialises writers), so the test runs there.
 func TestCreateCategoryConcurrentSameName(t *testing.T) {
-	url, ok := pgtest.Schema(t)
+	url, ok := storetest.MigratedPostgres(t)
 	if !ok {
 		t.Skip("set AF_TEST_DATABASE_URL to run the Postgres half")
 	}

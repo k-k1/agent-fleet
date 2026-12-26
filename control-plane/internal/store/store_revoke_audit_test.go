@@ -6,8 +6,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
 
 // dialects runs f on SQLite and, when AF_TEST_DATABASE_URL is set, on Postgres.
@@ -24,7 +22,7 @@ func dialects(t *testing.T, f func(t *testing.T, st *SQL, pg bool)) {
 		f(t, st, false)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		url, ok := pgtest.Schema(t)
+		url, ok := migratedPostgres(t)
 		if !ok {
 			t.Skip("set AF_TEST_DATABASE_URL to run against Postgres")
 		}
