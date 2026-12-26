@@ -204,3 +204,26 @@ func TestInputToCursorTerminalSendsIntoAnEmptyBoxedComposer(t *testing.T) {
 		}
 	}
 }
+
+// Text typed into the box is still refused over, also when it reads like the placeholder or sits
+// right above the model row.
+func TestInputToCursorTerminalRefusesADraftInTheBox(t *testing.T) {
+	withTempHome(t)
+	for name, frame := range map[string]string{
+		"cur_draft_half": "pane-composer-styled-halfblock-typed.txt",
+		"cur_draft_mark": "pane-composer-styled-typed-placeholder.txt",
+	} {
+		bin := fakeCursorTmux(t, "")
+		if err := os.WriteFile(filepath.Join(bin, "idle.txt"), []byte(cursorPane(t, frame)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCursor})
+		r := postInput(t, name, `{"prompt":"a different request","confirm":true}`)
+		if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "composer_not_empty") {
+			t.Errorf("%s: send over a draft = %d %s, want 409 composer_not_empty", frame, r.Code, r.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(bin, "pasted")); err == nil {
+			t.Errorf("%s: the prompt was pasted over the draft", frame)
+		}
+	}
+}

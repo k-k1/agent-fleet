@@ -99,7 +99,10 @@ func ComposerDraft(frame string) bool { return composerDraft(frame) != "" }
 // empty box (measured on 2026.12.23).
 var (
 	composerGhost = regexp.MustCompile(`→ (?:\x1b\[(?:0;)?7m[^\x1b])?\x1b\[(?:0;)?2m[^\x1b]+\x1b\[(?:0|22)m *$`)
-	backgroundSGR = regexp.MustCompile(`\x1b\[(?:4[0-7]|49|48;5;\d+|48;2;\d+;\d+;\d+)m`)
+	backgroundSGR = regexp.MustCompile(`\x1b\[(?:4[0-7]|10[0-7]|49|48;5;\d+|48;2;\d+;\d+;\d+)m`)
+	faintSGR      = regexp.MustCompile(`\x1b\[(?:0;)?2m`)
+	// stopHint is keyHint as the composer draws it while a turn runs: faint, at the row's right.
+	stopHint = regexp.MustCompile(`\x1b\[(?:0;)?2m` + regexp.QuoteMeta(keyHint) + `\x1b\[(?:0|22)m *$`)
 )
 
 // ghostRow reports whether a composer row, escape sequences kept, shows a placeholder.
@@ -151,10 +154,18 @@ func TerminalDraft(m session.Meta) bool {
 // match them.
 func composerDraft(frame string) string {
 	styled := strings.Split(frame, "\n")
-	lines := strings.Split(agents.AnsiRe.ReplaceAllString(frame, ""), "\n")
+	// Row by row, so that no sequence can join two rows and shift the indexes apart.
+	lines := make([]string, len(styled))
+	for i, row := range styled {
+		lines[i] = agents.AnsiRe.ReplaceAllString(row, "")
+	}
 	top := composerTop(lines)
+	if top < 0 {
+		return ""
+	}
 	// The faint placeholder is an empty box whatever its words and whatever is drawn under it.
-	if top < 0 || ghostRow(styled[top]) {
+	row := stopHint.ReplaceAllString(backgroundSGR.ReplaceAllString(styled[top], ""), "")
+	if ghostRow(row) {
 		return ""
 	}
 	rows, boxed := lines[top:], false
@@ -180,8 +191,9 @@ func composerDraft(frame string) string {
 		draft.WriteByte('\n')
 	}
 	out := strings.TrimSpace(draft.String())
-	// The whole block, not its first row: "Add a follow-up" followed by more rows is a draft.
-	if slices.Contains(composerMarks, out) {
+	// The whole block, not its first row: "Add a follow-up" followed by more rows is a draft. In
+	// the box, a row with nothing faint on it was typed, whatever it reads like.
+	if (!boxed || faintSGR.MatchString(row)) && slices.Contains(composerMarks, out) {
 		return ""
 	}
 	return out

@@ -230,6 +230,9 @@ func TestComposerDraftOnTheBoxedComposer(t *testing.T) {
 		"empty while a turn runs":          {readPane(t, "pane-composer-styled-working.txt"), false},
 		"a placeholder no list here names": {strings.Replace(empty, "lan, search, build anything", "ick a task", 1), false},
 		"a placeholder, no box color":      {noBox, false},
+		"a box in a bright basic color":    {strings.ReplaceAll(strings.Replace(empty, "lan, search, build anything", "ick a task", 1), "48;5;233m", "100m"), false},
+		"the placeholder's words, typed":   {readPane(t, "pane-composer-styled-typed-placeholder.txt"), true},
+		"another placeholder, turn runs":   {strings.Replace(readPane(t, "pane-composer-styled-working.txt"), "dd a follow-up", "dd one more", 1), false},
 		"a draft that starts blank":        {readPane(t, "pane-composer-styled-blank-rows.txt"), true},
 		"a wrapped draft":                  {readPane(t, "pane-composer-styled-wrapped-typed.txt"), true},
 	} {
@@ -252,6 +255,10 @@ func TestComposerHoldsOnTheBoxedComposer(t *testing.T) {
 			}
 		}
 	}
+	typedMark := readPane(t, "pane-composer-styled-typed-placeholder.txt")
+	if !ComposerHolds(typedMark, "Addafollow-u", "dafollow-up") {
+		t.Error("typed text that reads like the placeholder was not held")
+	}
 	halfTyped := readPane(t, "pane-composer-styled-halfblock-typed.txt")
 	if !ComposerHolds(halfTyped, "sayhelloinon", "lloinoneword") || ComposerHolds(halfTyped, "▀▀▀▀", "Auto") {
 		t.Errorf("half-block draft = %q", composerDraft(halfTyped))
@@ -264,7 +271,7 @@ func TestComposerHoldsOnTheBoxedComposer(t *testing.T) {
 		t.Error("the rows under the box read as the draft")
 	}
 	// A refused prompt comes back into the box, with the error under the model and directory rows.
-	rejected := wrapped + "\n  Error: Named models unavailable\n"
+	rejected := wrapped + "\n  \x1b[31mError: Named models unavailable\x1b[39m\n"
 	if !ComposerHolds(rejected, "alongdrafttha", "boxforsure") || ComposerHolds(rejected, "Error:", "unavailable") {
 		t.Errorf("rejected draft = %q", composerDraft(rejected))
 	}
@@ -280,16 +287,22 @@ func TestBoxRows(t *testing.T) {
 		frame string
 		want  int
 	}{
-		"color carried over rows": {"\x1b[48;5;233m → a\n\n   b\n\x1b[49m\n  Auto\n", 1},
-		"carried to the next row": {"\x1b[48;5;233m → a\n   b\n\x1b[49m  Auto\n", 2},
-		"truecolor":               {" \x1b[48;2;30;30;30m → a \x1b[49m\n  Auto\n", 1},
-		"basic color":             {" \x1b[100m → a \x1b[0m\n  Auto\n", 1},
-		"foreground only":         {"\x1b[38;2;48;100;40m → a\x1b[39m\n  Auto\n", 0},
-		"colon underline":         {"\x1b[48;5;233m\x1b[4:3m → a\n   b \x1b[0m\n  Auto\n", 2},
-		"no color":                {"  → a\n  b\n", 0},
+		"color ends at a blank row":  {"\x1b[48;5;233m → a\n\n   b\n\x1b[49m\n  Auto\n", 1},
+		"color carried to next row":  {"\x1b[48;5;233m → a\n   b\n\x1b[49m  Auto\n", 2},
+		"color set above the box":    {"\x1b[48;5;233m   \n → a\n   b\n\x1b[49m  Auto\n", 2},
+		"truecolor":                  {" \x1b[48;2;30;30;30m → a \x1b[49m\n  Auto\n", 1},
+		"basic color":                {" \x1b[100m → a \x1b[0m\n  Auto\n", 1},
+		"foreground truecolor":       {"\x1b[38;2;48;100;40m → a\x1b[39m\n  Auto\n", 0},
+		"foreground 256, background": {"\x1b[38;5;40;48;5;233m → a \x1b[0m\n  Auto\n", 1},
+		"reset with no parameter":    {"\x1b[48;5;233m → a \x1b[m\n  Auto\n", 1},
+		"colon underline":            {"\x1b[48;5;233m\x1b[4:3m → a\n   b \x1b[0m\n  Auto\n", 2},
+		"no color":                   {"  → a\n  b\n", 0},
 	} {
 		styled := strings.Split(c.frame, "\n")
 		top := composerTop(strings.Split(agents.AnsiRe.ReplaceAllString(c.frame, ""), "\n"))
+		if top < 0 {
+			t.Fatalf("%s: no composer row", name)
+		}
 		if got := boxRows(styled, top); got != c.want {
 			t.Errorf("%s: boxRows = %d, want %d", name, got, c.want)
 		}
