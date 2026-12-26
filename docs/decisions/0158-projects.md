@@ -86,7 +86,7 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
 
    A replacement is recorded in this order: the session exists, then the project points at it (only if it still points at the one being replaced), then the first prompt is delivered. Otherwise
    children it starts in its first turn would not join. A launch that fails leaves the old coordinator in place, and there is never more than one.
-10. **Every other launch carries no project at first**: schedules, message queues, chat threads (`!start` included), the Fleet Operator, the Assistant of 0159 and `/mcp`. In the launch dialog the member can choose a project, also when it was opened from one of the Assistant's candidates.
+10. **Every other launch carries no project at first**: schedules, message queues, chat threads (`!start` included), the Fleet Operator, the Assistant of 0159 and `/mcp`. In the launch dialog the member can choose a project, also when it was opened from one of the Assistant's proposals.
 11. **The block is part of the conversation**, so it is visible to everybody the session is shared with, and session search finds it. Sharing a repository also shares sessions started there
     later. The project's settings and the launch dialog therefore warn when a repository of the project is shared.
 12. **A project has its own view in the Console**: the conversation with the coordinator, and the project's sessions grouped by the states the Console already
