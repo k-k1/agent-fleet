@@ -5,14 +5,18 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 // statusSending is the "sending" of GET /sessions/{name}/status.
@@ -111,9 +115,53 @@ func TestStatusSaysATypedSendIsUnderWay(t *testing.T) {
 	}
 }
 
-// Another send between the look at the box and the Enter can have put its text there, which the
-// Enter then submits: the mark is written.
+// Text another send types between the look at the box and the Enter would be submitted by it, with
+// no send told as under way (statusSending) and no turn start: it goes in after the Enter.
+func TestASendWaitsForALoneEnter(t *testing.T) {
+	for i, body := range []string{`{"seq":[{"t":"text"}]}`, `{"keys":["Up"]}`, `{"prompt":"text"}`} {
+		t.Run(body, func(t *testing.T) {
+			empty, running := startupFrame(t, "erased-after-refusal"), startupFrame(t, "taken-after-refusal")
+			slug := fmt.Sprintf("copilot-lone-%d", i)
+			var looked atomic.Bool // not a sync.Once: the other send looks at the pane too
+			var other sync.WaitGroup
+			var code atomic.Int64
+			var p *heldPane
+			p = newHeldPane(t, slug, func(keys string) string {
+				if looked.CompareAndSwap(false, true) {
+					other.Go(func() { code.Store(int64(postInput(t, slug, body).Code)) })
+					// Long enough for keys that do not wait to be in.
+					for until := time.Now().Add(1500 * time.Millisecond); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+						if b, _ := os.ReadFile(p.got); len(b) > 0 {
+							break
+						}
+					}
+				}
+				if strings.Count(keys, keyEnter) > 1 {
+					return running // the prompt's own Enter
+				}
+				return empty
+			})
+			m, _ := session.ReadMeta(p.name)
+			sid := session.UUID(m.Dir, m.Name)
+			status.Persist(sid, "idle")
+			rec := postInput(t, p.name, `{"keys":["Enter"]}`)
+			other.Wait()
+			if rec.Code != http.StatusOK || code.Load() != http.StatusOK {
+				t.Fatalf("Enter: %d, the other send: %d", rec.Code, code.Load())
+			}
+			if keys := p.keys(); !strings.HasPrefix(keys, keyEnter) || len(keys) <= len(keyEnter) {
+				t.Fatalf("the pane read %q, want the lone Enter first and the other send after it", keys)
+			}
+		})
+	}
+}
+
+// A send does not wait for a stuck Enter forever, and that Enter then counts: what it submits is
+// not known any more.
 func TestEnterCountsWhenAnotherSendComesBetween(t *testing.T) {
+	prevWait := loneEnterWait
+	t.Cleanup(func() { loneEnterWait = prevWait })
+	loneEnterWait = 50 * time.Millisecond
 	empty := startupFrame(t, "erased-after-refusal")
 	const slug = "copilot-between"
 	other := true
@@ -133,6 +181,81 @@ func TestEnterCountsWhenAnotherSendComesBetween(t *testing.T) {
 	}
 	if st, _ := status.Read(sid); st.Rev == before.Rev {
 		t.Fatalf("no working written: %+v", st)
+	}
+}
+
+// Whatever the look at the box finds, the claim on it ends with the send.
+func TestALoneEnterLetsGoOfTheBox(t *testing.T) {
+	for i, frame := range []string{"erased-after-refusal", "held"} {
+		t.Run(frame, func(t *testing.T) {
+			screen := startupFrame(t, frame)
+			p := newHeldPane(t, fmt.Sprintf("copilot-claim-%d", i), func(string) string { return screen })
+			m, _ := session.ReadMeta(p.name)
+			status.Persist(session.UUID(m.Dir, m.Name), "idle")
+			if rec := postInput(t, p.name, `{"keys":["Enter"]}`); rec.Code != http.StatusOK {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			next := beginSend(p.name)
+			defer next.done()
+			if !next.claimBox() {
+				t.Fatal("the box is still claimed, or an Enter that went left it unsent")
+			}
+		})
+	}
+}
+
+// An Enter that went out before a later key of its batch failed can have started a turn, so the
+// start is recorded; keys that failed ahead of the Enter started nothing.
+func TestABatchThatFailsAfterItsEnterCounts(t *testing.T) {
+	for i, tc := range []struct {
+		body   string
+		writes bool
+	}{
+		{`{"keys":["Enter","Tab"]}`, true},
+		{`{"seq":[{"k":"Enter"},{"t":"x"}]}`, true},
+		{`{"keys":["Tab","Enter"]}`, false},
+		{`{"seq":[{"t":"x"},{"k":"Enter"}]}`, false},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			empty := startupFrame(t, "erased-after-refusal")
+			p := newHeldPane(t, fmt.Sprintf("copilot-partial-%d", i), func(string) string { return empty })
+			m, _ := session.ReadMeta(p.name)
+			sid := session.UUID(m.Dir, m.Name)
+			status.Persist(sid, "idle")
+			before := status.ReadSendBaseline(sid)
+			prev := keyGapPause
+			t.Cleanup(func() { keyGapPause = prev })
+			keyGapPause = func(time.Duration) { // tmux takes no key after the first
+				if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(session.TmuxName(p.name))); err != nil {
+					t.Error(err)
+				}
+			}
+			if rec := postInput(t, p.name, tc.body); rec.Code != http.StatusInternalServerError {
+				t.Fatalf("control: the batch did not fail: %d %s", rec.Code, rec.Body)
+			}
+			st, _ := status.Read(sid)
+			if wrote := st.Rev != before.Rev; wrote != tc.writes {
+				t.Fatalf("wrote=%v (%+v), want %v", wrote, st, tc.writes)
+			}
+			if submitInFlight(p.name) {
+				t.Fatal("still sending after the send failed")
+			}
+		})
+	}
+}
+
+// A line break in literal text can submit as an Enter does, with no turn start: nothing is typed.
+func TestSeqTextRefusesLineBreaks(t *testing.T) {
+	empty := startupFrame(t, "erased-after-refusal")
+	p := newHeldPane(t, "copilot-linebreak", func(string) string { return empty })
+	for _, text := range []string{`a\nb`, `a\r`, `\r\n`} {
+		rec := postInput(t, p.name, `{"seq":[{"k":"Down"},{"t":"`+text+`"},{"k":"Enter"}]}`)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bad_seq") {
+			t.Fatalf("%q: %d %s", text, rec.Code, rec.Body)
+		}
+	}
+	if keys := p.keys(); keys != "" {
+		t.Fatalf("a refused batch typed %q", keys)
 	}
 }
 
@@ -294,14 +417,14 @@ func TestASendDoesNotClearWhatALaterOneLeft(t *testing.T) {
 	b.submitted() // overlapped a send that may have typed after it
 	b.done()
 	c := beginSend(name)
-	if c.boxTrusted() {
+	if c.claimBox() {
 		t.Fatal("the box was believed after two sends that overlapped")
 	}
 	c.submitted()
 	c.done()
 	d := beginSend(name)
 	defer d.done()
-	if !d.boxTrusted() {
+	if !d.claimBox() {
 		t.Fatal("a send on its own did not clear the box")
 	}
 }

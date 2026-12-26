@@ -439,8 +439,11 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		if !soleEnter {
 			noteUnsent(name)
 		}
-		if err := sendNamedKeysBefore(pane, keys, namedKeyGap, submit.before); err != nil {
+		if err := sendNamedKeysBefore(pane, keys, namedKeyGap, submit.before, submit.sent); err != nil {
 			noteUnsent(name)
+			if submit.started() {
+				markSessionWorking(name) // the keys before the failed one are in
+			}
 			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 			return
 		}
@@ -449,13 +452,10 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		// turn; pure navigation / mode-cycle (BTab, Tab) / stop (Escape) must NOT mark the
 		// session working, or codex sticks on "in progress" after a plan-mode toggle (no
 		// Stop hook fires to clear it).
-		for _, k := range keys {
-			if k == "Enter" && !submitsNothing() {
-				markSessionWorking(name)
-				if keys[len(keys)-1] == "Enter" {
-					send.submitted()
-				}
-				break
+		if submit.started() {
+			markSessionWorking(name)
+			if keys[len(keys)-1] == "Enter" {
+				send.submitted()
 			}
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name})
@@ -472,6 +472,13 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			}
 			if s.K == "" && s.T == "" {
 				httpx.WriteErr(w, http.StatusBadRequest, "bad_seq", "each seq step needs k or t")
+				return
+			}
+			// A line break goes in as the byte a TUI can read as Enter, and a submit that is no
+			// Enter step would leave the turn it starts unrecorded.
+			if s.K == "" && strings.ContainsAny(s.T, "\r\n") {
+				httpx.WriteErr(w, http.StatusBadRequest, "bad_seq",
+					"a t step cannot hold a line break; send Enter as its own step, {\"k\":\"Enter\"}")
 				return
 			}
 			seqKeys = append(seqKeys, s.K)
@@ -496,15 +503,11 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		if len(seqKeys) != 1 || seqKeys[0] != "Enter" {
 			noteUnsent(name)
 		}
-		working := false
 		for i, s := range body.Seq {
 			var cmd *exec.Cmd
 			submit.before(s.K)
 			if s.K != "" {
 				cmd = tmuxx.Cmd("send-keys", "-t", pane, s.K)
-				if s.K == "Enter" {
-					working = true // a submit (answering the question) starts a turn
-				}
 			} else {
 				// -l: literal, so the answer text is typed verbatim (no key-name interp). "--" ends
 				// tmux's flags: text starting with "-" is otherwise parsed as one ("invalid flag --").
@@ -512,14 +515,18 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 			}
 			if out, err := cmd.CombinedOutput(); err != nil {
 				noteUnsent(name)
+				if submit.started() {
+					markSessionWorking(name) // as for keys above
+				}
 				httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", string(out))
 				return
 			}
+			submit.sent(s.K)
 			if i < len(body.Seq)-1 {
 				keyGapPause(namedKeyGap) // let the TUI re-render between steps
 			}
 		}
-		if working && !submitsNothing() {
+		if submit.started() { // a submit (answering the question) starts a turn
 			markSessionWorking(name)
 			if seqKeys[len(seqKeys)-1] == "Enter" {
 				send.submitted()
@@ -932,6 +939,9 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			return typedSend{}, false
 		}
 	}
+	marks := &promptMarks{name: name, prompt: prompt}
+	defer marks.release() // after the working mark is written
+	marks.open()
 	unlock, err := lockComposer(name, pane, true)
 	switch {
 	case errors.Is(err, errInjectStopInProgress):
@@ -975,8 +985,6 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeBlockedErr(w, st, blockedKind)
 		return typedSend{}, false
 	}
-	marks := &promptMarks{name: name, prompt: prompt}
-	defer marks.release() // after the working mark is written
 	if confirmSubmit {
 		meta, ok := session.ReadMeta(name)
 		if !ok {
@@ -1613,9 +1621,11 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	marks := &promptMarks{name: name, prompt: prompt}
 	defer marks.release()
 	submit := func(again bool, until time.Time) error {
+		marks.open()
 		if gated {
 			unlock, err := lockSend(name)
 			if err != nil {
+				marks.release()
 				return fmt.Errorf("%w: %w", errPromptNotTyped, err)
 			}
 			defer unlock()
@@ -1897,17 +1907,20 @@ var keyGapPause = time.Sleep
 
 // sendNamedKeysGap is sendNamedKeys with an explicit pause between keys.
 func sendNamedKeysGap(pane string, keys []string, gap time.Duration) error {
-	return sendNamedKeysBefore(pane, keys, gap, nil)
+	return sendNamedKeysBefore(pane, keys, gap, nil, nil)
 }
 
-// sendNamedKeysBefore is sendNamedKeysGap telling before each key, when before is set.
-func sendNamedKeysBefore(pane string, keys []string, gap time.Duration, before func(key string)) error {
+// sendNamedKeysBefore is sendNamedKeysGap telling before each key, and once tmux took it, when set.
+func sendNamedKeysBefore(pane string, keys []string, gap time.Duration, before, sent func(key string)) error {
 	for i, k := range keys {
 		if before != nil {
 			before(k)
 		}
 		if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, k); err != nil {
 			return fmt.Errorf("%w: %s", err, out)
+		}
+		if sent != nil {
+			sent(k)
 		}
 		if i < len(keys)-1 {
 			keyGapPause(gap)

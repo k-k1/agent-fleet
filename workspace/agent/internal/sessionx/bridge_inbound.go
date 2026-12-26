@@ -157,6 +157,9 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 			return err
 		}
 	}
+	marks := &promptMarks{name: name, prompt: prompt}
+	defer marks.release() // after the working mark is written
+	marks.open()
 	// Only the lock here: the box is read once, in the guard right before the text. A first read
 	// would lift a stranded or unproven mark on an empty look, and a prompt restored after it
 	// (while the paste buffer loads) would then go unseen by the second.
@@ -177,8 +180,6 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 	// this look still stops the next send. The lock is held until then, so no stop runs between.
 	lift := noLift
 	plan := ""
-	marks := &promptMarks{name: name, prompt: prompt} // from the text going out until the working mark is written
-	defer marks.release()
 	guard := func() error {
 		// The plan pending as the looks start, and again after them when there was none: a
 		// /messages poll can sweep the plan they pass before a read after them (dialogBeforeEnter).
