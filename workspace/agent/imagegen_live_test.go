@@ -81,7 +81,7 @@ func imagegenSandboxOrdered(t *testing.T, kind string, order []string, withAgy b
 		if err := os.MkdirAll(agyDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := agy.BorrowLogin(home, os.Symlink); err != nil {
+		if err := agy.BorrowLogin(home); err != nil {
 			t.Fatal(err)
 		}
 	}

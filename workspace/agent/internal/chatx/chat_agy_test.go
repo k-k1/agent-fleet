@@ -3,6 +3,7 @@ package chatx
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -17,6 +18,8 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistants"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
 func agyCatalog(names ...string) []agents.ModelChoice {
@@ -402,26 +405,78 @@ func TestChatAgyHomeFollowsAUnifiedLogin(t *testing.T) {
 		}
 		return link
 	}
-	put(legacy, "legacy")
+	put(legacy, agyTokenJSON("A", "1"))
 	turn(legacy)
-	put(unified, "unified")
+	put(unified, agyTokenJSON("B", "1"))
 	put(unified+"-session", "")
 	link := turn(unified)
 
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	put(link, "refreshed")
+	put(link, agyTokenJSON("B", "2"))
 	future := time.Now().Add(time.Minute)
 	if err := os.Chtimes(link, future, future); err != nil {
 		t.Fatal(err)
 	}
 	turn(unified)
-	if b, _ := os.ReadFile(unified); string(b) != "refreshed" {
+	if b, _ := os.ReadFile(unified); string(b) != agyTokenJSON("B", "2") {
 		t.Fatalf("the member's token = %q, want the refreshed one", b)
 	}
-	if b, _ := os.ReadFile(legacy); string(b) != "legacy" {
+	if b, _ := os.ReadFile(legacy); string(b) != agyTokenJSON("A", "1") {
 		t.Fatalf("the legacy token = %q", b)
+	}
+}
+
+// agyTokenJSON is a token file cut to what tells sign-ins (refresh) and refreshes (access) apart.
+func agyTokenJSON(refresh, access string) string {
+	return `{"token":{"access_token":"` + access + `","refresh_token":"` + refresh + `"}}`
+}
+
+// Every agy run of the chat hands a token it refreshed back when it ends, unless the member signed
+// in again meanwhile.
+func TestAgyRunReturnsTheTokenItRefreshed(t *testing.T) {
+	useCatalogs(t, nil, nil, nil, nil)
+	run := map[string]func(*testing.T) (string, error){
+		"chat": func(t *testing.T) (string, error) {
+			c := &ChatConversation{ID: "00000000-0000-4000-8000-000000000004", Agent: session.KindAgy, Tools: assistants.ToolsNone}
+			return agyChat{}.Send(t.Context(), c, "hi")
+		},
+		"one-shot": func(t *testing.T) (string, error) {
+			return oneShotOnAgy(t.Context(), &usagex.Call{}, oneShotRun{kind: session.KindAgy, configured: true, prompt: "hi"})
+		},
+	}
+	for name, run := range run {
+		for _, signIn := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/signed in again=%v", name, signIn), func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				member := agy.TokenPath()
+				if err := os.MkdirAll(filepath.Dir(member), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(member, []byte(agyTokenJSON("A", "1")), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				want := agyTokenJSON("A", "2")
+				script := "#!/bin/sh\nset -e\nt=\"$HOME/.gemini/antigravity-cli/" + filepath.Base(member) + "\"\n" +
+					"printf '%s' '" + want + "' > \"$t.tmp\"\ntouch -t 203001010000 \"$t.tmp\"\nmv \"$t.tmp\" \"$t\"\n"
+				if signIn {
+					want = agyTokenJSON("B", "1")
+					script += "printf '%s' '" + want + "' > '" + member + "'\n"
+				}
+				bin := t.TempDir()
+				if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script+"echo ok\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				if reply, err := run(t); err != nil || reply != "ok" {
+					t.Fatalf("reply = %q, %v", reply, err)
+				}
+				if b, err := os.ReadFile(member); err != nil || string(b) != want {
+					t.Fatalf("the member's token = %s (%v), want %s", b, err, want)
+				}
+			})
+		}
 	}
 }
 
@@ -445,7 +500,7 @@ func TestAgyChatReadFenceLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", u.HomeDir)
-	err = agy.BorrowLogin(scratch, os.Symlink)
+	err = agy.BorrowLogin(scratch)
 	t.Setenv("HOME", scratch)
 	if err != nil {
 		t.Fatal(err)
