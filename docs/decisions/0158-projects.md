@@ -121,7 +121,8 @@ instructions directly, and can claim the coordinator as its parent to appear in 
    `~/spaces`, and which never moves; (b) one of the project's repositories. Recommended: (a), because no repository is the natural home of work that spans several. Its cost: the
    coordinator must name a repository for every child. Memory is not a cost: outside both roots a session has only the user-wide scope today, and decision 14 adds the listed repositories.
 2. **The limit on children.** A parent may have 1 to 10 children (default 3), and a stopped child keeps its slot until it is archived or deleted. (a) Keep that limit for
-   coordinators; (b) give projects their own. Recommended: (a) until it is seen to get in the way. Sessions the member starts do not count.
+   coordinators; (b) give projects their own. Recommended: (a). Sessions the member starts do not count. That finished children hold slots will get in a coordinator's way, but it concerns every
+   parent, so it is decided in #7101 and not here.
 3. **A working session started with no first task.** (a) Send no block, say so, and offer to insert the instructions into the message box; (b) have the Agent add the block to
    the first message that arrives. Recommended: (a). With (b) the Agent would have to decide which input counts as first (the Console, the terminal, another session, a chat), and forks,
    slash commands and uncertain deliveries would each need a rule.
