@@ -37,6 +37,12 @@ func MetaDir() string {
 
 func MetaPath(name string) string { return filepath.Join(MetaDir(), name+".json") }
 
+// ReadMetaFile reads name's meta file without updating its access time. A key typed into a
+// terminal reads the meta before it goes on, and under relatime the first read after each rewrite
+// updates the atime, which waits for the filesystem's journal while the disk is busy (#7069:
+// measured up to 310 ms, against 4 ms without the update).
+func ReadMetaFile(name string) ([]byte, error) { return readFileNoAtime(MetaPath(name)) }
+
 // metaWriteGap is a test seam: WriteMeta calls it once its temporary file is complete and before
 // the rename, so a test can hold a writer there and read the meta meanwhile.
 var metaWriteGap func()
@@ -203,7 +209,7 @@ const (
 // displays keeps ReadMeta.
 func ReadMetaState(name string) (Meta, MetaState) {
 	var m Meta
-	b, err := os.ReadFile(MetaPath(name))
+	b, err := ReadMetaFile(name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return m, MetaAbsent
@@ -219,7 +225,7 @@ func ReadMetaState(name string) (Meta, MetaState) {
 
 func ReadMeta(name string) (Meta, bool) {
 	var m Meta
-	b, err := os.ReadFile(MetaPath(name))
+	b, err := ReadMetaFile(name)
 	if err != nil {
 		return m, false
 	}

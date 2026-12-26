@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
@@ -29,6 +30,7 @@ func TestHandlePTY_InputWaitsForTheLifecycleGate(t *testing.T) {
 	// from the test's own name overran under the test guard.
 	t.Setenv("AF_TMUX_SOCKET", "tg")
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
+	t.Cleanup(sessionx.WaitPaneActs) // after the Setenv: a key's act is written to the meta detached
 	t.Cleanup(func() { _ = tmuxx.Cmd("kill-server").Run() })
 	name := "tgate1"
 	out := filepath.Join(t.TempDir(), "typed")

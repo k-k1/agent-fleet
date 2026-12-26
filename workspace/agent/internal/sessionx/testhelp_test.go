@@ -62,6 +62,7 @@ func withTempHome(t *testing.T) string {
 	t.Cleanup(chatx.WaitInterimDeliveries)
 	t.Cleanup(WaitInitialDeliveries) // when_ready delivery persists session status under HOME
 	t.Cleanup(WaitInputMirrors)      // same reason; this one is the secrets store (measured: secrets.enc.lock)
+	t.Cleanup(WaitPaneActs)          // same reason; a pane key's act is written to the meta detached
 	return dir
 }
 

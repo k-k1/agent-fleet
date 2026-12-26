@@ -25,7 +25,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"sync"
 	"time"
 
@@ -242,7 +241,7 @@ func closedByMeta(name string) (*MovedError, error) {
 		if i > 0 {
 			time.Sleep(5 * time.Millisecond)
 		}
-		b, err := os.ReadFile(session.MetaPath(name))
+		b, err := session.ReadMetaFile(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}

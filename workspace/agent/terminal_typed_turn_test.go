@@ -27,6 +27,7 @@ func TestTypedPromptIsATurnStartOnceTheTranscriptShowsIt(t *testing.T) {
 func testTypedPrompt(t *testing.T, name string, emptyFirst bool) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
+	t.Cleanup(sessionx.WaitPaneActs) // after the Setenv: a key's act is written to the meta detached
 	const chat = "11111111-2222-4333-8444-555555555555"
 	m := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCursor}
 	session.WriteMeta(m)
