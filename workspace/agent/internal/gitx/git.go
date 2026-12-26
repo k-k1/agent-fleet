@@ -1518,20 +1518,37 @@ func GitBranchSHA(dir, branch string) string {
 	return out
 }
 
-// ownGitDir pins git to dir's own .git (a directory, or a linked worktree's file). Without
-// it, git that finds .git missing or broken walks up and acts on an enclosing repository.
-// Pin the call that reads or writes: a separate check beforehand leaves a gap.
-const ownGitDir = "--git-dir=.git"
+// ownRepoCmd builds a git command that finds dir's own repository or fails: a missing or
+// broken .git must not send it up into an enclosing one. Use it on the call that reads or
+// writes, because a separate check beforehand leaves a gap. A discovery ceiling, not
+// --git-dir: an explicit git dir also skips git's safe.directory ownership check.
+func ownRepoCmd(dir string, args ...string) (*exec.Cmd, bool) {
+	// git looks for the ceiling above its physical cwd, which for a link is the target's.
+	real, err := filepath.EvalSymlinks(dir)
+	// The ceiling variable is a list with no escape for its separator.
+	if err != nil || strings.ContainsRune(filepath.Dir(real), filepath.ListSeparator) {
+		return nil, false
+	}
+	cmd := Cmd(real, args...)
+	// Either of these would name a repository in place of the one found from dir.
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_COMMON_DIR=")
+	})
+	cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(real))
+	return cmd, true
+}
 
 // GitOwnBranchExists is GitBranchExists asked of dir's own repository only.
 func GitOwnBranchExists(dir, branch string) bool {
-	return OK(dir, ownGitDir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	cmd, ok := ownRepoCmd(dir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	return ok && cmd.Run() == nil
 }
 
 // GitCreateBranch creates a local branch at sha in dir's own repository (restore path).
 // Reports success.
 func GitCreateBranch(dir, branch, sha string) bool {
-	return Cmd(dir, ownGitDir, "branch", branch, sha).Run() == nil
+	cmd, ok := ownRepoCmd(dir, "branch", branch, sha)
+	return ok && cmd.Run() == nil
 }
 
 // MergedLocalBranches returns dir's local branches already contained in HEAD (safe to

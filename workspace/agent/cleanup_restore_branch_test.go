@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,5 +147,134 @@ func TestCleanupRestoreReportsMissedBranches(t *testing.T) {
 	res = restoreOverHTTP(t, man.ID)
 	if got, ok := res["branchesFailed"]; ok {
 		t.Fatalf("branchesFailed = %s for branches that exist", got)
+	}
+}
+
+// TestCleanupRestoreBranchRepository: what a restore accepts as the working copy's own
+// repository — never an enclosing one, never one git's ownership check refuses, never
+// one named by the environment.
+func TestCleanupRestoreBranchRepository(t *testing.T) {
+	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG_GLOBAL"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	newRepo := func(dir string) string {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, dir, "init", "-q", "-b", "main")
+		gitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
+		head, err := gitx.Run(dir, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return head
+	}
+	repos := gitx.ReposRoot()
+	app := filepath.Join(repos, "app")
+	head := newRepo(app)
+	other := filepath.Join(home, "other")
+	newRepo(other)
+	// Working copies that are links, into a repository and into a folder whose name
+	// cannot be written in GIT_CEILING_DIRECTORIES.
+	elsewhere := filepath.Join(home, "elsewhere")
+	elsewhereHead := newRepo(elsewhere)
+	odd := filepath.Join(home, "a"+string(filepath.ListSeparator)+"b", "real")
+	oddHead := newRepo(odd)
+	for link, target := range map[string]string{
+		"linked": filepath.Join(elsewhere, "linked"),
+		"gone":   filepath.Join(elsewhere, "gone"),
+		"odd":    odd,
+	} {
+		if link != "odd" {
+			newRepo(target)
+		}
+		if err := os.Symlink(target, filepath.Join(repos, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkedHead, err := gitx.Run(filepath.Join(repos, "linked"), "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreBeforeBranch = func(dir, name string) {
+		if name == "vanished" {
+			if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { restoreBeforeBranch = nil })
+
+	restore := func(slug string, want, wantFailed []string, branches ...cleanupArchivedBranch) {
+		t.Helper()
+		man := cleanupManifest{
+			ID: newCleanupID(time.Date(2026, 7, 20, 9, 0, 0, 0, time.UTC), slug),
+			At: "2026-07-20T09:00:00Z", Reason: "delete_branch", Branches: branches,
+		}
+		if err := writeCleanupArchive(&man, nil); err != nil {
+			t.Fatal(err)
+		}
+		res := restoreOverHTTP(t, man.ID)
+		var got []string
+		if raw := res["branches"]; raw != nil {
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var missed []cleanupMissedBranch
+		if raw, ok := res["branchesFailed"]; ok {
+			if err := json.Unmarshal(raw, &missed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var gotFailed []string
+		for _, m := range missed {
+			gotFailed = append(gotFailed, m.Name)
+		}
+		if !slices.Equal(got, want) || !slices.Equal(gotFailed, wantFailed) {
+			t.Fatalf("%s: branches = %v, failed = %v; want %v and %v", slug, got, gotFailed, want, wantFailed)
+		}
+	}
+
+	restore("links", []string{"through-link"}, []string{"vanished", "unwritable"},
+		cleanupArchivedBranch{Repo: "linked", Name: "through-link", SHA: linkedHead},
+		cleanupArchivedBranch{Repo: "gone", Name: "vanished", SHA: elsewhereHead},
+		cleanupArchivedBranch{Repo: "odd", Name: "unwritable", SHA: oddHead},
+	)
+	if gitx.GitBranchExists(elsewhere, "vanished") {
+		t.Fatal("vanished was created in the repository around the link's target")
+	}
+
+	// Git's own switch for its tests: every repository reads as someone else's.
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	foreign := []cleanupArchivedBranch{
+		{Repo: "app", Name: "foreign", SHA: head},
+		{Repo: "app", Name: "main"},
+	}
+	restore("untrusted", nil, []string{"foreign", "main"}, foreign...)
+	real, err := filepath.EvalSymlinks(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, app, "config", "--file", filepath.Join(home, ".gitconfig"), "safe.directory", real)
+	restore("trusted", []string{"foreign"}, nil, foreign...)
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "0")
+
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(other, ".git"))
+	restore("environment", []string{"mine"}, nil, cleanupArchivedBranch{Repo: "app", Name: "mine", SHA: head})
+	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR"} {
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !gitx.GitBranchExists(app, "mine") || gitx.GitBranchExists(other, "mine") {
+		t.Fatal("mine was not created in the working copy's own repository")
 	}
 }
