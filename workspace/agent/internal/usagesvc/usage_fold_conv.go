@@ -9,8 +9,11 @@ package usagesvc
 // returns to from being recorded again.
 
 import (
+	"fmt"
+	"log"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -44,11 +47,25 @@ func foldSessionReading(m session.Meta, st *usageFoldState, turns []transcript.T
 		return 0, changed, err
 	}
 	reader, has := usageConversationsOf(m.Kind)
-	current := ""
+	current, recorded := "", false
 	if has && len(turns) > 0 {
-		current = turns[0].Conv
+		current, recorded = turns[0].Conv, turns[0].ConvRecorded
 	}
-	if c, tracked := st.Sessions[m.Name].Convs[current]; tracked {
+	c, tracked := st.Sessions[m.Name].Convs[current]
+	if !tracked && recorded && !includeTrailing && slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.Open }) {
+		// foldConvMark saves it ahead of the first append.
+		mark := st.Sessions[m.Name]
+		c = usageConvMark{Mark: mark}
+		c.Mark.Convs, c.Mark.Stamp, c.Mark.Keyed = nil, "", nil
+		c.Mark.OrphanKeys = slices.Clone(mark.OrphanKeys)
+		if mark.Convs == nil {
+			mark.Convs = map[string]usageConvMark{}
+		}
+		mark.Convs[current] = c
+		st.Sessions[m.Name] = mark
+		tracked, changed = true, true
+	}
+	if tracked {
 		changed = changed || c.Quiet
 		c.Quiet = false
 		if ok {
@@ -56,38 +73,18 @@ func foldSessionReading(m session.Meta, st *usageFoldState, turns []transcript.T
 		}
 		st.Sessions[m.Name].Convs[current] = c
 		var ch bool
-		if n, ch, err = foldConvMark(m, st, current, turns, includeTrailing); err != nil {
-			return n, changed, err
+		if n, ch, err = foldConvMark(m, st, current, turns, includeTrailing, true); err != nil {
+			return n, changed || ch, err
 		}
 		changed = changed || ch
-		// The slot's watermark covers whatever was recorded while the slot was on it, so that a
-		// copy of this conversation (a fork in the same slot) is not recorded again.
-		mark := st.Sessions[m.Name]
-		if advanceUsageMark(&mark, mark.Convs[current].Mark) {
-			st.Sessions[m.Name] = mark
-			changed = true
-		}
 	} else {
 		before := st.Sessions[m.Name]
 		if n, err = foldSessionUsageWithTurns(m, st, turns, includeTrailing); err != nil {
 			return n, changed, err
 		}
-		mark := st.Sessions[m.Name]
 		// A renumbering with nothing to append still has to be saved.
+		mark := st.Sessions[m.Name]
 		changed = changed || mark.KeyedReconciled != before.KeyedReconciled || mark.PiLegacy != before.PiLegacy
-		if current != "" && !includeTrailing && current == reader.RecordedConversation(m) &&
-			slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.Open }) {
-			c := usageConvMark{Mark: mark}
-			c.Mark.Convs, c.Mark.Stamp = nil, ""
-			c.Mark.OrphanKeys = slices.Clone(mark.OrphanKeys)
-			c.see(turns)
-			if mark.Convs == nil {
-				mark.Convs = map[string]usageConvMark{}
-			}
-			mark.Convs[current] = c
-			st.Sessions[m.Name] = mark
-			changed = true
-		}
 	}
 	// A failed reading does not say which conversation the slot is on. A settle has no later pass,
 	// so it takes them all anyway.
@@ -130,13 +127,13 @@ func foldLeftConversation(m session.Meta, st *usageFoldState, reader agents.Usag
 	// still wake the conversation and add to that turn.
 	quiet := !r.Live && !r.Unsure && !r.LastActive.IsZero() && time.Since(r.LastActive) > usageAgentQuiet
 	if taken {
-		turns = slices.DeleteFunc(slices.Clone(turns), func(t transcript.Turn) bool { return usageTSAfter(t.TS, c.Seen) })
+		turns = slices.DeleteFunc(slices.Clone(turns), func(t transcript.Turn) bool { return usageTSAfter(usageTurnTime(t), c.Seen) })
 		quiet = true
 	} else {
 		changed = c.see(turns) || changed
 	}
 	convs[id] = c
-	n, ch, err := foldConvMark(m, st, id, turns, includeTrailing || quiet)
+	n, ch, err := foldConvMark(m, st, id, turns, includeTrailing || quiet, false)
 	if err != nil {
 		return n, changed || ch, err
 	}
@@ -150,17 +147,34 @@ func foldLeftConversation(m session.Meta, st *usageFoldState, reader agents.Usag
 func (c *usageConvMark) see(turns []transcript.Turn) bool {
 	seen := c.Seen
 	for _, t := range turns {
-		if t.TS != "" {
-			c.Seen = laterUsageTS(c.Seen, t.TS)
+		if ts := usageTurnTime(t); ts != "" {
+			c.Seen = laterUsageTS(c.Seen, ts)
 		}
 	}
 	return c.Seen != seen
+}
+
+// usageTurnTime is the turn's time with the fraction where the agent recorded one: two sessions
+// can write within the same second.
+func usageTurnTime(t transcript.Turn) string {
+	if t.ExactTS != "" {
+		return t.ExactTS
+	}
+	return t.TS
+}
+
+// usageRowSig identifies the call a row recorded, in whatever conversation it is read from.
+func usageRowSig(r usagex.Record) string {
+	return fmt.Sprintf("%s|%d|%d|%d|%d", r.TS, r.In, r.Out, r.CacheRead, r.CacheCreate)
 }
 
 // advanceUsageMark raises mark to cover what other covers, and reports a change.
 func advanceUsageMark(mark *usageFoldMark, other usageFoldMark) (changed bool) {
 	if other.Groups > mark.Groups {
 		mark.Groups, changed = other.Groups, true
+	}
+	if other.KeyedReconciled && !mark.KeyedReconciled {
+		mark.KeyedReconciled, changed = true, true
 	}
 	if ts := laterUsageTS(mark.LastTS, other.LastTS); ts != mark.LastTS {
 		mark.LastTS, mark.LastIdx, changed = ts, other.LastIdx, true
@@ -174,15 +188,19 @@ func advanceUsageMark(mark *usageFoldMark, other usageFoldMark) (changed bool) {
 }
 
 // foldConvMark folds one conversation's reading against its own watermark. The batch is saved
-// with the advanced watermark before it is appended (usageConvMark.Pending).
-func foldConvMark(m session.Meta, st *usageFoldState, id string, turns []transcript.Turn, includeTrailing bool) (int, bool, error) {
+// with the advanced watermarks before it is appended (usageConvMark.Pending).
+//
+// current: the slot is on it. The slot's watermark then covers what is recorded too, so that a
+// copy of this conversation (a fork in the same slot) is not recorded again.
+func foldConvMark(m session.Meta, st *usageFoldState, id string, turns []transcript.Turn, includeTrailing, current bool) (int, bool, error) {
 	convs := st.Sessions[m.Name].Convs
 	c := convs[id]
-	before := c
+	beforeConv, beforeSlot := c, st.Sessions[m.Name]
 	conv := ""
 	if c.Left {
 		conv = id
 	}
+	c.Mark.Keyed = beforeSlot.Keyed
 	one := &usageFoldState{Sessions: map[string]usageFoldMark{m.Name: c.Mark}}
 	var out []usagex.Record
 	n, err := foldTurnsIntoMark(m, one, turns, includeTrailing, conv, func(recs []usagex.Record) error {
@@ -193,22 +211,64 @@ func foldConvMark(m session.Meta, st *usageFoldState, id string, turns []transcr
 		return 0, false, err
 	}
 	c.Mark = one.Sessions[m.Name]
-	if len(out) == 0 {
-		convs[id] = c
-		return n, c.Mark.KeyedReconciled != before.Mark.KeyedReconciled, nil
-	}
+	c.Mark.Keyed = nil
 	c.Pending = out
 	convs[id] = c
+	slot := beforeSlot
+	changed := c.Mark.KeyedReconciled != beforeConv.Mark.KeyedReconciled
+	if current {
+		slot.OrphanKeys = slices.Clone(slot.OrphanKeys)
+		changed = advanceUsageMark(&slot, c.Mark) || changed
+	}
+	if !current {
+		for _, r := range out {
+			if strings.HasPrefix(r.Key, usageConvKeyPrefix(m, id)) {
+				slot.Keyed = append(slot.Keyed, usageRowSig(r))
+			}
+		}
+	}
+	st.Sessions[m.Name] = slot
+	if len(out) == 0 {
+		return n, changed, nil
+	}
 	if err := writeUsageFoldState(*st); err != nil {
-		convs[id] = before
+		convs[id], st.Sessions[m.Name] = beforeConv, beforeSlot
 		return 0, false, err
 	}
 	if err := usagex.AppendRows(out); err != nil {
-		return 0, true, err // Pending stays: the next pass replays it
+		return 0, true, err // Pending stays: a later pass replays it
 	}
 	c.Pending = nil
 	convs[id] = c
 	return n, true, nil
+}
+
+// usageConvKeyPrefix starts the ledger key of every row of conversation id recorded once left.
+func usageConvKeyPrefix(m session.Meta, id string) string {
+	return m.Kind + ":" + m.Name + ":conv:" + id + ":"
+}
+
+// replayPendingUsage appends what was saved and not appended, for every slot: a deleted session
+// has no fold of its own left to do it.
+func replayPendingUsage() {
+	usageFoldMu.Lock()
+	defer usageFoldMu.Unlock()
+	st, lease := loadUsageFoldStateLocked()
+	changed := false
+	for name, mark := range st.Sessions {
+		ch, err := replayPendingConvs(mark.Convs)
+		changed = changed || ch
+		if err != nil {
+			log.Printf("usage: replay %s: %v", name, err)
+		}
+	}
+	if !changed {
+		releaseUsageFoldStateLocked(st, lease)
+		return
+	}
+	if err := persistUsageFoldStateLocked(st); err != nil {
+		log.Printf("usage: replay: watermark: %v", err)
+	}
 }
 
 // replayPendingConvs appends what an earlier pass saved and did not finish.

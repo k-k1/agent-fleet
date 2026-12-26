@@ -608,9 +608,14 @@ func usageTurnsV2(t apiTarget, m session.Meta) []transcript.Turn {
 
 // readUsageV2 is usageTurnsV2 with whether the conversation was read whole.
 func readUsageV2(t apiTarget, m session.Meta) ([]transcript.Turn, bool) {
+	id := SlotSessionID(m) // before the read: /new can move the record while it runs
 	c, err := t.conversation(m)
 	markStoreRunning(&c, m) // the fold records a row once; a settle takes everything and needs none
-	return usageOfConv(c, err, m)
+	turns, ok := usageOfConv(c, err, m)
+	for i := range turns {
+		turns[i].ConvRecorded = id != "" && turns[i].Conv == id
+	}
+	return turns, ok
 }
 
 // conversationUsageV2 is conversation id for the ledger, whatever conversation the slot is on

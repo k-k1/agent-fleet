@@ -584,8 +584,7 @@ type UsageSettler interface {
 // conversation while the usage fold holds rows of it back (transcript.Turn.Open): opencode's
 // /new while a subagent runs. Its usage readings name their conversation (transcript.Turn.Conv).
 type UsageConversations interface {
-	// RecordedConversation is the conversation recorded as the slot's own, "" for none. A reading
-	// can be of another one (found by directory), which is not the slot's to follow.
+	// RecordedConversation is the conversation recorded as the slot's own, "" for none.
 	RecordedConversation(m session.Meta) string
 	// ConversationUsage reads the conversation id, which a usage reading of m named, wherever the
 	// slot is now.

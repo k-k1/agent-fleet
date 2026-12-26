@@ -84,6 +84,9 @@ type usageFoldMark struct {
 	// Convs is the watermark of every conversation of this slot that has had rows held back, by
 	// conversation id (usage_fold_conv.go). The fields above do not cover those conversations.
 	Convs map[string]usageConvMark `json:"convs,omitempty"`
+	// Keyed is what was recorded of conversations the slot had left (usageRowSig). A fork of one,
+	// opened in the slot, carries those calls again and the watermark does not cover them.
+	Keyed []string `json:"keyed,omitempty"`
 }
 
 // piUsageMigration records the boundary of positional charges whose native IDs
@@ -1114,12 +1117,15 @@ func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Tu
 		recs := usageRecordsOf(m, r)
 		if conv != "" && !r.Orphan {
 			for k := range recs {
-				recs[k].Key = fmt.Sprintf("%s:%s:conv:%s:%s#%d.%d", m.Kind, m.Name, conv, r.TS, r.Idx, k)
+				recs[k].Key = fmt.Sprintf("%s%s#%d.%d", usageConvKeyPrefix(m, conv), r.TS, r.Idx, k)
 			}
 		}
 		out = append(out, recs...)
 	}
 	out = dropGatewayCounted(m, out)
+	if conv == "" && len(mark.Keyed) > 0 {
+		out = slices.DeleteFunc(out, func(r usagex.Record) bool { return slices.Contains(mark.Keyed, usageRowSig(r)) })
+	}
 	// If the rows could not be written, do not advance the watermark. The same turns come
 	// back as a delta on the next pass, so what was missed is always recovered once the
 	// write works again (a partially written batch is dropped by the aggregation side's
@@ -1140,6 +1146,7 @@ func foldTurnsIntoMark(m session.Meta, st *usageFoldState, turns []transcript.Tu
 		KeyedReconciled: mark.KeyedReconciled,
 		PiLegacy:        mark.PiLegacy,
 		Convs:           mark.Convs,
+		Keyed:           mark.Keyed,
 	}
 	for _, r := range fresh {
 		if r.Orphan {
@@ -1513,6 +1520,7 @@ func foldAllSessions(force bool) int {
 		dropUsageStateCache()
 		usageFoldMu.Unlock()
 	}()
+	replayPendingUsage()
 	n := 0
 	for _, m := range session.ListMetas() {
 		// Keep folding the rest when one session fails: one broken transcript stopping

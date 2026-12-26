@@ -232,6 +232,15 @@ func TestV2ConversationUsageReadsTheNamedConversation(t *testing.T) {
 	}
 	d.addSession(t, "ses_kid", "ses_a", "1791931000002", "")
 	d.messages["ses_kid"] = []string{`{"id":"msg_c1","type":"user","text":"child work","time":{"created":1791931000004}}`}
+	// A reading says whether it is of the recorded conversation.
+	turns, _ := readUsageV2(v2TargetFor(m), m)
+	if len(turns) == 0 || turns[0].Conv != "ses_a" || !turns[0].ConvRecorded {
+		t.Fatalf("recorded reading: %+v", turns)
+	}
+	sids.Write(session.UUID(m.Dir, m.Name), "")
+	if turns, _ := readUsageV2(v2TargetFor(m), m); len(turns) == 0 || turns[0].ConvRecorded {
+		t.Fatalf("a conversation found by directory: %+v", turns)
+	}
 	// The slot is on a new conversation.
 	d.addSession(t, "ses_b", "", "1791931900000", "")
 	d.messages["ses_b"] = []string{}

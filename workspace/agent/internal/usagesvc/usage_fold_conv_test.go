@@ -21,6 +21,7 @@ type switchingOpencode struct {
 	other        string // what the session "ocother-slot" records
 	convs        map[string]agents.ConversationUsage
 	failed       bool
+	movesTo      string // the slot moves here right after its next reading (/new)
 	reads        map[string]int
 }
 
@@ -30,13 +31,18 @@ func (s *switchingOpencode) reading() ([]transcript.Turn, bool) {
 	if s.failed {
 		return nil, false
 	}
-	return s.stamped(s.on), true
+	out := s.stamped(s.on)
+	if s.movesTo != "" {
+		s.switchTo(s.movesTo)
+		s.movesTo = ""
+	}
+	return out, true
 }
 
 func (s *switchingOpencode) stamped(id string) []transcript.Turn {
 	var out []transcript.Turn
 	for _, t := range s.convs[id].Turns {
-		t.Conv = id
+		t.Conv, t.ConvRecorded = id, id == s.recorded
 		out = append(out, t)
 	}
 	return out
@@ -217,8 +223,12 @@ func TestFoldTakesWhatItSawOfAConversationAnotherSessionTookUp(t *testing.T) {
 	s.convs["B"] = agents.ConversationUsage{Turns: longB, OK: true}
 	s.switchTo("B")
 	session.WriteMeta(openMeta("ocother-slot"))
+	t.Cleanup(func() { session.RemoveMeta("ocother-slot") })
 	s.other = "A"
-	later := append(append([]transcript.Turn{}, endedA...), openUser, openCall("msg_y", 128, false, 30), openUser)
+	// The other session's call is in the same second as the last one this slot saw.
+	y := openCall("msg_y", 128, false, 9)
+	y.ExactTS = "2026-10-04T00:00:09.7Z"
+	later := append(append([]transcript.Turn{}, endedA...), openUser, y, openUser)
 	s.convs["A"] = agents.ConversationUsage{Turns: later, Live: true, Unsure: true, OK: true}
 	wantCounted(t, counted(), 125)
 	reads := s.reads["A"]
@@ -365,6 +375,96 @@ func TestFoldDoesNotRecordAgainAfterSettlingAFollowedSlot(t *testing.T) {
 	if got := len(usagex.ReadRows()); got != rows {
 		t.Errorf("swept after the settle: %d rows appended", got-rows)
 	}
+}
+
+// What the reading was of is settled when it is taken, not when it is folded.
+func TestFoldFollowsAConversationLeftWhileItsFirstReadingWasFolded(t *testing.T) {
+	UseTempUsageDir(t)
+	m := openMeta("ocrace")
+	s := &switchingOpencode{Agent: agentreg.Of(session.KindOpencode), reads: map[string]int{},
+		convs: map[string]agents.ConversationUsage{"A": {Turns: heldA, Live: true, OK: true}, "B": {OK: true}}}
+	s.switchTo("A")
+	s.movesTo = "B"
+	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, s))
+	if _, err := commitSessionUsageFold(m, false); err != nil {
+		t.Fatal(err)
+	}
+	s.convs["A"] = agents.ConversationUsage{Turns: endedA, OK: true}
+	if _, err := commitSessionUsageFold(m, false); err != nil {
+		t.Fatal(err)
+	}
+	wantCounted(t, countedCost(), 13)
+}
+
+// Nothing of a held conversation is appended before it is saved as one to follow.
+func TestFoldRemembersAHeldConversationBeforeAppending(t *testing.T) {
+	UseTempUsageDir(t)
+	m := openMeta("ocfirstsave")
+	s := &switchingOpencode{Agent: agentreg.Of(session.KindOpencode), reads: map[string]int{},
+		convs: map[string]agents.ConversationUsage{"A": {Turns: heldA, Live: true, OK: true}}}
+	s.switchTo("A")
+	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, s))
+	if err := os.MkdirAll(usageStatePath()+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commitSessionUsageFold(m, false); err == nil {
+		t.Fatal("the failed save was not reported")
+	}
+	if got := len(usagex.ReadRows()); got != 0 {
+		t.Fatalf("appended %d rows of a conversation nothing remembers", got)
+	}
+}
+
+// A fork of a conversation recorded once left, opened in the slot, carries the same calls: taken
+// neither by the slot's own watermark nor, with a subagent running in it, by one of its own.
+func TestFoldDoesNotRecordAForkOfALeftConversationAgain(t *testing.T) {
+	closed := append(append([]transcript.Turn{}, endedA...), openUser)
+	own := append(append([]transcript.Turn{}, closed...), openCall("msg_f", 256, false, 40), openUser)
+	for name, fork := range map[string][]transcript.Turn{
+		"at rest":                   own,
+		"with a subagent in it too": append(append([]transcript.Turn{}, own...), stillRunning(openTask)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, counted := switching(t)
+			s.convs["B"] = agents.ConversationUsage{OK: true}
+			s.switchTo("B")
+			s.convs["A"] = agents.ConversationUsage{Turns: closed, OK: true}
+			wantCounted(t, counted(), 13)
+			// The next conversation moves the slot's watermark, short of A's later rows.
+			s.convs["B"] = agents.ConversationUsage{Turns: []transcript.Turn{openUser, openCall("msg_b", 16, false, 3), openUser}, OK: true}
+			wantCounted(t, counted(), 29)
+			rows := len(usagex.ReadRows())
+			s.convs["fork"] = agents.ConversationUsage{Turns: fork, OK: true}
+			s.switchTo("fork")
+			wantCounted(t, counted(), 285)
+			if got := len(usagex.ReadRows()); got != rows+1 {
+				t.Errorf("the fork appended %d rows, want its own one", got-rows)
+			}
+		})
+	}
+}
+
+// A deleted session has no fold of its own left; the pass still appends what its settle saved.
+func TestFoldAppendsADeletedSessionsSavedBatch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s, m, _ := switching(t)
+	s.convs["A"] = agents.ConversationUsage{Turns: endedA, OK: true}
+	raw := usagex.RawDir()
+	if err := os.Rename(raw, raw+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(raw, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	FinalizeSessionUsage(m)
+	if err := os.Remove(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(raw+".away", raw); err != nil {
+		t.Fatal(err)
+	}
+	foldAllSessions(true) // m has no metadata: the pass lists no such session
+	wantCounted(t, countedCost(), 13)
 }
 
 // A reading of a conversation that is not recorded as the slot's can be another slot's.
