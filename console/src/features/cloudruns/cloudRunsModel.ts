@@ -205,15 +205,12 @@ interface Candidates {
   named: number;
   /** The latest shell call. */
   shell: number;
-  /** claude's Monitor, which runs a command too but usually watches what a shell call started:
-   *  it takes a run only when the block has no other candidate. */
-  monitor: number;
   /** The latest Codex cell whose nested commands the transcript does not show (AWS only). */
   opaque: number;
 }
 
 function candidates(g: Group, r: CloudRun, at: number): Candidates {
-  const c: Candidates = { named: -1, shell: -1, monitor: -1, opaque: -1 };
+  const c: Candidates = { named: -1, shell: -1, opaque: -1 };
   g.parts.forEach((p, i) => {
     if (p.kind !== "tool" || p.codexExecId) return;
     const ts = g.partTs?.[i];
@@ -231,7 +228,6 @@ function candidates(g: Group, r: CloudRun, at: number): Candidates {
     const isShell = SHELL_TOOL.test(p.tool || "");
     if ((c.opaque < 0 || isShell) && namesRun(cmd, r)) c.named = i;
     if (isShell) c.shell = i;
-    if (p.tool === "Monitor") c.monitor = i;
   });
   return c;
 }
@@ -245,21 +241,36 @@ function takeRun(placement: RunPlacement, g: Group, r: CloudRun, at: number): bo
     appendRun(placement.inWork, idx, r);
     return true;
   }
-  const i = c.named >= 0 ? c.named : c.shell >= 0 ? c.shell : c.monitor;
+  const i = c.named >= 0 ? c.named : c.shell;
   if (i < 0) return false;
   appendRun(placement.onTool, toolKey(idx, i), r);
   return true;
 }
 
 /** Whether the block did something by the run's start that may have launched it without being a
- *  candidate: a subagent, or a Codex command candidates() does not judge. Such a run stays where
- *  it is rather than moving onto an older block's call. */
+ *  candidate: a subagent, or a Codex command candidates() does not judge. */
 function mayHaveLaunched(g: Group, at: number): boolean {
   return g.parts.some((p, i) => {
     const ts = g.partTs?.[i];
     if (!ts || !(Date.parse(ts) <= at)) return false;
     return p.kind === "delegation" || (p.kind === "tool" && (!!p.codexExecId || (p.tool === "exec" && !p.noShell)));
   });
+}
+
+/** takeEarlier looks back from block `b`, which had no candidate, for the call of an earlier
+ *  turn's background command. It stops at anything that may have launched the run without being
+ *  a candidate (a subagent, a Codex command, the member's own `!` command): a call older than
+ *  that is a worse guess than no call. */
+function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number, r: CloudRun, at: number): boolean {
+  for (let i = b; i >= 0; i--) {
+    const g = blocks[i].g;
+    // The member's own `!` command: from here on the run may well be its.
+    if (g.bash) return false;
+    if (g.role !== "assistant") continue;
+    if (i < b && typeof g.idx === "number" && g.partTs && takeRun(placement, g, r, at)) return true;
+    if (mayHaveLaunched(g, at)) return false;
+  }
+  return false;
 }
 
 /**
@@ -269,18 +280,24 @@ function mayHaveLaunched(g: Group, at: number): boolean {
  * the run's profile wins: a loop or a long command can start several runs after later calls.
  * Without one, the latest shell call takes it (a script that runs the wrapper itself). A run that
  * starts after an opaque launch can still appear in that block's work trace.
- * When that block has no candidate, or the run started after a member prompt that has no reply
- * yet, a background command from an earlier turn launched it: the nearest earlier block with a
- * candidate takes it by the same rules. Otherwise it would hang under the latest reply.
+ * When that block has no candidate, or the run started after a member prompt, a background
+ * command from an earlier turn launched it: the nearest earlier block with a candidate takes it
+ * by the same rules (takeEarlier). Otherwise it would hang under the latest reply.
+ * Not while `turnRunning` with no row newer than the run: its own call may not have arrived yet
+ * (a poll can carry the run first, and some kinds write a turn's row only as it goes).
  * An unresolved Codex exec may have launched the AWS run. Require a later explicit match
  * in that case, since timing alone cannot establish which call ran the wrapper.
  * The change is scoped to AWS to preserve the existing Google Cloud placement.
  */
-export function placeRuns(groups: Group[], runs: CloudRun[]): RunPlacement {
+export function placeRuns(groups: Group[], runs: CloudRun[], turnRunning = false): RunPlacement {
   const placement: RunPlacement = { onTool: new Map(), inWork: new Map(), loose: [] };
   const { onTool, inWork, loose } = placement;
   if (!runs.length) return placement;
   const blocks = groups.map((g) => ({ g, start: g.ts ? Date.parse(g.ts) : NaN }));
+  let newest = -Infinity;
+  for (const { g } of blocks) {
+    for (const ts of g.partTs ?? []) newest = Math.max(newest, (ts && Date.parse(ts)) || -Infinity);
+  }
   const codexTools = new Map<string, string | null>();
   for (const { g } of blocks) {
     const idx = g.idx;
@@ -314,8 +331,7 @@ export function placeRuns(groups: Group[], runs: CloudRun[]): RunPlacement {
       if (Number.isFinite(blocks[i].start) && blocks[i].start <= at) b = i;
     }
     const g = b >= 0 ? blocks[b].g : undefined;
-    // A run right after the member's own `!` command is that command's.
-    if (!g || g.bash) {
+    if (!g) {
       loose.push(r);
       continue;
     }
@@ -329,18 +345,10 @@ export function placeRuns(groups: Group[], runs: CloudRun[]): RunPlacement {
         continue;
       }
       if (takeRun(placement, g, r, at)) continue;
-      if (mayHaveLaunched(g, at)) {
-        loose.push(r);
-        continue;
-      }
     }
     // A Codex run that names its command waits for that command's row instead.
-    let taken = false;
-    for (let i = b - 1; i >= 0 && !execId && !taken; i--) {
-      const e = blocks[i].g;
-      if (e.role === "assistant" && typeof e.idx === "number" && e.partTs) taken = takeRun(placement, e, r, at);
-    }
-    if (!taken) loose.push(r);
+    const waiting = !!execId || (turnRunning && !(newest > at));
+    if (waiting || !takeEarlier(placement, blocks, b, r, at)) loose.push(r);
   }
   return placement;
 }

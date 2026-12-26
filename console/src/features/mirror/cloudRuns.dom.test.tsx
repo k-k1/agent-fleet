@@ -23,6 +23,7 @@ let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 let runs: unknown[] | undefined;
 let turns: unknown[] = TURNS;
+let status = "idle";
 
 async function settle(rounds = 5) {
   for (let i = 0; i < rounds; i++) {
@@ -42,6 +43,7 @@ async function until(cond: () => boolean, what: string) {
 
 beforeEach(() => {
   turns = TURNS;
+  status = "idle";
   localStorage.clear();
   setLocale("en");
   useWorkspaceStore.setState({ state: "running" });
@@ -66,7 +68,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const url = String(input);
     const body = url.includes(`/sessions/${SESSION}/messages`)
-      ? { cursor: turns.length, alive: true, status: "idle", messages: turns, ...(runs ? { cloudRuns: runs } : {}) }
+      ? { cursor: turns.length, alive: true, status, messages: turns, ...(runs ? { cloudRuns: runs } : {}) }
       : {};
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   });
@@ -283,5 +285,21 @@ describe("af-aws-exec runs in the mirror", () => {
     await click(".mt-work-head");
     expect(document.querySelector(".mt-toolrun-head")!.textContent).toBe("2 toolsBash · Read");
     expect(document.querySelector(".cloud-run-badge")).toBeNull();
+  });
+
+  it.each([
+    { label: "once the turn is over", now: "idle", onCall: true },
+    { label: "not while the new turn is running", now: "working", onCall: false },
+  ])("moves a background run onto the earlier call $label", async ({ now, onCall }) => {
+    status = now;
+    turns = [
+      TURNS[0],
+      { role: "assistant", idx: 1, ts: "2026-10-30T12:01:00Z", parts: [{ kind: "tool", tool: "Bash", info: "./wait-then-deploy.sh" }] },
+      { role: "user", idx: 2, ts: "2026-10-30T12:04:00Z", text: "thanks" },
+    ];
+    await mount();
+    await until(() => !!document.querySelector(".cloud-run"), "the run row");
+    await settle();
+    expect(!!document.querySelector(".mt-tool-noted .cloud-run")).toBe(onCall);
   });
 });

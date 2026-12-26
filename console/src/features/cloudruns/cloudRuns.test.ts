@@ -340,12 +340,30 @@ describe("placeRuns for a background command's run", () => {
   it("does not move a Codex run that names its command onto an older call", () => {
     expect(where([prompt(0, 0), launcher, prompt(2, 10)], at(15, { codexExecId: "exec-1" }))).toEqual({ onTool: [], inWork: [], loose: 1 });
   });
-  it("gives a Monitor the run only when the block has no shell call", () => {
-    const monitor = call("Monitor", "until ready; do sleep 5; done; ./deploy.sh");
-    const only = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [monitor], [11])];
-    expect(where(only, at(15)).onTool).toEqual([toolKey(3, 0)]);
-    const both = [prompt(0, 0), reply(1, [bash("./deploy.sh"), call("Monitor", "tail -f log")], [1, 2])];
-    expect(where(both, at(15)).onTool).toEqual([toolKey(1, 0)]);
+  it("does not give the run to a Monitor that only watches, unless it names the wrapper", () => {
+    const watching = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [call("Monitor", "tail -f deploy.log")], [11])];
+    expect(where(watching, at(15)).onTool).toEqual([toolKey(1, 0)]);
+    const named = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [call("Monitor", "af-aws-exec --profile prod-admin -- true")], [11])];
+    expect(where(named, at(15)).onTool).toEqual([toolKey(3, 0)]);
+  });
+  it.each([
+    ["a subagent", reply(3, [{ kind: "delegation", tool: "Agent", info: "check" }], [6]), {}],
+    ["a Codex cell, for Google Cloud", reply(3, [call("exec", "// @exec:")], [6]), { provider: "gcp" }],
+    ["a member's ! command", block("user", 3, [{ kind: "text", text: "./launch.sh &" }], [6], { bash: true }), {}],
+  ])("stops at %s in a turn between", (_, between, extra) => {
+    const g = [prompt(0, 0), launcher, prompt(2, 5), between, prompt(4, 10), reply(5, [{ kind: "text", text: "ok" }], [11])];
+    expect(where(g, at(15, extra))).toEqual({ onTool: [], inWork: [], loose: 1 });
+  });
+  it("waits, mid-turn, until a row newer than the run shows its call is not still on the way", () => {
+    const running = (g: Group[]) => placeRuns(g, [at(15)], true);
+    const own = reply(3, [bash("./deploy.sh")], [14]);
+    const before = [prompt(0, 0), launcher, prompt(2, 10)];
+    // The poll carries the run before the reply's row: it must not sit on the old call meanwhile.
+    expect(running(before).loose).toHaveLength(1);
+    expect([...running([...before, own]).onTool.keys()]).toEqual([toolKey(3, 0)]);
+    // A later row without a call: the launch was an earlier one.
+    const moved = [...before, reply(3, [{ kind: "text", text: "checking" }], [20])];
+    expect([...running(moved).onTool.keys()]).toEqual([toolKey(1, 0)]);
   });
 });
 

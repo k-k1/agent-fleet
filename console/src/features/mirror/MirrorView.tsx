@@ -478,7 +478,7 @@ function MirrorViewBody({
 
   // Use the whole loaded window so a run whose tool call has not been paged in yet can
   // move into the work trace when that page arrives.
-  const placedRuns = useMemo(() => placeRuns(groups, cloudRuns), [groups, cloudRuns]);
+  const placedRuns = useMemo(() => placeRuns(groups, cloudRuns, st.turnBusy), [groups, cloudRuns, st.turnBusy]);
   const toolNote = useMemo(() => {
     const { onTool } = placedRuns;
     if (!onTool.size) return undefined;
