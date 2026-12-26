@@ -70,7 +70,7 @@ func setElicitTimes(t *testing.T, wait, keepalive time.Duration) {
 	t.Helper()
 	ow, ok := elicitWait, elicitKeepalive
 	elicitWait, elicitKeepalive = wait, keepalive
-	t.Cleanup(func() { elicitWait, elicitKeepalive = ow, ok })
+	cleanupAfterRelays(t, func() { elicitWait, elicitKeepalive = ow, ok })
 }
 
 // reqID is the JSON-RPC id of the request the upstream is answering.
@@ -1675,7 +1675,7 @@ func TestElicitRelayDropsParametersThatWouldNotFit(t *testing.T) {
 	// Room for the call as it is, not for its parameters.
 	old := elicitMaxHeldOne
 	elicitMaxHeldOne = len(elicitArgs) + 700
-	t.Cleanup(func() { elicitMaxHeldOne = old })
+	cleanupAfterRelays(t, func() { elicitMaxHeldOne = old })
 	ch := e.startCall(elicitCallBody, sseHeaders)
 	p := waitPending(t, 1)[0]
 	if len(p.ToolParams) != 0 || string(p.Arguments) != elicitArgs {

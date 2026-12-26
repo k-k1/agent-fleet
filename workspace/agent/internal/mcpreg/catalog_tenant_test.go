@@ -937,7 +937,7 @@ func TestTenantChangeBetweenTheCheckAndTheSend(t *testing.T) {
 		}
 		t.Error("the poll never asked for the write side")
 	}
-	t.Cleanup(func() { fencedSendChecked = old })
+	cleanupAfterRelays(t, func() { fencedSendChecked = old })
 	type answer struct {
 		code int
 		body string

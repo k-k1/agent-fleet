@@ -442,7 +442,7 @@ func noticesSeen(t *testing.T) chan PendingElicitation {
 	ch := make(chan PendingElicitation, 8)
 	old := noticeHeld
 	noticeHeld = func(p PendingElicitation) { ch <- p }
-	t.Cleanup(func() { noticeHeld = old })
+	cleanupAfterRelays(t, func() { noticeHeld = old })
 	return ch
 }
 
@@ -450,11 +450,12 @@ func noticesSeen(t *testing.T) chan PendingElicitation {
 // it cannot be answered, and nothing has been announced. It appears once its session is settled.
 func TestElicitRelayShowsAHeldCallOnlyAfterTheLookup(t *testing.T) {
 	resetElicitations(t)
-	started, release := blockedLookup(t)
-	notices := noticesSeen(t)
 	up := newUpstream(t, jsonAnswer(askThenComplete))
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
+	notices := noticesSeen(t)
+	// Last, so that a failure releases the lookup before any cleanup stops the relay and waits.
+	started, release := blockedLookup(t)
 	ch := e.startCall(elicitCallBody, sseHeaders)
 	select {
 	case <-started:

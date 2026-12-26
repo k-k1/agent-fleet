@@ -428,7 +428,7 @@ func TestRelayWriteDeadlineReleasesACallStuckBeforeTheConnection(t *testing.T) {
 	up := newUpstream(t, okFor("tok-initial"))
 	e := newRelayEnv(t, up)
 	old, oldDeadline := relayHTTP, meterWriteDeadline
-	t.Cleanup(func() { relayHTTP, meterWriteDeadline = old, oldDeadline })
+	cleanupAfterRelays(t, func() { relayHTTP, meterWriteDeadline = old, oldDeadline })
 	meterWriteDeadline = 100 * time.Millisecond
 	tr := relayTransport()
 	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -456,7 +456,7 @@ func TestRelayDeadlineDoesNotCutTheAnswer(t *testing.T) {
 	})
 	e := newRelayEnv(t, up)
 	oldDeadline := meterWriteDeadline
-	t.Cleanup(func() { meterWriteDeadline = oldDeadline })
+	cleanupAfterRelays(t, func() { meterWriteDeadline = oldDeadline })
 	meterWriteDeadline = 100 * time.Millisecond
 	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil)
 	if body := readAll(t, resp); !strings.Contains(body, `"result"`) {
@@ -861,7 +861,7 @@ func TestRelaySendsNothingWhenTheDeadlinePassedWhilePersisting(t *testing.T) {
 	// A first call leaves a kept-alive connection, on which a request would go out at once.
 	readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(`{"jsonrpc":"2.0","id":0,"method":"tools/list"}`), nil))
 	old := meterWriteDeadline
-	t.Cleanup(func() { meterWriteDeadline = old })
+	cleanupAfterRelays(t, func() { meterWriteDeadline = old })
 	meterWriteDeadline = time.Nanosecond // spent before the reservation is persisted
 	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil)
 	readAll(t, resp)
@@ -882,7 +882,7 @@ func TestRelayAssumesACallWhoseFinalWriteFails(t *testing.T) {
 	up := newUpstream(t, okFor("tok-initial"))
 	e := newRelayEnv(t, up)
 	old := relayHTTP
-	t.Cleanup(func() { relayHTTP = old })
+	cleanupAfterRelays(t, func() { relayHTTP = old })
 	tr := relayTransport()
 	var d net.Dialer
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -1142,8 +1142,10 @@ func TestRelaySupersededWhileConnectingLeavesItsCallsToTheNextStore(t *testing.T
 	up := newUpstream(t, okFor("tok-initial"))
 	a := newRelayEnv(t, up)
 	old := relayHTTP
-	t.Cleanup(func() { relayHTTP = old })
+	cleanupAfterRelays(t, func() { relayHTTP = old })
 	release, dialing := make(chan struct{}), make(chan struct{}, 2)
+	open := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(open) // before the stop, which a handler still dialing would keep waiting
 	tr := relayTransport()
 	var d net.Dialer
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -1167,7 +1169,7 @@ func TestRelaySupersededWhileConnectingLeavesItsCallsToTheNextStore(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(stopB)
-	close(release)
+	open()
 	wg.Wait()
 	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Assumed != 1 || dd.Unclassifiable != 1 || !dd.Partial || len(dd.Open) != 0 {
 		t.Fatalf("what A had in flight is counted by B's recovery: %+v", dd)

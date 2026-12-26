@@ -481,7 +481,7 @@ func TestRelayNeverPassesTheChallengeOnAGrantThatCannotBeRefreshed(t *testing.T)
 	e.as.tokenReply = func(int, url.Values) (int, string) { return 400, `{"error":"invalid_grant"}` }
 	changed := make(chan struct{}, 1)
 	OnGrantChange = func() { changed <- struct{}{} }
-	t.Cleanup(func() { OnGrantChange = nil })
+	cleanupAfterRelays(t, func() { OnGrantChange = nil })
 
 	resp := e.do(http.MethodPost, relayPath(), strings.NewReader("{}"), nil)
 	body := readAll(t, resp)
@@ -638,7 +638,7 @@ func TestRelayCapsTheRequestBody(t *testing.T) {
 	e := newRelayEnv(t, up)
 	old := relayMaxBody
 	relayMaxBody = 1024
-	t.Cleanup(func() { relayMaxBody = old })
+	cleanupAfterRelays(t, func() { relayMaxBody = old })
 	resp := e.do(http.MethodPost, relayPath(), bytes.NewReader(make([]byte, 4096)), nil)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusRequestEntityTooLarge || up.count() != 0 {
