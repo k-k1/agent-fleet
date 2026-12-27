@@ -285,6 +285,50 @@ describe("activity bar swipe", () => {
     expect(view()).toBe("workitems");
   });
 
+  it("stops when a second finger lands outside the bar, even if the first holds still", async () => {
+    await mount();
+    await down(bar());
+    await move(bar(), at(1));
+    await act(async () => touch("touchstart", document.body, 200, 200, [[20, at(1)]]));
+    await act(async () => touch("touchend", document.body, 200, 200));
+    await move(bar(), at(3));
+    expect(view()).toBe("workitems");
+  });
+
+  it("does not open the menu when the pressed button leaves the bar before the first step", async () => {
+    vi.useFakeTimers();
+    await mount({ schedulerEnabled: true });
+    const sched = btn("schedules");
+    await act(async () => {
+      const press = new Event("pointerdown", { bubbles: true });
+      Object.defineProperty(press, "pointerType", { value: "touch" });
+      sched.dispatchEvent(press);
+      touch("touchstart", sched, 20, Y0);
+    });
+    await rerender({ schedulerEnabled: false });
+    expect(sched.isConnected).toBe(false);
+    await move(sched, at(1));
+    await act(async () => vi.advanceTimersByTime(LONG_PRESS_MS * 2));
+    expect(view()).toBe("workitems");
+    expect(document.querySelector(".actbar-menu")).toBeNull();
+  });
+
+  it("goes on past an end once an icon comes back beyond it", async () => {
+    const vibrate = stubVibrate();
+    setSettings({ railViewsOff: ["sessions"] });
+    useLeftRail.setState({ view: "shared" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(-1));
+    expect(view()).toBe("active");
+    await move(bar(), at(-2));
+    expect(view()).toBe("active");
+    await act(async () => setSettings({ railViewsOff: [] }));
+    await move(bar(), at(-3));
+    expect(view()).toBe("sessions");
+    expect(vibrate).toHaveBeenCalledTimes(2);
+  });
+
   it("slides the selection mark to the view it lands on, and hides it with no view on screen", async () => {
     await mount();
     const mark = () => host!.querySelector<HTMLElement>(".actbar-indicator")!;

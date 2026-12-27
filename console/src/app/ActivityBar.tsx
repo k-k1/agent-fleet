@@ -143,20 +143,29 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   // A scrub can step again before the store's change has come back as the view prop.
   const viewRef = useRef(view);
   viewRef.current = view;
+  const atEnd = useCallback(
+    (delta: number) => {
+      const at = views.findIndex((v) => v.id === viewRef.current);
+      return delta > 0 ? at === views.length - 1 : at <= 0;
+    },
+    [views],
+  );
   const step = useCallback(
     (delta: number) => {
-      const ids = views.map((v) => v.id);
-      const next = stepView(ids, viewRef.current, delta);
+      const next = stepView(
+        views.map((v) => v.id),
+        viewRef.current,
+        delta,
+      );
       if (next !== null) {
         viewRef.current = next;
         showView(next);
         const def = views.find((v) => v.id === next);
         if (def) setAnnounced(tr(def.label));
       }
-      const at = ids.indexOf(viewRef.current);
-      return delta > 0 ? at === ids.length - 1 : at <= 0;
+      return atEnd(delta);
     },
-    [views, showView, tr],
+    [views, showView, tr, atEnd],
   );
   // The announcement is for the moment of the swipe only. Cleared afterwards, a repeat swipe
   // to the same view changes the text again (and is read again), and no stale name lingers
@@ -168,7 +177,7 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   }, [announced]);
   // The dot adds height without changing the icon count: it has to re-measure whether the column
   // still fits, or the bar keeps claiming touch-action that the swipe then refuses.
-  useBarSwipe(barRef, { enabled: !foldable && shown, step }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
+  useBarSwipe(barRef, { enabled: !foldable && shown, step, atEnd, onEngage: menu.cancelPress }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
 
   // The phone's sliding selection mark (CSS shows it only while the scrub is live). Placed after
   // every render, since icons come and go above the active one.
@@ -444,7 +453,7 @@ function useBarMenu(barRef: RefObject<HTMLElement | null>) {
       e.stopPropagation();
     },
   };
-  return { anchor, openAt, close, barProps };
+  return { anchor, openAt, close, barProps, cancelPress: press.cancel };
 }
 
 function LaunchButton({ id, icon, label, name, onClick }: { id: string; icon: string; label: string; name: string; onClick: () => void }) {

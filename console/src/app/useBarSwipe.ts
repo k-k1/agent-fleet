@@ -13,7 +13,7 @@
 // under the bar.
 import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
-import { barFits, barScrub, barScrubStarts } from "./barSwipe.ts";
+import { BAR_STEP_DIST, barFits, barScrub, barScrubStarts } from "./barSwipe.ts";
 import { LONG_PRESS_MS } from "./swipeGestures.ts";
 import { zoom } from "./viewport.ts";
 
@@ -23,6 +23,10 @@ export interface BarSwipeOptions {
   /** Step the view by delta (+ next, - previous), clamped. Returns true when the selection
    * now sits on the end of the list in delta's direction, whether or not it moved. */
   step(delta: number): boolean;
+  /** Does the selection still sit on that end of the list? The list can grow mid-scrub. */
+  atEnd(delta: number): boolean;
+  /** The first step of a gesture was recognised: whatever else waits on this press must not. */
+  onEngage(): void;
 }
 
 /** After a committed scrub, a click arriving within this window is swallowed. The browser
@@ -81,6 +85,12 @@ export function useBarSwipe(ref: RefObject<HTMLElement | null>, opts: BarSwipeOp
       startTarget?.removeEventListener("touchend", onEnd);
       startTarget?.removeEventListener("touchcancel", onCancel);
       startTarget = null;
+      window.removeEventListener("touchstart", onOtherFinger, true);
+    };
+    // A second finger ends the gesture wherever it lands. Outside the bar its touchstart never
+    // reaches the bar, and the first finger sends no move while it holds still.
+    const onOtherFinger = (e: TouchEvent) => {
+      if (e.touches.length > 1) disarm();
     };
 
     const clearTimer = () => {
@@ -115,6 +125,7 @@ export function useBarSwipe(ref: RefObject<HTMLElement | null>, opts: BarSwipeOp
       startTarget.addEventListener("touchmove", onMove as EventListener, { passive: true });
       startTarget.addEventListener("touchend", onEnd, { passive: true });
       startTarget.addEventListener("touchcancel", onCancel, { passive: true });
+      window.addEventListener("touchstart", onOtherFinger, { capture: true, passive: true });
     };
     function onMove(e: TouchEvent) {
       if (!armed) return;
@@ -132,10 +143,15 @@ export function useBarSwipe(ref: RefObject<HTMLElement | null>, opts: BarSwipeOp
         clearTimer();
         anchor = sy;
         swallowUntil = Number.POSITIVE_INFINITY; // until touchend arms the timer
+        // The bar's long press hears moves through React, which a detached button's never reach.
+        optsRef.current.onEngage();
       }
       // Travel past an end is not stored: coming back steps after one step distance from where
       // the finger turned, not after the overshoot is unwound.
-      if ((y - anchor) * wall > 0) anchor = y;
+      if ((y - anchor) * wall > 0) {
+        if (optsRef.current.atEnd(barScrub(wall * BAR_STEP_DIST).delta)) anchor = y;
+        else wall = 0; // an icon came back beyond that end
+      }
       const { delta, used } = barScrub(y - anchor);
       if (delta === 0) return;
       const dir = Math.sign(used);
