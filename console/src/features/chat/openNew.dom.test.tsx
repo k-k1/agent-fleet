@@ -82,6 +82,22 @@ it("gives the conversation back when the member keeps the unsaved editor", async
   expect(takeChatSeed("c1")).toBeUndefined();
 });
 
+it.each([
+  ["has a message by now", { ...made, messages: [{ role: "user", content: "x", ts: 1 }] }],
+  ["was changed by now", { ...made, updated_at: 2 }],
+  ["cannot be read", { error: { code: "http_502" } }],
+])("keeps a conversation that was not opened and %s", async (_, now) => {
+  unsaved();
+  api.chatGet.mockResolvedValue(now);
+  const r = openNewChat(async () => made, () => "Hello");
+  await tick();
+  cancelDirtyGuardRequest(currentDirtyGuardRequest()!.id);
+  expect(await r).toBe("kept");
+  await tick();
+  expect(api.chatGet).toHaveBeenCalledWith("c1");
+  expect(api.chatDelete).not.toHaveBeenCalled();
+});
+
 it("waits for the member to be known, and hands the text to the same person", async () => {
   setFoldScope({ user: "", tenant: "" });
   useTenantStore.setState({ resolved: false });

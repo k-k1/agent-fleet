@@ -24,6 +24,7 @@ const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
 const { allPanes, freshLayout } = await import("../../layout/ops.ts");
+const { cancelDirtyGuardRequest, clearDirtyRegistryForTests, currentDirtyGuardRequest, registerDirtyEditor } = await import("../editor/dirtyRegistry.ts");
 const { takeChatSeed } = await import("./chatSeed.ts");
 const { setLocale } = await import("../../lib/i18n/index.ts");
 
@@ -83,6 +84,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  clearDirtyRegistryForTests();
   takeChatSeed("c1");
   setTenant("");
   setUser("");
@@ -118,6 +120,23 @@ describe.each(Object.keys(openers))("%s", (name) => {
     // Not left behind for the first user either.
     await act(async () => setUser("first"));
     expect(takeChatSeed("c1")).toBeUndefined();
+  });
+
+  it("stays as it was when the member keeps the unsaved editor", async () => {
+    useLayoutStore.getState().openTarget({ content: { kind: "file", filePath: "a.txt" } } as never);
+    const paneId = allPanes(useLayoutStore.getState().layout).find((p) => p.content.kind === "file")!.id;
+    registerDirtyEditor({ paneId, label: "a.txt", isDirty: () => true, save: async () => true, discard: () => {} });
+    await openers[name]();
+    await act(async () => made({ id: "c1", seed: TEXT, updated_at: 1, messages: [] }));
+    await act(async () => cancelDirtyGuardRequest(currentDirtyGuardRequest()!.id));
+    await settle();
+    expect(chats()).toHaveLength(0);
+    expect(addedToSet).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("Failed");
+    if (name === "translate / summarize") return;
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.body.textContent + [...document.querySelectorAll("textarea")].map((t) => t.value).join()).toContain(TEXT);
+    expect((lastButton() as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("goes on for the same person whose name comes late", async () => {

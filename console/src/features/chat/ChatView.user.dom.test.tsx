@@ -149,6 +149,32 @@ it("leaves neither the conversation nor a pasted image on screen for the next us
   expect(box().disabled).toBe(true);
 });
 
+it("keeps what was typed when a pasted image turns a draft pane into its conversation", async () => {
+  useLayoutStore.setState({ layout: freshLayout() });
+  useLayoutStore.getState().openTarget({ content: { kind: "chat", conversationId: null, draftAssistantId: "a1" } });
+  const pane = () => {
+    const { id, content } = allPanes(useLayoutStore.getState().layout).find((p) => p.content.kind === "chat")!;
+    if (content.kind !== "chat") throw new Error("not a chat");
+    return { id, content };
+  };
+  const paneId = pane().id;
+  function Host() {
+    useLayoutStore((s) => s.layout);
+    const { conversationId, draftAssistantId } = pane().content;
+    return <ChatView conversationId={conversationId ?? null} draftAssistantId={draftAssistantId ?? null} paneId={paneId} active />;
+  }
+  api.chatCreate.mockResolvedValue(conv("c-new"));
+  api.chatPasteImage.mockImplementation(() => new Promise(() => {}));
+  await act(async () => root.render(<Host />));
+  await settle();
+  await type("Half a sentence");
+  await act(async () => void box().dispatchEvent(paste(1)));
+  await settle();
+  expect(pane().content.conversationId).toBe("c-new");
+  expect(box().value).toBe("Half a sentence");
+  expect(stored("Half a sentence")).toEqual(['af.chat-draft.["first","t","conv","c-new"]']);
+});
+
 it("uploads no further image once another user came", async () => {
   await show({ conversationId: "c1" });
   let up!: (r: unknown) => void;
@@ -203,6 +229,7 @@ it("keeps a seed over a draft of the old key, which does not come back later", a
   await show({ conversationId: "c1" });
   expect(box().value).toBe("Seeded");
   expect(stored("From before")).toEqual([]);
+  expect(stored("Seeded")).toEqual(['af.chat-draft.["first","t","conv","c1"]']);
 });
 
 it("takes over the old draft for an assistant of the member's own, and not for a built-in one", async () => {
