@@ -4,7 +4,7 @@ import {
   providerLabel,
   cloudRunParts,
   cloudRunSummary,
-  codexLaunchTimes,
+  codexLaunches,
   foldedRuns,
   hideUnlinkedCodexCommands,
   parseCloudRuns,
@@ -376,12 +376,23 @@ describe("placeRuns for a background command's run", () => {
     ];
     const run = at(15, { provider: "gcp" });
     const place = (all: Turn[]) =>
-      placeRuns(groupTurns(hideUnlinkedCodexCommands(all, [run])), [run], false, codexLaunchTimes(all));
+      placeRuns(groupTurns(hideUnlinkedCodexCommands(all, [run])), [run], false, codexLaunches(all));
     expect(place(turns).loose).toHaveLength(1);
     // The window can begin inside the cell, with the hidden row ahead of every visible one.
     expect(place([turns[2], turns[1], ...turns.slice(3)].map((t, i) => (i < 2 ? { ...t, ts: T(i + 1) } : t))).loose).toHaveLength(1);
     // Without the command, the same turns give the run to the earlier call.
     expect(place(turns.filter((t) => t.idx !== 2)).onTool.size).toBe(1);
+    // In the same millisecond as the prompt, the row order decides which side of it the row is on.
+    const around = (hidden: number, prompted: number): Turn[] => [
+      { role: "user", idx: prompted, ts: T(5), text: "go" },
+      { ...turns[2], idx: hidden, ts: T(5) },
+      { role: "assistant", idx: 3, ts: T(6), parts: [ls] },
+      ...turns.slice(3).map((t, i) => ({ ...t, idx: 4 + i, ts: T(10 + i) })),
+    ];
+    const [asked, hidden, ...rest] = around(2, 1);
+    expect(place([asked, hidden, ...rest]).loose).toHaveLength(1);
+    const [later, earlier, ...tail] = around(1, 2);
+    expect(place([earlier, later, ...tail]).onTool.size).toBe(1);
   });
   it("waits, mid-turn, until a row newer than the run shows its call is not still on the way", () => {
     const running = (g: Group[]) => placeRuns(g, [at(15)], true);

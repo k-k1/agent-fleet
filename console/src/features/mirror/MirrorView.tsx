@@ -54,7 +54,7 @@ import { DiscardNotice } from "./parts/DiscardNotice.tsx";
 import { PendingPeersNotice } from "./parts/PendingPeersNotice.tsx";
 import { BackgroundShellsPanel } from "./parts/BackgroundShellsPanel.tsx";
 import { WatchesPanel } from "./parts/WatchesPanel.tsx";
-import { CloudRunBadge, CloudRunGroup, cloudRunCards, codexLaunchTimes, foldedRuns, placeRuns, toolKey } from "../cloudruns/cloudRuns.tsx";
+import { CloudRunBadge, CloudRunGroup, cloudRunCards, codexLaunches, foldedRuns, placeRuns, toolKey } from "../cloudruns/cloudRuns.tsx";
 import { hideUnlinkedCodexCommands } from "../cloudruns/cloudRunsModel.ts";
 import { MirrorConfirmCards } from "../awsconfirm/AwsConfirmCard.tsx";
 import { useAwsConfirmStore } from "../awsconfirm/store.ts";
@@ -479,7 +479,7 @@ function MirrorViewBody({
   // Use the whole loaded window so a run whose tool call has not been paged in yet can
   // move into the work trace when that page arrives.
   const placedRuns = useMemo(
-    () => placeRuns(groups, cloudRuns, st.turnBusy, codexLaunchTimes(dedup.turns)),
+    () => placeRuns(groups, cloudRuns, st.turnBusy, codexLaunches(dedup.turns)),
     [groups, cloudRuns, st.turnBusy, dedup.turns],
   );
   const toolNote = useMemo(() => {

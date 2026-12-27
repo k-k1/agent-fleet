@@ -193,12 +193,19 @@ export function hideUnlinkedCodexCommands(turns: Turn[], runs: CloudRun[]): Turn
   });
 }
 
-/** When each Codex runtime command row arrived. Read before hideUnlinkedCodexCommands: a row it
- *  hides still says that a nested command ran, which stops takeEarlier. */
-export function codexLaunchTimes(turns: Turn[]): number[] {
+/** A Codex runtime command row: when it arrived, and where it is in the transcript. */
+export interface CodexLaunch {
+  ms: number;
+  row: number;
+}
+
+/** Read before hideUnlinkedCodexCommands: a row it hides still says that a nested command ran,
+ *  which stops takeEarlier. */
+export function codexLaunches(turns: Turn[]): CodexLaunch[] {
   return turns.flatMap((turn) => {
     const ms = turn.parts?.[0]?.codexExecId && turn.ts ? Date.parse(turn.ts) : NaN;
-    return Number.isFinite(ms) ? [ms] : [];
+    // A row without a number counts as the newest one: guessing less is the safe side.
+    return Number.isFinite(ms) ? [{ ms, row: turn.idx ?? Infinity }] : [];
   });
 }
 
@@ -274,18 +281,18 @@ function mayHaveLaunched(g: Group, at: number): boolean {
  *  (a subagent, a Codex cell or command, the member's own `!` command): that turn's calls, and
  *  older ones, are then a worse guess than no call. No command text overrides this, because a
  *  label that mentions the wrapper is not proof that the call ran it. `launches` are the
- *  codexLaunchTimes; one after the block before the taking one stops it too. */
-function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number, r: CloudRun, at: number, launches: number[]): boolean {
+ *  codexLaunches; one after the block before the taking one stops it too. */
+function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number, r: CloudRun, at: number, launches: CodexLaunch[]): boolean {
   for (let i = b; i >= 0; i--) {
     const g = blocks[i].g;
     // The member's own `!` command: from here on the run may well be its.
     if (g.bash) return false;
     if (g.role !== "assistant") continue;
     if (mayHaveLaunched(g, at)) return false;
-    // A hidden row is in no block, so it counts from the end of the block before this one.
-    const prev = blocks[i - 1]?.g;
-    const since = Date.parse(prev?.partTs?.at(-1) ?? prev?.ts ?? "") || -Infinity;
-    if (launches.some((ms) => ms > since && ms <= at)) return false;
+    // A hidden row is in no block, so it counts from the block before this one. Row numbers say
+    // which side of that block it is: its time can equal the prompt's to the millisecond.
+    const after = blocks[i - 1]?.g.lastRow ?? -1;
+    if (launches.some((l) => l.row > after && l.ms <= at)) return false;
     if (i < b && typeof g.idx === "number" && g.partTs && takeRun(placement, g, r, at, true)) return true;
   }
   return false;
@@ -308,7 +315,7 @@ function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number,
  * in that case, since timing alone cannot establish which call ran the wrapper.
  * That opaque-cell rule is AWS only, to preserve the existing Google Cloud placement.
  */
-export function placeRuns(groups: Group[], runs: CloudRun[], turnRunning = false, launches: number[] = []): RunPlacement {
+export function placeRuns(groups: Group[], runs: CloudRun[], turnRunning = false, launches: CodexLaunch[] = []): RunPlacement {
   const placement: RunPlacement = { onTool: new Map(), inWork: new Map(), loose: [] };
   const { onTool, inWork, loose } = placement;
   if (!runs.length) return placement;

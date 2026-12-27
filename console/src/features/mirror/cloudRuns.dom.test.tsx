@@ -303,4 +303,21 @@ describe("af-aws-exec runs in the mirror", () => {
     await settle();
     expect(!!document.querySelector(".mt-tool-noted .cloud-run")).toBe(onCall);
   });
+
+  // The row is hidden from the transcript, so only the view's wiring can tell the placement of it.
+  it("moves no background run past a Codex command it does not show", async () => {
+    const ls = { kind: "tool", tool: "exec_command", info: "ls" };
+    turns = [
+      TURNS[0],
+      { role: "assistant", idx: 1, ts: "2026-10-30T12:01:00Z", parts: [ls] },
+      { role: "assistant", idx: 2, ts: "2026-10-30T12:02:00Z", parts: [{ ...ls, info: "./start.sh", codexExecId: "nested" }] },
+      { role: "user", idx: 3, ts: "2026-10-30T12:04:00Z", text: "thanks" },
+      { role: "assistant", idx: 4, ts: "2026-10-30T12:04:30Z", parts: [{ kind: "text", text: "You are welcome." }] },
+    ];
+    await mount("codex");
+    await until(() => !!document.querySelector(".cloud-run"), "the run row");
+    await settle();
+    expect(document.querySelector(".mt-tool-noted .cloud-run")).toBeNull();
+    expect(document.body.textContent).not.toContain("./start.sh");
+  });
 });
