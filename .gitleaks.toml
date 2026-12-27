@@ -85,9 +85,13 @@ regexes = ['''AF_KEY_CUSTODIAN=kms''']
 [[allowlists]]
 description = """The GCS precondition name `ifGenerationMatch=0` in a comment of the GCS sink test. \
 generic-api-key reads `Match=0` after the `Key` in the preceding word as a key assignment; \
-it is a query parameter of the Storage API, not a credential."""
+it is a query parameter of the Storage API, not a credential. The first path is where the \
+file is, the second where the history has it."""
 condition = "AND"
-paths = ['''control-plane/egress_archive_gcs_test\.go''']
+paths = [
+  '''control-plane/internal/egresssrv/archive_gcs_test\.go''',
+  '''control-plane/egress_archive_gcs_test\.go''',
+]
 regexes = ['''ifGenerationMatch=0''']
 
 [[allowlists]]

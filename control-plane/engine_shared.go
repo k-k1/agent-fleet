@@ -1,10 +1,8 @@
 package main
 
 // engine_shared.go — small helpers the engine files share with the rest of the package
-// (hour bucket layout, idle-window bounds, environment lookup), kept here so no engine file
-// has to reach into the TTS or usage files for them.
-
-import ()
+// (hour bucket layout, idle-window bounds), kept here so no engine file has to reach into the
+// TTS or usage files for them.
 
 // usageHourFmt is the hourly bucket key (docs/log/83). UTC, like the day bucket —
 // the client shifts it to local time for display, because a 24-row heatmap drawn in
