@@ -98,12 +98,14 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
 
 import { ChatView } from "./ChatView.tsx";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { setSetting } from "../../lib/settings.ts";
 
 describe("ChatView DOM", () => {
   it("renders one conversation to a DOM matching the golden", async () => {
     useWorkspaceStore.setState({ state: "running" });
+    useTenantStore.setState({ resolved: true });
     setSetting("locale", "ja"); // do not depend on the default locale
     setSetting("quickRepliesEnabled", true);
     // The chat's own ✨ (docs/log/103 §103.3-3) — a separate key from the mirror's

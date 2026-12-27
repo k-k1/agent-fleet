@@ -248,7 +248,24 @@ export const useTenantStore = create<TenantStore>((set) => ({
  *  cannot learn: something that must stay tied to one workspace waits for this first. With
  *  `withinMs` the wait is given up after that long and answers false, leaving nothing subscribed. */
 export function tenantNamed(withinMs?: number): Promise<boolean> {
-  const named = (s: TenantStore) => !!s.tenant || s.resolved;
+  return storeHas((s) => !!s.tenant || s.resolved, withinMs);
+}
+
+/** Resolves once init() has answered who is signed in and under which tenant. What belongs to one
+ *  person waits for this: the answer changes the scope, and by the scope alone the same person would
+ *  look like another. `withinMs` as in tenantNamed. */
+export function memberKnown(withinMs?: number): Promise<boolean> {
+  return storeHas((s) => s.resolved, withinMs);
+}
+
+/** The member's name for what is kept under it, "" while nobody is named. Without a login (the dev
+ *  auth mode) the Control Plane names a fixed user. */
+export function memberName(): string {
+  const who = useTenantStore.getState().whoami;
+  return getUser() || (who?.auth_mode === "dev" && typeof who.resolved_user === "string" ? who.resolved_user : "");
+}
+
+function storeHas(named: (s: TenantStore) => boolean, withinMs?: number): Promise<boolean> {
   if (named(useTenantStore.getState())) return Promise.resolve(true);
   return new Promise((done) => {
     let timer: ReturnType<typeof setTimeout> | undefined;

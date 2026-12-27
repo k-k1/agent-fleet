@@ -93,10 +93,12 @@ vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise
 const { ChatAttachStrip } = await import("./parts/ChatAttachStrip.tsx");
 const { ChatView } = await import("./ChatView.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 describe("already-sent pasted image lightbox", () => {
   it("clicking the thumbnail mounts ImageLightbox on a blob URL, closing unmounts it", async () => {
     useWorkspaceStore.setState({ state: "running" });
+    useTenantStore.setState({ resolved: true });
 
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -126,6 +128,7 @@ describe("already-sent pasted image lightbox", () => {
 
   it("an image link in an assistant reply opens the lightbox on its download URL", async () => {
     useWorkspaceStore.setState({ state: "running" });
+    useTenantStore.setState({ resolved: true });
     current = { ...CONV, messages: [{ role: "assistant", content: "ほら [pic](gen/a.png)", ts: 1_700_000_002_000 }] };
 
     const host = document.createElement("div");

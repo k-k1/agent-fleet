@@ -46,6 +46,7 @@ const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { setLocale } = await import("../../lib/i18n/index.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { allViews, freshLayout } = await import("../../layout/ops.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { clearGalleryCache } = await import("./galleryCache.ts");
@@ -182,6 +183,7 @@ describe("send", () => {
   });
 
   it("to an assistant: a chat is created with the picture attached and opened", async () => {
+    useTenantStore.setState({ resolved: true });
     await render("gen");
     await openMenu(0);
     await click(itemFor("Send to a session"));
