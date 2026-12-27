@@ -43,7 +43,8 @@ const scrollTo = async (top: number) => {
 const reads = () => calls.filter((c) => c.url.includes("assistant/read")).map((c) => (c.body as { id: string }).id);
 
 const openChat = vi.fn();
-vi.mock("../chat/open.ts", () => ({ openChat: (...a: unknown[]) => openChat(...a) }));
+vi.mock("../chat/open.ts", () => ({ openChatAsked: async (...a: unknown[]) => (openChat(...a), opening()) }));
+let opening: () => boolean;
 const openSessionByName = vi.fn();
 vi.mock("../sessions/open.ts", () => ({ openSessionByName: (n: string) => openSessionByName(n) }));
 
@@ -94,6 +95,7 @@ beforeEach(() => {
   screen = 100;
   readAnswer = () => new Response(null, { status: 204 });
   create = () => json({ id: "c1" });
+  opening = () => true;
   useReposStore.setState({ repos: [] });
   useWorkspaceStore.setState({ state: "running" });
   host = document.body.appendChild(document.createElement("div"));
@@ -433,6 +435,30 @@ describe("the main conversation", () => {
     await settle();
     expect(openChat).toHaveBeenCalledTimes(1);
     expect(host.querySelector("textarea")!.value).toBe("");
+  });
+
+  it("gives the draft up to a chat that takes the place of the view", async () => {
+    await mount(view());
+    await type("Handed over");
+    opening = () => (root.render(null), true);
+    await press("Ask");
+    await settle();
+    expect(openChat).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("textarea")).toBeNull();
+    await act(async () => root.render(<ToastProvider><AssistantMain /></ToastProvider>));
+    await settle();
+    expect(host.querySelector("textarea")!.value).toBe("");
+  });
+
+  it("keeps the draft when the chat did not open", async () => {
+    await mount(view());
+    await type("Not yet");
+    opening = () => false;
+    await press("Ask");
+    await settle();
+    expect(host.querySelector("textarea")!.value).toBe("Not yet");
+    expect(button("Ask").disabled).toBe(false);
+    await type("");
   });
 
   it("opens nothing for a pane that was closed meanwhile", async () => {

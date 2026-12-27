@@ -2,7 +2,8 @@
 // identified by id, a not-yet-created draft by its assistant — sameTarget dedups
 // so a split-open focuses an existing pane instead of duplicating (docs/log/19).
 import { useLayoutStore } from "../../layout/store.ts";
-import { setChatSeed } from "./chatSeed.ts";
+import { openActive } from "../../layout/ops.ts";
+import { setChatSeed, takeChatSeed } from "./chatSeed.ts";
 import type { OpenTarget } from "../../layout/types.ts";
 
 export const convTarget = (id: string): OpenTarget => ({
@@ -17,6 +18,16 @@ export const draftTarget = (assistantId: string): OpenTarget => ({
 export function openChat(conversationId: string, seed?: string): void {
   if (seed) setChatSeed(conversationId, seed);
   useLayoutStore.getState().openTarget(convTarget(conversationId));
+}
+
+// openChatAsked is openChat for a caller that has something to give up once the chat is open: false
+// when it did not open, because the member kept an unsaved editor that it would have replaced.
+export async function openChatAsked(conversationId: string, seed: string): Promise<boolean> {
+  setChatSeed(conversationId, seed);
+  const { layout, commitAction } = useLayoutStore.getState();
+  const opened = await commitAction(openActive(layout, convTarget(conversationId)));
+  if (!opened) takeChatSeed(conversationId);
+  return opened;
 }
 
 // openChatSplit opens the conversation in a NEW pane (split), leaving the current

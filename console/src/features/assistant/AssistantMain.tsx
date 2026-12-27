@@ -13,7 +13,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { tCount, useT } from "../../lib/i18n/index.ts";
 import { fmtDateTime, relTime } from "../../lib/intl.ts";
 import { useSettings } from "../../lib/settings.ts";
-import { useDraft } from "../../lib/draft.ts";
+import { clearDraft, readDraft, useDraft } from "../../lib/draft.ts";
 import { getTenant, getUser } from "../../core/api/client.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
@@ -22,7 +22,7 @@ import { useReposStore } from "../repos/store.ts";
 import { useSchedulesOffered } from "../schedules/offered.ts";
 import { ViewNav } from "../settings/parts/viewNav.tsx";
 import { chatCreate } from "../chat/api.ts";
-import { openChat } from "../chat/open.ts";
+import { openChatAsked } from "../chat/open.ts";
 import { assistantMain, assistantRead } from "./api.ts";
 import type { Fact, MainView, Message, Source } from "./api.ts";
 import { factActions } from "./actions.ts";
@@ -383,7 +383,8 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
   const toast = useToast();
   const modSend = useSettings().mirrorSend !== "enter";
   // One draft for each user and tenant: what was written for one is not for another.
-  const [text, setText] = useDraft("af.assistant-main-draft." + JSON.stringify([getUser(), getTenant()]));
+  const [draft] = useState(() => "af.assistant-main-draft." + JSON.stringify([getUser(), getTenant()]));
+  const [text, setText] = useDraft(draft);
   const [busy, setBusy] = useState(false);
   const here = useRef(false);
   useEffect(() => {
@@ -400,13 +401,18 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
     const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
     // The conversation and the draft stay with whom they are of, and a closed pane opens nothing.
     if (getFoldScopeRev() !== rev || !here.current) return;
-    setBusy(false);
     if (!c?.id) {
+      setBusy(false);
       toast(tr("asst.main.ask_failed"));
       return;
     }
-    setText((now) => (now === text ? "" : now)); // what was typed meanwhile stays
-    openChat(c.id, text);
+    const opened = await openChatAsked(c.id, text);
+    setBusy(false);
+    if (!opened) return;
+    // What was typed meanwhile stays. The chat can have taken this view's place, and a view that is
+    // gone no longer writes its draft.
+    if (readDraft(draft) === text) clearDraft(draft);
+    setText((now) => (now === text ? "" : now));
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
