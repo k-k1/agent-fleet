@@ -61,8 +61,7 @@ func readLockLedger() (lockLedger, error) {
 	var l lockLedger
 	b, err := os.ReadFile(lockLedgerPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		// A link whose target is away (an unmounted disk) reads the same as no file.
-		if _, lerr := os.Lstat(lockLedgerPath()); errors.Is(lerr, fs.ErrNotExist) {
+		if !behindBrokenLink(lockLedgerPath()) {
 			return lockLedger{Worktrees: map[string]bool{}}, nil
 		}
 	}
@@ -84,6 +83,25 @@ func readLockLedger() (lockLedger, error) {
 		}
 	}
 	return l, nil
+}
+
+// behindBrokenLink reports whether the missing file p, or the nearest directory above it that has
+// a name on disk, is a link whose target is away. ~/.config can be a link to shared storage, and
+// while that is gone the ledger in it reads as "no such file".
+func behindBrokenLink(p string) bool {
+	for {
+		if _, err := os.Lstat(p); err == nil {
+			_, err = os.Stat(p)
+			return err != nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		up := filepath.Dir(p)
+		if up == p {
+			return false
+		}
+		p = up
+	}
 }
 
 func writeLockLedger(l lockLedger) error {

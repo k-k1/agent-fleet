@@ -65,3 +65,22 @@ func TestConcurrentMarksAreAllKept(t *testing.T) {
 		t.Errorf("%d marks kept of %d (err %v)", len(list), n, err)
 	}
 }
+
+func TestConcurrentHandoffProposalsAreAllKept(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const n = 5
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := AddHandoffProposal("sabc", "p", "t"); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if list, err := ReadHandoffProposals("sabc"); err != nil || len(list) != n {
+		t.Errorf("%d proposals kept of %d (err %v)", len(list), n, err)
+	}
+}

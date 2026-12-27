@@ -192,8 +192,22 @@ func handleAssistantCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 // assistantStoreMu keeps an update and a delete apart: a save that is still staging would rename a
-// deleted assistant back.
+// deleted assistant back. No response is written under it: a client that stops reading would hold it.
 var assistantStoreMu sync.Mutex
+
+// updateAssistant loads, changes and saves one assistant under the lock.
+func updateAssistant(id string, in assistantInput) (a *assistants.Assistant, bad *inputError, loadErr, saveErr error) {
+	assistantStoreMu.Lock()
+	defer assistantStoreMu.Unlock()
+	if a, loadErr = assistants.LoadUser(id); loadErr != nil {
+		return nil, nil, loadErr, nil
+	}
+	if bad = applyInput(a, in); bad != nil {
+		return nil, bad, nil, nil
+	}
+	a.UpdatedAt = chatx.NowMs()
+	return a, nil, nil, assistants.SaveUser(a)
+}
 
 func handleAssistantUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -201,8 +215,7 @@ func handleAssistantUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusForbidden, errCodeAssistantBuiltinEdit, "builtin assistants cannot be edited")
 		return
 	}
-	a, err := assistants.LoadUser(id)
-	if err != nil {
+	if _, err := assistants.LoadUser(id); err != nil {
 		httpx.WriteErr(w, http.StatusNotFound, errCodeAssistantNotFound, "assistant not found")
 		return
 	}
@@ -210,22 +223,17 @@ func handleAssistantUpdate(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
-	assistantStoreMu.Lock()
-	defer assistantStoreMu.Unlock()
-	if a, err = assistants.LoadUser(id); err != nil { // deleted while the body was read
+	a, ierr, lerr, serr := updateAssistant(id, in)
+	switch {
+	case lerr != nil: // deleted while the body was read
 		httpx.WriteErr(w, http.StatusNotFound, errCodeAssistantNotFound, "assistant not found")
-		return
-	}
-	if ierr := applyInput(a, in); ierr != nil {
+	case ierr != nil:
 		ierr.write(w)
-		return
+	case serr != nil:
+		httpx.WriteErr(w, http.StatusInternalServerError, "save", serr.Error())
+	default:
+		httpx.WriteJSON(w, http.StatusOK, a)
 	}
-	a.UpdatedAt = chatx.NowMs()
-	if err := assistants.SaveUser(a); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "save", err.Error())
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, a)
 }
 
 func handleAssistantDelete(w http.ResponseWriter, r *http.Request) {
@@ -239,8 +247,9 @@ func handleAssistantDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assistantStoreMu.Lock()
-	defer assistantStoreMu.Unlock()
-	if err := os.Remove(assistants.PathFor(id)); err != nil && !os.IsNotExist(err) {
+	err := os.Remove(assistants.PathFor(id))
+	assistantStoreMu.Unlock()
+	if err != nil && !os.IsNotExist(err) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "delete", err.Error())
 		return
 	}
