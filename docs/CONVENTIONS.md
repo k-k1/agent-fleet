@@ -322,6 +322,23 @@ hardware that has not happened, and a residual that a review left.
   run on a deployment, and on an issue only in the case kept open below. The issue forms under `.github/ISSUE_TEMPLATE/` set the
   type for issues filed on github.com; `gh issue create` does not use them, and neither
   sets a priority.
+- **`needs-live-run` is off by default.** Add it only when something left unverified depends
+  on what the tests can only fake:
+  - a real agent CLI's screens, events or files;
+  - an external service (GitHub, GitLab, Teams, an identity provider);
+  - deployment, upgrade, the installer or other infrastructure;
+  - or a failure that would lose data, leak information or lock someone out, however rare.
+
+  Otherwise do not add it: a display-only change is checked in headless Chromium before the
+  PR; our own logic, database or API is covered by tests; so are timing and other edge
+  cases; a trivial change needs neither. A check nobody can arrange (a real usage limit,
+  several quiet days) gets no label either. Code that drives an external command such as
+  `git` is tested against the real command, not left to a live run.
+  - `## Live check` opens with one line saying why the tests cannot settle it, and lists
+    only the steps they do not cover. No such line, no label.
+  - **The label expires.** Remove it once the change has been in a release for four weeks
+    with no failure reported. A check guarding against data loss, a leak or a lock-out does
+    not expire, and neither does one whose run failed.
 - **Two labels say why an issue is not ready to build.** Each is removed the moment its
   condition ends, so the label always matches the state.
   - `needs-decision`: it cannot be built until the owner decides or an ADR is written.
@@ -341,9 +358,9 @@ hardware that has not happened, and a residual that a review left.
     the same check is a second copy nobody clears (measured: the 2026-11-28 inventory found
     38 such issues, and the verify-in-a-Workspace class had not moved in two days). A failed
     check reopens the issue, or files a `bug` that links the PR.
-  - The exception: a check that needs something the release's sandbox pass does not have
-    — real hardware, an outside account or organisation, a real usage limit, a specific
-    host. That one stays as an open issue labelled `needs-live-run`, names what it needs,
+  - The exception: a check that meets the `needs-live-run` rule above but needs something
+    the release's sandbox pass does not have — real hardware, an outside account or
+    organisation, a specific host. That one stays as an open issue labelled `needs-live-run`, names what it needs,
     and closes only by the run itself, never on tests plus "not seen live".
   - *Not planned* (`gh issue close N --reason "not planned"`): the premise is gone
     (feature retired, superseded by #N, the CLI or version moved on, measured as no
