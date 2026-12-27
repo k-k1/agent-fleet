@@ -1,0 +1,505 @@
+// The Assistant's main conversation (ADR 0159 decision 2): what it said, and "To do" with everything
+// that waits. The Agent keeps the messages as facts; the wording is made here (facts.ts).
+//
+// Opening the view collects the facts again. It never starts the workspace: while that is stopped,
+// only what the Control Plane holds is shown, and the view says so.
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from "react";
+import { ViewHead } from "../../ui/ViewHead.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { Button, IconButton } from "../../ui/Button.tsx";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
+import { useToast } from "../../ui/ToastProvider.tsx";
+import { tCount, useT } from "../../lib/i18n/index.ts";
+import { fmtDateTime, relTime } from "../../lib/intl.ts";
+import { useSettings } from "../../lib/settings.ts";
+import { clearDraft, readDraft, saveDraft } from "../../lib/draft.ts";
+import { getTenant, getUser } from "../../core/api/client.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
+import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
+import { usePopoutMode } from "../../lib/popoutMode.ts";
+import { useReposStore } from "../repos/store.ts";
+import { useSessionsStore } from "../sessions/store.ts";
+import { sessionOpenable } from "../sessions/sessionOpenable.ts";
+import { useSchedulesOffered } from "../schedules/offered.ts";
+import { ViewNav } from "../settings/parts/viewNav.tsx";
+import { chatCreate, chatDelete, chatGet } from "../chat/api.ts";
+import { openChatAsked } from "../chat/open.ts";
+import { assistantMain, assistantRead } from "./api.ts";
+import type { Fact, MainView, Message, Source } from "./api.ts";
+import { factActions } from "./actions.ts";
+import { factState, factTitle, factWhy, gapSources, gapWhy, groupFacts, KIND_ICONS, kindName, sourceName } from "./facts.ts";
+import "./assistant.css";
+
+// The guide assistant (workspace/agent/assistants.go: afAssistantID). Until the Assistant answers
+// here itself (ADR 0159 step 3), what the member writes goes to a conversation with it.
+const AF_ASSISTANT_ID = "af";
+
+/** Each stay under one user and tenant is a view of its own. Comparing names is not enough: after a
+ *  switch away and back, or a sign-in as somebody else in the same tenant, a late answer is still
+ *  the earlier stay's. */
+export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) {
+  const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
+  return <MainOf key={rev} rev={rev} headerActions={headerActions} />;
+}
+
+function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode }) {
+  const tr = useT();
+  const wsState = useWorkspaceStore((s) => s.state);
+  const [view, setView] = useState<MainView | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [tab, setTab] = useState<"talk" | "todo">("talk");
+  // Where "new" began when this view opened. It stays put while the member reads.
+  const [newFrom, setNewFrom] = useState<string | null>(null);
+  const seq = useRef(0);
+  const newest = useRef("");
+  // The message the Agent was last told of. It is ahead of the view's readTo until the next load.
+  const told = useRef("");
+  // The messages whose end has been on screen.
+  const ends = useRef(new Set<string>());
+  // Where the member was in the conversation. "To do" and a stopped workspace take it off the screen.
+  const place = useRef<Place | null>(null);
+  const prefix = useId();
+  const panel = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async () => {
+    const mine = ++seq.current;
+    setLoading(true);
+    const r = await assistantMain().catch(() => null);
+    if (mine !== seq.current || rev !== getFoldScopeRev()) return;
+    setLoading(false);
+    if (!r || "error" in r || !Array.isArray(r.facts)) {
+      setFailed(true); // what is on screen stays, with its time
+      return;
+    }
+    setFailed(false);
+    setView(r);
+    const last = r.messages?.at(-1)?.id;
+    if (r.messages && last && last !== newest.current) {
+      newest.current = last;
+      setNewFrom(r.messages[readUpTo(r.messages, r.readTo, told.current) + 1]?.id ?? null);
+    }
+  }, [rev]);
+
+  useEffect(() => {
+    void load();
+    const seen = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      seq.current++;
+      document.removeEventListener("visibilitychange", seen);
+    };
+  }, [load, wsState]);
+
+  // The ends of these messages are on screen. The record keeps one place, so it moves only over
+  // messages that were all seen: one the member jumped over stays unread, and so do those after it.
+  const seen = useCallback(
+    (ids: string[]) => {
+      if (rev !== getFoldScopeRev()) return;
+      for (const id of ids) ends.current.add(id);
+      const messages = view?.messages ?? [];
+      const from = readUpTo(messages, view?.readTo, told.current);
+      let to = from;
+      while (to + 1 < messages.length && ends.current.has(messages[to + 1].id)) to++;
+      if (to === from) return;
+      const id = messages[to].id;
+      told.current = id;
+      const failed = () => {
+        if (told.current === id) told.current = ""; // told again at the next look
+      };
+      assistantRead(id).then((r) => r && typeof r === "object" && "error" in r && failed(), failed);
+    },
+    [view, rev],
+  );
+
+  const toTodo = () => {
+    setTab("todo");
+    panel.current?.focus(); // the button that was pressed goes away with its panel
+  };
+
+  const count = view?.facts.length ?? 0;
+  return (
+    <div className="asstmain">
+      <ViewHead
+        actions={
+          <>
+            <IconButton icon="refresh" label={tr("asst.main.reload")} spin={loading} disabled={loading} onClick={() => void load()} />
+            {headerActions}
+          </>
+        }
+      >
+        <span className="view-title">
+          <Icon name="sparkle" /> {tr("pane.kind.assistant")}
+        </span>
+        <div className="asstmain-tabs">
+          <ViewNav
+            label={tr("pane.kind.assistant")}
+            views={[
+              { key: "talk", label: tr("asst.main.tab_talk") },
+              { key: "todo", label: tr("asst.main.tab_todo"), count, ariaLabel: `${tr("asst.main.tab_todo")} ${count}` },
+            ]}
+            value={tab}
+            onChange={(v) => setTab(v as "talk" | "todo")}
+            prefix={prefix}
+          />
+        </div>
+      </ViewHead>
+      {failed && (
+        <p className="asstmain-note asstmain-note--warn" role="alert">
+          {view ? tr("asst.main.reload_failed", { time: fmtDateTime(view.collectedAt) }) : tr("asst.main.load_failed")}
+        </p>
+      )}
+      {view && view.workspace !== "read" && (
+        <p className="asstmain-note" role="status">
+          {tr(view.workspace === "stopped" ? "asst.main.stopped" : "asst.main.agent_failed")}
+        </p>
+      )}
+      {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
+      <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
+        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} />}
+        {view && tab === "todo" && <Todo view={view} />}
+        {/* Mounted under both tabs: a press goes on while the member looks at the other one. */}
+        <Ask hidden={tab !== "talk"} rev={rev} running={wsState === "running"} />
+      </div>
+    </div>
+  );
+}
+
+/** The index of the newest message known to be read, -1 for none. A readTo that has left the record
+ *  leaves every message that is still there unread. */
+const readUpTo = (messages: Message[], ...ids: (string | undefined)[]): number =>
+  Math.max(...ids.map((id) => messages.findIndex((m) => m.id === id)));
+
+interface Place {
+  top: number;
+  /** The newFrom it was under: another one means there are new messages to go to. */
+  newFrom: string | null;
+}
+
+function Talk({ view, newFrom, place, onTodo, onSeen }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void }) {
+  const tr = useT();
+  const messages = view.messages ?? [];
+  const body = useRef<HTMLDivElement>(null);
+  const has = messages.length > 0;
+  const atEnd = useRef(true);
+  // At the first unread message, or at the end when there is none. A message that arrives later moves
+  // only a reader who was at the end.
+  useEffect(() => {
+    const el = body.current;
+    if (!el || !has) return;
+    if (place.current && place.current.newFrom === newFrom) {
+      el.scrollTop = place.current.top;
+      return;
+    }
+    if (!atEnd.current) return;
+    const mark = el.querySelector("[data-new]");
+    if (mark) mark.scrollIntoView({ block: "start" });
+    else el.scrollTop = el.scrollHeight;
+  }, [has, newFrom, place]);
+  // A message is read once its end has been on screen: opening shows only the first unread ones. A
+  // hidden tab or a pane behind another shows nothing (the latter has no height), and neither does
+  // what the phone's drawer or a dialog covers. Nothing tells when a cover goes, so it is looked at
+  // again while there is one.
+  useEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    let again: ReturnType<typeof setTimeout> | undefined;
+    const look = () => {
+      clearTimeout(again);
+      if (document.hidden || el.clientHeight === 0) return;
+      if (has) place.current = { top: el.scrollTop, newFrom };
+      atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+      const { top, bottom, left } = el.getBoundingClientRect();
+      const covered = (y: number) =>
+        typeof document.elementFromPoint === "function" && !el.contains(document.elementFromPoint(left + el.clientWidth / 2, y));
+      let hidden = false;
+      const shown = [...el.querySelectorAll<HTMLElement>("[data-msg]")].filter((m) => {
+        const end = m.getBoundingClientRect().bottom;
+        if (end <= top || end > bottom + 1) return false;
+        if (!covered(Math.min(end, bottom) - 1)) return true;
+        hidden = true;
+        return false;
+      });
+      if (hidden) again = setTimeout(look, 500); // one, however many messages are covered
+      onSeen(shown.map((m) => m.dataset.msg!));
+    };
+    look();
+    el.addEventListener("scroll", look, { passive: true });
+    document.addEventListener("visibilitychange", look);
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(look);
+    ro?.observe(el);
+    return () => {
+      clearTimeout(again);
+      el.removeEventListener("scroll", look);
+      document.removeEventListener("visibilitychange", look);
+      ro?.disconnect();
+    };
+  }, [onSeen, newFrom, has, place]);
+  return (
+    <div className="asstmain-body" ref={body}>
+      {!has && (
+        <div className="asstmain-msg">
+          <p>{tr(view.facts.length ? "asst.main.no_talk_some" : "asst.main.no_talk")}</p>
+          {view.facts.length > 0 && <Button onClick={onTodo}>{tr("asst.main.to_todo")}</Button>}
+        </div>
+      )}
+      {messages.map((m, i) => (
+        <div key={m.id} data-msg={m.id} data-new={m.id === newFrom ? "" : undefined}>
+          {m.id === newFrom && i > 0 && <div className="asstmain-new">{tr("asst.main.new")}</div>}
+          <Summary m={m} view={view} onTodo={onTodo} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Summary({ m, view, onTodo }: { m: Message; view: MainView; onTodo(): void }) {
+  const tr = useT();
+  const facts = m.facts ?? [];
+  const more = m.more ?? 0;
+  const unsure = m.unsure ?? [];
+  return (
+    <article className="asstmain-msg">
+      <time className="asstmain-time" dateTime={m.at}>
+        {fmtDateTime(m.at)}
+      </time>
+      <p>
+        {facts.length
+          ? tCount("asst.main.opening", facts.length + more)
+          : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none")}
+      </p>
+      {facts.map((f) => (
+        <Proposal key={f.key} f={f} view={view} />
+      ))}
+      {unsure.length > 0 && (
+        <p className="asstmain-faint">
+          {tr("asst.main.gaps", {
+            names: unsure.map((u) => tr("asst.main.gap_item", { name: sourceName(u.source), why: gapWhy(u.reasons) })).join(tr("asst.main.join")),
+          })}
+        </p>
+      )}
+      {more > 0 && (
+        <button type="button" className="linklike" onClick={onTodo}>
+          {tCount("asst.main.more", more)}
+        </button>
+      )}
+    </article>
+  );
+}
+
+/** A fact of a message as it was then, with what became of it. The actions follow the present state. */
+function Proposal({ f, view }: { f: Fact; view: MainView }) {
+  const tr = useT();
+  const state = factState(f, view);
+  return (
+    <div className={"asstmain-card" + (state.is === "gone" ? " asstmain-gone" : "")}>
+      <FactText f={f} />
+      {state.is === "changed" && (
+        <p className="asstmain-faint">{tr(!state.now ? "asst.main.changed_last" : state.gaps.length ? "asst.main.changed_partly" : "asst.main.changed", { why: factWhy(state.fact) })}</p>
+      )}
+      {"fact" in state && (!state.now || state.gaps.length > 0) && <p className="asstmain-faint">{tr("asst.main.last_seen", { time: relTime(state.fact.observedAt) })}</p>}
+      {"fact" in state && state.gaps.length > 0 && (
+        <p className="asstmain-faint">{tr("asst.main.partly", { why: gapWhy(state.gaps.map((g) => g.reason)) })}</p>
+      )}
+      {state.is === "gone" && <p className="asstmain-faint">{tr("asst.main.gone")}</p>}
+      {state.is === "unknown" && <p className="asstmain-faint">{tr("asst.main.unknown")}</p>}
+      {"fact" in state && <Actions f={state.fact} main />}
+    </div>
+  );
+}
+
+function FactText({ f }: { f: Fact }) {
+  return (
+    <div className="asstmain-fact">
+      <Icon name={KIND_ICONS[f.kind] ?? "circle-outline"} title={kindName(f.kind)} />
+      <div>
+        <div className="asstmain-title">{factTitle(f)}</div>
+        <div className="asstmain-why">{factWhy(f)}</div>
+      </div>
+    </div>
+  );
+}
+
+function Actions({ f, main }: { f: Fact; main?: boolean }) {
+  const tr = useT();
+  const repos = useReposStore((s) => s.repos);
+  // A popped-out tab has no left pane and no sign-in dialogs.
+  const alone = usePopoutMode() === "popout";
+  const schedules = useSchedulesOffered();
+  const title = factTitle(f);
+  const sessions = useSessionsStore((s) => s.sessions);
+  const loaded = useSessionsStore((s) => s.loaded);
+  const running = useWorkspaceStore((s) => s.state === "running");
+  // A session can be deleted, or no longer be one that opens, after the facts were collected.
+  const opens = (name: string) => !loaded || sessions.some((s) => s.name === name && sessionOpenable(s, running));
+  return (
+    <div className="asstmain-actions">
+      {factActions(f, repos, opens).map((a, i) =>
+        a.needs && (alone || (a.needs === "schedules" && !schedules)) ? (
+          <span key={a.label} className="asstmain-faint">
+            {tr(alone ? "asst.main.needs_full" : "asst.main.schedules_off")}
+          </span>
+        ) : (
+          <Button
+            key={a.label}
+            small
+            icon={a.icon}
+            variant={main && i === 0 ? "primary" : "default"}
+            aria-label={`${tr(a.label)}: ${title}`}
+            onClick={a.run}
+          >
+            {tr(a.label)}
+          </Button>
+        ),
+      )}
+    </div>
+  );
+}
+
+function Todo({ view }: { view: MainView }) {
+  const tr = useT();
+  const gaps = gapSources(view.sources);
+  const whole = view.workspace === "read" && gaps.length === 0;
+  return (
+    <div className="asstmain-body">
+      <p className="asstmain-faint">{tr("asst.main.as_of", { time: fmtDateTime(view.collectedAt) })}</p>
+      {view.facts.length === 0 && <p>{tr(whole ? "asst.main.todo_none" : "asst.main.todo_unsure")}</p>}
+      {groupFacts(view.facts).map((g) => (
+        <section key={g.kind}>
+          <h3 className="asstmain-head">
+            {kindName(g.kind)} <span className="asstmain-count">{g.facts.length}</span>
+          </h3>
+          <ul className="asstmain-list">
+            {g.facts.map((f) => (
+              <li key={f.key}>
+                <FactText f={f} />
+                <span className="asstmain-faint">
+                  {tr("asst.main.since", { time: relTime(f.since) })}
+                  {f.seen === "last" && " · " + tr("asst.main.last_seen", { time: relTime(f.observedAt) })}
+                </span>
+                <Actions f={f} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+      {gaps.length > 0 && <Gaps sources={gaps} />}
+    </div>
+  );
+}
+
+function Gaps({ sources }: { sources: Source[] }) {
+  const tr = useT();
+  return (
+    <details className="asstmain-gaps">
+      <summary>{tr("asst.main.gaps", { names: sources.map((s) => sourceName(s.name)).join(tr("asst.main.join")) })}</summary>
+      <ul>
+        {sources.flatMap((s) =>
+          (s.gaps?.length ? s.gaps : [{ reason: "unreadable" }]).map((g, i) => (
+            <li key={s.name + i}>
+              {[sourceName(s.name), "subject" in g ? g.subject : ""].filter(Boolean).join(" · ")}: {gapWhy([g.reason])}
+            </li>
+          )),
+        )}
+      </ul>
+    </details>
+  );
+}
+
+/** The input field opens a conversation of its own with what was typed as its draft, and the member
+ *  sends it there. Nothing of the messages above goes with it. */
+function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: boolean }) {
+  const tr = useT();
+  const toast = useToast();
+  const modSend = useSettings().mirrorSend !== "enter";
+  // One draft for each user and tenant: what was written for one is not for another. Without a user it
+  // is not stored, since the next one without a name in this browser can be someone else.
+  const [draft] = useState(() => (getUser() ? "af.assistant-main-draft." + JSON.stringify([getUser(), getTenant()]) : null));
+  // The Console can start before it learns who is signed in. What was typed by then would be nobody's,
+  // and gone once the name is there.
+  const known = useTenantStore((s) => s.resolved);
+  // Stored only as the member types and cleared only where it is handed over. An effect that writes
+  // what is shown, as useDraft has, could put an old state over what another tab wrote meanwhile.
+  const [text, setText] = useState(() => readDraft(draft));
+  const [busy, setBusy] = useState(false);
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+  // Another tab shows the same draft, and one of them handed it to a chat (or emptied it). The news
+  // can come late, when something else is stored by then: that is taken over and not wiped.
+  const asking = useRef<{ text: string; given: boolean } | null>(null);
+  useEffect(() => {
+    const gone = (e: StorageEvent) => {
+      if (!draft || e.key !== draft || e.newValue !== null) return;
+      if (asking.current && asking.current.text === e.oldValue) asking.current.given = true;
+      setText((now) => (now === e.oldValue ? readDraft(draft) : now));
+    };
+    window.addEventListener("storage", gone);
+    return () => window.removeEventListener("storage", gone);
+  }, [draft]);
+  const ready = known && running && !busy && !!text.trim();
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    const mine = (asking.current = { text, given: false });
+    // The conversation and the draft stay with whom they are of, and a closed pane opens nothing.
+    // Nor is a text asked twice that another tab handed over meanwhile.
+    const wanted = () => getFoldScopeRev() === rev && here.current && !mine.given;
+    const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
+    // A conversation that is not opened would stay behind, empty and in no list. Another client can
+    // have used it while an editor was being confirmed (a message, a plan), so it is looked at first.
+    const drop = async () => {
+      setBusy(false);
+      if (!c?.id || getFoldScopeRev() !== rev) return;
+      const left = await chatGet(c.id).catch(() => null);
+      if (left?.id && left.messages?.length === 0 && left.updated_at === c.updated_at && getFoldScopeRev() === rev) await chatDelete(c.id).catch(() => {});
+    };
+    if (!wanted()) return drop();
+    if (!c?.id) {
+      setBusy(false);
+      toast(tr("asst.main.ask_failed"));
+      return;
+    }
+    const opened = await openChatAsked(c.id, text, wanted, () => {
+      // What was typed meanwhile stays. The chat can have taken this view's place, and a view that is
+      // gone no longer writes its draft.
+      if (readDraft(draft) === text) clearDraft(draft);
+      setText((now) => (now === text ? readDraft(draft) : now));
+    });
+    if (!opened) return drop();
+    setBusy(false);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    if (modSend ? e.ctrlKey || e.metaKey : !e.shiftKey) void submit(e as unknown as FormEvent);
+  };
+  return (
+    <form className="asstmain-ask" hidden={hidden} onSubmit={(e) => void submit(e)}>
+      <textarea
+        {...NO_AUTOFILL}
+        disabled={!known}
+        rows={2}
+        value={text}
+        aria-label={tr("asst.main.ask_label")}
+        placeholder={tr(running ? "asst.main.ask_placeholder" : "asst.main.ask_stopped")}
+        onChange={(e) => {
+          setText(e.target.value);
+          saveDraft(draft, e.target.value);
+        }}
+        onKeyDown={onKey}
+      />
+      <Button type="submit" icon="comment" disabled={!ready} title={tr("asst.main.ask_hint")}>
+        {tr("asst.main.ask")}
+      </Button>
+    </form>
+  );
+}

@@ -7,7 +7,7 @@
 // traverses layout states.
 import { useEffect, useRef, useState } from "react";
 import { useRetryLoad } from "../lib/retryLoad.ts";
-import { reloadCloudProfiles } from "./cloudProfilesReload.ts";
+import { reloadCloudLogins, reloadCloudProfiles } from "./cloudProfilesReload.ts";
 import { useTenantStore } from "../core/store/tenant.ts";
 import { useT } from "../lib/i18n/index.ts";
 import { startPushChannel, restartPush } from "../core/push/events.ts";
@@ -29,11 +29,9 @@ import { useSessionsStore, startSessionsPolling } from "../features/sessions/sto
 import { wireSessionPaneReconcile } from "../features/sessions/paneReconcile.ts";
 import { SessionModals } from "../features/sessions/SessionModals.tsx";
 import { AwsLoginHost } from "../features/awslogin/AwsLoginHost.tsx";
-import { useAwsLoginStore } from "../features/awslogin/store.ts";
 import { useAwsConfirmStore } from "../features/awsconfirm/store.ts";
 import { AwsConfirmHost } from "../features/awsconfirm/AwsConfirmHost.tsx";
 import { McpElicitHost } from "../features/mcpelicit/McpElicitHost.tsx";
-import { useGcpLoginStore } from "../features/gcplogin/store.ts";
 import { clearCachedConns } from "../features/repos/connsCache.ts";
 import { loadKindCatalogAfter, resetKindCatalog, syncKindCatalogTenant } from "../agents/kindCatalogLoad.ts";
 import { GcpLoginHost } from "../features/gcplogin/GcpLoginHost.tsx";
@@ -55,7 +53,10 @@ import { getTenant, getUser } from "../core/api/client.ts";
 import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
 import { ActivityBar } from "./ActivityBar.tsx";
+import { SoloSection } from "../ui/Section.tsx";
 import { RailView } from "./RailView.tsx";
+import { useSchedulesOffered } from "../features/schedules/offered.ts";
+import { StoppedAssistantSection, StoppedRailSection } from "./StoppedRailSection.tsx";
 import { ActiveSection } from "../features/active/ActiveSection.tsx";
 import { MemoryRailSection } from "../features/memory/MemoryRailSection.tsx";
 import { wireRailReveals } from "./activity/reveals.ts";
@@ -73,7 +74,6 @@ import { StoppedSessionsSection } from "../features/project/StoppedSessionsSecti
 import { AutoRunSection } from "../features/autorun/AutoRunSection.tsx";
 import { SharedSessionsSection } from "../features/sharing/SharedSessionsSection.tsx";
 import { FilesSection } from "../features/project/FilesSection.tsx";
-import { Section, SoloSection } from "../ui/Section.tsx";
 import { WsBar } from "./WsBar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { useSettingsUI } from "../features/settings/store.ts";
@@ -134,18 +134,7 @@ export function App() {
   const identityRev = useTenantStore((s) => s.identityRev);
   const tenantResolved = useTenantStore((s) => s.resolved);
   const notProvisioned = useTenantStore((s) => s.notProvisioned);
-  // Deployment gate: only show the schedules rail when the CP scheduler is enabled
-  // (AF_SCHEDULER_INTERVAL set) — otherwise schedules can never fire, so hide the section.
-  // An UNRESOLVED identity (whoami errored / the CP was down at boot) fails OPEN: hiding a
-  // whole feature because a capability flag could not be read reads as "my schedules are
-  // gone", which is worse than showing a section the deployment may not drive. Only an
-  // answered whoami can hide it — and that answer is re-read on push reconnect (wire.ts),
-  // so enabling the scheduler no longer needs a browser reload.
-  const schedulerOn = useTenantStore((s) => (s.whoami ? !!s.whoami.scheduler_enabled : true));
-  // Sessions a schedule started are listed only in the Schedules view, so the view stays while
-  // any exist even where the scheduler was switched off afterwards.
-  const hasScheduledSessions = useSessionsStore((s) => s.sessions.some((x) => x.origin === "schedule"));
-  const schedulerEnabled = schedulerOn || hasScheduledSessions;
+  const schedulerEnabled = useSchedulesOffered();
   const layout = useLayoutStore((s) => s.layout);
   const paneLayout = useSettings().paneLayout;
   const settingsOpen = useSettingsUI((s) => s.settingsOpen);
@@ -306,7 +295,10 @@ export function App() {
     window.addEventListener("focus", refreshPrefs);
     const unHistory = wireLayoutHistory();
     const unKeys = wireKeys();
-    const unRailReveals = wireRailReveals();
+    // On a phone the pane is a drawer of its own, which showing a view does not open.
+    const unRailReveals = wireRailReveals(() => {
+      if (window.matchMedia(MOBILE_QUERY).matches) setNavOpen(true);
+    });
     const unReconcile = wireTerminalReconcile();
     // Attention beacon (docs/log/75 P3): report real interaction while visible, at most
     // once every 60s, so someone who is only reading does not look absent and get their
@@ -419,12 +411,7 @@ export function App() {
       useRepoJobsStore.getState().reset();
       void useRepoJobsStore.getState().refresh();
       useChatStore.getState().resetConvs();
-      const aws = useAwsLoginStore.getState();
-      aws.reset();
-      void aws.refresh();
-      const gcp = useGcpLoginStore.getState();
-      gcp.reset();
-      void gcp.refresh();
+      reloadCloudLogins();
       const confirm = useAwsConfirmStore.getState();
       confirm.reset();
       void confirm.refresh();
@@ -466,7 +453,16 @@ export function App() {
     void useSessionsStore.getState().refresh();
   }, [booted, tenant]);
 
-  // The cloud-login profiles after a tenant switch (cloudProfilesReload.ts).
+  // Another user in the same tenant: the logins held are the previous one's. Before the load below,
+  // which reads the ref in the same commit.
+  const loginsRevRef = useRef(identityRev);
+  useEffect(() => {
+    if (identityRev === loginsRevRef.current) return;
+    loginsRevRef.current = identityRev;
+    reloadCloudLogins();
+    profilesReloadRef.current = true;
+  }, [identityRev]);
+  // The cloud-login profiles after a tenant or user switch (cloudProfilesReload.ts).
   useRetryLoad(
     async (signal) => {
       if (!profilesReloadRef.current) return true;
@@ -475,7 +471,7 @@ export function App() {
       if (done) profilesReloadRef.current = false;
       return done;
     },
-    [tenant],
+    [tenant, identityRev],
   );
 
   usePaneLayoutSync(booted, tenant, paneLayout, popout);
@@ -652,7 +648,7 @@ export function App() {
                 {workspaceRunning ? (
                   <AssistantSection />
                 ) : (
-                  <StoppedRailSection id="assistant" title={tr("ui.assistant")} icon="comment-discussion" />
+                  <StoppedAssistantSection />
                 )}
               </SoloSection>
             </RailView>
@@ -742,24 +738,5 @@ export function App() {
       <CommandPalette />
       <CheatSheet />
     </div>
-  );
-}
-
-function StoppedRailSection({
-  id,
-  title,
-  icon,
-  defaultOpen = true,
-}: {
-  id: string;
-  title: string;
-  icon: string;
-  defaultOpen?: boolean;
-}) {
-  const tr = useT();
-  return (
-    <Section id={id} title={title} icon={icon} defaultOpen={defaultOpen}>
-      <div className="section-empty">{tr("ui.starts_when_workspace_running")}</div>
-    </Section>
   );
 }

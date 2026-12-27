@@ -208,6 +208,18 @@ describe("a shared sign-in", () => {
     expect(diff(rowOf("A"))).toBeNull();
   });
 
+  it("goes to the panel of the shared sign-in, or to the server's own row, when asked for a server", async () => {
+    const { useSettingsUI } = await import("../store.ts");
+    const flashed = () => q(".p-card-flash");
+    useSettingsUI.setState({ settingsTarget: "mcp:b" });
+    await mount();
+    expect(flashed()).toEqual(q('[data-testid="mcp-group"]'));
+    expect(useSettingsUI.getState().settingsTarget).toBeNull();
+    flashed()[0]!.classList.remove("p-card-flash");
+    await act(async () => useSettingsUI.setState({ settingsTarget: "mcp:solo" }));
+    expect(flashed()).toEqual([rowOf("SOLO")]);
+  });
+
   it("is one group card: the members sit in a nested list inside it, labelled by the panel; a server outside is not in it", async () => {
     await mount();
     const cards = q('[data-testid="mcp-group"]');
@@ -953,6 +965,20 @@ describe("refusals shown on the tab", () => {
 });
 
 describe("a step-up is one server's", () => {
+  it("is what a request for that server goes to, and the panel for another member", async () => {
+    const { useSettingsUI } = await import("../store.ts");
+    fake.servers = [def("a"), def("b"), def("c")];
+    fake.granted = true;
+    fake.covers = ["a", "b", "c"];
+    fake.stepUps = { b: "wide:mail" };
+    useSettingsUI.setState({ settingsTarget: "mcp:b" });
+    await mount();
+    expect(q(".p-card-flash")).toEqual([rowOf("B")]);
+    q(".p-card-flash")[0]!.classList.remove("p-card-flash");
+    await act(async () => useSettingsUI.setState({ settingsTarget: "mcp:a" }));
+    expect(q(".p-card-flash")).toEqual(q('[data-testid="mcp-group"]'));
+  });
+
   it("shows on the row of the server whose tool asked, not on the group panel or the other rows", async () => {
     fake.servers = [def("a"), def("b"), def("c")];
     fake.granted = true;

@@ -20,6 +20,7 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { activeChatId, chatPanes, ordClass, paneCount } from "../../layout/badges.ts";
 import { convsOf, useChatStore } from "./store.ts";
 import { openChat, openAssistantDraft, convTarget, draftTarget } from "./open.ts";
+import { AssistantRow } from "../assistant/AssistantRow.tsx";
 import { AssistantModal } from "./AssistantModal.tsx";
 import { ConversationMenu, refreshConversations } from "./ConversationMenu.tsx";
 import { assistantName, assistantDesc, assistantSaveError } from "./assistantI18n.ts";
@@ -293,6 +294,7 @@ export const AssistantSection = memo(function AssistantSection() {
   return (
     <>
       <Section id="assistant" icon="comment-discussion" title={tr("asst.section_title")} count={startedConvs.length} actions={actions}>
+        <AssistantRow />
         {startedConvs.length === 0 ? (
           <div className="section-empty">{tr("asst.empty")}</div>
         ) : (

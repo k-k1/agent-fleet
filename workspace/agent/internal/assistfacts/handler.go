@@ -21,8 +21,8 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
-// collectTimeout bounds one collection, the wait for the one before it included.
-const collectTimeout = 90 * time.Second
+// CollectTimeout bounds one collection, the wait for the one before it included.
+const CollectTimeout = 90 * time.Second
 
 func sidOf(m session.Meta) string { return session.UUID(m.Dir, m.Name) }
 
@@ -66,10 +66,13 @@ func copyKind(dir string) (string, error) {
 	return "", nil
 }
 
+// Collect is one collection of the Agent's facts, without extracts.
+func Collect(ctx context.Context) (Snapshot, error) { return agentCollector.Collect(ctx, false) }
+
 // Handle is GET /assistant/facts. Extracts come only with ?extracts=1, so that a caller for which
 // they are switched off never holds them.
 func Handle(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), collectTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), CollectTimeout)
 	defer cancel()
 	snap, err := agentCollector.Collect(ctx, r.URL.Query().Get("extracts") == "1")
 	if err != nil {

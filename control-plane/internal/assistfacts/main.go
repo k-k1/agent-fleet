@@ -1,0 +1,224 @@
+package assistfacts
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"reflect"
+	"slices"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+)
+
+const (
+	// agentWait stays under the idle timeout of an ingress, which would cut the answer off.
+	agentWait = 50 * time.Second
+	maxAnswer = 16 << 20
+)
+
+// What became of the Agent's half.
+const (
+	WorkspaceRead    = "read"
+	WorkspaceStopped = "stopped" // not running, so not asked
+	WorkspaceFailed  = "failed"  // gave no usable answer (an older Agent, a failed read), or its state could not be read
+)
+
+// mainAnswer is the main conversation. The Agent's parts are passed on as they are.
+type mainAnswer struct {
+	Workspace   string          `json:"workspace"`
+	CollectedAt string          `json:"collectedAt"`
+	Messages    json.RawMessage `json:"messages,omitempty"`
+	ReadTo      string          `json:"readTo,omitempty"`
+	Facts       json.RawMessage `json:"facts"`
+	Sources     json.RawMessage `json:"sources"`
+}
+
+// HandleMain is POST /api/assistant/main. It hands the Control Plane's facts down to a running Agent,
+// which joins them with its own and answers the conversation. Without that the answer is the
+// Control Plane's facts alone, and says so. It never starts the workspace.
+//
+// find answers the member's workspace, nil when there is none. It is asked here and not before, so
+// that a workspace that cannot be resolved does not take the Control Plane's own facts with it.
+func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.MembershipView, find func(context.Context) (runtime.Runtime, error), client *http.Client) {
+	snap, err := c.Collect(r.Context(), mv)
+	if err != nil {
+		// The Agent's half can still be told; this one is named as unread.
+		log.Printf("assistant facts: collect for membership %s: %v", mv.MembershipID, err)
+		snap = Snapshot{CollectedAt: stamp(c.r.Now()), Facts: []Fact{}}
+		for _, name := range []string{SourceSchedules, SourceQueues, SourceWorkItems} {
+			snap.Sources = append(snap.Sources, Source{Name: name, ObservedAt: snap.CollectedAt})
+		}
+	}
+	handed, err := json.Marshal(snap)
+	if err != nil {
+		writeErr(w, "the facts could not be encoded")
+		return
+	}
+	out := mainAnswer{Workspace: WorkspaceStopped}
+	rt, err := find(r.Context())
+	if err == nil && rt != nil {
+		// A state that could not be read is not "stopped", which is what State would make of it.
+		var state string
+		if state, err = runtime.StateWithError(r.Context(), rt); err == nil && state == "running" {
+			out, err = askAgent(r.Context(), rt, client, handed)
+		}
+	}
+	if err != nil {
+		log.Printf("assistant facts: the workspace of membership %s: %v", mv.MembershipID, err)
+		out = mainAnswer{Workspace: WorkspaceFailed}
+	}
+	if out.Workspace != WorkspaceRead {
+		var own struct{ Facts, Sources json.RawMessage }
+		if err := json.Unmarshal(handed, &own); err != nil {
+			writeErr(w, "the facts could not be encoded")
+			return
+		}
+		out.CollectedAt, out.Facts, out.Sources = snap.CollectedAt, own.Facts, own.Sources
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func askAgent(ctx context.Context, rt runtime.Runtime, client *http.Client, handed []byte) (mainAnswer, error) {
+	ctx, cancel := context.WithTimeout(ctx, agentWait)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rt.Endpoint()+"/assistant/main", bytes.NewReader(handed))
+	if err != nil {
+		return mainAnswer{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok := rt.Token(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return mainAnswer{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return mainAnswer{}, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	var out mainAnswer
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(&out); err != nil {
+		return mainAnswer{}, err
+	}
+	if err := checkAnswer(out, handed); err != nil {
+		return mainAnswer{}, err
+	}
+	out.Workspace = WorkspaceRead
+	return out, nil
+}
+
+// agentSources are the sources of its own that an Agent names, read or not
+// (workspace/agent/internal/assistfacts). An Agent that does not know one yet gives no whole answer.
+var agentSources = []string{"sessions", "working_copies", "pull_requests", "agent_sign_ins", "mcp_sign_ins", "cloud_sign_ins"}
+
+// What the Console draws or calls a method on. A part of another type fails to decode.
+type answerFact struct {
+	Key, Version, Kind, Seen, Since, ObservedAt string
+	Title, Folder, Branch, Provider, Item, URL  string
+	Reasons                                     []string
+	Sessions                                    []struct{ Name, Display string }
+	Messages                                    int
+}
+
+type answerSource struct {
+	Name, ObservedAt string
+	Read             *bool
+	Gaps             []Gap
+}
+
+type answerMessage struct {
+	ID, Kind, At string
+	Facts        []answerFact
+	More         int
+	Unsure       []struct {
+		Source  string
+		Reasons []string
+	}
+}
+
+func (f answerFact) whole() bool {
+	return f.Key != "" && f.Version != "" && f.Kind != "" && f.Seen != "" && f.Since != "" && f.ObservedAt != "" && len(f.Reasons) > 0
+}
+
+// checkAnswer refuses an answer the Console could not draw, or one that lost what was handed down or
+// a source of the Agent's: passed on, either would read as "nothing waits". Nothing may be told twice,
+// because the Console takes the first of a name and the check would have to take the same one.
+func checkAnswer(out mainAnswer, handed []byte) error {
+	var facts []answerFact
+	var whole []Fact // the same with every field of the Control Plane's own
+	var sources []answerSource
+	var messages []answerMessage
+	var own struct {
+		Facts   []Fact
+		Sources []answerSource
+	}
+	for _, x := range []struct {
+		part string
+		raw  []byte
+		into any
+	}{{"facts", out.Facts, &facts}, {"facts", out.Facts, &whole}, {"sources", out.Sources, &sources}, {"messages", out.Messages, &messages}, {"handed", handed, &own}} {
+		if err := json.Unmarshal(x.raw, x.into); err != nil {
+			return fmt.Errorf("%s of the answer: %w", x.part, err)
+		}
+	}
+	if facts == nil || len(messages) == 0 { // null decodes too
+		return fmt.Errorf("an answer without facts or messages")
+	}
+	told, named := map[string]Fact{}, map[string]answerSource{}
+	for i, f := range facts {
+		if !f.whole() {
+			return fmt.Errorf("a fact without its fields")
+		}
+		if _, dup := told[f.Key]; dup {
+			return fmt.Errorf("two facts %q", f.Key)
+		}
+		told[f.Key] = whole[i]
+	}
+	for _, s := range sources {
+		if s.Name == "" || s.Read == nil || slices.ContainsFunc(s.Gaps, func(g Gap) bool { return g.Reason == "" }) {
+			return fmt.Errorf("a source without its fields")
+		}
+		if _, dup := named[s.Name]; dup {
+			return fmt.Errorf("two sources %q", s.Name)
+		}
+		named[s.Name] = s
+	}
+	ids := map[string]bool{}
+	for _, m := range messages {
+		if ids[m.ID] {
+			return fmt.Errorf("two messages %q", m.ID)
+		}
+		ids[m.ID] = true
+		if m.ID == "" || m.Kind == "" || m.At == "" || slices.ContainsFunc(m.Facts, func(f answerFact) bool { return !f.whole() }) {
+			return fmt.Errorf("a message without its fields")
+		}
+		for _, u := range m.Unsure {
+			if u.Source == "" || len(u.Reasons) == 0 {
+				return fmt.Errorf("a message that does not say what it is unsure of")
+			}
+		}
+	}
+	for _, f := range own.Facts {
+		if !reflect.DeepEqual(told[f.Key], f) {
+			return fmt.Errorf("an answer that lost or changed the fact %q", f.Key)
+		}
+	}
+	for _, s := range own.Sources {
+		if !reflect.DeepEqual(named[s.Name], s) {
+			return fmt.Errorf("an answer that lost or changed the source %q", s.Name)
+		}
+	}
+	for _, name := range agentSources {
+		if _, ok := named[name]; !ok {
+			return fmt.Errorf("an answer without the source %q", name)
+		}
+	}
+	return nil
+}

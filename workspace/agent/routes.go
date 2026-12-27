@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/afdb"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistmain"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fsx"
@@ -596,6 +597,9 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /usage/all", usageall.Handle)
 	// What the renewed Assistant speaks from (ADR 0159 decision 3), collected without a model.
 	mux.HandleFunc("GET /assistant/facts", assistfacts.Handle)
+	// Its main conversation (decision 2), joined with the facts the Control Plane hands down.
+	mux.HandleFunc("POST /assistant/main", assistmain.HandleOpen)
+	mux.HandleFunc("POST /assistant/read", assistmain.HandleRead)
 	mux.HandleFunc("GET /codex/settings", codex.HandleSettingsGet)
 	mux.HandleFunc("GET /codex/launch-defaults", codex.HandleLaunchDefaultsGet)
 	mux.HandleFunc("PUT /codex/settings", codex.HandleSettingsPut)

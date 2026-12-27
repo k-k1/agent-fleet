@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
@@ -665,11 +666,17 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("DELETE /api/work-item-sessions/{id}", wi.withMembership(wi.deleteSession))
 }
 
-// The Control Plane's facts for the renewed Assistant (ADR 0159 decision 3). They come from its
-// database alone, so the route never builds, starts or asks a workspace.
+// The renewed Assistant (ADR 0159). The Control Plane's facts come from its database alone; the main
+// conversation adds what a running Agent answers. Neither route starts a workspace.
 func registerAssistantFactRoutes(mux *http.ServeMux, cfg config) {
 	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: scheduleNotifyStatus, Hidden: isWakeSchedule})
 	mux.HandleFunc("GET /api/assistant/facts", memberAuth{cfg.mgr}.withMembership(c.Handle))
+	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+		ctx, untrack := cfg.mgr.memberConns.track(r.Context(), mv.MembershipID)
+		defer untrack()
+		find := func(ctx context.Context) (runtime.Runtime, error) { return cfg.mgr.existingRuntime(ctx, ident, mv) }
+		c.HandleMain(w, r.WithContext(ctx), mv, find, agentHTTPClient)
+	}))
 }
 
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {

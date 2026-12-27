@@ -691,6 +691,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "keys.cmd.openResources": "Open resource usage",
   "keys.cmd.openSessions": "Open the sessions overview",
   "keys.cmd.openHome": "Open Home",
+  "keys.cmd.openAssistant": "Open the Assistant",
   "keys.cmd.openImagegen": "Open image generation",
   "keys.cmd.openGenerated": "Open generated images",
   "keys.cmd.openFleetGraph": "Open the fleet graph",

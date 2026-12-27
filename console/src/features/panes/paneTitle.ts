@@ -27,6 +27,7 @@ export const KIND_JA: Partial<Record<PaneKind, MsgKey>> = {
   imagegen: "pane.kind.imagegen",
   fleetgraph: "pane.kind.fleetgraph",
   home: "pane.kind.home",
+  assistant: "pane.kind.assistant",
   memory: "pane.kind.memory",
   memoryEntry: "pane.kind.memory_new",
 };
@@ -106,6 +107,8 @@ export function paneTitle(pane: Pane, session: Session | null, meta: PaneTitleMe
       return jaKind("fleetgraph");
     case "home":
       return jaKind("home");
+    case "assistant":
+      return jaKind("assistant");
     case "memory":
       return jaKind("memory");
     case "memoryEntry":

@@ -13,6 +13,8 @@ import { deleteMcpServer, getMcpRegistry, putMcpSecrets, refreshTenantMcp, saveM
 import { assertBody } from "../workspace/workspaceApi.ts";
 import { isOk } from "../api.ts";
 import { useApiSave } from "../parts/useApiSave.ts";
+import { useSettingsTarget } from "../parts/useSettingsTarget.ts";
+import { useSettingsUI } from "../store.ts";
 import { bodyOf, emptyForm, formOf, probeOfAnswer } from "./mcpWire.ts";
 import type { Form, McpServer, ProbeResult, Registry } from "./mcpWire.ts";
 // Egress allowlist tie-in (docs/log/48 §9): a remote server the deployment's proxy will not
@@ -21,11 +23,12 @@ import { useEgressCheck } from "./EgressNote.tsx";
 import { hostsOf } from "./egressCheck.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { ServerRow } from "./mcpServerRow.tsx";
-import { GroupOAuthPanel } from "./mcpOAuthPanel.tsx";
+import { GroupOAuthPanel, askedOnRow } from "./mcpOAuthPanel.tsx";
 import { OAuthBoardContext, groupsOf, isOAuthServer, panelServer, useOAuthBoardState } from "./mcpOAuthBoard.tsx";
 import { SecretsForm, ServerForm } from "./mcpServerForm.tsx";
 import { DirectionNote } from "../parts/DirectionNote.tsx";
 import { signInStillOpen, takeReturn } from "./mcpOAuth.ts";
+import type { OAuthStatus } from "./mcpOAuth.ts";
 import { labelByName, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
@@ -95,6 +98,12 @@ export function McpTab() {
   // The sign-in statuses of the OAuth rows, read together so that servers sharing one grant are
   // shown as one panel and a sign-in on any of them refreshes all.
   const board = useOAuthBoardState(reg?.servers ?? [], running, reg?.tenantFetchedAt ?? 0);
+
+  // openSettings("mcp", { target: "mcp:<server id>" }). Not before the sign-in statuses are read:
+  // they move a server into the panel of its shared sign-in.
+  const root = useRef<HTMLDivElement>(null);
+  const settled = !!reg && reg.servers.every((s) => !isOAuthServer(s) || !!board.statuses[s.id] || !!board.errors[s.id]);
+  useSettingsTarget(root, running && settled);
 
   // What a sign-in started from this tab came to, said once whichever row or panel started it (it may
   // have been rebuilt meanwhile). The board has re-read the statuses before telling us, and "Signed
@@ -373,7 +382,7 @@ export function McpTab() {
   const hasTenant = reg.servers.some((s) => s.origin === "tenant") || !!reg.tenantFetchedAt;
   return (
     <OAuthBoardContext.Provider value={board}>
-    <div className="mcp-tab">
+    <div className="mcp-tab" ref={root}>
       {direction}
       <p className="muted ds-note">{tr("mcp.intro")}</p>
       {/* Project scope (a repository's .mcp.json and friends) is a separate axis (docs/log/56
@@ -404,7 +413,7 @@ export function McpTab() {
         <ul className="ssm-list mcp-list">
           {order.map((it) =>
             it.kind === "group" ? (
-              <GroupCard key={"group:" + it.key} panel={panelServer(it.members, board.statuses)} members={it.members}>
+              <GroupCard key={"group:" + it.key} panel={panelServer(it.members, board.statuses)} members={it.members} statuses={board.statuses}>
                 {it.members.map((m) => row(m, true))}
               </GroupCard>
             ) : (
@@ -455,10 +464,14 @@ export function McpTab() {
 // GroupCard is one shared sign-in as one list item: the panel, then the members it covers as a nested
 // list labelled by the panel's members line. Members stay rows of their own (an edit or secret form
 // replaces a row in place inside this list), so nothing outside the card can read as covered by it.
-function GroupCard({ panel, members, children }: { panel: ReturnType<typeof panelServer>; members: McpServer[]; children: ReactNode }) {
+function GroupCard({ panel, members, statuses, children }: { panel: ReturnType<typeof panelServer>; members: McpServer[]; statuses: Record<string, OAuthStatus>; children: ReactNode }) {
   const headingId = useId();
+  // Asked for one member, the panel is the place to go: the sign-in is there and not on the row,
+  // unless what that member needs is on its row.
+  const asked = useSettingsUI((s) => s.settingsTarget);
+  const target = members.filter((m) => !askedOnRow(statuses[m.id])).map((m) => "mcp:" + m.id).find((x) => x === asked);
   return (
-    <li className="ssm-item mcp-group" data-testid="mcp-group">
+    <li className="ssm-item mcp-group" data-testid="mcp-group" data-settings-target={target}>
       <GroupOAuthPanel {...panel} members={members} headingId={headingId} />
       <ul className="mcp-group-members" aria-labelledby={headingId} data-testid="mcp-group-members">
         {children}

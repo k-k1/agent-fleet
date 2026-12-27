@@ -25,6 +25,17 @@ export function clearDraft(key: string | null): void {
   }
 }
 
+// saveDraft stores what is in a composer now, over what was there ("" removes it).
+export function saveDraft(key: string | null, text: string): void {
+  if (!text) return clearDraft(key);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, text);
+  } catch {
+    /* storage unavailable (private mode) — the draft just won't persist */
+  }
+}
+
 // writeDraft seeds a draft for a session the user is not looking at yet — the branch
 // flow (docs/log/55) puts the branched-from prompt into the NEW session's composer, so the
 // pane opens with it already typed and the user can edit or resend in one move. It never
@@ -67,13 +78,7 @@ export function useDraft(key: string | null): [string, Dispatch<SetStateAction<s
       setDraft(readDraft(key));
       return;
     }
-    if (!key) return;
-    try {
-      if (draft) localStorage.setItem(key, draft);
-      else localStorage.removeItem(key);
-    } catch {
-      /* storage unavailable (private mode) — draft just won't persist */
-    }
+    saveDraft(key, draft);
   }, [draft, key]);
   return [draft, setDraft];
 }

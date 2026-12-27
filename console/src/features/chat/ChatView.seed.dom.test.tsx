@@ -43,7 +43,9 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
 
 import { ChatView } from "./ChatView.tsx";
+import { takeChatSeed } from "./chatSeed.ts";
 import { openChat } from "./open.ts";
+import { setFoldScope } from "../../lib/foldStore.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 
 describe("chat seed", () => {
@@ -71,5 +73,29 @@ describe("chat seed", () => {
     expect(String(streams[0][1])).toContain("src-session");
     await act(async () => root.unmount());
     host.remove();
+  });
+
+  it("is not shown to, nor kept for, another user who came before the chat took it", async () => {
+    useWorkspaceStore.setState({ state: "running" });
+    localStorage.clear();
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    setFoldScope({ user: "first" });
+    openChat("c9", "of the first user");
+    setFoldScope({ user: "second" });
+    await act(async () => {
+      root.render(<ChatView conversationId="c9" paneId="p0" active />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(host.querySelector("textarea")!.value).toBe("");
+    expect(JSON.stringify({ ...localStorage })).not.toContain("of the first user");
+    // Nor does it come back for the first one: it was handed over once.
+    setFoldScope({ user: "first" });
+    expect(takeChatSeed("c9")).toBeUndefined();
+    await act(async () => root.unmount());
+    host.remove();
+    setFoldScope({ user: "" });
   });
 });

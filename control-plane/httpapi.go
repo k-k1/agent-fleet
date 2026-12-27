@@ -71,13 +71,22 @@ func (a memberAuth) withMembership(h func(http.ResponseWriter, *http.Request, st
 // (runtime + workspace record + identity + membership), creating the workspace
 // on first use.
 func (a memberAuth) withResolved(h func(http.ResponseWriter, *http.Request, *resolved)) http.HandlerFunc {
+	return a.withResolution(a.mgr.resolveFull, h)
+}
+
+// withExisting is withResolved for a request that must not create a workspace.
+func (a memberAuth) withExisting(h func(http.ResponseWriter, *http.Request, *resolved)) http.HandlerFunc {
+	return a.withResolution(a.mgr.resolveExisting, h)
+}
+
+func (a memberAuth) withResolution(resolve func(ctx context.Context, key, email, tenantSel string) (*resolved, *apiError), h func(http.ResponseWriter, *http.Request, *resolved)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := a.mgr.resolveIdentity(r)
 		if id.key == "" {
 			writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"})
 			return
 		}
-		res, aerr := a.mgr.resolveFull(r.Context(), id.key, id.email, tenantSel(r))
+		res, aerr := resolve(r.Context(), id.key, id.email, tenantSel(r))
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return

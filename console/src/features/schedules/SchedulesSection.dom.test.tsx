@@ -257,6 +257,79 @@ describe("SchedulesSection reveal", () => {
     expect(host.querySelector('[data-sched-id="sch_1"]')).not.toBeNull();
     localStorage.removeItem("af-section-schedules");
   });
+
+  it("lists a row outside the active working set when it is asked for, and scrolls to it once it is there", async () => {
+    const { setSetting } = await import("../../lib/settings.ts");
+    const { useSchedulesStore } = await import("./store.ts");
+    useSchedulesStore.setState({ reveal: { id: null, n: 0 } });
+    const scrolled: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.getAttribute("data-sched-id") ?? "");
+    };
+    setSetting("workingSets", [{ id: "w1", name: "w1", repos: ["elsewhere"], convs: [], sessions: [], schedules: [] }]);
+    setSetting("workingSetActive", "w1");
+    scheduleList.mockResolvedValue([sched]);
+    await render();
+    expect(host.querySelector('[data-sched-id="sch_1"]')).toBeNull();
+    await act(async () => useSchedulesStore.getState().revealSchedule("sch_1"));
+    await act(async () => await new Promise((r) => setTimeout(r, 40)));
+    expect(host.querySelector('[data-sched-id="sch_1"]')).not.toBeNull();
+    expect(scrolled).toContain("sch_1");
+    await act(async () => setSetting("workingSetActive", ""));
+    await act(async () => setSetting("workingSetActive", "w1"));
+    expect(host.querySelector('[data-sched-id="sch_1"]')).toBeNull();
+    setSetting("workingSets", []);
+    setSetting("workingSetActive", "");
+  });
+});
+
+it("owes no scroll once another working set is chosen", async () => {
+  const { setSetting } = await import("../../lib/settings.ts");
+  const { useSchedulesStore } = await import("./store.ts");
+  useSchedulesStore.setState({ reveal: { id: null, n: 0 } });
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.getAttribute("data-sched-id") ?? "");
+  };
+  const set = (id: string) => ({ id, name: id, repos: [], convs: [], sessions: [], schedules: ["sch_1"] });
+  setSetting("workingSets", [set("w1"), set("w2")]);
+  setSetting("workingSetActive", "w1");
+  let list!: (v: (typeof sched)[]) => void;
+  scheduleList.mockReturnValue(new Promise<(typeof sched)[]>((r) => (list = r)));
+  await render();
+  await act(async () => useSchedulesStore.getState().revealSchedule("sch_1"));
+  await act(async () => setSetting("workingSetActive", "w2"));
+  await act(async () => list([sched]));
+  await act(async () => await new Promise((r) => setTimeout(r, 40)));
+  expect(host.querySelector('[data-sched-id="sch_1"]')).not.toBeNull();
+  expect(scrolled).toEqual([]);
+  setSetting("workingSets", []);
+  setSetting("workingSetActive", "");
+});
+
+it("drops a scroll that was already booked when the tenant changes", async () => {
+  const { useSchedulesStore } = await import("./store.ts");
+  const { useTenantStore } = await import("../../core/store/tenant.ts");
+  useSchedulesStore.setState({ reveal: { id: null, n: 0 } });
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.getAttribute("data-sched-id") ?? "");
+  };
+  const frames = new Map<number, FrameRequestCallback>();
+  let n = 0;
+  vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => (frames.set(++n, f), n));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const before = useTenantStore.getState().tenant;
+  scheduleList.mockResolvedValue([sched]);
+  await render();
+  await act(async () => useSchedulesStore.getState().revealSchedule("sch_1"));
+  expect(frames.size).toBeGreaterThan(0);
+  scheduleList.mockReturnValue(new Promise(() => {}));
+  await act(async () => useTenantStore.setState({ tenant: "other" }));
+  await act(async () => frames.forEach((f) => f(0)));
+  expect(scrolled).toEqual([]);
+  vi.unstubAllGlobals();
+  await act(async () => useTenantStore.setState({ tenant: before }));
 });
 
 // Sessions a schedule started are not in the repository tree; this view lists them.

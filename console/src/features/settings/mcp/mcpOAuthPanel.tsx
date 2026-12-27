@@ -813,6 +813,11 @@ export function GroupOAuthPanel({ rep, members, block, headingId }: { rep: McpSe
   );
 }
 
+// A step-up is kept per server: this server's own tool asked, and no other member is told about it.
+const stepUpAsked = (st: OAuthStatus | null | undefined) => st?.state === "needs_more_permission" && !st.setChange && !stepUpHidden(st);
+/** Whether what a server of a shared sign-in needs is on its own row (OAuthRowDiff), not the panel. */
+export const askedOnRow = (st: OAuthStatus | null | undefined) => !!st?.setChange || stepUpAsked(st);
+
 // OAuthRowDiff is all a member row of a shared sign-in says about it: that the grant does not
 // cover this server as it is now (it joined later, or its scopes grew), and the one action that
 // fixes it. Everything else is the group panel's.
@@ -820,8 +825,8 @@ export function OAuthRowDiff({ flow, enabled }: { flow: OAuthFlow; enabled: bool
   const tr = useT();
   const { status, busy } = flow;
   // Either the grant does not cover this server as it is now, or this server's own tool asked for a
-  // permission (a step-up is kept per server: no other member is told about it).
-  const asked = status?.state === "needs_more_permission" && !status.setChange && !stepUpHidden(status);
+  // permission.
+  const asked = stepUpAsked(status);
   const aloneForm = !!flow.clientFor && !!flow.aloneRetry;
   if (!flow.active || !(status?.setChange || asked || aloneForm)) return null;
   const stepUp = stepUpRequest(status);

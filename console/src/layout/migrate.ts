@@ -191,6 +191,8 @@ function contentFromFlat(p: any): PaneContent {
     }
     case "home":
       return { kind: "home" };
+    case "assistant":
+      return { kind: "assistant" };
     case "memory": {
       const v = p.memoryView;
       // The proposal id reaches an API query, so it is held to the Agent's id shape (20 hex digits).

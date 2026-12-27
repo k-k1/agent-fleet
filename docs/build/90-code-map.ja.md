@@ -92,6 +92,7 @@ source_of_truth: "コード"
 | managed 専用の種別（`internal/agents` の `ManagedOnly`）| lcpp: `internal/harness` とその MCP クライアント `internal/mcpc`。muse: `internal/msp`（プロトコル）|
 | チャットとアシスタント | `internal/chatx`・`internal/assistants`。組み込みの知識（`knowledge/af-usage.md`）を embed するのは `assistants.go` |
 | 刷新後のアシスタントが話す材料（事実と抜粋。モデルは使わない） | `internal/assistfacts`（[04 §4.5](04-agent.ja.md#45-チャットとアシスタントheadless-cli)） |
+| 刷新後のアシスタントのメインの会話 | `internal/assistmain`。画面は Console の `features/assistant/`（[04 §4.5](04-agent.ja.md#メインの会話)） |
 | チャットブリッジ | `internal/bridge`・`bridge_operator.go`・`connections_slack.go` |
 | ブラウザペイン | `internal/browserx`（[04 §4.10](04-agent.ja.md#410-browsermanager)）|
 | エージェントメモリ | `internal/memoryx` |

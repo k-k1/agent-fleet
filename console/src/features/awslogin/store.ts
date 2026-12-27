@@ -3,7 +3,8 @@
 // account, role, who asks — always comes from GET /api/aws-login, which the Agent joins
 // with Settings. An id the Agent does not list shows nothing.
 import { create } from "zustand";
-import { api, getTenant } from "../../core/api/client.ts";
+import { api } from "../../core/api/client.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { deadlineFrom } from "../cloudlogin/countdown.ts";
 
 export interface AwsLoginWaiter {
@@ -153,7 +154,7 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
   hidden: {},
   modal: null,
   async refresh() {
-    const tenant = getTenant();
+    const scope = getFoldScopeRev();
     let d: { requests?: (AwsLoginRequest & { expiresInSec?: unknown })[]; error?: unknown } | null = null;
     try {
       d = await api("api/aws-login");
@@ -161,7 +162,7 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
       return; // a dropped connection proves nothing; the next poll asks again
     }
     if (!d || d.error || !Array.isArray(d.requests)) return;
-    if (getTenant() !== tenant) return; // asked under the previous tenant
+    if (getFoldScopeRev() !== scope) return; // asked as another user, or under another tenant
     const now = Date.now();
     set({ requests: d.requests.map((r) => ({ ...r, deadline: deadlineFrom(r.expiresInSec, now) })) });
   },
@@ -183,7 +184,7 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
   hiddenExpiry: {},
   profileModal: null,
   async refreshExpiry() {
-    const tenant = getTenant();
+    const scope = getFoldScopeRev();
     let d: { profiles?: unknown[]; signIns?: unknown; error?: unknown } | null = null;
     try {
       d = await api("api/aws-login/profiles");
@@ -191,7 +192,7 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
       return null;
     }
     if (!d || d.error || !Array.isArray(d.profiles)) return null;
-    if (getTenant() !== tenant) return null; // asked under the previous tenant
+    if (getFoldScopeRev() !== scope) return null; // asked as another user, or under another tenant
     const now = Date.now();
     const profiles: AwsProfileState[] = [];
     for (const raw of d.profiles) {
