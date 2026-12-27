@@ -368,7 +368,7 @@ func engineCompleteStepFor(ctx context.Context, role, id string, lora bool, flag
 				Key: part.S3Key, Bytes: res.Bytes, Source: res.Source},
 			to: part.S3Key, part: &p, resolved: res,
 			// The download's own declaration is written by the job when it lands
-			// (engineIngester.install), not here.
+			// (internal/engineingest), not here.
 		}, nil
 	}
 	// 5. No part list for this family (sd35, zimage, flux2-klein today). What the CP can
@@ -755,12 +755,12 @@ func (a engineAdminAPI) engineCompleteDownload(ctx context.Context, r *http.Requ
 			"this deployment's engine stack declares no ingest task — stage "+s.part.File+" by hand and attach it",
 			nil, nil)
 	}
-	job, aerr := ing.start(ctx, engineIngestRequest{
+	job, aerr := engineIngestStarted(ing.Start(ctx, engineIngestRequest{
 		Role: role, ModelID: id, S3Key: s.to,
 		AcceptedBy: g.ident.ID, AcceptedTenant: g.tenantID,
 		AcceptedLicense: engineLicenceLabel(s.resolved),
 		Resolved:        s.resolved, FileFlag: s.wire.Flag, Attach: true,
-	})
+	}))
 	if aerr != nil {
 		return store.EngineIngestJob{}, engineRefusalOf(aerr, &apiHolder{Kind: "object", Key: s.to}, nil)
 	}

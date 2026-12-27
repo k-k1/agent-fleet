@@ -110,3 +110,25 @@ func TestEngineTokenErrCodesMatchRootConstants(t *testing.T) {
 		t.Errorf("internal/enginetoken declares %d codes, this test knows %d", len(local), len(pairs))
 	}
 }
+
+// internal/engineingest declares its refusal codes the same way.
+func TestEngineIngestErrCodesMatchRootConstants(t *testing.T) {
+	root := stringConsts(t, "errcodes.go")
+	local := stringConsts(t, "internal/engineingest/errors.go")
+	pairs := map[string]string{
+		"codeBadBody":          "errCodeEngineBadBody",
+		"codeStartFailed":      "errCodeIngestStartFailed",
+		"codeGatedNoToken":     "errCodeIngestGatedNoToken",
+		"codeGatedNotAccepted": "errCodeIngestGatedNotAccepted",
+		"codeCivitaiLogin":     "errCodeIngestCivitaiLogin",
+		"codeCivitaiNoToken":   "errCodeIngestCivitaiNoToken",
+	}
+	for name, code := range local {
+		if want, ok := root[pairs[name]]; !ok || code != want {
+			t.Errorf("%s = %q, want %s of errcodes.go (%q, found=%v)", name, code, pairs[name], want, ok)
+		}
+	}
+	if len(local) != len(pairs) {
+		t.Errorf("internal/engineingest declares %d codes, this test knows %d", len(local), len(pairs))
+	}
+}

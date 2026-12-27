@@ -1,0 +1,184 @@
+{
+  "Role": "x",
+  "ModelID": "x",
+  "Kind": "x",
+  "S3Key": "x",
+  "Description": "x",
+  "BaseModel": "x",
+  "ContextTokens": 7,
+  "MaxOutput": 7,
+  "Sizes": [
+    "x"
+  ],
+  "Params": {
+    "steps": 7,
+    "cfg": 1.5,
+    "sampler": "x",
+    "scheduler": "x",
+    "clip_skip": 7,
+    "guidance": 1.5,
+    "shift": 1.5,
+    "weight": 1.5
+  },
+  "AcceptedBy": "x",
+  "AcceptedTenant": "x",
+  "AcceptedLicense": "x",
+  "Resolved": {
+    "DownloadURL": "x",
+    "CredentialFor": "x",
+    "SHA256": "x",
+    "Bytes": 7,
+    "License": "x",
+    "LicenseName": "x",
+    "LicenseURL": "x",
+    "BaseModel": "x",
+    "Gated": true,
+    "LoginRequired": true,
+    "Restrictions": [
+      "x"
+    ],
+    "TrainedWords": [
+      "x"
+    ],
+    "BaseModelSuggest": "x",
+    "DisplayName": "x",
+    "VersionName": "x",
+    "PreviewURL": "x",
+    "ThumbURL": "x",
+    "ParamsHint": {
+      "Params": {
+        "steps": 7,
+        "cfg": 1.5,
+        "sampler": "x",
+        "scheduler": "x",
+        "clip_skip": 7,
+        "guidance": 1.5,
+        "shift": 1.5,
+        "weight": 1.5
+      },
+      "Quote": "x"
+    },
+    "Source": "x",
+    "ArtifactIdentity": "x",
+    "ContextLength": 7
+  },
+  "FileFlag": "x",
+  "Attach": true,
+  "Replace": true,
+  "MoveFrom": "x",
+  "KVGeom": {
+    "Layers": 7,
+    "HeadsKV": 7,
+    "KeyLen": 7,
+    "ValLen": 7,
+    "NextN": 7,
+    "FullAttnInterval": 7,
+    "FullWidth": 7,
+    "SWAWidth": 7,
+    "SlidingWindow": 7,
+    "Ceiling": 7,
+    "PastArch": true
+  },
+  "VaeBundled": "x",
+  "PartsFollowUp": [
+    {
+      "Flag": "x",
+      "S3Key": "x",
+      "Resolved": {
+        "DownloadURL": "x",
+        "CredentialFor": "x",
+        "SHA256": "x",
+        "Bytes": 7,
+        "License": "x",
+        "LicenseName": "x",
+        "LicenseURL": "x",
+        "BaseModel": "x",
+        "Gated": true,
+        "LoginRequired": true,
+        "Restrictions": [
+          "x"
+        ],
+        "TrainedWords": [
+          "x"
+        ],
+        "BaseModelSuggest": "x",
+        "DisplayName": "x",
+        "VersionName": "x",
+        "PreviewURL": "x",
+        "ThumbURL": "x",
+        "ParamsHint": {
+          "Params": {
+            "steps": 7,
+            "cfg": 1.5,
+            "sampler": "x",
+            "scheduler": "x",
+            "clip_skip": 7,
+            "guidance": 1.5,
+            "shift": 1.5,
+            "weight": 1.5
+          },
+          "Quote": "x"
+        },
+        "Source": "x",
+        "ArtifactIdentity": "x",
+        "ContextLength": 7
+      },
+      "Staged": true,
+      "Bytes": 7,
+      "Source": "x",
+      "ArtifactIdentity": "x",
+      "Conflict": "x"
+    }
+  ],
+  "PartsMove": {
+    "x": "x"
+  },
+  "VaeFollowUp": {
+    "Flag": "x",
+    "S3Key": "x",
+    "Resolved": {
+      "DownloadURL": "x",
+      "CredentialFor": "x",
+      "SHA256": "x",
+      "Bytes": 7,
+      "License": "x",
+      "LicenseName": "x",
+      "LicenseURL": "x",
+      "BaseModel": "x",
+      "Gated": true,
+      "LoginRequired": true,
+      "Restrictions": [
+        "x"
+      ],
+      "TrainedWords": [
+        "x"
+      ],
+      "BaseModelSuggest": "x",
+      "DisplayName": "x",
+      "VersionName": "x",
+      "PreviewURL": "x",
+      "ThumbURL": "x",
+      "ParamsHint": {
+        "Params": {
+          "steps": 7,
+          "cfg": 1.5,
+          "sampler": "x",
+          "scheduler": "x",
+          "clip_skip": 7,
+          "guidance": 1.5,
+          "shift": 1.5,
+          "weight": 1.5
+        },
+        "Quote": "x"
+      },
+      "Source": "x",
+      "ArtifactIdentity": "x",
+      "ContextLength": 7
+    },
+    "Staged": true,
+    "Bytes": 7,
+    "Source": "x",
+    "ArtifactIdentity": "x",
+    "Conflict": "x"
+  }
+}

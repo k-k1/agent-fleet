@@ -427,10 +427,10 @@ func TestEngineTableReloadAttachesTheIngestRunnerThatAppears(t *testing.T) {
 		// The two branches production has (engines.go): attach once, and afterwards take the
 		// table's declaration again without rebuilding the runner.
 		if reg.ing != nil {
-			return reg.ing.adopt(def, nil)
+			return reg.ing.Adopt(def, nil)
 		}
 		attached++
-		reg.ing = &engineIngester{def: def}
+		reg.ing = newEngineIngester(engineIngesterConfig{Def: def})
 		return true
 	}
 	raw := `{"engines":[],"ingest":{"taskDef":"af-ingest:3","subnets":["subnet-a"],"logGroup":"/af/ingest"}}`

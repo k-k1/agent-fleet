@@ -409,14 +409,14 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	// ADR 0072 P2 欠落 5 measured. Asked only of a plan that will actually fetch — bytes this
 	// deployment already holds were paid for under an account it no longer needs.
 	if main.Action == enginePlanDownload {
-		if res.LoginRequired && !ing.civitai().Configured(r.Context()) {
+		if res.LoginRequired && !ing.Civitai().Configured(r.Context()) {
 			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeIngestCivitaiLogin,
 				"the person who uploaded this asset requires a logged-in account to download it, and this " +
 					"deployment has no Civitai token registered — register one below, pick another asset, " +
 					"or stage the file by hand and register it"})
 			return
 		}
-		if res.Gated && !ing.hfTokens().Configured(r.Context()) {
+		if res.Gated && !ing.HFTokens().Configured(r.Context()) {
 			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeIngestGatedNoToken,
 				"that repository is gated: accept its terms on Hugging Face with the operator's account " +
 					"and register that account's token below — it is read by the ingest task only"})
@@ -468,7 +468,7 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	// The attention geometry, read from the header of the file about to be taken in — the one
 	// moment it can be had, since the CP's S3 port exposes metadata rather than object bytes.
 	// Best-effort by design: anything that cannot be read leaves the row at its floor.
-	geom := engineIngestGeometry(r.Context(), b.Kind, res, ing.hfTokens())
+	geom := engineIngestGeometry(r.Context(), b.Kind, res, ing.HFTokens())
 	// For bytes this deployment already holds, what it recorded about them the first time beats
 	// what could be read now: the header read above may have been refused, and the file has not
 	// changed since somebody paid for it.
@@ -506,9 +506,9 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	var job store.EngineIngestJob
 	switch main.Action {
 	case enginePlanReuse, enginePlanMove:
-		job, aerr = ing.reuse(r.Context(), req)
+		job, aerr = engineIngestStarted(ing.Reuse(r.Context(), req))
 	default:
-		job, aerr = ing.start(r.Context(), req)
+		job, aerr = engineIngestStarted(ing.Start(r.Context(), req))
 	}
 	if aerr != nil {
 		writeAPIErr(w, aerr)
@@ -532,7 +532,7 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 }
 
 // enginePlanFollowUps turns everything after the main file into the promises the reconciler keeps
-// once the row exists (engineIngester.followUpVae).
+// once the row exists (internal/engineingest).
 //
 // Two values because the follow-up carries no origin of its own: `moves` is, per flag, the key a
 // part's bytes are at today, and it is what turns that second job into a server-side `aws s3 mv`
@@ -749,10 +749,6 @@ func engineIngestJobRow(j store.EngineIngestJob) map[string]any {
 		row["code"] = code
 	}
 	return row
-}
-
-func engineLicenceLabel(res engineResolved) string {
-	return engineFirstNonEmpty(res.LicenseName, res.License, "unstated")
 }
 
 func engineFirstNonEmpty(v ...string) string {

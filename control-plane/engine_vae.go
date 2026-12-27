@@ -235,31 +235,3 @@ func engineVaeVerdict(v string) string {
 	}
 	return modelfile.VaeUnknown
 }
-
-// engineVaeFollowUp is the second file an ingest promised to take in: the family's VAE, attached
-// to the row the first download creates.
-//
-// It rides in the job's spec rather than being worked out when the job finishes, because that
-// happens in the reconciler — where there is no request, no operator and nobody to report a
-// resolve failure to. Everything a second job needs is therefore decided while somebody is still
-// looking at the screen.
-type engineVaeFollowUp struct {
-	// Flag is the role the file is attached under. Empty means `--vae`, which is what this type
-	// carried before a SPLIT family's other parts (engine_family_parts.go) reused it — the zero
-	// value therefore stays the VAE remedy's own meaning and no stored job changes shape.
-	Flag  string
-	S3Key string
-	// Resolved is the download, for the case the bucket does not hold this file yet.
-	Resolved engineResolved
-	// Staged says the bytes are already here, declared by another row: then there is nothing to
-	// download and the follow-up is one write.
-	Staged                   bool
-	Bytes                    int64
-	Source, ArtifactIdentity string
-	// Conflict is set when the destination key is ALREADY recorded by something this plan
-	// cannot prove is the same file. It is not a download that failed — it is a download that
-	// must not be offered: engineIngestDestinationUnused refuses one to a taken key, so the
-	// press would end in "the S3 key … is already recorded" minutes after somebody accepted a
-	// licence for it. Carried so the panel can say WHICH row or job is holding the key.
-	Conflict string
-}

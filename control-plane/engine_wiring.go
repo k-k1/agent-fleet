@@ -1,9 +1,9 @@
 package main
 
 // engine_wiring.go — aliases and forwarders for the engine packages: internal/engine (#3810),
-// internal/enginectl, internal/enginefleet, internal/enginetable, internal/enginetoken and
-// internal/modelsource. They carry exported names; main keeps its historical unexported ones so
-// the engine call sites and tests do not change.
+// internal/enginectl, internal/enginefleet, internal/engineingest, internal/enginetable,
+// internal/enginetoken and internal/modelsource. They carry exported names; main keeps its
+// historical unexported ones so the engine call sites and tests do not change.
 
 import (
 	"context"
@@ -12,10 +12,13 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetable"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -336,4 +339,52 @@ func engineTokenErr(e *enginetoken.APIError) *apiError {
 		return nil
 	}
 	return &apiError{status: e.Status, code: e.Code, message: e.Message}
+}
+
+// The job that takes a model in (internal/engineingest).
+type (
+	engineIngester       = engineingest.Ingester
+	engineIngesterConfig = engineingest.Config
+	engineIngestRequest  = engineingest.Request
+	engineVaeFollowUp    = engineingest.FollowUp
+)
+
+// newEngineIngester makes an ingester that asks package main whether a destination key is free.
+// It replaces any check in c: a test that needs its own calls engineingest.New.
+func newEngineIngester(c engineIngesterConfig) *engineIngester {
+	c.DestinationUnused = func(ctx context.Context, storage *modelstore.Bucket, role, s3key string) *engineingest.APIError {
+		// The holder and the next act are dropped here and only here: the ingester answers a bare
+		// refusal, and the routes that can draw a button (postIngest) ask the same question
+		// themselves before calling it.
+		aerr := engineIngestDestinationUnused(ctx, c.Models, c.Store, storage, role, s3key).Plain()
+		if aerr == nil {
+			return nil
+		}
+		return &engineingest.APIError{Status: aerr.status, Code: aerr.code, Message: aerr.message}
+	}
+	return engineingest.New(c)
+}
+
+// engineIngestErr turns a refusal of internal/engineingest into main's. Nil stays nil: every
+// caller asks `aerr != nil` first.
+func engineIngestErr(e *engineingest.APIError) *apiError {
+	if e == nil {
+		return nil
+	}
+	return &apiError{status: e.Status, code: e.Code, message: e.Message}
+}
+
+// engineIngestStarted is engineIngestErr for the calls that answer a job beside the refusal.
+func engineIngestStarted(j store.EngineIngestJob, e *engineingest.APIError) (store.EngineIngestJob, *apiError) {
+	return j, engineIngestErr(e)
+}
+
+func engineIngestFailureCode(source, msg string) string { return engineingest.FailureCode(source, msg) }
+
+func engineFlagLabel(flag string) string { return engineingest.FlagLabel(flag) }
+
+func engineLicenceLabel(res engineResolved) string { return modelsource.LicenceLabel(res) }
+
+func engineIngestGeometry(ctx context.Context, kind string, res engineResolved, tokens *engineHfTokens) modelfile.Geometry {
+	return engineingest.Geometry(ctx, kind, res, tokens)
 }

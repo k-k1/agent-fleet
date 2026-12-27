@@ -48,8 +48,8 @@ func TestCivitaiTokenRoutesRegisterAndRemove(t *testing.T) {
 	sm := &enginetokentest.Secrets{}
 	def := engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"},
 		CivitaiTokenSecret: "arn:aws:secretsmanager:ap-northeast-1:1:secret:af-x-civitai"}
-	a.reg.ing = &engineIngester{def: def, cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		civitaiTokens: newEngineCivitaiTokens(def, st, mgr, sm)}
+	a.reg.ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+		Civitai: newEngineCivitaiTokens(def, st, mgr, sm)})
 
 	call := func(method, body string) (int, map[string]any) {
 		rec := httptest.NewRecorder()

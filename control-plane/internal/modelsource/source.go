@@ -1,7 +1,7 @@
 // Package modelsource reads the two places a model is taken in from, Hugging Face and Civitai:
 // what they offer, what one file is, and what may not be done with it (ADR 0072). It only ever
 // reads, and anonymously: no function here takes or sends the operator's token. Starting the
-// download is package main's (engine_ingest.go).
+// download is internal/engineingest's.
 package modelsource
 
 import (
@@ -796,4 +796,9 @@ func BaseName(file string) string {
 		name = name[i+1:]
 	}
 	return name
+}
+
+// LicenceLabel is the licence as an acceptance records it.
+func LicenceLabel(res Resolved) string {
+	return firstNonEmpty(res.LicenseName, res.License, "unstated")
 }

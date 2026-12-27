@@ -29,6 +29,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
@@ -226,7 +227,7 @@ func (r *engineRegistry) ingester() *engineIngester {
 // ingestDef is what the stack declared about taking models in. The zero value is a complete
 // answer: `hasToken` false and `ok()` false mean "no gated repositories, no ingest".
 func (r *engineRegistry) ingestDef() engineIngestDef {
-	return r.ingester().ingestDef()
+	return r.ingester().Def()
 }
 
 // adopt registers a role the table now declares and this process does not serve.
@@ -481,23 +482,23 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			// that kept the block it booted with fails every ingest with `TaskDefinition is
 			// inactive` until the Control Plane is replaced (af-sandbox, 2026-09-15).
 			if ing := reg.ingester(); ing != nil {
-				moved := ing.adopt(def, secrets)
-				if ing.setStorage(modelstore.New(def.Bucket,
+				moved := ing.Adopt(def, secrets)
+				if ing.SetStorage(modelstore.New(def.Bucket,
 					modelstore.NewS3Metadata(def.Bucket, s3.NewFromConfig(ac)))) {
 					moved = true
 				}
 				return moved
 			}
-			ing := &engineIngester{
-				def: def, cluster: cluster, ecs: ecsc,
-				logs:   newEngineIngestLogs(ac),
-				store:  mgr.store,
-				models: mgr.store,
-				storage: modelstore.New(def.Bucket,
+			ing := newEngineIngester(engineIngesterConfig{
+				Def: def, Cluster: cluster, ECS: ecsc,
+				Logs:   engineingest.NewLogs(ac),
+				Store:  mgr.store,
+				Models: mgr.store,
+				Storage: modelstore.New(def.Bucket,
 					modelstore.NewS3Metadata(def.Bucket, s3.NewFromConfig(ac))),
-				tokens:        newEngineHfTokens(def, mgr.store, mgr, secretsmanager.NewFromConfig(ac)),
-				civitaiTokens: newEngineCivitaiTokens(def, mgr.store, mgr, secretsmanager.NewFromConfig(ac)),
-				onDone: func(role string) {
+				HF:      newEngineHfTokens(def, mgr.store, mgr, secretsmanager.NewFromConfig(ac)),
+				Civitai: newEngineCivitaiTokens(def, mgr.store, mgr, secretsmanager.NewFromConfig(ac)),
+				OnDone: func(role string) {
 					if e := reg.get(role); e != nil {
 						e.catalog.invalidate()
 						if err := e.publishActiveSet(context.Background()); err != nil {
@@ -511,11 +512,11 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 					// that is gone until its own 10-minute TTL.
 					go notifyEngineCatalogChanged(context.Background(), mgr, role)
 				},
-			}
+			})
 			reg.mu.Lock()
 			reg.ing = ing
 			reg.mu.Unlock()
-			go ing.run(context.Background())
+			go ing.Run(context.Background())
 			return true
 		}
 		reg.startIngest(table.Ingest)

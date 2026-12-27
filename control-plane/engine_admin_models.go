@@ -727,7 +727,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 			case ing == nil:
 				purged = "this deployment declares no ingest task, so the files stay in the bucket"
 			default:
-				if err := ing.deleteObjects(r.Context(), free); err != nil {
+				if err := ing.DeleteObjects(r.Context(), free); err != nil {
 					purged = "the row is gone; the files are not: " + err.Error()
 				} else {
 					purged = "deleting " + strings.Join(free, " ")

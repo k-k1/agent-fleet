@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
+
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -104,10 +106,10 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 	e.settings, e.ctrl = st, nil
 	e.catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: modelstore.New("models", head),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
 	press := func(body string) (int, map[string]any) {
@@ -133,11 +135,11 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 	if code != http.StatusOK || out["action"] != "moving" {
 		t.Fatalf("complete = %d %v, want a move (and NOT a download of bytes this deployment owns)", code, out)
 	}
-	if len(ecsAPI.run) != 1 {
-		t.Fatalf("%d tasks started, want exactly the move", len(ecsAPI.run))
+	if len(ecsAPI.Run) != 1 {
+		t.Fatalf("%d tasks started, want exactly the move", len(ecsAPI.Run))
 	}
 	env := map[string]map[string]string{}
-	for _, c := range ecsAPI.run[0].Overrides.ContainerOverrides {
+	for _, c := range ecsAPI.Run[0].Overrides.ContainerOverrides {
 		kv := map[string]string{}
 		for _, pair := range c.Environment {
 			kv[aws.ToString(pair.Name)] = aws.ToString(pair.Value)
@@ -168,12 +170,25 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("jobs = %d (%v)", len(jobs), err)
 	}
-	var req engineIngestRequest
-	if err := json.Unmarshal([]byte(jobs[0].Spec), &req); err != nil {
-		t.Fatal(err)
+	land := func() store.EngineIngestJob {
+		t.Helper()
+		job := jobs[0]
+		if err := st.PutEngineIngestJob(ctx, job); err != nil { // as it was while the task ran
+			t.Fatal(err)
+		}
+		ecsAPI.Tasks = []ecstypes.Task{{
+			TaskArn: aws.String(job.TaskArn), LastStatus: aws.String("STOPPED"),
+			Containers: []ecstypes.Container{
+				{Name: aws.String("fetch"), ExitCode: aws.Int32(0)},
+				{Name: aws.String("upload"), ExitCode: aws.Int32(0)},
+			},
+		}}
+		reg.ing.Reconcile(ctx)
+		got, _, _ := st.GetEngineIngestJob(ctx, job.ID)
+		return got
 	}
-	if err := reg.ing.install(ctx, req, jobs[0].ID); err != nil {
-		t.Fatalf("install: %v", err)
+	if got := land(); got.State != store.EngineIngestDone {
+		t.Fatalf("install: %+v", got)
 	}
 	rows, _ = st.ListEngineModels(ctx, "image")
 	moved := rows[0].Files[0]
@@ -190,8 +205,8 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 		t.Errorf("the row is still refused for %v", got)
 	}
 	// And the reconciler seeing the same finished task twice is a no-op, not a failure.
-	if err := reg.ing.install(ctx, req, jobs[0].ID); err != nil {
-		t.Errorf("a second install of the same finished move failed: %v", err)
+	if got := land(); got.State != store.EngineIngestDone {
+		t.Errorf("a second install of the same finished move failed: %+v", got)
 	}
 }
 
@@ -208,15 +223,15 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 	}
 	from := animaMisplacedRow().Files[0].S3Key
 	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
-	ecsAPI := &fakeIngestECS{fail: "TaskDefinition is inactive"}
+	ecsAPI := &fakeIngestECS{Refuse: "TaskDefinition is inactive"}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	e.settings, e.ctrl = st, nil
 	e.catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: modelstore.New("models", head),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	press := func() (int, string) {
 		t.Helper()
@@ -237,7 +252,7 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 	}
 
 	// The cause is fixed; the press has to work.
-	ecsAPI.fail = ""
+	ecsAPI.Refuse = ""
 	code, body := press()
 	if code != http.StatusOK || !strings.Contains(body, `"action":"moving"`) {
 		t.Fatalf("the retry = %d (%s), want the move to start", code, body)
@@ -266,10 +281,10 @@ func TestCompleteRefusesToMoveBytesAnotherRowDeclares(t *testing.T) {
 	e.settings, e.ctrl = st, nil
 	e.catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: modelstore.New("models", head),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost,
@@ -280,7 +295,7 @@ func TestCompleteRefusesToMoveBytesAnotherRowDeclares(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "anima-copy") {
 		t.Fatalf("moving shared bytes = %d (%s), want a refusal naming the other row", rec.Code, rec.Body.String())
 	}
-	if len(ecsAPI.run) != 0 {
+	if len(ecsAPI.Run) != 0 {
 		t.Error("the refusal still started a task")
 	}
 }
@@ -299,10 +314,10 @@ func TestCompleteRefusesToMoveBytesThatAreNotThere(t *testing.T) {
 	e.settings, e.ctrl = st, nil
 	e.catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: modelstore.New("models", head),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost,
@@ -313,7 +328,7 @@ func TestCompleteRefusesToMoveBytesThatAreNotThere(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "taken in again") {
 		t.Fatalf("moving absent bytes = %d (%s), want a refusal that says what to do", rec.Code, rec.Body.String())
 	}
-	if len(ecsAPI.run) != 0 {
+	if len(ecsAPI.Run) != 0 {
 		t.Error("the refusal still started a task")
 	}
 }

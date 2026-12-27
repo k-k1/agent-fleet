@@ -1,6 +1,4 @@
-package main
-
-// engine_ingest.go — taking a model into the bucket from the Console (ADR 0072 decision 6,
+// Package engineingest takes a model into the bucket from the Console (ADR 0072 decision 6,
 // phase P4).
 //
 // Until now a model got into a deployment by an operator assembling an `aws ecs run-task` by
@@ -16,12 +14,15 @@ package main
 //     everything and the token stays where ADR 0072 decision 6 put it — in the ingest task.
 //   - **the CP never writes S3.** The task uploads and deletes; the CP has read-only HeadObject
 //     access to the two model prefixes so it can distinguish a saved object from a stale job.
-//   - **a job outlives the request.** It is a row (store_engine_ingest.go), reconciled against
-//     ECS, because a download runs for minutes and a CP can be replaced inside one.
+//   - **a job outlives the request.** It is a row (internal/store/store_engine_ingest.go),
+//     reconciled against ECS, because a download runs for minutes and a CP can be replaced
+//     inside one.
+package engineingest
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -36,54 +37,84 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // --- running the task ---------------------------------------------------------
 
-// engineIngestECSAPI is the narrow ECS port for this file, so a test drives the whole job
+// ECSAPI is the narrow ECS port for this file, so a test drives the whole job
 // lifecycle without AWS.
-type engineIngestECSAPI interface {
+type ECSAPI interface {
 	RunTask(context.Context, *ecs.RunTaskInput, ...func(*ecs.Options)) (*ecs.RunTaskOutput, error)
 	DescribeTasks(context.Context, *ecs.DescribeTasksInput, ...func(*ecs.Options)) (*ecs.DescribeTasksOutput, error)
 }
 
-// engineIngestLogsAPI reads the task's own words. Optional: a deployment whose stack predates
+// LogsAPI reads the task's own words. Optional: a deployment whose stack predates
 // the log grant gets exit codes and no sentence, which is worse but not broken.
-type engineIngestLogsAPI interface {
+type LogsAPI interface {
 	GetLogEvents(ctx context.Context, group, stream string) ([]string, error)
 }
 
-// engineIngester starts ingest tasks and reconciles them against ECS.
-type engineIngester struct {
-	// defMu guards everything the TABLE decides, because the table reloader replaces it while
-	// requests are reading it (engines.go, startIngest). Before this the block was read once at
-	// boot and a later table was silently ignored — see adopt.
-	defMu sync.RWMutex
-	def   engineIngestDef
-	// tokens is the operator's Hugging Face token. It hangs here rather than on an engine
+// Config is what an Ingester works with. Storage, Logs, HF, Civitai and OnDone may be absent.
+type Config struct {
+	Def     engine.IngestDef
+	Cluster string
+	ECS     ECSAPI
+	Logs    LogsAPI
+	Store   store.EngineIngestStore
+	Models  store.EngineModelStore
+	Storage *modelstore.Bucket
+	// HF is the operator's Hugging Face token. It hangs here rather than on an engine
 	// because the ingest task is deployment-wide, and because this is the only place that
 	// needs the value rather than the fact that there is one.
-	tokens *engineHfTokens
-	// civitaiTokens is the same registration for Civitai, carried through its own secret
+	HF *enginetoken.HF
+	// Civitai is the same registration for Civitai, carried through its own secret
 	// (internal/enginetoken/civitai.go) rather than sharing the Hugging Face one: the two are
 	// unrelated accounts, and the fetch container picks between them by the download's host.
-	civitaiTokens *engineCivitaiTokens
-	cluster       string
-	ecs           engineIngestECSAPI
-	logs          engineIngestLogsAPI
-	store         store.EngineIngestStore
-	models        store.EngineModelStore
-	storageMu     sync.RWMutex
-	storage       *modelstore.Bucket
-	// onDone is called after a job created its catalogue row, so the registry can invalidate
+	Civitai *enginetoken.Civitai
+	// OnDone is called after a job created its catalogue row, so the registry can invalidate
 	// its cache and the panel shows the new row without waiting for the TTL.
-	onDone func(role string)
+	OnDone func(role string)
+	// DestinationUnused answers nil when nothing recorded holds this key. Without it every start
+	// is refused: an unchecked upload can overwrite a file somebody else's row declares.
+	DestinationUnused func(ctx context.Context, storage *modelstore.Bucket, role, s3key string) *APIError
 }
 
-// ingestDef is what the stack declares RIGHT NOW, not what it declared at boot.
+// Ingester starts ingest tasks and reconciles them against ECS.
+type Ingester struct {
+	// defMu guards everything the TABLE decides, because the table reloader replaces it while
+	// requests are reading it (engines.go, startIngest). Before this the block was read once at
+	// boot and a later table was silently ignored — see Adopt.
+	defMu             sync.RWMutex
+	def               engine.IngestDef
+	tokens            *enginetoken.HF
+	civitaiTokens     *enginetoken.Civitai
+	cluster           string
+	ecs               ECSAPI
+	logs              LogsAPI
+	store             store.EngineIngestStore
+	models            store.EngineModelStore
+	storageMu         sync.RWMutex
+	storage           *modelstore.Bucket
+	onDone            func(role string)
+	destinationUnused func(ctx context.Context, storage *modelstore.Bucket, role, s3key string) *APIError
+}
+
+// New makes an ingester. Nothing runs until Run is called.
+func New(c Config) *Ingester {
+	return &Ingester{
+		def: c.Def, tokens: c.HF, civitaiTokens: c.Civitai, cluster: c.Cluster, ecs: c.ECS, logs: c.Logs,
+		store: c.Store, models: c.Models, storage: c.Storage, onDone: c.OnDone,
+		destinationUnused: c.DestinationUnused,
+	}
+}
+
+// Def is what the stack declares RIGHT NOW, not what it declared at boot.
 //
 // 🔴 The difference is a whole deployment's ingest. A CloudFormation update that touches the
 // ingest task definition registers a new revision and DEREGISTERS the previous one, and the
@@ -92,18 +123,18 @@ type engineIngester struct {
 // TaskDefinition is inactive` for every ingest, forever, and the only way out was replacing the
 // Control Plane. Measured on af-sandbox 2026-09-15, one stack update after the table in SSM
 // already carried the new revision.
-func (g *engineIngester) ingestDef() engineIngestDef {
+func (g *Ingester) Def() engine.IngestDef {
 	if g == nil {
-		return engineIngestDef{}
+		return engine.IngestDef{}
 	}
 	g.defMu.RLock()
 	defer g.defMu.RUnlock()
 	return g.def
 }
 
-// hfTokens and civitai are the secret carriers built from that block, read through the same
+// HFTokens and Civitai are the secret carriers built from that block, read through the same
 // lock because adopt rebuilds them when the stack names different secrets.
-func (g *engineIngester) hfTokens() *engineHfTokens {
+func (g *Ingester) HFTokens() *enginetoken.HF {
 	if g == nil {
 		return nil
 	}
@@ -112,7 +143,7 @@ func (g *engineIngester) hfTokens() *engineHfTokens {
 	return g.tokens
 }
 
-func (g *engineIngester) civitai() *engineCivitaiTokens {
+func (g *Ingester) Civitai() *enginetoken.Civitai {
 	if g == nil {
 		return nil
 	}
@@ -121,13 +152,13 @@ func (g *engineIngester) civitai() *engineCivitaiTokens {
 	return g.civitaiTokens
 }
 
-// adopt takes the table's current ingest block, and reports whether anything moved.
+// Adopt takes the table's current ingest block, and reports whether anything moved.
 //
 // `secrets` rebuilds the two token carriers, and is called only when the stack names a different
 // secret than the one they hold: they are handed out by pointer to the admin routes, so
 // replacing them on every poll would be churn where the answer never changed.
-func (g *engineIngester) adopt(def engineIngestDef,
-	secrets func(engineIngestDef) (*engineHfTokens, *engineCivitaiTokens)) bool {
+func (g *Ingester) Adopt(def engine.IngestDef,
+	secrets func(engine.IngestDef) (*enginetoken.HF, *enginetoken.Civitai)) bool {
 	if g == nil || !def.OK() {
 		return false
 	}
@@ -147,7 +178,7 @@ func (g *engineIngester) adopt(def engineIngestDef,
 	return true
 }
 
-func (g *engineIngester) storageChecker() *modelstore.Bucket {
+func (g *Ingester) Storage() *modelstore.Bucket {
 	if g == nil {
 		return nil
 	}
@@ -156,7 +187,7 @@ func (g *engineIngester) storageChecker() *modelstore.Bucket {
 	return g.storage
 }
 
-func (g *engineIngester) setStorage(storage *modelstore.Bucket) bool {
+func (g *Ingester) SetStorage(storage *modelstore.Bucket) bool {
 	if g == nil || storage == nil || strings.TrimSpace(storage.Scope()) == "" {
 		return false
 	}
@@ -169,8 +200,8 @@ func (g *engineIngester) setStorage(storage *modelstore.Bucket) bool {
 	return true
 }
 
-// engineIngestRequest is one "take this in", after the API has validated it.
-type engineIngestRequest struct {
+// Request is one "take this in", after the API has validated it.
+type Request struct {
 	Role, ModelID, Kind, S3Key string
 	Description, BaseModel     string
 	ContextTokens, MaxOutput   int
@@ -187,7 +218,7 @@ type engineIngestRequest struct {
 	// ⚠️ This struct is what job.Spec holds, so a job started before these fields existed
 	// deserializes with them empty. That is the right answer, not a gap: nobody recorded them.
 	AcceptedBy, AcceptedTenant, AcceptedLicense string
-	Resolved                                    engineResolved
+	Resolved                                    modelsource.Resolved
 	// FileFlag is what this file IS within the model — the literal engine flag it is passed to
 	// (`--vae`, `--t5xxl`), empty for a whole checkpoint. Without it every ingest produced a
 	// one-file, unlabelled row and no split model could be assembled by taking parts in (ADR
@@ -225,7 +256,7 @@ type engineIngestRequest struct {
 	// PartsFollowUp is the same promise for a SPLIT family's own parts — the text encoder and
 	// VAE a diffusion model cannot generate without (engine_family_parts.go). A list rather than
 	// one, because a family needs all of them or the row stays refused.
-	PartsFollowUp []engineVaeFollowUp
+	PartsFollowUp []FollowUp
 	// PartsMove is, per file flag, the key a follow-up part's bytes are at TODAY, when the plan
 	// found them in the bucket under a name no loader lists (ADR 0085 decision 1). Without it
 	// that second job would be a download of bytes this deployment has already bought; with it it
@@ -235,22 +266,22 @@ type engineIngestRequest struct {
 	// VaeFollowUp is the second file this ingest promised: the family's own VAE, attached to the
 	// row this job creates. Decided while somebody was still at the form — the job finishes in
 	// the reconciler, where a resolve failure has nobody to report itself to.
-	VaeFollowUp *engineVaeFollowUp
+	VaeFollowUp *FollowUp
 }
 
-// start creates the job row and launches the task. The row is written FIRST: a RunTask that
+// Start creates the job row and launches the task. The row is written FIRST: a RunTask that
 // succeeds and a CP that dies before recording it is a task nobody can see, which is the one
 // outcome with no way back.
-func (g *engineIngester) start(ctx context.Context, req engineIngestRequest) (store.EngineIngestJob, *apiError) {
+func (g *Ingester) Start(ctx context.Context, req Request) (store.EngineIngestJob, *APIError) {
 	// postIngest checks this before resolving the source so the normal request pays no download
 	// for a recorded key. Keep the same fence here because follow-up VAEs start from the
 	// reconciler, not that route; otherwise two completed checkpoints could upload different
 	// bytes to the family's fixed VAE key before either attachment is registered.
-	if ref := engineIngestDestinationUnused(ctx, g.models, g.store, g.storageChecker(), req.Role, req.S3Key); ref != nil {
-		// The holder and the next act are dropped here and only here: this method answers
-		// *apiError to callers that predate them, and the routes that can draw a button
-		// (postIngest) ask the same question themselves before calling it.
-		return store.EngineIngestJob{}, ref.Plain()
+	if g.destinationUnused == nil {
+		return store.EngineIngestJob{}, internalErr(errors.New("no destination check"))
+	}
+	if aerr := g.destinationUnused(ctx, g.Storage(), req.Role, req.S3Key); aerr != nil {
+		return store.EngineIngestJob{}, aerr
 	}
 	// The registered tokens are carried into the stack's secrets before EVERY ingest, both of
 	// them regardless of which source this job is for. Not when it looks stale — nothing can
@@ -262,10 +293,10 @@ func (g *engineIngester) start(ctx context.Context, req engineIngestRequest) (st
 	// deployment whose secret write is refused would be blocked from repairing a row over a
 	// credential neither container is going to read.
 	if req.MoveFrom == "" {
-		if aerr := engineTokenErr(g.hfTokens().Stage(ctx)); aerr != nil {
+		if aerr := tokenErr(g.HFTokens().Stage(ctx)); aerr != nil {
 			return store.EngineIngestJob{}, aerr
 		}
-		if aerr := engineTokenErr(g.civitai().Stage(ctx)); aerr != nil {
+		if aerr := tokenErr(g.Civitai().Stage(ctx)); aerr != nil {
 			return store.EngineIngestJob{}, aerr
 		}
 	}
@@ -287,7 +318,7 @@ func (g *engineIngester) start(ctx context.Context, req engineIngestRequest) (st
 	if err != nil {
 		job.State, job.Message = store.EngineIngestFailed, err.Error()
 		_ = g.store.PutEngineIngestJob(ctx, job)
-		return job, &apiError{http.StatusBadGateway, errCodeIngestStartFailed, err.Error()}
+		return job, &APIError{http.StatusBadGateway, codeStartFailed, err.Error()}
 	}
 	job.TaskArn, job.State = arn, store.EngineIngestRunning
 	if err := g.store.PutEngineIngestJob(ctx, job); err != nil {
@@ -297,16 +328,16 @@ func (g *engineIngester) start(ctx context.Context, req engineIngestRequest) (st
 	return job, nil
 }
 
-// reuse is what happens when the bytes are already this deployment's (ADR 0085 decision 1).
+// Reuse is what happens when the bytes are already this deployment's (ADR 0085 decision 1).
 //
 // Two shapes, and the plan decides which: at the CANONICAL key there is nothing to do but
 // declare it, so the catalogue transition is applied immediately and no token is staged and no
 // ECS task started; at ANOTHER key the bytes have to be relocated first, which is a task
 // (`MODE=move`, a server-side `aws s3 mv`) and therefore the ordinary start — re-fetching a
 // 13 GB file to put it one directory higher is the repair this deployment refuses to make.
-func (g *engineIngester) reuse(ctx context.Context, req engineIngestRequest) (store.EngineIngestJob, *apiError) {
+func (g *Ingester) Reuse(ctx context.Context, req Request) (store.EngineIngestJob, *APIError) {
 	if strings.TrimSpace(req.MoveFrom) != "" {
-		return g.start(ctx, req)
+		return g.Start(ctx, req)
 	}
 	spec, _ := json.Marshal(req)
 	job := store.EngineIngestJob{
@@ -321,7 +352,7 @@ func (g *engineIngester) reuse(ctx context.Context, req engineIngestRequest) (st
 	if err := g.install(ctx, req, job.ID); err != nil {
 		job.State, job.Message = store.EngineIngestFailed, err.Error()
 		_ = g.store.PutEngineIngestJob(ctx, job)
-		return job, &apiError{http.StatusConflict, errCodeEngineBadBody, err.Error()}
+		return job, &APIError{http.StatusConflict, codeBadBody, err.Error()}
 	}
 	job.State, job.Message = store.EngineIngestDone, ""
 	if err := g.store.PutEngineIngestJob(ctx, job); err != nil {
@@ -331,8 +362,8 @@ func (g *engineIngester) reuse(ctx context.Context, req engineIngestRequest) (st
 	return job, nil
 }
 
-func (g *engineIngester) runTask(ctx context.Context, req engineIngestRequest) (string, error) {
-	def := g.ingestDef()
+func (g *Ingester) runTask(ctx context.Context, req Request) (string, error) {
+	def := g.Def()
 	if g.ecs == nil || !def.OK() {
 		return "", fmt.Errorf("this deployment's engine stack declares no ingest task")
 	}
@@ -348,7 +379,7 @@ func (g *engineIngester) runTask(ctx context.Context, req engineIngestRequest) (
 			},
 		},
 		Overrides: &ecstypes.TaskOverride{
-			ContainerOverrides: engineIngestOverrides(req),
+			ContainerOverrides: overrides(req),
 		},
 	})
 	if err != nil {
@@ -365,35 +396,35 @@ func (g *engineIngester) runTask(ctx context.Context, req engineIngestRequest) (
 	return aws.ToString(out.Tasks[0].TaskArn), nil
 }
 
-// engineIngestOverrides is what the two containers are told to do: fetch-and-upload for an
+// overrides is what the two containers are told to do: fetch-and-upload for an
 // ordinary ingest, and a server-side relocation when the bytes are already in the bucket.
 //
 // 🔴 MODE=move skips the download entirely — `fetch` exits at once and `upload` runs one
 // `aws s3 mv`, which S3 performs inside the bucket. That is the whole reason a misplaced 13 GB
 // file is repairable at all: the alternative is re-fetching bytes this deployment already owns,
 // and the fetch container's ephemeral disk would have to hold them again.
-func engineIngestOverrides(req engineIngestRequest) []ecstypes.ContainerOverride {
+func overrides(req Request) []ecstypes.ContainerOverride {
 	if strings.TrimSpace(req.MoveFrom) != "" {
 		return []ecstypes.ContainerOverride{
-			{Name: aws.String("fetch"), Environment: engineIngestEnv(map[string]string{"MODE": "move"})},
-			{Name: aws.String("upload"), Environment: engineIngestEnv(map[string]string{
+			{Name: aws.String("fetch"), Environment: env(map[string]string{"MODE": "move"})},
+			{Name: aws.String("upload"), Environment: env(map[string]string{
 				"MODE": "move", "FROM": req.MoveFrom, "KEY": req.S3Key,
 			})},
 		}
 	}
 	return []ecstypes.ContainerOverride{
-		{Name: aws.String("fetch"), Environment: engineIngestEnv(map[string]string{
+		{Name: aws.String("fetch"), Environment: env(map[string]string{
 			"URL": req.Resolved.DownloadURL, "SHA256": req.Resolved.SHA256,
 			// Empty for a plain url: the script then sends no Authorization at all.
 			"CREDENTIAL_FOR": req.Resolved.CredentialFor,
 		})},
-		{Name: aws.String("upload"), Environment: engineIngestEnv(map[string]string{
+		{Name: aws.String("upload"), Environment: env(map[string]string{
 			"KEY": req.S3Key,
 		})},
 	}
 }
 
-func engineIngestEnv(kv map[string]string) []ecstypes.KeyValuePair {
+func env(kv map[string]string) []ecstypes.KeyValuePair {
 	out := make([]ecstypes.KeyValuePair, 0, len(kv))
 	for k, v := range kv {
 		out = append(out, ecstypes.KeyValuePair{Name: aws.String(k), Value: aws.String(v)})
@@ -401,10 +432,10 @@ func engineIngestEnv(kv map[string]string) []ecstypes.KeyValuePair {
 	return out
 }
 
-// reconcile brings every unfinished job up to date with ECS, and creates the catalogue row for
+// Reconcile brings every unfinished job up to date with ECS, and creates the catalogue row for
 // the ones that finished. Called on a timer and whenever the panel asks for the list — the
 // panel's own call is what makes a job look live while somebody is watching it.
-func (g *engineIngester) reconcile(ctx context.Context) {
+func (g *Ingester) Reconcile(ctx context.Context) {
 	if g == nil || g.store == nil || g.ecs == nil {
 		return
 	}
@@ -451,7 +482,7 @@ func (g *engineIngester) reconcile(ctx context.Context) {
 }
 
 // finish records the outcome of one stopped task, and creates the catalogue row when it worked.
-func (g *engineIngester) finish(ctx context.Context, j store.EngineIngestJob, t ecstypes.Task) {
+func (g *Ingester) finish(ctx context.Context, j store.EngineIngestJob, t ecstypes.Task) {
 	failed := ""
 	for _, c := range t.Containers {
 		if c.ExitCode != nil && *c.ExitCode != 0 {
@@ -471,7 +502,7 @@ func (g *engineIngester) finish(ctx context.Context, j store.EngineIngestJob, t 
 		log.Printf("engines: ingest %s failed: %s", j.ID, j.Message)
 		return
 	}
-	var req engineIngestRequest
+	var req Request
 	if g.models == nil || json.Unmarshal([]byte(j.Spec), &req) != nil || req.ModelID == "" {
 		// The bytes are in the bucket; the row is not. A failed state keeps the panel from calling
 		// the operation successful and names the manual recovery path without deleting the object.
@@ -497,7 +528,7 @@ func (g *engineIngester) finish(ctx context.Context, j store.EngineIngestJob, t 
 // install is the common, synchronous catalogue transition for a downloaded or reused object.
 // The three store methods enforce the operation at write time: create cannot overwrite a row
 // that won a race, attach requires a row, and replace requires the named slot.
-func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, jobID string) error {
+func (g *Ingester) install(ctx context.Context, req Request, jobID string) error {
 	if g.models == nil {
 		return fmt.Errorf("no model catalogue")
 	}
@@ -522,7 +553,7 @@ func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, j
 		}
 		if found {
 			log.Printf("engines: ingest %s done: %s/%s now reads %s as %s (moved from %s)",
-				jobID, req.Role, req.ModelID, req.S3Key, engineFlagLabel(req.FileFlag), req.MoveFrom)
+				jobID, req.Role, req.ModelID, req.S3Key, FlagLabel(req.FileFlag), req.MoveFrom)
 			if g.onDone != nil {
 				g.onDone(req.Role)
 			}
@@ -547,7 +578,7 @@ func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, j
 				return fmt.Errorf("%s/%s no longer exists", req.Role, req.ModelID)
 			}
 			log.Printf("engines: ingest %s done: %s added to %s/%s (moved from %s)",
-				jobID, engineFlagLabel(req.FileFlag), req.Role, req.ModelID, req.MoveFrom)
+				jobID, FlagLabel(req.FileFlag), req.Role, req.ModelID, req.MoveFrom)
 			if g.onDone != nil {
 				g.onDone(req.Role)
 			}
@@ -571,7 +602,7 @@ func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, j
 			return err
 		}
 		if !found {
-			return fmt.Errorf("%s/%s no longer declares %s", req.Role, req.ModelID, engineFlagLabel(req.FileFlag))
+			return fmt.Errorf("%s/%s no longer declares %s", req.Role, req.ModelID, FlagLabel(req.FileFlag))
 		}
 		// 🔴 The OLD object stays in the bucket. The CP has no s3:DeleteObject (ADR 0072 decision
 		// 7) and the only principal that has is the ingest task — but this runs in the job
@@ -581,7 +612,7 @@ func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, j
 		// what it refused to delete is how a model nobody touched stops loading. The panel says
 		// the bytes stay; deleting them is `?purge=1` on a row somebody chose to forget.
 		log.Printf("engines: ingest %s done: %s of %s/%s replaced by %s (the previous object stays in the bucket)",
-			jobID, engineFlagLabel(req.FileFlag), req.Role, req.ModelID, req.S3Key)
+			jobID, FlagLabel(req.FileFlag), req.Role, req.ModelID, req.S3Key)
 		if g.onDone != nil {
 			g.onDone(req.Role)
 		}
@@ -598,7 +629,7 @@ func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, j
 		if !found {
 			return fmt.Errorf("%s/%s no longer exists", req.Role, req.ModelID)
 		}
-		log.Printf("engines: ingest %s done: %s added to %s/%s", jobID, engineFlagLabel(req.FileFlag), req.Role, req.ModelID)
+		log.Printf("engines: ingest %s done: %s added to %s/%s", jobID, FlagLabel(req.FileFlag), req.Role, req.ModelID)
 		if g.onDone != nil {
 			g.onDone(req.Role)
 		}
@@ -622,7 +653,7 @@ func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, j
 		// wording that was accepted, which the row's own License may no longer match.
 		LicenseAcceptedTenant:  req.AcceptedTenant,
 		LicenseAcceptedLicense: req.AcceptedLicense,
-		CommercialUse:          engineCommercialUse(req.Resolved),
+		CommercialUse:          modelsource.CommercialUse(req.Resolved),
 		// What the publisher calls it, and the picture that shows what it draws (ADR 0088).
 		// Off the same resolve as the licence beside it, so this costs no read of its own — and
 		// like the licence it is a snapshot, which the metadata route re-takes on request.
@@ -677,7 +708,7 @@ func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, j
 // that could have been decided earlier was: the plan was resolved while the operator was at the
 // form, so this path makes no judgement and can report nothing — a failure is a log line and a
 // row that keeps its `vae_missing` mark, which is the state the panel's own button fixes.
-func (g *engineIngester) followUpVae(ctx context.Context, req engineIngestRequest) {
+func (g *Ingester) followUpVae(ctx context.Context, req Request) {
 	if fu := req.VaeFollowUp; fu != nil {
 		g.followUpFile(ctx, req, *fu)
 	}
@@ -690,7 +721,7 @@ func (g *engineIngester) followUpVae(ctx context.Context, req engineIngestReques
 }
 
 // followUpFile keeps ONE of those promises.
-func (g *engineIngester) followUpFile(ctx context.Context, req engineIngestRequest, fu engineVaeFollowUp) {
+func (g *Ingester) followUpFile(ctx context.Context, req Request, fu FollowUp) {
 	if g.models == nil {
 		return
 	}
@@ -710,13 +741,13 @@ func (g *engineIngester) followUpFile(ctx context.Context, req engineIngestReque
 	// download of a file this deployment already owns (ADR 0085 decision 1). Attached, because
 	// the row this follows up on exists by now.
 	if from := strings.TrimSpace(req.PartsMove[flag]); from != "" {
-		if _, aerr := g.start(ctx, engineIngestRequest{
+		if _, aerr := g.Start(ctx, Request{
 			Role: req.Role, ModelID: req.ModelID, S3Key: fu.S3Key, MoveFrom: from,
 			AcceptedBy: req.AcceptedBy, AcceptedTenant: req.AcceptedTenant,
 			Resolved: fu.Resolved, FileFlag: flag, Attach: true,
 		}); aerr != nil {
 			log.Printf("engines: %s/%s could not move %s to %s (%s): attach it from the panel",
-				req.Role, req.ModelID, from, fu.S3Key, aerr.message)
+				req.Role, req.ModelID, from, fu.S3Key, aerr.Message)
 			return
 		}
 		log.Printf("engines: %s/%s is moving %s to %s", req.Role, req.ModelID, from, fu.S3Key)
@@ -746,20 +777,20 @@ func (g *engineIngester) followUpFile(ctx context.Context, req engineIngestReque
 	// 🔴 The licence tuple is the one the operator accepted at the form, carried rather than
 	// re-read: they saw this file's terms beside the checkpoint's own (`family_vae` on the
 	// resolve), and an acceptance recorded against anybody else would be a fiction.
-	if _, aerr := g.start(ctx, engineIngestRequest{
+	if _, aerr := g.Start(ctx, Request{
 		Role: req.Role, ModelID: req.ModelID, S3Key: fu.S3Key,
 		AcceptedBy: req.AcceptedBy, AcceptedTenant: req.AcceptedTenant,
-		AcceptedLicense: engineLicenceLabel(fu.Resolved),
+		AcceptedLicense: modelsource.LicenceLabel(fu.Resolved),
 		Resolved:        fu.Resolved, FileFlag: flag, Attach: true,
 	}); aerr != nil {
 		log.Printf("engines: %s/%s could not start the %s ingest (%s): attach it from the panel",
-			req.Role, req.ModelID, flag, aerr.message)
+			req.Role, req.ModelID, flag, aerr.Message)
 		return
 	}
 	log.Printf("engines: %s/%s is taking %s in (%s)", req.Role, req.ModelID, flag, fu.S3Key)
 }
 
-// engineIngestFailureCode reads the ONE actionable thing out of a failed task's own words: the
+// FailureCode reads the ONE actionable thing out of a failed task's own words: the
 // HTTP status the download earned, which for a gated repository is the difference between two
 // completely different fixes.
 //
@@ -776,31 +807,31 @@ func (g *engineIngester) followUpFile(ctx context.Context, req engineIngestReque
 // row has no column for it, and the classification is a pure function this file can be tested
 // on with both statuses. Anchored on the phrasings the fetch container actually prints, so a
 // filename containing 403 is not a diagnosis.
-func engineIngestFailureCode(source, msg string) string {
-	switch m := engineIngestStatusRe.FindStringSubmatch(msg); {
+func FailureCode(source, msg string) string {
+	switch m := statusRe.FindStringSubmatch(msg); {
 	case m == nil:
 		return ""
 	case strings.HasPrefix(source, "civitai:"):
 		if m[1] == "403" {
-			return errCodeIngestCivitaiLogin
+			return codeCivitaiLogin
 		}
-		return errCodeIngestCivitaiNoToken
+		return codeCivitaiNoToken
 	case !strings.HasPrefix(source, "hf:"):
 		return "" // a plain URL's 401 is the operator's own server, and this cannot advise on it
 	case m[1] == "403":
-		return errCodeIngestGatedNotAccepted
+		return codeGatedNotAccepted
 	default:
-		return errCodeIngestGatedNoToken
+		return codeGatedNoToken
 	}
 }
 
-// engineIngestStatusRe matches the status in what the fetch container prints — curl's
+// statusRe matches the status in what the fetch container prints — curl's
 // `The requested URL returned error: 403`, and the bare `HTTP/1.1 401` of a verbose run.
-var engineIngestStatusRe = regexp.MustCompile(`(?i)(?:error:\s*|HTTP/[\d.]+\s+)(401|403)\b`)
+var statusRe = regexp.MustCompile(`(?i)(?:error:\s*|HTTP/[\d.]+\s+)(401|403)\b`)
 
-// engineFlagLabel names a file's role in a log line. The empty flag is a whole checkpoint, and
+// FlagLabel names a file's role in a log line. The empty flag is a whole checkpoint, and
 // printing it as `""` reads as a bug in the line rather than as the normal case it is.
-func engineFlagLabel(flag string) string {
+func FlagLabel(flag string) string {
 	if strings.TrimSpace(flag) == "" {
 		return "the checkpoint"
 	}
@@ -808,8 +839,8 @@ func engineFlagLabel(flag string) string {
 }
 
 // why reads the last words of the failed container's log.
-func (g *engineIngester) why(ctx context.Context, t ecstypes.Task, container string) string {
-	group := g.ingestDef().LogGroup
+func (g *Ingester) why(ctx context.Context, t ecstypes.Task, container string) string {
+	group := g.Def().LogGroup
 	if g.logs == nil || group == "" {
 		return ""
 	}
@@ -831,39 +862,39 @@ func (g *engineIngester) why(ctx context.Context, t ecstypes.Task, container str
 	return ""
 }
 
-// run reconciles unfinished jobs on a timer.
+// Run reconciles unfinished jobs on a timer.
 //
 // The panel's own list call reconciles too, and that is the one somebody is watching; this loop
 // is for the jobs nobody has open — a download started before lunch has to reach `done` and
 // write its catalogue row whether or not the screen is up.
-func (g *engineIngester) run(ctx context.Context) {
-	t := time.NewTicker(engineIngestPoll)
+func (g *Ingester) Run(ctx context.Context) {
+	t := time.NewTicker(pollEvery)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			g.reconcile(ctx)
+			g.Reconcile(ctx)
 		}
 	}
 }
 
-// engineIngestPoll is deliberately slow. A download takes minutes; the panel refreshes itself
+// pollEvery is deliberately slow. A download takes minutes; the panel refreshes itself
 // while it is open, and DescribeTasks on every unfinished job every few seconds would be an API
 // call per job per tick for a number nobody is reading.
-const engineIngestPoll = 30 * time.Second
+const pollEvery = 30 * time.Second
 
-// engineIngestLogs reads a task's log group. Its own type because the CP has no CloudWatch Logs
+// Logs reads a task's log group. Its own type because the CP has no CloudWatch Logs
 // client anywhere else — this is the only place it needs one, and it is scoped to this stack's
 // group by the policy 60-engines attaches.
-type engineIngestLogs struct{ api *cloudwatchlogs.Client }
+type Logs struct{ api *cloudwatchlogs.Client }
 
-func newEngineIngestLogs(cfg aws.Config) *engineIngestLogs {
-	return &engineIngestLogs{api: cloudwatchlogs.NewFromConfig(cfg)}
+func NewLogs(cfg aws.Config) *Logs {
+	return &Logs{api: cloudwatchlogs.NewFromConfig(cfg)}
 }
 
-func (l *engineIngestLogs) GetLogEvents(ctx context.Context, group, stream string) ([]string, error) {
+func (l *Logs) GetLogEvents(ctx context.Context, group, stream string) ([]string, error) {
 	if l == nil || l.api == nil {
 		return nil, nil
 	}
@@ -886,13 +917,13 @@ func (l *engineIngestLogs) GetLogEvents(ctx context.Context, group, stream strin
 	return lines, nil
 }
 
-// deleteObjects removes staged files from the bucket, in the ingest task's MODE=delete.
+// DeleteObjects removes staged files from the bucket, in the ingest task's MODE=delete.
 //
 // ⚠️ This is the one thing the Control Plane genuinely cannot do itself. Its task role has no
 // S3 action at all (ADR 0072 review R3) and the ADR chose to keep it that way, so "delete the
 // bytes" is a job handed to the principal that put them there.
-func (g *engineIngester) deleteObjects(ctx context.Context, keys []string) error {
-	def := g.ingestDef()
+func (g *Ingester) DeleteObjects(ctx context.Context, keys []string) error {
+	def := g.Def()
 	if g == nil || g.ecs == nil || !def.OK() {
 		return fmt.Errorf("this deployment's engine stack declares no ingest task")
 	}
@@ -909,10 +940,10 @@ func (g *engineIngester) deleteObjects(ctx context.Context, keys []string) error
 		},
 		Overrides: &ecstypes.TaskOverride{
 			ContainerOverrides: []ecstypes.ContainerOverride{
-				{Name: aws.String("fetch"), Environment: engineIngestEnv(map[string]string{"MODE": "delete"})},
+				{Name: aws.String("fetch"), Environment: env(map[string]string{"MODE": "delete"})},
 				// One task per model, not per file: a split model's parts belong to the same
 				// decision, and the container loops over a space-separated list.
-				{Name: aws.String("upload"), Environment: engineIngestEnv(map[string]string{
+				{Name: aws.String("upload"), Environment: env(map[string]string{
 					"MODE": "delete", "KEY": strings.Join(keys, " "),
 				})},
 			},
@@ -928,7 +959,7 @@ func (g *engineIngester) deleteObjects(ctx context.Context, keys []string) error
 	return nil
 }
 
-// engineIngestGeometry is the ingest path's one attempt at a model's geometry.
+// Geometry is the ingest path's one attempt at a model's geometry.
 //
 // Deliberately best-effort and silent about most failures: this runs while an administrator is
 // waiting for a job to start, the answer is an IMPROVEMENT to an estimate rather than anything
@@ -938,8 +969,8 @@ func (g *engineIngester) deleteObjects(ctx context.Context, keys []string) error
 // Only GGUF is attempted. A safetensors checkpoint carries no such header, and ADR 0074's first
 // measurement showed the image role's memory is dominated by compute buffers rather than by
 // anything a header could declare.
-func engineIngestGeometry(ctx context.Context, kind string, res engineResolved,
-	tokens *engineHfTokens) modelfile.Geometry {
+func Geometry(ctx context.Context, kind string, res modelsource.Resolved,
+	tokens *enginetoken.HF) modelfile.Geometry {
 	if !strings.EqualFold(strings.TrimSpace(kind), "gguf") {
 		return modelfile.Geometry{}
 	}
@@ -963,4 +994,32 @@ func engineIngestGeometry(ctx context.Context, kind string, res engineResolved,
 		return modelfile.Geometry{}
 	}
 	return geom
+}
+
+// FollowUp is the second file an ingest promised to take in: the family's VAE, attached
+// to the row the first download creates.
+//
+// It rides in the job's spec rather than being worked out when the job finishes, because that
+// happens in the reconciler — where there is no request, no operator and nobody to report a
+// resolve failure to. Everything a second job needs is therefore decided while somebody is still
+// looking at the screen.
+type FollowUp struct {
+	// Flag is the role the file is attached under. Empty means `--vae`, which is what this type
+	// carried before a SPLIT family's other parts (engine_family_parts.go) reused it — the zero
+	// value therefore stays the VAE remedy's own meaning and no stored job changes shape.
+	Flag  string
+	S3Key string
+	// Resolved is the download, for the case the bucket does not hold this file yet.
+	Resolved modelsource.Resolved
+	// Staged says the bytes are already here, declared by another row: then there is nothing to
+	// download and the follow-up is one write.
+	Staged                   bool
+	Bytes                    int64
+	Source, ArtifactIdentity string
+	// Conflict is set when the destination key is ALREADY recorded by something this plan
+	// cannot prove is the same file. It is not a download that failed — it is a download that
+	// must not be offered: package main's engineIngestDestinationUnused refuses one to a taken key, so the
+	// press would end in "the S3 key … is already recorded" minutes after somebody accepted a
+	// licence for it. Carried so the panel can say WHICH row or job is holding the key.
+	Conflict string
 }

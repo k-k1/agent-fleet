@@ -426,10 +426,10 @@ func TestEngineIngestRefusesAnIdTheCatalogueAlreadyHas(t *testing.T) {
 	e.catalog.invalidate()
 	// A deployment that CAN ingest — otherwise the earlier "no ingest task here" refusal is
 	// what gets tested, and this check would never be reached.
-	a.reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: &fakeIngestECS{fail: "not reached"}, store: st, models: st,
-	}
+	a.reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: &fakeIngestECS{Refuse: "not reached"}, Store: st, Models: st,
+	})
 
 	rec := httptest.NewRecorder()
 	body := enginePressBody(t, a, "image", `{"id":"sdxl-base-1.0","kind":"checkpoint",
@@ -480,10 +480,10 @@ func TestIngestRefusesAPressWithNoPlan(t *testing.T) {
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	ecsAPI := &fakeIngestECS{}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st,
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
+	})
 	e.catalog.invalidate()
 
 	press := func(body string) (int, string) {
@@ -506,7 +506,7 @@ func TestIngestRefusesAPressWithNoPlan(t *testing.T) {
 	if !strings.Contains(body, "/ingest/resolve") {
 		t.Errorf("the refusal does not say how to get a plan: %s", body)
 	}
-	if len(ecsAPI.run) != 0 || len(engineJobsOf(t, st, "image")) != 0 {
+	if len(ecsAPI.Run) != 0 || len(engineJobsOf(t, st, "image")) != 0 {
 		t.Error("a press with no plan still spent something")
 	}
 	// Positive control: the SAME request with the plan the CP would have shown goes through.
@@ -523,10 +523,10 @@ func TestEngineIngestRefusesACivitaiAssetThatNeedsAnAccount(t *testing.T) {
 	a, e, st := engineModelAdminAPI(t)
 	civitaiStub(t, http.StatusUnauthorized)
 	ecsAPI := &fakeIngestECS{}
-	a.reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st,
-	}
+	a.reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
+	})
 	e.catalog.invalidate()
 
 	rec := httptest.NewRecorder()
@@ -541,7 +541,7 @@ func TestEngineIngestRefusesACivitaiAssetThatNeedsAnAccount(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "civitai_login_required") {
 		t.Errorf("the refusal does not name itself: %s", rec.Body.String())
 	}
-	if len(ecsAPI.run) != 0 {
+	if len(ecsAPI.Run) != 0 {
 		t.Error("a task was started for a download that answers 401")
 	}
 	if jobs, _ := st.ListEngineIngestJobs(t.Context(), "image", 10); len(jobs) != 0 {
@@ -678,17 +678,17 @@ func TestEngineModelPurgeSparesFilesAnotherRowUses(t *testing.T) {
 	}
 	e.catalog.invalidate()
 	ecsAPI := &fakeIngestECS{}
-	a.reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st,
-	}
+	a.reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
+	})
 
 	deleted := func() string {
 		t.Helper()
-		if len(ecsAPI.run) == 0 {
+		if len(ecsAPI.Run) == 0 {
 			return ""
 		}
-		for _, c := range ecsAPI.run[len(ecsAPI.run)-1].Overrides.ContainerOverrides {
+		for _, c := range ecsAPI.Run[len(ecsAPI.Run)-1].Overrides.ContainerOverrides {
 			for _, kv := range c.Environment {
 				if aws.ToString(kv.Name) == "KEY" {
 					return aws.ToString(kv.Value)
@@ -716,7 +716,7 @@ func TestEngineModelPurgeSparesFilesAnotherRowUses(t *testing.T) {
 	// The throwaway row's only file is the shared one, so NOTHING is deleted — and the answer
 	// names the row that is keeping it, because "kept" with no name is not actionable.
 	note := purge("tmp-flux-clip-l")
-	if len(ecsAPI.run) != 0 {
+	if len(ecsAPI.Run) != 0 {
 		t.Fatalf("a delete task was started for a file another row uses: %q", deleted())
 	}
 	if !strings.Contains(note, shared) || !strings.Contains(note, "flux1-dev-fp8") {
@@ -727,7 +727,7 @@ func TestEngineModelPurgeSparesFilesAnotherRowUses(t *testing.T) {
 	// 🔴 The positive control. With the last reference gone, the same file IS deleted — without
 	// this half, a check that refused every purge would pass the test above.
 	note = purge("flux1-dev-fp8")
-	if len(ecsAPI.run) != 1 {
+	if len(ecsAPI.Run) != 1 {
 		t.Fatalf("nothing was deleted for a row nothing else references (note %q)", note)
 	}
 	got := strings.Fields(deleted())
@@ -1532,11 +1532,11 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 	bucket := &modelstoretest.Metadata{States: map[string]string{
 		"image/checkpoints/job-history.safetensors": modelstore.Present,
 	}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st,
-		storage: modelstore.New("models", bucket),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
+		Storage: modelstore.New("models", bucket),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "other", Kind: "checkpoint", BaseModel: "sdxl",
@@ -1597,8 +1597,8 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 			t.Errorf("%s: next = %+v, want %s on %s", c.file, out.Error.Next, c.next, c.target)
 		}
 	}
-	if len(ecsAPI.run) != 0 {
-		t.Fatalf("recorded destinations started %d ingest task(s)", len(ecsAPI.run))
+	if len(ecsAPI.Run) != 0 {
+		t.Fatalf("recorded destinations started %d ingest task(s)", len(ecsAPI.Run))
 	}
 	jobs := engineJobsOf(t, st, "image")
 	if len(jobs) != 1 || jobs[0].ID != "another-tenants-object" {
@@ -1652,11 +1652,11 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 			e.catalog = newEngineCatalog(st, "image")
 			reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 			ecsAPI := &fakeIngestECS{}
-			reg.ing = &engineIngester{
-				def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-				cluster: "c", ecs: ecsAPI, store: st, models: st,
-				storage: modelstore.New("models", &modelstoretest.Metadata{States: map[string]string{key: tc.state}}),
-			}
+			reg.ing = newEngineIngester(engineIngesterConfig{
+				Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+				Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
+				Storage: modelstore.New("models", &modelstoretest.Metadata{States: map[string]string{key: tc.state}}),
+			})
 			a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 			// The finished ingest that wrote those bytes, still in the history — which is right:
 			// while nothing in the catalogue points at the key, this row is the deployment's only
@@ -1682,13 +1682,13 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 				t.Fatalf("ingest = %d (%s), want %d", rec.Code, rec.Body.String(), tc.code)
 			}
 			if tc.code == http.StatusOK {
-				if len(ecsAPI.run) != 1 {
-					t.Fatalf("%d task(s) started, want the download the operator asked for", len(ecsAPI.run))
+				if len(ecsAPI.Run) != 1 {
+					t.Fatalf("%d task(s) started, want the download the operator asked for", len(ecsAPI.Run))
 				}
 				return
 			}
-			if len(ecsAPI.run) != 0 {
-				t.Fatalf("a refused destination started %d task(s)", len(ecsAPI.run))
+			if len(ecsAPI.Run) != 0 {
+				t.Fatalf("a refused destination started %d task(s)", len(ecsAPI.Run))
 			}
 			var out struct {
 				Error struct {
@@ -1799,10 +1799,10 @@ func TestEngineIngestIsRefusedForABorrowedRoleAndAllowedForAnExternalOne(t *test
 		t.Helper()
 		reg := &engineRegistry{byKey: map[string]*engineRuntimeState{e.def.Key: e}}
 		a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
-		reg.ing = &engineIngester{
-			def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-			cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		}
+		reg.ing = newEngineIngester(engineIngesterConfig{
+			Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+			Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+		})
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/"+e.def.Key+"/ingest", strings.NewReader(body()))
 		r.SetPathValue("key", e.def.Key)
@@ -2000,9 +2000,9 @@ func TestEngineIngestStartsALoginWalledAssetWhenACivitaiTokenIsRegistered(t *tes
 	if aerr := tokens.Set(t.Context(), "civitai_secret_value", "admin1"); aerr != nil {
 		t.Fatalf("registering the account: %v", aerr.Message)
 	}
-	a.reg.ing = &engineIngester{
-		def: def, cluster: "c", ecs: ecsAPI, store: st, models: st, civitaiTokens: tokens,
-	}
+	a.reg.ing = newEngineIngester(engineIngesterConfig{
+		Def: def, Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Civitai: tokens,
+	})
 	e.catalog.invalidate()
 
 	rec := httptest.NewRecorder()
@@ -2014,8 +2014,8 @@ func TestEngineIngestStartsALoginWalledAssetWhenACivitaiTokenIsRegistered(t *tes
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ingest with a registered Civitai account = %d, want it to start (%s)", rec.Code, rec.Body.String())
 	}
-	if len(ecsAPI.run) != 1 {
-		t.Errorf("tasks started = %d, want the download to be attempted", len(ecsAPI.run))
+	if len(ecsAPI.Run) != 1 {
+		t.Errorf("tasks started = %d, want the download to be attempted", len(ecsAPI.Run))
 	}
 }
 
@@ -2099,11 +2099,11 @@ func TestEngineAdminHealsAMissingGeometryFromTheBucket(t *testing.T) {
 		Head:   map[string][]byte{key: modelfiletest.Qwen35Header(t)},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: modelstore.New("models", bucket),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+		Storage: modelstore.New("models", bucket),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
 	// The row as both deployments hold it: a window, a file, and no geometry at all.
@@ -2162,11 +2162,11 @@ func TestEngineAdminGeometryHealIsBestEffort(t *testing.T) {
 		PrefixErr: map[string]error{key: errors.New("AccessDenied")},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: modelstore.New("models", bucket),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+		Storage: modelstore.New("models", bucket),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "unreadable", Kind: "checkpoint", BaseModel: "sdxl",
@@ -2214,11 +2214,11 @@ func TestEngineAdminGeometryHealDoesNotRevertAConcurrentEdit(t *testing.T) {
 		Head:   map[string][]byte{key: header},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: modelstore.New("models", bucket),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+		Storage: modelstore.New("models", bucket),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "qwen", Kind: "checkpoint", BaseModel: "sdxl",
@@ -2268,11 +2268,11 @@ func TestEngineAdminGeometryHealUpgradesAPreModifierRow(t *testing.T) {
 		Head:   map[string][]byte{key: modelfiletest.Qwen35Header(t)},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: modelstore.New("models", bucket),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+		Storage: modelstore.New("models", bucket),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	// The 0062 shape: four numbers, no modifiers, no ceiling.
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
@@ -2353,11 +2353,11 @@ func TestEngineAdminGeometryHealWillNotStapleAnOldShapeToANewFile(t *testing.T) 
 		Head:   map[string][]byte{old: modelfiletest.Qwen35Header(t)},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: modelstore.New("models", bucket),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+		Storage: modelstore.New("models", bucket),
+	})
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "qwen", Kind: "checkpoint", BaseModel: "sdxl",

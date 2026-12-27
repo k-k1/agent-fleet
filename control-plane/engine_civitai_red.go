@@ -3,7 +3,7 @@ package main
 // engine_civitai_red.go — whether this deployment offers Civitai Red as a search source in the
 // model catalogue.
 //
-// civitai.red is the sister domain Civitai split off for NSFW browsing (engine_ingest.go), and
+// civitai.red is the sister domain Civitai split off for NSFW browsing (internal/modelsource/source.go), and
 // the tab pointed at it is the only place `nsfw=true` is ever sent. What that puts on screen is
 // example images: the card draws Civitai's own preview unblurred and writes `nsfw_level` beside
 // it as a number. A deployment whose operator did not ask for that should not meet it by opening

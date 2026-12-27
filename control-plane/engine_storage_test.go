@@ -92,18 +92,18 @@ func TestEngineKnownArtifactsCarriesTheWholeGeometryOfTheMainFile(t *testing.T) 
 }
 
 func TestEngineTableReloadAddsStorageToAnExistingIngester(t *testing.T) {
-	ing := &engineIngester{}
+	ing := newEngineIngester(engineIngesterConfig{})
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}, ing: ing}
 	head := &modelstoretest.Metadata{}
 	reg.startIngest = func(def engineIngestDef) bool {
-		return ing.setStorage(modelstore.New(def.Bucket, head))
+		return ing.SetStorage(modelstore.New(def.Bucket, head))
 	}
 	raw := `{"engines":[],"ingest":{"taskDef":"ingest:1","subnets":["subnet-a"],"bucket":"models"}}`
 	reloader := newEngineTableReloader(&fakePendingSSM{value: raw}, "/af-ws/engines", reg, "")
 	if !reloader.tick(t.Context()) {
 		t.Fatal("adding the bucket to an existing ingest runner reported no live change")
 	}
-	if got := ing.storageChecker(); got == nil || got.Scope() != "models" || !got.Configured() {
+	if got := ing.Storage(); got == nil || got.Scope() != "models" || !got.Configured() {
 		t.Fatalf("storage checker = %+v", got)
 	}
 }

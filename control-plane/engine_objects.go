@@ -258,12 +258,12 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 		return nil, &apiRefusal{apiError: internalErr(errors.New("no store"))}
 	}
 	ing := a.reg.ingester()
-	if ing == nil || ing.storageChecker() == nil {
+	if ing == nil || ing.Storage() == nil {
 		return nil, refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment declares no model bucket, so there is no ledger to read", nil, nil)
 	}
 	prefix := strings.TrimSpace(role) + "/"
-	objects, err := ing.storageChecker().List(ctx, prefix)
+	objects, err := ing.Storage().List(ctx, prefix)
 	if err != nil {
 		// 🔴 Never an empty ledger. "The bucket is empty" and "the listing was refused" send the
 		// reader to opposite acts, and the first of them is the one that deletes rows.
@@ -286,7 +286,7 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 	// And the deletions somebody pressed that the bucket has not caught up with yet. Applied
 	// AFTER the join rather than inside it: the join is what a golden pins (family × ledger
 	// state), and this is wall-clock state of one process.
-	ledger.applyDeleting(ing.storageChecker().Deleting())
+	ledger.applyDeleting(ing.Storage().Deleting())
 	return ledger, nil
 }
 
@@ -728,7 +728,7 @@ func (a engineAdminAPI) engineStorageBytes() *modelstore.Bucket {
 	if ing == nil {
 		return nil
 	}
-	return ing.storageChecker()
+	return ing.Storage()
 }
 
 // engineObjectMustExist is the HeadObject the register and the delete both owe: a 404 for a key
@@ -736,11 +736,11 @@ func (a engineAdminAPI) engineStorageBytes() *modelstore.Bucket {
 // inability to look as absence is what would register a row pointing at nothing.
 func (a engineAdminAPI) engineObjectMustExist(ctx context.Context, key string) *apiRefusal {
 	ing := a.reg.ingester()
-	if ing == nil || ing.storageChecker() == nil {
+	if ing == nil || ing.Storage() == nil {
 		return refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment cannot check the bucket right now", nil, nil)
 	}
-	switch check := ing.storageChecker().Verify(ctx, key); check.State {
+	switch check := ing.Storage().Verify(ctx, key); check.State {
 	case modelstore.Present:
 		return nil
 	case modelstore.Missing:
@@ -947,12 +947,12 @@ func (a engineAdminAPI) deleteObject(w http.ResponseWriter, r *http.Request, g e
 				" itself — delete "+key+" by hand", nil, nil))
 		return
 	}
-	if err := ing.deleteObjects(ctx, []string{key}); err != nil {
+	if err := ing.DeleteObjects(ctx, []string{key}); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadGateway, errCodeEngineECSError, err.Error()})
 		return
 	}
 	// The press is recorded before the answer, so the very next ledger read draws it.
-	ing.storageChecker().MarkDeleting(key)
+	ing.Storage().MarkDeleting(key)
 	a.auditFor(r, g, "engine."+role+".object", "delete "+key)
 	writeJSON(w, http.StatusOK, engineObjectDeleteAnswer{Deleting: key})
 }

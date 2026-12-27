@@ -13,7 +13,7 @@ import (
 
 func (a engineAdminAPI) hfTokens() *engineHfTokens {
 	if ing := a.reg.ingester(); ing != nil {
-		return ing.hfTokens()
+		return ing.HFTokens()
 	}
 	return nil
 }
@@ -66,7 +66,7 @@ func (a engineAdminAPI) deleteHfToken(w http.ResponseWriter, r *http.Request, id
 
 func (a engineAdminAPI) civitaiTokens() *engineCivitaiTokens {
 	if ing := a.reg.ingester(); ing != nil {
-		return ing.civitai()
+		return ing.Civitai()
 	}
 	return nil
 }
