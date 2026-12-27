@@ -1,0 +1,700 @@
+package watch
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The GitHub discussions sources of ADR 0133 §9 ("Trackers"): new discussions and new comments of a
+// repository, and one discussion's comments and answer. They are two sources, as releases and tags
+// are, so the engine checks the event types of a ref's own kind: one discussion cannot be asked for
+// discussion.created and then wait for it forever.
+//
+// Subjects: github:o/r/discussions and github:o/r/discussions/<n>.
+//
+// Reads are GraphQL only (GitHub documents no REST API for discussions), so none is a free 304 and
+// each counts against the GitHub source's share of the hourly limit. One read lists the discussions
+// with the time each last moved; the comments of a discussion are read only when it did. updatedAt
+// alone does not say so: measured, about 1 in 100 public discussions has a comment newer than its
+// updatedAt, weeks later still. The list therefore asks for the newest comment's time too (moved).
+// An edit and a label move updatedAt as well, and their read then finds no post.
+//
+// The cursor holds the posts found, numbered as they are found. Watches made at different times
+// share it, and each hears the posts written since it was made that it was not told yet (Narrow).
+
+// Event types of the discussions sources.
+const (
+	EventDiscussionCreated   = "discussion.created"
+	EventDiscussionCommented = "discussion.commented"
+	EventDiscussionAnswered  = "discussion.answered"
+)
+
+// Source names: a repository's discussions, and one discussion.
+const (
+	DiscussionsKind = "github_discussions"
+	DiscussionKind  = "github_discussion"
+)
+
+const (
+	discussionAfter = 3 * time.Minute
+	// discussionBusyAfter is the next read while some discussions that moved are still unread.
+	discussionBusyAfter = time.Minute
+	// Each read is a counted request, so the watches of a workspace are bounded.
+	discussionsMaxWatches = 5
+	discussionMaxWatches  = 10
+	// discussionReads is how many discussions' comments one poll reads, and discussionPages how many
+	// pages of 100 comments of one: a reply can be under any comment, not only a recent one.
+	discussionReads = 8
+	discussionPages = 5
+	// discussionPosts bounds the posts kept.
+	discussionPosts = 100
+	// discussionFailLimit is how many polls in a row may fail to read any comments before the read
+	// as a whole fails and shows in list_watches.
+	discussionFailLimit = 3
+)
+
+var (
+	discURLRE  = regexp.MustCompile(`^https://github\.com/(` + relRepo + `)/discussions(?:/([1-9][0-9]{0,9}))?/?(?:[?#].*)?$`)
+	discRefRE  = regexp.MustCompile(`^(?:(` + relRepo + `):)?discussions(?:/([1-9][0-9]{0,9}))?$`)
+	discSubjRE = regexp.MustCompile(`^github:(` + relRepo + `)/discussions(?:/([1-9][0-9]{0,9}))?$`)
+)
+
+const discussionRefHelp = "give a repository's discussions as o/r:discussions or https://github.com/o/r/discussions, " +
+	"or one discussion as its https://github.com/o/r/discussions/N URL, o/r:discussions/N, or o/r#N with a discussion.* type"
+
+// matchDiscussionRef reads the forms only a discussion has. n is 0 for a whole repository.
+func matchDiscussionRef(ref, defaultRepo string) (repo string, n int, ok bool) {
+	ref = strings.TrimSpace(ref)
+	if m := discURLRE.FindStringSubmatch(ref); m != nil {
+		return m[1], atoi(m[2]), true
+	}
+	if m := discRefRE.FindStringSubmatch(ref); m != nil {
+		return orDefault(m[1], defaultRepo), atoi(m[2]), true
+	}
+	return "", 0, false
+}
+
+// DiscussionsKindFor is the source a reference left at the github default belongs to when it names
+// discussions: their own forms always, the pull request shapes (owner/repo#N, #N) when the watch
+// asks for a discussion type. Any other reference with a discussion type goes to the repository
+// source, whose Resolve says which forms there are. "" otherwise.
+func DiscussionsKindFor(ref string, types []string) string {
+	if _, n, ok := matchDiscussionRef(ref, "x/x"); ok {
+		if n > 0 {
+			return DiscussionKind
+		}
+		return DiscussionsKind
+	}
+	for _, t := range types {
+		if strings.HasPrefix(strings.TrimSpace(t), "discussion.") {
+			if ghRefRE.MatchString(strings.TrimSpace(ref)) {
+				return DiscussionKind
+			}
+			return DiscussionsKind
+		}
+	}
+	return ""
+}
+
+func discussionsSubject(repo string, n int) SubjectID {
+	s := "github:" + repo + "/discussions"
+	if n > 0 {
+		s += "/" + strconv.Itoa(n)
+	}
+	return SubjectID(s)
+}
+
+// GitHubDiscussions watches a repository's discussions, or one discussion.
+type GitHubDiscussions struct {
+	GH  *GitHub
+	one bool
+}
+
+// NewGitHubDiscussions returns the source for a repository's discussions over gh.
+func NewGitHubDiscussions(gh *GitHub) *GitHubDiscussions { return &GitHubDiscussions{GH: gh} }
+
+// NewGitHubDiscussion returns the source for one discussion over gh.
+func NewGitHubDiscussion(gh *GitHub) *GitHubDiscussions {
+	return &GitHubDiscussions{GH: gh, one: true}
+}
+
+func (a *GitHubDiscussions) Kind() string {
+	if a.one {
+		return DiscussionKind
+	}
+	return DiscussionsKind
+}
+
+func (a *GitHubDiscussions) Types() []string {
+	if a.one {
+		return []string{EventDiscussionCommented, EventDiscussionAnswered}
+	}
+	return []string{EventDiscussionCreated, EventDiscussionCommented}
+}
+
+// MaxSubscriptions implements SourceLimiter.
+func (a *GitHubDiscussions) MaxSubscriptions() int {
+	if a.one {
+		return discussionMaxWatches
+	}
+	return discussionsMaxWatches
+}
+
+// MinPollInterval keeps the two reads that settle a discussion apart (see discRead).
+func (a *GitHubDiscussions) MinPollInterval() time.Duration { return discussionBusyAfter }
+
+func (a *GitHubDiscussions) parseRef(ref, defaultRepo string) (string, int, error) {
+	repo, n, ok := matchDiscussionRef(ref, defaultRepo)
+	if !ok && a.one {
+		if m := ghRefRE.FindStringSubmatch(strings.TrimSpace(ref)); m != nil {
+			repo, n, ok = orDefault(m[1], defaultRepo), atoi(m[2]), true
+		}
+	}
+	owner, _, _ := strings.Cut(repo, "/")
+	switch {
+	case !ok:
+		return "", 0, &ErrRefused{discussionRefHelp}
+	case (n > 0) != a.one:
+		return "", 0, &ErrRefused{"that reference belongs to source " + map[bool]string{true: DiscussionKind, false: DiscussionsKind}[n > 0]}
+	case repo == "":
+		return "", 0, &ErrRefused{"this form needs a GitHub repository in this session's working copy; name it, as in o/r:discussions or o/r#N"}
+	case strings.EqualFold(owner, "orgs"):
+		return "", 0, &ErrRefused{"an organization's discussions are those of one of its repositories; give that repository"}
+	case !validRepo(repo):
+		return "", 0, &ErrRefused{discussionRefHelp}
+	}
+	return strings.ToLower(repo), n, nil
+}
+
+func (a *GitHubDiscussions) Resolve(ctx context.Context, ref, defaultRepo string) (Resolved, error) {
+	repo, n, err := a.parseRef(ref, defaultRepo)
+	if err != nil {
+		return Resolved{}, err
+	}
+	list, err := a.GH.discussions(ctx, repo, n)
+	switch {
+	case errors.Is(err, errDiscussionsOff):
+		return Resolved{}, &ErrRefused{fmt.Sprintf("%s has discussions turned off", repo)}
+	case notFoundAt(err, "discussion"):
+		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is not a discussion your GitHub connection can read, or the repository has discussions turned off", repo, n)}
+	case notFoundAt(err, "repository"):
+		return Resolved{}, &ErrRefused{fmt.Sprintf("%s is not a repository your GitHub connection can read", repo)}
+	case err != nil:
+		return Resolved{}, err
+	}
+	url := "https://github.com/" + repo + "/discussions"
+	if a.one {
+		url = list[0].URL
+		want := TypesFrom(ctx)
+		if len(want) > 0 && !selects(want, EventDiscussionCommented) && !list[0].Category.IsAnswerable && list[0].AnswerChosenAt == "" {
+			return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is in a category without answers, so discussion.answered would never come; watch discussion.commented", repo, n)}
+		}
+	}
+	seed, _ := json.Marshal(newDiscCursor(list))
+	return Resolved{Subject: discussionsSubject(repo, n), URL: SafeURL(url), Seed: seed}, nil
+}
+
+// SeedCursor starts a subject nobody watched yet. On any other the watches hear what was written
+// after they were made (Narrow).
+func (a *GitHubDiscussions) SeedCursor(cursor, seed json.RawMessage) json.RawMessage {
+	if len(cursor) > 0 {
+		return cursor
+	}
+	return seed
+}
+
+// discCursor is what one Poll keeps for the next.
+type discCursor struct {
+	// Since is the newest activity when the subject was first watched, in GitHub's time: what was
+	// written before it is history for every watch.
+	Since time.Time `json:"since"`
+	// Read says how far each listed discussion's comments were read.
+	Read map[int]discRead `json:"read,omitempty"`
+	// Quiet is the newest activity up to which no watch asked for comments, and Top the newest one
+	// of the last poll. Quiet trails by one poll, because a watch that asks for comments can be made
+	// while a read that did not know of it is in flight.
+	Quiet time.Time `json:"quiet"`
+	Top   time.Time `json:"top"`
+	// N is the number of the last post found. It starts at Since, so a cursor that was lost and
+	// started again never numbers a post below one already told. 0 is a cursor that was not seeded.
+	N     int        `json:"n"`
+	Posts []discPost `json:"posts,omitempty"`
+	// Cut is when the newest post there was no room to keep was written, and Dropped the highest
+	// number among those. A post as old as Cut counts as known: telling a post twice is worse than
+	// missing one that turns up behind a hundred newer ones.
+	Cut     time.Time `json:"cut"`
+	Dropped int       `json:"dropped,omitempty"`
+	// Answer is the time of the answer reported last.
+	Answer string `json:"answer,omitempty"`
+	Fails  int    `json:"fails,omitempty"`
+}
+
+// discRead is when a discussion had last moved when its comments were read. GitHub's times have whole seconds
+// and its answers can trail, so a post of the same second may be missing from that read: Settled
+// says a second one, at least MinPollInterval later, was made for the same time.
+type discRead struct {
+	At      time.Time `json:"at"`
+	Settled bool      `json:"settled,omitempty"`
+	Failed  bool      `json:"failed,omitempty"`
+}
+
+// discPost is a discussion, a comment or a reply (Role). Title, Author and URL are provider text.
+type discPost struct {
+	N      int       `json:"n"`
+	ID     string    `json:"id"`
+	Role   string    `json:"role"`
+	Num    int       `json:"num"`
+	Title  string    `json:"title,omitempty"`
+	Author string    `json:"author,omitempty"`
+	URL    string    `json:"url,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+func newDiscCursor(list []ghDiscussion) discCursor {
+	var c discCursor
+	c.Since = newestUpdate(list)
+	c.N = max(int(c.Since.Unix()), 1)
+	return c
+}
+
+func newestUpdate(list []ghDiscussion) time.Time {
+	var top time.Time
+	for _, d := range list {
+		if d.UpdatedAt.After(top) {
+			top = d.UpdatedAt
+		}
+	}
+	return top
+}
+
+// take numbers and keeps the posts not known yet that were written at or after since. The member's
+// own are not news.
+func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since time.Time) {
+	for _, p := range posts {
+		if p.ViewerDidAuthor || p.ID == "" || p.DeletedAt != "" || p.CreatedAt.Before(since) || !p.CreatedAt.After(c.Cut) ||
+			slices.ContainsFunc(c.Posts, func(k discPost) bool { return k.ID == p.ID }) {
+			continue
+		}
+		c.N++
+		c.Posts = append(c.Posts, discPost{N: c.N, ID: p.ID, Role: role, Num: d.Number, Title: CleanText(d.Title, noticeTextMax),
+			Author: CleanText(p.author(), noticeTextMax), URL: SafeURL(p.URL), At: p.CreatedAt})
+	}
+}
+
+// trim drops the oldest posts there is no room for. It runs once a poll's posts are all taken: Cut
+// would otherwise hide an older discussion's posts read after a busier one's.
+func (c *discCursor) trim() {
+	slices.SortStableFunc(c.Posts, func(a, b discPost) int { return a.At.Compare(b.At) })
+	for len(c.Posts) > discussionPosts {
+		c.Cut, c.Dropped = c.Posts[0].At, max(c.Dropped, c.Posts[0].N)
+		c.Posts = c.Posts[1:]
+	}
+}
+
+const (
+	goneDiscussion  = "the discussion was deleted or moved, or it can no longer be read with your GitHub connection"
+	goneDiscussions = "the repository was deleted, or its discussions can no longer be read with your GitHub connection"
+	goneDiscOff     = "discussions were turned off in the repository"
+)
+
+func (a *GitHubDiscussions) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+	m := discSubjRE.FindStringSubmatch(string(subject))
+	if m == nil || (m[2] != "") != a.one {
+		return nil, raw, Hint{}, fmt.Errorf("not a %s subject: %s", a.Kind(), subject)
+	}
+	repo, num := m[1], atoi(m[2])
+	list, err := a.GH.discussions(ctx, repo, num)
+	switch {
+	case errors.Is(err, errDiscussionsOff):
+		return nil, raw, Hint{}, &ErrGone{goneDiscOff}
+	case notFoundAt(err, "discussion"):
+		return nil, raw, Hint{}, &ErrGone{goneDiscussion}
+	case notFoundAt(err, "repository"):
+		return nil, raw, Hint{}, &ErrGone{goneDiscussions}
+	case err != nil:
+		return nil, raw, Hint{}, err
+	}
+	var cur discCursor
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &cur)
+	}
+	if cur.N == 0 {
+		// No seed (a lost state): what is there is history, the newest activity included, and may have
+		// been told under a number up to now.
+		cur = newDiscCursor(list)
+		cur.Since = cur.Since.Add(time.Second)
+		cur.N = max(cur.N, int(a.GH.clock().Unix()))
+	}
+	before, answered := cur.N, cur.Answer
+	if a.one {
+		cur.Answer = list[0].AnswerChosenAt
+	} else {
+		for _, d := range list {
+			cur.take(d, RoleDiscussion, []ghPost{d.ghPost}, cur.Since)
+		}
+	}
+	hint := Hint{After: discussionAfter}
+	top := newestUpdate(list)
+	if want == nil || selects(want, EventDiscussionCommented) {
+		more, read, err := a.readComments(ctx, repo, list, &cur)
+		if more {
+			hint.After = discussionBusyAfter
+		}
+		fresh := cur.N > before || cur.Answer != answered
+		var rl *ErrRateLimited
+		switch {
+		case err == nil || read:
+			cur.Fails = 0
+		case errors.As(err, &rl):
+			if !fresh {
+				return nil, raw, Hint{}, err
+			}
+		default:
+			// What this poll did find is told; with nothing to tell, a failure that persists shows in
+			// list_watches instead of leaving the watch silent.
+			if cur.Fails++; cur.Fails >= discussionFailLimit && !fresh {
+				return nil, raw, Hint{}, fmt.Errorf("the comments could not be read %d times: %w", cur.Fails, err)
+			}
+		}
+	} else {
+		cur.Read, cur.Quiet = nil, cur.Top
+	}
+	cur.Top = top
+	cur.trim()
+
+	at := a.GH.clock().UTC()
+	var evs []Event
+	event := func(typ string) Event {
+		ref := repo
+		if a.one {
+			ref = fmt.Sprintf("%s#%d", repo, num)
+		}
+		return Event{Source: a.Kind(), Subject: subject, Type: typ, Version: strconv.Itoa(cur.N), At: at, Ref: ref}
+	}
+	for _, typ := range []string{EventDiscussionCreated, EventDiscussionCommented} {
+		if slices.ContainsFunc(cur.Posts, func(p discPost) bool { return p.typ() == typ }) {
+			evs = append(evs, event(typ)) // Narrow words it for each watch
+		}
+	}
+	if a.one && list[0].AnswerChosenAt != "" {
+		ev := event(EventDiscussionAnswered)
+		// Marked, taken back and marked again is a new answer.
+		ev.Version = list[0].AnswerChosenAt
+		ev.Summary = fmt.Sprintf("Discussion %s has an answer marked.", ev.Ref)
+		if p := list[0].Answer; p != nil {
+			ev.Data = []DataItem{{Text: "answer by " + p.author(), URL: SafeURL(p.URL), Role: RoleAnswer, Name: p.author()}}
+		}
+		evs = append(evs, ev)
+	}
+	out, _ := json.Marshal(cur)
+	return evs, out, hint, nil
+}
+
+// readComments reads the comments of the listed discussions that moved since they were last read,
+// the least recently moved first and those that failed before last, so one GitHub cannot answer for
+// does not keep the others waiting. more says some are left for the next poll, and read that at
+// least one was read; err is the first failure.
+func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list []ghDiscussion, cur *discCursor) (more, read bool, err error) {
+	since := cur.Since
+	if cur.Quiet.After(since) {
+		since = cur.Quiet
+	}
+	next := map[int]discRead{}
+	var due []ghDiscussion
+	for _, d := range list {
+		r, ok := cur.Read[d.Number]
+		if ok {
+			next[d.Number] = r
+		}
+		if !ok && d.UpdatedAt.Before(since) || r.Settled && !d.UpdatedAt.After(r.At) {
+			continue
+		}
+		due = append(due, d)
+	}
+	cur.Read = next
+	slices.SortStableFunc(due, func(x, y ghDiscussion) int {
+		if fx, fy := next[x.Number].Failed, next[y.Number].Failed; fx != fy {
+			if fx {
+				return 1
+			}
+			return -1
+		}
+		return x.UpdatedAt.Compare(y.UpdatedAt)
+	})
+	for i, d := range due {
+		if i == discussionReads {
+			return true, read, err
+		}
+		updated, comments, replies, rerr := a.GH.discussionPosts(ctx, repo, d.Number)
+		r := next[d.Number]
+		var rl *ErrRateLimited
+		switch {
+		case errors.As(rerr, &rl) || rerr != nil && ctx.Err() != nil:
+			return true, read, cmp.Or(err, rerr)
+		case notFoundAt(rerr, "discussion"):
+			// Deleted since the list was read; the next list says so.
+		case rerr != nil:
+			if !r.Failed {
+				log.Printf("watch: comments of discussion %s#%d: %v", repo, d.Number, rerr)
+			}
+			r.Failed = true
+			next[d.Number] = r
+			err = cmp.Or(err, rerr)
+		default:
+			cur.take(d, RoleComment, comments, since)
+			cur.take(d, RoleReply, replies, since)
+			// An answer that trails the list leaves At behind it, so the discussion stays due.
+			next[d.Number] = discRead{At: updated, Settled: r.At.Equal(updated)}
+			read = true
+		}
+	}
+	return false, read, err
+}
+
+// typ is the event type a post belongs to.
+func (p discPost) typ() string {
+	if p.Role == RoleDiscussion {
+		return EventDiscussionCreated
+	}
+	return EventDiscussionCommented
+}
+
+// Narrow implements Narrower: a watch hears the posts written since it was made that it was not
+// told yet. A post of the watch's own second counts as after it, as for an issue's events.
+func (a *GitHubDiscussions) Narrow(ev Event, cursor json.RawMessage, sub Subscription, told string) (Event, bool) {
+	if ev.Type == EventDiscussionAnswered {
+		return ev, true
+	}
+	var cur discCursor
+	if json.Unmarshal(cursor, &cur) != nil {
+		return ev, false
+	}
+	last := atoi(told)
+	after := func(t time.Time) bool { return t.Truncate(time.Second).Add(time.Second).After(sub.Created) }
+	var news []discPost
+	upTo := 0
+	for _, p := range cur.Posts {
+		if p.N > last && p.typ() == ev.Type && after(p.At) {
+			news = append(news, p)
+			upTo = max(upTo, p.N)
+		}
+	}
+	if len(news) == 0 {
+		return ev, false
+	}
+	ev.Version = strconv.Itoa(upTo)
+	ev.Data = nil
+	for _, p := range newestPerDiscussion(news) {
+		what := fmt.Sprintf("discussion #%d by %s: %s", p.Num, p.Author, p.Title)
+		if p.Role != RoleDiscussion {
+			what = fmt.Sprintf("%s by %s on #%d: %s", p.Role, p.Author, p.Num, p.Title)
+		}
+		ev.Data = append(ev.Data, DataItem{Text: what, URL: p.URL, Role: p.Role, Name: fmt.Sprintf("%s · #%d %s", p.Author, p.Num, p.Title)})
+	}
+	n := len(news)
+	switch {
+	case ev.Type == EventDiscussionCreated:
+		ev.Summary = plural(n, "new discussion", "new discussions") + " in " + ev.Ref + "."
+	case a.one:
+		ev.Summary = plural(n, "new comment or reply", "new comments and replies") + " in discussion " + ev.Ref + "."
+	default:
+		ev.Summary = plural(n, "new comment or reply", "new comments and replies") + " in the discussions of " + ev.Ref + "."
+	}
+	if cur.Dropped > last && after(cur.Cut) {
+		ev.Summary += " Older ones may be missing: there were too many to keep."
+		ev.Result = "incomplete"
+	}
+	return ev, true
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}
+
+// newestPerDiscussion orders posts newest first, with the newest of each discussion before the
+// rest: a notice shows only the first few, and should name every discussion it can.
+func newestPerDiscussion(posts []discPost) []discPost {
+	slices.SortStableFunc(posts, func(a, b discPost) int { return cmp.Or(b.At.Compare(a.At), b.N-a.N) })
+	seen := map[int]bool{}
+	var first, rest []discPost
+	for _, p := range posts {
+		if seen[p.Num] {
+			rest = append(rest, p)
+			continue
+		}
+		seen[p.Num] = true
+		first = append(first, p)
+	}
+	return append(first, rest...)
+}
+
+// ghPost is what a discussion, a comment and a reply have in common.
+type ghPost struct {
+	ID              string    `json:"id"`
+	URL             string    `json:"url"`
+	CreatedAt       time.Time `json:"createdAt"`
+	DeletedAt       string    `json:"deletedAt"` // comments and replies only
+	ViewerDidAuthor bool      `json:"viewerDidAuthor"`
+	Author          *struct {
+		Login string `json:"login"`
+	} `json:"author"`
+}
+
+// author is the login, or GitHub's name for a deleted account, which the API answers as null.
+func (p ghPost) author() string {
+	if p.Author == nil {
+		return "ghost"
+	}
+	return p.Author.Login
+}
+
+// moved is when a discussion last moved: its updatedAt, or its newest comment when that is newer.
+// Comments come oldest first.
+func moved(updatedAt time.Time, newest *ghPost) time.Time {
+	if newest != nil && newest.CreatedAt.After(updatedAt) {
+		return newest.CreatedAt
+	}
+	return updatedAt
+}
+
+type ghDiscussion struct {
+	ghPost
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	// UpdatedAt is GitHub's as decoded, and what moved makes of it once discussions returns it.
+	UpdatedAt time.Time `json:"updatedAt"`
+	Comments  struct {
+		Nodes []ghPost `json:"nodes"`
+	} `json:"comments"`
+	AnswerChosenAt string  `json:"answerChosenAt"`
+	Answer         *ghPost `json:"answer"`
+	Category       struct {
+		IsAnswerable bool `json:"isAnswerable"`
+	} `json:"category"`
+}
+
+const (
+	discPostFields = `id url createdAt viewerDidAuthor author{login}`
+	discListQuery  = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){hasDiscussionsEnabled ` +
+		`discussions(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{` + discPostFields + ` number title updatedAt comments(last:1){nodes{createdAt}}}}}}`
+	discOneQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){hasDiscussionsEnabled ` +
+		`discussion(number:$number){` + discPostFields + ` number title updatedAt comments(last:1){nodes{createdAt}} answerChosenAt answer{` + discPostFields + `} category{isAnswerable}}}}`
+	// The newest 30 replies of each comment: more between two reads of one thread are not all seen.
+	discCommentsQuery = `query($owner:String!,$name:String!,$number:Int!,$before:String){repository(owner:$owner,name:$name){` +
+		`discussion(number:$number){updatedAt comments(last:100,before:$before){pageInfo{hasPreviousPage startCursor} ` +
+		`nodes{` + discPostFields + ` deletedAt replies(last:30){nodes{` + discPostFields + ` deletedAt}}}}}}}`
+)
+
+var errDiscussionsOff = errors.New("the repository has discussions turned off")
+
+// discussions reads discussion n, or for 0 the repository's hundred most recently active ones.
+func (g *GitHub) discussions(ctx context.Context, repo string, n int) ([]ghDiscussion, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	vars, query := map[string]any{"owner": owner, "name": name}, discListQuery
+	if n > 0 {
+		vars["number"], query = n, discOneQuery
+	}
+	var ans struct {
+		Repository *struct {
+			HasDiscussionsEnabled bool `json:"hasDiscussionsEnabled"`
+			Discussions           struct {
+				Nodes []ghDiscussion `json:"nodes"`
+			} `json:"discussions"`
+			Discussion *ghDiscussion `json:"discussion"`
+		} `json:"repository"`
+	}
+	if err := g.graphQL(ctx, query, vars, &ans); err != nil {
+		return nil, err
+	}
+	settle := func(list []ghDiscussion) []ghDiscussion {
+		for i := range list {
+			list[i].UpdatedAt = moved(list[i].UpdatedAt, last(list[i].Comments.Nodes))
+		}
+		return list
+	}
+	switch r := ans.Repository; {
+	case r == nil:
+		return nil, fmt.Errorf("GitHub's GraphQL answer has no repository %s", repo)
+	case !r.HasDiscussionsEnabled:
+		return nil, errDiscussionsOff
+	case n == 0:
+		return settle(r.Discussions.Nodes), nil
+	case r.Discussion == nil:
+		return nil, fmt.Errorf("GitHub's GraphQL answer has no discussion %s#%d", repo, n)
+	default:
+		return settle([]ghDiscussion{*r.Discussion}), nil
+	}
+}
+
+func last(posts []ghPost) *ghPost {
+	if len(posts) == 0 {
+		return nil
+	}
+	return &posts[len(posts)-1]
+}
+
+// discussionPosts reads the comments and replies of discussion n, newest comments first, up to
+// discussionPages pages. updated is when the discussion last moved, by the first answer.
+func (g *GitHub) discussionPosts(ctx context.Context, repo string, n int) (updated time.Time, comments, replies []ghPost, err error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	vars := map[string]any{"owner": owner, "name": name, "number": n}
+	for page := range discussionPages {
+		var ans struct {
+			Repository *struct {
+				Discussion *struct {
+					UpdatedAt time.Time `json:"updatedAt"`
+					Comments  struct {
+						PageInfo struct {
+							HasPreviousPage bool   `json:"hasPreviousPage"`
+							StartCursor     string `json:"startCursor"`
+						} `json:"pageInfo"`
+						Nodes []struct {
+							ghPost
+							Replies struct {
+								Nodes []ghPost `json:"nodes"`
+							} `json:"replies"`
+						} `json:"nodes"`
+					} `json:"comments"`
+				} `json:"discussion"`
+			} `json:"repository"`
+		}
+		if err := g.graphQL(ctx, discCommentsQuery, vars, &ans); err != nil {
+			return time.Time{}, nil, nil, err
+		}
+		if ans.Repository == nil || ans.Repository.Discussion == nil {
+			return time.Time{}, nil, nil, fmt.Errorf("GitHub's GraphQL answer has no discussion %s#%d", repo, n)
+		}
+		d := ans.Repository.Discussion
+		for _, c := range d.Comments.Nodes {
+			comments = append(comments, c.ghPost)
+			replies = append(replies, c.Replies.Nodes...)
+		}
+		if page == 0 {
+			updated = moved(d.UpdatedAt, last(comments))
+		}
+		if !d.Comments.PageInfo.HasPreviousPage || d.Comments.PageInfo.StartCursor == "" {
+			break
+		}
+		vars["before"] = d.Comments.PageInfo.StartCursor
+	}
+	return updated, comments, replies, nil
+}
+
+// notFoundAt reports whether err is GraphQL's answer that the field at the end of its path (the
+// repository, or the discussion in it) does not exist for the member's connection.
+func notFoundAt(err error, field string) bool {
+	var ge *gqlError
+	return errors.As(err, &ge) && ge.Type == "NOT_FOUND" && ge.Field == field
+}

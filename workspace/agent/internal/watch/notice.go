@@ -105,11 +105,11 @@ func subjectRef(source string, s SubjectID) string {
 			return strings.Replace(body, "#", "!", 1)
 		}
 		return body
-	case IssuesKind: // o/r/issues/3
+	case IssuesKind, DiscussionKind: // o/r/issues/3, o/r/discussions/3
 		if len(seg) == 4 {
 			return seg[0] + "/" + seg[1] + "#" + seg[3]
 		}
-	case ActionsKind, PipelinesKind, ReleasesKind, TagsKind: // o/r/…
+	case ActionsKind, PipelinesKind, ReleasesKind, TagsKind, DiscussionsKind: // o/r/…
 		if len(seg) > 2 {
 			return seg[0] + "/" + seg[1]
 		}

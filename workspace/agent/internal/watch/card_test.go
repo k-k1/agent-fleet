@@ -178,6 +178,21 @@ func TestCardOfAnIssue(t *testing.T) {
 	}
 }
 
+func TestCardOfADiscussion(t *testing.T) {
+	r := newDiscRig(t)
+	d := r.f.list[0]
+	d.answerable, d.answerAt = true, "2026-11-08T12:10:00Z"
+	r.watch("a", "o/r#1", UntilDeadline, EventDiscussionAnswered)
+	r.watch("b", "o/r:discussions", UntilDeadline, "discussion.*")
+	r.open(2, "eve", "New one")
+	r.reply(d, d.comments[0], "r1", "ann")
+	r.tick(2)
+	wantCardJSON(t, r.sink.cards,
+		`{"source":"github_discussion","type":"discussion.answered","ref":"o/r#1","url":"https://github.com/o/r/discussions/1","items":[{"role":"answer","text":"bob","url":"https://github.com/o/r/discussions/0#discussioncomment-c1"}]}`,
+		`{"source":"github_discussions","type":"discussion.created","ref":"o/r","url":"https://github.com/o/r/discussions","items":[{"role":"discussion","text":"eve · #2 New one","url":"https://github.com/o/r/discussions/2"}]}`,
+		`{"source":"github_discussions","type":"discussion.commented","ref":"o/r","url":"https://github.com/o/r/discussions","items":[{"role":"reply","text":"ann · #1 Old question","url":"https://github.com/o/r/discussions/0#discussioncomment-r1"}]}`)
+}
+
 func TestCardOfAJiraTicket(t *testing.T) {
 	f := newJiraFake()
 	f.set("9", "Released", "done", jiraAt(4))
@@ -284,6 +299,8 @@ func TestCardOfAnEndedWatchIsNamedFromItsSubject(t *testing.T) {
 		{"gitlab", forge("gitlab"), "g/sub/p!7"},
 		{"gitea", forge("gitea"), "g/sub/p#7"},
 		{IssuesKind, issueSubject("o/r", 3), "o/r#3"},
+		{DiscussionKind, discussionsSubject("o/r", 3), "o/r#3"},
+		{DiscussionsKind, discussionsSubject("o/r", 0), "o/r"},
 		{ActionsKind, "github:o/r/actions/runs/55", "o/r"},
 		{PipelinesKind, "bitbucket:w/r/pipelines/runs/55", "w/r"},
 		{ReleasesKind, "github:o/r/releases/after/1-0", "o/r"},

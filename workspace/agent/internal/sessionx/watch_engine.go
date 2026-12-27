@@ -102,7 +102,8 @@ func watchEngine() *watch.Engine {
 		gl := watch.NewForge(gitx.ForgeGitLab, watchForgeSite, watchForgePR(gitx.ForgeGitLab))
 		gt := watch.NewForge(gitx.ForgeGitea, watchForgeSite, watchForgePR(gitx.ForgeGitea))
 		watchEngineInst = watch.New(watchDiskStore{}, newWatchSink(), gh, bb, gl, gt, &watch.Time{}, watch.NewGitHubActions(gh),
-			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh), watch.NewStatus(), &watch.Jira{Get: watchJiraGet},
+			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh),
+			watch.NewGitHubDiscussions(gh), watch.NewGitHubDiscussion(gh), watch.NewStatus(), &watch.Jira{Get: watchJiraGet},
 			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}}, watchTeams)
 		watchTeams.Poke = func(s watch.SubjectID) { watchEngineInst.Poke(teamsx.WatchKind, s) }
 		watchEngineInst.SetWaker(cpWaker{})
@@ -556,6 +557,12 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 			src = k
 		}
 	}
+	// So are discussions, by their own forms or by a discussion type.
+	if src == "github" {
+		if k := watch.DiscussionsKindFor(req.Ref, req.Types); k != "" {
+			src = k
+		}
+	}
 	// A Jira key never names a pull request: a watch left at the github default that asks for
 	// Jira types means the Jira source.
 	if src == "github" {
@@ -600,7 +607,7 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defaultRepo = d
-	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind, watch.IssuesKind:
+	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind, watch.IssuesKind, watch.DiscussionsKind, watch.DiscussionKind:
 		repoProvider = "github"
 	case watch.PipelinesKind:
 		repoProvider = "bitbucket"

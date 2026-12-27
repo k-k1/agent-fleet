@@ -208,6 +208,7 @@ describe("watch notice card", () => {
     ["github_issues", "issue.closed", "unspecified", "notice_issue_closed"],
     ["github_issues", "issue.reopened", undefined, "notice_issue_reopened"],
     ["github_issues", "issue.labeled", undefined, "notice_issue_labeled"],
+    ["github_discussion", "discussion.answered", undefined, "notice_discussion_answered"],
     ["jira", "jira.status.changed", "changed", "notice_jira_changed"],
     ["jira", "jira.status.changed", "reached", "notice_jira_reached"],
     ["jira", "jira.resolved", undefined, "notice_jira_resolved"],
@@ -255,6 +256,29 @@ describe("watch notice card", () => {
       t("mirror.notice_more", { count: 4 }),
     ]);
     expect(links(el)).toEqual([["CI #5", run]]);
+  });
+
+  it("counts new discussions and posts, links each, and warns of ones that may be missing", () => {
+    const post = "https://github.com/o/r/discussions/2#discussioncomment-3";
+    const el = render(
+      watch({
+        source: "github_discussions", type: "discussion.commented", ref: "o/r", result: "incomplete", more: 5,
+        items: [
+          { role: "comment", text: "eve · #2 <b>New</b>", url: post },
+          { role: "reply", text: "ann · #1 Old", url: "https://evil.example/x" },
+        ],
+      }),
+    );
+    expect(lines(el)[0]).toContain(tCount("mirror.notice_discussion_posts", 7) + "o/r");
+    expect(lines(el)[1]).toBe(t("mirror.notice_discussions_missed"));
+    expect(items(el)).toEqual([
+      t("mirror.notice_role_comment") + "eve · #2 <b>New</b>",
+      t("mirror.notice_role_reply") + "ann · #1 Old",
+      t("mirror.notice_more", { count: 5 }),
+    ]);
+    expect(links(el)).toEqual([["eve · #2 <b>New</b>", post]]);
+    const opened = render(watch({ source: "github_discussions", type: "discussion.created", ref: "o/r", items: [{ role: "discussion", text: "eve · #2 New" }] }));
+    expect(lines(opened)[0]).toContain(tCount("mirror.notice_discussions", 1) + "o/r");
   });
 
   it("says who mentioned the member, when, and links the posts on a Teams host only", () => {
@@ -346,6 +370,7 @@ describe("watch notice card", () => {
     ["a run without its result", [{ source: "github_actions", type: "ci.run.completed" }]],
     ["a status change without its kind", [{ source: "jira", type: "jira.status.changed" }]],
     ["a mention with nobody", [{ source: "teams", type: "teams.mention" }]],
+    ["new discussions without one", [{ source: "github_discussions", type: "discussion.created", ref: "o/r" }]],
     ["a known event beside an unknown one", [{ source: "github", type: "pr.merged" }, { source: "github", type: "pr.new" }]],
   ])("shows the text as before for %s", (_, events) => {
     const el = render(watch(...events));

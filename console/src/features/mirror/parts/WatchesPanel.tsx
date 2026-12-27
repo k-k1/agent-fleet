@@ -185,6 +185,9 @@ export function sourceIcon(source: string): string {
     case "github_issues":
     case "jira":
       return "issues";
+    case "github_discussions":
+    case "github_discussion":
+      return "comment-discussion";
     case "github_releases":
     case "github_tags":
       return "tag";
@@ -216,6 +219,9 @@ const TYPE_KEYS = {
   "issue.closed": "mirror.watch_type_closed",
   "issue.reopened": "mirror.watch_type_reopened",
   "issue.labeled": "mirror.watch_type_labeled",
+  "discussion.created": "mirror.watch_type_discussion_created",
+  "discussion.commented": "mirror.watch_type_discussion_commented",
+  "discussion.answered": "mirror.watch_type_discussion_answered",
   "jira.status.changed": "mirror.watch_type_status_changed",
   "jira.resolved": "mirror.watch_type_resolved",
   "github.release.published": "mirror.watch_type_release",
@@ -229,6 +235,7 @@ const TYPE_KEYS = {
   "pr.*": "mirror.watch_type_any",
   "ci.run.*": "mirror.watch_type_any",
   "issue.*": "mirror.watch_type_any",
+  "discussion.*": "mirror.watch_type_any",
   "jira.*": "mirror.watch_type_any",
   "status.*": "mirror.watch_type_any",
   "fleet.*": "mirror.watch_type_any",
@@ -257,6 +264,9 @@ export function sourceLabel(source: string): string {
       return "Microsoft Teams";
     case "github_issues":
       return tr("mirror.watch_src_issue");
+    case "github_discussions":
+    case "github_discussion":
+      return tr("mirror.watch_src_discussion");
     case "jira":
       return "Jira";
     case "github_releases":

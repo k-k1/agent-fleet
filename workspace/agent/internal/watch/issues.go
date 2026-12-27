@@ -644,6 +644,11 @@ func (g *GitHub) gqlLimited(resp *http.Response) error {
 	return &ErrRateLimited{Until: until}
 }
 
+// gqlError is an answer with errors: the first one's type, and the field its path ends in.
+type gqlError struct{ Type, Field string }
+
+func (e *gqlError) Error() string { return "GitHub's GraphQL answer has errors (" + e.Type + ")" }
+
 func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]any, v any) error {
 	tok, err := g.Token()
 	if err != nil {
@@ -694,6 +699,7 @@ func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]
 		Errors []struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
+			Path    []any  `json:"path"`
 		} `json:"errors"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&env); err != nil {
@@ -712,7 +718,11 @@ func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]
 		}
 		// The message is GitHub's text; only the type, a fixed vocabulary, is passed on. Data
 		// beside errors is partial and is not used.
-		return fmt.Errorf("GitHub's GraphQL answer has errors (%s)", CleanText(env.Errors[0].Type, 40))
+		ge := &gqlError{Type: CleanText(env.Errors[0].Type, 40)}
+		if p := env.Errors[0].Path; len(p) > 0 {
+			ge.Field, _ = p[len(p)-1].(string)
+		}
+		return ge
 	}
 	if len(env.Data) == 0 || string(env.Data) == "null" {
 		return fmt.Errorf("GitHub's GraphQL answer has no data")

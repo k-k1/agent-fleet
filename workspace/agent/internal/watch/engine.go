@@ -391,7 +391,7 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 	if err != nil {
 		return Subscription{}, err
 	}
-	res, err := src.Resolve(WithOwner(WithSubscriber(ctx, r.maker()), r.Owner), r.Ref, r.DefaultRepo)
+	res, err := src.Resolve(WithTypes(WithOwner(WithSubscriber(ctx, r.maker()), r.Owner), r.Types), r.Ref, r.DefaultRepo)
 	if err != nil {
 		return Subscription{}, err
 	}
