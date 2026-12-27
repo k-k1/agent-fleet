@@ -49,7 +49,7 @@ func waitForAttribution(t *testing.T, st store.Store, key string, want func([]st
 func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, tn, mem, _ := usageHourFixture(t)
-	g := engineGateway{mgr: mgr}
+	g := newEngineGateway(mgr, nil)
 	mv := store.MembershipView{MembershipID: mem.ID, TenantID: tn.ID}
 	// The chat half posts its ledger row to the member's Agent, so this member needs a resolvable
 	// one. The resolver's cache is the injection point: without it buildResolved reaches for a
@@ -110,7 +110,7 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, tn, mem, _ := usageHourFixture(t)
-	g := engineGateway{mgr: mgr}
+	g := newEngineGateway(mgr, nil)
 
 	// A second member of the same tenant, with no workspace at all — the shape of the
 	// purpose-made membership a borrowing deployment is told to use (ADR 0079 decision 3).
@@ -156,9 +156,11 @@ func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 
 	// The other half: a member whose workspace answers. The row goes there and is NOT kept.
 	var got engineUsageRow
+	var auth string
 	seen := make(chan struct{}, 1)
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&got)
+		auth = r.Header.Get("Authorization")
 		select {
 		case seen <- struct{}{}:
 		default:
@@ -174,6 +176,9 @@ func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 	}
 	if got.Session != "borrower-session-7" {
 		t.Errorf("the agent got %+v", got)
+	}
+	if auth != "Bearer tok" {
+		t.Errorf("the row was posted with %q, want the workspace's own token", auth)
 	}
 	kept, err = st.ListEngineUsageUndelivered(ctx, "", "", day+"T00:00:00Z", day+"T23:59:59Z", 10)
 	if err != nil {
@@ -208,7 +213,7 @@ func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 	}
 	mgr := &manager{store: st}
 	a := newEngineAdminAPI(mgr, reg, st)
-	g := engineGateway{mgr: mgr, reg: reg}
+	g := newEngineGateway(mgr, reg)
 
 	// serve refuses before the demand mark when the catalogue is empty, so the row needs a model
 	// — and that refusal is correct: a request that buys nothing is attributed to nobody.

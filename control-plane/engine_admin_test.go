@@ -181,7 +181,7 @@ func TestEngineAdminOffTakesItOutOfTheCatalogueAndRefusesRouting(t *testing.T) {
 	reg, e := newAdminTestRegistry(t, &engineTestECS{desired: 1, running: 1}, st)
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
-	g := engineGateway{mgr: &manager{store: st}, reg: reg}
+	g := newEngineGateway(&manager{store: st}, reg)
 	// A positive control first: with the engine on, it IS in the catalogue. Without this a
 	// broken catalogue call would make the negative below pass for the wrong reason.
 	if n := len(catalogKeys(t, g)); n != 1 {

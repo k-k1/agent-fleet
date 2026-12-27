@@ -92,7 +92,7 @@ func engineTenantGateFixture(t *testing.T) (g engineGateway, membershipID map[st
 		ByKey:   map[string]*engineRuntimeState{"llm": e},
 		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
-	g = engineGateway{mgr: &manager{store: st}, reg: reg}
+	g = newEngineGateway(&manager{store: st}, reg)
 	return g, membershipID
 }
 

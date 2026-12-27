@@ -412,7 +412,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}, SignKey: engineSignKey([]byte(strings.Repeat("k", 32)))}
 	mgr := &manager{store: st}
 	a := newEngineAdminAPI(mgr, reg, st)
-	g := engineGateway{mgr: mgr, reg: reg}
+	g := newEngineGateway(mgr, reg)
 
 	if code, out := adminModel(t, a, "POST", "image", "",
 		`{"id":"sdxl-base-1.0","kind":"checkpoint","base_model":"sdxl",

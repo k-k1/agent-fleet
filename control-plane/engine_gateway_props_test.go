@@ -115,10 +115,10 @@ func enginePropsFixture(t *testing.T) (mgr *manager, signKey []byte, membershipI
 }
 
 func propsGateway(mgr *manager, signKey []byte, eng *engineRuntimeState) engineGateway {
-	return engineGateway{mgr: mgr, reg: &engineRegistry{
+	return newEngineGateway(mgr, &engineRegistry{
 		ByKey:   map[string]*engineRuntimeState{"llm": eng},
 		SignKey: signKey,
-	}}
+	})
 }
 
 func propsRequest(tok string) *http.Request {

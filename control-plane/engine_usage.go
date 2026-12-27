@@ -220,7 +220,7 @@ func (g engineGateway) recordUsage(ctx context.Context, eng *engineRuntimeState,
 	// is the visible price of --models-max 1 (ADR 0072 decision 3) — or, for comfy, simply which
 	// checkpoint is now loaded (ADR 0072 decision 7's warm_model).
 	eng.NoteServed(u.Model, ok)
-	if g.mgr == nil {
+	if g.store == nil {
 		return
 	}
 	// Detached from the request: the client's context is done the moment the answer is
@@ -248,7 +248,7 @@ func (g engineGateway) recordUsage(ctx context.Context, eng *engineRuntimeState,
 func (g engineGateway) noteEngineMembershipHour(ctx context.Context, key string, mv store.MembershipView,
 	u engineUsage, took time.Duration, ok bool) {
 
-	if g.mgr == nil || g.mgr.store == nil || strings.TrimSpace(mv.MembershipID) == "" {
+	if g.store == nil || strings.TrimSpace(mv.MembershipID) == "" {
 		return
 	}
 	// No Requests here: the gateway already counted the request where it was ADMITTED, which is
@@ -268,7 +268,7 @@ func (g engineGateway) noteEngineMembershipHour(ctx context.Context, key string,
 	// UTC, like every other hourly bucket in this deployment: the client shifts to local time
 	// (usage.go's usageHourFmt, enginectl/uptime.go).
 	hour := time.Now().UTC().Format(usageHourFmt)
-	if err := g.mgr.store.AddEngineMembershipHour(ctx, key, mv.MembershipID, mv.TenantID, hour, c); err != nil {
+	if err := g.store.AddEngineMembershipHour(ctx, key, mv.MembershipID, mv.TenantID, hour, c); err != nil {
 		log.Printf("engine usage: attributing %s to membership %s: %v", key, mv.MembershipID, err)
 	}
 }
@@ -280,14 +280,14 @@ func (g engineGateway) noteEngineMembershipHour(ctx context.Context, key string,
 // engine never came up, the upstream answered 5xx — still bought a GPU box for this membership,
 // and that is precisely the spend a lending operator cannot otherwise attribute.
 func (g engineGateway) noteEngineMembershipRequest(ctx context.Context, key string, mv store.MembershipView) {
-	if g.mgr == nil || g.mgr.store == nil || strings.TrimSpace(mv.MembershipID) == "" {
+	if g.store == nil || strings.TrimSpace(mv.MembershipID) == "" {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		hour := time.Now().UTC().Format(usageHourFmt)
-		if err := g.mgr.store.AddEngineMembershipHour(ctx, key, mv.MembershipID, mv.TenantID, hour,
+		if err := g.store.AddEngineMembershipHour(ctx, key, mv.MembershipID, mv.TenantID, hour,
 			store.EngineMembershipHourCounters{Requests: 1}); err != nil {
 			log.Printf("engine usage: attributing a %s request to membership %s: %v", key, mv.MembershipID, err)
 		}
@@ -304,10 +304,10 @@ func (g engineGateway) noteEngineMembershipRequest(ctx context.Context, key stri
 func (g engineGateway) keepUndelivered(ctx context.Context, mv store.MembershipView, row engineUsageRow,
 	engineKey, reason string) {
 
-	if g.mgr == nil || g.mgr.store == nil || strings.TrimSpace(mv.MembershipID) == "" {
+	if g.store == nil || strings.TrimSpace(mv.MembershipID) == "" {
 		return
 	}
-	err := g.mgr.store.AddEngineUsageUndelivered(ctx, store.EngineUsageRow{
+	err := g.store.AddEngineUsageUndelivered(ctx, store.EngineUsageRow{
 		TS:           time.Now().UTC().Format(time.RFC3339),
 		MembershipID: mv.MembershipID,
 		TenantID:     mv.TenantID,
@@ -331,25 +331,25 @@ func (g engineGateway) keepUndelivered(ctx context.Context, mv store.MembershipV
 func (g engineGateway) postUsage(ctx context.Context, mv store.MembershipView, row engineUsageRow, engineKey string) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	identityID, ok, err := g.mgr.store.IdentityIDForMembership(ctx, mv.MembershipID)
+	identityID, ok, err := g.store.IdentityIDForMembership(ctx, mv.MembershipID)
 	if err != nil || !ok {
 		log.Printf("engine usage: no identity for membership %s (%v)", mv.MembershipID, err)
 		g.keepUndelivered(ctx, mv, row, engineKey, "no_identity")
 		return
 	}
-	// 🔴 Asked BEFORE resolveByMembership, because that function CREATES a workspace for a
+	// 🔴 Asked BEFORE AgentOf, because resolveByMembership CREATES a workspace for a
 	// membership that has none (resolver.go's buildResolved -> createWorkspace) — it allocates a
 	// port, mints an agent token and writes the row. Bookkeeping must not provision anything, and
 	// on a lending deployment it would provision for every borrowing membership: the row would
 	// then flip `has_workspace` on the issue-token screen, which exists to warn the operator that
 	// a membership with a workspace looks like a PERSON's and must not be lent (decision 3). The
 	// screen would be warning about a workspace this file had just created.
-	if _, ok, err := g.mgr.store.GetWorkspaceByMembership(ctx, mv.MembershipID); err != nil || !ok {
+	if _, ok, err := g.store.GetWorkspaceByMembership(ctx, mv.MembershipID); err != nil || !ok {
 		g.keepUndelivered(ctx, mv, row, engineKey, "no_workspace")
 		return
 	}
-	res, aerr := g.mgr.resolveByMembership(ctx, identityID, mv.MembershipID)
-	if aerr != nil || res == nil || res.rt == nil || res.rt.Endpoint() == "" {
+	endpoint, token, ok := g.host.AgentOf(ctx, identityID, mv.MembershipID)
+	if !ok {
 		// The workspace is stopped. That is not an error: the only caller that can produce
 		// engine usage is a session inside a running workspace, so this means it went away
 		// between the answer and the bookkeeping.
@@ -362,13 +362,13 @@ func (g engineGateway) postUsage(ctx context.Context, mv store.MembershipView, r
 		return
 	}
 	body, _ := json.Marshal(row)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.rt.Endpoint()+"/engine/usage", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/engine/usage", bytes.NewReader(body))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if t := res.rt.Token(); t != "" {
-		req.Header.Set("Authorization", "Bearer "+t)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := engineUsageClient.Do(req)
 	if err != nil {
