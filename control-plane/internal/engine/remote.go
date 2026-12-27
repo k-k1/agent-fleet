@@ -92,7 +92,7 @@ type Remote struct {
 	// deployment-wide setting over there rather than a model row, so it does not go in the mirror
 	// — but it still has to reach the Workspace, and the local setting this would otherwise read is
 	// one nobody over there can see. Writing it locally is refused for the same reason
-	// (engine_admin.go's refuseBorrowedWrite).
+	// (internal/engineadmin/admin.go's refuseBorrowedWrite).
 	negAlways string
 	// tokens are the far session tokens, per LOCAL session name (decision 8). The far usage rows
 	// then carry the borrower's session, which is the only way an operator there can tell one

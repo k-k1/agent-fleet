@@ -24,7 +24,7 @@ package modelfile
 //     tokens be switched on without a word.
 //
 // It is stored on the row, and read at most once per loading write — at registration, or by
-// engineAdminAPI.HealGeometry for a row that has none. A header read per panel refresh would put
+// engineadmin.Panel.HealGeometry for a row that has none. A header read per panel refresh would put
 // a network call on a screen that lists every model, and the geometry of a file identified by
 // sha256 cannot change under us.
 //
@@ -833,7 +833,7 @@ func ggufName(key string) bool {
 // weights and nothing else, which fits almost any card and so let a row declaring 262,144 tokens
 // be switched on without a word (ADR 0074's 2026-09-19 follow-up).
 //
-// Best-effort and deliberately quiet, exactly like engineVaeOfObject in package main: a refused read,
+// Best-effort and deliberately quiet, exactly like engineadmin.VaeOfObject: a refused read,
 // an unconfigured bucket, a file that is not a GGUF, a header past the ceiling — all of them
 // leave the geometry unknown, which is where the row already was. The one thing it must not do
 // is fail the press.

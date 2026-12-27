@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
@@ -19,7 +20,7 @@ func TestEngineKnownArtifactsUsesOnlyTheNewestSuccessfulUpload(t *testing.T) {
 		b, _ := json.Marshal(engineIngestRequest{Resolved: engineResolved{ArtifactIdentity: identity}})
 		return string(b)
 	}
-	known := engineKnownArtifacts(
+	known := engineadmin.KnownArtifacts(
 		[]store.EngineModel{{Role: "image", ID: "a", Files: []store.EngineModelFile{{S3Key: key, ArtifactIdentity: current}}}},
 		[]store.EngineIngestJob{
 			{ID: "new", S3Key: key, State: store.EngineIngestDone, Spec: spec(current)},
@@ -30,7 +31,7 @@ func TestEngineKnownArtifactsUsesOnlyTheNewestSuccessfulUpload(t *testing.T) {
 		t.Fatalf("current artifact provenance = %+v", known)
 	}
 
-	withActive := engineKnownArtifacts(
+	withActive := engineadmin.KnownArtifacts(
 		[]store.EngineModel{{Role: "image", ID: "a", Files: []store.EngineModelFile{{S3Key: key, ArtifactIdentity: current}}}},
 		[]store.EngineIngestJob{
 			{ID: "running", S3Key: key, State: store.EngineIngestRunning},
@@ -45,7 +46,7 @@ func TestEngineKnownArtifactsUsesOnlyTheNewestSuccessfulUpload(t *testing.T) {
 func TestEngineKnownArtifactsRefusesMixedLegacyProvenance(t *testing.T) {
 	key := "image/models/a.safetensors"
 	identity := "hf:org/repo@commit/a.safetensors#sha256:new"
-	known := engineKnownArtifacts([]store.EngineModel{
+	known := engineadmin.KnownArtifacts([]store.EngineModel{
 		{Role: "image", ID: "current", Files: []store.EngineModelFile{{S3Key: key, ArtifactIdentity: identity}}},
 		{Role: "image", ID: "legacy", Files: []store.EngineModelFile{{S3Key: key, Source: "hf:org/repo/a.safetensors"}}},
 	}, nil)[key]
@@ -67,12 +68,12 @@ func TestEngineKnownArtifactsCarriesTheWholeGeometryOfTheMainFile(t *testing.T) 
 		KVNextN: 1, KVFullAttnInterval: 4, ContextCeiling: 262144,
 		Files: []store.EngineModelFile{
 			// The identity is what makes an artifact reusable at all, so it is what the geometry
-			// rides on (engineKnownArtifacts returns early without one).
+			// rides on (engineadmin.KnownArtifacts returns early without one).
 			{S3Key: main, ArtifactIdentity: "hf:org/repo@v1/qwen.gguf#sha256:aa"},
 			{S3Key: part, Flag: "--t5xxl", ArtifactIdentity: "hf:org/repo@v1/t5.gguf#sha256:bb"},
 		},
 	}
-	known := engineKnownArtifacts([]store.EngineModel{model}, nil)
+	known := engineadmin.KnownArtifacts([]store.EngineModel{model}, nil)
 
 	got, ok := known[main]
 	if !ok {

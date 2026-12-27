@@ -1,12 +1,12 @@
-package main
+package engineadmin
 
-// engine_admin.go — the super-admin toggle for the self-hosted inference engines
+// admin.go — the super-admin toggle for the self-hosted inference engines
 // (ADR 0071). The same shape as the VOICEVOX one in internal/ttssrv, and deliberately so: the two
 // answer the same question about the same kind of thing, and an operator who has learned one
 // panel should not have to learn a second.
 //
 // Why it exists at all. The mode has always been read from a stored setting — `engineMode`,
-// via `engineRuntimeState.Mode`, which BOTH the controller and the gateway consult — but
+// via `enginerun.State.Mode`, which BOTH the controller and the gateway consult — but
 // nothing ever wrote it. The only way to switch an engine off was `LlmMode` / `ImageMode` on
 // the 60-engines stack, i.e. a CloudFormation run, which is not a control anyone reaches for
 // when a GPU is misbehaving at 3am. This adds the missing half: a route that writes the
@@ -30,34 +30,40 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// engineAdminAPI is the handler set behind the toggle. The stored setting is the only source
+// Panel is the handler set behind the toggle. The stored setting is the only source
 // of truth for the mode; the desired count is what the deployment is doing about it, and the
 // two are reported separately — the distinction internal/ttssrv had to learn (a panel that derives the
 // toggle from ECS appears to move on its own the moment the engine stops itself).
-type engineAdminAPI struct {
+type Panel struct {
 	Store    store.Store // nil on a CP with no store
-	Host     engineAdminHost
-	Reg      *engineRegistry
+	Host     Host
+	Reg      *enginerun.Registry
 	Settings store.SettingsStore // may be nil (tests)
 }
 
-// engineAdminHost is what the panel needs of the Control Plane besides its store: who is asking,
+// Host is what the panel needs of the Control Plane besides its store: who is asking,
 // what their tenant was granted, the seal around a stored key, and telling open Consoles that a
 // catalogue changed.
-type engineAdminHost interface {
+type Host interface {
 	enginetoken.Sealer
-	IdentityFor(ctx context.Context, r *http.Request) (store.Identity, *apiError)
-	SelectMembership(ms []store.MembershipView, tenantSel string) (store.MembershipView, *apiError)
-	CheckTenantAdminAccess(ctx context.Context, ident store.Identity, tenantID, slug string) *apiError
+	IdentityFor(ctx context.Context, r *http.Request) (store.Identity, *APIError)
+	SelectMembership(ms []store.MembershipView, tenantSel string) (store.MembershipView, *APIError)
+	CheckTenantAdminAccess(ctx context.Context, ident store.Identity, tenantID, slug string) *APIError
 	// AllowsEngineIngest reads the operator's grant out of a tenant's stored limits.
 	AllowsEngineIngest(limits string) bool
 	// CatalogChanged may block; callers start it in a goroutine.
 	CatalogChanged(ctx context.Context, role string)
+	// UsageHourWindow reads ?from= and ?to= as the hour buckets every usage screen shares.
+	UsageHourWindow(r *http.Request, now time.Time) (fromDay, toDay, fromHour, toHour string, aerr *APIError)
 }
 
 // refuseBorrowedWrite answers 400 and reports true when this engine's catalogue is somebody
@@ -67,15 +73,15 @@ type engineAdminHost interface {
 // wrong place. The plan was to hand a borrowed row an implementation of store.EngineModelStore
 // whose writes refuse — which would refuse nothing, because no write travels through a row's
 // catalogue at all: every one of them addresses `a.Store` directly, keyed by the role in the
-// request path. The read is redirected (engineCatalog.Source); the write is stopped here.
+// request path. The read is redirected (enginecatalog.Catalog.Source); the write is stopped here.
 //
 // The message names the far deployment rather than saying "not allowed": the operator's next act
 // is to go and do it over there, and a refusal that does not say where is a dead end.
-func (a engineAdminAPI) refuseBorrowedWrite(w http.ResponseWriter, e *engineRuntimeState, what string) bool {
+func (a Panel) refuseBorrowedWrite(w http.ResponseWriter, e *enginerun.State, what string) bool {
 	if e == nil || !e.Def.Remote() {
 		return false
 	}
-	writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineNotOurs,
+	writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineNotOurs,
 		"engine " + e.Def.Key + " is borrowed from " + e.Def.URL + ", so " + what +
 			" is that deployment's to change — this panel mirrors its catalogue read-only"})
 	return true
@@ -88,18 +94,18 @@ func (a engineAdminAPI) refuseBorrowedWrite(w http.ResponseWriter, e *engineRunt
 // (internal/enginectl/uptime.go). Nothing is computed from the CURRENT state here: an engine running right
 // now says nothing about last Tuesday, and the whole reason for the table is that the CP used
 // to throw every observation away.
-func (a engineAdminAPI) Uptime(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+func (a Panel) Uptime(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	if a.Store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
-	fromDay, toDay, fromHour, toHour, aerr := usageHourWindow(r, time.Now().UTC())
+	fromDay, toDay, fromHour, toHour, aerr := a.Host.UsageHourWindow(r, time.Now().UTC())
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -113,15 +119,15 @@ func (a engineAdminAPI) Uptime(w http.ResponseWriter, r *http.Request, _ store.I
 }
 
 // PutIdle changes how long an on-demand GPU may sit unused before it is stopped.
-func (a engineAdminAPI) PutIdle(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) PutIdle(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	if e.Def.NotManagedHere() {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
 			"engine " + key + " is externally managed and has no local idle timer"})
 		return
 	}
@@ -129,15 +135,15 @@ func (a engineAdminAPI) PutIdle(w http.ResponseWriter, r *http.Request, ident st
 		IdleSecs int `json:"idle_secs"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	minimum := enginectl.IdleMinSeconds
-	if deadline := int(engineControlCfgFor(e.Def).Deadline.Seconds()); deadline > minimum {
+	if deadline := int(enginerun.ControlCfgFor(e.Def).Deadline.Seconds()); deadline > minimum {
 		minimum = deadline
 	}
 	if b.IdleSecs < minimum || b.IdleSecs > enginectl.IdleMaxSeconds {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
 			fmt.Sprintf("idle_secs must be between %d and %d", minimum, enginectl.IdleMaxSeconds)})
 		return
 	}
@@ -145,7 +151,7 @@ func (a engineAdminAPI) PutIdle(w http.ResponseWriter, r *http.Request, ident st
 		writeAPIErr(w, internalErr(errors.New("settings store is unavailable")))
 		return
 	}
-	if err := a.Settings.SetSetting(r.Context(), engineSettingsFor(key).Idle, strconv.Itoa(b.IdleSecs)); err != nil {
+	if err := a.Settings.SetSetting(r.Context(), enginerun.SettingsFor(key).Idle, strconv.Itoa(b.IdleSecs)); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -153,11 +159,11 @@ func (a engineAdminAPI) PutIdle(w http.ResponseWriter, r *http.Request, ident st
 	writeJSON(w, http.StatusOK, a.Row(r.Context(), e))
 }
 
-// engineDisplayState is the twin of ttssrv's ttsDisplayState, for the same reason: right after OFF is
+// DisplayState is the twin of ttssrv's ttsDisplayState, for the same reason: right after OFF is
 // pressed the desired count has not moved yet, and answering "running" there reports the
 // opposite of what the administrator just asked for.
-func engineDisplayState(raw, mode string) string {
-	if mode == engineModeOff && (raw == "running" || raw == "starting") {
+func DisplayState(raw, mode string) string {
+	if mode == enginemode.Off && (raw == "running" || raw == "starting") {
 		return "stopping"
 	}
 	return raw
@@ -177,11 +183,11 @@ func engineDisplayState(raw, mode string) string {
 //     person who just pressed OFF has implicitly accepted.
 //
 // Audited, like every other super-admin action.
-func (a engineAdminAPI) Put(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) Put(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	var b struct {
@@ -189,7 +195,7 @@ func (a engineAdminAPI) Put(w http.ResponseWriter, r *http.Request, ident store.
 		Enabled *bool  `json:"enabled"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	val, aerr := engineModeFromBody(b.Mode, b.Enabled)
@@ -201,13 +207,13 @@ func (a engineAdminAPI) Put(w http.ResponseWriter, r *http.Request, ident store.
 	// engine has no box here to stop (ADR 0076 decision 5). Refused rather than silently stored
 	// as `on`: the setting outlives this row's lifecycle, so a stored `ondemand` would come back
 	// as a real mode the day the role moves into the stack.
-	if val == engineModeOnDemand && e.Def.NotManagedHere() {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+	if val == enginemode.OnDemand && e.Def.NotManagedHere() {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
 			"engine " + key + " is externally managed: it is on or off, never on-demand"})
 		return
 	}
 
-	keys := engineSettingsFor(key)
+	keys := enginerun.SettingsFor(key)
 	if a.Settings != nil {
 		if err := a.Settings.SetSetting(r.Context(), keys.Mode, val); err != nil {
 			writeAPIErr(w, internalErr(err))
@@ -232,20 +238,20 @@ func (a engineAdminAPI) Put(w http.ResponseWriter, r *http.Request, ident store.
 	// this route is a way around the wait, and the box it buys is the previous rung's (ADR 0074
 	// decision 4). Refusing to start is not refusing the request — the mode is stored, and the
 	// controller starts the engine as soon as the old box has gone.
-	if val == engineModeOn && e.ClassStartHeld(r.Context()) {
+	if val == enginemode.On && e.ClassStartHeld(r.Context()) {
 		writeJSON(w, http.StatusOK, a.Row(r.Context(), e))
 		return
 	}
-	if e.ECS != nil && (val == engineModeOn || val == engineModeOff) {
+	if e.ECS != nil && (val == enginemode.On || val == enginemode.Off) {
 		// ON goes through the engine's own start, so this route buys the same box the controller
 		// would (ADR 0077 decisions 1 and 2): the offer the gate just chose, bought as one
 		// instant fleet, with the desired count following once it has registered. OFF is the
 		// plain desired 0 — what happens to the box after that is the controller's next tick
 		// (decision 5).
 		var err error
-		if val == engineModeOn {
+		if val == enginemode.On {
 			err = e.StartEngine(r.Context())
-			if errors.Is(err, errEngineBoxRegistering) {
+			if errors.Is(err, engine.ErrBoxRegistering) {
 				// The box is bought and the desired count is the controller's next tick away.
 				// Reporting a 502 here would tell the administrator the button failed when the
 				// engine is on its way up.
@@ -255,7 +261,7 @@ func (a engineAdminAPI) Put(w http.ResponseWriter, r *http.Request, ident store.
 			err = e.ECS.SetEnabled(r.Context(), false)
 		}
 		if err != nil {
-			writeAPIErr(w, &apiError{http.StatusBadGateway, errCodeEngineECSError, "ecs update failed: " + err.Error()})
+			writeAPIErr(w, &APIError{http.StatusBadGateway, errCodeEngineECSError, "ecs update failed: " + err.Error()})
 			return
 		}
 	}
@@ -271,7 +277,7 @@ func (a engineAdminAPI) Put(w http.ResponseWriter, r *http.Request, ident store.
 
 // engineClassRow is one rung as the panel reads it. The price rides only when the operator
 // declared one: a missing figure is printed as nothing, never as 0 (ADR 0074 decision 1).
-func engineClassRow(c engineClass) map[string]any {
+func engineClassRow(c engine.Class) map[string]any {
 	row := map[string]any{
 		"id":       c.ID,
 		"label":    c.DisplayLabel(),
@@ -287,7 +293,7 @@ func engineClassRow(c engineClass) map[string]any {
 // engineOfferRow is the same rung as an OFFER: the rung's own fields plus the purchase option
 // (ADR 0075 contract B). Always present, never inferred from the absence of something — `od` is
 // what an ADR 0074 ladder means, and the panel has to be able to say so.
-func engineOfferRow(c engineClass) map[string]any {
+func engineOfferRow(c engine.Class) map[string]any {
 	row := engineClassRow(c)
 	row["buy"] = c.BuyOption()
 	return row
@@ -306,24 +312,24 @@ func engineOfferRow(c engineClass) map[string]any {
 // operator learns at once that it could not be written (a missing IAM grant is otherwise
 // discovered at the next cold start, on the wrong card); before every start because a
 // CloudFormation update puts the stack's declaration back and tells nobody.
-func (a engineAdminAPI) PutClass(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) PutClass(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	var b struct {
 		Class string `json:"class"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	id := strings.TrimSpace(b.Class)
 	list := e.ClassList()
 	if len(list) == 0 {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineClassUnknown,
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineClassUnknown,
 			"engine " + key + " declares no instance classes"})
 		return
 	}
@@ -334,18 +340,18 @@ func (a engineAdminAPI) PutClass(w http.ResponseWriter, r *http.Request, ident s
 		a.unpinClass(w, r, ident, key, e)
 		return
 	}
-	c, ok := engineClassByID(list, id)
+	c, ok := engine.ClassByID(list, id)
 	if !ok {
 		// A rung nobody declared does not exist. This is also the line that keeps the CP from
 		// writing arbitrary instance requirements: everything reaching the capacity provider
 		// came out of the operator's ladder.
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineClassUnknown,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineClassUnknown,
 			"no instance class " + id + " for engine " + key})
 		return
 	}
 	ctx := r.Context()
 	if a.Settings != nil {
-		if err := a.Settings.SetSetting(ctx, engineClassSettingKey(key), c.ID); err != nil {
+		if err := a.Settings.SetSetting(ctx, engine.ClassSettingKey(key), c.ID); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}
@@ -364,7 +370,7 @@ func (a engineAdminAPI) PutClass(w http.ResponseWriter, r *http.Request, ident s
 	// against the rung's types, which is what keeps it correct after a later refresh merges a
 	// row that carries no flag. It rides for the client that only sees this answer, and it is
 	// computed from exactly the same two inputs so the two can never disagree.
-	if b, on := e.ECS.Box(ctx); on && b.InstanceType != "" && !engineClassHasType(c, b.InstanceType) {
+	if b, on := e.ECS.Box(ctx); on && b.InstanceType != "" && !engine.ClassHasType(c, b.InstanceType) {
 		row["class_replace_pending"] = true
 	}
 	writeJSON(w, http.StatusOK, row)
@@ -375,10 +381,10 @@ func (a engineAdminAPI) PutClass(w http.ResponseWriter, r *http.Request, ident s
 //
 // It takes effect on the next purchase, like a pin: the offer list is walked from the top,
 // VRAM-filtered, the next time this engine starts. Nothing reaches AWS here (ADR 0077 decision 8).
-func (a engineAdminAPI) unpinClass(w http.ResponseWriter, r *http.Request, ident store.Identity, key string, e *engineRuntimeState) {
+func (a Panel) unpinClass(w http.ResponseWriter, r *http.Request, ident store.Identity, key string, e *enginerun.State) {
 	ctx := r.Context()
 	if a.Settings != nil {
-		if err := a.Settings.SetSetting(ctx, engineClassSettingKey(key), ""); err != nil {
+		if err := a.Settings.SetSetting(ctx, engine.ClassSettingKey(key), ""); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}
@@ -389,7 +395,7 @@ func (a engineAdminAPI) unpinClass(w http.ResponseWriter, r *http.Request, ident
 }
 
 // PutSpot (PUT /api/admin/engines/{key}/spot) takes {"spot": true|false} and records whether this
-// role may buy an INTERRUPTIBLE box (engineSpotSettingKey).
+// role may buy an INTERRUPTIBLE box (engine.SpotSettingKey).
 //
 // The operator declares which offers exist; this is the administrator accepting what the `spot`
 // ones cost when the box is taken away — the answer in flight is lost and the next one waits out
@@ -405,28 +411,28 @@ func (a engineAdminAPI) unpinClass(w http.ResponseWriter, r *http.Request, ident
 // somebody is looking at, and a stored yes that predates the declaration would buy an
 // interruptible box the moment an operator added a row, on an authority given for something
 // else. Un-ticking is always allowed — the way back from a yes cannot depend on a declaration.
-func (a engineAdminAPI) PutSpot(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) PutSpot(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	var b struct {
 		Spot bool `json:"spot"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	list := e.ClassList()
 	if len(list) == 0 {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineClassUnknown,
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineClassUnknown,
 			"engine " + key + " declares no instance classes"})
 		return
 	}
-	if b.Spot && !engineClassesHaveSpot(list) {
-		writeAPIErr(w, &apiError{http.StatusConflict, errCodeEngineBadBody,
+	if b.Spot && !engine.ClassesHaveSpot(list) {
+		writeAPIErr(w, &APIError{http.StatusConflict, errCodeEngineBadBody,
 			"engine " + key + " declares no spot offer to accept interruption for"})
 		return
 	}
@@ -436,7 +442,7 @@ func (a engineAdminAPI) PutSpot(w http.ResponseWriter, r *http.Request, ident st
 		val = "true"
 	}
 	if a.Settings != nil {
-		if err := a.Settings.SetSetting(ctx, engineSpotSettingKey(key), val); err != nil {
+		if err := a.Settings.SetSetting(ctx, engine.SpotSettingKey(key), val); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}
@@ -467,11 +473,11 @@ func (a engineAdminAPI) PutSpot(w http.ResponseWriter, r *http.Request, ident st
 // It takes effect on the Agent's own catalogue TTL (10 minutes) or at the next push, like a
 // model being enabled. Nothing restarts: this changes what the next graph SAYS, not what the box
 // is running.
-func (a engineAdminAPI) PutNegative(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) PutNegative(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	// The far administrator's exclusion list rides on the catalogue this row mirrors, so a local
@@ -483,9 +489,9 @@ func (a engineAdminAPI) PutNegative(w http.ResponseWriter, r *http.Request, iden
 		writeAPIErr(w, internalErr(errors.New("no settings store")))
 		return
 	}
-	keys := engineSettingsFor(key)
+	keys := enginerun.SettingsFor(key)
 	if keys.Negative == "" {
-		writeAPIErr(w, &apiError{http.StatusConflict, errCodeEngineBadBody,
+		writeAPIErr(w, &APIError{http.StatusConflict, errCodeEngineBadBody,
 			"engine " + key + " has nothing to exclude"})
 		return
 	}
@@ -493,17 +499,17 @@ func (a engineAdminAPI) PutNegative(w http.ResponseWriter, r *http.Request, iden
 		Negative string `json:"negative"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	// Bounded because it rides on every catalogue answer to every workspace, and a paragraph
 	// pasted in here would be paid for by every session on every refresh. Long enough for the
 	// list anyone actually writes, short enough that it cannot become a document.
 	want := strings.TrimSpace(b.Negative)
-	if len([]rune(want)) > engineNegativeMaxRunes {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
+	if len([]rune(want)) > enginecatalog.NegativeMaxRunes {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
 			"the excluded keywords are %d characters, and the limit is %d — this is a keyword list, not a policy document",
-			len([]rune(want)), engineNegativeMaxRunes)})
+			len([]rune(want)), enginecatalog.NegativeMaxRunes)})
 		return
 	}
 	ctx := r.Context()
@@ -537,15 +543,15 @@ func (a engineAdminAPI) PutNegative(w http.ResponseWriter, r *http.Request, iden
 // ⚠️ This buys a cold start (measured 527-586 s for llm, 165-197 s for image) and the panel says
 // so before the press. It is the price ADR 0071's `offGrace: 0` already charges for changing
 // one's mind about a GPU.
-func (a engineAdminAPI) ReplaceBox(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) ReplaceBox(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	if e.ECS == nil {
-		writeAPIErr(w, &apiError{http.StatusConflict, errCodeEngineECSError, "engine " + key + " is not managed here"})
+		writeAPIErr(w, &APIError{http.StatusConflict, errCodeEngineECSError, "engine " + key + " is not managed here"})
 		return
 	}
 	ctx := r.Context()
@@ -555,7 +561,7 @@ func (a engineAdminAPI) ReplaceBox(w http.ResponseWriter, r *http.Request, ident
 		e.Ctrl.NoteAdminAction()
 	}
 	if err := e.ECS.SetEnabled(ctx, false); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadGateway, errCodeEngineECSError, "ecs update failed: " + err.Error()})
+		writeAPIErr(w, &APIError{http.StatusBadGateway, errCodeEngineECSError, "ecs update failed: " + err.Error()})
 		return
 	}
 	a.audit(ctx, ident, "engine."+key+".replace_box", e.SelectedClassID(ctx))
@@ -565,7 +571,7 @@ func (a engineAdminAPI) ReplaceBox(w http.ResponseWriter, r *http.Request, ident
 
 // audit records one super-admin action against the catalogue. Same ledger, same shape as the
 // mode toggle next door.
-func (a engineAdminAPI) audit(ctx context.Context, ident store.Identity, action, target string) {
+func (a Panel) audit(ctx context.Context, ident store.Identity, action, target string) {
 	if a.Store == nil {
 		return
 	}
@@ -578,19 +584,19 @@ func (a engineAdminAPI) audit(ctx context.Context, ident store.Identity, action,
 // engineModeFromBody reads {mode} — or {enabled} from a client written against a two-valued
 // toggle — and refuses anything else. "" with no `enabled` is a client that sent an empty
 // body, which must not be read as "switch it off".
-func engineModeFromBody(mode string, enabled *bool) (string, *apiError) {
+func engineModeFromBody(mode string, enabled *bool) (string, *APIError) {
 	switch mode {
-	case engineModeOff, engineModeOn, engineModeOnDemand:
+	case enginemode.Off, enginemode.On, enginemode.OnDemand:
 		return mode, nil
 	case "":
 		if enabled == nil {
-			return "", &apiError{http.StatusBadRequest, errCodeEngineBadBody, "mode is required"}
+			return "", &APIError{http.StatusBadRequest, errCodeEngineBadBody, "mode is required"}
 		}
 		if *enabled {
-			return engineModeOn, nil
+			return enginemode.On, nil
 		}
-		return engineModeOff, nil
+		return enginemode.Off, nil
 	default:
-		return "", &apiError{http.StatusBadRequest, errCodeEngineBadBody, "unknown mode: " + mode}
+		return "", &APIError{http.StatusBadRequest, errCodeEngineBadBody, "unknown mode: " + mode}
 	}
 }

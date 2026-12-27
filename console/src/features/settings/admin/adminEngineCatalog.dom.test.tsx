@@ -392,7 +392,7 @@ describe("model catalogue pane", () => {
 
   // 🔴 The family the operator picks has to reach the PLAN, not only the press (ADR 0094 decision
   // 7 — "one press" only holds if the card shows what the press will do). The parts a split family
-  // needs are planned from its family (engine_family_parts.go), so a card drawn before anybody
+  // needs are planned from its family (internal/engineadmin/family_parts.go), so a card drawn before anybody
   // chose one lists the main file alone: the operator accepts a licence and a size for one file,
   // presses, and the CP re-plans into three — 409 `engine_plan_stale`, licence reset, press again.
   //

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -44,16 +45,16 @@ func (a engineMemberAPI) status(w http.ResponseWriter, r *http.Request, _ store.
 
 // engineMemberFields is what a member may see of one engine row (ADR 0084 decision 3): the
 // admin/tenant_admin row, trimmed to the keys nobody who cannot press a button needs. Reused
-// through pickKeys exactly the way engineTenantAdminRow is (engine_ingest_perm.go) — a third
+// through PickKeys exactly the way engineadmin.TenantAdminRow is (internal/engineadmin/ingest_perm.go) — a third
 // hand-written copy would be a second list that has to be kept in step with this one, and
-// pickKeys' own contract (a key absent from the source stays absent) is what makes decision 4's
+// PickKeys' own contract (a key absent from the source stays absent) is what makes decision 4's
 // "say nothing" possible without a special case here.
 var engineMemberFields = []string{"key", "api", "state", "warm", "warm_model", "warm_model_label",
 	"stop_eta", "idle_secs", "lifecycle", "queue"}
 
 // engineMemberRow trims one source row (engineMemberSourceRow's output) to what every member may see.
 func engineMemberRow(full map[string]any) map[string]any {
-	return pickKeys(full, engineMemberFields)
+	return engineadmin.PickKeys(full, engineMemberFields)
 }
 
 // engineMemberSourceRow is engineMemberRow's input. It answers ok=false for the two cases decision 5
@@ -90,7 +91,7 @@ func engineMemberSourceRow(ctx context.Context, e *engineRuntimeState) (map[stri
 	// Gated on warm here rather than trusting ServedModel's own gate, because that one only
 	// knows about a controller: an external or borrowed row has none, so its last served model
 	// would otherwise outlive the box that held it and read as "cheap" about an engine that is
-	// down. Same omission, same reason as the admin row (engine_admin_row.go).
+	// down. Same omission, same reason as the admin row (internal/engineadmin/row.go).
 	if warm {
 		if served, _ := e.ServedModel(); served != "" {
 			row["warm_model"] = served
@@ -101,7 +102,7 @@ func engineMemberSourceRow(ctx context.Context, e *engineRuntimeState) (map[stri
 	}
 	if e.Def.NotManagedHere() {
 		// Decision 4: a row this deployment does not manage carries no state, no idle window and
-		// no stop time — the same omission engine_admin_row.go's row() makes and for the same reason,
+		// no stop time — the same omission internal/engineadmin/row.go's row() makes and for the same reason,
 		// nothing here started it, so nothing here may say when it will stop.
 		row["lifecycle"] = e.Def.LifecycleKind()
 		return row, true
@@ -112,8 +113,8 @@ func engineMemberSourceRow(ctx context.Context, e *engineRuntimeState) (map[stri
 	// engineController.MemberSnapshot for why a member request must not pay a second
 	// DescribeServices next to the controller's own.
 	if state, desired, ok := e.Ctrl.MemberSnapshot(); ok {
-		row["state"] = engineDisplayState(state, mode)
-		if eta := enginectl.StopETA(mode, desired >= 1, engineDemandAt(ctx, e), cfg); !eta.IsZero() {
+		row["state"] = engineadmin.DisplayState(state, mode)
+		if eta := enginectl.StopETA(mode, desired >= 1, engineadmin.DemandAt(ctx, e), cfg); !eta.IsZero() {
 			row["stop_eta"] = eta.UTC().Format(time.RFC3339)
 		}
 	}
@@ -128,7 +129,7 @@ func engineMemberSourceRow(ctx context.Context, e *engineRuntimeState) (map[stri
 //	queue: { count: number, counted_secs?: number }
 //
 // counted_secs rides ONLY while this process cannot yet vouch for the whole count — the same
-// honesty engine_admin_row.go's window_counted_secs carries for the demand window, so a CP
+// honesty internal/engineadmin/row.go's window_counted_secs carries for the demand window, so a CP
 // mid-rolling-deployment does not draw a confident 0 while the OTHER process still holds half
 // the traffic. It disappears once that grace period has passed rather than settling on a large
 // steady number: a field that counted up forever would be exactly the self-ticking value

@@ -4,8 +4,7 @@ package envx
 // has exactly one implementation: `main` and `internal/auth` both call these instead of
 // keeping copies that can drift (ADR 0067 §1).
 //
-// What belongs here: pure, configuration-free helpers that are not auth-specific. envBool
-// has only ever had one caller in main.go, so it stays there.
+// What belongs here: pure, configuration-free helpers that are not auth-specific.
 
 import (
 	"log"
@@ -14,6 +13,18 @@ import (
 	"strings"
 	"time"
 )
+
+// Bool reads an on/off variable; anything it does not recognise is def.
+func Bool(k string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return def
+	}
+}
 
 func Or(k, def string) string {
 	if v := os.Getenv(k); v != "" {

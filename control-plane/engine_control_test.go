@@ -313,4 +313,13 @@ func TestEngineHourlyRoundTripsFromTheControllerToTheAPI(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("unknown engine = %d, want 404", rec.Code)
 	}
+
+	// The dates are read by package main and refused in the panel's own error type.
+	rec = httptest.NewRecorder()
+	r = httptest.NewRequest("GET", "/api/admin/engines/image/hourly?from=yesterday", nil)
+	r.SetPathValue("key", "image")
+	a.Uptime(rec, r, store.Identity{ID: "u1"})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "from must be YYYY-MM-DD") {
+		t.Errorf("a date that is not one = %d %s, want 400 naming it", rec.Code, rec.Body.String())
+	}
 }

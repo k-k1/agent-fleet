@@ -30,7 +30,7 @@ export function CatalogBrowser({ row, kind, onKind, paneId, sources, readOnly, o
   const [remembered] = useState(() => loadSearch(memoryKey));
   const [picked, setSource] = useState<CatalogSource>(remembered?.source ?? (image ? "civitai" : "hf"));
   // 🔴 The source in force is the picked one only while the deployment still offers it. A tab
-  // strip that no longer draws `civitai-red` (engine_civitai_red.go) must not keep searching it
+  // strip that no longer draws `civitai-red` (internal/engineadmin/civitai_red.go) must not keep searching it
   // from a state set before the switch moved — the CP answers that 403, and a search nobody can
   // see the tab for reads as a broken panel.
   const source = sources.includes(picked) ? picked : image ? "civitai" : "hf";

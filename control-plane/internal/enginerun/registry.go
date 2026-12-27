@@ -40,7 +40,7 @@ type Registry struct {
 	// running an ADR 0071 table, or one whose CP has no AWS at all.
 	Ing *engineingest.Ingester
 	// BuildComfy is Build, always set, for the image row the admin panel replaces at run time
-	// (engine_comfy_panel.go). Separate from Build because Build's nil-ness is what tells Adopt
+	// (internal/engineadmin/comfy_panel.go). Separate from Build because Build's nil-ness is what tells Adopt
 	// there is nothing to adopt with.
 	BuildComfy func(engine.Def) *State
 	// ComfyFallback is the external image row this process would serve without the panel —
@@ -48,7 +48,7 @@ type Registry struct {
 	// when there is none, and then clearing the panel takes the role away.
 	ComfyFallback *engine.Def
 	// ComfyMu serialises a panel change from reading the current row to swapping it, and
-	// ComfyWriteMu one save from the stored value to the swap (engine_comfy_panel.go).
+	// ComfyWriteMu one save from the stored value to the swap (internal/engineadmin/comfy_panel.go).
 	ComfyMu      sync.Mutex
 	ComfyWriteMu sync.Mutex
 }

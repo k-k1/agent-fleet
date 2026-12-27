@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_file_move.go — the repair for bytes that are in the bucket and in the wrong place
+// file_move.go — the repair for bytes that are in the bucket and in the wrong place
 // (ADR 0072 decision 2, follow-up to the split-family parts next door).
 //
 // 🔴 Two halves of one line of the ingest form put every Anima and Krea 2 row on af-sandbox into
@@ -19,7 +19,7 @@ package main
 // screen could move it forward — "揃える" answered `none`, because the family's PART list (the
 // encoder and the VAE) was complete.
 //
-// Both are refused for new ingests now (engine_admin_ingest.go's destination check). This is the remedy
+// Both are refused for new ingests now (ingest.go's destination check). This is the remedy
 // for the rows that already exist, and it is a MOVE rather than a second download: the bytes are
 // this deployment's, they are already paid for, and `aws s3 mv` inside one bucket is a
 // server-side copy. Re-fetching 13.1 GB to put them 1 directory higher would be the same repair
@@ -30,6 +30,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -45,14 +48,14 @@ type engineMainFileFix struct {
 	File store.EngineModelFile
 }
 
-// engineMainFileFixFor answers "these weights are here, under a name no template reads". False
+// MainFileFixFor answers "these weights are here, under a name no template reads". False
 // for every row there is nothing to say about: a family that reads a whole checkpoint, a LoRA, a
 // row that declares no unflagged file, one that already holds the role, and one whose unflagged
 // file is somehow already at the right key (nothing to move, and re-labelling is the panel's
 // ordinary edit).
-func engineMainFileFixFor(role, family string, m store.EngineModel) (engineMainFileFix, bool) {
-	flag := engineFamilyMainFlag(family)
-	if flag == "" || engineModelIsLora(m) {
+func MainFileFixFor(role, family string, m store.EngineModel) (engineMainFileFix, bool) {
+	flag := enginecatalog.FamilyMainFlag(family)
+	if flag == "" || enginecatalog.IsLora(m) {
 		return engineMainFileFix{}, false
 	}
 	var whole *store.EngineModelFile
@@ -72,7 +75,7 @@ func engineMainFileFixFor(role, family string, m store.EngineModel) (engineMainF
 		return engineMainFileFix{}, false
 	}
 	from := strings.TrimSpace(whole.S3Key)
-	to := engineComfyKeyFor(role, flag, from, false)
+	to := enginecatalog.ComfyKeyFor(role, flag, from, false)
 	if to == from {
 		return engineMainFileFix{}, false
 	}
@@ -88,15 +91,15 @@ func engineMainFileFixFor(role, family string, m store.EngineModel) (engineMainF
 // Each refusal names the holder and the one act that gets past it (ADR 0085 decision 5): the
 // Console draws `next` as the button on the error line, and a sentence alone leaves an operator
 // with nothing to press.
-func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePartsHeld,
-	role, id string, fix engineMainFileFix) *apiRefusal {
+func (a Panel) engineMainFileMovable(ctx context.Context, held PartsHeld,
+	role, id string, fix engineMainFileFix) *Refusal {
 	if held.Known == nil {
 		// engineStorageRows failed. A move decided without the job history could relocate a key
 		// an unfinished upload is about to write, so it is refused rather than guessed at.
 		return refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment's ingest history could not be read, and moving "+fix.From+
 				" without it could take bytes another job is writing — try again",
-			nil, &apiNext{Act: "wait", Target: id})
+			nil, &Next{Act: "wait", Target: id})
 	}
 	if k := held.Known[fix.From]; k != nil {
 		for other := range k.ModelIDs {
@@ -104,19 +107,19 @@ func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePa
 				return refuse(http.StatusConflict, errCodeEngineBadBody,
 					fix.From+" is also declared by "+other+", and moving it would leave that row"+
 						" pointing at a key with nothing in it — give this row its own copy instead",
-					&apiHolder{Kind: "row", ID: other, Key: fix.From},
-					&apiNext{Act: "forget_row", Target: other})
+					&Holder{Kind: "row", ID: other, Key: fix.From},
+					&Next{Act: "forget_row", Target: other})
 			}
 		}
 		if k.InFlight {
 			return refuse(http.StatusConflict, errCodeEngineBadBody,
 				"an ingest is still writing "+fix.From+" — wait for it to finish and press again",
-				&apiHolder{Kind: "job", Key: fix.From}, &apiNext{Act: "wait", Target: id})
+				&Holder{Kind: "job", Key: fix.From}, &Next{Act: "wait", Target: id})
 		}
 	}
 	// The destination, by the same rule every upload obeys: a key another row or another job
 	// already names is not a vacant filename.
-	if ref := engineIngestDestinationUnused(ctx, a.Store, a.Store, held.Storage, role, fix.To); ref != nil {
+	if ref := IngestDestinationUnused(ctx, a.Store, a.Store, held.Storage, role, fix.To); ref != nil {
 		return ref
 	}
 	// And the bytes themselves. A declaration whose object was purged is a row to take in again,
@@ -125,12 +128,12 @@ func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePa
 	if held.Storage == nil {
 		return refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment cannot check the bucket right now, so "+fix.From+" was not moved",
-			nil, &apiNext{Act: "wait", Target: id})
+			nil, &Next{Act: "wait", Target: id})
 	}
 	if check := held.Storage.Verify(ctx, fix.From); check.State != modelstore.Present {
 		return refuse(http.StatusConflict, errCodeEngineBadBody,
 			"there is nothing at "+fix.From+" to move: this row's weights have to be taken in again",
-			&apiHolder{Kind: "object", Key: fix.From}, &apiNext{Act: "register", Target: id})
+			&Holder{Kind: "object", Key: fix.From}, &Next{Act: "register", Target: id})
 	}
 	return nil
 }
@@ -138,22 +141,22 @@ func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePa
 // engineStartMainFileMove relocates the bytes and hands the catalogue change to the job, which
 // applies it when the task lands (internal/engineingest). No licence is asked for: these bytes
 // were accepted when they were taken in, and this press moves them one directory.
-func (a engineAdminAPI) engineStartMainFileMove(ctx context.Context, g engineIngestGrant,
-	role, id string, fix engineMainFileFix) (store.EngineIngestJob, *apiError) {
+func (a Panel) engineStartMainFileMove(ctx context.Context, g IngestGrant,
+	role, id string, fix engineMainFileFix) (store.EngineIngestJob, *APIError) {
 	ing := a.Reg.Ingester()
 	if ing == nil {
-		return store.EngineIngestJob{}, &apiError{http.StatusServiceUnavailable, errCodeIngestUnavailable,
+		return store.EngineIngestJob{}, &APIError{http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment's engine stack declares no ingest task, and the Control Plane may not write to the " +
 				"bucket itself — move " + fix.From + " to " + fix.To + " by hand and re-register the row"}
 	}
-	return engineIngestStarted(ing.Start(ctx, engineIngestRequest{
+	return engineIngestStarted(ing.Start(ctx, engineingest.Request{
 		Role: role, ModelID: id, S3Key: fix.To, MoveFrom: fix.From, FileFlag: fix.Flag,
 		AcceptedBy: g.Ident.ID, AcceptedTenant: g.TenantID,
 		VaeBundled: fix.File.VaeBundled,
 		// What is known about these bytes, carried rather than resolved: the upstream is not
 		// contacted by a move, and an identity that could not be re-derived (a gated repository,
 		// a Civitai version taken down) must not be dropped from a file that still has one.
-		Resolved: engineResolved{
+		Resolved: modelsource.Resolved{
 			Bytes: fix.File.Bytes, Source: fix.File.Source,
 			ArtifactIdentity: fix.File.ArtifactIdentity,
 		},

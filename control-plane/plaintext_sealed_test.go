@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -57,9 +58,9 @@ func plainTargets(t *testing.T, st *store.SQL, seeds map[string]rewrapSeed) []re
 			}
 			must(t, st.SetSetting(ctx, tg.name, val))
 			must(t, st.SetSetting(ctx, refKey, ""))
-		case engineComfySetting:
-			rec, _ := json.Marshal(engineComfyRecord{URL: "http://10.0.0.5:8188", KeyEnc: val, By: "op@acme.co.jp"})
-			must(t, st.SetSetting(ctx, engineComfySetting, string(rec)))
+		case engineadmin.ComfySetting:
+			rec, _ := json.Marshal(engineadmin.ComfyRecord{URL: "http://10.0.0.5:8188", KeyEnc: val, By: "op@acme.co.jp"})
+			must(t, st.SetSetting(ctx, engineadmin.ComfySetting, string(rec)))
 		default:
 			t.Fatalf("no plaintext recipe for target %s", tg.name)
 		}
@@ -138,7 +139,7 @@ func TestSealPlaintextEveryTarget(t *testing.T) {
 					t.Errorf("count after sealing = %d, %v; want 0", n, err)
 				}
 				// The comfy record keeps its other fields.
-				if it := openTarget(t, targets[len(targets)-1], engineComfySetting); !strings.Contains(it.raw, "http://10.0.0.5:8188") || !strings.Contains(it.raw, "op@acme.co.jp") {
+				if it := openTarget(t, targets[len(targets)-1], engineadmin.ComfySetting); !strings.Contains(it.raw, "http://10.0.0.5:8188") || !strings.Contains(it.raw, "op@acme.co.jp") {
 					t.Errorf("comfy record lost fields: %s", it.raw)
 				}
 				// A second run has nothing to do.

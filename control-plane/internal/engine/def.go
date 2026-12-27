@@ -92,7 +92,7 @@ type Def struct {
 	// Origin says which of the CP's own sources synthesised this row: "" for a table row,
 	// OriginEnv for AF_COMFY_URL, OriginPanel for the admin panel. Never in the JSON
 	// table — an operator cannot declare it — and it decides where the row's bearer comes from
-	// (engineComfyPanel in package main's precedence: a panel URL never presents an environment key).
+	// (engineadmin.ComfyPanel's precedence: a panel URL never presents an environment key).
 	Origin string `json:"-"`
 }
 

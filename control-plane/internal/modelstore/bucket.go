@@ -4,8 +4,8 @@
 // keys this deployment knows and which models use them (ADR 0072 decision 2). What is here is the
 // port — HeadObject for one key, ListObjectsV2 for one role's prefix, and a Range
 // GetObject of one file's first bytes. The database half every reuse decision is made against is
-// `engineKnownArtifacts` in package main. No key here comes straight from a
-// request: the callers are the ledger (engine_objects.go) and the plan (engine_plan.go), which
+// `engineadmin.KnownArtifacts`. No key here comes straight from a
+// request: the callers are the ledger (internal/engineadmin/objects.go) and the plan (internal/engineadmin/plan.go), which
 // decide which keys are asked about, each inside the grant its caller holds.
 package modelstore
 

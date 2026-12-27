@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken/enginetokentest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
@@ -67,7 +68,7 @@ func TestGatedIngestFollowsTheRegisteredToken(t *testing.T) {
 		  "license_accepted":true,"source":{"hf":{"repo":"black-forest-labs/FLUX.1-dev","file":"flux1-dev.safetensors"}}}`)
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+		a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		return rec
 	}
 

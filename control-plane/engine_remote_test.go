@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -317,7 +318,7 @@ func TestBorrowedCatalogueWritesAreRefused(t *testing.T) {
 		{"putNegative", func(w http.ResponseWriter, r *http.Request) { a.PutNegative(w, r, ident) },
 			httptest.NewRequest(http.MethodPut, "/api/admin/engines/image/negative", strings.NewReader(`{"negative":"x"}`))},
 		{"postIngest", func(w http.ResponseWriter, r *http.Request) {
-			a.PostIngest(w, r, engineIngestGrant{})
+			a.PostIngest(w, r, engineadmin.IngestGrant{})
 		},
 			httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/ingest", strings.NewReader(`{}`))},
 	} {

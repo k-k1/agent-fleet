@@ -1,6 +1,6 @@
 package main
 
-// Repairing bytes that are in the bucket and in the wrong place (engine_file_move.go).
+// Repairing bytes that are in the bucket and in the wrong place (internal/engineadmin/file_move.go).
 //
 // The state every Anima and Krea 2 row on af-sandbox was in on 2026-09-15, read off the live
 // deployment: the family's own weights declared as "the whole checkpoint" and staged under
@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -39,7 +40,7 @@ func animaMisplacedRow() store.EngineModel {
 }
 
 func TestMainFileFixNamesTheRoleAndTheKeyTheLoaderReads(t *testing.T) {
-	fix, ok := engineMainFileFixFor("image", "anima", animaMisplacedRow())
+	fix, ok := engineadmin.MainFileFixFor("image", "anima", animaMisplacedRow())
 	if !ok {
 		t.Fatal("the af-sandbox row was not recognised as misplaced weights")
 	}
@@ -62,11 +63,11 @@ func TestMainFileFixNamesTheRoleAndTheKeyTheLoaderReads(t *testing.T) {
 	// And every row there is nothing to say about.
 	whole := store.EngineModel{Role: "image", ID: "sdxl", BaseModel: "sdxl",
 		Files: []store.EngineModelFile{{S3Key: "image/checkpoints/sd_xl_base_1.0.safetensors"}}}
-	if _, ok := engineMainFileFixFor("image", "sdxl", whole); ok {
+	if _, ok := engineadmin.MainFileFixFor("image", "sdxl", whole); ok {
 		t.Error("a family whose template READS a whole checkpoint was called misplaced")
 	}
 	ok2 := func(m store.EngineModel) bool {
-		_, ok := engineMainFileFixFor("image", "anima", m)
+		_, ok := engineadmin.MainFileFixFor("image", "anima", m)
 		return ok
 	}
 	done := animaMisplacedRow()
@@ -119,7 +120,7 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 			"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(body))
 		r.SetPathValue("key", "image")
 		r.SetPathValue("id", "anima-aesthetic-v1.1")
-		a.CompleteModel(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+		a.CompleteModel(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
@@ -128,7 +129,7 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 	// badge named a part to take in and nothing said the row was holding it. 🔴 `main_file_fix`
 	// left the row with ADR 0085 P3 — where the bytes are is the ledger's fact — so the answer is
 	// 揃える's own dry run, and it names the key the loader reads.
-	if code, out := press(`{"check":true}`); code != http.StatusOK || out["action"] != engineCompleteMoving {
+	if code, out := press(`{"check":true}`); code != http.StatusOK || out["action"] != engineadmin.CompleteMoving {
 		t.Fatalf("the dry run = %d %v, want the move named before it is spent", code, out)
 	}
 	code, out := press(`{}`)
@@ -240,7 +241,7 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 			"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
 		r.SetPathValue("key", "image")
 		r.SetPathValue("id", "anima-aesthetic-v1.1")
-		a.CompleteModel(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+		a.CompleteModel(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 		return rec.Code, rec.Body.String()
 	}
 	if code, body := press(); code != http.StatusBadGateway {
@@ -291,7 +292,7 @@ func TestCompleteRefusesToMoveBytesAnotherRowDeclares(t *testing.T) {
 		"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
 	r.SetPathValue("key", "image")
 	r.SetPathValue("id", "anima-aesthetic-v1.1")
-	a.CompleteModel(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+	a.CompleteModel(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "anima-copy") {
 		t.Fatalf("moving shared bytes = %d (%s), want a refusal naming the other row", rec.Code, rec.Body.String())
 	}
@@ -324,7 +325,7 @@ func TestCompleteRefusesToMoveBytesThatAreNotThere(t *testing.T) {
 		"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
 	r.SetPathValue("key", "image")
 	r.SetPathValue("id", "anima-aesthetic-v1.1")
-	a.CompleteModel(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+	a.CompleteModel(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "taken in again") {
 		t.Fatalf("moving absent bytes = %d (%s), want a refusal that says what to do", rec.Code, rec.Body.String())
 	}
@@ -351,7 +352,7 @@ func TestIngestStagesWhereTheCPSaysWhateverTheRequestCarries(t *testing.T) {
 	  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)
 	r := httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/ingest", strings.NewReader(body))
 	r.SetPathValue("key", "image")
-	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the press = %d (%s)", rec.Code, rec.Body.String())
 	}

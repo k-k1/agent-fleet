@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -29,7 +30,7 @@ func TestEngineSourceForReadOnlyAnswersForAPageThatExists(t *testing.T) {
 		{"civitai:not-a-number", engineIngestSource{}, false},
 		{"hf:owner-only", engineIngestSource{}, false},
 	} {
-		got, ok := engineSourceForRead(c.source)
+		got, ok := engineadmin.SourceForRead(c.source)
 		if ok != c.ok {
 			t.Errorf("%q: ok = %v, want %v", c.source, ok, c.ok)
 			continue

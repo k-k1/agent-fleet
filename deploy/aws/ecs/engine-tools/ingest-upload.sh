@@ -53,7 +53,7 @@ if [ "$MODE" = delete ]; then
   exit 0
 fi
 if [ "$MODE" = move ]; then
-  # 🔴 The repair for bytes staged where no ComfyUI loader lists them (engine_file_move.go). One
+  # 🔴 The repair for bytes staged where no ComfyUI loader lists them (internal/engineadmin/file_move.go). One
   # `mv` inside ONE bucket: S3 copies server-side (multipart for anything over 5 GB, which the
   # CLI does by itself) and then deletes the source, so nothing crosses the internet and nothing
   # touches /scratch. Re-fetching from the upstream would be minutes and a second copy of a file

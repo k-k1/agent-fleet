@@ -130,7 +130,7 @@ func safetensorsHasVae(buf []byte) (bool, error) {
 // Written against a reader rather than a URL because the same file is reachable two ways and the
 // answer must not depend on which: upstream over HTTP Range before a byte is downloaded
 // (engineVaeOfIngest), and out of this deployment's own bucket for a row registered from bytes
-// that are already here (engineVaeOfObject). The verdict is written into a catalogue row once and
+// that are already here (engineadmin.VaeOfObject). The verdict is written into a catalogue row once and
 // read from there forever, so two roads that disagreed would be two rows that disagree.
 func SafetensorsVaeOf(read func(window int) ([]byte, error)) (string, error) {
 	has, err := safetensorsTry(read, safetensorsHeadWindow)

@@ -24,8 +24,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -34,6 +32,9 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
@@ -93,8 +94,8 @@ func wireGoldenTypes() []struct {
 		// Here because three separate pieces of work agreed this wire before any of them built
 		// their half: the CP writes it, the Console draws every field of it, and a tag that
 		// drifted would take the bucket view out with no compiler saying anything.
-		{"engineObjectRow", reflect.TypeOf(engineObjectRow{})},
-		{"engineCompleteAnswer", reflect.TypeOf(engineCompleteAnswer{})},
+		{"engineObjectRow", reflect.TypeOf(engineadmin.ObjectRow{})},
+		{"engineCompleteAnswer", reflect.TypeOf(engineadmin.CompleteAnswer{})},
 		// Version info behind the update toast and the restart badge.
 		{"imageInfo", reflect.TypeOf(imageInfo{})},
 		// "What am I running on". Two nested halves whose keys the Console compares against

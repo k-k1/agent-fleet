@@ -84,7 +84,7 @@ func Subnets() []string {
 //
 // Read once, at startup: an environment variable cannot change under a running process. The
 // admin panel is the way to change the URL without a restart, and its value wins over this one
-// (engine_comfy_panel.go).
+// (internal/engineadmin/comfy_panel.go).
 func ComfyEnvRow() (engine.Def, string, bool) {
 	url := strings.TrimSpace(envx.Or("AF_COMFY_URL", ""))
 	if url == "" {

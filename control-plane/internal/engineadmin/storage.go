@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_storage.go — the database half of a stored object, which every reuse decision is made
+// storage.go — the database half of a stored object, which every reuse decision is made
 // against. The bucket half is internal/modelstore. S3 says whether bytes exist, while the database
 // says which keys this deployment knows and which models use them (ADR 0072 decision 2).
 
@@ -9,14 +9,15 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// engineKnownArtifact is the database half of one stored object. artifactIdentity is absent on
+// KnownArtifact is the database half of one stored object. artifactIdentity is absent on
 // legacy rows on purpose; no amount of matching a human source label can add the missing HF
 // revision or Civitai filename after the fact.
-type engineKnownArtifact struct {
+type KnownArtifact struct {
 	S3Key, Source, ArtifactIdentity string
 	ModelIDs                        map[string]struct{}
 	KVGeom                          modelfile.Geometry
@@ -25,8 +26,8 @@ type engineKnownArtifact struct {
 	InFlight                        bool
 }
 
-func engineKnownArtifacts(models []store.EngineModel, jobs []store.EngineIngestJob) map[string]*engineKnownArtifact {
-	out := map[string]*engineKnownArtifact{}
+func KnownArtifacts(models []store.EngineModel, jobs []store.EngineIngestJob) map[string]*KnownArtifact {
+	out := map[string]*KnownArtifact{}
 	add := func(key, modelID, source, identity string, reusable, identityRequired bool, kv modelfile.Geometry, vae string) {
 		key = strings.TrimSpace(key)
 		if key == "" {
@@ -34,7 +35,7 @@ func engineKnownArtifacts(models []store.EngineModel, jobs []store.EngineIngestJ
 		}
 		a := out[key]
 		if a == nil {
-			a = &engineKnownArtifact{S3Key: key, ModelIDs: map[string]struct{}{}}
+			a = &KnownArtifact{S3Key: key, ModelIDs: map[string]struct{}{}}
 			out[key] = a
 		}
 		if modelID = strings.TrimSpace(modelID); modelID != "" {
@@ -96,7 +97,7 @@ func engineKnownArtifacts(models []store.EngineModel, jobs []store.EngineIngestJ
 			continue
 		}
 		latestDone[key] = true
-		var req engineIngestRequest
+		var req engineingest.Request
 		if strings.TrimSpace(job.Spec) == "" || json.Unmarshal([]byte(job.Spec), &req) != nil {
 			add(job.S3Key, job.ModelID, job.Source, "", false, true, modelfile.Geometry{}, "")
 			continue
@@ -107,7 +108,7 @@ func engineKnownArtifacts(models []store.EngineModel, jobs []store.EngineIngestJ
 	return out
 }
 
-func (a engineAdminAPI) engineStorageRows(ctx context.Context, g engineIngestGrant, role string) ([]store.EngineModel, []store.EngineIngestJob, error) {
+func (a Panel) engineStorageRows(ctx context.Context, g IngestGrant, role string) ([]store.EngineModel, []store.EngineIngestJob, error) {
 	if a.Store == nil {
 		return nil, nil, nil
 	}

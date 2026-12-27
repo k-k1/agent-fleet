@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest/engineingesttest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
@@ -29,12 +30,12 @@ func civitaiStub(t *testing.T, download int) *httptest.Server {
 	return modelsourcetest.Civitai(t, &modelsource.CivitaiBase, download)
 }
 
-func engineResolveHFFile(ctx context.Context, hf engineIngestHF) (engineResolved, *apiError) {
-	return engineIngestResolve(ctx, engineIngestSource{HF: &hf})
+func engineResolveHFFile(ctx context.Context, hf engineIngestHF) (engineResolved, *modelsource.APIError) {
+	return modelsource.Resolve(ctx, engineIngestSource{HF: &hf})
 }
 
-func engineResolveCivitaiVersion(ctx context.Context, c engineIngestCivitai) (engineResolved, *apiError) {
-	return engineIngestResolve(ctx, engineIngestSource{Civitai: &c})
+func engineResolveCivitaiVersion(ctx context.Context, c engineIngestCivitai) (engineResolved, *modelsource.APIError) {
+	return modelsource.Resolve(ctx, engineIngestSource{Civitai: &c})
 }
 
 // Where a row came from outlives the job that created it.
@@ -204,9 +205,9 @@ func TestEngineResolvedRowCarriesWhatTheResolveAnswered(t *testing.T) {
 	got, aerr := engineResolveHFFile(t.Context(), engineIngestHF{Repo: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
 		File: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"})
 	if aerr != nil {
-		t.Fatalf("resolve: %v", aerr.message)
+		t.Fatalf("resolve: %v", aerr.Message)
 	}
-	if row := engineResolvedRow(got, engineDeploymentTokens{}, "", modelfile.Geometry{}); got.ArtifactIdentity == "" ||
+	if row := engineadmin.ResolvedRow(got, engineadmin.DeploymentTokens{}, "", modelfile.Geometry{}); got.ArtifactIdentity == "" ||
 		row["artifact_identity"] != got.ArtifactIdentity {
 		t.Errorf("resolve wire artifact_identity = %v, want %q", row["artifact_identity"], got.ArtifactIdentity)
 	}
@@ -214,9 +215,9 @@ func TestEngineResolvedRowCarriesWhatTheResolveAnswered(t *testing.T) {
 	civitaiStub(t, http.StatusOK)
 	got, aerr = engineResolveCivitaiVersion(t.Context(), engineIngestCivitai{VersionID: 128713})
 	if aerr != nil {
-		t.Fatalf("resolve: %v", aerr.message)
+		t.Fatalf("resolve: %v", aerr.Message)
 	}
-	if row := engineResolvedRow(got, engineDeploymentTokens{}, "", modelfile.Geometry{}); row["can_ingest"] != true {
+	if row := engineadmin.ResolvedRow(got, engineadmin.DeploymentTokens{}, "", modelfile.Geometry{}); row["can_ingest"] != true {
 		t.Errorf("can_ingest = %v for an asset with no wall at all", row["can_ingest"])
 	}
 }
@@ -234,12 +235,12 @@ func TestEngineResolveCarriesTheModelsOwnContextLength(t *testing.T) {
 	got, aerr := engineResolveHFFile(context.Background(), engineIngestHF{
 		Repo: "Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF", File: "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"})
 	if aerr != nil {
-		t.Fatalf("resolve: %v", aerr.message)
+		t.Fatalf("resolve: %v", aerr.Message)
 	}
 	if got.ContextLength != 32768 {
 		t.Errorf("context_length = %d, want 32768", got.ContextLength)
 	}
-	if row := engineResolvedRow(got, engineDeploymentTokens{}, "", modelfile.Geometry{}); row["context_length"] != 32768 {
+	if row := engineadmin.ResolvedRow(got, engineadmin.DeploymentTokens{}, "", modelfile.Geometry{}); row["context_length"] != 32768 {
 		t.Errorf("the panel is not told the context length: %v", row["context_length"])
 	}
 
@@ -248,9 +249,9 @@ func TestEngineResolveCarriesTheModelsOwnContextLength(t *testing.T) {
 	flux, aerr := engineResolveHFFile(context.Background(), engineIngestHF{
 		Repo: "black-forest-labs/FLUX.1-dev", File: "flux1-dev.safetensors"})
 	if aerr != nil {
-		t.Fatalf("gated resolve: %v", aerr.message)
+		t.Fatalf("gated resolve: %v", aerr.Message)
 	}
-	if _, ok := engineResolvedRow(flux, engineDeploymentTokens{}, "", modelfile.Geometry{})["context_length"]; ok {
+	if _, ok := engineadmin.ResolvedRow(flux, engineadmin.DeploymentTokens{}, "", modelfile.Geometry{})["context_length"]; ok {
 		t.Error("a repository with no gguf metadata reported a context length")
 	}
 }
@@ -266,7 +267,7 @@ func TestEngineResolveCarriesTheModelsOwnContextLength(t *testing.T) {
 func TestEngineResolvedRowCarriesTheKVCostPerThousandTokens(t *testing.T) {
 	// The 30B this deployment runs: 48 layers, 4 KV heads, 128/128 — 3072 MiB at 32768 tokens
 	// (internal/modelfile/gguf_test.go), so 96 MiB per 1024.
-	row := engineResolvedRow(engineResolved{}, engineDeploymentTokens{}, "", modelfile.Geometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128})
+	row := engineadmin.ResolvedRow(engineResolved{}, engineadmin.DeploymentTokens{}, "", modelfile.Geometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128})
 	if row["kv_mib_per_1k_tokens"] != 96 {
 		t.Errorf("kv_mib_per_1k_tokens = %v, want 96", row["kv_mib_per_1k_tokens"])
 	}
@@ -274,7 +275,7 @@ func TestEngineResolvedRowCarriesTheKVCostPerThousandTokens(t *testing.T) {
 	// wire is a model whose window is free — which is the lie this whole field exists to stop.
 	// A partial geometry is the same case: three numbers out of four answer nothing.
 	for _, g := range []modelfile.Geometry{{}, {Layers: 48, HeadsKV: 4, KeyLen: 128}} {
-		if v, ok := engineResolvedRow(engineResolved{}, engineDeploymentTokens{}, "", g)["kv_mib_per_1k_tokens"]; ok {
+		if v, ok := engineadmin.ResolvedRow(engineResolved{}, engineadmin.DeploymentTokens{}, "", g)["kv_mib_per_1k_tokens"]; ok {
 			t.Errorf("geometry %+v reported a KV cost of %v — unread must not read as measured", g, v)
 		}
 	}
@@ -296,12 +297,12 @@ func TestEngineResolveCivitaiSpotsAnAssetThatNeedsAnAccount(t *testing.T) {
 		if aerr != nil {
 			// Not an error: everything the panel shows about the asset is still true, and the
 			// licence has to be on screen before the refusal makes sense.
-			t.Fatalf("resolve of a %d asset: %v", status, aerr.message)
+			t.Fatalf("resolve of a %d asset: %v", status, aerr.Message)
 		}
 		if !got.LoginRequired {
 			t.Errorf("a %d download resolved as freely fetchable", status)
 		}
-		row := engineResolvedRow(got, engineDeploymentTokens{HF: true}, "", modelfile.Geometry{})
+		row := engineadmin.ResolvedRow(got, engineadmin.DeploymentTokens{HF: true}, "", modelfile.Geometry{})
 		if row["can_ingest"] != false || row["login_required"] != true {
 			t.Errorf("the panel is not told (%d): %v", status, row)
 		}
@@ -316,7 +317,7 @@ func TestEngineResolveCivitaiSpotsAnAssetThatNeedsAnAccount(t *testing.T) {
 		// here was refusing a download that could have run. It is a warning rather than a
 		// promise: the CP resolves anonymously and cannot ask whether that account satisfies
 		// this uploader, the same honesty `gated_needs_acceptance` is built on.
-		withCivitai := engineResolvedRow(got, engineDeploymentTokens{Civitai: true}, "", modelfile.Geometry{})
+		withCivitai := engineadmin.ResolvedRow(got, engineadmin.DeploymentTokens{Civitai: true}, "", modelfile.Geometry{})
 		if withCivitai["can_ingest"] != true || withCivitai["civitai_needs_account"] != true {
 			t.Errorf("a registered Civitai token still cannot start the download (%d): %v", status, withCivitai)
 		}
@@ -374,14 +375,14 @@ func TestEngineIngestFailureTellsTheTwoGatedRefusalsApart(t *testing.T) {
 
 	// And it reaches the panel beside the task's own words rather than instead of them: the
 	// curl line is sometimes the only detail there is.
-	row := engineIngestJobRow(store.EngineIngestJob{
+	row := engineadmin.IngestJobRow(store.EngineIngestJob{
 		ID: "j1", ModelID: "sd35-medium", State: store.EngineIngestFailed,
 		Source: "hf:stabilityai/stable-diffusion-3.5-medium/sd3.5_medium.safetensors", Message: curl403,
 	})
 	if row["code"] != errCodeIngestGatedNotAccepted || row["message"] != curl403 {
 		t.Errorf("job row = %v", row)
 	}
-	if _, ok := engineIngestJobRow(store.EngineIngestJob{ID: "j2", State: store.EngineIngestDone})["code"]; ok {
+	if _, ok := engineadmin.IngestJobRow(store.EngineIngestJob{ID: "j2", State: store.EngineIngestDone})["code"]; ok {
 		t.Error("a job that did not fail carries a diagnosis")
 	}
 }
@@ -456,18 +457,18 @@ func TestEngineIngestStartRefusesARecordedDestinationBeforeRunTask(t *testing.T)
 // with no HF token is refused at the API, before anything is started.
 func TestEngineResolvedRowRefusesGatedWithoutAToken(t *testing.T) {
 	res := engineResolved{Gated: true, LicenseName: "flux-1-dev-non-commercial-license"}
-	row := engineResolvedRow(res, engineDeploymentTokens{}, "", modelfile.Geometry{})
+	row := engineadmin.ResolvedRow(res, engineadmin.DeploymentTokens{}, "", modelfile.Geometry{})
 	if row["can_ingest"] != false {
 		t.Error("a gated model read as ingestible with no token")
 	}
 	if row["commercial_use"] != "no" {
 		t.Errorf("commercial_use = %v", row["commercial_use"])
 	}
-	if engineResolvedRow(res, engineDeploymentTokens{HF: true}, "", modelfile.Geometry{})["can_ingest"] != true {
+	if engineadmin.ResolvedRow(res, engineadmin.DeploymentTokens{HF: true}, "", modelfile.Geometry{})["can_ingest"] != true {
 		t.Error("a gated model with a token configured was still refused")
 	}
 	// An ungated model needs no token at all.
-	if engineResolvedRow(engineResolved{}, engineDeploymentTokens{}, "", modelfile.Geometry{})["can_ingest"] != true {
+	if engineadmin.ResolvedRow(engineResolved{}, engineadmin.DeploymentTokens{}, "", modelfile.Geometry{})["can_ingest"] != true {
 		t.Error("an ungated model was refused")
 	}
 	b, _ := json.Marshal(row)
@@ -480,7 +481,7 @@ func TestEngineResolvedRowRefusesGatedWithoutAToken(t *testing.T) {
 
 // adminIngestDelete drives DELETE …/ingest/{id} the way the mux does, and answers the code and
 // the body so a test can assert both the refusal and what the panel would then draw.
-func adminIngestDelete(t *testing.T, a engineAdminAPI, g engineIngestGrant, key, id string) (int, map[string]any) {
+func adminIngestDelete(t *testing.T, a engineadmin.Panel, g engineadmin.IngestGrant, key, id string) (int, map[string]any) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("DELETE", "/api/admin/engines/"+key+"/ingest/"+id, nil)
@@ -509,7 +510,7 @@ func seedIngestJob(t *testing.T, st store.Store, id, role, state, tenant, s3key 
 // nothing to update and the outcome (a sha256 mismatch, say) is lost.
 func TestIngestHistoryKeepsAJobThatIsStillRunning(t *testing.T) {
 	a, _, st := engineModelAdminAPI(t)
-	super := engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true}
+	super := engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true}
 	seedIngestJob(t, st, "j-running", "image", store.EngineIngestRunning, "", "image/a.safetensors")
 	seedIngestJob(t, st, "j-pending", "image", store.EngineIngestPending, "", "image/b.safetensors")
 
@@ -562,7 +563,7 @@ func TestIngestHistoryKeepsAJobThatIsStillRunning(t *testing.T) {
 // tenant_admin deletes exactly the deployment-wide jobs they cannot see.
 func TestIngestHistoryDeleteIsNarrowedToTheCallersTenant(t *testing.T) {
 	a, _, st := engineModelAdminAPI(t)
-	acme := engineIngestGrant{Ident: store.Identity{ID: "u-acme"}, TenantID: "t-acme"}
+	acme := engineadmin.IngestGrant{Ident: store.Identity{ID: "u-acme"}, TenantID: "t-acme"}
 	seedIngestJob(t, st, "j-acme", "image", store.EngineIngestDone, "t-acme", "image/acme.safetensors")
 	seedIngestJob(t, st, "j-beta", "image", store.EngineIngestDone, "t-beta", "image/beta.safetensors")
 	seedIngestJob(t, st, "j-operator", "image", store.EngineIngestDone, "", "image/op.safetensors")
@@ -590,7 +591,7 @@ func TestIngestHistoryDeleteIsNarrowedToTheCallersTenant(t *testing.T) {
 		t.Error("acme's own job survived")
 	}
 	// And the operator, who has no tenant to be acting for, reaches both of the others.
-	super := engineIngestGrant{Ident: store.Identity{ID: "u0"}, Super: true}
+	super := engineadmin.IngestGrant{Ident: store.Identity{ID: "u0"}, Super: true}
 	for _, id := range []string{"j-beta", "j-operator"} {
 		if code, out := adminIngestDelete(t, a, super, "image", id); code != http.StatusOK {
 			t.Fatalf("the operator deleting %s = %d (%v)", id, code, out)
@@ -602,7 +603,7 @@ func TestIngestHistoryDeleteIsNarrowedToTheCallersTenant(t *testing.T) {
 // same way. Both are 404 with one sentence: the caller cannot tell them apart and must not.
 func TestIngestHistoryDeleteIsScopedToTheEngineInThePath(t *testing.T) {
 	a, _, st := engineModelAdminAPI(t)
-	super := engineIngestGrant{Ident: store.Identity{ID: "u0"}, Super: true}
+	super := engineadmin.IngestGrant{Ident: store.Identity{ID: "u0"}, Super: true}
 	seedIngestJob(t, st, "j-llm", "llm", store.EngineIngestDone, "", "llm/x.gguf")
 	if code, _ := adminIngestDelete(t, a, super, "image", "j-llm"); code != http.StatusNotFound {
 		t.Errorf("deleting another role's job through this engine = %d, want 404", code)
@@ -644,7 +645,7 @@ func TestIngestHistorySaysWhichCatalogueRowStillUsesTheFile(t *testing.T) {
 	// 0085 decision 6), and what still answers this is the body the dismiss hands back.
 	r := httptest.NewRequest("DELETE", "/api/admin/engines/image/ingest/j-none", nil)
 	r.SetPathValue("key", "image")
-	body, err := a.IngestListBody(r, engineIngestGrant{Ident: store.Identity{ID: "u0"}, Super: true}, "image")
+	body, err := a.IngestListBody(r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u0"}, Super: true}, "image")
 	if err != nil {
 		t.Fatalf("jobs: %v", err)
 	}
@@ -708,15 +709,5 @@ func TestIngestGeometryReadsTheSourceAndSendsTheTokenOnlyWhenGated(t *testing.T)
 		if len(auth) == 0 || auth[0] != append(tc.auth, "no request")[0] {
 			t.Errorf("%s: Authorization = %q, want %q first", tc.name, auth, tc.auth)
 		}
-	}
-}
-
-func TestEngineIngestRefusalKeepsItsStatusCodeAndWords(t *testing.T) {
-	got := engineIngestErr(&engineingest.APIError{Status: 409, Code: "taken", Message: "held"})
-	if got == nil || got.status != 409 || got.code != "taken" || got.message != "held" {
-		t.Errorf("refusal = %+v", got)
-	}
-	if engineIngestErr(nil) != nil {
-		t.Error("no refusal became one")
 	}
 }

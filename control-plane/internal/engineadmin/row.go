@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_admin_row.go — the admin engine list (GET /api/admin/engines) and the row() builder
+// row.go — the admin engine list (GET /api/admin/engines) and the row() builder
 // every engine admin write answers with.
 
 import (
@@ -8,34 +8,37 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 )
 
 // Get (GET /api/admin/engines) lists every engine with its mode and what ECS is doing — or, for
-// a granted tenant_admin, the subset of that row engineTenantAdminRow keeps.
+// a granted tenant_admin, the subset of that row TenantAdminRow keeps.
 //
 // `super_admin` rides on the envelope rather than being left to the client to work out from
 // which fields arrived. The panel has to decide whether to draw controls, and inferring that
 // from "did `mode` turn up" is a rule that breaks silently the day a field is renamed — in the
 // direction that shows a tenant_admin buttons that 403.
-func (a engineAdminAPI) Get(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a Panel) Get(w http.ResponseWriter, r *http.Request, g IngestGrant) {
 	out := []map[string]any{}
 	for _, e := range a.Reg.List() {
 		row := a.Row(r.Context(), e)
 		if !g.Super {
-			row = engineTenantAdminRow(row)
+			row = TenantAdminRow(row)
 		}
 		out = append(out, row)
 	}
 	// `catalog_sources` is the search's source list as THIS deployment offers it
-	// (engine_civitai_red.go). It rides here because every screen with a source tab strip already
+	// (civitai_red.go). It rides here because every screen with a source tab strip already
 	// reads this route, and because the list has to be known before the first search rather than
 	// discovered by being refused one.
 	body := map[string]any{"engines": out, "super_admin": g.Super,
 		"catalog_sources": a.civitaiRed().Sources(r.Context())}
 	// The LAN ComfyUI panel's state rides here rather than on a read of its own, so opening the
-	// engines screen stays one request (engine_comfy_panel.go). Operator-only, like the panel.
+	// engines screen stays one request (comfy_panel.go). Operator-only, like the panel.
 	if g.Super {
 		body["comfy_lan"] = a.ComfyLanStatus(r.Context())
 	}
@@ -48,7 +51,7 @@ func (a engineAdminAPI) Get(w http.ResponseWriter, r *http.Request, g engineInge
 // it running", and it costs a cached read.
 //
 // `warm` is a different matter and IS here: it is a bool the controller already maintains on
-// its own tick (engineController.Warmed), so reading it costs nothing and dials nobody. It is
+// its own tick (enginectl.Controller.Warmed), so reading it costs nothing and dials nobody. It is
 // worth the field because RUNNING and READY are genuinely different for these engines —
 // llama-server binds its port 267 seconds before the weights are in VRAM (measured) — and a
 // panel that showed only "running" would report an engine as up through the whole cold start.
@@ -60,31 +63,31 @@ func (a engineAdminAPI) Get(w http.ResponseWriter, r *http.Request, g engineInge
 //
 // `models` (the flat id list) and `model_rows` both ride: the first is what the panel showed
 // before the catalogue existed and what a client written against it still reads.
-func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[string]any {
+func (a Panel) Row(ctx context.Context, e *enginerun.State) map[string]any {
 	mode := e.Mode(ctx)
 	cfg := e.ControlCfg(ctx)
 	catalogue := e.Catalog.List(ctx)
 	ids := []string{}
 	modelRows := []map[string]any{}
-	families := engineBaseModelsFor(e.Def.Provider)
+	families := engine.BaseModelsFor(e.Def.Provider)
 	for _, m := range catalogue {
-		if m.Enabled && !engineModelIsLora(m) {
+		if m.Enabled && !enginecatalog.IsLora(m) {
 			ids = append(ids, m.ID)
 		}
-		mr := engineAdminModelRow(m)
+		mr := enginecatalog.AdminRow(m)
 		// Rows this provider cannot generate from, named as such (ADR 0072 decision 2). Only
 		// ever true for a provider that dispatches on the family, and it is the ONE thing a
 		// panel cannot work out on its own about a row that otherwise looks complete: a seeded
 		// row (the seed cannot know the family) and every row written before this was validated
 		// look exactly like a working one until somebody waits out a cold start.
-		if families != nil && !engineModelIsLora(m) && !engineBaseModelValid(e.Def.Provider, m.BaseModel) {
+		if families != nil && !enginecatalog.IsLora(m) && !enginecatalog.BaseModelValid(e.Def.Provider, m.BaseModel) {
 			mr["base_model_missing"] = true
 		}
 		// And the other half of "this row cannot generate", which declaring a family used to
 		// HIDE: the template picked by that family reads files this row does not have (ADR 0072
 		// P2 欠落 10). Named as the roles that are missing, because that is what the operator
 		// then has to take in.
-		if missing := engineMissingFileFlags(e.Def.Provider, m); len(missing) > 0 {
+		if missing := enginecatalog.MissingFileFlags(e.Def.Provider, m); len(missing) > 0 {
 			mr["files_missing"] = missing
 		}
 		// And the half of "this row cannot generate" that no declaration can express: the
@@ -93,7 +96,7 @@ func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[stri
 		// not be enabled" (ADR 0085 decision 7); the remedy is 揃える, which folds the family's
 		// own VAE into the gap it closes. `vae_fix` (which file that would be) and `vae_unread`
 		// (nobody has read this header) left with the routes that acted on them.
-		if engineVaeMissing(e.Def.Provider, m) {
+		if VaeMissing(e.Def.Provider, m) {
 			mr["vae_missing"] = true
 		}
 		// A LoRA pinned to nothing (ADR 0072 decision 5, the llm half). The adapter reaches the
@@ -103,7 +106,7 @@ func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[stri
 		//
 		// Asked of the chat role only. The image role's LoRAs name a ComfyUI FAMILY in the same
 		// column and are chosen per request, so "no row has that id" is not a fault there.
-		if e.Def.APIFamily() == engineAPIChat && engineModelIsLora(m) && !engineLoraBasePresent(m, catalogue) {
+		if e.Def.APIFamily() == engine.APIChat && enginecatalog.IsLora(m) && !enginecatalog.LoraBasePresent(m, catalogue) {
 			mr["lora_base_missing"] = true
 		}
 		modelRows = append(modelRows, mr)
@@ -122,7 +125,7 @@ func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[stri
 		"has_models": e.Catalog.HasModels(ctx),
 		"mode":       mode,
 		// The INTENT, never the desired count — see the note in internal/ttssrv's status.
-		"enabled": mode != engineModeOff,
+		"enabled": mode != enginemode.Off,
 		"managed": e.ECS != nil,
 		"warm":    e.Warm(ctx),
 	}
@@ -156,22 +159,22 @@ func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[stri
 	// And how a row may label its FILES. A split model (a diffusion model, a text encoder and a
 	// VAE) cannot be declared without these, so a panel that only knew about an S3 key could
 	// register no FLUX.2 klein and no Z-Image at all.
-	if flags := engineFileFlagsFor(e.Def.Provider); flags != nil {
+	if flags := enginecatalog.FileFlagsFor(e.Def.Provider); flags != nil {
 		row["file_flags"] = flags
 	}
 	// What this deployment excludes from every image (ADR 0072 follow-up, negative prompts).
 	// Only offered where a negative prompt can reach anything at all: the chat role has no such
 	// thing, and a box that would draw one is a panel asking for a setting nothing reads.
-	if e.Def.APIFamily() == engineAPIImages {
+	if e.Def.APIFamily() == engine.APIImages {
 		row["negative_always"] = e.NegativeAlways(ctx)
-		row["negative_max"] = engineNegativeMaxRunes
+		row["negative_max"] = enginecatalog.NegativeMaxRunes
 	}
 	// This build's client vocabulary is {comfy, openai-compat} (ADR 0083 decision 5). A row
 	// naming anything else — `sdcpp`, most likely, retired the same ADR — cannot be served no
 	// matter what its mode or lifecycle say, and the panel has to say so rather than let the row
 	// look like every other one until an operator hears "the image tool disappeared" from a
 	// member.
-	if !imageProviderServable(e.Def) {
+	if !engine.ImageProviderServable(e.Def) {
 		row["provider_unserved"] = true
 	}
 	// Which model is actually in VRAM, and how often that changed. Both are IN-MEMORY facts of
@@ -206,7 +209,7 @@ func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[stri
 			offers = append(offers, engineOfferRow(c))
 		}
 		row["offers"] = offers
-		// Whether this role may buy an interruptible box at all (engineSpotSettingKey). Sent
+		// Whether this role may buy an interruptible box at all (engine.SpotSettingKey). Sent
 		// beside the offers rather than derived from them, because the two say different things:
 		// a `spot` row is what the OPERATOR declared, and this is what the ADMINISTRATOR accepted.
 		// The panel needs both to draw a declared offer as present-but-not-available and to offer
@@ -232,17 +235,17 @@ func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[stri
 		// managed to apply; there is no apply now — a rung is the type set in the next purchase's
 		// overrides — so a stored choice is in force the moment it is written. The Console reads
 		// the field when it is there and shows no retry banner when it is not.
-		if need, source, id := enginerun.VramDemand(catalogue); source != engineVramUnknown {
+		if need, source, id := enginerun.VramDemand(catalogue); source != engine.VramUnknown {
 			// What the largest enabled model wants, and how well that is known. A maximum,
 			// not a sum: one model is in VRAM at a time (`--models-max 1`, one checkpoint).
 			row["vram_need_mib"] = need
 			row["vram_need_source"] = source
 			row["vram_need_model"] = id
-			row["vram_fits"] = engineClassFits(sel, need)
+			row["vram_fits"] = engine.ClassFits(sel, need)
 		} else if len(catalogue) > 0 {
 			// 🔴 Absent numbers with a present catalogue is its own answer, and it is NOT
 			// "it fits": nobody declared what these models need.
-			row["vram_need_source"] = engineVramUnknown
+			row["vram_need_source"] = engine.VramUnknown
 		}
 	}
 	if e.Demand != nil {
@@ -267,7 +270,7 @@ func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[stri
 		row["error"] = err.Error()
 		return row
 	}
-	row["state"] = engineDisplayState(v.State, mode)
+	row["state"] = DisplayState(v.State, mode)
 	row["desired"] = v.Desired
 	// Which offer the engine is on, read off THE BOX'S OWN TAGS (ADR 0077 decision 8, replacing
 	// ADR 0075 decision 11's read of the service's strategy — there is no strategy now).
@@ -294,7 +297,7 @@ func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[stri
 		row["service_since"] = v.LastStart.UTC().Format(time.RFC3339)
 	}
 	// When the BOX started, which is a different fact from when the service last changed —
-	// see engineBox. Only a Managed Instances engine has one, and a Fargate engine pays no
+	// see enginectl.Box. Only a Managed Instances engine has one, and a Fargate engine pays no
 	// call to find that out.
 	if b, ok := e.ECS.Box(ctx); ok {
 		box := map[string]any{"id": b.InstanceID, "status": b.Status}
@@ -312,14 +315,14 @@ func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[stri
 	// When it will stop by itself. Absent — rather than "never" or a far-off date — whenever
 	// the question has no answer: pinned on, switched off, already stopped, or no demand mark
 	// yet. See enginectl.StopETA for why each of those must not be answered.
-	if eta := enginectl.StopETA(mode, v.Desired >= 1, engineDemandAt(ctx, e), cfg); !eta.IsZero() {
+	if eta := enginectl.StopETA(mode, v.Desired >= 1, DemandAt(ctx, e), cfg); !eta.IsZero() {
 		row["stop_eta"] = eta.UTC().Format(time.RFC3339)
 	}
 	return row
 }
 
-// engineDemandAt is the persisted last-wanted mark, or the zero time when there is no counter.
-func engineDemandAt(ctx context.Context, e *engineRuntimeState) time.Time {
+// DemandAt is the persisted last-wanted mark, or the zero time when there is no counter.
+func DemandAt(ctx context.Context, e *enginerun.State) time.Time {
 	if e.Demand == nil {
 		return time.Time{}
 	}

@@ -155,7 +155,7 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
   // family it cannot name resolved once. Only an operator's pick belongs here.
   const chosenFamily = image && !isLora ? operatorFamily : "";
   // 🔴 The family is SENT, and a change to it re-plans (ADR 0094 decision 7). The parts a split
-  // family needs are planned from it (engine_family_parts.go), so a card drawn while it is still
+  // family needs are planned from it (internal/engineadmin/family_parts.go), so a card drawn while it is still
   // unknown prices the main file alone — and the press, which does send it, re-plans into three
   // and answers 409 `engine_plan_stale`. The person then accepts the licence again and presses
   // again, which is the "one press" this deployment's ingest is built around, spent twice.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
@@ -53,7 +54,7 @@ func TestEngineVaeOfObjectReadsTheStoredFile(t *testing.T) {
 			if tc.err != nil {
 				bucket.PrefixErr = map[string]error{key: tc.err}
 			}
-			got := engineVaeOfObject(t.Context(), "comfy", "checkpoint", key, modelstore.New("models", bucket))
+			got := engineadmin.VaeOfObject(t.Context(), "comfy", "checkpoint", key, modelstore.New("models", bucket))
 			if got != tc.want {
 				t.Fatalf("verdict = %q, want %q", got, tc.want)
 			}
@@ -80,7 +81,7 @@ func TestEngineVaeOfObjectAsksOnlyWhereItMeansSomething(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bucket := &modelstoretest.Metadata{Head: head}
-			if got := engineVaeOfObject(t.Context(), tc.provider, tc.kind, tc.key,
+			if got := engineadmin.VaeOfObject(t.Context(), tc.provider, tc.kind, tc.key,
 				modelstore.New("models", bucket)); got != modelfile.VaeUnknown {
 				t.Fatalf("verdict = %q, want unknown", got)
 			}
@@ -90,7 +91,7 @@ func TestEngineVaeOfObjectAsksOnlyWhereItMeansSomething(t *testing.T) {
 		})
 	}
 	// And a deployment with no bucket at all, which must not panic on the way to unknown.
-	if got := engineVaeOfObject(t.Context(), "comfy", "checkpoint", key, nil); got != modelfile.VaeUnknown {
+	if got := engineadmin.VaeOfObject(t.Context(), "comfy", "checkpoint", key, nil); got != modelfile.VaeUnknown {
 		t.Fatalf("verdict with no bucket = %q, want unknown", got)
 	}
 }
@@ -109,7 +110,7 @@ func vaeTestRow(t *testing.T, st store.Store, id, verdict string, files ...store
 	}
 }
 
-func vaeComfyAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store) {
+func vaeComfyAPI(t *testing.T) (engineadmin.Panel, *engineRuntimeState, store.Store) {
 	t.Helper()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
@@ -119,7 +120,7 @@ func vaeComfyAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store
 	return newEngineAdminAPI(&manager{store: st}, reg, st), e, st
 }
 
-func vaeModelRows(t *testing.T, a engineAdminAPI, e *engineRuntimeState) map[string]map[string]any {
+func vaeModelRows(t *testing.T, a engineadmin.Panel, e *engineRuntimeState) map[string]map[string]any {
 	t.Helper()
 	out := map[string]map[string]any{}
 	rows, _ := a.Row(t.Context(), e)["model_rows"].([]map[string]any)
@@ -177,7 +178,7 @@ func TestPostModelReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("register = %d (%v)", code, out)
 	}
-	m, ok := engineCatalogModel(t.Context(), h.e, "hand")
+	m, ok := engineadmin.CatalogModel(t.Context(), h.e, "hand")
 	if !ok {
 		t.Fatal("no row was created")
 	}
@@ -204,8 +205,8 @@ func TestPostModelReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("round trip = %d (%v)", code, out)
 	}
-	m, _ = engineCatalogModel(t.Context(), h2.e, "hand")
-	if f, _ := engineVaeCheckpoint(m); f.VaeBundled != modelfile.VaeYes {
+	m, _ = engineadmin.CatalogModel(t.Context(), h2.e, "hand")
+	if f, _ := engineadmin.VaeCheckpoint(m); f.VaeBundled != modelfile.VaeYes {
 		t.Fatalf("the posted verdict = %q, want it carried through", f.VaeBundled)
 	}
 	if len(h2.bucket.PrefixCalls) != 0 {
@@ -224,21 +225,21 @@ func TestCompleteSaysWhenTheVaeQuestionWasNeverAsked(t *testing.T) {
 	h.row(t, store.EngineModel{ID: "seeded", Kind: "checkpoint", BaseModel: "sdxl",
 		Files: []store.EngineModelFile{{S3Key: key}}})
 
-	answer := func(t *testing.T) engineCompleteAnswer {
+	answer := func(t *testing.T) engineadmin.CompleteAnswer {
 		t.Helper()
 		rec := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/seeded/complete",
 			`{"check":true}`, map[string]string{"id": "seeded"})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("complete = %d %s", rec.Code, rec.Body.String())
 		}
-		var out engineCompleteAnswer
+		var out engineadmin.CompleteAnswer
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
 		return out
 	}
 	got := answer(t)
-	if got.Action != engineCompleteNone {
+	if got.Action != engineadmin.CompleteNone {
 		t.Fatalf("action = %q, want none — an unread header is not a gap", got.Action)
 	}
 	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "seeded.safetensors") {

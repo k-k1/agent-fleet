@@ -12,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -262,15 +263,15 @@ func TestEngineModelPurgeWritesOnePairWithTheAnsweredOutcome(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name       string
-		setup      func(a *engineAdminAPI, e *engineRuntimeState)
+		setup      func(a *engineadmin.Panel, e *engineRuntimeState)
 		wantStatus int
 		wantDetail string
 	}{
-		{"published", func(*engineAdminAPI, *engineRuntimeState) {}, http.StatusOK, "no ingest task"},
-		{"publish fails", func(_ *engineAdminAPI, e *engineRuntimeState) {
+		{"published", func(*engineadmin.Panel, *engineRuntimeState) {}, http.StatusOK, "no ingest task"},
+		{"publish fails", func(_ *engineadmin.Panel, e *engineRuntimeState) {
 			e.SSM, e.ActiveParam = failingSSMWriter{}, "/af/engines/image/active"
 		}, http.StatusBadGateway, "the active set was not published: "},
-		{"catalogue unreadable", func(a *engineAdminAPI, _ *engineRuntimeState) {
+		{"catalogue unreadable", func(a *engineadmin.Panel, _ *engineRuntimeState) {
 			a.Store = catalogUnreadableStore{a.Store}
 		}, http.StatusOK, "whether it had files is unknown"},
 	} {

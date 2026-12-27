@@ -1413,7 +1413,7 @@ func comfyGraphQwenImageEdit2509(f comfyFiles, p comfyParams) (comfyGraph, error
 }
 
 // 2511 declares the same three parts as 2509 — the same text encoder and the same VAE file, which
-// is why engine_family_parts.go points both families at one pair of S3 keys.
+// is why internal/engineadmin/family_parts.go points both families at one pair of S3 keys.
 func comfyGraphQwenImageEdit2511(f comfyFiles, p comfyParams) (comfyGraph, error) {
 	if f.DiffusionModel == "" {
 		return nil, errComfyMissingFile("qwen-image-edit-2511", "diffusion model")

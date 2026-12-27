@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -78,7 +79,7 @@ func comfyPanelEnv(t *testing.T, kv map[string]string) {
 	}
 }
 
-func comfyPanelCall(t *testing.T, a engineAdminAPI, method, body string) (int, string) {
+func comfyPanelCall(t *testing.T, a engineadmin.Panel, method, body string) (int, string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(method, "/api/admin/engines/comfy-lan", strings.NewReader(body))
@@ -94,9 +95,9 @@ func comfyPanelCall(t *testing.T, a engineAdminAPI, method, body string) (int, s
 	return rec.Code, rec.Body.String()
 }
 
-func comfyStatusOf(t *testing.T, body string) engineComfyLanStatus {
+func comfyStatusOf(t *testing.T, body string) engineadmin.ComfyLanStatus {
 	t.Helper()
-	var s engineComfyLanStatus
+	var s engineadmin.ComfyLanStatus
 	if err := json.Unmarshal([]byte(body), &s); err != nil {
 		t.Fatalf("status %q: %v", body, err)
 	}
@@ -117,7 +118,7 @@ func TestEngineComfyURLValid(t *testing.T) {
 		"HTTP://192.0.2.20:8188/":        "HTTP://192.0.2.20:8188",
 		"http://[2001:db8::1]:8188/base": "http://[2001:db8::1]:8188/base",
 	} {
-		got, aerr := engineComfyURLValid(in)
+		got, aerr := engineadmin.ComfyURLValid(in)
 		if aerr != nil || got != want {
 			t.Errorf("engineComfyURLValid(%q) = %q, %v; want %q", in, got, aerr, want)
 		}
@@ -137,7 +138,7 @@ func TestEngineComfyURLValid(t *testing.T) {
 		"mailto:root@comfy.lan":       errCodeEngineComfyURLInvalid,
 		"http://h:8188 http://other/": errCodeEngineComfyURLInvalid,
 	} {
-		if _, aerr := engineComfyURLValid(in); aerr == nil || aerr.code != code {
+		if _, aerr := engineadmin.ComfyURLValid(in); aerr == nil || aerr.Code != code {
 			t.Errorf("engineComfyURLValid(%q) = %v, want %s", in, aerr, code)
 		}
 	}
@@ -160,9 +161,9 @@ func TestComfyPanelWinsOverEnvAtBootAndNeverGetsTheEnvKey(t *testing.T) {
 		{"panel-secret", "Bearer panel-secret"},
 		{"", ""},
 	} {
-		rec := engineComfyRecord{URL: panelSrv.URL, By: "u-root"}
+		rec := engineadmin.ComfyRecord{URL: panelSrv.URL, By: "u-root"}
 		if tc.key != "" {
-			var aerr *apiError
+			var aerr *engineadmin.APIError
 			if rec.KeyEnc, rec.KeyRef, aerr = p.Seal(ctx, tc.key); aerr != nil {
 				t.Fatalf("seal: %v", aerr)
 			}
@@ -277,7 +278,7 @@ func TestComfyPanelSaveSwapsTheRowLiveAndClearFallsBackToEnv(t *testing.T) {
 	}
 }
 
-func mustOK(t *testing.T, a engineAdminAPI, method, body string) string {
+func mustOK(t *testing.T, a engineadmin.Panel, method, body string) string {
 	t.Helper()
 	code, out := comfyPanelCall(t, a, method, body)
 	if code != http.StatusOK {
@@ -307,7 +308,7 @@ func TestComfyPanelKeyNeverLeaves(t *testing.T) {
 	if s := comfyStatusOf(t, get); !s.PanelKeySet {
 		t.Errorf("GET does not say a key is set: %s", get)
 	}
-	raw, _ := st.GetSetting(ctx, engineComfySetting)
+	raw, _ := st.GetSetting(ctx, engineadmin.ComfySetting)
 	if !strings.Contains(raw, `"key_enc"`) || strings.Contains(raw, secret) {
 		t.Errorf("stored record = %q, want the key sealed", raw)
 	}
@@ -357,8 +358,8 @@ func TestComfyPanelRefusesABadURLBeforeStoringAnything(t *testing.T) {
 			t.Errorf("PUT %s = %d %s, want 400", body, code, out)
 		}
 	}
-	if v, _ := st.GetSetting(ctx, engineComfySetting); v != "" {
-		t.Errorf("%s = %q after refused saves", engineComfySetting, v)
+	if v, _ := st.GetSetting(ctx, engineadmin.ComfySetting); v != "" {
+		t.Errorf("%s = %q after refused saves", engineadmin.ComfySetting, v)
 	}
 	if reg.Get("image") != nil {
 		t.Error("a refused save registered an image row")
@@ -386,7 +387,7 @@ func TestComfyPanelDoesNotReplaceAManagedRow(t *testing.T) {
 	if reg.Get("image") != managed {
 		t.Error("the managed row was replaced")
 	}
-	if v, _ := st.GetSetting(context.Background(), engineComfySetting); v != "" {
+	if v, _ := st.GetSetting(context.Background(), engineadmin.ComfySetting); v != "" {
 		t.Errorf("the refused URL was stored: %q", v)
 	}
 	if s := comfyStatusOf(t, mustOK(t, a, "GET", "")); s.Available || s.Source != "table" {
@@ -424,7 +425,7 @@ func TestComfyPanelRoutesRefuseNonSuperAdmins(t *testing.T) {
 			}
 		}
 	}
-	if v, _ := st.GetSetting(ctx, engineComfySetting); v != "" {
+	if v, _ := st.GetSetting(ctx, engineadmin.ComfySetting); v != "" {
 		t.Fatalf("a refused caller stored %q", v)
 	}
 	if code := call("PUT", "root@acme.co.jp", body); code != http.StatusOK {
@@ -444,7 +445,7 @@ func TestComfyPanelStateIsOnTheEngineListForTheOperatorOnly(t *testing.T) {
 	list := func(super bool) map[string]any {
 		rec := httptest.NewRecorder()
 		a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
-			engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: super})
+			engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: super})
 		if strings.Contains(rec.Body.String(), "s3cr3t") {
 			t.Fatalf("the engine list carries the key: %s", rec.Body.String())
 		}
@@ -536,7 +537,7 @@ type failingSettings struct {
 }
 
 func (f *failingSettings) SetSetting(ctx context.Context, k, v string) error {
-	if f.fail && k == engineComfySetting {
+	if f.fail && k == engineadmin.ComfySetting {
 		return errors.New("disk full")
 	}
 	return f.Store.SetSetting(ctx, k, v)
@@ -612,7 +613,7 @@ func TestComfyPanelSaveLosesToAManagedRowAdoptedMidway(t *testing.T) {
 	if reg.Get("image") != managed {
 		t.Error("the save overwrote a managed row adopted while it ran")
 	}
-	if v, _ := st.GetSetting(context.Background(), engineComfySetting); v != "" {
+	if v, _ := st.GetSetting(context.Background(), engineadmin.ComfySetting); v != "" {
 		t.Errorf("the refused save stayed in the store: %q", v)
 	}
 }

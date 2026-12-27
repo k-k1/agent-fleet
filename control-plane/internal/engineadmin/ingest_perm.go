@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_ingest_perm.go — who may take a model into the catalogue (ADR 0072 open question 11,
+// ingest_perm.go — who may take a model into the catalogue (ADR 0072 open question 11,
 // phase P5).
 //
 // The catalogue has NO tenant axis and is not getting one: engine_models keeps its (role, id)
@@ -29,12 +29,12 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// engineIngestGrant is the caller of an ingest route and the authority they are acting under.
+// IngestGrant is the caller of an ingest route and the authority they are acting under.
 //
 // TenantID is EMPTY for a super_admin. That is not a missing value: the operator is authorized
 // deployment-wide and has no tenant to be acting for, and writing one in (say, whichever tenant
 // header the Console happened to send) would put a tenant's name on an act it did not perform.
-type engineIngestGrant struct {
+type IngestGrant struct {
 	Ident    store.Identity
 	TenantID string
 	// Super is carried rather than derived from an empty TenantID. The two happen to coincide
@@ -50,18 +50,18 @@ type engineIngestGrant struct {
 // Order matters: the super_admin check comes first and asks the store nothing. A deployment
 // with no memberships at all (AF_PROVISION=invite before the first tenant exists) has to keep
 // working for the one person who can set it up.
-func (a engineAdminAPI) IngestAdminFor(w http.ResponseWriter, r *http.Request) (engineIngestGrant, bool) {
+func (a Panel) IngestAdminFor(w http.ResponseWriter, r *http.Request) (IngestGrant, bool) {
 	ident, aerr := a.Host.IdentityFor(r.Context(), r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
-		return engineIngestGrant{}, false
+		return IngestGrant{}, false
 	}
 	if ident.Role == "super_admin" {
-		return engineIngestGrant{Ident: ident, Super: true}, true
+		return IngestGrant{Ident: ident, Super: true}, true
 	}
 	if a.Store == nil {
-		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "super_admin required"})
-		return engineIngestGrant{}, false
+		writeAPIErr(w, &APIError{http.StatusForbidden, "forbidden", "super_admin required"})
+		return IngestGrant{}, false
 	}
 	// ListMemberships returns ACTIVE rows only, so a tenant_admin taken off the roster stops
 	// passing here as soon as the row is deactivated — the same property anyTenantAdminFor
@@ -69,7 +69,7 @@ func (a engineAdminAPI) IngestAdminFor(w http.ResponseWriter, r *http.Request) (
 	ms, err := a.Store.ListMemberships(r.Context(), ident.ID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
-		return engineIngestGrant{}, false
+		return IngestGrant{}, false
 	}
 	// The grant belongs to the SELECTED tenant (X-AF-Tenant, as on every other request), not
 	// to whichever of the caller's tenants happens to have one: scanning all memberships let
@@ -78,30 +78,30 @@ func (a engineAdminAPI) IngestAdminFor(w http.ResponseWriter, r *http.Request) (
 		mv, aerr := a.Host.SelectMembership(ms, r.Header.Get("X-AF-Tenant"))
 		if aerr != nil {
 			writeAPIErr(w, aerr)
-			return engineIngestGrant{}, false
+			return IngestGrant{}, false
 		}
 		if mv.Role == "tenant_admin" {
 			t, err := a.Store.GetTenant(r.Context(), mv.TenantID)
 			if err == nil && a.Host.AllowsEngineIngest(t.Limits) {
 				if aerr := a.Host.CheckTenantAdminAccess(r.Context(), ident, mv.TenantID, mv.TenantSlug); aerr != nil {
 					writeAPIErr(w, aerr)
-					return engineIngestGrant{}, false
+					return IngestGrant{}, false
 				}
-				return engineIngestGrant{Ident: ident, TenantID: t.ID}, true
+				return IngestGrant{Ident: ident, TenantID: t.ID}, true
 			}
 		}
 	}
 	// The refusal names the grant rather than the role, because "super_admin required" would
 	// send a tenant_admin who HAS the grant on a deployment that has not switched it on to ask
 	// for the wrong thing.
-	writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden",
+	writeAPIErr(w, &APIError{http.StatusForbidden, "forbidden",
 		"taking a model in needs super_admin, or a tenant whose operator allowed model ingest"})
-	return engineIngestGrant{}, false
+	return IngestGrant{}, false
 }
 
 // WithIngestAdmin is the wrapper form, and the reason the ingest handlers take a grant rather
 // than an identity: what they record about the acceptance is the pair, not the person alone.
-func (a engineAdminAPI) WithIngestAdmin(h func(http.ResponseWriter, *http.Request, engineIngestGrant)) http.HandlerFunc {
+func (a Panel) WithIngestAdmin(h func(http.ResponseWriter, *http.Request, IngestGrant)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		g, ok := a.IngestAdminFor(w, r)
 		if !ok {
@@ -114,7 +114,7 @@ func (a engineAdminAPI) WithIngestAdmin(h func(http.ResponseWriter, *http.Reques
 // auditFor is audit() with the tenant filled in. Kept separate rather than widening audit():
 // every other engine action IS deployment-wide (a mode, a class, a selected checkpoint), and a
 // tenant id on those rows would claim a scope they do not have.
-func (a engineAdminAPI) auditFor(r *http.Request, g engineIngestGrant, action, target string) {
+func (a Panel) auditFor(r *http.Request, g IngestGrant, action, target string) {
 	if a.Store == nil {
 		return
 	}
@@ -158,22 +158,22 @@ var engineTenantAdminModelFields = []string{
 	"license", "license_name", "license_url", "commercial_use",
 }
 
-// engineTenantAdminRow trims one full engine row. Keys absent from the full row stay absent —
+// TenantAdminRow trims one full engine row. Keys absent from the full row stay absent —
 // copying a nil in would turn "the CP said nothing" into "the CP said null", which the Console
 // draws as a value.
-func engineTenantAdminRow(full map[string]any) map[string]any {
-	out := pickKeys(full, engineTenantAdminFields)
+func TenantAdminRow(full map[string]any) map[string]any {
+	out := PickKeys(full, engineTenantAdminFields)
 	if rows, ok := full["model_rows"].([]map[string]any); ok {
 		trimmed := make([]map[string]any, 0, len(rows))
 		for _, m := range rows {
-			trimmed = append(trimmed, pickKeys(m, engineTenantAdminModelFields))
+			trimmed = append(trimmed, PickKeys(m, engineTenantAdminModelFields))
 		}
 		out["model_rows"] = trimmed
 	}
 	return out
 }
 
-func pickKeys(src map[string]any, keys []string) map[string]any {
+func PickKeys(src map[string]any, keys []string) map[string]any {
 	out := make(map[string]any, len(keys))
 	for _, k := range keys {
 		if v, ok := src[k]; ok {
@@ -187,7 +187,7 @@ func pickKeys(src map[string]any, keys []string) map[string]any {
 // authority. The super_admin branch
 // is the unfiltered list, which is also the only way the operator's own jobs (no tenant) are
 // ever visible.
-func (a engineAdminAPI) ingestJobsFor(r *http.Request, g engineIngestGrant, key string) ([]store.EngineIngestJob, error) {
+func (a Panel) ingestJobsFor(r *http.Request, g IngestGrant, key string) ([]store.EngineIngestJob, error) {
 	if g.Super {
 		return a.Store.ListEngineIngestJobs(r.Context(), key, 20)
 	}

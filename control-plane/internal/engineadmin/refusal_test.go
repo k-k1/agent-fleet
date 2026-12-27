@@ -1,4 +1,4 @@
-package main
+package engineadmin
 
 import (
 	"encoding/json"
@@ -10,16 +10,16 @@ import (
 func TestWriteAPIRefusalCarriesHolderAndNext(t *testing.T) {
 	rec := httptest.NewRecorder()
 	writeAPIRefusal(rec, refuse(http.StatusConflict, "engine_bad_body", "held",
-		&apiHolder{Kind: "job", ID: "j1", Key: "image/vae/x.safetensors"},
-		&apiNext{Act: "dismiss_job", Target: "j1"}))
+		&Holder{Kind: "job", ID: "j1", Key: "image/vae/x.safetensors"},
+		&Next{Act: "dismiss_job", Target: "j1"}))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status %d", rec.Code)
 	}
 	var got struct {
 		Error struct {
 			Code, Message string
-			Holder        *apiHolder
-			Next          *apiNext
+			Holder        *Holder
+			Next          *Next
 		}
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
@@ -39,13 +39,13 @@ func TestWriteAPIRefusalCarriesHolderAndNext(t *testing.T) {
 // A refusal with neither field is what writeAPIErr writes — the shape every client already reads.
 func TestWriteAPIRefusalWithoutFieldsMatchesWriteAPIErr(t *testing.T) {
 	a, b := httptest.NewRecorder(), httptest.NewRecorder()
-	e := &apiError{http.StatusBadRequest, "x", "y"}
+	e := &APIError{http.StatusBadRequest, "x", "y"}
 	writeAPIErr(a, e)
-	writeAPIRefusal(b, &apiRefusal{apiError: e})
+	writeAPIRefusal(b, &Refusal{APIError: e})
 	if a.Body.String() != b.Body.String() || a.Code != b.Code {
 		t.Fatalf("differ:\n%s\n%s", a.Body.String(), b.Body.String())
 	}
-	if (*apiRefusal)(nil).Plain() != nil {
+	if (*Refusal)(nil).Plain() != nil {
 		t.Fatal("nil Plain")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource/modelsourcetest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -29,7 +30,7 @@ func TestSearchRouteAnswersHitsAndRefusesAnEmptyQuery(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/search", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.SearchIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+		a.SearchIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
@@ -74,14 +75,14 @@ func TestBrowsingNeedsNoEngineAndSurvivesOneBeingOff(t *testing.T) {
 	a, e, _ := engineModelAdminAPI(t)
 	hfSearchStub(t, modelsourcetest.SearchBody)
 
-	post := func(path string, h func(http.ResponseWriter, *http.Request, engineIngestGrant),
+	post := func(path string, h func(http.ResponseWriter, *http.Request, engineadmin.IngestGrant),
 		key, body string) (int, map[string]any) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", path, strings.NewReader(body))
 		if key != "" {
 			r.SetPathValue("key", key)
 		}
-		h(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+		h(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
@@ -131,7 +132,7 @@ func TestBrowseKindPicksTheUpstreamFilter(t *testing.T) {
 		*q = nil
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/search?kind="+tc.kind, strings.NewReader(`{}`))
-		a.BrowseSearch(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+		a.BrowseSearch(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", tc.kind, rec.Code, rec.Body.String())
 		}
@@ -159,7 +160,7 @@ func TestSearchRefusesAFamilyTheProviderDoesNotHave(t *testing.T) {
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/search",
 		strings.NewReader(`{"source":"hf","family":"pixart"}`))
 	r.SetPathValue("key", "image")
-	a.SearchIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+	a.SearchIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("unknown family = %d %s, want 400", rec.Code, rec.Body.String())
 	}
@@ -179,7 +180,7 @@ func TestVersionsRouteUsesTheEngineRoleAndWireShape(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/versions", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.VersionsIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+		a.VersionsIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
@@ -206,7 +207,7 @@ func TestLLMRejectsCivitaiAcrossMetadataReads(t *testing.T) {
 	body := `{"source":{"civitai":{"versionId":1759168,"file":"model.safetensors"}}}`
 	for _, tc := range []struct {
 		path string
-		call func(http.ResponseWriter, *http.Request, engineIngestGrant)
+		call func(http.ResponseWriter, *http.Request, engineadmin.IngestGrant)
 	}{
 		{"/api/admin/engines/image/ingest/files", a.ListIngestFiles},
 		{"/api/admin/engines/image/ingest/resolve", a.ResolveIngest},
@@ -214,7 +215,7 @@ func TestLLMRejectsCivitaiAcrossMetadataReads(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", tc.path, strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		tc.call(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+		tc.call(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bad_source") {
 			t.Errorf("%s = %d %s, want bad_source 400", tc.path, rec.Code, rec.Body.String())
 		}
@@ -241,7 +242,7 @@ func TestSearchRouteCarriesTheCursors(t *testing.T) {
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/search",
 		strings.NewReader(`{"source":"hf","sort":"updated","cursor":"current==~current=="}`))
 	r.SetPathValue("key", "image")
-	a.SearchIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+	a.SearchIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 	var answer map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &answer)
 	if rec.Code != http.StatusOK || answer["next_cursor"] != "next==~next==" {
@@ -262,7 +263,7 @@ func TestFilesRouteListsForTheEngineAndPassesARefusalOn(t *testing.T) {
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/files",
 			strings.NewReader(`{"source":{"hf":{"repo":"`+repo+`"}}}`))
 		r.SetPathValue("key", "image")
-		a.ListIngestFiles(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+		a.ListIngestFiles(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
