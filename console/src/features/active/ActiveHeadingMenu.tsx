@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { Icon } from "../../ui/Icon.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { useLongPressMenu } from "../../lib/useLongPressMenu.ts";
@@ -120,6 +121,12 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
     if (menu && (!usable || revNow !== menu.rev)) setMenu(null);
   }, [menu, usable, revNow]);
   useDismiss([menuRef], !!menu, () => close());
+  // Set before the hook's own layout effect measures it. The fold button moves with the heading.
+  const anchorRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    anchorRef.current = menu ? foldOf(menu) : null;
+  });
+  useCloseOnAnchorScroll(anchorRef, !!menu, close);
   useMenuRoving(menuRef, !!menu);
   useLayoutEffect(() => {
     if (menu && menuRef.current) placeFixed(menuRef.current, menu.x, menu.y, document.querySelector<HTMLElement>(".app-rail"));

@@ -425,6 +425,20 @@ describe("Spaces section", () => {
     expect(useFilesStore.getState().reveal).toMatchObject({ path: "spaces/q3-abcdef", focus: true });
   });
 
+  it("closes the row menu when a scroll moves the row, and hands focus back to it", async () => {
+    useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });
+    await render();
+    await openActions();
+    expect(document.querySelector(".ui-menu")).not.toBeNull();
+    item("Copy the path").focus();
+    await act(async () => { host.dispatchEvent(new Event("scroll")); });
+    expect(document.querySelector(".ui-menu")).not.toBeNull();
+    vi.spyOn(row(), "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+    await act(async () => { host.dispatchEvent(new Event("scroll")); });
+    expect(document.querySelector(".ui-menu")).toBeNull();
+    expect(document.activeElement).toBe(row());
+  });
+
   // iOS Safari fires no contextmenu on a long press, and the row has no overflow button.
   it("opens the row menu by a touch long press, without also launching", async () => {
     useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")] });

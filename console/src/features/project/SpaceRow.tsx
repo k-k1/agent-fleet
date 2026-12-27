@@ -56,6 +56,7 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
   };
   useDismiss([rowRef, menuRef], open, close);
   useCloseOnAnchorScroll(caretRef, quickOpen, close);
+  useCloseOnAnchorScroll(rowRef, actionsOpen, close);
   useMenuRoving(menuRef, quickOpen);
   useMenuRoving(menuRef, actionsOpen);
   useLayoutEffect(() => {
