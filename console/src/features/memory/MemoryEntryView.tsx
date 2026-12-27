@@ -617,6 +617,7 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
                 // every keystroke in a new memory's name field. The extension picks Markdown.
                 path={(name || "memory") + ".md"}
                 content={fields.body}
+                generation={model?.bufferGeneration}
                 wrap
                 onChange={(text) => setField({ body: text })}
                 onSave={() => void save()}

@@ -225,7 +225,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
   }, []);
   const setModel = useCallback((next: FileEditorModel) => setModelOn(slotRef.current, next), [setModelOn]);
   // For a model whose content did not come from the editor surface (a follow, a discard, the
-  // remote side of a conflict). It has to reach the surface before this returns: input that lands
+  // remote side of a conflict, a suggestion applied without a surface). It has to reach the surface before this returns: input that lands
   // between the two is typed into the old text but recorded on the new base revision, so a save
   // passes the revision check and overwrites the change that was being taken in.
   const replaceModelOn = useCallback(
@@ -745,10 +745,10 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
         setModel(setSuggestion(modelRef.current!, null));
         return null;
       }
-      setModel(applySuggestion(current));
+      replaceModelOn(slotRef.current, applySuggestion(current));
       return null;
     },
-    [setModel],
+    [setModel, replaceModelOn],
   );
 
   /** Discards the suggestion. The buffer is left untouched (docs/log/44 §1.3). */
@@ -762,9 +762,9 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     if (current?.conflict) {
       recoveryRef.current?.invalidate();
       mergeMineRef.current = current.content;
-      setModel(startManualMerge(current));
+      replaceModelOn(slotRef.current, startManualMerge(current));
     }
-  }, [setModel]);
+  }, [replaceModelOn]);
 
   return {
     model,

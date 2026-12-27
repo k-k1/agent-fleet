@@ -47,6 +47,10 @@ interface CodeEditorProps {
   /** The buffer. Text reported through onChange has to come back in that same update, never
    *  debounced or in a transition: an older echo cannot be told from a replacement. */
   content: string;
+  /** The buffer's generation, which moves on every edit and replacement. A replacement can go
+   *  back to the very `content` of the last commit while a newer edit is still on its way there;
+   *  only this tells the editor that it has something to drop. */
+  generation?: number;
   wrap: boolean;
   /** 1-based line to reveal — a citation that opened this file (docs/log/44 §1.8). */
   targetLine?: number;
@@ -299,6 +303,7 @@ export function revealLine(view: EditorView, line: number): void {
 export function CodeEditor({
   path,
   content,
+  generation,
   wrap,
   targetLine,
   onChange,
@@ -450,7 +455,8 @@ export function CodeEditor({
     if (!view) return;
     const changes = replacementChange(view.state.doc.toString(), content);
     if (changes) view.dispatch({ changes });
-  }, [content]);
+    // Not on every commit: the comparison reads the whole document.
+  }, [content, generation]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;

@@ -109,46 +109,47 @@ describe("CodeEditor content sync", () => {
   });
 });
 
+const base = "one\ntwo\n";
+const remote = "one\nremote\n";
+const saves: { content: string; baseRevision: string }[] = [];
+let editor: ReturnType<typeof useFileEditor>;
+const io: FileEditorIO = {
+  load: async (path) => ({ path, content: remote, revision: revisionOf(remote) }) as Awaited<ReturnType<FileEditorIO["load"]>>,
+  save: async (path, content, baseRevision) => {
+    saves.push({ content, baseRevision });
+    return { ok: true, path, revision: revisionOf(content) } as unknown as Awaited<ReturnType<FileEditorIO["save"]>>;
+  },
+};
+const initial = { path: "repos/a.txt", content: base, revision: revisionOf(base) };
+
+function Host() {
+  editor = useFileEditor("p1", initial, io);
+  return (
+    <CodeEditor
+      path={editor.model!.path}
+      content={editor.model!.content}
+      generation={editor.model!.bufferGeneration}
+      externalEpoch={editor.model!.followEpoch}
+      wrap={false}
+      onChange={(next) => editor.edit(next)}
+      onSave={() => {}}
+      onValidationError={() => {}}
+    />
+  );
+}
+
+const mount = async (): Promise<EditorView> => {
+  saves.length = 0;
+  actEnv.IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(<Host />));
+  // act() would commit before the next line of the test; the real scheduler does not.
+  actEnv.IS_REACT_ACT_ENVIRONMENT = false;
+  return EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
+};
+
 describe("a replaced model and the input right after it", () => {
-  const base = "one\ntwo\n";
-  const remote = "one\nremote\n";
-  const saves: { content: string; baseRevision: string }[] = [];
-  let editor: ReturnType<typeof useFileEditor>;
-  const io: FileEditorIO = {
-    load: async (path) => ({ path, content: remote, revision: revisionOf(remote) }) as Awaited<ReturnType<FileEditorIO["load"]>>,
-    save: async (path, content, baseRevision) => {
-      saves.push({ content, baseRevision });
-      return { ok: true, path, revision: revisionOf(content) } as unknown as Awaited<ReturnType<FileEditorIO["save"]>>;
-    },
-  };
-  const initial = { path: "repos/a.txt", content: base, revision: revisionOf(base) };
-
-  function Host() {
-    editor = useFileEditor("p1", initial, io);
-    return (
-      <CodeEditor
-        path={editor.model!.path}
-        content={editor.model!.content}
-        externalEpoch={editor.model!.followEpoch}
-        wrap={false}
-        onChange={(next) => editor.edit(next)}
-        onSave={() => {}}
-        onValidationError={() => {}}
-      />
-    );
-  }
-
-  const mount = async (): Promise<EditorView> => {
-    saves.length = 0;
-    actEnv.IS_REACT_ACT_ENVIRONMENT = true;
-    const host = document.body.appendChild(document.createElement("div"));
-    root = createRoot(host);
-    await act(async () => root!.render(<Host />));
-    // act() would commit before the next line of the test; the real scheduler does not.
-    actEnv.IS_REACT_ACT_ENVIRONMENT = false;
-    return EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
-  };
-
   it("types into the followed text, so a save keeps the external change", async () => {
     const view = await mount();
     view.dispatch({ selection: { anchor: 7 } });
@@ -168,6 +169,23 @@ describe("a replaced model and the input right after it", () => {
     await vi.waitFor(() => expect(editor.model!.dirty).toBe(true), { timeout: 4000 });
 
     expect(await editor.discard()).toBe(true);
+    type(view, "b");
+    await editor.save();
+
+    expect(saves).toEqual([{ content: "oneb\ntwo\n", baseRevision: revisionOf(base) }]);
+  });
+});
+
+describe("an edit that React has not rendered yet", () => {
+  // The test goes on right after typing: the editor holds the edit, the last commit does not.
+  it("is dropped by a discard to the text of the last commit", async () => {
+    const view = await mount();
+    view.dispatch({ selection: { anchor: 3 } });
+    type(view, "dropped");
+    expect(editor.model!.dirty).toBe(false);
+
+    expect(await editor.discard()).toBe(true);
+    expect(view.state.doc.toString()).toBe(base);
     type(view, "b");
     await editor.save();
 
