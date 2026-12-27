@@ -3,7 +3,7 @@
 // so a split-open focuses an existing pane instead of duplicating (docs/log/19).
 import { useLayoutStore } from "../../layout/store.ts";
 import { openActive } from "../../layout/ops.ts";
-import { setChatSeed, takeChatSeed } from "./chatSeed.ts";
+import { setChatSeed } from "./chatSeed.ts";
 import type { OpenTarget } from "../../layout/types.ts";
 
 export const convTarget = (id: string): OpenTarget => ({
@@ -21,13 +21,15 @@ export function openChat(conversationId: string, seed?: string): void {
 }
 
 // openChatAsked is openChat for a caller that has something to give up once the chat is open: false
-// when it did not open, because the member kept an unsaved editor that it would have replaced.
-export async function openChatAsked(conversationId: string, seed: string): Promise<boolean> {
-  setChatSeed(conversationId, seed);
+// when it did not open, because the member kept an unsaved editor that it would have replaced, or
+// because `wanted` no longer holds once that was answered. The seed is left only for a chat that opens.
+export async function openChatAsked(conversationId: string, seed: string, wanted: () => boolean): Promise<boolean> {
   const { layout, commitAction } = useLayoutStore.getState();
-  const opened = await commitAction(openActive(layout, convTarget(conversationId)));
-  if (!opened) takeChatSeed(conversationId);
-  return opened;
+  return commitAction(openActive(layout, convTarget(conversationId)), true, () => {
+    if (!wanted()) return false;
+    setChatSeed(conversationId, seed);
+    return true;
+  });
 }
 
 // openChatSplit opens the conversation in a NEW pane (split), leaving the current

@@ -43,8 +43,17 @@ const scrollTo = async (top: number) => {
 const reads = () => calls.filter((c) => c.url.includes("assistant/read")).map((c) => (c.body as { id: string }).id);
 
 const openChat = vi.fn();
-vi.mock("../chat/open.ts", () => ({ openChatAsked: async (...a: unknown[]) => (openChat(...a), opening()) }));
+vi.mock("../chat/open.ts", () => ({
+  openChatAsked: async (id: string, text: string, wanted: () => boolean) => {
+    const wait = confirming();
+    if (wait) await wait; // no tick without one: React would draw the view again in it
+    if (!wanted()) return false;
+    openChat(id, text);
+    return opening();
+  },
+}));
 let opening: () => boolean;
+let confirming: () => unknown;
 const openSessionByName = vi.fn();
 vi.mock("../sessions/open.ts", () => ({ openSessionByName: (n: string) => openSessionByName(n) }));
 
@@ -96,6 +105,7 @@ beforeEach(() => {
   readAnswer = () => new Response(null, { status: 204 });
   create = () => json({ id: "c1" });
   opening = () => true;
+  confirming = () => undefined;
   useReposStore.setState({ repos: [] });
   useWorkspaceStore.setState({ state: "running" });
   host = document.body.appendChild(document.createElement("div"));
@@ -448,6 +458,35 @@ describe("the main conversation", () => {
     await act(async () => root.render(<ToastProvider><AssistantMain /></ToastProvider>));
     await settle();
     expect(host.querySelector("textarea")!.value).toBe("");
+  });
+
+  it("opens nothing for another user who came while an editor was being confirmed", async () => {
+    await mount(view());
+    await type("Of the first user");
+    // The answer comes before the view was drawn again for the new user.
+    let asked = false;
+    confirming = () => {
+      asked = true;
+      setUser("someone-else");
+    };
+    await press("Ask");
+    await settle();
+    expect(asked).toBe(true);
+    expect(openChat).not.toHaveBeenCalled();
+    await act(async () => setUser(""));
+  });
+
+  it("opens nothing once the view is gone while an editor was being confirmed", async () => {
+    await mount(view());
+    await type("Of a closed pane");
+    let answer!: () => void;
+    confirming = () => new Promise<void>((r) => (answer = r));
+    await press("Ask");
+    await settle();
+    await act(async () => root.render(null));
+    await act(async () => answer());
+    await settle();
+    expect(openChat).not.toHaveBeenCalled();
   });
 
   it("keeps the draft when the chat did not open", async () => {

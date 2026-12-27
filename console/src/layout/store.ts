@@ -26,8 +26,10 @@ interface LayoutStore {
   /** `defer` coalesces only the history-entry restamp into a single trailing call (for divider
    * drags). */
   commit(next: Layout, push?: boolean, defer?: boolean): void;
-  /** Action-route commit whose caller must know whether dirty navigation won. */
-  commitAction(next: Layout, push?: boolean): Promise<boolean>;
+  /** Action-route commit whose caller must know whether dirty navigation won. `ready` is asked
+   *  right before the commit, with no wait in between: the confirmation can stay open across a
+   *  change of user that leaves the layout as it is. False from it commits nothing. */
+  commitAction(next: Layout, push?: boolean, ready?: () => boolean): Promise<boolean>;
   /** Restore the tenant's saved split (or reset). Called at boot + tenant switch. */
   load(slug: string): void;
   loadMode(slug: string, mode: "split" | "tabs"): void;
@@ -192,13 +194,14 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
 
     commit,
 
-    async commitAction(next: Layout, push = true) {
+    async commitAction(next: Layout, push = true, ready?: () => boolean) {
       const cur = get().layout;
       const destroyed = dirtyPanesDestroyedByLayout(cur, next);
       if (destroyed.length > 0 && !(await confirmDirtyNavigation("layout", destroyed))) return false;
       // A dialog may have stayed open while another action changed the layout.
       // Never apply an action plan calculated from a stale snapshot.
       if (get().layout !== cur) return false;
+      if (ready && !ready()) return false;
       commitUnchecked(next, push);
       return true;
     },

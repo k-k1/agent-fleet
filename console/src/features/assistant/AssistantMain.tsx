@@ -398,15 +398,16 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
     e?.preventDefault();
     if (!ready) return;
     setBusy(true);
-    const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
     // The conversation and the draft stay with whom they are of, and a closed pane opens nothing.
-    if (getFoldScopeRev() !== rev || !here.current) return;
+    const wanted = () => getFoldScopeRev() === rev && here.current;
+    const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
+    if (!wanted()) return;
     if (!c?.id) {
       setBusy(false);
       toast(tr("asst.main.ask_failed"));
       return;
     }
-    const opened = await openChatAsked(c.id, text);
+    const opened = await openChatAsked(c.id, text, wanted);
     setBusy(false);
     if (!opened) return;
     // What was typed meanwhile stays. The chat can have taken this view's place, and a view that is
