@@ -2,7 +2,7 @@
 // be written over newer text (it loses input and sends the cursor to offset 0), while a real
 // replacement (discard, take remote) must still land.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, useLayoutEffect, useState } from "react";
+import { act, useEffect, useLayoutEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
 
@@ -12,6 +12,18 @@ vi.mock("../../core/api/client.ts", () => ({
 }));
 
 const { CodeEditor, replacementChange } = await import("./CodeEditor.tsx");
+const { clearEditorSlotsForTests, useFileEditor } = await import("./useFileEditor.ts");
+const { revisionOf } = await import("./buffer.ts");
+type FileEditorIO = import("./useFileEditor.ts").FileEditorIO;
+
+const type = (view: EditorView, text: string) => {
+  const at = view.state.selection.main.head;
+  view.dispatch({
+    changes: { from: at, insert: text },
+    selection: { anchor: at + text.length },
+    userEvent: "input.type",
+  });
+};
 
 const actEnv = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 let root: Root | null = null;
@@ -22,10 +34,13 @@ afterEach(async () => {
   root = null;
   delete actEnv.IS_REACT_ACT_ENVIRONMENT;
   document.body.innerHTML = "";
+  clearEditorSlotsForTests();
 });
 
 describe("CodeEditor content sync", () => {
   const seen: string[] = [];
+  // Contents whose passive effects have run. The editor's own run before the host's.
+  const settled: string[] = [];
   let onCommit: ((content: string) => void) | null = null;
   let setContent: (content: string) => void = () => {};
 
@@ -33,6 +48,7 @@ describe("CodeEditor content sync", () => {
     const [content, set] = useState(initial);
     setContent = set;
     useLayoutEffect(() => onCommit?.(content), [content]);
+    useEffect(() => void settled.push(content), [content]);
     return (
       <CodeEditor
         path="repos/a.txt"
@@ -50,21 +66,13 @@ describe("CodeEditor content sync", () => {
 
   const mount = async (initial: string): Promise<EditorView> => {
     seen.length = 0;
+    settled.length = 0;
     onCommit = null;
     actEnv.IS_REACT_ACT_ENVIRONMENT = true;
     const host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
     await act(async () => root!.render(<Host initial={initial} />));
     return EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
-  };
-
-  const type = (view: EditorView, text: string) => {
-    const at = view.state.selection.main.head;
-    view.dispatch({
-      changes: { from: at, insert: text },
-      selection: { anchor: at + text.length },
-      userEvent: "input.type",
-    });
   };
 
   it("keeps text typed between the commit of an earlier edit and that commit's passive effects", async () => {
@@ -76,12 +84,12 @@ describe("CodeEditor content sync", () => {
     actEnv.IS_REACT_ACT_ENVIRONMENT = false;
     onCommit = (content) => {
       if (content !== "one\ntwoa\n") return;
+      onCommit = null;
       // A microtask of the commit: after its layout effects, before the scheduler's next task.
       queueMicrotask(() => type(view, "b"));
     };
     type(view, "a");
-    await vi.waitFor(() => expect(seen.length).toBeGreaterThan(1));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(settled).toContain("one\ntwoab\n"), { timeout: 4000 });
 
     expect(view.state.doc.toString()).toBe("one\ntwoab\n");
     expect(view.state.selection.main.head).toBe(9);
@@ -98,6 +106,72 @@ describe("CodeEditor content sync", () => {
 
     expect(view.state.doc.toString()).toBe("one\ntwo\nthree\n");
     expect(view.state.selection.main.head).toBe(11);
+  });
+});
+
+describe("a replaced model and the input right after it", () => {
+  const base = "one\ntwo\n";
+  const remote = "one\nremote\n";
+  const saves: { content: string; baseRevision: string }[] = [];
+  let editor: ReturnType<typeof useFileEditor>;
+  const io: FileEditorIO = {
+    load: async (path) => ({ path, content: remote, revision: revisionOf(remote) }) as Awaited<ReturnType<FileEditorIO["load"]>>,
+    save: async (path, content, baseRevision) => {
+      saves.push({ content, baseRevision });
+      return { ok: true, path, revision: revisionOf(content) } as unknown as Awaited<ReturnType<FileEditorIO["save"]>>;
+    },
+  };
+  const initial = { path: "repos/a.txt", content: base, revision: revisionOf(base) };
+
+  function Host() {
+    editor = useFileEditor("p1", initial, io);
+    return (
+      <CodeEditor
+        path={editor.model!.path}
+        content={editor.model!.content}
+        externalEpoch={editor.model!.followEpoch}
+        wrap={false}
+        onChange={(next) => editor.edit(next)}
+        onSave={() => {}}
+        onValidationError={() => {}}
+      />
+    );
+  }
+
+  const mount = async (): Promise<EditorView> => {
+    saves.length = 0;
+    actEnv.IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root!.render(<Host />));
+    // act() would commit before the next line of the test; the real scheduler does not.
+    actEnv.IS_REACT_ACT_ENVIRONMENT = false;
+    return EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
+  };
+
+  it("types into the followed text, so a save keeps the external change", async () => {
+    const view = await mount();
+    view.dispatch({ selection: { anchor: 7 } });
+
+    await editor.applyProbeResult({ kind: "revision", revision: revisionOf(remote) } as Parameters<typeof editor.applyProbeResult>[0]);
+    type(view, "b");
+    await editor.save();
+
+    expect(view.state.doc.toString()).toBe("one\nbremote\n");
+    expect(saves).toEqual([{ content: "one\nbremote\n", baseRevision: revisionOf(remote) }]);
+  });
+
+  it("types into the text a discard went back to", async () => {
+    const view = await mount();
+    view.dispatch({ selection: { anchor: 3 } });
+    type(view, "dropped");
+    await vi.waitFor(() => expect(editor.model!.dirty).toBe(true), { timeout: 4000 });
+
+    expect(await editor.discard()).toBe(true);
+    type(view, "b");
+    await editor.save();
+
+    expect(saves).toEqual([{ content: "oneb\ntwo\n", baseRevision: revisionOf(base) }]);
   });
 });
 

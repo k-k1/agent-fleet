@@ -44,6 +44,8 @@ export interface CodeEditorHandle {
 
 interface CodeEditorProps {
   path: string;
+  /** The buffer. Text reported through onChange has to come back in that same update, never
+   *  debounced or in a transition: an older echo cannot be told from a replacement. */
   content: string;
   wrap: boolean;
   /** 1-based line to reveal — a citation that opened this file (docs/log/44 §1.8). */

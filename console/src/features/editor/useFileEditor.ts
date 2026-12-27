@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   getEditableFile,
   putFile,
@@ -223,6 +224,14 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     releaseIfIdle(target);
   }, []);
   const setModel = useCallback((next: FileEditorModel) => setModelOn(slotRef.current, next), [setModelOn]);
+  // For a model whose content did not come from the editor surface (a follow, a discard, the
+  // remote side of a conflict). It has to reach the surface before this returns: input that lands
+  // between the two is typed into the old text but recorded on the new base revision, so a save
+  // passes the revision check and overwrites the change that was being taken in.
+  const replaceModelOn = useCallback(
+    (target: EditorSlot, next: FileEditorModel) => flushSync(() => setModelOn(target, next)),
+    [setModelOn],
+  );
 
   const runConflictRecovery = useCallback((owner: EditorSlot, io: FileEditorIO): Promise<void> => {
     const current = owner.model.current;
@@ -409,14 +418,14 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
       if (current.bufferGeneration !== requested.bufferGeneration || current.bufferRevision !== requested.bufferRevision) return false;
 
       owner.mergeMine.current = null;
-      setModelOn(owner, discardToBase(current, !!io.discardUnconfirmed));
+      replaceModelOn(owner, discardToBase(current, !!io.discardUnconfirmed));
       return true;
     } catch {
       // Without a verified live snapshot, marking the buffer clean would invent
       // a disk base. Keep the guard open so the user can retry or cancel.
       return false;
     }
-  }, [runConflictRecovery, runUnknownRecovery, setModelOn]);
+  }, [runConflictRecovery, runUnknownRecovery, replaceModelOn]);
   const discard = useCallback((signal?: AbortSignal): Promise<boolean> => discardOn(slotRef.current, ioRef.current, signal), [discardOn]);
 
   useEffect(() => {
@@ -494,9 +503,9 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     if (current?.conflict) {
       recoveryRef.current?.invalidate();
       mergeMineRef.current = null;
-      setModel(adoptRemote(current));
+      replaceModelOn(slotRef.current, adoptRemote(current));
     }
-  }, [setModel]);
+  }, [replaceModelOn]);
 
   // Clean auto-follow (docs/log/44 §7.4): the probe saw a new disk revision and the
   // buffer holds no edits, so fetch the full body and rebuild the model on it.
@@ -529,7 +538,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
         // refresh their data from it.
         return confirmBase ? file : null;
       }
-      setModel(followExternal(latest, remote));
+      replaceModelOn(startSlot, followExternal(latest, remote));
       return file;
     } catch (error) {
       const latest = modelRef.current;
@@ -547,7 +556,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
       }
       return null;
     }
-  }, [setModel]);
+  }, [setModel, replaceModelOn]);
   // The same observation of the same file shares the GET in flight: a slow GET that a periodic probe
   // keeps re-asking must still be allowed to finish.
   const followExternalChange = useCallback(
