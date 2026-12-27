@@ -28,7 +28,7 @@ vi.mock("../editor/CodeEditor.tsx", () => ({
 import { MemoryEntryView } from "./MemoryEntryView.tsx";
 import { resetMemoryRevisions } from "./memoryEntryIO.ts";
 import { clearEditorSlotsForTests } from "../editor/useFileEditor.ts";
-import { clearDirtyRegistryForTests, confirmDirtyNavigation, currentDirtyGuardRequest, dirtyPaneIds, discardDirtyGuardRequest, saveDirtyGuardRequest } from "../editor/dirtyRegistry.ts";
+import { cancelDirtyGuardRequest, clearDirtyRegistryForTests, confirmDirtyNavigation, currentDirtyGuardRequest, dirtyPaneIds, discardDirtyGuardRequest, registerDirtyEditor, saveDirtyGuardRequest } from "../editor/dirtyRegistry.ts";
 import { memoryEntryContent } from "./openEntry.ts";
 import { setPopoutMode } from "../../lib/popoutMode.ts";
 import { useMemoryStore } from "./store.ts";
@@ -634,6 +634,45 @@ describe("MemoryEntryView", () => {
       expect(apiJSON.mock.calls[0][2]).toMatchObject({ scope: "user", name: "house-rules", body: "text", revision: 0, kinds: [] });
       expect(dirtyPaneIds()).toEqual([]);
       expect(pane().content).toEqual({ kind: "memoryEntry", scope: "user", project: "", name: "house-rules" });
+    });
+
+    it("does not drop the change the guard was asked for when another buffer is saved after it", async () => {
+      await open(memoryEntryContent({ scope: "user", name: "" }));
+      await setValue(nameInput(), "house-rules");
+      await act(async () => useLayoutStore.getState().openTargetInNew({ content: { kind: "file", filePath: "b.txt" } }));
+      const second = allViews(useLayoutStore.getState().layout).find((v) => v.content.kind === "file")!.id;
+      let dirty = true;
+      let stored!: () => void;
+      registerDirtyEditor({
+        paneId: second,
+        label: "b.txt",
+        isDirty: () => dirty,
+        save: () => new Promise((r) => (stored = () => ((dirty = false), r(true)))),
+        discard: () => {},
+      });
+      // A change that takes both panes: the memory is stored well before the second save answers.
+      await act(async () => useLayoutStore.getState().resetToTerminal());
+      let saved!: Promise<boolean>;
+      await act(async () => void (saved = saveDirtyGuardRequest(currentDirtyGuardRequest()!.id)));
+      await flush();
+      expect(dirtyPaneIds()).toEqual([second]);
+      await act(async () => stored());
+      expect(await saved).toBe(true);
+      await flush();
+      expect(allViews(useLayoutStore.getState().layout).map((v) => v.content.kind)).toEqual([]);
+    });
+
+    it("lands on the saved memory once the guard is cancelled at a later buffer", async () => {
+      await open(memoryEntryContent({ scope: "user", name: "" }));
+      await setValue(nameInput(), "house-rules");
+      registerDirtyEditor({ paneId: "elsewhere", label: "b.txt", isDirty: () => true, save: () => new Promise(() => {}), discard: () => {} });
+      void confirmDirtyNavigation("reload");
+      await act(async () => void saveDirtyGuardRequest(currentDirtyGuardRequest()!.id));
+      await flush();
+      expect(pane().content).toMatchObject({ name: "" });
+      await act(async () => cancelDirtyGuardRequest(currentDirtyGuardRequest()!.id));
+      await flush();
+      expect(pane().content).toMatchObject({ name: "house-rules" });
     });
 
     it("is discarded by the guard without a request", async () => {

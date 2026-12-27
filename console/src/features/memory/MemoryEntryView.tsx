@@ -32,7 +32,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { CodeEditor } from "../editor/CodeEditor.tsx";
 import { heldEditorBuffer, useFileEditor } from "../editor/useFileEditor.ts";
-import { dirtyPaneIds } from "../editor/dirtyRegistry.ts";
+import { afterDirtyGuard, dirtyPaneIds } from "../editor/dirtyRegistry.ts";
 import { EditorResolutionPanel } from "../viewer/parts/EditorResolutionPanel.tsx";
 import { MarkdownView } from "../viewer/MarkdownView.tsx";
 import { isEditorAlert, validationErrText } from "../viewer/parts/fileStatusText.ts";
@@ -146,7 +146,7 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
     () => memoryEntryIO({ key, scope, project, name }, () => {}, (saved) => {
       // After the hook has taken the save's outcome: closing a pane whose buffer is still saving
       // would be refused by the dirty guard.
-      setTimeout(() => landSavedMemory(paneId, key, tenant, scope, project, projectName, saved), 0);
+      setTimeout(() => afterDirtyGuard(() => landSavedMemory(paneId, key, tenant, scope, project, projectName, saved)), 0);
     }),
     [key, tenant, scope, project, name, paneId, projectName],
   );
@@ -695,7 +695,7 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
             const sentName = isNew ? (decoded?.name ?? "").trim() : "";
             editor.riskAccept();
             clearPending(key);
-            if (sentName) setTimeout(() => landSavedMemory(paneId, key, tenant, scope, project, projectName, sentName), 0);
+            if (sentName) setTimeout(() => afterDirtyGuard(() => landSavedMemory(paneId, key, tenant, scope, project, projectName, sentName)), 0);
           }}
           // The adopted text is newer than the body this pane last read; back in the read view it would show the old one.
           onTakeRemote={() => {
