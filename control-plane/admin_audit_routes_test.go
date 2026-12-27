@@ -310,7 +310,7 @@ func (sc *auditScan) expand(e ast.Expr, loops map[string][]string) []string {
 }
 
 // handlersOf finds the functions named inside a handler expression (wrappers such as
-// withSuperAdmin(a.put) included), preferring the declaration on the variable's own type.
+// auth.withSuperAdmin(a.Put) included), preferring the declaration on the variable's own type.
 func (sc *auditScan) handlersOf(e ast.Expr, vt map[string]string) []*ast.FuncDecl {
 	var out []*ast.FuncDecl
 	ast.Inspect(e, func(n ast.Node) bool {

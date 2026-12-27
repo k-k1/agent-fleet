@@ -66,7 +66,7 @@ type engineAdminHost interface {
 // 🔴 This is where the refusal HAS to live, and ADR 0079's review is why the draft had it in the
 // wrong place. The plan was to hand a borrowed row an implementation of store.EngineModelStore
 // whose writes refuse — which would refuse nothing, because no write travels through a row's
-// catalogue at all: every one of them addresses `a.store` directly, keyed by the role in the
+// catalogue at all: every one of them addresses `a.Store` directly, keyed by the role in the
 // request path. The read is redirected (engineCatalog.Source); the write is stopped here.
 //
 // The message names the far deployment rather than saying "not allowed": the operator's next act
