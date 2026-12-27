@@ -34,7 +34,7 @@ let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
 // The catalogue row as the CP sends it to each caller. The tenant_admin's is a strict SUBSET —
-// the same trimming control-plane/engine_ingest_perm.go does — so this fixture is what the
+// the same trimming control-plane/internal/engineadmin/ingest_perm.go does — so this fixture is what the
 // reduced panel actually has to work from, not a full row with a flag set.
 const TENANT_MODEL = {
   id: "sdxl-base-1.0",

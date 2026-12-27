@@ -31,7 +31,7 @@ type Next struct {
 	Target string `json:"target,omitempty"`
 }
 
-// Refusal is an apiError plus the holder and the next act. `Plain` hands the bare error to
+// Refusal is an APIError plus the holder and the next act. `Plain` hands the bare error to
 // code that only knows apiError; the fields are lost there, which is why the handlers this ADR
 // touches write refusals with writeAPIRefusal and not writeAPIErr.
 type Refusal struct {
@@ -44,7 +44,7 @@ func refuse(status int, code, message string, holder *Holder, next *Next) *Refus
 	return &Refusal{APIError: &APIError{status, code, message}, Holder: holder, Next: next}
 }
 
-// Plain is the refusal as a bare apiError, for callers that predate the fields.
+// Plain is the refusal as a bare APIError, for callers that predate the fields.
 func (r *Refusal) Plain() *APIError {
 	if r == nil {
 		return nil

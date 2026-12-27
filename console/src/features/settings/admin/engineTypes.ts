@@ -715,7 +715,7 @@ export function engineIsExternal(e: EngineRow): boolean {
  *      drawn at all — the same reason the reduced tenant_admin panel omits rather than disables.
  *
  * 🔴 DECLARED: `lifecycle` is the row's own field, which the CP emits verbatim (`internal/engineadmin/row.go`
- * `row()`). Never inferred from the URL's shape — a URL that happens to contain `/engine/` must
+ * `Row()`). Never inferred from the URL's shape — a URL that happens to contain `/engine/` must
  * not silently change what a row means (ADR 0053). `managed === false` is required alongside it
  * for the same reason `engineIsExternal` reads the explicit flag: a row that claims to be
  * borrowed while this deployment holds its service is a contradiction, and the half that decides

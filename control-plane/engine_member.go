@@ -102,7 +102,7 @@ func engineMemberSourceRow(ctx context.Context, e *engineRuntimeState) (map[stri
 	}
 	if e.Def.NotManagedHere() {
 		// Decision 4: a row this deployment does not manage carries no state, no idle window and
-		// no stop time — the same omission internal/engineadmin/row.go's row() makes and for the same reason,
+		// no stop time — the same omission internal/engineadmin/row.go's Row() makes and for the same reason,
 		// nothing here started it, so nothing here may say when it will stop.
 		row["lifecycle"] = e.Def.LifecycleKind()
 		return row, true
