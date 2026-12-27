@@ -376,7 +376,7 @@ func engineModelAdminAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, sto
 	st := testSettingsStore(t)
 	reg, e := newAdminTestRegistry(t, &engineTestECS{}, st)
 	e.Catalog = newEngineCatalog(st, "image")
-	// No SSM and no ActiveParam: publishActiveSet is then a no-op, which is what a CP with an
+	// No SSM and no ActiveParam: PublishActiveSet is then a no-op, which is what a CP with an
 	// inline table does. What is under test here is the ROW, not the publish.
 	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st
 }

@@ -253,7 +253,7 @@ func ClassFits(c Class, needMiB int) bool {
 }
 
 // ClassSettingKey names the row holding the rung an administrator chose. Separate from
-// engineSettings' three (mode, modeAt, demandAt) because those are the controller's and this is
+// engineSettings' three (mode, modeAt, engineDemandAt) because those are the controller's and this is
 // not: the VOICEVOX engine shares that struct and has no ladder.
 func ClassSettingKey(key string) string { return "engine_" + key + "_class" }
 

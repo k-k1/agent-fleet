@@ -263,7 +263,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			// 401 with nothing to read.
 			//
 			// A row the admin panel synthesised gets neither: its key is the panel's own, set by the
-			// caller (the boot loop below, applyComfyPanel), and engineEnvAPIKey refuses it.
+			// caller (the boot loop below, ApplyComfyPanel), and engineEnvAPIKey refuses it.
 			if hasEnvRow && d == envRow && envAPIKey != "" {
 				st.APIKey = envAPIKey
 				if other := engineEnvAPIKey(d); other != "" && other != envAPIKey {

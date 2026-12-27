@@ -619,7 +619,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 // --- the read-only window bounce (ADR 0093 decision 7, docs/log/99 §4.11) -----
 
 // enginePropsTimeout bounds ONE read of /props. This route never waits for a box to come up —
-// no demand.Record, no ensureReady, no ensureStarted — so a stopped engine's Cloud Map name
+// no demand.Record, no ensureReady, no EnsureStarted — so a stopped engine's Cloud Map name
 // (or, on a borrowed row, a far gateway that is itself refusing) fails fast rather than being
 // held the way a generation request is. The caller only wants to know the window that is
 // ALREADY attached; if nothing is attached, the target's own `context_tokens` from the catalogue
@@ -1580,7 +1580,7 @@ func (g engineGateway) ensureReady(ctx context.Context, eng *engineRuntimeState)
 		return nil
 	}
 	// 🔥 An EXTERNAL row that was just found not answering is refused without probing again
-	// (ADR 0082 unresolved 1). ensureStarted below is what produces the refusal either way —
+	// (ADR 0082 unresolved 1). EnsureStarted below is what produces the refusal either way —
 	// nothing here can start such a row — so the probe's only effect would be to spend its
 	// budget first, and that budget sits in front of the PREFERRED route: a member whose LAN box
 	// is switched off pays it before every single picture, and falling through to the next

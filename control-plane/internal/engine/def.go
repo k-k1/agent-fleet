@@ -127,7 +127,7 @@ func (d Def) LifecycleKind() string {
 // 🔴 This is the NARROW of the two questions and the only one that produces an immediate failure.
 // A remote row must answer FALSE here: the far fleet is what starts that engine, so the request is
 // worth holding, and an answer of true would make a borrowed cold start fail every time
-// (ADR 0076 decision 4 is about an engine nothing can start — see ensureStarted).
+// (ADR 0076 decision 4 is about an engine nothing can start — see EnsureStarted).
 func (d Def) External() bool {
 	return d.LifecycleKind() == LifecycleExternal
 }

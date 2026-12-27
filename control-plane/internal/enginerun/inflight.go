@@ -15,7 +15,7 @@ const inFlightGrace = 60 * time.Second
 // InFlight is "how many requests is the CP gateway holding open for this row right now",
 // counted in the gateway's own memory (⚠️ decision 6): a CP replaced mid-rolling-deployment
 // starts this back at 0, which under-counts for as long as the old process still holds the other
-// half of the traffic. countedSecs is how a reader tells that window apart from "nobody is
+// half of the traffic. CountedSecs is how a reader tells that window apart from "nobody is
 // waiting" — the same honesty engine_admin_row.go's window_counted_secs already carries for the
 // demand window, but shaped to disappear (see inFlightGrace) rather than tick forever.
 type InFlight struct {

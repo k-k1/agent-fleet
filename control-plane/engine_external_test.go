@@ -433,7 +433,7 @@ func TestEngineAdminRefusesOnDemandForAnExternalEngine(t *testing.T) {
 // invisible from the tests of all the others.
 //
 // The review read each of these call sites and found only two that were not already nil-safe
-// (ensureStarted's `e.ECS.View` and the admin put's start/stop). This is what stops the next
+// (EnsureStarted's `e.ECS.View` and the admin put's start/stop). This is what stops the next
 // change from adding a third.
 func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 	ctx := context.Background()

@@ -9,7 +9,7 @@ package main
 //     what this route shares with serve() and must not diverge from);
 //   - provider is a sixth gate this route adds of its own: only llamacpp has a /props to read;
 //   - a box that is not answering gets a 503 WITHOUT this route ever starting it — no ECS
-//     UpdateService call, which is the observable proof that ensureStarted was never reached;
+//     UpdateService call, which is the observable proof that EnsureStarted was never reached;
 //   - a box that is answering gets the upstream body relayed as it stands.
 
 import (
@@ -221,7 +221,7 @@ func TestEnginePropsSleepingEngine503NeverWakes(t *testing.T) {
 		t.Errorf("body = %s, want the engine_unavailable code", rec.Body.String())
 	}
 	// The whole point of decision 7: this route reads whatever is already running, and never
-	// buys a box to answer the question. ensureStarted is the only thing that ever calls
+	// buys a box to answer the question. EnsureStarted is the only thing that ever calls
 	// UpdateService, so this failing to move is the proof it was never reached.
 	if api.updates != 0 {
 		t.Errorf("ECS saw %d UpdateService call(s) — a read of /props must never start the engine", api.updates)

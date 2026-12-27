@@ -1406,7 +1406,7 @@ func TestTheOfferBudgetIsCarriedLive(t *testing.T) {
 		t.Fatalf("budget = %s after the reload, want 900s", got)
 	}
 	// Positive control for the poll: the same reloader on an unchanged value reports no change,
-	// so the assertion above is about the new figure and not about tick() always answering true.
+	// so the assertion above is about the new figure and not about Tick() always answering true.
 	ssmc.value = row(900)
 	if r.Tick(t.Context()) {
 		t.Error("an unchanged table reported a change")
