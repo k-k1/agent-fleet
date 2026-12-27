@@ -18,8 +18,20 @@ import {
   dirtyPanesDestroyedByLayout,
 } from "../features/editor/dirtyRegistry.ts";
 
+/** Whose layout it is: one is stored per user and tenant. */
+interface LayoutOwner {
+  user: string;
+  tenant: string;
+}
+const currentOwner = (): LayoutOwner => ({ user: getUser(), tenant: getTenant() });
+const isCurrentOwner = (o: LayoutOwner): boolean => o.user === getUser() && o.tenant === getTenant();
+
 interface LayoutStore {
   layout: Layout;
+  /** Whom the layout on screen was loaded for (null before the first load). The user or tenant can
+   *  move first, and the layout stays until an unsaved editor is confirmed: until then it must not
+   *  be stored as the newcomer's, so changes made to it meanwhile are not stored at all. */
+  owner: LayoutOwner | null;
   /** True once load() has run — gates persistence so the initial single-pane
    * render can't clobber a saved layout before it's been read. */
   hydrated: boolean;
@@ -70,8 +82,8 @@ interface LayoutStore {
   resetToTerminal(): void;
 }
 
-function persist(layout: Layout): void {
-  const key = LKEY_NEW(getUser(), getTenant(), layout.mode === "tabs" ? "tabs" : "split");
+function persist(layout: Layout, owner: LayoutOwner): void {
+  const key = LKEY_NEW(owner.user, owner.tenant, layout.mode === "tabs" ? "tabs" : "split");
   const json = JSON.stringify(layout);
   // Per-tab copy: sessionStorage survives this tab's reloads but is private to the
   // tab and GC'd on close, so two tabs of the same account keep different layouts.
@@ -89,23 +101,27 @@ function persist(layout: Layout): void {
 
 // Divider drags commit every pointermove (setColRatios/setRowRatio), which would mean
 // dozens of JSON.stringify + storage writes per second. Debounce the persist on the
-// trailing edge; the timer reads the LATEST store state when it fires (never a stale
-// capture — a tenant switch mid-debounce just re-persists the new tenant's layout,
-// a harmless duplicate). pagehide/beforeunload flush the pending write so closing or
-// reloading the tab right after a drag can't lose the layout.
+// trailing edge. The pending write keeps the layout AND the owner it was made for: read when
+// the timer fires, a change of user or tenant in between would store one member's layout
+// under another's key. Every change schedules again, so the kept layout is the latest one.
+// pagehide/beforeunload flush the pending write so closing or reloading the tab right after
+// a drag can't lose the layout; a load flushes it too, so it reads what was last on screen.
 let persistTimer: number | null = null;
+let pendingPersist: { layout: Layout; owner: LayoutOwner } | null = null;
 function schedulePersist(): void {
+  const { layout, owner } = useLayoutStore.getState();
+  // Leaves a write already pending alone: that one is the owner's own.
+  if (owner && !isCurrentOwner(owner)) return;
+  pendingPersist = { layout, owner: owner ?? currentOwner() };
   if (persistTimer != null) window.clearTimeout(persistTimer);
-  persistTimer = window.setTimeout(() => {
-    persistTimer = null;
-    persist(useLayoutStore.getState().layout);
-  }, 250);
+  persistTimer = window.setTimeout(flushPersist, 250);
 }
 function flushPersist(): void {
-  if (persistTimer == null) return;
-  window.clearTimeout(persistTimer);
+  if (persistTimer != null) window.clearTimeout(persistTimer);
   persistTimer = null;
-  persist(useLayoutStore.getState().layout);
+  const pending = pendingPersist;
+  pendingPersist = null;
+  if (pending) persist(pending.layout, pending.owner);
 }
 // Checked as a function because the bare-node test shim makes window ~= globalThis, which has no
 // addEventListener.
@@ -181,15 +197,13 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
   };
   // Taken when a plan is made, asked once the confirmation is answered. The owner is compared apart
   // from the layout: a change of user inside one tenant leaves the layout as it is while the dialog
-  // is open (App's reload asks a confirmation of its own, refused because one is open), and
-  // persist() writes under whoever is current.
+  // is open (App's reload waits for the answer), and the plan is the previous user's.
   const plannedFor = (): { layout: () => boolean; owner: () => boolean } => {
     const layout = get().layout;
-    const user = getUser();
-    const tenant = getTenant();
+    const owner = currentOwner();
     return {
       layout: () => get().layout === layout,
-      owner: () => getUser() === user && getTenant() === tenant,
+      owner: () => isCurrentOwner(owner),
     };
   };
   const commit = (next: Layout, push = true, defer = false): void => {
@@ -204,8 +218,17 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
       if (proceed && planned.layout() && planned.owner()) commitUnchecked(next, push, defer);
     });
   };
+  /** Puts a whole layout on screen as `owner`'s and stores it, on the standing history entry. */
+  const adopt = (l: Layout, owner: LayoutOwner): void => {
+    set({ layout: l, owner, hydrated: true });
+    persist(l, owner);
+    try {
+      history.replaceState({ __af: true, layout: l }, "");
+    } catch {}
+  };
   return {
     layout: ops.freshLayout(),
+    owner: null,
     hydrated: false,
 
     commit,
@@ -223,28 +246,21 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
     },
 
     load(slug: string) {
-      const l = loadStoredLayout(getUser(), slug) || ops.freshLayout();
-      set({ layout: l, hydrated: true });
-      persist(l);
-      try {
-        history.replaceState({ __af: true, layout: l }, "");
-      } catch {}
+      flushPersist();
+      const user = getUser();
+      adopt(loadStoredLayout(user, slug) || ops.freshLayout(), { user, tenant: slug });
     },
 
     loadMode(slug, mode) {
-      const l = loadStoredLayout(getUser(), slug, mode) || (mode === "tabs" ? ops.freshTabbedLayout() : ops.freshLayout());
-      set({ layout: l, hydrated: true });
-      persist(l);
-      try { history.replaceState({ __af: true, layout: l }, ""); } catch {}
+      flushPersist();
+      const user = getUser();
+      const l = loadStoredLayout(user, slug, mode) || (mode === "tabs" ? ops.freshTabbedLayout() : ops.freshLayout());
+      adopt(l, { user, tenant: slug });
     },
 
     initSinglePane(content, session, wrap, mode) {
-      const l = ops.singlePaneLayout(content, session, wrap, mode);
-      set({ layout: l, hydrated: true });
-      persist(l);
-      try {
-        history.replaceState({ __af: true, layout: l }, "");
-      } catch {}
+      flushPersist();
+      adopt(ops.singlePaneLayout(content, session, wrap, mode), currentOwner());
     },
 
     setFromHistory(l: Layout) {

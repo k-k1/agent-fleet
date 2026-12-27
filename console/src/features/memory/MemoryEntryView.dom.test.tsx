@@ -25,6 +25,7 @@ vi.mock("../editor/CodeEditor.tsx", () => ({
   },
 }));
 
+import { setUser } from "../../core/api/client.ts";
 import { MemoryEntryView } from "./MemoryEntryView.tsx";
 import { resetMemoryRevisions } from "./memoryEntryIO.ts";
 import { clearEditorSlotsForTests } from "../editor/useFileEditor.ts";
@@ -699,6 +700,23 @@ describe("MemoryEntryView", () => {
       await act(async () => release({ name: "house-rules", revision: 1 }));
       await flush();
       expect(pane().content).toEqual(other);
+    });
+
+    it("does not land on the saved memory when the user changed while the save was out", async () => {
+      let release: (v: unknown) => void = () => {};
+      apiJSON.mockImplementation(() => new Promise((r) => (release = r)));
+      setUser("first");
+      try {
+        await open(memoryEntryContent({ scope: "user", name: "" }));
+        await setValue(nameInput(), "house-rules");
+        await act(async () => button(t("mem.br_save"))!.click());
+        setUser("second");
+        await act(async () => release({ name: "house-rules", revision: 1 }));
+        await flush();
+        expect(pane().content).toMatchObject({ name: "" });
+      } finally {
+        setUser("");
+      }
     });
 
     it("ignores typing while the save is out, so the landing cannot hide it", async () => {

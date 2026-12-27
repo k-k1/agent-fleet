@@ -8,7 +8,7 @@
 //  - the counter the store hands out is kept by the hash of the text it was read as, and a save
 //    sends the counter that belongs to the base the hook names;
 //  - a `memory_conflict` answer is the hook's `revision_conflict`, which starts its conflict flow.
-import { api, apiJSON, errDetail } from "../../core/api/client.ts";
+import { api, apiJSON, errDetail, getUser } from "../../core/api/client.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useMemoryStore } from "./store.ts";
 import type { EditableFile, PutFileResult } from "../editor/api.ts";
@@ -242,9 +242,10 @@ async function timed(ms: number, send: (signal: AbortSignal) => Promise<any>): P
 
 const projectQuery = (project: string) => (project ? "?project=" + encodeURIComponent(project) : "");
 
-/** `onSaved` runs once a new memory is stored, with its name: the adapter outlives the view, and a
- *  guard's save of an unmounted pane must still land the pane on the memory it became. */
-export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal | null) => void, onSaved?: (name: string) => void): FileEditorIO {
+/** `onSaved` runs once a new memory is stored, with its name and the user the save was sent as: the
+ *  adapter outlives the view, and a guard's save of an unmounted pane must still land the pane on
+ *  the memory it became. */
+export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal | null) => void, onSaved?: (name: string, user: string) => void): FileEditorIO {
   const { key, scope, project, name } = target;
   const isNew = name === "";
   // The requests carry the tenant current at send time; a buffer kept from another tenant must not
@@ -339,6 +340,7 @@ export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal |
       return file;
     },
     async save(_path, content, baseRevision): Promise<PutFileResult> {
+      const user = getUser();
       sent.delete(key);
       setRefusal(key, null);
       onRefused(null);
@@ -393,7 +395,7 @@ export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal |
         // The pane re-reads the memory it becomes; no counter is kept for this key.
         sentNew.delete(key);
         useMemoryStore.getState().bump();
-        onSaved?.(saveName);
+        onSaved?.(saveName, user);
         return { ok: true, path: key, size: content.length, revision: revisionOf(content) };
       }
       // A success without the new counter cannot be told from a lost answer.

@@ -98,7 +98,7 @@ import { rotateRunningSession } from "../features/sessions/open.ts";
 import { displayName } from "../lib/sessionview.ts";
 import { takePendingPopout, takeStalePopoutLink } from "../features/panes/popout.ts";
 import type { PopoutDescriptor } from "../layout/popout.ts";
-import { confirmDirtyNavigation } from "../features/editor/dirtyRegistry.ts";
+import { reloadLayoutForIdentity } from "./identityLayoutReload.ts";
 import { usePaneLayoutSync } from "./usePaneLayoutSync.ts";
 import { PopoutTitleBar } from "../features/panes/PopoutTitleBar.tsx";
 import { toast } from "../ui/toast.ts";
@@ -509,8 +509,7 @@ export function App() {
     // A whoami that failed at boot, or a user change inside one tenant, moves the owner without
     // a tenant change, so the per-tenant effect above never re-applied the look.
     applyTenantAppearance();
-    void confirmDirtyNavigation("layout").then((proceed) => {
-      if (!proceed) return; // keep the shared-key layout rather than drop unsaved buffers
+    reloadLayoutForIdentity(() => {
       const popped = popoutSeedRef.current;
       if (popped) useLayoutStore.getState().initSinglePane(popped.content, popped.session, popped.wrap, layoutModeFor(popoutMode(), getSettings().paneLayout));
       else useLayoutStore.getState().loadMode(tenant, layoutModeFor(popoutMode(), getSettings().paneLayout));
