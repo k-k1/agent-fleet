@@ -1151,8 +1151,8 @@ func TestIngestGeometryReadsTheSourceAndSendsTheTokenOnlyWhenGated(t *testing.T)
 	}))
 	defer srv.Close()
 	tokens, _, _ := hfTokenFixture(t)
-	if aerr := tokens.set(t.Context(), "hf_abc", "admin1"); aerr != nil {
-		t.Fatalf("set: %v", aerr.message)
+	if aerr := tokens.Set(t.Context(), "hf_abc", "admin1"); aerr != nil {
+		t.Fatalf("set: %v", aerr.Message)
 	}
 	for _, tc := range []struct {
 		name, kind, path string

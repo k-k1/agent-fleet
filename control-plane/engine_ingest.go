@@ -262,10 +262,10 @@ func (g *engineIngester) start(ctx context.Context, req engineIngestRequest) (st
 	// deployment whose secret write is refused would be blocked from repairing a row over a
 	// credential neither container is going to read.
 	if req.MoveFrom == "" {
-		if aerr := g.hfTokens().stage(ctx); aerr != nil {
+		if aerr := engineTokenErr(g.hfTokens().Stage(ctx)); aerr != nil {
 			return store.EngineIngestJob{}, aerr
 		}
-		if aerr := g.civitai().stage(ctx); aerr != nil {
+		if aerr := engineTokenErr(g.civitai().Stage(ctx)); aerr != nil {
 			return store.EngineIngestJob{}, aerr
 		}
 	}
@@ -952,7 +952,7 @@ func engineIngestGeometry(ctx context.Context, kind string, res engineResolved,
 	// same reason the ingest task needs it. Without one, the read simply does not happen.
 	var token string
 	if res.Gated && tokens != nil {
-		if t, aerr := tokens.plaintext(ctx); aerr == nil {
+		if t, aerr := tokens.Plaintext(ctx); aerr == nil {
 			token = t
 		}
 	}

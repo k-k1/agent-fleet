@@ -388,7 +388,7 @@ Resources:
             Resource: !Ref HfTokenSecret
 
   # !! Always created, holding a sentinel - the same shape as HfTokenSecret, for an unrelated
-  # account (engine_civitai_token.go).
+  # account (internal/enginetoken/civitai.go).
   CivitaiTokenSecret:
     Type: AWS::SecretsManager::Secret
     Properties:
