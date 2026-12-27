@@ -177,6 +177,7 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
   const agentKinds = kinds.filter((k) => agentOf(k).caps.runsInDir);
   const usedUp = usedUpKinds(access.kinds);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLLIElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [branchOpen, setBranchOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
@@ -232,6 +233,7 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
     setShowLaunch(false);
   });
   useDismiss([wrapRef, menuRef], !!menu, () => setMenu(null));
+  useCloseOnAnchorScroll(rowRef, !!menu, () => setMenu(null));
   useMenuRoving(menuRef, !!menu);
   // Closing the menu unmounts the item that had focus, and focus would fall to <body>: after a
   // Menu-key open, or a reveal from the session menu, the user is left nowhere to arrow from.
@@ -245,12 +247,14 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
     if (!opener || opener === document.body) return;
     return () => {
       const now = document.activeElement;
-      if ((!now || now === document.body) && opener.isConnected) opener.focus();
+      // preventScroll: a close by scroll must not pull the rail back to the row.
+      if ((!now || now === document.body) && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [menuOpen]);
 
   return (
     <li
+      ref={rowRef}
       role="presentation"
       className={"repo-row" + (active || selected ? " repo-row--active" : "")}
       onContextMenu={(e) => {

@@ -945,3 +945,46 @@ describe("heading menu focus", () => {
     }
   });
 });
+
+describe("heading menu under a scroll", () => {
+  const menu = () => document.body.querySelector(".act-gmenu");
+  const foldButton = () => host.querySelector<HTMLElement>(".act-gfold")!;
+  const moveHeading = () =>
+    vi.spyOn(foldButton(), "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+  const scroll = () => act(async () => { host.dispatchEvent(new Event("scroll")); });
+
+  it("closes when a scroll moves the heading, and hands focus back to it", async () => {
+    await render([inWt("s1", "a")]);
+    await rightClick();
+    await scroll();
+    expect(menu()).not.toBeNull();
+    document.body.querySelector<HTMLElement>(".act-gmenu [role=menuitem]")!.focus();
+    moveHeading();
+    await scroll();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(foldButton());
+  });
+
+  // A long press opens the menu with no element of its own: the heading is looked up.
+  it("closes a long-press menu when a scroll moves the heading", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await render([inWt("s1", "a")]);
+      await act(async () => {
+        const down = new Event("pointerdown", { bubbles: true });
+        Object.defineProperty(down, "pointerType", { value: "touch" });
+        foldButton().dispatchEvent(down);
+        const start = new Event("touchstart", { bubbles: true, cancelable: true });
+        Object.defineProperty(start, "touches", { value: [{ clientX: 5, clientY: 5 }] });
+        foldButton().dispatchEvent(start);
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(menu()).not.toBeNull();
+      moveHeading();
+      await scroll();
+      expect(menu()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

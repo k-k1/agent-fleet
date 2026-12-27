@@ -223,6 +223,34 @@ describe("RepoRow ▼ quick-launch menu", () => {
   });
 });
 
+describe("RepoRow right-click menu under a scroll", () => {
+  const menu = () => document.querySelector(".repo-ctxmenu");
+  const moveRow = () =>
+    vi.spyOn(host.querySelector<HTMLElement>(".repo-row")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+  const scroll = () => act(async () => { host.dispatchEvent(new Event("scroll")); });
+
+  it("closes when a scroll moves the row, and hands focus back without scrolling to it", async () => {
+    await render(WT);
+    const card = host.querySelector<HTMLElement>(".repo-card")!;
+    card.focus();
+    await openMenu();
+    menuItems()[0].focus();
+    const focus = vi.spyOn(card, "focus");
+    moveRow();
+    await scroll();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(card);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("stays open while the row does not move, as when its heading is pinned", async () => {
+    await render(WT);
+    await openMenu();
+    await scroll();
+    expect(menu()).not.toBeNull();
+  });
+});
+
 describe("RepoRow tab order", () => {
   it("puts Launch right after the name, before the chips (the touch layout shows it there)", async () => {
     await render({ ...WT, dirty: true, ahead: 2 });
