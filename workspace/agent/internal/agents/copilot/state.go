@@ -14,6 +14,8 @@ package copilot
 //   - a session.error that is a failure (isTurnError) closes the open turn: a turn that died
 //     writes no turn_end, and without this it would read "working" forever; assistant output
 //     after it (a retry) reopens it
+//   - a subagent's events (event.AgentID) move none of the above: it keeps its own open turns,
+//     which read "working" until they end; only its permission requests count like the parent's
 //   - anything else -> "idle"
 //   - no session id yet, or no file -> "" (starting up / unknown - the caller treats it as no
 //     state)
@@ -111,12 +113,14 @@ func classify(r io.Reader) (string, string, bool) {
 	perms := map[string]bool{}    // requestIds requested and not yet completed
 	detail := map[string]string{} // requestId -> what it asked for (only where readable)
 	last := ""                    // the last requested id (this is the one displayed)
+	subs := map[string]bool{}     // subagents with a turn in progress
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 256*1024), 8*1024*1024)
 	for sc.Scan() {
 		var ev struct {
-			Type string `json:"type"`
-			Data struct {
+			Type    string `json:"type"`
+			AgentID string `json:"agentId"`
+			Data    struct {
 				RequestID string `json:"requestId"`
 				// The subject of the permission. The events.jsonl schema moves between
 				// versions, so this is used only when it happens to be there: deciding
@@ -132,9 +136,29 @@ func classify(r io.Reader) (string, string, bool) {
 		if json.Unmarshal(sc.Bytes(), &ev) != nil {
 			continue
 		}
+		// A permission a subagent asks for blocks the member all the same.
+		if ev.AgentID != "" && ev.Type != "permission.requested" && ev.Type != "permission.completed" {
+			switch ev.Type {
+			case "assistant.turn_start", "assistant.message", "tool.execution_start":
+				subs[ev.AgentID] = true // the last two: output after an error is a retry
+			case "session.error":
+				// Like the parent's, a turn that died with an error writes no turn_end.
+				if isTurnError(ev.Data.Message) {
+					delete(subs, ev.AgentID)
+				}
+			case "assistant.turn_end", "subagent.completed", "subagent.failed", "abort":
+				delete(subs, ev.AgentID)
+			}
+			continue
+		}
 		switch ev.Type {
 		case "user.message", "assistant.turn_start":
 			open = true
+			// A subagent that stopped without a closing event must not outlive the next
+			// prompt; one still running re-enters with its next turn_start.
+			if ev.Type == "user.message" {
+				clear(subs)
+			}
 		case "assistant.message", "tool.execution_start":
 			// Output after a session.error means the turn went on (a retry): working again.
 			// Before any error this changes nothing, the turn is already open.
@@ -152,6 +176,7 @@ func classify(r io.Reader) (string, string, bool) {
 			if isTurnError(ev.Data.Message) {
 				open = false
 				errored = true
+				clear(subs)
 			}
 		case "permission.requested":
 			if ev.Data.RequestID != "" {
@@ -168,6 +193,10 @@ func classify(r io.Reader) (string, string, bool) {
 			// permission still open died with the process.
 			open = false
 			perms = map[string]bool{}
+			clear(subs)
+		case "session.start", "session.resume", "abort":
+			// A new process or a cancelled turn runs no subagent from before.
+			clear(subs)
 		}
 	}
 	if len(perms) > 0 {
@@ -179,7 +208,7 @@ func classify(r io.Reader) (string, string, bool) {
 		}
 		return "question", "", false
 	}
-	if open {
+	if open || len(subs) > 0 {
 		return "working", "", false
 	}
 	return "idle", "", errored
@@ -233,12 +262,15 @@ func InputSeen(m session.Meta, mark string) (seen, known bool) {
 	return agents.InputSeenOffset(EventsPath(sid), mark, typeIs("user.message"))
 }
 
+// typeIs matches a line of the session's own agent by type; a subagent's never matches, so its
+// prompt is not the member's input arriving and its turn_end does not end the turn.
 func typeIs(types ...string) func([]byte) bool {
 	return func(line []byte) bool {
 		var ev struct {
-			Type string `json:"type"`
+			Type    string `json:"type"`
+			AgentID string `json:"agentId"`
 		}
-		if json.Unmarshal(line, &ev) != nil {
+		if json.Unmarshal(line, &ev) != nil || ev.AgentID != "" {
 			return false
 		}
 		for _, t := range types {
@@ -262,7 +294,8 @@ func turnEnd(line []byte) bool {
 			Message string `json:"message"`
 		} `json:"data"`
 	}
-	return json.Unmarshal(line, &ev) == nil && ev.Type == "session.error" && isTurnError(ev.Data.Message)
+	return json.Unmarshal(line, &ev) == nil && ev.Type == "session.error" && isTurnError(ev.Data.Message) &&
+		!isSubagentLine(line)
 }
 
 // errorUnsettledPath reports whether the file was written to within errSettle (an unreadable

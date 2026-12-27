@@ -40,6 +40,19 @@ type event struct {
 	ID       string          `json:"id"`
 	ParentID string          `json:"parentId"`
 	Data     json.RawMessage `json:"data"`
+	// AgentID is set on the events of a subagent and absent on those of the session's own
+	// agent (top level, not under data). Every reader of the log has to check it: a subagent
+	// writes its own user.message and turn events into the same file, and a background one
+	// interleaves them with the parent's open turn (testdata/subagent_events.jsonl).
+	AgentID string `json:"agentId"`
+}
+
+// isSubagentLine reports whether an events.jsonl line is a subagent's (see event.AgentID).
+func isSubagentLine(line []byte) bool {
+	var ev struct {
+		AgentID string `json:"agentId"`
+	}
+	return json.Unmarshal(line, &ev) == nil && ev.AgentID != ""
 }
 
 // outClip bounds tool output carried to the Console (same spirit as the other
@@ -72,6 +85,10 @@ func parseEvents(path string) []transcript.Turn {
 	toolIdx := map[string]int{} // toolCallId -> cur.Parts index
 	// Picture cards for this turn, spliced at flush (see the collection site below).
 	var gen []transcript.PendingImage
+	// Of a subagent's work the parent's turn takes only what it produced for the member: file
+	// edits (the changed-files list reads them off Parts) and generated pictures. hidden holds
+	// its other tool calls by id until the result says whether one made a picture.
+	hidden := map[string]transcript.Part{}
 
 	flush := func() {
 		if cur == nil {
@@ -132,6 +149,32 @@ func parseEvents(path string) []transcript.Turn {
 		if json.Unmarshal(sc.Bytes(), &ev) != nil {
 			continue
 		}
+		sub := ev.AgentID != ""
+		// A subagent's prompt, replies, errors and turn boundaries are not the member's
+		// messages nor the parent's answer; the launching tool call carries its result.
+		if sub && ev.Type != "tool.execution_start" && ev.Type != "tool.execution_complete" {
+			// Its output tokens still count: on the parent's open turn, or, with none open (a
+			// background one reporting late), on a sidechain row of their own, which the chat
+			// hides and the usage figures sum.
+			if ev.Type == "assistant.message" {
+				var d struct {
+					Model        string `json:"model"`
+					OutputTokens int    `json:"outputTokens"`
+				}
+				if json.Unmarshal(ev.Data, &d) != nil || d.OutputTokens == 0 {
+					continue
+				}
+				if cur != nil {
+					cur.OutTok += d.OutputTokens
+					continue
+				}
+				turns = append(turns, transcript.Turn{
+					Role: "assistant", Sidechain: true, Model: d.Model, OutTok: d.OutputTokens,
+					TS: ev.TS, Idx: idx, Parts: []transcript.Part{},
+				})
+			}
+			continue
+		}
 		switch ev.Type {
 		case "user.message":
 			var d struct {
@@ -182,11 +225,18 @@ func parseEvents(path string) []transcript.Turn {
 			if json.Unmarshal(ev.Data, &d) != nil {
 				continue
 			}
-			ensureCur(idx, ev.TS, d.Model)
 			part := transcript.Part{Kind: "tool", Tool: d.ToolName, Info: clip(toolLabel(d.Arguments))}
 			if f, verb, es := toolEdits(d.ToolName, d.Arguments); f != "" {
 				part.File, part.Verb, part.Edits = f, verb, es
 			}
+			if sub {
+				if part.File == "" {
+					hidden[d.ToolCallID] = part
+					continue
+				}
+				d.Model = "" // the turn is the parent's, and so is its model
+			}
+			ensureCur(idx, ev.TS, d.Model)
 			cur.Parts = append(cur.Parts, part)
 			if d.ToolCallID != "" {
 				toolIdx[d.ToolCallID] = len(cur.Parts) - 1
@@ -199,7 +249,22 @@ func parseEvents(path string) []transcript.Turn {
 					Content string `json:"content"`
 				} `json:"result"`
 			}
-			if json.Unmarshal(ev.Data, &d) != nil || cur == nil {
+			if json.Unmarshal(ev.Data, &d) != nil {
+				continue
+			}
+			if part, ok := hidden[d.ToolCallID]; ok && sub {
+				delete(hidden, d.ToolCallID)
+				img, ok := transcript.GeneratedImagePart(part.Tool, d.Result.Content)
+				if !ok {
+					continue
+				}
+				ensureCur(idx, ev.TS, "")
+				part.Output = clip(d.Result.Content)
+				cur.Parts = append(cur.Parts, part)
+				gen = append(gen, transcript.PendingImage{At: len(cur.Parts) - 1, Part: img})
+				continue
+			}
+			if cur == nil {
 				continue
 			}
 			if ev.TS != "" {
