@@ -290,6 +290,15 @@ func (e *Engine) pruneBuiltinLocked(now time.Time) bool {
 	return changed
 }
 
+// BuiltinCursor is subject's cursor as ObserveBuiltin left it, nil for none: what a teller other
+// than the engine asks about a close the engine may have been told of already.
+func (e *Engine) BuiltinCursor(subject SubjectID) json.RawMessage {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.load()
+	return bytes.Clone(e.state.Cursors[subject])
+}
+
 // ObserveBuiltin feeds what a feature read about subject to its live built-in subscriptions.
 // observe turns the subject's cursor into the conditions that hold now and the next cursor; it
 // is not called when no live built-in watches subject, so a retired subject's cursor stays as

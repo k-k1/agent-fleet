@@ -825,3 +825,9 @@ func TestAForgeTickRecallsALinksCloseTimeBeforeItsRead(t *testing.T) {
 		t.Fatalf("close notices %q, want both closes", got)
 	}
 }
+
+// settlePRClose is the version a teller with no cursor to ask puts the close of pr under.
+func settlePRClose(subject watch.SubjectID, pr *branchpr.PR) (string, error) {
+	id, err := settlePRCloseID(subject, pr, heldClose{})
+	return id.Version, err
+}

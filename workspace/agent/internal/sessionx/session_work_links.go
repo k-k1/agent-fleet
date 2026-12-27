@@ -635,9 +635,13 @@ func noteRowPRReads(sessions []session.Session) {
 		}
 	}
 	sort.SliceStable(reads, func(i, j int) bool { return reads[i].pr.ObservedAt.Before(reads[j].pr.ObservedAt) })
+	bySubject := map[watch.SubjectID][]*branchpr.PR{}
+	for _, r := range reads {
+		bySubject[r.subject] = append(bySubject[r.subject], r.pr)
+	}
 	// Every recorded time first: a read noted before would give the record its own.
 	for _, r := range reads {
-		recallPRCloseTime(r.subject, r.pr, func() (links []session.WorkItemLink) {
+		recallPRCloseTime(r.subject, r.pr, bySubject[r.subject], func() (links []session.WorkItemLink) {
 			for _, s := range sessions {
 				if l, ok := heldLink(s.Links, r.provider, r.key); ok {
 					links = append(links, l)
@@ -657,7 +661,7 @@ func noteRowPRReads(sessions []session.Session) {
 // only then may the poll record the change, which might otherwise never be told (the link
 // unlinked or its session deleted before the read passes). The once key is the one the engine's
 // notice uses, so the two never both tell it: GitHub's close time is stable, and any other provider's
-// close is keyed by the version both share (settlePRClose). One
+// close is keyed by the version both share (settlePRCloseID). One
 // that may have been told under a version nobody can know now (canTellPRCloseNow) is left unrecorded
 // for the engine to tell.
 func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time.Time) map[watch.SubjectID]bool {
