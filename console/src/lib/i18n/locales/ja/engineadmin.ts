@@ -557,7 +557,7 @@ export const engineadmin = {
   "admin.engines_class_vram_many": "このエンジンは要求ごとにチェックポイントを選び、読み込んだものを VRAM に保持します。余裕があれば複数が同時に載るので、上の数字はそのうち最大の 1 つです。",
   "admin.engines_vram_src_declared": "実測",
   "admin.engines_vram_src_floor": "重みだけの下限",
-  // CP はこの出所も返す（engine_class.go）。どちらのカタログにも語が無く、確認ダイアログは
+  // CP はこの出所も返す（enginecatalog.VramNeed）。どちらのカタログにも語が無く、確認ダイアログは
   // キーを連結して作るので、存在しないキーをそのまま描いていた。
   "admin.engines_vram_src_weights_kv": "重み＋KV キャッシュの下限",
   "admin.engines_vram_src_unknown": "不明",

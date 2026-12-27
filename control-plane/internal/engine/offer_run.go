@@ -2,7 +2,7 @@ package engine
 
 // offer_run.go — rule 2's in-memory state for one demand: the candidate list, where in it the
 // walk is, which box the current offer bought and what every earlier offer answered (ADR 0075,
-// ADR 0077). Nothing here calls ECS or EC2; the engine runtime state in package main (engine_offer.go)
+// ADR 0077). Nothing here calls ECS or EC2; the engine runtime state (internal/enginerun/offer.go)
 // drives it.
 
 import (

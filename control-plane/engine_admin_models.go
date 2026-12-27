@@ -272,7 +272,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 	// written, so the panel would otherwise show the new selection while the engine keeps
 	// starting with the old one — which is the exact failure "publish the active set" exists to
 	// prevent, and it would only be noticed at the next cold start.
-	if perr := e.publishActiveSet(ctx); perr != nil {
+	if perr := e.PublishActiveSet(ctx); perr != nil {
 		writeAPIErr(w, &apiError{http.StatusBadGateway, errCodeEnginePublishFailed, perr.Error()})
 		return
 	}
@@ -742,7 +742,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 	}
 	e.Catalog.Invalidate()
 	// A deleted row may have been enabled, so the box's active set really has changed.
-	if perr := e.publishActiveSet(r.Context()); perr != nil {
+	if perr := e.PublishActiveSet(r.Context()); perr != nil {
 		if purge != nil {
 			purge.Done(r.Context(), purged+"; the active set was not published: "+perr.Error(), http.StatusBadGateway)
 		}

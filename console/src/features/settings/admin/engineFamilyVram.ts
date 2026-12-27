@@ -2,7 +2,7 @@
 // operator at the two screens where `vram_mib` is decided (ADR 0094 decision 8).
 //
 // 🔴 This table is never written to a row by the machine. `vram_mib` is defined as the operator's
-// own measurement (engine_class.go's engineVramDeclared), and a family default flowed in by the
+// own measurement (the Control Plane's engine.VramDeclared), and a family default flowed in by the
 // ingest would change what the column means — from "somebody measured this" to "somebody wrote
 // this" — which is the assumption ADR 0074 rests on. So the screens below show the number, name
 // the conditions it was taken under, and fill the field only when a person presses the button.
@@ -15,7 +15,7 @@
 // a 45,458 MiB L40S). The column is a cost control as much as a safety one.
 //
 // 🔴 And it is the WEIGHTS FILE that was measured, not the family. `vram_mib` overrides the
-// file-sum floor outright (engine_class.go: `m.VramMiB > 0` short-circuits it), so a number
+// file-sum floor outright (enginecatalog.VramNeed: `m.VramMiB > 0` short-circuits it), so a number
 // carried across builds is a number that sizes a GPU for weights it was never taken with: the
 // bf16 build of this same family is 40.86 GB and does not fit an L4 at all, and a Q4 conversion
 // would over-declare and buy a bigger rung than it needs — the two failures this feature exists

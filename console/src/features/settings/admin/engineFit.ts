@@ -178,7 +178,7 @@ export function refitWindows(models: EngineModel[], cardMiB: number): WindowRefi
       out.push({ id: model.id, from: model.context_tokens, to: 0, blocked: "header" });
       continue;
     }
-    // 🔴 `vram_mib` is NOT the weights. engine_class.go's engineModelVramNeed returns it as the
+    // 🔴 `vram_mib` is NOT the weights. the Control Plane's enginecatalog.VramNeed returns it as the
     // operator's measurement of the WHOLE demand and stops there — cache included, at whatever
     // window they measured it at. Feeding it in here as the weights and adding a cache on top
     // double-counts, and a row measured at 20,000 MiB on a 24 GB card came out as 4,096 tokens

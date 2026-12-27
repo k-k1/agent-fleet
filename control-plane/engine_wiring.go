@@ -17,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetable"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
@@ -30,7 +31,6 @@ type (
 	engineTable         = engine.Table
 	engineIngestDef     = engine.IngestDef
 	engineClass         = engine.Class
-	engineOfferAttempt  = engine.OfferAttempt
 	engineOfferRun      = engine.OfferRun
 	engineSessionClaims = engine.SessionClaims
 	engineRemotes       = engine.Remotes
@@ -56,8 +56,6 @@ type (
 	engineFleetAPI = enginefleet.API
 	engineSSMAPI   = enginetable.SSMAPI
 )
-
-const engineFleetRefused = enginefleet.Refused
 
 func newEngineFleet(api engineFleetAPI, key, pool, template string, subnets []string) *engineFleet {
 	return enginefleet.New(api, key, pool, template, subnets)
@@ -116,13 +114,7 @@ const (
 
 	engineOfferBudgetDefault = engine.OfferBudgetDefault
 
-	engineOfferActive        = engine.OfferActive
-	engineOfferUnfulfillable = engine.OfferUnfulfillable
-	engineOfferInsufficient  = engine.OfferInsufficient
-	engineOfferQuota         = engine.OfferQuota
-	engineOfferBudget        = engine.OfferBudget
-	engineOfferInterrupted   = engine.OfferInterrupted
-	engineOfferUnusable      = engine.OfferUnusable
+	engineOfferActive = engine.OfferActive
 
 	engineModelKindLora = engine.ModelKindLora
 
@@ -137,8 +129,6 @@ const (
 
 var (
 	errEngineBoxRegistering = engine.ErrBoxRegistering
-	errEngineOffersSpent    = engine.ErrOffersSpent
-	errEngineFleetRefused   = engine.ErrFleetRefused
 )
 
 func newEngineOfferRun(budget time.Duration) *engineOfferRun { return engine.NewOfferRun(budget) }
@@ -151,15 +141,11 @@ func engineClassByID(list []engineClass, id string) (engineClass, bool) {
 	return engine.ClassByID(list, id)
 }
 
-func engineVramStrength(source string) int { return engine.VramStrength(source) }
-
 func engineClassFits(c engineClass, needMiB int) bool { return engine.ClassFits(c, needMiB) }
 
 func engineClassSettingKey(key string) string { return engine.ClassSettingKey(key) }
 
 func engineSpotSettingKey(key string) string { return engine.SpotSettingKey(key) }
-
-func engineClassesEqual(a, b []engineClass) bool { return engine.ClassesEqual(a, b) }
 
 func engineClassesHaveSpot(list []engineClass) bool { return engine.ClassesHaveSpot(list) }
 
@@ -221,6 +207,16 @@ func (h engineRemoteHost) NotifyCatalogChanged(ctx context.Context, key string) 
 	// the old call site: a test that swaps the stub afterwards must not race a late read.
 	go notifyEngineCatalogChanged(ctx, h.mgr, key)
 }
+
+// The engines as this process runs them (internal/enginerun).
+type (
+	engineRuntimeState = enginerun.State
+	engineRegistry     = enginerun.Registry
+)
+
+func engineSettingsFor(key string) engineSettings { return enginerun.SettingsFor(key) }
+
+func engineControlCfgFor(d engineDef) engineControlCfg { return enginerun.ControlCfgFor(d) }
 
 // Which checkpoint families a provider dispatches on.
 var engineComfyFamilies = engine.ComfyFamilies
@@ -394,13 +390,11 @@ func engineIngestGeometry(ctx context.Context, kind string, res engineResolved, 
 
 // The model catalogue (internal/enginecatalog).
 type (
-	engineCatalog     = enginecatalog.Catalog
-	engineSSMWriteAPI = enginecatalog.SSMWriteAPI
-	enginePending     = enginecatalog.Pending
+	engineCatalog = enginecatalog.Catalog
+	enginePending = enginecatalog.Pending
 )
 
 const (
-	engineCatalogCacheTTL  = enginecatalog.CacheTTL
 	engineNegativeMaxRunes = enginecatalog.NegativeMaxRunes
 )
 
@@ -444,17 +438,7 @@ func engineAdminModelRow(m store.EngineModel) map[string]any { return enginecata
 
 func engineModelFileRows(m store.EngineModel) []map[string]any { return enginecatalog.FileRows(m) }
 
-func engineModelLabel(m store.EngineModel) string { return enginecatalog.Label(m) }
-
 func engineModelVramNeed(m store.EngineModel) (int, string) { return enginecatalog.VramNeed(m) }
-
-// publishActiveSet writes this engine's active set where its box reads it.
-func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
-	if e.SSM == nil || e.ActiveParam == "" {
-		return nil // an inline dev table, or a CP with no AWS: nothing reads it
-	}
-	return enginecatalog.PublishActiveSet(ctx, e.SSM, e.ActiveParam, e.Def.Key, e.Catalog.List(ctx))
-}
 
 func newEnginePending(api engineSSMAPI, base, key string) *enginePending {
 	return enginecatalog.NewPending(api, base, key)

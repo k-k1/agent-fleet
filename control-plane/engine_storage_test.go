@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
@@ -99,8 +100,8 @@ func TestEngineTableReloadAddsStorageToAnExistingIngester(t *testing.T) {
 		return ing.SetStorage(modelstore.New(def.Bucket, head))
 	}
 	raw := `{"engines":[],"ingest":{"taskDef":"ingest:1","subnets":["subnet-a"],"bucket":"models"}}`
-	reloader := newEngineTableReloader(&fakePendingSSM{value: raw}, "/af-ws/engines", reg, "")
-	if !reloader.tick(t.Context()) {
+	reloader := enginerun.NewTableReloader(&fakePendingSSM{value: raw}, "/af-ws/engines", reg, "")
+	if !reloader.Tick(t.Context()) {
 		t.Fatal("adding the bucket to an existing ingest runner reported no live change")
 	}
 	if got := ing.Storage(); got == nil || got.Scope() != "models" || !got.Configured() {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 )
 
 // get (GET /api/admin/engines) lists every engine with its mode and what ECS is doing — or, for
@@ -231,7 +232,7 @@ func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[stri
 		// managed to apply; there is no apply now — a rung is the type set in the next purchase's
 		// overrides — so a stored choice is in force the moment it is written. The Console reads
 		// the field when it is there and shows no retry banner when it is not.
-		if need, source, id := engineVramDemand(catalogue); source != engineVramUnknown {
+		if need, source, id := enginerun.VramDemand(catalogue); source != engineVramUnknown {
 			// What the largest enabled model wants, and how well that is known. A maximum,
 			// not a sum: one model is in VRAM at a time (`--models-max 1`, one checkpoint).
 			row["vram_need_mib"] = need
@@ -311,14 +312,14 @@ func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[stri
 	// When it will stop by itself. Absent — rather than "never" or a far-off date — whenever
 	// the question has no answer: pinned on, switched off, already stopped, or no demand mark
 	// yet. See enginectl.StopETA for why each of those must not be answered.
-	if eta := enginectl.StopETA(mode, v.Desired >= 1, e.demandAt(ctx), cfg); !eta.IsZero() {
+	if eta := enginectl.StopETA(mode, v.Desired >= 1, engineDemandAt(ctx, e), cfg); !eta.IsZero() {
 		row["stop_eta"] = eta.UTC().Format(time.RFC3339)
 	}
 	return row
 }
 
-// demandAt is the persisted last-wanted mark, or the zero time when there is no counter.
-func (e *engineRuntimeState) demandAt(ctx context.Context) time.Time {
+// engineDemandAt is the persisted last-wanted mark, or the zero time when there is no counter.
+func engineDemandAt(ctx context.Context, e *engineRuntimeState) time.Time {
 	if e.Demand == nil {
 		return time.Time{}
 	}

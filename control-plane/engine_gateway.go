@@ -606,8 +606,8 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	// is decision 6-A's "A": the CP's own in-flight count (ADR 0084). Not started any earlier:
 	// pendingGuard's refusal above sends the caller away to retry with a NEW request, and that is
 	// not a request this process is holding.
-	eng.Inflight.begin()
-	defer eng.Inflight.end()
+	eng.Inflight.Begin()
+	defer eng.Inflight.End()
 
 	if hook == nil && eng.Def.Provider != "comfy" && engineWantsStream(body) {
 		g.streamed(w, r, eng, claims, mv, askForStreamUsage(body))
@@ -1127,7 +1127,7 @@ func (g engineGateway) streamed(w http.ResponseWriter, r *http.Request, eng *eng
 		// the OpenAI error object every client of this API already knows how to surface, and
 		// the text is written to be read by a person AND by the model that will see it.
 		log.Printf("%s: waking for session %s failed after %s: %v",
-			eng.logKey(), claims.Session, time.Since(started).Truncate(time.Second), start.err)
+			eng.LogKey(), claims.Session, time.Since(started).Truncate(time.Second), start.err)
 		writeEngineStreamError(w, flusher, start.err)
 		return
 	}
@@ -1161,7 +1161,7 @@ func (g engineGateway) streamed(w http.ResponseWriter, r *http.Request, eng *eng
 		}
 		if rerr != nil {
 			if !errors.Is(rerr, io.EOF) {
-				log.Printf("%s: the stream ended early: %v", eng.logKey(), rerr)
+				log.Printf("%s: the stream ended early: %v", eng.LogKey(), rerr)
 			}
 			break
 		}
@@ -1371,7 +1371,7 @@ func (g engineGateway) dialThroughWaking(ctx context.Context, eng *engineRuntime
 			// Once per held request, not once per attempt: this repeats every few seconds for
 			// as long as the far sync takes, and the far side logs its own side of it already.
 			log.Printf("%s: upstream is still waking, holding the stream and asking again every %s: %s",
-				eng.logKey(), wait, said)
+				eng.LogKey(), wait, said)
 		}
 		select {
 		case <-ctx.Done():
@@ -1553,25 +1553,6 @@ func engineRelayErr(ctx context.Context, eng *engineRuntimeState, err error) err
 	return err
 }
 
-// logKey names one engine in a log line, for every lifecycle.
-//
-// 🔴 eng.ECS.logKey() is nil-safe but ANONYMOUS: a row with no ECS adapter — external, and every
-// borrowed row — prints as the bare word "engine", so two roles borrowed from the same fleet
-// cannot be told apart in the one place an operator learns that a borrowed role is misbehaving
-// (ADR 0079 review R11).
-func (e *engineRuntimeState) logKey() string {
-	if e == nil {
-		return "engine"
-	}
-	if e.ECS != nil {
-		return e.ECS.LogKey()
-	}
-	if k := strings.TrimSpace(e.Def.Key); k != "" {
-		return "engine " + k
-	}
-	return "engine"
-}
-
 // engineUpstreamPrefix is what dial prepends to the path after /engine/<key>/v1/ before
 // forwarding upstream. "/v1/" for every OpenAI-compatible engine (llamacpp, sdcpp); "/" for
 // comfy, whose native API has no /v1 of its own (ADR 0072 decision 4, phase P2).
@@ -1609,7 +1590,7 @@ func (g engineGateway) ensureReady(ctx context.Context, eng *engineRuntimeState)
 	// Managed rows never take this branch: theirs is the wait for a box being bought, where "not
 	// answering" is the expected state and remembering it would refuse the engine mid-start.
 	if eng.Def.External() && eng.ExtDown.Recently() {
-		return eng.ensureStarted(ctx)
+		return eng.EnsureStarted(ctx)
 	}
 	waitStarted := time.Now()
 	for {
@@ -1620,7 +1601,7 @@ func (g engineGateway) ensureReady(ctx context.Context, eng *engineRuntimeState)
 		if healthy {
 			return nil
 		}
-		if err := eng.ensureStarted(ctx); err != nil {
+		if err := eng.EnsureStarted(ctx); err != nil {
 			return err
 		}
 		select {
@@ -1657,86 +1638,6 @@ func engineReadyWaitError(ctx context.Context, eng *engineRuntimeState, waitedFr
 		}
 	}
 	return fmt.Errorf("%s: %w", base, errEngineWaking)
-}
-
-// ensureStarted moves the desired count to 1 when it is not there already. It reads the
-// service through the adapter's short cache first, so a hundred requests arriving during a
-// cold start make one UpdateService call between them rather than a hundred.
-func (e *engineRuntimeState) ensureStarted(ctx context.Context) error {
-	// Nothing here owns this engine (ADR 0076 decision 4), so there is nothing to wait for: a
-	// LAN ComfyUI that is not answering does not come up because the fleet held the request.
-	// `engine_waking` would be worse than useless — the provider retries it for sixteen minutes
-	// (ADR 0071 decision 5), a budget meant for buying a box and pulling weights from S3 — so
-	// this fails at once and names the URL and the path the operator has to go and look at.
-	if e.ECS == nil {
-		return errors.New(enginedial.UnreachableMsg(e.Def))
-	}
-	view, err := e.ECS.View(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			// The caller's own wait ended mid-read: "not yet", so ensureReady's loop reports the
-			// wait running out (errEngineWaking, which a client retries) rather than a service
-			// that could not be read (engine_unavailable, which it does not).
-			return nil
-		}
-		return fmt.Errorf("could not read the engine service: %w", err)
-	}
-	if view.State == "none" {
-		return errors.New("the engine's ECS service does not exist")
-	}
-	if view.Desired >= 1 {
-		return nil
-	}
-	// The third start path, and it needs the same gate as the controller's and the admin
-	// panel's (ADR 0074 decision 4): a request arriving right after an instance class change
-	// would otherwise buy the previous rung's box, or collide with the one still draining.
-	//
-	// Not an error. The caller is a wait loop that polls this, so "not yet" means it comes back
-	// — and the request ends in the retryable `503 engine_waking` the provider already knows
-	// how to answer, rather than in a failure that names a class change nobody asked about.
-	if e.Offers.StartInFlight() {
-		// The box for this start is bought and is joining the cluster (ADR 0077 decision 2). The
-		// controller finishes it; asking the gate again here would begin the walk again on every
-		// poll of this wait loop, which is every three seconds for as long as the request is
-		// held — and each lap of it would buy a GPU.
-		return nil
-	}
-	if ok, why := e.StartGate(ctx); !ok {
-		log.Printf("%s: a request is waiting, but the start is held back (%s)", e.ECS.LogKey(), why)
-		return nil
-	}
-	// Through the engine's own start, like the other two: the gate above has just chosen an
-	// offer, and this is where the box is bought and — once it has registered — the desired
-	// count written (ADR 0077 decisions 1 and 2). Moving the count alone here would ask for a
-	// task on a cluster with no box in it.
-	if err := e.StartEngine(ctx); err != nil {
-		if errors.Is(err, errEngineBoxRegistering) {
-			// Half done and not an error: the box is bought and the desired count follows on the
-			// controller's next tick. The caller is a wait loop, so "not yet" is an answer it
-			// already knows how to hold — the same shape as the start gate's refusal above.
-			log.Printf("%s: a request is waiting; its box is bought and registering", e.ECS.LogKey())
-			return nil
-		}
-		return fmt.Errorf("could not start the engine: %w", err)
-	}
-	log.Printf("%s: started on demand", e.ECS.LogKey())
-	return nil
-}
-
-// warmProbe is the controller's readiness gate for this engine.
-//
-// Without a WarmPath it is the same health check the gateway waits on, so the two cannot
-// disagree about whether the engine is up. With one — the llm role, which is a llama.cpp ROUTER
-// since ADR 0072 P1 — health and warmth stop being the same question: measured on b10853, a
-// router holding NO models at all answers /health with {"status":"ok"}. Reading warmth off that
-// would report an engine as ready through its whole 527-second cold start, tell the panel it is
-// warm while nothing is loaded, and defuse the `unwarmed` rule that exists to stop a box which
-// reached RUNNING and never came up.
-func (e *engineRuntimeState) warmProbe(ctx context.Context, _ bool) bool {
-	if strings.TrimSpace(e.Def.WarmPath) == "" {
-		return engineHealthy(ctx, e)
-	}
-	return len(engineLoadedModels(ctx, e)) > 0
 }
 
 // verifyEngineSession verifies a session token under its membership's current bridge epoch.

@@ -3,7 +3,7 @@ package engine
 // class.go — the declared GPU ladder and its offers (ADR 0074, ADR 0075, ADR 0077): the rung
 // type, the parser for the `<role>Offers` / `<role>Classes` column and the pure predicates over
 // a list of rungs. Nothing here touches the runtime state; the methods that read the stored
-// rung stay in package main (engine_class.go) because they hang off engineRuntimeState.
+// rung are in internal/enginerun (class.go) because they hang off its State.
 
 import (
 	"log"

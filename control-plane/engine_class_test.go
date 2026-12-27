@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -31,7 +32,7 @@ func TestEngineVramDemandIsTheMaximumAndKnowsHowWellItKnows(t *testing.T) {
 		return []store.EngineModelFile{{S3Key: "k", Bytes: n * 1024 * 1024}}
 	}
 	t.Run("declared beats the file size, and the largest wins", func(t *testing.T) {
-		need, source, id := engineVramDemand([]store.EngineModel{
+		need, source, id := enginerun.VramDemand([]store.EngineModel{
 			{ID: "small", Enabled: true, VramMiB: 7000},
 			{ID: "big", Enabled: true, VramMiB: 21000},
 			{ID: "off", Enabled: false, VramMiB: 40000},
@@ -47,12 +48,12 @@ func TestEngineVramDemandIsTheMaximumAndKnowsHowWellItKnows(t *testing.T) {
 		for i := range rows {
 			rows[i] = store.EngineModel{ID: "m", Enabled: true, VramMiB: 8000}
 		}
-		if need, _, _ := engineVramDemand(rows); need != 8000 {
+		if need, _, _ := enginerun.VramDemand(rows); need != 8000 {
 			t.Fatalf("need = %d, want 8000", need)
 		}
 	})
 	t.Run("file bytes are a floor, and say so", func(t *testing.T) {
-		need, source, _ := engineVramDemand([]store.EngineModel{
+		need, source, _ := enginerun.VramDemand([]store.EngineModel{
 			{ID: "gguf", Enabled: true, Files: mib(18000)},
 		})
 		if need != 18000 || source != engineVramFloor {
@@ -62,7 +63,7 @@ func TestEngineVramDemandIsTheMaximumAndKnowsHowWellItKnows(t *testing.T) {
 	t.Run("one unmeasured model weakens the whole answer", func(t *testing.T) {
 		// The largest KNOWN demand is still reported — a panel needs a number — but it is a
 		// floor, because the model nobody measured could be bigger.
-		need, source, _ := engineVramDemand([]store.EngineModel{
+		need, source, _ := enginerun.VramDemand([]store.EngineModel{
 			{ID: "known", Enabled: true, VramMiB: 9000},
 			{ID: "mystery", Enabled: true},
 		})
@@ -71,13 +72,13 @@ func TestEngineVramDemandIsTheMaximumAndKnowsHowWellItKnows(t *testing.T) {
 		}
 	})
 	t.Run("nothing declared is unknown, not zero", func(t *testing.T) {
-		_, source, _ := engineVramDemand([]store.EngineModel{{ID: "m", Enabled: true}})
+		_, source, _ := enginerun.VramDemand([]store.EngineModel{{ID: "m", Enabled: true}})
 		if source != engineVramUnknown {
 			t.Fatalf("source = %s, want unknown", source)
 		}
 	})
 	t.Run("a LoRA is not what has to fit", func(t *testing.T) {
-		_, source, _ := engineVramDemand([]store.EngineModel{
+		_, source, _ := enginerun.VramDemand([]store.EngineModel{
 			{ID: "l", Enabled: true, Kind: engineModelKindLora, VramMiB: 99000},
 		})
 		if source != engineVramUnknown {
@@ -149,7 +150,7 @@ func TestStartGateWaitsForTheOldBoxToLeave(t *testing.T) {
 	api := &engineTestECS{instance: "engine-image", instanceType: "g6.xlarge"}
 	e := newClassTestEngine(t, api, &fakeFleet{}, "l40s|L40S|44000|g6e.xlarge|4-8|30000-65536", st)
 	ok, why := e.StartGate(t.Context())
-	if ok || why != engineReasonClassSwapWait {
+	if ok || why != enginerun.ReasonClassSwapWait {
 		t.Fatalf("gate = %v %q, want the start held back", ok, why)
 	}
 	// The box goes away; the same gate now lets the start through.
@@ -413,7 +414,7 @@ func TestControllerHoldsTheStartBackWhenTheGateRefuses(t *testing.T) {
 	})
 	c.Demand = enginectl.NewDemand(nil, "x", time.Minute)
 	c.Demand.Record(context.Background(), 5)
-	c.StartGate = func(context.Context) (bool, string) { return false, engineReasonClassSwapWait }
+	c.StartGate = func(context.Context) (bool, string) { return false, enginerun.ReasonClassSwapWait }
 	c.Tick(context.Background())
 	if f.updates != 0 {
 		t.Fatalf("the controller started the engine %d time(s) while the gate said wait", f.updates)
@@ -435,7 +436,7 @@ func TestGatewayStartPathRespectsTheClassGate(t *testing.T) {
 	st := testSettingsStore(t)
 	api := &engineTestECS{instance: "engine-image", instanceType: "g6.xlarge"}
 	e := newClassTestEngine(t, api, &fakeFleet{}, "l40s|L40S|44000|g6e.xlarge|4-8|30000-65536", st)
-	if err := e.ensureStarted(t.Context()); err != nil {
+	if err := e.EnsureStarted(t.Context()); err != nil {
 		t.Fatalf("ensureStarted = %v, want the wait to continue rather than the request to fail", err)
 	}
 	if api.updates != 0 {

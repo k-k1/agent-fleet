@@ -1640,7 +1640,7 @@ EC2, not about who asked); the first gains a second role.
 
 ✅ **Declaring an offer needs no Control Plane restart**, as long as the CP is 0.20.0 or newer:
 the offers ride the engine table and the running CP takes them live on the same poll
-(`engine_table_reload.go`). What is no longer a pair with a `force-new-deployment` is a provider
+(`internal/enginerun/reload.go`). What is no longer a pair with a `force-new-deployment` is a provider
 rename — there are no provider names left to rename, which removes the whole class of failure
 where the CP watched a provider nobody used and the panel reported `box: null` for a box that was
 billing (measured 2026-09-11).

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -236,22 +237,22 @@ func TestEngineRegistryLlmURLIgnoredAgainstAManagedRow(t *testing.T) {
 // table never mentioned, ten seconds after the last one, for ever.
 func TestEngineTableReloaderLeavesExternalRowsAlone(t *testing.T) {
 	e := newTestExternalEngine(t, "http://192.0.2.20:8188", nil)
-	r := &engineTableReloader{name: "/af-ws/engines", reg: &engineRegistry{
+	r := enginerun.NewTableReloader(&fakePendingSSM{}, "/af-ws/engines", &engineRegistry{
 		ByKey: map[string]*engineRuntimeState{"image": e},
-	}}
+	}, "")
 	var buf bytes.Buffer
 	defer captureLog(&buf)()
 
 	// A row that differs in service, url, health and provider — four of the fields
-	// engineDefDriftedBeyondClasses names one by one.
-	if r.apply(engineTable{Engines: []engineDef{{
+	// the reloader compares one by one.
+	if r.Apply(engineTable{Engines: []engineDef{{
 		Key: "image", Service: "af-image", URL: "http://image.af.internal:8080",
 		Health: "/health", Provider: "sdcpp",
 	}}}) {
 		t.Error("apply reported a change against an externally managed row")
 	}
 	// And a table that does not mention it, which is the ordinary case.
-	if r.apply(engineTable{}) {
+	if r.Apply(engineTable{}) {
 		t.Error("apply reported a change for a row the table never held")
 	}
 	if buf.Len() != 0 {

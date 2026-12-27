@@ -1143,18 +1143,18 @@ func TestEngineWarmProbeReadsTheRouterModelList(t *testing.T) {
 	if !engineHealthy(ctx, router) {
 		t.Fatal("the stub is not answering /health — the rest of this test would pass for the wrong reason")
 	}
-	if router.warmProbe(ctx, false) {
+	if router.WarmProbe(ctx, false) {
 		t.Error("a router holding no models read as warm")
 	}
 	loaded.Store(`{"data":[{"id":"a","status":{"value":"loading"}},{"id":"b","status":{"value":"sleeping"}}]}`)
 	// `loading` is the 267 seconds of weights going into VRAM and `sleeping` is the router's own
 	// idle unload: both mean the next request pays for the weights, which is exactly what warm
 	// promises it will not.
-	if router.warmProbe(ctx, false) {
+	if router.WarmProbe(ctx, false) {
 		t.Error("loading/sleeping read as warm")
 	}
 	loaded.Store(`{"data":[{"id":"a","status":{"value":"unloaded"}},{"id":"b","status":{"value":"loaded"}}]}`)
-	if !router.warmProbe(ctx, false) {
+	if !router.WarmProbe(ctx, false) {
 		t.Error("a loaded model did not read as warm")
 	}
 	if got := engineLoadedModels(ctx, router); len(got) != 1 || got[0] != "b" {
@@ -1168,7 +1168,7 @@ func TestEngineWarmProbeReadsTheRouterModelList(t *testing.T) {
 	// An engine with no WarmPath (the image role, and every table written before ADR 0072 P1)
 	// keeps the health check as its whole answer.
 	sd := newTestEngine(t, up.URL, nil)
-	if !sd.warmProbe(ctx, false) {
+	if !sd.WarmProbe(ctx, false) {
 		t.Error("without a WarmPath the health check should decide, and it answers ok")
 	}
 }

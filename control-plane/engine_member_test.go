@@ -18,10 +18,11 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// newMemberTestEngine wires a managed `image` row with everything memberSourceRow and a.row
+// newMemberTestEngine wires a managed `image` row with everything engineMemberSourceRow and a.row
 // both read: settings (so mode is a real stored value, not the stack default), a catalogue with
 // no store behind it (HasModels answers true, same as a CP with no database), a controller, and
 // an in-flight counter.
@@ -31,7 +32,7 @@ func newMemberTestEngine(t *testing.T, api engineECSAPI, st store.SettingsStore)
 	e.Settings = st
 	e.Demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	e.Catalog = newEngineCatalog(nil, "image")
-	e.Inflight = newEngineInFlight()
+	e.Inflight = enginerun.NewInFlight()
 	e.Ctrl = enginectl.NewController(e.ECS, engineSettingsFor("image"), nil, e.Demand, st, nil, testControlCfg())
 	return e
 }
@@ -48,16 +49,16 @@ func TestEngineMemberRowIsSubsetOfAdminRow(t *testing.T) {
 
 	e.Demand.Record(ctx, 1) // stamps + counts, so stop_eta has an answer on both sides
 	e.Ctrl.Tick(ctx)        // populates the controller's own cached observation
-	e.Inflight.begin()      // a nonzero in-flight count, so queue is not vacuously {0,0}
-	t.Cleanup(e.Inflight.end)
+	e.Inflight.Begin()      // a nonzero in-flight count, so queue is not vacuously {0,0}
+	t.Cleanup(e.Inflight.End)
 
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	admin := a.row(ctx, e)
 
-	full, ok := e.memberSourceRow(ctx)
+	full, ok := engineMemberSourceRow(ctx, e)
 	if !ok {
-		t.Fatal("memberSourceRow refused an engine that is on and has models")
+		t.Fatal("engineMemberSourceRow refused an engine that is on and has models")
 	}
 	member := engineMemberRow(full)
 
@@ -127,7 +128,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		if _, ok := admin["stop_eta"]; ok {
 			t.Errorf("admin row has stop_eta = %v under mode=on", admin["stop_eta"])
 		}
-		full, ok := e.memberSourceRow(ctx)
+		full, ok := engineMemberSourceRow(ctx, e)
 		if !ok {
 			t.Fatal("mode=on engine with models must still produce a row")
 		}
@@ -145,7 +146,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		if _, ok := admin["stop_eta"]; ok {
 			t.Errorf("admin row has stop_eta = %v under mode=off", admin["stop_eta"])
 		}
-		if _, ok := e.memberSourceRow(ctx); ok {
+		if _, ok := engineMemberSourceRow(ctx, e); ok {
 			t.Error("mode=off must produce no member row at all (decision 5-2), not a row without stop_eta")
 		}
 	})
@@ -160,7 +161,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		if _, ok := admin["stop_eta"]; ok {
 			t.Errorf("admin row has stop_eta = %v while stopped", admin["stop_eta"])
 		}
-		full, ok := e.memberSourceRow(ctx)
+		full, ok := engineMemberSourceRow(ctx, e)
 		if !ok {
 			t.Fatal("a stopped on-demand engine with models must still produce a row")
 		}
@@ -181,7 +182,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		if _, ok := admin["stop_eta"]; ok {
 			t.Errorf("admin row has stop_eta = %v with no demand mark", admin["stop_eta"])
 		}
-		full, ok := e.memberSourceRow(ctx)
+		full, ok := engineMemberSourceRow(ctx, e)
 		if !ok {
 			t.Fatal("an on-demand engine with models and no demand mark must still produce a row")
 		}
@@ -207,9 +208,9 @@ func TestEngineMemberRowExternalOmitsState(t *testing.T) {
 	// HasModels true (the same "no database, no false negative" default internal/enginecatalog
 	// documents) so decision 5-3's refusal never enters into it.
 	e := newTestExternalEngine(t, srv.URL, nil)
-	e.Inflight = newEngineInFlight()
+	e.Inflight = enginerun.NewInFlight()
 
-	full, ok := e.memberSourceRow(t.Context())
+	full, ok := engineMemberSourceRow(t.Context(), e)
 	if !ok {
 		t.Fatal("an external row with models available must still produce a row")
 	}
@@ -261,9 +262,9 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 	e.Ctrl.Tick(ctx) // running, and no warmup hook, so the controller marks it warm
 	e.NoteServed("sdxl-base-1.0", true)
 
-	full, ok := e.memberSourceRow(ctx)
+	full, ok := engineMemberSourceRow(ctx, e)
 	if !ok {
-		t.Fatal("memberSourceRow refused a warm engine with a model enabled")
+		t.Fatal("engineMemberSourceRow refused a warm engine with a model enabled")
 	}
 	if full["warm"] != true {
 		t.Fatalf("warm = %v, want true — the controller never observed the running service", full["warm"])
@@ -283,7 +284,7 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 	f.desired, f.running = 0, 0
 	e.ECS.Invalidate()
 	e.Ctrl.Tick(ctx)
-	full, ok = e.memberSourceRow(ctx)
+	full, ok = engineMemberSourceRow(ctx, e)
 	if !ok {
 		t.Fatal("a stopped engine still produces a row (decision 5)")
 	}
@@ -324,7 +325,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	e.Catalog.Invalidate()
 
 	// Positive control: on, with a model enabled, the row is there.
-	if _, ok := e.memberSourceRow(ctx); !ok {
+	if _, ok := engineMemberSourceRow(ctx, e); !ok {
 		t.Fatal("an engine that is on and has an enabled model must produce a row")
 	}
 
@@ -333,7 +334,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
 	e.Catalog.Invalidate()
-	if _, ok := e.memberSourceRow(ctx); ok {
+	if _, ok := engineMemberSourceRow(ctx, e); ok {
 		t.Error("an engine with nothing enabled must produce no row (decision 5-3)")
 	}
 
@@ -342,11 +343,11 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
 	e.Catalog.Invalidate()
-	if _, ok := e.memberSourceRow(ctx); !ok {
+	if _, ok := engineMemberSourceRow(ctx, e); !ok {
 		t.Fatal("re-enabling the model must restore the row")
 	}
 	_ = st.SetSetting(ctx, engineSettingsFor("image").Mode, engineModeOff)
-	if _, ok := e.memberSourceRow(ctx); ok {
+	if _, ok := engineMemberSourceRow(ctx, e); ok {
 		t.Error("mode=off must produce no row (decision 5-2)")
 	}
 }
@@ -360,8 +361,8 @@ func TestEnginesMemberPayloadKeepsRowsSeparate(t *testing.T) {
 	a := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
 	a.Def.Key = "image"
 	a.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
-	a.Inflight.begin()
-	t.Cleanup(a.Inflight.end)
+	a.Inflight.Begin()
+	t.Cleanup(a.Inflight.End)
 
 	b := newMemberTestEngine(t, &engineTestECS{desired: 0, running: 0}, st)
 	b.Def.Key = "comfy-lan"
@@ -388,27 +389,6 @@ func TestEnginesMemberPayloadKeepsRowsSeparate(t *testing.T) {
 	}
 }
 
-// TestEngineInFlightCountedSecsGrace is the wire shape pinned in decision 6 (commit e68fece6):
-// `queue.counted_secs` rides while a freshly started process cannot yet vouch for the whole
-// count, and disappears — rather than settling on a large, ever-climbing number — once
-// engineInFlightGrace has passed. The fresh case is the positive control for the expired one.
-func TestEngineInFlightCountedSecsGrace(t *testing.T) {
-	f := newEngineInFlight()
-	if secs, ok := f.countedSecs(); !ok || secs < 0 {
-		t.Fatalf("counted_secs = %d, ok = %v — a freshly started counter must carry it", secs, ok)
-	}
-
-	f.since = time.Now().Add(-2 * engineInFlightGrace)
-	if secs, ok := f.countedSecs(); ok {
-		t.Errorf("counted_secs = %d after the grace window, want it omitted (ok=false)", secs)
-	}
-
-	var nilCounter *engineInFlight
-	if _, ok := nilCounter.countedSecs(); ok {
-		t.Error("a nil counter must report ok=false, not a fabricated value")
-	}
-}
-
 // TestEngineInFlightRisesAndFalls is decision 6-A, driven through the real gateway: a request
 // held against a slow (but reachable) engine counts, and it stops counting the moment the
 // answer has gone out — not merely once the handler returns to serve.
@@ -427,7 +407,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	ctx := context.Background()
 	st := testSettingsStore(t)
 	e := newTestExternalEngine(t, srv.URL, st)
-	e.Inflight = newEngineInFlight()
+	e.Inflight = enginerun.NewInFlight()
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}, SignKey: engineSignKey([]byte(strings.Repeat("k", 32)))}
 	mgr := &manager{store: st}
 	a := engineAdminAPI{memberAuth{mgr}, reg, st}
@@ -458,7 +438,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	tok := mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
 
 	// Positive control: before any request, nothing is held.
-	if n := e.Inflight.count(); n != 0 {
+	if n := e.Inflight.Count(); n != 0 {
 		t.Fatalf("in-flight = %d before any request, want 0", n)
 	}
 
@@ -474,10 +454,10 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for e.Inflight.count() == 0 && time.Now().Before(deadline) {
+	for e.Inflight.Count() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if n := e.Inflight.count(); n != 1 {
+	if n := e.Inflight.Count(); n != 1 {
 		t.Fatalf("in-flight = %d while the request is held, want 1", n)
 	}
 
@@ -486,7 +466,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("serve = %d: %s", rec.Code, rec.Body.String())
 	}
-	if n := e.Inflight.count(); n != 0 {
+	if n := e.Inflight.Count(); n != 0 {
 		t.Fatalf("in-flight = %d after the answer went out, want 0", n)
 	}
 	// serve attributes the request on TWO detached goroutines (admission and, on success,
