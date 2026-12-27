@@ -104,7 +104,9 @@ const sent = new Map<string, { raw: string; stored: string; base: string; revisi
 const refusals = new Map<string, EntryRefusal>();
 // The new memory a save was sent for, until its outcome is known: a recovery read has to look for
 // that name, not for the blank the buffer began on.
-const sentNew = new Map<string, { name: string; raw: string; stored: string }>();
+const sentNew = new Map<string, { name: string; user: string; raw: string; stored: string }>();
+/** The user a new memory's save of unknown outcome was sent as. */
+export const sentNewUser = (key: string): string | undefined => sentNew.get(key)?.user;
 const KEEP_SENT = 16;
 
 function remember(key: string, sha: string, entry: Known, overwrite: boolean) {
@@ -358,7 +360,7 @@ export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal |
         // Bounded: a pane that never settles its save leaves its text here.
         while (sentNew.size >= KEEP_SENT) sentNew.delete(sentNew.keys().next().value as string);
       }
-      if (isNew) sentNew.set(key, { name: saveName, raw: content, stored: storedForm(encodeEntry({ description: fields.description, type: fields.type, body: fields.body })) });
+      if (isNew) sentNew.set(key, { name: saveName, user, raw: content, stored: storedForm(encodeEntry({ description: fields.description, type: fields.type, body: fields.body })) });
       if (!isNew) sent.set(key, { raw: content, stored: storedForm(content), base: baseRevision, revision: base.revision, kinds: base.kinds });
       // The project id also goes in the query: the CP audit ledger reads the URL only.
       const payload = {

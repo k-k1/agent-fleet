@@ -769,6 +769,21 @@ describe("MemoryEntryView", () => {
         expect(pane().content).toMatchObject({ name: "house-rules" });
       });
 
+      it("does not land when it is accepted after the user changed", async () => {
+        api.mockImplementation(async (url: string) => (url.includes("name=house-rules") ? stored : {}));
+        setUser("first");
+        try {
+          await lost();
+          setUser("second");
+          await act(async () => button(t("editor.unknown.accept_risk"))!.click());
+          await flush();
+          expect(dirtyPaneIds()).toEqual([]);
+          expect(pane().content).toMatchObject({ name: "" });
+        } finally {
+          setUser("");
+        }
+      });
+
       it("offers a resave, not acceptance, when the memory is not there", async () => {
         api.mockImplementation(async (url: string) => (url.includes("name=house-rules") ? { error: { code: "memory_not_found", message: "no", status: 404 } } : {}));
         await lost();

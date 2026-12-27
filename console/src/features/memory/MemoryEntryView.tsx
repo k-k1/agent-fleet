@@ -44,7 +44,7 @@ import { popoutMode } from "../../lib/popoutMode.ts";
 import { memoryEntryContent, openMemoryEntry } from "./openEntry.ts";
 import { openMemoryView } from "./open.ts";
 import { useMemoryStore } from "./store.ts";
-import { EXISTS_UNVERIFIED, isEditingPane, pruneEditingPanes, setEditingPane, subscribeEditing, blankNewFile, clearPending, clearRefusal, decodeEntry, encodeEntry, entryFile, entryKey, isMemoryBody, memoryEntryIO, newEntryKey, refusalOf, subscribeRefusal, type EntryFields, type EntryRefusal } from "./memoryEntryIO.ts";
+import { EXISTS_UNVERIFIED, isEditingPane, pruneEditingPanes, setEditingPane, subscribeEditing, blankNewFile, clearPending, clearRefusal, decodeEntry, encodeEntry, entryFile, entryKey, isMemoryBody, memoryEntryIO, newEntryKey, refusalOf, sentNewUser, subscribeRefusal, type EntryFields, type EntryRefusal } from "./memoryEntryIO.ts";
 
 // Edit mode is kept only for a pane that is still open on the memory it was set for: a closed pane
 // can have its id given to a new one.
@@ -693,7 +693,8 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
           onResave={() => void editor.resaveUnknown()}
           onRiskAccept={() => {
             // Accepted for a new memory: it is stored under the name sent, so the pane becomes it.
-            const user = getUser();
+            // Whoever accepts it, it was stored for the user it was sent as.
+            const user = sentNewUser(key) ?? getUser();
             const sentName = isNew ? (decoded?.name ?? "").trim() : "";
             editor.riskAccept();
             clearPending(key);

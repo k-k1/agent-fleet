@@ -103,7 +103,8 @@ function persist(layout: Layout, owner: LayoutOwner): void {
 // dozens of JSON.stringify + storage writes per second. Debounce the persist on the
 // trailing edge. The pending write keeps the layout AND the owner it was made for: read when
 // the timer fires, a change of user or tenant in between would store one member's layout
-// under another's key. Every change schedules again, so the kept layout is the latest one.
+// under another's key. Every change schedules again while its owner is current, so the kept
+// layout is the owner's latest one.
 // pagehide/beforeunload flush the pending write so closing or reloading the tab right after
 // a drag can't lose the layout; a load flushes it too, so it reads what was last on screen.
 let persistTimer: number | null = null;
