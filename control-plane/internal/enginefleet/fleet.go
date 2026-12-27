@@ -122,7 +122,8 @@ type Fleet struct {
 	now    func() time.Time // test seam
 }
 
-// New is nil for a role that buys no box, and every method a caller reaches it by is nil-safe.
+// New is nil for a role that buys no box. Every exported method but LaunchTemplate is safe on
+// that nil.
 func New(api API, key, pool, template string, subnets []string) *Fleet {
 	if api == nil || strings.TrimSpace(template) == "" {
 		// No launch template is a role that does not buy boxes (a Fargate engine, or a table
@@ -159,7 +160,7 @@ func (f *Fleet) SetTemplate(ref string) bool {
 	return true
 }
 
-// LaunchTemplate is the template a purchase goes to, now.
+// LaunchTemplate is the template a purchase goes to, now. It needs a non-nil Fleet.
 func (f *Fleet) LaunchTemplate() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -1,8 +1,8 @@
 package main
 
-// engine_wiring.go — aliases for the engine domain that lives in internal/engine (#3810).
-// The declared half of the engine table moved there with exported names; main keeps its
-// historical unexported ones so the engine call sites and tests do not change.
+// engine_wiring.go — aliases and forwarders for the engine packages: internal/engine (#3810),
+// internal/enginectl, internal/enginefleet and internal/enginetable. They carry exported names;
+// main keeps its historical unexported ones so the engine call sites and tests do not change.
 
 import (
 	"context"
