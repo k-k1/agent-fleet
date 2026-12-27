@@ -6,6 +6,8 @@ import { useBackClose } from "../../../lib/backClose.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { Member, Tenant } from "../parts/adminShared.ts";
+import { SectionBoundary } from "../parts/SectionBoundary.tsx";
+import { useRevealActiveRailItem } from "../parts/useRevealActiveRailItem.ts";
 import { AllSessionsView, AuditView, UsageView } from "../tenant/tenantOps.tsx";
 import { CloudCostAdminView, useCostProfile } from "../../cost/CloudCostView.tsx";
 import { McpAdminView } from "../mcp/mcpAdmin.tsx";
@@ -151,6 +153,8 @@ export function AdminTab() {
   // Phones use the same drill-down as personal settings: rail → body, back returns to the rail.
   const [entered, setEntered] = useState(false);
 
+  const railRef = useRevealActiveRailItem();
+
   // Back layers pop in the order they were pushed (useBackClose's shared stack). Declaration
   // order is rail ↓ tenant ↓ member, so device back steps back one level at a time: member →
   // tenant → rail → close the modal.
@@ -283,7 +287,7 @@ export function AdminTab() {
 
   return (
     <div className={"settings-layout" + (entered ? " entered" : "")}>
-      <nav className="settings-rail" aria-label={tr("admin.title")}>
+      <nav className="settings-rail" ref={railRef} aria-label={tr("admin.title")}>
         {/* While a tenant is open the whole rail is replaced by that tenant's sections. The
             heading says where you are (the tenant name); above it is the exit. */}
         {scope && (
@@ -347,7 +351,9 @@ export function AdminTab() {
             {tr("admin.deploy_warn_mcp_oauth_reg_cap")}
           </p>
         )}
-        <div className="admin">{body()}</div>
+        <div className="admin">
+          <SectionBoundary resetKey={`${scope ?? ""}/${section}/${member?.user_key ?? ""}`}>{body()}</SectionBoundary>
+        </div>
       </div>
     </div>
   );

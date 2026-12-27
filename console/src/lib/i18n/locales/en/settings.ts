@@ -848,6 +848,9 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.group_outside": "Outside access",
   "set.group_workspace": "Workspace",
   "set.back": "All settings",
+  "set.section_failed": "This section could not be shown",
+  "set.section_failed_hint": "The other sections still work.",
+  "set.section_retry": "Try again",
   "set.prefs_unsynced": "Your settings could not be saved to the server. The change exists on this device only, and the agents still act on the previous settings.",
   "set.prefs_retry": "Retry",
 

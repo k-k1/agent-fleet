@@ -903,6 +903,12 @@ a.engines-model-source:hover {
 .brand-field input[type="text"] {
   width: min(100%, 260px);
 }
+/* A list of URLs, one per line: the card's width, or each one wraps in the middle. */
+.brand-field textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
 .brand-preview {
   display: flex;
   align-items: center;

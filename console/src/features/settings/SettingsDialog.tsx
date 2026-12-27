@@ -22,6 +22,8 @@ import { mobileMatches } from "../../lib/device.ts";
 import { useBackClose } from "../../lib/backClose.ts";
 import { Modal } from "../../ui/Modal.tsx";
 import { PrefsSyncBanner } from "./PrefsSyncBanner.tsx";
+import { SectionBoundary } from "./parts/SectionBoundary.tsx";
+import { useRevealActiveRailItem } from "./parts/useRevealActiveRailItem.ts";
 import { DisplayTab } from "./personal/DisplayTab.tsx";
 import { AccountTab } from "./personal/AccountTab.tsx";
 import { KeysTab } from "./personal/KeysTab.tsx";
@@ -253,12 +255,7 @@ export function SettingsDialog() {
     rememberSettingsSection(section);
   }, [section]);
 
-  // Keep the active rail item in view as the section changes.
-  const railRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = railRef.current?.querySelector(".settings-rail-item.settings-rail-item--active") as HTMLElement | null;
-    el?.scrollIntoView({ block: "nearest" });
-  }, [section]);
+  const railRef = useRevealActiveRailItem();
 
   const pick = (key: string) => {
     // Mirror the rail choice into the store: the follow-effect above only fires when the
@@ -315,49 +312,51 @@ export function SettingsDialog() {
               </span>
             </div>
             <PrefsSyncBanner />
-            {section === "credentials" && <CredentialsTab />}
-            {section === "agents" && <AgentsTab />}
-            {section === "sessions" && <SessionsTab />}
-            {section === "imagegen" && <ImagegenTab />}
-            {section === "assistant" && <AssistantTab />}
-            {section === "aiassist" && <AiAssistTab />}
-            {section === "instructions" && <InstructionsTab />}
-            {section === "skills" && <SkillsTab />}
-            {section === "tts" && <TtsTab />}
-            {section === "notifications" && <NotificationsTab />}
-            {section === "limits" && <LimitBoardView />}
-            {section === "git" && <GitTab />}
-            {section === "usage" && <UsageView />}
-            {section === "subscription" && <LimitHistoryView />}
-            {section === "cost" && costProfile?.available && <MyCloudCostView />}
-            {/* Unlike cost, this needs no capability check: occupancy is recorded on every
-                runtime, so even a deployment with no AWS bill knows when it was running. */}
-            {section === "uptime" && <MyUptimeView />}
-            {section === "mcpcalls" && <MyMcpCallsView />}
-            {section === "memory" && <MemoryTab />}
-            {section === "memorysnapshots" && <MemorySnapshotsTab />}
-            {section === "machine" && <MachineTab />}
-            {section === "env" && <EnvTab />}
-            {section === "database" && <DatabaseTab />}
-            {/* Hidden from the rail, the section can still survive in the remembered last-opened
-                tab. PreviewTab itself checks previewDomain and says the deployment has none, so
-                the capability check is not repeated here — unlike cost, it never goes blank. */}
-            {section === "preview" && <PreviewTab />}
-            {section === "ssm" && <SsmTab />}
-            {section === "gcp" && <GcpTab />}
-            {section === "ops" && <OpsTab />}
-            {section === "tracker" && <TrackerTab />}
-            {section === "chat" && <ChatTab />}
-            {section === "mcp" && <McpTabForMember />}
-            {section === "tokens" && <TokensTab />}
-            {section === "ssh" && <SshDevices />}
-            {section === "internalrepos" && <InternalReposTab />}
-            {section === "backup" && <BackupTab />}
-            {section === "danger" && <DangerTab />}
-            {section === "display" && <DisplayTab />}
-            {section === "keys" && <KeysTab />}
-            {section === "account" && <AccountTab />}
-            {section === "about" && <AboutTab />}
+            <SectionBoundary resetKey={section}>
+              {section === "credentials" && <CredentialsTab />}
+              {section === "agents" && <AgentsTab />}
+              {section === "sessions" && <SessionsTab />}
+              {section === "imagegen" && <ImagegenTab />}
+              {section === "assistant" && <AssistantTab />}
+              {section === "aiassist" && <AiAssistTab />}
+              {section === "instructions" && <InstructionsTab />}
+              {section === "skills" && <SkillsTab />}
+              {section === "tts" && <TtsTab />}
+              {section === "notifications" && <NotificationsTab />}
+              {section === "limits" && <LimitBoardView />}
+              {section === "git" && <GitTab />}
+              {section === "usage" && <UsageView />}
+              {section === "subscription" && <LimitHistoryView />}
+              {section === "cost" && costProfile?.available && <MyCloudCostView />}
+              {/* Unlike cost, this needs no capability check: occupancy is recorded on every
+                  runtime, so even a deployment with no AWS bill knows when it was running. */}
+              {section === "uptime" && <MyUptimeView />}
+              {section === "mcpcalls" && <MyMcpCallsView />}
+              {section === "memory" && <MemoryTab />}
+              {section === "memorysnapshots" && <MemorySnapshotsTab />}
+              {section === "machine" && <MachineTab />}
+              {section === "env" && <EnvTab />}
+              {section === "database" && <DatabaseTab />}
+              {/* Hidden from the rail, the section can still survive in the remembered last-opened
+                  tab. PreviewTab itself checks previewDomain and says the deployment has none, so
+                  the capability check is not repeated here — unlike cost, it never goes blank. */}
+              {section === "preview" && <PreviewTab />}
+              {section === "ssm" && <SsmTab />}
+              {section === "gcp" && <GcpTab />}
+              {section === "ops" && <OpsTab />}
+              {section === "tracker" && <TrackerTab />}
+              {section === "chat" && <ChatTab />}
+              {section === "mcp" && <McpTabForMember />}
+              {section === "tokens" && <TokensTab />}
+              {section === "ssh" && <SshDevices />}
+              {section === "internalrepos" && <InternalReposTab />}
+              {section === "backup" && <BackupTab />}
+              {section === "danger" && <DangerTab />}
+              {section === "display" && <DisplayTab />}
+              {section === "keys" && <KeysTab />}
+              {section === "account" && <AccountTab />}
+              {section === "about" && <AboutTab />}
+            </SectionBoundary>
           </div>
         </div>
       </div>
