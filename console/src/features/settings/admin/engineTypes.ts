@@ -675,7 +675,7 @@ export type EngineRow = {
   vram_need_model?: string;
   vram_fits?: boolean;
   /** When the controller will stop it by itself. ABSENT is meaningful: pinned on, switched
-   *  off, already stopped, or no demand mark yet — see engineStopETA. Never render a fallback. */
+   *  off, already stopped, or no demand mark yet — see enginectl.StopETA. Never render a fallback. */
   stop_eta?: string;
   idle_secs?: number;
   idle_min_secs?: number;

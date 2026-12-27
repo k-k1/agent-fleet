@@ -274,7 +274,7 @@ export function stopSecs(row: EngineMemberRow, now: number): number | null {
  *  `idle_secs - (stop_eta - now)` and no new field has to ride on a diff-only stream.
  *
  *  `null` whenever either half is missing — an engine pinned on has no `stop_eta` at all
- *  (engineStopETA's four refusals) — and for a row this deployment does not manage, which sends
+ *  (enginectl.StopETA's four refusals) — and for a row this deployment does not manage, which sends
  *  neither. A negative result is `null` too rather than 0: it means the two values came from
  *  different ticks, and "used 0 seconds ago" is exactly the confident lie decision 4 rules out. */
 export function lastUsedSecs(row: EngineMemberRow, now: number): number | null {

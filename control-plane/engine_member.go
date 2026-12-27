@@ -5,7 +5,7 @@ package main
 // GET /api/engines/status, and the CP gateway's own in-flight counter (decision 6-A).
 //
 // The row is built WITHOUT a single ECS call of its own. engineController already calls
-// c.eng.view every tick to decide whether to start or stop the engine; this reads that same
+// c.eng.View every tick to decide whether to start or stop the engine; this reads that same
 // observation back (engineController.MemberSnapshot) rather than asking ECS again. Asking again
 // here would multiply DescribeServices by the number of open tabs instead of by the number of
 // engines — internal/enginectl/ecs.go's viewTTL note already recorded this mistake once, for TTS.

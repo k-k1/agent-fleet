@@ -284,7 +284,7 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 	ctx := t.Context()
 
 	// Nothing has ever asked for it: no demand mark, so no stop time. The controller judges
-	// nothing on that pass either (engineReasonFirstPass), so there is genuinely no answer.
+	// nothing on that pass either (enginectl.ReasonFirstPass), so there is genuinely no answer.
 	row := a.row(ctx, e)
 	if _, ok := row["stop_eta"]; ok {
 		t.Errorf("stop_eta = %v with no demand mark, want it absent", row["stop_eta"])

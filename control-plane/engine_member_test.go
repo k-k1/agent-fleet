@@ -172,8 +172,8 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 	t.Run("no demand mark yet: judge nothing", func(t *testing.T) {
 		e, a, st := newCase(t, 1, 1)
 		_ = st.SetSetting(ctx, modeKey, engineModeOnDemand)
-		// Deliberately no e.demand.record/stamp call, and the snapshot set directly rather than
-		// through tick() — tick's own first pass would stamp demand as a side effect, which is
+		// Deliberately no e.demand.Record/Stamp call, and the snapshot set directly rather than
+		// through Tick() — its own first pass would stamp demand as a side effect, which is
 		// exactly the case this subtest must NOT exercise.
 		e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 

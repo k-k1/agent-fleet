@@ -146,7 +146,7 @@ type ServiceView struct {
 	Desired   int32     // the service's desired count
 	Running   int32     // tasks actually running
 	rollout   string    // the primary deployment's rolloutState (COMPLETED / IN_PROGRESS / FAILED)
-	LastStart time.Time // when the primary deployment last changed state — see describe()
+	LastStart time.Time // when the primary deployment last changed state — see Describe
 	// Events holds the newest service events, which is the only place ECS writes down why
 	// a start failed ("no container instances met the placement constraints", a pull
 	// failure). Reading them needs no permission the CP role does not already have.

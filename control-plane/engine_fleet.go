@@ -493,7 +493,7 @@ func engineFleetInstanceType(out *ec2.CreateFleetOutput) string {
 // --- decision 3 and 5: finding and ending a box ------------------------------------------
 
 // engineFleetTTL is the cache in front of DescribeInstances. Same length and the same reasoning
-// as engineBoxTTL: this answers a question that moves in minutes, and the admin panel polls it
+// as enginectl's boxTTL: this answers a question that moves in minutes, and the admin panel polls it
 // every five seconds while an engine is starting.
 const engineFleetTTL = 20 * time.Second
 

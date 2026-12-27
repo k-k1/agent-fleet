@@ -1,9 +1,13 @@
 package enginectl
 
 import (
+	"context"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 )
@@ -307,5 +311,47 @@ func TestDecideEngineActionTreatsDrainingAsStopped(t *testing.T) {
 	wanted.lastDemand = now
 	if action, _ := decide(now, wanted, cfg); action != actionStart {
 		t.Fatalf("a request during the drain = %s, want start — the box is still there, so this is the cheap start", action)
+	}
+}
+
+// An idle window outside the bounds, or one that does not parse, is not a window at all: the
+// deployment's own stays. A stored 0 would otherwise read as "never stop" and keep the box for ever.
+func TestStoredIdleWindowOutsideTheBoundsIsIgnored(t *testing.T) {
+	st := testSettingsStore(t)
+	cfg := testControlCfg()
+	for stored, want := range map[string]time.Duration{
+		"":                                 cfg.Idle,
+		"soon":                             cfg.Idle,
+		"0":                                cfg.Idle,
+		strconv.Itoa(IdleMinSeconds - 1):   cfg.Idle,
+		strconv.Itoa(IdleMinSeconds):       IdleMinSeconds * time.Second,
+		" " + strconv.Itoa(IdleMaxSeconds): IdleMaxSeconds * time.Second,
+		strconv.Itoa(IdleMaxSeconds + 1):   cfg.Idle,
+	} {
+		if err := st.SetSetting(t.Context(), "idle", stored); err != nil {
+			t.Fatal(err)
+		}
+		if got := ConfigWithStoredIdle(t.Context(), cfg, st, "idle").Idle; got != want {
+			t.Errorf("stored %q: idle = %v, want %v", stored, got, want)
+		}
+	}
+}
+
+// A refused start is asked again soon while something is on its way, and at the ordinary interval
+// when no declared offer fits: only an operator changes that answer.
+func TestARefusedStartIsRetriedSoonOnlyWhenWaitingHelps(t *testing.T) {
+	st := testSettingsStore(t)
+	f := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE")}}
+	d := NewDemand(st, "demand", 5*time.Minute)
+	d.Record(t.Context(), 5000)
+	c := NewController(&ECS{API: f, Cluster: "c", Service: "s"}, Settings{}, nil, d, st, nil, testControlCfg())
+	for why, want := range map[string]time.Duration{ReasonNoOffer: 30 * time.Second, "box_leaving": busyInterval} {
+		c.StartGate = func(context.Context) (bool, string) { return false, why }
+		if got := c.Tick(t.Context()); got != want {
+			t.Errorf("refused with %q: next look in %v, want %v", why, got, want)
+		}
+	}
+	if len(f.desired) != 0 {
+		t.Errorf("desired writes = %v from a start the gate refused", f.desired)
 	}
 }

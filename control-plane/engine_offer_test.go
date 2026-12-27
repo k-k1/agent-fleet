@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -499,6 +500,23 @@ func TestWireOffersAttachesNothingWithoutAnOfferOrATemplate(t *testing.T) {
 	e := newOfferTestEngine(t, &offerECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
 	if e.fleet == nil || e.ctrl.StartGate == nil || e.ctrl.StartWith == nil || e.ctrl.BoxStep == nil {
 		t.Fatal("a declared offer with a launch template left a hook unattached")
+	}
+}
+
+// The engine is `draining` for as long as EC2 has the box, whatever the cluster says: that is the
+// fleet's answer, and wireOffers is what hands it to the ECS side.
+func TestWireOffersLetsEC2SayTheEngineIsDraining(t *testing.T) {
+	t.Parallel()
+	fleet := &fakeFleet{}
+	e := newOfferTestEngine(t, &offerECS{}, fleet, "l4|L4|21000|g6.xlarge|4-8|15000-65536", testSettingsStore(t))
+	if v, err := e.ecs.View(t.Context()); err != nil || v.State != "stopped" {
+		t.Fatalf("no box: state = %q, %v, want stopped", v.State, err)
+	}
+	fleet.addForeignBox("i-1", engineBoxRole(e.def))
+	e.fleet.invalidate()
+	e.ecs.Invalidate()
+	if v, err := e.ecs.View(t.Context()); err != nil || v.State != "draining" {
+		t.Errorf("a box of ours still in EC2: state = %q, %v, want draining", v.State, err)
 	}
 }
 
@@ -1119,11 +1137,15 @@ func TestOnlyOneFileAsksForTheTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob: %v", err)
 	}
-	inner, err := filepath.Glob("internal/engine*/*.go")
-	if err != nil {
-		t.Fatalf("glob: %v", err)
+	// SetEnabled is exported, so any package could make the call.
+	if err := filepath.WalkDir("internal", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".go") {
+			names = append(names, path)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("walk: %v", err)
 	}
-	names = append(names, inner...)
 	hits := map[string]int{}
 	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {

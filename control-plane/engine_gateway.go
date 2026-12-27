@@ -634,7 +634,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 // --- the read-only window bounce (ADR 0093 decision 7, docs/log/99 §4.11) -----
 
 // enginePropsTimeout bounds ONE read of /props. This route never waits for a box to come up —
-// no demand.record, no ensureReady, no ensureStarted — so a stopped engine's Cloud Map name
+// no demand.Record, no ensureReady, no ensureStarted — so a stopped engine's Cloud Map name
 // (or, on a borrowed row, a far gateway that is itself refusing) fails fast rather than being
 // held the way a generation request is. The caller only wants to know the window that is
 // ALREADY attached; if nothing is attached, the target's own `context_tokens` from the catalogue
@@ -651,7 +651,7 @@ const enginePropsTimeout = 5 * time.Second
 // tenant gate and not before it, matching serve()'s own "who may even ask" before "what can be
 // asked" ordering.
 //
-// 🔴 What is deliberately missing, compared to serve(): eng.demand.record, g.ensureReady,
+// 🔴 What is deliberately missing, compared to serve(): eng.demand.Record, g.ensureReady,
 // g.pendingGuard, eng.inflight. This is a READ of whatever is already running — recording demand
 // or waiting for a start would buy a GPU box just to answer a question about one that either is
 // not there or already answers on its own.
@@ -876,7 +876,7 @@ func (g engineGateway) enginePropsAugmentRouterWindow(ctx context.Context, eng *
 }
 
 // enginePropsLiveModelWindows reads GET {base}/v1/models directly against the engine's own URL —
-// never through serve(), so never through demand.record or ensureReady, matching props()'s own
+// never through serve(), so never through demand.Record or ensureReady, matching props()'s own
 // rule — and returns the window of every model it actually lists, in the order it lists them. A
 // router's own max_instances: 1 means this is normally exactly one entry, the one model currently
 // loaded; nothing here picks which one that is, because the CATALOGUE'S guess at that is exactly
