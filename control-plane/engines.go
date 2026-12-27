@@ -54,7 +54,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 	// A CP with a store can be given a LAN ComfyUI from the admin panel at any time (#957), so it
 	// always gets a registry — possibly an empty one — for the panel to put the row into. Without
 	// it a first save on a deployment that booted with no engines would still need a restart.
-	panel := newEngineComfyPanel(mgr)
+	panel := engineComfyPanelOf(mgr)
 	if name == "" && inline == "" && !hasEnvRow && !hasLlmEnvRow && rem == nil && panel == nil {
 		return nil
 	}
@@ -116,7 +116,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			comfyFallback = &d
 		}
 	}
-	panelURL, panelKey := panel.boot(ctx)
+	panelURL, panelKey := panel.Boot(ctx)
 	panelRow := engineComfyRow(panelURL, engineOriginPanel)
 	if panelURL != "" {
 		table.Engines = engineTableWithEnvRow(table.Engines, panelRow, "the admin panel")
@@ -194,7 +194,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 							log.Printf("engines: %v", err)
 						}
 					}
-					// …and the same push putModel and deleteModel make. An ingest that CREATES a
+					// …and the same push PutModel and DeleteModel make. An ingest that CREATES a
 					// row changes nothing a workspace can see — the row arrives disabled — but one
 					// that replaces a file under an enabled row changes what the box loads, and a
 					// session holding a catalogue from before the swap would go on naming the file

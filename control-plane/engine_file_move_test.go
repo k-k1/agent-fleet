@@ -119,7 +119,7 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 			"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(body))
 		r.SetPathValue("key", "image")
 		r.SetPathValue("id", "anima-aesthetic-v1.1")
-		a.completeModel(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+		a.CompleteModel(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
@@ -240,7 +240,7 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 			"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
 		r.SetPathValue("key", "image")
 		r.SetPathValue("id", "anima-aesthetic-v1.1")
-		a.completeModel(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+		a.CompleteModel(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 		return rec.Code, rec.Body.String()
 	}
 	if code, body := press(); code != http.StatusBadGateway {
@@ -291,7 +291,7 @@ func TestCompleteRefusesToMoveBytesAnotherRowDeclares(t *testing.T) {
 		"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
 	r.SetPathValue("key", "image")
 	r.SetPathValue("id", "anima-aesthetic-v1.1")
-	a.completeModel(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.CompleteModel(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "anima-copy") {
 		t.Fatalf("moving shared bytes = %d (%s), want a refusal naming the other row", rec.Code, rec.Body.String())
 	}
@@ -324,7 +324,7 @@ func TestCompleteRefusesToMoveBytesThatAreNotThere(t *testing.T) {
 		"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
 	r.SetPathValue("key", "image")
 	r.SetPathValue("id", "anima-aesthetic-v1.1")
-	a.completeModel(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.CompleteModel(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "taken in again") {
 		t.Fatalf("moving absent bytes = %d (%s), want a refusal that says what to do", rec.Code, rec.Body.String())
 	}
@@ -351,7 +351,7 @@ func TestIngestStagesWhereTheCPSaysWhateverTheRequestCarries(t *testing.T) {
 	  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)
 	r := httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/ingest", strings.NewReader(body))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the press = %d (%s)", rec.Code, rec.Body.String())
 	}

@@ -24,12 +24,12 @@ package modelfile
 //     tokens be switched on without a word.
 //
 // It is stored on the row, and read at most once per loading write — at registration, or by
-// engineAdminAPI.healGeometry for a row that has none. A header read per panel refresh would put
+// engineAdminAPI.HealGeometry for a row that has none. A header read per panel refresh would put
 // a network call on a screen that lists every model, and the geometry of a file identified by
 // sha256 cannot change under us.
 //
 // ⚠️ "at most once" and not "exactly once", and the difference is a supported-input assumption
-// worth naming: healGeometry decides a row has been read by looking at `context_ceiling` (and at
+// worth naming: HealGeometry decides a row has been read by looking at `context_ceiling` (and at
 // the per-layer widths, so a row read before them is read once more), so a
 // header that declares no `<arch>.context_length` is re-read on every loading write. llama.cpp's
 // converter always writes one, which is why this is accepted rather than paid for with another

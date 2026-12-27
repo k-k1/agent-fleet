@@ -265,7 +265,7 @@ func TestBorrowedAdminRowStatesItsOwnLifecycle(t *testing.T) {
 	reg.ByKey["image"] = e
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
-	row := a.row(t.Context(), e)
+	row := a.Row(t.Context(), e)
 	if row["lifecycle"] != engineLifecycleRemote {
 		t.Errorf("lifecycle = %v, want %q", row["lifecycle"], engineLifecycleRemote)
 	}
@@ -308,16 +308,16 @@ func TestBorrowedCatalogueWritesAreRefused(t *testing.T) {
 		call func(w http.ResponseWriter, r *http.Request)
 		req  *http.Request
 	}{
-		{"putModel", func(w http.ResponseWriter, r *http.Request) { a.putModel(w, r, ident) },
+		{"putModel", func(w http.ResponseWriter, r *http.Request) { a.PutModel(w, r, ident) },
 			httptest.NewRequest(http.MethodPut, "/api/admin/engines/image/models/m1", strings.NewReader(`{"enabled":true}`))},
-		{"postModel", func(w http.ResponseWriter, r *http.Request) { a.postModel(w, r, ident) },
+		{"postModel", func(w http.ResponseWriter, r *http.Request) { a.PostModel(w, r, ident) },
 			httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/models", strings.NewReader(`{"id":"m1"}`))},
-		{"deleteModel", func(w http.ResponseWriter, r *http.Request) { a.deleteModel(w, r, ident) },
+		{"deleteModel", func(w http.ResponseWriter, r *http.Request) { a.DeleteModel(w, r, ident) },
 			httptest.NewRequest(http.MethodDelete, "/api/admin/engines/image/models/m1", nil)},
-		{"putNegative", func(w http.ResponseWriter, r *http.Request) { a.putNegative(w, r, ident) },
+		{"putNegative", func(w http.ResponseWriter, r *http.Request) { a.PutNegative(w, r, ident) },
 			httptest.NewRequest(http.MethodPut, "/api/admin/engines/image/negative", strings.NewReader(`{"negative":"x"}`))},
 		{"postIngest", func(w http.ResponseWriter, r *http.Request) {
-			a.postIngest(w, r, engineIngestGrant{})
+			a.PostIngest(w, r, engineIngestGrant{})
 		},
 			httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/ingest", strings.NewReader(`{}`))},
 	} {
@@ -349,7 +349,7 @@ func TestBorrowedCatalogueWritesAreRefused(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/admin/engines/image", strings.NewReader(`{"mode":"ondemand"}`))
 	req.SetPathValue("key", "image")
-	a.put(rec, req, ident)
+	a.Put(rec, req, ident)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("ondemand on a borrowed engine = %d, want 400", rec.Code)
 	}

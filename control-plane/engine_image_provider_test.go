@@ -44,7 +44,7 @@ func TestEngineAdminRowMarksAnUnservableImageProvider(t *testing.T) {
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
-	row := a.row(t.Context(), e)
+	row := a.Row(t.Context(), e)
 	if v, _ := row["provider_unserved"].(bool); !v {
 		t.Errorf("provider_unserved = %v, want true for provider %q", row["provider_unserved"], e.Def.Provider)
 	}
@@ -61,7 +61,7 @@ func TestEngineAdminRowLeavesAServableProviderUnmarked(t *testing.T) {
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
-	row := a.row(t.Context(), e)
+	row := a.Row(t.Context(), e)
 	if _, ok := row["provider_unserved"]; ok {
 		t.Errorf("provider_unserved = %v, want absent for provider %q", row["provider_unserved"], e.Def.Provider)
 	}

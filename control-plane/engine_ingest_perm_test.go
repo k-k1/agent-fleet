@@ -82,11 +82,11 @@ func gateFor(t *testing.T, a engineAdminAPI, email string) (int, string) {
 	if email != "" {
 		r.Header.Set("X-Forwarded-Email", email)
 	}
-	g, ok := a.ingestAdminFor(rec, r)
+	g, ok := a.IngestAdminFor(rec, r)
 	if !ok {
 		return rec.Code, ""
 	}
-	return http.StatusOK, g.tenantID
+	return http.StatusOK, g.TenantID
 }
 
 // TestEngineIngestGateFollowsTheTenantGrant is ADR 0072 open question 11's permission half.
@@ -137,7 +137,7 @@ func TestEngineIngestGateFollowsTheGrantBeingWithdrawn(t *testing.T) {
 	if code, _ := gateFor(t, a, "akira@example.com"); code != http.StatusOK {
 		t.Fatalf("before the withdrawal: code=%d, want 200", code)
 	}
-	if err := a.store.SetTenantLimits(t.Context(), tenants["acme"], `{"max_sessions":4}`); err != nil {
+	if err := a.Store.SetTenantLimits(t.Context(), tenants["acme"], `{"max_sessions":4}`); err != nil {
 		t.Fatalf("withdraw: %v", err)
 	}
 	if code, _ := gateFor(t, a, "akira@example.com"); code != http.StatusForbidden {
@@ -230,7 +230,7 @@ var engineOperatorOnlyModelFields = []string{
 // (an engine with no ECS, no catalogue) would pass the whole test while proving nothing.
 func TestTenantAdminRowIsASubsetOfTheOperators(t *testing.T) {
 	a, e, _ := engineReducedAPI(t)
-	full := a.row(t.Context(), e)
+	full := a.Row(t.Context(), e)
 
 	// Positive control: the fields this test is about are really on the operator's row.
 	for _, k := range []string{"mode", "enabled", "managed", "state", "desired", "has_models", "models"} {
@@ -296,14 +296,14 @@ func TestTenantAdminRowIsASubsetOfTheOperators(t *testing.T) {
 }
 
 // TestEngineListAnswersEachCallerTheRowTheyMayHave drives the ROUTE, because the trim only
-// protects anything if `get` actually applies it — and because `super_admin` on the envelope is
+// protects anything if `Get` actually applies it — and because `super_admin` on the envelope is
 // what the panel branches on.
 func TestEngineListAnswersEachCallerTheRowTheyMayHave(t *testing.T) {
 	a, _, _ := engineReducedAPI(t)
 	list := func(g engineIngestGrant) (bool, map[string]any) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		a.get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil), g)
+		a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil), g)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("get = %d (%s)", rec.Code, rec.Body.String())
 		}
@@ -321,12 +321,12 @@ func TestEngineListAnswersEachCallerTheRowTheyMayHave(t *testing.T) {
 	}
 
 	// Positive control: the operator still gets everything, including the flag that says so.
-	super, row := list(engineIngestGrant{ident: store.Identity{ID: "u0"}, super: true})
+	super, row := list(engineIngestGrant{Ident: store.Identity{ID: "u0"}, Super: true})
 	if !super || row["mode"] == nil || row["state"] == nil {
 		t.Fatalf("the operator's own answer was trimmed: super=%v row=%v", super, row)
 	}
 
-	super, row = list(engineIngestGrant{ident: store.Identity{ID: "u1"}, tenantID: "t-acme"})
+	super, row = list(engineIngestGrant{Ident: store.Identity{ID: "u1"}, TenantID: "t-acme"})
 	if super {
 		t.Error("super_admin came back true for a tenant_admin — the panel draws controls off this")
 	}
@@ -412,7 +412,7 @@ func TestIngestJobsAreNarrowedToTheCallersTenant(t *testing.T) {
 }
 
 // TestIngestJobRecordsTheGrantingTenant closes the loop through the ROUTE: the filter above can
-// only work if postIngest wrote the tenant down in the first place.
+// only work if PostIngest wrote the tenant down in the first place.
 func TestIngestJobRecordsTheGrantingTenant(t *testing.T) {
 	api := &fakeIngestECS{}
 	ing, st := testIngester(t, api, nil)

@@ -113,11 +113,11 @@ type engineCompleteAnswer struct {
 // engineCompleteStep is one file's plan with everything the act needs, and it is deliberately
 // bigger than its wire form: the wire says what will happen, this carries what to call.
 type engineCompleteStep struct {
-	wire engineCompleteFile
+	Wire engineCompleteFile
 	// from is the key the bytes are at now, for a move.
-	from string
+	From string
 	// to is the canonical key the declaration will name.
-	to string
+	To string
 	// object is the ledger row a declare or a move reads its size and provenance off. Nil for
 	// the row's OWN weights, which the row already declares — there the provenance comes off the
 	// declaration rather than off the bucket.
@@ -126,7 +126,7 @@ type engineCompleteStep struct {
 	// rather than rebuilt from the wire fields: `artifact_identity` is the one thing a move must
 	// not drop (a gated repository or a Civitai version taken down can never re-derive it) and it
 	// has no wire field of its own here.
-	file store.EngineModelFile
+	File store.EngineModelFile
 	// part is the family's declaration, for a download.
 	part *engineFamilyPart
 	// resolved is that part's upstream, priced while somebody is still looking at the screen —
@@ -261,9 +261,9 @@ func engineCompletePlan(ctx context.Context, role, provider string, images bool,
 	fix, hasFix := engineCompleteMainFix(role, images, family, m)
 	if hasFix {
 		steps = append(steps, engineCompleteStep{
-			wire: engineCompleteFile{Flag: fix.Flag, Action: engineCompleteActMove,
+			Wire: engineCompleteFile{Flag: fix.Flag, Action: engineCompleteActMove,
 				Key: fix.To, Bytes: fix.File.Bytes, Source: fix.File.Source},
-			from: fix.From, to: fix.To, file: fix.File,
+			From: fix.From, To: fix.To, File: fix.File,
 		})
 	}
 	skip := ""
@@ -296,11 +296,11 @@ func engineCompletePlan(ctx context.Context, role, provider string, images bool,
 		if aerr != nil {
 			return nil, aerr
 		}
-		if step.to != "" {
-			used[step.to] = true
+		if step.To != "" {
+			used[step.To] = true
 		}
-		if step.from != "" {
-			used[step.from] = true
+		if step.From != "" {
+			used[step.From] = true
 		}
 		steps = append(steps, step)
 	}
@@ -322,7 +322,7 @@ func engineCompleteStepFor(ctx context.Context, role, id string, lora bool, flag
 	// 1. The person said which one. Their pick wins over every table below it: they are looking
 	//    at the row and at the file, and this is the one place a part is ever chosen.
 	if chosen != "" {
-		object := l.present(chosen)
+		object := l.Present(chosen)
 		if object == nil {
 			// The pick is minutes old and the bucket has moved on — the object was deleted, or a
 			// job is writing it now. Pressing again is the act, because that re-reads the ledger
@@ -337,11 +337,11 @@ func engineCompleteStepFor(ctx context.Context, role, id string, lora bool, flag
 		// 2. The family names the file and the ledger holds it at the canonical key. One write,
 		//    nothing downloaded — the common outcome for a deployment already running a family
 		//    whose VAE is shared (anima and krea2 read the same Qwen-Image one).
-		if object := l.present(part.S3Key); object != nil && !used[part.S3Key] {
+		if object := l.Present(part.S3Key); object != nil && !used[part.S3Key] {
 			return engineCompleteStep{
-				wire: engineCompleteFile{Flag: flag, Action: engineCompleteActDeclare,
+				Wire: engineCompleteFile{Flag: flag, Action: engineCompleteActDeclare,
 					Key: part.S3Key, Bytes: object.Bytes, Source: object.Source},
-				to: part.S3Key, object: object, file: engineCompleteDeclaration(flag, part.S3Key, object),
+				To: part.S3Key, object: object, File: engineCompleteDeclaration(flag, part.S3Key, object),
 			}, nil
 		}
 		// 3. The same file, at a key no loader lists. Moved rather than fetched again: the bytes
@@ -359,14 +359,14 @@ func engineCompleteStepFor(ctx context.Context, role, id string, lora bool, flag
 			// this press cannot promise, and an offer that quietly omitted it would leave the row
 			// still incomplete after a button that said it would complete it.
 			return engineCompleteStep{
-				wire: engineCompleteFile{Flag: flag, Action: engineCompleteActUnknown, Key: part.S3Key},
+				Wire: engineCompleteFile{Flag: flag, Action: engineCompleteActUnknown, Key: part.S3Key},
 			}, nil
 		}
 		p := *part
 		return engineCompleteStep{
-			wire: engineCompleteFile{Flag: flag, Action: engineCompleteActDownload,
+			Wire: engineCompleteFile{Flag: flag, Action: engineCompleteActDownload,
 				Key: part.S3Key, Bytes: res.Bytes, Source: res.Source},
-			to: part.S3Key, part: &p, resolved: res,
+			To: part.S3Key, part: &p, resolved: res,
 			// The download's own declaration is written by the job when it lands
 			// (internal/engineingest), not here.
 		}, nil
@@ -374,11 +374,11 @@ func engineCompleteStepFor(ctx context.Context, role, id string, lora bool, flag
 	// 5. No part list for this family (sd35, zimage, flux2-klein today). What the CP can
 	//    still do is offer what is in the role's directory — and refuse to guess when the
 	//    directory serves more than one of the roles this row is missing.
-	cands := engineCompleteUnused(l.inDir(dir), used)
+	cands := engineCompleteUnused(l.InDir(dir), used)
 	switch {
 	case len(cands) == 0:
 		return engineCompleteStep{
-			wire: engineCompleteFile{Flag: flag, Action: engineCompleteActUnknown},
+			Wire: engineCompleteFile{Flag: flag, Action: engineCompleteActUnknown},
 		}, nil
 	case shared || len(cands) > 1:
 		return engineCompleteChooseStep(flag, cands), nil
@@ -404,7 +404,7 @@ func engineCompleteChooseStep(flag string, cands []*engineObjectRow) engineCompl
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Key < list[j].Key })
 	return engineCompleteStep{
-		wire: engineCompleteFile{Flag: flag, Action: engineCompleteActChoose, Candidates: list},
+		Wire: engineCompleteFile{Flag: flag, Action: engineCompleteActChoose, Candidates: list},
 	}
 }
 
@@ -413,12 +413,12 @@ func engineCompleteChooseStep(flag string, cands []*engineObjectRow) engineCompl
 func engineCompleteDeclareOrMove(role string, lora bool, flag string, object *engineObjectRow) engineCompleteStep {
 	to := engineComfyKeyFor(role, flag, object.Key, lora)
 	step := engineCompleteStep{
-		wire: engineCompleteFile{Flag: flag, Action: engineCompleteActDeclare,
+		Wire: engineCompleteFile{Flag: flag, Action: engineCompleteActDeclare,
 			Key: to, Bytes: object.Bytes, Source: object.Source},
-		to: to, object: object, file: engineCompleteDeclaration(flag, to, object),
+		To: to, object: object, File: engineCompleteDeclaration(flag, to, object),
 	}
 	if to != object.Key {
-		step.wire.Action, step.from = engineCompleteActMove, object.Key
+		step.Wire.Action, step.From = engineCompleteActMove, object.Key
 	}
 	return step
 }
@@ -463,7 +463,7 @@ func engineCompleteSwaps(role string, lora bool, m store.EngineModel, l *engineL
 				&apiHolder{Kind: "row", ID: m.ID, Key: held},
 				&apiNext{Act: "replace", Target: flag})
 		}
-		object := l.present(key)
+		object := l.Present(key)
 		if object == nil {
 			return nil, refuse(http.StatusConflict, errCodeEngineBadBody,
 				"the ledger holds nothing usable at "+key+" for "+flag,
@@ -482,10 +482,10 @@ func engineCompleteAnswerOf(steps []engineCompleteStep) engineCompleteAnswer {
 	answer := engineCompleteAnswer{Action: engineCompleteNone, Files: []engineCompleteFile{}}
 	seen := map[string]bool{}
 	for _, s := range steps {
-		answer.Files = append(answer.Files, s.wire)
-		seen[s.wire.Action] = true
-		if s.wire.Action == engineCompleteActDownload {
-			answer.BytesToDownload += s.wire.Bytes
+		answer.Files = append(answer.Files, s.Wire)
+		seen[s.Wire.Action] = true
+		if s.Wire.Action == engineCompleteActDownload {
+			answer.BytesToDownload += s.Wire.Bytes
 		}
 	}
 	switch {
@@ -505,13 +505,13 @@ func engineCompleteAnswerOf(steps []engineCompleteStep) engineCompleteAnswer {
 	return answer
 }
 
-// completeModel (POST …/models/{id}/complete) is 揃える.
-func (a engineAdminAPI) completeModel(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+// CompleteModel (POST …/models/{id}/complete) is 揃える.
+func (a engineAdminAPI) CompleteModel(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
 	e, ok := a.engineObjectsEngine(w, r, "completing a row")
 	if !ok {
 		return
 	}
-	if a.store == nil {
+	if a.Store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -560,7 +560,7 @@ func (a engineAdminAPI) engineCompleteRun(ctx context.Context, r *http.Request, 
 	held := a.enginePartsHeld(ctx, g, role)
 	var jobs []map[string]any
 	for _, s := range steps {
-		switch s.wire.Action {
+		switch s.Wire.Action {
 		case engineCompleteActMove:
 			job, aerr := a.engineCompleteMove(ctx, r, g, held, ledger, role, id, s)
 			if aerr != nil {
@@ -595,7 +595,7 @@ func (a engineAdminAPI) engineCompleteRun(ctx context.Context, r *http.Request, 
 // engineCompleteJobRow is the shared job row (engineIngestJobRow) with the one thing the row
 // itself cannot say: which of the three this job is. A move and a download are the same task to
 // the reconciler, and it is what a person watching the press wants to know before the progress
-// bar does anything — the same field postIngest puts on its own answer.
+// bar does anything — the same field PostIngest puts on its own answer.
 func engineCompleteJobRow(job store.EngineIngestJob, action string) map[string]any {
 	row := engineIngestJobRow(job)
 	row["action"] = action
@@ -607,7 +607,7 @@ func engineCompleteJobRow(job store.EngineIngestJob, action string) map[string]a
 func engineCompleteActionAfterRegister(steps []engineCompleteStep) string {
 	action := engineCompleteNone
 	for _, s := range steps {
-		switch s.wire.Action {
+		switch s.Wire.Action {
 		case engineCompleteActMove:
 			return engineCompleteMoving
 		case engineCompleteActDeclare:
@@ -631,19 +631,19 @@ func engineCompleteActionAfterRegister(steps []engineCompleteStep) string {
 // with the CP doing both halves.
 func (a engineAdminAPI) engineCompleteMove(ctx context.Context, r *http.Request, g engineIngestGrant,
 	held enginePartsHeld, ledger *engineLedger, role, id string, s engineCompleteStep) (store.EngineIngestJob, *apiRefusal) {
-	fix := engineMainFileFix{Flag: s.wire.Flag, From: s.from, To: s.to, File: s.file}
+	fix := engineMainFileFix{Flag: s.Wire.Flag, From: s.From, To: s.To, File: s.File}
 	// The destination, by the ledger, before the fence below: a refusal that can name the row or
 	// the job holding the key is one the Console can put a button on.
-	if aerr := engineCompleteDestinationFree(ledger, s.to, id); aerr != nil {
+	if aerr := engineCompleteDestinationFree(ledger, s.To, id); aerr != nil {
 		return store.EngineIngestJob{}, aerr
 	}
 	if aerr := a.engineMainFileMovable(ctx, held, role, id, fix); aerr != nil {
 		return store.EngineIngestJob{}, aerr
 	}
-	if s.object != nil && !engineCompleteRowDeclares(ctx, a, role, id, s.from) {
+	if s.object != nil && !engineCompleteRowDeclares(ctx, a, role, id, s.From) {
 		file := fix.File
-		file.S3Key = s.from
-		found, err := a.store.AppendEngineModelFile(ctx, role, id, file)
+		file.S3Key = s.From
+		found, err := a.Store.AppendEngineModelFile(ctx, role, id, file)
 		if err != nil {
 			return store.EngineIngestJob{}, &apiRefusal{apiError: internalErr(err)}
 		}
@@ -653,14 +653,14 @@ func (a engineAdminAPI) engineCompleteMove(ctx context.Context, r *http.Request,
 		}
 		// Recorded here, not after the job starts: the catalogue has changed and a start failure
 		// below must not leave that change without a row.
-		a.auditFor(r, g, "engine."+role+".model.complete", id+" declared "+s.from+" (to be moved to "+s.to+")")
+		a.auditFor(r, g, "engine."+role+".model.complete", id+" declared "+s.From+" (to be moved to "+s.To+")")
 	}
 	job, aerr := a.engineStartMainFileMove(ctx, g, role, id, fix)
 	if aerr != nil {
-		return store.EngineIngestJob{}, engineRefusalOf(aerr, &apiHolder{Kind: "object", Key: s.to}, nil)
+		return store.EngineIngestJob{}, engineRefusalOf(aerr, &apiHolder{Kind: "object", Key: s.To}, nil)
 	}
-	a.auditFor(r, g, "engine."+role+".model.complete", id+" moving "+s.from+" to "+s.to+" as "+engineFlagLabel(s.wire.Flag))
-	if e := a.reg.Get(role); e != nil {
+	a.auditFor(r, g, "engine."+role+".model.complete", id+" moving "+s.From+" to "+s.To+" as "+engineFlagLabel(s.Wire.Flag))
+	if e := a.Reg.Get(role); e != nil {
 		e.Catalog.Invalidate()
 	}
 	return job, nil
@@ -669,7 +669,7 @@ func (a engineAdminAPI) engineCompleteMove(ctx context.Context, r *http.Request,
 // engineCompleteRowDeclares answers whether the row already names this key, which decides whether
 // the move needs a declaration written for it first.
 func engineCompleteRowDeclares(ctx context.Context, a engineAdminAPI, role, id, key string) bool {
-	e := a.reg.Get(role)
+	e := a.Reg.Get(role)
 	if e == nil {
 		return false
 	}
@@ -690,7 +690,7 @@ func engineCompleteRowDeclares(ctx context.Context, a engineAdminAPI, role, id, 
 // engineMainFileMovable) stays behind it and catches the race; this one catches the case an
 // operator can do something about.
 func engineCompleteDestinationFree(ledger *engineLedger, to, id string) *apiRefusal {
-	object := ledger.at(to)
+	object := ledger.At(to)
 	if object == nil {
 		return nil
 	}
@@ -719,15 +719,15 @@ func engineCompleteDestinationFree(ledger *engineLedger, to, id string) *apiRefu
 // the row gains one line.
 func (a engineAdminAPI) engineCompleteDeclare(ctx context.Context, r *http.Request, g engineIngestGrant,
 	e *engineRuntimeState, id string, s engineCompleteStep) *apiRefusal {
-	file := s.file
+	file := s.File
 	var (
 		found bool
 		err   error
 	)
 	if s.replaceSlot {
-		found, err = a.store.ReplaceEngineModelFile(ctx, e.Def.Key, id, file, nil)
+		found, err = a.Store.ReplaceEngineModelFile(ctx, e.Def.Key, id, file, nil)
 	} else {
-		found, err = a.store.AppendEngineModelFile(ctx, e.Def.Key, id, file)
+		found, err = a.Store.AppendEngineModelFile(ctx, e.Def.Key, id, file)
 	}
 	if err != nil {
 		return &apiRefusal{apiError: internalErr(err)}
@@ -737,7 +737,7 @@ func (a engineAdminAPI) engineCompleteDeclare(ctx context.Context, r *http.Reque
 			"no model "+id+" for engine "+e.Def.Key, nil, nil)
 	}
 	e.Catalog.Invalidate()
-	a.auditFor(r, g, "engine."+e.Def.Key+".model.complete", id+" declared "+s.to+" (already staged)")
+	a.auditFor(r, g, "engine."+e.Def.Key+".model.complete", id+" declared "+s.To+" (already staged)")
 	return nil
 }
 
@@ -749,23 +749,23 @@ func (a engineAdminAPI) engineCompleteDownload(ctx context.Context, r *http.Requ
 		return store.EngineIngestJob{}, refuse(http.StatusBadRequest, errCodeIngestNotAccepted,
 			"taking "+s.part.Repo+"/"+s.part.File+" in needs its licence accepted first", nil, nil)
 	}
-	ing := a.reg.Ingester()
+	ing := a.Reg.Ingester()
 	if ing == nil {
 		return store.EngineIngestJob{}, refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment's engine stack declares no ingest task — stage "+s.part.File+" by hand and attach it",
 			nil, nil)
 	}
 	job, aerr := engineIngestStarted(ing.Start(ctx, engineIngestRequest{
-		Role: role, ModelID: id, S3Key: s.to,
-		AcceptedBy: g.ident.ID, AcceptedTenant: g.tenantID,
+		Role: role, ModelID: id, S3Key: s.To,
+		AcceptedBy: g.Ident.ID, AcceptedTenant: g.TenantID,
 		AcceptedLicense: engineLicenceLabel(s.resolved),
-		Resolved:        s.resolved, FileFlag: s.wire.Flag, Attach: true,
+		Resolved:        s.resolved, FileFlag: s.Wire.Flag, Attach: true,
 	}))
 	if aerr != nil {
-		return store.EngineIngestJob{}, engineRefusalOf(aerr, &apiHolder{Kind: "object", Key: s.to}, nil)
+		return store.EngineIngestJob{}, engineRefusalOf(aerr, &apiHolder{Kind: "object", Key: s.To}, nil)
 	}
 	a.auditFor(r, g, "engine."+role+".ingest",
-		s.to+" for "+id+" from "+s.resolved.Source+" (licence "+engineLicenceLabel(s.resolved)+" accepted)")
+		s.To+" for "+id+" from "+s.resolved.Source+" (licence "+engineLicenceLabel(s.resolved)+" accepted)")
 	return job, nil
 }
 

@@ -51,14 +51,14 @@ func TestCivitaiRedGateHasTwoLevels(t *testing.T) {
 			} else if err := st.SetSetting(t.Context(), engineCivitaiRedSetting, tc.row); err != nil {
 				t.Fatalf("set: %v", err)
 			}
-			g := engineCivitaiRed{settings: st, offered: tc.offered}
-			if got := g.on(t.Context()); got != tc.wantOn {
+			g := engineCivitaiRed{Settings: st, Offered: tc.offered}
+			if got := g.On(t.Context()); got != tc.wantOn {
 				t.Errorf("on = %v, want %v", got, tc.wantOn)
 			}
-			if got := g.sources(t.Context()); len(got) != tc.wantSrc {
+			if got := g.Sources(t.Context()); len(got) != tc.wantSrc {
 				t.Errorf("sources = %v, want %d of them", got, tc.wantSrc)
 			}
-			if got := g.available(); got != tc.offered {
+			if got := g.Available(); got != tc.offered {
 				t.Errorf("available = %v, want %v", got, tc.offered)
 			}
 		})
@@ -85,7 +85,7 @@ func TestCivitaiRedSearchIsRefusedWhereItIsNotOffered(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/search?kind=checkpoint",
 		strings.NewReader(`{"q":"wai","source":"civitai-red"}`))
-	a.browseSearch(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.BrowseSearch(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("search = %d %s, want 403", rec.Code, rec.Body.String())
@@ -116,7 +116,7 @@ func TestCivitaiRedSearchRunsWhereItIsOffered(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/search?kind=checkpoint",
 		strings.NewReader(`{"q":"wai","source":"civitai-red"}`))
-	a.browseSearch(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.BrowseSearch(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("search = %d %s", rec.Code, rec.Body.String())
@@ -142,8 +142,8 @@ func TestEngineListCarriesTheCatalogSources(t *testing.T) {
 	} {
 		offerCivitaiRed(t, tc.offered)
 		rec := httptest.NewRecorder()
-		a.get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
-			engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
+			engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out struct {
 			Sources []string `json:"catalog_sources"`
 		}
@@ -163,7 +163,7 @@ func TestCivitaiRedSwitchIsAuditedAndRefusedWhereUnavailable(t *testing.T) {
 	put := func(body string) (int, engineCivitaiRedStatus) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		a.putCivitaiRed(rec, httptest.NewRequest("PUT", "/api/admin/engines/civitai-red",
+		a.PutCivitaiRed(rec, httptest.NewRequest("PUT", "/api/admin/engines/civitai-red",
 			strings.NewReader(body)), store.Identity{ID: "u1"})
 		var out engineCivitaiRedStatus
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
@@ -185,7 +185,7 @@ func TestCivitaiRedSwitchIsAuditedAndRefusedWhereUnavailable(t *testing.T) {
 		t.Fatalf("switch off = %d %+v", code, out)
 	}
 	rec := httptest.NewRecorder()
-	a.getCivitaiRed(rec, httptest.NewRequest("GET", "/api/admin/engines/civitai-red", nil),
+	a.GetCivitaiRed(rec, httptest.NewRequest("GET", "/api/admin/engines/civitai-red", nil),
 		store.Identity{ID: "u1"})
 	var status engineCivitaiRedStatus
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {

@@ -65,7 +65,7 @@ type EngineModel struct {
 	//
 	// When either width is non-zero it SUPERSEDES the formula over the six columns above, which
 	// can only describe a model whose layers all look alike. All three zero means the row was
-	// read before these existed — the six-column formula still answers, and healGeometry reads
+	// read before these existed — the six-column formula still answers, and HealGeometry reads
 	// the header again.
 	KVFullWidth, KVSWAWidth, KVSlidingWindow int
 	// ContextCeiling is `<arch>.context_length`, the largest window the model was TRAINED for.

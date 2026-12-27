@@ -112,7 +112,7 @@ func (h *engineLedgerHarness) call(t *testing.T, fn func(http.ResponseWriter, *h
 	for k, v := range values {
 		r.SetPathValue(k, v)
 	}
-	fn(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	fn(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	return rec
 }
 
@@ -202,7 +202,7 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 			TenantID: "t2",
 		}})
 
-	vae := l.at("image/vae/qwen_image_vae.safetensors")
+	vae := l.At("image/vae/qwen_image_vae.safetensors")
 	if vae == nil || vae.State != modelstore.Present || len(vae.DeclaredBy) != 1 ||
 		vae.DeclaredBy[0].ModelID != "anima-v1" || vae.DeclaredBy[0].Flag != "--vae" {
 		t.Fatalf("the declared VAE = %+v", vae)
@@ -211,19 +211,19 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 		t.Errorf("the declared VAE lost its licence or its date: %+v", vae)
 	}
 	// 🔴 The line the old storage route could not draw at all: bytes nobody reads.
-	if orphan := l.at("image/checkpoints/orphan.safetensors"); orphan == nil ||
+	if orphan := l.At("image/checkpoints/orphan.safetensors"); orphan == nil ||
 		len(orphan.DeclaredBy) != 0 || orphan.State != modelstore.Present {
-		t.Errorf("the orphan = %+v, want present and declared by nobody", l.at("image/checkpoints/orphan.safetensors"))
+		t.Errorf("the orphan = %+v, want present and declared by nobody", l.At("image/checkpoints/orphan.safetensors"))
 	}
 	// And its opposite: a row pointing at a key the bucket does not hold.
-	if gone := l.at("image/diffusion_models/gone.safetensors"); gone == nil || gone.State != modelstore.Missing {
-		t.Errorf("the purged key = %+v, want missing", l.at("image/diffusion_models/gone.safetensors"))
+	if gone := l.At("image/diffusion_models/gone.safetensors"); gone == nil || gone.State != modelstore.Missing {
+		t.Errorf("the purged key = %+v, want missing", l.At("image/diffusion_models/gone.safetensors"))
 	}
-	if l.at("llm/elsewhere.gguf") != nil {
+	if l.At("llm/elsewhere.gguf") != nil {
 		t.Error("the ledger claimed a key outside its own engine's prefix")
 	}
 	// A failed job is its destination object's state, with the one act it earns (decision 6).
-	failed := l.at("image/text_encoders/qwen_3_06b_base.safetensors")
+	failed := l.At("image/text_encoders/qwen_3_06b_base.safetensors")
 	if failed == nil || failed.State != engineObjectFailed || failed.Job == nil || failed.Job.ID != "j1" {
 		t.Fatalf("the failed job's key = %+v", failed)
 	}
@@ -241,7 +241,7 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 		{"t2", []string{"image/text_encoders/qwen_3_06b_base.safetensors"}},
 		{"t3", nil},
 	} {
-		got := engineLedgerVisible(l, engineIngestGrant{tenantID: tc.tenant})
+		got := engineLedgerVisible(l, engineIngestGrant{TenantID: tc.tenant})
 		var keys []string
 		for _, row := range got {
 			keys = append(keys, row.Key)
@@ -250,7 +250,7 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 			t.Errorf("%s sees %v, want %v", tc.tenant, keys, tc.want)
 		}
 	}
-	if got := engineLedgerVisible(l, engineIngestGrant{super: true}); len(got) != 4 {
+	if got := engineLedgerVisible(l, engineIngestGrant{Super: true}); len(got) != 4 {
 		t.Errorf("the operator sees %d rows, want every one of them", len(got))
 	}
 }
@@ -261,7 +261,7 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 func TestLedgerRefusesRatherThanAnsweringAnEmptyBucket(t *testing.T) {
 	h := newEngineLedgerHarness(t)
 	h.bucket.ListErr = modelstore.ErrUnconfigured
-	rec := h.call(t, h.a.getObjects, "GET", "/api/admin/engines/image/objects", "", nil)
+	rec := h.call(t, h.a.GetObjects, "GET", "/api/admin/engines/image/objects", "", nil)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a refused listing = %d %s, want 503", rec.Code, rec.Body.String())
 	}
@@ -277,7 +277,7 @@ func TestLedgerRouteAnswersTheJoinedTable(t *testing.T) {
 	h.row(t, store.EngineModel{ID: "krea2", BaseModel: "krea2", Kind: "checkpoint",
 		Files: []store.EngineModelFile{{Flag: "--vae", S3Key: "image/vae/qwen_image_vae.safetensors"}}})
 
-	rec := h.call(t, h.a.getObjects, "GET", "/api/admin/engines/image/objects", "", nil)
+	rec := h.call(t, h.a.GetObjects, "GET", "/api/admin/engines/image/objects", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("getObjects = %d %s", rec.Code, rec.Body.String())
 	}
@@ -305,7 +305,7 @@ func TestRegisterRebuildsARowAndMovesItsWeights(t *testing.T) {
 	h.put("image/text_encoders/qwen_3_06b_base.safetensors", 1_190_000_000)
 	h.put("image/vae/qwen_image_vae.safetensors", 253_800_000)
 
-	rec := h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/image/objects/register",
+	rec := h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 		`{"key":"`+misplaced+`","base_model":"anima"}`, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("register = %d %s", rec.Code, rec.Body.String())
@@ -393,7 +393,7 @@ func TestRegisterReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 			// this test reaches no network at all.
 			h.put(engineFamilyVaes["sdxl"].S3Key, 334_600_000)
 
-			rec := h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/image/objects/register",
+			rec := h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 				`{"key":"`+key+`","base_model":"sdxl"}`, nil)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("register = %d %s", rec.Code, rec.Body.String())
@@ -444,7 +444,7 @@ func TestRegisterRebuildsAChatRowFromFlatBytes(t *testing.T) {
 	h.put(key, 1_120_000_000)
 	h.header(key, modelfiletest.Qwen2Header(t))
 
-	rec := h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/llm/objects/register",
+	rec := h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/llm/objects/register",
 		`{"key":"`+key+`"}`, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("register = %d %s", rec.Code, rec.Body.String())
@@ -495,7 +495,7 @@ func TestRegisterRefusesAChatAdapterAndAShard(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			h := newEngineLedgerChatHarness(t)
 			h.put(key, 42)
-			rec := h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/llm/objects/register",
+			rec := h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/llm/objects/register",
 				`{"key":"`+key+`"}`, nil)
 			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "揃える") {
 				t.Errorf("register = %d %s, want a refusal naming the act that was meant",
@@ -559,7 +559,7 @@ func containsString(list []string, want string) bool {
 func TestRegisterRefusesAPartAndAKeyNobodyOwns(t *testing.T) {
 	h := newEngineLedgerHarness(t)
 	h.put("image/vae/qwen_image_vae.safetensors", 253_800_000)
-	rec := h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/image/objects/register",
+	rec := h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 		`{"key":"image/vae/qwen_image_vae.safetensors"}`, nil)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "揃える") {
 		t.Errorf("registering a VAE = %d %s, want a refusal naming the act that was meant",
@@ -567,7 +567,7 @@ func TestRegisterRefusesAPartAndAKeyNobodyOwns(t *testing.T) {
 	}
 	// A key with nothing at it is a 404 and never a row: HeadObject is asked, not the listing.
 	h.bucket.States["image/checkpoints/never-uploaded.safetensors"] = modelstore.Missing
-	rec = h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/image/objects/register",
+	rec = h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 		`{"key":"image/checkpoints/never-uploaded.safetensors"}`, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("registering an absent key = %d %s, want 404", rec.Code, rec.Body.String())
@@ -576,14 +576,14 @@ func TestRegisterRefusesAPartAndAKeyNobodyOwns(t *testing.T) {
 	// as absence is what would register a row pointing at nothing — the same rule HeadObject's
 	// classification is built on.
 	h.bucket.States["image/checkpoints/unaskable.safetensors"] = modelstore.Unknown
-	rec = h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/image/objects/register",
+	rec = h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 		`{"key":"image/checkpoints/unaskable.safetensors"}`, nil)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("registering a key the bucket would not answer about = %d %s, want 503",
 			rec.Code, rec.Body.String())
 	}
 	// And the route is not an existence oracle for somebody else's prefix.
-	rec = h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/image/objects/register",
+	rec = h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 		`{"key":"llm/checkpoints/x.gguf"}`, nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("a key outside the role = %d %s, want 400", rec.Code, rec.Body.String())
@@ -599,7 +599,7 @@ func TestDeleteObjectRefusesWhileARowDeclaresIt(t *testing.T) {
 	h.row(t, store.EngineModel{ID: "krea2", BaseModel: "krea2", Kind: "checkpoint",
 		Files: []store.EngineModelFile{{Flag: "--vae", S3Key: "image/vae/qwen_image_vae.safetensors"}}})
 
-	rec := h.call(t, h.a.deleteObject, "DELETE", "/api/admin/engines/image/objects",
+	rec := h.call(t, h.a.DeleteObject, "DELETE", "/api/admin/engines/image/objects",
 		`{"key":"image/vae/qwen_image_vae.safetensors"}`, nil)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("deleting a declared key = %d %s, want 409", rec.Code, rec.Body.String())
@@ -619,7 +619,7 @@ func TestDeleteObjectRefusesWhileARowDeclaresIt(t *testing.T) {
 	}
 	// The orphan goes, and what comes back is a task that was started — the CP has no
 	// s3:DeleteObject and never gets one.
-	rec = h.call(t, h.a.deleteObject, "DELETE", "/api/admin/engines/image/objects",
+	rec = h.call(t, h.a.DeleteObject, "DELETE", "/api/admin/engines/image/objects",
 		`{"key":"image/checkpoints/orphan.safetensors"}`, nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleting"`) {
 		t.Fatalf("deleting the orphan = %d %s", rec.Code, rec.Body.String())
@@ -674,14 +674,14 @@ func TestLedgerDropsAKeyWithNeitherBytesNorADeclaration(t *testing.T) {
 				State: store.EngineIngestFailed, Message: "sha256 mismatch"},
 		})
 	var keys []string
-	for _, row := range l.objects {
+	for _, row := range l.Objects {
 		keys = append(keys, row.Key)
 	}
 	want := []string{"image/checkpoints/never-landed.safetensors", "image/vae/declared-but-purged.safetensors"}
 	if strings.Join(keys, " ") != strings.Join(want, " ") {
 		t.Fatalf("ledger = %v, want %v", keys, want)
 	}
-	if l.at("image/vae/declared-but-purged.safetensors").State != modelstore.Missing {
+	if l.At("image/vae/declared-but-purged.safetensors").State != modelstore.Missing {
 		t.Error("a row pointing at nothing lost its missing mark, which is the fault it reports")
 	}
 }
@@ -691,12 +691,12 @@ func TestLedgerDropsAKeyWithNeitherBytesNorADeclaration(t *testing.T) {
 func TestDeleteObjectShowsTheDeletionInTheLedger(t *testing.T) {
 	h := newEngineLedgerHarness(t)
 	h.put("image/checkpoints/orphan.safetensors", 42)
-	rec := h.call(t, h.a.deleteObject, "DELETE", "/api/admin/engines/image/objects",
+	rec := h.call(t, h.a.DeleteObject, "DELETE", "/api/admin/engines/image/objects",
 		`{"key":"image/checkpoints/orphan.safetensors"}`, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete = %d %s", rec.Code, rec.Body.String())
 	}
-	led := h.call(t, h.a.getObjects, "GET", "/api/admin/engines/image/objects", "", nil)
+	led := h.call(t, h.a.GetObjects, "GET", "/api/admin/engines/image/objects", "", nil)
 	var ledger engineObjectsResponse
 	if err := json.Unmarshal(led.Body.Bytes(), &ledger); err != nil {
 		t.Fatal(err)
@@ -710,14 +710,14 @@ func TestDeleteObjectShowsTheDeletionInTheLedger(t *testing.T) {
 		t.Errorf("the deletion = %+v, want no job id and the time it was pressed", ledger.Objects[0].Job)
 	}
 	// Pressing again is the same act, not a second task and not an error.
-	again := h.call(t, h.a.deleteObject, "DELETE", "/api/admin/engines/image/objects",
+	again := h.call(t, h.a.DeleteObject, "DELETE", "/api/admin/engines/image/objects",
 		`{"key":"image/checkpoints/orphan.safetensors"}`, nil)
 	if again.Code != http.StatusOK || len(h.ecs.Run) != 1 {
 		t.Fatalf("a second press = %d, %d tasks; want 200 and still one task", again.Code, len(h.ecs.Run))
 	}
 	// And once the bytes are gone the line goes with them, rather than turning into `missing`.
 	delete(h.bucket.States, "image/checkpoints/orphan.safetensors")
-	led = h.call(t, h.a.getObjects, "GET", "/api/admin/engines/image/objects", "", nil)
+	led = h.call(t, h.a.GetObjects, "GET", "/api/admin/engines/image/objects", "", nil)
 	if err := json.Unmarshal(led.Body.Bytes(), &ledger); err != nil {
 		t.Fatal(err)
 	}
@@ -731,11 +731,11 @@ func TestLedgerWillNotOfferAnObjectThatIsBeingDeleted(t *testing.T) {
 	l := engineLedgerJoin("image", []modelstore.Object{
 		{Key: "image/vae/qwen_image_vae.safetensors", Bytes: 10},
 	}, nil, nil)
-	l.applyDeleting(map[string]time.Time{"image/vae/qwen_image_vae.safetensors": time.Now()})
-	if l.present("image/vae/qwen_image_vae.safetensors") != nil {
+	l.ApplyDeleting(map[string]time.Time{"image/vae/qwen_image_vae.safetensors": time.Now()})
+	if l.Present("image/vae/qwen_image_vae.safetensors") != nil {
 		t.Error("a key with a deletion in flight was offered as usable")
 	}
-	if len(l.inDir("vae")) != 0 {
+	if len(l.InDir("vae")) != 0 {
 		t.Error("a key with a deletion in flight was offered as a candidate")
 	}
 }

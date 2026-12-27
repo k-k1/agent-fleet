@@ -22,7 +22,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// newMemberTestEngine wires a managed `image` row with everything engineMemberSourceRow and a.row
+// newMemberTestEngine wires a managed `image` row with everything engineMemberSourceRow and a.Row
 // both read: settings (so mode is a real stored value, not the stack default), a catalogue with
 // no store behind it (HasModels answers true, same as a CP with no database), a controller, and
 // an in-flight counter.
@@ -54,7 +54,7 @@ func TestEngineMemberRowIsSubsetOfAdminRow(t *testing.T) {
 
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
-	admin := a.row(ctx, e)
+	admin := a.Row(ctx, e)
 
 	full, ok := engineMemberSourceRow(ctx, e)
 	if !ok {
@@ -124,7 +124,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		_ = st.SetSetting(ctx, modeKey, engineModeOn)
 		e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 
-		admin := a.row(ctx, e)
+		admin := a.Row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
 			t.Errorf("admin row has stop_eta = %v under mode=on", admin["stop_eta"])
 		}
@@ -142,7 +142,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		_ = st.SetSetting(ctx, modeKey, engineModeOff)
 		e.Ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 
-		admin := a.row(ctx, e)
+		admin := a.Row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
 			t.Errorf("admin row has stop_eta = %v under mode=off", admin["stop_eta"])
 		}
@@ -157,7 +157,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		e.Demand.Record(ctx, 1) // demand IS recorded — up=false is what must suppress it
 		e.Ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 
-		admin := a.row(ctx, e)
+		admin := a.Row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
 			t.Errorf("admin row has stop_eta = %v while stopped", admin["stop_eta"])
 		}
@@ -178,7 +178,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		// exactly the case this subtest must NOT exercise.
 		e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 
-		admin := a.row(ctx, e)
+		admin := a.Row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
 			t.Errorf("admin row has stop_eta = %v with no demand mark", admin["stop_eta"])
 		}

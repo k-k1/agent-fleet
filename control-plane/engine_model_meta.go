@@ -26,7 +26,7 @@ import (
 func registerEngineMetaRoutes(mux *http.ServeMux, a engineAdminAPI) {
 	// Under the ingest authority rather than super_admin, like 揃える next door: it reads the same
 	// upstream the ingest reads and writes nothing a member can see.
-	mux.HandleFunc("POST /api/admin/engines/{key}/models/{id}/meta", a.withIngestAdmin(a.refreshModelMeta))
+	mux.HandleFunc("POST /api/admin/engines/{key}/models/{id}/meta", a.WithIngestAdmin(a.RefreshModelMeta))
 }
 
 // engineSourceForRead turns a row's stored `source` back into the shape the resolve takes.
@@ -70,19 +70,19 @@ func engineNoSourceMessage(id, source string) string {
 	return "nothing is recorded about where " + id + " came from, so there is no page to read a name off"
 }
 
-// refreshModelMeta (POST …/models/{id}/meta) re-reads the page a row came from and writes down
+// RefreshModelMeta (POST …/models/{id}/meta) re-reads the page a row came from and writes down
 // what the publisher calls it and where its example image is.
 //
 // The whole resolve is run rather than a narrower read of its own. It costs two or three requests
 // where one would do — Civitai's version document, its model document, and the anonymous probe of
 // the download URL — and it buys the thing that matters: there is ONE way this deployment reads a
 // model page, so a name here can never come from a document the ingest does not read.
-func (a engineAdminAPI) refreshModelMeta(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a engineAdminAPI) RefreshModelMeta(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
 	e, ok := a.engineObjectsEngine(w, r, "re-reading a model page")
 	if !ok {
 		return
 	}
-	if a.store == nil {
+	if a.Store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -109,7 +109,7 @@ func (a engineAdminAPI) refreshModelMeta(w http.ResponseWriter, r *http.Request,
 		DisplayName: res.DisplayName, VersionName: res.VersionName,
 		PreviewURL: res.PreviewURL, ThumbURL: res.ThumbURL,
 	}
-	found, err := a.store.SetEngineModelDisplay(ctx, e.Def.Key, id, d)
+	found, err := a.Store.SetEngineModelDisplay(ctx, e.Def.Key, id, d)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return

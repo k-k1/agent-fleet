@@ -301,7 +301,7 @@ func TestEngineResolveCivitaiSpotsAnAssetThatNeedsAnAccount(t *testing.T) {
 		if !got.LoginRequired {
 			t.Errorf("a %d download resolved as freely fetchable", status)
 		}
-		row := engineResolvedRow(got, engineDeploymentTokens{hf: true}, "", modelfile.Geometry{})
+		row := engineResolvedRow(got, engineDeploymentTokens{HF: true}, "", modelfile.Geometry{})
 		if row["can_ingest"] != false || row["login_required"] != true {
 			t.Errorf("the panel is not told (%d): %v", status, row)
 		}
@@ -316,7 +316,7 @@ func TestEngineResolveCivitaiSpotsAnAssetThatNeedsAnAccount(t *testing.T) {
 		// here was refusing a download that could have run. It is a warning rather than a
 		// promise: the CP resolves anonymously and cannot ask whether that account satisfies
 		// this uploader, the same honesty `gated_needs_acceptance` is built on.
-		withCivitai := engineResolvedRow(got, engineDeploymentTokens{civitai: true}, "", modelfile.Geometry{})
+		withCivitai := engineResolvedRow(got, engineDeploymentTokens{Civitai: true}, "", modelfile.Geometry{})
 		if withCivitai["can_ingest"] != true || withCivitai["civitai_needs_account"] != true {
 			t.Errorf("a registered Civitai token still cannot start the download (%d): %v", status, withCivitai)
 		}
@@ -431,7 +431,7 @@ func ingestReq() engineIngestRequest {
 	}
 }
 
-// VAE follow-ups start from the reconciler rather than postIngest, so the ingester itself has to
+// VAE follow-ups start from the reconciler rather than PostIngest, so the ingester itself has to
 // retain the destination fence. Otherwise a second task could overwrite a known object before
 // either task has a chance to install its catalogue change.
 func TestEngineIngestStartRefusesARecordedDestinationBeforeRunTask(t *testing.T) {
@@ -463,7 +463,7 @@ func TestEngineResolvedRowRefusesGatedWithoutAToken(t *testing.T) {
 	if row["commercial_use"] != "no" {
 		t.Errorf("commercial_use = %v", row["commercial_use"])
 	}
-	if engineResolvedRow(res, engineDeploymentTokens{hf: true}, "", modelfile.Geometry{})["can_ingest"] != true {
+	if engineResolvedRow(res, engineDeploymentTokens{HF: true}, "", modelfile.Geometry{})["can_ingest"] != true {
 		t.Error("a gated model with a token configured was still refused")
 	}
 	// An ungated model needs no token at all.
@@ -486,7 +486,7 @@ func adminIngestDelete(t *testing.T, a engineAdminAPI, g engineIngestGrant, key,
 	r := httptest.NewRequest("DELETE", "/api/admin/engines/"+key+"/ingest/"+id, nil)
 	r.SetPathValue("key", key)
 	r.SetPathValue("id", id)
-	a.deleteIngest(rec, r, g)
+	a.DeleteIngest(rec, r, g)
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
@@ -509,7 +509,7 @@ func seedIngestJob(t *testing.T, st store.Store, id, role, state, tenant, s3key 
 // nothing to update and the outcome (a sha256 mismatch, say) is lost.
 func TestIngestHistoryKeepsAJobThatIsStillRunning(t *testing.T) {
 	a, _, st := engineModelAdminAPI(t)
-	super := engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true}
+	super := engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true}
 	seedIngestJob(t, st, "j-running", "image", store.EngineIngestRunning, "", "image/a.safetensors")
 	seedIngestJob(t, st, "j-pending", "image", store.EngineIngestPending, "", "image/b.safetensors")
 
@@ -557,12 +557,12 @@ func TestIngestHistoryKeepsAJobThatIsStillRunning(t *testing.T) {
 // the reduced panel a granted tenant_admin gets is a read-only view of one tenant's jobs with a
 // delete button for every tenant's — and the ids are in the answer they already hold.
 //
-// 🔴 The operator's own jobs carry NO tenant, so `j.TenantID != g.tenantID` has to be a
+// 🔴 The operator's own jobs carry NO tenant, so `j.TenantID != g.TenantID` has to be a
 // comparison and never "narrow only when a tenant was resolved": written the second way, a
 // tenant_admin deletes exactly the deployment-wide jobs they cannot see.
 func TestIngestHistoryDeleteIsNarrowedToTheCallersTenant(t *testing.T) {
 	a, _, st := engineModelAdminAPI(t)
-	acme := engineIngestGrant{ident: store.Identity{ID: "u-acme"}, tenantID: "t-acme"}
+	acme := engineIngestGrant{Ident: store.Identity{ID: "u-acme"}, TenantID: "t-acme"}
 	seedIngestJob(t, st, "j-acme", "image", store.EngineIngestDone, "t-acme", "image/acme.safetensors")
 	seedIngestJob(t, st, "j-beta", "image", store.EngineIngestDone, "t-beta", "image/beta.safetensors")
 	seedIngestJob(t, st, "j-operator", "image", store.EngineIngestDone, "", "image/op.safetensors")
@@ -590,7 +590,7 @@ func TestIngestHistoryDeleteIsNarrowedToTheCallersTenant(t *testing.T) {
 		t.Error("acme's own job survived")
 	}
 	// And the operator, who has no tenant to be acting for, reaches both of the others.
-	super := engineIngestGrant{ident: store.Identity{ID: "u0"}, super: true}
+	super := engineIngestGrant{Ident: store.Identity{ID: "u0"}, Super: true}
 	for _, id := range []string{"j-beta", "j-operator"} {
 		if code, out := adminIngestDelete(t, a, super, "image", id); code != http.StatusOK {
 			t.Fatalf("the operator deleting %s = %d (%v)", id, code, out)
@@ -602,7 +602,7 @@ func TestIngestHistoryDeleteIsNarrowedToTheCallersTenant(t *testing.T) {
 // same way. Both are 404 with one sentence: the caller cannot tell them apart and must not.
 func TestIngestHistoryDeleteIsScopedToTheEngineInThePath(t *testing.T) {
 	a, _, st := engineModelAdminAPI(t)
-	super := engineIngestGrant{ident: store.Identity{ID: "u0"}, super: true}
+	super := engineIngestGrant{Ident: store.Identity{ID: "u0"}, Super: true}
 	seedIngestJob(t, st, "j-llm", "llm", store.EngineIngestDone, "", "llm/x.gguf")
 	if code, _ := adminIngestDelete(t, a, super, "image", "j-llm"); code != http.StatusNotFound {
 		t.Errorf("deleting another role's job through this engine = %d, want 404", code)
@@ -644,7 +644,7 @@ func TestIngestHistorySaysWhichCatalogueRowStillUsesTheFile(t *testing.T) {
 	// 0085 decision 6), and what still answers this is the body the dismiss hands back.
 	r := httptest.NewRequest("DELETE", "/api/admin/engines/image/ingest/j-none", nil)
 	r.SetPathValue("key", "image")
-	body, err := a.ingestListBody(r, engineIngestGrant{ident: store.Identity{ID: "u0"}, super: true}, "image")
+	body, err := a.IngestListBody(r, engineIngestGrant{Ident: store.Identity{ID: "u0"}, Super: true}, "image")
 	if err != nil {
 		t.Fatalf("jobs: %v", err)
 	}

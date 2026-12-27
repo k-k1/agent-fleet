@@ -289,7 +289,7 @@ func TestEngineHourlyRoundTripsFromTheControllerToTheAPI(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/api/admin/engines/image/hourly", nil)
 	r.SetPathValue("key", "image")
-	a.uptime(rec, r, store.Identity{ID: "u1"})
+	a.Uptime(rec, r, store.Identity{ID: "u1"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("hourly = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -309,7 +309,7 @@ func TestEngineHourlyRoundTripsFromTheControllerToTheAPI(t *testing.T) {
 	rec = httptest.NewRecorder()
 	r = httptest.NewRequest("GET", "/api/admin/engines/nosuch/hourly", nil)
 	r.SetPathValue("key", "nosuch")
-	a.uptime(rec, r, store.Identity{ID: "u1"})
+	a.Uptime(rec, r, store.Identity{ID: "u1"})
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("unknown engine = %d, want 404", rec.Code)
 	}

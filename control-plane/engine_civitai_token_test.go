@@ -44,11 +44,11 @@ func TestCivitaiTokenRoutesRegisterAndRemove(t *testing.T) {
 	mgr := &manager{store: st}
 	mgr.master32 = master[:]
 	mgr.custodian = newLocalCustodian(mgr.master32)
-	a.store, a.host = mgr.store, engineAdminCP{mgr}
+	a.Store, a.Host = mgr.store, engineAdminCPOf(mgr)
 	sm := &enginetokentest.Secrets{}
 	def := engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"},
 		CivitaiTokenSecret: "arn:aws:secretsmanager:ap-northeast-1:1:secret:af-x-civitai"}
-	a.reg.Ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+	a.Reg.Ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Civitai: newEngineCivitaiTokens(def, st, mgr, sm)})
 
 	call := func(method, body string) (int, map[string]any) {
@@ -56,11 +56,11 @@ func TestCivitaiTokenRoutesRegisterAndRemove(t *testing.T) {
 		r := httptest.NewRequest(method, "/api/admin/engines/civitai-token", strings.NewReader(body))
 		switch method {
 		case "GET":
-			a.getCivitaiToken(rec, r, store.Identity{ID: "u1"})
+			a.GetCivitaiToken(rec, r, store.Identity{ID: "u1"})
 		case "PUT":
-			a.putCivitaiToken(rec, r, store.Identity{ID: "u1"})
+			a.PutCivitaiToken(rec, r, store.Identity{ID: "u1"})
 		case "DELETE":
-			a.deleteCivitaiToken(rec, r, store.Identity{ID: "u1"})
+			a.DeleteCivitaiToken(rec, r, store.Identity{ID: "u1"})
 		}
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)

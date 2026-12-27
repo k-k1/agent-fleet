@@ -45,7 +45,7 @@ func adminPut(t *testing.T, a engineAdminAPI, key, body string) (int, map[string
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("PUT", "/api/admin/engines/"+key, strings.NewReader(body))
 	r.SetPathValue("key", key)
-	a.put(rec, r, store.Identity{ID: "u1"})
+	a.Put(rec, r, store.Identity{ID: "u1"})
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
@@ -113,7 +113,7 @@ func TestEngineAdminIdleWindow(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPut, "/api/admin/engines/image/idle", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.putIdle(rec, r, store.Identity{ID: "u1"})
+		a.PutIdle(rec, r, store.Identity{ID: "u1"})
 		return rec
 	}
 
@@ -239,7 +239,7 @@ func TestEngineAdminListsEveryEngine(t *testing.T) {
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	rec := httptest.NewRecorder()
-	a.get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil), engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil), engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get = %d", rec.Code)
 	}
@@ -289,7 +289,7 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 
 	// Nothing has ever asked for it: no demand mark, so no stop time. The controller judges
 	// nothing on that pass either (enginectl.ReasonFirstPass), so there is genuinely no answer.
-	row := a.row(ctx, e)
+	row := a.Row(ctx, e)
 	if _, ok := row["stop_eta"]; ok {
 		t.Errorf("stop_eta = %v with no demand mark, want it absent", row["stop_eta"])
 	}
@@ -311,7 +311,7 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 
 	// Now somebody asks for it. Under on-demand and up, the stop time appears.
 	e.Demand.Record(ctx, 1)
-	row = a.row(ctx, e)
+	row = a.Row(ctx, e)
 	if row["last_demand"] == nil {
 		t.Error("last_demand is missing after a request")
 	}
@@ -332,7 +332,7 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 	if code, _ := adminPut(t, a, "image", `{"mode":"on"}`); code != http.StatusOK {
 		t.Fatalf("on failed")
 	}
-	if row = a.row(ctx, e); row["stop_eta"] != nil {
+	if row = a.Row(ctx, e); row["stop_eta"] != nil {
 		t.Errorf("stop_eta = %v while pinned on, want it absent", row["stop_eta"])
 	}
 
@@ -393,11 +393,11 @@ func adminModel(t *testing.T, a engineAdminAPI, method, key, id, body string) (i
 	r.SetPathValue("id", id)
 	switch method {
 	case "POST":
-		a.postModel(rec, r, store.Identity{ID: "u1"})
+		a.PostModel(rec, r, store.Identity{ID: "u1"})
 	case "PUT":
-		a.putModel(rec, r, store.Identity{ID: "u1"})
+		a.PutModel(rec, r, store.Identity{ID: "u1"})
 	case "DELETE":
-		a.deleteModel(rec, r, store.Identity{ID: "u1"})
+		a.DeleteModel(rec, r, store.Identity{ID: "u1"})
 	}
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
@@ -426,7 +426,7 @@ func TestEngineIngestRefusesAnIdTheCatalogueAlreadyHas(t *testing.T) {
 	e.Catalog.Invalidate()
 	// A deployment that CAN ingest — otherwise the earlier "no ingest task here" refusal is
 	// what gets tested, and this check would never be reached.
-	a.reg.Ing = newEngineIngester(engineIngesterConfig{
+	a.Reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: &fakeIngestECS{Refuse: "not reached"}, Store: st, Models: st,
 	})
@@ -437,7 +437,7 @@ func TestEngineIngestRefusesAnIdTheCatalogueAlreadyHas(t *testing.T) {
 	  "sha256":"`+strings.Repeat("a", 64)+`"}}`)
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("ingest onto an existing id = %d, want 409 (body %s)", rec.Code, rec.Body.String())
 	}
@@ -460,7 +460,7 @@ func TestEngineIngestRefusesAnIdTheCatalogueAlreadyHas(t *testing.T) {
 	body2 := enginePressBody(t, a, "image", strings.Replace(body, `"id":"sdxl-base-1.0"`, `"id":"sdxl-base-1.1"`, 1))
 	r2 := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body2))
 	r2.SetPathValue("key", "image")
-	a.postIngest(rec2, r2, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.PostIngest(rec2, r2, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec2.Code == http.StatusConflict {
 		t.Errorf("a free id was refused as a duplicate: %s", rec2.Body.String())
 	}
@@ -491,7 +491,7 @@ func TestIngestRefusesAPressWithNoPlan(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		return rec.Code, rec.Body.String()
 	}
 	bare := `{"id":"sdxl-base-1.0","kind":"checkpoint","base_model":"sdxl","license_accepted":true,
@@ -523,7 +523,7 @@ func TestEngineIngestRefusesACivitaiAssetThatNeedsAnAccount(t *testing.T) {
 	a, e, st := engineModelAdminAPI(t)
 	civitaiStub(t, http.StatusUnauthorized)
 	ecsAPI := &fakeIngestECS{}
-	a.reg.Ing = newEngineIngester(engineIngesterConfig{
+	a.Reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 	})
@@ -534,7 +534,7 @@ func TestEngineIngestRefusesACivitaiAssetThatNeedsAnAccount(t *testing.T) {
 		enginePressBody(t, a, "image", `{"id":"dreamshaper-8","kind":"checkpoint",
 		  "license_accepted":true,"base_model":"sdxl","source":{"civitai":{"versionId":128713}}}`)))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("ingest of a login-walled asset = %d, want 400 (%s)", rec.Code, rec.Body.String())
 	}
@@ -678,7 +678,7 @@ func TestEngineModelPurgeSparesFilesAnotherRowUses(t *testing.T) {
 	}
 	e.Catalog.Invalidate()
 	ecsAPI := &fakeIngestECS{}
-	a.reg.Ing = newEngineIngester(engineIngesterConfig{
+	a.Reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 	})
@@ -703,7 +703,7 @@ func TestEngineModelPurgeSparesFilesAnotherRowUses(t *testing.T) {
 		r := httptest.NewRequest("DELETE", "/api/admin/engines/image/models/"+id+"?purge=1", nil)
 		r.SetPathValue("key", "image")
 		r.SetPathValue("id", id)
-		a.deleteModel(rec, r, store.Identity{ID: "u1"})
+		a.DeleteModel(rec, r, store.Identity{ID: "u1"})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("forget %s = %d (%s)", id, rec.Code, rec.Body.String())
 		}
@@ -791,7 +791,7 @@ func TestEngineAdminRowCanBePostedBackToRebuildIt(t *testing.T) {
 	// What a super_admin can actually read back.
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/api/admin/engines", nil)
-	a.get(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.Get(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	var listed struct {
 		Engines []struct {
 			ModelRows []map[string]any `json:"model_rows"`
@@ -1063,7 +1063,7 @@ func TestEngineAdminRowCarriesTheFamilyVocabulary(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": comfy}}, st)
-	row := a.row(t.Context(), comfy)
+	row := a.Row(t.Context(), comfy)
 	fams, _ := row["base_models"].([]string)
 	if len(fams) == 0 {
 		t.Fatal("no base_models on a comfy row — the Console has nothing to build a selector from")
@@ -1081,7 +1081,7 @@ func TestEngineAdminRowCarriesTheFamilyVocabulary(t *testing.T) {
 	sd := newTestImageEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	sd.Settings, sd.Ctrl = st, nil
 	sd.Catalog = newEngineCatalog(st, "image")
-	sdRow := a.row(t.Context(), sd)
+	sdRow := a.Row(t.Context(), sd)
 	if _, ok := sdRow["base_models"]; ok {
 		t.Error("sdcpp was given a family vocabulary")
 	}
@@ -1142,7 +1142,7 @@ func TestEngineAdminModelBaseModelPatch(t *testing.T) {
 	}
 
 	// The row stops being flagged, which is what the panel reads.
-	mr, _ := a.row(t.Context(), e)["model_rows"].([]map[string]any)
+	mr, _ := a.Row(t.Context(), e)["model_rows"].([]map[string]any)
 	if len(mr) != 1 || mr[0]["base_model_missing"] == true {
 		t.Errorf("still flagged after the correction: %v", mr)
 	}
@@ -1254,7 +1254,7 @@ func TestEngineAdminSetsTheEngineExclusionList(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("PUT", "/api/admin/engines/image/negative", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.putNegative(rec, r, store.Identity{ID: "u1"})
+		a.PutNegative(rec, r, store.Identity{ID: "u1"})
 		return rec.Code, rec.Body.String()
 	}
 	if code, body := put(`{"negative":"explicit, gore"}`); code != http.StatusOK {
@@ -1564,7 +1564,7 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/ingest", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, tenantID: "t-acme"})
+		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, TenantID: "t-acme"})
 		return rec.Code, rec.Body.String()
 	}
 
@@ -1676,7 +1676,7 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 			rec := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/ingest", strings.NewReader(body))
 			r.SetPathValue("key", "image")
-			a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, tenantID: "t-acme"})
+			a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, TenantID: "t-acme"})
 
 			if rec.Code != tc.code {
 				t.Fatalf("ingest = %d (%s), want %d", rec.Code, rec.Body.String(), tc.code)
@@ -1806,7 +1806,7 @@ func TestEngineIngestIsRefusedForABorrowedRoleAndAllowedForAnExternalOne(t *test
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/"+e.Def.Key+"/ingest", strings.NewReader(body()))
 		r.SetPathValue("key", e.Def.Key)
-		a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		return rec.Code, rec.Body.String()
 	}
 
@@ -2000,7 +2000,7 @@ func TestEngineIngestStartsALoginWalledAssetWhenACivitaiTokenIsRegistered(t *tes
 	if aerr := tokens.Set(t.Context(), "civitai_secret_value", "admin1"); aerr != nil {
 		t.Fatalf("registering the account: %v", aerr.Message)
 	}
-	a.reg.Ing = newEngineIngester(engineIngesterConfig{
+	a.Reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def: def, Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Civitai: tokens,
 	})
 	e.Catalog.Invalidate()
@@ -2010,7 +2010,7 @@ func TestEngineIngestStartsALoginWalledAssetWhenACivitaiTokenIsRegistered(t *tes
 		enginePressBody(t, a, "image", `{"id":"dreamshaper-8","kind":"checkpoint",
 		  "license_accepted":true,"base_model":"sdxl","source":{"civitai":{"versionId":128713}}}`)))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ingest with a registered Civitai account = %d, want it to start (%s)", rec.Code, rec.Body.String())
 	}
@@ -2198,7 +2198,7 @@ func TestEngineAdminGeometryHealIsBestEffort(t *testing.T) {
 	}
 }
 
-// 🔴 Found by review. healGeometry reads the row, then goes to object storage — a network round
+// 🔴 Found by review. HealGeometry reads the row, then goes to object storage — a network round
 // trip — and only then writes. A whole-row Put of that pre-read snapshot silently reverts
 // whatever anybody changed while the read was in flight. Same hazard as rewriting a file you
 // read a second ago, and the same answer: write the columns you learned about.
@@ -2227,7 +2227,7 @@ func TestEngineAdminGeometryHealDoesNotRevertAConcurrentEdit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 🔴 Prime the catalogue cache FIRST, so the snapshot healGeometry reads is the pre-edit one.
+	// 🔴 Prime the catalogue cache FIRST, so the snapshot HealGeometry reads is the pre-edit one.
 	// Without this the test passes for the wrong reason: the cache re-reads the store and picks
 	// up the concurrent edit by itself, and the stale write never happens. (Found by mutating
 	// the fix — the original version of this test stayed green with the bug put back.)
@@ -2241,7 +2241,7 @@ func TestEngineAdminGeometryHealDoesNotRevertAConcurrentEdit(t *testing.T) {
 	if _, err := st.SetEngineModelWindow(t.Context(), "image", "qwen", 65536, 8192); err != nil {
 		t.Fatal(err)
 	}
-	a.healGeometry(t.Context(), e, "qwen")
+	a.HealGeometry(t.Context(), e, "qwen")
 
 	rows, _ := st.ListEngineModels(t.Context(), "image")
 	if rows[0].ContextTokens != 65536 || rows[0].MaxOutputTokens != 8192 {
@@ -2289,7 +2289,7 @@ func TestEngineAdminGeometryHealUpgradesAPreModifierRow(t *testing.T) {
 		t.Fatalf("before: need = %d MiB, want the four-times-too-high 19803", need)
 	}
 
-	a.healGeometry(t.Context(), e, "qwen")
+	a.HealGeometry(t.Context(), e, "qwen")
 	after, _ := st.ListEngineModels(t.Context(), "image")
 	if after[0].KVNextN != 1 || after[0].KVFullAttnInterval != 4 || after[0].ContextCeiling != 262144 {
 		t.Fatalf("the row was skipped: %+v", after[0])
@@ -2378,7 +2378,7 @@ func TestEngineAdminGeometryHealWillNotStapleAnOldShapeToANewFile(t *testing.T) 
 		t.Fatalf("replace: %v %v", swapped, err)
 	}
 
-	a.healGeometry(t.Context(), e, "qwen")
+	a.HealGeometry(t.Context(), e, "qwen")
 
 	rows, _ := st.ListEngineModels(t.Context(), "image")
 	if rows[0].KVLayers != 0 || rows[0].ContextCeiling != 0 {
@@ -2401,7 +2401,7 @@ func TestIngestAcceptsTokenWhenOnlyIDChanges(t *testing.T) {
 	resolveSource := `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
 	  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`
-	resolvedPlan := enginePlanOf(t, a, a.reg.Get("image"), resolveSource)
+	resolvedPlan := enginePlanOf(t, a, a.Reg.Get("image"), resolveSource)
 	resolveToken := resolvedPlan.PlanToken
 	proposedID := resolvedPlan.ID // "anima-aesthetic-v1.1"
 
@@ -2418,7 +2418,7 @@ func TestIngestAcceptsTokenWhenOnlyIDChanges(t *testing.T) {
 			`"source":{"hf":{"repo":"circlestone-labs/Anima",`+
 			`"file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 
 	// Must NOT be 409 engine_plan_stale.
 	if rec.Code == http.StatusConflict && strings.Contains(rec.Body.String(), errCodeEnginePlanStale) {

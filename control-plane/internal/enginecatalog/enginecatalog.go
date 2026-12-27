@@ -455,7 +455,7 @@ const loraScaleArg = "--scale"
 // neither is ever guessed from a name.
 //
 // A LoRA whose base is disabled or absent is pinned to NOTHING rather than to something else.
-// That case is not silent: package main's engineAdminAPI.row marks the row `lora_base_missing`, because an
+// That case is not silent: package main's engineAdminAPI.Row marks the row `lora_base_missing`, because an
 // adapter that quietly does nothing looks exactly like one that is working.
 func lorasPinnedTo(base string, rows []store.EngineModel) []string {
 	base = strings.TrimSpace(base)

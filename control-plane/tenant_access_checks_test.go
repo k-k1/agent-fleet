@@ -315,9 +315,9 @@ func TestIngestGateIsBoundToTheSelectedTenant(t *testing.T) {
 	a := newEngineAdminAPI(f.mgr, reg, f.st)
 	gate := func(r *http.Request) (int, string) {
 		w := httptest.NewRecorder()
-		g, ok := a.ingestAdminFor(w, r)
+		g, ok := a.IngestAdminFor(w, r)
 		if ok {
-			return 200, g.tenantID
+			return 200, g.TenantID
 		}
 		return w.Code, accessErrCode(w)
 	}

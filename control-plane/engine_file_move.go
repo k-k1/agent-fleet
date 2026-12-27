@@ -90,7 +90,7 @@ func engineMainFileFixFor(role, family string, m store.EngineModel) (engineMainF
 // with nothing to press.
 func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePartsHeld,
 	role, id string, fix engineMainFileFix) *apiRefusal {
-	if held.known == nil {
+	if held.Known == nil {
 		// engineStorageRows failed. A move decided without the job history could relocate a key
 		// an unfinished upload is about to write, so it is refused rather than guessed at.
 		return refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
@@ -98,7 +98,7 @@ func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePa
 				" without it could take bytes another job is writing — try again",
 			nil, &apiNext{Act: "wait", Target: id})
 	}
-	if k := held.known[fix.From]; k != nil {
+	if k := held.Known[fix.From]; k != nil {
 		for other := range k.ModelIDs {
 			if other != id {
 				return refuse(http.StatusConflict, errCodeEngineBadBody,
@@ -116,18 +116,18 @@ func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePa
 	}
 	// The destination, by the same rule every upload obeys: a key another row or another job
 	// already names is not a vacant filename.
-	if ref := engineIngestDestinationUnused(ctx, a.store, a.store, held.storage, role, fix.To); ref != nil {
+	if ref := engineIngestDestinationUnused(ctx, a.Store, a.Store, held.Storage, role, fix.To); ref != nil {
 		return ref
 	}
 	// And the bytes themselves. A declaration whose object was purged is a row to take in again,
 	// not one to move — and `aws s3 mv` on a key with nothing at it fails minutes later in a
 	// Fargate task, which is the shape of report this whole file exists to move earlier.
-	if held.storage == nil {
+	if held.Storage == nil {
 		return refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment cannot check the bucket right now, so "+fix.From+" was not moved",
 			nil, &apiNext{Act: "wait", Target: id})
 	}
-	if check := held.storage.Verify(ctx, fix.From); check.State != modelstore.Present {
+	if check := held.Storage.Verify(ctx, fix.From); check.State != modelstore.Present {
 		return refuse(http.StatusConflict, errCodeEngineBadBody,
 			"there is nothing at "+fix.From+" to move: this row's weights have to be taken in again",
 			&apiHolder{Kind: "object", Key: fix.From}, &apiNext{Act: "register", Target: id})
@@ -140,7 +140,7 @@ func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePa
 // were accepted when they were taken in, and this press moves them one directory.
 func (a engineAdminAPI) engineStartMainFileMove(ctx context.Context, g engineIngestGrant,
 	role, id string, fix engineMainFileFix) (store.EngineIngestJob, *apiError) {
-	ing := a.reg.Ingester()
+	ing := a.Reg.Ingester()
 	if ing == nil {
 		return store.EngineIngestJob{}, &apiError{http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment's engine stack declares no ingest task, and the Control Plane may not write to the " +
@@ -148,7 +148,7 @@ func (a engineAdminAPI) engineStartMainFileMove(ctx context.Context, g engineIng
 	}
 	return engineIngestStarted(ing.Start(ctx, engineIngestRequest{
 		Role: role, ModelID: id, S3Key: fix.To, MoveFrom: fix.From, FileFlag: fix.Flag,
-		AcceptedBy: g.ident.ID, AcceptedTenant: g.tenantID,
+		AcceptedBy: g.Ident.ID, AcceptedTenant: g.TenantID,
 		VaeBundled: fix.File.VaeBundled,
 		// What is known about these bytes, carried rather than resolved: the upstream is not
 		// contacted by a move, and an identity that could not be re-derived (a gated repository,

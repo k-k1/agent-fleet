@@ -96,7 +96,7 @@ type enginePlan struct {
 // itself is cleared before hashing, so the value never depends on what it is about to become.
 //
 // ID is excluded from the hash because it names what the row will be called — a decision the
-// operator makes at the press (details form), not part of what the plan priced. The postIngest
+// operator makes at the press (details form), not part of what the plan priced. The PostIngest
 // route has its own duplicate-id check; hashing the id here would make every edit to it a 409.
 func (p enginePlan) token() string {
 	bare := p
@@ -110,20 +110,20 @@ func (p enginePlan) token() string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// main is the file the row is named after — the first line of every plan.
-func (p enginePlan) main() (enginePlanFile, bool) {
+// Main is the file the row is named after — the first line of every plan.
+func (p enginePlan) Main() (enginePlanFile, bool) {
 	if len(p.Files) == 0 {
 		return enginePlanFile{}, false
 	}
 	return p.Files[0], true
 }
 
-// enginePlanFor works out what taking `b` in would do, without doing any of it.
+// EnginePlanFor works out what taking `b` in would do, without doing any of it.
 //
 // It answers a second value: what the checkpoint's own header said about the VAE
 // (internal/modelfile/safetensors.go). The resolve route puts that on screen and the press writes it onto the
 // file, and reading it HERE is what keeps one header read serving both.
-func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, e *engineRuntimeState,
+func (a engineAdminAPI) EnginePlanFor(ctx context.Context, g engineIngestGrant, e *engineRuntimeState,
 	b engineIngestBody, res engineResolved) (enginePlan, string) {
 	role, provider := e.Def.Key, e.Def.Provider
 	images := e.Def.APIFamily() == engineAPIImages
@@ -191,11 +191,11 @@ func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, 
 		pname := engineBaseName(p.File)
 		pkey := engineIngestKeyFor(role, images, p.Flag, pname, false)
 		pf := enginePlanLine(ctx, held, p.Flag, pname, pkey, pres)
-		if pf.Action == enginePlanDownload && a.store != nil {
+		if pf.Action == enginePlanDownload && a.Store != nil {
 			if !rowsFetched {
 				rowsFetched = true
 				var err error
-				allRows, err = a.store.ListEngineModels(ctx, "")
+				allRows, err = a.Store.ListEngineModels(ctx, "")
 				if err != nil {
 					plan.Warnings = append(plan.Warnings,
 						"part destination check could not list the catalogue; existing rows were not verified")
@@ -204,7 +204,7 @@ func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, 
 				}
 			}
 			if rowsFetchOK {
-				if ref := enginePartDestinationCheck(ctx, allRows, a.store,
+				if ref := enginePartDestinationCheck(ctx, allRows, a.Store,
 					a.engineStorageBytes(), role, pkey); ref != nil {
 					pf.conflict = ref.message
 					plan.Warnings = append(plan.Warnings, partDestinationWarning(p.Flag, pkey, ref))
@@ -220,7 +220,7 @@ func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, 
 	// question is meaningless for it, and the families that answer it (engineFamilyVaes) are all
 	// of the first kind.
 	vae := modelfile.VaeUnknown
-	if main, ok := plan.main(); ok && plan.MainFlag == "" {
+	if main, ok := plan.Main(); ok && plan.MainFlag == "" {
 		vae = engineVaeOfIngest(ctx, provider, b.Kind, main.Key, res, a.hfTokens())
 	}
 	if vae == modelfile.VaeNo && !enginePlanHasFlag(plan.Files, "--vae") {
@@ -321,23 +321,23 @@ func enginePlanLine(ctx context.Context, held enginePartsHeld, flag, name, key s
 // would make the same bucket produce two different plans and every second press go stale.
 func engineLedgerLookup(ctx context.Context, held enginePartsHeld, identity string) (string, *engineKnownArtifact, bool) {
 	identity = strings.TrimSpace(identity)
-	if identity == "" || held.known == nil || held.storage == nil {
+	if identity == "" || held.Known == nil || held.Storage == nil {
 		return "", nil, false
 	}
-	keys := make([]string, 0, len(held.known))
-	for k := range held.known {
+	keys := make([]string, 0, len(held.Known))
+	for k := range held.Known {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		a := held.known[k]
+		a := held.Known[k]
 		switch {
 		case a == nil, a.Ambiguous, a.InFlight, !a.Reusable:
 			continue
 		case a.ArtifactIdentity != identity:
 			continue
 		}
-		if held.storage.Verify(ctx, k).State != modelstore.Present {
+		if held.Storage.Verify(ctx, k).State != modelstore.Present {
 			continue
 		}
 		return k, a, true

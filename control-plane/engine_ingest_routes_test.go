@@ -29,7 +29,7 @@ func TestSearchRouteAnswersHitsAndRefusesAnEmptyQuery(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/search", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.searchIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		a.SearchIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
@@ -81,7 +81,7 @@ func TestBrowsingNeedsNoEngineAndSurvivesOneBeingOff(t *testing.T) {
 		if key != "" {
 			r.SetPathValue("key", key)
 		}
-		h(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		h(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
@@ -89,25 +89,25 @@ func TestBrowsingNeedsNoEngineAndSurvivesOneBeingOff(t *testing.T) {
 
 	// (1) An engine that is OFF still answers. The mode is not consulted anywhere on this path,
 	// and this is what pins that: switching the engine off must not take the picker with it.
-	if err := a.settings.SetSetting(t.Context(), engineSettingsFor(e.Def.Key).Mode, engineModeOff); err != nil {
+	if err := a.Settings.SetSetting(t.Context(), engineSettingsFor(e.Def.Key).Mode, engineModeOff); err != nil {
 		t.Fatalf("off: %v", err)
 	}
 	if got := e.Mode(t.Context()); got != engineModeOff {
 		t.Fatalf("the fixture engine is %q, not off — the case below would prove nothing", got)
 	}
-	code, out := post("/api/admin/engines/image/ingest/search", a.searchIngest, "image", `{"q":"flux"}`)
+	code, out := post("/api/admin/engines/image/ingest/search", a.SearchIngest, "image", `{"q":"flux"}`)
 	if code != http.StatusOK || len(out["hits"].([]any)) != 2 {
 		t.Errorf("search on a switched-off engine = %d %v", code, out)
 	}
 
 	// (2) No engine in the path at all, which is the deployment with no engine table.
-	code, out = post("/api/admin/engines/search?kind=gguf", a.browseSearch, "", `{"q":"qwen"}`)
+	code, out = post("/api/admin/engines/search?kind=gguf", a.BrowseSearch, "", `{"q":"qwen"}`)
 	if code != http.StatusOK || len(out["hits"].([]any)) != 2 {
 		t.Fatalf("browse = %d %v", code, out)
 	}
 	// The kind is asked for rather than guessed: quietly answering GGUFs to somebody who asked
 	// for checkpoints is a list that looks like an answer.
-	if code, out := post("/api/admin/engines/search?kind=lora", a.browseSearch, "", `{"q":"x"}`); code != http.StatusBadRequest {
+	if code, out := post("/api/admin/engines/search?kind=lora", a.BrowseSearch, "", `{"q":"x"}`); code != http.StatusBadRequest {
 		t.Errorf("unknown kind = %d %v, want 400", code, out)
 	}
 }
@@ -131,7 +131,7 @@ func TestBrowseKindPicksTheUpstreamFilter(t *testing.T) {
 		*q = nil
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/search?kind="+tc.kind, strings.NewReader(`{}`))
-		a.browseSearch(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		a.BrowseSearch(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", tc.kind, rec.Code, rec.Body.String())
 		}
@@ -159,7 +159,7 @@ func TestSearchRefusesAFamilyTheProviderDoesNotHave(t *testing.T) {
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/search",
 		strings.NewReader(`{"source":"hf","family":"pixart"}`))
 	r.SetPathValue("key", "image")
-	a.searchIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.SearchIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("unknown family = %d %s, want 400", rec.Code, rec.Body.String())
 	}
@@ -179,7 +179,7 @@ func TestVersionsRouteUsesTheEngineRoleAndWireShape(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/versions", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.versionsIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		a.VersionsIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
@@ -208,13 +208,13 @@ func TestLLMRejectsCivitaiAcrossMetadataReads(t *testing.T) {
 		path string
 		call func(http.ResponseWriter, *http.Request, engineIngestGrant)
 	}{
-		{"/api/admin/engines/image/ingest/files", a.listIngestFiles},
-		{"/api/admin/engines/image/ingest/resolve", a.resolveIngest},
+		{"/api/admin/engines/image/ingest/files", a.ListIngestFiles},
+		{"/api/admin/engines/image/ingest/resolve", a.ResolveIngest},
 	} {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", tc.path, strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		tc.call(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		tc.call(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bad_source") {
 			t.Errorf("%s = %d %s, want bad_source 400", tc.path, rec.Code, rec.Body.String())
 		}
@@ -241,7 +241,7 @@ func TestSearchRouteCarriesTheCursors(t *testing.T) {
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/search",
 		strings.NewReader(`{"source":"hf","sort":"updated","cursor":"current==~current=="}`))
 	r.SetPathValue("key", "image")
-	a.searchIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.SearchIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 	var answer map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &answer)
 	if rec.Code != http.StatusOK || answer["next_cursor"] != "next==~next==" {
@@ -262,7 +262,7 @@ func TestFilesRouteListsForTheEngineAndPassesARefusalOn(t *testing.T) {
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/files",
 			strings.NewReader(`{"source":{"hf":{"repo":"`+repo+`"}}}`))
 		r.SetPathValue("key", "image")
-		a.listIngestFiles(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		a.ListIngestFiles(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out

@@ -335,8 +335,8 @@ func TestEngineGatewayFailsAtOnceWhenAnExternalEngineIsDown(t *testing.T) {
 func adminRowFor(t *testing.T, a engineAdminAPI) map[string]any {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	a.get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
-		engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
+		engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	var out struct {
 		Engines []map[string]any `json:"engines"`
 	}
