@@ -328,7 +328,7 @@ func TestEngineECSBoxReadsTheInstanceType(t *testing.T) {
 		t.Fatalf("instanceType = %q, want g6e.2xlarge", b.InstanceType)
 	}
 
-	// 🔴 And the negative: no attribute means the type is UNKNOWN, which startGate must not
+	// 🔴 And the negative: no attribute means the type is UNKNOWN, which StartGate must not
 	// treat as "it matches the chosen class".
 	f2 := &fakeTTSECS{
 		svc:       &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, RunningCount: 1},

@@ -238,7 +238,7 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 	st := testSettingsStore(t)
 	f := &engineTestECS{desired: 1, running: 1}
 	e := newMemberTestEngine(t, f, st)
-	// Store-backed, so modelLabel has a real catalogue row to find the name on.
+	// Store-backed, so ModelLabel has a real catalogue row to find the name on.
 	e.Catalog = newEngineCatalog(st, "image")
 	if err := st.PutEngineModel(ctx, store.EngineModel{
 		Role: "image", ID: "sdxl-base-1.0", Kind: "checkpoint", DisplayName: "SDXL Base", Enabled: true,

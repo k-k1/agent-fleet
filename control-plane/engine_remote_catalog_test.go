@@ -458,7 +458,7 @@ func waitForBorrowedRow(t *testing.T, reg *engineRegistry, key string) *engineRu
 }
 
 // Run's contract is that it blocks until ctx ends, so the caller owns the goroutine and can wait
-// for it. newEngineRegistry relies on that to close pollDone; a Run that spawned its own goroutine
+// for it. newEngineRegistry relies on that to close PollDone; a Run that spawned its own goroutine
 // and returned would close it at once and the cleanup wait in awaitRemotePollExit would pass.
 func TestRemotesRunBlocksUntilItsContextEnds(t *testing.T) {
 	// A bubble with an in-memory far fleet: Run's only waits are the poll ticker and ctx, so

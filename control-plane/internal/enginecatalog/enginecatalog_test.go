@@ -463,8 +463,8 @@ func TestEngineBaseModelValidation(t *testing.T) {
 		t.Error("comfy has no vocabulary — the Console has nothing to build a selector from")
 	}
 	// ADR 0082 decision 2: a row's free-text KEY ("comfy-lan") must never be mistaken for its
-	// declared Provider ("comfy") — every caller here passes e.def.Provider, and this is the
-	// negative control that catches the day one of them is changed to pass e.def.Key instead.
+	// declared Provider ("comfy") — every caller here passes e.Def.Provider, and this is the
+	// negative control that catches the day one of them is changed to pass e.Def.Key instead.
 	if len(engine.BaseModelsFor("comfy-lan")) != 0 {
 		t.Error("a row's KEY was read as if it were its Provider — the family vocabulary must come from Provider alone")
 	}

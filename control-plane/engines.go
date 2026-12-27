@@ -64,7 +64,7 @@ type engineRuntimeState struct {
 	// which never holds a request.
 	Pending *enginePending
 	served  engineServed
-	// classes is the GPU ladder (ADR 0074), which ADR 0075 turned into the offer list. Empty on
+	// Classes is the GPU ladder (ADR 0074), which ADR 0075 turned into the offer list. Empty on
 	// every deployment that declares none, and then nothing in engine_class.go ever runs.
 	//
 	// 🔴 Read through ClassList() and written through setClasses(): this is the one part of
@@ -208,14 +208,14 @@ type engineRegistry struct {
 	// StartIngest attaches the deployment-wide ingest runner, for the same window: the table
 	// that came back with no rows carried no `ingest` block either, and without this a CP that
 	// booted inside the migration could serve every engine and still not be able to take a model
-	// in until it was replaced. nil for the same deployments build is nil for.
+	// in until it was replaced. nil for the same deployments Build is nil for.
 	StartIngest func(engineIngestDef) bool
 	// ingest is deployment-wide (one task definition serves both roles), so it hangs off the
 	// registry rather than off an engine. Nil when the stack declares none — a deployment
 	// running an ADR 0071 table, or one whose CP has no AWS at all.
 	Ing *engineIngester
 	// BuildComfy is Build, always set, for the image row the admin panel replaces at run time
-	// (engine_comfy_panel.go). Separate from build because build's nil-ness is what tells adopt
+	// (engine_comfy_panel.go). Separate from Build because Build's nil-ness is what tells Adopt
 	// there is nothing to adopt with.
 	BuildComfy func(engineDef) *engineRuntimeState
 	// ComfyFallback is the external image row this process would serve without the panel —
@@ -223,7 +223,7 @@ type engineRegistry struct {
 	// when there is none, and then clearing the panel takes the role away.
 	ComfyFallback *engineDef
 	// ComfyMu serialises a panel change from reading the current row to swapping it, and
-	// comfyWriteMu one save from the stored value to the swap (engine_comfy_panel.go).
+	// ComfyWriteMu one save from the stored value to the swap (engine_comfy_panel.go).
 	ComfyMu      sync.Mutex
 	ComfyWriteMu sync.Mutex
 }
@@ -231,7 +231,7 @@ type engineRegistry struct {
 // Ingester is the ingest runner, or nil when this deployment has none.
 //
 // Under the lock because it can now be attached AFTER boot, by the table reloader's goroutine
-// (see startIngest), while a request is reading it.
+// (see StartIngest), while a request is reading it.
 func (r *engineRegistry) Ingester() *engineIngester {
 	if r == nil {
 		return nil
@@ -539,7 +539,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 		reg.StartIngest(table.Ingest)
 	}
 	// One row's runtime, built the same way whether this process found it in the table at boot
-	// or the reloader met it later (adopt). Everything it needs is captured here rather than
+	// or the reloader met it later (Adopt). Everything it needs is captured here rather than
 	// passed: the clients, the stores, the cluster and the parameter name.
 	build := func(d engineDef) *engineRuntimeState {
 		// Detached from the caller's context on purpose. At boot this is the server's startup

@@ -597,7 +597,7 @@ func TestComfyPanelSaveLosesToAManagedRowAdoptedMidway(t *testing.T) {
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}}
 	reg.Build = func(engineDef) *engineRuntimeState { return managed }
 	reg.BuildComfy = func(d engineDef) *engineRuntimeState {
-		// The reloader's adopt, landing between the save's managed check and its swap.
+		// The reloader's Adopt, landing between the save's managed check and its swap.
 		if !reg.Adopt(managed.Def) {
 			t.Error("adopt refused the managed row")
 		}

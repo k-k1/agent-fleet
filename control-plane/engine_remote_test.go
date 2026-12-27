@@ -116,8 +116,8 @@ func TestEngineRegistryFromBorrowingAloneWiresNoAWS(t *testing.T) {
 	if len(reg.List()) != 0 {
 		t.Errorf("rows at boot = %d, want 0 (they arrive with the first catalogue fetch)", len(reg.List()))
 	}
-	// 🔴 And the builder is attached, which is what makes adopt possible at all. Without this the
-	// poll finds a role, calls adopt, and gets false for ever.
+	// 🔴 And the builder is attached, which is what makes Adopt possible at all. Without this the
+	// poll finds a role, calls Adopt, and gets false for ever.
 	if reg.Build == nil {
 		t.Fatal("reg.build is nil on the no-AWS lane — adopt can never take a borrowed row on")
 	}
