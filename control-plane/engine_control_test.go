@@ -285,7 +285,7 @@ func TestEngineHourlyRoundTripsFromTheControllerToTheAPI(t *testing.T) {
 	_ = c.Tick(t.Context())
 
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/api/admin/engines/image/hourly", nil)
 	r.SetPathValue("key", "image")

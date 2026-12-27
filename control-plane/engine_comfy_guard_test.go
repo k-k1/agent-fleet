@@ -130,7 +130,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	g := engineGateway{mgr: mgr, reg: reg}
 	if code, out := adminModel(t, a, "POST", "image", "",
 		`{"id":"sdxl-base-1.0","kind":"checkpoint","base_model":"sdxl",

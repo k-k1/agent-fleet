@@ -358,9 +358,9 @@ func TestEngineAdminRowContractForAnExternalEngine(t *testing.T) {
 	up := httptest.NewServer(comfyStub())
 	defer up.Close()
 	e := newTestExternalEngine(t, up.URL, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{
 		ByKey: map[string]*engineRuntimeState{"image": e},
-	}, st}
+	}, st)
 
 	row := adminRowFor(t, a)
 	if row["managed"] != false {
@@ -400,9 +400,9 @@ func TestEngineAdminRowContractForAnExternalEngine(t *testing.T) {
 func TestEngineAdminRefusesOnDemandForAnExternalEngine(t *testing.T) {
 	st := testSettingsStore(t)
 	e := newTestExternalEngine(t, "http://192.0.2.20:8188", st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{
 		ByKey: map[string]*engineRuntimeState{"image": e},
-	}, st}
+	}, st)
 
 	code, out := adminPut(t, a, "image", `{"mode":"ondemand"}`)
 	if code != http.StatusBadRequest {
@@ -447,7 +447,7 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	g := engineGateway{mgr: mgr, reg: reg}
 
 	// The admin list, and the mode toggle in both directions.

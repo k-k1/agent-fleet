@@ -197,7 +197,7 @@ func TestComfyPanelFirstSaveOnACPWithNoEngines(t *testing.T) {
 	if reg == nil || reg.Get("image") != nil {
 		t.Fatalf("registry = %+v, want an empty one", reg)
 	}
-	a := engineAdminAPI{memberAuth{mgr}, reg, mgr.store}
+	a := newEngineAdminAPI(mgr, reg, mgr.store)
 	if code, body := comfyPanelCall(t, a, "PUT", `{"url":"`+srv.URL+`/","key":"k1"}`); code != http.StatusOK {
 		t.Fatalf("PUT = %d %s", code, body)
 	}
@@ -223,7 +223,7 @@ func TestComfyPanelSaveSwapsTheRowLiveAndClearFallsBackToEnv(t *testing.T) {
 	mgr, st := comfyPanelManager(t)
 	ctx := context.Background()
 	reg := newEngineRegistry(ctx, mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 
 	before := reg.Get("image")
 	if before == nil || before.Def.URL != envSrv.URL || before.APIKey != "env-secret" {
@@ -294,7 +294,7 @@ func TestComfyPanelKeyNeverLeaves(t *testing.T) {
 	mgr, st := comfyPanelManager(t)
 	ctx := context.Background()
 	reg := newEngineRegistry(ctx, mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	const secret = "s3cr3t-bearer-value"
 
 	put := mustOK(t, a, "PUT", `{"url":"http://192.0.2.20:8188","key":"`+secret+`"}`)
@@ -347,7 +347,7 @@ func TestComfyPanelRefusesABadURLBeforeStoringAnything(t *testing.T) {
 	mgr, st := comfyPanelManager(t)
 	ctx := context.Background()
 	reg := newEngineRegistry(ctx, mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	for _, body := range []string{
 		`{"url":"http://admin:pw@192.0.2.20:8188","key":"k"}`,
 		`{"url":"ftp://192.0.2.20","key":"k"}`,
@@ -377,7 +377,7 @@ func TestComfyPanelDoesNotReplaceAManagedRow(t *testing.T) {
 	}
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": managed}}
 	reg.BuildComfy = func(d engineDef) *engineRuntimeState { return &engineRuntimeState{Def: d} }
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 
 	code, body := comfyPanelCall(t, a, "PUT", `{"url":"http://192.0.2.20:8188","key":"k"}`)
 	if code != http.StatusConflict || !strings.Contains(body, errCodeEngineComfyManaged) {
@@ -439,7 +439,7 @@ func TestComfyPanelStateIsOnTheEngineListForTheOperatorOnly(t *testing.T) {
 	comfyPanelEnv(t, nil)
 	mgr, st := comfyPanelManager(t)
 	reg := newEngineRegistry(context.Background(), mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	mustOK(t, a, "PUT", `{"url":"http://192.0.2.20:8188","key":"s3cr3t"}`)
 	list := func(super bool) map[string]any {
 		rec := httptest.NewRecorder()
@@ -553,7 +553,7 @@ func TestComfyPanelFailedWriteKeepsThePreviousPair(t *testing.T) {
 	mgr.store = fs
 	ctx := context.Background()
 	reg := newEngineRegistry(ctx, mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, fs}
+	a := newEngineAdminAPI(mgr, reg, fs)
 	mustOK(t, a, "PUT", `{"url":"`+oldSrv.URL+`","key":"key-a"}`)
 
 	fs.fail = true
@@ -603,7 +603,7 @@ func TestComfyPanelSaveLosesToAManagedRowAdoptedMidway(t *testing.T) {
 		}
 		return &engineRuntimeState{Def: d}
 	}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 
 	code, body := comfyPanelCall(t, a, "PUT", `{"url":"http://192.0.2.20:8188","key":"k"}`)
 	if code != http.StatusConflict || !strings.Contains(body, errCodeEngineComfyManaged) {

@@ -51,7 +51,7 @@ type engineIngestGrant struct {
 // with no memberships at all (AF_PROVISION=invite before the first tenant exists) has to keep
 // working for the one person who can set it up.
 func (a engineAdminAPI) ingestAdminFor(w http.ResponseWriter, r *http.Request) (engineIngestGrant, bool) {
-	ident, aerr := a.mgr.identityFor(r.Context(), r)
+	ident, aerr := a.host.identityFor(r.Context(), r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return engineIngestGrant{}, false
@@ -59,14 +59,14 @@ func (a engineAdminAPI) ingestAdminFor(w http.ResponseWriter, r *http.Request) (
 	if ident.Role == "super_admin" {
 		return engineIngestGrant{ident: ident, super: true}, true
 	}
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "super_admin required"})
 		return engineIngestGrant{}, false
 	}
 	// ListMemberships returns ACTIVE rows only, so a tenant_admin taken off the roster stops
 	// passing here as soon as the row is deactivated — the same property anyTenantAdminFor
 	// relies on.
-	ms, err := a.mgr.store.ListMemberships(r.Context(), ident.ID)
+	ms, err := a.store.ListMemberships(r.Context(), ident.ID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return engineIngestGrant{}, false
@@ -75,15 +75,15 @@ func (a engineAdminAPI) ingestAdminFor(w http.ResponseWriter, r *http.Request) (
 	// to whichever of the caller's tenants happens to have one: scanning all memberships let
 	// a session that one tenant's rules refuse start an ingest on the strength of another.
 	if len(ms) > 0 {
-		mv, aerr := selectMembership(ms, r.Header.Get("X-AF-Tenant"))
+		mv, aerr := a.host.selectMembership(ms, r.Header.Get("X-AF-Tenant"))
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return engineIngestGrant{}, false
 		}
 		if mv.Role == "tenant_admin" {
-			t, err := a.mgr.store.GetTenant(r.Context(), mv.TenantID)
-			if err == nil && parseLimits(t.Limits).AllowEngineIngest {
-				if aerr := a.mgr.checkTenantAdminAccess(r.Context(), ident, mv.TenantID, mv.TenantSlug); aerr != nil {
+			t, err := a.store.GetTenant(r.Context(), mv.TenantID)
+			if err == nil && a.host.allowsEngineIngest(t.Limits) {
+				if aerr := a.host.checkTenantAdminAccess(r.Context(), ident, mv.TenantID, mv.TenantSlug); aerr != nil {
 					writeAPIErr(w, aerr)
 					return engineIngestGrant{}, false
 				}
@@ -115,10 +115,10 @@ func (a engineAdminAPI) withIngestAdmin(h func(http.ResponseWriter, *http.Reques
 // every other engine action IS deployment-wide (a mode, a class, a selected checkpoint), and a
 // tenant id on those rows would claim a scope they do not have.
 func (a engineAdminAPI) auditFor(r *http.Request, g engineIngestGrant, action, target string) {
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		return
 	}
-	_ = a.mgr.store.InsertAudit(r.Context(), store.AuditLog{
+	_ = a.store.InsertAudit(r.Context(), store.AuditLog{
 		ID: store.NewID(), TenantID: g.tenantID, ActorKind: "admin", ActorID: g.ident.ID,
 		Action: action, Target: target, At: store.NowTS(),
 	})
@@ -189,7 +189,7 @@ func pickKeys(src map[string]any, keys []string) map[string]any {
 // ever visible.
 func (a engineAdminAPI) ingestJobsFor(r *http.Request, g engineIngestGrant, key string) ([]store.EngineIngestJob, error) {
 	if g.super {
-		return a.mgr.store.ListEngineIngestJobs(r.Context(), key, 20)
+		return a.store.ListEngineIngestJobs(r.Context(), key, 20)
 	}
-	return a.mgr.store.ListEngineIngestJobsByTenant(r.Context(), key, g.tenantID, 20)
+	return a.store.ListEngineIngestJobsByTenant(r.Context(), key, g.tenantID, 20)
 }

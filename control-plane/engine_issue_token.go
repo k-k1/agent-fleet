@@ -70,12 +70,20 @@ const engineIssueTokenWarning = "This is the membership's own engine credential,
 const engineIssueTokenPersonWarning = " This membership already has a workspace, which is what a person's membership looks like — " +
 	"lending a person's issuing token is what ADR 0079 decision 3 forbids, because revoking it would mean rotating the signing master."
 
+// engineLendingAPI is the two admin routes about lending this deployment's engines to another:
+// the credential the borrower presents, and whose work the engines did (engine_usage.go). They
+// need the token signing root and the usage ledger, which the panel's other routes do not.
+type engineLendingAPI struct {
+	memberAuth
+	reg *engineRegistry
+}
+
 // postIssueToken (POST /api/admin/engines/issue-token) mints and shows the issuing token of the
 // membership named by {tenant_slug, user_key}.
 //
 // POST rather than GET although it reads: a credential in a URL is a credential in the browser
 // history, in the proxy log and in the CP's own access log.
-func (a engineAdminAPI) postIssueToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a engineLendingAPI) postIssueToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	if a.mgr == nil || a.mgr.store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
@@ -146,7 +154,10 @@ func (a engineAdminAPI) postIssueToken(w http.ResponseWriter, r *http.Request, i
 	}
 	// Showing a credential is an act somebody has to be able to answer for later. The token
 	// itself is in neither the ledger nor the log — only whose it was.
-	a.audit(r.Context(), ident, "engine.issue_token", mv.TenantSlug+"/"+key+" "+mem.ID)
+	_ = a.mgr.store.InsertAudit(r.Context(), store.AuditLog{
+		ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
+		Action: "engine.issue_token", Target: mv.TenantSlug + "/" + key + " " + mem.ID, At: store.NowTS(),
+	})
 	log.Printf("engines: issuing token shown to a super_admin for membership %s (%s/%s)", mem.ID, mv.TenantSlug, key)
 	// The BODY of this response is a long-lived credential, which is not true of any other engine
 	// route. A POST answer is not normally cached, but "not normally" is the wrong standard for a
@@ -158,12 +169,12 @@ func (a engineAdminAPI) postIssueToken(w http.ResponseWriter, r *http.Request, i
 
 // membershipFor resolves {tenant_slug, user_key} the way adminAPI.resolveMember does — tenant
 // by slug, identity by user key, membership by the pair. It is written out here rather than
-// borrowed because engineAdminAPI embeds memberAuth, not adminAPI.
+// borrowed because engineLendingAPI embeds memberAuth, not adminAPI.
 //
 // GetIdentityByUserKey, NOT UpsertIdentity: the admin lifecycle routes create the identity as a
 // side effect of being asked about it, which is harmless for "stop this workspace" and wrong
 // here — a typo in a user key must be a 404, not a new identity with a credential minted for it.
-func (a engineAdminAPI) membershipFor(ctx context.Context, slug, key string) (store.Membership, *apiError) {
+func (a engineLendingAPI) membershipFor(ctx context.Context, slug, key string) (store.Membership, *apiError) {
 	t, ok, err := a.mgr.store.GetTenantBySlug(ctx, slug)
 	if err != nil {
 		return store.Membership{}, internalErr(err)
@@ -191,7 +202,7 @@ func (a engineAdminAPI) membershipFor(ctx context.Context, slug, key string) (st
 // issuingSignKey returns the key the gateway verifies with. The registry holds it (engines.go),
 // and it is derived there from the same master — so the fallback is the identical value and not
 // a guess. It matters only for a CP whose registry was built without a manager, which is a test.
-func (a engineAdminAPI) issuingSignKey() []byte {
+func (a engineLendingAPI) issuingSignKey() []byte {
 	if a.reg != nil && len(a.reg.SignKey) > 0 {
 		return a.reg.SignKey
 	}

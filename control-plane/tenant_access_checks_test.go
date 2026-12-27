@@ -312,7 +312,7 @@ func TestIngestGateIsBoundToTheSelectedTenant(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t)
 	reg, _ := newAdminTestRegistry(t, &engineTestECS{}, testSettingsStore(t))
-	a := engineAdminAPI{memberAuth{f.mgr}, reg, f.st}
+	a := newEngineAdminAPI(f.mgr, reg, f.st)
 	gate := func(r *http.Request) (int, string) {
 		w := httptest.NewRecorder()
 		g, ok := a.ingestAdminFor(w, r)

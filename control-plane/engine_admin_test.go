@@ -60,7 +60,7 @@ func TestEngineAdminModes(t *testing.T) {
 	f := &engineTestECS{desired: 1, running: 1}
 	reg, e := newAdminTestRegistry(t, f, st)
 	_ = e
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	code, out := adminPut(t, a, "image", `{"mode":"off"}`)
 	if code != http.StatusOK {
@@ -107,7 +107,7 @@ func TestEngineAdminIdleWindow(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	reg, e := newAdminTestRegistry(t, &engineTestECS{}, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	put := func(body string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
@@ -153,7 +153,7 @@ func TestEngineAdminModePushesTheCatalogue(t *testing.T) {
 
 	st := testSettingsStore(t)
 	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 1, running: 1}, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	// All three, because each reaches the end of the handler by a different path and the mode
 	// is stored on every one of them.
@@ -178,7 +178,7 @@ func TestEngineAdminOffTakesItOutOfTheCatalogueAndRefusesRouting(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	reg, e := newAdminTestRegistry(t, &engineTestECS{desired: 1, running: 1}, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	g := engineGateway{mgr: &manager{store: st}, reg: reg}
 	// A positive control first: with the engine on, it IS in the catalogue. Without this a
@@ -213,7 +213,7 @@ func TestEngineAdminRefusesWhatItCannotMean(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	reg, _ := newAdminTestRegistry(t, &engineTestECS{}, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	if code, _ := adminPut(t, a, "image", `{"mode":"maybe"}`); code != http.StatusBadRequest {
 		t.Errorf("unknown mode = %d, want 400 rather than one of the three by accident", code)
@@ -236,7 +236,7 @@ func TestEngineAdminListsEveryEngine(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 0}, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	rec := httptest.NewRecorder()
 	a.get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil), engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
@@ -284,7 +284,7 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 	e.ECS.RoleAttr = engineBoxRole(e.Def)
 	e.Demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	ctx := t.Context()
 
 	// Nothing has ever asked for it: no demand mark, so no stop time. The controller judges
@@ -378,7 +378,7 @@ func engineModelAdminAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, sto
 	e.Catalog = newEngineCatalog(st, "image")
 	// No SSM and no ActiveParam: PublishActiveSet is then a no-op, which is what a CP with an
 	// inline table does. What is under test here is the ROW, not the publish.
-	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st
+	return newEngineAdminAPI(&manager{store: st}, reg, st), e, st
 }
 
 func adminModel(t *testing.T, a engineAdminAPI, method, key, id, body string) (int, map[string]any) {
@@ -478,7 +478,7 @@ func TestIngestRefusesAPressWithNoPlan(t *testing.T) {
 	e.Settings, e.Ctrl = st, nil
 	e.Catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	ecsAPI := &fakeIngestECS{}
 	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
@@ -563,7 +563,7 @@ func TestEngineAdminRowMustHoldWhatItsFamilyReads(t *testing.T) {
 	e.Settings, e.Ctrl = st, nil
 	e.Catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	ctx := t.Context()
 	if err := st.PutEngineModel(ctx, store.EngineModel{
 		Role: "image", ID: "flux1-dev", Kind: "checkpoint",
@@ -1007,7 +1007,7 @@ func TestEngineAdminComfyDemandsADeclaredFamily(t *testing.T) {
 	e.Settings = st
 	e.Ctrl = nil
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	e.Catalog = newEngineCatalog(st, "image")
 
 	body := func(extra string) string {
@@ -1062,7 +1062,7 @@ func TestEngineAdminRowCarriesTheFamilyVocabulary(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": comfy}}, st}
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": comfy}}, st)
 	row := a.row(t.Context(), comfy)
 	fams, _ := row["base_models"].([]string)
 	if len(fams) == 0 {
@@ -1100,7 +1100,7 @@ func TestEngineAdminModelBaseModelPatch(t *testing.T) {
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	e.Settings, e.Ctrl = st, nil
 	e.Catalog = newEngineCatalog(st, "image")
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st}
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st)
 
 	seeded := store.EngineModel{
 		Role: "image", ID: "seeded", Kind: "checkpoint", Enabled: true, Selected: true,
@@ -1496,7 +1496,7 @@ func TestEngineAdminRefusesAWindowEditOnABorrowedRow(t *testing.T) {
 		Remote:   rem,
 	}
 	e.Catalog.Source = rem.CatalogSource()
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st}
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st)
 
 	for _, body := range []string{`{"context_tokens":4096,"max_output_tokens":1024}`, `{"vram_mib":19000}`} {
 		code, out := putModelReq(t, a, "m1", body)
@@ -1537,7 +1537,7 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "other", Kind: "checkpoint", BaseModel: "sdxl",
 		Files: []store.EngineModelFile{{S3Key: "image/checkpoints/occupied.safetensors"}},
@@ -1657,7 +1657,7 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 				Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 				Storage: modelstore.New("models", &modelstoretest.Metadata{States: map[string]string{key: tc.state}}),
 			})
-			a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+			a := newEngineAdminAPI(&manager{store: st}, reg, st)
 			// The finished ingest that wrote those bytes, still in the history — which is right:
 			// while nothing in the catalogue points at the key, this row is the deployment's only
 			// written address for them.
@@ -1798,7 +1798,7 @@ func TestEngineIngestIsRefusedForABorrowedRoleAndAllowedForAnExternalOne(t *test
 	call := func(t *testing.T, e *engineRuntimeState, st store.Store) (int, string) {
 		t.Helper()
 		reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}
-		a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+		a := newEngineAdminAPI(&manager{store: st}, reg, st)
 		reg.Ing = newEngineIngester(engineIngesterConfig{
 			Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 			Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
@@ -2104,7 +2104,7 @@ func TestEngineAdminHealsAMissingGeometryFromTheBucket(t *testing.T) {
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	// The row as both deployments hold it: a window, a file, and no geometry at all.
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
@@ -2167,7 +2167,7 @@ func TestEngineAdminGeometryHealIsBestEffort(t *testing.T) {
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "unreadable", Kind: "checkpoint", BaseModel: "sdxl",
 		Files:         []store.EngineModelFile{{S3Key: key, Bytes: 1 << 30}},
@@ -2219,7 +2219,7 @@ func TestEngineAdminGeometryHealDoesNotRevertAConcurrentEdit(t *testing.T) {
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "qwen", Kind: "checkpoint", BaseModel: "sdxl",
 		Files:         []store.EngineModelFile{{S3Key: key, Bytes: 12_040_883_104}},
@@ -2273,7 +2273,7 @@ func TestEngineAdminGeometryHealUpgradesAPreModifierRow(t *testing.T) {
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	// The 0062 shape: four numbers, no modifiers, no ceiling.
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "qwen", Kind: "checkpoint", BaseModel: "sdxl",
@@ -2358,7 +2358,7 @@ func TestEngineAdminGeometryHealWillNotStapleAnOldShapeToANewFile(t *testing.T) 
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "qwen", Kind: "checkpoint", BaseModel: "sdxl",
 		Files:         []store.EngineModelFile{{S3Key: old, Bytes: 1 << 30}},

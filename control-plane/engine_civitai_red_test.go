@@ -131,7 +131,7 @@ func TestCivitaiRedSearchRunsWhereItIsOffered(t *testing.T) {
 func TestEngineListCarriesTheCatalogSources(t *testing.T) {
 	st := testSettingsStore(t)
 	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 0}, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	for _, tc := range []struct {
 		offered bool
@@ -159,7 +159,7 @@ func TestEngineListCarriesTheCatalogSources(t *testing.T) {
 func TestCivitaiRedSwitchIsAuditedAndRefusedWhereUnavailable(t *testing.T) {
 	st := testSettingsStore(t)
 	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 0}, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	put := func(body string) (int, engineCivitaiRedStatus) {
 		t.Helper()
 		rec := httptest.NewRecorder()

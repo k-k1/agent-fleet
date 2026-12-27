@@ -82,7 +82,7 @@ func (a engineAdminAPI) refreshModelMeta(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -109,7 +109,7 @@ func (a engineAdminAPI) refreshModelMeta(w http.ResponseWriter, r *http.Request,
 		DisplayName: res.DisplayName, VersionName: res.VersionName,
 		PreviewURL: res.PreviewURL, ThumbURL: res.ThumbURL,
 	}
-	found, err := a.mgr.store.SetEngineModelDisplay(ctx, e.Def.Key, id, d)
+	found, err := a.store.SetEngineModelDisplay(ctx, e.Def.Key, id, d)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return

@@ -263,7 +263,7 @@ func TestBorrowedAdminRowStatesItsOwnLifecycle(t *testing.T) {
 	}
 	e.Catalog.Source = e.Remote.CatalogSource()
 	reg.ByKey["image"] = e
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	row := a.row(t.Context(), e)
 	if row["lifecycle"] != engineLifecycleRemote {
@@ -300,7 +300,7 @@ func TestBorrowedCatalogueWritesAreRefused(t *testing.T) {
 	}
 	e.Catalog.Source = rem.CatalogSource()
 	reg.ByKey["image"] = e
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	ident := store.Identity{ID: "u1"}
 
 	for _, c := range []struct {

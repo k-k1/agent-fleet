@@ -222,7 +222,7 @@ func TestEngineModelPurgeRefusesWithoutAnAuditRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Catalog.Invalidate()
-	a.mgr.store = auditFailingStore{st, failEveryAudit}
+	a.store = auditFailingStore{st, failEveryAudit}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("DELETE", "/api/admin/engines/image/models/tmp-model?purge=1", nil)
@@ -271,7 +271,7 @@ func TestEngineModelPurgeWritesOnePairWithTheAnsweredOutcome(t *testing.T) {
 			e.SSM, e.ActiveParam = failingSSMWriter{}, "/af/engines/image/active"
 		}, http.StatusBadGateway, "the active set was not published: "},
 		{"catalogue unreadable", func(a *engineAdminAPI, _ *engineRuntimeState) {
-			a.mgr.store = catalogUnreadableStore{a.mgr.store}
+			a.store = catalogUnreadableStore{a.store}
 		}, http.StatusOK, "whether it had files is unknown"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

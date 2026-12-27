@@ -95,7 +95,7 @@ func enginePlanAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Sto
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("image", head),
 	})
-	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st, head
+	return newEngineAdminAPI(&manager{store: st}, reg, st), e, st, head
 }
 
 func enginePlanOf(t *testing.T, a engineAdminAPI, e *engineRuntimeState, body string) enginePlan {
@@ -883,7 +883,7 @@ func TestPlanAllReusePartsSkipListEngineModels(t *testing.T) {
 	e.Catalog.Invalidate()
 
 	cs := &listCountStore{Store: st}
-	a.mgr.store = cs
+	a.store = cs
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",

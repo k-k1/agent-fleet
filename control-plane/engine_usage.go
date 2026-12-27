@@ -547,7 +547,7 @@ type engineAttribution struct {
 //
 // super_admin, like the uptime route next door and for the same reason: it is a statement about
 // the whole deployment's hardware, across every tenant.
-func (a engineAdminAPI) attribution(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+func (a engineLendingAPI) attribution(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	if a.reg.Get(key) == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})

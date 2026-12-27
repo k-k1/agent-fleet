@@ -1274,7 +1274,7 @@ func TestTheAdminToggleAndTheControllerBuyOneBoxBetweenThem(t *testing.T) {
 	const offers = "spotA|Spot A|22000|g6.xlarge|4-8|15000-65536|1.57|spot;" + twoOffers
 	e := newOfferTestEngine(t, api, fleet, offers, st)
 	acceptInterruption(t, st, "image")
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st}
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st)
 
 	if code, out := adminPut(t, a, "image", `{"mode":"on"}`); code != http.StatusOK {
 		t.Fatalf("on = %d (%v) — a box on its way up is not a failed request", code, out)
@@ -1301,7 +1301,7 @@ func TestTheAdminRowCarriesTheOffersTheTrailAndTheOfferOnTheBox(t *testing.T) {
 	const offers = "spotA|Spot A|22000|g6.xlarge|4-8|15000-65536|1.57|spot;" +
 		"l4|L4|22000|g6.xlarge|4-8|15000-65536|1.26|od"
 	e := newOfferTestEngine(t, api, fleet, offers, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st}
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st)
 
 	row := a.row(t.Context(), e)
 	offerRows, _ := row["offers"].([]map[string]any)
@@ -1356,7 +1356,7 @@ func TestPutClassWithAnEmptyIdUnpins(t *testing.T) {
 	st := testSettingsStore(t)
 	fleet := &fakeFleet{}
 	e := newOfferTestEngine(t, &offerECS{}, fleet, twoOffers, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st}
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st)
 
 	if code, out := putClass(t, a, `{"class":"l40s"}`); code != http.StatusOK {
 		t.Fatalf("pin = %d (%v)", code, out)
@@ -1480,7 +1480,7 @@ func TestAStartOnAnEngineThatIsAlreadyUpBuysNothing(t *testing.T) {
 	fleet := &fakeFleet{instance: "i-77"}
 	api := &offerECS{}
 	e := newOfferTestEngine(t, api, fleet, twoOffers, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st}
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st)
 
 	tickIntoAStart(t, e, st)
 	api.register("i-77", "engine-image", "g6.xlarge")
@@ -1556,7 +1556,7 @@ func TestModeOnWhileRunningKeepsTheTrail(t *testing.T) {
 	fleet := &fakeFleet{instance: "i-77"}
 	api := &offerECS{}
 	e := newOfferTestEngine(t, api, fleet, twoOffers, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st}
+	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st)
 
 	// A start that got its box and its task.
 	tickIntoAStart(t, e, st)

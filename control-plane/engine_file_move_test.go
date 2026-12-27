@@ -110,7 +110,7 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	press := func(body string) (int, map[string]any) {
 		t.Helper()
@@ -232,7 +232,7 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	press := func() (int, string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -285,7 +285,7 @@ func TestCompleteRefusesToMoveBytesAnotherRowDeclares(t *testing.T) {
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost,
 		"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
@@ -318,7 +318,7 @@ func TestCompleteRefusesToMoveBytesThatAreNotThere(t *testing.T) {
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
 	})
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost,
 		"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))

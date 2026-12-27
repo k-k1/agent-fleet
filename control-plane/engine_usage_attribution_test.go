@@ -207,7 +207,7 @@ func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	g := engineGateway{mgr: mgr, reg: reg}
 
 	// serve refuses before the demand mark when the catalogue is empty, so the row needs a model

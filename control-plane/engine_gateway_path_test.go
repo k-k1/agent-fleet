@@ -39,7 +39,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	if code, out := adminModel(t, a, "POST", "image", "",
 		`{"id":"m","kind":"checkpoint","base_model":"sdxl","files":[{"s3Key":"checkpoints/m.safetensors"}]}`,
 	); code != http.StatusOK {

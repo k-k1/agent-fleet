@@ -116,7 +116,7 @@ func vaeComfyAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store
 	e.Settings, e.Ctrl = st, nil
 	e.Catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st
+	return newEngineAdminAPI(&manager{store: st}, reg, st), e, st
 }
 
 func vaeModelRows(t *testing.T, a engineAdminAPI, e *engineRuntimeState) map[string]map[string]any {

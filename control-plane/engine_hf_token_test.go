@@ -44,7 +44,7 @@ func TestGatedIngestFollowsTheRegisteredToken(t *testing.T) {
 	mgr := &manager{store: st}
 	mgr.master32 = master[:]
 	mgr.custodian = newLocalCustodian(mgr.master32)
-	a.memberAuth = memberAuth{mgr}
+	a.store, a.host = mgr.store, engineAdminCP{mgr}
 	sm := &enginetokentest.Secrets{}
 	def := engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"},
 		TokenSecret: "arn:aws:secretsmanager:ap-northeast-1:1:secret:af-x-hf"}
@@ -116,7 +116,7 @@ func TestHfTokenRoutesRegisterAndRemove(t *testing.T) {
 	mgr := &manager{store: st}
 	mgr.master32 = master[:]
 	mgr.custodian = newLocalCustodian(mgr.master32)
-	a.memberAuth = memberAuth{mgr}
+	a.store, a.host = mgr.store, engineAdminCP{mgr}
 	sm := &enginetokentest.Secrets{}
 	def := engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"},
 		TokenSecret: "arn:aws:secretsmanager:ap-northeast-1:1:secret:af-x-hf"}
