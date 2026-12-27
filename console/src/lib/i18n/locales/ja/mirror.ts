@@ -50,6 +50,7 @@ export const mirror = {
     "ターミナルで再開方法の選択待ちです。コンテキストをそのまま維持するには「2. Resume full session as-is」を選んでください。",
   "mirror.open_terminal": "ターミナルを開く",
   "mirror.connector_sign_in_hint": "Claude Code が claude.ai コネクターのサインイン確認を待っています。",
+  "mirror.agy_setup_hint": "Antigravity CLI が初回設定（配色と利用規約）の画面を表示しています。ターミナルで回答してください。回答するまで、ここからのメッセージはチャットに届きません。",
   "mirror.codex_update_note":
     "codex のアップデート確認待ちです。「1. Update now」を選ぶとプロセスが終了しセッションが切れるため、スキップを推奨します（更新はイメージ再ビルドで反映されます）。",
   "mirror.skip_continue": "スキップして続行",

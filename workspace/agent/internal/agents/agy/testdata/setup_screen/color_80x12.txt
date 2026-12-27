@@ -1,0 +1,12 @@
+Welcome to Antigravity CLI!
+
+Choose your color scheme:        ╭─────────────────────────────────────────────╮
+                                 │ > you: add a greeting function              │
+  > terminal                     │                                             │
+    light                        │   Here's the change:                        │
+    solarized light              │                                             │
+  (1–7 of 13 lines)
+
+    [Next]
+
+  ↑/↓ Navigate · enter Confirm · shift+↑/↓ Scroll

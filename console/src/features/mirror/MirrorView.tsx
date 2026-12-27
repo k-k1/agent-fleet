@@ -30,6 +30,7 @@ import {
   ResumeNotice,
   ResumingNotice,
   TerminalConnectorSignInNotice,
+  TerminalAgySetupNotice,
   TerminalResumeNotice,
   TerminalUpdateNotice,
   WsStoppedNotice,
@@ -823,6 +824,8 @@ function MirrorViewBody({
         <WsStoppedNotice />
       ) : alive && termState === "connector_sign_in" ? (
         <TerminalConnectorSignInNotice onOpenTerminal={() => onToggleMirror(false)} />
+      ) : alive && termState === "agy_setup" ? (
+        <TerminalAgySetupNotice onOpenTerminal={() => onToggleMirror(false)} />
       ) : termState === "resume" ? (
         <TerminalResumeNotice onOpenTerminal={() => onToggleMirror(false)} />
       ) : termState === "update" ? (

@@ -6,7 +6,7 @@ import "testing"
 // carried before the table.
 func oldTranscriptTraits(kind string) (own, hasTerminal bool, normal string, planInMeta bool) {
 	own = kind == "claude"
-	hasTerminal = kind == "codex"
+	hasTerminal = kind == "codex" || kind == "agy" // agy: its first-run screens
 	normal = "Default"
 	if kind == "opencode" {
 		normal = "Build"

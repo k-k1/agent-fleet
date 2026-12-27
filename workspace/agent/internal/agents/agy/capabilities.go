@@ -24,9 +24,14 @@ func (agentImpl) SendWaitsForComposer() bool { return true }
 // PaneBootScreen is agents.BootScreenProbe: this package's PaneBootScreen.
 func (agentImpl) PaneBootScreen(pane string) bool { return PaneBootScreen(pane) }
 
-// PromptModal is agents.ModalProbe: the conversation DB's last step (pending.go). It reports
-// ONLY the blocking states ("question" / "permission"), so "" means nothing is pending.
+// PromptModal is agents.ModalProbe: the first-run screens on the pane (setup_screen.go), else
+// the conversation DB's last step (pending.go). It reports ONLY the blocking states
+// (SetupScreenState / "question" / "permission"), so "" means nothing is pending.
 func (agentImpl) PromptModal(m session.Meta) string {
+	// Ahead of the DB: a resumed conversation's last step says nothing about these screens.
+	if onSetupScreen(m) {
+		return SetupScreenState
+	}
 	st, _ := Probe(m)
 	return st
 }

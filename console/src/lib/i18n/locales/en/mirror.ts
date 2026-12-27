@@ -156,6 +156,7 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.viewing_history_ws_stopped": "Viewing history (workspace stopped)",
   "mirror.select_in_terminal": "Choose in the terminal",
   "mirror.connector_sign_in_hint": "Claude Code is waiting for a claude.ai connector sign-in choice.",
+  "mirror.agy_setup_hint": "Antigravity CLI is showing its first-run setup (color scheme and terms of service). Answer it in the terminal; nothing sent from here reaches the chat until then.",
   "mirror.resume_choice_hint": "Waiting to choose how to resume (“2” keeps the context)",
   "mirror.skip_until_next": "Skip until the next version",
   "mirror.update_choice_hint": "Waiting to choose on the update prompt",

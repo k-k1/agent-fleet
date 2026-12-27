@@ -68,6 +68,10 @@ Agent Fleet can record a detected usage-limit refusal as a failed turn even when
 
 ## Troubleshooting
 
+### A session says "Antigravity CLI is showing its first-run setup"
+
+agy is on its color scheme or terms-of-service screen, which takes no prompt. Open the terminal and answer it there. On the terms screen, the checkbox is consent for Google to collect your interaction data; leave it unchecked if you do not want that. To skip these screens in new sessions, connect again from the Antigravity card. A session that is already open keeps the screen until you answer it or start it again.
+
 ### The card says "Not available on this host", and agy is not among the launch choices
 
 The card shows the reason in parentheses. Select another agent.
