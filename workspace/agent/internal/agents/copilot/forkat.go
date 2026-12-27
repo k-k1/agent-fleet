@@ -36,9 +36,14 @@ import (
 // forkEvent is the slice of an events.jsonl line the cut logic reasons about. Lines
 // travel to the branch verbatim; this is only for finding and validating the cut.
 type forkEvent struct {
-	Type string `json:"type"`
-	ID   string `json:"id"`
+	Type    string `json:"type"`
+	ID      string `json:"id"`
+	AgentID string `json:"agentId"`
 }
+
+// isPrompt reports whether the line is a prompt of the conversation itself; a subagent's
+// user.message sits in the middle of the parent's turn, so it is no place to cut.
+func (e forkEvent) isPrompt() bool { return e.Type == "user.message" && e.AgentID == "" }
 
 // cutIndexAt finds the line to cut BEFORE for anchor. The anchor must be a user.message
 // — the mirror only offers those, but the value arrives from the client.
@@ -51,7 +56,7 @@ func cutIndexAt(lines [][]byte, anchor string) (int, error) {
 		if json.Unmarshal(ln, &ev) != nil || ev.ID != anchor {
 			continue
 		}
-		if ev.Type != "user.message" {
+		if !ev.isPrompt() {
 			return 0, errors.New("この行からは分岐できません（ユーザーの発言を選んでください） / cannot fork from this line (pick a user message)")
 		}
 		return i, nil
@@ -72,7 +77,7 @@ func nextPromptID(lines [][]byte, anchor string) (string, error) {
 		if json.Unmarshal(ln, &ev) != nil {
 			continue
 		}
-		if ev.Type == "user.message" && ev.ID != "" {
+		if ev.isPrompt() && ev.ID != "" {
 			return ev.ID, nil
 		}
 	}
@@ -108,7 +113,7 @@ func forkEventLines(lines [][]byte, anchor, srcSid, dstSid string) ([][]byte, er
 func hasUserMessage(lines [][]byte) bool {
 	for _, ln := range lines {
 		var ev forkEvent
-		if json.Unmarshal(ln, &ev) == nil && ev.Type == "user.message" {
+		if json.Unmarshal(ln, &ev) == nil && ev.isPrompt() {
 			return true
 		}
 	}

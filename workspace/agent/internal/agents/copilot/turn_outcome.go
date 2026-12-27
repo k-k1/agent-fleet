@@ -142,7 +142,7 @@ func failureFrom(f *os.File, off int64, userResets bool) string {
 				Message string `json:"message"`
 			} `json:"data"`
 		}
-		if json.Unmarshal(sc.Bytes(), &ev) != nil {
+		if json.Unmarshal(sc.Bytes(), &ev) != nil || isSubagentLine(sc.Bytes()) {
 			continue
 		}
 		switch ev.Type {
