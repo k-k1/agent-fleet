@@ -782,6 +782,7 @@ export function FileView({ filePath, targetLine, targetColumn, wrap, openMode, p
             <CodeEditor
               path={editor.model.path}
               content={editor.model.content}
+              generation={editor.model.bufferGeneration}
               wrap={wrapOn}
               targetLine={targetLine}
               externalEpoch={editor.model.followEpoch}
