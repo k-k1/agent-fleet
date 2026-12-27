@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/consolepage"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -340,7 +341,7 @@ func (a *mcpOAuthAPI) consentRefuse(w http.ResponseWriter, r *http.Request, stat
 
 func (a *mcpOAuthAPI) consent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if !sameConsoleOrigin(a.mgr.publicBaseURL, r) {
+	if !consolepage.SameOrigin(a.mgr.publicBaseURL, r) {
 		a.consentRefuse(w, r, http.StatusForbidden, "cross-site")
 		return
 	}
@@ -441,7 +442,7 @@ func (a *mcpOAuthAPI) shell(r *http.Request, lang string) mcpShell {
 
 // setMCPOAuthPageHeaders is the header set of every HTML page here: the dev IdP's (framing
 // refused, no form-action, same-origin referrer, no-store), unchanged.
-func setMCPOAuthPageHeaders(w http.ResponseWriter) { setDevIdPPageHeaders(w) }
+func setMCPOAuthPageHeaders(w http.ResponseWriter) { consolepage.SetHeaders(w) }
 
 type mcpErrKind int
 
@@ -503,7 +504,7 @@ var mcpErrCatalogue = map[string]mcpErrStrings{
 
 const mcpTopTmpl = `{{define "mcp-top"}}<div class="top"><img src="{{.Icon}}" alt=""><span class="brand">Agent Fleet</span>{{if .BrandLabel}}<span class="dep">· {{.BrandLabel}}</span>{{end}}</div>{{end}}`
 
-var mcpErrTmpl = template.Must(template.Must(template.Must(devIdPShellTmpl.Clone()).Parse(mcpTopTmpl)).New("error").Parse(`<!doctype html>
+var mcpErrTmpl = template.Must(template.Must(template.Must(consolepage.Shell.Clone()).Parse(mcpTopTmpl)).New("error").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}} · Agent Fleet</title>
 <style>
@@ -591,7 +592,7 @@ var mcpConsentText = map[string]mcpConsentStrings{
 	},
 }
 
-var mcpConsentTmpl = template.Must(template.Must(template.Must(devIdPShellTmpl.Clone()).Parse(mcpTopTmpl)).New("consent").Parse(`<!doctype html>
+var mcpConsentTmpl = template.Must(template.Must(template.Must(consolepage.Shell.Clone()).Parse(mcpTopTmpl)).New("consent").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.T.Title}}</title>
 <style>

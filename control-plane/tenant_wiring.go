@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/netip"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/cidrlist"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/tenantsrv"
@@ -240,7 +241,7 @@ func (d cpTenant) SplitDomainCSV(s string) []string         { return splitDomain
 func (d cpTenant) JoinCSV(v []string) string                { return joinCSV(v) }
 func (d cpTenant) TrustedProxyHops() int                    { return trustedProxyHops }
 func (d cpTenant) IPInAny(ip netip.Addr, prefixes []netip.Prefix) bool {
-	return ipInAny(ip, prefixes)
+	return cidrlist.Contains(ip, prefixes)
 }
 
 func (d cpTenant) DomainMatches(domains []string, email string) bool {
@@ -509,9 +510,9 @@ func (d cpTenant) MCPOAuthServed() bool { return d.m.mcpOAuthServed.Load() }
 
 func (a adminAPI) tenantSSH(w http.ResponseWriter, r *http.Request)    { a.srv().TenantSSH(w, r) }
 func (a adminAPI) setTenantSSH(w http.ResponseWriter, r *http.Request) { a.srv().SetTenantSSH(w, r) }
-func (d cpTenant) SSHServed() bool                                     { return d.m.sshSigninServed.Load() }
+func (d cpTenant) SSHServed() bool                                     { return d.m.ssh().Served() }
 func (d cpTenant) CloseSSHTenantStreams(tenantID string) int {
-	return d.m.sshStreams.closeTenant(tenantID)
+	return d.m.ssh().CloseTenantStreams(tenantID)
 }
 
 // cpRoutePolicy is internal/routepolicysrv's view of the CP: the store and the role gates.

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/consolepage"
 )
 
 // devIdPShell is what the shell template reads: language, the deployment's brand colour and label,
@@ -28,40 +29,6 @@ func (a devIdPAPI) shell(r *http.Request, lang string) devIdPShell {
 	}
 	return s
 }
-
-// setDevIdPPageHeaders is the header set of every HTML page this IdP serves.
-func setDevIdPPageHeaders(w http.ResponseWriter) {
-	noStore(w)
-	// Never no-referrer: it makes the browser send "Origin: null" on this page's own form POST, which
-	// sameOrigin refuses (observed: every submit got 403). same-origin still sends no Referer to the app.
-	w.Header().Set("Referrer-Policy", "same-origin")
-	// The page is a click target: refuse framing so it cannot be clicked through. No form-action:
-	// Chromium applies it to the 302 that follows the POST too, so 'self' would block the return
-	// to the app on its preview host (measured in headless Chromium). The page has no script and
-	// the form's own action is fixed in the template.
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-}
-
-// devIdPShellTmpl holds the parts both pages are made of. The page is inline CSS only (the CSP
-// allows no script, font or remote style). Dark is the Console's default; the light tokens apply
-// under prefers-color-scheme. --accent is the deployment's brand colour.
-var devIdPShellTmpl = template.Must(template.New("shell").Parse(`{{define "devidp-shell-css"}}:root{--bg:#1e1e1e;--panel:#181818;--panel2:#141414;--border:#333;--fg:#ddd;--muted:#888;--accent-fg:#fff;--warn:#e0a23a;--sel:#ffffff12}
-@media (prefers-color-scheme: light){:root{--bg:#f4f5f7;--panel:#fff;--panel2:#eaecef;--border:#d2d6dc;--fg:#1c2024;--muted:#4b5563;--sel:#00000009;--warn:#a15c00}}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif;padding:24px}
-.card{width:100%;max-width:440px;background:var(--panel);border:1px solid var(--border);border-radius:14px;overflow:hidden;box-shadow:0 10px 40px #0006}
-.top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:14px 20px;border-bottom:1px solid var(--border);background:var(--panel2)}
-.top img{flex:none;width:28px;height:28px;border-radius:7px}
-.top .brand{font-weight:600;letter-spacing:.01em}
-.top .dep{color:var(--muted);font-size:13px;min-width:0;max-width:100%;overflow-wrap:anywhere}
-.badge{margin-left:auto;flex:none;font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--warn);border:1px solid currentColor;border-radius:999px;padding:2px 8px}
-.body{padding:22px 20px 18px}
-h1{font-size:20px;margin:0 0 6px}
-.lead{color:var(--muted);margin:0 0 16px;font-size:14px}
-{{end}}
-{{define "devidp-top"}}<div class="top"><img src="{{.Icon}}" alt=""><span class="brand">Agent Fleet</span>{{if .BrandLabel}}<span class="dep">· {{.BrandLabel}}</span>{{end}}<span class="badge">DEV IdP</span></div>{{end}}`))
 
 // devIdPErrKind picks the wording of an error page.
 type devIdPErrKind int
@@ -156,7 +123,7 @@ var devIdPErrCatalogue = map[string]devIdPErrStrings{
 }
 
 // devIdPErrTmpl: nothing on the page posts, links or redirects.
-var devIdPErrTmpl = template.Must(template.Must(devIdPShellTmpl.Clone()).New("error").Parse(`<!doctype html>
+var devIdPErrTmpl = template.Must(template.Must(consolepage.Shell.Clone()).New("error").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}} · Agent Fleet</title>
 <style>
@@ -192,7 +159,7 @@ func (a devIdPAPI) writeErrPage(w http.ResponseWriter, r *http.Request, status i
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	setDevIdPPageHeaders(w)
+	consolepage.SetHeaders(w)
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }

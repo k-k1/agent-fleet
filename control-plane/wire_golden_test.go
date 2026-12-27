@@ -25,6 +25,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -110,14 +111,14 @@ func wireGoldenTypes() []struct {
 		{"gcpProfilesResponse", reflect.TypeOf(gcpProfilesResponse{})},
 		// Workspace SSH (ADR 0152): the helper reads these, and the Console's device list is drawn
 		// from sshDeviceWire. A renamed tag breaks a client built apart from this tree.
-		{"sshDeviceWire", reflect.TypeOf(sshDeviceWire{})},
-		{"sshDevicesWire", reflect.TypeOf(sshDevicesWire{})},
-		{"sshWorkspaceWire", reflect.TypeOf(sshWorkspaceWire{})},
-		{"sshHelperInstallWire", reflect.TypeOf(sshHelperInstallWire{})},
-		{"sshLogoutWire", reflect.TypeOf(sshLogoutWire{})},
-		{"sshHostKeyWire", reflect.TypeOf(sshHostKeyWire{})},
-		{"sshHelperTooOldWire", reflect.TypeOf(sshHelperTooOldWire{})},
-		{"sshErrorWire", reflect.TypeOf(sshErrorWire{})},
+		{"sshDeviceWire", reflect.TypeOf(sshsrv.DeviceWire{})},
+		{"sshDevicesWire", reflect.TypeOf(sshsrv.DevicesWire{})},
+		{"sshWorkspaceWire", reflect.TypeOf(sshsrv.WorkspaceWire{})},
+		{"sshHelperInstallWire", reflect.TypeOf(sshsrv.HelperInstallWire{})},
+		{"sshLogoutWire", reflect.TypeOf(sshsrv.LogoutWire{})},
+		{"sshHostKeyWire", reflect.TypeOf(sshsrv.HostKeyWire{})},
+		{"sshHelperTooOldWire", reflect.TypeOf(sshsrv.HelperTooOldWire{})},
+		{"sshErrorWire", reflect.TypeOf(sshsrv.ErrorWire{})},
 	}
 }
 

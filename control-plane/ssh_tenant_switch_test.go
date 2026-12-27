@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv/sshtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -18,6 +21,8 @@ type sshSwitchSpy struct {
 	store.Store
 	fail  error
 	calls []bool
+	// beforeCommit runs before a write that goes through.
+	beforeCommit func()
 }
 
 func (s *sshSwitchSpy) SetTenantSSH(ctx context.Context, tenantID string, enabled bool, actorID string, now int64) error {
@@ -25,6 +30,9 @@ func (s *sshSwitchSpy) SetTenantSSH(ctx context.Context, tenantID string, enable
 		return s.fail
 	}
 	s.calls = append(s.calls, enabled)
+	if s.beforeCommit != nil {
+		s.beforeCommit()
+	}
 	return s.Store.SetTenantSSH(ctx, tenantID, enabled, actorID, now)
 }
 
@@ -60,7 +68,7 @@ func TestTenantSSHSwitchReadsAndWrites(t *testing.T) {
 	} else if en, sv := sshSwitchWire(t, w); en || sv {
 		t.Errorf("a fresh tenant on a deployment without SSH: enabled=%v served=%v, want false false", en, sv)
 	}
-	mgr.sshSigninServed.Store(true)
+	serveSSH(t, mgr, true)
 	if w := sshSwitchCall(mgr, http.MethodPut, tn.Slug, boss, `{"enabled":true}`); w.Code != 200 {
 		t.Fatalf("on: %d %s", w.Code, w.Body)
 	} else if en, sv := sshSwitchWire(t, w); !en || !sv {
@@ -122,45 +130,45 @@ func TestTenantSSHSwitchRefusesWhatItShould(t *testing.T) {
 	}
 }
 
-// Turning the opt-in off ends this replica's open streams of that tenant, after the change has
-// committed and for that tenant only; turning it on, or a change that failed, ends nothing.
+// Turning the opt-in off ends this replica's open streams of that tenant, at once and only after the
+// change has committed; turning it on, or a change that failed, ends nothing. (That another tenant's
+// streams stay open is tested on the registry in internal/sshsrv.)
 func TestTenantSSHSwitchOffClosesThatTenantsStreams(t *testing.T) {
-	st, mgr, tn, _, _ := networkFixture(t)
-	spy := &sshSwitchSpy{Store: mgr.store}
-	mgr.store = spy
-	var closedOwn, closedOther, closedBeforeCommit atomic.Int32
-	mgr.sshStreams.addIfRoom("a", sshStreamEntry{device: "d1", tenant: tn.ID, cancel: func(error) {
-		closedOwn.Add(1)
-		// The close must find the switch-off already committed: read it from the store at that moment.
-		if on, err := st.GetTenantSSH(context.Background(), tn.ID); err != nil || on {
-			closedBeforeCommit.Add(1)
-		}
-	}}, 9)
-	mgr.sshStreams.addIfRoom("b", sshStreamEntry{device: "d2", tenant: "another-tenant", cancel: func(error) { closedOther.Add(1) }}, 9)
-	const boss = "boss@acme.co.jp"
+	r := newRelayEnv(t)
+	edge := httptest.NewServer(r.mux)
+	t.Cleanup(edge.Close)
+	conn, resp, err := websocket.DefaultDialer.Dial(streamURL(edge), r.streamHeader())
+	if err != nil {
+		t.Fatalf("dial: %v %v", err, resp)
+	}
+	defer conn.Close()
+	sshtest.Echoes(t, conn, "open")
 
-	sshSwitchCall(mgr, http.MethodPut, tn.Slug, boss, `{"enabled":true}`)
-	if closedOwn.Load() != 0 {
-		t.Fatal("switching on closed a stream")
+	spy := &sshSwitchSpy{Store: r.mgr.store}
+	r.mgr.store = spy
+	call := func(body string) int { // a dev login is the deployment's administrator
+		return sshSwitchCall(r.mgr, http.MethodPut, r.tenant.Slug, "", body).Code
 	}
+	if got := call(`{"enabled":true}`); got != http.StatusOK {
+		t.Fatalf("on: %d", got)
+	}
+	sshtest.Echoes(t, conn, "after switching on")
 	spy.fail = errors.New("database down")
-	if w := sshSwitchCall(mgr, http.MethodPut, tn.Slug, boss, `{"enabled":false}`); w.Code != http.StatusInternalServerError {
-		t.Errorf("a failed write: %d", w.Code)
+	if got := call(`{"enabled":false}`); got != http.StatusInternalServerError {
+		t.Errorf("a failed write: %d", got)
 	}
-	if closedOwn.Load() != 0 {
-		t.Fatal("a failed switch-off closed a stream: the committed state still allows SSH")
-	}
+	sshtest.Echoes(t, conn, "after a failed switch-off") // the committed state still allows SSH
 	spy.fail = nil
-	if w := sshSwitchCall(mgr, http.MethodPut, tn.Slug, boss, `{"enabled":false}`); w.Code != 200 {
-		t.Fatalf("off: %d %s", w.Code, w.Body)
+	spy.beforeCommit = func() { sshtest.Echoes(t, conn, "before the commit") }
+	if got := call(`{"enabled":false}`); got != http.StatusOK {
+		t.Fatalf("off: %d", got)
 	}
-	if closedOwn.Load() != 1 || closedOther.Load() != 0 {
-		t.Errorf("closed own=%d other=%d, want 1 and 0", closedOwn.Load(), closedOther.Load())
-	}
-	if closedBeforeCommit.Load() != 0 {
-		t.Error("a stream was closed before the switch-off had committed")
+	// Well inside the 20 s after which a re-check would have ended it.
+	if !sshtest.Ends(conn, 3*time.Second) {
+		t.Error("the stream outlived the switch-off")
 	}
 	if len(spy.calls) != 2 || !spy.calls[0] || spy.calls[1] {
 		t.Errorf("store calls = %v, want [true false]", spy.calls)
 	}
+	sshtest.Wait(t, "the closing to be audited", func() bool { return len(r.audits("ssh.stream.close")) == 1 })
 }

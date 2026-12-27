@@ -266,7 +266,7 @@ func (m *manager) resumeHomeOperation(ctx context.Context, op store.HomeOperatio
 	var leftovers []string
 	// Every kind below stops or destroys the runtime, and a CP lost before it got that far never
 	// closed admission: do it here, the way the first run does.
-	m.closeSSHAdmission(lease.Context(), ws)
+	m.ssh().CloseAdmission(lease.Context(), ws)
 	switch op.Kind {
 	case store.HomeOpMemberWipe:
 		unqueue := runtime.QueueHomeWipe(rt)

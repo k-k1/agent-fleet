@@ -76,6 +76,7 @@ as its context (the root `.dockerignore`).
 | Egress | `egress*.go` ([03 §3.8](03-control-plane.md#38-the-cps-half-of-egress-control)) |
 | Endpoints the agent calls under `/internal/` | `*_bridge.go`, for example docs, memos, schedules and AWS profiles ([05 §5.2](05-api.md#52-the-internal-surface)) |
 | Audit, metrics, usage, cost | `audit.go` (the read side; the write side is `auditActionTarget`, from each relay row's `audit` in `relays_*.go`), `claude_audit.go`, `metrics.go`, `usage*.go`, `cloudcost.go`, `cost_*.go` |
+| Workspace SSH (sign-in, relay, devices) | `internal/sshsrv` (its seam is `ssh_wiring.go`) ([decisions/0152](../decisions/0152-workspace-ssh.md)) |
 | Memos, notifications, schedules | `internal/memosrv` (its seam is `memo_wiring.go`), `notification.go`, `schedule*.go`, `scheduler*.go` ([03 §3.6](03-control-plane.md#36-the-memo-queue), [§3.7](03-control-plane.md#37-background-jobs)) |
 | What the renewed Assistant speaks from, the Control Plane's half | `internal/assistfacts` ([05](05-api.md)) |
 | MCP | `internal/mcpsrv` (the tool server at `/mcp` and the tenant's server distribution) and `mcp_wiring.go` ([03 §3.5](03-control-plane.md#35-the-mcp-server)) |

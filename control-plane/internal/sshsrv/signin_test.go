@@ -1,9 +1,8 @@
-package main
+package sshsrv
 
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -22,14 +21,14 @@ import (
 	"filippo.io/edwards25519"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv/sshtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
-
-const sshTestCallback = "http://127.0.0.1:53682/callback"
 
 type sshEnv struct {
 	t      *testing.T
-	mgr    *manager
+	mgr    *testMgr
 	api    *sshSigninAPI
 	mux    *http.ServeMux
 	ident  store.Identity
@@ -42,7 +41,7 @@ type sshEnv struct {
 
 func newSSHEnv(t *testing.T, served, optIn bool) *sshEnv {
 	t.Helper()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,37 +73,13 @@ func newSSHEnvOn(t *testing.T, st *store.SQL, served, optIn bool) *sshEnv {
 			t.Fatal(err)
 		}
 	}
-	mgr := &manager{
-		rts: map[string]cachedRT{}, store: st, authMode: "dev", devUser: "dev-user", emailHeader: "X-Forwarded-Email",
-		provisionMode: "auto", defaultTenantID: tn.ID, conns: newConnRegistry(), tenantLogin: newTenantLoginCache(st),
-		publicBaseURL: testBase,
-	}
+	mgr := newTestMgr(st, tn.ID)
 	e := &sshEnv{t: t, mgr: mgr, ident: ident, tenant: tn, mem: mem, clock: time.Now()}
-	e.api = newSSHSigninAPIWith(config{mgr: mgr, publicBaseURL: testBase, brand: newBrandResolver(brandConfig{}, nil)}, sshSigninSwitches{on: served})
+	e.api = newSSHSigninAPIWith(mgr.Service, sshSigninSwitches{on: served})
 	e.api.now = func() time.Time { return e.clock }
 	e.mux = http.NewServeMux()
 	e.api.mount(e.mux)
 	return e
-}
-
-type sshKey struct {
-	pub  ed25519.PublicKey
-	priv ed25519.PrivateKey
-	line string
-}
-
-func newSSHKey(t *testing.T) sshKey {
-	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var blob []byte
-	for _, part := range [][]byte{[]byte("ssh-ed25519"), pub} {
-		blob = binary.BigEndian.AppendUint32(blob, uint32(len(part)))
-		blob = append(blob, part...)
-	}
-	return sshKey{pub, priv, "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob)}
 }
 
 func (e *sshEnv) request(method, target, body string, hdr map[string]string, ip string) *httptest.ResponseRecorder {
@@ -116,7 +91,7 @@ func (e *sshEnv) request(method, target, body string, hdr map[string]string, ip 
 		req.Header.Set(k, v)
 	}
 	if ip != "" {
-		req = req.WithContext(context.WithValue(req.Context(), clientIPKey{}, clientIPInfo{IP: netip.MustParseAddr(ip), OK: true}))
+		req = req.WithContext(context.WithValue(req.Context(), clientIPKey{}, ClientIP{IP: netip.MustParseAddr(ip), OK: true}))
 	}
 	if e.provider != "" && !strings.HasPrefix(target, sshLoginExchange) {
 		req = req.WithContext(withLoginRef(req.Context(), loginRef{provider: e.provider}))
@@ -125,20 +100,6 @@ func (e *sshEnv) request(method, target, body string, hdr map[string]string, ip 
 	e.mux.ServeHTTP(rec, req)
 	return rec
 }
-
-func sshLoginQuery(k sshKey, mod func(url.Values)) string {
-	q := url.Values{"pubkey": {k.line}, "state": {"0123456789abcdef0123"}, "callback": {sshTestCallback},
-		"name": {"laptop"}, "os": {"windows"}, "version": {"1.0"}}
-	if mod != nil {
-		mod(q)
-	}
-	return sshLoginPath + "?" + q.Encode()
-}
-
-var (
-	sshTicketRE     = regexp.MustCompile(`name="ticket" value="([^"]+)"`)
-	sshMembershipRE = regexp.MustCompile(`name="membership" value="([^"]+)"`)
-)
 
 var sameSite = map[string]string{"Origin": testBase, "Sec-Fetch-Site": "same-origin"}
 
@@ -149,7 +110,7 @@ func (e *sshEnv) approve(k sshKey) (code string, rec *httptest.ResponseRecorder)
 	if page.Code != http.StatusOK {
 		e.t.Fatalf("page: %d %s", page.Code, page.Body)
 	}
-	ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String()), sshMembershipRE.FindStringSubmatch(page.Body.String())
+	ticket, mem := sshtest.TicketRE.FindStringSubmatch(page.Body.String()), sshtest.MembershipRE.FindStringSubmatch(page.Body.String())
 	if ticket == nil || mem == nil {
 		e.t.Fatalf("no ticket on the page: %s", page.Body)
 	}
@@ -161,7 +122,7 @@ func (e *sshEnv) approve(k sshKey) (code string, rec *httptest.ResponseRecorder)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if loc.Scheme+"://"+loc.Host+loc.Path != sshTestCallback || loc.Query().Get("state") != "0123456789abcdef0123" {
+	if loc.Scheme+"://"+loc.Host+loc.Path != sshtest.Callback || loc.Query().Get("state") != "0123456789abcdef0123" {
 		e.t.Fatalf("redirected to %q", loc)
 	}
 	return loc.Query().Get("code"), rec
@@ -173,8 +134,8 @@ func (e *sshEnv) exchange(k sshKey, code string, mutate func(*sshExchangeRequest
 }
 
 func (e *sshEnv) exchangeFrom(k sshKey, code, ip string, mutate func(*sshExchangeRequest)) *httptest.ResponseRecorder {
-	req := sshExchangeRequest{Code: code, PublicKey: k.line,
-		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k.priv, sshExchangeMessage(code, testBase)))}
+	req := sshExchangeRequest{Code: code, PublicKey: k.Line,
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k.Priv, sshExchangeMessage(code, testBase)))}
 	if mutate != nil {
 		mutate(&req)
 	}
@@ -194,7 +155,7 @@ func TestSSHSigninIsA404WhileNotServed(t *testing.T) {
 	e := newSSHEnv(t, false, true)
 	k := newSSHKey(t)
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut} {
-		for _, p := range []string{sshLoginPath, sshLoginAllow, sshLoginExchange} {
+		for _, p := range []string{LoginPath, sshLoginAllow, sshLoginExchange} {
 			if rec := e.request(m, p, "", nil, ""); rec.Code != http.StatusNotFound {
 				t.Errorf("%s %s with sign-in off: %d, want 404", m, p, rec.Code)
 			}
@@ -208,50 +169,10 @@ func TestSSHSigninIsA404WhileNotServed(t *testing.T) {
 	}
 }
 
-// A signed-out visitor is not sent to the login page for a page that does not exist.
-func TestSSHSigninOffIsA404BehindTheAuthGate(t *testing.T) {
-	cfg := oauthTestConfig(t)
-	cfg.mgr.publicBaseURL = testBase
-	cfg.mgr.store = brandTestStore(t)
-	api := newSSHSigninAPIWith(cfg, sshSigninSwitches{on: false})
-	mux := http.NewServeMux()
-	api.mount(mux)
-	for _, p := range []string{sshLoginPath, sshLoginAllow} {
-		req := httptest.NewRequest(http.MethodGet, testBase+p, nil)
-		req.Header.Set("Accept", "text/html")
-		rec := httptest.NewRecorder()
-		cfg.authGate(mux).ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("signed-out %s with sign-in off: %d, want 404", p, rec.Code)
-		}
-		// Through the browser write gate as well, from another origin: not the gate's 403.
-		for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
-			req := httptest.NewRequest(m, testBase+p, strings.NewReader("a=b"))
-			req.Header.Set("Origin", "https://evil.example")
-			req.Header.Set("Sec-Fetch-Site", "cross-site")
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			rec := httptest.NewRecorder()
-			cfg.authGate(browserWriteGate(mux)).ServeHTTP(rec, req)
-			if rec.Code != http.StatusNotFound {
-				t.Errorf("cross-origin %s %s with sign-in off: %d, want 404", m, p, rec.Code)
-			}
-		}
-	}
-	// Switched on, a signed-out visitor meets the login.
-	newSSHSigninAPIWith(cfg, sshSigninSwitches{on: true})
-	req := httptest.NewRequest(http.MethodGet, testBase+sshLoginPath, nil)
-	req.Header.Set("Accept", "text/html")
-	rec := httptest.NewRecorder()
-	cfg.authGate(mux).ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/login") {
-		t.Errorf("signed-out page with sign-in on: %d %q", rec.Code, rec.Header().Get("Location"))
-	}
-}
-
 func TestSSHSigninNeedsHTTPS(t *testing.T) {
 	e := newSSHEnv(t, true, true)
 	e.mgr.publicBaseURL = "http://af.example.com"
-	api := newSSHSigninAPIWith(config{mgr: e.mgr, brand: newBrandResolver(brandConfig{}, nil)}, sshSigninSwitches{on: true})
+	api := newSSHSigninAPIWith(e.mgr.Service, sshSigninSwitches{on: true})
 	if api.served {
 		t.Error("served over plain http")
 	}
@@ -266,9 +187,9 @@ func TestParseSSHRequest(t *testing.T) {
 	}{
 		"valid":                       {nil, true},
 		"another loopback port":       {func(q url.Values) { q.Set("callback", "http://127.0.0.1:49999/callback") }, true},
-		"key with a comment":          {func(q url.Values) { q.Set("pubkey", k.line+" me@host") }, false},
-		"key with options":            {func(q url.Values) { q.Set("pubkey", `command="x" `+k.line) }, false},
-		"two keys":                    {func(q url.Values) { q.Set("pubkey", k.line+"\n"+other.line) }, false},
+		"key with a comment":          {func(q url.Values) { q.Set("pubkey", k.Line+" me@host") }, false},
+		"key with options":            {func(q url.Values) { q.Set("pubkey", `command="x" `+k.Line) }, false},
+		"two keys":                    {func(q url.Values) { q.Set("pubkey", k.Line+"\n"+other.Line) }, false},
 		"rsa":                         {func(q url.Values) { q.Set("pubkey", "ssh-rsa AAAAB3NzaC1yc2E=") }, false},
 		"short state":                 {func(q url.Values) { q.Set("state", "short") }, false},
 		"state with symbols":          {func(q url.Values) { q.Set("state", "0123456789abcdef012&") }, false},
@@ -276,7 +197,7 @@ func TestParseSSHRequest(t *testing.T) {
 		"https callback":              {func(q url.Values) { q.Set("callback", "https://127.0.0.1:53682/callback") }, false},
 		"other host":                  {func(q url.Values) { q.Set("callback", "http://127.0.0.2:53682/callback") }, false},
 		"another path":                {func(q url.Values) { q.Set("callback", "http://127.0.0.1:53682/other") }, false},
-		"query on callback":           {func(q url.Values) { q.Set("callback", sshTestCallback+"?x=1") }, false},
+		"query on callback":           {func(q url.Values) { q.Set("callback", sshtest.Callback+"?x=1") }, false},
 		"userinfo":                    {func(q url.Values) { q.Set("callback", "http://a@127.0.0.1:53682/callback") }, false},
 		"privileged port":             {func(q url.Values) { q.Set("callback", "http://127.0.0.1:80/callback") }, false},
 		"port too high":               {func(q url.Values) { q.Set("callback", "http://127.0.0.1:99999/callback") }, false},
@@ -296,7 +217,7 @@ func TestParseSSHRequest(t *testing.T) {
 		"an empty tenant alone":       {func(q url.Values) { q.Set("tenant", "") }, true},
 	}
 	for name, c := range cases {
-		q := url.Values{"pubkey": {k.line}, "state": {"0123456789abcdef0123"}, "callback": {sshTestCallback}}
+		q := url.Values{"pubkey": {k.Line}, "state": {"0123456789abcdef0123"}, "callback": {sshtest.Callback}}
 		if c.mod != nil {
 			c.mod(q)
 		}
@@ -305,7 +226,7 @@ func TestParseSSHRequest(t *testing.T) {
 		}
 	}
 	// Labels are bounded and stripped of control characters.
-	q := url.Values{"pubkey": {k.line}, "state": {"0123456789abcdef0123"}, "callback": {sshTestCallback},
+	q := url.Values{"pubkey": {k.Line}, "state": {"0123456789abcdef0123"}, "callback": {sshtest.Callback},
 		"name": {"a\x1b[31m" + strings.Repeat("x", 200)}}
 	req, ok := parseSSHRequest(q)
 	if !ok || strings.ContainsRune(req.name, 0x1b) || len([]rune(req.name)) != sshMaxFieldRunes {
@@ -351,7 +272,7 @@ func TestSSHSigninRegistersADevice(t *testing.T) {
 		t.Fatalf("response %s: %v", ex.Body, err)
 	}
 	d, ok, err := e.mgr.store.GetLiveSSHDevice(context.Background(), out.DeviceID, e.clock.Unix()+1)
-	if err != nil || !ok || d.PublicKey != k.line || d.Name != "laptop" || d.MembershipID != e.mem.ID {
+	if err != nil || !ok || d.PublicKey != k.Line || d.Name != "laptop" || d.MembershipID != e.mem.ID {
 		t.Fatalf("device = %+v ok=%v err=%v", d, ok, err)
 	}
 	if want := e.clock.Add(sshDeviceIdle).Unix(); d.IdleExpiresAt != want {
@@ -380,7 +301,7 @@ func TestSSHSigninRefusesWhatItShould(t *testing.T) {
 	t.Run("a cross-site Allow", func(t *testing.T) {
 		e := newSSHEnv(t, true, true)
 		page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
-		ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String())[1], sshMembershipRE.FindStringSubmatch(page.Body.String())[1]
+		ticket, mem := sshtest.TicketRE.FindStringSubmatch(page.Body.String())[1], sshtest.MembershipRE.FindStringSubmatch(page.Body.String())[1]
 		form := url.Values{"ticket": {ticket}, "membership": {mem}}.Encode()
 		for _, hdr := range []map[string]string{
 			{"Origin": "https://evil.example"},
@@ -402,7 +323,7 @@ func TestSSHSigninRefusesWhatItShould(t *testing.T) {
 	t.Run("an unknown ticket or membership", func(t *testing.T) {
 		e := newSSHEnv(t, true, true)
 		page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
-		ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String())[1], sshMembershipRE.FindStringSubmatch(page.Body.String())[1]
+		ticket, mem := sshtest.TicketRE.FindStringSubmatch(page.Body.String())[1], sshtest.MembershipRE.FindStringSubmatch(page.Body.String())[1]
 		for _, form := range []url.Values{
 			{"ticket": {"nope"}, "membership": {mem}},
 			{"ticket": {ticket}, "membership": {"not-mine"}},
@@ -417,7 +338,7 @@ func TestSSHSigninRefusesWhatItShould(t *testing.T) {
 	t.Run("cancel", func(t *testing.T) {
 		e := newSSHEnv(t, true, true)
 		page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
-		ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String())[1], sshMembershipRE.FindStringSubmatch(page.Body.String())[1]
+		ticket, mem := sshtest.TicketRE.FindStringSubmatch(page.Body.String())[1], sshtest.MembershipRE.FindStringSubmatch(page.Body.String())[1]
 		rec := e.request(http.MethodPost, sshLoginAllow, url.Values{"ticket": {ticket}, "membership": {mem}, "action": {"cancel"}}.Encode(), sameSite, "")
 		if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" {
 			t.Errorf("cancel: %d %q", rec.Code, rec.Header().Get("Location"))
@@ -474,7 +395,7 @@ func TestSSHSigninAppliesTheTenantNetworkRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "203.0.113.9")
-	ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String())[1], sshMembershipRE.FindStringSubmatch(page.Body.String())[1]
+	ticket, mem := sshtest.TicketRE.FindStringSubmatch(page.Body.String())[1], sshtest.MembershipRE.FindStringSubmatch(page.Body.String())[1]
 	if err := e.mgr.store.SetTenantAllowedCIDRs(ctx, e.tenant.ID, "198.51.100.0/24"); err != nil {
 		t.Fatal(err)
 	}
@@ -498,16 +419,16 @@ func TestSSHExchangeNeedsTheApprovedKeyToSign(t *testing.T) {
 		}
 	}
 	bad("a signature by another key", func(r *sshExchangeRequest) {
-		r.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(thief.priv, sshExchangeMessage(code, testBase)))
+		r.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(thief.Priv, sshExchangeMessage(code, testBase)))
 	})
 	bad("a signature for another deployment", func(r *sshExchangeRequest) {
-		r.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(k.priv, sshExchangeMessage(code, "https://other.example")))
+		r.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(k.Priv, sshExchangeMessage(code, "https://other.example")))
 	})
 	bad("a signature without the purpose", func(r *sshExchangeRequest) {
-		r.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(k.priv, []byte(code+"\n"+testBase)))
+		r.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(k.Priv, []byte(code+"\n"+testBase)))
 	})
 	bad("a signature for another code", func(r *sshExchangeRequest) {
-		r.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(k.priv, sshExchangeMessage(other, testBase)))
+		r.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(k.Priv, sshExchangeMessage(other, testBase)))
 	})
 	bad("no signature", func(r *sshExchangeRequest) { r.Signature = "" })
 	bad("a short signature", func(r *sshExchangeRequest) { r.Signature = base64.StdEncoding.EncodeToString([]byte("x")) })
@@ -524,8 +445,8 @@ func TestSSHExchangeNeedsTheApprovedKeyToSign(t *testing.T) {
 	// The same request that works, with one field more, is refused.
 	k2 := newSSHKey(t) // k is registered by now, and a key registers once
 	fresh, _ := e.approve(k2)
-	signed, _ := json.Marshal(sshExchangeRequest{Code: fresh, PublicKey: k2.line,
-		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k2.priv, sshExchangeMessage(fresh, testBase)))})
+	signed, _ := json.Marshal(sshExchangeRequest{Code: fresh, PublicKey: k2.Line,
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k2.Priv, sshExchangeMessage(fresh, testBase)))})
 	withExtra := strings.TrimSuffix(string(signed), "}") + `,"extra":1}`
 	if rec := e.request(http.MethodPost, sshLoginExchange, withExtra, map[string]string{"Content-Type": "application/json"}, ""); rec.Code != http.StatusBadRequest {
 		t.Errorf("an unknown field: %d, want 400", rec.Code)
@@ -652,7 +573,7 @@ func TestSSHExchangeAppliesTheNetworkRuleAndTheProvider(t *testing.T) {
 		e := newSSHEnv(t, true, true)
 		e.setRule("allowed_cidrs", "203.0.113.0/24")
 		page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "203.0.113.9")
-		ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String())[1], sshMembershipRE.FindStringSubmatch(page.Body.String())[1]
+		ticket, mem := sshtest.TicketRE.FindStringSubmatch(page.Body.String())[1], sshtest.MembershipRE.FindStringSubmatch(page.Body.String())[1]
 		rec := e.request(http.MethodPost, sshLoginAllow, url.Values{"ticket": {ticket}, "membership": {mem}}.Encode(), sameSite, "203.0.113.9")
 		if rec.Code != http.StatusFound {
 			t.Fatalf("allow: %d", rec.Code)
@@ -767,8 +688,8 @@ func TestSSHSigninAsksWhichTenantWhenThereAreSeveral(t *testing.T) {
 	e := newSSHEnv(t, true, true)
 	mem2 := e.addTenant()
 	page := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
-	if page.Code != http.StatusOK || sshTicketRE.MatchString(page.Body.String()) {
-		t.Fatalf("the chooser: %d, ticket on it: %v", page.Code, sshTicketRE.MatchString(page.Body.String()))
+	if page.Code != http.StatusOK || sshtest.TicketRE.MatchString(page.Body.String()) {
+		t.Fatalf("the chooser: %d, ticket on it: %v", page.Code, sshtest.TicketRE.MatchString(page.Body.String()))
 	}
 	if n := e.approvalRows(); n != 0 {
 		t.Errorf("the chooser wrote %d rows", n)
@@ -780,17 +701,17 @@ func TestSSHSigninAsksWhichTenantWhenThereAreSeveral(t *testing.T) {
 	}
 	// One of them, by its link.
 	chosen := e.request(http.MethodGet, withTenant(k, mem2.ID), "", nil, "")
-	if chosen.Code != http.StatusOK || len(sshTicketRE.FindAllString(chosen.Body.String(), -1)) != 1 {
+	if chosen.Code != http.StatusOK || len(sshtest.TicketRE.FindAllString(chosen.Body.String(), -1)) != 1 {
 		t.Fatalf("the approval page: %d", chosen.Code)
 	}
-	if got := sshMembershipRE.FindStringSubmatch(chosen.Body.String())[1]; got != mem2.ID {
+	if got := sshtest.MembershipRE.FindStringSubmatch(chosen.Body.String())[1]; got != mem2.ID {
 		t.Errorf("the ticket is for %s, want %s", got, mem2.ID)
 	}
 	if n := e.approvalRows(); n != 1 {
 		t.Errorf("%d rows, want one ticket", n)
 	}
 	// A tenant that is not the member's, or not eligible, is not offered.
-	if rec := e.request(http.MethodGet, withTenant(k, "not-mine"), "", nil, ""); sshTicketRE.MatchString(rec.Body.String()) {
+	if rec := e.request(http.MethodGet, withTenant(k, "not-mine"), "", nil, ""); sshtest.TicketRE.MatchString(rec.Body.String()) {
 		t.Error("a ticket for a membership that is not the member's")
 	}
 }
@@ -808,7 +729,7 @@ func TestSSHSigninOffersEveryTenant(t *testing.T) {
 		t.Errorf("%d tenants offered, want 10", got)
 	}
 	chosen := e.request(http.MethodGet, withTenant(k, last.ID), "", nil, "")
-	if m := sshMembershipRE.FindStringSubmatch(chosen.Body.String()); m == nil || m[1] != last.ID {
+	if m := sshtest.MembershipRE.FindStringSubmatch(chosen.Body.String()); m == nil || m[1] != last.ID {
 		t.Errorf("the last tenant could not be chosen: %d", chosen.Code)
 	}
 }
@@ -820,7 +741,7 @@ func TestSSHAllowRefusesATicketForAnotherMembership(t *testing.T) {
 	mem2 := e.addTenant()
 	page := func(mid string) (ticket, membership string) {
 		body := e.request(http.MethodGet, withTenant(k, mid), "", nil, "").Body.String()
-		return sshTicketRE.FindStringSubmatch(body)[1], sshMembershipRE.FindStringSubmatch(body)[1]
+		return sshtest.TicketRE.FindStringSubmatch(body)[1], sshtest.MembershipRE.FindStringSubmatch(body)[1]
 	}
 	t1, m1 := page(e.mem.ID)
 	_, m2 := page(mem2.ID)
@@ -867,13 +788,13 @@ func TestSSHKeysOfSmallOrderAreRefused(t *testing.T) {
 	}
 	// And the keys the helper really makes pass.
 	for i := 0; i < 20; i++ {
-		if _, _, _, ok := parseSSHEd25519(newSSHKey(t).line); !ok {
+		if _, _, _, ok := parseSSHEd25519(newSSHKey(t).Line); !ok {
 			t.Fatal("a generated key was refused")
 		}
 	}
 	// A prime-order point plus a small-order one is refused too.
 	k := newSSHKey(t)
-	mixed := addTorsion(t, k.pub, hexKey("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"))
+	mixed := addTorsion(t, k.Pub, hexKey("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"))
 	if _, _, _, ok := parseSSHEd25519(line(mixed)); ok {
 		t.Error("a key with a torsion component was accepted")
 	}
@@ -907,7 +828,7 @@ func TestSSHOriginIsNormalised(t *testing.T) {
 	// A base URL with the default port still signs in: the browser's Origin has no port.
 	e := newSSHEnv(t, true, true)
 	e.mgr.publicBaseURL = "https://af.example.com:443/"
-	e.api = newSSHSigninAPIWith(config{mgr: e.mgr, publicBaseURL: e.mgr.publicBaseURL, brand: newBrandResolver(brandConfig{}, nil)}, sshSigninSwitches{on: true})
+	e.api = newSSHSigninAPIWith(e.mgr.Service, sshSigninSwitches{on: true})
 	e.api.now = func() time.Time { return e.clock }
 	e.mux = http.NewServeMux()
 	e.api.mount(e.mux)
@@ -922,36 +843,13 @@ func TestSSHOriginIsNormalised(t *testing.T) {
 	}
 }
 
-// With the sign-in off, the write gate's 403 must not be what a cross-origin write meets,
-// whatever the auth mode: the 404 comes from the chain every mode has.
-func TestSSHSigninGateIsAheadOfTheWriteGate(t *testing.T) {
-	for _, served := range []bool{false, true} {
-		e := newSSHEnv(t, served, true)
-		h := e.mgr.sshSigninGate(browserWriteGate(e.mux))
-		for _, p := range []string{sshLoginPath, sshLoginAllow} {
-			req := httptest.NewRequest(http.MethodPost, testBase+p, strings.NewReader("a=b"))
-			req.Header.Set("Origin", "https://evil.example")
-			req.Header.Set("Sec-Fetch-Site", "cross-site")
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-			if served && rec.Code != http.StatusForbidden {
-				t.Errorf("served: cross-origin POST %s got %d, want the write gate's 403", p, rec.Code)
-			}
-			if !served && rec.Code != http.StatusNotFound {
-				t.Errorf("not served: cross-origin POST %s got %d, want 404", p, rec.Code)
-			}
-		}
-	}
-}
-
 func TestSSHRulesAllow(t *testing.T) {
-	ip := func(s string) clientIPInfo { return clientIPInfo{IP: netip.MustParseAddr(s), OK: true} }
+	ip := func(s string) ClientIP { return ClientIP{IP: netip.MustParseAddr(s), OK: true} }
 	on := store.SSHTenantRules{Slug: "acme", Enabled: true}
 	cases := map[string]struct {
 		rules store.SSHTenantRules
 		prov  string
-		ip    clientIPInfo
+		ip    ClientIP
 		want  bool
 	}{
 		"no rules":                 {on, "google", ip("203.0.113.9"), true},
@@ -963,7 +861,7 @@ func TestSSHRulesAllow(t *testing.T) {
 		"this tenant's own IdP":    {on, auth.TenantProviderID("acme", "okta"), ip("203.0.113.9"), true},
 		"inside the network":       {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedCIDRs: "203.0.113.0/24"}, "", ip("203.0.113.9"), true},
 		"outside the network":      {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedCIDRs: "198.51.100.0/24"}, "", ip("203.0.113.9"), false},
-		"unknown address":          {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedCIDRs: "198.51.100.0/24"}, "", clientIPInfo{}, false},
+		"unknown address":          {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedCIDRs: "198.51.100.0/24"}, "", ClientIP{}, false},
 		"a rule that breaks":       {store.SSHTenantRules{Slug: "acme", Enabled: true, AllowedCIDRs: "nonsense"}, "", ip("203.0.113.9"), false},
 	}
 	for name, c := range cases {
@@ -977,7 +875,7 @@ func TestSSHRulesAllow(t *testing.T) {
 // logins whose names fold to the same text do not share one.
 func TestSSHBudgetKeyUsesTheProvenSubject(t *testing.T) {
 	e := newSSHEnv(t, true, true)
-	req := httptest.NewRequest(http.MethodGet, testBase+sshLoginPath, nil)
+	req := httptest.NewRequest(http.MethodGet, testBase+LoginPath, nil)
 	_, plain, ok := e.api.who(req)
 	if !ok || plain != "id:dev-user" {
 		t.Fatalf("key without a subject = %q ok=%v", plain, ok)
@@ -986,75 +884,6 @@ func TestSSHBudgetKeyUsesTheProvenSubject(t *testing.T) {
 	_, keyed, _ := e.api.who(withSub)
 	if keyed != "sub:google:sub-1" {
 		t.Errorf("key with a subject = %q", keyed)
-	}
-}
-
-// When every key slot is taken, a new key does not make the limiter forget the busy ones, and the
-// new keys share one bucket that still lets some through.
-func TestRateLimiterKeepsBusyKeysWhenFull(t *testing.T) {
-	rl := newRateLimiter(2, time.Hour, 2)
-	now := time.Now()
-	for _, k := range []string{"a", "b"} {
-		if !rl.allow(k, now) || !rl.allow(k, now) {
-			t.Fatalf("%s: the first two were refused", k)
-		}
-	}
-	if rl.allow("a", now) {
-		t.Fatal("a busy key was not limited")
-	}
-	// New keys share one bucket of the same size: two pass, then they are refused together.
-	var passed int
-	for i := 0; i < 6; i++ {
-		if rl.allow("new-"+strconv.Itoa(i), now) {
-			passed++
-		}
-	}
-	if passed != 2 {
-		t.Errorf("%d new keys passed, want the shared bucket's 2", passed)
-	}
-	if rl.allow("a", now) || rl.allow("b", now) {
-		t.Error("a flood of new keys made the limiter forget a busy key")
-	}
-	// Once the window has gone by, the idle keys are swept and a new key has a bucket of its own.
-	later := now.Add(2 * time.Hour)
-	if !rl.allow("fresh", later) || !rl.allow("fresh", later) || rl.allow("fresh", later) {
-		t.Error("a new key after the window did not get its own bucket of two")
-	}
-}
-
-// A full table is swept now and then, not on every call: keys that expire just after a sweep are
-// dropped at the next one, and until then a new key meets the shared bucket.
-func TestRateLimiterSweepsAFullTableOnlyNowAndThen(t *testing.T) {
-	rl := newRateLimiter(1, time.Hour, 2)
-	t0 := time.Now()
-	rl.allow("a", t0)
-	rl.allow("b", t0)
-	// Just before they expire the table is full of busy keys: a sweep finds nothing, and the next
-	// one is scheduled a minute out.
-	t1 := t0.Add(time.Hour - time.Second)
-	if !rl.allow("new-1", t1) {
-		t.Fatal("the shared bucket refused its first caller")
-	}
-	if !rl.nextSweep.After(t1) {
-		t.Fatal("no sweep was scheduled")
-	}
-	scheduled := rl.nextSweep
-	// "a" and "b" have expired, but the next sweep is not due: a new key still meets the shared
-	// bucket, which is spent.
-	t2 := t0.Add(time.Hour + 10*time.Second)
-	if rl.allow("new-2", t2) {
-		t.Error("a new key had its own bucket before the sweep was due")
-	}
-	if !rl.nextSweep.Equal(scheduled) {
-		t.Error("the table was swept before it was due")
-	}
-	// Once it is due the idle keys go and the new key has a bucket of its own.
-	t3 := scheduled.Add(time.Second)
-	if !rl.allow("new-3", t3) {
-		t.Error("a new key still shared the bucket after the sweep was due")
-	}
-	if rl.nextSweep.Equal(scheduled) {
-		t.Error("the sweep did not move its schedule")
 	}
 }
 
@@ -1081,14 +910,14 @@ func TestSSHSigninNeverSwitchesAnExplicitChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := e.request(http.MethodGet, withTenant(k, mem2.ID), "", nil, "")
-	if rec.Code != http.StatusForbidden || sshTicketRE.MatchString(rec.Body.String()) {
-		t.Errorf("the chosen tenant is off: %d, ticket on the page: %v", rec.Code, sshTicketRE.MatchString(rec.Body.String()))
+	if rec.Code != http.StatusForbidden || sshtest.TicketRE.MatchString(rec.Body.String()) {
+		t.Errorf("the chosen tenant is off: %d, ticket on the page: %v", rec.Code, sshtest.TicketRE.MatchString(rec.Body.String()))
 	}
 	if n := e.approvalRows(); n != 0 {
 		t.Errorf("%d rows written for a choice that was refused", n)
 	}
 	// Without a choice, the one tenant that remains is the only one offered.
-	if m := sshMembershipRE.FindStringSubmatch(e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "").Body.String()); m == nil || m[1] != e.mem.ID {
+	if m := sshtest.MembershipRE.FindStringSubmatch(e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "").Body.String()); m == nil || m[1] != e.mem.ID {
 		t.Error("with no choice made, the remaining tenant was not the one offered")
 	}
 }
@@ -1119,7 +948,7 @@ func TestSSHSigninEligibilityComesBeforeAnyCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
-	if rec.Code != http.StatusOK || !sshTicketRE.MatchString(rec.Body.String()) {
+	if rec.Code != http.StatusOK || !sshtest.TicketRE.MatchString(rec.Body.String()) {
 		t.Fatalf("the one tenant with SSH on was not offered after 60 that are off: %d", rec.Code)
 	}
 }
@@ -1189,7 +1018,7 @@ func TestSSHChooserPagesAndReachesTheLastTenant(t *testing.T) {
 		t.Fatalf("link %q: %v", link, err)
 	}
 	chosen := e.request(http.MethodGet, link, "", nil, "")
-	if mm := sshMembershipRE.FindStringSubmatch(chosen.Body.String()); mm == nil || mm[1] != u.Query().Get("tenant") {
+	if mm := sshtest.MembershipRE.FindStringSubmatch(chosen.Body.String()); mm == nil || mm[1] != u.Query().Get("tenant") {
 		t.Errorf("a tenant on the second page did not lead to its ticket: %d", chosen.Code)
 	}
 	if !strings.Contains(second, "前のテナント") && !strings.Contains(second, "Previous tenants") {
@@ -1214,7 +1043,7 @@ func TestSSHEligibilityIsOneRead(t *testing.T) {
 		}
 	}
 	rec := e.request(http.MethodGet, sshLoginQuery(k, nil), "", nil, "")
-	if rec.Code != http.StatusOK || !sshTicketRE.MatchString(rec.Body.String()) {
+	if rec.Code != http.StatusOK || !sshtest.TicketRE.MatchString(rec.Body.String()) {
 		t.Fatalf("one tenant on among 20 that are off: %d", rec.Code)
 	}
 }
@@ -1240,7 +1069,7 @@ func withSlug(k sshKey, slug string) string {
 func (e *sshEnv) approveAt(k sshKey, target string) sshExchangeResponse {
 	e.t.Helper()
 	page := e.request(http.MethodGet, target, "", nil, "")
-	ticket, mem := sshTicketRE.FindStringSubmatch(page.Body.String()), sshMembershipRE.FindStringSubmatch(page.Body.String())
+	ticket, mem := sshtest.TicketRE.FindStringSubmatch(page.Body.String()), sshtest.MembershipRE.FindStringSubmatch(page.Body.String())
 	if page.Code != http.StatusOK || ticket == nil || mem == nil {
 		e.t.Fatalf("page: %d %s", page.Code, page.Body)
 	}
@@ -1264,10 +1093,10 @@ func TestSSHSigninSlugSelectsThatTenantsMembership(t *testing.T) {
 	mem2, slug2 := e.addTenantWithSlug()
 	k := newSSHKey(t)
 	page := e.request(http.MethodGet, withSlug(k, slug2), "", nil, "")
-	if page.Code != http.StatusOK || len(sshTicketRE.FindAllString(page.Body.String(), -1)) != 1 {
+	if page.Code != http.StatusOK || len(sshtest.TicketRE.FindAllString(page.Body.String(), -1)) != 1 {
 		t.Fatalf("the approval page: %d", page.Code)
 	}
-	if got := sshMembershipRE.FindStringSubmatch(page.Body.String())[1]; got != mem2.ID {
+	if got := sshtest.MembershipRE.FindStringSubmatch(page.Body.String())[1]; got != mem2.ID {
 		t.Fatalf("the ticket is for %s, want %s", got, mem2.ID)
 	}
 	if n := e.approvalRows(); n != 1 {
@@ -1276,7 +1105,7 @@ func TestSSHSigninSlugSelectsThatTenantsMembership(t *testing.T) {
 	// The default tenant, by its own slug.
 	k2 := newSSHKey(t)
 	page = e.request(http.MethodGet, withSlug(k2, e.tenant.Slug), "", nil, "")
-	if got := sshMembershipRE.FindStringSubmatch(page.Body.String()); got == nil || got[1] != e.mem.ID {
+	if got := sshtest.MembershipRE.FindStringSubmatch(page.Body.String()); got == nil || got[1] != e.mem.ID {
 		t.Fatalf("default tenant by slug: %d %s", page.Code, page.Body)
 	}
 }
@@ -1302,8 +1131,8 @@ func TestSSHSigninSlugOfAnotherTenantOrAForbiddenOneIsRefusedAlike(t *testing.T)
 	for name, slug := range map[string]string{"foreign": "someone-elses", "unknown": "nobody-here", "mine but off": e.tenant.Slug} {
 		k := newSSHKey(t)
 		page := e.request(http.MethodGet, withSlug(k, slug), "", nil, "")
-		if page.Code != http.StatusForbidden || sshTicketRE.MatchString(page.Body.String()) {
-			t.Errorf("%s: %d, ticket on it: %v", name, page.Code, sshTicketRE.MatchString(page.Body.String()))
+		if page.Code != http.StatusForbidden || sshtest.TicketRE.MatchString(page.Body.String()) {
+			t.Errorf("%s: %d, ticket on it: %v", name, page.Code, sshtest.TicketRE.MatchString(page.Body.String()))
 		}
 		bodies = append(bodies, page.Body.String())
 	}

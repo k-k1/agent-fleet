@@ -8,7 +8,7 @@ template's Rules, Conditions and the CP task's Environment and fails when
 
   - Ssh does not default to off with AllowedValues [off, on], or a default stack emits any SSH
     variable (a stack update that does not name Ssh must change nothing);
-  - Ssh=on does not put exactly AF_SSH=1 on the CP (control-plane/ssh_signin.go accepts the
+  - Ssh=on does not put exactly AF_SSH=1 on the CP (control-plane/internal/sshsrv/signin.go accepts the
     string "1" and nothing else), or Ssh=off still emits it;
   - Ssh=on changes anything else in the CP environment (set difference, and every shared name
     keeps its value);
@@ -20,7 +20,7 @@ template's Rules, Conditions and the CP task's Environment and fails when
   - the Control Plane's Go sources mention an AF_SSH* variable that no row below covers (a new
     operator setting added to the CP alone, so no template would carry it);
   - their AllowedPattern is missing, differs from the CP's own semantic-version expression
-    (control-plane/ssh_helper.go sshSemverRE, read from the source here), or lets a malformed
+    (control-plane/internal/sshsrv/helper.go sshSemverRE, read from the source here), or lets a malformed
     value through. The CP only logs and ignores such a value, so without the pattern a typo
     would silently become "no minimum" or "nothing announced";
   - an SSH variable that is Workspace-side or CP-derived is wired into the CP environment
@@ -67,10 +67,10 @@ WORKSPACE_SIDE = ("AF_WS_SSH", "AF_WS_INCARNATION", "AF_WS_SSHD", "AF_WS_SSH_DIR
 
 def go_semver():
     """sshSemverRE of the CP without its anchors, read from the source."""
-    src = open(os.path.join(ROOT, "control-plane", "ssh_helper.go")).read()
+    src = open(os.path.join(ROOT, "control-plane", "internal", "sshsrv", "helper.go")).read()
     m = re.search(r"sshSemverRE = regexp\.MustCompile\((.*?)\)\n", src, re.S)
     if not m:
-        raise SystemExit("cfn-ssh-env-test: sshSemverRE not found in control-plane/ssh_helper.go")
+        raise SystemExit("cfn-ssh-env-test: sshSemverRE not found in control-plane/internal/sshsrv/helper.go")
     lit = "".join(re.findall(r"`([^`]*)`", m.group(1)))
     if not (lit.startswith("^") and lit.endswith("$")):
         raise SystemExit("cfn-ssh-env-test: sshSemverRE is not anchored: %r" % lit)
@@ -171,12 +171,12 @@ def check_go(extra=""):
     for var in sorted(cp_ssh_vars(extra) - known):
         fails.append("the Control Plane mentions %s, which no template wires: add it to SSH_PARAMS (and to "
                      "30-ingress.yaml and the other templates), or to NOT_OPERATOR if nobody sets it" % var)
-    for fname, needle in (("ssh_signin.go", 'envx.Or("AF_SSH", "") == "1"'),
-                          ("ssh_helper.go", 'envx.Or("AF_SSH_HELPER_MIN", "")'),
-                          ("ssh_helper.go", 'envx.Or("AF_SSH_HELPER_LATEST", "")')):
-        path = os.path.join(ROOT, "control-plane", fname)
+    for fname, needle in (("signin.go", 'envx.Or("AF_SSH", "") == "1"'),
+                          ("helper.go", 'envx.Or("AF_SSH_HELPER_MIN", "")'),
+                          ("helper.go", 'envx.Or("AF_SSH_HELPER_LATEST", "")')):
+        path = os.path.join(ROOT, "control-plane", "internal", "sshsrv", fname)
         if needle not in open(path).read():
-            fails.append("control-plane/%s no longer contains %s" % (fname, needle))
+            fails.append("control-plane/internal/sshsrv/%s no longer contains %s" % (fname, needle))
     return fails
 
 

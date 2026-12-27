@@ -14,6 +14,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -43,16 +44,8 @@ type manager struct {
 	// mcpOAuthServed: the /mcp authorization server is on (set once at route registration),
 	// which authGate reads to answer 404 instead of a login redirect while it is off.
 	mcpOAuthServed atomic.Bool
-	// sshSigninServed is the same for the Workspace SSH sign-in (ssh_signin.go).
-	sshSigninServed atomic.Bool
-	// sshKeyLoops holds the Workspace/incarnation pairs a first-pin loop is running for.
-	sshKeyLoops sync.Map
-	// sshRecovery is what the recovery of owed host-key checks remembers between passes.
-	sshRecovery sshRecoveryState
-	// sshHelper is the version policy for the helper, which the auth gate reads ahead of the session.
-	sshHelper atomic.Pointer[sshHelperPolicy]
-	// sshStreams is this replica's open SSH streams (ssh_relay.go).
-	sshStreams sshStreamRegistry
+	// sshState is what this replica remembers about Workspace SSH (ssh_wiring.go).
+	sshState sshsrv.State
 	// mcpOAuthCapHitAt is when (unix seconds, 0 = never) a registration last met the client cap,
 	// by evicting an unused one or being refused. This replica only; deploymentWarnings reads it.
 	mcpOAuthCapHitAt atomic.Int64

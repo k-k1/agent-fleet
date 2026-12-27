@@ -67,6 +67,7 @@ source_of_truth: "コード"
 | egress | `egress*.go`（[03 §3.8](03-control-plane.ja.md#38-egress-統制の-cp-側)）|
 | agent が `/internal/` 配下で呼ぶ口 | `*_bridge.go`。たとえば docs・メモ・定時実行・AWS プロファイル（[05 §5.2](05-api.ja.md#52-内部面cp--agent)）|
 | 監査・メトリクス・使用量・費用 | `audit.go`（読む側。書く側は `auditActionTarget` で、分類は `relays_*.go` の各行の `audit`）・`claude_audit.go`・`metrics.go`・`usage*.go`・`cloudcost.go`・`cost_*.go` |
+| Workspace SSH（サインイン・中継・端末） | `internal/sshsrv`（継ぎ目は `ssh_wiring.go`）（[decisions/0152](../decisions/0152-workspace-ssh.ja.md)） |
 | メモ・通知・定時実行 | `internal/memosrv`（継ぎ目は `memo_wiring.go`）・`notification.go`・`schedule*.go`・`scheduler*.go`（[03 §3.6](03-control-plane.ja.md#36-memo-キュー)・[§3.7](03-control-plane.ja.md#37-バックグラウンドジョブ)）|
 | 刷新後のアシスタントが話す材料の、Control Plane 側の半分 | `internal/assistfacts`（[05](05-api.ja.md)） |
 | MCP | `internal/mcpsrv`（`/mcp` のツールサーバとテナントのサーバ配布）と `mcp_wiring.go`（[03 §3.5](03-control-plane.ja.md#35-mcp-サーバ)）|

@@ -1,4 +1,4 @@
-package main
+package sshsrv
 
 import (
 	"context"
@@ -13,11 +13,11 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func (r *relayEnv) sshState(t *testing.T, method, target, body string) (sshWorkspaceWire, *httptest.ResponseRecorder) {
+func (r *relayEnv) sshState(t *testing.T, method, target, body string) (WorkspaceWire, *httptest.ResponseRecorder) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	r.mux.ServeHTTP(rec, httptest.NewRequest(method, testBase+target, strings.NewReader(body)))
-	var w sshWorkspaceWire
+	var w WorkspaceWire
 	if rec.Code == http.StatusOK {
 		if err := json.Unmarshal(rec.Body.Bytes(), &w); err != nil {
 			t.Fatalf("%s %s: %v in %s", method, target, err, rec.Body)
@@ -27,7 +27,7 @@ func (r *relayEnv) sshState(t *testing.T, method, target, body string) (sshWorks
 }
 
 func (r *relayEnv) held() bool {
-	n, _, _ := r.mgr.conns.snapshot(r.ws.ID)
+	n := r.mgr.conns.count(r.ws.ID)
 	return n > 0
 }
 
@@ -117,7 +117,7 @@ func TestSSHWorkspaceARenewalOutlivesTheOldLease(t *testing.T) {
 	r.setLease(t, old.Unix())
 	c := r.open(t)
 	echoes(t, c, "x")
-	holdsAt := func(at time.Time) bool { return r.mgr.conns.watched(r.ws.ID, presenceGrace, at) }
+	holdsAt := func(at time.Time) bool { return r.mgr.conns.watched(r.ws.ID, at) }
 	if !holdsAt(old.Add(-time.Second)) || holdsAt(old) {
 		t.Fatal("the stream does not hold exactly until its lease's end")
 	}
@@ -152,13 +152,13 @@ func TestSSHWorkspaceHostKeyApproval(t *testing.T) {
 	if got, _ := r.sshState(t, http.MethodGet, sshWorkspacePath, ""); got.HostKey.State != sshKeyNone || got.HostKey.Checked {
 		t.Errorf("before the first key: %+v", got.HostKey)
 	}
-	a, b, c := newSSHKey(t).line, newSSHKey(t).line, newSSHKey(t).line
+	a, b, c := newSSHKey(t).Line, newSSHKey(t).Line, newSSHKey(t).Line
 	r.recordHostKey(t, a)
 	got, _ := r.sshState(t, http.MethodGet, sshWorkspacePath, "")
 	if got.HostKey.State != sshKeyTrusted || got.HostKey.Fingerprint != sshFingerprintOf(a) || got.HostKey.PendingFingerprint != "" || !got.HostKey.Checked {
 		t.Errorf("the first key: %+v", got.HostKey)
 	}
-	approve := func(fp string) (sshWorkspaceWire, *httptest.ResponseRecorder) {
+	approve := func(fp string) (WorkspaceWire, *httptest.ResponseRecorder) {
 		return r.sshState(t, http.MethodPost, sshWorkspaceHostKeyPath, `{"fingerprint":"`+fp+`"}`)
 	}
 	if _, rec := approve(sshFingerprintOf(a)); rec.Code != http.StatusConflict {
@@ -193,7 +193,7 @@ func TestSSHWorkspaceHostKeyApproval(t *testing.T) {
 		t.Error("the approval was not audited once")
 	}
 	// The device can connect again.
-	r.agent.set("inc-1", c)
+	r.agent.Set("inc-1", c)
 	echoes(t, r.open(t), "x")
 }
 
@@ -211,7 +211,7 @@ func (s swapKeyStore) ApproveSSHHostKey(ctx context.Context, ws, key string, now
 func TestSSHWorkspaceApprovalLosesToAKeyRecordedInBetween(t *testing.T) {
 	r := newRelayEnv(t)
 	r.withDevices()
-	a, b, c := newSSHKey(t).line, newSSHKey(t).line, newSSHKey(t).line
+	a, b, c := newSSHKey(t).Line, newSSHKey(t).Line, newSSHKey(t).Line
 	r.recordHostKey(t, a)
 	r.recordHostKey(t, b)
 	r.mgr.store = swapKeyStore{Store: r.base, before: func() {
@@ -232,8 +232,8 @@ func TestSSHWorkspaceApprovalLosesToAKeyRecordedInBetween(t *testing.T) {
 func TestSSHWorkspaceRoutesAreScopedToTheMember(t *testing.T) {
 	r := newRelayEnv(t)
 	r.withDevices()
-	held := newSSHKey(t).line
-	r.recordHostKey(t, newSSHKey(t).line)
+	held := newSSHKey(t).Line
+	r.recordHostKey(t, newSSHKey(t).Line)
 	r.recordHostKey(t, held)
 	r.setLease(t, r.clock.Add(time.Hour).Unix())
 	// The rows now belong to someone else's Workspace; the caller has none.

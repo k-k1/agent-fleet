@@ -1,24 +1,22 @@
 package main
 
 // Workspace SSH names its caller through withClientIP, like every other route. These tests send
-// real requests through that middleware, because the SSH suites inject the address into the
-// request context and so never run the hop-count rule that decides it in a deployment.
+// real requests through that middleware, because the tests of internal/sshsrv inject the address
+// and so never run the hop-count rule that decides it in a deployment.
 
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
-
-	"crypto/ed25519"
+	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv/sshtest"
 )
 
 // setTrustedProxyHops sets AF_TRUSTED_PROXY_HOPS for one test.
@@ -57,12 +55,8 @@ func (e *sshEnv) requestAt(xff, method, target, body string, hdr map[string]stri
 // status.
 func (e *sshEnv) ticket(t *testing.T, xff string) (form string, page int) {
 	t.Helper()
-	rec := e.requestAt(xff, http.MethodGet, sshLoginQuery(newSSHKey(t), nil), "", nil)
-	ticket, mem := sshTicketRE.FindStringSubmatch(rec.Body.String()), sshMembershipRE.FindStringSubmatch(rec.Body.String())
-	if ticket == nil || mem == nil {
-		return "", rec.Code
-	}
-	return url.Values{"ticket": {ticket[1]}, "membership": {mem[1]}}.Encode(), rec.Code
+	rec := e.requestAt(xff, http.MethodGet, sshtest.LoginQuery(sshtest.NewKey(t), nil), "", nil)
+	return sshtest.AllowForm(rec.Body.String()), rec.Code
 }
 
 // The "last address" column and the audit line carry the client the deployment's hop count names,
@@ -89,34 +83,28 @@ func TestSSHStreamRecordsTheClientAddressTheHopCountNames(t *testing.T) {
 			}))
 			t.Cleanup(edge.Close)
 
-			h := r.signed().header()
+			h := r.streamHeader()
 			if c.xff != "" {
 				h.Set("X-Forwarded-For", c.xff)
 			}
-			u := "ws" + strings.TrimPrefix(edge.URL, "http") + sshStreamPath
+			u := streamURL(edge)
 			conn, resp, err := (&websocket.Dialer{}).Dial(u, h)
 			if err != nil {
 				t.Fatalf("dial: %v %v", err, resp)
 			}
 			defer conn.Close() // a Fatal below must not leave the socket open; the explicit Close is the one that is waited for
-			echoes(t, conn, "ping")
-			if got := r.deviceRow(t).LastAddr; got != c.want {
-				t.Errorf("last_addr = %q, want %q", got, c.want)
+			sshtest.Echoes(t, conn, "ping")
+			if d, _, err := r.base.GetSSHDevice(context.Background(), r.device); err != nil || d.LastAddr != c.want {
+				t.Errorf("last_addr = %q (%v), want %q", d.LastAddr, err, c.want)
 			}
-			waitSSH(t, "the opening to be audited", func() bool { return r.auditCount(t, "ssh.stream.open") == 1 })
-			rows, err := r.mgr.store.ListAuditByTenant(context.Background(), r.tenant.ID, 100)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, a := range rows {
-				if a.Action == "ssh.stream.open" && !strings.HasSuffix(a.Detail, " from "+c.want) {
-					t.Errorf("audit detail = %q, want it to end in %q", a.Detail, " from "+c.want)
-				}
+			sshtest.Wait(t, "the opening to be audited", func() bool { return len(r.audits("ssh.stream.open")) == 1 })
+			if a := r.audits("ssh.stream.open")[0]; !strings.HasSuffix(a.Detail, " from "+c.want) {
+				t.Errorf("audit detail = %q, want it to end in %q", a.Detail, " from "+c.want)
 			}
 			// The closing record is written after the client hangs up; the fixture's database must
 			// outlive it.
 			conn.Close()
-			waitSSH(t, "the closing to be audited", func() bool { return r.auditCount(t, "ssh.stream.close") == 1 })
+			sshtest.Wait(t, "the closing to be audited", func() bool { return len(r.audits("ssh.stream.close")) == 1 })
 		})
 	}
 }
@@ -153,7 +141,7 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 			if c.ok {
 				want = http.StatusFound
 			}
-			if got := e.requestAt(c.xff, http.MethodPost, sshLoginAllow, form, sameSite).Code; got != want {
+			if got := e.requestAt(c.xff, http.MethodPost, "/ssh/login/allow", form, sameSite).Code; got != want {
 				t.Errorf("%s: approval %d, want %d", c.name, got, want)
 			}
 			// The page that offers the approval is judged the same way.
@@ -169,14 +157,10 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 
 	t.Run("code exchange alone", func(t *testing.T) {
 		e := newSSHEnv(t, true, true)
-		k := newSSHKey(t)
-		code, rec := e.approve(k) // approved from an address the rule is not yet asked about
-		if code == "" {
-			t.Fatalf("approve: %d %s", rec.Code, rec.Body)
-		}
+		k := sshtest.NewKey(t)
+		code := e.approve(k) // approved from an address the rule is not yet asked about
 		e.setRule("allowed_cidrs", "198.51.100.0/24")
-		body, _ := json.Marshal(sshExchangeRequest{Code: code, PublicKey: k.line,
-			Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k.priv, sshExchangeMessage(code, testBase)))})
+		body := sshtest.ExchangeBody(k, code, testBase)
 		hdr := map[string]string{"Content-Type": "application/json"}
 		for _, c := range []struct {
 			hops int
@@ -184,7 +168,7 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 			want int
 		}{{0, inside, http.StatusForbidden}, {1, outside, http.StatusForbidden}, {2, inside, http.StatusForbidden}, {1, outside + ", " + inside, http.StatusOK}} {
 			setTrustedProxyHops(t, c.hops)
-			if got := e.requestAt(c.xff, http.MethodPost, sshLoginExchange, string(body), hdr).Code; got != c.want {
+			if got := e.requestAt(c.xff, http.MethodPost, "/ssh/login/exchange", body, hdr).Code; got != c.want {
 				t.Errorf("hops=%d xff=%q: exchange %d, want %d", c.hops, c.xff, got, c.want)
 			}
 		}
@@ -192,7 +176,13 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 
 	t.Run("host-key read", func(t *testing.T) {
 		r := newRelayEnv(t)
-		r.recordHostKey(t, newSSHKey(t).line)
+		w, _, err := r.base.GetSSHWorkspace(context.Background(), r.ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.base.RecordSSHHostKey(context.Background(), r.ws.ID, w.Incarnation, sshtest.NewKey(t).Line, time.Now().Unix()); err != nil {
+			t.Fatal(err)
+		}
 		r.setRule("allowed_cidrs", "198.51.100.0/24")
 		for _, c := range []struct {
 			hops int
@@ -200,8 +190,8 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 			ok   bool
 		}{{1, "192.0.2.66, " + inside, true}, {1, outside, false}, {0, inside, false}, {2, inside, false}} {
 			setTrustedProxyHops(t, c.hops)
-			req := httptest.NewRequest(http.MethodGet, testBase+sshHostKeyPath, nil)
-			req.Header = r.trustReq().header()
+			req := httptest.NewRequest(http.MethodGet, testBase+"/ssh/hostkey", nil)
+			req.Header = sshtest.HostKeyHeader(r.key, testBase, r.device)
 			rec := httptest.NewRecorder()
 			withClientIP(r.mux).ServeHTTP(rec, behindProxy(req, c.xff))
 			want := http.StatusForbidden // the rule's refusal, not a 409 or a 5xx
@@ -226,9 +216,9 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 			ok   bool
 		}{{1, "192.0.2.66, " + inside, true}, {1, outside, false}, {0, inside, false}, {2, inside, false}} {
 			setTrustedProxyHops(t, c.hops)
-			h := r.signed().header()
+			h := r.streamHeader()
 			h.Set("X-Forwarded-For", c.xff)
-			conn, resp, err := (&websocket.Dialer{}).Dial("ws"+strings.TrimPrefix(edge.URL, "http")+sshStreamPath, h)
+			conn, resp, err := (&websocket.Dialer{}).Dial(streamURL(edge), h)
 			switch {
 			case c.ok && err != nil:
 				t.Errorf("hops=%d xff=%q: stream dial: %v %v, want it admitted", c.hops, c.xff, err, resp)
@@ -242,7 +232,7 @@ func TestSSHAllowedNetworksUseTheClientTheHopCountNames(t *testing.T) {
 		}
 		// Every admitted stream writes a closing record once its client hangs up; the fixture's
 		// database must outlive them.
-		waitSSH(t, "the closings to be audited", func() bool { return r.auditCount(t, "ssh.stream.close") == admitted })
+		sshtest.Wait(t, "the closings to be audited", func() bool { return len(r.audits("ssh.stream.close")) == admitted })
 	})
 }
 
@@ -262,8 +252,8 @@ func TestSSHWarnsOnceWhenForwardedWithoutDeclaredHops(t *testing.T) {
 	count := func() int { return strings.Count(buf.String(), marker) }
 	e := newSSHEnv(t, true, true)
 	hit := func(xff string) {
-		e.requestAt(xff, http.MethodGet, sshLoginQuery(newSSHKey(t), nil), "", nil)
-		e.requestAt(xff, http.MethodPost, sshLoginExchange, "{}", map[string]string{"Content-Type": "application/json"})
+		e.requestAt(xff, http.MethodGet, sshtest.LoginQuery(sshtest.NewKey(t), nil), "", nil)
+		e.requestAt(xff, http.MethodPost, "/ssh/login/exchange", "{}", map[string]string{"Content-Type": "application/json"})
 	}
 
 	setTrustedProxyHops(t, 0)
@@ -293,9 +283,35 @@ func TestSSHWarnsOnceWhenForwardedWithoutDeclaredHops(t *testing.T) {
 	buf.Reset()
 	setTrustedProxyHops(t, 0)
 	r := newRelayEnv(t)
-	req := httptest.NewRequest(http.MethodGet, testBase+sshHostKeyPath, nil)
+	req := httptest.NewRequest(http.MethodGet, testBase+"/ssh/hostkey", nil)
 	withClientIP(r.mux).ServeHTTP(httptest.NewRecorder(), behindProxy(req, "198.51.100.7"))
 	if count() != 1 {
 		t.Errorf("host-key route warnings = %d, want 1: %q", count(), buf.String())
 	}
+}
+
+// The relay hands its lease's end to the presence it registers: the shared row, which every replica's
+// reaper reads, names that instant.
+func TestSSHStreamBoundsTheSharedPresenceByTheLease(t *testing.T) {
+	r := newRelayEnv(t)
+	end := time.Unix(time.Now().Unix()+10, 0)
+	if _, err := r.base.DB().Exec(`UPDATE ssh_workspace SET lease_until=? WHERE workspace_id=?`, end.Unix(), r.ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	edge := httptest.NewServer(r.mux)
+	t.Cleanup(edge.Close)
+	conn, resp, err := websocket.DefaultDialer.Dial(streamURL(edge), r.streamHeader())
+	if err != nil {
+		t.Fatalf("dial: %v %v", err, resp)
+	}
+	defer conn.Close()
+	sshtest.Echoes(t, conn, "x")
+	if got := connectedUntil(t, r.base, r.ws.ID); got != leaseTS(end) {
+		t.Errorf("connected_until = %s, want the lease's end %s", got, leaseTS(end))
+	}
+	if !r.mgr.conns.watched(r.ws.ID, presenceGrace, end.Add(-time.Millisecond)) || r.mgr.conns.watched(r.ws.ID, presenceGrace, end) {
+		t.Error("the stream does not hold the Workspace exactly until its lease's end")
+	}
+	conn.Close()
+	sshtest.Wait(t, "the closing to be audited", func() bool { return len(r.audits("ssh.stream.close")) == 1 })
 }

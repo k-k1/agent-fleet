@@ -85,7 +85,7 @@ func TestReaperStopsPastTheBoundOfAStuckRegistration(t *testing.T) {
 			st, ws, serving := reaperLifecycleFixture(t)
 			entered, unblock := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
-			serving.store = relayStore{Store: st, onActivity: func(context.Context) {
+			serving.store = activityStore{Store: st, onActivity: func(context.Context) {
 				if calls.Add(1) == 1 {
 					close(entered)
 					<-unblock
@@ -144,7 +144,7 @@ func TestPresenceBoundOutlivesAStuckHeartbeat(t *testing.T) {
 		st, ws, m := reaperLifecycleFixture(t)
 		unblock := make(chan struct{})
 		var calls atomic.Int32
-		m.store = relayStore{Store: st, onActivity: func(context.Context) {
+		m.store = activityStore{Store: st, onActivity: func(context.Context) {
 			if calls.Add(1) == 3 { // the registration, the heartbeat at 5 s, the one at 10 s
 				<-unblock
 			}
@@ -193,7 +193,7 @@ func TestPresenceBoundEndsTheHeartbeat(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st, ws, m := reaperLifecycleFixture(t)
 		var writes atomic.Int32
-		m.store = relayStore{Store: st, activity: &writes}
+		m.store = activityStore{Store: st, activity: &writes}
 		release, err := m.trackWorkspaceConnectionUntil(context.Background(), ws.ID, time.Now().Add(7*time.Second))
 		if err != nil {
 			t.Fatal(err)
@@ -243,4 +243,22 @@ func TestPresenceBoundLeavesOtherActivityAlone(t *testing.T) {
 			t.Error("the bound of one connection ended the hold of another")
 		}
 	})
+}
+
+// activityStore counts the writes of a Workspace's presence, or makes them wait.
+type activityStore struct {
+	store.Store
+	activity *atomic.Int32
+	// onActivity runs before the write and may wait.
+	onActivity func(ctx context.Context)
+}
+
+func (s activityStore) RecordWorkspaceActivity(ctx context.Context, ws, lastSeen, connectedUntil, now string) (bool, error) {
+	if s.activity != nil {
+		s.activity.Add(1)
+	}
+	if s.onActivity != nil {
+		s.onActivity(ctx)
+	}
+	return s.Store.RecordWorkspaceActivity(ctx, ws, lastSeen, connectedUntil, now)
 }

@@ -71,7 +71,7 @@ func runtimeConfig(profile string, m *manager) runtime.Config {
 		OnSlotAutoReplace:    m.auditSlotAutoReplace,
 		OnSlotDark:           m.auditSlotDark,
 		OnSlotWedged:         m.auditSlotWedged,
-		OnWorkspaceStopping:  m.closeSSHAdmissionOfPoolStop,
+		OnWorkspaceStopping:  m.ssh().CloseAdmissionOfPoolStop,
 		OnAddressesReleasing: addressReleaseHook(m),
 	}
 }

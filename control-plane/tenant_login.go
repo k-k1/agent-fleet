@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/cidrlist"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -317,7 +318,7 @@ func (c *tenantLoginCache) networkAllowed(ctx context.Context, tenantID string, 
 	if !ip.OK {
 		return false
 	}
-	return ipInAny(ip.IP, prefixes)
+	return cidrlist.Contains(ip.IP, prefixes)
 }
 
 // rulesForSlug returns a tenant's rules by slug (login page rendering).

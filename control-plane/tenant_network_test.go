@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/cidrlist"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -79,10 +80,10 @@ func TestParseCIDRList(t *testing.T) {
 	if want := []string{"203.0.113.9/32", "198.51.100.0/24", "192.0.2.0/24", "2001:db8::/32"}; strings.Join(text, ",") != strings.Join(want, ",") {
 		t.Fatalf("normalized = %v, want %v", text, want)
 	}
-	if !ipInAny(netip.MustParseAddr("192.0.2.7"), prefixes) {
+	if !cidrlist.Contains(netip.MustParseAddr("192.0.2.7"), prefixes) {
 		t.Error("the masked prefix must still contain the address it was written from")
 	}
-	if ipInAny(netip.MustParseAddr("203.0.113.10"), prefixes) {
+	if cidrlist.Contains(netip.MustParseAddr("203.0.113.10"), prefixes) {
 		t.Error("a single-host entry must not match its neighbours")
 	}
 	if _, _, aerr := parseCIDRList("192.0.2.0/24, office"); aerr == nil {

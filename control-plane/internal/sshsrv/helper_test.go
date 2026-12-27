@@ -1,4 +1,4 @@
-package main
+package sshsrv
 
 import (
 	"context"
@@ -7,9 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"html"
 	"io"
 	"log"
@@ -27,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/ratelimit"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv/sshtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -60,7 +59,7 @@ func (r *relayEnv) call(method, target string, h http.Header, ip string) *httpte
 		req.Header[k] = v
 	}
 	if ip != "" {
-		req = req.WithContext(context.WithValue(req.Context(), clientIPKey{}, clientIPInfo{IP: netip.MustParseAddr(ip), OK: true}))
+		req = req.WithContext(context.WithValue(req.Context(), clientIPKey{}, ClientIP{IP: netip.MustParseAddr(ip), OK: true}))
 	}
 	rec := httptest.NewRecorder()
 	r.mux.ServeHTTP(rec, req)
@@ -282,7 +281,7 @@ func TestSSHHelperRoutesRefuseAnOldHelperBeforeAnyWork(t *testing.T) {
 	for _, route := range []string{"logout", "hostkey", "stream"} {
 		for _, missing := range []bool{false, true} {
 			r := newRelayEnv(t)
-			r.recordHostKey(t, newSSHKey(t).line)
+			r.recordHostKey(t, newSSHKey(t).Line)
 			r.relay.helper = newSSHHelperPolicy("1.2.0", "1.3.0")
 			reads := &atomic.Int32{}
 			r.mgr.store = helperStore{Store: r.mgr.store, getDevice: reads}
@@ -326,7 +325,7 @@ func TestSSHHelperRoutesRefuseAnOldHelperBeforeAnyWork(t *testing.T) {
 			if status != http.StatusUpgradeRequired {
 				t.Errorf("%s: %d, want 426", name, status)
 			}
-			var wire sshHelperTooOldWire
+			var wire HelperTooOldWire
 			if err := json.Unmarshal([]byte(body), &wire); err != nil || wire.Error != "helper_too_old" || wire.Min != "1.2.0" || wire.Latest != "1.3.0" {
 				t.Errorf("%s: body %q", name, body)
 			}
@@ -339,7 +338,7 @@ func TestSSHHelperRoutesRefuseAnOldHelperBeforeAnyWork(t *testing.T) {
 			if reads.Load() != 0 {
 				t.Errorf("%s: the device was read for a request that was refused on its version", name)
 			}
-			if r.deviceRow(t).RevokedAt != 0 || r.nonceRows(t, h.Get("X-AF-SSH-Nonce")) != 0 || r.agent.dials.Load() != 0 {
+			if r.deviceRow(t).RevokedAt != 0 || r.nonceRows(t, h.Get("X-AF-SSH-Nonce")) != 0 || r.agent.Dials.Load() != 0 {
 				t.Errorf("%s: work was done before the refusal", name)
 			}
 		}
@@ -362,7 +361,7 @@ func bufCopy(dst *strings.Builder, src interface{ Read([]byte) (int, error) }) (
 func TestSSHHelperVersionAdmitsWhatThePolicyAllows(t *testing.T) {
 	// A missing or unparsable header is an old helper only where a minimum is set.
 	r := newRelayEnv(t)
-	r.recordHostKey(t, newSSHKey(t).line)
+	r.recordHostKey(t, newSSHKey(t).Line)
 	if rec := r.hostKey(r.trustReq().header()); rec.Code != http.StatusOK {
 		t.Fatalf("no policy, no header: %d %s", rec.Code, rec.Body)
 	}
@@ -389,7 +388,7 @@ func TestSSHHelperLatestRidesOnEveryAnswer(t *testing.T) {
 	r := newRelayEnv(t)
 	r.relay.helper = newSSHHelperPolicy("", "1.3.0")
 	bad := r.trustReq()
-	bad.key = newSSHKey(t).priv
+	bad.key = newSSHKey(t).Priv
 	for name, rec := range map[string]*httptest.ResponseRecorder{
 		"a wrong signature": r.hostKey(bad.header()),
 		"no headers":        r.hostKey(http.Header{}),
@@ -444,8 +443,8 @@ func TestSSHSigninAppliesTheVersionPolicy(t *testing.T) {
 		t.Fatalf("approve: %d", rec.Code)
 	}
 	e.api.helper = newSSHHelperPolicy("1.2.0", "1.3.0")
-	body, _ := json.Marshal(sshExchangeRequest{Code: code, PublicKey: k.line,
-		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k.priv, sshExchangeMessage(code, testBase)))})
+	body, _ := json.Marshal(sshExchangeRequest{Code: code, PublicKey: k.Line,
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(k.Priv, sshExchangeMessage(code, testBase)))})
 	post := func(h map[string]string) *httptest.ResponseRecorder {
 		h["Content-Type"] = "application/json"
 		return e.request(http.MethodPost, sshLoginExchange, string(body), h, "")
@@ -519,7 +518,7 @@ func TestSSHLogoutAndHostKeyAnswerAnUnknownDeviceAndAWrongSignatureAlike(t *test
 		unknown := mk()
 		unknown.device = "dv-nope"
 		wrongKey := mk()
-		wrongKey.key = newSSHKey(t).priv
+		wrongKey.key = newSSHKey(t).Priv
 		other := mk()
 		other.sign = func(o, d, n string, e int64) []byte { return sshConnectMessage(o, d, n, e) } // the stream's purpose
 		if route == "hostkey" {
@@ -552,7 +551,7 @@ func TestSSHLogoutAndHostKeyAnswerAnUnknownDeviceAndAWrongSignatureAlike(t *test
 		}
 		good := mk()
 		if route == "hostkey" {
-			r.recordHostKey(t, newSSHKey(t).line)
+			r.recordHostKey(t, newSSHKey(t).Line)
 		}
 		if got := call(good); got.Code != http.StatusOK {
 			t.Errorf("%s: the good request after the refusals: %d %s", route, got.Code, got.Body)
@@ -570,7 +569,7 @@ func call2(r *relayEnv, route string, h http.Header) *httptest.ResponseRecorder 
 func TestSSHHelperRoutesRefuseBadRequestsBeforeSpendingAnything(t *testing.T) {
 	for _, route := range []string{"logout", "hostkey"} {
 		r := newRelayEnv(t)
-		r.recordHostKey(t, newSSHKey(t).line)
+		r.recordHostKey(t, newSSHKey(t).Line)
 		mk := func() helperReq {
 			if route == "logout" {
 				return r.logoutReq()
@@ -692,11 +691,11 @@ func TestSSHLogoutIsA404WhileNotServedAndA405ForOtherMethods(t *testing.T) {
 func TestSSHHelperRoutesAreBudgeted(t *testing.T) {
 	for _, what := range []string{"source", "device"} {
 		r := newRelayEnv(t)
-		r.recordHostKey(t, r.agent.hostKey)
+		r.recordHostKey(t, r.agent.HostKey)
 		if what == "source" {
-			r.relay.helperSources = newRateLimiter(3, time.Hour, 100)
+			r.relay.helperSources = ratelimit.New(3, time.Hour, 100)
 		} else {
-			r.relay.helperDevices = newRateLimiter(3, time.Hour, 100)
+			r.relay.helperDevices = ratelimit.New(3, time.Hour, 100)
 		}
 		for i := 0; i < 3; i++ {
 			if rec := r.hostKey(r.trustReq().header()); rec.Code != http.StatusOK {
@@ -731,11 +730,11 @@ func TestSSHHostKeyAnswersTrustedHeldAndNeverStarted(t *testing.T) {
 	if r.nonceRows(t, q.nonce) != 0 {
 		t.Error("a 409 spent the nonce")
 	}
-	key := newSSHKey(t).line
+	key := newSSHKey(t).Line
 	r.recordHostKey(t, key)
 	// The same request now answers: it was not turned into a replay.
 	rec = r.hostKey(q.header())
-	var got sshHostKeyWire
+	var got HostKeyWire
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.State != "trusted" || got.HostKey != key {
 		t.Fatalf("trusted: %d %s", rec.Code, rec.Body)
 	}
@@ -749,7 +748,7 @@ func TestSSHHostKeyAnswersTrustedHeldAndNeverStarted(t *testing.T) {
 	if rec := r.hostKey(r.trustReq().header()); rec.Code != http.StatusOK {
 		t.Errorf("a stopped Workspace: %d %s", rec.Code, rec.Body)
 	}
-	if r.agent.dials.Load() != 0 {
+	if r.agent.Dials.Load() != 0 {
 		t.Error("the Agent was reached")
 	}
 	// A replay of the answered request.
@@ -757,7 +756,7 @@ func TestSSHHostKeyAnswersTrustedHeldAndNeverStarted(t *testing.T) {
 		t.Errorf("a replay: %d %s", rec.Code, rec.Body)
 	}
 	// A changed key is held: no key in the answer, whichever it is.
-	other := newSSHKey(t).line
+	other := newSSHKey(t).Line
 	if err := r.mgr.store.BeginSSHIncarnation(context.Background(), r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-2", r.clock.Unix()); err != nil {
 		t.Fatal(err)
 	}
@@ -765,7 +764,7 @@ func TestSSHHostKeyAnswersTrustedHeldAndNeverStarted(t *testing.T) {
 		t.Fatalf("%v %v", st, err)
 	}
 	rec = r.hostKey(r.trustReq().header())
-	var heldAnswer sshHostKeyWire
+	var heldAnswer HostKeyWire
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &heldAnswer) != nil || heldAnswer.State != "held" || heldAnswer.HostKey != "" {
 		t.Errorf("held: %d %s", rec.Code, rec.Body)
 	}
@@ -793,7 +792,7 @@ func TestSSHHostKeyRefusesWhatAdmissionRefuses(t *testing.T) {
 		"the device ran past its idle end": {func(r *relayEnv) { r.clock = r.clock.Add(sshDeviceIdle + time.Hour) }, 401, "invalid_request", ""},
 	} {
 		r := newRelayEnv(t)
-		r.recordHostKey(t, newSSHKey(t).line)
+		r.recordHostKey(t, newSSHKey(t).Line)
 		c.undo(r)
 		q := r.trustReq() // signed on the clock as the case left it
 		rec := r.call(http.MethodGet, sshHostKeyPath, q.header(), c.ip)
@@ -813,7 +812,7 @@ func TestSSHHostKeyRefusesWhatAdmissionRefuses(t *testing.T) {
 	// The same request is answered once the rule lets this address in: the rule is read from the
 	// database, per request, and the address is the one the ingress observed.
 	r := newRelayEnv(t)
-	r.recordHostKey(t, newSSHKey(t).line)
+	r.recordHostKey(t, newSSHKey(t).Line)
 	r.setRule("allowed_cidrs", "198.51.100.0/24")
 	if rec := r.call(http.MethodGet, sshHostKeyPath, r.trustReq().header(), "198.51.100.9"); rec.Code != http.StatusOK {
 		t.Errorf("an address the rule allows: %d %s", rec.Code, rec.Body)
@@ -823,7 +822,7 @@ func TestSSHHostKeyRefusesWhatAdmissionRefuses(t *testing.T) {
 // --- the Console's devices ----------------------------------------------------------
 
 func (r *relayEnv) withDevices() {
-	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, func() time.Time { return r.clock }, "")
+	registerSSHDeviceRoutes(r.mux, r.mgr.Service, func() time.Time { return r.clock }, "")
 }
 
 // foreignDevice is a live device of another member of the same tenant.
@@ -844,10 +843,10 @@ func (r *relayEnv) foreignDevice(t *testing.T) (id, publicKey string) {
 	if _, err := r.base.DB().Exec(
 		`INSERT INTO ssh_device(id, membership_id, tenant_id, identity_id, name, os, helper_version, public_key, fingerprint, created_at, idle_expires_at, abs_expires_at)
 		 VALUES(?, ?, ?, ?, 'their laptop', 'linux', '1', ?, 'SHA256:other', ?, ?, ?)`,
-		id, mem.ID, r.tenant.ID, ident.ID, k.line, now, now+3600, now+7200); err != nil {
+		id, mem.ID, r.tenant.ID, ident.ID, k.Line, now, now+3600, now+7200); err != nil {
 		t.Fatal(err)
 	}
-	return id, k.line
+	return id, k.Line
 }
 
 func (r *relayEnv) console(method, target string) *httptest.ResponseRecorder {
@@ -862,7 +861,7 @@ func TestSSHDevicesListsTheMembersOwnDevicesOnly(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body)
 	}
-	var got sshDevicesWire
+	var got DevicesWire
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -875,7 +874,7 @@ func TestSSHDevicesListsTheMembersOwnDevicesOnly(t *testing.T) {
 		d.AbsExpiresAt != dev.AbsExpiresAt || d.Revoked || d.OS != dev.OS || d.HelperVersion != dev.HelperVersion {
 		t.Errorf("wire = %+v, device = %+v", d, dev)
 	}
-	if body := rec.Body.String(); strings.Contains(body, otherID) || strings.Contains(body, otherKey) || strings.Contains(body, r.key.line) || strings.Contains(body, dev.CodeHash) {
+	if body := rec.Body.String(); strings.Contains(body, otherID) || strings.Contains(body, otherKey) || strings.Contains(body, r.key.Line) || strings.Contains(body, dev.CodeHash) {
 		t.Errorf("the list leaks another device or key material: %s", body)
 	}
 	// A revoked device stays in the list, marked.
@@ -883,7 +882,7 @@ func TestSSHDevicesListsTheMembersOwnDevicesOnly(t *testing.T) {
 		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
 	}
 	rec = r.console(http.MethodGet, sshDevicesPath)
-	got = sshDevicesWire{}
+	got = DevicesWire{}
 	_ = json.Unmarshal(rec.Body.Bytes(), &got)
 	if len(got.Devices) != 1 || !got.Devices[0].Revoked {
 		t.Errorf("after the revocation: %s", rec.Body)
@@ -921,7 +920,7 @@ func TestSSHDevicesRevokeIsScopedToTheMember(t *testing.T) {
 		s := r.signed()
 		want := `{"error":"device_revoked"}`
 		if !valid {
-			s.key = newSSHKey(t).priv
+			s.key = newSSHKey(t).Priv
 			want = `{"error":"invalid_request"}`
 		}
 		_, resp, err := r.dial(s.header())
@@ -979,45 +978,6 @@ func TestSSHDevicesLeaveAnotherMembersStreamsAlone(t *testing.T) {
 	}
 }
 
-func TestSSHDevicesAreA404WhileNotServedAndKeepTheWriteGateOtherwise(t *testing.T) {
-	r := newRelayEnv(t)
-	r.withDevices()
-	chain := r.mgr.sshSigninGate(browserWriteGate(r.mux))
-	do := func(method, target string, h map[string]string) int {
-		req := httptest.NewRequest(method, testBase+target, nil)
-		for k, v := range h {
-			req.Header.Set(k, v)
-		}
-		rec := httptest.NewRecorder()
-		chain.ServeHTTP(rec, req)
-		return rec.Code
-	}
-	cross := map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
-	if got := do(http.MethodDelete, sshDevicesPath+"/"+r.device, cross); got != http.StatusForbidden {
-		t.Errorf("a cross-origin DELETE: %d, want 403 from the write gate", got)
-	}
-	if r.deviceRow(t).RevokedAt != 0 {
-		t.Error("a cross-origin DELETE revoked the device")
-	}
-	r.mgr.sshSigninServed.Store(false)
-	for _, h := range []map[string]string{nil, cross} {
-		for _, c := range []struct{ method, target string }{{http.MethodGet, sshDevicesPath}, {http.MethodDelete, sshDevicesPath + "/" + r.device}} {
-			if got := do(c.method, c.target, h); got != http.StatusNotFound {
-				t.Errorf("%s %s while not served: %d, want 404", c.method, c.target, got)
-			}
-		}
-	}
-	// The handlers answer 404 on their own too, without the gate in front of them.
-	for _, c := range []struct{ method, target string }{{http.MethodGet, sshDevicesPath}, {http.MethodDelete, sshDevicesPath + "/" + r.device}} {
-		if rec := r.console(c.method, c.target); rec.Code != http.StatusNotFound {
-			t.Errorf("%s %s while not served, without the gate: %d, want 404", c.method, c.target, rec.Code)
-		}
-	}
-	if r.deviceRow(t).RevokedAt != 0 {
-		t.Error("a deployment that serves no SSH revoked a device")
-	}
-}
-
 // --- review round 1 -----------------------------------------------------------------
 
 func fastHostKeyAfterStart(t *testing.T) {
@@ -1027,44 +987,6 @@ func fastHostKeyAfterStart(t *testing.T) {
 	t.Cleanup(func() { sshHostKeyAfterStartEvery, sshHostKeyAfterStartBudget = every, budget })
 }
 
-// agentRT is a runtime whose Agent is the fake one.
-type agentRT struct {
-	*recordedHomeRuntime
-	endpoint string
-}
-
-func (a *agentRT) Endpoint() string { return a.endpoint }
-func (a *agentRT) Token() string    { return "tok" }
-
-// A start records the host key of the Agent it started, so `trust` can pin it before any stream
-// exists: the lookup is only a read, and the helper refuses to connect with nothing pinned.
-func TestStartRecordsTheHostKeyOfItsAgent(t *testing.T) {
-	fastHostKeyAfterStart(t)
-	ctx := context.Background()
-	st, ws, mgr := reaperLifecycleFixture(t)
-	mgr.sshSigninServed.Store(true)
-	key := newSSHKey(t).line
-	agent := newFakeSSHAgent(t, "", key)
-	rt := &agentRT{recordedHomeRuntime: newRecordedHomeRuntime("stopped"), endpoint: agent.srv.URL}
-	close(rt.gate)
-	var envs [][]string
-	mgr.rtFactory = captureFactory{rt: rt, envs: &envs}
-	mv := store.MembershipView{MembershipID: ws.MembershipID, TenantID: ws.TenantID}
-	if aerr := newWorkspaceAPI(mgr, false).ensureWorkspaceStarted(ctx, &resolved{rt: rt, ws: ws, mv: mv}); aerr != nil {
-		t.Fatalf("start: %+v", aerr)
-	}
-	in := incarnationIn(envs)
-	if len(in) == 0 {
-		t.Fatal("no incarnation was issued")
-	}
-	// The Agent comes up with the incarnation it was handed.
-	agent.set(in[len(in)-1], key)
-	waitSSH(t, "the host key to be recorded", func() bool {
-		w, _, _ := st.GetSSHWorkspace(ctx, ws.ID)
-		return w.HostKey == key
-	})
-}
-
 // An Agent that answers for another incarnation (an old task behind the same endpoint during a
 // move) is asked again, not given up on: the key of the current one is recorded once it answers,
 // and nothing of the old one is. The loop ends when the record leaves the incarnation.
@@ -1072,11 +994,11 @@ func TestHostKeyAfterStartWaitsOutAnOldAgentAndStopsWhenReplaced(t *testing.T) {
 	fastHostKeyAfterStart(t)
 	r := newRelayEnv(t)
 	ctx := context.Background()
-	key := r.agent.hostKey
-	r.agent.set("inc-old", newSSHKey(t).line)
-	rt := stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}
+	key := r.agent.HostKey
+	r.agent.Set("inc-old", newSSHKey(t).Line)
+	rt := stubRuntime{endpoint: r.agent.Srv.URL, token: "tok"}
 	done := make(chan struct{})
-	go func() { r.mgr.recordSSHHostKeyAfterStart(storeWorkspace(r), rt, "inc-1"); close(done) }()
+	go func() { r.mgr.RecordHostKeyAfterStart(storeWorkspace(r), rt, "inc-1"); close(done) }()
 	time.Sleep(150 * time.Millisecond) // many beats against the old Agent
 	if w, _, _ := r.mgr.store.GetSSHWorkspace(ctx, r.ws.ID); w.HostKey != "" {
 		t.Fatalf("a key of another incarnation was recorded: %q", w.HostKey)
@@ -1086,7 +1008,7 @@ func TestHostKeyAfterStartWaitsOutAnOldAgentAndStopsWhenReplaced(t *testing.T) {
 		t.Fatal("the loop gave up on the first answer of an old Agent")
 	default:
 	}
-	r.agent.set("inc-1", key)
+	r.agent.Set("inc-1", key)
 	waitSSH(t, "the current Agent's key", func() bool {
 		w, _, _ := r.mgr.store.GetSSHWorkspace(ctx, r.ws.ID)
 		return w.HostKey == key
@@ -1098,10 +1020,10 @@ func TestHostKeyAfterStartWaitsOutAnOldAgentAndStopsWhenReplaced(t *testing.T) {
 	}
 	// A loop for an incarnation the record has left ends without an answer from anyone.
 	r2 := newRelayEnv(t) // no key on record yet
-	r2.agent.set("inc-0", newSSHKey(t).line)
-	rt2 := stubRuntime{endpoint: r2.agent.srv.URL, token: "tok"}
+	r2.agent.Set("inc-0", newSSHKey(t).Line)
+	rt2 := stubRuntime{endpoint: r2.agent.Srv.URL, token: "tok"}
 	done2 := make(chan struct{})
-	go func() { r2.mgr.recordSSHHostKeyAfterStart(storeWorkspace(r2), rt2, "inc-0"); close(done2) }()
+	go func() { r2.mgr.RecordHostKeyAfterStart(storeWorkspace(r2), rt2, "inc-0"); close(done2) }()
 	select {
 	case <-done2:
 	case <-time.After(3 * time.Second):
@@ -1110,7 +1032,7 @@ func TestHostKeyAfterStartWaitsOutAnOldAgentAndStopsWhenReplaced(t *testing.T) {
 	if w, _, _ := r2.mgr.store.GetSSHWorkspace(ctx, r2.ws.ID); w.HostKey != "" {
 		t.Errorf("a key was recorded for an incarnation that is not on record: %q", w.HostKey)
 	}
-	r.mgr.recordSSHHostKeyAfterStart(storeWorkspace(r), rt, "") // nothing to record for
+	r.mgr.RecordHostKeyAfterStart(storeWorkspace(r), rt, "") // nothing to record for
 }
 
 // The sweep takes a running Workspace whose open incarnation has no key on record (a restart of
@@ -1119,7 +1041,7 @@ func TestSweepRestartsAFirstPinThatWasCutShort(t *testing.T) {
 	fastHostKeyAfterStart(t)
 	r := newRelayEnv(t)
 	ctx := context.Background()
-	r.mgr.rtFactory = stubFactory{rt: stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}}
+	r.mgr.rt = stubRuntime{endpoint: r.agent.Srv.URL, token: "tok"}
 	r.mgr.sshSigninServed.Store(false)
 	r.mgr.sweepSSHHostKeys(ctx)
 	time.Sleep(100 * time.Millisecond)
@@ -1130,13 +1052,13 @@ func TestSweepRestartsAFirstPinThatWasCutShort(t *testing.T) {
 	r.mgr.sweepSSHHostKeys(ctx)
 	waitSSH(t, "the sweep to record the key", func() bool {
 		w, _, _ := r.mgr.store.GetSSHWorkspace(ctx, r.ws.ID)
-		return w.HostKey == r.agent.hostKey
+		return w.HostKey == r.agent.HostKey
 	})
 	// With a key on record the sweep starts nothing.
-	n := r.agent.identityReads.Load()
+	n := r.agent.IdentityReads.Load()
 	r.mgr.sweepSSHHostKeys(ctx)
 	time.Sleep(100 * time.Millisecond)
-	if r.agent.identityReads.Load() != n {
+	if r.agent.IdentityReads.Load() != n {
 		t.Error("the sweep asked the Agent although a key was on record")
 	}
 }
@@ -1152,13 +1074,13 @@ func TestHostKeyIsReachableByTrustAfterAStartWithoutAStream(t *testing.T) {
 	if rec := r.hostKey(q.header()); rec.Code != http.StatusConflict {
 		t.Fatalf("before the start has recorded anything: %d", rec.Code)
 	}
-	r.mgr.recordSSHHostKeyAfterStart(storeWorkspace(r), stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}, "inc-1")
+	r.mgr.RecordHostKeyAfterStart(storeWorkspace(r), stubRuntime{endpoint: r.agent.Srv.URL, token: "tok"}, "inc-1")
 	rec := r.hostKey(q.header())
-	var got sshHostKeyWire
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.State != "trusted" || got.HostKey != r.agent.hostKey {
+	var got HostKeyWire
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.State != "trusted" || got.HostKey != r.agent.HostKey {
 		t.Fatalf("after the start: %d %s", rec.Code, rec.Body)
 	}
-	if r.agent.dials.Load() != 0 {
+	if r.agent.Dials.Load() != 0 {
 		t.Error("a stream was opened")
 	}
 }
@@ -1190,7 +1112,7 @@ func TestSSHSignedRoutesVerifyForUnknownDevicesToo(t *testing.T) {
 			t.Errorf("%s: an unknown device reached the signature check %d times, want 1", route, calls.Load())
 		}
 		wrong := mk()
-		wrong.key = newSSHKey(t).priv
+		wrong.key = newSSHKey(t).Priv
 		call2(r, route, wrong.header())
 		if calls.Load() != 2 {
 			t.Errorf("%s: a known device with a wrong signature: %d checks in all, want 2", route, calls.Load())
@@ -1206,104 +1128,6 @@ func TestSSHSignedRoutesVerifyForUnknownDevicesToo(t *testing.T) {
 			t.Errorf("%s: a request signed with the stand-in key for an unknown device: %d", route, rec.Code)
 		}
 		r.mgr.store = inner
-	}
-}
-
-func TestSSHDevicesAreA404BehindTheAuthGateWhileNotServed(t *testing.T) {
-	cfg := oauthTestConfig(t)
-	cfg.mgr.publicBaseURL = testBase
-	cfg.mgr.store = brandTestStore(t)
-	newSSHSigninAPIWith(cfg, sshSigninSwitches{on: false})
-	mux := http.NewServeMux()
-	registerSSHDeviceRoutes(mux, cfg, time.Now, "")
-	chain := cfg.authGate(cfg.mgr.sshSigninGate(browserWriteGate(mux))) // the order main.go builds
-	for _, c := range []struct{ method, target string }{{http.MethodGet, sshDevicesPath}, {http.MethodDelete, sshDevicesPath + "/dv-1"},
-		{http.MethodGet, sshWorkspacePath}, {http.MethodPost, sshWorkspaceHoldPath}, {http.MethodDelete, sshWorkspaceHoldPath}, {http.MethodPost, sshWorkspaceHostKeyPath}} {
-		for _, hdr := range []map[string]string{{"Accept": "text/html"}, {}, {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}} {
-			req := httptest.NewRequest(c.method, testBase+c.target, nil)
-			for k, v := range hdr {
-				req.Header.Set(k, v)
-			}
-			rec := httptest.NewRecorder()
-			chain.ServeHTTP(rec, req)
-			if rec.Code != http.StatusNotFound {
-				t.Errorf("signed-out %s %s %v with SSH off: %d, want 404", c.method, c.target, hdr, rec.Code)
-			}
-		}
-	}
-	// Served, a signed-out caller meets the login like any other API route.
-	newSSHSigninAPIWith(cfg, sshSigninSwitches{on: true})
-	rec := httptest.NewRecorder()
-	chain.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testBase+sshDevicesPath, nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("signed-out list with SSH on: %d, want 401", rec.Code)
-	}
-}
-
-// countingSettings counts the reads of the branding setting.
-type countingSettings struct {
-	store.Store
-	reads atomic.Int32
-}
-
-func (c *countingSettings) GetSetting(ctx context.Context, key string) (string, error) {
-	c.reads.Add(1)
-	return c.Store.GetSetting(ctx, key)
-}
-
-// An old helper's link is refused by the auth gate ahead of the login, without the database; a
-// current helper goes on to the login as before.
-func TestSSHLoginRefusesAnOldHelperAheadOfTheLogin(t *testing.T) {
-	cfg := oauthTestConfig(t)
-	cfg.mgr.publicBaseURL = testBase
-	cs := &countingSettings{Store: brandTestStore(t)}
-	cfg.mgr.store = cs
-	cfg.brand = newBrandResolver(brandConfig{}, cs) // nothing cached
-	policy := newSSHHelperPolicy("1.2.0", "1.3.0")
-	api := newSSHSigninAPIWith(cfg, sshSigninSwitches{on: true, helper: policy})
-	mux := http.NewServeMux()
-	api.mount(mux)
-	chain := cfg.authGate(cfg.mgr.sshSigninGate(browserWriteGate(mux)))
-	k := newSSHKey(t)
-	get := func(ver string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, testBase+sshLoginQuery(k, func(q url.Values) { q.Set("version", ver) }), nil)
-		req.Header.Set("Accept", "text/html")
-		rec := httptest.NewRecorder()
-		chain.ServeHTTP(rec, req)
-		return rec
-	}
-	for _, ver := range []string{"1.1.0", "af-ssh-helper/1.1.0 (linux/amd64)", "junk", ""} {
-		rec := get(ver)
-		if rec.Code != http.StatusUpgradeRequired {
-			t.Errorf("signed out, version %q: %d, want 426 ahead of the login", ver, rec.Code)
-		}
-		if rec.Header().Get(sshHelperLatestHeader) != "1.3.0" {
-			t.Errorf("version %q: no latest header", ver)
-		}
-	}
-	if cs.reads.Load() != 0 {
-		t.Errorf("the refusal read the database %d times", cs.reads.Load())
-	}
-	if rec := get("1.2.0"); rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/login") {
-		t.Errorf("a current helper signed out: %d %q, want the login", rec.Code, rec.Header().Get("Location"))
-	}
-	// Every answer of the served page carries the latest version: the redirect and the API 401 too.
-	if got := get("1.2.0").Header().Get(sshHelperLatestHeader); got != "1.3.0" {
-		t.Errorf("the login redirect carries latest %q, want 1.3.0", got)
-	}
-	apiReq := httptest.NewRequest(http.MethodGet, testBase+sshLoginQuery(k, func(q url.Values) { q.Set("version", "1.2.0") }), nil)
-	apiRec := httptest.NewRecorder()
-	chain.ServeHTTP(apiRec, apiReq)
-	if apiRec.Code != http.StatusUnauthorized || apiRec.Header().Get(sshHelperLatestHeader) != "1.3.0" {
-		t.Errorf("signed-out API request: %d latest %q, want 401 with 1.3.0", apiRec.Code, apiRec.Header().Get(sshHelperLatestHeader))
-	}
-	// Without the auth gate (dev and proxy modes) the page itself refuses, also without a lookup.
-	e := newSSHEnv(t, true, true)
-	e.api.helper = policy
-	cs2 := &countingSettings{Store: e.mgr.store}
-	e.api.brand = newBrandResolver(brandConfig{}, cs2)
-	if rec := e.request(http.MethodGet, sshLoginQuery(k, func(q url.Values) { q.Set("version", "1.1.0") }), "", nil, ""); rec.Code != http.StatusUpgradeRequired || cs2.reads.Load() != 0 {
-		t.Errorf("the page for an old helper: %d after %d reads", rec.Code, cs2.reads.Load())
 	}
 }
 
@@ -1324,7 +1148,7 @@ func TestSSHChooserKeepsTheHelperVersionItAccepted(t *testing.T) {
 		t.Fatal("no tenant links")
 	}
 	chosen := e.request(http.MethodGet, html.UnescapeString(hrefs[0][1]), "", nil, "")
-	if chosen.Code != http.StatusOK || !sshTicketRE.MatchString(chosen.Body.String()) {
+	if chosen.Code != http.StatusOK || !sshtest.TicketRE.MatchString(chosen.Body.String()) {
 		t.Errorf("following a tenant link: %d, want the ticket page, not a 426", chosen.Code)
 	}
 }
@@ -1385,7 +1209,7 @@ func TestSignedMessagesMatchTheADRByteForByte(t *testing.T) {
 // with two lines swapped or the route left out is not.
 func TestServerAcceptsOnlyTheLiteralSignedMessage(t *testing.T) {
 	r := newRelayEnv(t)
-	r.recordHostKey(t, r.agent.hostKey)
+	r.recordHostKey(t, r.agent.HostKey)
 	type routeSpec struct{ name, prefix, line, method, target string }
 	check := func(route routeSpec) {
 		sign := func(msg string, nonce string, exp int64) http.Header {
@@ -1393,7 +1217,7 @@ func TestServerAcceptsOnlyTheLiteralSignedMessage(t *testing.T) {
 			h.Set("X-AF-SSH-Device", r.device)
 			h.Set("X-AF-SSH-Nonce", nonce)
 			h.Set("X-AF-SSH-Expires", strconv.FormatInt(exp, 10))
-			h.Set("X-AF-SSH-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(r.key.priv, []byte(msg))))
+			h.Set("X-AF-SSH-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(r.key.Priv, []byte(msg))))
 			return h
 		}
 		exp := r.clock.Add(20 * time.Second).Unix()
@@ -1431,7 +1255,7 @@ func TestServerAcceptsOnlyTheLiteralSignedMessage(t *testing.T) {
 	h.Set("X-AF-SSH-Device", r.device)
 	h.Set("X-AF-SSH-Nonce", nonce)
 	h.Set("X-AF-SSH-Expires", strconv.FormatInt(exp, 10))
-	h.Set("X-AF-SSH-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(r.key.priv, []byte(good))))
+	h.Set("X-AF-SSH-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(r.key.Priv, []byte(good))))
 	c, _, err := r.dial(h)
 	if err != nil {
 		t.Fatalf("the literal stream message was refused: %v", err)
@@ -1448,15 +1272,13 @@ func TestRecoveryLoopRecordsAMissingHostKey(t *testing.T) {
 	t.Cleanup(func() { sshHostKeyRecoveryEvery = every })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, mgr, _, _, ws := usageHourFixture(t)
-	key := newSSHKey(t).line
-	agent := newFakeSSHAgent(t, "inc-9", key)
-	mgr.rtFactory = stubFactory{rt: stubRuntime{endpoint: agent.srv.URL, token: "tok"}}
-	mgr.sshSigninServed.Store(true)
+	r := newRelayEnv(t)
+	mgr, ws, key := r.mgr, r.ws, r.agent.HostKey
+	r.agent.Set("inc-9", key)
 	if err := mgr.store.BeginSSHIncarnation(ctx, ws.ID, ws.MembershipID, ws.TenantID, "inc-9", time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	go mgr.runSSHHostKeyRecovery(ctx)
+	go mgr.RunHostKeyRecovery(ctx)
 	waitSSH(t, "the recovery loop to record the key", func() bool {
 		w, _, _ := mgr.store.GetSSHWorkspace(ctx, ws.ID)
 		return w.HostKey == key
@@ -1471,8 +1293,8 @@ func TestHostKeyIsNotHandedOutBeforeTheNewStartIsChecked(t *testing.T) {
 	fastHostKeyAfterStart(t)
 	r := newRelayEnv(t)
 	ctx := context.Background()
-	keyA := r.agent.hostKey
-	keyB := newSSHKey(t).line
+	keyA := r.agent.HostKey
+	keyB := newSSHKey(t).Line
 	r.recordHostKey(t, keyA) // the earlier start
 	if err := r.mgr.store.BeginSSHIncarnation(ctx, r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-2", time.Now().Unix()); err != nil {
 		t.Fatal(err)
@@ -1488,16 +1310,16 @@ func TestHostKeyIsNotHandedOutBeforeTheNewStartIsChecked(t *testing.T) {
 	}
 	refused("right after the start")
 	// An old Agent (the previous incarnation) answers first: still not verified.
-	r.agent.set("inc-1", keyA)
-	rt := stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}
+	r.agent.Set("inc-1", keyA)
+	rt := stubRuntime{endpoint: r.agent.Srv.URL, token: "tok"}
 	done := make(chan struct{})
-	go func() { r.mgr.recordSSHHostKeyAfterStart(storeWorkspace(r), rt, "inc-2"); close(done) }()
+	go func() { r.mgr.RecordHostKeyAfterStart(storeWorkspace(r), rt, "inc-2"); close(done) }()
 	time.Sleep(100 * time.Millisecond)
 	refused("while the old Agent answers")
-	r.agent.set("inc-2", keyB)
+	r.agent.Set("inc-2", keyB)
 	<-done
 	rec := r.hostKey(h) // the same request: the refusals spent nothing
-	var got sshHostKeyWire
+	var got HostKeyWire
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.State != "held" || got.HostKey != "" {
 		t.Fatalf("after the check: %d %s, want held with no key", rec.Code, rec.Body)
 	}
@@ -1511,7 +1333,7 @@ func TestHostKeyIsNotHandedOutBeforeTheNewStartIsChecked(t *testing.T) {
 	if rec := r.hostKey(r.trustReq().header()); rec.Code != http.StatusOK {
 		t.Errorf("a stopped Workspace: %d %s, want its recorded answer", rec.Code, rec.Body)
 	}
-	if r.agent.dials.Load() != 0 {
+	if r.agent.Dials.Load() != 0 {
 		t.Error("a stream was opened")
 	}
 }
@@ -1565,19 +1387,19 @@ func TestRecoveryIsBounded(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		r.mgr.sshSigninServed.Store(true)
-		r.mgr.rtFactory = stubFactory{rt: stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}}
-		r.agent.set("inc-other", newSSHKey(t).line) // never the incarnation on record: the loop cannot succeed
+		r.mgr.rt = stubRuntime{endpoint: r.agent.Srv.URL, token: "tok"}
+		r.agent.Set("inc-other", newSSHKey(t).Line) // never the incarnation on record: the loop cannot succeed
 		sshHostKeyAfterStartBudget = 150 * time.Millisecond
 		sshRecoveryBackoffBase, sshRecoveryBackoffMax = time.Hour, time.Hour
 		r.mgr.sweepSSHHostKeys(ctx)
 		waitSSH(t, "the loop to give up", func() bool { return !r.mgr.sshRecovery.ready(r.ws.ID+"/inc-1", time.Now()) })
-		reads := r.agent.identityReads.Load()
+		reads := r.agent.IdentityReads.Load()
 		if reads == 0 {
 			t.Fatal("the loop never asked the Agent")
 		}
 		r.mgr.sweepSSHHostKeys(ctx) // inside its wait: nothing is started
 		time.Sleep(100 * time.Millisecond)
-		if got := r.agent.identityReads.Load(); got != reads {
+		if got := r.agent.IdentityReads.Load(); got != reads {
 			t.Errorf("a Workspace inside its wait was asked again: %d -> %d reads", reads, got)
 		}
 	})
@@ -1585,8 +1407,8 @@ func TestRecoveryIsBounded(t *testing.T) {
 	t.Run("a pass starts nothing past its limits, and its loops end with its context", func(t *testing.T) {
 		r := newRelayEnv(t)
 		r.mgr.sshSigninServed.Store(true)
-		r.mgr.rtFactory = stubFactory{rt: stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}}
-		r.agent.set("inc-other", newSSHKey(t).line)
+		r.mgr.rt = stubRuntime{endpoint: r.agent.Srv.URL, token: "tok"}
+		r.agent.Set("inc-other", newSSHKey(t).Line)
 		sshHostKeyAfterStartBudget = time.Minute
 		sshRecoveryBackoffBase, sshRecoveryBackoffMax = time.Hour, time.Hour
 		for name, set := range map[string]func(){
@@ -1597,14 +1419,14 @@ func TestRecoveryIsBounded(t *testing.T) {
 			set()
 			r.mgr.sweepSSHHostKeys(context.Background())
 			time.Sleep(60 * time.Millisecond)
-			if n := r.agent.identityReads.Load(); n != 0 {
+			if n := r.agent.IdentityReads.Load(); n != 0 {
 				t.Fatalf("%s: %d Agent reads, want none", name, n)
 			}
 		}
 		sshRecoveryMaxLoops, sshRecoveryMaxChecks = 4, 16
 		ctx, cancel := context.WithCancel(context.Background())
 		r.mgr.sweepSSHHostKeys(ctx)
-		waitSSH(t, "the loop to ask the Agent", func() bool { return r.agent.identityReads.Load() > 0 })
+		waitSSH(t, "the loop to ask the Agent", func() bool { return r.agent.IdentityReads.Load() > 0 })
 		cancel() // the sweep's context ends the loop, which then counts as a failure
 		waitSSH(t, "the loop to end with its parent", func() bool { return !r.mgr.sshRecovery.ready(r.ws.ID+"/inc-1", time.Now()) })
 	})
@@ -1612,11 +1434,11 @@ func TestRecoveryIsBounded(t *testing.T) {
 	t.Run("the loops end with the parent context", func(t *testing.T) {
 		r := newRelayEnv(t)
 		sshHostKeyAfterStartBudget = time.Minute
-		r.agent.set("inc-other", newSSHKey(t).line)
+		r.agent.Set("inc-other", newSSHKey(t).Line)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan bool, 1)
 		go func() {
-			done <- r.mgr.sshHostKeyLoop(ctx, storeWorkspace(r), stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}, "inc-1")
+			done <- r.mgr.sshHostKeyLoop(ctx, storeWorkspace(r), stubRuntime{endpoint: r.agent.Srv.URL, token: "tok"}, "inc-1")
 		}()
 		time.Sleep(50 * time.Millisecond)
 		cancel()
@@ -1631,36 +1453,13 @@ func TestRecoveryIsBounded(t *testing.T) {
 	})
 }
 
-// main.go is one long function that cannot be run in a test, so this reads its source: the
-// recovery of a first pin must stay started from there, not from the sampler or the reaper,
-// which can be switched off.
-func TestMainStartsTheHostKeyRecoveryLoop(t *testing.T) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "main.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	ast.Inspect(f, func(n ast.Node) bool {
-		if g, ok := n.(*ast.GoStmt); ok {
-			if sel, ok := g.Call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "runSSHHostKeyRecovery" {
-				found = true
-			}
-		}
-		return true
-	})
-	if !found {
-		t.Error("main.go no longer starts `go mgr.runSSHHostKeyRecovery(...)`")
-	}
-}
-
 // --- the install command's channel URL ---------------------------------------------------
 
 // sshChannelCases is the table the Console's test reads too (console/.../sshInstall.test.ts): the
 // two checks must agree, because the Console re-checks what this one served.
 func sshChannelCases(t *testing.T) (accept, reject []string) {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/ssh_channel_url_cases.json")
+	raw, err := os.ReadFile("../../testdata/ssh_channel_url_cases.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1727,7 +1526,7 @@ func TestSSHHelperChannelFallsBackAndLogsOnceWithoutTheValue(t *testing.T) {
 	r := newRelayEnv(t)
 	r.mux = http.NewServeMux()
 	const secret = "s3cr3t-token"
-	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, time.Now, "https://user:"+secret+"@mirror.example/x?token="+secret)
+	registerSSHDeviceRoutes(r.mux, r.mgr.Service, time.Now, "https://user:"+secret+"@mirror.example/x?token="+secret)
 	if rec := r.console(http.MethodGet, sshHelperInstallPath); !strings.Contains(rec.Body.String(), sshHelperDefaultChannel) || strings.Contains(rec.Body.String(), secret) {
 		t.Errorf("a bad value: %s, want the default", rec.Body)
 	}
@@ -1738,7 +1537,7 @@ func TestSSHHelperChannelFallsBackAndLogsOnceWithoutTheValue(t *testing.T) {
 	// The route serves what its constructor resolved, whatever the environment says later.
 	t.Setenv(sshHelperChannelEnv, "https://mirror.example/early")
 	r.mux = http.NewServeMux()
-	registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, time.Now, sshSigninSwitchesFromEnv().channel)
+	registerSSHDeviceRoutes(r.mux, r.mgr.Service, time.Now, sshSigninSwitchesFromEnv().channel)
 	t.Setenv(sshHelperChannelEnv, "https://mirror.example/late")
 	if got := r.console(http.MethodGet, sshHelperInstallPath); !strings.Contains(got.Body.String(), "https://mirror.example/early") {
 		t.Errorf("the route re-read the environment: %s", got.Body)
@@ -1752,7 +1551,7 @@ func TestSSHHelperInstallAnswersTheChannelURL(t *testing.T) {
 	} {
 		r := newRelayEnv(t)
 		r.mux = http.NewServeMux()
-		registerSSHDeviceRoutes(r.mux, config{mgr: r.mgr}, time.Now, c.channel)
+		registerSSHDeviceRoutes(r.mux, r.mgr.Service, time.Now, c.channel)
 		rec := r.console(http.MethodGet, sshHelperInstallPath)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", c.name, rec.Code, rec.Body)
@@ -1773,42 +1572,6 @@ func TestSSHHelperInstallAnswersTheChannelURL(t *testing.T) {
 	}
 }
 
-func TestSSHHelperInstallIsAPlainText404WhileNotServed(t *testing.T) {
-	cfg := oauthTestConfig(t)
-	cfg.mgr.publicBaseURL = testBase
-	cfg.mgr.store = brandTestStore(t)
-	newSSHSigninAPIWith(cfg, sshSigninSwitches{on: false})
-	mux := http.NewServeMux()
-	registerSSHDeviceRoutes(mux, cfg, time.Now, "")
-	chain := cfg.authGate(cfg.mgr.sshSigninGate(browserWriteGate(mux))) // the order main.go builds
-	// Plain text, not JSON: the Console tells "not served" from a real fault by that.
-	for _, hdr := range []map[string]string{{"Accept": "text/html"}, {}, {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}} {
-		req := httptest.NewRequest(http.MethodGet, testBase+sshHelperInstallPath, nil)
-		for k, v := range hdr {
-			req.Header.Set(k, v)
-		}
-		rec := httptest.NewRecorder()
-		chain.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") ||
-			strings.Contains(rec.Body.String(), "channel_url") {
-			t.Errorf("signed-out %v with SSH off: %d %q %q", hdr, rec.Code, rec.Header().Get("Content-Type"), rec.Body)
-		}
-	}
-	// Even handed to the route table directly (the gate in front is missing), the route is a 404.
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testBase+sshHelperInstallPath, nil))
-	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "channel_url") {
-		t.Errorf("route with SSH off: %d %q", rec.Code, rec.Body)
-	}
-	// Served, a signed-out caller meets the login like any other API route: no channel for strangers.
-	newSSHSigninAPIWith(cfg, sshSigninSwitches{on: true})
-	rec = httptest.NewRecorder()
-	chain.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, testBase+sshHelperInstallPath, nil))
-	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "channel_url") {
-		t.Errorf("signed-out with SSH on: %d %q, want 401", rec.Code, rec.Body)
-	}
-}
-
 // The answers to a request signed by a live device name its membership and tenant; no other body
 // does, and they come from the device's own membership.
 func TestSSHHostKeyAnswersNameTheDevicesTenant(t *testing.T) {
@@ -1824,12 +1587,12 @@ func TestSSHHostKeyAnswersNameTheDevicesTenant(t *testing.T) {
 		}
 	}
 	check("never started", r.hostKey(r.trustReq().header()), http.StatusConflict)
-	r.recordHostKey(t, newSSHKey(t).line)
+	r.recordHostKey(t, newSSHKey(t).Line)
 	check("trusted", r.hostKey(r.trustReq().header()), http.StatusOK)
 	if err := r.mgr.store.BeginSSHIncarnation(context.Background(), r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-2", r.clock.Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.mgr.store.RecordSSHHostKey(context.Background(), r.ws.ID, "inc-2", newSSHKey(t).line, r.clock.Unix()); err != nil {
+	if _, err := r.mgr.store.RecordSSHHostKey(context.Background(), r.ws.ID, "inc-2", newSSHKey(t).Line, r.clock.Unix()); err != nil {
 		t.Fatal(err)
 	}
 	check("held", r.hostKey(r.trustReq().header()), http.StatusOK)
@@ -1843,5 +1606,22 @@ func TestSSHHostKeyAnswersNameTheDevicesTenant(t *testing.T) {
 	rec = r.hostKey(r.trustReq().header())
 	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "membership_id") {
 		t.Errorf("a refused device: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Without the auth gate (dev and proxy modes) the page itself refuses an old helper, without a
+// lookup of the branding.
+func TestSSHLoginPageRefusesAnOldHelperWithoutALookup(t *testing.T) {
+	e := newSSHEnv(t, true, true)
+	e.api.helper = newSSHHelperPolicy("1.2.0", "1.3.0")
+	k := newSSHKey(t)
+	page := func(ver string) int {
+		return e.request(http.MethodGet, sshLoginQuery(k, func(q url.Values) { q.Set("version", ver) }), "", nil, "").Code
+	}
+	if got := page("1.1.0"); got != http.StatusUpgradeRequired || e.mgr.brandReads.Load() != 0 {
+		t.Errorf("the page for an old helper: %d after %d reads", got, e.mgr.brandReads.Load())
+	}
+	if got := page("1.2.0"); got != http.StatusOK || e.mgr.brandReads.Load() == 0 {
+		t.Errorf("the page for a current helper: %d after %d reads, want 200 and some", got, e.mgr.brandReads.Load())
 	}
 }

@@ -24,7 +24,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
+	"github.com/k-k1/agent-fleet/control-plane/internal/cidrlist"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 )
 
@@ -237,49 +237,14 @@ func warnSSHForwardedWithoutHops(r *http.Request) {
 		"(guide: operate/secure/workspace-ssh)")
 }
 
-// parseCIDRList normalizes an operator-entered list into prefixes. A bare address
-// becomes a single-host prefix (/32, /128). A prefix whose host bits are still set
-// (192.0.2.7/24) is MASKED rather than rejected: it is the most common way to write
-// "my office network", and silently keeping a value the matcher would treat
-// differently is worse than either rejecting or rounding it — so it is rounded and the
-// caller is told, by getting back the normalized text to display.
+// parseCIDRList is cidrlist.Parse with the API's answer for an entry that is neither an address nor
+// a network.
 func parseCIDRList(s string) ([]netip.Prefix, []string, *apiError) {
-	var prefixes []netip.Prefix
-	var text []string
-	for _, raw := range envx.SplitCSV(s) {
-		entry := strings.TrimSpace(raw)
-		if entry == "" {
-			continue
-		}
-		var p netip.Prefix
-		if ip, err := netip.ParseAddr(entry); err == nil {
-			p = netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen())
-		} else {
-			parsed, err := netip.ParsePrefix(entry)
-			if err != nil {
-				return nil, nil, &apiError{http.StatusBadRequest, "bad_cidr", "not an IP address or CIDR: " + entry}
-			}
-			p = parsed.Masked()
-		}
-		prefixes = append(prefixes, p)
-		text = append(text, p.String())
+	prefixes, text, err := cidrlist.Parse(s)
+	if err != nil {
+		return nil, nil, &apiError{http.StatusBadRequest, "bad_cidr", err.Error()}
 	}
 	return prefixes, text, nil
-}
-
-// ipInAny reports whether ip falls in one of the prefixes. An empty list is "no
-// restriction" and is handled by the caller, not here.
-func ipInAny(ip netip.Addr, prefixes []netip.Prefix) bool {
-	if !ip.IsValid() {
-		return false
-	}
-	ip = ip.Unmap()
-	for _, p := range prefixes {
-		if p.Contains(ip) {
-			return true
-		}
-	}
-	return false
 }
 
 // clientIPBanner is the boot log line. "which of the two did this deployment mean" is
