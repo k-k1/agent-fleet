@@ -6,6 +6,7 @@ package agy
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,6 +29,22 @@ func TestTosBox(t *testing.T) {
 	}
 }
 
+// tosBox relies on the box's own cell being the only " ]" or "x]" from its row on: the captured
+// screens hold it to that. A pane too short to show the row reads as not drawn.
+func TestTosBoxOnCapturedScreens(t *testing.T) {
+	for name, drawn := range map[string]bool{
+		"terms_200x50": true, "terms_60x30": true, "terms_focus_done": true, "terms_80x12": false,
+	} {
+		frame := setupFrame(t, name)
+		for _, box := range []string{"[ ]", "[x]"} {
+			checked, got := tosBox(strings.Replace(frame, "[ ]", box, 1))
+			if got != drawn || checked != (drawn && box == "[x]") {
+				t.Errorf("%s with %s: tosBox = %v, %v", name, box, checked, got)
+			}
+		}
+	}
+}
+
 func TestDriveOnboardingLeavesTheBoxUnchecked(t *testing.T) {
 	const (
 		head      = `stty raw -echo; printf ' Signing in...\r\n Terms of Service & Data Use\r\n'; `
@@ -46,6 +63,7 @@ func TestDriveOnboardingLeavesTheBoxUnchecked(t *testing.T) {
 		"checked":             {head + checked + patch + done, keyEnter + walk, false},
 		"the row comes late":  {head + `sleep 1; ` + checked + patch + done, keyEnter + walk, false},
 		"the toggle is eaten": {head + checked + `exec cat >>"$KEYS"`, keyEnter, true},
+		"the box comes back":  {head + checked + `dd bs=1 count=1 2>/dev/null >>"$KEYS"; printf '\033[3;4H ]\033[3;4Hx]'; exec cat >>"$KEYS"`, keyEnter, true},
 		"the row never shows": {head + `exec cat >>"$KEYS"`, "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
