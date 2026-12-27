@@ -47,7 +47,6 @@ engine_admin_row.go
 engine_admin_tokens.go
 engine_civitai_red.go
 engine_class.go
-engine_comfy_guard.go
 engine_comfy_panel.go
 engine_complete.go
 engine_discover.go
@@ -60,7 +59,6 @@ engine_member.go
 engine_model_meta.go
 engine_objects.go
 engine_offer.go
-engine_pending.go
 engine_plan.go
 engine_refusal.go
 engine_storage.go

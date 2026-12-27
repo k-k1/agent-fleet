@@ -65,6 +65,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/comfyguard"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -523,8 +524,8 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// A ComfyUI engine is shared by every member with no user model of its own, so what may be
 	// relayed and whose jobs a caller may touch is decided here, before anything is woken
-	// (engine_comfy_guard.go).
-	var hook comfyResponseHook
+	// (internal/comfyguard).
+	var hook comfyguard.ResponseHook
 	var guardBody []byte
 	if eng.def.Provider == "comfy" {
 		var gerr *apiError
@@ -533,18 +534,18 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 			writeAPIErr(w, gerr)
 			return
 		}
-		dec := comfyGuard(eng.jobOwners(), mv.MembershipID, r.Method, r.PathValue("path"),
+		dec := comfyguard.Check(eng.jobOwners(), mv.MembershipID, r.Method, r.PathValue("path"),
 			r.Header.Get("Content-Type"), r.URL.Query(), r.URL.RawQuery, guardBody)
-		if dec.err != nil {
-			writeAPIErr(w, dec.err)
+		if dec.Err != nil {
+			writeAPIErr(w, &apiError{http.StatusForbidden, "engine_route_forbidden", dec.Err.Error()})
 			return
 		}
-		hook = dec.hook
-		if dec.body != nil {
-			guardBody = dec.body
+		hook = dec.Hook
+		if dec.Body != nil {
+			guardBody = dec.Body
 		}
-		if dec.ctype != "" {
-			r.Header.Set("Content-Type", dec.ctype)
+		if dec.ContentType != "" {
+			r.Header.Set("Content-Type", dec.ContentType)
 		}
 		r.Body = io.NopCloser(bytes.NewReader(guardBody))
 	}
@@ -1016,7 +1017,7 @@ func (g engineGateway) pendingGuard(ctx context.Context, eng *engineRuntimeState
 		if m.ID != id || engineModelIsLora(m) {
 			continue
 		}
-		missing := eng.pending.missing(ctx, m)
+		missing := eng.pending.Missing(ctx, m)
 		if len(missing) == 0 {
 			return nil
 		}
@@ -1026,7 +1027,7 @@ func (g engineGateway) pendingGuard(ctx context.Context, eng *engineRuntimeState
 		// for up to a quarter of an hour and returns only the eventual success. The body was
 		// therefore observable nowhere: reproducing it (PR #535) meant driving raw HTTP by
 		// hand. Throttled per (role, model), because those retries arrive every few seconds.
-		if eng.pending.claimLogSlot(eng.def.Key, id, time.Now()) {
+		if eng.pending.ClaimLogSlot(eng.def.Key, id, time.Now()) {
 			log.Printf("engines: %s: refusing a request for %s with engine_waking — %d file(s) still syncing onto the instance; Retry-After %ds",
 				eng.def.Key, id, len(missing), engineWakingRetryAfter())
 		}
@@ -1275,9 +1276,9 @@ func (g engineGateway) plain(w http.ResponseWriter, r *http.Request, eng *engine
 	g.plainHooked(w, r, eng, claims, mv, body, nil)
 }
 
-// plainHooked is plain with a response hook (see comfyResponseHook).
+// plainHooked is plain with a response hook (see comfyguard.ResponseHook).
 func (g engineGateway) plainHooked(w http.ResponseWriter, r *http.Request, eng *engineRuntimeState,
-	claims engineSessionClaims, mv store.MembershipView, body []byte, hook comfyResponseHook) {
+	claims engineSessionClaims, mv store.MembershipView, body []byte, hook comfyguard.ResponseHook) {
 
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), enginePlainHoldFor(eng))
@@ -1873,4 +1874,14 @@ func (g engineGateway) verifyEngineSession(ctx context.Context, tok string, now 
 		return engineSessionClaims{}, false
 	}
 	return claims, true
+}
+
+// comfyReadBody reads the request body once (bounded) so the guard can inspect it and the relay
+// can still send it.
+func comfyReadBody(r *http.Request) ([]byte, *apiError) {
+	b, err := io.ReadAll(io.LimitReader(r.Body, engineMaxRequestBody))
+	if err != nil {
+		return nil, &apiError{http.StatusBadRequest, "bad_request", "could not read the request body"}
+	}
+	return b, nil
 }

@@ -1,4 +1,4 @@
-// engine_comfy_guard.go — what the engine gateway lets through to a ComfyUI engine, and whose
+// Package comfyguard decides what the engine gateway lets through to a ComfyUI engine, and whose
 // jobs a caller may touch.
 //
 // ComfyUI has no notion of a user: its history, queue, view and interrupt routes cover every job
@@ -19,13 +19,14 @@
 //
 // No super_admin exemption: a super_admin is an identity role the engine session token does not
 // carry, and the operator's own ComfyUI view is the admin panel, not this relay.
-package main
+package comfyguard
 
 import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -38,96 +39,96 @@ import (
 )
 
 const (
-	// engineJobOwnerTTL outlives any generation (the Agent's run budget is well under it).
-	engineJobOwnerTTL = 24 * time.Hour
-	// engineJobOwnerMax is a hard cap on each map: past it the oldest entries are evicted.
-	engineJobOwnerMax = 50000
-	// engineComfyIDMax bounds the length of a prompt id accepted into a path.
-	engineComfyIDMax = 128
+	// ownerTTL outlives any generation (the Agent's run budget is well under it).
+	ownerTTL = 24 * time.Hour
+	// ownerMax is a hard cap on each map: past it the oldest entries are evicted.
+	ownerMax = 50000
+	// promptIDMax bounds the length of a prompt id accepted into a path.
+	promptIDMax = 128
 )
 
-// engineJobOwners maps prompt ids and files to the membership that produced them.
-type engineJobOwners struct {
+// Owners maps prompt ids and files to the membership that produced them.
+type Owners struct {
 	mu      sync.Mutex
-	prompts map[string]jobOwnerEntry
+	prompts map[string]ownerEntry
 	files   map[string]time.Time // membership \x00 type \x00 subfolder \x00 filename
 	max     int
 	now     func() time.Time
 }
 
-type jobOwnerEntry struct {
+type ownerEntry struct {
 	mid string
 	at  time.Time
 }
 
-func newEngineJobOwners() *engineJobOwners {
-	return &engineJobOwners{prompts: map[string]jobOwnerEntry{}, files: map[string]time.Time{},
-		max: engineJobOwnerMax, now: time.Now}
+func NewOwners() *Owners {
+	return &Owners{prompts: map[string]ownerEntry{}, files: map[string]time.Time{},
+		max: ownerMax, now: time.Now}
 }
 
 // addPrompt records the submitter. An id already held by another membership is never taken over:
 // ownership is decided by the first recorded submitter.
-func (o *engineJobOwners) addPrompt(mid, id string) {
+func (o *Owners) addPrompt(mid, id string) {
 	if o == nil || mid == "" || id == "" {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	t := o.now()
-	if e, ok := o.prompts[id]; ok && e.mid != mid && t.Sub(e.at) < engineJobOwnerTTL {
+	if e, ok := o.prompts[id]; ok && e.mid != mid && t.Sub(e.at) < ownerTTL {
 		return
 	}
 	if _, ok := o.prompts[id]; !ok && len(o.prompts) >= o.max {
 		o.evictPromptsLocked(t)
 	}
-	o.prompts[id] = jobOwnerEntry{mid: mid, at: t}
+	o.prompts[id] = ownerEntry{mid: mid, at: t}
 }
 
-func (o *engineJobOwners) ownsPrompt(mid, id string) bool {
+func (o *Owners) ownsPrompt(mid, id string) bool {
 	if o == nil || mid == "" || id == "" {
 		return false
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	e, ok := o.prompts[id]
-	return ok && e.mid == mid && o.now().Sub(e.at) < engineJobOwnerTTL
+	return ok && e.mid == mid && o.now().Sub(e.at) < ownerTTL
 }
 
-func engineFileKey(mid, kind, sub, name string) string {
+func fileKey(mid, kind, sub, name string) string {
 	return mid + "\x00" + kind + "\x00" + sub + "\x00" + name
 }
 
-func (o *engineJobOwners) addFile(mid, kind, sub, name string) {
+func (o *Owners) addFile(mid, kind, sub, name string) {
 	if o == nil || mid == "" || name == "" {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	t := o.now()
-	k := engineFileKey(mid, kind, sub, name)
+	k := fileKey(mid, kind, sub, name)
 	if _, ok := o.files[k]; !ok && len(o.files) >= o.max {
 		o.evictFilesLocked(t)
 	}
 	o.files[k] = t
 }
 
-func (o *engineJobOwners) ownsFile(mid, kind, sub, name string) bool {
+func (o *Owners) ownsFile(mid, kind, sub, name string) bool {
 	if o == nil || mid == "" || name == "" {
 		return false
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	at, ok := o.files[engineFileKey(mid, kind, sub, name)]
-	return ok && o.now().Sub(at) < engineJobOwnerTTL
+	at, ok := o.files[fileKey(mid, kind, sub, name)]
+	return ok && o.now().Sub(at) < ownerTTL
 }
 
 // evictCount is how many entries leave when a map is full: expired ones first, then the oldest
 // tenth, so the map never exceeds its cap and eviction is amortised.
-func (o *engineJobOwners) evictCount() int { return max(1, o.max/10) }
+func (o *Owners) evictCount() int { return max(1, o.max/10) }
 
-func (o *engineJobOwners) evictPromptsLocked(t time.Time) {
+func (o *Owners) evictPromptsLocked(t time.Time) {
 	for k, e := range o.prompts {
-		if t.Sub(e.at) >= engineJobOwnerTTL {
+		if t.Sub(e.at) >= ownerTTL {
 			delete(o.prompts, k)
 		}
 	}
@@ -144,9 +145,9 @@ func (o *engineJobOwners) evictPromptsLocked(t time.Time) {
 	}
 }
 
-func (o *engineJobOwners) evictFilesLocked(t time.Time) {
+func (o *Owners) evictFilesLocked(t time.Time) {
 	for k, at := range o.files {
-		if t.Sub(at) >= engineJobOwnerTTL {
+		if t.Sub(at) >= ownerTTL {
 			delete(o.files, k)
 		}
 	}
@@ -163,44 +164,35 @@ func (o *engineJobOwners) evictFilesLocked(t time.Time) {
 	}
 }
 
-// jobOwners is the engine's owner map, created on first use.
-func (e *engineRuntimeState) jobOwners() *engineJobOwners {
-	e.jobsOnce.Do(func() {
-		if e.jobs == nil {
-			e.jobs = newEngineJobOwners()
-		}
-	})
-	return e.jobs
-}
-
-// comfyResponseHook sees the upstream answer before the caller does. It may return a replacement
+// ResponseHook sees the upstream answer before the caller does. It may return a replacement
 // body (the queue filter); a nil return keeps the original.
-type comfyResponseHook func(status int, body []byte) []byte
+type ResponseHook func(status int, body []byte) []byte
 
-// comfyDecision is the guard's verdict on one request. When body is non-nil the relay sends it
-// (and ctype, when set) instead of what the caller sent: what is forwarded is what was
+// Decision is the guard's verdict on one request. When Body is non-nil the relay sends it
+// (and ContentType, when set) instead of what the caller sent: what is forwarded is what was
 // validated, never the caller's bytes.
-type comfyDecision struct {
-	err   *apiError
-	hook  comfyResponseHook
-	body  []byte
-	ctype string
+type Decision struct {
+	// Err says why the request is refused; nil lets it through.
+	Err         error
+	Hook        ResponseHook
+	Body        []byte
+	ContentType string
 }
 
-func comfyRefuse(msg string) comfyDecision {
-	return comfyDecision{err: &apiError{http.StatusForbidden, "engine_route_forbidden", msg}}
+func refuse(msg string) Decision {
+	return Decision{Err: errors.New(msg)}
 }
 
-// comfyScope is the per-membership folder uploads and outputs are confined to, so the engine's
+// scopeOf is the per-membership folder uploads and outputs are confined to, so the engine's
 // shared input and output directories never mix two members' files.
-func comfyScope(mid string) string {
+func scopeOf(mid string) string {
 	sum := sha256.Sum256([]byte(mid))
 	return "af-" + hex.EncodeToString(sum[:8])
 }
 
-// comfyPromptIDOK is the shape of a ComfyUI prompt id; anything else never reaches a path.
-func comfyPromptIDOK(id string) bool {
-	if id == "" || len(id) > engineComfyIDMax {
+// promptIDOK is the shape of a ComfyUI prompt id; anything else never reaches a path.
+func promptIDOK(id string) bool {
+	if id == "" || len(id) > promptIDMax {
 		return false
 	}
 	for _, c := range id {
@@ -213,11 +205,11 @@ func comfyPromptIDOK(id string) bool {
 	return true
 }
 
-// comfyGraphClasses are the node classes the Agent's workflow templates emit. Any other class —
+// graphClasses are the node classes the Agent's workflow templates emit. Any other class —
 // notably a custom node that reads files — is refused, so the set of graph nodes able to touch the
 // engine's disk is exactly the two image loaders (checked below) and SaveImage (confined below).
 // A template that starts using a new class needs it added here.
-var comfyGraphClasses = map[string]bool{
+var graphClasses = map[string]bool{
 	"CLIPTextEncode": true, "VAEDecode": true, "SaveImage": true, "VAELoader": true, "UNETLoader": true,
 	"KSampler": true, "CLIPLoader": true, "LoadImage": true, "LoadImageMask": true,
 	"ModelSamplingAuraFlow": true, "VAEEncode": true, "TextEncodeQwenImageEditPlus": true,
@@ -230,11 +222,11 @@ var comfyGraphClasses = map[string]bool{
 	"BasicScheduler": true, "BasicGuider": true, "EmptySD3LatentImage": true, "EmptyFlux2LatentImage": true,
 }
 
-// comfyCheckSubmission validates the /prompt body and returns the body to forward: only the
+// checkSubmission validates the /prompt body and returns the body to forward: only the
 // known top-level keys (a caller-chosen prompt_id or queue position is refused), only known node
 // classes, image loaders confined to the caller's own uploads, and SaveImage confined to the
 // caller's own output folder.
-func comfyCheckSubmission(owners *engineJobOwners, mid string, body []byte) ([]byte, bool) {
+func checkSubmission(owners *Owners, mid string, body []byte) ([]byte, bool) {
 	var top map[string]json.RawMessage
 	if json.Unmarshal(body, &top) != nil {
 		return nil, false
@@ -248,19 +240,19 @@ func comfyCheckSubmission(owners *engineJobOwners, mid string, body []byte) ([]b
 	if json.Unmarshal(top["prompt"], &graph) != nil || len(graph) == 0 {
 		return nil, false
 	}
-	scope := comfyScope(mid)
+	scope := scopeOf(mid)
 	out := make(map[string]map[string]any, len(graph))
 	for id, node := range graph {
 		var class string
 		var inputs map[string]any
-		if json.Unmarshal(node["class_type"], &class) != nil || !comfyGraphClasses[class] ||
+		if json.Unmarshal(node["class_type"], &class) != nil || !graphClasses[class] ||
 			json.Unmarshal(node["inputs"], &inputs) != nil || inputs == nil {
 			return nil, false
 		}
 		switch class {
 		case "LoadImage", "LoadImageMask":
 			ref, ok := inputs["image"].(string)
-			if !ok || !comfyOwnedInputRef(owners, mid, ref) {
+			if !ok || !ownedInputRef(owners, mid, ref) {
 				return nil, false
 			}
 		case "SaveImage":
@@ -288,9 +280,9 @@ func comfyCheckSubmission(owners *engineJobOwners, mid string, body []byte) ([]b
 	return b, err == nil
 }
 
-// comfyOwnedInputRef reports whether an image reference names a file this membership uploaded:
+// ownedInputRef reports whether an image reference names a file this membership uploaded:
 // "<folder>/<name>" or a bare name, never an annotated one ("[output]", "[temp]").
-func comfyOwnedInputRef(owners *engineJobOwners, mid, ref string) bool {
+func ownedInputRef(owners *Owners, mid, ref string) bool {
 	if strings.ContainsAny(ref, "[]\\") || strings.Contains(ref, "..") {
 		return false
 	}
@@ -301,10 +293,10 @@ func comfyOwnedInputRef(owners *engineJobOwners, mid, ref string) bool {
 	return owners.ownsFile(mid, "input", sub, name)
 }
 
-// comfyRewriteUpload validates an upload and rebuilds it: input type only, never overwrite, the
+// rewriteUpload validates an upload and rebuilds it: input type only, never overwrite, the
 // folder fixed to the caller's scope, and a plain file name. Nothing else the caller sent is
 // forwarded.
-func comfyRewriteUpload(mid, ctype string, body []byte) ([]byte, string, bool) {
+func rewriteUpload(mid, ctype string, body []byte) ([]byte, string, bool) {
 	mt, params, err := mime.ParseMediaType(ctype)
 	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" {
 		return nil, "", false
@@ -359,40 +351,40 @@ func comfyRewriteUpload(mid, ctype string, body []byte) ([]byte, string, bool) {
 	}
 	_, _ = part.Write(file)
 	_ = mw.WriteField("type", "input")
-	_ = mw.WriteField("subfolder", comfyScope(mid))
+	_ = mw.WriteField("subfolder", scopeOf(mid))
 	if mw.Close() != nil {
 		return nil, "", false
 	}
 	return buf.Bytes(), mw.FormDataContentType(), true
 }
 
-// comfyGuard decides one request to a ComfyUI engine.
-func comfyGuard(owners *engineJobOwners, mid, method, path, ctype string, query url.Values, rawQuery string, body []byte) comfyDecision {
+// Check decides one request to a ComfyUI engine.
+func Check(owners *Owners, mid, method, path, ctype string, query url.Values, rawQuery string, body []byte) Decision {
 	switch {
 	case method == http.MethodPost && path == "prompt":
-		nb, ok := comfyCheckSubmission(owners, mid, body)
+		nb, ok := checkSubmission(owners, mid, body)
 		if !ok {
-			return comfyRefuse("this prompt is outside what the gateway allows")
+			return refuse("this prompt is outside what the gateway allows")
 		}
-		return comfyDecision{body: nb, hook: func(status int, resp []byte) []byte {
+		return Decision{Body: nb, Hook: func(status int, resp []byte) []byte {
 			if status >= 300 {
 				return nil
 			}
 			var doc struct {
 				PromptID string `json:"prompt_id"`
 			}
-			if json.Unmarshal(resp, &doc) == nil && comfyPromptIDOK(doc.PromptID) {
+			if json.Unmarshal(resp, &doc) == nil && promptIDOK(doc.PromptID) {
 				owners.addPrompt(mid, doc.PromptID)
 			}
 			return nil
 		}}
 
 	case method == http.MethodPost && path == "upload/image":
-		nb, nct, ok := comfyRewriteUpload(mid, ctype, body)
+		nb, nct, ok := rewriteUpload(mid, ctype, body)
 		if !ok {
-			return comfyRefuse("only a plain input upload is allowed")
+			return refuse("only a plain input upload is allowed")
 		}
-		return comfyDecision{body: nb, ctype: nct, hook: func(status int, resp []byte) []byte {
+		return Decision{Body: nb, ContentType: nct, Hook: func(status int, resp []byte) []byte {
 			if status >= 300 {
 				return nil
 			}
@@ -401,7 +393,7 @@ func comfyGuard(owners *engineJobOwners, mid, method, path, ctype string, query 
 				Subfolder string `json:"subfolder"`
 				Type      string `json:"type"`
 			}
-			if json.Unmarshal(resp, &doc) == nil && doc.Subfolder == comfyScope(mid) && (doc.Type == "" || doc.Type == "input") {
+			if json.Unmarshal(resp, &doc) == nil && doc.Subfolder == scopeOf(mid) && (doc.Type == "" || doc.Type == "input") {
 				owners.addFile(mid, "input", doc.Subfolder, doc.Name)
 			}
 			return nil
@@ -409,10 +401,10 @@ func comfyGuard(owners *engineJobOwners, mid, method, path, ctype string, query 
 
 	case method == http.MethodGet && strings.HasPrefix(path, "history/"):
 		id := strings.TrimPrefix(path, "history/")
-		if !comfyPromptIDOK(id) || rawQuery != "" || !owners.ownsPrompt(mid, id) {
-			return comfyRefuse("this prompt is not yours, or is unknown to this gateway")
+		if !promptIDOK(id) || rawQuery != "" || !owners.ownsPrompt(mid, id) {
+			return refuse("this prompt is not yours, or is unknown to this gateway")
 		}
-		return comfyDecision{hook: func(status int, resp []byte) []byte {
+		return Decision{Hook: func(status int, resp []byte) []byte {
 			if status >= 300 {
 				return nil
 			}
@@ -432,7 +424,7 @@ func comfyGuard(owners *engineJobOwners, mid, method, path, ctype string, query 
 			// output folder (where its SaveImage nodes were confined).
 			for _, o := range byID[id].Outputs {
 				for _, im := range o.Images {
-					if im.Subfolder == comfyScope(mid) {
+					if im.Subfolder == scopeOf(mid) {
 						owners.addFile(mid, im.Type, im.Subfolder, im.Filename)
 					}
 				}
@@ -443,37 +435,37 @@ func comfyGuard(owners *engineJobOwners, mid, method, path, ctype string, query 
 	case method == http.MethodGet && path == "view":
 		for _, k := range []string{"filename", "subfolder", "type"} {
 			if len(query[k]) != 1 {
-				return comfyRefuse("this file is not an output of your own jobs")
+				return refuse("this file is not an output of your own jobs")
 			}
 		}
 		if !owners.ownsFile(mid, query.Get("type"), query.Get("subfolder"), query.Get("filename")) {
-			return comfyRefuse("this file is not an output of your own jobs")
+			return refuse("this file is not an output of your own jobs")
 		}
-		return comfyDecision{}
+		return Decision{}
 
 	case method == http.MethodGet && path == "queue":
 		// Not refused: the Agent reads its own prompt's place in the queue. The answer is cut
 		// down to the caller's own entries.
-		return comfyDecision{hook: func(status int, resp []byte) []byte {
+		return Decision{Hook: func(status int, resp []byte) []byte {
 			if status >= 300 {
 				return nil
 			}
-			return comfyFilterQueue(owners, mid, resp)
+			return filterQueue(owners, mid, resp)
 		}}
 
 	case method == http.MethodPost && path == "queue":
 		var doc map[string]json.RawMessage
 		var ids []string
 		if json.Unmarshal(body, &doc) != nil || len(doc) != 1 || json.Unmarshal(doc["delete"], &ids) != nil || len(ids) == 0 {
-			return comfyRefuse("only deleting your own queued prompts is allowed")
+			return refuse("only deleting your own queued prompts is allowed")
 		}
 		for _, id := range ids {
 			if !owners.ownsPrompt(mid, id) {
-				return comfyRefuse("this prompt is not yours, or is unknown to this gateway")
+				return refuse("this prompt is not yours, or is unknown to this gateway")
 			}
 		}
 		nb, _ := json.Marshal(map[string][]string{"delete": ids})
-		return comfyDecision{body: nb}
+		return Decision{Body: nb}
 
 	case method == http.MethodPost && path == "interrupt":
 		// Exact-key parse: the engine reads exactly "prompt_id", so that key and nothing else
@@ -482,18 +474,18 @@ func comfyGuard(owners *engineJobOwners, mid, method, path, ctype string, query 
 		var id string
 		if json.Unmarshal(body, &doc) != nil || len(doc) != 1 || json.Unmarshal(doc["prompt_id"], &id) != nil ||
 			!owners.ownsPrompt(mid, id) {
-			return comfyRefuse("interrupt needs the id of one of your own prompts")
+			return refuse("interrupt needs the id of one of your own prompts")
 		}
 		nb, _ := json.Marshal(map[string]string{"prompt_id": id})
-		return comfyDecision{body: nb}
+		return Decision{Body: nb}
 	}
-	return comfyRefuse("this engine route is not available through the gateway")
+	return refuse("this engine route is not available through the gateway")
 }
 
-// comfyFilterQueue keeps the entries of GET /queue whose prompt id (the second element of each
+// filterQueue keeps the entries of GET /queue whose prompt id (the second element of each
 // tuple) the caller owns. An answer that is not the expected shape becomes an empty queue rather
 // than being passed through.
-func comfyFilterQueue(owners *engineJobOwners, mid string, resp []byte) []byte {
+func filterQueue(owners *Owners, mid string, resp []byte) []byte {
 	var doc map[string]json.RawMessage
 	out := map[string]json.RawMessage{"queue_running": json.RawMessage("[]"), "queue_pending": json.RawMessage("[]")}
 	if json.Unmarshal(resp, &doc) == nil {
@@ -519,14 +511,4 @@ func comfyFilterQueue(owners *engineJobOwners, mid string, resp []byte) []byte {
 	}
 	b, _ := json.Marshal(out)
 	return bytes.TrimSpace(b)
-}
-
-// comfyReadBody reads the request body once (bounded) so the guard can inspect it and the relay
-// can still send it.
-func comfyReadBody(r *http.Request) ([]byte, *apiError) {
-	b, err := io.ReadAll(io.LimitReader(r.Body, engineMaxRequestBody))
-	if err != nil {
-		return nil, &apiError{http.StatusBadRequest, "bad_request", "could not read the request body"}
-	}
-	return b, nil
 }

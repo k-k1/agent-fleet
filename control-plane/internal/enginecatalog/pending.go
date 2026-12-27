@@ -1,6 +1,6 @@
-package main
+package enginecatalog
 
-// engine_pending.go — what the instance has NOT synced yet (ADR 0072 P2 欠落 7 and open
+// pending.go — what the instance has NOT synced yet (ADR 0072 P2 欠落 7 and open
 // question 3).
 //
 // The fetch sidecar releases the engine as soon as the START model is on the instance and
@@ -35,13 +35,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetable"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// enginePendingParamName is the sidecar's side of the contract: one parameter per engine, a
+// pendingParamName is the sidecar's side of the contract: one parameter per engine, a
 // JSON array of the S3 keys it has not yet placed on the instance, next to the active set it
 // is working from.
-func enginePendingParamName(base, key string) string {
+func pendingParamName(base, key string) string {
 	base = strings.TrimSpace(base)
 	if base == "" {
 		return ""
@@ -49,14 +50,14 @@ func enginePendingParamName(base, key string) string {
 	return strings.TrimRight(base, "/") + "/" + key + "/pending"
 }
 
-// enginePending reads that parameter, cached.
+// Pending reads that parameter, cached.
 //
 // The cache is the catalogue's TTL and for the same reason: this is consulted on the same
 // requests, and one SSM call per completion would be the mistake reading the engine table per
 // request would have been. Ten seconds also bounds how long a request can be told to wait
 // for a file that has just landed — the caller retries, and the next read is current.
-type enginePending struct {
-	api   engineSSMAPI
+type Pending struct {
+	api   enginetable.SSMAPI
 	param string
 
 	mu sync.Mutex
@@ -73,7 +74,7 @@ type enginePending struct {
 	loggedAt map[string]time.Time
 }
 
-// enginePendingLogEvery is how often ONE (role, model) may appear in the log while it is
+// PendingLogEvery is how often ONE (role, model) may appear in the log while it is
 // syncing.
 //
 // The caller retries a 503 every few seconds — generate_image's provider does it for up to
@@ -84,19 +85,19 @@ type enginePending struct {
 // A var only so a test can defeat the throttle and show that the throttle — rather than the
 // refusal simply never happening twice — is what suppresses the second line. Never written
 // at runtime.
-var enginePendingLogEvery = 60 * time.Second
+var PendingLogEvery = 60 * time.Second
 
-func newEnginePending(api engineSSMAPI, base, key string) *enginePending {
-	param := enginePendingParamName(base, key)
+func NewPending(api enginetable.SSMAPI, base, key string) *Pending {
+	param := pendingParamName(base, key)
 	if api == nil || param == "" {
 		return nil // a dev CP with an inline table: nothing publishes this and nothing reads it
 	}
-	return &enginePending{api: api, param: param}
+	return &Pending{api: api, param: param}
 }
 
-// missing answers which of a model's files the instance has not got yet, in the order the row
+// Missing answers which of a model's files the instance has not got yet, in the order the row
 // declares them. Empty for everything this cannot answer — see `keys`.
-func (p *enginePending) missing(ctx context.Context, m store.EngineModel) []string {
+func (p *Pending) Missing(ctx context.Context, m store.EngineModel) []string {
 	if p == nil {
 		return nil
 	}
@@ -117,20 +118,20 @@ func (p *enginePending) missing(ctx context.Context, m store.EngineModel) []stri
 	return out
 }
 
-// claimLogSlot reports whether a refusal for this (role, model) may be logged now, and
+// ClaimLogSlot reports whether a refusal for this (role, model) may be logged now, and
 // records it when it may. It shares the mutex with the cache above on purpose: the refusal
 // it is rate-limiting is decided from that same cached read, one call apart.
 //
 // 🔴 It MARKS. Calling it to ask the question and then not logging silences the next
 // minute for that pair.
-func (p *enginePending) claimLogSlot(role, id string, now time.Time) bool {
+func (p *Pending) ClaimLogSlot(role, id string, now time.Time) bool {
 	if p == nil {
 		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	k := role + "\x00" + id
-	if last, ok := p.loggedAt[k]; ok && now.Sub(last) < enginePendingLogEvery {
+	if last, ok := p.loggedAt[k]; ok && now.Sub(last) < PendingLogEvery {
 		return false
 	}
 	if p.loggedAt == nil {
@@ -140,10 +141,10 @@ func (p *enginePending) claimLogSlot(role, id string, now time.Time) bool {
 	return true
 }
 
-func (p *enginePending) read(ctx context.Context) map[string]struct{} {
+func (p *Pending) read(ctx context.Context) map[string]struct{} {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.loaded && time.Since(p.at) < engineCatalogCacheTTL {
+	if p.loaded && time.Since(p.at) < CacheTTL {
 		return p.keys
 	}
 	out, err := p.api.GetParameter(ctx, &ssm.GetParameterInput{Name: aws.String(p.param)})
