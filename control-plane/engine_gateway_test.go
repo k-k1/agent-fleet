@@ -679,54 +679,6 @@ func TestEngineAuthFailureNamesTheReason(t *testing.T) {
 	}
 }
 
-// --- the table ----------------------------------------------------------------
-
-func TestParseEngineTable(t *testing.T) {
-	// 🔴 Contract A as ADR 0077 decision 1 leaves it: `launchTemplate` is what the CP buys from,
-	// and the Managed Instances columns a stack written before the migration still emits are
-	// IGNORED rather than read. The two sides are deployed separately, so a CP upgraded first
-	// meets the old spelling and a stack updated first meets the new one; neither may make a
-	// role disappear.
-	raw := `{"engines":[{"key":"llm","service":"af-llm","capacityProvider":"cp-llm",
-	 "spotCapacityProvider":"cp-llm-spot","launchTemplate":"lt-0abc",
-	 "url":"http://llm.af.internal:8080","health":"/health","provider":"llamacpp",
-	 "models":["qwen3-coder-30b-a3b"],"idleSec":1800,"startDeadlineSec":900,"mode":"ondemand"}]}`
-	tab, err := parseEngineTable(raw)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if len(tab.Engines) != 1 || tab.Engines[0].Key != "llm" || tab.Engines[0].StartDeadlineSec != 900 {
-		t.Fatalf("table = %+v", tab)
-	}
-	if tab.Engines[0].LaunchTemplate != "lt-0abc" {
-		t.Errorf("launchTemplate = %q — this is the seam between the CFN lane and the CP", tab.Engines[0].LaunchTemplate)
-	}
-	if engineBoxRole(tab.Engines[0]) != "engine-llm" {
-		t.Errorf("af-role = %q, want engine-llm", engineBoxRole(tab.Engines[0]))
-	}
-	// A row with no launch template buys no box, and says so by having no role to recognise
-	// one by: that is the deployment whose CP was upgraded before its stack.
-	old, err := parseEngineTable(`{"engines":[{"key":"llm","service":"s","url":"http://x","capacityProvider":"cp-llm"}]}`)
-	if err != nil {
-		t.Fatalf("a table written before ADR 0077 no longer parses: %v", err)
-	}
-	if engineBoxRole(old.Engines[0]) != "" {
-		t.Errorf("af-role = %q for a row with no launch template", engineBoxRole(old.Engines[0]))
-	}
-	// A row missing the parts the gateway cannot invent is an error, not a silently
-	// half-wired engine: an empty service name would make the controller drive nothing while
-	// the launch menu still offered the model.
-	for _, bad := range []string{
-		`{"engines":[{"key":"llm","url":"http://x"}]}`,
-		`{"engines":[{"service":"s","url":"http://x"}]}`,
-		`{"engines":[{"key":"llm","service":"s"}]}`,
-	} {
-		if _, err := parseEngineTable(bad); err == nil {
-			t.Errorf("parseEngineTable(%s) accepted an incomplete row", bad)
-		}
-	}
-}
-
 // The start deadline is the value that made ADR 0070's default dangerous here: 300 seconds
 // against a measured 527-second cold start records EVERY start as a failure and doubles the
 // cooldown away, so an engine that works perfectly can never come up.

@@ -55,7 +55,6 @@ engine_discover.go
 engine_family_guess.go
 engine_family_parts.go
 engine_file_move.go
-engine_fleet.go
 engine_gateway.go
 engine_hf_token.go
 engine_ingest.go
@@ -72,7 +71,6 @@ engine_pending.go
 engine_plan.go
 engine_refusal.go
 engine_storage.go
-engine_table.go
 engine_table_reload.go
 engine_usage.go
 engine_vae.go

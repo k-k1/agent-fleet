@@ -60,38 +60,6 @@ func TestEngineLifecyclePredicatesSplit(t *testing.T) {
 	}
 }
 
-// A `service` is what a desired count moves on, so neither lifecycle that is not this
-// deployment's owes one. A hand-written remote table row is not P0's own path (they are
-// synthesised from the far catalogue), but the field exists and somebody will write it.
-func TestParseEngineTableAllowsARemoteRowWithoutAService(t *testing.T) {
-	raw := `{"engines":[{"key":"llm","api":"chat","provider":"llamacpp","lifecycle":"remote",
-	 "url":"https://af.example.com"}]}`
-	tab, err := parseEngineTable(raw)
-	if err != nil {
-		t.Fatalf("a remote row without a service was refused: %v", err)
-	}
-	if len(tab.Engines) != 1 || !tab.Engines[0].Remote() {
-		t.Fatalf("table = %+v", tab.Engines)
-	}
-	// And it still needs the two things nothing can invent.
-	if _, err := parseEngineTable(`{"engines":[{"lifecycle":"remote","url":"https://x"}]}`); err == nil {
-		t.Error("a remote row with no key was accepted")
-	}
-}
-
-// Borrowing needs no AWS at all: that is the whole point of the lane for a native or docker
-// deployment, and loading a config for it would be asking for credentials this host has none of.
-func TestEngineTableNeedsNoAWSForARemoteRow(t *testing.T) {
-	tab := engineTable{Engines: []engineDef{{Key: "llm", URL: "https://af.example.com", Lifecycle: "remote"}}}
-	if engineTableNeedsAWS(tab) {
-		t.Error("a remote-only table asked for AWS")
-	}
-	tab.Engines = append(tab.Engines, engineDef{Key: "image", Service: "svc", URL: "http://x"})
-	if !engineTableNeedsAWS(tab) {
-		t.Error("a table with a managed row did not ask for AWS")
-	}
-}
-
 // --- decision 2: the operator declares where and with what --------------------
 
 func TestNewEngineRemotesReadsTheDeclaration(t *testing.T) {

@@ -156,7 +156,7 @@ func (e *engineRuntimeState) setLaunchTemplate(ref string) bool {
 	if e == nil || e.fleet == nil {
 		return false
 	}
-	return e.fleet.setTemplate(ref)
+	return e.fleet.SetTemplate(ref)
 }
 
 // selectedClassID is the rung an administrator chose, or "" for the stack's default. The stored

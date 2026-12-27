@@ -3,7 +3,7 @@ package runtime
 // Where the slot pool and the engines share a cluster and a pool tag (ADR 0077 decision 3).
 //
 // The engines are not this package's business — the CP buys their boxes, runs them and ends them
-// (engine_fleet.go) — but they land in the SAME ECS cluster and carry the SAME `af-pool` tag, so
+// (internal/enginefleet) — but they land in the SAME ECS cluster and carry the SAME `af-pool` tag, so
 // every walk here has to be able to say "not mine". Both halves of that are tested with their
 // positive control, because a filter that excludes everything and a filter that excludes the
 // right thing look identical from a passing test.

@@ -94,7 +94,7 @@ func (t *ECS) role() string {
 // What an operator looking at a $1.26/hour GPU wants is when THE BOX started, and the only
 // place that is written down is the container instance's registeredAt.
 //
-// The EC2 side of the same box (which offer bought it, whether it was Spot) is `engineFleetBox`:
+// The EC2 side of the same box (which offer bought it, whether it was Spot) is `enginefleet.Box`:
 // a box the CP bought with EC2 Fleet IS enumerable by `describe-instances`, which a Managed
 // Instances box was not (ADR 0071 P1 measurement 2, the limit ADR 0077 removes).
 type Box struct {
@@ -506,7 +506,7 @@ func (t *ECS) SetEnabled(ctx context.Context, on bool) error {
 }
 
 // 🔴 There is NO strategy write here any more, and that is ADR 0077 decision 2. The service
-// declares `LaunchType: EC2` and nothing else, the CP buys the box itself (engine_fleet.go), and
+// declares `LaunchType: EC2` and nothing else, the CP buys the box itself (internal/enginefleet), and
 // the desired count above is the whole of what it says to ECS. Everything ADR 0075 had to build
 // around `UpdateService` carrying a `capacityProviderStrategy` — the forced deployment, the
 // running==0 guard on it, the wait for the deployment it replaced, the two-call split — went
