@@ -296,6 +296,7 @@ describe("af-aws-exec runs in the mirror", () => {
       TURNS[0],
       { role: "assistant", idx: 1, ts: "2026-10-30T12:01:00Z", parts: [{ kind: "tool", tool: "Bash", info: "./wait-then-deploy.sh" }] },
       { role: "user", idx: 2, ts: "2026-10-30T12:04:00Z", text: "thanks" },
+      { role: "assistant", idx: 3, ts: "2026-10-30T12:04:30Z", parts: [{ kind: "text", text: "You are welcome." }] },
     ];
     await mount();
     await until(() => !!document.querySelector(".cloud-run"), "the run row");

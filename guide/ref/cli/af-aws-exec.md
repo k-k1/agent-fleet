@@ -171,7 +171,8 @@ Each `af-aws-exec` invocation records an entry in the session conversation. It r
 - Entries appear under the shell call in the turn. Multiple invocations in a call collapse into one entry with a count. Expand it to see each invocation. A red count indicates refused invocations.
 - A folded tool group or **Working steps** block that holds entries says so on its summary line: the cloud's icon, the number of runs, and any refused runs in red.
 - A run that a background command starts after your next prompt has no call of its own in that turn. It appears under a call of the nearest earlier turn that has one: the call that names `af-aws-exec` with the run's profile, otherwise the latest shell call. This is a best guess, because a script does not name the wrapper.
-- Entries stay between turns, by their start time, when there is no such call: a run you started yourself (including with `!`), a run a subagent started in a turn with no shell call, or a session type whose conversation has no timestamps. While the agent is still working, a new run can stand there until the conversation catches up.
+- The search does not go back past a turn that may have started the run another way (a subagent, a Codex command, or your own `!`). A call in that turn that names `af-aws-exec` still takes the run.
+- Entries stay between turns, by their start time, when there is no such call: a run you started yourself (including with `!`), a run that may come from a subagent, or a session type whose conversation has no timestamps. A new run can also stand there until the reply to your prompt appears, or while the agent is working, until the conversation catches up.
 - Expand a truncated shell call to display its full command.
 
 `af-aws-exec` replaces itself with the command, so the exit status is available to the shell and is absent from the run history. **Settings → AWS profiles/SSM → Recent runs** lists recent runs across sessions.

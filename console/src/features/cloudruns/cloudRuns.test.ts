@@ -307,8 +307,11 @@ describe("placeRuns for a background command's run", () => {
     const g = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [{ kind: "text", text: "checking" }, bash("ls")], [11, 20])];
     expect(where(g, at(15))).toEqual({ onTool: [toolKey(1, 0)], inWork: [], loose: 0 });
   });
-  it("takes the earlier call when the new prompt has no reply yet", () => {
-    expect(where([prompt(0, 0), launcher, prompt(2, 10)], at(15))).toEqual({ onTool: [toolKey(1, 0)], inWork: [], loose: 0 });
+  it("waits for a new prompt's reply even when the status reads idle", () => {
+    // One poll can read the status before the turn starts and the run after it did.
+    const asked = [prompt(0, 0), launcher, prompt(2, 10)];
+    expect(where(asked, at(15))).toEqual({ onTool: [], inWork: [], loose: 1 });
+    expect(where([...asked, reply(3, [bash("./deploy.sh")], [14])], at(15)).onTool).toEqual([toolKey(3, 0)]);
   });
   it("takes the nearest earlier block that has a call, and the named call inside it", () => {
     const older = reply(1, [bash("af-aws-exec --profile prod-admin -- true")], [1]);
@@ -316,11 +319,17 @@ describe("placeRuns for a background command's run", () => {
     const chat = reply(5, [{ kind: "text", text: "sure" }], [11]);
     expect(where([prompt(0, 0), older, prompt(2, 5), nearer, prompt(4, 10), chat], at(15)).onTool).toEqual([toolKey(3, 0)]);
     const both = reply(1, [bash("af-aws-exec --profile prod-admin -- true"), bash("ls")], [1, 2]);
-    expect(where([prompt(0, 0), both, prompt(2, 10)], at(15)).onTool).toEqual([toolKey(1, 0)]);
+    expect(where([prompt(0, 0), both, prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }], [11])], at(15)).onTool).toEqual([toolKey(1, 0)]);
   });
-  it("uses the work trace of an earlier block whose launch is opaque", () => {
-    const cell = reply(1, [{ kind: "tool", tool: "exec", info: "// @exec:" }], [1]);
-    expect(where([prompt(0, 0), cell, prompt(2, 10)], at(15))).toEqual({ onTool: [], inWork: [1], loose: 0 });
+  it.each([
+    ["a subagent", { kind: "delegation", tool: "Agent", info: "check" } as Part],
+    ["an opaque Codex cell", call("exec", "// @exec:")],
+  ])("takes no guess from an earlier turn that also ran %s, only a call naming the wrapper", (_, other) => {
+    const later = reply(3, [{ kind: "text", text: "ok" }], [11]);
+    const guess = reply(1, [bash("ls"), other], [1, 2]);
+    expect(where([prompt(0, 0), guess, prompt(2, 10), later], at(15))).toEqual({ onTool: [], inWork: [], loose: 1 });
+    const named = reply(1, [other, bash("af-aws-exec --profile prod-admin -- true")], [1, 2]);
+    expect(where([prompt(0, 0), named, prompt(2, 10), later], at(15)).onTool).toEqual([toolKey(1, 1)]);
   });
   it.each([
     ["a subagent", { kind: "delegation", tool: "Agent", info: "check" } as Part, {}],
@@ -361,6 +370,8 @@ describe("placeRuns for a background command's run", () => {
     // The poll carries the run before the reply's row: it must not sit on the old call meanwhile.
     expect(running(before).loose).toHaveLength(1);
     expect([...running([...before, own]).onTool.keys()]).toEqual([toolKey(3, 0)]);
+    // A later prompt is no reply: the run's call may still be on the way.
+    expect(running([...before, prompt(3, 20)]).loose).toHaveLength(1);
     // A later row without a call: the launch was an earlier one.
     const moved = [...before, reply(3, [{ kind: "text", text: "checking" }], [20])];
     expect([...running(moved).onTool.keys()]).toEqual([toolKey(1, 0)]);

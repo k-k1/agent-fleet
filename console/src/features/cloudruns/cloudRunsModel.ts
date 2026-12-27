@@ -259,16 +259,21 @@ function mayHaveLaunched(g: Group, at: number): boolean {
 
 /** takeEarlier looks back from block `b`, which had no candidate, for the call of an earlier
  *  turn's background command. It stops at anything that may have launched the run without being
- *  a candidate (a subagent, a Codex command, the member's own `!` command): a call older than
- *  that is a worse guess than no call. */
+ *  a candidate (a subagent, a Codex cell or command, the member's own `!` command): that turn's
+ *  other calls, and older ones, are a worse guess than no call. Only a call there that names the
+ *  wrapper outweighs it. */
 function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number, r: CloudRun, at: number): boolean {
   for (let i = b; i >= 0; i--) {
     const g = blocks[i].g;
     // The member's own `!` command: from here on the run may well be its.
     if (g.bash) return false;
     if (g.role !== "assistant") continue;
-    if (i < b && typeof g.idx === "number" && g.partTs && takeRun(placement, g, r, at)) return true;
-    if (mayHaveLaunched(g, at)) return false;
+    const blocked = mayHaveLaunched(g, at);
+    if (i < b && typeof g.idx === "number" && g.partTs) {
+      const c = candidates(g, r, at);
+      if ((!blocked || c.named > c.opaque) && takeRun(placement, g, r, at)) return true;
+    }
+    if (blocked) return false;
   }
   return false;
 }
@@ -283,20 +288,22 @@ function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number,
  * When that block has no candidate, or the run started after a member prompt, a background
  * command from an earlier turn launched it: the nearest earlier block with a candidate takes it
  * by the same rules (takeEarlier). Otherwise it would hang under the latest reply.
- * Not while `turnRunning` with no row newer than the run: its own call may not have arrived yet
- * (a poll can carry the run first, and some kinds write a turn's row only as it goes).
+ * Not before its own call could be missing: while `turnRunning`, or after a prompt with no reply
+ * yet, the walk waits for a reply row newer than the run (a poll can carry the run first, with a
+ * status read before the turn began, and some kinds write a turn's row only as it goes).
  * An unresolved Codex exec may have launched the AWS run. Require a later explicit match
  * in that case, since timing alone cannot establish which call ran the wrapper.
- * The change is scoped to AWS to preserve the existing Google Cloud placement.
+ * That opaque-cell rule is AWS only, to preserve the existing Google Cloud placement.
  */
 export function placeRuns(groups: Group[], runs: CloudRun[], turnRunning = false): RunPlacement {
   const placement: RunPlacement = { onTool: new Map(), inWork: new Map(), loose: [] };
   const { onTool, inWork, loose } = placement;
   if (!runs.length) return placement;
   const blocks = groups.map((g) => ({ g, start: g.ts ? Date.parse(g.ts) : NaN }));
-  let newest = -Infinity;
+  let newestReply = -Infinity;
   for (const { g } of blocks) {
-    for (const ts of g.partTs ?? []) newest = Math.max(newest, (ts && Date.parse(ts)) || -Infinity);
+    if (g.role !== "assistant") continue;
+    for (const ts of g.partTs ?? []) newestReply = Math.max(newestReply, (ts && Date.parse(ts)) || -Infinity);
   }
   const codexTools = new Map<string, string | null>();
   for (const { g } of blocks) {
@@ -347,7 +354,7 @@ export function placeRuns(groups: Group[], runs: CloudRun[], turnRunning = false
       if (takeRun(placement, g, r, at)) continue;
     }
     // A Codex run that names its command waits for that command's row instead.
-    const waiting = !!execId || (turnRunning && !(newest > at));
+    const waiting = !!execId || (!(newestReply > at) && (turnRunning || g.role === "user"));
     if (waiting || !takeEarlier(placement, blocks, b, r, at)) loose.push(r);
   }
   return placement;
