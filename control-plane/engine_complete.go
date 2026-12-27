@@ -661,7 +661,7 @@ func (a engineAdminAPI) engineCompleteMove(ctx context.Context, r *http.Request,
 	}
 	a.auditFor(r, g, "engine."+role+".model.complete", id+" moving "+s.from+" to "+s.to+" as "+engineFlagLabel(s.wire.Flag))
 	if e := a.reg.get(role); e != nil {
-		e.catalog.invalidate()
+		e.catalog.Invalidate()
 	}
 	return job, nil
 }
@@ -736,7 +736,7 @@ func (a engineAdminAPI) engineCompleteDeclare(ctx context.Context, r *http.Reque
 		return refuse(http.StatusNotFound, errCodeEngineModelUnknown,
 			"no model "+id+" for engine "+e.def.Key, nil, nil)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	a.auditFor(r, g, "engine."+e.def.Key+".model.complete", id+" declared "+s.to+" (already staged)")
 	return nil
 }

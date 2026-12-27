@@ -468,7 +468,7 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 		`{"enabled":true,"selected":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	// /internal/engine/catalog — what the Workspace Agent reads to know the engine exists.
 	tn, err := st.CreateTenant(ctx, "acme", "acme")

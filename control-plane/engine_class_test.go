@@ -385,7 +385,7 @@ func TestPutModelAsksBeforeEnablingAModelThatDoesNotFit(t *testing.T) {
 	if err := models.PutEngineModel(ctx, store.EngineModel{Role: "image", ID: "mystery", Kind: "checkpoint"}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "mystery", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("enabling an unmeasured model = %d (%v)", code, out)
 	}

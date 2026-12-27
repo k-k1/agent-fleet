@@ -423,7 +423,7 @@ func TestEngineIngestRefusesAnIdTheCatalogueAlreadyHas(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	// A deployment that CAN ingest — otherwise the earlier "no ingest task here" refusal is
 	// what gets tested, and this check would never be reached.
 	a.reg.ing = newEngineIngester(engineIngesterConfig{
@@ -484,7 +484,7 @@ func TestIngestRefusesAPressWithNoPlan(t *testing.T) {
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 	})
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	press := func(body string) (int, string) {
 		t.Helper()
@@ -527,7 +527,7 @@ func TestEngineIngestRefusesACivitaiAssetThatNeedsAnAccount(t *testing.T) {
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 	})
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(
@@ -571,7 +571,7 @@ func TestEngineAdminRowMustHoldWhatItsFamilyReads(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	// Declaring the family is ACCEPTED — it is an improvement to a broken row, and refusing it
 	// would leave the row both broken and unfixable.
@@ -627,7 +627,7 @@ func TestEngineAdminRowMustHoldWhatItsFamilyReads(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("enabling a complete row = %d (%v), want 200", code, out)
 	}
@@ -642,7 +642,7 @@ func TestEngineAdminRowMustHoldWhatItsFamilyReads(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = adminModel(t, a, "PUT", "image", "detailed-eyes", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("enabling a LoRA = %d (%v), want 200", code, out)
 	}
@@ -676,7 +676,7 @@ func TestEngineModelPurgeSparesFilesAnotherRowUses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	ecsAPI := &fakeIngestECS{}
 	a.reg.ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
@@ -722,7 +722,7 @@ func TestEngineModelPurgeSparesFilesAnotherRowUses(t *testing.T) {
 	if !strings.Contains(note, shared) || !strings.Contains(note, "flux1-dev-fp8") {
 		t.Errorf("the answer does not say what survived or why: %q", note)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	// 🔴 The positive control. With the last reference gone, the same file IS deleted — without
 	// this half, a check that refused every purge would pass the test above.
@@ -912,7 +912,7 @@ func TestEngineAdminModelLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	code, out := adminModel(t, a, "POST", "image", "", `{"id":"jugg","kind":"checkpoint",
 	  "files":[{"s3Key":"image/checkpoints/juggernaut_xl_v9.safetensors"}],
@@ -1154,7 +1154,7 @@ func TestEngineAdminModelBaseModelPatch(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = adminModel(t, a, "PUT", "image", "w1", `{"base_model":"SDXL 1.0"}`); code != http.StatusOK {
 		t.Fatalf("a LoRA's base_model = %d (%v), want 200", code, out)
 	}
@@ -1215,7 +1215,7 @@ func TestEngineAdminEditsAModelNegativePrompt(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	code, _ := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"negative_prompt":"extra fingers, text"}`)
 	if code != http.StatusOK {
@@ -1329,7 +1329,7 @@ func TestEngineAdminEditsAModelWindow(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), engineWindowTestRow("qwen3", false, 262144)); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	code, out := putModelReq(t, a, "qwen3", `{"context_tokens":16384,"max_output_tokens":2048}`)
 	if code != http.StatusOK {
@@ -1346,7 +1346,7 @@ func TestEngineAdminEditsAModelWindow(t *testing.T) {
 	}
 
 	// Half a body is a real edit: the cap is raised against the window already declared.
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"max_output_tokens":8192}`); code != http.StatusOK {
 		t.Fatalf("PUT max_output_tokens alone = %d (%v), want 200", code, out)
 	}
@@ -1358,7 +1358,7 @@ func TestEngineAdminEditsAModelWindow(t *testing.T) {
 	// 🔴 Clearing the window clears the cap with it. The row answers a cap only alongside a
 	// window (engineAdminModelRow), so one left behind is stored, invisible, and still read by
 	// whatever starts the engine.
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"context_tokens":0}`); code != http.StatusOK {
 		t.Fatalf("clearing the window = %d (%v)", code, out)
 	}
@@ -1367,7 +1367,7 @@ func TestEngineAdminEditsAModelWindow(t *testing.T) {
 		t.Errorf("stored row = %+v, want both cleared", rows[0])
 	}
 
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, _ = putModelReq(t, a, "qwen3", `{"context_tokens":-1}`); code != http.StatusBadRequest {
 		t.Errorf("a negative window = %d, want 400", code)
 	}
@@ -1385,7 +1385,7 @@ func TestEngineAdminAsksBeforeRaisingTheWindowOfALoadedModel(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), engineWindowTestRow("qwen3", true, 16384)); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	code, out := putModelReq(t, a, "qwen3", `{"context_tokens":262144,"max_output_tokens":8192}`)
 	if code != http.StatusConflict {
@@ -1402,7 +1402,7 @@ func TestEngineAdminAsksBeforeRaisingTheWindowOfALoadedModel(t *testing.T) {
 
 	// This warns, it does not forbid: quantisation and --offload-to-cpu are real (ADR 0074
 	// decision 6), and the same call with the confirmation goes through.
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"context_tokens":262144,"max_output_tokens":8192,"confirm_vram":true}`); code != http.StatusOK {
 		t.Fatalf("the confirmed edit = %d (%v), want 200", code, out)
 	}
@@ -1411,7 +1411,7 @@ func TestEngineAdminAsksBeforeRaisingTheWindowOfALoadedModel(t *testing.T) {
 		t.Fatalf("stored row = %+v, want the confirmed window", rows[0])
 	}
 	// And the way back is never asked about: a window that fits again is not a question.
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"context_tokens":16384,"max_output_tokens":4096}`); code != http.StatusOK {
 		t.Fatalf("lowering it again = %d (%v), want 200", code, out)
 	}
@@ -1421,7 +1421,7 @@ func TestEngineAdminAsksBeforeRaisingTheWindowOfALoadedModel(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), engineWindowTestRow("shelf", false, 16384)); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "shelf", `{"context_tokens":262144,"max_output_tokens":8192}`); code != http.StatusOK {
 		t.Fatalf("raising a DISABLED row's window = %d (%v), want 200", code, out)
 	}
@@ -1435,7 +1435,7 @@ func TestEngineAdminEditsAModelVram(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), engineWindowTestRow("qwen3", true, 16384)); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	if code, out := putModelReq(t, a, "qwen3", `{"vram_mib":19000}`); code != http.StatusOK {
 		t.Fatalf("PUT vram_mib = %d (%v), want 200", code, out)
@@ -1449,7 +1449,7 @@ func TestEngineAdminEditsAModelVram(t *testing.T) {
 		t.Errorf("need = %d/%s, want 19000/declared", need, src)
 	}
 
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	code, out := putModelReq(t, a, "qwen3", `{"vram_mib":40000}`)
 	if code != http.StatusConflict {
 		t.Fatalf("declaring more than the card holds on a loaded row = %d (%v), want 409", code, out)
@@ -1458,14 +1458,14 @@ func TestEngineAdminEditsAModelVram(t *testing.T) {
 	if rows[0].VramMiB != 19000 {
 		t.Fatalf("the refused call wrote anyway: %+v", rows[0])
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"vram_mib":40000,"confirm_vram":true}`); code != http.StatusOK {
 		t.Fatalf("the confirmed measurement = %d (%v), want 200", code, out)
 	}
 
 	// 0 WITHDRAWS it and puts the row back on the floor its files imply — which here is the
 	// weights plus the KV cache the declared window needs.
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"vram_mib":0}`); code != http.StatusOK {
 		t.Fatalf("withdrawing the measurement = %d (%v), want 200", code, out)
 	}
@@ -1476,7 +1476,7 @@ func TestEngineAdminEditsAModelVram(t *testing.T) {
 	if need, src := engineModelVramNeed(rows[0]); src != engineVramWeightsKV || need != 17408+1024 {
 		t.Errorf("need = %d/%s, want 18432/weights_kv", need, src)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, _ = putModelReq(t, a, "qwen3", `{"vram_mib":-1}`); code != http.StatusBadRequest {
 		t.Errorf("a negative measurement = %d, want 400", code)
 	}
@@ -1495,7 +1495,7 @@ func TestEngineAdminRefusesAWindowEditOnABorrowedRow(t *testing.T) {
 		catalog:  newEngineCatalog(nil, "image"),
 		remote:   rem,
 	}
-	e.catalog.source = rem.CatalogSource()
+	e.catalog.Source = rem.CatalogSource()
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}, st}
 
 	for _, body := range []string{`{"context_tokens":4096,"max_output_tokens":1024}`, `{"vram_mib":19000}`} {
@@ -1554,7 +1554,7 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	post := func(id, file string) (int, string) {
 		t.Helper()
@@ -1668,7 +1668,7 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			e.catalog.invalidate()
+			e.catalog.Invalidate()
 
 			body := enginePressBody(t, a, "image",
 				`{"id":"orphan-again","kind":"checkpoint","base_model":"sdxl","license_accepted":true,`+
@@ -1895,7 +1895,7 @@ func TestEngineAdminEditsAModelsTrainedWords(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	// What the panel reads back, so the box opens with what ingest recorded rather than empty.
 	rows, _ := st.ListEngineModels(t.Context(), "image")
@@ -2003,7 +2003,7 @@ func TestEngineIngestStartsALoginWalledAssetWhenACivitaiTokenIsRegistered(t *tes
 	a.reg.ing = newEngineIngester(engineIngesterConfig{
 		Def: def, Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Civitai: tokens,
 	})
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(
@@ -2036,7 +2036,7 @@ func TestEngineAdminWillNotCallAFloorAFitWhenAWindowIsDeclared(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	code, out := putModelReq(t, a, "qwen3", `{"enabled":true}`)
 	if code != http.StatusConflict {
@@ -2051,7 +2051,7 @@ func TestEngineAdminWillNotCallAFloorAFitWhenAWindowIsDeclared(t *testing.T) {
 	}
 
 	// A warning, not a wall — the same bargain as the rest of this guard.
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"enabled":true,"confirm_vram":true}`); code != http.StatusOK {
 		t.Fatalf("the confirmed enable = %d (%v), want 200", code, out)
 	}
@@ -2063,7 +2063,7 @@ func TestEngineAdminWillNotCallAFloorAFitWhenAWindowIsDeclared(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), noWindow); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "sdxl", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("a row with no window = %d (%v), want 200", code, out)
 	}
@@ -2074,7 +2074,7 @@ func TestEngineAdminWillNotCallAFloorAFitWhenAWindowIsDeclared(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), measured); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3-measured", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("a row with a declared vram_mib = %d (%v), want 200", code, out)
 	}
@@ -2114,7 +2114,7 @@ func TestEngineAdminHealsAMissingGeometryFromTheBucket(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	before, _ := st.ListEngineModels(t.Context(), "image")
 	if need, source := engineModelVramNeed(before[0]); source != engineVramFloor {
 		t.Fatalf("before: need=%d source=%s, want the floor this repairs", need, source)
@@ -2175,7 +2175,7 @@ func TestEngineAdminGeometryHealIsBestEffort(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	// The read fails, so the row is still unanswerable — and the guard says so rather than
 	// calling a floor a fit.
@@ -2188,7 +2188,7 @@ func TestEngineAdminGeometryHealIsBestEffort(t *testing.T) {
 		t.Errorf("a failed read changed the row: %+v", rows[0])
 	}
 	// Confirmed, it goes through, and still nothing was invented.
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if code, out = putModelReq(t, a, "unreadable", `{"enabled":true,"confirm_vram":true}`); code != http.StatusOK {
 		t.Fatalf("confirmed enable = %d (%v), want 200", code, out)
 	}
@@ -2231,8 +2231,8 @@ func TestEngineAdminGeometryHealDoesNotRevertAConcurrentEdit(t *testing.T) {
 	// Without this the test passes for the wrong reason: the cache re-reads the store and picks
 	// up the concurrent edit by itself, and the stale write never happens. (Found by mutating
 	// the fix — the original version of this test stayed green with the bug put back.)
-	e.catalog.invalidate()
-	if rows := e.catalog.list(t.Context()); len(rows) != 1 || rows[0].ContextTokens != 32768 {
+	e.catalog.Invalidate()
+	if rows := e.catalog.List(t.Context()); len(rows) != 1 || rows[0].ContextTokens != 32768 {
 		t.Fatalf("the cache did not take the pre-edit row: %+v", rows)
 	}
 
@@ -2283,7 +2283,7 @@ func TestEngineAdminGeometryHealUpgradesAPreModifierRow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	before, _ := st.ListEngineModels(t.Context(), "image")
 	if need, _ := engineModelVramNeed(before[0]); need != 11483+8320 {
 		t.Fatalf("before: need = %d MiB, want the four-times-too-high 19803", need)
@@ -2313,7 +2313,7 @@ func TestEngineAdminAsksAboutAWindowOnUnweighableFiles(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if _, source := engineModelVramNeed(row); source != engineVramUnknown {
 		t.Fatalf("premise: source = %s, want unknown", source)
 	}
@@ -2367,8 +2367,8 @@ func TestEngineAdminGeometryHealWillNotStapleAnOldShapeToANewFile(t *testing.T) 
 		t.Fatal(err)
 	}
 	// Prime the cache with the OLD declaration, so the heal reads that file's header.
-	e.catalog.invalidate()
-	if rows := e.catalog.list(t.Context()); len(rows) != 1 {
+	e.catalog.Invalidate()
+	if rows := e.catalog.List(t.Context()); len(rows) != 1 {
 		t.Fatalf("cache: %+v", rows)
 	}
 	// Another session swaps the checkpoint for different bytes while the read is in flight.

@@ -10,7 +10,7 @@ package engine
 //   - ⚠️ `kind` IS NOT ON THE WIRE. LoRAs ride a separate `loras` array beside `model_rows`, so
 //     which array a row arrived in is the only thing that says it is one. Get it wrong and every
 //     borrowed LoRA becomes a model: it enters the launch menu, and a LoRA-only catalogue makes
-//     hasModels answer true, which is a GPU started to run nothing.
+//     HasModels answer true, which is a GPU started to run nothing.
 //   - ⚠️ `enabled` is not on the wire either, because only enabled rows are published. Every
 //     mirrored row is enabled by construction.
 //
@@ -275,7 +275,7 @@ func lifecycleLabel(d Def) string {
 
 // setMirror replaces this role's mirrored catalogue with what the far side just declared.
 //
-// 🔴 Always a list, never nil: engineCatalog.hasModels answers TRUE for a catalogue it cannot read
+// 🔴 Always a list, never nil: enginecatalog.Catalog.HasModels answers TRUE for a catalogue it cannot read
 // at all, so an absent mirror would pass serve's no-models gate and then 404 every named model.
 // An empty list is the honest "this role has nothing enabled", which serve already refuses with
 // `engine_unavailable` and a sentence saying so.

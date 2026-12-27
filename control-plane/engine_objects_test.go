@@ -15,6 +15,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
@@ -98,7 +100,7 @@ func (h *engineLedgerHarness) row(t *testing.T, m store.EngineModel) {
 	if err := h.st.PutEngineModel(t.Context(), m); err != nil {
 		t.Fatal(err)
 	}
-	h.e.catalog.invalidate()
+	h.e.catalog.Invalidate()
 }
 
 func (h *engineLedgerHarness) call(t *testing.T, fn func(http.ResponseWriter, *http.Request, engineIngestGrant),
@@ -161,7 +163,7 @@ func TestLedgerPinsTheSandboxPlacementClassification(t *testing.T) {
 // classify as ok — otherwise the ledger would mark every freshly taken-in file as misplaced and
 // the repair button would move files that are already right.
 func TestLedgerAgreesWithTheKeyTheIngestComposes(t *testing.T) {
-	for _, flag := range engineComfyFileFlags {
+	for _, flag := range enginecatalog.ComfyFileFlags {
 		for _, lora := range []bool{false, true} {
 			key := engineComfyKeyFor("image", flag, "split_files/x/model.safetensors", lora)
 			dir := engineObjectRoleDir("image", key)

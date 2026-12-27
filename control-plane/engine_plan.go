@@ -23,11 +23,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -128,7 +128,7 @@ func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, 
 	role, provider := e.def.Key, e.def.Provider
 	images := e.def.APIFamily() == engineAPIImages
 	lora := strings.EqualFold(strings.TrimSpace(b.Kind), engineModelKindLora)
-	rows := e.catalog.list(ctx)
+	rows := e.catalog.List(ctx)
 
 	plan := enginePlan{Files: []enginePlanFile{}, Warnings: []string{}}
 	// ⚠️ The operator's declaration first, the CP's reading of the upstream second, and the
@@ -402,11 +402,6 @@ func engineUpstreamFileName(src engineIngestSource, res engineResolved) string {
 	return engineBaseName(u)
 }
 
-// engineIDExtRe and engineIDQuantRe are the two things a catalogue id is not: the container
-// format, and the quantisation tag — which names the FILE rather than the model, so the same
-// model at q4 and q8 proposes one id.
-var engineIDExtRe = regexp.MustCompile(`(?i)\.(safetensors|gguf|ckpt|pt|sft|bin)$`)
-
 // engineIDFromFile proposes a catalogue id from the name of the file that was picked. The same
 // derivation the Console offered while the person typed one (ADR 0085 decision 4 moves it here,
 // because the id also has to be unique against a catalogue the form cannot see).
@@ -423,7 +418,7 @@ var engineIDExtRe = regexp.MustCompile(`(?i)\.(safetensors|gguf|ckpt|pt|sft|bin)
 // `qwen3.8-27b-ud-2` — a numeric suffix in place of the one fact that tells them apart, in the id
 // the launch menu shows a member.
 func engineIDFromFile(file string) string {
-	return strings.ToLower(engineIDExtRe.ReplaceAllString(engineBaseName(file), ""))
+	return strings.ToLower(enginecatalog.TrimFileExt(engineBaseName(file)))
 }
 
 // enginePlanIDMax bounds the suffix search. A hundred rows of one name is not a catalogue anybody

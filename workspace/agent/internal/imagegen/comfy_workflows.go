@@ -466,7 +466,7 @@ const (
 	// spatial downscale of 16 against the 16-channel Qwen-Image VAE at 8.
 	//
 	// 🔴 Spelled with the dot the product carries. The Control Plane validates rows against this
-	// exact string (engine_catalog.go's engineComfyFamilies) and engine_catalog_test.go reads it
+	// exact string (internal/engine's ComfyFamilies) and engine_catalog_test.go reads it
 	// out of this file, so the two spellings are one spelling.
 	ComfyFamilyQwenImage21 comfyFamily = "qwen-image-2.1"
 )

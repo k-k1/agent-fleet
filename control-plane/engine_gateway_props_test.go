@@ -471,7 +471,7 @@ func TestEnginePropsRouterModeNonDefaultModelLoaded(t *testing.T) {
 	api := &engineTestECS{desired: 1, running: 1}
 	eng := newTestEngine(t, up.URL, api)
 	eng.apiKey = "engine-secret"
-	eng.catalog = &engineCatalog{source: func(context.Context) ([]store.EngineModel, error) {
+	eng.catalog = &engineCatalog{Source: func(context.Context) ([]store.EngineModel, error) {
 		return []store.EngineModel{
 			{ID: "qwen3.8-27b-uncensored-q4_k_m", Kind: "checkpoint", Enabled: true, Default: true},
 			{ID: "llama-3.1-8b-instruct-q4_k_m", Kind: "checkpoint", Enabled: true},

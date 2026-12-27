@@ -440,7 +440,7 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	// working row's files, licence and enabled state with the new ones, and nobody would connect
 	// the two events. Only an id the REQUEST named can reach this — a proposed one is made unique
 	// against the catalogue by the plan.
-	for _, m := range e.catalog.list(r.Context()) {
+	for _, m := range e.catalog.List(r.Context()) {
 		if m.ID != id {
 			continue
 		}

@@ -1,6 +1,7 @@
 package main
 
 // engine_wiring.go — aliases and forwarders for the engine packages: internal/engine (#3810),
+// internal/enginecatalog,
 // internal/enginectl, internal/enginefleet, internal/engineingest, internal/enginetable,
 // internal/enginetoken and internal/modelsource. They carry exported names; main keeps its
 // historical unexported ones so the engine call sites and tests do not change.
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
@@ -208,7 +210,7 @@ func (h engineRemoteHost) Served(key string) (engine.Def, func(), bool) {
 	if e == nil {
 		return engine.Def{}, nil, false
 	}
-	return e.def, e.catalog.invalidate, true
+	return e.def, e.catalog.Invalidate, true
 }
 
 func (h engineRemoteHost) Adopt(d engine.Def) bool { return h.reg.adopt(d) }
@@ -387,4 +389,67 @@ func engineLicenceLabel(res engineResolved) string { return modelsource.LicenceL
 
 func engineIngestGeometry(ctx context.Context, kind string, res engineResolved, tokens *engineHfTokens) modelfile.Geometry {
 	return engineingest.Geometry(ctx, kind, res, tokens)
+}
+
+// The model catalogue (internal/enginecatalog).
+type (
+	engineCatalog     = enginecatalog.Catalog
+	engineSSMWriteAPI = enginecatalog.SSMWriteAPI
+)
+
+const (
+	engineCatalogCacheTTL  = enginecatalog.CacheTTL
+	engineNegativeMaxRunes = enginecatalog.NegativeMaxRunes
+)
+
+var engineComfyRequiredFlags = enginecatalog.ComfyRequiredFlags
+
+func newEngineCatalog(st store.EngineModelStore, role string) *engineCatalog {
+	return enginecatalog.New(st, role)
+}
+
+func engineModelIsLora(m store.EngineModel) bool { return enginecatalog.IsLora(m) }
+
+func engineMissingFileFlags(provider string, m store.EngineModel) []string {
+	return enginecatalog.MissingFileFlags(provider, m)
+}
+
+func engineFamilyMainFlag(family string) string { return enginecatalog.FamilyMainFlag(family) }
+
+func engineComfyRoleDir(flag string, lora bool) string { return enginecatalog.ComfyRoleDir(flag, lora) }
+
+func engineComfyKeyFor(role, flag, file string, lora bool) string {
+	return enginecatalog.ComfyKeyFor(role, flag, file, lora)
+}
+
+func engineFileFlagsFor(provider string) []string { return enginecatalog.FileFlagsFor(provider) }
+
+func engineBaseModelValid(provider, baseModel string) bool {
+	return enginecatalog.BaseModelValid(provider, baseModel)
+}
+
+func engineLoraBasePresent(lora store.EngineModel, rows []store.EngineModel) bool {
+	return enginecatalog.LoraBasePresent(lora, rows)
+}
+
+func engineActiveParamName(base, key string) string { return enginecatalog.ActiveParamName(base, key) }
+
+func engineCatalogModelRow(m store.EngineModel, warm string) map[string]any {
+	return enginecatalog.AgentRow(m, warm)
+}
+
+func engineAdminModelRow(m store.EngineModel) map[string]any { return enginecatalog.AdminRow(m) }
+
+func engineModelFileRows(m store.EngineModel) []map[string]any { return enginecatalog.FileRows(m) }
+
+func engineModelLabel(m store.EngineModel) string { return enginecatalog.Label(m) }
+
+func engineModelVramNeed(m store.EngineModel) (int, string) { return enginecatalog.VramNeed(m) }
+
+// publishActiveSet writes this engine's active set where its box reads it.
+func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
+	if e.ssm == nil || e.activeParam == "" {
+		return nil // an inline dev table, or a CP with no AWS: nothing reads it
+	}
+	return enginecatalog.PublishActiveSet(ctx, e.ssm, e.activeParam, e.def.Key, e.catalog.List(ctx))
 }

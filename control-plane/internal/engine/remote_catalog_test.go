@@ -142,7 +142,7 @@ func TestSetMirrorKindAndWarmComeFromTheirOwnArrays(t *testing.T) {
 }
 
 // The mirror reads as an empty list and never nil, before the first fetch and after an empty one:
-// a nil source answer makes hasModels read true for a catalogue that holds nothing.
+// a nil source answer makes HasModels read true for a catalogue that holds nothing.
 func TestCatalogSourceIsAnEmptyListNotNil(t *testing.T) {
 	r := newRemote("image")
 	rows, err := r.CatalogSource()(t.Context())

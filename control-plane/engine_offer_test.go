@@ -656,7 +656,7 @@ func TestOffersAreFilteredByWhatTheModelsNeed(t *testing.T) {
 		t.Fatalf("candidates with no model = %q, want both in declaration order", got)
 	}
 	seedOfferModel(t, st, "big", 30000)
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if got := offerIDs(e.candidateOffers(t.Context())); got != "l40s" {
 		t.Fatalf("candidates = %q, want the 22 GB offer dropped for a 30 GB model", got)
 	}
@@ -671,7 +671,7 @@ func TestNoCandidateMeansNoStart(t *testing.T) {
 	api := &offerECS{}
 	e := newOfferTestEngine(t, api, fleet, twoOffers, st)
 	seedOfferModel(t, st, "huge", 90000)
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	ok, why := e.startGate(t.Context())
 	if ok || why != engineReasonNoOffer {
@@ -684,7 +684,7 @@ func TestNoCandidateMeansNoStart(t *testing.T) {
 
 	// Positive control: a model that fits, and the same engine starts on the offer that holds it.
 	seedOfferModel(t, st, "huge", 30000)
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if ok, why := e.startGate(t.Context()); !ok {
 		t.Fatalf("gate still refusing with a model that fits (%s)", why)
 	}
@@ -704,7 +704,7 @@ func TestAPinnedOfferDoesNotFallThroughAndUnpinningRestoresTheChoice(t *testing.
 	// Even a pin that is too small for the models stays: an explicit intent is not overruled
 	// (the panel warns; ADR 0074 decision 6 does not refuse).
 	seedOfferModel(t, st, "big", 30000)
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if got := offerIDs(e.candidateOffers(t.Context())); got != "l40s" {
 		t.Fatalf("candidates = %q", got)
 	}

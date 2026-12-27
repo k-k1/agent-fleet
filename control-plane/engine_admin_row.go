@@ -62,7 +62,7 @@ func (a engineAdminAPI) get(w http.ResponseWriter, r *http.Request, g engineInge
 func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[string]any {
 	mode := e.mode(ctx)
 	cfg := e.controlCfg(ctx)
-	catalogue := e.catalog.list(ctx)
+	catalogue := e.catalog.List(ctx)
 	ids := []string{}
 	modelRows := []map[string]any{}
 	families := engineBaseModelsFor(e.def.Provider)
@@ -118,7 +118,7 @@ func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[stri
 		// Stated rather than left to be inferred from an empty list, because it is the reason
 		// the engine will refuse to start (enginectl's `no_model`) and the panel has
 		// to say so instead of offering a toggle that does nothing.
-		"has_models": e.catalog.hasModels(ctx),
+		"has_models": e.catalog.HasModels(ctx),
 		"mode":       mode,
 		// The INTENT, never the desired count — see the note in internal/ttssrv's status.
 		"enabled": mode != engineModeOff,

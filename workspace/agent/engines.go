@@ -220,7 +220,7 @@ type engineCatalogModel struct {
 }
 
 // engineCatalogFile is one file of engineCatalogModel — see imagegen.EngineFile, which this is
-// translated into. The wire keeps sd.cpp's own flag spelling (control-plane/engine_catalog.go),
+// translated into. The wire keeps sd.cpp's own flag spelling (control-plane/internal/enginecatalog),
 // so a reader does not need a second vocabulary for a fact the catalogue already states once.
 type engineCatalogFile struct {
 	Flag  string `json:"flag"`
