@@ -1234,3 +1234,24 @@ func TestBuiltinHeadSeenAgainDuringItsDeliveryIsToldOnce(t *testing.T) {
 		t.Fatalf("told = %s", got)
 	}
 }
+
+// A close counts as made after a read only past the slack a forge's clock is allowed.
+func TestClosedSinceAllowsForAForgesClock(t *testing.T) {
+	read := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		source, closedAt string
+		read             time.Time
+		want             bool
+	}{
+		{"gitea", "2026-09-01T00:05:00Z", read, false},
+		{"gitea", "2026-09-01T00:05:01Z", read, true},
+		{"gitlab", "2026-08-31T23:00:00Z", read, false},
+		{"gitlab", "2026-09-01T01:00:00Z", time.Time{}, false},
+		{"gitlab", "after:2026-09-01T01:00:00Z#x", read, false},
+		{"bitbucket", "2026-09-01T01:00:00Z", read, false},
+	} {
+		if got := ClosedSince(c.source, c.closedAt, c.read); got != c.want {
+			t.Errorf("ClosedSince(%s, %s, %v) = %v, want %v", c.source, c.closedAt, c.read, got, c.want)
+		}
+	}
+}

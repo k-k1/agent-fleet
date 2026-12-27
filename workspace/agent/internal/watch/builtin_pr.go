@@ -51,6 +51,39 @@ type PRCursor struct {
 	Closed     string `json:"closed,omitempty"`
 	ClosedAt   string `json:"closed_at,omitempty"`
 	ClosedSeen string `json:"closed_seen,omitempty"`
+	// ClosedRead is when the read that first saw this close was sent: a close timed after it is
+	// another one (ClosedSince). ClosedSpell is the reader's mark of the open state the close
+	// followed (branchpr.PR.CloseSpell): two marks are two closes.
+	ClosedRead  time.Time `json:"closed_read,omitempty"`
+	ClosedSpell string    `json:"closed_spell,omitempty"`
+}
+
+// closeClockSlack is how far a forge's clock may run ahead of this one before a close it timed
+// passes for one made after a read of ours.
+const closeClockSlack = 5 * time.Minute
+
+// ClosedSince reports whether closedAt is the time of a close made after the read sent at read,
+// which therefore saw another one. A source without a real close time never says so.
+func ClosedSince(source, closedAt string, read time.Time) bool {
+	if !RealCloseTime(source) || read.IsZero() {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, closedAt)
+	return err == nil && at.After(read.Add(closeClockSlack))
+}
+
+// anotherClose reports whether pr's recorded close is not the one cur holds although the times do
+// not show it: it followed another open state, or cur never saw a time and this one is later than
+// the read cur took its close from. A close no record names (CloseSpell "") never says so: it can
+// be the same one under another version.
+func anotherClose(source string, cur PRCursor, pr *branchpr.PR) bool {
+	if pr.CloseSpell == "" || pr.ClosedAt == cur.ClosedAt {
+		return false
+	}
+	if cur.ClosedSpell != "" && cur.ClosedSpell != pr.CloseSpell {
+		return true
+	}
+	return cur.ClosedSeen == "" && closeTime(cur.ClosedAt) == "" && ClosedSince(source, pr.ClosedAt, cur.ClosedRead)
 }
 
 // RealCloseTime reports whether the close time source gives a closed PR is the close itself.
@@ -154,14 +187,19 @@ func PRConditions(subject SubjectID, pr *branchpr.PR, raw json.RawMessage, now t
 		// other readers can have seen this close's time, or the reopen, without the cursor.
 		switch {
 		case cur.Closed != pr.State || ClosedAgain(sourceOf(subject), cmp.Or(own, pr.ClosedAfter), seen) ||
-			closedAfterHeld(sourceOf(subject), own, pr):
+			closedAfterHeld(sourceOf(subject), own, pr) || anotherClose(sourceOf(subject), cur, pr):
 			cur.Closed, cur.ClosedAt, cur.ClosedSeen = pr.State, pr.ClosedAt, seen
+			cur.ClosedRead, cur.ClosedSpell = cmp.Or(pr.ObservedAt, now).UTC(), pr.CloseSpell
 		case own == "":
 			// Only a shared record's time: a bare read's could be the previous close's.
 			cur.ClosedSeen = pr.ClosedSeen
 		}
 	default:
 		cur.Closed, cur.ClosedAt, cur.ClosedSeen = "", "", ""
+		cur.ClosedRead, cur.ClosedSpell = time.Time{}, ""
+	}
+	if cur.Closed != "" && pr.ClosedAt == cur.ClosedAt {
+		cur.ClosedSpell = cmp.Or(cur.ClosedSpell, pr.CloseSpell)
 	}
 
 	pushed := pr.Head != "" && pr.Head != cur.Head

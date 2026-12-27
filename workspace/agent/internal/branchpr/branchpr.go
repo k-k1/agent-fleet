@@ -74,6 +74,9 @@ type PR struct {
 	// ClosedAfter is the time of an earlier close of the PR that this one is later than, where a
 	// shared record knows it. Never on the wire.
 	ClosedAfter string `json:"-"`
+	// CloseSpell marks, for a close a shared record names, the open state it followed
+	// (watch.PRCursor.ClosedSpell). "" without a record. Never on the wire.
+	CloseSpell string `json:"-"`
 	// ChangesRequested and Conflict are what the row's chip adds to the CI mark: a reviewer asked
 	// for changes (GitHub's review decision, any Bitbucket participant), and the PR no longer
 	// merges cleanly. Both are read off the cache on each list, never stored.

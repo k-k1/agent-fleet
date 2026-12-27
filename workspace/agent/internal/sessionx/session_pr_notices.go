@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -104,6 +105,7 @@ func prSubject(provider, key string, pr *branchpr.PR) watch.SubjectID {
 func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	// The newest read of each PR is judged and fed for every holder: one poll can hold reads of one
 	// PR that name different states or close times.
+	read := slices.Clone(holds) // each holder's own read, for a close only that one shows
 	newest := map[watch.SubjectID]*branchpr.PR{}
 	for _, h := range holds {
 		subject := prSubject(h.provider, h.key, h.pr)
@@ -142,9 +144,51 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	}
 	e := prNoticesEngine()
 	e.SyncBuiltins(prNoticesPurpose, specs)
+	// Before the newest read is fed: it moves the record past the earlier close.
+	tellEarlierCloses(read, newest, now)
 	for _, h := range fed {
 		observePRRead(e, prSubject(h.provider, h.key, h.pr), h.pr, now)
 	}
+}
+
+// tellEarlierCloses tells each merge or close that one of the poll's reads shows and the newest
+// read of the PR, the one the engine is fed, shows to be over: two closes read by one poll's rows.
+// Only a real close time tells two apart (watch.ClosedAgain); one told before is kept back by its
+// once key. reads are the holds as each row read them; newest is per subject. A notice the outbox
+// refuses is not tried again: the row's link records that read, so no later poll takes it for news.
+func tellEarlierCloses(reads []prNoticeHold, newest map[watch.SubjectID]*branchpr.PR, now time.Time) {
+	sort.SliceStable(reads, func(i, j int) bool {
+		if a, b := reads[i].pr.ObservedAt, reads[j].pr.ObservedAt; !a.Equal(b) {
+			return a.Before(b)
+		}
+		return prHoldBefore(reads[i], reads[j])
+	})
+	for _, h := range reads {
+		subject := prSubject(h.provider, h.key, h.pr)
+		last := newest[subject]
+		if (h.pr.State != "merged" && h.pr.State != "closed") || (last.State != "merged" && last.State != "closed") ||
+			!watch.ClosedAgain(h.provider, h.pr.ClosedAt, last.ClosedAt) {
+			continue
+		}
+		kind, _ := prNotice(h.provider, h.pr, session.LinkWorking, h.link, now)
+		if (kind != prMergedNotice && kind != prClosedNotice) || !closedAfterLinked(h.pr, h.link) ||
+			!canTellPRCloseNow(subject, h.pr) {
+			continue
+		}
+		m, _ := session.ReadMeta(h.name)
+		s := session.Session{Name: h.name, Kind: m.Kind, Display: session.Display(m)}
+		tellPRClose(&s, kind, h.provider, h.key, h.pr)
+	}
+}
+
+// closedAfterLinked reports whether pr's close came after link was made: an earlier one is history.
+func closedAfterLinked(pr *branchpr.PR, link session.WorkItemLink) bool {
+	closed, err := time.Parse(time.RFC3339, pr.ClosedAt)
+	if err != nil {
+		return false
+	}
+	linked, err := time.Parse(time.RFC3339, prNewsSince(link))
+	return err != nil || closed.After(linked)
 }
 
 // prReads is, per watch subject, the newest PR answer fed to the engine's built-ins in this
@@ -234,7 +278,7 @@ func observePRRead(e *watch.Engine, subject watch.SubjectID, pr *branchpr.PR, no
 }
 
 // namedPRClose is pr as the engine is to see it: a recorded close under the version every teller
-// shares (settlePRClose), with the times the record has for it. errPRReadLate is the one error: such
+// shares (settlePRCloseID), with the times the record has for it. errPRReadLate is the one error: such
 // a read is no observation. A record that cannot be written is used all the same: the engine would
 // otherwise keep the bare read's time and take the record's next answer for the same close, and a
 // close held back until the write works is lost if the PR reads open first. When the record cannot
@@ -245,14 +289,7 @@ func namedPRClose(subject watch.SubjectID, pr *branchpr.PR, cursor json.RawMessa
 	if !hasPRCloseID(subject, pr) {
 		return pr, nil
 	}
-	var cur watch.PRCursor
-	_ = json.Unmarshal(cursor, &cur)
-	held := ""
-	// Not a close the cursor timed earlier than this read says: that one is over.
-	if cur.Closed == pr.State && !watch.ClosedAgain(prSubjectSource(subject), cur.ClosedSeen, pr.ClosedAt) {
-		held = cur.ClosedAt
-	}
-	id, err := settlePRCloseID(subject, pr, held)
+	id, err := settlePRCloseID(subject, pr, heldPRClose(subject, pr, cursor))
 	if errors.Is(err, errPRReadLate) {
 		return nil, err
 	}
@@ -261,6 +298,7 @@ func namedPRClose(subject watch.SubjectID, pr *branchpr.PR, cursor json.RawMessa
 	}
 	named := *pr
 	named.ClosedAt, named.ClosedSeen, named.ClosedAfter = id.Version, id.Seen, id.After
+	named.CloseSpell = id.closeSpell()
 	return &named, nil
 }
 

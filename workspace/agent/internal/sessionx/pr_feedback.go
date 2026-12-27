@@ -1089,7 +1089,7 @@ func logFirstRead(name string, w *prWatched, l session.WorkItemLink, state strin
 // (recallPRCloseTime), before the reads are taken into the records.
 func recallWatchedCloseTimes(watched []*prWatched) {
 	for _, w := range watched {
-		recallPRCloseTime(prSubject(w.provider, w.linkKey, w.pr), w.pr, func() (links []session.WorkItemLink) {
+		recallPRCloseTime(prSubject(w.provider, w.linkKey, w.pr), w.pr, []*branchpr.PR{w.pr}, func() (links []session.WorkItemLink) {
 			for _, h := range w.holders {
 				if m, ok := session.ReadMeta(h.name); ok {
 					if l, held := heldLink(session.LinksOf(m), w.provider, w.linkKey); held {
