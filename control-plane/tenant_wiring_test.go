@@ -46,8 +46,8 @@ import (
 var cpTenantDelegates = map[string]string{
 	"Store":                         "store",
 	"MCPOAuthServed":                "mcpOAuthServed",
-	"SSHServed":                     "sshSigninServed",
-	"CloseSSHTenantStreams":         "sshStreams",
+	"SSHServed":                     "Served",
+	"CloseSSHTenantStreams":         "CloseTenantStreams",
 	"KnownProviderIDs":              "knownProviderIDs",
 	"DeploymentWarnings":            "deploymentWarnings",
 	"EvictMembershipCache":          "evictMembershipCache", // ↕ same type, swappable
@@ -62,7 +62,7 @@ var cpTenantDelegates = map[string]string{
 	"SplitDomainCSV":                "splitDomainCSV", // ↕
 	"JoinCSV":                       "joinCSV",
 	"TrustedProxyHops":              "trustedProxyHops",
-	"IPInAny":                       "ipInAny",
+	"IPInAny":                       "Contains",
 	"DomainMatches":                 "domainMatches",
 	"WorkspaceLifecycleLeaseError":  "workspaceLifecycleLeaseError",
 	"MembershipsFor":                "membershipsFor",

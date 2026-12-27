@@ -1,4 +1,4 @@
-package main
+package sshsrv
 
 // Acceptance of the SSH relay across replicas on Postgres (ADR 0152, #6544): the same signed
 // request sent to two Control Plane instances passes once, a signature that was never used is
@@ -211,7 +211,7 @@ func (p *pgProxy) release() {
 // replica is one Control Plane instance: its own manager, pool and relay routes.
 type replica struct {
 	name  string
-	mgr   *manager
+	mgr   *testMgr
 	relay *sshRelayAPI
 	srv   *httptest.Server
 	st    *store.SQL
@@ -299,15 +299,10 @@ func newReplicaEnv(t *testing.T) *replicaEnv {
 		t.Fatalf("open postgres through the proxy: %v", err)
 	}
 	t.Cleanup(func() { stB.Close() })
-	var envs [][]string
-	mgrB := &manager{
-		rts: map[string]cachedRT{}, store: stB, authMode: "dev", devUser: "dev-user", emailHeader: "X-Forwarded-Email",
-		provisionMode: "auto", defaultTenantID: r.tenant.ID, conns: newConnRegistry(), tenantLogin: newTenantLoginCache(stB),
-		publicBaseURL: testBase,
-		rtFactory:     captureFactory{rt: stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}, envs: &envs},
-	}
+	mgrB := newTestMgr(stB, r.tenant.ID)
+	mgrB.rt = r.mgr.rt
 	b := &replica{name: "b", mgr: mgrB, st: stB, inflight: new(atomic.Int64)}
-	b.relay = newSSHRelayAPI(mgrB, r.api.origin, true, func() time.Time { return r.clock })
+	b.relay = newSSHRelayAPI(mgrB.Service, r.api.origin, true, func() time.Time { return r.clock })
 	for _, rep := range []*replica{a, b} {
 		rep.relay.reauthEvery = 50 * time.Millisecond
 	}
@@ -382,7 +377,7 @@ func (r *relayEnv) registerDevice(t *testing.T) (string, sshKey) {
 
 // signedFor is a request of the given device that is good for ttl, not yet sent.
 func (r *relayEnv) signedFor(device string, k sshKey, ttl time.Duration) signedHeaders {
-	return signedHeaders{device: device, nonce: freshRelayNonce(), expires: r.clock.Add(ttl).Unix(), origin: r.api.origin, key: k.priv}
+	return signedHeaders{device: device, nonce: freshRelayNonce(), expires: r.clock.Add(ttl).Unix(), origin: r.api.origin, key: k.Priv}
 }
 
 func (r *relayEnv) nonceRowsOf(t *testing.T, device, nonce string) int {
@@ -541,7 +536,7 @@ func TestSSHRelayTwoReplicasAcceptASignedRequestOnce(t *testing.T) {
 	if n := r.nonceRowsOf(t, r.device, s.nonce); n != 1 {
 		t.Errorf("%d nonce rows for the request, want 1", n)
 	}
-	if n := r.agent.dials.Load(); n != 1 {
+	if n := r.agent.Dials.Load(); n != 1 {
 		t.Errorf("the Agent was dialled %d times for one request, want 1", n)
 	}
 
@@ -584,7 +579,7 @@ func TestSSHRelayTwoReplicasRefuseAnUnusedSignatureAfterRevocation(t *testing.T)
 
 	refused := func(what string, s signedHeaders, want int) {
 		t.Helper()
-		dials := r.agent.dials.Load()
+		dials := r.agent.Dials.Load()
 		for _, rep := range []*replica{r.b, r.a} {
 			if got := rep.status(t, s.header()); got != want {
 				t.Errorf("%s: sent to %s it got %d, want %d", what, rep.name, got, want)
@@ -593,7 +588,7 @@ func TestSSHRelayTwoReplicasRefuseAnUnusedSignatureAfterRevocation(t *testing.T)
 		if n := r.nonceRowsOf(t, s.device, s.nonce); n != 0 {
 			t.Errorf("%s: the refusal spent the nonce (%d rows)", what, n)
 		}
-		if r.agent.dials.Load() != dials {
+		if r.agent.Dials.Load() != dials {
 			t.Errorf("%s: the Agent was dialled for a refused request", what)
 		}
 	}
@@ -649,7 +644,7 @@ func TestSSHRelayAPartitionedReplicaRefusesAndItsStreamsEnd(t *testing.T) {
 	r.proxy.partition()
 	time.Sleep(300 * time.Millisecond)
 	echoes(t, onB, "not yet past the deadline") // the deadline runs from the last good look, so a cut does not end it at once
-	dials := r.agent.dials.Load()
+	dials := r.agent.Dials.Load()
 	pending := r.signed()
 	if got := r.b.status(t, pending.header()); got != http.StatusServiceUnavailable {
 		t.Errorf("a request to the partitioned replica got %d, want 503", got)
@@ -661,7 +656,7 @@ func TestSSHRelayAPartitionedReplicaRefusesAndItsStreamsEnd(t *testing.T) {
 		t.Errorf("the stream ended %s after the partition, want about the %s deadline", got, r.b.relay.deadline)
 	}
 	waitSSH(t, "the stream's place on the partitioned replica to be freed", func() bool { return r.b.mgr.sshStreams.countDevice(r.device) == 0 })
-	if r.agent.dials.Load() != dials {
+	if r.agent.Dials.Load() != dials {
 		t.Error("the partitioned replica dialled the Agent")
 	}
 	// The other replica is untouched, and the refused request was not burnt: it works there.
@@ -682,7 +677,7 @@ func TestSSHRelayAnAdmissionWaitingOnALockFailsClosedByItsOwnExpiry(t *testing.T
 	r := newReplicaEnv(t)
 	pid, release := r.deviceRowLock(t, r.device)
 	s := r.signedFor(r.device, r.key, 2*time.Second)
-	dials := r.agent.dials.Load()
+	dials := r.agent.Dials.Load()
 
 	answered := make(chan int, 1)
 	start := time.Now()
@@ -700,7 +695,7 @@ func TestSSHRelayAnAdmissionWaitingOnALockFailsClosedByItsOwnExpiry(t *testing.T
 	if took := time.Since(start); took > 4*time.Second {
 		t.Errorf("the refusal took %s, want about the request's 2 s expiry", took)
 	}
-	if r.agent.dials.Load() != dials {
+	if r.agent.Dials.Load() != dials {
 		t.Error("the Agent was dialled for a request that was never admitted")
 	}
 	release()
@@ -730,7 +725,7 @@ func TestSSHRelayAHangingDatabaseFailsClosed(t *testing.T) {
 	r.proxy.blackhole()
 	time.Sleep(300 * time.Millisecond)
 	echoes(t, live, "the stream carries on until its deadline") // the socket path does not wait on the database
-	dials := r.agent.dials.Load()
+	dials := r.agent.Dials.Load()
 	pending := r.signed()
 	// A client that gives up after a second: the handler must let go of the request then.
 	asked := time.Now()
@@ -763,7 +758,7 @@ func TestSSHRelayAHangingDatabaseFailsClosed(t *testing.T) {
 	if got := time.Since(hungAt); got < 500*time.Millisecond || got > 3*time.Second {
 		t.Errorf("the stream ended %s after the database went quiet, want about the %s deadline", got, r.b.relay.deadline)
 	}
-	if r.agent.dials.Load() != dials {
+	if r.agent.Dials.Load() != dials {
 		t.Error("a replica whose database hangs dialled the Agent")
 	}
 	// The reads that were stuck now answer. The request that was abandoned was never admitted:
@@ -788,7 +783,7 @@ func TestSSHRelayPreAdmissionReadsEndWithTheRequestsExpiry(t *testing.T) {
 	expect := func(t *testing.T, r *replicaEnv, rep *replica, stall func()) {
 		t.Helper()
 		pending := r.signedFor(r.device, r.key, ttl)
-		dials := r.agent.dials.Load()
+		dials := r.agent.Dials.Load()
 		held := rep.st.DB().Stats().InUse // the lock's own transaction, where there is one
 		asked := time.Now()
 		c, resp, err := rep.dialWithin(pending.header(), 8*time.Second)
@@ -814,7 +809,7 @@ func TestSSHRelayPreAdmissionReadsEndWithTheRequestsExpiry(t *testing.T) {
 		if n := rep.st.DB().Stats().InUse; n != held {
 			t.Errorf("%d pool connections are checked out, %d before the request: the abandoned one keeps its slot", n, held)
 		}
-		if r.agent.dials.Load() != dials {
+		if r.agent.Dials.Load() != dials {
 			t.Error("the Agent was dialled for a request that was never admitted")
 		}
 		stall() // the read is answered again
@@ -852,7 +847,7 @@ func TestSSHHostKeyReadEndsWithTheRequestsExpiry(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newReplicaEnv(t)
-			r.recordHostKey(t, newSSHKey(t).line)
+			r.recordHostKey(t, newSSHKey(t).Line)
 			ask := func(q helperReq) (int, error) {
 				req, err := http.NewRequest(http.MethodGet, r.a.srv.URL+sshHostKeyPath, nil)
 				if err != nil {
@@ -931,7 +926,7 @@ func TestSSHRelayABlockedRevocationWriteAdmitsNothingAndTheStreamsEndWhenItLands
 	}()
 	waitWaiters(t, r.a.st, pid, 1)
 
-	dials := r.agent.dials.Load()
+	dials := r.agent.Dials.Load()
 	pending := r.signedFor(r.device, r.key, 2*time.Second)
 	waiting := make(chan int, 1)
 	go func() { waiting <- r.b.status(t, pending.header()) }()
@@ -944,7 +939,7 @@ func TestSSHRelayABlockedRevocationWriteAdmitsNothingAndTheStreamsEndWhenItLands
 	case <-time.After(6 * time.Second):
 		t.Fatal("an admission behind a blocked revocation was still waiting long after its own expiry")
 	}
-	if r.agent.dials.Load() != dials {
+	if r.agent.Dials.Load() != dials {
 		t.Error("the Agent was dialled while the revocation was blocked")
 	}
 	echoes(t, live, "the revocation has not committed, so the stream stands")
@@ -1022,12 +1017,12 @@ func TestSSHRelayBlockedWritesDoNotHoldWhatTheStreamReleases(t *testing.T) {
 		if took := time.Since(start); took > 3*time.Second {
 			t.Errorf("the refusal took %s, want about the %s deadline", took, r.a.relay.deadline)
 		}
-		waitSSH(t, "the Agent's socket to be closed", func() bool { return r.agent.ended.Load() == 1 })
+		waitSSH(t, "the Agent's socket to be closed", func() bool { return r.agent.Ended.Load() == 1 })
 		waitSSH(t, "the place to be freed", func() bool { return r.a.mgr.sshStreams.countDevice(r.device) == 0 })
 		// The registration that was left waiting is undone when it finally returns.
 		release()
 		waitSSH(t, "the late presence registration to be undone", func() bool {
-			n, _, _ := r.a.mgr.conns.snapshot(r.ws.ID)
+			n := r.a.mgr.conns.count(r.ws.ID)
 			return n == 0
 		})
 	})
@@ -1179,14 +1174,14 @@ func deadlineWithABlockedWrite(t *testing.T, toAgent bool) {
 		t.Fatalf("write: %v", err)
 	}
 	receiveWithin(t, sock.entered, time.Second, "the relay's write to begin")
-	if r.agent.ended.Load() != 0 {
+	if r.agent.Ended.Load() != 0 {
 		t.Fatal("the Agent's socket was already closed when the write blocked")
 	}
 	if time.Since(opened) > r.relay.deadline-time.Second {
 		t.Fatal("the host was too slow to block the write well before the deadline; the case was not reached")
 	}
 
-	waitSSH(t, "the Agent's socket to be closed by the deadline", func() bool { return r.agent.ended.Load() == 1 })
+	waitSSH(t, "the Agent's socket to be closed by the deadline", func() bool { return r.agent.Ended.Load() == 1 })
 	receiveWithin(t, sock.released, 2*time.Second, "the blocked write to end")
 	if !ends(c, 2*time.Second) {
 		t.Error("the device's socket was not ended by the relay")

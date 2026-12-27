@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/ratelimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -235,11 +236,11 @@ func TestMCPOAuthRegisterSourceGroupsIPv6By64(t *testing.T) {
 		}
 	}
 	// End to end: the limit applies across one /64.
-	rl := newRateLimiter(2, time.Hour, 100)
+	rl := ratelimit.New(2, time.Hour, 100)
 	now := time.Now()
 	ok := 0
 	for i := 0; i < 6; i++ {
-		if rl.allow(registerSourceKey(netip.MustParseAddr("2001:db8:9:9::"+strconv.Itoa(i+1))), now) {
+		if rl.Allow(registerSourceKey(netip.MustParseAddr("2001:db8:9:9::"+strconv.Itoa(i+1))), now) {
 			ok++
 		}
 	}

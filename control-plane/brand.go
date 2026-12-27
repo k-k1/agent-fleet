@@ -39,6 +39,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/consolepage"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -46,7 +47,7 @@ import (
 // console/public/brand/, index.html's theme-color, the manifest's theme_color). A preset
 // is applied as the DELTA from this colour, which is what keeps the relative shading of
 // the art intact — so this constant has to track the art, not taste.
-const brandBaseHex = "#149ba7"
+const brandBaseHex = consolepage.DefaultAccent
 
 // brandLabelMax caps AF_BRAND_LABEL. A launcher shows roughly this much before it
 // ellipsises, and the label is a prefix precisely so the distinguishing part survives

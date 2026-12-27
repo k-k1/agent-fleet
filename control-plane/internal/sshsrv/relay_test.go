@@ -1,15 +1,15 @@
-package main
+package sshsrv
 
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,81 +21,6 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// fakeSSHAgent answers /ssh/identity and /ws/ssh the way the Agent does, and echoes every binary
-// frame back. It keeps the stream header it was given.
-type fakeSSHAgent struct {
-	identityReads atomic.Int64
-	srv           *httptest.Server
-
-	mu          sync.Mutex
-	incarnation string
-	hostKey     string
-	headers     []string
-	dials       atomic.Int32
-	ended       atomic.Int32  // /ws/ssh handlers that have returned: the Agent's side of a stream is gone
-	handoff     time.Duration // delay before /ws/ssh answers
-	refuseWS    int           // when set, /ws/ssh answers with this status
-	done        chan struct{} // closed handlers wait on it to end their streams
-}
-
-func newFakeSSHAgent(t *testing.T, incarnation, hostKey string) *fakeSSHAgent {
-	t.Helper()
-	f := &fakeSSHAgent{incarnation: incarnation, hostKey: hostKey, done: make(chan struct{})}
-	up := websocket.Upgrader{}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tok" {
-			http.Error(w, "no", http.StatusUnauthorized)
-			return
-		}
-		switch r.URL.Path {
-		case "/ssh/identity":
-			f.identityReads.Add(1)
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]string{"bootId": "boot-1", "hostKey": f.hostKey, "incarnation": f.incarnation})
-		case "/ws/ssh":
-			f.dials.Add(1)
-			if f.handoff > 0 {
-				time.Sleep(f.handoff)
-			}
-			if f.refuseWS != 0 {
-				http.Error(w, "no", f.refuseWS)
-				return
-			}
-			f.mu.Lock()
-			f.headers = append(f.headers, r.Header.Get("X-AF-SSH-Stream"))
-			f.mu.Unlock()
-			c, err := up.Upgrade(w, r, nil)
-			if err != nil {
-				return
-			}
-			defer c.Close()
-			defer f.ended.Add(1)
-			for {
-				mt, data, err := c.ReadMessage()
-				if err != nil {
-					return
-				}
-				if mt == websocket.BinaryMessage {
-					if c.WriteMessage(websocket.BinaryMessage, data) != nil {
-						return
-					}
-				}
-			}
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(f.srv.Close)
-	return f
-}
-
-func (f *fakeSSHAgent) set(incarnation, hostKey string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.incarnation, f.hostKey = incarnation, hostKey
-}
 
 // relayEnv is a signed-in device, an open Workspace and a Control Plane that serves the relay.
 type relayEnv struct {
@@ -118,9 +43,8 @@ func newRelayEnv(t *testing.T) *relayEnv {
 // newRelayEnvOn is newRelayEnv on a sign-in environment the caller built, on any database.
 func newRelayEnvOn(t *testing.T, e *sshEnv) *relayEnv {
 	t.Helper()
-	t.Setenv(memberOriginKeyVersionEnv, "1")
 	r := &relayEnv{sshEnv: e, base: e.mgr.store.(*store.SQL)}
-	r.relay = newSSHRelayAPI(e.mgr, e.api.origin, true, func() time.Time { return e.clock })
+	r.relay = newSSHRelayAPI(e.mgr.Service, e.api.origin, true, func() time.Time { return e.clock })
 	r.relay.mount(e.mux)
 	r.srv = httptest.NewServer(e.mux)
 	t.Cleanup(r.srv.Close)
@@ -141,16 +65,9 @@ func newRelayEnvOn(t *testing.T, e *sshEnv) *relayEnv {
 	if err := e.mgr.store.BeginSSHIncarnation(context.Background(), r.ws.ID, r.ws.MembershipID, r.ws.TenantID, "inc-1", e.clock.Unix()); err != nil {
 		t.Fatal(err)
 	}
-	r.agent = newFakeSSHAgent(t, "inc-1", newSSHKey(t).line)
-	var envs [][]string
-	e.mgr.rtFactory = captureFactory{rt: stubRuntime{endpoint: r.agent.srv.URL, token: "tok"}, envs: &envs}
+	r.agent = newFakeSSHAgent(t, "inc-1", newSSHKey(t).Line)
+	e.mgr.rt = stubRuntime{endpoint: r.agent.Srv.URL, token: "tok"}
 	return r
-}
-
-func freshRelayNonce() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 // signedHeaders is a request the device would send now, with room for a case to damage it.
@@ -162,7 +79,7 @@ type signedHeaders struct {
 }
 
 func (r *relayEnv) signed() signedHeaders {
-	return signedHeaders{device: r.device, nonce: freshRelayNonce(), expires: r.clock.Add(20 * time.Second).Unix(), origin: r.api.origin, key: r.key.priv}
+	return signedHeaders{device: r.device, nonce: freshRelayNonce(), expires: r.clock.Add(20 * time.Second).Unix(), origin: r.api.origin, key: r.key.Priv}
 }
 
 func (s signedHeaders) header() http.Header {
@@ -194,35 +111,6 @@ func (r *relayEnv) open(t *testing.T) *websocket.Conn {
 	return c
 }
 
-func echoes(t *testing.T, c *websocket.Conn, msg string) {
-	t.Helper()
-	_ = c.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	if err := c.WriteMessage(websocket.BinaryMessage, []byte(msg)); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	mt, data, err := c.ReadMessage()
-	if err != nil || mt != websocket.BinaryMessage || string(data) != msg {
-		t.Fatalf("echo = %d %q %v, want %q", mt, data, err, msg)
-	}
-}
-
-// ends reports whether the connection is closed from the other side within d.
-func ends(c *websocket.Conn, d time.Duration) bool {
-	err := readStreamEnd(c, d)
-	ne, timeout := err.(interface{ Timeout() bool })
-	return !(timeout && ne.Timeout())
-}
-
-func readStreamEnd(c *websocket.Conn, d time.Duration) error {
-	_ = c.SetReadDeadline(time.Now().Add(d))
-	for {
-		if _, _, err := c.ReadMessage(); err != nil {
-			return err
-		}
-	}
-}
-
 func checkSSHRevokedClose(t *testing.T, c *websocket.Conn, d time.Duration) {
 	t.Helper()
 	err := readStreamEnd(c, d)
@@ -246,17 +134,6 @@ func (r *relayEnv) auditActions(t *testing.T) []string {
 	return out
 }
 
-func waitSSH(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for i := 0; i < 200; i++ {
-		if ok() {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s", what)
-}
-
 func TestSSHRelayCarriesBytesBothWaysAndSignsForTheAgent(t *testing.T) {
 	r := newRelayEnv(t)
 	c := r.open(t)
@@ -266,19 +143,19 @@ func TestSSHRelayCarriesBytesBothWaysAndSignsForTheAgent(t *testing.T) {
 	_ = c.WriteMessage(websocket.TextMessage, []byte("not ssh"))
 	echoes(t, c, "after")
 
-	r.agent.mu.Lock()
-	hdr := r.agent.headers
-	r.agent.mu.Unlock()
+	r.agent.Mu.Lock()
+	hdr := r.agent.Headers
+	r.agent.Mu.Unlock()
 	if len(hdr) != 1 {
 		t.Fatalf("the Agent was dialled %d times", len(hdr))
 	}
 	parts := strings.Split(hdr[0], ".")
 	payload, _ := base64.RawURLEncoding.DecodeString(parts[1])
-	var cl sshStreamClaims
+	var cl StreamClaims
 	if err := json.Unmarshal(payload, &cl); err != nil {
 		t.Fatal(err)
 	}
-	if cl.Device != r.device || cl.Workspace != r.ws.ID || cl.Incarnation != "inc-1" || cl.BootID != "boot-1" || cl.Key != r.key.line || cl.Path != "/ws/ssh" {
+	if cl.Device != r.device || cl.Workspace != r.ws.ID || cl.Incarnation != "inc-1" || cl.BootID != "boot-1" || cl.Key != r.key.Line || cl.Path != "/ws/ssh" {
 		t.Errorf("the Agent was given %+v", cl)
 	}
 	c.Close()
@@ -305,10 +182,10 @@ func TestSSHRelayRefusesBeforeItSpendsAnything(t *testing.T) {
 			}
 		}, 401},
 		{"an unknown device", func(s *signedHeaders, _ http.Header) { s.device = "dv-nope" }, 401},
-		{"a signature by another key", func(s *signedHeaders, _ http.Header) { s.key = other.priv }, 401},
+		{"a signature by another key", func(s *signedHeaders, _ http.Header) { s.key = other.Priv }, 401},
 		{"a signature for another deployment", func(s *signedHeaders, _ http.Header) { s.origin = "https://elsewhere.example" }, 401},
 		{"the sign-in's signature", func(_ *signedHeaders, h http.Header) {
-			h.Set("X-AF-SSH-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(r.key.priv, sshExchangeMessage("code", r.api.origin))))
+			h.Set("X-AF-SSH-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(r.key.Priv, sshExchangeMessage("code", r.api.origin))))
 		}, 401},
 		{"an expired request", func(s *signedHeaders, _ http.Header) { s.expires = r.clock.Add(-time.Second).Unix() }, 401},
 		{"a request good for too long", func(s *signedHeaders, _ http.Header) { s.expires = r.clock.Add(5 * time.Minute).Unix() }, 401},
@@ -333,7 +210,7 @@ func TestSSHRelayRefusesBeforeItSpendsAnything(t *testing.T) {
 			t.Errorf("%s: the answer does not carry the server's time", c.name)
 		}
 	}
-	if r.agent.dials.Load() != 0 {
+	if r.agent.Dials.Load() != 0 {
 		t.Error("the Agent was dialled for a refused request")
 	}
 	// None of those spent a nonce: a good request still goes through.
@@ -395,36 +272,35 @@ func TestSSHRelayRefusesWhatAdmissionRefuses(t *testing.T) {
 		if got := status(r); got != 409 {
 			t.Errorf("%d, want 409", got)
 		}
-		if r.agent.dials.Load() != 0 {
+		if r.agent.Dials.Load() != 0 {
 			t.Error("the Agent was dialled for a closed Workspace")
 		}
 	})
 	t.Run("a runtime that is not running", func(t *testing.T) {
 		r := newRelayEnv(t)
-		var envs [][]string
-		r.mgr.rtFactory = captureFactory{rt: stubRuntime{endpoint: r.agent.srv.URL, token: "tok", state: "stopped"}, envs: &envs}
+		r.mgr.rt = stubRuntime{endpoint: r.agent.Srv.URL, token: "tok", state: "stopped"}
 		if got := status(r); got != 409 {
 			t.Errorf("%d, want 409", got)
 		}
 	})
 	t.Run("an Agent of another incarnation", func(t *testing.T) {
 		r := newRelayEnv(t)
-		r.agent.set("inc-other", r.agent.hostKey)
+		r.agent.Set("inc-other", r.agent.HostKey)
 		if got := status(r); got != 503 {
 			t.Errorf("%d, want 503", got)
 		}
-		if r.agent.dials.Load() != 0 {
+		if r.agent.Dials.Load() != 0 {
 			t.Error("a stream was handed to an Agent of another incarnation")
 		}
 	})
 	t.Run("a host key that changed", func(t *testing.T) {
 		r := newRelayEnv(t)
 		r.open(t) // trusted the first time
-		r.agent.set("inc-1", newSSHKey(t).line)
+		r.agent.Set("inc-1", newSSHKey(t).Line)
 		if got := status(r); got != 503 {
 			t.Errorf("%d, want 503", got)
 		}
-		if n := r.agent.dials.Load(); n != 1 {
+		if n := r.agent.Dials.Load(); n != 1 {
 			t.Errorf("the Agent was dialled %d times, want only the first", n)
 		}
 	})
@@ -474,7 +350,7 @@ func TestSSHRelayEndsLocalStreamsAtOnceOnAStop(t *testing.T) {
 	r.relay.reauthEvery = time.Hour // only the stop's own close can end it in time
 	c := r.open(t)
 	echoes(t, c, "x")
-	r.mgr.closeSSHAdmission(context.Background(), r.ws)
+	r.mgr.CloseAdmission(context.Background(), r.ws)
 	if !ends(c, 2*time.Second) {
 		t.Fatal("a stream on this replica survived the close of admission")
 	}
@@ -556,7 +432,7 @@ func (s relayStore) CloseSSHIncarnation(ctx context.Context, ws string) error {
 // still being handed to the Agent holds its place.
 func TestSSHRelayCapIsExactUnderConcurrency(t *testing.T) {
 	r := newRelayEnv(t)
-	r.agent.handoff = 150 * time.Millisecond
+	r.agent.Handoff = 150 * time.Millisecond
 	const asks = 20
 	var ok, full atomic.Int32
 	var wg sync.WaitGroup
@@ -592,7 +468,7 @@ func TestSSHStopEndsAStreamThatRegisteredDuringTheClose(t *testing.T) {
 		go func() { <-ctx.Done(); close(cancelled) }()
 		r.mgr.sshStreams.addIfRoom("late", sshStreamEntry{device: r.device, workspace: r.ws.ID, cancel: cancel}, 99)
 	}}
-	r.mgr.closeSSHAdmission(context.Background(), r.ws)
+	r.mgr.CloseAdmission(context.Background(), r.ws)
 	select {
 	case <-cancelled:
 	case <-time.After(2 * time.Second):
@@ -605,7 +481,7 @@ func TestSSHRelayDeadlineRunsFromTheStartOfAdmission(t *testing.T) {
 	r := newRelayEnv(t)
 	r.relay.reauthEvery = time.Hour
 	r.relay.deadline = 500 * time.Millisecond
-	r.agent.handoff = 350 * time.Millisecond
+	r.agent.Handoff = 350 * time.Millisecond
 	start := time.Now()
 	c := r.open(t)
 	if !ends(c, 3*time.Second) {
@@ -672,7 +548,7 @@ func TestSSHRelayAnExpiredLeaseHoldsNothing(t *testing.T) {
 	}
 	c := r.open(t)
 	echoes(t, c, "x")
-	if n, _, _ := r.mgr.conns.snapshot(r.ws.ID); n != 0 || writes.Load() != 0 {
+	if n := r.mgr.conns.count(r.ws.ID); n != 0 || writes.Load() != 0 {
 		t.Errorf("past the lease: %d connections held and %d activity writes", n, writes.Load())
 	}
 	c.Close()
@@ -686,7 +562,7 @@ func TestSSHRelayAnExpiredLeaseHoldsNothing(t *testing.T) {
 	r2.mgr.store = relayStore{Store: r2.mgr.store, activity: &inside}
 	c2 := r2.open(t)
 	echoes(t, c2, "x")
-	if n, _, _ := r2.mgr.conns.snapshot(r2.ws.ID); n != 1 || inside.Load() == 0 {
+	if n := r2.mgr.conns.count(r2.ws.ID); n != 1 || inside.Load() == 0 {
 		t.Errorf("inside its lease: %d connections held and %d activity writes, want 1 and some", n, inside.Load())
 	}
 }
@@ -694,7 +570,7 @@ func TestSSHRelayAnExpiredLeaseHoldsNothing(t *testing.T) {
 // Every refusal carries the server's time, the Agent's too.
 func TestSSHRelayEveryAnswerCarriesTheServerTime(t *testing.T) {
 	r := newRelayEnv(t)
-	r.agent.refuseWS = http.StatusForbidden
+	r.agent.RefuseWS = http.StatusForbidden
 	_, resp, err := r.dial(r.signed().header())
 	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden || resp.Header.Get("X-AF-Server-Time") == "" {
 		t.Errorf("the Agent's refusal: %v %v", err, resp)
@@ -716,6 +592,9 @@ func TestSSHRegistryClosesByDeviceAndTenant(t *testing.T) {
 	if n := reg.closeTenant("t1"); n != 2 {
 		t.Errorf("closeTenant: %d, want both of t1 (a is still filed)", n)
 	}
+	if got := closed[1:]; slices.Contains(got, "c") || !slices.Contains(got, "a") || !slices.Contains(got, "b") {
+		t.Errorf("closeTenant ended %v, want a and b", got)
+	}
 }
 
 // A hand-off that is not done by the deadline is refused before the upgrade, whichever step is
@@ -724,7 +603,7 @@ func TestSSHRelayAHandoffPastTheDeadlineIsRefused(t *testing.T) {
 	t.Run("a slow Agent", func(t *testing.T) {
 		r := newRelayEnv(t)
 		r.relay.deadline = 200 * time.Millisecond
-		r.agent.handoff = 600 * time.Millisecond
+		r.agent.Handoff = 600 * time.Millisecond
 		c, resp, err := r.dial(r.signed().header())
 		if err == nil {
 			c.Close()
@@ -767,13 +646,13 @@ func TestSSHRelayAPresenceWriteThatOutlastsTheLeaseHoldsNothing(t *testing.T) {
 	r.relay.deadline = time.Hour
 	c := r.open(t)
 	echoes(t, c, "x")
-	if n, _, _ := r.mgr.conns.snapshot(r.ws.ID); n != 0 {
+	if n := r.mgr.conns.count(r.ws.ID); n != 0 {
 		t.Errorf("%d connections still hold the Workspace after the lease ran out during the write", n)
 	}
 }
 
-// The relay hands the lease's end to the presence it registers: the shared row names that instant,
-// and a registration still stuck when it comes holds nothing.
+// The relay hands the lease's end to the presence it registers, so a registration still stuck when it
+// comes holds nothing. (The shared row naming that instant is tested in package main.)
 func TestSSHRelayBoundsThePresenceByTheLease(t *testing.T) {
 	setLease := func(t *testing.T, r *relayEnv, end time.Time) {
 		t.Helper()
@@ -781,16 +660,6 @@ func TestSSHRelayBoundsThePresenceByTheLease(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Run("the shared row", func(t *testing.T) {
-		r := newRelayEnv(t)
-		end := time.Unix(time.Now().Unix()+10, 0)
-		setLease(t, r, end)
-		c := r.open(t)
-		echoes(t, c, "x")
-		if got := connectedUntil(t, r.base, r.ws.ID); got != leaseTS(end) {
-			t.Errorf("connected_until = %s, want the lease's end %s", got, leaseTS(end))
-		}
-	})
 	t.Run("a stuck registration", func(t *testing.T) {
 		r := newRelayEnv(t)
 		r.relay.deadline = time.Hour
@@ -814,10 +683,10 @@ func TestSSHRelayBoundsThePresenceByTheLease(t *testing.T) {
 			}
 		}()
 		waitSSH(t, "the registration to start", func() bool { return calls.Load() == 1 })
-		if !r.mgr.conns.watched(r.ws.ID, presenceGrace, end.Add(-time.Millisecond)) {
+		if !r.mgr.conns.watched(r.ws.ID, end.Add(-time.Millisecond)) {
 			t.Error("the stream does not hold the Workspace inside its lease")
 		}
-		if r.mgr.conns.watched(r.ws.ID, presenceGrace, end) {
+		if r.mgr.conns.watched(r.ws.ID, end) {
 			t.Error("the stream still holds the Workspace at its lease's end")
 		}
 		unstick()
@@ -845,7 +714,7 @@ func TestSSHRelayAStuckPresenceWriteDoesNotKeepTheHandoff(t *testing.T) {
 	if got := time.Since(start); got > 2*time.Second {
 		t.Errorf("the handler held the request for %s", got)
 	}
-	waitSSH(t, "the Agent's socket to be closed", func() bool { return r.agent.ended.Load() == 1 })
+	waitSSH(t, "the Agent's socket to be closed", func() bool { return r.agent.Ended.Load() == 1 })
 	waitSSH(t, "the place to be freed", func() bool { return r.mgr.sshStreams.countDevice(r.device) == 0 })
 }
 

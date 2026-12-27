@@ -1,6 +1,6 @@
 ---
 audience: "Workspace SSH を有効にし、運用し、元に戻すデプロイメント管理者（super_admin）"
-source_of_truth: "Control Plane の SSH ルート（`control-plane/ssh_*.go`）、`deploy/` のデプロイメントテンプレート、ワークスペース Agent の SSH エンドポイント（`workspace/agent/internal/sshx`）"
+source_of_truth: "Control Plane の SSH ルート（`control-plane/internal/sshsrv/`）、`deploy/` のデプロイメントテンプレート、ワークスペース Agent の SSH エンドポイント（`workspace/agent/internal/sshx`）"
 ---
 
 # Workspace SSH を有効にする

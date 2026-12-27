@@ -20,6 +20,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/localredirect"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -812,19 +813,17 @@ func (c config) authGate(next http.Handler) http.Handler {
 		// And for the SSH sign-in pages.
 		// A 404 here, not a pass to the route: a cross-origin write would meet the browser write
 		// gate's 403 first, which would tell that the route exists.
-		if sshRoutesOff(r.URL.Path) && !c.mgr.sshSigninServed.Load() {
+		if sshsrv.GatedRoute(r.URL.Path) && !c.mgr.ssh().Served() {
 			http.NotFound(w, r)
 			return
 		}
 		// The newest helper version rides every answer of a served sign-in page, the login redirect
 		// included; a helper the policy refuses is told so before it is sent to a login it cannot use.
-		if r.Method == http.MethodGet && path.Clean(r.URL.Path) == sshLoginPath && c.mgr.sshSigninServed.Load() {
-			if p := c.mgr.sshHelper.Load(); p != nil {
-				p.announce(w)
-			}
+		if r.Method == http.MethodGet && path.Clean(r.URL.Path) == sshsrv.LoginPath && c.mgr.ssh().Served() {
+			c.mgr.ssh().AnnounceHelperVersion(w)
 		}
-		if c.mgr.sshLoginTooOld(r) {
-			sshHelperOldPage(w, r)
+		if c.mgr.ssh().LoginTooOld(r) {
+			sshsrv.OldHelperPage(w, r)
 			return
 		}
 		claims, ok := c.session(r)

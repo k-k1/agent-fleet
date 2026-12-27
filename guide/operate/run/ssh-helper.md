@@ -1,6 +1,6 @@
 ---
 audience: "the deployment administrator handing the SSH helper to members and deciding which helper versions Agent Fleet accepts"
-source_of_truth: "the helper's release workflow and installers (`ssh-helper/`, `.github/workflows/ssh-helper-release.yml`) and the Control Plane's version policy (`control-plane/ssh_helper.go`)"
+source_of_truth: "the helper's release workflow and installers (`ssh-helper/`, `.github/workflows/ssh-helper-release.yml`) and the Control Plane's version policy (`control-plane/internal/sshsrv/helper.go`)"
 ---
 
 # Serve and update the SSH helper

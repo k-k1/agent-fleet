@@ -1073,7 +1073,7 @@ SSH route then).
   helper prints a one-line "update available" message from its commands. It never refuses anything.
 
 The pattern: `AllowedPattern` is the CP's own strict semantic-version expression
-(`control-plane/ssh_helper.go`, `sshSemverRE`) with the empty string allowed, so `1.4.0`,
+(`control-plane/internal/sshsrv/helper.go`, `sshSemverRE`) with the empty string allowed, so `1.4.0`,
 `1.4.0-rc.1` and `1.4.0+build.5` pass and `v1.4.0`, `1.4`, `01.4.0` and a value with a space do not.
 CloudFormation refuses the stack operation for a value that fails it. That is the point: the CP
 itself logs a warning and **ignores** a value that is not a semantic version (no minimum is

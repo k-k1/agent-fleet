@@ -1,6 +1,6 @@
 ---
 audience: "operators, helper authors and auditors who need the exact wire contract, audit actions, limits and variables of Workspace SSH"
-source_of_truth: "the Control Plane's SSH routes (`control-plane/ssh_relay.go`, `ssh_helper.go`, `ssh_signin.go`), the helper's request signing (`ssh-helper/sign.go`) and the Agent's SSH endpoint (`workspace/agent/internal/sshx`)"
+source_of_truth: "the Control Plane's SSH routes (`control-plane/internal/sshsrv/relay.go`, `helper.go`, `signin.go`), the helper's request signing (`ssh-helper/sign.go`) and the Agent's SSH endpoint (`workspace/agent/internal/sshx`)"
 ---
 
 # Workspace SSH reference

@@ -1,6 +1,6 @@
 ---
 audience: "メンバーに SSH ヘルパーを渡し、Agent Fleet が受け付けるヘルパーのバージョンを決めるデプロイメント管理者"
-source_of_truth: "ヘルパーのリリースワークフローとインストーラー（`ssh-helper/`、`.github/workflows/ssh-helper-release.yml`）、および Control Plane のバージョンポリシー（`control-plane/ssh_helper.go`）"
+source_of_truth: "ヘルパーのリリースワークフローとインストーラー（`ssh-helper/`、`.github/workflows/ssh-helper-release.yml`）、および Control Plane のバージョンポリシー（`control-plane/internal/sshsrv/helper.go`）"
 ---
 
 # SSH ヘルパーを配布して更新する

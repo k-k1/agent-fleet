@@ -1,6 +1,6 @@
 ---
 audience: "Workspace SSH の正確なワイヤ契約、監査アクション、上限、変数を知りたい運用者、ヘルパーの作成者、監査担当者"
-source_of_truth: "Control Plane の SSH ルート（`control-plane/ssh_relay.go`、`ssh_helper.go`、`ssh_signin.go`）、ヘルパーのリクエスト署名（`ssh-helper/sign.go`）、Agent の SSH エンドポイント（`workspace/agent/internal/sshx`）"
+source_of_truth: "Control Plane の SSH ルート（`control-plane/internal/sshsrv/relay.go`、`helper.go`、`signin.go`）、ヘルパーのリクエスト署名（`ssh-helper/sign.go`）、Agent の SSH エンドポイント（`workspace/agent/internal/sshx`）"
 ---
 
 # Workspace SSH リファレンス

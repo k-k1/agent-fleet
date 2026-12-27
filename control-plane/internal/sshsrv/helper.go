@@ -1,4 +1,4 @@
-package main
+package sshsrv
 
 // The Control Plane's side of the Workspace SSH helper beyond sign-in and the stream (ADR 0152,
 // "Helper routes" and "Helper updates"): the helper's own logout and host-key lookup, the Console's
@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
+	"github.com/k-k1/agent-fleet/control-plane/internal/ratelimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -297,8 +298,8 @@ func (p sshHelperPolicy) tooOld(header string) bool {
 	return !ok || v.less(p.minSV)
 }
 
-// sshHelperTooOldWire is the body of a 426.
-type sshHelperTooOldWire struct {
+// HelperTooOldWire is the body of a 426.
+type HelperTooOldWire struct {
 	Error  string `json:"error"`
 	Min    string `json:"min"`
 	Latest string `json:"latest,omitempty"`
@@ -308,7 +309,7 @@ func (p sshHelperPolicy) writeTooOld(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUpgradeRequired)
-	_ = json.NewEncoder(w).Encode(sshHelperTooOldWire{Error: "helper_too_old", Min: p.min, Latest: p.latest})
+	_ = json.NewEncoder(w).Encode(HelperTooOldWire{Error: "helper_too_old", Min: p.min, Latest: p.latest})
 }
 
 // sshVerify is the signature check of the signed routes; a test swaps it to see which requests
@@ -352,7 +353,7 @@ func readSSHSigned(r *http.Request) (sshSignedRequest, bool) {
 // covers, and the budgets that come before and after it.
 type sshSignedSpec struct {
 	prefix, route    string
-	sources, devices *rateLimiter
+	sources, devices *ratelimit.Limiter
 }
 
 // signed is everything a signed route does before it may touch the database for anything but
@@ -370,7 +371,7 @@ func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSig
 		a.helper.writeTooOld(w)
 		return store.SSHDevice{}, sshSignedRequest{}, false
 	}
-	if !spec.sources.allow(registerSource(r), seen) {
+	if !spec.sources.Allow(a.mgr.cp.RequestSource(r), seen) {
 		a.refuse(w, http.StatusTooManyRequests, "rate_limited")
 		return store.SSHDevice{}, sshSignedRequest{}, false
 	}
@@ -390,7 +391,7 @@ func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSig
 	// The window check above caps the expiry at sshRequestTTL+sshRequestSkew from seen, so that is
 	// also the ceiling.
 	rctx, rcancel := context.WithDeadline(r.Context(), sshRequestDeadline(begun, seen, req.expires))
-	dev, found, err := a.mgr.store.GetSSHDevice(rctx, req.device)
+	dev, found, err := a.mgr.cp.Store().GetSSHDevice(rctx, req.device)
 	rcancel()
 	if err != nil {
 		log.Printf("ssh %s: read device: %v", spec.route, err)
@@ -410,7 +411,7 @@ func (a *sshRelayAPI) signed(w http.ResponseWriter, r *http.Request, spec sshSig
 		a.refuse(w, http.StatusUnauthorized, "invalid_request")
 		return store.SSHDevice{}, sshSignedRequest{}, false
 	}
-	if !spec.devices.allow(req.device, seen) {
+	if !spec.devices.Allow(req.device, seen) {
 		a.refuse(w, http.StatusTooManyRequests, "rate_limited")
 		return store.SSHDevice{}, sshSignedRequest{}, false
 	}
@@ -433,7 +434,7 @@ func (a *sshRelayAPI) reply(w http.ResponseWriter, status int, v any) {
 
 // --- POST /ssh/logout -----------------------------------------------------------------
 
-type sshLogoutWire struct {
+type LogoutWire struct {
 	Revoked bool `json:"revoked"`
 }
 
@@ -446,7 +447,7 @@ func (a *sshRelayAPI) logout(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, err := a.mgr.store.LogoutSSHDevice(r.Context(), dev.ID, req.nonce, req.expires, func() int64 { return a.now().Unix() })
+	_, err := a.mgr.cp.Store().LogoutSSHDevice(r.Context(), dev.ID, req.nonce, req.expires, func() int64 { return a.now().Unix() })
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrSSHReplay), errors.Is(err, store.ErrSSHDeviceGone), errors.Is(err, store.ErrSSHRequestExpired):
@@ -460,14 +461,14 @@ func (a *sshRelayAPI) logout(w http.ResponseWriter, r *http.Request) {
 	// The change is committed. Another replica that handled a revocation first closed its own; this
 	// one closes what it holds whichever of the two revoked the device.
 	a.mgr.sshStreams.closeDevice(dev.ID)
-	a.reply(w, http.StatusOK, sshLogoutWire{Revoked: true})
+	a.reply(w, http.StatusOK, LogoutWire{Revoked: true})
 }
 
 // --- GET /ssh/hostkey -----------------------------------------------------------------
 
-// sshHostKeyWire is the answer of the host-key lookup: state is "trusted" with the recorded key,
+// HostKeyWire is the answer of the host-key lookup: state is "trusted" with the recorded key,
 // or "held" with none.
-type sshHostKeyWire struct {
+type HostKeyWire struct {
 	State   string `json:"state"`
 	HostKey string `json:"host_key,omitempty"`
 	// MembershipID and Tenant say which membership and tenant the signing device is bound to. They
@@ -493,7 +494,7 @@ func (a *sshRelayAPI) hostKey(w http.ResponseWriter, r *http.Request) {
 	// commit would answer 503 for a revocation that went through. The only write here is the nonce,
 	// and every request is signed with a fresh one.
 	rctx, rcancel := context.WithDeadline(ctx, sshRequestDeadline(begun, seen, req.expires))
-	got, err := a.mgr.store.ReadSSHHostKey(rctx, dev.ID, req.nonce, req.expires, func() int64 { return a.now().Unix() }, ruleCheck("", clientIPFrom(ctx)))
+	got, err := a.mgr.cp.Store().ReadSSHHostKey(rctx, dev.ID, req.nonce, req.expires, func() int64 { return a.now().Unix() }, ruleCheck("", a.mgr.cp.ClientIP(ctx)))
 	rcancel()
 	switch {
 	case err == nil:
@@ -529,16 +530,16 @@ func (a *sshRelayAPI) hostKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if got.Held {
-		a.reply(w, http.StatusOK, sshHostKeyWire{State: "held", MembershipID: dev.MembershipID, Tenant: slug})
+		a.reply(w, http.StatusOK, HostKeyWire{State: "held", MembershipID: dev.MembershipID, Tenant: slug})
 		return
 	}
-	a.reply(w, http.StatusOK, sshHostKeyWire{State: "trusted", HostKey: got.Key, MembershipID: dev.MembershipID, Tenant: slug})
+	a.reply(w, http.StatusOK, HostKeyWire{State: "trusted", HostKey: got.Key, MembershipID: dev.MembershipID, Tenant: slug})
 }
 
 // --- the Console's devices ------------------------------------------------------------
 
-// sshDeviceWire is one device in the member's list. It carries no key material and no code.
-type sshDeviceWire struct {
+// DeviceWire is one device in the member's list. It carries no key material and no code.
+type DeviceWire struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	OS            string `json:"os"`
@@ -552,15 +553,15 @@ type sshDeviceWire struct {
 	Revoked       bool   `json:"revoked"`
 }
 
-type sshDevicesWire struct {
-	Devices []sshDeviceWire `json:"devices"`
+type DevicesWire struct {
+	Devices []DeviceWire `json:"devices"`
 }
 
 // sshDevicesAPI is the member's own view of their devices, under the session and the browser
 // write gate. Every call is scoped to the membership the session resolved: a device of anyone
 // else is a 404, the same answer as for one that does not exist.
 type sshDevicesAPI struct {
-	mgr     *manager
+	mgr     *Service
 	now     func() time.Time
 	served  func() bool
 	channel string // the channel URL the Console's install command uses, validated by the constructor
@@ -569,25 +570,25 @@ type sshDevicesAPI struct {
 // registerSSHDeviceRoutes mounts the Console's SSH routes. channel is the operator's raw
 // AF_SSH_HELPER_INSTALL_URL (empty is unset): it is resolved and validated here, once, so whatever
 // a caller passes, the route can only serve the project's channel or a value that passed the check.
-func registerSSHDeviceRoutes(mux *http.ServeMux, cfg config, now func() time.Time, channel string) {
-	d := &sshDevicesAPI{mgr: cfg.mgr, now: now, served: cfg.mgr.sshRelayServed, channel: resolveSSHHelperChannel(channel)}
+func registerSSHDeviceRoutes(mux *http.ServeMux, m *Service, now func() time.Time, channel string) {
+	d := &sshDevicesAPI{mgr: m, now: now, served: m.Served, channel: resolveSSHHelperChannel(channel)}
 	d.mount(mux)
 }
 
 func (d *sshDevicesAPI) mount(mux *http.ServeMux) {
-	a := memberAuth{d.mgr}
-	mux.HandleFunc("GET "+sshDevicesPath, d.gate(a.withMembership(d.list)))
-	mux.HandleFunc("DELETE "+sshDevicesPath+"/{id}", d.gate(a.withMembership(d.revoke)))
-	mux.HandleFunc("GET "+sshHelperInstallPath, d.gate(a.withMembership(d.install)))
-	mux.HandleFunc("GET "+sshWorkspacePath, d.gate(a.withMembership(d.workspace)))
-	mux.HandleFunc("POST "+sshWorkspaceHoldPath, d.gate(a.withMembership(d.renewHold)))
-	mux.HandleFunc("DELETE "+sshWorkspaceHoldPath, d.gate(a.withMembership(d.releaseHold)))
-	mux.HandleFunc("POST "+sshWorkspaceHostKeyPath, d.gate(a.withMembership(d.approveHostKey)))
+	a := d.mgr.cp
+	mux.HandleFunc("GET "+sshDevicesPath, d.gate(a.WithMembership(d.list)))
+	mux.HandleFunc("DELETE "+sshDevicesPath+"/{id}", d.gate(a.WithMembership(d.revoke)))
+	mux.HandleFunc("GET "+sshHelperInstallPath, d.gate(a.WithMembership(d.install)))
+	mux.HandleFunc("GET "+sshWorkspacePath, d.gate(a.WithMembership(d.workspace)))
+	mux.HandleFunc("POST "+sshWorkspaceHoldPath, d.gate(a.WithMembership(d.renewHold)))
+	mux.HandleFunc("DELETE "+sshWorkspaceHoldPath, d.gate(a.WithMembership(d.releaseHold)))
+	mux.HandleFunc("POST "+sshWorkspaceHostKeyPath, d.gate(a.WithMembership(d.approveHostKey)))
 }
 
-// sshHelperInstallWire is what the Console needs to write the install command: the channel URL
+// HelperInstallWire is what the Console needs to write the install command: the channel URL
 // that serves install.sh and install.ps1. Nothing else rides on it.
-type sshHelperInstallWire struct {
+type HelperInstallWire struct {
 	ChannelURL string `json:"channel_url"`
 }
 
@@ -595,7 +596,7 @@ type sshHelperInstallWire struct {
 // for everyone, and public in effect (the guide prints it), but it sits behind the session like
 // the device list so that an unauthenticated probe cannot tell a mirror from the default.
 func (d *sshDevicesAPI) install(w http.ResponseWriter, _ *http.Request, _ store.Identity, _ store.MembershipView) {
-	writeJSON(w, http.StatusOK, sshHelperInstallWire{ChannelURL: d.channel})
+	writeJSON(w, http.StatusOK, HelperInstallWire{ChannelURL: d.channel})
 }
 
 // gate answers 404 for a deployment that does not serve SSH, before the session is looked at.
@@ -613,14 +614,14 @@ func (d *sshDevicesAPI) gate(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func (d *sshDevicesAPI) list(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
-	devs, err := d.mgr.store.ListSSHDevices(r.Context(), mv.MembershipID)
+	devs, err := d.mgr.cp.Store().ListSSHDevices(r.Context(), mv.MembershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	out := sshDevicesWire{Devices: make([]sshDeviceWire, 0, len(devs))}
+	out := DevicesWire{Devices: make([]DeviceWire, 0, len(devs))}
 	for _, v := range devs {
-		out.Devices = append(out.Devices, sshDeviceWire{ID: v.ID, Name: v.Name, OS: v.OS, HelperVersion: v.HelperVersion,
+		out.Devices = append(out.Devices, DeviceWire{ID: v.ID, Name: v.Name, OS: v.OS, HelperVersion: v.HelperVersion,
 			Fingerprint: v.Fingerprint, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt, LastAddr: v.LastAddr,
 			IdleExpiresAt: v.IdleExpiresAt, AbsExpiresAt: v.AbsExpiresAt, Revoked: v.RevokedAt != 0})
 	}
@@ -631,13 +632,13 @@ func (d *sshDevicesAPI) list(w http.ResponseWriter, r *http.Request, _ store.Ide
 // device end only once the write has committed; other replicas' end at their next re-check.
 func (d *sshDevicesAPI) revoke(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
 	id := r.PathValue("id")
-	notFound := &apiError{http.StatusNotFound, "not_found", "no such device"}
+	notFound := &APIError{http.StatusNotFound, "not_found", "no such device"}
 	if id == "" || len(id) > 64 {
 		writeAPIErr(w, notFound)
 		return
 	}
 	ctx := r.Context()
-	revoked, err := d.mgr.store.RevokeSSHDeviceOf(ctx, id, mv.MembershipID, ident.ID, "revoked in the Console", d.now().Unix())
+	revoked, err := d.mgr.cp.Store().RevokeSSHDeviceOf(ctx, id, mv.MembershipID, ident.ID, "revoked in the Console", d.now().Unix())
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -645,7 +646,7 @@ func (d *sshDevicesAPI) revoke(w http.ResponseWriter, r *http.Request, ident sto
 	if !revoked {
 		// Not the member's, unknown, or revoked already. Only the last is a success, and only for
 		// the member's own device: what the other two answer must not differ.
-		dev, found, err := d.mgr.store.GetSSHDevice(ctx, id)
+		dev, found, err := d.mgr.cp.Store().GetSSHDevice(ctx, id)
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
@@ -706,7 +707,7 @@ type sshWorkspaceKeyWire struct {
 	Checked bool `json:"checked"`
 }
 
-type sshWorkspaceWire struct {
+type WorkspaceWire struct {
 	// Open: the Workspace admits SSH connections, which it does from a start until it is stopped.
 	Open    bool                 `json:"open"`
 	Hold    sshWorkspaceHoldWire `json:"hold"`
@@ -723,10 +724,10 @@ func sshFingerprintOf(key string) string {
 	return fp
 }
 
-func sshWorkspaceWireOf(row store.SSHWorkspace, now time.Time) sshWorkspaceWire {
+func sshWorkspaceWireOf(row store.SSHWorkspace, now time.Time) WorkspaceWire {
 	at := now.Unix()
 	open := row.Incarnation != ""
-	out := sshWorkspaceWire{
+	out := WorkspaceWire{
 		Open: open,
 		Hold: sshWorkspaceHoldWire{
 			Active: open && row.LeaseUntil > at && row.HoldSeenUntil > at,
@@ -750,9 +751,9 @@ func sshWorkspaceWireOf(row store.SSHWorkspace, now time.Time) sshWorkspaceWire 
 // sshRow reads the member's Workspace row. A member with no Workspace, or one that never started
 // with SSH served, has the zero row. ok is false once an error has been answered.
 func (d *sshDevicesAPI) sshRow(w http.ResponseWriter, r *http.Request, mv store.MembershipView) (row store.SSHWorkspace, ok bool) {
-	ws, found, err := d.mgr.store.GetWorkspaceByMembership(r.Context(), mv.MembershipID)
+	ws, found, err := d.mgr.cp.Store().GetWorkspaceByMembership(r.Context(), mv.MembershipID)
 	if err == nil && found {
-		row, _, err = d.mgr.store.GetSSHWorkspace(r.Context(), ws.ID)
+		row, _, err = d.mgr.cp.Store().GetSSHWorkspace(r.Context(), ws.ID)
 	}
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
@@ -783,7 +784,7 @@ func (d *sshDevicesAPI) renewHold(w http.ResponseWriter, r *http.Request, ident 
 	renewed := false
 	if row.WorkspaceID != "" {
 		var err error
-		renewed, err = d.mgr.store.RenewSSHLease(r.Context(), row.WorkspaceID, now.Unix(), int64(sshLeaseDefault/time.Second),
+		renewed, err = d.mgr.cp.Store().RenewSSHLease(r.Context(), row.WorkspaceID, now.Unix(), int64(sshLeaseDefault/time.Second),
 			d.auditOf(ident, mv, "ssh.hold.renew", row.WorkspaceID, "until "+now.Add(sshLeaseDefault).UTC().Format(time.RFC3339)))
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
@@ -791,7 +792,7 @@ func (d *sshDevicesAPI) renewHold(w http.ResponseWriter, r *http.Request, ident 
 		}
 	}
 	if !renewed {
-		writeAPIErr(w, &apiError{http.StatusConflict, "ssh_no_hold", "no SSH connection has been opened since the workspace started"})
+		writeAPIErr(w, &APIError{http.StatusConflict, "ssh_no_hold", "no SSH connection has been opened since the workspace started"})
 		return
 	}
 	d.mgr.sshStreams.followWorkspace(row.WorkspaceID, now.Add(sshLeaseDefault))
@@ -808,7 +809,7 @@ func (d *sshDevicesAPI) releaseHold(w http.ResponseWriter, r *http.Request, iden
 	}
 	if row.WorkspaceID != "" {
 		now := d.now()
-		released, err := d.mgr.store.ReleaseSSHLease(r.Context(), row.WorkspaceID, now.Unix(),
+		released, err := d.mgr.cp.Store().ReleaseSSHLease(r.Context(), row.WorkspaceID, now.Unix(),
 			d.auditOf(ident, mv, "ssh.hold.release", row.WorkspaceID, ""))
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
@@ -829,7 +830,7 @@ func (d *sshDevicesAPI) approveHostKey(w http.ResponseWriter, r *http.Request, i
 	var body sshApproveHostKeyWire
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, sshApproveMaxBody))
 	if err := dec.Decode(&body); err != nil || body.Fingerprint == "" || !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "the body must name the fingerprint to approve"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "the body must name the fingerprint to approve"})
 		return
 	}
 	row, ok := d.sshRow(w, r, mv)
@@ -842,7 +843,7 @@ func (d *sshDevicesAPI) approveHostKey(w http.ResponseWriter, r *http.Request, i
 		var err error
 		// Conditional on the very key whose fingerprint matched, so one recorded in between is not
 		// what gets approved.
-		approved, err = d.mgr.store.ApproveSSHHostKey(r.Context(), row.WorkspaceID, row.PendingHostKey, d.now().Unix(),
+		approved, err = d.mgr.cp.Store().ApproveSSHHostKey(r.Context(), row.WorkspaceID, row.PendingHostKey, d.now().Unix(),
 			d.auditOf(ident, mv, "ssh.hostkey.approve", row.WorkspaceID, was+" replaced by "+body.Fingerprint))
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
@@ -850,7 +851,7 @@ func (d *sshDevicesAPI) approveHostKey(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 	if !approved {
-		writeAPIErr(w, &apiError{http.StatusConflict, "ssh_host_key_not_held", "no host key with that fingerprint is waiting for approval"})
+		writeAPIErr(w, &APIError{http.StatusConflict, "ssh_host_key_not_held", "no host key with that fingerprint is waiting for approval"})
 		return
 	}
 	log.Printf("ssh: host key of ws=%s approved by its member", row.WorkspaceID)
@@ -861,7 +862,7 @@ func (d *sshDevicesAPI) approveHostKey(w http.ResponseWriter, r *http.Request, i
 // caller answers 503 rather than an answer without the label (which a helper reads as an older
 // server).
 func (a *sshRelayAPI) tenantSlugOf(ctx context.Context, dev store.SSHDevice) (string, bool) {
-	rules, ok, err := a.mgr.store.GetSSHTenantRules(ctx, dev.TenantID)
+	rules, ok, err := a.mgr.cp.Store().GetSSHTenantRules(ctx, dev.TenantID)
 	if err != nil || !ok {
 		if err != nil {
 			log.Printf("ssh hostkey: read tenant: %v", err)

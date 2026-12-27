@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/consolepage"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -316,7 +317,7 @@ func (a devIdPAPI) askConsent(w http.ResponseWriter, r *http.Request, cc devIdPC
 		pr := devIdPPersonaProfile(p)
 		data.Personas = append(data.Personas, row{ID: p.ID, Label: pr.Name, Email: pr.Email, Initial: initialOf(pr.Name)})
 	}
-	setDevIdPPageHeaders(w)
+	consolepage.SetHeaders(w)
 	_ = devIdPConsentTmpl.Execute(w, data)
 }
 
@@ -374,7 +375,7 @@ var devIdPConsentText = map[string]devIdPConsentStrings{
 }
 
 // The shell (header, tokens, card) is shared with the error pages: dev_idp_page.go.
-var devIdPConsentTmpl = template.Must(template.Must(devIdPShellTmpl.Clone()).New("consent").Parse(`<!doctype html>
+var devIdPConsentTmpl = template.Must(consolepage.Shell().New("consent").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.T.Title}}</title>
 <style>
@@ -436,22 +437,8 @@ func (a devIdPAPI) consentRefuse(w http.ResponseWriter, r *http.Request, status 
 // sameOrigin is the cross-site guard for the consent POST: a browser that sends Origin or
 // Sec-Fetch-Site must say it came from the Console origin itself. (The ticket is the real
 // defence; this refuses early and keeps the failure legible.)
-func (a devIdPAPI) sameOrigin(r *http.Request) bool { return sameConsoleOrigin(a.mgr.publicBaseURL, r) }
-
-// sameConsoleOrigin is sameOrigin for any page served on the Console origin.
-func sameConsoleOrigin(publicBaseURL string, r *http.Request) bool {
-	base, err := url.Parse(publicBaseURL)
-	if err != nil || base.Host == "" {
-		return false
-	}
-	want := base.Scheme + "://" + base.Host
-	if o := r.Header.Get("Origin"); o != "" && o != want {
-		return false
-	}
-	if sf := r.Header.Get("Sec-Fetch-Site"); sf != "" && sf != "same-origin" {
-		return false
-	}
-	return true
+func (a devIdPAPI) sameOrigin(r *http.Request) bool {
+	return consolepage.SameOrigin(a.mgr.publicBaseURL, r)
 }
 
 func (a devIdPAPI) consent(w http.ResponseWriter, r *http.Request) {

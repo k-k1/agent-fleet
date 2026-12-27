@@ -1,6 +1,6 @@
 ---
 audience: "the deployment administrator (super_admin) turning on, running and rolling back Workspace SSH"
-source_of_truth: "the Control Plane's SSH routes (`control-plane/ssh_*.go`), the deployment templates under `deploy/`, and the Workspace Agent's SSH endpoint (`workspace/agent/internal/sshx`)"
+source_of_truth: "the Control Plane's SSH routes (`control-plane/internal/sshsrv/`), the deployment templates under `deploy/`, and the Workspace Agent's SSH endpoint (`workspace/agent/internal/sshx`)"
 ---
 
 # Turn on Workspace SSH

@@ -60,7 +60,7 @@ export function installCommand(os: InstallOs, channelUrl: string): string {
 }
 
 // What a channel URL may be, the same whitelist the Control Plane applies (sshChannelRE and
-// sshChannelHostOK in control-plane/ssh_helper.go): the value goes unquoted into a shell, so the
+// sshChannelHostOK in control-plane/internal/sshsrv/helper.go): the value goes unquoted into a shell, so the
 // Console checks it again where the command is built instead of trusting the answer it was given.
 // `$` without the m flag ends at the very end of the string, a trailing newline included.
 const CHANNEL_RE = /^https:\/\/([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::([0-9]{1,5}))?((?:\/[A-Za-z0-9._~-]+)*)$/;

@@ -361,8 +361,8 @@ export const listMcpOAuthGrants = (): Promise<Reply<McpOAuthGrants> | null> => a
 export const revokeMcpOAuthGrant = (id: string): Promise<Response> =>
   raw(`api/mcp-oauth/grants/${encodeURIComponent(id)}`, { method: "DELETE" });
 
-/** One of the member's Workspace SSH devices, from GET /api/ssh/devices (sshDeviceWire in
- *  control-plane/ssh_helper.go). Times are Unix seconds, 0 for "never"; no key material. */
+/** One of the member's Workspace SSH devices, from GET /api/ssh/devices (DeviceWire in
+ *  control-plane/internal/sshsrv/helper.go). Times are Unix seconds, 0 for "never"; no key material. */
 export type SshDevice = {
   id: string;
   name: string;
@@ -382,8 +382,8 @@ export const listSshDevices = (): Promise<Reply<SshDevices> | null> => api("api/
 export const revokeSshDevice = (id: string): Promise<Response> =>
   raw(`api/ssh/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
 
-/** The member's Workspace as SSH sees it, from /api/ssh/workspace (sshWorkspaceWire in
- *  control-plane/ssh_helper.go); every action below answers with the same shape. Times are Unix
+/** The member's Workspace as SSH sees it, from /api/ssh/workspace (WorkspaceWire in
+ *  control-plane/internal/sshsrv/helper.go); every action below answers with the same shape. Times are Unix
  *  seconds, 0 for "not yet". */
 export type SshWorkspace = {
   open: boolean;
@@ -404,7 +404,7 @@ export const releaseSshHold = (): SshWorkspaceReply => api("api/ssh/workspace/ho
 export const approveSshHostKey = (fingerprint: string): SshWorkspaceReply =>
   apiJSON("api/ssh/workspace/host-key", "POST", { fingerprint });
 
-/** From GET /api/ssh/helper (sshHelperInstallWire in control-plane/ssh_helper.go): the https URL of
+/** From GET /api/ssh/helper (HelperInstallWire in control-plane/internal/sshsrv/helper.go): the https URL of
  *  the helper's release channel, which the install command is written with. */
 export type SshHelperInstall = { channel_url: string };
 export const getSshHelperInstall = (): Promise<Reply<SshHelperInstall> | null> => api("api/ssh/helper");

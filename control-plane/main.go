@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"log"
 	"net"
 	"net/http"
@@ -393,7 +394,7 @@ func main() {
 	// Full public base (scheme+host) for the in-container memo bridge (AF_CP_BASE_URL).
 	mgr.publicBaseURL = strings.TrimRight(publicBaseURL, "/")
 	// Whether SSH is served is settled here, ahead of every reconciler and request.
-	mgr.initSSHServed(mgr.publicBaseURL)
+	mgr.ssh().InitServed(mgr.publicBaseURL)
 	if _, refused := cpEgressHostsOf(mgr.publicBaseURL, mgr.internalBaseURL); len(refused) > 0 && egressProxyAddr != "" {
 		log.Printf("WARNING: egress: %v not admitted as the CP's own host (not http(s), not one exact host, or an IPv6 literal): in enforce, workspaces cannot reach the CP there", refused)
 	}
@@ -562,7 +563,7 @@ func main() {
 
 	// A first host-key pin a restart cut short is brought back by a loop of its own, since the
 	// sampler and the reaper below can each be switched off.
-	go mgr.runSSHHostKeyRecovery(context.Background())
+	go mgr.ssh().RunHostKeyRecovery(context.Background())
 
 	// Showback usage sampler (P3-9): credits running-seconds per workspace so the
 	// admin usage view can attribute infra occupancy per tenant/member. Non-
@@ -706,7 +707,7 @@ func main() {
 	// trusts the upstream oauth2-proxy header).
 	// Invalidation of the shared sessions read sits on the mux itself (agent_sessions_share.go).
 	invalidating := cfg.mgr.invalidatesSessionsOnWrite(mux)
-	guarded := cfg.mgr.sshSigninGate(browserWriteGate(invalidating))
+	guarded := cfg.mgr.ssh().Gate(browserWriteGate(invalidating))
 	var handler http.Handler = guarded
 	if cfg.mgr.authMode == "oauth" {
 		if provErr != nil {
@@ -1003,7 +1004,7 @@ func loggedURI(u *url.URL) string {
 	}
 	ep := u.EscapedPath()
 	if strings.Contains(u.Path, "oauth") || u.Path == devIdPPath || strings.HasPrefix(u.Path, devIdPPath+"/") ||
-		strings.HasPrefix(u.Path, sshLoginPath) {
+		strings.HasPrefix(u.Path, sshsrv.LoginPath) {
 		return ep + "?<redacted>"
 	}
 	// The login page keeps where to go back to in "next": for the SSH sign-in that holds the
@@ -1014,7 +1015,7 @@ func loggedURI(u *url.URL) string {
 			return ep + "?<redacted>"
 		}
 		for _, nx := range q["next"] {
-			if nextIsSSHLogin(nx) {
+			if sshsrv.NextIsLogin(nx) {
 				return ep + "?<redacted>"
 			}
 		}

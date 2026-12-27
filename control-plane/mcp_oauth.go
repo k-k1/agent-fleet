@@ -42,6 +42,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/ratelimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -98,7 +99,7 @@ type mcpOAuthAPI struct {
 	// trusted host.
 	fetch func(ctx context.Context, rawURL string) (body []byte, maxAge time.Duration, err error)
 	cimd  *cimdCache
-	reg   *rateLimiter
+	reg   *ratelimit.Limiter
 }
 
 // mcpOAuthSwitches is the process environment the OAuth server reads at construction. Tests
@@ -124,7 +125,7 @@ func newMCPOAuthAPI(cfg config) *mcpOAuthAPI {
 func newMCPOAuthAPIWith(cfg config, sw mcpOAuthSwitches) *mcpOAuthAPI {
 	m := cfg.mgr
 	a := &mcpOAuthAPI{mgr: m, now: time.Now, brand: cfg.brand,
-		cimd: newCIMDCache(64), reg: newRateLimiter(mcpOAuthRegPerHour, time.Hour, 10000)}
+		cimd: newCIMDCache(64), reg: ratelimit.New(mcpOAuthRegPerHour, time.Hour, 10000)}
 	a.fallback, a.fallbackSource = trustedHostsFrom(sw.trustedHosts)
 	a.fetch = fetchCIMDDocument
 	base := strings.TrimRight(m.publicBaseURL, "/")
@@ -640,61 +641,6 @@ func isPublicIP(ip netip.Addr) bool {
 
 // --- dynamic client registration (RFC 7591) ---------------------------------------
 
-// rateLimiter is a sliding-window counter per key with a bounded number of keys.
-type rateLimiter struct {
-	mu      sync.Mutex
-	max     int
-	window  time.Duration
-	maxKeys int
-	hits    map[string][]time.Time
-	// nextSweep is when a full table may next be swept for idle keys: sweeping is a pass over
-	// every key under the lock, so a full table pays for it once in a while, not on every call.
-	// The price is that keys which expire just after a sweep are only dropped at the next one, so
-	// for up to a minute a new key can still be sent to the shared bucket while the table is full.
-	nextSweep time.Time
-}
-
-// rateLimiterOverflowKey is the bucket new keys share while every slot is taken by a busy key.
-const rateLimiterOverflowKey = "\x00overflow"
-
-func newRateLimiter(max int, window time.Duration, maxKeys int) *rateLimiter {
-	return &rateLimiter{max: max, window: window, maxKeys: maxKeys, hits: map[string][]time.Time{}}
-}
-
-func (l *rateLimiter) allow(key string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.hits) >= l.maxKeys {
-		if !now.Before(l.nextSweep) {
-			for k, v := range l.hits { // drop idle keys
-				if len(v) == 0 || now.Sub(v[len(v)-1]) > l.window {
-					delete(l.hits, k)
-				}
-			}
-			l.nextSweep = now.Add(min(l.window/10, time.Minute))
-		}
-		if len(l.hits) >= l.maxKeys {
-			// Every key is busy: keys that are not known yet share one bucket, instead of the
-			// known ones being forgotten (which a flood of new keys could use to reset them).
-			if _, known := l.hits[key]; !known {
-				key = rateLimiterOverflowKey
-			}
-		}
-	}
-	recent := l.hits[key][:0]
-	for _, t := range l.hits[key] {
-		if now.Sub(t) < l.window {
-			recent = append(recent, t)
-		}
-	}
-	if len(recent) >= l.max {
-		l.hits[key] = recent
-		return false
-	}
-	l.hits[key] = append(recent, now)
-	return true
-}
-
 func registerSource(r *http.Request) string {
 	if info := clientIPFrom(r.Context()); info.OK {
 		return registerSourceKey(info.IP)
@@ -738,7 +684,7 @@ func regError(w http.ResponseWriter, status int, code, desc string) {
 
 func (a *mcpOAuthAPI) register(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if !a.reg.allow(registerSource(r), a.now()) {
+	if !a.reg.Allow(registerSource(r), a.now()) {
 		w.Header().Set("Retry-After", "3600")
 		regError(w, http.StatusTooManyRequests, "invalid_client_metadata", "too many registrations from this source")
 		return

@@ -1,10 +1,10 @@
-package main
+package sshsrv
 
 // The SSH relay (ADR 0152): a registered device opens one WebSocket per SSH connection, signed by
 // its key, and the Control Plane carries the bytes to the Workspace's Agent, which runs one
 // `sshd -i` for it. This file is the route, the admission around the store's decision, the
 // registry of open streams and the loop that carries them; what it leans on (the incarnation, the
-// signature the Agent checks, the identity) is in ssh_relay_support.go.
+// signature the Agent checks, the identity) is in admission.go.
 
 import (
 	"context"
@@ -21,6 +21,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/ratelimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/sshhold"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -169,16 +170,16 @@ func (r *sshStreamRegistry) followWorkspace(id string, end time.Time) {
 }
 
 type sshRelayAPI struct {
-	mgr      *manager
+	mgr      *Service
 	now      func() time.Time
 	origin   string
 	served   bool
 	leaseTTL time.Duration
-	sources  *rateLimiter
-	devices  *rateLimiter
+	sources  *ratelimit.Limiter
+	devices  *ratelimit.Limiter
 	// helperSources and helperDevices are the budgets of the helper's logout and host-key routes,
 	// apart from the stream's.
-	helperSources, helperDevices *rateLimiter
+	helperSources, helperDevices *ratelimit.Limiter
 	// helper is the deployment's version policy for the helper; the zero value is none.
 	helper   sshHelperPolicy
 	upgrader websocket.Upgrader
@@ -187,25 +188,25 @@ type sshRelayAPI struct {
 	reauthEvery, deadline time.Duration
 }
 
-func newSSHRelayAPI(m *manager, origin string, served bool, now func() time.Time) *sshRelayAPI {
+func newSSHRelayAPI(m *Service, origin string, served bool, now func() time.Time) *sshRelayAPI {
 	return &sshRelayAPI{
 		mgr: m, now: now, origin: origin, served: served, leaseTTL: sshLeaseDefault,
-		sources:       newRateLimiter(sshExchangesPerHour, time.Hour, 10000),
-		devices:       newRateLimiter(600, time.Hour, 10000),
-		helperSources: newRateLimiter(sshHelperPerSourceHour, time.Hour, 10000),
-		helperDevices: newRateLimiter(sshHelperPerDeviceHour, time.Hour, 10000),
+		sources:       ratelimit.New(sshExchangesPerHour, time.Hour, 10000),
+		devices:       ratelimit.New(600, time.Hour, 10000),
+		helperSources: ratelimit.New(sshHelperPerSourceHour, time.Hour, 10000),
+		helperDevices: ratelimit.New(sshHelperPerDeviceHour, time.Hour, 10000),
 		// The bytes are SSH's own, already encrypted: compressing them is only cost. The origin is
 		// not checked because nothing here rides on a cookie: a browser cannot set the signed
 		// headers on a WebSocket, so a page that opens this URL is refused for want of a signature.
 		upgrader:    websocket.Upgrader{ReadBufferSize: 32 << 10, WriteBufferSize: 32 << 10, CheckOrigin: func(*http.Request) bool { return true }},
-		dialer:      websocket.Dialer{HandshakeTimeout: 10 * time.Second, NetDialContext: dialAgent, ReadBufferSize: 32 << 10, WriteBufferSize: 32 << 10},
+		dialer:      websocket.Dialer{HandshakeTimeout: 10 * time.Second, NetDialContext: m.cp.DialAgent, ReadBufferSize: 32 << 10, WriteBufferSize: 32 << 10},
 		reauthEvery: sshReauthEvery, deadline: sshReauthDeadline,
 	}
 }
 
 func (a *sshRelayAPI) mount(mux *http.ServeMux) {
 	// None of these carries a session: the device's signature is its authentication.
-	exemptExact(sshStreamPath, sshLogoutPath, sshHostKeyPath)
+	a.mgr.cp.ExemptFromAuth(sshStreamPath, sshLogoutPath, sshHostKeyPath)
 	for path, route := range map[string]struct {
 		method string
 		h      http.HandlerFunc
@@ -220,7 +221,7 @@ func (a *sshRelayAPI) mount(mux *http.ServeMux) {
 				http.NotFound(w, r)
 				return
 			}
-			warnSSHForwardedWithoutHops(r)
+			a.mgr.cp.WarnForwardedWithoutHops(r)
 			if r.Method != route.method {
 				w.Header().Set("Allow", route.method)
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -258,7 +259,7 @@ func (a *sshRelayAPI) audit(ctx context.Context, tenantID, actor, action, target
 	// so that a database that does not answer holds nobody for long.
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sshAuditTimeout)
 	defer cancel()
-	err := a.mgr.store.InsertAudit(actx, store.AuditLog{ID: store.NewID(), TenantID: tenantID, ActorKind: "user",
+	err := a.mgr.cp.Store().InsertAudit(actx, store.AuditLog{ID: store.NewID(), TenantID: tenantID, ActorKind: "user",
 		ActorID: actor, Action: action, Target: target, Detail: detail, At: store.NowTS()})
 	if err != nil {
 		log.Printf("ssh relay: audit %s: %v", action, err)
@@ -288,7 +289,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	// answer costs a handler no longer than the signature lives.
 	deadline := sshRequestDeadline(begun, seen, expires)
 	wctx, wcancel := context.WithDeadline(ctx, deadline)
-	ws, ok, err := m.store.GetWorkspaceByMembership(wctx, dev.MembershipID)
+	ws, ok, err := m.cp.Store().GetWorkspaceByMembership(wctx, dev.MembershipID)
 	wcancel()
 	if err != nil {
 		log.Printf("ssh relay: read workspace: %v", err)
@@ -301,7 +302,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	streamID := store.NewID()
 	// A removed member's connections end with the sweep that already exists for them.
-	mctx, untrackMember := m.memberConns.track(ctx, dev.MembershipID)
+	mctx, untrackMember := m.cp.TrackMember(ctx, dev.MembershipID)
 	defer untrackMember()
 	sctx, cancel := context.WithCancelCause(mctx)
 	defer cancel(nil)
@@ -313,7 +314,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer m.sshStreams.remove(streamID)
 
-	ip := clientIPFrom(ctx)
+	ip := a.mgr.cp.ClientIP(ctx)
 	check := ruleCheck("", ip)
 	// The stream's own deadline, from admission's start by the monotonic clock: the first 60 s
 	// of the re-check run from here, not from the end of a slow hand-off.
@@ -322,7 +323,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	// the fraction of a second (the lookups before this point do not shorten or lengthen it), and
 	// it ends with a stop or revocation. The store judges the expiry again once it holds its locks.
 	actx, acancel := context.WithDeadline(sctx, deadline)
-	adm, err := m.store.AdmitSSHStream(actx, dev.ID, nonce, expires, func() int64 { return a.now().Unix() }, int64(a.leaseTTL/time.Second),
+	adm, err := m.cp.Store().AdmitSSHStream(actx, dev.ID, nonce, expires, func() int64 { return a.now().Unix() }, int64(a.leaseTTL/time.Second),
 		int64(sshDeviceIdle/time.Second), addrOf(ip, r), check)
 	acancel()
 	switch {
@@ -354,7 +355,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	expiry := admitted.Add(a.deadline)
 	hctx, hcancel := context.WithDeadline(sctx, expiry)
 	defer hcancel()
-	rt := m.runtimeFor(ws, noSecretKeys)
+	rt := m.cp.Runtime(ws)
 	if st := rt.State(hctx); st != "running" {
 		a.refuse(w, http.StatusConflict, "workspace_not_running")
 		return
@@ -372,7 +373,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusServiceUnavailable, "workspace_unavailable")
 		return
 	}
-	switch state, err := m.store.RecordSSHHostKey(hctx, ws.ID, adm.Workspace.Incarnation, id.HostKey, now.Unix()); {
+	switch state, err := m.cp.Store().RecordSSHHostKey(hctx, ws.ID, adm.Workspace.Incarnation, id.HostKey, now.Unix()); {
 	case errors.Is(err, store.ErrSSHStaleIncarnation):
 		a.refuse(w, http.StatusConflict, "workspace_not_running")
 		return
@@ -402,7 +403,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	down, agentResp, err := a.dialer.DialContext(hctx, (&url.URL{Scheme: "ws", Host: base.Host, Path: "/ws/ssh"}).String(), agentHdr)
 	if err != nil {
-		writeAgentHandshakeError(w, agentResp, "cannot reach the workspace's SSH endpoint")
+		m.cp.WriteAgentHandshakeError(w, agentResp, "cannot reach the workspace's SSH endpoint")
 		return
 	}
 	defer down.Close()
@@ -431,13 +432,13 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		got := make(chan held, 1)
 		go func() {
-			h, err := m.trackWorkspaceConnectionUntil(hctx, ws.ID, leaseEnd)
+			h, err := m.cp.TrackConnectionUntil(hctx, ws.ID, leaseEnd)
 			got <- held{h, err}
 		}()
 		select {
 		case res := <-got:
 			if res.err != nil {
-				writeAPIErr(w, workspaceActivityAPIError(res.err))
+				writeAPIErr(w, m.cp.ActivityError(res.err))
 				return
 			}
 			registered = res.hold
@@ -493,7 +494,7 @@ func (a *sshRelayAPI) stream(w http.ResponseWriter, r *http.Request) {
 // newSSHHold is the hold of a stream admitted to a Workspace's incarnation. ctx is the stream's.
 func (a *sshRelayAPI) newSSHHold(ctx context.Context, workspaceID string) *sshhold.Hold {
 	return sshhold.New(func(end time.Time) (func(), error) {
-		return a.mgr.trackWorkspaceConnectionUntil(ctx, workspaceID, end)
+		return a.mgr.cp.TrackConnectionUntil(ctx, workspaceID, end)
 	})
 }
 
@@ -502,7 +503,7 @@ func (a *sshRelayAPI) newSSHHold(ctx context.Context, workspaceID string) *sshho
 func (a *sshRelayAPI) noteSSHHold(ctx context.Context, workspaceID, incarnation string) {
 	nctx, cancel := context.WithTimeout(ctx, sshReauthTimeout)
 	defer cancel()
-	if err := a.mgr.store.NoteSSHHold(nctx, workspaceID, incarnation, a.now().Add(a.deadline).Unix()); err != nil && ctx.Err() == nil {
+	if err := a.mgr.cp.Store().NoteSSHHold(nctx, workspaceID, incarnation, a.now().Add(a.deadline).Unix()); err != nil && ctx.Err() == nil {
 		sshLogAsync("ssh relay: note the hold (ws=%s): %v", workspaceID, err)
 	}
 }
@@ -510,7 +511,7 @@ func (a *sshRelayAPI) noteSSHHold(ctx context.Context, workspaceID, incarnation 
 // sshStreamHeaderName is the Agent's header for the Control Plane's signature on a stream.
 const sshStreamHeaderName = "X-AF-SSH-Stream"
 
-func addrOf(ip clientIPInfo, r *http.Request) string {
+func addrOf(ip ClientIP, r *http.Request) string {
 	if ip.OK {
 		return ip.IP.String()
 	}
@@ -520,7 +521,7 @@ func addrOf(ip clientIPInfo, r *http.Request) string {
 // carry moves the bytes both ways until one end or the re-check ends the stream, and says why.
 // admitted is the monotonic start of admission: the re-check's first deadline runs from it. Each
 // re-check that lets the stream go on also brings hold to the lease as it stands.
-func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelCauseFunc, up, down *websocket.Conn, deviceID, incarnation string, ip clientIPInfo, admitted time.Time, hold *sshhold.Hold) string {
+func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelCauseFunc, up, down *websocket.Conn, deviceID, incarnation string, ip ClientIP, admitted time.Time, hold *sshhold.Hold) string {
 	defer up.Close()
 	defer func() {
 		_ = down.Close()
@@ -626,7 +627,7 @@ func (a *sshRelayAPI) carry(ctx context.Context, cancel context.CancelCauseFunc,
 				go func(began time.Time) {
 					rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), sshReauthTimeout)
 					defer rcancel()
-					lease, err := a.mgr.store.ReauthorizeSSHStream(rctx, deviceID, incarnation, a.now().Unix(), ruleCheck("", ip))
+					lease, err := a.mgr.cp.Store().ReauthorizeSSHStream(rctx, deviceID, incarnation, a.now().Unix(), ruleCheck("", ip))
 					looks <- look{lease, err, began}
 				}(time.Now())
 			case l := <-looks:
