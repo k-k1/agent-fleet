@@ -350,6 +350,7 @@ type (
 )
 
 // newEngineIngester makes an ingester that asks package main whether a destination key is free.
+// It replaces any check in c: a test that needs its own calls engineingest.New.
 func newEngineIngester(c engineIngesterConfig) *engineIngester {
 	c.DestinationUnused = func(ctx context.Context, storage *modelstore.Bucket, role, s3key string) *engineingest.APIError {
 		// The holder and the next act are dropped here and only here: the ingester answers a bare
