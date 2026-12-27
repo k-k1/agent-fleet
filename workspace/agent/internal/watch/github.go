@@ -154,7 +154,7 @@ func (g *GitHub) Resolve(ctx context.Context, ref, defaultRepo string) (Resolved
 	case err != nil:
 		return Resolved{}, err
 	case status == http.StatusNotFound:
-		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is not a pull request your GitHub connection can read; for an issue, watch issue.closed, issue.reopened or issue.labeled", repo, n)}
+		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is not a pull request your GitHub connection can read; for an issue, watch issue.closed, issue.reopened or issue.labeled, and for a discussion, discussion.commented or discussion.answered", repo, n)}
 	case status != http.StatusOK:
 		return Resolved{}, errors.New(ghAnswered(status))
 	}

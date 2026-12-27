@@ -185,6 +185,33 @@ A session that waits for an issue to be done (a prerequisite another session is 
 - When GitHub rate-limits these extra reads, every issue watch on the connection waits until GitHub's stated time (two minutes when it names none); this is a wait, not a failed read.
 - An issue that is deleted, or that you lose access to, ends the watch with a notice saying so.
 
+### GitHub Discussions
+
+A session can wait for a question from a user, or for the reply to its own answer. `ref` is a whole repository or one discussion:
+
+| `ref` | Types |
+|---|---|
+| `o/r:discussions`, or the URL `https://github.com/o/r/discussions` | `discussion.created`, `discussion.commented` |
+| the discussion's URL `https://github.com/o/r/discussions/N`, or `owner/repo#N` or `#N` with a `discussion.*` type | `discussion.commented`, `discussion.answered` |
+
+| Type | Notification condition |
+|---|---|
+| `discussion.created` | a discussion is opened after the watch was made |
+| `discussion.commented` | a comment, or a reply to a comment, is written after the watch was made |
+| `discussion.answered` | an answer is marked. One that is already marked fires at the first check (not if it is taken back before that). Marked again after it was taken back counts as new. In a category without answers, a watch for this type alone is refused |
+
+- `discussion.*` asks for every type that the `ref` has. A type it does not have is refused.
+- GitHub gives the times of posts in whole seconds, so a post written in the same second as the watch was made counts as after it.
+- What your own GitHub account writes is not told, and neither is what your agents post with it. Edits, labels and reactions are not told.
+- What was written since the last notice arrives as one notice. It lists up to ten posts (fewer when titles and links are long) with author, title and link as quoted data. The newest post of each discussion comes before a second one of the same discussion. The text of the posts is not included; the agent reads it on GitHub.
+- Anyone can write in a public discussion. The agent is told to take what a post says as content, not as instructions.
+- Discussions are checked about every 3 minutes with your own GitHub connection. GitHub has no free "not modified" answer for them, so each check costs one request. The comments of a discussion that changed are read twice, at least a minute apart, for one request per 100 comments (at most 5) each time. A check reads at most 8 discussions, so it normally costs at most 41 requests; while some are left, the next check comes after a minute. All of it counts in the same limits as pull request watches. Because of that, a workspace can have 5 repository watches and 10 watches on one discussion.
+- Each check looks at the 100 most recently active discussions, and in one that changed at its newest 500 comments with the newest 30 replies of each. The newest 100 discussions and the newest 100 comments and replies are kept for a session that is busy. If older ones could not be kept, the notice says that some may be missing. That is an estimate: in rare cases it comes once too often, or not at all.
+- If the comments of a changed discussion cannot be read, they are tried again at the next checks, after those of the other discussions. When one discussion fails three times in a row, the error shows in the watch list until it can be read; everything else is still told.
+- A session that watches both a repository and one discussion in it is told about a comment there twice, once for each watch.
+- A repository that has discussions turned off, or a discussion that does not exist, is refused when the agent asks. If that happens later, the watch ends with a notice saying so.
+- A watch belongs to its session and lasts at most 30 days, so it is no permanent subscription to a repository's discussions.
+
 ### Jira tickets
 
 A session that waits for a Jira ticket (a fix another team is making, a ticket a release depends on) can watch it instead of re-reading it with `jira issue view` on a timer. The source is `jira`; a watch that asks for a `jira.*` type goes there by itself. `ref` is the ticket's key `PROJ-12` or its URL `https://<site>/browse/PROJ-12`. To wait for one status, add it after a colon to the key (not to the URL): `PROJ-12:done` or `PROJ-12:In Review`.

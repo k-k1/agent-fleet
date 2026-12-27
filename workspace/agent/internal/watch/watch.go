@@ -96,6 +96,10 @@ const (
 	RoleComponent  = "component"  // a component that is not operational
 	RoleIncident   = "incident"   // an incident of the status page
 	RoleMention    = "mention"    // who mentioned the member
+	RoleDiscussion = "discussion" // a new discussion
+	RoleComment    = "comment"    // a new comment on a discussion
+	RoleReply      = "reply"      // a new reply to a comment on a discussion
+	RoleAnswer     = "answer"     // the comment marked as a discussion's answer
 )
 
 // Hint is the source's advice on when the subject is worth asking about again.
@@ -107,6 +111,9 @@ type Hint struct {
 	// PokeUnserved says the read could not refresh what a poke was about (it still succeeded
 	// for the rest), so the engine keeps the poke time for the next read.
 	PokeUnserved bool
+	// Partial is what a read that otherwise succeeded could not get; "" for nothing. Its events and
+	// cursor count, and list_watches shows the text as the subject's error.
+	Partial string
 	// View is what the read saw of the subject, for the member's watch row. nil: this source has
 	// nothing to show. It is built from the reads the poll already made; a source never makes a
 	// request for it.
@@ -319,6 +326,20 @@ func WithOwner(ctx context.Context, session string) context.Context {
 func OwnerFrom(ctx context.Context) string {
 	s, _ := ctx.Value(ownerKey{}).(string)
 	return s
+}
+
+type typesKey struct{}
+
+// WithTypes carries the type patterns of the watch being made into Resolve, so a source can refuse a
+// type that this subject, unlike others of the source, never has. Only the engine sets it.
+func WithTypes(ctx context.Context, types []string) context.Context {
+	return context.WithValue(ctx, typesKey{}, types)
+}
+
+// TypesFrom is the type patterns of the watch being made, nil outside Subscribe.
+func TypesFrom(ctx context.Context) []string {
+	t, _ := ctx.Value(typesKey{}).([]string)
+	return t
 }
 
 // ErrRefused is a Resolve answer the caller should show as is: the reference is malformed, the

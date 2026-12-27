@@ -514,6 +514,42 @@ func TestJiraSiteHost(t *testing.T) {
 	}
 }
 
+// Discussions are two sources: a repository's, and one discussion's.
+func TestWatchRoutesADiscussionReferenceToItsSource(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{},
+		stubDiscussions{stubReleases{kind: watch.DiscussionsKind, subject: "github:o/r/discussions"}, watch.NewGitHubDiscussions(nil).Types()},
+		stubDiscussions{stubReleases{kind: watch.DiscussionKind, subject: "github:o/r/discussions/3"}, watch.NewGitHubDiscussion(nil).Types()}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /sessions/{name}/watches", HandleWatchCreate)
+	for body, want := range map[string]string{
+		`{"ref":"o/r:discussions","types":["discussion.created"]}`:                                   watch.DiscussionsKind,
+		`{"ref":"https://github.com/o/r/discussions","types":["discussion.*"]}`:                      watch.DiscussionsKind,
+		`{"ref":"https://github.com/o/r/discussions/3","types":["discussion.answered"]}`:             watch.DiscussionKind,
+		`{"ref":"o/r#3","types":["discussion.commented"]}`:                                           watch.DiscussionKind,
+		`{"ref":"o/r#1","types":["pr.merged"]}`:                                                      "github",
+		`{"ref":"o/r:discussions","types":["discussion.answered"]}`:                                  "",
+		`{"ref":"https://github.com/o/r/discussions/3","types":["discussion.created"]}`:              "",
+		`{"ref":"https://github.com/o/r/discussions/3","types":["pr.merged","discussion.answered"]}`: "",
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/sessions/a/watches", strings.NewReader(body)))
+		var c struct{ Watch watch.Subscription }
+		_ = json.Unmarshal(rec.Body.Bytes(), &c)
+		if c.Watch.Source != want || (rec.Code == 200) != (want != "") {
+			t.Errorf("%s: %d, source %q, want %q", body, rec.Code, c.Watch.Source, want)
+		}
+	}
+}
+
+type stubDiscussions struct {
+	stubReleases
+	types []string
+}
+
+func (s stubDiscussions) Types() []string { return s.types }
+
 type stubIssues struct{ stubReleases }
 
 func (s stubIssues) Types() []string { return watch.NewGitHubIssues(nil).Types() }

@@ -102,6 +102,8 @@ function watchText(e: NoticeEvent): string | null {
       return tr("mirror.notice_issue_reopened");
     case "issue.labeled":
       return tr("mirror.notice_issue_labeled");
+    case "discussion.answered":
+      return tr("mirror.notice_discussion_answered");
     case "jira.status.changed":
       if (e.result === "changed") return tr("mirror.notice_jira_changed");
       return e.result === "reached" ? tr("mirror.notice_jira_reached") : null;
@@ -148,6 +150,10 @@ const ROLE_KEYS = {
   release: "mirror.notice_role_release",
   component: "mirror.notice_role_component",
   incident: "mirror.notice_role_incident",
+  discussion: "mirror.notice_role_discussion",
+  comment: "mirror.notice_role_comment",
+  reply: "mirror.notice_role_reply",
+  answer: "mirror.notice_role_answer",
 } as const;
 
 // The states of the status pages' components and incidents. Any other is shown as it is.
@@ -183,6 +189,13 @@ function watchItem(i: NoticeItem, source: string): LineItem | null {
   return { label: label && tr(label), text: i.text, href, note: state ? tr(state) : i.state };
 }
 
+/** The events that stand for a list: how many there are, and what to say when some may be missing. */
+const LISTS = {
+  "teams.mention": { count: "mirror.notice_mentions", missed: "mirror.notice_mentions_missed" },
+  "discussion.created": { count: "mirror.notice_discussions", missed: "mirror.notice_discussions_missed" },
+  "discussion.commented": { count: "mirror.notice_discussion_posts", missed: "mirror.notice_discussions_missed" },
+} as const;
+
 const SERVICES: Record<string, string> = { github: "GitHub", bitbucket: "Bitbucket", jira: "Jira", confluence: "Confluence" };
 
 /** watchLines words one event of a watch, or returns none for one this Console does not know. */
@@ -204,12 +217,13 @@ function watchLines(e: NoticeEvent): NoticeLine[] {
     : e.source === "fleet"
       ? { session: name }
       : { text: name, href: safeWatchUrl(e.url, e.source) };
-  if (e.type === "teams.mention") {
+  const list = own(LISTS, e.type);
+  if (list) {
     if (e.result && e.result !== "incomplete") return [];
     const lines: NoticeLine[] = [];
-    if (items.length > 0) lines.push({ icon, text: tCount("mirror.notice_mentions", (e.items ?? []).length + more), ref, items });
+    if (items.length > 0) lines.push({ icon, text: tCount(list.count, (e.items ?? []).length + more), ref, items });
     if (e.result === "incomplete")
-      lines.push({ icon: "warning", text: tr("mirror.notice_mentions_missed"), ref: items.length > 0 ? undefined : ref, items: [] });
+      lines.push({ icon: "warning", text: tr(list.missed), ref: items.length > 0 ? undefined : ref, items: [] });
     return lines;
   }
   const text = watchText(e);
