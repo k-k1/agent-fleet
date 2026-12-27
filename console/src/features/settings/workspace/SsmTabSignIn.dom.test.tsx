@@ -20,6 +20,11 @@ let confirmAnswer = true;
 const notExported = new Set<string>();
 const starts: string[] = [];
 const logouts: string[] = [];
+let stateReads = 0;
+// Run while the login states are read, while the confirmation is open, and while a logout waits.
+let duringRead: (() => void) | null = null;
+let duringConfirm: (() => void) | null = null;
+let duringLogout: (() => void) | null = null;
 
 vi.mock("../../../core/api/client.ts", () => ({
   getTenant: () => "",
@@ -27,11 +32,16 @@ vi.mock("../../../core/api/client.ts", () => ({
     if (path === "api/ssm/profiles") return profiles;
     if (path === "api/ssm/hosts") return [];
     if (path === "api/ssm/sign-ins") return signIns;
-    if (path === "api/aws-login/profiles") return states;
+    if (path === "api/aws-login/profiles") {
+      stateReads++;
+      duringRead?.();
+      return states;
+    }
     if (path === "api/aws-login") return { requests: [] };
     if (path.endsWith("/logout")) {
       const name = decodeURIComponent(path.split("/").slice(-2)[0]);
       logouts.push(name);
+      duringLogout?.();
       if (notExported.has(name)) return { error: { code: "not_exported", message: "not in ~/.aws/config" } };
       return { revoked: true, profiles: ["a", "b"] };
     }
@@ -53,6 +63,7 @@ vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) =>
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({
   useConfirm: () => (o: Json) => {
     confirms.push(o);
+    duringConfirm?.();
     return Promise.resolve(confirmAnswer);
   },
 }));
@@ -60,6 +71,7 @@ vi.mock("../../../ui/ConfirmProvider.tsx", () => ({
 const { SsmTab, resetReloginMarks } = await import("./SsmTab.tsx");
 const { t } = await import("../../../lib/i18n/index.ts");
 const { useAwsLoginStore } = await import("../../awslogin/store.ts");
+const { setFoldScope } = await import("../../../lib/foldStore.ts");
 
 const PORTAL = { startUrl: "https://example.awsapps.com/start", ssoRegion: "ap-northeast-1" };
 const member = (id: string, name: string): Json => ({
@@ -119,6 +131,10 @@ beforeEach(() => {
   toasts.length = 0;
   confirms.length = 0;
   useAwsLoginStore.getState().reset();
+  duringRead = null;
+  duringConfirm = null;
+  duringLogout = null;
+  setFoldScope({ user: "me", tenant: "t1" });
   profiles = [member("p1", "a"), member("p2", "b"), solo];
   signIns = [team];
   states = {
@@ -332,6 +348,69 @@ describe("SsmTab shared sign-ins", () => {
     await click(header()!.querySelector<HTMLButtonElement>("button.ssm-signin-logout")!);
     expect(logouts).toEqual(["a", "b"]);
     expect(confirms).toHaveLength(1);
+  });
+
+  it("re-reads the list after a logout whose answer was lost, since it may have gone through", async () => {
+    await mount();
+    let reads = -1;
+    duringLogout = () => {
+      reads = stateReads;
+      throw new Error("connection lost");
+    };
+    await click(header()!.querySelector<HTMLButtonElement>("button.ssm-signin-logout")!);
+    expect(logouts).toEqual(["a"]);
+    expect(toasts).toEqual([t("awslogin.logout_failed", { msg: "connection lost" })]);
+    expect(stateReads).toBe(reads + 1);
+    expect(useAwsLoginStore.getState().loggingOut).toEqual({});
+  });
+
+  describe.each([
+    ["another tenant", () => setFoldScope({ tenant: "t2" })],
+    ["another user", () => setFoldScope({ user: "other" })],
+    ["a switch away and back", () => (setFoldScope({ tenant: "t2" }), setFoldScope({ tenant: "t1" }))],
+  ] as const)("a logout overtaken by %s", (_name, leave) => {
+    const logout = () => click(header()!.querySelector<HTMLButtonElement>("button.ssm-signin-logout")!);
+
+    it("asks nothing when it happens while the list for the confirmation is read", async () => {
+      await mount();
+      duringRead = leave;
+      await logout();
+      expect(confirms).toEqual([]);
+      expect(logouts).toEqual([]);
+      expect(toasts).toEqual([]);
+    });
+
+    it("sends nothing when it happens before the confirmation is answered", async () => {
+      await mount();
+      duringConfirm = leave;
+      await logout();
+      expect(confirms).toHaveLength(1);
+      expect(logouts).toEqual([]);
+      expect(toasts).toEqual([]);
+    });
+
+    it("does not retry with the next member when it happens before the first answer", async () => {
+      notExported.add("a");
+      await mount();
+      duringLogout = leave;
+      await logout();
+      expect(logouts).toEqual(["a"]);
+      expect(toasts).toEqual([]);
+    });
+
+    it("drops the answer: no toast, and no re-read of the other workspace's list", async () => {
+      await mount();
+      let reads = -1;
+      duringLogout = () => {
+        leave();
+        reads = stateReads;
+      };
+      await logout();
+      expect(logouts).toEqual(["a"]);
+      expect(toasts).toEqual([]);
+      expect(stateReads).toBe(reads);
+      expect(useAwsLoginStore.getState().loggingOut).toEqual({});
+    });
   });
 
   it.each([
