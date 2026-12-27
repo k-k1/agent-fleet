@@ -14,6 +14,8 @@ vi.stubGlobal("window", { fetch: fetchMock });
 vi.stubGlobal("fetch", fetchMock);
 
 let setTenant: typeof import("../../core/api/client.ts")["setTenant"];
+let setUser: typeof import("../../core/api/client.ts")["setUser"];
+let getFoldScopeRev: typeof import("../../lib/foldStore.ts")["getFoldScopeRev"];
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
 let useChatStore: typeof import("./store.ts")["useChatStore"];
@@ -21,21 +23,71 @@ let ensureConvs: typeof import("./store.ts")["ensureConvs"];
 
 beforeAll(async () => {
   ({ useChatStore, ensureConvs } = await import("./store.ts"));
-  ({ setTenant } = await import("../../core/api/client.ts"));
+  ({ setTenant, setUser } = await import("../../core/api/client.ts"));
+  ({ getFoldScopeRev } = await import("../../lib/foldStore.ts"));
 });
 
 const meta = (id: string) => ({ id, title: id }) as never;
 
-describe("chat store across a tenant switch", () => {
+describe("chat store across a change of user or tenant", () => {
   beforeEach(() => {
     fetchMock.mockReset();
-    useChatStore.getState().resetConvs();
+    useChatStore.getState().reset();
   });
 
-  it("resetConvs() forgets the list and the titles", () => {
-    useChatStore.setState({ convs: [meta("a1")], titles: { a1: "x" } });
-    useChatStore.getState().resetConvs();
-    expect([useChatStore.getState().convs, useChatStore.getState().titles]).toEqual([null, {}]);
+  const held = () => {
+    const { convs, titles, busy, live, snapshots } = useChatStore.getState();
+    return { convs, titles, busy, live, snapshots };
+  };
+  const nothing = { convs: null, titles: {}, busy: {}, live: {}, snapshots: {} };
+  const turn = { text: "Said to the first", steps: [] };
+  const done = { id: "a1", updated_at: 2, messages: [] } as never;
+
+  it.each([
+    ["tenant", () => setTenant("beta")],
+    ["user", () => setUser("second")],
+  ])("forgets everything at once when the %s changes", (_what, change) => {
+    setTenant("alpha");
+    setUser("first");
+    const scope = getFoldScopeRev();
+    const s = useChatStore.getState();
+    s.setConvs([meta("a1")]);
+    s.setConvTitle("a1", "x");
+    s.markBusy("a1", true, scope);
+    s.setLive("a1", turn, scope);
+    s.publishSnapshot(done, scope);
+    expect(held()).toEqual({ convs: [meta("a1")], titles: { a1: "x" }, busy: { a1: true }, live: { a1: turn }, snapshots: { a1: done } });
+    change();
+    expect(held()).toEqual(nothing);
+  });
+
+  it("drops what a turn writes once the scope it began under is gone, even if the same user is back", () => {
+    setUser("first");
+    const scope = getFoldScopeRev();
+    const s = useChatStore.getState();
+    const write = () => {
+      s.markBusy("a1", true, scope);
+      s.setLive("a1", turn, scope);
+      s.publishSnapshot(done, scope);
+    };
+    setUser("second");
+    write();
+    expect(held()).toEqual(nothing);
+    setUser("first");
+    write();
+    expect(held()).toEqual(nothing);
+  });
+
+  it("does not let the end of an old turn end the one running now", () => {
+    setUser("first");
+    const old = getFoldScopeRev();
+    setUser("second");
+    const s = useChatStore.getState();
+    s.markBusy("a1", true, getFoldScopeRev());
+    s.setLive("a1", turn, getFoldScopeRev());
+    s.clearLive("a1", old);
+    s.markBusy("a1", false, old);
+    expect([held().busy, held().live]).toEqual([{ a1: true }, { a1: turn }]);
   });
 
   it("ensureConvs drops a list that lands after the switch", async () => {
@@ -44,18 +96,27 @@ describe("chat store across a tenant switch", () => {
     fetchMock.mockReturnValueOnce(new Promise<Response>((res) => (answer = res)));
     const pending = ensureConvs();
     setTenant("beta");
-    useChatStore.getState().resetConvs();
     answer(json({ conversations: [meta("alpha-chat")] }));
     await pending;
     expect(useChatStore.getState().convs).toBeNull();
   });
 
-  it("ensureConvs after a reset asks again instead of riding the old request", async () => {
+  it("ensureConvs drops a list that lands after another user came", async () => {
+    setUser("first");
+    let answer!: (r: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((res) => (answer = res)));
+    const pending = ensureConvs();
+    setUser("second");
+    answer(json({ conversations: [meta("of-the-first")] }));
+    await pending;
+    expect(useChatStore.getState().convs).toBeNull();
+  });
+
+  it("ensureConvs after a change asks again instead of riding the old request", async () => {
     setTenant("alpha");
     fetchMock.mockReturnValueOnce(new Promise<Response>(() => {})); // never answers
     void ensureConvs();
     setTenant("beta");
-    useChatStore.getState().resetConvs();
     fetchMock.mockResolvedValueOnce(json({ conversations: [meta("beta-chat")] }));
     await ensureConvs();
     expect(useChatStore.getState().convs).toEqual([meta("beta-chat")]);
@@ -65,7 +126,7 @@ describe("chat store across a tenant switch", () => {
 describe("ensureConvs and error answers", () => {
   beforeEach(() => {
     fetchMock.mockReset();
-    useChatStore.getState().resetConvs();
+    useChatStore.getState().reset();
     setTenant("alpha");
   });
 
