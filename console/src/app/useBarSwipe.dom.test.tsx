@@ -1,4 +1,4 @@
-// The activity bar's vertical swipe, end to end through the component: steps views, persists
+// The activity bar's vertical scrub, end to end through the component: steps views, persists
 // via showView, never also fires a tap, and stays out of the way of an overflowing column.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
@@ -12,6 +12,7 @@ vi.mock("../core/api/client.ts", async (importOriginal) => ({
 
 import { ActivityBar } from "./ActivityBar.tsx";
 import { useLeftRail } from "../core/store/leftRail.ts";
+import { setSettings } from "../lib/settings.ts";
 import type { RailView } from "../core/store/leftRail.ts";
 import { BAR_STEP_DIST, BAR_SWIPE_UP_IS_NEXT } from "./barSwipe.ts";
 import { LONG_PRESS_MS } from "./swipeGestures.ts";
@@ -43,6 +44,22 @@ async function swipe(from: Element, next: boolean, dx = 0) {
   });
 }
 
+// The finger's y after travelling `steps` step distances (plus `px`) toward next from y0.
+const Y0 = 300;
+const at = (steps: number, px = 0) => Y0 + (BAR_SWIPE_UP_IS_NEXT ? -1 : 1) * (BAR_STEP_DIST * steps + px);
+
+const down = (from: Element) => act(async () => touch("touchstart", from, 20, Y0));
+// Each move gets its own act(), so React has re-rendered between them as it does in a browser.
+const move = (from: Element, y: number, x = 20) => act(async () => touch("touchmove", from, x, y));
+const lift = (from: Element) => act(async () => touch("touchend", from, 20, Y0));
+const view = () => useLeftRail.getState().view;
+
+function stubVibrate() {
+  const vibrate = vi.fn(() => true);
+  Object.defineProperty(navigator, "vibrate", { value: vibrate, configurable: true });
+  return vibrate;
+}
+
 type BarProps = Partial<Parameters<typeof ActivityBar>[0]>;
 const Shell = (props: BarProps) => {
   const view = useLeftRail((s) => s.view);
@@ -59,10 +76,12 @@ async function mount(props: BarProps = {}) {
 
 beforeEach(() => {
   localStorage.clear();
+  setSettings({ railViewsOff: [] });
   useLeftRail.setState({ open: true, view: "assistant", swipeOverlay: false });
 });
 afterEach(async () => {
   vi.useRealTimers();
+  delete (navigator as { vibrate?: unknown }).vibrate;
   if (root) await act(async () => root!.unmount());
   host?.remove();
   root = host = null;
@@ -79,14 +98,206 @@ describe("activity bar swipe", () => {
     expect(useLeftRail.getState().view).toBe("assistant");
   });
 
-  it("takes one step per gesture, however far the finger goes", async () => {
+  it("moves the selection with the finger: down is the view below", async () => {
+    // The shipped default of BAR_SWIPE_UP_IS_NEXT. Flip this together with the constant.
+    await mount();
+    await down(bar());
+    await move(bar(), Y0 + BAR_STEP_DIST);
+    expect(view()).toBe("workitems");
+  });
+
+  it("keeps stepping while the finger stays down, one view per step distance", async () => {
+    useLeftRail.setState({ view: "sessions" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(1));
+    expect(view()).toBe("active");
+    await move(bar(), at(1, BAR_STEP_DIST - 1));
+    expect(view()).toBe("active");
+    await move(bar(), at(2));
+    expect(view()).toBe("shared");
+    await move(bar(), at(3, 5));
+    expect(view()).toBe("terminals");
+    // The leftover travel counts toward the next step.
+    await move(bar(), at(4));
+    expect(view()).toBe("assistant");
+  });
+
+  it("steps several views for one move that covers several distances", async () => {
+    useLeftRail.setState({ view: "sessions" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(3, 10));
+    expect(view()).toBe("terminals");
+    expect(localStorage.getItem("af-left-view")).toBe("terminals");
+  });
+
+  it("steps again from where it is when moves arrive before a re-render", async () => {
+    useLeftRail.setState({ view: "sessions" });
     await mount();
     await act(async () => {
-      touch("touchstart", bar(), 20, 300);
-      touch("touchmove", bar(), 20, 300 + toward(true));
-      touch("touchmove", bar(), 20, 300 + toward(true) * 4);
+      touch("touchstart", bar(), 20, Y0);
+      touch("touchmove", bar(), 20, at(1));
+      touch("touchmove", bar(), 20, at(2));
     });
-    expect(useLeftRail.getState().view).toBe("workitems");
+    expect(view()).toBe("shared");
+  });
+
+  it("steps back when the finger moves back", async () => {
+    useLeftRail.setState({ view: "sessions" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(2));
+    expect(view()).toBe("shared");
+    await move(bar(), at(1));
+    expect(view()).toBe("active");
+    await move(bar(), at(0));
+    expect(view()).toBe("sessions");
+  });
+
+  it("ignores sideways drift once a step was taken", async () => {
+    useLeftRail.setState({ view: "sessions" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(1));
+    await move(bar(), at(2), 200);
+    expect(view()).toBe("shared");
+  });
+
+  it("outlasts the long-press window once a step was taken", async () => {
+    vi.useFakeTimers();
+    useLeftRail.setState({ view: "sessions" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(1));
+    vi.advanceTimersByTime(LONG_PRESS_MS * 3);
+    await move(bar(), at(2));
+    expect(view()).toBe("shared");
+  });
+
+  it("stops at the end, buzzes once, and answers a reversal after one step distance", async () => {
+    const vibrate = stubVibrate();
+    useLeftRail.setState({ view: "memory" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(3));
+    expect(view()).toBe("files");
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await move(bar(), at(5));
+    await move(bar(), at(5, 20));
+    await move(bar(), at(8));
+    expect(view()).toBe("files");
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await move(bar(), at(8, -(BAR_STEP_DIST - 1)));
+    expect(view()).toBe("files");
+    await move(bar(), at(7));
+    expect(view()).toBe("schedules");
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    // Reaching the end again is a new arrival.
+    await move(bar(), at(8));
+    expect(view()).toBe("files");
+    expect(vibrate).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets the overshoot even when it is shorter than a step", async () => {
+    useLeftRail.setState({ view: "schedules" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(1));
+    expect(view()).toBe("files");
+    await move(bar(), at(1, 30));
+    await move(bar(), at(0, 30));
+    expect(view()).toBe("schedules");
+  });
+
+  it("buzzes once when a scrub starts at an end and pushes outward", async () => {
+    const vibrate = stubVibrate();
+    useLeftRail.setState({ view: "files" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(1));
+    await move(bar(), at(2));
+    await move(bar(), at(3));
+    expect(view()).toBe("files");
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await move(bar(), at(2));
+    expect(view()).toBe("schedules");
+  });
+
+  it("clamps at the top end too", async () => {
+    const vibrate = stubVibrate();
+    useLeftRail.setState({ view: "active" });
+    await mount();
+    await down(bar());
+    await move(bar(), at(-4));
+    expect(view()).toBe("sessions");
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await move(bar(), at(-3));
+    expect(view()).toBe("active");
+  });
+
+  it("does not tap after a multi-step scrub that returns to its start", async () => {
+    await mount();
+    const onClick = vi.fn();
+    host!.addEventListener("click", onClick);
+    const files = btn("files");
+    await down(files);
+    await move(files, at(-3));
+    await move(files, at(0));
+    await lift(files);
+    await act(async () => files.click()); // the click a browser would add after touchend
+    expect(onClick).not.toHaveBeenCalled();
+    expect(view()).toBe("assistant");
+  });
+
+  it("goes on when the button it started on leaves the bar mid-gesture", async () => {
+    // Memo is turned off but on screen: its icon goes as soon as the scrub leaves it.
+    setSettings({ railViewsOff: ["memo"] });
+    useLeftRail.setState({ view: "memo" });
+    await mount();
+    const memo = btn("memo");
+    await down(memo);
+    await move(memo, at(1));
+    expect(view()).toBe("autorun");
+    expect(memo.isConnected).toBe(false);
+    await move(memo, at(2));
+    expect(view()).toBe("memory");
+    await lift(memo);
+    await move(memo, at(3));
+    expect(view()).toBe("memory");
+  });
+
+  it("stops stepping when the gesture goes off mid-scrub", async () => {
+    await mount();
+    await down(bar());
+    await move(bar(), at(1));
+    await rerender({ shown: false });
+    await move(bar(), at(3));
+    expect(view()).toBe("workitems");
+  });
+
+  it("stops stepping once a second finger lands", async () => {
+    await mount();
+    await down(bar());
+    await move(bar(), at(1));
+    await act(async () => touch("touchmove", bar(), 20, at(1), [[200, 200]]));
+    await move(bar(), at(3));
+    expect(view()).toBe("workitems");
+  });
+
+  it("slides the selection mark to the view it lands on, and hides it with no view on screen", async () => {
+    await mount();
+    const mark = () => host!.querySelector<HTMLElement>(".actbar-indicator")!;
+    const buttons = [...host!.querySelectorAll<HTMLElement>(".actbar-btn")];
+    buttons.forEach((b, i) => Object.defineProperty(b, "offsetTop", { value: i * 44, configurable: true }));
+    await down(bar());
+    await move(bar(), at(1));
+    expect(mark().hidden).toBe(false);
+    expect(mark().style.transform).toBe(`translateY(${buttons.indexOf(btn("workitems")) * 44}px)`);
+    await move(bar(), at(2));
+    expect(mark().style.transform).toBe(`translateY(${buttons.indexOf(btn("memo")) * 44}px)`);
+    await rerender({ shown: false });
+    expect(mark().hidden).toBe(true);
   });
 
   it("steps Sessions, Active, Shared, Terminals, Assistants in that order", async () => {
