@@ -284,7 +284,7 @@ cp_counts() {
 }
 
 # engine_boxes — the GPU boxes the CP bought for its engine roles and that can still bill.
-# Found by the tags the CP writes at CreateFleet (control-plane/engine_fleet.go), not through
+# Found by the tags the CP writes at CreateFleet (control-plane/internal/enginefleet), not through
 # the engine stack: a box is a box whether or not its stack still resolves, and one nobody can
 # find is exactly the one that bills all night.
 engine_boxes() {
@@ -620,7 +620,7 @@ EOF
       done
       ids="$(engine_boxes)"
       if [ -n "${ids// /}" ]; then
-        # Terminated, not stopped: that is how the CP ends one (engine_fleet.go). A box is
+        # Terminated, not stopped: that is how the CP ends one (internal/enginefleet). A box is
         # bought per demand and holds nothing that outlives it.
         echo "==> ending engine boxes directly: $ids"
         # shellcheck disable=SC2086

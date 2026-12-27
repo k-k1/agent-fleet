@@ -1853,7 +1853,7 @@ grants them on every flavour (Sids `Ec2RunInPool` / `Ec2RunAmazonImage` / `Ec2Ru
 `Ec2RunForeignOwnedSnapshot` / `Ec2LaunchSupport`, `Ec2SlotPool`, `Ec2TagOnCreate`,
 `Ec2SlotPoolRead` and `EcsContainerInstances`). The EC2 writes are fenced to `af-pool` = this
 deployment's cluster, which the engine boxes carry from `CreateFleet`'s `TagSpecifications`
-(`engine_fleet.go` `tags`); a box bought without it could be neither launched nor terminated by
+(`internal/enginefleet/fleet.go` `tags`); a box bought without it could be neither launched nor terminated by
 the CP. The launch is also fenced on what it boots from (#1522): the image must be Amazon's
 (`ec2:Owner` = `amazon` or public), which the GPU parameter the launch templates resolve is, and
 no snapshot this account owns may be mapped. Pointing a launch template's `ImageId` at an AMI of

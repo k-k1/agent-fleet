@@ -299,7 +299,7 @@ INVENTORY = [
     ("internal/runtime/runtime_ecs_ec2_slots.go", "runSlot", "TagSpecifications", 1, [
         on_create("RunInstances", "instance", SLOT),
         on_create("RunInstances", "instance", dict(SLOT, **{"af-replaces-home": "vol-home"}))]),
-    ("engine_fleet.go", "request", "TagSpecifications", 1, [
+    ("internal/enginefleet/fleet.go", "request", "TagSpecifications", 1, [
         on_create("CreateFleet", "instance", ENGINE)]),
     ("internal/runtime/runtime_ecs_ec2_volumes.go", "createHomeVolume", "TagSpecifications", 1, [
         on_create("CreateVolume", "volume", HOME),

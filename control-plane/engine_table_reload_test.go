@@ -202,13 +202,13 @@ func TestEngineTableReloadTakesAReplacedLaunchTemplateLive(t *testing.T) {
 	r, e, ssmc := reloadFixture(t, ladderBefore)
 	ssmc.value = tableRow(ladderBefore, templateAfter)
 
-	if got := e.fleet.launchTemplate(); got != templateBefore {
+	if got := e.fleet.LaunchTemplate(); got != templateBefore {
 		t.Fatalf("the fixture starts on %q", got)
 	}
 	if !r.tick(t.Context()) {
 		t.Fatal("a table with a replaced launch template changed nothing")
 	}
-	if got := e.fleet.launchTemplate(); got != templateAfter {
+	if got := e.fleet.LaunchTemplate(); got != templateAfter {
 		t.Fatalf("launch template = %q, want the one the table now declares", got)
 	}
 	// 🔴 The whole point: this must not be reported as needing a restart any more.
@@ -226,7 +226,7 @@ func TestEngineTableReloadTakesAReplacedLaunchTemplateLive(t *testing.T) {
 	// 🔴 The positive control for the tick itself — with no reload, the same fixture keeps the
 	// old id, so the assertion above is about the reload and not about the fixture.
 	_, e2, _ := reloadFixture(t, ladderBefore)
-	if got := e2.fleet.launchTemplate(); got != templateBefore {
+	if got := e2.fleet.LaunchTemplate(); got != templateBefore {
 		t.Errorf("the template changed with no tick: %q", got)
 	}
 }
@@ -325,7 +325,7 @@ func TestEngineTableReloadIsSafeWhileTheLadderIsBeingRead(t *testing.T) {
 			_ = e.classStartHeld(t.Context())
 			// And the launch template, which moves under them for the same reason the ladder
 			// does — it is the destination of the next purchase.
-			_ = e.fleet.launchTemplate()
+			_ = e.fleet.LaunchTemplate()
 			_, _ = e.ecs.Box(t.Context())
 		}
 	}()
@@ -344,7 +344,7 @@ func TestEngineTableReloadIsSafeWhileTheLadderIsBeingRead(t *testing.T) {
 	if len(got) != 1 || got[0].ID != "l4" {
 		t.Errorf("classes = %+v, want the last table's single rung", got)
 	}
-	if tpl := e.fleet.launchTemplate(); tpl != templateBefore {
+	if tpl := e.fleet.LaunchTemplate(); tpl != templateBefore {
 		t.Errorf("launch template = %q, want the last table's", tpl)
 	}
 }

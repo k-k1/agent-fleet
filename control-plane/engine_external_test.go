@@ -4,7 +4,8 @@ package main
 //
 // What these pin is not "a ComfyUI on the LAN works" — no test in this repository can reach
 // one — but the three places the fleet used to assume an engine is an ECS service: the table
-// parse, the registry's wiring, and everything that dereferences a row's ECS adapter.
+// parse (internal/enginetable), the registry's wiring, and everything that dereferences a row's ECS
+// adapter.
 
 import (
 	"bytes"
@@ -50,35 +51,6 @@ func newTestExternalEngine(t *testing.T, url string, settings store.Store) *engi
 		e.settings, e.catalog = settings, newEngineCatalog(settings, def.Key)
 	}
 	return e
-}
-
-// --- decision 1: the table declares the lifecycle ------------------------------
-
-// A `service` is what a desired count moves on, so a row that declares nobody moves it owes
-// none. Everything else stays required: the point of decision 1 is that "external" is written
-// down, not derived from a field somebody forgot.
-func TestParseEngineTableAllowsAnExternalRowWithoutAService(t *testing.T) {
-	raw := `{"engines":[{"key":"image","api":"images","provider":"comfy","lifecycle":"external",
-	 "url":"http://192.0.2.20:8188","health":"/system_stats"}]}`
-	tab, err := parseEngineTable(raw)
-	if err != nil {
-		t.Fatalf("an external row without a service was refused: %v", err)
-	}
-	if len(tab.Engines) != 1 || !tab.Engines[0].External() {
-		t.Fatalf("table = %+v", tab.Engines)
-	}
-
-	for _, bad := range []string{
-		// A managed row still owes a service — the whole reason this check exists.
-		`{"engines":[{"key":"image","url":"http://x"}]}`,
-		// And an external one still owes the two things nothing can invent.
-		`{"engines":[{"lifecycle":"external","url":"http://x"}]}`,
-		`{"engines":[{"key":"image","lifecycle":"external"}]}`,
-	} {
-		if _, err := parseEngineTable(bad); err == nil {
-			t.Errorf("parseEngineTable(%s) accepted an incomplete row", bad)
-		}
-	}
 }
 
 // --- decision 2: AF_COMFY_URL, and who wins ------------------------------------
@@ -133,99 +105,7 @@ func TestEngineRegistryFromComfyURLAloneWiresNoAWS(t *testing.T) {
 	}
 }
 
-// Decision 2's precedence, all three ways. The third is the one the review reversed: an
-// environment variable that replaced a MANAGED row would leave its ECS service running with
-// nothing left to stop it, which costs $1.26/hour for as long as nobody notices.
-func TestEngineTableEnvRowPrecedence(t *testing.T) {
-	env := engineDef{
-		Key: "image", API: engineAPIImages, Provider: "comfy",
-		URL: "http://192.0.2.20:8188", Health: "/system_stats", Lifecycle: engineLifecycleExternal,
-	}
-
-	added := engineTableWithEnvRow(nil, env, "AF_COMFY_URL")
-	if len(added) != 1 || added[0] != env {
-		t.Fatalf("no row on that key: got %+v, want the synthesised one", added)
-	}
-
-	was := []engineDef{{Key: "image", URL: "http://192.0.2.9:8188", Lifecycle: engineLifecycleExternal}}
-	got := engineTableWithEnvRow(was, env, "AF_COMFY_URL")
-	if len(got) != 1 || got[0].URL != env.URL {
-		t.Errorf("against an external row: got %+v, want the environment to win", got)
-	}
-	if was[0].URL != "http://192.0.2.9:8188" {
-		t.Error("the table this process started from was rewritten in place")
-	}
-
-	managed := []engineDef{{Key: "image", Service: "af-image", URL: "http://image.af.internal:8080"}}
-	got = engineTableWithEnvRow(managed, env, "AF_COMFY_URL")
-	if len(got) != 1 || got[0].Service != "af-image" || got[0].URL != "http://image.af.internal:8080" {
-		t.Errorf("against a managed row: got %+v, want the table to win", got)
-	}
-}
-
-// engineTableWithEnvRow's three log lines used to say "AF_COMFY_URL" no matter which variable
-// synthesised the row. Pinning the envVar argument reaches the log line, so a copy-paste that
-// hard-codes the string again shows up here rather than only in an operator's log at 3am.
-func TestEngineTableEnvRowLogNamesTheVariableThatWon(t *testing.T) {
-	env := engineDef{
-		Key: "llm", API: engineAPIChat, Provider: "llamacpp",
-		URL: "http://lan-host:8080", Health: "/health", WarmPath: "/models",
-		Lifecycle: engineLifecycleExternal,
-	}
-
-	var buf bytes.Buffer
-	defer captureLog(&buf)()
-	engineTableWithEnvRow(nil, env, "AF_LLM_URL")
-	if got := buf.String(); !strings.Contains(got, "AF_LLM_URL") || strings.Contains(got, "AF_COMFY_URL") {
-		t.Errorf("externally-managed log = %q, want it to name AF_LLM_URL and not AF_COMFY_URL", got)
-	}
-
-	buf.Reset()
-	was := []engineDef{{Key: "llm", URL: "http://192.0.2.9:8080", Lifecycle: engineLifecycleExternal}}
-	engineTableWithEnvRow(was, env, "AF_LLM_URL")
-	if got := buf.String(); !strings.Contains(got, "AF_LLM_URL") || strings.Contains(got, "AF_COMFY_URL") {
-		t.Errorf("replacing-external log = %q, want it to name AF_LLM_URL and not AF_COMFY_URL", got)
-	}
-
-	buf.Reset()
-	managed := []engineDef{{Key: "llm", Service: "af-llm", URL: "http://llm.af.internal:8080"}}
-	engineTableWithEnvRow(managed, env, "AF_LLM_URL")
-	if got := buf.String(); !strings.Contains(got, "AF_LLM_URL") || strings.Contains(got, "AF_COMFY_URL") {
-		t.Errorf("managed-row log = %q, want it to name AF_LLM_URL and not AF_COMFY_URL", got)
-	}
-}
-
 // --- AF_LLM_URL: the same shortcut as AF_COMFY_URL, for the chat role ------------
-
-// engineLlmEnvRow synthesises the row the 60-engines stack itself writes for the llm role
-// (deploy/aws/ecs/cfn/60-engines.yaml: health=/health, warmPath=/models, provider=llamacpp), so
-// that a LAN llama.cpp declared this way looks, to every downstream consumer, exactly like one
-// this deployment bought.
-func TestEngineLlmEnvRowMatchesTheStackWrittenShape(t *testing.T) {
-	t.Setenv("AF_LLM_URL", "")
-	if _, ok := engineLlmEnvRow(); ok {
-		t.Error("empty AF_LLM_URL synthesised a row")
-	}
-
-	t.Setenv("AF_LLM_URL", "http://lan-host:8080")
-	def, ok := engineLlmEnvRow()
-	if !ok {
-		t.Fatal("AF_LLM_URL synthesised no row")
-	}
-	if def.Key != "llm" || def.APIFamily() != engineAPIChat || def.Provider != "llamacpp" {
-		t.Errorf("def = %+v, want an llm/chat/llamacpp row", def)
-	}
-	if def.URL != "http://lan-host:8080" {
-		t.Errorf("url = %q, want the value of AF_LLM_URL", def.URL)
-	}
-	if def.Health != "/health" || def.WarmPath != "/models" {
-		t.Errorf("health=%q warmPath=%q, want /health and /models (a llama.cpp router answers "+
-			"/health with ok while holding no weights)", def.Health, def.WarmPath)
-	}
-	if !def.External() {
-		t.Errorf("lifecycle = %q, want external", def.Lifecycle)
-	}
-}
 
 // The capability end to end, in the shape docs/log/106 documents for operators: AF_LLM_URL alone
 // (no AF_ENGINES_JSON, no AWS) produces a working llm engine with the AF_ENGINE_API_KEY_LLM
@@ -668,46 +548,6 @@ func bearerStub(want string) http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"seen": r.URL.Path})
 	})
-}
-
-// A table key is free text (parseEngineTable demands only that it is non-empty); an environment
-// variable name is not.
-func TestEngineAPIKeyEnvName(t *testing.T) {
-	for _, c := range []struct{ key, want string }{
-		{"llm", "AF_ENGINE_API_KEY_LLM"},
-		{"image", "AF_ENGINE_API_KEY_IMAGE"},
-		{"  llm  ", "AF_ENGINE_API_KEY_LLM"},
-		{"image-2", "AF_ENGINE_API_KEY_IMAGE_2"},
-	} {
-		if got := engineAPIKeyEnvName(c.key); got != c.want {
-			t.Errorf("engineAPIKeyEnvName(%q) = %q, want %q", c.key, got, c.want)
-		}
-	}
-}
-
-// Which lifecycles read it — and the pairing here is deliberate.
-//
-// The row that must NOT take a static bearer is the BORROWED one: it mints its own per (engine
-// key, session) and dial never reads apiKey for it (ADR 0079 decision 4), so a value here would
-// be a second, staler answer. The positive control next to it therefore has to be an EXTERNAL
-// row with the same key and the same variable set. Pairing "remote takes none" against a MANAGED
-// row instead would pass for an implementation that read nothing at all.
-func TestEngineEnvAPIKeyIsExternalOnly(t *testing.T) {
-	t.Setenv("AF_ENGINE_API_KEY_LLM", "llm-bearer")
-
-	ext := engineDef{Key: "llm", URL: "http://192.0.2.30:8080", Lifecycle: engineLifecycleExternal}
-	if got := engineEnvAPIKey(ext); got != "llm-bearer" {
-		t.Errorf("external row: %q, want the value of AF_ENGINE_API_KEY_LLM", got)
-	}
-	rem := ext
-	rem.Lifecycle = engineLifecycleRemote
-	if got := engineEnvAPIKey(rem); got != "" {
-		t.Errorf("borrowed row: %q, want none — it buys its own token per session", got)
-	}
-	managed := engineDef{Key: "llm", Service: "af-llm", URL: "http://llm.af.internal:8080"}
-	if got := engineEnvAPIKey(managed); got != "" {
-		t.Errorf("managed row: %q, want none — SSM is where a managed row's key lives", got)
-	}
 }
 
 // The capability in one test: an inline table, no AWS anywhere, and a chat completion that

@@ -17,7 +17,7 @@ package main
 // moved the service's capacity provider strategy and ECS went shopping; the outcome had to be
 // inferred from service events minutes later, which bought two boxes, read one offer's echo as
 // the next offer's answer, and could not declare an offer unbuyable (three hardware rounds,
-// about $2.2). Now one offer row is one synchronous `CreateFleet` (engine_fleet.go) and the
+// about $2.2). Now one offer row is one synchronous `CreateFleet` (internal/enginefleet) and the
 // ORDER IS REVERSED: buy the box, wait for it to register with the cluster, and only then move
 // the desired count. There is no interval in which desired is 1 and no box exists.
 //
@@ -66,7 +66,7 @@ func (e *engineRuntimeState) wireOffers(fleet *engineFleet) {
 	// deregistered before the terminate, so between those two steps only EC2 knows the box is
 	// still there.
 	if e.ecs != nil {
-		e.ecs.SetBoxLive(fleet.live)
+		e.ecs.SetBoxLive(fleet.Live)
 	}
 	if e.ctrl == nil {
 		return
@@ -245,7 +245,7 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 			c, after = next, engineOfferBudget
 			continue
 		}
-		id, instanceType, verdict := e.fleet.buy(ctx, c)
+		id, instanceType, verdict := e.fleet.Buy(ctx, c)
 		if id != "" {
 			e.offers.Took(c, id)
 			e.noteOffer(ctx, c, id, instanceType, after)
@@ -253,20 +253,20 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 			// next tick is five seconds away.
 			return errEngineBoxRegistering
 		}
-		if verdict.action == engineFleetRefused {
+		if verdict.Action == engineFleetRefused {
 			// 🔴 Not "try the next offer". The response said the deployment cannot launch
 			// anything — a missing `iam:PassRole` arrives as `UnauthorizedOperation` INSIDE a
 			// 200, in the same shape as "there was no stock" (measured, ADR 0077 P0) — so
 			// walking the list would ask the same impossible question once per row, every time
 			// demand appears. One failed start, and the cooldown holds it off.
-			e.offers.Settle(verdict.result)
+			e.offers.Settle(verdict.Result)
 			return fmt.Errorf("%w: %s", errEngineFleetRefused, c.ID)
 		}
-		next, ok := e.nextOffer(ctx, verdict.result)
+		next, ok := e.nextOffer(ctx, verdict.Result)
 		if !ok {
 			return errEngineOffersSpent
 		}
-		c, after = next, verdict.result
+		c, after = next, verdict.Result
 	}
 }
 
@@ -359,10 +359,10 @@ func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineService
 		// business (decision 5), and it has already run this tick.
 		return nil
 	}
-	if b, ok := e.fleet.current(ctx); ok {
+	if b, ok := e.fleet.Current(ctx); ok {
 		if replaced {
 			log.Printf("engines: %s: the task was replaced but the box %s is still here; not a rebuild",
-				e.def.Key, b.instanceID)
+				e.def.Key, b.InstanceID)
 		}
 		return nil
 	}
@@ -467,12 +467,12 @@ func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceV
 		}
 	}
 	live := map[string]bool{}
-	for _, fb := range e.fleet.boxes(ctx) {
-		if !fb.alive() {
+	for _, fb := range e.fleet.Boxes(ctx) {
+		if !fb.Alive() {
 			continue
 		}
-		live[fb.instanceID] = true
-		ci, inCluster := registered[fb.instanceID]
+		live[fb.InstanceID] = true
+		ci, inCluster := registered[fb.InstanceID]
 		if inCluster && ci.Tasks > 0 {
 			continue
 		}
@@ -492,10 +492,10 @@ func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceV
 			}
 			grace, why = engineBoxStrayAfter, "it is a second box with no task on it"
 		}
-		if !fb.launchedAt.IsZero() && time.Since(fb.launchedAt) < grace {
+		if !fb.LaunchedAt.IsZero() && time.Since(fb.LaunchedAt) < grace {
 			continue
 		}
-		e.endBox(ctx, fb.instanceID, why)
+		e.endBox(ctx, fb.InstanceID, why)
 		e.offers.ForgetBox()
 	}
 	for id, ci := range registered {
@@ -529,7 +529,7 @@ func (e *engineRuntimeState) endBox(ctx context.Context, instanceID, why string)
 			log.Printf("engines: %s: deregistering %s before terminating it failed: %v", e.def.Key, instanceID, err)
 		}
 	}
-	if err := e.fleet.terminate(ctx, instanceID); err != nil {
+	if err := e.fleet.Terminate(ctx, instanceID); err != nil {
 		log.Printf("engines: %s: terminating the box %s (%s) failed: %v", e.def.Key, instanceID, why, err)
 		return
 	}
@@ -543,7 +543,7 @@ func (e *engineRuntimeState) endBox(ctx context.Context, instanceID, why string)
 // 5). "Why is this engine running on the expensive box" is a question somebody asks a day later,
 // with only the ledger to answer it — which a row widened to several types (decision 1) could
 // not answer before: the offer id names the RANGE, not what was actually bought. instanceType is
-// EC2 Fleet's own answer (engineFleetInstanceType), logged even when it duplicates a single-type
+// EC2 Fleet's own answer (enginefleet's instanceTypeOf), logged even when it duplicates a single-type
 // row's only choice, so every line has the same shape to read or to query for later. Uptime is
 // not this line's job: it is the gap between this timestamp and the matching
 // "engine.<key>.box"/"engine.<key>.interrupted" line for the same instance id, both already
@@ -647,13 +647,13 @@ func (e *engineRuntimeState) offerOnBox(ctx context.Context) (string, string, bo
 	if e == nil || e.fleet == nil {
 		return "", "", false
 	}
-	b, ok := e.fleet.current(ctx)
-	if !ok || b.offerID == "" {
+	b, ok := e.fleet.Current(ctx)
+	if !ok || b.OfferID == "" {
 		return "", "", false
 	}
-	buy := b.buy
+	buy := b.Buy
 	if buy != engineBuySpot {
 		buy = engineBuyOnDemand
 	}
-	return b.offerID, buy, true
+	return b.OfferID, buy, true
 }

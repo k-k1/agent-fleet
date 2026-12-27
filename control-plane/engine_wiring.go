@@ -10,7 +10,9 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetable"
 )
 
 type (
@@ -37,6 +39,49 @@ type (
 	engineServiceView = enginectl.ServiceView
 	engineSettings    = enginectl.Settings
 )
+
+// The box purchase (internal/enginefleet) and the engine table (internal/enginetable).
+type (
+	engineFleet    = enginefleet.Fleet
+	engineFleetAPI = enginefleet.API
+	engineSSMAPI   = enginetable.SSMAPI
+)
+
+const engineFleetRefused = enginefleet.Refused
+
+func newEngineFleet(api engineFleetAPI, key, pool, template string, subnets []string) *engineFleet {
+	return enginefleet.New(api, key, pool, template, subnets)
+}
+
+func engineBoxRole(d engineDef) string { return enginefleet.BoxRole(d) }
+
+func loadEngineTable(ctx context.Context, api engineSSMAPI) (engineTable, error) {
+	return enginetable.Load(ctx, api)
+}
+
+func parseEngineTable(raw string) (engineTable, error) { return enginetable.Parse(raw) }
+
+func engineSubnets() []string { return enginetable.Subnets() }
+
+func engineComfyEnvRow() (engineDef, string, bool) { return enginetable.ComfyEnvRow() }
+
+func engineComfyRow(url, origin string) engineDef { return enginetable.ComfyRow(url, origin) }
+
+func engineLlmEnvRow() (engineDef, bool) { return enginetable.LlmEnvRow() }
+
+func engineTableWithEnvRow(rows []engineDef, env engineDef, envVar string) []engineDef {
+	return enginetable.WithEnvRow(rows, env, envVar)
+}
+
+func engineTableNeedsAWS(t engineTable) bool { return enginetable.NeedsAWS(t) }
+
+func engineEnvAPIKey(d engineDef) string { return enginetable.EnvAPIKey(d) }
+
+func engineAPIKeyEnvName(key string) string { return enginetable.APIKeyEnvName(key) }
+
+func readEngineAPIKey(ctx context.Context, api engineSSMAPI, d engineDef) string {
+	return enginetable.ReadAPIKey(ctx, api, d)
+}
 
 // The three values an engine's mode setting takes (ADR 0070 decision 7). The desired count
 // is no longer the admin's intent — under on-demand it moves by itself — so the intent

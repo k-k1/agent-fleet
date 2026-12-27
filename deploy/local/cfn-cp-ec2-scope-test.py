@@ -299,13 +299,13 @@ INVENTORY = [
     # which is assumed to be authorized against the caller's RunInstances (ADR 0077,
     # unmeasured); on-demand and spot both shown. PassRole of the engine role is 60-engines'
     # own, unchanged, and not modelled here. ---
-    ("engine_fleet.go", "request", "CreateFleet", 1,
+    ("internal/enginefleet/fleet.go", "request", "CreateFleet", 1,
         [create_fleet(ENGINE, image("ami-gpu", c)) for c in AMAZON_IMAGE]
         + [create_fleet(ENGINE, None)]
         # The GPU AMI is resolve:ssm at launch: no id to name, Amazon's keys only.
         + every_reading(ENGINE, [image("ami-gpu", c) for c in AMAZON_IMAGE])
         + every_reading(ENGINE, [image("ami-gpu", c) for c in AMAZON_IMAGE], [SPOT])),
-    ("engine_fleet.go", "terminate", "TerminateInstances", 1, [
+    ("internal/enginefleet/fleet.go", "Terminate", "TerminateInstances", 1, [
         request("ec2:TerminateInstances", [ec2("instance", "i-engine", ENGINE)])]),
     # --- one-shot tasks. Each names only the execution role, which PassTaskRoles
     # (20-platform) lets the CP pass to ecs-tasks; no task role. ---
