@@ -4,6 +4,8 @@ import {
   providerLabel,
   cloudRunParts,
   cloudRunSummary,
+  codexLaunches,
+  foldedRuns,
   hideUnlinkedCodexCommands,
   parseCloudRuns,
   placeRuns,
@@ -235,9 +237,8 @@ describe("placeRuns", () => {
     const g = [groups[0], block("assistant", 1, [bash(cmd)], [1])];
     expect(placeRuns(g, [at(2)]).onTool.get(toolKey(1, 0))).toHaveLength(1);
   });
-  it("leaves loose a run after a member prompt, before any call, or in a block without row times", () => {
+  it("leaves loose a run before any call, or in a block without row times", () => {
     const noTimes = groups.map((g) => ({ ...g, partTs: undefined })) as Group[];
-    expect(placeRuns(groups, [at(45)]).loose).toHaveLength(1);
     expect(placeRuns(groups, [at(1)]).loose).toHaveLength(1);
     expect(placeRuns(noTimes, [at(5)]).loose).toHaveLength(1);
     expect(placeRuns(groups, [at(5, { startedAt: "garbage" })]).loose).toHaveLength(1);
@@ -284,5 +285,141 @@ describe("placeRuns", () => {
     const p = placeRuns(g, [at(5, { provider: "gcp", profile: "dev" }), at(6, { provider: "aws", profile: "dev" })]);
     expect(p.onTool.get(toolKey(1, 0))?.map((r) => r.id)).toEqual(["r5"]);
     expect(p.onTool.get(toolKey(1, 2))?.map((r) => r.id)).toEqual(["r6"]);
+  });
+});
+
+// A background command from an earlier turn starts its run after the member has prompted again.
+describe("placeRuns for a background command's run", () => {
+  const T = (s: number) => new Date(Date.UTC(2026, 9, 30, 12, 0, s)).toISOString();
+  const call = (tool: string, info: string): Part => ({ kind: "tool", tool, info });
+  const bash = (info: string) => call("Bash", info);
+  const block = (role: string, idx: number, parts: Part[], times: number[], extra: Partial<Group> = {}): Group =>
+    ({ role, idx, ts: T(times[0]), parts, partTs: times.map(T), origins: parts.map(() => ""), ...extra }) as unknown as Group;
+  const at = (s: number, extra: Partial<CloudRun> = {}): CloudRun => ({ ...base, id: "r" + s, startedAt: T(s), ...extra });
+  const prompt = (idx: number, s: number, extra: Partial<Group> = {}) => block("user", idx, [{ kind: "text", text: "next" }], [s], extra);
+  const reply = (idx: number, parts: Part[], times: number[]) => block("assistant", idx, parts, times);
+  const where = (g: Group[], run: CloudRun) => {
+    const p = placeRuns(g, [run]);
+    return { onTool: [...p.onTool.keys()], inWork: [...p.inWork.keys()], loose: p.loose.length };
+  };
+  const launcher = reply(1, [bash("./wait-then-deploy.sh"), { kind: "text", text: "started" }], [1, 2]);
+
+  it("takes the earlier call when the run started before the latest block's first call", () => {
+    const g = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [{ kind: "text", text: "checking" }, bash("ls")], [11, 20])];
+    expect(where(g, at(15))).toEqual({ onTool: [toolKey(1, 0)], inWork: [], loose: 0 });
+  });
+  it("waits for a new prompt's reply even when the status reads idle", () => {
+    // One poll can read the status before the turn starts and the run after it did.
+    const asked = [prompt(0, 0), launcher, prompt(2, 10)];
+    expect(where(asked, at(15))).toEqual({ onTool: [], inWork: [], loose: 1 });
+    expect(where([...asked, reply(3, [bash("./deploy.sh")], [14])], at(15)).onTool).toEqual([toolKey(3, 0)]);
+  });
+  it("takes the nearest earlier block that has a call, and the named call inside it", () => {
+    const older = reply(1, [bash("af-aws-exec --profile prod-admin -- true")], [1]);
+    const nearer = reply(3, [bash("./deploy.sh")], [6]);
+    const chat = reply(5, [{ kind: "text", text: "sure" }], [11]);
+    expect(where([prompt(0, 0), older, prompt(2, 5), nearer, prompt(4, 10), chat], at(15)).onTool).toEqual([toolKey(3, 0)]);
+    const both = reply(1, [bash("af-aws-exec --profile prod-admin -- true"), bash("ls")], [1, 2]);
+    expect(where([prompt(0, 0), both, prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }], [11])], at(15)).onTool).toEqual([toolKey(1, 0)]);
+  });
+  it.each([
+    ["a subagent", { kind: "delegation", tool: "Agent", info: "check" } as Part, "aws"],
+    ["an opaque Codex cell", call("exec", "// @exec:"), "aws"],
+    ["an opaque Codex cell", call("exec", "// @exec:"), "gcp"],
+  ])("takes nothing from an earlier turn that also ran %s, even a call naming the wrapper (%s, %s)", (_, other, provider) => {
+    const wrapper = provider === "gcp" ? "af-gcloud-exec" : "af-aws-exec";
+    const named = bash(wrapper + " --profile prod-admin -- true");
+    const later = reply(3, [{ kind: "text", text: "ok" }], [11]);
+    for (const parts of [[named, other], [other, named]]) {
+      const g = [prompt(0, 0), launcher, prompt(2, 5), reply(3, parts, [6, 7]), prompt(4, 10), { ...later, idx: 5 }];
+      expect(where(g, at(15, { provider }))).toEqual({ onTool: [], inWork: [], loose: 1 });
+    }
+  });
+  it.each(["aws", "gcp"])("gives an earlier turn's run only to a tool that runs commands (%s)", (provider) => {
+    const wrapper = provider === "gcp" ? "af-gcloud-exec" : "af-aws-exec";
+    const search = call("Grep", wrapper + " --profile prod-admin");
+    const print: Part = { kind: "tool", tool: "exec", info: 'text("' + wrapper + ' --profile prod-admin")', noShell: true };
+    const later = reply(5, [{ kind: "text", text: "ok" }], [11]);
+    const g = [prompt(0, 0), launcher, prompt(2, 5), reply(3, [search, print], [6, 7]), prompt(4, 10), later];
+    expect(where(g, at(15, { provider })).onTool).toEqual([toolKey(1, 0)]);
+    expect(where([prompt(0, 0), reply(1, [search], [1]), prompt(4, 10), later], at(15, { provider })).loose).toBe(1);
+  });
+  it("leaves a run right after the member's own ! command loose", () => {
+    const own = prompt(2, 10, { bash: true });
+    expect(where([prompt(0, 0), launcher, own], at(15))).toEqual({ onTool: [], inWork: [], loose: 1 });
+  });
+  it("does not move a Codex run that names its command onto an older call", () => {
+    expect(where([prompt(0, 0), launcher, prompt(2, 10)], at(15, { codexExecId: "exec-1" }))).toEqual({ onTool: [], inWork: [], loose: 1 });
+  });
+  it("does not give the run to a Monitor that only watches, unless it names the wrapper", () => {
+    const watching = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [call("Monitor", "tail -f deploy.log")], [11])];
+    expect(where(watching, at(15)).onTool).toEqual([toolKey(1, 0)]);
+    const named = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [call("Monitor", "af-aws-exec --profile prod-admin -- true")], [11])];
+    expect(where(named, at(15)).onTool).toEqual([toolKey(3, 0)]);
+  });
+  it.each([
+    ["a subagent", reply(3, [{ kind: "delegation", tool: "Agent", info: "check" }], [6]), {}],
+    ["a Codex cell, for Google Cloud", reply(3, [call("exec", "// @exec:")], [6]), { provider: "gcp" }],
+    ["a member's ! command", block("user", 3, [{ kind: "text", text: "./launch.sh &" }], [6], { bash: true }), {}],
+  ])("stops at %s in a turn between", (_, between, extra) => {
+    const g = [prompt(0, 0), launcher, prompt(2, 5), between, prompt(4, 10), reply(5, [{ kind: "text", text: "ok" }], [11])];
+    expect(where(g, at(15, extra))).toEqual({ onTool: [], inWork: [], loose: 1 });
+  });
+  it("stops at a nested Codex command whose row the mirror hides", () => {
+    const ls = { kind: "tool", tool: "exec_command", info: "ls" };
+    const turns: Turn[] = [
+      { role: "user", idx: 0, ts: T(0), text: "list" },
+      { role: "assistant", idx: 1, ts: T(2), parts: [ls] },
+      { role: "assistant", idx: 2, ts: T(3), parts: [{ ...ls, info: "./start.sh", codexExecId: "nested" }] },
+      { role: "user", idx: 3, ts: T(5), text: "next" },
+      { role: "assistant", idx: 4, ts: T(6), parts: [{ kind: "text", text: "ok" }] },
+    ];
+    const run = at(15, { provider: "gcp" });
+    const place = (all: Turn[]) =>
+      placeRuns(groupTurns(hideUnlinkedCodexCommands(all, [run])), [run], false, codexLaunches(all));
+    expect(place(turns).loose).toHaveLength(1);
+    // The window can begin inside the cell, with the hidden row ahead of every visible one.
+    expect(place([turns[2], turns[1], ...turns.slice(3)].map((t, i) => (i < 2 ? { ...t, ts: T(i + 1) } : t))).loose).toHaveLength(1);
+    // Without the command, the same turns give the run to the earlier call.
+    expect(place(turns.filter((t) => t.idx !== 2)).onTool.size).toBe(1);
+    // In the same millisecond as the prompt, the row order decides which side of it the row is on.
+    const around = (hidden: number, prompted: number): Turn[] => [
+      { role: "user", idx: prompted, ts: T(5), text: "go" },
+      { ...turns[2], idx: hidden, ts: T(5) },
+      { role: "assistant", idx: 3, ts: T(6), parts: [ls] },
+      ...turns.slice(3).map((t, i) => ({ ...t, idx: 4 + i, ts: T(10 + i) })),
+    ];
+    const [asked, hidden, ...rest] = around(2, 1);
+    expect(place([asked, hidden, ...rest]).loose).toHaveLength(1);
+    const [later, earlier, ...tail] = around(1, 2);
+    expect(place([earlier, later, ...tail]).onTool.size).toBe(1);
+  });
+  it("waits, mid-turn, until a row newer than the run shows its call is not still on the way", () => {
+    const running = (g: Group[]) => placeRuns(g, [at(15)], true);
+    const own = reply(3, [bash("./deploy.sh")], [14]);
+    const before = [prompt(0, 0), launcher, prompt(2, 10)];
+    // The poll carries the run before the reply's row: it must not sit on the old call meanwhile.
+    expect(running(before).loose).toHaveLength(1);
+    expect([...running([...before, own]).onTool.keys()]).toEqual([toolKey(3, 0)]);
+    // A later prompt is no reply: the run's call may still be on the way.
+    expect(running([...before, prompt(3, 20)]).loose).toHaveLength(1);
+    // A later row without a call: the launch was an earlier one.
+    const moved = [...before, reply(3, [{ kind: "text", text: "checking" }], [20])];
+    expect([...running(moved).onTool.keys()]).toEqual([toolKey(1, 0)]);
+  });
+});
+
+describe("foldedRuns", () => {
+  const run = (id: string, s: number): CloudRun => ({ ...base, id, startedAt: "2026-10-30T12:00:0" + s + "Z" });
+  const placement = {
+    onTool: new Map([[toolKey(1, 0), [run("a", 3)]], [toolKey(1, 2), [run("b", 1)]], [toolKey(2, 0), [run("c", 1)]]]),
+    inWork: new Map([[1, [run("w", 2)]]]),
+    loose: [],
+  };
+  const ids = (parts: number[], work: boolean) => foldedRuns(placement, 1, parts, work).map((r) => r.id);
+  it("counts the runs of the folded calls in start order, and the work trace's only when it is folded", () => {
+    expect(ids([0, 1, 2], false)).toEqual(["b", "a"]);
+    expect(ids([0, 1, 2], true)).toEqual(["b", "w", "a"]);
+    expect(ids([1], false)).toEqual([]);
   });
 });

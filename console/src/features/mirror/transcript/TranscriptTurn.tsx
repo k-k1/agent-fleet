@@ -267,15 +267,26 @@ function TranscriptTurnImpl({
     });
   }
   const liftedCards = split ? [...toolCards].filter(([i]) => i < split.at) : [];
+  // A carded call draws no note, so the fold does not count it.
+  const workFoldNote = split
+    ? caps.foldNote?.(
+        turn,
+        turn.parts.slice(0, split.at).flatMap((p, i) => (p.kind === "tool" && !toolCards.has(i) ? [i] : [])),
+        true,
+      )
+    : null;
   // A run of tool traces with the carded calls taken out: each card stands on its own, and the
   // traces between two cards stay one foldable run.
   const renderToolRun = (tools: { p: Part; i: number }[], base: number, liftCards: boolean) => {
     const noteOf = caps.toolNote ? (i: number) => caps.toolNote!(turn, base + i) : undefined;
-    if (!toolCards.size) return <ToolRun key={"tr" + (base + tools[0].i)} tools={tools} onOpenDiff={caps.openDiff} noteOf={noteOf} />;
+    const foldNoteOf = (run: { i: number }[]) => caps.foldNote?.(turn, run.map((t) => base + t.i), false);
+    if (!toolCards.size)
+      return <ToolRun key={"tr" + (base + tools[0].i)} tools={tools} onOpenDiff={caps.openDiff} noteOf={noteOf} foldNote={foldNoteOf(tools)} />;
     const out: ReactNode[] = [];
     let run: { p: Part; i: number }[] = [];
     const flush = () => {
-      if (run.length) out.push(<ToolRun key={"tr" + (base + run[0].i)} tools={run} onOpenDiff={caps.openDiff} noteOf={noteOf} />);
+      if (run.length)
+        out.push(<ToolRun key={"tr" + (base + run[0].i)} tools={run} onOpenDiff={caps.openDiff} noteOf={noteOf} foldNote={foldNoteOf(run)} />);
       run = [];
     };
     for (const t of tools) {
@@ -721,6 +732,7 @@ function TranscriptTurnImpl({
             <WorkDisclosure
               tools={split.tools}
               responses={split.responses}
+              foldNote={workFoldNote}
               open={workOpen}
               onToggle={() => {
                 work.current.open = !work.current.open;

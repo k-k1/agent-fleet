@@ -42,6 +42,7 @@ export function useTranscriptCaps({
   toolCard,
   toolNote,
   workNote,
+  foldNote,
   turnChanges,
   maxSpend,
 }: {
@@ -62,6 +63,7 @@ export function useTranscriptCaps({
   toolCard?: TranscriptCaps["toolCard"];
   toolNote?: TranscriptCaps["toolNote"];
   workNote?: TranscriptCaps["workNote"];
+  foldNote?: TranscriptCaps["foldNote"];
   turnChanges?: TranscriptCaps["turnChanges"];
   maxSpend: number;
 }) {
@@ -155,6 +157,7 @@ export function useTranscriptCaps({
       // Likewise: a new one exactly when a run lands or a call it could belong to does.
       toolNote,
       workNote,
+      foldNote,
       // Likewise: a new one only when a turn's comparison lands.
       turnChanges,
       // Only the owner of a Managed session can edit its queue; a Terminal (CLI) session's
@@ -190,6 +193,7 @@ export function useTranscriptCaps({
       toolCard,
       toolNote,
       workNote,
+      foldNote,
       turnChanges,
       canRemoveQueue,
       readOnly,

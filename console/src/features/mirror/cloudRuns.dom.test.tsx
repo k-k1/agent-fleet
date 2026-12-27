@@ -23,6 +23,7 @@ let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 let runs: unknown[] | undefined;
 let turns: unknown[] = TURNS;
+let status = "idle";
 
 async function settle(rounds = 5) {
   for (let i = 0; i < rounds; i++) {
@@ -42,6 +43,7 @@ async function until(cond: () => boolean, what: string) {
 
 beforeEach(() => {
   turns = TURNS;
+  status = "idle";
   localStorage.clear();
   setLocale("en");
   useWorkspaceStore.setState({ state: "running" });
@@ -66,7 +68,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const url = String(input);
     const body = url.includes(`/sessions/${SESSION}/messages`)
-      ? { cursor: turns.length, alive: true, status: "idle", messages: turns, ...(runs ? { cloudRuns: runs } : {}) }
+      ? { cursor: turns.length, alive: true, status, messages: turns, ...(runs ? { cloudRuns: runs } : {}) }
       : {};
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   });
@@ -157,6 +159,9 @@ describe("af-aws-exec runs in the mirror", () => {
     ];
     await mount("codex");
     await until(() => document.body.textContent!.includes("thanks"), "the transcript");
+    // Closed, the work fold counts the runs on its calls and in its work trace alike.
+    expect(document.querySelector(".mt-work-head .cloud-run-count")?.textContent).toBe("2 runs");
+    expect(document.querySelector(".mt-work-head .cloud-run-failed")?.textContent).toBe("1 failed");
     await act(async () => document.querySelector<HTMLButtonElement>('.mt-work-head[aria-expanded="false"]')?.click());
     const tools = document.querySelector<HTMLButtonElement>(".mt-work .mt-toolrun-head");
     expect(tools).toBeTruthy();
@@ -222,5 +227,97 @@ describe("af-aws-exec runs in the mirror", () => {
     expect(row.querySelector("time")?.dateTime).toBe(run.startedAt);
     expect(row.textContent).toContain("prod-admin");
     expect(row.textContent).toContain("aws s3 ls · " + outcome);
+  });
+
+  const click = (sel: string) => act(async () => document.querySelector<HTMLButtonElement>(sel)!.click());
+  const badge = (sel: string) => document.querySelector(sel + " .cloud-run-badge");
+
+  it.each([
+    { provider: "aws", label: "AWS", wrapper: "af-aws-exec" },
+    { provider: "gcp", label: "Google Cloud", wrapper: "af-gcloud-exec" },
+  ])("says on a closed fold that $label runs are inside, and shows each run once when opened", async ({ provider, label, wrapper }) => {
+    const cmd = wrapper + " --profile prod-admin -- ./deploy.sh";
+    turns = [
+      TURNS[0],
+      {
+        role: "assistant", idx: 1, ts: "2026-10-30T12:04:00Z",
+        parts: [{ kind: "tool", tool: "Bash", info: cmd }, { kind: "tool", tool: "Bash", info: cmd }, { kind: "tool", tool: "Read", info: "log" }],
+      },
+      { role: "assistant", idx: 2, ts: "2026-10-30T12:06:00Z", parts: [{ kind: "text", text: "Deployed." }] },
+      { ...TURNS[2], idx: 3 },
+    ];
+    const [run] = runs as Array<Record<string, unknown>>;
+    const one = { ...run, provider };
+    runs = [one, { ...one, id: "second", startedAt: "2026-10-30T12:05:30Z", refused: "confirm_required" }];
+    await mount();
+    await until(() => !!badge(".mt-work-head"), "the badge on the work fold");
+
+    const work = badge(".mt-work-head")!;
+    expect(work.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(label);
+    expect(work.querySelector(".cloud-run-count")?.textContent).toBe("2 runs");
+    expect(work.querySelector(".cloud-run-failed")?.textContent).toBe("1 failed");
+
+    await click(".mt-work-head");
+    expect(badge(".mt-work-head")).toBeNull();
+    const tools = badge(".mt-toolrun-head")!;
+    expect(tools.querySelector(".cloud-run-count")?.textContent).toBe("2 runs");
+    expect(tools.querySelector(".cloud-run-failed")?.textContent).toBe("1 failed");
+
+    await click(".mt-toolrun-head");
+    expect(document.querySelector(".cloud-run-badge")).toBeNull();
+    const heads = [...document.querySelectorAll(".cloud-run-head")];
+    expect(heads).toHaveLength(1);
+    expect(heads[0].closest(".mt-tool-noted")).toBeTruthy();
+    expect(heads[0].textContent).toContain("2 runs");
+  });
+
+  it("leaves the folds of a turn without runs as they were", async () => {
+    turns = [
+      TURNS[0],
+      { role: "assistant", idx: 1, ts: "2026-10-30T12:04:00Z", parts: [{ kind: "tool", tool: "Bash", info: "ls" }, { kind: "tool", tool: "Read", info: "log" }] },
+      { role: "assistant", idx: 2, ts: "2026-10-30T12:06:00Z", parts: [{ kind: "text", text: "Done." }] },
+      { ...TURNS[2], idx: 3 },
+    ];
+    runs = undefined;
+    await mount();
+    await until(() => document.body.textContent!.includes("thanks"), "the transcript");
+    expect(document.querySelector(".mt-work-head")!.textContent).toBe("Working steps2 tools");
+    await click(".mt-work-head");
+    expect(document.querySelector(".mt-toolrun-head")!.textContent).toBe("2 toolsBash · Read");
+    expect(document.querySelector(".cloud-run-badge")).toBeNull();
+  });
+
+  it.each([
+    { label: "once the turn is over", now: "idle", onCall: true },
+    { label: "not while the new turn is running", now: "working", onCall: false },
+  ])("moves a background run onto the earlier call $label", async ({ now, onCall }) => {
+    status = now;
+    turns = [
+      TURNS[0],
+      { role: "assistant", idx: 1, ts: "2026-10-30T12:01:00Z", parts: [{ kind: "tool", tool: "Bash", info: "./wait-then-deploy.sh" }] },
+      { role: "user", idx: 2, ts: "2026-10-30T12:04:00Z", text: "thanks" },
+      { role: "assistant", idx: 3, ts: "2026-10-30T12:04:30Z", parts: [{ kind: "text", text: "You are welcome." }] },
+    ];
+    await mount();
+    await until(() => !!document.querySelector(".cloud-run"), "the run row");
+    await settle();
+    expect(!!document.querySelector(".mt-tool-noted .cloud-run")).toBe(onCall);
+  });
+
+  // The row is hidden from the transcript, so only the view's wiring can tell the placement of it.
+  it("moves no background run past a Codex command it does not show", async () => {
+    const ls = { kind: "tool", tool: "exec_command", info: "ls" };
+    turns = [
+      TURNS[0],
+      { role: "assistant", idx: 1, ts: "2026-10-30T12:01:00Z", parts: [ls] },
+      { role: "assistant", idx: 2, ts: "2026-10-30T12:02:00Z", parts: [{ ...ls, info: "./start.sh", codexExecId: "nested" }] },
+      { role: "user", idx: 3, ts: "2026-10-30T12:04:00Z", text: "thanks" },
+      { role: "assistant", idx: 4, ts: "2026-10-30T12:04:30Z", parts: [{ kind: "text", text: "You are welcome." }] },
+    ];
+    await mount("codex");
+    await until(() => !!document.querySelector(".cloud-run"), "the run row");
+    await settle();
+    expect(document.querySelector(".mt-tool-noted .cloud-run")).toBeNull();
+    expect(document.body.textContent).not.toContain("./start.sh");
   });
 });

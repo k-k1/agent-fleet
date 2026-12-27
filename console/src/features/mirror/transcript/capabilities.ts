@@ -161,6 +161,12 @@ export interface TranscriptCaps {
    */
   toolNote?: (turn: Group, i: number) => ReactNode | null;
   /**
+   * What a CLOSED fold says on its summary line about the host's notes inside it: those under
+   * the tool calls at `parts` (positions in turn.parts), plus the turn's workNote when `work`.
+   * null or absent → the line says nothing more.
+   */
+  foldNote?: (turn: Group, parts: number[], work: boolean) => ReactNode | null;
+  /**
    * Files a turn changed that its transcript does not name, by the agent's turn id. Absent → no
    * such row; the shared view has none, because its DTO drops every path.
    */

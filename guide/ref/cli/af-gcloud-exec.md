@@ -211,6 +211,10 @@ Each run leaves one line in the session's conversation:
 - Profile, project, account and impersonated service account, if any
 - Program name and exit status, or the reason the program did not run
 
+The line appears under the shell call that the run is matched to. When there is none (a run you started yourself,
+or a session type whose conversation has no timestamps), it stands between the turns, by start time. A folded tool group or **Working steps** block that holds
+runs says so on its summary line, with the number of runs and any failures in red.
+
 The command's arguments are never recorded. `--list` and `--help` are not recorded. Recent runs from every session
 are under "**Recent runs**" on the "Google Cloud" tab of Settings.
 

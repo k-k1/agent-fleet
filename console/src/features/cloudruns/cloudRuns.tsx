@@ -16,7 +16,7 @@ import {
 } from "./cloudRunsModel.ts";
 import "./cloudRuns.css";
 
-export { parseCloudRuns, placeRuns, toolKey, type CloudRun } from "./cloudRunsModel.ts";
+export { codexLaunches, foldedRuns, parseCloudRuns, placeRuns, toolKey, type CloudRun } from "./cloudRunsModel.ts";
 
 /** The provider's brand icon, the same one the WS bar's badge uses, named for screen readers. */
 function ProviderIcon({ provider }: { provider: string }) {
@@ -91,6 +91,21 @@ export function CloudRunGroup({ runs, placement }: { runs: CloudRun[]; placement
         </div>
       )}
     </div>
+  );
+}
+
+/** CloudRunBadge is what a closed fold's summary line says about the runs inside it: the
+ *  providers, the count, and the failures apart in the error colour, as a group's head does. */
+export function CloudRunBadge({ runs }: { runs: CloudRun[] }) {
+  const { failed, providers } = cloudRunSummary(runs);
+  return (
+    <span className="cloud-run-badge">
+      {providers.map((p) => (
+        <ProviderIcon key={p} provider={p} />
+      ))}
+      <span className="cloud-run-count">{tCount("cloudruns.runs_count", runs.length)}</span>
+      {failed > 0 && <span className="cloud-run-failed">{tCount("cloudruns.failed_count", failed)}</span>}
+    </span>
   );
 }
 

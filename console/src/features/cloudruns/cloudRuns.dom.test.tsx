@@ -175,3 +175,33 @@ describe("CloudRunGroup", () => {
     expect(cards).toHaveLength(2);
   });
 });
+
+// The work fold must count exactly what it hides: not a carded call, which draws no note, and
+// not a call after the answer, which its own row counts.
+describe("foldNote positions", () => {
+  it("names the calls each closed fold holds, as a turn grows past its answer", async () => {
+    const caps = {
+      agentName: "Claude",
+      toolCard: (p: { tool?: string }) => (p.tool === "Card" ? <div className="test-card" /> : null),
+      foldNote: (_: unknown, parts: number[], work: boolean) => {
+        return <span className="test-fold-note">{(work ? "work:" : "run:") + parts.join(",")}</span>;
+      },
+    };
+    const tool = (name: string) => ({ kind: "tool", tool: name, info: name });
+    const parts = [tool("Card"), tool("Bash"), tool("Read"), { kind: "text", text: "Here is the final answer." }];
+    const view = (p: unknown[]) => (
+      <TranscriptView
+        groups={[{ role: "assistant", idx: 1, parts: p, origins: p.map(() => "") }] as never}
+        caps={caps as never}
+        autoCollapseWork
+      />
+    );
+    await render(view(parts));
+    const notes = () => [...host.querySelectorAll(".test-fold-note")].map((n) => n.textContent);
+    expect(notes().sort()).toEqual(["run:1,2", "work:1,2"]);
+
+    // Tools after the answer: the latched boundary stays, and they are their own fold.
+    await act(async () => root!.render(view([...parts, tool("Bash"), tool("Read")])));
+    expect(notes().sort()).toEqual(["run:1,2", "run:4,5", "work:1,2"]);
+  });
+});

@@ -54,7 +54,7 @@ import { DiscardNotice } from "./parts/DiscardNotice.tsx";
 import { PendingPeersNotice } from "./parts/PendingPeersNotice.tsx";
 import { BackgroundShellsPanel } from "./parts/BackgroundShellsPanel.tsx";
 import { WatchesPanel } from "./parts/WatchesPanel.tsx";
-import { CloudRunGroup, cloudRunCards, placeRuns, toolKey } from "../cloudruns/cloudRuns.tsx";
+import { CloudRunBadge, CloudRunGroup, cloudRunCards, codexLaunches, foldedRuns, placeRuns, toolKey } from "../cloudruns/cloudRuns.tsx";
 import { hideUnlinkedCodexCommands } from "../cloudruns/cloudRunsModel.ts";
 import { MirrorConfirmCards } from "../awsconfirm/AwsConfirmCard.tsx";
 import { useAwsConfirmStore } from "../awsconfirm/store.ts";
@@ -478,7 +478,10 @@ function MirrorViewBody({
 
   // Use the whole loaded window so a run whose tool call has not been paged in yet can
   // move into the work trace when that page arrives.
-  const placedRuns = useMemo(() => placeRuns(groups, cloudRuns), [groups, cloudRuns]);
+  const placedRuns = useMemo(
+    () => placeRuns(groups, cloudRuns, st.turnBusy, codexLaunches(dedup.turns)),
+    [groups, cloudRuns, st.turnBusy, dedup.turns],
+  );
   const toolNote = useMemo(() => {
     const { onTool } = placedRuns;
     if (!onTool.size) return undefined;
@@ -494,6 +497,14 @@ function MirrorViewBody({
     return (turn: Group) => {
       const runs = typeof turn.idx === "number" ? inWork.get(turn.idx) : undefined;
       return runs ? <CloudRunGroup runs={runs} placement="work" /> : null;
+    };
+  }, [placedRuns]);
+
+  const foldNote = useMemo(() => {
+    if (!placedRuns.onTool.size && !placedRuns.inWork.size) return undefined;
+    return (turn: Group, parts: number[], work: boolean) => {
+      const runs = typeof turn.idx === "number" ? foldedRuns(placedRuns, turn.idx, parts, work) : [];
+      return runs.length ? <CloudRunBadge runs={runs} /> : null;
     };
   }, [placedRuns]);
 
@@ -517,6 +528,7 @@ function MirrorViewBody({
     toolCard,
     toolNote,
     workNote,
+    foldNote,
     turnChanges: turnChangesById,
     maxSpend,
   });

@@ -193,10 +193,109 @@ export function hideUnlinkedCodexCommands(turns: Turn[], runs: CloudRun[]): Turn
   });
 }
 
+/** A Codex runtime command row: when it arrived, and where it is in the transcript. */
+export interface CodexLaunch {
+  ms: number;
+  row: number;
+}
+
+/** Read before hideUnlinkedCodexCommands: a row it hides still says that a nested command ran,
+ *  which stops takeEarlier. */
+export function codexLaunches(turns: Turn[]): CodexLaunch[] {
+  return turns.flatMap((turn) => {
+    const ms = turn.parts?.[0]?.codexExecId && turn.ts ? Date.parse(turn.ts) : NaN;
+    // A row without a number counts as the newest one: guessing less is the safe side.
+    return Number.isFinite(ms) ? [{ ms, row: turn.idx ?? Infinity }] : [];
+  });
+}
+
 function appendRun<K>(placement: Map<K, CloudRun[]>, key: K, run: CloudRun) {
   const list = placement.get(key);
   if (list) list.push(run);
   else placement.set(key, [run]);
+}
+
+/** The calls of one block that can take a run, as positions in its parts (-1: none). */
+interface Candidates {
+  /** The latest call whose command names the wrapper and the run's profile. */
+  named: number;
+  /** The latest shell call. */
+  shell: number;
+  /** The latest Codex cell whose nested commands the transcript does not show (AWS only). */
+  opaque: number;
+}
+
+/** `earlier` marks a block of an earlier turn, where only a tool that runs commands takes a
+ *  run: a search for the wrapper's name, or a print-only cell, started nothing. */
+function candidates(g: Group, r: CloudRun, at: number, earlier: boolean): Candidates {
+  const c: Candidates = { named: -1, shell: -1, opaque: -1 };
+  g.parts.forEach((p, i) => {
+    if (p.kind !== "tool" || p.codexExecId) return;
+    const ts = g.partTs?.[i];
+    const ms = ts ? Date.parse(ts) : NaN;
+    if (!Number.isFinite(ms) || ms > at) return;
+    const cmd = commandOf(p);
+    if (earlier && !SHELL_TOOL.test(p.tool || "") && p.tool !== "Monitor") return;
+    if (r.provider === "aws") {
+      if (p.noShell) return;
+      if (p.tool === "exec") {
+        c.opaque = i;
+        return;
+      }
+      if (AWS_PROBE.test(cmd.trim())) return;
+    }
+    const isShell = SHELL_TOOL.test(p.tool || "");
+    if ((c.opaque < 0 || isShell) && namesRun(cmd, r)) c.named = i;
+    if (isShell) c.shell = i;
+  });
+  return c;
+}
+
+/** takeRun puts a run on one of the block's calls, or in its work trace after an opaque launch.
+ *  False: nothing in the block can take it. */
+function takeRun(placement: RunPlacement, g: Group, r: CloudRun, at: number, earlier = false): boolean {
+  const idx = g.idx as number;
+  const c = candidates(g, r, at, earlier);
+  if (c.opaque >= 0 && c.named <= c.opaque) {
+    appendRun(placement.inWork, idx, r);
+    return true;
+  }
+  const i = c.named >= 0 ? c.named : c.shell;
+  if (i < 0) return false;
+  appendRun(placement.onTool, toolKey(idx, i), r);
+  return true;
+}
+
+/** Whether the block did something by the run's start that may have launched it without being a
+ *  candidate: a subagent, or a Codex command candidates() does not judge. */
+function mayHaveLaunched(g: Group, at: number): boolean {
+  return g.parts.some((p, i) => {
+    const ts = g.partTs?.[i];
+    if (!ts || !(Date.parse(ts) <= at)) return false;
+    return p.kind === "delegation" || (p.kind === "tool" && (!!p.codexExecId || (p.tool === "exec" && !p.noShell)));
+  });
+}
+
+/** takeEarlier looks back from block `b`, which had no candidate, for the call of an earlier
+ *  turn's background command. It stops at anything that may have launched the run another way
+ *  (a subagent, a Codex cell or command, the member's own `!` command): that turn's calls, and
+ *  older ones, are then a worse guess than no call. No command text overrides this, because a
+ *  label that mentions the wrapper is not proof that the call ran it. `launches` are the
+ *  codexLaunches; one after the block before the taking one stops it too. */
+function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number, r: CloudRun, at: number, launches: CodexLaunch[]): boolean {
+  for (let i = b; i >= 0; i--) {
+    const g = blocks[i].g;
+    // The member's own `!` command: from here on the run may well be its.
+    if (g.bash) return false;
+    if (g.role !== "assistant") continue;
+    if (mayHaveLaunched(g, at)) return false;
+    // A hidden row is in no block, so it counts from the block before this one. Row numbers say
+    // which side of that block it is: its time can equal the prompt's to the millisecond.
+    const after = blocks[i - 1]?.g.lastRow ?? -1;
+    if (launches.some((l) => l.row > after && l.ms <= at)) return false;
+    if (i < b && typeof g.idx === "number" && g.partTs && takeRun(placement, g, r, at, true)) return true;
+  }
+  return false;
 }
 
 /**
@@ -206,16 +305,26 @@ function appendRun<K>(placement: Map<K, CloudRun[]>, key: K, run: CloudRun) {
  * the run's profile wins: a loop or a long command can start several runs after later calls.
  * Without one, the latest shell call takes it (a script that runs the wrapper itself). A run that
  * starts after an opaque launch can still appear in that block's work trace.
+ * When that block has no candidate, or the run started after a member prompt, a background
+ * command from an earlier turn launched it: the nearest earlier block with a candidate takes it
+ * by the same rules (takeEarlier). Otherwise it would hang under the latest reply.
+ * Not before its own call could be missing: while `turnRunning`, or after a prompt with no reply
+ * yet, the walk waits for a reply row newer than the run (a poll can carry the run first, with a
+ * status read before the turn began, and some kinds write a turn's row only as it goes).
  * An unresolved Codex exec may have launched the AWS run. Require a later explicit match
  * in that case, since timing alone cannot establish which call ran the wrapper.
- * The change is scoped to AWS to preserve the existing Google Cloud placement.
+ * That opaque-cell rule is AWS only, to preserve the existing Google Cloud placement.
  */
-export function placeRuns(groups: Group[], runs: CloudRun[]): RunPlacement {
-  const onTool = new Map<string, CloudRun[]>();
-  const inWork = new Map<number, CloudRun[]>();
-  const loose: CloudRun[] = [];
-  if (!runs.length) return { onTool, inWork, loose };
+export function placeRuns(groups: Group[], runs: CloudRun[], turnRunning = false, launches: CodexLaunch[] = []): RunPlacement {
+  const placement: RunPlacement = { onTool: new Map(), inWork: new Map(), loose: [] };
+  const { onTool, inWork, loose } = placement;
+  if (!runs.length) return placement;
   const blocks = groups.map((g) => ({ g, start: g.ts ? Date.parse(g.ts) : NaN }));
+  let newestReply = -Infinity;
+  for (const { g } of blocks) {
+    if (g.role !== "assistant") continue;
+    for (const ts of g.partTs ?? []) newestReply = Math.max(newestReply, (ts && Date.parse(ts)) || -Infinity);
+  }
   const codexTools = new Map<string, string | null>();
   for (const { g } of blocks) {
     const idx = g.idx;
@@ -249,45 +358,32 @@ export function placeRuns(groups: Group[], runs: CloudRun[]): RunPlacement {
       if (Number.isFinite(blocks[i].start) && blocks[i].start <= at) b = i;
     }
     const g = b >= 0 ? blocks[b].g : undefined;
-    if (!g || g.role === "user" || typeof g.idx !== "number" || !g.partTs) {
+    if (!g) {
       loose.push(r);
       continue;
     }
-    if (execId) {
-      appendRun(inWork, g.idx, r);
-      continue;
-    }
-    let named = -1;
-    let shell = -1;
-    let opaque = -1;
-    g.parts.forEach((p, i) => {
-      if (p.kind !== "tool" || p.codexExecId) return;
-      const ts = g.partTs?.[i];
-      const ms = ts ? Date.parse(ts) : NaN;
-      if (!Number.isFinite(ms) || ms > at) return;
-      const cmd = commandOf(p);
-      if (r.provider === "aws") {
-        if (p.noShell) return;
-        if (p.tool === "exec") {
-          opaque = i;
-          return;
-        }
-        if (AWS_PROBE.test(cmd.trim())) return;
+    if (g.role !== "user") {
+      if (typeof g.idx !== "number" || !g.partTs) {
+        loose.push(r);
+        continue;
       }
-      const isShell = SHELL_TOOL.test(p.tool || "");
-      if ((opaque < 0 || isShell) && namesRun(cmd, r)) named = i;
-      if (isShell) shell = i;
-    });
-    const i = named >= 0 ? named : shell;
-    if (opaque >= 0 && named <= opaque) {
-      appendRun(inWork, g.idx, r);
-      continue;
+      if (execId) {
+        appendRun(inWork, g.idx, r);
+        continue;
+      }
+      if (takeRun(placement, g, r, at)) continue;
     }
-    if (i < 0) {
-      loose.push(r);
-      continue;
-    }
-    appendRun(onTool, toolKey(g.idx, i), r);
+    // A Codex run that names its command waits for that command's row instead.
+    const waiting = !!execId || (!(newestReply > at) && (turnRunning || g.role === "user"));
+    if (waiting || !takeEarlier(placement, blocks, b, r, at, launches)) loose.push(r);
   }
-  return { onTool, inWork, loose };
+  return placement;
+}
+
+/** The runs a closed fold hides: those on the calls at `parts` of one block, and the block's
+ *  work-trace runs when the fold holds the work trace. In start order. */
+export function foldedRuns(placement: RunPlacement, groupIdx: number, parts: number[], work: boolean): CloudRun[] {
+  const runs = parts.flatMap((i) => placement.onTool.get(toolKey(groupIdx, i)) ?? []);
+  if (work) runs.push(...(placement.inWork.get(groupIdx) ?? []));
+  return runs.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
 }
