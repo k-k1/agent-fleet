@@ -88,7 +88,7 @@ type Config struct {
 // Ingester starts ingest tasks and reconciles them against ECS.
 type Ingester struct {
 	// defMu guards everything the TABLE decides, because the table reloader replaces it while
-	// requests are reading it (engines.go, startIngest). Before this the block was read once at
+	// requests are reading it (engines.go, StartIngest). Before this the block was read once at
 	// boot and a later table was silently ignored — see Adopt.
 	defMu             sync.RWMutex
 	def               engine.IngestDef
@@ -133,7 +133,7 @@ func (g *Ingester) Def() engine.IngestDef {
 }
 
 // HFTokens and Civitai are the secret carriers built from that block, read through the same
-// lock because adopt rebuilds them when the stack names different secrets.
+// lock because Adopt rebuilds them when the stack names different secrets.
 func (g *Ingester) HFTokens() *enginetoken.HF {
 	if g == nil {
 		return nil

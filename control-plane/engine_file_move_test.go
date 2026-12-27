@@ -103,10 +103,10 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
 	ecsAPI := &fakeIngestECS{}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
 	})
@@ -183,7 +183,7 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 				{Name: aws.String("upload"), ExitCode: aws.Int32(0)},
 			},
 		}}
-		reg.ing.Reconcile(ctx)
+		reg.Ing.Reconcile(ctx)
 		got, _, _ := st.GetEngineIngestJob(ctx, job.ID)
 		return got
 	}
@@ -225,10 +225,10 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
 	ecsAPI := &fakeIngestECS{Refuse: "TaskDefinition is inactive"}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
 	})
@@ -278,10 +278,10 @@ func TestCompleteRefusesToMoveBytesAnotherRowDeclares(t *testing.T) {
 	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
 	ecsAPI := &fakeIngestECS{}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
 	})
@@ -311,10 +311,10 @@ func TestCompleteRefusesToMoveBytesThatAreNotThere(t *testing.T) {
 	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Missing}}
 	ecsAPI := &fakeIngestECS{}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
 	})

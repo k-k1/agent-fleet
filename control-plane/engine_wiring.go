@@ -207,14 +207,14 @@ func newEngineRemoteHost(reg *engineRegistry, mgr *manager) engine.RemoteHost {
 }
 
 func (h engineRemoteHost) Served(key string) (engine.Def, func(), bool) {
-	e := h.reg.get(key)
+	e := h.reg.Get(key)
 	if e == nil {
 		return engine.Def{}, nil, false
 	}
-	return e.def, e.catalog.Invalidate, true
+	return e.Def, e.Catalog.Invalidate, true
 }
 
-func (h engineRemoteHost) Adopt(d engine.Def) bool { return h.reg.adopt(d) }
+func (h engineRemoteHost) Adopt(d engine.Def) bool { return h.reg.Adopt(d) }
 
 func (h engineRemoteHost) NotifyCatalogChanged(ctx context.Context, key string) {
 	// The function variable is read here, before the goroutine starts, as `go notify(...)` did at
@@ -450,10 +450,10 @@ func engineModelVramNeed(m store.EngineModel) (int, string) { return enginecatal
 
 // publishActiveSet writes this engine's active set where its box reads it.
 func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
-	if e.ssm == nil || e.activeParam == "" {
+	if e.SSM == nil || e.ActiveParam == "" {
 		return nil // an inline dev table, or a CP with no AWS: nothing reads it
 	}
-	return enginecatalog.PublishActiveSet(ctx, e.ssm, e.activeParam, e.def.Key, e.catalog.List(ctx))
+	return enginecatalog.PublishActiveSet(ctx, e.SSM, e.ActiveParam, e.Def.Key, e.Catalog.List(ctx))
 }
 
 func newEnginePending(api engineSSMAPI, base, key string) *enginePending {
@@ -461,9 +461,9 @@ func newEnginePending(api engineSSMAPI, base, key string) *enginePending {
 }
 
 func engineHealthy(ctx context.Context, eng *engineRuntimeState) bool {
-	return enginedial.Healthy(ctx, eng.dial())
+	return enginedial.Healthy(ctx, eng.Dial())
 }
 
 func engineLoadedModels(ctx context.Context, eng *engineRuntimeState) []string {
-	return enginedial.LoadedModels(ctx, eng.dial())
+	return enginedial.LoadedModels(ctx, eng.Dial())
 }

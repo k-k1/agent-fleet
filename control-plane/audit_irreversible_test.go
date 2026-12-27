@@ -221,7 +221,7 @@ func TestEngineModelPurgeRefusesWithoutAnAuditRecord(t *testing.T) {
 		BaseModel: "flux1", Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/tmp.safetensors"}}}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	a.mgr.store = auditFailingStore{st, failEveryAudit}
 
 	rec := httptest.NewRecorder()
@@ -268,7 +268,7 @@ func TestEngineModelPurgeWritesOnePairWithTheAnsweredOutcome(t *testing.T) {
 	}{
 		{"published", func(*engineAdminAPI, *engineRuntimeState) {}, http.StatusOK, "no ingest task"},
 		{"publish fails", func(_ *engineAdminAPI, e *engineRuntimeState) {
-			e.ssm, e.activeParam = failingSSMWriter{}, "/af/engines/image/active"
+			e.SSM, e.ActiveParam = failingSSMWriter{}, "/af/engines/image/active"
 		}, http.StatusBadGateway, "the active set was not published: "},
 		{"catalogue unreadable", func(a *engineAdminAPI, _ *engineRuntimeState) {
 			a.mgr.store = catalogUnreadableStore{a.mgr.store}
@@ -280,7 +280,7 @@ func TestEngineModelPurgeWritesOnePairWithTheAnsweredOutcome(t *testing.T) {
 				BaseModel: "flux1", Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/tmp.safetensors"}}}); err != nil {
 				t.Fatal(err)
 			}
-			e.catalog.Invalidate()
+			e.Catalog.Invalidate()
 			c.setup(&a, e)
 
 			rec := httptest.NewRecorder()

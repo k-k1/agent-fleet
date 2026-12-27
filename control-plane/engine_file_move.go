@@ -140,7 +140,7 @@ func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePa
 // were accepted when they were taken in, and this press moves them one directory.
 func (a engineAdminAPI) engineStartMainFileMove(ctx context.Context, g engineIngestGrant,
 	role, id string, fix engineMainFileFix) (store.EngineIngestJob, *apiError) {
-	ing := a.reg.ingester()
+	ing := a.reg.Ingester()
 	if ing == nil {
 		return store.EngineIngestJob{}, &apiError{http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment's engine stack declares no ingest task, and the Control Plane may not write to the " +

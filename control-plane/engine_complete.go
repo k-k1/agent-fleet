@@ -520,7 +520,7 @@ func (a engineAdminAPI) completeModel(w http.ResponseWriter, r *http.Request, g 
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b)
 	}
 	ctx := r.Context()
-	ledger, aerr := a.engineLedgerFor(ctx, e.def.Key)
+	ledger, aerr := a.engineLedgerFor(ctx, e.Def.Key)
 	if aerr != nil {
 		writeAPIRefusal(w, aerr)
 		return
@@ -540,20 +540,20 @@ func (a engineAdminAPI) completeModel(w http.ResponseWriter, r *http.Request, g 
 func (a engineAdminAPI) engineCompleteRun(ctx context.Context, r *http.Request, g engineIngestGrant,
 	e *engineRuntimeState, id string, b engineCompleteBody, ledger *engineLedger,
 	allowDownload bool) (engineCompleteAnswer, []map[string]any, *apiRefusal) {
-	role := e.def.Key
+	role := e.Def.Key
 	m, ok := engineCatalogModel(ctx, e, id)
 	if !ok {
 		return engineCompleteAnswer{}, nil, refuse(http.StatusNotFound, errCodeEngineModelUnknown,
 			"no model "+id+" for engine "+role, nil, nil)
 	}
-	steps, aerr := engineCompletePlan(ctx, role, e.def.Provider, e.def.APIFamily() == engineAPIImages, m, ledger, b)
+	steps, aerr := engineCompletePlan(ctx, role, e.Def.Provider, e.Def.APIFamily() == engineAPIImages, m, ledger, b)
 	if aerr != nil {
 		return engineCompleteAnswer{}, nil, aerr
 	}
 	answer := engineCompleteAnswerOf(steps)
 	// On the act as well as on `check`: the shape is the same for both on purpose, and a fact the
 	// press could not establish does not become established by pressing.
-	answer.Warnings = engineCompleteVaeUnread(e.def.Provider, m)
+	answer.Warnings = engineCompleteVaeUnread(e.Def.Provider, m)
 	if b.Check || answer.Action == engineCompleteChoose || answer.Action == engineCompleteNone {
 		return answer, nil, nil
 	}
@@ -660,8 +660,8 @@ func (a engineAdminAPI) engineCompleteMove(ctx context.Context, r *http.Request,
 		return store.EngineIngestJob{}, engineRefusalOf(aerr, &apiHolder{Kind: "object", Key: s.to}, nil)
 	}
 	a.auditFor(r, g, "engine."+role+".model.complete", id+" moving "+s.from+" to "+s.to+" as "+engineFlagLabel(s.wire.Flag))
-	if e := a.reg.get(role); e != nil {
-		e.catalog.Invalidate()
+	if e := a.reg.Get(role); e != nil {
+		e.Catalog.Invalidate()
 	}
 	return job, nil
 }
@@ -669,7 +669,7 @@ func (a engineAdminAPI) engineCompleteMove(ctx context.Context, r *http.Request,
 // engineCompleteRowDeclares answers whether the row already names this key, which decides whether
 // the move needs a declaration written for it first.
 func engineCompleteRowDeclares(ctx context.Context, a engineAdminAPI, role, id, key string) bool {
-	e := a.reg.get(role)
+	e := a.reg.Get(role)
 	if e == nil {
 		return false
 	}
@@ -725,19 +725,19 @@ func (a engineAdminAPI) engineCompleteDeclare(ctx context.Context, r *http.Reque
 		err   error
 	)
 	if s.replaceSlot {
-		found, err = a.mgr.store.ReplaceEngineModelFile(ctx, e.def.Key, id, file, nil)
+		found, err = a.mgr.store.ReplaceEngineModelFile(ctx, e.Def.Key, id, file, nil)
 	} else {
-		found, err = a.mgr.store.AppendEngineModelFile(ctx, e.def.Key, id, file)
+		found, err = a.mgr.store.AppendEngineModelFile(ctx, e.Def.Key, id, file)
 	}
 	if err != nil {
 		return &apiRefusal{apiError: internalErr(err)}
 	}
 	if !found {
 		return refuse(http.StatusNotFound, errCodeEngineModelUnknown,
-			"no model "+id+" for engine "+e.def.Key, nil, nil)
+			"no model "+id+" for engine "+e.Def.Key, nil, nil)
 	}
-	e.catalog.Invalidate()
-	a.auditFor(r, g, "engine."+e.def.Key+".model.complete", id+" declared "+s.to+" (already staged)")
+	e.Catalog.Invalidate()
+	a.auditFor(r, g, "engine."+e.Def.Key+".model.complete", id+" declared "+s.to+" (already staged)")
 	return nil
 }
 
@@ -749,7 +749,7 @@ func (a engineAdminAPI) engineCompleteDownload(ctx context.Context, r *http.Requ
 		return store.EngineIngestJob{}, refuse(http.StatusBadRequest, errCodeIngestNotAccepted,
 			"taking "+s.part.Repo+"/"+s.part.File+" in needs its licence accepted first", nil, nil)
 	}
-	ing := a.reg.ingester()
+	ing := a.reg.Ingester()
 	if ing == nil {
 		return store.EngineIngestJob{}, refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment's engine stack declares no ingest task — stage "+s.part.File+" by hand and attach it",

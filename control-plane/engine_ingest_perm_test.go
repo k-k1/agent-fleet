@@ -179,7 +179,7 @@ func engineReducedAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.
 	t.Helper()
 	st := testSettingsStore(t)
 	reg, e := newAdminTestRegistry(t, &engineTestECS{desired: 1, running: 1}, st)
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "sdxl-base-1.0", Kind: "checkpoint", Enabled: true, Selected: true,
 		Files:       []store.EngineModelFile{{S3Key: "image/sdxl.safetensors", Bytes: 6938040714}},

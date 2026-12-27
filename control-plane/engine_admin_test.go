@@ -35,9 +35,9 @@ func newAdminTestRegistry(t *testing.T, api engineECSAPI, st store.SettingsStore
 	e := newTestImageEngine(t, "http://127.0.0.1:1", api)
 	// The same wiring newEngineRegistry does: the mode is read from the store, not from a
 	// controller. A test that left this nil would be testing the stack default.
-	e.settings = st
-	e.ctrl = nil // the controller is not what these tests are about, and nil is a valid state
-	return &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}, e
+	e.Settings = st
+	e.Ctrl = nil // the controller is not what these tests are about, and nil is a valid state
+	return &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, e
 }
 
 func adminPut(t *testing.T, a engineAdminAPI, key, body string) (int, map[string]any) {
@@ -124,7 +124,7 @@ func TestEngineAdminIdleWindow(t *testing.T) {
 	if got, _ := st.GetSetting(t.Context(), engineSettingsFor("image").Idle); got != "1800" {
 		t.Fatalf("stored idle = %q, want 1800", got)
 	}
-	if got := e.controlCfg(t.Context()).Idle; got != 30*time.Minute {
+	if got := e.ControlCfg(t.Context()).Idle; got != 30*time.Minute {
 		t.Fatalf("effective idle = %s, want 30m", got)
 	}
 	var row map[string]any
@@ -193,7 +193,7 @@ func TestEngineAdminOffTakesItOutOfTheCatalogueAndRefusesRouting(t *testing.T) {
 	if keys := catalogKeys(t, g); len(keys) != 0 {
 		t.Errorf("catalogue still offers %v after off — a Workspace would keep writing it into opencode's config", keys)
 	}
-	if got := e.mode(context.Background()); got != engineModeOff {
+	if got := e.Mode(context.Background()); got != engineModeOff {
 		t.Errorf("mode = %q, want off", got)
 	}
 }
@@ -201,9 +201,9 @@ func TestEngineAdminOffTakesItOutOfTheCatalogueAndRefusesRouting(t *testing.T) {
 func catalogKeys(t *testing.T, g engineGateway) []string {
 	t.Helper()
 	var keys []string
-	for _, e := range g.reg.list() {
-		if e.mode(context.Background()) != engineModeOff {
-			keys = append(keys, e.def.Key)
+	for _, e := range g.reg.List() {
+		if e.Mode(context.Background()) != engineModeOff {
+			keys = append(keys, e.Def.Key)
 		}
 	}
 	return keys
@@ -279,11 +279,11 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 		registered: at,
 	}
 	e := newTestImageEngine(t, "http://127.0.0.1:1", f)
-	e.settings = st
-	e.def.LaunchTemplate = "lt-image"
-	e.ecs.RoleAttr = engineBoxRole(e.def)
-	e.demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings = st
+	e.Def.LaunchTemplate = "lt-image"
+	e.ECS.RoleAttr = engineBoxRole(e.Def)
+	e.Demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	ctx := t.Context()
 
@@ -310,7 +310,7 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 	}
 
 	// Now somebody asks for it. Under on-demand and up, the stop time appears.
-	e.demand.Record(ctx, 1)
+	e.Demand.Record(ctx, 1)
 	row = a.row(ctx, e)
 	if row["last_demand"] == nil {
 		t.Error("last_demand is missing after a request")
@@ -375,8 +375,8 @@ func engineModelAdminAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, sto
 	t.Helper()
 	st := testSettingsStore(t)
 	reg, e := newAdminTestRegistry(t, &engineTestECS{}, st)
-	e.catalog = newEngineCatalog(st, "image")
-	// No ssm and no activeParam: publishActiveSet is then a no-op, which is what a CP with an
+	e.Catalog = newEngineCatalog(st, "image")
+	// No SSM and no ActiveParam: publishActiveSet is then a no-op, which is what a CP with an
 	// inline table does. What is under test here is the ROW, not the publish.
 	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st
 }
@@ -423,10 +423,10 @@ func TestEngineIngestRefusesAnIdTheCatalogueAlreadyHas(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	// A deployment that CAN ingest — otherwise the earlier "no ingest task here" refusal is
 	// what gets tested, and this check would never be reached.
-	a.reg.ing = newEngineIngester(engineIngesterConfig{
+	a.reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: &fakeIngestECS{Refuse: "not reached"}, Store: st, Models: st,
 	})
@@ -475,16 +475,16 @@ func TestIngestRefusesAPressWithNoPlan(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	ecsAPI := &fakeIngestECS{}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 	})
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	press := func(body string) (int, string) {
 		t.Helper()
@@ -523,11 +523,11 @@ func TestEngineIngestRefusesACivitaiAssetThatNeedsAnAccount(t *testing.T) {
 	a, e, st := engineModelAdminAPI(t)
 	civitaiStub(t, http.StatusUnauthorized)
 	ecsAPI := &fakeIngestECS{}
-	a.reg.ing = newEngineIngester(engineIngesterConfig{
+	a.reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 	})
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(
@@ -560,9 +560,9 @@ func TestEngineAdminRowMustHoldWhatItsFamilyReads(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	ctx := t.Context()
 	if err := st.PutEngineModel(ctx, store.EngineModel{
@@ -571,7 +571,7 @@ func TestEngineAdminRowMustHoldWhatItsFamilyReads(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	// Declaring the family is ACCEPTED — it is an improvement to a broken row, and refusing it
 	// would leave the row both broken and unfixable.
@@ -627,7 +627,7 @@ func TestEngineAdminRowMustHoldWhatItsFamilyReads(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("enabling a complete row = %d (%v), want 200", code, out)
 	}
@@ -642,7 +642,7 @@ func TestEngineAdminRowMustHoldWhatItsFamilyReads(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = adminModel(t, a, "PUT", "image", "detailed-eyes", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("enabling a LoRA = %d (%v), want 200", code, out)
 	}
@@ -676,9 +676,9 @@ func TestEngineModelPurgeSparesFilesAnotherRowUses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	ecsAPI := &fakeIngestECS{}
-	a.reg.ing = newEngineIngester(engineIngesterConfig{
+	a.reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 	})
@@ -722,7 +722,7 @@ func TestEngineModelPurgeSparesFilesAnotherRowUses(t *testing.T) {
 	if !strings.Contains(note, shared) || !strings.Contains(note, "flux1-dev-fp8") {
 		t.Errorf("the answer does not say what survived or why: %q", note)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	// 🔴 The positive control. With the last reference gone, the same file IS deleted — without
 	// this half, a check that refused every purge would pass the test above.
@@ -751,7 +751,7 @@ func TestEngineAdminRowCanBePostedBackToRebuildIt(t *testing.T) {
 	t.Parallel()
 	a, e, st := engineModelAdminAPI(t)
 	ctx := t.Context()
-	e.def.Provider = "" // sdcpp-shaped: no family vocabulary to satisfy on the way back in
+	e.Def.Provider = "" // sdcpp-shaped: no family vocabulary to satisfy on the way back in
 	body := `{"id":"flux1-dev-fp8","kind":"checkpoint",
 	  "files":[
 	    {"flag":"--diffusion-model","s3Key":"image/diffusion_models/flux1-dev-fp8.safetensors","bytes":11901933568},
@@ -912,7 +912,7 @@ func TestEngineAdminModelLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	code, out := adminModel(t, a, "POST", "image", "", `{"id":"jugg","kind":"checkpoint",
 	  "files":[{"s3Key":"image/checkpoints/juggernaut_xl_v9.safetensors"}],
@@ -1004,11 +1004,11 @@ func TestEngineAdminComfyDemandsADeclaredFamily(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings = st
-	e.ctrl = nil
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings = st
+	e.Ctrl = nil
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 
 	body := func(extra string) string {
 		return `{"id":"m1","kind":"checkpoint","files":[{"s3Key":"image/checkpoints/m.safetensors"}]` + extra + `}`
@@ -1052,8 +1052,8 @@ func TestEngineAdminRowCarriesTheFamilyVocabulary(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	comfy := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	comfy.settings, comfy.ctrl = st, nil
-	comfy.catalog = newEngineCatalog(st, "image")
+	comfy.Settings, comfy.Ctrl = st, nil
+	comfy.Catalog = newEngineCatalog(st, "image")
 	// A row of the shape the seed writes: complete in every way a panel can see, except that
 	// ComfyUI cannot use it.
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
@@ -1062,7 +1062,7 @@ func TestEngineAdminRowCarriesTheFamilyVocabulary(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{byKey: map[string]*engineRuntimeState{"image": comfy}}, st}
+	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": comfy}}, st}
 	row := a.row(t.Context(), comfy)
 	fams, _ := row["base_models"].([]string)
 	if len(fams) == 0 {
@@ -1079,8 +1079,8 @@ func TestEngineAdminRowCarriesTheFamilyVocabulary(t *testing.T) {
 	// sdcpp holds one checkpoint and never reads the family, so offering a choice there would
 	// ask for a decision that changes nothing.
 	sd := newTestImageEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	sd.settings, sd.ctrl = st, nil
-	sd.catalog = newEngineCatalog(st, "image")
+	sd.Settings, sd.Ctrl = st, nil
+	sd.Catalog = newEngineCatalog(st, "image")
 	sdRow := a.row(t.Context(), sd)
 	if _, ok := sdRow["base_models"]; ok {
 		t.Error("sdcpp was given a family vocabulary")
@@ -1098,9 +1098,9 @@ func TestEngineAdminModelBaseModelPatch(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}, st}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st}
 
 	seeded := store.EngineModel{
 		Role: "image", ID: "seeded", Kind: "checkpoint", Enabled: true, Selected: true,
@@ -1154,7 +1154,7 @@ func TestEngineAdminModelBaseModelPatch(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = adminModel(t, a, "PUT", "image", "w1", `{"base_model":"SDXL 1.0"}`); code != http.StatusOK {
 		t.Fatalf("a LoRA's base_model = %d (%v), want 200", code, out)
 	}
@@ -1215,7 +1215,7 @@ func TestEngineAdminEditsAModelNegativePrompt(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	code, _ := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"negative_prompt":"extra fingers, text"}`)
 	if code != http.StatusOK {
@@ -1227,7 +1227,7 @@ func TestEngineAdminEditsAModelNegativePrompt(t *testing.T) {
 	}
 	// It reaches the Agent through the catalogue, which is the only path that matters: a value
 	// stored and not carried is a setting that does nothing.
-	row := engineCatalogRowFor(e.def, rows, "", "")
+	row := engineCatalogRowFor(e.Def, rows, "", "")
 	models, _ := row["model_rows"].([]map[string]any)
 	if len(models) != 1 || models[0]["negative"] != "extra fingers, text" {
 		t.Errorf("catalogue row = %v, want the negative on the wire", row["model_rows"])
@@ -1260,12 +1260,12 @@ func TestEngineAdminSetsTheEngineExclusionList(t *testing.T) {
 	if code, body := put(`{"negative":"explicit, gore"}`); code != http.StatusOK {
 		t.Fatalf("PUT negative = %d (%s)", code, body)
 	}
-	if got := e.negativeAlways(t.Context()); got != "explicit, gore" {
+	if got := e.NegativeAlways(t.Context()); got != "explicit, gore" {
 		t.Errorf("negativeAlways = %q, want what was just set", got)
 	}
-	row := engineCatalogRowFor(e.def, []store.EngineModel{
+	row := engineCatalogRowFor(e.Def, []store.EngineModel{
 		{Role: "image", ID: "sdxl-base-1.0", Enabled: true, BaseModel: "sdxl"},
-	}, "", e.negativeAlways(t.Context()))
+	}, "", e.NegativeAlways(t.Context()))
 	if row["negative_always"] != "explicit, gore" {
 		t.Errorf("catalogue row = %v, want the exclusion list on the wire", row)
 	}
@@ -1274,19 +1274,19 @@ func TestEngineAdminSetsTheEngineExclusionList(t *testing.T) {
 	if code, body := put(`{"negative":"` + strings.Repeat("x", engineNegativeMaxRunes+1) + `"}`); code != http.StatusBadRequest {
 		t.Fatalf("an over-long list = %d, want 400 (%s)", code, body)
 	}
-	if got := e.negativeAlways(t.Context()); got != "explicit, gore" {
+	if got := e.NegativeAlways(t.Context()); got != "explicit, gore" {
 		t.Errorf("a refused write changed the stored value to %q", got)
 	}
 	// Cleared, and then the wire says nothing at all rather than an empty string.
 	if code, _ := put(`{"negative":"  "}`); code != http.StatusOK {
 		t.Fatal("clearing the list was refused")
 	}
-	if got := e.negativeAlways(t.Context()); got != "" {
+	if got := e.NegativeAlways(t.Context()); got != "" {
 		t.Errorf("negativeAlways = %q, want it cleared", got)
 	}
-	empty := engineCatalogRowFor(e.def, []store.EngineModel{
+	empty := engineCatalogRowFor(e.Def, []store.EngineModel{
 		{Role: "image", ID: "sdxl-base-1.0", Enabled: true, BaseModel: "sdxl"},
-	}, "", e.negativeAlways(t.Context()))
+	}, "", e.NegativeAlways(t.Context()))
 	if _, ok := empty["negative_always"]; ok {
 		t.Errorf("catalogue row = %v, want the key absent when nothing is excluded", empty)
 	}
@@ -1300,7 +1300,7 @@ func engineWindowTestEngine(t *testing.T) (engineAdminAPI, *engineRuntimeState, 
 	t.Helper()
 	st := testSettingsStore(t)
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 	return classAdminAPI(t, e, st), e, st
 }
 
@@ -1329,7 +1329,7 @@ func TestEngineAdminEditsAModelWindow(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), engineWindowTestRow("qwen3", false, 262144)); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	code, out := putModelReq(t, a, "qwen3", `{"context_tokens":16384,"max_output_tokens":2048}`)
 	if code != http.StatusOK {
@@ -1346,7 +1346,7 @@ func TestEngineAdminEditsAModelWindow(t *testing.T) {
 	}
 
 	// Half a body is a real edit: the cap is raised against the window already declared.
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"max_output_tokens":8192}`); code != http.StatusOK {
 		t.Fatalf("PUT max_output_tokens alone = %d (%v), want 200", code, out)
 	}
@@ -1358,7 +1358,7 @@ func TestEngineAdminEditsAModelWindow(t *testing.T) {
 	// 🔴 Clearing the window clears the cap with it. The row answers a cap only alongside a
 	// window (engineAdminModelRow), so one left behind is stored, invisible, and still read by
 	// whatever starts the engine.
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"context_tokens":0}`); code != http.StatusOK {
 		t.Fatalf("clearing the window = %d (%v)", code, out)
 	}
@@ -1367,7 +1367,7 @@ func TestEngineAdminEditsAModelWindow(t *testing.T) {
 		t.Errorf("stored row = %+v, want both cleared", rows[0])
 	}
 
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, _ = putModelReq(t, a, "qwen3", `{"context_tokens":-1}`); code != http.StatusBadRequest {
 		t.Errorf("a negative window = %d, want 400", code)
 	}
@@ -1385,7 +1385,7 @@ func TestEngineAdminAsksBeforeRaisingTheWindowOfALoadedModel(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), engineWindowTestRow("qwen3", true, 16384)); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	code, out := putModelReq(t, a, "qwen3", `{"context_tokens":262144,"max_output_tokens":8192}`)
 	if code != http.StatusConflict {
@@ -1402,7 +1402,7 @@ func TestEngineAdminAsksBeforeRaisingTheWindowOfALoadedModel(t *testing.T) {
 
 	// This warns, it does not forbid: quantisation and --offload-to-cpu are real (ADR 0074
 	// decision 6), and the same call with the confirmation goes through.
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"context_tokens":262144,"max_output_tokens":8192,"confirm_vram":true}`); code != http.StatusOK {
 		t.Fatalf("the confirmed edit = %d (%v), want 200", code, out)
 	}
@@ -1411,7 +1411,7 @@ func TestEngineAdminAsksBeforeRaisingTheWindowOfALoadedModel(t *testing.T) {
 		t.Fatalf("stored row = %+v, want the confirmed window", rows[0])
 	}
 	// And the way back is never asked about: a window that fits again is not a question.
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"context_tokens":16384,"max_output_tokens":4096}`); code != http.StatusOK {
 		t.Fatalf("lowering it again = %d (%v), want 200", code, out)
 	}
@@ -1421,7 +1421,7 @@ func TestEngineAdminAsksBeforeRaisingTheWindowOfALoadedModel(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), engineWindowTestRow("shelf", false, 16384)); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "shelf", `{"context_tokens":262144,"max_output_tokens":8192}`); code != http.StatusOK {
 		t.Fatalf("raising a DISABLED row's window = %d (%v), want 200", code, out)
 	}
@@ -1435,7 +1435,7 @@ func TestEngineAdminEditsAModelVram(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), engineWindowTestRow("qwen3", true, 16384)); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	if code, out := putModelReq(t, a, "qwen3", `{"vram_mib":19000}`); code != http.StatusOK {
 		t.Fatalf("PUT vram_mib = %d (%v), want 200", code, out)
@@ -1449,7 +1449,7 @@ func TestEngineAdminEditsAModelVram(t *testing.T) {
 		t.Errorf("need = %d/%s, want 19000/declared", need, src)
 	}
 
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	code, out := putModelReq(t, a, "qwen3", `{"vram_mib":40000}`)
 	if code != http.StatusConflict {
 		t.Fatalf("declaring more than the card holds on a loaded row = %d (%v), want 409", code, out)
@@ -1458,14 +1458,14 @@ func TestEngineAdminEditsAModelVram(t *testing.T) {
 	if rows[0].VramMiB != 19000 {
 		t.Fatalf("the refused call wrote anyway: %+v", rows[0])
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"vram_mib":40000,"confirm_vram":true}`); code != http.StatusOK {
 		t.Fatalf("the confirmed measurement = %d (%v), want 200", code, out)
 	}
 
 	// 0 WITHDRAWS it and puts the row back on the floor its files imply — which here is the
 	// weights plus the KV cache the declared window needs.
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"vram_mib":0}`); code != http.StatusOK {
 		t.Fatalf("withdrawing the measurement = %d (%v), want 200", code, out)
 	}
@@ -1476,7 +1476,7 @@ func TestEngineAdminEditsAModelVram(t *testing.T) {
 	if need, src := engineModelVramNeed(rows[0]); src != engineVramWeightsKV || need != 17408+1024 {
 		t.Errorf("need = %d/%s, want 18432/weights_kv", need, src)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, _ = putModelReq(t, a, "qwen3", `{"vram_mib":-1}`); code != http.StatusBadRequest {
 		t.Errorf("a negative measurement = %d, want 400", code)
 	}
@@ -1489,14 +1489,14 @@ func TestEngineAdminRefusesAWindowEditOnABorrowedRow(t *testing.T) {
 	st := testSettingsStore(t)
 	rem := testRemote("image")
 	e := &engineRuntimeState{
-		def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy",
+		Def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy",
 			URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
-		settings: st,
-		catalog:  newEngineCatalog(nil, "image"),
-		remote:   rem,
+		Settings: st,
+		Catalog:  newEngineCatalog(nil, "image"),
+		Remote:   rem,
 	}
-	e.catalog.Source = rem.CatalogSource()
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}, st}
+	e.Catalog.Source = rem.CatalogSource()
+	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st}
 
 	for _, body := range []string{`{"context_tokens":4096,"max_output_tokens":1024}`, `{"vram_mib":19000}`} {
 		code, out := putModelReq(t, a, "m1", body)
@@ -1522,9 +1522,9 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	ecsAPI := &fakeIngestECS{}
 	// The bucket really holds the job's key. A `done` or `failed` job only holds its destination
 	// while bytes are at it (engineIngestDestinationUnused), so without this the refusal under
@@ -1532,7 +1532,7 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 	bucket := &modelstoretest.Metadata{States: map[string]string{
 		"image/checkpoints/job-history.safetensors": modelstore.Present,
 	}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
@@ -1554,7 +1554,7 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	post := func(id, file string) (int, string) {
 		t.Helper()
@@ -1648,11 +1648,11 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testSettingsStore(t)
 			e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-			e.settings, e.ctrl = st, nil
-			e.catalog = newEngineCatalog(st, "image")
-			reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+			e.Settings, e.Ctrl = st, nil
+			e.Catalog = newEngineCatalog(st, "image")
+			reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 			ecsAPI := &fakeIngestECS{}
-			reg.ing = newEngineIngester(engineIngesterConfig{
+			reg.Ing = newEngineIngester(engineIngesterConfig{
 				Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 				Cluster: "c", ECS: ecsAPI, Store: st, Models: st,
 				Storage: modelstore.New("models", &modelstoretest.Metadata{States: map[string]string{key: tc.state}}),
@@ -1668,7 +1668,7 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			e.catalog.Invalidate()
+			e.Catalog.Invalidate()
 
 			body := enginePressBody(t, a, "image",
 				`{"id":"orphan-again","kind":"checkpoint","base_model":"sdxl","license_accepted":true,`+
@@ -1797,15 +1797,15 @@ func TestEngineIngestIsRefusedForABorrowedRoleAndAllowedForAnExternalOne(t *test
 	}
 	call := func(t *testing.T, e *engineRuntimeState, st store.Store) (int, string) {
 		t.Helper()
-		reg := &engineRegistry{byKey: map[string]*engineRuntimeState{e.def.Key: e}}
+		reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}
 		a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
-		reg.ing = newEngineIngester(engineIngesterConfig{
+		reg.Ing = newEngineIngester(engineIngesterConfig{
 			Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 			Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		})
 		rec := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", "/api/admin/engines/"+e.def.Key+"/ingest", strings.NewReader(body()))
-		r.SetPathValue("key", e.def.Key)
+		r := httptest.NewRequest("POST", "/api/admin/engines/"+e.Def.Key+"/ingest", strings.NewReader(body()))
+		r.SetPathValue("key", e.Def.Key)
 		a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
 		return rec.Code, rec.Body.String()
 	}
@@ -1813,11 +1813,11 @@ func TestEngineIngestIsRefusedForABorrowedRoleAndAllowedForAnExternalOne(t *test
 	// Borrowed: refused, and it says which deployment owns the catalogue.
 	st := testSettingsStore(t)
 	borrowed := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	borrowed.settings, borrowed.ctrl = st, nil
-	borrowed.def.Key = "image"
-	borrowed.def.Lifecycle = engineLifecycleRemote
-	borrowed.def.URL = "https://far.invalid"
-	borrowed.catalog = newEngineCatalog(st, "image")
+	borrowed.Settings, borrowed.Ctrl = st, nil
+	borrowed.Def.Key = "image"
+	borrowed.Def.Lifecycle = engineLifecycleRemote
+	borrowed.Def.URL = "https://far.invalid"
+	borrowed.Catalog = newEngineCatalog(st, "image")
 	if code, msg := call(t, borrowed, st); code != http.StatusBadRequest || !strings.Contains(msg, errCodeEngineNotOurs) {
 		t.Fatalf("an ingest on a borrowed role = %d (%s), want 400 engine_not_ours", code, msg)
 	}
@@ -1827,10 +1827,10 @@ func TestEngineIngestIsRefusedForABorrowedRoleAndAllowedForAnExternalOne(t *test
 	// must get past this gate; what it fails on next is its own business (no such row).
 	st2 := testSettingsStore(t)
 	external := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	external.settings, external.ctrl = st2, nil
-	external.def.Key = "image"
-	external.def.Lifecycle = engineLifecycleExternal
-	external.catalog = newEngineCatalog(st2, "image")
+	external.Settings, external.Ctrl = st2, nil
+	external.Def.Key = "image"
+	external.Def.Lifecycle = engineLifecycleExternal
+	external.Catalog = newEngineCatalog(st2, "image")
 	if code, msg := call(t, external, st2); strings.Contains(msg, errCodeEngineNotOurs) {
 		t.Fatalf("an external engine was refused as borrowed = %d (%s)", code, msg)
 	}
@@ -1895,7 +1895,7 @@ func TestEngineAdminEditsAModelsTrainedWords(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	// What the panel reads back, so the box opens with what ingest recorded rather than empty.
 	rows, _ := st.ListEngineModels(t.Context(), "image")
@@ -1916,7 +1916,7 @@ func TestEngineAdminEditsAModelsTrainedWords(t *testing.T) {
 		t.Fatalf("stored row = %+v, want two trimmed words", rows[0].TrainedWords)
 	}
 	// And onto the wire the Agent reads. A LoRA row rides in `loras`, not `model_rows`.
-	row := engineCatalogRowFor(e.def, rows, "", "")
+	row := engineCatalogRowFor(e.Def, rows, "", "")
 	loras, _ := row["loras"].([]map[string]any)
 	if len(loras) != 1 {
 		t.Fatalf("catalogue = %v, want one adapter", row)
@@ -1933,7 +1933,7 @@ func TestEngineAdminEditsAModelsTrainedWords(t *testing.T) {
 	if len(rows[0].TrainedWords) != 0 {
 		t.Errorf("trained_words = %v, want them cleared", rows[0].TrainedWords)
 	}
-	row = engineCatalogRowFor(e.def, rows, "", "")
+	row = engineCatalogRowFor(e.Def, rows, "", "")
 	loras, _ = row["loras"].([]map[string]any)
 	if _, ok := loras[0]["trained_words"]; ok {
 		t.Errorf("a cleared row still relays a key: %v", loras[0])
@@ -2000,10 +2000,10 @@ func TestEngineIngestStartsALoginWalledAssetWhenACivitaiTokenIsRegistered(t *tes
 	if aerr := tokens.Set(t.Context(), "civitai_secret_value", "admin1"); aerr != nil {
 		t.Fatalf("registering the account: %v", aerr.Message)
 	}
-	a.reg.ing = newEngineIngester(engineIngesterConfig{
+	a.reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def: def, Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Civitai: tokens,
 	})
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(
@@ -2036,7 +2036,7 @@ func TestEngineAdminWillNotCallAFloorAFitWhenAWindowIsDeclared(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	code, out := putModelReq(t, a, "qwen3", `{"enabled":true}`)
 	if code != http.StatusConflict {
@@ -2051,7 +2051,7 @@ func TestEngineAdminWillNotCallAFloorAFitWhenAWindowIsDeclared(t *testing.T) {
 	}
 
 	// A warning, not a wall — the same bargain as the rest of this guard.
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3", `{"enabled":true,"confirm_vram":true}`); code != http.StatusOK {
 		t.Fatalf("the confirmed enable = %d (%v), want 200", code, out)
 	}
@@ -2063,7 +2063,7 @@ func TestEngineAdminWillNotCallAFloorAFitWhenAWindowIsDeclared(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), noWindow); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "sdxl", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("a row with no window = %d (%v), want 200", code, out)
 	}
@@ -2074,7 +2074,7 @@ func TestEngineAdminWillNotCallAFloorAFitWhenAWindowIsDeclared(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), measured); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "qwen3-measured", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("a row with a declared vram_mib = %d (%v), want 200", code, out)
 	}
@@ -2092,14 +2092,14 @@ func TestEngineAdminHealsAMissingGeometryFromTheBucket(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 	key := "image/checkpoints/qwen.gguf"
 	bucket := &modelstoretest.Metadata{
 		States: map[string]string{key: modelstore.Present},
 		Head:   map[string][]byte{key: modelfiletest.Qwen35Header(t)},
 	}
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
@@ -2114,7 +2114,7 @@ func TestEngineAdminHealsAMissingGeometryFromTheBucket(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	before, _ := st.ListEngineModels(t.Context(), "image")
 	if need, source := engineModelVramNeed(before[0]); source != engineVramFloor {
 		t.Fatalf("before: need=%d source=%s, want the floor this repairs", need, source)
@@ -2155,14 +2155,14 @@ func TestEngineAdminGeometryHealIsBestEffort(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 	key := "image/checkpoints/unreadable.gguf"
 	bucket := &modelstoretest.Metadata{
 		States:    map[string]string{key: modelstore.Present},
 		PrefixErr: map[string]error{key: errors.New("AccessDenied")},
 	}
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
@@ -2175,7 +2175,7 @@ func TestEngineAdminGeometryHealIsBestEffort(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	// The read fails, so the row is still unanswerable — and the guard says so rather than
 	// calling a floor a fit.
@@ -2188,7 +2188,7 @@ func TestEngineAdminGeometryHealIsBestEffort(t *testing.T) {
 		t.Errorf("a failed read changed the row: %+v", rows[0])
 	}
 	// Confirmed, it goes through, and still nothing was invented.
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "unreadable", `{"enabled":true,"confirm_vram":true}`); code != http.StatusOK {
 		t.Fatalf("confirmed enable = %d (%v), want 200", code, out)
 	}
@@ -2206,15 +2206,15 @@ func TestEngineAdminGeometryHealDoesNotRevertAConcurrentEdit(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 	key := "image/checkpoints/qwen.gguf"
 	header := modelfiletest.Qwen35Header(t)
 	bucket := &modelstoretest.Metadata{
 		States: map[string]string{key: modelstore.Present},
 		Head:   map[string][]byte{key: header},
 	}
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
@@ -2231,8 +2231,8 @@ func TestEngineAdminGeometryHealDoesNotRevertAConcurrentEdit(t *testing.T) {
 	// Without this the test passes for the wrong reason: the cache re-reads the store and picks
 	// up the concurrent edit by itself, and the stale write never happens. (Found by mutating
 	// the fix — the original version of this test stayed green with the bug put back.)
-	e.catalog.Invalidate()
-	if rows := e.catalog.List(t.Context()); len(rows) != 1 || rows[0].ContextTokens != 32768 {
+	e.Catalog.Invalidate()
+	if rows := e.Catalog.List(t.Context()); len(rows) != 1 || rows[0].ContextTokens != 32768 {
 		t.Fatalf("the cache did not take the pre-edit row: %+v", rows)
 	}
 
@@ -2261,14 +2261,14 @@ func TestEngineAdminGeometryHealUpgradesAPreModifierRow(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 	key := "image/checkpoints/qwen.gguf"
 	bucket := &modelstoretest.Metadata{
 		States: map[string]string{key: modelstore.Present},
 		Head:   map[string][]byte{key: modelfiletest.Qwen35Header(t)},
 	}
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
@@ -2283,7 +2283,7 @@ func TestEngineAdminGeometryHealUpgradesAPreModifierRow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	before, _ := st.ListEngineModels(t.Context(), "image")
 	if need, _ := engineModelVramNeed(before[0]); need != 11483+8320 {
 		t.Fatalf("before: need = %d MiB, want the four-times-too-high 19803", need)
@@ -2313,7 +2313,7 @@ func TestEngineAdminAsksAboutAWindowOnUnweighableFiles(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if _, source := engineModelVramNeed(row); source != engineVramUnknown {
 		t.Fatalf("premise: source = %s, want unknown", source)
 	}
@@ -2346,14 +2346,14 @@ func TestEngineAdminGeometryHealWillNotStapleAnOldShapeToANewFile(t *testing.T) 
 	t.Parallel()
 	st := testSettingsStore(t)
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 	old := "image/checkpoints/old.gguf"
 	bucket := &modelstoretest.Metadata{
 		States: map[string]string{old: modelstore.Present},
 		Head:   map[string][]byte{old: modelfiletest.Qwen35Header(t)},
 	}
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("models", bucket),
@@ -2367,8 +2367,8 @@ func TestEngineAdminGeometryHealWillNotStapleAnOldShapeToANewFile(t *testing.T) 
 		t.Fatal(err)
 	}
 	// Prime the cache with the OLD declaration, so the heal reads that file's header.
-	e.catalog.Invalidate()
-	if rows := e.catalog.List(t.Context()); len(rows) != 1 {
+	e.Catalog.Invalidate()
+	if rows := e.Catalog.List(t.Context()); len(rows) != 1 {
 		t.Fatalf("cache: %+v", rows)
 	}
 	// Another session swaps the checkpoint for different bytes while the read is in flight.
@@ -2401,7 +2401,7 @@ func TestIngestAcceptsTokenWhenOnlyIDChanges(t *testing.T) {
 	resolveSource := `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
 	  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`
-	resolvedPlan := enginePlanOf(t, a, a.reg.get("image"), resolveSource)
+	resolvedPlan := enginePlanOf(t, a, a.reg.Get("image"), resolveSource)
 	resolveToken := resolvedPlan.PlanToken
 	proposedID := resolvedPlan.ID // "anima-aesthetic-v1.1"
 

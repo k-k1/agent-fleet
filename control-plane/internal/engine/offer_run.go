@@ -168,7 +168,7 @@ func (r *OfferRun) clock() time.Time {
 
 // Begin starts a fresh walk down the candidate list. Called by the start gate, which is the one
 // place that knows the start is actually about to happen — and which refuses to run at all while
-// a box is already bought (see startGate), so this can never throw one away.
+// a box is already bought (see StartGate), so this can never throw one away.
 func (r *OfferRun) Begin(list []Class) {
 	if r == nil {
 		return

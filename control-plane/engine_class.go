@@ -89,7 +89,7 @@ func engineVramDemand(rows []store.EngineModel) (int, string, string) {
 const engineClassSwapWaitMax = 20 * time.Minute
 
 // classes reports the ladder. Nil is the normal case.
-func (e *engineRuntimeState) classList() []engineClass {
+func (e *engineRuntimeState) ClassList() []engineClass {
 	if e == nil {
 		return nil
 	}
@@ -101,7 +101,7 @@ func (e *engineRuntimeState) classList() []engineClass {
 	// live one costs nothing and hands out nothing that can change under it.
 	e.classesMu.RLock()
 	defer e.classesMu.RUnlock()
-	return e.classes
+	return e.Classes
 }
 
 // setClasses swaps the ladder for the one the table now declares, and says whether that was a
@@ -113,10 +113,10 @@ func (e *engineRuntimeState) setClasses(next []engineClass) bool {
 	}
 	e.classesMu.Lock()
 	defer e.classesMu.Unlock()
-	if engineClassesEqual(e.classes, next) {
+	if engineClassesEqual(e.Classes, next) {
 		return false
 	}
-	e.classes = next
+	e.Classes = next
 	return true
 }
 
@@ -128,62 +128,62 @@ func (e *engineRuntimeState) setClasses(next []engineClass) bool {
 // nothing this process holds, no object was built around it, and the next purchase simply goes to
 // the new one.
 func (e *engineRuntimeState) setLaunchTemplate(ref string) bool {
-	if e == nil || e.fleet == nil {
+	if e == nil || e.Fleet == nil {
 		return false
 	}
-	return e.fleet.SetTemplate(ref)
+	return e.Fleet.SetTemplate(ref)
 }
 
-// selectedClassID is the rung an administrator chose, or "" for the stack's default. The stored
+// SelectedClassID is the rung an administrator chose, or "" for the stack's default. The stored
 // setting wins over everything (ADR 0074 decision 2) — that is what keeps a CloudFormation
 // update from silently taking a deployment back to a smaller card.
-func (e *engineRuntimeState) selectedClassID(ctx context.Context) string {
-	if e == nil || e.settings == nil {
+func (e *engineRuntimeState) SelectedClassID(ctx context.Context) string {
+	if e == nil || e.Settings == nil {
 		return ""
 	}
-	v, _ := e.settings.GetSetting(ctx, engineClassSettingKey(e.def.Key))
+	v, _ := e.Settings.GetSetting(ctx, engineClassSettingKey(e.Def.Key))
 	return strings.TrimSpace(v)
 }
 
-// spotAllowed reports whether an administrator has accepted interruption for this role, which is
+// SpotAllowed reports whether an administrator has accepted interruption for this role, which is
 // what lets a `spot` offer be bought at all (see engineSpotSettingKey). Anything but the stored
 // "true" is no: a store that cannot be read answers the safe way round, since the cost of a
 // wrong `false` is a dearer box and the cost of a wrong `true` is a conversation dropped mid-answer.
-func (e *engineRuntimeState) spotAllowed(ctx context.Context) bool {
-	if e == nil || e.settings == nil {
+func (e *engineRuntimeState) SpotAllowed(ctx context.Context) bool {
+	if e == nil || e.Settings == nil {
 		return false
 	}
-	v, _ := e.settings.GetSetting(ctx, engineSpotSettingKey(e.def.Key))
+	v, _ := e.Settings.GetSetting(ctx, engineSpotSettingKey(e.Def.Key))
 	return strings.TrimSpace(v) == "true"
 }
 
-// selectedClass resolves that id against the ladder. The second result is false when this
+// SelectedClass resolves that id against the ladder. The second result is false when this
 // deployment has no ladder at all, which every caller reads as "this feature is not configured"
 // rather than as an error.
 //
 // ⚠️ A stored id that is no longer in the ladder resolves to the DEFAULT rung and says so in
 // the log. The alternative — refusing — would let an edit to the stack's ladder strand an
 // engine on a setting nobody can see, and the panel shows the resolved rung either way.
-func (e *engineRuntimeState) selectedClass(ctx context.Context) (engineClass, bool) {
-	list := e.classList()
+func (e *engineRuntimeState) SelectedClass(ctx context.Context) (engineClass, bool) {
+	list := e.ClassList()
 	if len(list) == 0 {
 		return engineClass{}, false
 	}
-	id := e.selectedClassID(ctx)
+	id := e.SelectedClassID(ctx)
 	c, ok := engineClassByID(list, id)
 	if !ok {
 		log.Printf("engines: %s: the stored instance class %q is not in the ladder; using %s",
-			e.def.Key, id, list[0].ID)
+			e.Def.Key, id, list[0].ID)
 		return list[0], true
 	}
 	return c, true
 }
 
-// defaultClass is what the stack declares, i.e. the first rung. It is what the panel compares
+// DefaultClass is what the stack declares, i.e. the first rung. It is what the panel compares
 // the selection against to decide whether to warn that this deployment is running on something
 // other than its default (decision 7).
-func (e *engineRuntimeState) defaultClass() (engineClass, bool) {
-	list := e.classList()
+func (e *engineRuntimeState) DefaultClass() (engineClass, bool) {
+	list := e.ClassList()
 	if len(list) == 0 {
 		return engineClass{}, false
 	}
@@ -201,7 +201,7 @@ const (
 	engineReasonNoOffer = enginectl.ReasonNoOffer
 )
 
-// startGate is what the controller asks before it buys a box (ADR 0074 decisions 4 and 5, as ADR
+// StartGate is what the controller asks before it buys a box (ADR 0074 decisions 4 and 5, as ADR
 // 0077 decision 8 left them).
 //
 // 🔴 ADR 0074 decision 5's third step — write the rung to the capacity provider, idempotently,
@@ -228,17 +228,17 @@ const (
 // out the start was redundant left the panel with no `offer_trail` for the demand it is serving:
 // measured on hardware — `mode: on` pressed on a running engine bought nothing (the start's own
 // guard held) and blanked the trail anyway.
-func (e *engineRuntimeState) startGate(ctx context.Context) (bool, string) {
-	if e == nil || len(e.classList()) == 0 {
+func (e *engineRuntimeState) StartGate(ctx context.Context) (bool, string) {
+	if e == nil || len(e.ClassList()) == 0 {
 		return true, ""
 	}
-	if e.offers.StartInFlight() {
+	if e.Offers.StartInFlight() {
 		return true, ""
 	}
 	// Already up, or on its way. Read from the service rather than from what this process
 	// remembers, for the same reason everything else here is: a CP replaced mid-demand knows
 	// nothing, and the desired count is the one fact that says whether a start is needed.
-	if v, err := e.ecs.View(ctx); err == nil && v.Desired >= 1 {
+	if v, err := e.ECS.View(ctx); err == nil && v.Desired >= 1 {
 		return true, ""
 	}
 	// Which offers this start may buy from, in the order they will be tried (ADR 0075 decisions
@@ -246,16 +246,16 @@ func (e *engineRuntimeState) startGate(ctx context.Context) (bool, string) {
 	// falls through to, and they are handed to the run here so that the fallback list is the one
 	// this start was judged on rather than one re-derived a minute later from a changed
 	// catalogue.
-	cands := e.candidateOffers(ctx)
+	cands := e.CandidateOffers(ctx)
 	if len(cands) == 0 {
 		e.noteNoOffer(ctx)
 		return false, engineReasonNoOffer
 	}
-	e.offers.Begin(cands)
-	if b, on := e.ecs.Box(ctx); on && b.InstanceType != "" && !engineClassHasType(cands[0], b.InstanceType) {
+	e.Offers.Begin(cands)
+	if b, on := e.ECS.Box(ctx); on && b.InstanceType != "" && !engineClassHasType(cands[0], b.InstanceType) {
 		if e.swapWaitExpired() {
 			log.Printf("engines: %s: a %s box is still registered after %s; starting on the old class anyway",
-				e.def.Key, b.InstanceType, engineClassSwapWaitMax)
+				e.Def.Key, b.InstanceType, engineClassSwapWaitMax)
 		} else {
 			return false, engineReasonClassSwapWait
 		}
@@ -290,30 +290,30 @@ func (e *engineRuntimeState) clearSwapWait() {
 // only)" and "23,000 MiB (measured)" are different claims, and an operator reading this after a
 // failed start needs to know which one was being relied on.
 func (e *engineRuntimeState) logVramFit(ctx context.Context, c engineClass) {
-	need, source, id := engineVramDemand(e.catalog.List(ctx))
+	need, source, id := engineVramDemand(e.Catalog.List(ctx))
 	switch {
 	case source == engineVramUnknown:
 		log.Printf("engines: %s: starting on %s (%d MiB VRAM declared); no model declares what it needs",
-			e.def.Key, c.ID, c.VramMiB)
+			e.Def.Key, c.ID, c.VramMiB)
 	case !engineClassFits(c, need):
 		log.Printf("engines: %s: starting on %s (%d MiB VRAM declared) with %s wanting %d MiB (%s) — this may not fit",
-			e.def.Key, c.ID, c.VramMiB, id, need, source)
+			e.Def.Key, c.ID, c.VramMiB, id, need, source)
 	default:
 		log.Printf("engines: %s: starting on %s (%d MiB VRAM declared); largest model %s wants %d MiB (%s)",
-			e.def.Key, c.ID, c.VramMiB, id, need, source)
+			e.Def.Key, c.ID, c.VramMiB, id, need, source)
 	}
 }
 
-// classStartHeld is startGate for the admin route: it asks the same question and says so in the
+// ClassStartHeld is StartGate for the admin route: it asks the same question and says so in the
 // log, but never turns a "cannot start yet" into a failed request. The administrator's intent is
 // stored either way, and the controller acts on it as soon as the previous box has gone.
-func (e *engineRuntimeState) classStartHeld(ctx context.Context) bool {
-	if e == nil || len(e.classList()) == 0 {
+func (e *engineRuntimeState) ClassStartHeld(ctx context.Context) bool {
+	if e == nil || len(e.ClassList()) == 0 {
 		return false
 	}
-	ok, why := e.startGate(ctx)
+	ok, why := e.StartGate(ctx)
 	if !ok {
-		log.Printf("engines: %s: mode=on stored, but the start waits (%s)", e.def.Key, why)
+		log.Printf("engines: %s: mode=on stored, but the start waits (%s)", e.Def.Key, why)
 	}
 	return !ok
 }

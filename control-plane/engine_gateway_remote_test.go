@@ -149,8 +149,8 @@ func newTestRemoteEngine(t *testing.T, base, key string) *engineRuntimeState {
 		URL: strings.TrimRight(base, "/"), Lifecycle: engineLifecycleRemote,
 	}
 	return &engineRuntimeState{
-		def: def, remote: rem, catalog: newEngineCatalog(nil, key),
-		apiKey: "local-key-that-must-not-travel",
+		Def: def, Remote: rem, Catalog: newEngineCatalog(nil, key),
+		APIKey: "local-key-that-must-not-travel",
 	}
 }
 
@@ -183,7 +183,7 @@ func (nopRemoteHost) Adopt(engine.Def) bool                        { return fals
 func (nopRemoteHost) NotifyCatalogChanged(context.Context, string) {}
 
 func remoteGatewayFor(e *engineRuntimeState) engineGateway {
-	return engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{e.def.Key: e}}}
+	return engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
 }
 
 func remoteChatRequest() *http.Request {
@@ -290,7 +290,7 @@ func TestRemoteEngineDialUsesTheFarBasePathAndItsOwnToken(t *testing.T) {
 	}
 	// The session the token was bought for is the LOCAL one: that name is the only way an
 	// operator over there tells one borrower's spending from another's.
-	if tok, err := e.remote.SessionToken(context.Background(), "local-session-7"); err != nil ||
+	if tok, err := e.Remote.SessionToken(context.Background(), "local-session-7"); err != nil ||
 		tok != "afe_far-token" || far.minted != 1 {
 		t.Errorf("second read = %q/%v after %d mints, want the cached token", tok, err, far.minted)
 	}
@@ -414,7 +414,7 @@ func TestRemoteEngineClientHangupIsNotWaking(t *testing.T) {
 func TestEnginePlainHoldIsPerRow(t *testing.T) {
 	const albIdleTimeout = 60 * time.Second
 	remote := newTestRemoteEngine(t, "http://192.0.2.30", "llm")
-	managed := &engineRuntimeState{def: engineDef{Key: "llm", Service: "af-llm", URL: "http://192.0.2.31"}}
+	managed := &engineRuntimeState{Def: engineDef{Key: "llm", Service: "af-llm", URL: "http://192.0.2.31"}}
 
 	if got, want := enginePlainHoldFor(remote), engineRemotePlainHoldSeconds*time.Second; got != want {
 		t.Errorf("borrowed hold = %s, want %s", got, want)
@@ -489,7 +489,7 @@ func TestRemoteEngineStreamsThroughWithLocalHeartbeats(t *testing.T) {
 
 // --- review R11: the log line names the row --------------------------------------
 
-// A borrowed row has no ECS adapter, and eng.ecs.logKey() answers the bare word "engine" for
+// A borrowed row has no ECS adapter, and eng.ECS.logKey() answers the bare word "engine" for
 // every one of them — so two roles borrowed from the same fleet are indistinguishable in the one
 // place an operator learns that one of them is failing.
 func TestEngineLogKeyNamesARowWithNoECSAdapter(t *testing.T) {

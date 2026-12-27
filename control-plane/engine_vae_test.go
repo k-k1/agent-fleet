@@ -113,9 +113,9 @@ func vaeComfyAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store
 	t.Helper()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st
 }
 
@@ -141,7 +141,7 @@ func TestEngineVaeMarksOnlyWhatWasRead(t *testing.T) {
 	vaeTestRow(t, st, "novae", modelfile.VaeNo)
 	vaeTestRow(t, st, "declared", modelfile.VaeNo,
 		store.EngineModelFile{Flag: "--vae", S3Key: "image/vae/sdxl_vae.safetensors"})
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	rows := vaeModelRows(t, a, e)
 	if rows["novae"]["vae_missing"] != true {
@@ -259,7 +259,7 @@ func TestEngineVaeGuardRefusesEnable(t *testing.T) {
 	a, e, st := vaeComfyAPI(t)
 	vaeTestRow(t, st, "novae", modelfile.VaeNo)
 	vaeTestRow(t, st, "unread", modelfile.VaeUnknown)
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	code, out := adminModel(t, a, "PUT", "image", "novae", `{"enabled":true}`)
 	if code != http.StatusConflict {

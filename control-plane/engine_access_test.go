@@ -234,7 +234,7 @@ func TestEnginePropsHonoursTheMemberGrant(t *testing.T) {
 	ctx := t.Context()
 	mv, _, _ := g.mgr.store.GetMembershipByID(ctx, mid["allowed"])
 	props := func() (int, string) {
-		tok := mintEngineSessionToken(g.reg.signKey, mid["allowed"], "sess-1", "llm", time.Now().Add(time.Hour))
+		tok := mintEngineSessionToken(g.reg.SignKey, mid["allowed"], "sess-1", "llm", time.Now().Add(time.Hour))
 		rec := httptest.NewRecorder()
 		g.props(rec, propsRequest(tok))
 		return rec.Code, rec.Body.String()

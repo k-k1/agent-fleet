@@ -39,14 +39,14 @@ func TestEngineAdminRowMarksAnUnservableImageProvider(t *testing.T) {
 	st := testSettingsStore(t)
 	f := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 0, RunningCount: 0}}
 	e := newTestImageEngine(t, "http://127.0.0.1:1", f) // provider: "sdcpp" — retired by ADR 0083
-	e.settings = st
-	e.demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings = st
+	e.Demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
 	row := a.row(t.Context(), e)
 	if v, _ := row["provider_unserved"].(bool); !v {
-		t.Errorf("provider_unserved = %v, want true for provider %q", row["provider_unserved"], e.def.Provider)
+		t.Errorf("provider_unserved = %v, want true for provider %q", row["provider_unserved"], e.Def.Provider)
 	}
 }
 
@@ -56,13 +56,13 @@ func TestEngineAdminRowLeavesAServableProviderUnmarked(t *testing.T) {
 	st := testSettingsStore(t)
 	f := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 0, RunningCount: 0}}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", f)
-	e.settings = st
-	e.demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings = st
+	e.Demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
 	row := a.row(t.Context(), e)
 	if _, ok := row["provider_unserved"]; ok {
-		t.Errorf("provider_unserved = %v, want absent for provider %q", row["provider_unserved"], e.def.Provider)
+		t.Errorf("provider_unserved = %v, want absent for provider %q", row["provider_unserved"], e.Def.Provider)
 	}
 }

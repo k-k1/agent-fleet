@@ -853,11 +853,11 @@ func TestRemovedMembersEngineStreamEnds(t *testing.T) {
 	defer close(release)
 	g, mids := engineTenantGateFixture(t)
 	mid := mids["allowed"]
-	g.reg.byKey["llm"].def.URL = up.URL
+	g.reg.ByKey["llm"].Def.URL = up.URL
 	req := httptest.NewRequest(http.MethodPost, "/engine/llm/v1/chat/completions", strings.NewReader(`{"stream":true}`))
 	req.SetPathValue("key", "llm")
 	req.SetPathValue("path", "chat/completions")
-	req.Header.Set("Authorization", "Bearer "+mintEngineSessionToken(g.reg.signKey, mid, "s1", "llm", time.Now().Add(time.Hour)))
+	req.Header.Set("Authorization", "Bearer "+mintEngineSessionToken(g.reg.SignKey, mid, "s1", "llm", time.Now().Add(time.Hour)))
 	rec := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() { g.serve(rec, req); close(done) }()

@@ -49,26 +49,26 @@ func newEngineLedgerHarness(t *testing.T) *engineLedgerHarness {
 // went unanswered until a chat model's bytes had no road back.
 func newEngineLedgerChatHarness(t *testing.T) *engineLedgerHarness {
 	t.Helper()
-	e := &engineRuntimeState{def: engineDef{
+	e := &engineRuntimeState{Def: engineDef{
 		Key: "llm", API: engineAPIChat, Service: "af-llm", URL: "http://127.0.0.1:1",
 		Health: "/health", Provider: "llamacpp", IdleSec: 900, StartDeadlineSec: 900,
 	}}
-	e.demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
+	e.Demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
 	return newEngineLedgerHarnessFor(t, e)
 }
 
 func newEngineLedgerHarnessFor(t *testing.T, e *engineRuntimeState) *engineLedgerHarness {
 	t.Helper()
 	st := ingestStore(t)
-	role := e.def.Key
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, role)
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{role: e}}
+	role := e.Def.Key
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, role)
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{role: e}}
 	h := &engineLedgerHarness{
 		e: e, st: st, role: role, ecs: &fakeIngestECS{},
 		bucket: &modelstoretest.Metadata{States: map[string]string{}, Bytes: map[string]int64{}},
 	}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def: engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"},
 			SecurityGroups: []string{"sg-1"}, Bucket: "models"},
 		Cluster: "c", ECS: h.ecs, Store: st, Models: st,
@@ -100,7 +100,7 @@ func (h *engineLedgerHarness) row(t *testing.T, m store.EngineModel) {
 	if err := h.st.PutEngineModel(t.Context(), m); err != nil {
 		t.Fatal(err)
 	}
-	h.e.catalog.Invalidate()
+	h.e.Catalog.Invalidate()
 }
 
 func (h *engineLedgerHarness) call(t *testing.T, fn func(http.ResponseWriter, *http.Request, engineIngestGrant),
@@ -422,7 +422,7 @@ func TestRegisterReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 				t.Fatalf("--vae = %q was attached to a checkpoint that carries one", vae)
 			}
 			// And the mark follows from the verdict, which is what refuses Enable.
-			if got := engineVaeMissing(h.e.def.Provider, m); got {
+			if got := engineVaeMissing(h.e.Def.Provider, m); got {
 				t.Errorf("the row is marked vae_missing after 揃える attached %q", vae)
 			}
 		})

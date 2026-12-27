@@ -305,9 +305,9 @@ func TestEngineSessionTokenDiesWithTheEpoch(t *testing.T) {
 	st, mgr, victim, tn := destroyFixture(t, &envRecordingFactory{})
 	mgr.master32 = []byte("master-key-for-bridge-tests-00000")
 	memID := membershipIDOf(t, st, victim, tn)
-	g := engineGateway{mgr: mgr, reg: &engineRegistry{signKey: engineSignKey(mgr.tokenSigningRoot())}}
+	g := engineGateway{mgr: mgr, reg: &engineRegistry{SignKey: engineSignKey(mgr.tokenSigningRoot())}}
 	epoch, _ := mgr.bridgeEpoch(ctx, memID)
-	tok := mintEngineSessionToken(bridgeKeyAt(g.reg.signKey, epoch), memID, "s1", "llm", timeNowPlus())
+	tok := mintEngineSessionToken(bridgeKeyAt(g.reg.SignKey, epoch), memID, "s1", "llm", timeNowPlus())
 	if c, ok := g.verifyEngineSession(ctx, tok, timeNow()); !ok || c.MembershipID != memID {
 		t.Fatal("a session token of the current epoch must verify")
 	}
@@ -396,7 +396,7 @@ func (b *rotatingBody) Close() error { return nil }
 func TestEngineSessionMintAcrossARotationIsDead(t *testing.T) {
 	g, mids := engineTenantGateFixture(t)
 	mid := mids["allowed"]
-	issuing := mintEngineIssueToken(g.reg.signKey, mid)
+	issuing := mintEngineIssueToken(g.reg.SignKey, mid)
 	req := httptest.NewRequest(http.MethodPost, "/internal/engine/token", nil)
 	req.Header.Set("Authorization", "Bearer "+issuing)
 	req.Body = &rotatingBody{

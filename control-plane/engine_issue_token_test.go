@@ -23,9 +23,9 @@ func issueTokenFixture(t *testing.T) (*store.SQL, *manager, *engineRegistry, eng
 	t.Helper()
 	st := p3Store(t)
 	mgr := p3Manager(t, st)
-	// The same wiring engines.go does at boot (`reg.signKey = engineSignKey(mgr.tokenSignMaster())`),
+	// The same wiring engines.go does at boot (`reg.SignKey = engineSignKey(mgr.tokenSignMaster())`),
 	// so "the token verifies" below means "the gateway on this deployment accepts it".
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}, signKey: engineSignKey(mgr.tokenSignMaster())}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}, SignKey: engineSignKey(mgr.tokenSignMaster())}
 	return st, mgr, reg, engineAdminAPI{memberAuth{mgr}, reg, st}
 }
 
@@ -78,7 +78,7 @@ func TestEngineIssueTokenMintsWhatTheGatewayAccepts(t *testing.T) {
 	if !strings.HasPrefix(tok, "afei_") {
 		t.Fatalf("token = %q, want an afei_ issuing token", tok)
 	}
-	got, ok := verifyEngineIssueToken(reg.signKey, tok)
+	got, ok := verifyEngineIssueToken(reg.SignKey, tok)
 	if !ok {
 		t.Fatal("the minted token does not verify against the registry's signing key — the gateway would 401 it")
 	}

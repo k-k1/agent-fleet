@@ -32,11 +32,11 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 	defer up.Close()
 
 	e := newTestExternalEngine(t, up.URL, st)
-	e.def.Provider, e.def.Health = "sdcpp", "/health"
-	e.demand = enginectl.NewDemand(nil, "", 5*time.Minute)
+	e.Def.Provider, e.Def.Health = "sdcpp", "/health"
+	e.Demand = enginectl.NewDemand(nil, "", 5*time.Minute)
 	reg := &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"image": e},
-		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
+		ByKey:   map[string]*engineRuntimeState{"image": e},
+		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
 	a := engineAdminAPI{memberAuth{mgr}, reg, st}
@@ -48,7 +48,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "m", `{"enabled":true,"selected":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
 	if err != nil {
@@ -66,7 +66,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 	mux.HandleFunc("/engine/{key}/v1/{path...}", engineGateway{mgr: mgr, reg: reg}.serve)
 	front := httptest.NewServer(mux)
 	defer front.Close()
-	tok := mintEngineSessionToken(reg.signKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
 
 	for _, tc := range []struct {
 		path    string
@@ -91,7 +91,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			hits.Store(0)
-			before := e.demand.Units()
+			before := e.Demand.Units()
 			req, err := http.NewRequest("GET", front.URL+"/engine/image/v1/"+tc.path, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -106,7 +106,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 			resp.Body.Close()
 			// serve records demand before anything that can start an engine, so no new demand is
 			// what shows the refusal came before the wake.
-			demand := e.demand.Units() - before
+			demand := e.Demand.Units() - before
 			if tc.wantURI == "" {
 				if demand != 0 {
 					t.Errorf("a refused path recorded %d units of demand", demand)

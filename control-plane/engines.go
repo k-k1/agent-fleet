@@ -42,58 +42,58 @@ import (
 // engineRuntimeState is one engine, fully wired: the ECS adapter, its controller, its
 // demand counter and the key it presents upstream.
 type engineRuntimeState struct {
-	def  engineDef
-	ecs  *engineECS
-	ctrl *engineController
-	// settings is where the mode lives. Held here rather than reached through ctrl, which is
+	Def  engineDef
+	ECS  *engineECS
+	Ctrl *engineController
+	// Settings is where the mode lives. Held here rather than reached through Ctrl, which is
 	// how it started: "what mode is this engine in" is a question about the engine, and making
 	// the answer depend on whether a controller happens to exist means an admin toggle writes
 	// a setting that nothing reads on any deployment that has no loop running. May be nil.
-	settings store.SettingsStore
-	demand   *engineDemand
-	apiKey   string // llama-server's --api-key, read from SSM at startup; "" = the engine has none
-	// catalog is what this engine may load (ADR 0072). Never nil, but its store may be — a CP
+	Settings store.SettingsStore
+	Demand   *engineDemand
+	APIKey   string // llama-server's --api-key, read from SSM at startup; "" = the engine has none
+	// Catalog is what this engine may load (ADR 0072). Never nil, but its store may be — a CP
 	// with no database answers "there are models" rather than stopping every engine.
-	catalog *engineCatalog
-	// ssm and activeParam are how the BOX is told what to load. Both empty on a dev CP with an
+	Catalog *engineCatalog
+	// SSM and ActiveParam are how the BOX is told what to load. Both empty on a dev CP with an
 	// inline table: nothing is reading the parameter there.
-	ssm         engineSSMWriteAPI
-	activeParam string
-	// pending is the other direction of the same conversation: what the INSTANCE says it has
+	SSM         engineSSMWriteAPI
+	ActiveParam string
+	// Pending is the other direction of the same conversation: what the INSTANCE says it has
 	// not synced yet (ADR 0072 P2 欠落 7). nil on a CP with no AWS, and nil is "unknown",
 	// which never holds a request.
-	pending *enginePending
+	Pending *enginePending
 	served  engineServed
-	// classes is the GPU ladder (ADR 0074), which ADR 0075 turned into the offer list. Empty on
+	// Classes is the GPU ladder (ADR 0074), which ADR 0075 turned into the offer list. Empty on
 	// every deployment that declares none, and then nothing in engine_class.go ever runs.
 	//
-	// 🔴 Read through classList() and written through setClasses(): this is the one part of
+	// 🔴 Read through ClassList() and written through setClasses(): this is the one part of
 	// the engine table a running CP re-reads (engine_table_reload.go), so it changes under
 	// the controller, the gateway and the admin panel while they are looking at it.
 	classesMu sync.RWMutex
-	classes   []engineClass
-	cluster   string
-	// fleet is how this role buys, finds and ends its box (ADR 0077). nil on a CP with no AWS,
+	Classes   []engineClass
+	Cluster   string
+	// Fleet is how this role buys, finds and ends its box (ADR 0077). nil on a CP with no AWS,
 	// on a Fargate engine, and on a row whose stack has not been migrated to a launch template —
 	// and nil is what makes "not one EC2 call" structural for all three.
-	fleet *engineFleet
+	Fleet *engineFleet
 	// startMu serialises the buy. Two start paths can reach it within a second of each other —
 	// the admin toggle starts the box itself because somebody is watching, and the controller's
 	// next tick agrees — and two CreateFleet calls a second apart are two GPUs.
 	startMu sync.Mutex
 	// jobs records which membership submitted each ComfyUI prompt (internal/comfyguard); read
-	// through jobOwners().
+	// through JobOwners().
 	jobsOnce sync.Once
-	jobs     *comfyguard.Owners
-	// offers is the state of rule 2 for the demand being served right now (ADR 0075 decision 5):
+	Jobs     *comfyguard.Owners
+	// Offers is the state of rule 2 for the demand being served right now (ADR 0075 decision 5):
 	// which offer the strategy was last written to, when, and what every earlier one answered.
 	// Never nil, and inert for an engine that declares no offer — nothing consults it.
-	offers *engineOfferRun
-	// audit is where "we moved to another offer" is written down. The controller has its own
+	Offers *engineOfferRun
+	// Audit is where "we moved to another offer" is written down. The controller has its own
 	// handle on the same ledger; this one is here because the move is decided by the engine's
 	// offer machinery rather than by the controller's judgement, and "why is this running on the
 	// expensive box" has to be answerable afterwards.
-	audit engineAuditor
+	Audit engineAuditor
 	// appliedMu guards the swap wait below. It is the last of what ADR 0074 kept in memory about
 	// the card: the rung this process had written to a capacity provider went with the provider
 	// itself (ADR 0077 decision 8 — the declaration is the request now).
@@ -101,46 +101,46 @@ type engineRuntimeState struct {
 	// extWarm is the cached health answer an externally managed engine's panel row reports as
 	// `warm` (ADR 0076 decision 8). Inert for every engine that has a controller.
 	extWarm enginedial.WarmCache
-	// extDown is the same idea for the GENERATION path: whether this external row was found not
+	// ExtDown is the same idea for the GENERATION path: whether this external row was found not
 	// answering, so the next request refuses at once instead of paying the probe again (ADR 0082
 	// unresolved 1). Separate from extWarm because the two probes have different budgets — the
 	// panel's is 2 seconds, the gateway's is 5 — and a panel load must not settle what a
 	// generation is told, nor the other way round. Inert for every engine that has a controller.
-	extDown enginedial.DownCache
-	// discover is the cached answer to the last press of the discovery button (ADR 0082
+	ExtDown enginedial.DownCache
+	// Discover is the cached answer to the last press of the discovery button (ADR 0082
 	// decisions 6 and 7, internal/enginedial). Inert for every row that is not an external comfy
 	// one — nothing else ever populates it.
-	discover enginedial.DiscoverCache
-	// remote is the far deployment this row borrows from (ADR 0079). Non-nil ONLY for a row whose
+	Discover enginedial.DiscoverCache
+	// Remote is the far deployment this row borrows from (ADR 0079). Non-nil ONLY for a row whose
 	// lifecycle is `remote`; every method on it is nil-safe, so the branches that reach it do not
 	// each need a guard. It owns the three things that differ from an external row: the token
 	// exchange, the mirrored catalogue, and the warmth the far side reports.
-	remote *engineRemote
+	Remote *engineRemote
 	// swapWaitSince is when this process first refused to start because a box of the previous
 	// rung was still registered. It bounds that wait (engineClassSwapWaitMax): the end of the
 	// wait belongs to AWS, and `scaleInAfter: -1` would otherwise make it never end.
 	swapWaitSince time.Time
-	// inflight is the CP gateway's own count of requests it currently holds open for this row —
+	// Inflight is the CP gateway's own count of requests it currently holds open for this row —
 	// ADR 0084 decision 6-A's "A". Every row gets one, managed or not: the gateway proxies an
 	// external or remote row's requests too (decision 8's gate 3 applies to all three
 	// lifecycles), so all three can be waited on. Methods are nil-safe, like engineDemand's,
 	// for the test helpers that build a row by hand without wiring one.
-	inflight *engineInFlight
+	Inflight *engineInFlight
 }
 
-// dial is this engine as internal/enginedial asks it.
-func (e *engineRuntimeState) dial() enginedial.Target {
-	return enginedial.Target{Def: e.def, APIKey: e.apiKey}
+// Dial is this engine as internal/enginedial asks it.
+func (e *engineRuntimeState) Dial() enginedial.Target {
+	return enginedial.Target{Def: e.Def, APIKey: e.APIKey}
 }
 
-// jobOwners is the engine's owner map, created on first use.
-func (e *engineRuntimeState) jobOwners() *comfyguard.Owners {
+// JobOwners is the engine's owner map, created on first use.
+func (e *engineRuntimeState) JobOwners() *comfyguard.Owners {
 	e.jobsOnce.Do(func() {
-		if e.jobs == nil {
-			e.jobs = comfyguard.NewOwners()
+		if e.Jobs == nil {
+			e.Jobs = comfyguard.NewOwners()
 		}
 	})
-	return e.jobs
+	return e.Jobs
 }
 
 // engineServed is which model this engine last answered with, and how often that changed.
@@ -159,9 +159,9 @@ type engineServed struct {
 	swaps int
 }
 
-// noteServed records the model an answer actually came back as. Only successful answers count:
+// NoteServed records the model an answer actually came back as. Only successful answers count:
 // a 400 for a model the router does not hold did not move any weights.
-func (e *engineRuntimeState) noteServed(model string, ok bool) {
+func (e *engineRuntimeState) NoteServed(model string, ok bool) {
 	model = strings.TrimSpace(model)
 	if model == "" || !ok {
 		return
@@ -171,18 +171,18 @@ func (e *engineRuntimeState) noteServed(model string, ok bool) {
 	if e.served.model != "" && e.served.model != model {
 		e.served.swaps++
 		log.Printf("%s: served model changed %s -> %s (%d swap(s) since this CP started)",
-			e.def.Key, e.served.model, model, e.served.swaps)
+			e.Def.Key, e.served.model, model, e.served.swaps)
 	}
 	e.served.model = model
 }
 
-// servedModel is the last model to answer, and the number of changes seen. The model is
+// ServedModel is the last model to answer, and the number of changes seen. The model is
 // reported as "" once the engine is not warm — the box went away and took the weights with it,
 // so naming one would tell the panel a request is cheap when it is a cold start.
-func (e *engineRuntimeState) servedModel() (string, int) {
+func (e *engineRuntimeState) ServedModel() (string, int) {
 	e.served.mu.Lock()
 	defer e.served.mu.Unlock()
-	if e.ctrl != nil && !e.ctrl.Warmed() {
+	if e.Ctrl != nil && !e.Ctrl.Warmed() {
 		return "", e.served.swaps
 	}
 	return e.served.model, e.served.swaps
@@ -192,62 +192,62 @@ func (e *engineRuntimeState) servedModel() (string, int) {
 // self-hosted inference is opt-in and a GPU box is $1.26/hour — and every entry point
 // checks for it rather than assuming.
 type engineRegistry struct {
-	mu      sync.RWMutex
-	byKey   map[string]*engineRuntimeState
-	signKey []byte
-	// pollDone closes when the borrowed-catalogue poll has returned; nil when nothing is borrowed.
+	Mu      sync.RWMutex
+	ByKey   map[string]*engineRuntimeState
+	SignKey []byte
+	// PollDone closes when the borrowed-catalogue poll has returned; nil when nothing is borrowed.
 	// A test waits on it so the poll does not log into the next test's captured output.
-	pollDone chan struct{}
-	// build constructs one row's runtime with everything a boot-time engine gets: the clients,
+	PollDone chan struct{}
+	// Build constructs one row's runtime with everything a boot-time engine gets: the clients,
 	// the stores, the cluster, the controller and its goroutine. It is held here so that the
-	// table reloader can adopt a role this process does not serve yet — see adopt().
+	// table reloader can adopt a role this process does not serve yet — see Adopt().
 	//
 	// nil on a CP with no AWS (an inline AF_ENGINES_JSON table, a dev process): such a table
 	// changes only when the process is restarted, so there is nothing to adopt.
-	build func(engineDef) *engineRuntimeState
-	// startIngest attaches the deployment-wide ingest runner, for the same window: the table
+	Build func(engineDef) *engineRuntimeState
+	// StartIngest attaches the deployment-wide ingest runner, for the same window: the table
 	// that came back with no rows carried no `ingest` block either, and without this a CP that
 	// booted inside the migration could serve every engine and still not be able to take a model
-	// in until it was replaced. nil for the same deployments build is nil for.
-	startIngest func(engineIngestDef) bool
+	// in until it was replaced. nil for the same deployments Build is nil for.
+	StartIngest func(engineIngestDef) bool
 	// ingest is deployment-wide (one task definition serves both roles), so it hangs off the
 	// registry rather than off an engine. Nil when the stack declares none — a deployment
 	// running an ADR 0071 table, or one whose CP has no AWS at all.
-	ing *engineIngester
-	// buildComfy is build, always set, for the image row the admin panel replaces at run time
-	// (engine_comfy_panel.go). Separate from build because build's nil-ness is what tells adopt
+	Ing *engineIngester
+	// BuildComfy is Build, always set, for the image row the admin panel replaces at run time
+	// (engine_comfy_panel.go). Separate from Build because Build's nil-ness is what tells Adopt
 	// there is nothing to adopt with.
-	buildComfy func(engineDef) *engineRuntimeState
-	// comfyFallback is the external image row this process would serve without the panel —
+	BuildComfy func(engineDef) *engineRuntimeState
+	// ComfyFallback is the external image row this process would serve without the panel —
 	// AF_COMFY_URL's, or an external row of the table — which clearing the panel returns to. nil
 	// when there is none, and then clearing the panel takes the role away.
-	comfyFallback *engineDef
-	// comfyMu serialises a panel change from reading the current row to swapping it, and
-	// comfyWriteMu one save from the stored value to the swap (engine_comfy_panel.go).
-	comfyMu      sync.Mutex
-	comfyWriteMu sync.Mutex
+	ComfyFallback *engineDef
+	// ComfyMu serialises a panel change from reading the current row to swapping it, and
+	// ComfyWriteMu one save from the stored value to the swap (engine_comfy_panel.go).
+	ComfyMu      sync.Mutex
+	ComfyWriteMu sync.Mutex
 }
 
-// ingester is the ingest runner, or nil when this deployment has none.
+// Ingester is the ingest runner, or nil when this deployment has none.
 //
 // Under the lock because it can now be attached AFTER boot, by the table reloader's goroutine
-// (see startIngest), while a request is reading it.
-func (r *engineRegistry) ingester() *engineIngester {
+// (see StartIngest), while a request is reading it.
+func (r *engineRegistry) Ingester() *engineIngester {
 	if r == nil {
 		return nil
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.ing
+	r.Mu.RLock()
+	defer r.Mu.RUnlock()
+	return r.Ing
 }
 
-// ingestDef is what the stack declared about taking models in. The zero value is a complete
+// IngestDef is what the stack declared about taking models in. The zero value is a complete
 // answer: `hasToken` false and `ok()` false mean "no gated repositories, no ingest".
-func (r *engineRegistry) ingestDef() engineIngestDef {
-	return r.ingester().Def()
+func (r *engineRegistry) IngestDef() engineIngestDef {
+	return r.Ingester().Def()
 }
 
-// adopt registers a role the table now declares and this process does not serve.
+// Adopt registers a role the table now declares and this process does not serve.
 //
 // 🔴 It exists because of a window the ADR 0077 migration opens and hardware walked into: the
 // `<Role>Enabled` round trip drops the whole 60-engines stack's conditional resources for a
@@ -260,55 +260,55 @@ func (r *engineRegistry) ingestDef() engineIngestDef {
 // It reports whether the role was taken on. The construction is the SAME function boot uses, so
 // an adopted engine has the state the rest of this process assumes — which is what
 // engine_table_reload.go's header says the alternative could not have.
-func (r *engineRegistry) adopt(d engineDef) bool {
-	if r == nil || r.build == nil {
+func (r *engineRegistry) Adopt(d engineDef) bool {
+	if r == nil || r.Build == nil {
 		return false
 	}
-	st := r.build(d)
+	st := r.Build(d)
 	if st == nil {
 		return false
 	}
-	r.mu.Lock()
-	if r.byKey[d.Key] != nil {
+	r.Mu.Lock()
+	if r.ByKey[d.Key] != nil {
 		// Somebody else got there first (two ticks, or a boot that raced the poll). Whatever was
 		// built here has no controller running yet and is simply dropped.
-		r.mu.Unlock()
+		r.Mu.Unlock()
 		return false
 	}
-	r.byKey[d.Key] = st
-	r.mu.Unlock()
+	r.ByKey[d.Key] = st
+	r.Mu.Unlock()
 	// Registered FIRST, then driven: the controller reads the registry through the engine it was
 	// given, and a loop that started before the role was visible would be a box nothing on the
 	// admin side can see.
-	if st.ctrl != nil && st.ctrl.Cfg.Interval > 0 {
-		go st.ctrl.Run(context.Background())
+	if st.Ctrl != nil && st.Ctrl.Cfg.Interval > 0 {
+		go st.Ctrl.Run(context.Background())
 	}
 	return true
 }
 
-func (r *engineRegistry) get(key string) *engineRuntimeState {
+func (r *engineRegistry) Get(key string) *engineRuntimeState {
 	if r == nil {
 		return nil
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.byKey[key]
+	r.Mu.RLock()
+	defer r.Mu.RUnlock()
+	return r.ByKey[key]
 }
 
-// list returns the engines in a stable order, for the launch-menu answer.
-func (r *engineRegistry) list() []*engineRuntimeState {
+// List returns the engines in a stable order, for the launch-menu answer.
+func (r *engineRegistry) List() []*engineRuntimeState {
 	if r == nil {
 		return nil
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]*engineRuntimeState, 0, len(r.byKey))
+	r.Mu.RLock()
+	defer r.Mu.RUnlock()
+	out := make([]*engineRuntimeState, 0, len(r.ByKey))
 	for _, key := range []string{"llm", "image", "comfy"} {
-		if e := r.byKey[key]; e != nil {
+		if e := r.ByKey[key]; e != nil {
 			out = append(out, e)
 		}
 	}
-	for k, e := range r.byKey {
+	for k, e := range r.ByKey {
 		if k != "llm" && k != "image" && k != "comfy" {
 			out = append(out, e)
 		}
@@ -475,9 +475,9 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 		auditor = mgr.store
 		models = mgr.store
 	}
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}, comfyFallback: comfyFallback}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}, ComfyFallback: comfyFallback}
 	if mgr != nil {
-		reg.signKey = engineSignKey(mgr.tokenSigningRoot())
+		reg.SignKey = engineSignKey(mgr.tokenSigningRoot())
 	}
 	cluster := envx.First("AF_ENGINE_ECS_CLUSTER", "AF_ECS_CLUSTER")
 	// Taking models in (ADR 0072 decision 6). Only wired when the stack declared an ingest task
@@ -485,7 +485,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 	// route stays. The reconcile loop is started here rather than per engine — one task
 	// definition serves both roles.
 	if haveAWS && mgr != nil && mgr.store != nil {
-		reg.startIngest = func(def engineIngestDef) bool {
+		reg.StartIngest = func(def engineIngestDef) bool {
 			if !def.OK() {
 				return false
 			}
@@ -498,7 +498,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			// new ingest task definition revision and deregisters the previous one, so an ingester
 			// that kept the block it booted with fails every ingest with `TaskDefinition is
 			// inactive` until the Control Plane is replaced (af-sandbox, 2026-09-15).
-			if ing := reg.ingester(); ing != nil {
+			if ing := reg.Ingester(); ing != nil {
 				moved := ing.Adopt(def, secrets)
 				if ing.SetStorage(modelstore.New(def.Bucket,
 					modelstore.NewS3Metadata(def.Bucket, s3.NewFromConfig(ac)))) {
@@ -516,8 +516,8 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 				HF:      newEngineHfTokens(def, mgr.store, mgr, secretsmanager.NewFromConfig(ac)),
 				Civitai: newEngineCivitaiTokens(def, mgr.store, mgr, secretsmanager.NewFromConfig(ac)),
 				OnDone: func(role string) {
-					if e := reg.get(role); e != nil {
-						e.catalog.Invalidate()
+					if e := reg.Get(role); e != nil {
+						e.Catalog.Invalidate()
 						if err := e.publishActiveSet(context.Background()); err != nil {
 							log.Printf("engines: %v", err)
 						}
@@ -530,16 +530,16 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 					go notifyEngineCatalogChanged(context.Background(), mgr, role)
 				},
 			})
-			reg.mu.Lock()
-			reg.ing = ing
-			reg.mu.Unlock()
+			reg.Mu.Lock()
+			reg.Ing = ing
+			reg.Mu.Unlock()
 			go ing.Run(context.Background())
 			return true
 		}
-		reg.startIngest(table.Ingest)
+		reg.StartIngest(table.Ingest)
 	}
 	// One row's runtime, built the same way whether this process found it in the table at boot
-	// or the reloader met it later (adopt). Everything it needs is captured here rather than
+	// or the reloader met it later (Adopt). Everything it needs is captured here rather than
 	// passed: the clients, the stores, the cluster and the parameter name.
 	build := func(d engineDef) *engineRuntimeState {
 		// Detached from the caller's context on purpose. At boot this is the server's startup
@@ -574,10 +574,10 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			// settings store stay, because what may be generated and whether the route is open are
 			// still this deployment's answers.
 			st := &engineRuntimeState{
-				def:      d,
-				settings: settings,
-				catalog:  newEngineCatalog(models, d.Key),
-				inflight: newEngineInFlight(),
+				Def:      d,
+				Settings: settings,
+				Catalog:  newEngineCatalog(models, d.Key),
+				Inflight: newEngineInFlight(),
 			}
 			// The bearer the reverse proxy in front of ComfyUI checks (ADR 0076 decision 7), and —
 			// for every OTHER external row — the one AF_ENGINE_API_KEY_<KEY> declares (ADR 0079
@@ -593,13 +593,13 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			// A row the admin panel synthesised gets neither: its key is the panel's own, set by the
 			// caller (the boot loop below, applyComfyPanel), and engineEnvAPIKey refuses it.
 			if hasEnvRow && d == envRow && envAPIKey != "" {
-				st.apiKey = envAPIKey
+				st.APIKey = envAPIKey
 				if other := engineEnvAPIKey(d); other != "" && other != envAPIKey {
 					log.Printf("engines: %s has a bearer in both AF_COMFY_API_KEY and %s, and AF_COMFY_API_KEY wins",
 						d.Key, engineAPIKeyEnvName(d.Key))
 				}
 			} else if k := engineEnvAPIKey(d); k != "" {
-				st.apiKey = k
+				st.APIKey = k
 				log.Printf("engines: %s presents the bearer from %s upstream", d.Key, engineAPIKeyEnvName(d.Key))
 			}
 			// A remote row's catalogue is the FAR deployment's, mirrored read-only, and its
@@ -607,32 +607,32 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			// decisions 7 and 4). Both hang off this one handle so that nothing else in the
 			// process has to know which flavour of "somebody else's" a row is.
 			if d.Remote() {
-				st.remote = rem.ForKey(d.Key)
-				st.catalog.Source = st.remote.CatalogSource()
+				st.Remote = rem.ForKey(d.Key)
+				st.Catalog.Source = st.Remote.CatalogSource()
 			}
 			// No `service=`: there is none, and printing an empty one reads as a truncated line.
 			log.Printf("engines: %s (%s) -> %s (%s, health=%s models=%s)",
-				d.Key, d.APIFamily(), d.URL, d.LifecycleKind(), enginedial.HealthPath(d), strings.Join(st.modelIDs(ctx), ","))
+				d.Key, d.APIFamily(), d.URL, d.LifecycleKind(), enginedial.HealthPath(d), strings.Join(st.ModelIDs(ctx), ","))
 			return st
 		}
 		st := &engineRuntimeState{
-			def: d,
-			ecs: &engineECS{
+			Def: d,
+			ECS: &engineECS{
 				API: ecsc, Key: d.Key, Cluster: cluster,
 				Service:  d.Service,
 				RoleAttr: engineBoxRole(d),
 			},
-			apiKey:      readEngineAPIKey(ctx, ssmc, d),
-			settings:    settings,
-			catalog:     newEngineCatalog(models, d.Key),
-			ssm:         ssmc,
-			activeParam: engineActiveParamName(name, d.Key),
-			pending:     newEnginePending(ssmc, name, d.Key),
-			classes:     parseEngineClasses(d.OffersSpec()),
-			cluster:     cluster,
-			offers:      newEngineOfferRun(d.OfferBudget()),
-			audit:       auditor,
-			inflight:    newEngineInFlight(),
+			APIKey:      readEngineAPIKey(ctx, ssmc, d),
+			Settings:    settings,
+			Catalog:     newEngineCatalog(models, d.Key),
+			SSM:         ssmc,
+			ActiveParam: engineActiveParamName(name, d.Key),
+			Pending:     newEnginePending(ssmc, name, d.Key),
+			Classes:     parseEngineClasses(d.OffersSpec()),
+			Cluster:     cluster,
+			Offers:      newEngineOfferRun(d.OfferBudget()),
+			Audit:       auditor,
+			Inflight:    newEngineInFlight(),
 		}
 		// Published at start as well as on every change: the box reads it when it starts, and a
 		// CP that came up after a catalogue edit it never saw (another replica's, or one made
@@ -641,27 +641,27 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			log.Printf("engines: %v", err)
 		}
 		cfg := engineControlCfgFor(d)
-		st.demand = enginectl.NewDemand(settings, engineSettingsFor(d.Key).DemandAt, cfg.Window)
-		st.ctrl = enginectl.NewController(st.ecs, engineSettingsFor(d.Key), st.warmProbe, st.demand, settings, auditor, cfg)
+		st.Demand = enginectl.NewDemand(settings, engineSettingsFor(d.Key).DemandAt, cfg.Window)
+		st.Ctrl = enginectl.NewController(st.ECS, engineSettingsFor(d.Key), st.warmProbe, st.Demand, settings, auditor, cfg)
 		// The controller must not buy a $1.26/hour box for an engine that has nothing to load.
 		// Without this, `mode=on` with an empty catalogue starts the placeholder container
 		// (`sleep infinity`) and the controller then watches it for ever at 5-second intervals,
 		// because `running && !warmed` is not a failure state (ADR 0072 decision 1(c)).
-		st.ctrl.HasModels = st.catalog.HasModels
+		st.Ctrl.HasModels = st.Catalog.HasModels
 		// The purchasing side (ADR 0077). newEngineFleet answers nil for a row that declares no
-		// launch template, and wireOffers attaches nothing for a nil one — so a deployment that
+		// launch template, and WireOffers attaches nothing for a nil one — so a deployment that
 		// does not buy boxes has no path to EC2 at all.
-		st.wireOffers(newEngineFleet(ec2c, d.Key, cluster, d.LaunchTemplate, engineSubnets()))
+		st.WireOffers(newEngineFleet(ec2c, d.Key, cluster, d.LaunchTemplate, engineSubnets()))
 		// The controller doubles as the uptime sampler (internal/enginectl/uptime.go). Attached here and
 		// not inside enginectl.NewController because the VOICEVOX controller shares that
 		// constructor and has no heatmap to feed: an INSERT every 30 seconds for a series
 		// nothing reads is a cost with no reader.
 		if mgr != nil && mgr.store != nil {
-			st.ctrl.Uptime = mgr.store
+			st.Ctrl.Uptime = mgr.store
 		}
 		log.Printf("engines: %s (%s) -> %s (service=%s idle=%s deadline=%s models=%s)",
 			d.Key, d.APIFamily(), d.URL, d.Service, cfg.Idle, cfg.Deadline,
-			strings.Join(st.modelIDs(ctx), ","))
+			strings.Join(st.ModelIDs(ctx), ","))
 		return st
 	}
 	// Whoever adopts a role later needs this, and there are two such pollers now: the table
@@ -669,22 +669,22 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 	// inline AF_ENGINES_JSON table with neither cannot change under a running process, so a
 	// builder there would be a closure nobody calls.
 	if haveAWS || rem != nil {
-		reg.build = build
+		reg.Build = build
 	}
 	// The panel rebuilds the image row whenever an administrator saves, on every deployment —
 	// including one with no AWS and nothing to borrow, where build above stays unset.
-	reg.buildComfy = build
+	reg.BuildComfy = build
 	for _, d := range table.Engines {
 		st := build(d)
 		if st == nil {
 			continue
 		}
 		if d.Origin == engineOriginPanel {
-			st.apiKey = panelKey
+			st.APIKey = panelKey
 		}
-		reg.byKey[d.Key] = st
-		if st.ctrl != nil && st.ctrl.Cfg.Interval > 0 {
-			go st.ctrl.Run(context.Background())
+		reg.ByKey[d.Key] = st
+		if st.Ctrl != nil && st.Ctrl.Cfg.Interval > 0 {
+			go st.Ctrl.Run(context.Background())
 		}
 	}
 	// The table itself is re-read from here on (ADR 0074, the gap PR #520 measured): a rung
@@ -699,30 +699,30 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 	// what declares which engines exist, so there is nothing to read at boot (ADR 0079 decision 2).
 	// It also refreshes the mirror every row already reads through.
 	if rem != nil {
-		reg.pollDone = make(chan struct{})
+		reg.PollDone = make(chan struct{})
 		go func() {
-			defer close(reg.pollDone)
+			defer close(reg.PollDone)
 			rem.Run(ctx, newEngineRemoteHost(reg, mgr))
 		}()
 	}
 	return reg
 }
 
-// mode is the engine's current mode, the stored setting winning over the stack's default.
+// Mode is the engine's current mode, the stored setting winning over the stack's default.
 //
 // Whether anything here can start and stop the engine decides two of the answers, which is why
 // it is asked rather than assumed (ADR 0076 decision 5): an externally managed engine defaults
 // to `on` instead of `ondemand`, and a stored `ondemand` reads as `on` — there is no box to
 // stop, and the value is reachable on such a row through a stack default or a client written
 // before this distinction existed.
-func (e *engineRuntimeState) mode(ctx context.Context) string {
-	managed := e.ecs != nil
-	if e.settings != nil {
-		if v, _ := e.settings.GetSetting(ctx, engineSettingsFor(e.def.Key).Mode); strings.TrimSpace(v) != "" {
+func (e *engineRuntimeState) Mode(ctx context.Context) string {
+	managed := e.ECS != nil
+	if e.Settings != nil {
+		if v, _ := e.Settings.GetSetting(ctx, engineSettingsFor(e.Def.Key).Mode); strings.TrimSpace(v) != "" {
 			return enginemode.Read(v, managed)
 		}
 	}
-	return enginemode.Read(e.def.Mode, managed)
+	return enginemode.Read(e.Def.Mode, managed)
 }
 
 // warm is "does this engine have something loaded", answered the only way each kind of engine
@@ -730,72 +730,72 @@ func (e *engineRuntimeState) mode(ctx context.Context) string {
 // external one has nothing but the health endpoint. False for an engine that has neither,
 // which is the honest answer — no observation was made.
 //
-// negativeAlways is what this engine's administrator excludes from every image (ADR 0072
+// NegativeAlways is what this engine's administrator excludes from every image (ADR 0072
 // follow-up, negative prompts). "" when nothing was configured, when the settings store is
 // absent (tests), and for an engine whose settings have no such row.
 //
 // Read on the catalogue path rather than held in memory: it changes from a text box in the admin
 // panel, and the Agent's own catalogue cache is what bounds how often it is asked for (10
 // minutes) — the same TTL that already bounds a model being enabled.
-func (e *engineRuntimeState) negativeAlways(ctx context.Context) string {
+func (e *engineRuntimeState) NegativeAlways(ctx context.Context) string {
 	// A borrowed engine's exclusion list is the FAR administrator's, and it rides on the catalogue
 	// this row mirrors (ADR 0079 decision 7). Reading the local setting instead would answer with
 	// something nobody on the deployment that owns the engine can see — and writing one is refused
 	// for the same reason.
-	if e.def.Remote() {
-		return e.remote.NegativeAlways()
+	if e.Def.Remote() {
+		return e.Remote.NegativeAlways()
 	}
-	keys := engineSettingsFor(e.def.Key)
-	if e.settings == nil || keys.Negative == "" {
+	keys := engineSettingsFor(e.Def.Key)
+	if e.Settings == nil || keys.Negative == "" {
 		return ""
 	}
-	v, _ := e.settings.GetSetting(ctx, keys.Negative)
+	v, _ := e.Settings.GetSetting(ctx, keys.Negative)
 	return strings.TrimSpace(v)
 }
 
-func (e *engineRuntimeState) warm(ctx context.Context) bool {
-	if e.ctrl != nil {
-		return e.ctrl.Warmed()
+func (e *engineRuntimeState) Warm(ctx context.Context) bool {
+	if e.Ctrl != nil {
+		return e.Ctrl.Warmed()
 	}
 	// 🔴 A REMOTE row is neither of the other two answers, and this is the site ADR 0079's review
 	// found broken: probing it would be the health call decision 5 refuses — from the admin panel,
 	// on every load — and answering false would report every borrowed engine cold for ever. The
 	// far deployment already publishes its own observation in the catalogue this row mirrors
 	// (ADR 0079 decision 10), so warmth is READ rather than asked for.
-	if e.def.Remote() {
-		return e.remote.Warm()
+	if e.Def.Remote() {
+		return e.Remote.Warm()
 	}
-	if !e.def.External() {
+	if !e.Def.External() {
 		return false
 	}
-	return e.extWarm.Get(ctx, e.dial())
+	return e.extWarm.Get(ctx, e.Dial())
 }
 
-// controlCfg is the tuning that governs this engine, whether or not a controller is running.
+// ControlCfg is the tuning that governs this engine, whether or not a controller is running.
 // Falling back to the stack's declaration rather than to a zero value matters: the admin panel
 // reads the idle window out of this to say when the engine will stop by itself, and a zero
 // there is configured to mean "never stops", which is the opposite of the truth for a managed
 // engine that simply has no loop attached in this process.
-func (e *engineRuntimeState) controlCfg(ctx context.Context) engineControlCfg {
+func (e *engineRuntimeState) ControlCfg(ctx context.Context) engineControlCfg {
 	var cfg engineControlCfg
-	if e.ctrl != nil {
-		cfg = e.ctrl.Cfg
+	if e.Ctrl != nil {
+		cfg = e.Ctrl.Cfg
 	} else {
-		cfg = engineControlCfgFor(e.def)
+		cfg = engineControlCfgFor(e.Def)
 	}
-	return enginectl.ConfigWithStoredIdle(ctx, cfg, e.settings, engineSettingsFor(e.def.Key).Idle)
+	return enginectl.ConfigWithStoredIdle(ctx, cfg, e.Settings, engineSettingsFor(e.Def.Key).Idle)
 }
 
-// modelIDs are the ids this engine's provider offers, as <provider>/<id>. Read from the
+// ModelIDs are the ids this engine's provider offers, as <provider>/<id>. Read from the
 // CATALOGUE, not from the stack (ADR 0072 decision 1): a model an administrator switched off
 // is not something a session should find in its launch menu, and the stack no longer knows
 // which those are.
-func (e *engineRuntimeState) modelIDs(ctx context.Context) []string {
-	provider := e.def.Provider
+func (e *engineRuntimeState) ModelIDs(ctx context.Context) []string {
+	provider := e.Def.Provider
 	if provider == "" {
-		provider = e.def.Key
+		provider = e.Def.Key
 	}
-	rows := e.catalog.Enabled(ctx)
+	rows := e.Catalog.Enabled(ctx)
 	out := make([]string, 0, len(rows))
 	for _, m := range rows {
 		if engineModelIsLora(m) {
@@ -808,18 +808,18 @@ func (e *engineRuntimeState) modelIDs(ctx context.Context) []string {
 	return out
 }
 
-// modelLabel is the member-facing name (ADR 0090 decision 2) for one of this engine's ids.
+// ModelLabel is the member-facing name (ADR 0090 decision 2) for one of this engine's ids.
 //
 // "" for an id the catalogue does not hold — a model disabled after it was loaded, or a name the
 // router answered with that was never a catalogue row — and for a row nobody has read a model
 // page for. Every reader falls back to the id in both cases, which is what ADR 0090 asks of an
 // absent label and is the behaviour that existed before the field did.
-func (e *engineRuntimeState) modelLabel(ctx context.Context, id string) string {
+func (e *engineRuntimeState) ModelLabel(ctx context.Context, id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return ""
 	}
-	for _, m := range e.catalog.Enabled(ctx) {
+	for _, m := range e.Catalog.Enabled(ctx) {
 		if m.ID == id {
 			return engineModelLabel(m)
 		}

@@ -48,9 +48,9 @@ func pendingEngine(t *testing.T, ssmc engineSSMAPI) (engineGateway, *engineRunti
 	t.Helper()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{desired: 1, running: 1})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	e.pending = newEnginePending(ssmc, "/af-ws/engines", "image")
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	e.Pending = newEnginePending(ssmc, "/af-ws/engines", "image")
 	for _, m := range []store.EngineModel{
 		{Role: "image", ID: "flux-2-klein", Kind: "checkpoint", BaseModel: "flux2-klein", Enabled: true, Selected: true,
 			Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/flux-2-klein-4b.safetensors"}}},
@@ -64,8 +64,8 @@ func pendingEngine(t *testing.T, ssmc engineSSMAPI) (engineGateway, *engineRunti
 			t.Fatal(err)
 		}
 	}
-	e.catalog.Invalidate()
-	return engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}}, e, st
+	e.Catalog.Invalidate()
+	return engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}, e, st
 }
 
 func pendingAsk(t *testing.T, g engineGateway, e *engineRuntimeState, model string) *apiError {
@@ -134,7 +134,7 @@ func TestEngineServeAnswersWakingWhileTheModelIsStillSyncing(t *testing.T) {
 	}
 	mgr := &manager{store: sql}
 	g.mgr = mgr
-	g.reg.signKey = []byte("0123456789abcdef0123456789abcdef")
+	g.reg.SignKey = []byte("0123456789abcdef0123456789abcdef")
 	// A real membership: the gateway resolves it from the store on every request rather than
 	// trusting the token, so a stub would not get past the door.
 	tn := seedGitOAuthTenant(t, sql, "pending", "admin@pending.co.jp")
@@ -146,7 +146,7 @@ func TestEngineServeAnswersWakingWhileTheModelIsStillSyncing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok := mintEngineSessionToken(g.reg.signKey, mem.ID, "sess-a", "image", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(g.reg.SignKey, mem.ID, "sess-a", "image", time.Now().Add(time.Hour))
 
 	ask := func(model string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -284,7 +284,7 @@ func TestEnginePendingRefusalIsLoggedOncePerMinute(t *testing.T) {
 	// A DIFFERENT model is a different fact, and is not suppressed by the first one's slot.
 	// (Give z-image's second file to the sidecar too, so flux is the one still syncing.)
 	ssmc.value = `["image/diffusion_models/flux-2-klein-4b.safetensors"]`
-	e.pending = newEnginePending(ssmc, "/af-ws/engines", "image")
+	e.Pending = newEnginePending(ssmc, "/af-ws/engines", "image")
 	buf.Reset()
 	if aerr := pendingAsk(t, g, e, "flux-2-klein"); aerr == nil {
 		t.Fatal("the other model was not refused")

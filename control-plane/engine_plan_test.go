@@ -86,11 +86,11 @@ func enginePlanAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Sto
 	t.Helper()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	head := &modelstoretest.Metadata{States: map[string]string{}, Bytes: map[string]int64{}}
-	reg.ing = newEngineIngester(engineIngesterConfig{
+	reg.Ing = newEngineIngester(engineIngesterConfig{
 		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		Storage: modelstore.New("image", head),
@@ -120,7 +120,7 @@ func enginePlanOf(t *testing.T, a engineAdminAPI, e *engineRuntimeState, body st
 // test would be a value nobody can recompute after the planner changes one field.
 func enginePressBody(t *testing.T, a engineAdminAPI, role, body string) string {
 	t.Helper()
-	e := a.reg.get(role)
+	e := a.reg.Get(role)
 	if e == nil {
 		t.Fatalf("no engine %q in the fixture registry", role)
 	}
@@ -225,7 +225,7 @@ func TestPlanReusesAPartTheDeploymentAlreadyHolds(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	head.States[vaeKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
@@ -407,7 +407,7 @@ func TestPlanTokenIsStableAndMovesWithTheBucket(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	head.States[vaeKey] = modelstore.Present
 
 	if moved := enginePlanOf(t, a, e, body); moved.PlanToken == first.PlanToken {
@@ -735,7 +735,7 @@ func TestPlanWarnsWhenPartDestinationIsHeldByAJob(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	head.States[clipKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
@@ -771,7 +771,7 @@ func TestPlanNoWarningWhenPartDestinationIsOrphanedRecord(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	// Explicitly mark the key as missing (bytes purged). Without this, the fake storage returns
 	// modelstore.Unknown (the default for an absent map entry), which engineIngestDestinationUnused
 	// treats as "cannot verify → refuse conservatively" — that is correct behaviour, not a test bug.
@@ -880,7 +880,7 @@ func TestPlanAllReusePartsSkipListEngineModels(t *testing.T) {
 		}
 		head.States[row.key] = modelstore.Present
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	cs := &listCountStore{Store: st}
 	a.mgr.store = cs

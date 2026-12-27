@@ -48,7 +48,7 @@ func TestGatedIngestFollowsTheRegisteredToken(t *testing.T) {
 	sm := &enginetokentest.Secrets{}
 	def := engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"},
 		TokenSecret: "arn:aws:secretsmanager:ap-northeast-1:1:secret:af-x-hf"}
-	a.reg.ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{Refuse: "not reached"},
+	a.reg.Ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{Refuse: "not reached"},
 		Store: st, Models: st, HF: newEngineHfTokens(def, st, mgr, sm)})
 
 	gated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +80,7 @@ func TestGatedIngestFollowsTheRegisteredToken(t *testing.T) {
 		t.Error("a refused ingest still wrote to the secret")
 	}
 
-	if aerr := a.reg.ing.HFTokens().Set(context.Background(), "hf_secret_value", "admin1"); aerr != nil {
+	if aerr := a.reg.Ing.HFTokens().Set(context.Background(), "hf_secret_value", "admin1"); aerr != nil {
 		t.Fatalf("set: %v", aerr.Message)
 	}
 	staged := sm.Count()
@@ -120,7 +120,7 @@ func TestHfTokenRoutesRegisterAndRemove(t *testing.T) {
 	sm := &enginetokentest.Secrets{}
 	def := engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"},
 		TokenSecret: "arn:aws:secretsmanager:ap-northeast-1:1:secret:af-x-hf"}
-	a.reg.ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+	a.reg.Ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		HF: newEngineHfTokens(def, st, mgr, sm)})
 
 	call := func(method, body string) (int, map[string]any) {

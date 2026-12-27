@@ -47,7 +47,7 @@ func fakeComfyObjectInfo(t *testing.T, byNode map[string][]string) *httptest.Ser
 
 func newTestExternalComfyEngine(url string) *engineRuntimeState {
 	return &engineRuntimeState{
-		def: engineDef{
+		Def: engineDef{
 			Key: "comfy-lan", API: engineAPIImages, URL: url,
 			Provider: "comfy", Lifecycle: engineLifecycleExternal,
 		},
@@ -68,9 +68,9 @@ func TestEngineDiscoverProbeOffersCandidatesWithoutWritingTheCatalogue(t *testin
 
 	e := newTestExternalComfyEngine(up.URL)
 	st := testSettingsStore(t)
-	e.catalog = newEngineCatalog(st, "comfy-lan")
+	e.Catalog = newEngineCatalog(st, "comfy-lan")
 
-	res, err := e.discover.Get(context.Background(), e.dial())
+	res, err := e.Discover.Get(context.Background(), e.Dial())
 	if err != nil {
 		t.Fatalf("discovery = %v, want no error", err)
 	}
@@ -130,10 +130,10 @@ func TestEngineDiscoverProbeGivesUpWithinBudgetWhenTheHostIsDown(t *testing.T) {
 
 	e := newTestExternalComfyEngine(up.URL)
 	st := testSettingsStore(t)
-	e.catalog = newEngineCatalog(st, "comfy-lan")
+	e.Catalog = newEngineCatalog(st, "comfy-lan")
 
 	start := time.Now()
-	_, err := e.discover.Get(context.Background(), e.dial())
+	_, err := e.Discover.Get(context.Background(), e.Dial())
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -167,13 +167,13 @@ func TestEngineDiscoverProbeCachesWithinTTL(t *testing.T) {
 
 	e := newTestExternalComfyEngine(up.URL)
 	st := testSettingsStore(t)
-	e.catalog = newEngineCatalog(st, "comfy-lan")
+	e.Catalog = newEngineCatalog(st, "comfy-lan")
 
-	if _, err := e.discover.Get(context.Background(), e.dial()); err != nil {
+	if _, err := e.Discover.Get(context.Background(), e.Dial()); err != nil {
 		t.Fatalf("first discovery: %v", err)
 	}
 	first := hits.Load()
-	if _, err := e.discover.Get(context.Background(), e.dial()); err != nil {
+	if _, err := e.Discover.Get(context.Background(), e.Dial()); err != nil {
 		t.Fatalf("second discovery: %v", err)
 	}
 	if n := hits.Load(); n != first {
@@ -185,13 +185,13 @@ func TestEngineDiscoverProbeCachesWithinTTL(t *testing.T) {
 // there is nothing on THIS deployment's network to discover behind it (ADR 0079 decision 7,
 // ADR 0082 decision 7).
 func TestDiscoverModelsRouteRefusesABorrowedRow(t *testing.T) {
-	e := &engineRuntimeState{def: engineDef{
+	e := &engineRuntimeState{Def: engineDef{
 		Key: "image", API: engineAPIImages, Provider: "comfy",
 		Lifecycle: engineLifecycleRemote, URL: "https://far.invalid",
 	}}
 	st := testSettingsStore(t)
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
 	rec := httptest.NewRecorder()
@@ -210,8 +210,8 @@ func TestDiscoverModelsRouteRefusesABorrowedRow(t *testing.T) {
 func TestDiscoverModelsRouteRefusesAManagedRow(t *testing.T) {
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	st := testSettingsStore(t)
-	e.settings, e.catalog = st, newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Settings, e.Catalog = st, newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
 	rec := httptest.NewRecorder()
@@ -236,8 +236,8 @@ func TestDiscoverModelsRouteSucceedsOnAnExternalComfyRow(t *testing.T) {
 
 	e := newTestExternalComfyEngine(up.URL)
 	st := testSettingsStore(t)
-	e.catalog = newEngineCatalog(st, "comfy-lan")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"comfy-lan": e}}
+	e.Catalog = newEngineCatalog(st, "comfy-lan")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"comfy-lan": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
 	rec := httptest.NewRecorder()

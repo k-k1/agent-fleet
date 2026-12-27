@@ -91,7 +91,7 @@ func (a engineAdminAPI) refreshModelMeta(w http.ResponseWriter, r *http.Request,
 	m, ok := engineCatalogModel(ctx, e, id)
 	if !ok {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineModelUnknown,
-			"no model " + id + " for engine " + e.def.Key})
+			"no model " + id + " for engine " + e.Def.Key})
 		return
 	}
 	src, ok := engineSourceForRead(m.Source)
@@ -109,21 +109,21 @@ func (a engineAdminAPI) refreshModelMeta(w http.ResponseWriter, r *http.Request,
 		DisplayName: res.DisplayName, VersionName: res.VersionName,
 		PreviewURL: res.PreviewURL, ThumbURL: res.ThumbURL,
 	}
-	found, err := a.mgr.store.SetEngineModelDisplay(ctx, e.def.Key, id, d)
+	found, err := a.mgr.store.SetEngineModelDisplay(ctx, e.Def.Key, id, d)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	if !found {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineModelUnknown,
-			"no model " + id + " for engine " + e.def.Key})
+			"no model " + id + " for engine " + e.Def.Key})
 		return
 	}
 	// The catalogue cache, and nothing else. The active set the box reads does not carry a name
 	// or a picture, so there is no publish to make and no workspace to tell — which is also why
 	// this route cannot break a running engine.
-	e.catalog.Invalidate()
-	a.auditFor(r, g, "engine."+e.def.Key+".model", "meta "+id)
+	e.Catalog.Invalidate()
+	a.auditFor(r, g, "engine."+e.Def.Key+".model", "meta "+id)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": id, "display_name": d.DisplayName, "version_name": d.VersionName,
 		"preview_url": d.PreviewURL, "thumb_url": d.ThumbURL,

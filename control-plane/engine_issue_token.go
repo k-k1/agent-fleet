@@ -192,8 +192,8 @@ func (a engineAdminAPI) membershipFor(ctx context.Context, slug, key string) (st
 // and it is derived there from the same master — so the fallback is the identical value and not
 // a guess. It matters only for a CP whose registry was built without a manager, which is a test.
 func (a engineAdminAPI) issuingSignKey() []byte {
-	if a.reg != nil && len(a.reg.signKey) > 0 {
-		return a.reg.signKey
+	if a.reg != nil && len(a.reg.SignKey) > 0 {
+		return a.reg.SignKey
 	}
 	return engineSignKey(a.mgr.tokenSigningRoot())
 }

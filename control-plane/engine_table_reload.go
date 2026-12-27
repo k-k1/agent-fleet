@@ -118,8 +118,8 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 	// `ingest` block either. Once attached the runner is never replaced: the task definition is
 	// the stack's and a running reconcile loop owns the jobs it started. Its optional metadata
 	// reader may still be attached when a new table first publishes the bucket name.
-	hadIngest := r.reg.ingester() != nil
-	if r.reg.startIngest != nil && r.reg.startIngest(table.Ingest) {
+	hadIngest := r.reg.Ingester() != nil
+	if r.reg.StartIngest != nil && r.reg.StartIngest(table.Ingest) {
 		changed = true
 		if hadIngest {
 			log.Printf("engines: the model storage checker was updated from the engine table")
@@ -129,13 +129,13 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 	}
 	for _, d := range table.Engines {
 		seen[d.Key] = true
-		e := r.reg.get(d.Key)
+		e := r.reg.Get(d.Key)
 		if e == nil {
 			// 🔴 A role the table now declares and this process does not serve. It used to be a
 			// line asking for a restart, on the reasoning that building a controller from inside
 			// a poll would leave an engine with none of the state the rest of the process
 			// assumes. That reasoning was right and the conclusion was wrong: the construction is
-			// now ONE function (engineRegistry.build), so an adopted role is built exactly as a
+			// now ONE function (engineRegistry.Build), so an adopted role is built exactly as a
 			// boot-time one is.
 			//
 			// What made it worth changing is a window ADR 0077's migration opens: the
@@ -143,7 +143,7 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 			// CP that started inside it read NO ROWS and stayed that way — `{"engines":[]}` for
 			// the rest of its life, recovered only by a force-new-deployment of the CP (measured,
 			// 86 s, ADR 0077 P1 hardware run).
-			if r.reg.adopt(d) {
+			if r.reg.Adopt(d) {
 				changed = true
 				log.Printf("engines: the table now declares %s; it is served from here on (re-read from %s)", d.Key, r.name)
 				continue
@@ -151,7 +151,7 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 			log.Printf("engines: the table now declares %s, which this process cannot take on - restart the Control Plane to pick it up", d.Key)
 			continue
 		}
-		if e.def.NotManagedHere() {
+		if e.Def.NotManagedHere() {
 			// An engine somebody else runs has no ladder to carry, no capacity provider to
 			// rename and no service to ask for a restart over (ADR 0076 decision 2). Silently:
 			// neither the synthesised AF_COMFY_URL row nor a borrowed one is in this table at
@@ -165,9 +165,9 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 		// ladder exists, so a ladder that appears here would be a list the panel shows and
 		// nothing enforces — the exact "the gate is bypassed and it lands quietly on the old
 		// card" failure ADR 0074 decision 4 is about.
-		if (len(next) == 0) != (len(e.classList()) == 0) {
+		if (len(next) == 0) != (len(e.ClassList()) == 0) {
 			log.Printf("engines: %s went from %d to %d instance class(es) in the table - restart the Control Plane to pick that up",
-				d.Key, len(e.classList()), len(next))
+				d.Key, len(e.ClassList()), len(next))
 		} else if e.setClasses(next) {
 			changed = true
 			log.Printf("engines: %s instance classes re-read from %s: %s", d.Key, r.name, engineClassIDs(next))
@@ -190,22 +190,22 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 			changed = true
 			log.Printf("engines: %s offer budget re-read from %s: %s", d.Key, r.name, d.OfferBudget())
 		}
-		if why := engineDefDriftedBeyondClasses(e.def, d); why != "" {
+		if why := engineDefDriftedBeyondClasses(e.Def, d); why != "" {
 			log.Printf("engines: %s changed in the table in a way this process cannot take live (%s) - restart the Control Plane", d.Key, why)
 		}
 	}
-	for _, e := range r.reg.list() {
-		if e.def.NotManagedHere() {
+	for _, e := range r.reg.List() {
+		if e.Def.NotManagedHere() {
 			// It was never IN this table — such a row comes from the environment, or from the far
 			// deployment's catalogue — so its absence says nothing (ADR 0076 decision 2).
 			continue
 		}
-		if !seen[e.def.Key] {
+		if !seen[e.Def.Key] {
 			// Deliberately still registered and still controlled (the peer decision on this
 			// change): stopping a role because a table stopped mentioning it would take a GPU
 			// away from whatever is using it, on the strength of one poll. The operator's own
 			// route out is `mode=off`, which is a decision rather than an inference.
-			log.Printf("engines: the table no longer declares %s - it stays registered until the Control Plane restarts", e.def.Key)
+			log.Printf("engines: the table no longer declares %s - it stays registered until the Control Plane restarts", e.Def.Key)
 		}
 	}
 	return changed
@@ -222,7 +222,7 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 // built around.
 //
 // ⚠️ Going from "no launch template" to one, or back, IS beyond this: the fleet is attached at
-// construction (wireOffers), so a template that appears here would be a purchase path nothing
+// construction (WireOffers), so a template that appears here would be a purchase path nothing
 // holds — the same shape as adopting a ladder, below.
 func engineDefDriftedBeyondClasses(was, now engineDef) string {
 	if (strings.TrimSpace(was.LaunchTemplate) == "") != (strings.TrimSpace(now.LaunchTemplate) == "") {
