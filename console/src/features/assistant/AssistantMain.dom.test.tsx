@@ -76,7 +76,7 @@ afterEach(async () => {
 describe("the main conversation", () => {
   it("shows a proposal, opens its session on a press, and marks the message as read", async () => {
     await mount(view());
-    expect(host.textContent).toContain("One thing is waiting for you.");
+    expect(host.textContent).toContain("1 thing is waiting for you.");
     expect(host.textContent).toContain("Waits for your answer to a question");
     expect(calls.find((c) => c.url.includes("assistant/read"))?.body).toEqual({ id: "m1" });
     expect(openSessionByName).not.toHaveBeenCalled();

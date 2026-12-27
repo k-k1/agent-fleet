@@ -8,6 +8,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { tCount, useT } from "../../lib/i18n/index.ts";
 import { fmtDateTime, relTime } from "../../lib/intl.ts";
@@ -317,6 +318,7 @@ function Ask({ running }: { running: boolean }) {
   return (
     <form className="asstmain-ask" onSubmit={(e) => void submit(e)}>
       <textarea
+        {...NO_AUTOFILL}
         rows={2}
         value={text}
         aria-label={tr("asst.main.ask_label")}
