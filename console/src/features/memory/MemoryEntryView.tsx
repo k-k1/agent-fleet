@@ -16,7 +16,7 @@
 // exists.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, apiJSON, errDetail, isTransientErr } from "../../core/api/client.ts";
+import { api, apiJSON, errDetail, getUser, isTransientErr } from "../../core/api/client.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { allViews } from "../../layout/ops.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
@@ -44,7 +44,7 @@ import { popoutMode } from "../../lib/popoutMode.ts";
 import { memoryEntryContent, openMemoryEntry } from "./openEntry.ts";
 import { openMemoryView } from "./open.ts";
 import { useMemoryStore } from "./store.ts";
-import { EXISTS_UNVERIFIED, isEditingPane, pruneEditingPanes, setEditingPane, subscribeEditing, blankNewFile, clearPending, clearRefusal, decodeEntry, encodeEntry, entryFile, entryKey, isMemoryBody, memoryEntryIO, newEntryKey, refusalOf, subscribeRefusal, type EntryFields, type EntryRefusal } from "./memoryEntryIO.ts";
+import { EXISTS_UNVERIFIED, isEditingPane, pruneEditingPanes, setEditingPane, subscribeEditing, blankNewFile, clearPending, clearRefusal, decodeEntry, encodeEntry, entryFile, entryKey, isMemoryBody, memoryEntryIO, newEntryKey, refusalOf, sentNewUser, subscribeRefusal, type EntryFields, type EntryRefusal } from "./memoryEntryIO.ts";
 
 // Edit mode is kept only for a pane that is still open on the memory it was set for: a closed pane
 // can have its id given to a new one.
@@ -65,14 +65,15 @@ const projectQuery = (project: string) => (project ? "?project=" + encodeURIComp
 /** A new memory becomes the pane of the memory it now is; when that memory already has a pane
  *  (one memory, one pane), this one closes and that one comes forward. Runs from the adapter, so it
  *  also lands a pane whose view is gone (a guard's save). */
-function landSavedMemory(paneId: string, key: string, tenant: string, scope: "user" | "project", project: string, projectName: string | undefined, name: string) {
-  // Only the pane this save was for, still on that new memory, in the same workspace, and holding
+function landSavedMemory(paneId: string, key: string, tenant: string, user: string, scope: "user" | "project", project: string, projectName: string | undefined, name: string) {
+  // Only the pane this save was for, still on that new memory, for the same user in the same
+  // workspace (the next user's layout can hold a pane of the same id), and holding
   // nothing typed since: a guard may have closed or retargeted the pane first, and text typed after
   // the send would otherwise be hidden behind the saved memory.
   const here = allViews(useLayoutStore.getState().layout).find((p) => p.id === paneId);
   const c = here?.content;
   if (!c || c.kind !== "memoryEntry" || c.name !== "" || c.scope !== scope || c.project !== project) return;
-  if (useTenantStore.getState().tenant !== tenant || heldEditorBuffer(paneId, key)) return;
+  if (useTenantStore.getState().tenant !== tenant || getUser() !== user || heldEditorBuffer(paneId, key)) return;
   const saved = memoryEntryContent({ scope, project: { id: project, display: projectName }, name });
   const st = useLayoutStore.getState();
   const other = allViews(st.layout).find(
@@ -143,10 +144,10 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
   // of memory A can answer after this view was reused for memory B.
   const projectName = content.projectName;
   const io = useMemo(
-    () => memoryEntryIO({ key, scope, project, name }, () => {}, (saved) => {
+    () => memoryEntryIO({ key, scope, project, name }, () => {}, (saved, user) => {
       // After the hook has taken the save's outcome: closing a pane whose buffer is still saving
       // would be refused by the dirty guard.
-      setTimeout(() => afterDirtyGuard(() => landSavedMemory(paneId, key, tenant, scope, project, projectName, saved)), 0);
+      setTimeout(() => afterDirtyGuard(() => landSavedMemory(paneId, key, tenant, user, scope, project, projectName, saved)), 0);
     }),
     [key, tenant, scope, project, name, paneId, projectName],
   );
@@ -692,10 +693,12 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
           onResave={() => void editor.resaveUnknown()}
           onRiskAccept={() => {
             // Accepted for a new memory: it is stored under the name sent, so the pane becomes it.
+            // Whoever accepts it, it was stored for the user it was sent as.
+            const user = sentNewUser(key) ?? getUser();
             const sentName = isNew ? (decoded?.name ?? "").trim() : "";
             editor.riskAccept();
             clearPending(key);
-            if (sentName) setTimeout(() => afterDirtyGuard(() => landSavedMemory(paneId, key, tenant, scope, project, projectName, sentName)), 0);
+            if (sentName) setTimeout(() => afterDirtyGuard(() => landSavedMemory(paneId, key, tenant, user, scope, project, projectName, sentName)), 0);
           }}
           // The adopted text is newer than the body this pane last read; back in the read view it would show the old one.
           onTakeRemote={() => {

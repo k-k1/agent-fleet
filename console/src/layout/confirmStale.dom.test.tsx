@@ -43,7 +43,7 @@ beforeEach(async () => {
   localStorage.clear();
   setTenant("acme");
   setUser("first");
-  useLayoutStore.setState({ layout: freshLayout(), hydrated: true });
+  useLayoutStore.setState({ layout: freshLayout(), owner: null, hydrated: true });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   await act(async () => root.render(<DirtyGuardHost />));

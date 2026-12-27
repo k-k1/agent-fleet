@@ -8,7 +8,7 @@
 //  - the counter the store hands out is kept by the hash of the text it was read as, and a save
 //    sends the counter that belongs to the base the hook names;
 //  - a `memory_conflict` answer is the hook's `revision_conflict`, which starts its conflict flow.
-import { api, apiJSON, errDetail } from "../../core/api/client.ts";
+import { api, apiJSON, errDetail, getUser } from "../../core/api/client.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useMemoryStore } from "./store.ts";
 import type { EditableFile, PutFileResult } from "../editor/api.ts";
@@ -104,7 +104,9 @@ const sent = new Map<string, { raw: string; stored: string; base: string; revisi
 const refusals = new Map<string, EntryRefusal>();
 // The new memory a save was sent for, until its outcome is known: a recovery read has to look for
 // that name, not for the blank the buffer began on.
-const sentNew = new Map<string, { name: string; raw: string; stored: string }>();
+const sentNew = new Map<string, { name: string; user: string; raw: string; stored: string }>();
+/** The user a new memory's save of unknown outcome was sent as. */
+export const sentNewUser = (key: string): string | undefined => sentNew.get(key)?.user;
 const KEEP_SENT = 16;
 
 function remember(key: string, sha: string, entry: Known, overwrite: boolean) {
@@ -242,9 +244,10 @@ async function timed(ms: number, send: (signal: AbortSignal) => Promise<any>): P
 
 const projectQuery = (project: string) => (project ? "?project=" + encodeURIComponent(project) : "");
 
-/** `onSaved` runs once a new memory is stored, with its name: the adapter outlives the view, and a
- *  guard's save of an unmounted pane must still land the pane on the memory it became. */
-export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal | null) => void, onSaved?: (name: string) => void): FileEditorIO {
+/** `onSaved` runs once a new memory is stored, with its name and the user the save was sent as: the
+ *  adapter outlives the view, and a guard's save of an unmounted pane must still land the pane on
+ *  the memory it became. */
+export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal | null) => void, onSaved?: (name: string, user: string) => void): FileEditorIO {
   const { key, scope, project, name } = target;
   const isNew = name === "";
   // The requests carry the tenant current at send time; a buffer kept from another tenant must not
@@ -339,6 +342,7 @@ export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal |
       return file;
     },
     async save(_path, content, baseRevision): Promise<PutFileResult> {
+      const user = getUser();
       sent.delete(key);
       setRefusal(key, null);
       onRefused(null);
@@ -356,7 +360,7 @@ export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal |
         // Bounded: a pane that never settles its save leaves its text here.
         while (sentNew.size >= KEEP_SENT) sentNew.delete(sentNew.keys().next().value as string);
       }
-      if (isNew) sentNew.set(key, { name: saveName, raw: content, stored: storedForm(encodeEntry({ description: fields.description, type: fields.type, body: fields.body })) });
+      if (isNew) sentNew.set(key, { name: saveName, user, raw: content, stored: storedForm(encodeEntry({ description: fields.description, type: fields.type, body: fields.body })) });
       if (!isNew) sent.set(key, { raw: content, stored: storedForm(content), base: baseRevision, revision: base.revision, kinds: base.kinds });
       // The project id also goes in the query: the CP audit ledger reads the URL only.
       const payload = {
@@ -393,7 +397,7 @@ export function memoryEntryIO(target: EntryTarget, onRefused: (r: EntryRefusal |
         // The pane re-reads the memory it becomes; no counter is kept for this key.
         sentNew.delete(key);
         useMemoryStore.getState().bump();
-        onSaved?.(saveName);
+        onSaved?.(saveName, user);
         return { ok: true, path: key, size: content.length, revision: revisionOf(content) };
       }
       // A success without the new counter cannot be told from a lost answer.
