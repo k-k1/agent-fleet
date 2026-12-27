@@ -157,11 +157,11 @@ func (w *countingSSMWriter) PutParameter(_ context.Context, in *ssm.PutParameter
 
 func TestEngineActiveSetIsPublishedOnlyWhereABoxReadsIt(t *testing.T) {
 	w := &countingSSMWriter{}
-	e := &engineRuntimeState{def: engineDef{Key: "llm"}, ssm: w}
+	e := &engineRuntimeState{Def: engineDef{Key: "llm"}, SSM: w}
 	if err := e.publishActiveSet(t.Context()); err != nil || len(w.names) != 0 {
 		t.Errorf("with no parameter: %v, wrote %q", err, w.names)
 	}
-	e.activeParam = "/x/llm/active"
+	e.ActiveParam = "/x/llm/active"
 	if err := e.publishActiveSet(t.Context()); err != nil || len(w.names) != 1 || w.names[0] != "/x/llm/active" {
 		t.Errorf("with a parameter: %v, wrote %q", err, w.names)
 	}

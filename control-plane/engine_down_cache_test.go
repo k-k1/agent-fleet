@@ -32,7 +32,7 @@ func countingEngine(t *testing.T, healthy *atomic.Bool, probes *atomic.Int32) (*
 	}))
 	t.Cleanup(srv.Close)
 	e := newTestExternalEngine(t, srv.URL, nil)
-	return e, engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{e.def.Key: e}}}
+	return e, engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
 }
 
 // The whole point: the SECOND request does not dial at all. Nothing here can start an external
@@ -72,7 +72,7 @@ func TestAHealthyProbeClearsTheWindow(t *testing.T) {
 	healthy.Store(true)
 	// Still inside the window, so the box is refused from the cache — that is the cost of the
 	// cache. A fresh one stands for the window's end, which internal/enginedial's own test covers.
-	e.extDown = enginedial.DownCache{}
+	e.ExtDown = enginedial.DownCache{}
 
 	if err := g.ensureReady(context.Background(), e); err != nil {
 		t.Fatalf("ensureReady after the window and with the box up = %v, want nil", err)
@@ -95,7 +95,7 @@ func TestAManagedRowIsProbedEveryTime(t *testing.T) {
 	var healthy atomic.Bool
 	var probes atomic.Int32
 	e, g := countingEngine(t, &healthy, &probes)
-	e.def.Lifecycle = "" // this deployment's own ECS service, not a LAN box
+	e.Def.Lifecycle = "" // this deployment's own ECS service, not a LAN box
 
 	for i := 1; i <= 2; i++ {
 		if err := g.ensureReady(context.Background(), e); err == nil {

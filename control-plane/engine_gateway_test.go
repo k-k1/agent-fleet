@@ -128,10 +128,10 @@ func newTestEngine(t *testing.T, url string, api engineECSAPI) *engineRuntimeSta
 		IdleSec:  1800, StartDeadlineSec: 900,
 	}
 	e := &engineRuntimeState{
-		def: def,
-		ecs: &engineECS{API: api, Key: "llm", Cluster: "c", Service: "af-llm"},
+		Def: def,
+		ECS: &engineECS{API: api, Key: "llm", Cluster: "c", Service: "af-llm"},
 	}
-	e.demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
+	e.Demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
 	return e
 }
 
@@ -154,7 +154,7 @@ func TestEngineGatewayHoldsTheFirstRequestWithHeartbeats(t *testing.T) {
 
 	api := &engineTestECS{desired: 0}
 	st := newTestEngine(t, up.URL, api)
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	// A heartbeat every 20 ms rather than every 10 s, so the test measures the mechanism
 	// rather than the wall clock. Everything else is production's.
@@ -203,7 +203,7 @@ func TestEngineGatewayReportsAFailedWakeInsideTheStream(t *testing.T) {
 	up := httptest.NewServer((&slowEngine{readyAt: time.Now().Add(time.Hour)}).handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 0})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	restore := setEngineHeartbeat(t, 20*time.Millisecond)
 	defer restore()
@@ -283,7 +283,7 @@ func TestEngineStreamHoldsThroughTheFarSidesEngineWaking(t *testing.T) {
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	defer setEngineHeartbeat(t, 20*time.Millisecond)()
 	defer setEngineStreamWakingBounds(t, 10*time.Millisecond)()
@@ -316,7 +316,7 @@ func TestEngineStreamCarriesTheFarRefusalWhenTheBudgetRunsOut(t *testing.T) {
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	defer setEngineHeartbeat(t, 20*time.Millisecond)()
 	defer setEngineStreamWakingBounds(t, 10*time.Millisecond)()
@@ -370,7 +370,7 @@ func TestEngineStreamRelaysTheEnginesOwnRefusal(t *testing.T) {
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	defer setEngineHeartbeat(t, 20*time.Millisecond)()
 
@@ -417,7 +417,7 @@ func TestEngineGatewayNonStreamingSaysRetryAfter(t *testing.T) {
 	up := httptest.NewServer((&slowEngine{readyAt: time.Now().Add(time.Hour)}).handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 0})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 	t.Setenv("AF_ENGINE_WAKE_TIMEOUT", "0")
 
 	rec := httptest.NewRecorder()
@@ -466,7 +466,7 @@ func TestEnginePlainHoldStaysUnderTheIngressIdleTimeout(t *testing.T) {
 	// 🔴 And a BORROWED row raises it without taking the managed one with it (ADR 0079 decision 6).
 	// A 75-second global default is the regression that review warned about: it puts every managed
 	// row on an ecs-ec2 deployment above this timeout and brings back the 504 the 45 s prevents.
-	borrowed := &engineRuntimeState{def: engineDef{Lifecycle: engineLifecycleRemote}}
+	borrowed := &engineRuntimeState{Def: engineDef{Lifecycle: engineLifecycleRemote}}
 	if got := enginePlainHoldFor(borrowed); got <= albIdleTimeout {
 		t.Errorf("borrowed plain hold = %s, want longer than the far side's own 45 s hold", got)
 	}
@@ -721,14 +721,14 @@ func setEngineHeartbeat(t *testing.T, d time.Duration) func() {
 func newTestImageEngine(t *testing.T, url string, api engineECSAPI) *engineRuntimeState {
 	t.Helper()
 	e := &engineRuntimeState{
-		def: engineDef{
+		Def: engineDef{
 			Key: "image", API: engineAPIImages, Service: "af-image", URL: url,
 			Health: "/v1/models", Provider: "sdcpp",
 			IdleSec: 900, StartDeadlineSec: 900,
 		},
-		ecs: &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"},
+		ECS: &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"},
 	}
-	e.demand = enginectl.NewDemand(nil, engineSettingsFor("image").DemandAt, 5*time.Minute)
+	e.Demand = enginectl.NewDemand(nil, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	return e
 }
 
@@ -737,14 +737,14 @@ func newTestImageEngine(t *testing.T, url string, api engineECSAPI) *engineRunti
 func newTestComfyEngine(t *testing.T, url string, api engineECSAPI) *engineRuntimeState {
 	t.Helper()
 	e := &engineRuntimeState{
-		def: engineDef{
+		Def: engineDef{
 			Key: "image", API: engineAPIImages, Service: "af-image", URL: url,
 			Health: "/system_stats", Provider: "comfy",
 			IdleSec: 900, StartDeadlineSec: 900,
 		},
-		ecs: &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"},
+		ECS: &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"},
 	}
-	e.demand = enginectl.NewDemand(nil, engineSettingsFor("image").DemandAt, 5*time.Minute)
+	e.Demand = enginectl.NewDemand(nil, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	return e
 }
 
@@ -760,7 +760,7 @@ func TestEngineGatewayDoesNotPrependV1ForComfy(t *testing.T) {
 	defer up.Close()
 
 	st := newTestComfyEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"image": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
@@ -786,7 +786,7 @@ func TestEngineGatewayStillPrependsV1ForSdcpp(t *testing.T) {
 	defer up.Close()
 
 	st := newTestImageEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"image": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/images/generations", strings.NewReader(`{}`))
@@ -808,7 +808,7 @@ func TestEngineGatewayTracksServedModelFromTheHeaderOnImageRequests(t *testing.T
 	defer up.Close()
 
 	st := newTestComfyEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"image": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
@@ -816,7 +816,7 @@ func TestEngineGatewayTracksServedModelFromTheHeaderOnImageRequests(t *testing.T
 	r.SetPathValue("path", "prompt")
 	g.plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
 
-	if served, _ := st.servedModel(); served != "klein-4b" {
+	if served, _ := st.ServedModel(); served != "klein-4b" {
 		t.Errorf("servedModel() = %q, want klein-4b (read off X-AF-Model)", served)
 	}
 }
@@ -840,7 +840,7 @@ func TestEngineGatewayForwardsTheCallersContentType(t *testing.T) {
 	defer up.Close()
 
 	st := newTestImageEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"image": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
 
 	const ctype = "multipart/form-data; boundary=abc123"
 	body := "--abc123\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\na cat\r\n--abc123--\r\n"
@@ -874,7 +874,7 @@ func TestEngineGatewayDefaultsToJSONContentType(t *testing.T) {
 	}))
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
@@ -940,11 +940,11 @@ func TestParseEngineTableReadsBothRoles(t *testing.T) {
 		t.Errorf("apiKeyParam = %q, want empty", img.APIKeyParam)
 	}
 	// The registry's order is what the catalogue is drawn in: llm, then image.
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{
-		"image": {def: tab.Engines[1]}, "llm": {def: tab.Engines[0]},
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{
+		"image": {Def: tab.Engines[1]}, "llm": {Def: tab.Engines[0]},
 	}}
-	got := reg.list()
-	if len(got) != 2 || got[0].def.Key != "llm" || got[1].def.Key != "image" {
+	got := reg.List()
+	if len(got) != 2 || got[0].Def.Key != "llm" || got[1].Def.Key != "image" {
 		t.Fatalf("list order = %+v", got)
 	}
 }
@@ -1137,7 +1137,7 @@ func TestEngineWarmProbeReadsTheRouterModelList(t *testing.T) {
 	defer up.Close()
 
 	router := newTestEngine(t, up.URL, nil)
-	router.def.WarmPath = "/models"
+	router.Def.WarmPath = "/models"
 	ctx := context.Background()
 
 	if !engineHealthy(ctx, router) {
@@ -1180,23 +1180,23 @@ func TestEngineServedModelCountsSwaps(t *testing.T) {
 	e := newTestEngine(t, "http://127.0.0.1:1", nil)
 	// No controller attached, so warmed() is not consulted — that path is the panel's, and it is
 	// covered where the row is built.
-	e.ctrl = nil
+	e.Ctrl = nil
 
-	e.noteServed("qwen3-coder-30b-a3b", true)
-	e.noteServed("qwen3-coder-30b-a3b", true)
-	if m, n := e.servedModel(); m != "qwen3-coder-30b-a3b" || n != 0 {
+	e.NoteServed("qwen3-coder-30b-a3b", true)
+	e.NoteServed("qwen3-coder-30b-a3b", true)
+	if m, n := e.ServedModel(); m != "qwen3-coder-30b-a3b" || n != 0 {
 		t.Errorf("same model twice = (%q, %d), want (qwen3-coder-30b-a3b, 0)", m, n)
 	}
-	e.noteServed("qwen2.5-coder-1.5b", true)
-	e.noteServed("qwen3-coder-30b-a3b", true)
-	if m, n := e.servedModel(); m != "qwen3-coder-30b-a3b" || n != 2 {
+	e.NoteServed("qwen2.5-coder-1.5b", true)
+	e.NoteServed("qwen3-coder-30b-a3b", true)
+	if m, n := e.ServedModel(); m != "qwen3-coder-30b-a3b" || n != 2 {
 		t.Errorf("after two swaps = (%q, %d), want (qwen3-coder-30b-a3b, 2)", m, n)
 	}
 	// A refused request moved no weights: the router answers 400 for a model it does not hold
 	// without touching the one that is loaded.
-	e.noteServed("nope", false)
-	e.noteServed("", true)
-	if m, n := e.servedModel(); m != "qwen3-coder-30b-a3b" || n != 2 {
+	e.NoteServed("nope", false)
+	e.NoteServed("", true)
+	if m, n := e.ServedModel(); m != "qwen3-coder-30b-a3b" || n != 2 {
 		t.Errorf("a failed answer changed the served model: (%q, %d)", m, n)
 	}
 }
@@ -1289,7 +1289,7 @@ func TestEngineReadyIsNotEndedByAnotherCallersCancellation(t *testing.T) {
 
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _ = eng.ecs.View(gone)
+	_, _ = eng.ECS.View(gone)
 
 	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()

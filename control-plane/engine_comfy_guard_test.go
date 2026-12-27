@@ -126,8 +126,8 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 
 	e := newTestExternalEngine(t, up.URL, st)
 	reg := &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"image": e},
-		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
+		ByKey:   map[string]*engineRuntimeState{"image": e},
+		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
 	a := engineAdminAPI{memberAuth{mgr}, reg, st}
@@ -140,7 +140,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true,"selected":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
 	if err != nil {
@@ -155,7 +155,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return mintEngineSessionToken(reg.signKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
+		return mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
 	}
 	alice, bob := mk("alice@example.invalid", "alice-example-invalid"), mk("bob@example.invalid", "bob-example-invalid")
 
@@ -272,7 +272,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 	}
 
 	// A restart empties the owner map: old jobs are refused, new ones work.
-	e.jobs = comfyguard.NewOwners()
+	e.Jobs = comfyguard.NewOwners()
 	if code, out := call(alice, "GET", "history/pid-a", "", ""); code != http.StatusForbidden || !strings.Contains(out, "engine_route_forbidden") {
 		t.Errorf("history of a pre-restart job = %d %s, want 403 engine_route_forbidden", code, out)
 	}

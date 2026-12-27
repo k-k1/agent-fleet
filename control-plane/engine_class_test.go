@@ -91,17 +91,17 @@ func TestEngineVramDemandIsTheMaximumAndKnowsHowWellItKnows(t *testing.T) {
 func newClassTestEngine(t *testing.T, api engineECSAPI, fleet engineFleetAPI, ladder string, st store.Store) *engineRuntimeState {
 	t.Helper()
 	e := newTestImageEngine(t, "http://127.0.0.1:1", api)
-	e.def.LaunchTemplate = "lt-image"
-	e.def.Classes = ladder
-	e.ecs.RoleAttr = engineBoxRole(e.def)
-	e.classes = parseEngineClasses(ladder)
-	e.cluster = "cluster"
-	e.settings = st
-	e.audit = st
-	e.offers = newEngineOfferRun(engineOfferBudgetDefault)
-	e.ctrl = nil
-	if len(e.classes) > 0 {
-		e.fleet = newEngineFleet(fleet, "image", "cluster", "lt-image", []string{"subnet-a"})
+	e.Def.LaunchTemplate = "lt-image"
+	e.Def.Classes = ladder
+	e.ECS.RoleAttr = engineBoxRole(e.Def)
+	e.Classes = parseEngineClasses(ladder)
+	e.Cluster = "cluster"
+	e.Settings = st
+	e.Audit = st
+	e.Offers = newEngineOfferRun(engineOfferBudgetDefault)
+	e.Ctrl = nil
+	if len(e.Classes) > 0 {
+		e.Fleet = newEngineFleet(fleet, "image", "cluster", "lt-image", []string{"subnet-a"})
 	}
 	return e
 }
@@ -111,7 +111,7 @@ func newClassTestEngine(t *testing.T, api engineECSAPI, fleet engineFleetAPI, la
 func TestStartGateIsInertWithoutALadder(t *testing.T) {
 	f := &fakeFleet{}
 	e := newClassTestEngine(t, &engineTestECS{}, f, "", testSettingsStore(t))
-	if ok, why := e.startGate(t.Context()); !ok {
+	if ok, why := e.StartGate(t.Context()); !ok {
 		t.Fatalf("gate refused a start with no ladder (%s)", why)
 	}
 	if f.calls() != 0 {
@@ -131,10 +131,10 @@ func TestStartGateChoosesTheStoredRungAndBuysNothing(t *testing.T) {
 	if err := st.SetSetting(t.Context(), engineClassSettingKey("image"), "l40s"); err != nil {
 		t.Fatal(err)
 	}
-	if ok, why := e.startGate(t.Context()); !ok {
+	if ok, why := e.StartGate(t.Context()); !ok {
 		t.Fatalf("gate refused (%s)", why)
 	}
-	if cur, ok := e.offers.Current(); !ok || cur.ID != "l40s" {
+	if cur, ok := e.Offers.Current(); !ok || cur.ID != "l40s" {
 		t.Fatalf("the walk starts on %+v, want the stored choice to win over the stack's first rung", cur)
 	}
 	if f.calls() != 0 {
@@ -148,14 +148,14 @@ func TestStartGateWaitsForTheOldBoxToLeave(t *testing.T) {
 	st := testSettingsStore(t)
 	api := &engineTestECS{instance: "engine-image", instanceType: "g6.xlarge"}
 	e := newClassTestEngine(t, api, &fakeFleet{}, "l40s|L40S|44000|g6e.xlarge|4-8|30000-65536", st)
-	ok, why := e.startGate(t.Context())
+	ok, why := e.StartGate(t.Context())
 	if ok || why != engineReasonClassSwapWait {
 		t.Fatalf("gate = %v %q, want the start held back", ok, why)
 	}
 	// The box goes away; the same gate now lets the start through.
 	api.instance = ""
-	e.ecs.InvalidateBox()
-	if ok, why := e.startGate(t.Context()); !ok {
+	e.ECS.InvalidateBox()
+	if ok, why := e.StartGate(t.Context()); !ok {
 		t.Fatalf("gate still refusing after the box left (%s)", why)
 	}
 }
@@ -166,7 +166,7 @@ func TestStartGateDoesNotWaitForABoxOfTheSameClass(t *testing.T) {
 	st := testSettingsStore(t)
 	api := &engineTestECS{instance: "engine-image", instanceType: "g6.xlarge"}
 	e := newClassTestEngine(t, api, &fakeFleet{}, "l4|L4|21000|g6.xlarge,g5.xlarge|4-8|15000-65536", st)
-	if ok, why := e.startGate(t.Context()); !ok {
+	if ok, why := e.StartGate(t.Context()); !ok {
 		t.Fatalf("gate = %v %q, want the start allowed", ok, why)
 	}
 }
@@ -180,17 +180,17 @@ func TestStartGateDoesNotReopenAWalkThatHasAlreadyBought(t *testing.T) {
 	f := &fakeFleet{instance: "i-1"}
 	e := newClassTestEngine(t, &engineTestECS{}, f,
 		"l4|L4|21000|g6.xlarge|4-8|15000-65536;l40s|L40S|44000|g6e.xlarge|4-8|30000-65536", st)
-	if ok, _ := e.startGate(t.Context()); !ok {
+	if ok, _ := e.StartGate(t.Context()); !ok {
 		t.Fatal("gate refused the first start")
 	}
-	if err := e.startOnOffer(t.Context()); err == nil {
+	if err := e.StartOnOffer(t.Context()); err == nil {
 		t.Fatal("the start did not report that it is waiting for the box")
 	}
 	bought := len(f.creates)
-	if ok, why := e.startGate(t.Context()); !ok {
+	if ok, why := e.StartGate(t.Context()); !ok {
 		t.Fatalf("the gate refused while a box of this very start was registering (%s)", why)
 	}
-	if err := e.startOnOffer(t.Context()); err == nil {
+	if err := e.StartOnOffer(t.Context()); err == nil {
 		t.Fatal("the second start reported success while the box is still registering")
 	}
 	if len(f.creates) != bought {
@@ -202,7 +202,7 @@ func TestStartGateDoesNotReopenAWalkThatHasAlreadyBought(t *testing.T) {
 
 func classAdminAPI(t *testing.T, e *engineRuntimeState, st store.Store) engineAdminAPI {
 	t.Helper()
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 }
 
@@ -347,7 +347,7 @@ func TestPutClassIsNotFoundWithoutALadder(t *testing.T) {
 func TestPutModelAsksBeforeEnablingAModelThatDoesNotFit(t *testing.T) {
 	st := testSettingsStore(t)
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 	ctx := t.Context()
 	var models store.EngineModelStore = st
 	if err := models.PutEngineModel(ctx, store.EngineModel{
@@ -385,7 +385,7 @@ func TestPutModelAsksBeforeEnablingAModelThatDoesNotFit(t *testing.T) {
 	if err := models.PutEngineModel(ctx, store.EngineModel{Role: "image", ID: "mystery", Kind: "checkpoint"}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if code, out = putModelReq(t, a, "mystery", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("enabling an unmeasured model = %d (%v)", code, out)
 	}

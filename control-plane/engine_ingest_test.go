@@ -635,7 +635,7 @@ func TestIngestHistorySaysWhichCatalogueRowStillUsesTheFile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	// One job whose file a row points at, one whose file nothing does.
 	seedIngestJob(t, st, "j-shared", "image", store.EngineIngestDone, "", "image/text_encoders/clip_l.safetensors")
 	seedIngestJob(t, st, "j-orphan", "image", store.EngineIngestDone, "", "image/checkpoints/forgotten.safetensors")

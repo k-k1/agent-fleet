@@ -173,55 +173,55 @@ func engineComfyURLValid(raw string) (string, *apiError) {
 
 // applyComfyPanel makes the registry's image row what the panel now says: the panel's URL with
 // its key, else the fallback this process booted with, else no image row at all. The row is
-// REBUILT rather than edited, so the cached health answers (extWarm, extDown) that belonged to
+// REBUILT rather than edited, so the cached health answers (extWarm, ExtDown) that belonged to
 // the previous URL go with it — a panel that just named a new host must not be told the old
 // host's answer for ten more seconds.
 //
 // It reports false, and changes nothing, when a managed row holds the role.
 func (r *engineRegistry) applyComfyPanel(u, key string) bool {
-	if r == nil || r.buildComfy == nil {
+	if r == nil || r.BuildComfy == nil {
 		return false
 	}
-	r.comfyMu.Lock()
-	defer r.comfyMu.Unlock()
-	cur := r.get("image")
-	if cur != nil && !cur.def.NotManagedHere() {
+	r.ComfyMu.Lock()
+	defer r.ComfyMu.Unlock()
+	cur := r.Get("image")
+	if cur != nil && !cur.Def.NotManagedHere() {
 		return false
 	}
 	var next *engineRuntimeState
 	switch {
 	case u != "":
-		next = r.buildComfy(engineComfyRow(u, engineOriginPanel))
+		next = r.BuildComfy(engineComfyRow(u, engineOriginPanel))
 		if next != nil {
-			next.apiKey = key
+			next.APIKey = key
 		}
-	case r.comfyFallback != nil:
-		next = r.buildComfy(*r.comfyFallback)
+	case r.ComfyFallback != nil:
+		next = r.BuildComfy(*r.ComfyFallback)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.Mu.Lock()
+	defer r.Mu.Unlock()
 	// Read again under the lock that guards the swap: the table reloader can adopt a managed image
-	// row (and start its controller) while buildComfy ran, and overwriting it would leave that
+	// row (and start its controller) while BuildComfy ran, and overwriting it would leave that
 	// controller driving a GPU nothing in the registry can reach.
-	if now := r.byKey["image"]; now != nil && !now.def.NotManagedHere() {
+	if now := r.ByKey["image"]; now != nil && !now.Def.NotManagedHere() {
 		return false
 	}
 	if next != nil {
-		r.byKey["image"] = next
+		r.ByKey["image"] = next
 		return true
 	}
 	// Cleared with nothing to fall back to. A borrowed row is left alone — the panel never put it
 	// there — and anything else the panel or the environment synthesised goes.
-	if now := r.byKey["image"]; now != nil && !now.def.Remote() {
-		delete(r.byKey, "image")
+	if now := r.ByKey["image"]; now != nil && !now.Def.Remote() {
+		delete(r.ByKey, "image")
 	}
 	return true
 }
 
 // engineComfyManaged reports whether a managed table row holds the image role.
 func (r *engineRegistry) engineComfyManaged() bool {
-	e := r.get("image")
-	return e != nil && !e.def.NotManagedHere()
+	e := r.Get("image")
+	return e != nil && !e.Def.NotManagedHere()
 }
 
 // engineComfyLanStatus is what the panel reads, as GET /api/admin/engines' `comfy_lan` and as the
@@ -266,23 +266,23 @@ func (a engineAdminAPI) comfyLanStatus(ctx context.Context) engineComfyLanStatus
 		EnvKeySet: strings.TrimSpace(envx.Or("AF_COMFY_API_KEY", "")) != "" ||
 			strings.TrimSpace(envx.Or(engineAPIKeyEnvName("image"), "")) != "",
 	}
-	if e := a.reg.get("image"); e != nil {
-		out.URL = e.def.URL
+	if e := a.reg.Get("image"); e != nil {
+		out.URL = e.Def.URL
 		switch {
-		case !e.def.NotManagedHere():
+		case !e.Def.NotManagedHere():
 			out.Source = "table"
-		case e.def.Remote():
+		case e.Def.Remote():
 			out.Source = "remote"
-		case e.def.Origin == engineOriginPanel:
+		case e.Def.Origin == engineOriginPanel:
 			out.Source = "panel"
-		case e.def.Origin == engineOriginEnv:
+		case e.Def.Origin == engineOriginEnv:
 			out.Source = "env"
 		default:
 			out.Source = "table"
 		}
 	}
-	if a.reg != nil && a.reg.comfyFallback != nil {
-		fb := a.reg.comfyFallback
+	if a.reg != nil && a.reg.ComfyFallback != nil {
+		fb := a.reg.ComfyFallback
 		out.FallbackURL = fb.URL
 		switch {
 		case fb.Origin == engineOriginEnv:
@@ -295,7 +295,7 @@ func (a engineAdminAPI) comfyLanStatus(ctx context.Context) engineComfyLanStatus
 	}
 	out.RemoteConfigured = strings.TrimSpace(envx.Or("AF_REMOTE_ENGINE_URL", "")) != ""
 	p := a.comfyPanel()
-	out.Available = p != nil && a.reg != nil && a.reg.buildComfy != nil && !a.reg.engineComfyManaged()
+	out.Available = p != nil && a.reg != nil && a.reg.BuildComfy != nil && !a.reg.engineComfyManaged()
 	if p == nil {
 		return out
 	}
@@ -337,8 +337,8 @@ func (a engineAdminAPI) putComfyLan(w http.ResponseWriter, r *http.Request, iden
 	ctx := r.Context()
 	// One save at a time, from reading the stored key to swapping the row: two saves interleaved
 	// could leave the store saying one URL and the registry serving the other.
-	a.reg.comfyWriteMu.Lock()
-	defer a.reg.comfyWriteMu.Unlock()
+	a.reg.ComfyWriteMu.Lock()
+	defer a.reg.ComfyWriteMu.Unlock()
 	prev, err := p.load(ctx)
 	if err != nil {
 		writeAPIErr(w, &apiError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()})
@@ -398,8 +398,8 @@ func (a engineAdminAPI) deleteComfyLan(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	ctx := r.Context()
-	a.reg.comfyWriteMu.Lock()
-	defer a.reg.comfyWriteMu.Unlock()
+	a.reg.ComfyWriteMu.Lock()
+	defer a.reg.ComfyWriteMu.Unlock()
 	prev, err := p.load(ctx)
 	if err != nil {
 		writeAPIErr(w, &apiError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()})
@@ -417,7 +417,7 @@ func (a engineAdminAPI) deleteComfyLan(w http.ResponseWriter, r *http.Request, i
 // comfyWritable is the panel, or why it cannot be written.
 func (a engineAdminAPI) comfyWritable() (*engineComfyPanel, *apiError) {
 	p := a.comfyPanel()
-	if p == nil || a.reg == nil || a.reg.buildComfy == nil {
+	if p == nil || a.reg == nil || a.reg.BuildComfy == nil {
 		return nil, &apiError{http.StatusConflict, errCodeEngineComfyUnsupported,
 			"this Control Plane has no store or no engine registry to keep a ComfyUI URL in"}
 	}

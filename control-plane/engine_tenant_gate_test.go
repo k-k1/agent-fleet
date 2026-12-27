@@ -83,14 +83,14 @@ func engineTenantGateFixture(t *testing.T) (g engineGateway, membershipID map[st
 		t.Fatalf("put model: %v", err)
 	}
 	e := &engineRuntimeState{
-		def:     engineDef{Key: "llm", API: engineAPIChat, URL: up.URL, Health: "/health", Provider: "llamacpp"},
-		catalog: newEngineCatalog(st, "llm"),
+		Def:     engineDef{Key: "llm", API: engineAPIChat, URL: up.URL, Health: "/health", Provider: "llamacpp"},
+		Catalog: newEngineCatalog(st, "llm"),
 	}
-	e.demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
+	e.Demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
 
 	reg := &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"llm": e},
-		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
+		ByKey:   map[string]*engineRuntimeState{"llm": e},
+		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	g = engineGateway{mgr: &manager{store: st}, reg: reg}
 	return g, membershipID
@@ -99,7 +99,7 @@ func engineTenantGateFixture(t *testing.T) (g engineGateway, membershipID map[st
 // serveLLM drives POST /engine/llm/v1/chat/completions through the real mux handler (not
 // g.plain directly), so gate 3's placement in serve() is what is under test.
 func serveLLM(g engineGateway, membershipID string) (code int, body string) {
-	tok := mintEngineSessionToken(g.reg.signKey, membershipID, "sess-1", "llm", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(g.reg.SignKey, membershipID, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/engine/llm/v1/chat/completions", strings.NewReader(`{}`))
 	r.SetPathValue("key", "llm")
@@ -134,7 +134,7 @@ func TestEngineGatewayServeGateRefusesTheDeniedTenant(t *testing.T) {
 
 // issueTokenFor drives POST /internal/engine/token as the given membership.
 func issueTokenFor(g engineGateway, membershipID string) (code int, body string) {
-	issueTok := mintEngineIssueToken(g.reg.signKey, membershipID)
+	issueTok := mintEngineIssueToken(g.reg.SignKey, membershipID)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/internal/engine/token", strings.NewReader(`{"key":"llm"}`))
 	r.Header.Set("Authorization", "Bearer "+issueTok)
@@ -166,7 +166,7 @@ func TestEngineGatewayIssueTokenGateRefusesTheDeniedTenant(t *testing.T) {
 // engine keys it lists.
 func catalogFor(t *testing.T, g engineGateway, membershipID string) []string {
 	t.Helper()
-	issueTok := mintEngineIssueToken(g.reg.signKey, membershipID)
+	issueTok := mintEngineIssueToken(g.reg.SignKey, membershipID)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/internal/engine/catalog", nil)
 	r.Header.Set("Authorization", "Bearer "+issueTok)

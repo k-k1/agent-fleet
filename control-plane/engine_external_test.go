@@ -46,9 +46,9 @@ func newTestExternalEngine(t *testing.T, url string, settings store.Store) *engi
 	if !ok {
 		t.Fatalf("engineComfyEnvRow() synthesised no row for %s", url)
 	}
-	e := &engineRuntimeState{def: def, catalog: newEngineCatalog(nil, def.Key)}
+	e := &engineRuntimeState{Def: def, Catalog: newEngineCatalog(nil, def.Key)}
 	if settings != nil {
-		e.settings, e.catalog = settings, newEngineCatalog(settings, def.Key)
+		e.Settings, e.Catalog = settings, newEngineCatalog(settings, def.Key)
 	}
 	return e
 }
@@ -69,38 +69,38 @@ func TestEngineRegistryFromComfyURLAloneWiresNoAWS(t *testing.T) {
 	if reg == nil {
 		t.Fatal("AF_COMFY_URL alone produced no registry — the gate still demands an engine table")
 	}
-	e := reg.get("image")
+	e := reg.Get("image")
 	if e == nil {
-		t.Fatalf("no image engine: %+v", reg.byKey)
+		t.Fatalf("no image engine: %+v", reg.ByKey)
 	}
-	if !e.def.External() || e.def.Provider != "comfy" || e.def.APIFamily() != engineAPIImages {
-		t.Errorf("def = %+v, want an external comfy images row", e.def)
+	if !e.Def.External() || e.Def.Provider != "comfy" || e.Def.APIFamily() != engineAPIImages {
+		t.Errorf("def = %+v, want an external comfy images row", e.Def)
 	}
-	if e.def.Health != "/system_stats" {
-		t.Errorf("health = %q, want /system_stats (60-engines' path for comfy)", e.def.Health)
+	if e.Def.Health != "/system_stats" {
+		t.Errorf("health = %q, want /system_stats (60-engines' path for comfy)", e.Def.Health)
 	}
 	// The bearer goes in the field a managed row fills from SSM, because dial and engineHealthy
 	// already present that one.
-	if e.apiKey != "proxy-bearer" {
-		t.Errorf("apiKey = %q, want the value of AF_COMFY_API_KEY", e.apiKey)
+	if e.APIKey != "proxy-bearer" {
+		t.Errorf("apiKey = %q, want the value of AF_COMFY_API_KEY", e.APIKey)
 	}
 	for _, c := range []struct {
 		what string
 		set  bool
 	}{
-		{"ecs", e.ecs != nil},
-		{"controller", e.ctrl != nil},
-		{"demand counter", e.demand != nil},
-		{"pending reader", e.pending != nil},
-		{"ssm", e.ssm != nil},
-		{"active set parameter", e.activeParam != ""},
-		{"instance class ladder", len(e.classList()) > 0},
+		{"ecs", e.ECS != nil},
+		{"controller", e.Ctrl != nil},
+		{"demand counter", e.Demand != nil},
+		{"pending reader", e.Pending != nil},
+		{"ssm", e.SSM != nil},
+		{"active set parameter", e.ActiveParam != ""},
+		{"instance class ladder", len(e.ClassList()) > 0},
 	} {
 		if c.set {
 			t.Errorf("the external row was given an %s", c.what)
 		}
 	}
-	if e.catalog == nil {
+	if e.Catalog == nil {
 		t.Error("the external row has no catalogue — what it may generate is still ours to declare")
 	}
 }
@@ -127,17 +127,17 @@ func TestEngineRegistryFromLlmURLAloneGivesItsBearer(t *testing.T) {
 	if reg == nil {
 		t.Fatal("AF_LLM_URL alone produced no registry")
 	}
-	e := reg.get("llm")
+	e := reg.Get("llm")
 	if e == nil {
-		t.Fatalf("no llm engine: %+v", reg.byKey)
+		t.Fatalf("no llm engine: %+v", reg.ByKey)
 	}
-	if !e.def.External() || e.def.Provider != "llamacpp" || e.def.APIFamily() != engineAPIChat {
-		t.Errorf("def = %+v, want an external llamacpp chat row", e.def)
+	if !e.Def.External() || e.Def.Provider != "llamacpp" || e.Def.APIFamily() != engineAPIChat {
+		t.Errorf("def = %+v, want an external llamacpp chat row", e.Def)
 	}
-	if e.apiKey != "lan-bearer" {
-		t.Errorf("apiKey = %q, want the value of AF_ENGINE_API_KEY_LLM", e.apiKey)
+	if e.APIKey != "lan-bearer" {
+		t.Errorf("apiKey = %q, want the value of AF_ENGINE_API_KEY_LLM", e.APIKey)
 	}
-	if e.ecs != nil || e.ctrl != nil || e.ssm != nil || e.activeParam != "" {
+	if e.ECS != nil || e.Ctrl != nil || e.SSM != nil || e.ActiveParam != "" {
 		t.Error("the AF_LLM_URL row was wired to AWS")
 	}
 
@@ -175,20 +175,20 @@ func TestEngineRegistryLlmURLReplacesAHandWrittenRemoteRow(t *testing.T) {
 	if reg == nil {
 		t.Fatal("produced no registry")
 	}
-	e := reg.get("llm")
+	e := reg.Get("llm")
 	if e == nil {
-		t.Fatalf("no llm engine: %+v", reg.byKey)
+		t.Fatalf("no llm engine: %+v", reg.ByKey)
 	}
-	if e.def.Remote() {
+	if e.Def.Remote() {
 		t.Error("the llm row is still remote — AF_LLM_URL did not win against the hand-written row")
 	}
-	if !e.def.External() || e.def.URL != up.URL {
-		t.Errorf("def = %+v, want the external AF_LLM_URL row", e.def)
+	if !e.Def.External() || e.Def.URL != up.URL {
+		t.Errorf("def = %+v, want the external AF_LLM_URL row", e.Def)
 	}
-	if e.apiKey != "lan-bearer" {
-		t.Errorf("apiKey = %q, want the value of AF_ENGINE_API_KEY_LLM", e.apiKey)
+	if e.APIKey != "lan-bearer" {
+		t.Errorf("apiKey = %q, want the value of AF_ENGINE_API_KEY_LLM", e.APIKey)
 	}
-	if e.remote != nil {
+	if e.Remote != nil {
 		t.Error("the row still carries a remote handle after being replaced")
 	}
 }
@@ -217,12 +217,12 @@ func TestEngineRegistryLlmURLIgnoredAgainstAManagedRow(t *testing.T) {
 	if reg == nil {
 		t.Fatal("produced no registry")
 	}
-	e := reg.get("llm")
+	e := reg.Get("llm")
 	if e == nil {
-		t.Fatalf("no llm engine: %+v", reg.byKey)
+		t.Fatalf("no llm engine: %+v", reg.ByKey)
 	}
-	if e.def.External() || e.def.Service != "af-llm" {
-		t.Errorf("def = %+v, want the managed row untouched", e.def)
+	if e.Def.External() || e.Def.Service != "af-llm" {
+		t.Errorf("def = %+v, want the managed row untouched", e.Def)
 	}
 	if got := buf.String(); !strings.Contains(got, "AF_LLM_URL") || !strings.Contains(got, "is ignored") {
 		t.Errorf("log = %q, want a line naming AF_LLM_URL as ignored", got)
@@ -237,7 +237,7 @@ func TestEngineRegistryLlmURLIgnoredAgainstAManagedRow(t *testing.T) {
 func TestEngineTableReloaderLeavesExternalRowsAlone(t *testing.T) {
 	e := newTestExternalEngine(t, "http://192.0.2.20:8188", nil)
 	r := &engineTableReloader{name: "/af-ws/engines", reg: &engineRegistry{
-		byKey: map[string]*engineRuntimeState{"image": e},
+		ByKey: map[string]*engineRuntimeState{"image": e},
 	}}
 	var buf bytes.Buffer
 	defer captureLog(&buf)()
@@ -257,8 +257,8 @@ func TestEngineTableReloaderLeavesExternalRowsAlone(t *testing.T) {
 	if buf.Len() != 0 {
 		t.Errorf("the reloader wrote %q about an engine it does not own", buf.String())
 	}
-	if e.def.URL != "http://192.0.2.20:8188" {
-		t.Errorf("the row moved to %q", e.def.URL)
+	if e.Def.URL != "http://192.0.2.20:8188" {
+		t.Errorf("the row moved to %q", e.Def.URL)
 	}
 }
 
@@ -270,7 +270,7 @@ func TestEngineGatewayForwardsToAnExternalEngine(t *testing.T) {
 	up := httptest.NewServer(comfyStub())
 	defer up.Close()
 	e := newTestExternalEngine(t, up.URL, nil)
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
@@ -294,7 +294,7 @@ func TestEngineGatewayFailsAtOnceWhenAnExternalEngineIsDown(t *testing.T) {
 	url := up.URL
 	up.Close() // nothing is listening on it any more
 	e := newTestExternalEngine(t, url, nil)
-	g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}}
+	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
@@ -358,7 +358,7 @@ func TestEngineAdminRowContractForAnExternalEngine(t *testing.T) {
 	defer up.Close()
 	e := newTestExternalEngine(t, up.URL, st)
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{
-		byKey: map[string]*engineRuntimeState{"image": e},
+		ByKey: map[string]*engineRuntimeState{"image": e},
 	}, st}
 
 	row := adminRowFor(t, a)
@@ -400,7 +400,7 @@ func TestEngineAdminRefusesOnDemandForAnExternalEngine(t *testing.T) {
 	st := testSettingsStore(t)
 	e := newTestExternalEngine(t, "http://192.0.2.20:8188", st)
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, &engineRegistry{
-		byKey: map[string]*engineRuntimeState{"image": e},
+		ByKey: map[string]*engineRuntimeState{"image": e},
 	}, st}
 
 	code, out := adminPut(t, a, "image", `{"mode":"ondemand"}`)
@@ -420,7 +420,7 @@ func TestEngineAdminRefusesOnDemandForAnExternalEngine(t *testing.T) {
 	if err := st.SetSetting(ctx, engineSettingsFor("image").Mode, engineModeOnDemand); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	if got := e.mode(ctx); got != engineModeOn {
+	if got := e.Mode(ctx); got != engineModeOn {
 		t.Errorf("a stored ondemand reads as %q, want on", got)
 	}
 }
@@ -432,7 +432,7 @@ func TestEngineAdminRefusesOnDemandForAnExternalEngine(t *testing.T) {
 // invisible from the tests of all the others.
 //
 // The review read each of these call sites and found only two that were not already nil-safe
-// (ensureStarted's `e.ecs.View` and the admin put's start/stop). This is what stops the next
+// (ensureStarted's `e.ECS.View` and the admin put's start/stop). This is what stops the next
 // change from adding a third.
 func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 	ctx := context.Background()
@@ -442,8 +442,8 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 
 	e := newTestExternalEngine(t, up.URL, st)
 	reg := &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"image": e},
-		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
+		ByKey:   map[string]*engineRuntimeState{"image": e},
+		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
 	a := engineAdminAPI{memberAuth{mgr}, reg, st}
@@ -468,7 +468,7 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 		`{"enabled":true,"selected":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	// /internal/engine/catalog — what the Workspace Agent reads to know the engine exists.
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
@@ -485,7 +485,7 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	cr := httptest.NewRequest("GET", "/internal/engine/catalog", nil)
-	cr.Header.Set("Authorization", "Bearer "+mintEngineIssueToken(reg.signKey, mem.ID))
+	cr.Header.Set("Authorization", "Bearer "+mintEngineIssueToken(reg.SignKey, mem.ID))
 	g.catalog(rec, cr)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("catalog = %d: %s", rec.Code, rec.Body.String())
@@ -495,7 +495,7 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 	}
 
 	// And the gateway itself, end to end through the route's own handler.
-	tok := mintEngineSessionToken(reg.signKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
 	rec = httptest.NewRecorder()
 	gr := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 	gr.Header.Set("Authorization", "Bearer "+tok)
@@ -574,22 +574,22 @@ func TestEngineRegistryGivesAnExternalChatRowItsBearer(t *testing.T) {
 	if reg == nil {
 		t.Fatal("an inline external table produced no registry")
 	}
-	e := reg.get("llm")
+	e := reg.Get("llm")
 	if e == nil {
-		t.Fatalf("no llm engine: %+v", reg.byKey)
+		t.Fatalf("no llm engine: %+v", reg.ByKey)
 	}
-	if e.apiKey != "llm-bearer" {
-		t.Errorf("apiKey = %q, want the value of AF_ENGINE_API_KEY_LLM", e.apiKey)
+	if e.APIKey != "llm-bearer" {
+		t.Errorf("apiKey = %q, want the value of AF_ENGINE_API_KEY_LLM", e.APIKey)
 	}
 	// Still the external lane: reading a variable must not have bought the row any of the
 	// machinery a deployment without credentials cannot have.
-	if e.ecs != nil || e.ctrl != nil || e.ssm != nil || e.activeParam != "" {
+	if e.ECS != nil || e.Ctrl != nil || e.SSM != nil || e.ActiveParam != "" {
 		t.Error("the external chat row was wired to AWS")
 	}
 	// One variable per row. The image row declared none of its own, so it carries none — the
 	// alternative, one bearer shared by every external row, would present the llm proxy's
 	// credential to a ComfyUI on the same network.
-	if img := reg.get("image"); img == nil || img.apiKey != "" {
+	if img := reg.Get("image"); img == nil || img.APIKey != "" {
 		t.Errorf("image row apiKey = %+v, want an engine with no bearer", img)
 	}
 
@@ -621,15 +621,15 @@ func TestEngineComfyBearerWinsOverTheGenericVariable(t *testing.T) {
 		t.Setenv("AF_COMFY_API_KEY", comfyKey)
 		t.Setenv("AF_ENGINE_API_KEY_IMAGE", genericKey)
 		reg := newEngineRegistry(context.Background(), nil)
-		if reg == nil || reg.get("image") == nil {
+		if reg == nil || reg.Get("image") == nil {
 			t.Fatal("AF_COMFY_URL produced no image engine")
 		}
-		return reg.get("image")
+		return reg.Get("image")
 	}
 
 	var buf bytes.Buffer
 	done := captureLog(&buf)
-	if got := build(t, "comfy-bearer", "generic-bearer").apiKey; got != "comfy-bearer" {
+	if got := build(t, "comfy-bearer", "generic-bearer").APIKey; got != "comfy-bearer" {
 		t.Errorf("apiKey = %q, want AF_COMFY_API_KEY to win", got)
 	}
 	done()
@@ -639,7 +639,7 @@ func TestEngineComfyBearerWinsOverTheGenericVariable(t *testing.T) {
 		t.Errorf("log = %q, want one line naming both variables", buf.String())
 	}
 
-	if got := build(t, "", "generic-bearer").apiKey; got != "generic-bearer" {
+	if got := build(t, "", "generic-bearer").APIKey; got != "generic-bearer" {
 		t.Errorf("apiKey = %q, want the generic variable when AF_COMFY_API_KEY is unset", got)
 	}
 }

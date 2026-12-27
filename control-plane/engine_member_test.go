@@ -28,11 +28,11 @@ import (
 func newMemberTestEngine(t *testing.T, api engineECSAPI, st store.SettingsStore) *engineRuntimeState {
 	t.Helper()
 	e := newTestImageEngine(t, "http://127.0.0.1:1", api)
-	e.settings = st
-	e.demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
-	e.catalog = newEngineCatalog(nil, "image")
-	e.inflight = newEngineInFlight()
-	e.ctrl = enginectl.NewController(e.ecs, engineSettingsFor("image"), nil, e.demand, st, nil, testControlCfg())
+	e.Settings = st
+	e.Demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
+	e.Catalog = newEngineCatalog(nil, "image")
+	e.Inflight = newEngineInFlight()
+	e.Ctrl = enginectl.NewController(e.ECS, engineSettingsFor("image"), nil, e.Demand, st, nil, testControlCfg())
 	return e
 }
 
@@ -46,12 +46,12 @@ func TestEngineMemberRowIsSubsetOfAdminRow(t *testing.T) {
 	e := newMemberTestEngine(t, f, st)
 	ctx := t.Context()
 
-	e.demand.Record(ctx, 1) // stamps + counts, so stop_eta has an answer on both sides
-	e.ctrl.Tick(ctx)        // populates the controller's own cached observation
-	e.inflight.begin()      // a nonzero in-flight count, so queue is not vacuously {0,0}
-	t.Cleanup(e.inflight.end)
+	e.Demand.Record(ctx, 1) // stamps + counts, so stop_eta has an answer on both sides
+	e.Ctrl.Tick(ctx)        // populates the controller's own cached observation
+	e.Inflight.begin()      // a nonzero in-flight count, so queue is not vacuously {0,0}
+	t.Cleanup(e.Inflight.end)
 
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	admin := a.row(ctx, e)
 
@@ -114,14 +114,14 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		st := testSettingsStore(t)
 		f := &engineTestECS{desired: desired, running: running}
 		e := newMemberTestEngine(t, f, st)
-		reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+		reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 		return e, engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, st
 	}
 
 	t.Run("pinned on: never counts down", func(t *testing.T) {
 		e, a, st := newCase(t, 1, 1)
 		_ = st.SetSetting(ctx, modeKey, engineModeOn)
-		e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
+		e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 
 		admin := a.row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
@@ -139,7 +139,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 	t.Run("pinned off: the whole row disappears", func(t *testing.T) {
 		e, a, st := newCase(t, 0, 0)
 		_ = st.SetSetting(ctx, modeKey, engineModeOff)
-		e.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
+		e.Ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 
 		admin := a.row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
@@ -153,8 +153,8 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 	t.Run("already stopped: nothing to count down from", func(t *testing.T) {
 		e, a, st := newCase(t, 0, 0)
 		_ = st.SetSetting(ctx, modeKey, engineModeOnDemand)
-		e.demand.Record(ctx, 1) // demand IS recorded — up=false is what must suppress it
-		e.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
+		e.Demand.Record(ctx, 1) // demand IS recorded — up=false is what must suppress it
+		e.Ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 
 		admin := a.row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
@@ -172,10 +172,10 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 	t.Run("no demand mark yet: judge nothing", func(t *testing.T) {
 		e, a, st := newCase(t, 1, 1)
 		_ = st.SetSetting(ctx, modeKey, engineModeOnDemand)
-		// Deliberately no e.demand.Record/Stamp call, and the snapshot set directly rather than
+		// Deliberately no e.Demand.Record/Stamp call, and the snapshot set directly rather than
 		// through Tick() — its own first pass would stamp demand as a side effect, which is
 		// exactly the case this subtest must NOT exercise.
-		e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
+		e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 
 		admin := a.row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
@@ -207,7 +207,7 @@ func TestEngineMemberRowExternalOmitsState(t *testing.T) {
 	// HasModels true (the same "no database, no false negative" default internal/enginecatalog
 	// documents) so decision 5-3's refusal never enters into it.
 	e := newTestExternalEngine(t, srv.URL, nil)
-	e.inflight = newEngineInFlight()
+	e.Inflight = newEngineInFlight()
 
 	full, ok := e.memberSourceRow(t.Context())
 	if !ok {
@@ -239,7 +239,7 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 	f := &engineTestECS{desired: 1, running: 1}
 	e := newMemberTestEngine(t, f, st)
 	// Store-backed, so modelLabel has a real catalogue row to find the name on.
-	e.catalog = newEngineCatalog(st, "image")
+	e.Catalog = newEngineCatalog(st, "image")
 	if err := st.PutEngineModel(ctx, store.EngineModel{
 		Role: "image", ID: "sdxl-base-1.0", Kind: "checkpoint", DisplayName: "SDXL Base", Enabled: true,
 		Files: []store.EngineModelFile{{S3Key: "checkpoints/sd_xl_base_1.0.safetensors"}},
@@ -253,13 +253,13 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 	if ok, err := st.SetEngineModelEnabled(ctx, "image", "sdxl-base-1.0", true); err != nil || !ok {
 		t.Fatalf("enable the seeded model: ok=%v err=%v", ok, err)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	// The demand mark first: a tick with nothing stamped judges nothing and returns before it
 	// ever looks at warmth (engineController.Tick's first-pass branch).
-	e.demand.Record(ctx, 1)
-	e.ctrl.Tick(ctx) // running, and no warmup hook, so the controller marks it warm
-	e.noteServed("sdxl-base-1.0", true)
+	e.Demand.Record(ctx, 1)
+	e.Ctrl.Tick(ctx) // running, and no warmup hook, so the controller marks it warm
+	e.NoteServed("sdxl-base-1.0", true)
 
 	full, ok := e.memberSourceRow(ctx)
 	if !ok {
@@ -281,8 +281,8 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 	// The box goes away. Both keys go with it, rather than naming a model nothing holds.
 	// invalidate, or the next tick reads the 3-second cached view and still sees it running.
 	f.desired, f.running = 0, 0
-	e.ecs.Invalidate()
-	e.ctrl.Tick(ctx)
+	e.ECS.Invalidate()
+	e.Ctrl.Tick(ctx)
 	full, ok = e.memberSourceRow(ctx)
 	if !ok {
 		t.Fatal("a stopped engine still produces a row (decision 5)")
@@ -308,10 +308,10 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	// Wired to the REAL store rather than newMemberTestEngine's nil-backed default, so
 	// enabling/disabling the model through the admin API below actually changes what
 	// HasModels answers.
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
-	e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
+	e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 
 	if code, out := adminModel(t, a, "POST", "image", "",
 		`{"id":"sdxl-base-1.0","kind":"checkpoint","base_model":"sdxl",
@@ -321,7 +321,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	// Positive control: on, with a model enabled, the row is there.
 	if _, ok := e.memberSourceRow(ctx); !ok {
@@ -332,7 +332,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":false}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if _, ok := e.memberSourceRow(ctx); ok {
 		t.Error("an engine with nothing enabled must produce no row (decision 5-3)")
 	}
@@ -341,7 +341,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	if _, ok := e.memberSourceRow(ctx); !ok {
 		t.Fatal("re-enabling the model must restore the row")
 	}
@@ -358,16 +358,16 @@ func TestEnginesMemberPayloadKeepsRowsSeparate(t *testing.T) {
 	ctx := context.Background()
 	st := testSettingsStore(t)
 	a := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
-	a.def.Key = "image"
-	a.ctrl.NoteMemberSnapshot("running", 1, time.Now())
-	a.inflight.begin()
-	t.Cleanup(a.inflight.end)
+	a.Def.Key = "image"
+	a.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
+	a.Inflight.begin()
+	t.Cleanup(a.Inflight.end)
 
 	b := newMemberTestEngine(t, &engineTestECS{desired: 0, running: 0}, st)
-	b.def.Key = "comfy-lan"
-	b.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
+	b.Def.Key = "comfy-lan"
+	b.Ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": a, "comfy-lan": b}}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": a, "comfy-lan": b}}
 	payload := enginesMemberPayload(ctx, reg, tenantLimits{})
 	rows, _ := payload["engines"].([]map[string]any)
 	if len(rows) != 2 {
@@ -427,8 +427,8 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	ctx := context.Background()
 	st := testSettingsStore(t)
 	e := newTestExternalEngine(t, srv.URL, st)
-	e.inflight = newEngineInFlight()
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}, signKey: engineSignKey([]byte(strings.Repeat("k", 32)))}
+	e.Inflight = newEngineInFlight()
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}, SignKey: engineSignKey([]byte(strings.Repeat("k", 32)))}
 	mgr := &manager{store: st}
 	a := engineAdminAPI{memberAuth{mgr}, reg, st}
 	g := engineGateway{mgr: mgr, reg: reg}
@@ -441,7 +441,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
 	if err != nil {
@@ -455,10 +455,10 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("membership: %v", err)
 	}
-	tok := mintEngineSessionToken(reg.signKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
 
 	// Positive control: before any request, nothing is held.
-	if n := e.inflight.count(); n != 0 {
+	if n := e.Inflight.count(); n != 0 {
 		t.Fatalf("in-flight = %d before any request, want 0", n)
 	}
 
@@ -474,10 +474,10 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for e.inflight.count() == 0 && time.Now().Before(deadline) {
+	for e.Inflight.count() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if n := e.inflight.count(); n != 1 {
+	if n := e.Inflight.count(); n != 1 {
 		t.Fatalf("in-flight = %d while the request is held, want 1", n)
 	}
 
@@ -486,7 +486,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("serve = %d: %s", rec.Code, rec.Body.String())
 	}
-	if n := e.inflight.count(); n != 0 {
+	if n := e.Inflight.count(); n != 0 {
 		t.Fatalf("in-flight = %d after the answer went out, want 0", n)
 	}
 	// serve attributes the request on TWO detached goroutines (admission and, on success,
@@ -511,9 +511,9 @@ func TestEventsStreamEnginesSnapshotThenSilence(t *testing.T) {
 	a, res := eventsTestEnv(t, stub)
 	st := testSettingsStore(t)
 	e := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
-	e.demand.Record(context.Background(), 1) // gives stop_eta an actual value to hold stable
-	e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
-	a.engines = &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Demand.Record(context.Background(), 1) // gives stop_eta an actual value to hold stable
+	e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
+	a.engines = &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 
 	// Five ticks over real time with nothing about the engine changing.
 	frames, _ := runStream(t, a, res, stub, 5)
@@ -543,15 +543,15 @@ func TestEventsStreamEnginesPushesChange(t *testing.T) {
 	a, res := eventsTestEnv(t, stub)
 	st := testSettingsStore(t)
 	e := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
-	e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
-	a.engines = &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
+	a.engines = &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 
 	rec := &syncRecorder{}
 	frames, _ := runStreamUntil(t, a, res, rec, func(ctx context.Context) error {
 		if !waitFramesCtx(ctx, rec, "engines", 1) {
 			return errors.New("no engines snapshot frame")
 		}
-		e.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
+		e.Ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 		if !waitFramesCtx(ctx, rec, "engines", 2) {
 			return errors.New("the engines change frame never arrived")
 		}
@@ -582,12 +582,12 @@ func TestEnginesMemberPayloadDropsTheDeniedRole(t *testing.T) {
 	ctx := context.Background()
 	st := testSettingsStore(t)
 	llm := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
-	llm.def.Key, llm.def.API = "llm", engineAPIChat
-	llm.ctrl.NoteMemberSnapshot("running", 1, time.Now())
+	llm.Def.Key, llm.Def.API = "llm", engineAPIChat
+	llm.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	image := newMemberTestEngine(t, &engineTestECS{desired: 0, running: 0}, st)
-	image.def.Key, image.def.API = "image", engineAPIImages
-	image.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": llm, "image": image}}
+	image.Def.Key, image.Def.API = "image", engineAPIImages
+	image.Ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": llm, "image": image}}
 
 	// Positive control: nothing denied (the zero value, same as a tenant nobody has touched)
 	// must show both rows — without this, an "only image" result below could just as well mean
@@ -612,7 +612,7 @@ func limitsOf(l tenantLimits, _ store.EngineAccess) tenantLimits { return l }
 // TestTenantEngineLimitsForCachesAndInvalidates pins the shape the ADR review called out: the
 // events tick reads this once per SUBSCRIBER every 4 seconds, so a direct GetTenant here would
 // turn "how many tabs are open" into "how many tenant reads per 4 seconds" — the same
-// multiplication decision 3 forbade for e.ecs.View(). The cache has to actually hold (this test's
+// multiplication decision 3 forbade for e.ECS.View(). The cache has to actually hold (this test's
 // middle assertion) for that cost bound to be real, and invalidateTenantEngineLimits has to
 // actually bust it (the last assertion) or a save would stay invisible until the TTL or a
 // reconnect — the "read once per subscriber connection" shape the review rejected.
@@ -665,12 +665,12 @@ func TestEventsStreamEnginesHidesADeniedRoleForThisSubscriber(t *testing.T) {
 
 	st := testSettingsStore(t)
 	llm := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
-	llm.def.Key, llm.def.API = "llm", engineAPIChat
-	llm.ctrl.NoteMemberSnapshot("running", 1, time.Now())
+	llm.Def.Key, llm.Def.API = "llm", engineAPIChat
+	llm.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	image := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
-	image.def.Key, image.def.API = "image", engineAPIImages
-	image.ctrl.NoteMemberSnapshot("running", 1, time.Now())
-	a.engines = &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": llm, "image": image}}
+	image.Def.Key, image.Def.API = "image", engineAPIImages
+	image.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
+	a.engines = &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": llm, "image": image}}
 
 	// 2 polls, not 1: the first tickAll runs concurrently with runStream's own poll-count wait,
 	// and a poll count that unblocks too early can cancel the context WHILE that very first tick

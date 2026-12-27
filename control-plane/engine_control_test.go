@@ -271,20 +271,20 @@ func TestEngineHourlyRoundTripsFromTheControllerToTheAPI(t *testing.T) {
 	st := testSettingsStore(t)
 	f := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, RunningCount: 1}}
 	e := newTestImageEngine(t, "http://127.0.0.1:1", f)
-	e.settings = st
+	e.Settings = st
 	now := time.Now().UTC().Truncate(time.Hour).Add(4 * time.Minute)
-	c := enginectl.NewController(e.ecs, engineSettingsFor("image"), nil, e.demand, st, nil,
+	c := enginectl.NewController(e.ECS, engineSettingsFor("image"), nil, e.Demand, st, nil,
 		engineControlCfg{Interval: 30 * time.Second})
 	c.Uptime = st
 	c.Now = func() time.Time { return now }
-	e.ctrl = c
+	e.Ctrl = c
 
 	// Two ticks: the first has nothing to measure from, the second records 30 seconds of running.
 	_ = c.Tick(t.Context())
 	now = now.Add(30 * time.Second)
 	_ = c.Tick(t.Context())
 
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/api/admin/engines/image/hourly", nil)

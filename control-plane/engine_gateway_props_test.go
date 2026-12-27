@@ -116,8 +116,8 @@ func enginePropsFixture(t *testing.T) (mgr *manager, signKey []byte, membershipI
 
 func propsGateway(mgr *manager, signKey []byte, eng *engineRuntimeState) engineGateway {
 	return engineGateway{mgr: mgr, reg: &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"llm": eng},
-		signKey: signKey,
+		ByKey:   map[string]*engineRuntimeState{"llm": eng},
+		SignKey: signKey,
 	}}
 }
 
@@ -179,7 +179,7 @@ func TestEnginePropsWrongEngineToken401(t *testing.T) {
 func TestEnginePropsNonLlamacppProvider404(t *testing.T) {
 	mgr, signKey, mid := enginePropsFixture(t)
 	eng := newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	eng.def.Provider = "comfy"
+	eng.Def.Provider = "comfy"
 	g := propsGateway(mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
@@ -249,7 +249,7 @@ func TestEnginePropsWarmEngineRelaysUpstream(t *testing.T) {
 
 	api := &engineTestECS{desired: 1, running: 1}
 	eng := newTestEngine(t, up.URL, api)
-	eng.apiKey = "engine-secret"
+	eng.APIKey = "engine-secret"
 	g := propsGateway(mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
@@ -289,7 +289,7 @@ func TestEnginePropsWarmEngineRelaysUpstream(t *testing.T) {
 // "llm"): composing the target from the LOCAL key would happen to land on the right path when
 // the two spellings coincide, which is exactly what let a guess pass as "read from the far
 // side" before this test forced them apart. base_url is the only place the far key is stated
-// (internal/engine/remote_token.go:81-83) — never eng.def.Key, which is this deployment's own.
+// (internal/engine/remote_token.go:81-83) — never eng.Def.Key, which is this deployment's own.
 func TestEnginePropsBorrowedRowAsksTheFarGatewaysOwnRoute(t *testing.T) {
 	mgr, signKey, mid := enginePropsFixture(t)
 
@@ -319,12 +319,12 @@ func TestEnginePropsBorrowedRowAsksTheFarGatewaysOwnRoute(t *testing.T) {
 	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, enginedial.Client)
 	rem := remotes.ForKey("llm")
 	eng := &engineRuntimeState{
-		def: engineDef{
+		Def: engineDef{
 			Key: "llm", API: engineAPIChat, Provider: "llamacpp",
 			URL: far.URL, Lifecycle: engineLifecycleRemote,
 		},
-		remote: rem,
-		apiKey: "local-key-that-must-not-travel",
+		Remote: rem,
+		APIKey: "local-key-that-must-not-travel",
 	}
 	g := propsGateway(mgr, signKey, eng)
 
@@ -391,7 +391,7 @@ func TestEnginePropsRouterModeReadsV1ModelsForWindow(t *testing.T) {
 
 	api := &engineTestECS{desired: 1, running: 1}
 	eng := newTestEngine(t, up.URL, api)
-	eng.apiKey = "engine-secret"
+	eng.APIKey = "engine-secret"
 	g := propsGateway(mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
@@ -471,8 +471,8 @@ func TestEnginePropsRouterModeNonDefaultModelLoaded(t *testing.T) {
 
 	api := &engineTestECS{desired: 1, running: 1}
 	eng := newTestEngine(t, up.URL, api)
-	eng.apiKey = "engine-secret"
-	eng.catalog = &engineCatalog{Source: func(context.Context) ([]store.EngineModel, error) {
+	eng.APIKey = "engine-secret"
+	eng.Catalog = &engineCatalog{Source: func(context.Context) ([]store.EngineModel, error) {
 		return []store.EngineModel{
 			{ID: "qwen3.8-27b-uncensored-q4_k_m", Kind: "checkpoint", Enabled: true, Default: true},
 			{ID: "llama-3.1-8b-instruct-q4_k_m", Kind: "checkpoint", Enabled: true},
@@ -567,11 +567,11 @@ func TestEnginePropsBorrowedRowNeverAugmentedLocally(t *testing.T) {
 	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, enginedial.Client)
 	rem := remotes.ForKey("llm")
 	eng := &engineRuntimeState{
-		def: engineDef{
+		Def: engineDef{
 			Key: "llm", API: engineAPIChat, Provider: "llamacpp",
 			URL: far.URL, Lifecycle: engineLifecycleRemote,
 		},
-		remote: rem,
+		Remote: rem,
 	}
 	g := propsGateway(mgr, signKey, eng)
 

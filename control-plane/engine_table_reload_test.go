@@ -38,14 +38,14 @@ const (
 func reloadFixture(t *testing.T, classes string) (*engineTableReloader, *engineRuntimeState, *fakePendingSSM) {
 	t.Helper()
 	e := newTestImageEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.ctrl = nil
-	e.classes = parseEngineClasses(ladderBefore)
-	e.def.LaunchTemplate = templateBefore
-	e.ecs.RoleAttr = engineBoxRole(e.def)
-	e.cluster = "cluster"
-	e.offers = newEngineOfferRun(engineOfferBudgetDefault)
-	e.fleet = newEngineFleet(&fakeFleet{}, "image", "cluster", templateBefore, []string{"subnet-a"})
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
+	e.Ctrl = nil
+	e.Classes = parseEngineClasses(ladderBefore)
+	e.Def.LaunchTemplate = templateBefore
+	e.ECS.RoleAttr = engineBoxRole(e.Def)
+	e.Cluster = "cluster"
+	e.Offers = newEngineOfferRun(engineOfferBudgetDefault)
+	e.Fleet = newEngineFleet(&fakeFleet{}, "image", "cluster", templateBefore, []string{"subnet-a"})
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	ssmc := &fakePendingSSM{value: tableFixture(classes)}
 	return newEngineTableReloader(ssmc, "/af-ws/engines", reg, ""), e, ssmc
 }
@@ -56,13 +56,13 @@ func reloadFixture(t *testing.T, classes string) (*engineTableReloader, *engineR
 func TestEngineTableReloadCarriesANewLadder(t *testing.T) {
 	r, e, ssmc := reloadFixture(t, ladderAfter)
 
-	if got := len(e.classList()); got != 1 {
+	if got := len(e.ClassList()); got != 1 {
 		t.Fatalf("the fixture starts with %d rung(s), want 1", got)
 	}
 	if !r.tick(t.Context()) {
 		t.Fatal("a table with a new rung changed nothing")
 	}
-	got := e.classList()
+	got := e.ClassList()
 	if len(got) != 2 || got[0].ID != "l4" || got[1].ID != "l40s" {
 		t.Fatalf("classes = %+v, want the ladder the table now declares, in its order", got)
 	}
@@ -74,17 +74,17 @@ func TestEngineTableReloadCarriesANewLadder(t *testing.T) {
 	// keeps the ladder it started with. Without this, a test that asserted the ladder after a
 	// tick would pass on a fixture that simply started with two rungs.
 	_, e2, _ := reloadFixture(t, ladderAfter)
-	if got := len(e2.classList()); got != 1 {
-		t.Errorf("the ladder changed with no tick: %+v", e2.classList())
+	if got := len(e2.ClassList()); got != 1 {
+		t.Errorf("the ladder changed with no tick: %+v", e2.ClassList())
 	}
 
 	// An unchanged table is a string compare and nothing else — the same ladder comes back as
 	// the SAME slice, so nothing downstream sees a swap it has to be safe for.
-	before := e.classList()
+	before := e.ClassList()
 	if r.tick(t.Context()) {
 		t.Error("an unchanged table reported a change")
 	}
-	after := e.classList()
+	after := e.ClassList()
 	if len(after) != len(before) || &after[0] != &before[0] {
 		t.Error("an unchanged table replaced the ladder anyway")
 	}
@@ -111,7 +111,7 @@ func TestEngineTableReloadKeepsTheOldTableWhenTheNewOneIsBroken(t *testing.T) {
 	if r.tick(t.Context()) {
 		t.Error("a broken table reported a change")
 	}
-	if got := e.classList(); len(got) != 2 {
+	if got := e.ClassList(); len(got) != 2 {
 		t.Fatalf("a broken table cost the registry its ladder: %+v", got)
 	}
 	// Reported ONCE: the value is remembered even though it was refused, or a deployment with
@@ -129,7 +129,7 @@ func TestEngineTableReloadKeepsTheOldTableWhenTheNewOneIsBroken(t *testing.T) {
 	if r.tick(t.Context()) {
 		t.Error("an unreachable SSM reported a change")
 	}
-	if got := len(e.classList()); got != 2 {
+	if got := len(e.ClassList()); got != 2 {
 		t.Errorf("an unreachable SSM cost the registry its ladder (%d rungs)", got)
 	}
 }
@@ -144,10 +144,10 @@ func TestEngineTableReloadLeavesTheRestToARestart(t *testing.T) {
 	if !r.tick(t.Context()) {
 		t.Fatal("the ladder did not land alongside a change that cannot be taken live")
 	}
-	if e.def.URL != "http://127.0.0.1:1" {
-		t.Errorf("the url was swapped under a running engine: %q", e.def.URL)
+	if e.Def.URL != "http://127.0.0.1:1" {
+		t.Errorf("the url was swapped under a running engine: %q", e.Def.URL)
 	}
-	if len(e.classList()) != 2 {
+	if len(e.ClassList()) != 2 {
 		t.Error("the ladder was dropped because something else in the row changed")
 	}
 
@@ -157,11 +157,11 @@ func TestEngineTableReloadLeavesTheRestToARestart(t *testing.T) {
 	ssmc2.value = strings.Replace(tableFixture(ladderBefore), `"engines":[`,
 		`"engines":[{"key":"llm","service":"af-llm","url":"http://127.0.0.1:3","health":"/health","provider":"llamacpp","api":"chat"},`, 1)
 	r2.tick(t.Context())
-	if r2.reg.get("llm") != nil {
+	if r2.reg.Get("llm") != nil {
 		t.Error("a role was registered from inside the poll")
 	}
-	if len(r2.reg.list()) != 1 {
-		t.Errorf("the registry grew to %d engines", len(r2.reg.list()))
+	if len(r2.reg.List()) != 1 {
+		t.Errorf("the registry grew to %d engines", len(r2.reg.List()))
 	}
 
 	// A role that DISAPPEARS keeps running. Stopping one on the strength of one poll takes a
@@ -169,7 +169,7 @@ func TestEngineTableReloadLeavesTheRestToARestart(t *testing.T) {
 	r3, e3, ssmc3 := reloadFixture(t, ladderBefore)
 	ssmc3.value = `{"engines":[]}`
 	r3.tick(t.Context())
-	if r3.reg.get("image") != e3 {
+	if r3.reg.Get("image") != e3 {
 		t.Error("an engine was unregistered because the table stopped naming it")
 	}
 
@@ -178,12 +178,12 @@ func TestEngineTableReloadLeavesTheRestToARestart(t *testing.T) {
 	// ladder taken live here would be one the panel shows and nothing enforces — which is the
 	// "it lands quietly on the old card" failure ADR 0074 decision 4 exists for.
 	r4, e4, _ := reloadFixture(t, ladderAfter)
-	e4.classes = nil
+	e4.Classes = nil
 	if r4.tick(t.Context()) {
 		t.Error("a ladder was adopted live, with no start gate behind it")
 	}
-	if len(e4.classList()) != 0 {
-		t.Errorf("classes = %+v, want none until a restart", e4.classList())
+	if len(e4.ClassList()) != 0 {
+		t.Errorf("classes = %+v, want none until a restart", e4.ClassList())
 	}
 }
 
@@ -202,13 +202,13 @@ func TestEngineTableReloadTakesAReplacedLaunchTemplateLive(t *testing.T) {
 	r, e, ssmc := reloadFixture(t, ladderBefore)
 	ssmc.value = tableRow(ladderBefore, templateAfter)
 
-	if got := e.fleet.LaunchTemplate(); got != templateBefore {
+	if got := e.Fleet.LaunchTemplate(); got != templateBefore {
 		t.Fatalf("the fixture starts on %q", got)
 	}
 	if !r.tick(t.Context()) {
 		t.Fatal("a table with a replaced launch template changed nothing")
 	}
-	if got := e.fleet.LaunchTemplate(); got != templateAfter {
+	if got := e.Fleet.LaunchTemplate(); got != templateAfter {
 		t.Fatalf("launch template = %q, want the one the table now declares", got)
 	}
 	// 🔴 The whole point: this must not be reported as needing a restart any more.
@@ -216,7 +216,7 @@ func TestEngineTableReloadTakesAReplacedLaunchTemplateLive(t *testing.T) {
 		t.Errorf("a replaced template still asks for a restart:\n%s", buf.String())
 	}
 	// The ladder was not touched, and nothing else in the row moved.
-	if got := e.classList(); len(got) != 1 || got[0].ID != "l4" {
+	if got := e.ClassList(); len(got) != 1 || got[0].ID != "l4" {
 		t.Errorf("the ladder moved with the template: %+v", got)
 	}
 	// Idempotent: the same table again is a string compare and reports nothing.
@@ -226,7 +226,7 @@ func TestEngineTableReloadTakesAReplacedLaunchTemplateLive(t *testing.T) {
 	// 🔴 The positive control for the tick itself — with no reload, the same fixture keeps the
 	// old id, so the assertion above is about the reload and not about the fixture.
 	_, e2, _ := reloadFixture(t, ladderBefore)
-	if got := e2.fleet.LaunchTemplate(); got != templateBefore {
+	if got := e2.Fleet.LaunchTemplate(); got != templateBefore {
 		t.Errorf("the template changed with no tick: %q", got)
 	}
 }
@@ -237,17 +237,17 @@ func TestEngineTableReloadPointsTheNextPurchaseAtTheNewTemplate(t *testing.T) {
 	st := testSettingsStore(t)
 	r, e, ssmc := reloadFixture(t, ladderBefore)
 	f := &fakeFleet{}
-	e.fleet = newEngineFleet(f, "image", "cluster", templateBefore, []string{"subnet-a"})
-	e.settings, e.audit = st, st
+	e.Fleet = newEngineFleet(f, "image", "cluster", templateBefore, []string{"subnet-a"})
+	e.Settings, e.Audit = st, st
 	ssmc.value = tableRow(ladderBefore, templateAfter)
 
 	if !r.tick(t.Context()) {
 		t.Fatal("the replacement did not land")
 	}
-	if ok, why := e.startGate(t.Context()); !ok {
+	if ok, why := e.StartGate(t.Context()); !ok {
 		t.Fatalf("the start was held after the replacement: %s", why)
 	}
-	if err := e.startOnOffer(t.Context()); err == nil {
+	if err := e.StartOnOffer(t.Context()); err == nil {
 		t.Fatal("the start did not report that it is waiting for the box")
 	}
 	if len(f.creates) != 1 {
@@ -308,7 +308,7 @@ func TestEngineTableReloadStillAsksForARestartForTheOtherFields(t *testing.T) {
 // swap or an RWMutex" stops being a style question.
 func TestEngineTableReloadIsSafeWhileTheLadderIsBeingRead(t *testing.T) {
 	r, e, ssmc := reloadFixture(t, ladderAfter)
-	e.ecs.API = &engineTestECS{desired: 1, running: 1, instance: "engine-image", instanceType: "g6.xlarge"}
+	e.ECS.API = &engineTestECS{desired: 1, running: 1, instance: "engine-image", instanceType: "g6.xlarge"}
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -320,13 +320,13 @@ func TestEngineTableReloadIsSafeWhileTheLadderIsBeingRead(t *testing.T) {
 			default:
 			}
 			// The three readers of the ladder, as they are called in the process.
-			_ = len(e.classList())
-			_, _ = e.selectedClass(t.Context())
-			_ = e.classStartHeld(t.Context())
+			_ = len(e.ClassList())
+			_, _ = e.SelectedClass(t.Context())
+			_ = e.ClassStartHeld(t.Context())
 			// And the launch template, which moves under them for the same reason the ladder
 			// does — it is the destination of the next purchase.
-			_ = e.fleet.LaunchTemplate()
-			_, _ = e.ecs.Box(t.Context())
+			_ = e.Fleet.LaunchTemplate()
+			_, _ = e.ECS.Box(t.Context())
 		}
 	}()
 	for i := 0; i < 50; i++ {
@@ -340,11 +340,11 @@ func TestEngineTableReloadIsSafeWhileTheLadderIsBeingRead(t *testing.T) {
 	close(stop)
 	<-done
 	// And it ends on whichever ladder and template the table last held, not on a half-applied one.
-	got := e.classList()
+	got := e.ClassList()
 	if len(got) != 1 || got[0].ID != "l4" {
 		t.Errorf("classes = %+v, want the last table's single rung", got)
 	}
-	if tpl := e.fleet.LaunchTemplate(); tpl != templateBefore {
+	if tpl := e.Fleet.LaunchTemplate(); tpl != templateBefore {
 		t.Errorf("launch template = %q, want the last table's", tpl)
 	}
 }
@@ -363,29 +363,29 @@ func TestEngineTableReloadIsSafeWhileTheLadderIsBeingRead(t *testing.T) {
 func TestEngineTableReloadAdoptsARoleThatAppears(t *testing.T) {
 	var buf bytes.Buffer
 	defer captureLog(&buf)()
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}}
 	built := 0
-	reg.build = func(d engineDef) *engineRuntimeState {
+	reg.Build = func(d engineDef) *engineRuntimeState {
 		built++
 		// The controller is built with no interval, so nothing here starts a goroutine; what is
 		// being pinned is that the role becomes SERVED, by the one function boot uses.
-		return &engineRuntimeState{def: d, classes: parseEngineClasses(d.OffersSpec())}
+		return &engineRuntimeState{Def: d, Classes: parseEngineClasses(d.OffersSpec())}
 	}
 	ssmc := &fakePendingSSM{value: tableFixture(ladderBefore)}
 	r := newEngineTableReloader(ssmc, "/af-ws/engines", reg, "")
 
-	if reg.get("image") != nil {
+	if reg.Get("image") != nil {
 		t.Fatal("the fixture already serves the role")
 	}
 	if !r.tick(t.Context()) {
 		t.Fatal("a table that declares a role this process does not serve reported no change")
 	}
-	e := reg.get("image")
+	e := reg.Get("image")
 	if e == nil {
 		t.Fatalf("the role never appeared; the log said:\n%s", buf.String())
 	}
-	if built != 1 || e.def.Service != "af-image" || len(e.classList()) != 1 {
-		t.Fatalf("the adopted role was not built the way boot builds one: built=%d def=%+v", built, e.def)
+	if built != 1 || e.Def.Service != "af-image" || len(e.ClassList()) != 1 {
+		t.Fatalf("the adopted role was not built the way boot builds one: built=%d def=%+v", built, e.Def)
 	}
 	if strings.Contains(buf.String(), "restart the Control Plane") {
 		t.Errorf("a role that appeared still asks for a restart:\n%s", buf.String())
@@ -403,10 +403,10 @@ func TestEngineTableReloadAdoptsARoleThatAppears(t *testing.T) {
 	// adopts nothing and says so.
 	var buf2 bytes.Buffer
 	defer captureLog(&buf2)()
-	reg2 := &engineRegistry{byKey: map[string]*engineRuntimeState{}}
+	reg2 := &engineRegistry{ByKey: map[string]*engineRuntimeState{}}
 	r2 := newEngineTableReloader(&fakePendingSSM{value: tableFixture(ladderBefore)}, "/af-ws/engines", reg2, "")
 	r2.tick(t.Context())
-	if reg2.get("image") != nil {
+	if reg2.Get("image") != nil {
 		t.Fatal("a registry with no builder adopted a role anyway — the assertion above proves nothing")
 	}
 	if !strings.Contains(buf2.String(), "restart the Control Plane") {
@@ -418,33 +418,33 @@ func TestEngineTableReloadAdoptsARoleThatAppears(t *testing.T) {
 // carries no `ingest` block either, so a CP that booted inside the migration could serve every
 // engine and still not be able to take a model in.
 func TestEngineTableReloadAttachesTheIngestRunnerThatAppears(t *testing.T) {
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}}
 	attached := 0
-	reg.startIngest = func(def engineIngestDef) bool {
+	reg.StartIngest = func(def engineIngestDef) bool {
 		if !def.OK() {
 			return false
 		}
 		// The two branches production has (engines.go): attach once, and afterwards take the
 		// table's declaration again without rebuilding the runner.
-		if reg.ing != nil {
-			return reg.ing.Adopt(def, nil)
+		if reg.Ing != nil {
+			return reg.Ing.Adopt(def, nil)
 		}
 		attached++
-		reg.ing = newEngineIngester(engineIngesterConfig{Def: def})
+		reg.Ing = newEngineIngester(engineIngesterConfig{Def: def})
 		return true
 	}
 	raw := `{"engines":[],"ingest":{"taskDef":"af-ingest:3","subnets":["subnet-a"],"logGroup":"/af/ingest"}}`
 	ssmc := &fakePendingSSM{value: raw}
 	r := newEngineTableReloader(ssmc, "/af-ws/engines", reg, "")
 
-	if reg.ingester() != nil {
+	if reg.Ingester() != nil {
 		t.Fatal("the fixture already has an ingest runner")
 	}
 	if !r.tick(t.Context()) {
 		t.Fatal("a table that declares an ingest task reported no change")
 	}
-	if reg.ingester() == nil || reg.ingestDef().TaskDef != "af-ingest:3" {
-		t.Fatalf("ingest = %+v", reg.ingestDef())
+	if reg.Ingester() == nil || reg.IngestDef().TaskDef != "af-ingest:3" {
+		t.Fatalf("ingest = %+v", reg.IngestDef())
 	}
 	// Once attached the RUNNER is never replaced — a running reconcile loop owns the jobs it
 	// started — but what the table DECIDES is taken again every tick.
@@ -458,8 +458,8 @@ func TestEngineTableReloadAttachesTheIngestRunnerThatAppears(t *testing.T) {
 	if attached != 1 {
 		t.Errorf("the ingest runner was rebuilt (%d times)", attached)
 	}
-	if reg.ingestDef().TaskDef != "af-ingest:4" {
-		t.Errorf("the runner still names %s, and the table says af-ingest:4", reg.ingestDef().TaskDef)
+	if reg.IngestDef().TaskDef != "af-ingest:4" {
+		t.Errorf("the runner still names %s, and the table says af-ingest:4", reg.IngestDef().TaskDef)
 	}
 	// A tick that changes nothing is not a change: the reloader logs adoptions.
 	if r.tick(t.Context()) {

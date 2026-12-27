@@ -89,10 +89,10 @@ func TestBrowsingNeedsNoEngineAndSurvivesOneBeingOff(t *testing.T) {
 
 	// (1) An engine that is OFF still answers. The mode is not consulted anywhere on this path,
 	// and this is what pins that: switching the engine off must not take the picker with it.
-	if err := a.settings.SetSetting(t.Context(), engineSettingsFor(e.def.Key).Mode, engineModeOff); err != nil {
+	if err := a.settings.SetSetting(t.Context(), engineSettingsFor(e.Def.Key).Mode, engineModeOff); err != nil {
 		t.Fatalf("off: %v", err)
 	}
-	if got := e.mode(t.Context()); got != engineModeOff {
+	if got := e.Mode(t.Context()); got != engineModeOff {
 		t.Fatalf("the fixture engine is %q, not off — the case below would prove nothing", got)
 	}
 	code, out := post("/api/admin/engines/image/ingest/search", a.searchIngest, "image", `{"q":"flux"}`)
@@ -194,7 +194,7 @@ func TestVersionsRouteUsesTheEngineRoleAndWireShape(t *testing.T) {
 		t.Errorf("wire answer = %v", out)
 	}
 
-	e.def.API = engineAPIChat
+	e.Def.API = engineAPIChat
 	if code, _ := call(`{"source":"civitai","ref":"1759168","model_ref":"133005"}`); code != http.StatusBadRequest {
 		t.Errorf("Civitai versions on LLM engine = %d, want 400", code)
 	}
@@ -202,7 +202,7 @@ func TestVersionsRouteUsesTheEngineRoleAndWireShape(t *testing.T) {
 
 func TestLLMRejectsCivitaiAcrossMetadataReads(t *testing.T) {
 	a, e, _ := engineModelAdminAPI(t)
-	e.def.API = engineAPIChat
+	e.Def.API = engineAPIChat
 	body := `{"source":{"civitai":{"versionId":1759168,"file":"model.safetensors"}}}`
 	for _, tc := range []struct {
 		path string

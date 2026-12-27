@@ -214,12 +214,12 @@ func (g engineGateway) recordUsage(ctx context.Context, eng *engineRuntimeState,
 	if strings.TrimSpace(u.Model) == "" {
 		u.Model = strings.TrimSpace(headerModel)
 	}
-	row, count := engineUsageRowFor(eng.def, claims, u, took, ok)
+	row, count := engineUsageRowFor(eng.Def, claims, u, took, ok)
 	// Before the ledger, and whether or not there is one to write to: this is where the CP finds
 	// out which model the router actually answered as, and the swap count that comes out of it
 	// is the visible price of --models-max 1 (ADR 0072 decision 3) — or, for comfy, simply which
 	// checkpoint is now loaded (ADR 0072 decision 7's warm_model).
-	eng.noteServed(u.Model, ok)
+	eng.NoteServed(u.Model, ok)
 	if g.mgr == nil {
 		return
 	}
@@ -231,9 +231,9 @@ func (g engineGateway) recordUsage(ctx context.Context, eng *engineRuntimeState,
 		// the image role never produces a ledger row at all, so requests-by-membership is the
 		// only count it can have — and an operator asking "whose box was that" must not be made
 		// to read two tables and add them up, so the counted roles land here too.
-		g.noteEngineMembershipHour(bg, eng.def.Key, mv, u, took, ok)
+		g.noteEngineMembershipHour(bg, eng.Def.Key, mv, u, took, ok)
 		if count {
-			g.postUsage(bg, mv, row, eng.def.Key)
+			g.postUsage(bg, mv, row, eng.Def.Key)
 		}
 	}()
 }
@@ -549,7 +549,7 @@ type engineAttribution struct {
 // the whole deployment's hardware, across every tenant.
 func (a engineAdminAPI) attribution(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
-	if a.reg.get(key) == nil {
+	if a.reg.Get(key) == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}

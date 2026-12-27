@@ -257,7 +257,7 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 	if a.mgr == nil || a.mgr.store == nil {
 		return nil, &apiRefusal{apiError: internalErr(errors.New("no store"))}
 	}
-	ing := a.reg.ingester()
+	ing := a.reg.Ingester()
 	if ing == nil || ing.Storage() == nil {
 		return nil, refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment declares no model bucket, so there is no ledger to read", nil, nil)
@@ -504,7 +504,7 @@ func registerEngineObjectRoutes(mux *http.ServeMux, a engineAdminAPI) {
 // is this deployment's to write.
 func (a engineAdminAPI) engineObjectsEngine(w http.ResponseWriter, r *http.Request, what string) (*engineRuntimeState, bool) {
 	key := strings.TrimSpace(r.PathValue("key"))
-	e := a.reg.get(key)
+	e := a.reg.Get(key)
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return nil, false
@@ -523,15 +523,15 @@ func (a engineAdminAPI) getObjects(w http.ResponseWriter, r *http.Request, g eng
 	}
 	// A borrowed engine's bucket is the far deployment's, and this deployment cannot list it at
 	// all — the refusal names where to go rather than answering an empty prefix.
-	if e.def.Remote() {
+	if e.Def.Remote() {
 		writeAPIRefusal(w, refuse(http.StatusBadRequest, errCodeEngineNotOurs,
-			"engine "+e.def.Key+" is borrowed from "+e.def.URL+", so its bucket is that deployment's to read",
+			"engine "+e.Def.Key+" is borrowed from "+e.Def.URL+", so its bucket is that deployment's to read",
 			nil, nil))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), modelstore.ListTimeout)
 	defer cancel()
-	ledger, aerr := a.engineLedgerFor(ctx, e.def.Key)
+	ledger, aerr := a.engineLedgerFor(ctx, e.Def.Key)
 	if aerr != nil {
 		writeAPIRefusal(w, aerr)
 		return
@@ -587,7 +587,7 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b)
 	}
-	role := e.def.Key
+	role := e.Def.Key
 	key := strings.TrimSpace(b.Key)
 	if aerr := engineObjectKeyInRole(role, key); aerr != nil {
 		writeAPIRefusal(w, aerr)
@@ -610,12 +610,12 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 		writeAPIRefusal(w, aerr)
 		return
 	}
-	images := e.def.APIFamily() == engineAPIImages
+	images := e.Def.APIFamily() == engineAPIImages
 	if aerr := engineObjectRegisterable(object, role, key, images); aerr != nil {
 		writeAPIRefusal(w, aerr)
 		return
 	}
-	rows := e.catalog.List(ctx)
+	rows := e.Catalog.List(ctx)
 	id, aerr := engineObjectProposedID(strings.TrimSpace(b.ID), key, rows)
 	if aerr != nil {
 		writeAPIRefusal(w, aerr)
@@ -623,12 +623,12 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 	}
 	family := strings.TrimSpace(b.BaseModel)
 	if family == "" {
-		family = engineFamilyGuess(e.def.Provider, path.Base(key))
+		family = engineFamilyGuess(e.Def.Provider, path.Base(key))
 	}
-	if family != "" && !engineBaseModelValid(e.def.Provider, family) {
+	if family != "" && !engineBaseModelValid(e.Def.Provider, family) {
 		writeAPIRefusal(w, refuse(http.StatusBadRequest, errCodeEngineBadBody,
-			"base_model must be one of "+strings.Join(engineBaseModelsFor(e.def.Provider), ", ")+
-				" (this engine runs "+e.def.Provider+", which picks a workflow by family and will not guess one)",
+			"base_model must be one of "+strings.Join(engineBaseModelsFor(e.Def.Provider), ", ")+
+				" (this engine runs "+e.Def.Provider+", which picks a workflow by family and will not guess one)",
 			nil, nil))
 		return
 	}
@@ -647,7 +647,7 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 			// and without it a registered SD1.5/SDXL row carries no verdict, so the 揃える below
 			// would not offer the family's VAE and the row would be enabled straight into
 			// `VAE is invalid: None` (the fault internal/modelfile/safetensors.go was written for).
-			VaeBundled: engineVaeOfObject(ctx, e.def.Provider, kind, key, a.engineStorageBytes()),
+			VaeBundled: engineVaeOfObject(ctx, e.Def.Provider, kind, key, a.engineStorageBytes()),
 		}},
 	}
 	// The other fact these bytes state, for the other role: a GGUF's attention geometry, which is
@@ -678,7 +678,7 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 			&apiHolder{Kind: "row", ID: id}, &apiNext{Act: "complete", Target: id}))
 		return
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	a.auditFor(r, g, "engine."+role+".model", "register "+id+" from the bucket ("+key+")")
 	log.Printf("engines: %s catalogue row registered from the ledger: %s (%s, disabled)", role, id, key)
 	// And the second half of the press: the misplaced weights are moved and everything the ledger
@@ -699,7 +699,7 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 // engineObjectRowKind is what a row registered from bytes is: a checkpoint for an image engine, a
 // gguf for a chat one. The same rule the ingest form applies, and the one thing a key cannot say.
 func engineObjectRowKind(e *engineRuntimeState) string {
-	if e.def.APIFamily() == engineAPIChat {
+	if e.Def.APIFamily() == engineAPIChat {
 		return "gguf"
 	}
 	return "checkpoint"
@@ -724,7 +724,7 @@ func engineObjectKeyInRole(role, key string) *apiRefusal {
 // or no bucket, which every caller treats as "the question went unanswered" — the same shape a
 // refused read has, and never a reason to refuse the write.
 func (a engineAdminAPI) engineStorageBytes() *modelstore.Bucket {
-	ing := a.reg.ingester()
+	ing := a.reg.Ingester()
 	if ing == nil {
 		return nil
 	}
@@ -735,7 +735,7 @@ func (a engineAdminAPI) engineStorageBytes() *modelstore.Bucket {
 // with nothing at it, and a 503 — never a 404 — when the deployment could not ask. Treating an
 // inability to look as absence is what would register a row pointing at nothing.
 func (a engineAdminAPI) engineObjectMustExist(ctx context.Context, key string) *apiRefusal {
-	ing := a.reg.ingester()
+	ing := a.reg.Ingester()
 	if ing == nil || ing.Storage() == nil {
 		return refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment cannot check the bucket right now", nil, nil)
@@ -900,7 +900,7 @@ func (a engineAdminAPI) deleteObject(w http.ResponseWriter, r *http.Request, g e
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b)
 	}
-	role, key := e.def.Key, strings.TrimSpace(b.Key)
+	role, key := e.Def.Key, strings.TrimSpace(b.Key)
 	if aerr := engineObjectKeyInRole(role, key); aerr != nil {
 		writeAPIRefusal(w, aerr)
 		return
@@ -940,7 +940,7 @@ func (a engineAdminAPI) deleteObject(w http.ResponseWriter, r *http.Request, g e
 		writeJSON(w, http.StatusOK, engineObjectDeleteAnswer{Deleting: key})
 		return
 	}
-	ing := a.reg.ingester()
+	ing := a.reg.Ingester()
 	if ing == nil {
 		writeAPIRefusal(w, refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment declares no ingest task, and the Control Plane may not write to the bucket"+

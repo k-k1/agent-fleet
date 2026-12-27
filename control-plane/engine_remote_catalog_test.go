@@ -160,12 +160,12 @@ func newTestRemotes(t *testing.T, base, keys string) *engineRemotes {
 // remote row gets. That it is still what the real one does is not assumed here —
 // TestBorrowingOnlyCPAdoptsThroughTheRealBuilder drives newEngineRegistry itself.
 func newTestRemoteRegistry(rem *engineRemotes) *engineRegistry {
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}}
-	reg.build = func(d engineDef) *engineRuntimeState {
-		st := &engineRuntimeState{def: d, catalog: newEngineCatalog(nil, d.Key)}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}}
+	reg.Build = func(d engineDef) *engineRuntimeState {
+		st := &engineRuntimeState{Def: d, Catalog: newEngineCatalog(nil, d.Key)}
 		if d.Remote() {
-			st.remote = rem.ForKey(d.Key)
-			st.catalog.Source = st.remote.CatalogSource()
+			st.Remote = rem.ForKey(d.Key)
+			st.Catalog.Source = st.Remote.CatalogSource()
 		}
 		return st
 	}
@@ -177,7 +177,7 @@ func newTestRemoteRegistry(rem *engineRemotes) *engineRegistry {
 // request would see.
 func mirrorOf(t *testing.T, e *engineRuntimeState) []store.EngineModel {
 	t.Helper()
-	src := e.remote.CatalogSource()
+	src := e.Remote.CatalogSource()
 	if src == nil {
 		t.Fatal("a borrowed row has no catalogue source: HasModels then answers true for a " +
 			"catalogue nothing can read, and serve 404s every named model")
@@ -216,9 +216,9 @@ func TestRemoteMirrorReadsTheFarCatalogue(t *testing.T) {
 
 	// Both roles are borrowed, with the api and provider the FAR administrator declared: a
 	// guess here posts a ComfyUI graph at an OpenAI-compatible endpoint.
-	img, llm := reg.get("image"), reg.get("llm")
+	img, llm := reg.Get("image"), reg.Get("llm")
 	if img == nil || llm == nil {
-		t.Fatalf("borrowed rows = %v", reg.byKey)
+		t.Fatalf("borrowed rows = %v", reg.ByKey)
 	}
 	for _, c := range []struct {
 		e                  *engineRuntimeState
@@ -227,21 +227,21 @@ func TestRemoteMirrorReadsTheFarCatalogue(t *testing.T) {
 		{img, engineAPIImages, "comfy", srv.URL},
 		{llm, engineAPIChat, "llamacpp", srv.URL},
 	} {
-		if c.e.def.APIFamily() != c.api || c.e.def.Provider != c.provider {
-			t.Errorf("%s = %s/%s, want %s/%s", c.e.def.Key, c.e.def.APIFamily(), c.e.def.Provider, c.api, c.provider)
+		if c.e.Def.APIFamily() != c.api || c.e.Def.Provider != c.provider {
+			t.Errorf("%s = %s/%s, want %s/%s", c.e.Def.Key, c.e.Def.APIFamily(), c.e.Def.Provider, c.api, c.provider)
 		}
-		if !c.e.def.Remote() || c.e.def.External() {
+		if !c.e.Def.Remote() || c.e.Def.External() {
 			t.Errorf("%s lifecycle = %q, want remote (external fails a cold start the far side would have waited out)",
-				c.e.def.Key, c.e.def.LifecycleKind())
+				c.e.Def.Key, c.e.Def.LifecycleKind())
 		}
 		// The far FLEET's URL, not the far engine's: the request goes through its gateway.
-		if c.e.def.URL != c.url {
-			t.Errorf("%s url = %q, want %q", c.e.def.Key, c.e.def.URL, c.url)
+		if c.e.Def.URL != c.url {
+			t.Errorf("%s url = %q, want %q", c.e.Def.Key, c.e.Def.URL, c.url)
 		}
 	}
 
 	// The rows themselves, read through the row's own catalogue — the reader every request uses.
-	rows := img.catalog.List(ctx)
+	rows := img.Catalog.List(ctx)
 	if len(rows) != 2 {
 		t.Fatalf("image rows = %+v, want the checkpoint and the LoRA", rows)
 	}
@@ -294,13 +294,13 @@ func TestRemoteMirrorReadsTheFarCatalogue(t *testing.T) {
 	if !lora.Enabled || lora.Params == nil || lora.Params.Weight != 0.6 {
 		t.Errorf("lora = %+v, want it enabled and carrying its recommended weight", lora)
 	}
-	if ids := img.modelIDs(ctx); !reflect.DeepEqual(ids, []string{"comfy/sdxl-base-1.0"}) {
+	if ids := img.ModelIDs(ctx); !reflect.DeepEqual(ids, []string{"comfy/sdxl-base-1.0"}) {
 		t.Errorf("model ids = %v, want the checkpoint alone", ids)
 	}
 
 	// The window rides per model on the llm role, and it is absent rather than zero when the far
 	// side never declared one.
-	llmRows := llm.catalog.List(ctx)
+	llmRows := llm.Catalog.List(ctx)
 	if len(llmRows) != 1 || llmRows[0].ContextTokens != 32768 || llmRows[0].MaxOutputTokens != 4096 {
 		t.Errorf("llm rows = %+v, want one row with the declared window", llmRows)
 	}
@@ -313,10 +313,10 @@ func TestRemoteMirrorReadsTheFarCatalogue(t *testing.T) {
 
 	// Warmth is the far deployment's own observation, read rather than probed (decision 10):
 	// asking would be the health call decision 5 refuses, from the admin panel, on every load.
-	if !img.warm(ctx) {
+	if !img.Warm(ctx) {
 		t.Error("the image row is cold although the far catalogue flagged its checkpoint warm")
 	}
-	if llm.warm(ctx) {
+	if llm.Warm(ctx) {
 		t.Error("the llm row is warm although the far catalogue flagged nothing")
 	}
 
@@ -343,9 +343,9 @@ func TestRemoteMirrorLorasAreNotModels(t *testing.T) {
 
 	rem.RefreshAll(ctx, newEngineRemoteHost(reg, nil))
 
-	e := reg.get("image")
+	e := reg.Get("image")
 	if e == nil {
-		t.Fatalf("rows = %v", reg.byKey)
+		t.Fatalf("rows = %v", reg.ByKey)
 	}
 	rows := mirrorOf(t, e)
 	if len(rows) != 1 || !engineModelIsLora(rows[0]) {
@@ -354,10 +354,10 @@ func TestRemoteMirrorLorasAreNotModels(t *testing.T) {
 	if rows[0].Files[0].S3Key != "image/loras/detail_slider.safetensors" {
 		t.Errorf("file = %+v, want the wire's own `s3_key` spelling read", rows[0].Files[0])
 	}
-	if e.catalog.HasModels(ctx) {
+	if e.Catalog.HasModels(ctx) {
 		t.Error("HasModels = true for a catalogue of LoRAs alone — the far engine would be woken to run nothing")
 	}
-	if ids := e.modelIDs(ctx); len(ids) != 0 {
+	if ids := e.ModelIDs(ctx); len(ids) != 0 {
 		t.Errorf("model ids = %v, want none: a LoRA is not something a launch menu can offer", ids)
 	}
 }
@@ -366,7 +366,7 @@ func TestRemoteMirrorLorasAreNotModels(t *testing.T) {
 
 // The far fleet is down when this process starts, which is the ordinary case for a laptop that
 // boots before its VPN. Nothing is borrowed and nothing panics; the row arrives on the first
-// fetch that succeeds, through the same adopt() the table reloader uses.
+// fetch that succeeds, through the same Adopt() the table reloader uses.
 func TestRemoteRowIsAdoptedOnceTheFarFleetAnswers(t *testing.T) {
 	ctx := context.Background()
 	far, srv := newFarFleet(t, "")
@@ -378,8 +378,8 @@ func TestRemoteRowIsAdoptedOnceTheFarFleetAnswers(t *testing.T) {
 	done := captureLog(&buf)
 	rem.RefreshAll(ctx, newEngineRemoteHost(reg, nil))
 	done()
-	if len(reg.byKey) != 0 {
-		t.Fatalf("a failed fetch produced rows: %v", reg.byKey)
+	if len(reg.ByKey) != 0 {
+		t.Fatalf("a failed fetch produced rows: %v", reg.ByKey)
 	}
 	if !strings.Contains(buf.String(), srv.URL) {
 		t.Errorf("the failure was logged as %q, want the far URL an operator can go and look at", buf.String())
@@ -388,19 +388,19 @@ func TestRemoteRowIsAdoptedOnceTheFarFleetAnswers(t *testing.T) {
 	far.answers(http.StatusOK, farCatalogBody(t, farImageEngine(t)))
 	rem.RefreshAll(ctx, newEngineRemoteHost(reg, nil))
 
-	e := reg.get("image")
+	e := reg.Get("image")
 	if e == nil {
-		t.Fatalf("the row did not arrive on the fetch that succeeded: %v", reg.byKey)
+		t.Fatalf("the row did not arrive on the fetch that succeeded: %v", reg.ByKey)
 	}
-	if e.catalog.Source == nil {
+	if e.Catalog.Source == nil {
 		t.Fatal("the adopted row reads the database rather than the mirror")
 	}
-	if len(e.catalog.List(ctx)) != 2 {
-		t.Errorf("rows = %+v", e.catalog.List(ctx))
+	if len(e.Catalog.List(ctx)) != 2 {
+		t.Errorf("rows = %+v", e.Catalog.List(ctx))
 	}
 	// Adopted rows are built by the registry's own builder — an engine assembled anywhere else
 	// would be missing whatever the rest of this process assumes a row has.
-	if reg.build == nil {
+	if reg.Build == nil {
 		t.Error("reg.build is nil, so adopt() answers false and a borrowing CP never gets a row")
 	}
 }
@@ -427,17 +427,17 @@ func TestBorrowingOnlyCPAdoptsThroughTheRealBuilder(t *testing.T) {
 	// The poll's first tick is immediate rather than an interval away, so that a launch menu is
 	// not empty for ten minutes after a restart. It runs on its own goroutine; this waits for it.
 	e := waitForBorrowedRow(t, reg, "image")
-	if !e.def.Remote() || e.def.Provider != "comfy" {
-		t.Errorf("def = %+v, want the far declaration", e.def)
+	if !e.Def.Remote() || e.Def.Provider != "comfy" {
+		t.Errorf("def = %+v, want the far declaration", e.Def)
 	}
-	if e.remote == nil || e.catalog.Source == nil {
+	if e.Remote == nil || e.Catalog.Source == nil {
 		t.Fatal("the real builder gave the remote row no mirror to read")
 	}
 	awaitRemotePollExit(t, reg)
-	if got := e.modelIDs(ctx); !reflect.DeepEqual(got, []string{"comfy/sdxl-base-1.0"}) {
+	if got := e.ModelIDs(ctx); !reflect.DeepEqual(got, []string{"comfy/sdxl-base-1.0"}) {
 		t.Errorf("model ids = %v, want the borrowed checkpoint", got)
 	}
-	if !e.def.NotManagedHere() {
+	if !e.Def.NotManagedHere() {
 		t.Error("the borrowed row would be given an ECS service to move a desired count on")
 	}
 }
@@ -447,7 +447,7 @@ func waitForBorrowedRow(t *testing.T, reg *engineRegistry, key string) *engineRu
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if e := reg.get(key); e != nil {
+		if e := reg.Get(key); e != nil {
 			return e
 		}
 		if time.Now().After(deadline) {
@@ -511,10 +511,10 @@ func (f remoteDoerFunc) Do(r *http.Request) (*http.Response, error) { return f(r
 // interval).
 func awaitRemotePollExit(t *testing.T, reg *engineRegistry) {
 	t.Helper()
-	if reg.pollDone == nil {
+	if reg.PollDone == nil {
 		t.Fatal("the registry started no borrowed-catalogue poll to wait for")
 	}
-	t.Cleanup(func() { <-reg.pollDone })
+	t.Cleanup(func() { <-reg.PollDone })
 }
 
 // --- decision 7: what a second fetch may and may not change -----------------------
@@ -530,14 +530,14 @@ func TestRemoteMirrorEmptiesWhenTheFarRoleIsSwitchedOff(t *testing.T) {
 	reg := newTestRemoteRegistry(rem)
 
 	rem.RefreshAll(ctx, newEngineRemoteHost(reg, nil))
-	e := reg.get("image")
+	e := reg.Get("image")
 	if e == nil || len(mirrorOf(t, e)) != 2 {
-		t.Fatalf("the first fetch did not mirror the role: %v", reg.byKey)
+		t.Fatalf("the first fetch did not mirror the role: %v", reg.ByKey)
 	}
 	// A request arrives while the role is still offered, which leaves the row's ten-second cache
 	// warm — the state the switch-off has to get past rather than wait out.
-	if len(e.catalog.List(ctx)) != 2 {
-		t.Fatalf("the row's catalogue answers %+v", e.catalog.List(ctx))
+	if len(e.Catalog.List(ctx)) != 2 {
+		t.Fatalf("the row's catalogue answers %+v", e.Catalog.List(ctx))
 	}
 
 	far.answers(http.StatusOK, `{"engines":[]}`)
@@ -545,20 +545,20 @@ func TestRemoteMirrorEmptiesWhenTheFarRoleIsSwitchedOff(t *testing.T) {
 
 	// The row stays. Removing a live row is not something the registry supports, and it does not
 	// need to: an empty catalogue is already refused with `engine_unavailable`.
-	if reg.get("image") != e {
-		t.Fatalf("the row was taken out of the registry: %v", reg.byKey)
+	if reg.Get("image") != e {
+		t.Fatalf("the row was taken out of the registry: %v", reg.ByKey)
 	}
 	if rows := mirrorOf(t, e); len(rows) != 0 {
 		t.Errorf("mirror = %+v, want no models", rows)
 	}
 	// Through the reader a request uses, which means the ten-second cache was dropped as well.
-	if rows := e.catalog.List(ctx); rows == nil || len(rows) != 0 {
+	if rows := e.Catalog.List(ctx); rows == nil || len(rows) != 0 {
 		t.Errorf("the row's catalogue answers %+v, want an empty list within the same second", rows)
 	}
-	if e.catalog.HasModels(ctx) {
+	if e.Catalog.HasModels(ctx) {
 		t.Error("HasModels = true for a role the far fleet switched off")
 	}
-	if e.warm(ctx) {
+	if e.Warm(ctx) {
 		t.Error("the row is still warm although the far fleet no longer offers it")
 	}
 }
@@ -572,9 +572,9 @@ func TestRemoteMirrorSurvivesAFailedFetch(t *testing.T) {
 	rem := newTestRemotes(t, srv.URL, "")
 	reg := newTestRemoteRegistry(rem)
 	rem.RefreshAll(ctx, newEngineRemoteHost(reg, nil))
-	e := reg.get("image")
+	e := reg.Get("image")
 	if e == nil {
-		t.Fatalf("rows = %v", reg.byKey)
+		t.Fatalf("rows = %v", reg.ByKey)
 	}
 
 	for _, broken := range []struct {
@@ -589,7 +589,7 @@ func TestRemoteMirrorSurvivesAFailedFetch(t *testing.T) {
 		if rows := mirrorOf(t, e); len(rows) != 2 {
 			t.Fatalf("after %d the mirror is %+v, want the previous answer kept", broken.status, rows)
 		}
-		if !e.warm(ctx) {
+		if !e.Warm(ctx) {
 			t.Errorf("after %d the row went cold", broken.status)
 		}
 	}
@@ -604,24 +604,24 @@ func TestRemoteCatalogueDoesNotReplaceALocalRow(t *testing.T) {
 	rem := newTestRemotes(t, srv.URL, "")
 	reg := newTestRemoteRegistry(rem)
 	local := &engineRuntimeState{
-		def: engineDef{Key: "image", API: engineAPIImages, Provider: "sdcpp",
+		Def: engineDef{Key: "image", API: engineAPIImages, Provider: "sdcpp",
 			Service: "af-image", URL: "http://image.af.internal:8080"},
-		catalog: newEngineCatalog(nil, "image"),
+		Catalog: newEngineCatalog(nil, "image"),
 	}
-	reg.byKey["image"] = local
+	reg.ByKey["image"] = local
 
 	var buf bytes.Buffer
 	done := captureLog(&buf)
 	rem.RefreshAll(ctx, newEngineRemoteHost(reg, nil))
 	done()
 
-	if reg.get("image") != local {
+	if reg.Get("image") != local {
 		t.Fatal("the borrowed row replaced the managed one, which leaves its ECS service with nobody to stop it")
 	}
-	if local.def.Remote() || local.def.Service != "af-image" || local.def.Provider != "sdcpp" {
-		t.Errorf("the local row was rewritten: %+v", local.def)
+	if local.Def.Remote() || local.Def.Service != "af-image" || local.Def.Provider != "sdcpp" {
+		t.Errorf("the local row was rewritten: %+v", local.Def)
 	}
-	if local.catalog.Source != nil {
+	if local.Catalog.Source != nil {
 		t.Error("the local row's catalogue was pointed at the far fleet's mirror")
 	}
 	// Not even mirrored: nothing reads it, and a mirror kept for a role somebody else serves is
@@ -633,7 +633,7 @@ func TestRemoteCatalogueDoesNotReplaceALocalRow(t *testing.T) {
 		t.Errorf("log = %q, want a line naming why the far declaration was refused", buf.String())
 	}
 	// The other role is unaffected — one conflict does not cost the rest of the catalogue.
-	if reg.get("llm") == nil {
+	if reg.Get("llm") == nil {
 		t.Error("the llm role was not borrowed")
 	}
 }
@@ -650,8 +650,8 @@ func TestRemoteCatalogueRefusesARowWithNoAPI(t *testing.T) {
 
 	rem.RefreshAll(ctx, newEngineRemoteHost(reg, nil))
 
-	if len(reg.byKey) != 0 {
-		t.Errorf("rows = %v, want nothing taken on from a declaration that names no api", reg.byKey)
+	if len(reg.ByKey) != 0 {
+		t.Errorf("rows = %v, want nothing taken on from a declaration that names no api", reg.ByKey)
 	}
 }
 
@@ -665,11 +665,11 @@ func TestRemoteCatalogueBorrowsOnlyTheDeclaredKeys(t *testing.T) {
 
 	rem.RefreshAll(ctx, newEngineRemoteHost(reg, nil))
 
-	if reg.get("image") == nil {
+	if reg.Get("image") == nil {
 		t.Error("the declared role was not borrowed")
 	}
-	if e := reg.get("llm"); e != nil {
-		t.Errorf("llm = %+v, want a role the operator did not ask for left alone", e.def)
+	if e := reg.Get("llm"); e != nil {
+		t.Errorf("llm = %+v, want a role the operator did not ask for left alone", e.Def)
 	}
 }
 

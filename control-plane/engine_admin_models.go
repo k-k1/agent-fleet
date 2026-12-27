@@ -35,7 +35,7 @@ import (
 func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	id := strings.TrimSpace(r.PathValue("id"))
-	e := a.reg.get(key)
+	e := a.reg.Get(key)
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
@@ -155,7 +155,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 	case b.BaseModel != nil:
 		want := strings.TrimSpace(*b.BaseModel)
 		isLora := false
-		for _, m := range e.catalog.List(ctx) {
+		for _, m := range e.Catalog.List(ctx) {
 			if m.ID == id {
 				isLora = engineModelIsLora(m)
 			}
@@ -163,11 +163,11 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 		// The same rule the register route applies, for the same reason: a family that names no
 		// template leaves a row that can be enabled, appears by name in generate_image's list,
 		// and is refused only at generation.
-		if !isLora && !engineBaseModelValid(e.def.Provider, want) {
+		if !isLora && !engineBaseModelValid(e.Def.Provider, want) {
 			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
 				"base_model must be one of %s (this engine runs %s, which picks a workflow by family"+
 					" and will not guess one); %q is not a family",
-				strings.Join(engineBaseModelsFor(e.def.Provider), ", "), e.def.Provider, want)})
+				strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, want)})
 			return
 		}
 		found, err = a.mgr.store.SetEngineModelBaseModel(ctx, key, id, want)
@@ -266,7 +266,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineModelUnknown, "no model " + id + " for engine " + key})
 		return
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	// The box is told next, and a failure here is REPORTED rather than logged: the row was
 	// written, so the panel would otherwise show the new selection while the engine keeps
@@ -325,7 +325,7 @@ func engineVramGuardEdit(ctx context.Context, e *engineRuntimeState, cur, next s
 // engineVramGuardRow judges one row VALUE against the chosen rung. Taking the row rather than an
 // id is what lets an edit be judged on the numbers it is about to write.
 func engineVramGuardRow(ctx context.Context, e *engineRuntimeState, m store.EngineModel) *apiError {
-	sel, ok := e.selectedClass(ctx)
+	sel, ok := e.SelectedClass(ctx)
 	if !ok || sel.VramMiB <= 0 || engineModelIsLora(m) {
 		return nil
 	}
@@ -378,7 +378,7 @@ func engineVramGuardRow(ctx context.Context, e *engineRuntimeState, m store.Engi
 
 // engineCatalogModel finds one row of an engine's catalogue by id.
 func engineCatalogModel(ctx context.Context, e *engineRuntimeState, id string) (store.EngineModel, bool) {
-	for _, m := range e.catalog.List(ctx) {
+	for _, m := range e.Catalog.List(ctx) {
 		if m.ID == id {
 			return m, true
 		}
@@ -395,11 +395,11 @@ func engineCatalogModel(ctx context.Context, e *engineRuntimeState, id string) (
 // disappear the moment a family was chosen, which is how `flux1-dev` came to look healthier
 // after being told what it was.
 func engineFilesGuard(ctx context.Context, e *engineRuntimeState, id string) *apiError {
-	for _, m := range e.catalog.List(ctx) {
+	for _, m := range e.Catalog.List(ctx) {
 		if m.ID != id {
 			continue
 		}
-		missing := engineMissingFileFlags(e.def.Provider, m)
+		missing := engineMissingFileFlags(e.Def.Provider, m)
 		if len(missing) == 0 {
 			return nil
 		}
@@ -474,7 +474,7 @@ func engineFilesFromBody(raw json.RawMessage, rows []engineModelFileBody) ([]eng
 // answer, exactly as a deployment with no bucket does.
 func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
-	e := a.reg.get(key)
+	e := a.reg.Get(key)
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
@@ -584,7 +584,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 		// checkpoint is otherwise exactly the row `vae_missing` cannot mark and 揃える cannot
 		// repair — and nobody finds out until every request fails inside ComfyUI.
 		if file.VaeBundled == modelfile.VaeUnknown && engineVaeMainFile(file.Flag) {
-			file.VaeBundled = engineVaeOfObject(r.Context(), e.def.Provider, m.Kind, k, a.engineStorageBytes())
+			file.VaeBundled = engineVaeOfObject(r.Context(), e.Def.Provider, m.Kind, k, a.engineStorageBytes())
 		}
 		m.Files = append(m.Files, file)
 	}
@@ -608,18 +608,18 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 	// the operator's own words, rather than as a ComfyUI validation error a cold start and a
 	// generation later. LoRAs are exempt: their base_model is a compatibility target for a
 	// future phase, not a workflow template, so an upstream spelling is legitimate there.
-	if !engineModelIsLora(m) && !engineBaseModelValid(e.def.Provider, m.BaseModel) {
+	if !engineModelIsLora(m) && !engineBaseModelValid(e.Def.Provider, m.BaseModel) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
 			"base_model must be one of %s (this engine runs %s, which picks a workflow by family and"+
 				" will not guess one); %q is not a family",
-			strings.Join(engineBaseModelsFor(e.def.Provider), ", "), e.def.Provider, m.BaseModel)})
+			strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, m.BaseModel)})
 		return
 	}
 	if err := a.mgr.store.PutEngineModel(r.Context(), m); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	// No publish and no push: the row is disabled, so nothing about the active set or any
 	// workspace's catalogue has changed yet. Enabling it is what moves those.
 	a.audit(r.Context(), ident, "engine."+key+".model", "register "+id)
@@ -634,7 +634,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	id := strings.TrimSpace(r.PathValue("id"))
-	e := a.reg.get(key)
+	e := a.reg.Get(key)
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
@@ -721,7 +721,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 					free = append(free, k)
 				}
 			}
-			switch ing := a.reg.ingester(); {
+			switch ing := a.reg.Ingester(); {
 			case len(free) == 0:
 				purged = "no file was deleted: " + engineKeptBecause(keys, keep)
 			case ing == nil:
@@ -740,7 +740,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 			}
 		}
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	// A deleted row may have been enabled, so the box's active set really has changed.
 	if perr := e.publishActiveSet(r.Context()); perr != nil {
 		if purge != nil {
@@ -850,11 +850,11 @@ func (a engineAdminAPI) healGeometry(ctx context.Context, e *engineRuntimeState,
 	// changed while the read was in flight.
 	// cur.Files is the declaration the header was read out of — compared on write, so a
 	// replacement that landed while the read was in flight leaves this write with nothing to do.
-	if _, err := a.mgr.store.SetEngineModelGeometry(ctx, e.def.Key, id, cur.Files, modelfile.StoreKV(geom)); err != nil {
-		log.Printf("engines: %s/%s: the geometry was read and could not be stored (%v)", e.def.Key, id, err)
+	if _, err := a.mgr.store.SetEngineModelGeometry(ctx, e.Def.Key, id, cur.Files, modelfile.StoreKV(geom)); err != nil {
+		log.Printf("engines: %s/%s: the geometry was read and could not be stored (%v)", e.Def.Key, id, err)
 		return
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 	log.Printf("engines: %s/%s: attention geometry read from the bucket (%d layers, per-token width %d full + %d sliding over %d, ceiling %d)",
-		e.def.Key, id, geom.Layers, geom.FullWidth, geom.SWAWidth, geom.SlidingWindow, geom.Ceiling)
+		e.Def.Key, id, geom.Layers, geom.FullWidth, geom.SWAWidth, geom.SlidingWindow, geom.Ceiling)
 }

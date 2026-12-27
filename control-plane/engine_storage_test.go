@@ -93,9 +93,9 @@ func TestEngineKnownArtifactsCarriesTheWholeGeometryOfTheMainFile(t *testing.T) 
 
 func TestEngineTableReloadAddsStorageToAnExistingIngester(t *testing.T) {
 	ing := newEngineIngester(engineIngesterConfig{})
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}, ing: ing}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}, Ing: ing}
 	head := &modelstoretest.Metadata{}
-	reg.startIngest = func(def engineIngestDef) bool {
+	reg.StartIngest = func(def engineIngestDef) bool {
 		return ing.SetStorage(modelstore.New(def.Bucket, head))
 	}
 	raw := `{"engines":[],"ingest":{"taskDef":"ingest:1","subnets":["subnet-a"],"bucket":"models"}}`

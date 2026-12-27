@@ -68,17 +68,17 @@ func engineMemberRow(full map[string]any) map[string]any {
 // Tenant permission (decision 7) is NOT checked here — that is P0-C's gate, layered on top of
 // this stream rather than built into it (see the ADR's フェーズ note on why A lands before C).
 func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]any, bool) {
-	mode := e.mode(ctx)
+	mode := e.Mode(ctx)
 	if mode == engineModeOff {
 		return nil, false
 	}
-	if !e.catalog.HasModels(ctx) {
+	if !e.Catalog.HasModels(ctx) {
 		return nil, false
 	}
-	warm := e.warm(ctx)
+	warm := e.Warm(ctx)
 	row := map[string]any{
-		"key":   e.def.Key,
-		"api":   e.def.APIFamily(),
+		"key":   e.Def.Key,
+		"api":   e.Def.APIFamily(),
 		"warm":  warm,
 		"queue": e.queueRow(),
 	}
@@ -88,31 +88,31 @@ func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]an
 	// means the box holds ONE, and asking for the other pays the reload the warm badge promises
 	// is over (ADR 0072 decision 3).
 	//
-	// Gated on warm here rather than trusting servedModel's own gate, because that one only
+	// Gated on warm here rather than trusting ServedModel's own gate, because that one only
 	// knows about a controller: an external or borrowed row has none, so its last served model
 	// would otherwise outlive the box that held it and read as "cheap" about an engine that is
 	// down. Same omission, same reason as the admin row (engine_admin_row.go).
 	if warm {
-		if served, _ := e.servedModel(); served != "" {
+		if served, _ := e.ServedModel(); served != "" {
 			row["warm_model"] = served
-			if label := e.modelLabel(ctx, served); label != "" {
+			if label := e.ModelLabel(ctx, served); label != "" {
 				row["warm_model_label"] = label
 			}
 		}
 	}
-	if e.def.NotManagedHere() {
+	if e.Def.NotManagedHere() {
 		// Decision 4: a row this deployment does not manage carries no state, no idle window and
 		// no stop time — the same omission engine_admin_row.go's row() makes and for the same reason,
 		// nothing here started it, so nothing here may say when it will stop.
-		row["lifecycle"] = e.def.LifecycleKind()
+		row["lifecycle"] = e.Def.LifecycleKind()
 		return row, true
 	}
-	cfg := e.controlCfg(ctx)
+	cfg := e.ControlCfg(ctx)
 	row["idle_secs"] = int(enginectl.IdleWindow(cfg).Seconds())
-	// The controller's OWN last tick, never a fresh e.ecs.View(ctx) here — see
+	// The controller's OWN last tick, never a fresh e.ECS.View(ctx) here — see
 	// engineController.MemberSnapshot for why a member request must not pay a second
 	// DescribeServices next to the controller's own.
-	if state, desired, ok := e.ctrl.MemberSnapshot(); ok {
+	if state, desired, ok := e.Ctrl.MemberSnapshot(); ok {
 		row["state"] = engineDisplayState(state, mode)
 		if eta := enginectl.StopETA(mode, desired >= 1, e.demandAt(ctx), cfg); !eta.IsZero() {
 			row["stop_eta"] = eta.UTC().Format(time.RFC3339)
@@ -135,8 +135,8 @@ func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]an
 // steady number: a field that counted up forever would be exactly the self-ticking value
 // decision 2 forbids.
 func (e *engineRuntimeState) queueRow() map[string]any {
-	row := map[string]any{"count": e.inflight.count()}
-	if secs, ok := e.inflight.countedSecs(); ok {
+	row := map[string]any{"count": e.Inflight.count()}
+	if secs, ok := e.Inflight.countedSecs(); ok {
 		row["counted_secs"] = secs
 	}
 	return row
@@ -158,10 +158,10 @@ func (e *engineRuntimeState) queueRow() map[string]any {
 // multiplying it by the row count.
 func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineRoleGate) map[string]any {
 	out := []map[string]any{}
-	for _, e := range reg.list() {
+	for _, e := range reg.List() {
 		// ADR 0084 decision 7/8, gate 4: a role this tenant or member was denied gets no row, the
 		// same "do not offer and then refuse" rule gate 1 applies to the catalogue (decision 5).
-		if !gate.engineRoleAllowed(e.def.APIFamily()) {
+		if !gate.engineRoleAllowed(e.Def.APIFamily()) {
 			continue
 		}
 		full, ok := e.memberSourceRow(ctx)
@@ -180,7 +180,7 @@ func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineR
 // authorize it. This is a different shape: the events stream calls its equivalent once per
 // SUBSCRIBER every 4 seconds for as long as a tab stays open, so reading GetTenant directly
 // here would turn "how many tabs are open" into "how many tenant reads per 4 seconds" — the
-// exact multiplication decision 3 forbade for e.ecs.View() (a per-subscriber, per-tick cache
+// exact multiplication decision 3 forbade for e.ECS.View() (a per-subscriber, per-tick cache
 // miss multiplying one DescribeServices into one per open tab).
 //
 // The cache is keyed by TENANT, not by subscriber: two tabs open on the same tenant share one

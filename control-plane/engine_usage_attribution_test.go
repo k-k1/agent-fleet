@@ -58,7 +58,7 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 	defer agent.Close()
 	mgr.rts[mem.ID] = cachedRT{rt: stubRuntime{endpoint: agent.URL, token: "tok"}}
 
-	img := &engineRuntimeState{def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy"}}
+	img := &engineRuntimeState{Def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy"}}
 	g.recordUsage(ctx, img, engineSessionClaims{Key: "image"}, mv, engineUsage{}, 1200*time.Millisecond, true, "sdxl")
 
 	rows := waitForAttribution(t, st, "image", func(r []store.EngineMembershipHourRow) bool { return len(r) == 1 })
@@ -79,7 +79,7 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 		t.Errorf("row = %+v, want the membership and its joined label", rows[0])
 	}
 
-	llm := &engineRuntimeState{def: engineDef{Key: "llm", API: engineAPIChat, Provider: "llamacpp"}}
+	llm := &engineRuntimeState{Def: engineDef{Key: "llm", API: engineAPIChat, Provider: "llamacpp"}}
 	g.recordUsage(ctx, llm, engineSessionClaims{Key: "llm", Session: "s-1"}, mv,
 		engineUsage{PromptTokens: 24, CompletionTokens: 12, Model: "qwen3"}, 2*time.Second, true, "")
 
@@ -203,8 +203,8 @@ func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 
 	e := newTestExternalEngine(t, up.URL, st)
 	reg := &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"image": e},
-		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
+		ByKey:   map[string]*engineRuntimeState{"image": e},
+		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
 	a := engineAdminAPI{memberAuth{mgr}, reg, st}
@@ -221,7 +221,7 @@ func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 		`{"enabled":true,"selected":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.Invalidate()
+	e.Catalog.Invalidate()
 
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
 	if err != nil {
@@ -235,7 +235,7 @@ func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("membership: %v", err)
 	}
-	tok := mintEngineSessionToken(reg.signKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
 	call := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))

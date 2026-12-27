@@ -206,7 +206,7 @@ func (a engineAdminAPI) enginePartsHeld(ctx context.Context, g engineIngestGrant
 		return held
 	}
 	held.known = engineKnownArtifacts(models, jobs)
-	if ing := a.reg.ingester(); ing != nil {
+	if ing := a.reg.Ingester(); ing != nil {
 		held.storage = ing.Storage()
 	}
 	return held

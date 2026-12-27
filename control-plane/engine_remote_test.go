@@ -113,25 +113,25 @@ func TestEngineRegistryFromBorrowingAloneWiresNoAWS(t *testing.T) {
 		t.Fatal("borrowing alone produced no registry — the gate still demands a table or AWS")
 	}
 	// No rows yet, and that is the truth rather than a failure: the far fleet has not answered.
-	if len(reg.list()) != 0 {
-		t.Errorf("rows at boot = %d, want 0 (they arrive with the first catalogue fetch)", len(reg.list()))
+	if len(reg.List()) != 0 {
+		t.Errorf("rows at boot = %d, want 0 (they arrive with the first catalogue fetch)", len(reg.List()))
 	}
 	// 🔴 And the builder is attached, which is what makes adopt possible at all. Without this the
 	// poll finds a role, calls adopt, and gets false for ever.
-	if reg.build == nil {
+	if reg.Build == nil {
 		t.Fatal("reg.build is nil on the no-AWS lane — adopt can never take a borrowed row on")
 	}
 	// Proof that the two together actually produce a served row, which is the property the gates
 	// exist for. (What the far catalogue is converted into is engine_remote_catalog_test.go's.)
-	if !reg.adopt(engineDef{Key: "llm", API: engineAPIChat, Provider: "llamacpp",
+	if !reg.Adopt(engineDef{Key: "llm", API: engineAPIChat, Provider: "llamacpp",
 		URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote}) {
 		t.Fatal("adopt refused a borrowed row on a registry built from borrowing alone")
 	}
-	e := reg.get("llm")
+	e := reg.Get("llm")
 	if e == nil {
 		t.Fatal("the adopted row is not served")
 	}
-	if e.remote == nil {
+	if e.Remote == nil {
 		t.Fatal("the adopted row has no remote handle — its credential and mirror have nowhere to live")
 	}
 	awaitRemotePollExit(t, reg)
@@ -141,19 +141,19 @@ func TestEngineRegistryFromBorrowingAloneWiresNoAWS(t *testing.T) {
 		what string
 		set  bool
 	}{
-		{"ecs", e.ecs != nil},
-		{"controller", e.ctrl != nil},
-		{"demand", e.demand != nil},
-		{"pending", e.pending != nil},
-		{"fleet", e.fleet != nil},
-		{"activeParam", e.activeParam != ""},
+		{"ecs", e.ECS != nil},
+		{"controller", e.Ctrl != nil},
+		{"demand", e.Demand != nil},
+		{"pending", e.Pending != nil},
+		{"fleet", e.Fleet != nil},
+		{"activeParam", e.ActiveParam != ""},
 	} {
 		if c.set {
 			t.Errorf("a borrowed row was given a %s", c.what)
 		}
 	}
 	// The catalogue is there, and it reads through the mirror rather than the database.
-	if e.catalog == nil || e.catalog.Source == nil {
+	if e.Catalog == nil || e.Catalog.Source == nil {
 		t.Error("a borrowed row's catalogue does not read through the mirror")
 	}
 }
@@ -230,21 +230,21 @@ func TestBorrowedWarmComesFromTheMirror(t *testing.T) {
 	})
 	rem := remotes.ForKey("image")
 	e := &engineRuntimeState{
-		def:    engineDef{Key: "image", URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
-		remote: rem,
+		Def:    engineDef{Key: "image", URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
+		Remote: rem,
 	}
 	// Nothing observed yet: false, and no request made. The URL is unroutable, so a probe would
 	// show up as a multi-second test rather than a wrong answer.
-	if e.warm(t.Context()) {
+	if e.Warm(t.Context()) {
 		t.Error("warm() = true before the far side reported anything")
 	}
 	remotes.RefreshAll(t.Context(), nopRemoteHost{})
-	if !e.warm(t.Context()) {
+	if !e.Warm(t.Context()) {
 		t.Error("warm() = false while the far catalogue reports a warm model")
 	}
 	// And the far administrator's exclusion list is read from the same place rather than from a
 	// local setting nobody over there can see.
-	if got := e.negativeAlways(t.Context()); got != "watermark" {
+	if got := e.NegativeAlways(t.Context()); got != "watermark" {
 		t.Errorf("negativeAlways() = %q, want the far side's list", got)
 	}
 }
@@ -254,15 +254,15 @@ func TestBorrowedWarmComesFromTheMirror(t *testing.T) {
 // leave the Console's "another fleet" label nothing to branch on.
 func TestBorrowedAdminRowStatesItsOwnLifecycle(t *testing.T) {
 	st := testSettingsStore(t)
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}}
 	e := &engineRuntimeState{
-		def:      engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
-		settings: st,
-		catalog:  newEngineCatalog(nil, "image"),
-		remote:   testRemote("image"),
+		Def:      engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
+		Settings: st,
+		Catalog:  newEngineCatalog(nil, "image"),
+		Remote:   testRemote("image"),
 	}
-	e.catalog.Source = e.remote.CatalogSource()
-	reg.byKey["image"] = e
+	e.Catalog.Source = e.Remote.CatalogSource()
+	reg.ByKey["image"] = e
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
 	row := a.row(t.Context(), e)
@@ -272,7 +272,7 @@ func TestBorrowedAdminRowStatesItsOwnLifecycle(t *testing.T) {
 	if row["managed"] != false {
 		t.Errorf("managed = %v, want false", row["managed"])
 	}
-	if row["url"] != e.def.URL {
+	if row["url"] != e.Def.URL {
 		t.Errorf("url = %v, want the far fleet's base", row["url"])
 	}
 	// Omitted rather than zeroed: none of these is this deployment's to claim about somebody
@@ -290,16 +290,16 @@ func TestBorrowedAdminRowStatesItsOwnLifecycle(t *testing.T) {
 // in the request path. So it lives on the routes.
 func TestBorrowedCatalogueWritesAreRefused(t *testing.T) {
 	st := testSettingsStore(t)
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}}
 	rem := testRemote("image")
 	e := &engineRuntimeState{
-		def:      engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
-		settings: st,
-		catalog:  newEngineCatalog(nil, "image"),
-		remote:   rem,
+		Def:      engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
+		Settings: st,
+		Catalog:  newEngineCatalog(nil, "image"),
+		Remote:   rem,
 	}
-	e.catalog.Source = rem.CatalogSource()
-	reg.byKey["image"] = e
+	e.Catalog.Source = rem.CatalogSource()
+	reg.ByKey["image"] = e
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	ident := store.Identity{ID: "u1"}
 
@@ -340,7 +340,7 @@ func TestBorrowedCatalogueWritesAreRefused(t *testing.T) {
 		}
 		// The refusal has to say WHERE to go instead: the operator's next act is over there, and a
 		// message that does not name the deployment is a dead end.
-		if !strings.Contains(out.Error.Message, e.def.URL) {
+		if !strings.Contains(out.Error.Message, e.Def.URL) {
 			t.Errorf("%s message does not name the far deployment: %q", c.what, out.Error.Message)
 		}
 	}
@@ -373,11 +373,11 @@ func TestARemoteRowWithNothingToBorrowFromIsNotServed(t *testing.T) {
 	if reg == nil {
 		t.Fatal("the table produced no registry at all")
 	}
-	if e := reg.get("llm"); e != nil {
-		t.Errorf("the borrowed row is served with no far deployment to borrow from: %+v", e.def)
+	if e := reg.Get("llm"); e != nil {
+		t.Errorf("the borrowed row is served with no far deployment to borrow from: %+v", e.Def)
 	}
 	// The external row beside it is untouched: one unusable row must not take the other with it.
-	if reg.get("image") == nil {
+	if reg.Get("image") == nil {
 		t.Error("the external row went away with the unusable remote one")
 	}
 }

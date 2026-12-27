@@ -42,7 +42,7 @@ import (
 
 // --- the engine's side ---------------------------------------------------------------
 
-// wireOffers attaches everything that can buy, wait for or end a box, and attaches it ONLY when
+// WireOffers attaches everything that can buy, wait for or end a box, and attaches it ONLY when
 // this role declares at least one offer AND a launch template to buy from.
 //
 // 🔴 This is ADR 0074 decision 3, inherited twice: a deployment that configures none of this has
@@ -51,31 +51,31 @@ import (
 // are one claim — a test can hold the whole rule by calling it with an empty list and counting
 // zero.
 //
-// The hooks also stand or fall together. startGate CHOOSES the offer, startWith is decision 1
+// The hooks also stand or fall together. StartGate CHOOSES the offer, startWith is decision 1
 // and 2 (buy, wait, then desired 1), boxStep is decision 5 (the box goes when the service does)
 // and rebuildStep is decision 4 (the box was taken away). A gate with no start path would pick an
 // offer nobody buys; a start path with no departure would leave a GPU running after the idle
 // window closed; a departure with no rebuild would leave a reclaimed Spot box as an engine that
 // is `starting` for ever.
-func (e *engineRuntimeState) wireOffers(fleet *engineFleet) {
-	if e == nil || len(e.classList()) == 0 || fleet == nil {
+func (e *engineRuntimeState) WireOffers(fleet *engineFleet) {
+	if e == nil || len(e.ClassList()) == 0 || fleet == nil {
 		return
 	}
-	e.fleet = fleet
+	e.Fleet = fleet
 	// `draining` is an EC2 fact now (ADR 0077 decision 5): the container instance is
 	// deregistered before the terminate, so between those two steps only EC2 knows the box is
 	// still there.
-	if e.ecs != nil {
-		e.ecs.SetBoxLive(fleet.Live)
+	if e.ECS != nil {
+		e.ECS.SetBoxLive(fleet.Live)
 	}
-	if e.ctrl == nil {
+	if e.Ctrl == nil {
 		return
 	}
-	e.ctrl.StartGate = e.startGate
-	e.ctrl.StartWith = e.startOnOffer
-	e.ctrl.StartSettling = e.offers.StartInFlight
-	e.ctrl.BoxStep = e.sweepBoxes
-	e.ctrl.RebuildStep = e.stepRebuild
+	e.Ctrl.StartGate = e.StartGate
+	e.Ctrl.StartWith = e.StartOnOffer
+	e.Ctrl.StartSettling = e.Offers.StartInFlight
+	e.Ctrl.BoxStep = e.SweepBoxes
+	e.Ctrl.RebuildStep = e.stepRebuild
 }
 
 // setOfferBudget takes a new registration ceiling from the table, reporting whether it changed.
@@ -83,15 +83,15 @@ func (e *engineRuntimeState) setOfferBudget(d time.Duration) bool {
 	if e == nil {
 		return false
 	}
-	return e.offers.SetBudget(d)
+	return e.Offers.SetBudget(d)
 }
 
 // offerList is the declared offers. Same storage as ADR 0074's ladder: an offer IS a rung with a
 // purchase option, and keeping one list is what stops the picker, the start gate and the panel
 // from ever disagreeing about what exists.
-func (e *engineRuntimeState) offerList() []engineClass { return e.classList() }
+func (e *engineRuntimeState) offerList() []engineClass { return e.ClassList() }
 
-// candidateOffers is what this start may buy from, in the order it will try them (decisions 2
+// CandidateOffers is what this start may buy from, in the order it will try them (decisions 2
 // and 8 of ADR 0075, inherited by 0077 decision 8).
 //
 //   - an administrator's stored choice is a PIN: that offer and nothing else, and no falling
@@ -111,13 +111,13 @@ func (e *engineRuntimeState) offerList() []engineClass { return e.classList() }
 // every unpinned start — which is the normal one — walks this list instead. A gate on the select
 // alone would leave an engine nobody pinned quietly buying interruptible boxes with the box
 // unticked, which is the opposite of what ticking it means.
-func (e *engineRuntimeState) candidateOffers(ctx context.Context) []engineClass {
+func (e *engineRuntimeState) CandidateOffers(ctx context.Context) []engineClass {
 	list := e.offerList()
-	if len(list) == 0 || e.fleet == nil {
+	if len(list) == 0 || e.Fleet == nil {
 		return nil
 	}
-	spotOK := e.spotAllowed(ctx)
-	if id := e.selectedClassID(ctx); id != "" {
+	spotOK := e.SpotAllowed(ctx)
+	if id := e.SelectedClassID(ctx); id != "" {
 		c, ok := engineClassByID(list, id)
 		switch {
 		case ok && id == c.ID && (spotOK || c.BuyOption() != engineBuySpot):
@@ -127,15 +127,15 @@ func (e *engineRuntimeState) candidateOffers(ctx context.Context) []engineClass 
 			// as the undeclared pin below: the pin cannot be honoured, so the honest behaviour is
 			// the one the panel can explain — and it says so beside the picker, where the tick
 			// box that would honour it is.
-			log.Printf("engines: %s: the pinned offer %q is Spot and interruption is not accepted; choosing automatically", e.def.Key, id)
+			log.Printf("engines: %s: the pinned offer %q is Spot and interruption is not accepted; choosing automatically", e.Def.Key, id)
 		default:
 			// A pin nobody declares any more. Falling back to AUTOMATIC rather than to the first
 			// offer: the stored id is the only evidence of intent and it no longer names anything,
 			// so the honest reading is "no choice", which is the one the operator can see and change.
-			log.Printf("engines: %s: the pinned offer %q is not in the list; choosing automatically", e.def.Key, id)
+			log.Printf("engines: %s: the pinned offer %q is not in the list; choosing automatically", e.Def.Key, id)
 		}
 	}
-	need, _, _ := engineVramDemand(e.catalog.List(ctx))
+	need, _, _ := engineVramDemand(e.Catalog.List(ctx))
 	out := make([]engineClass, 0, len(list))
 	for _, c := range list {
 		if !engineClassFits(c, need) {
@@ -149,7 +149,7 @@ func (e *engineRuntimeState) candidateOffers(ctx context.Context) []engineClass 
 	return out
 }
 
-// startOnOffer is the start itself (ADR 0077 decisions 1 and 2), and the order in it is the whole
+// StartOnOffer is the start itself (ADR 0077 decisions 1 and 2), and the order in it is the whole
 // point of the ADR:
 //
 //	buy the box → wait for it to REGISTER with the cluster → desired 1.
@@ -162,11 +162,11 @@ func (e *engineRuntimeState) candidateOffers(ctx context.Context) []engineClass 
 //
 // Each iteration either returns or moves the walk on by one, so the loop is bounded by the
 // candidate list.
-func (e *engineRuntimeState) startOnOffer(ctx context.Context) error {
-	if _, ok := e.offers.Current(); !ok {
+func (e *engineRuntimeState) StartOnOffer(ctx context.Context) error {
+	if _, ok := e.Offers.Current(); !ok {
 		// No walk in progress. The only way here is a start that did not come through the gate,
 		// and starting the plain way is the same behaviour as every deployment without offers.
-		return e.ecs.SetEnabled(ctx, true)
+		return e.ECS.SetEnabled(ctx, true)
 	}
 	// One buyer at a time. The admin toggle and the controller's tick can reach this within a
 	// second of each other (measured on the ADR 0075 deployment), and two `CreateFleet` calls a
@@ -177,7 +177,7 @@ func (e *engineRuntimeState) startOnOffer(ctx context.Context) error {
 	// makes it safe to forget the box once the count is written (below): the admin toggle calls
 	// this unconditionally on `mode=on`, so without it a press while the engine is already
 	// running would walk the list again and buy a second GPU.
-	if v, err := e.ecs.View(ctx); err == nil && v.Desired >= 1 {
+	if v, err := e.ECS.View(ctx); err == nil && v.Desired >= 1 {
 		return nil
 	}
 	return e.walkOffers(ctx, true)
@@ -194,22 +194,22 @@ func (e *engineRuntimeState) startOnOffer(ctx context.Context) error {
 //
 // The caller holds startMu.
 func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
-	c, ok := e.offers.Current()
+	c, ok := e.Offers.Current()
 	if !ok {
 		return nil
 	}
 	after := ""
 	for {
-		if id := e.offers.BoxID(); id != "" {
-			b, known := e.ecs.BoxFor(ctx, id)
+		if id := e.Offers.BoxID(); id != "" {
+			b, known := e.ECS.BoxFor(ctx, id)
 			if known && b.Registered() {
 				// The box is in the cluster and ECS will place on it. This is the only line that
 				// asks for a task, and it carries the desired count alone — no strategy, no
 				// forced deployment, nothing that could replace a running one.
-				log.Printf("engines: %s: the box %s registered (%s)", e.def.Key, id,
+				log.Printf("engines: %s: the box %s registered (%s)", e.Def.Key, id,
 					map[bool]string{true: "asking for the task", false: "the pending task goes to it"}[ask])
 				if ask {
-					if err := e.ecs.SetEnabled(ctx, true); err != nil {
+					if err := e.ECS.SetEnabled(ctx, true); err != nil {
 						return err
 					}
 				}
@@ -225,19 +225,19 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 				// The box goes into the LEDGER as it leaves the walk: decision 4's detection has
 				// to be able to say "the box we were running on is gone" without a state
 				// transition to read (see stepRebuild).
-				e.offers.Settled(id)
+				e.Offers.Settled(id)
 				return nil
 			}
-			waited, started := e.offers.WaitedForBox()
-			if !started || waited < e.offers.Budget() {
+			waited, started := e.Offers.WaitedForBox()
+			if !started || waited < e.Offers.Budget() {
 				return errEngineBoxRegistering
 			}
 			// Past the ceiling. The box is ours and it is billing, so it goes before the next
 			// offer is tried — this is the one place ADR 0075's "two boxes" could still happen.
 			log.Printf("engines: %s: the box %s for offer %s did not register within %s; ending it",
-				e.def.Key, id, c.ID, e.offers.Budget().Round(time.Second))
+				e.Def.Key, id, c.ID, e.Offers.Budget().Round(time.Second))
 			e.endBox(ctx, id, "it never registered with the cluster")
-			e.offers.DropBox()
+			e.Offers.DropBox()
 			next, ok := e.nextOffer(ctx, engineOfferBudget)
 			if !ok {
 				return errEngineOffersSpent
@@ -245,9 +245,9 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 			c, after = next, engineOfferBudget
 			continue
 		}
-		id, instanceType, verdict := e.fleet.Buy(ctx, c)
+		id, instanceType, verdict := e.Fleet.Buy(ctx, c)
 		if id != "" {
-			e.offers.Took(c, id)
+			e.Offers.Took(c, id)
 			e.noteOffer(ctx, c, id, instanceType, after)
 			// Deliberately not "wait for it here": the caller may be an HTTP request, and the
 			// next tick is five seconds away.
@@ -259,7 +259,7 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 			// 200, in the same shape as "there was no stock" (measured, ADR 0077 P0) — so
 			// walking the list would ask the same impossible question once per row, every time
 			// demand appears. One failed start, and the cooldown holds it off.
-			e.offers.Settle(verdict.Result)
+			e.Offers.Settle(verdict.Result)
 			return fmt.Errorf("%w: %s", errEngineFleetRefused, c.ID)
 		}
 		next, ok := e.nextOffer(ctx, verdict.Result)
@@ -274,27 +274,27 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 // trying. false means the list has been gone round once — ONE failed start, which is what the
 // controller's cooldown counts.
 func (e *engineRuntimeState) nextOffer(ctx context.Context, result string) (engineClass, bool) {
-	e.offers.Settle(result)
-	next, ok := e.offers.Advance()
+	e.Offers.Settle(result)
+	next, ok := e.Offers.Advance()
 	if !ok {
 		log.Printf("engines: %s: every offer was tried (%s); giving up on this start",
-			e.def.Key, e.offerTrailLine())
+			e.Def.Key, e.offerTrailLine())
 		e.noteNoBox(ctx)
 		return engineClass{}, false
 	}
-	log.Printf("engines: %s: trying the offer %s (%s) after %s", e.def.Key, next.ID, next.BuyOption(), result)
+	log.Printf("engines: %s: trying the offer %s (%s) after %s", e.Def.Key, next.ID, next.BuyOption(), result)
 	return next, true
 }
 
-// startEngine is the start, for a caller that is not the controller — the admin toggle, which
+// StartEngine is the start, for a caller that is not the controller — the admin toggle, which
 // starts the box itself because somebody is watching. It routes through exactly the same place
 // the controller's does: a second start path that moved the desired count on its own would be a
 // way round decision 2, and it would ask for a task on a cluster with no box in it.
-func (e *engineRuntimeState) startEngine(ctx context.Context) error {
-	if len(e.offerList()) > 0 && e.fleet != nil {
-		return e.startOnOffer(ctx)
+func (e *engineRuntimeState) StartEngine(ctx context.Context) error {
+	if len(e.offerList()) > 0 && e.Fleet != nil {
+		return e.StartOnOffer(ctx)
 	}
-	return e.ecs.SetEnabled(ctx, true)
+	return e.ECS.SetEnabled(ctx, true)
 }
 
 // --- decision 4: the box was taken away -------------------------------------------------
@@ -328,7 +328,7 @@ func (e *engineRuntimeState) startEngine(ctx context.Context) error {
 // is NOT a failure (rule 3: a Spot box dying suddenly is acceptable), a rebuild that cannot get a
 // box by the registration ceiling is.
 func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineServiceView, replaced bool) error {
-	if e == nil || e.fleet == nil {
+	if e == nil || e.Fleet == nil {
 		return nil
 	}
 	e.startMu.Lock()
@@ -339,61 +339,61 @@ func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineService
 	// anywhere, and the box is ours and billing. Nothing would drive this walk again either —
 	// the rebuild's premise is a task the service wants — so the box goes here rather than
 	// waiting for the sweep's ceiling backstop.
-	if e.offers.RebuildAbandoned(view.Desired) {
-		if id := e.offers.BoxID(); id != "" {
+	if e.Offers.RebuildAbandoned(view.Desired) {
+		if id := e.Offers.BoxID(); id != "" {
 			e.endBox(ctx, id, "the engine stopped while its replacement box was still registering")
 		}
-		e.offers.DropBox()
-		e.offers.ForgetBox()
+		e.Offers.DropBox()
+		e.Offers.ForgetBox()
 		return nil
 	}
-	if e.offers.Rebuilding() {
+	if e.Offers.Rebuilding() {
 		// A rebuild is already under way: keep walking it. This is the tick that notices the
 		// registration ceiling and moves to the next offer — nothing else drives the walk once
 		// the desired count is 1, because the controller's own decision is "do nothing" then.
 		return e.walkOffers(ctx, false)
 	}
-	if view.Desired < 1 || e.offers.StartInFlight() {
+	if view.Desired < 1 || e.Offers.StartInFlight() {
 		// Nothing is asked for, or a walk is already spending money on this demand. Note that
 		// desired 0 with the box gone is not an interruption but a DEPARTURE — the sweep's
 		// business (decision 5), and it has already run this tick.
 		return nil
 	}
-	if b, ok := e.fleet.Current(ctx); ok {
+	if b, ok := e.Fleet.Current(ctx); ok {
 		if replaced {
 			log.Printf("engines: %s: the task was replaced but the box %s is still here; not a rebuild",
-				e.def.Key, b.InstanceID)
+				e.Def.Key, b.InstanceID)
 		}
 		return nil
 	}
-	if !replaced && !e.offers.HadBox() {
+	if !replaced && !e.Offers.HadBox() {
 		// No box is running and none was ever bought for this demand: that is a start that has
 		// not happened yet, not a loss. The start path owns it.
 		return nil
 	}
 	// The ledger is consumed here: without this one interruption would be detected again on
 	// every tick until the replacement registered, and each detection would begin a walk.
-	e.offers.ForgetBox()
-	cur, had := e.offers.Current()
-	if twice := e.offers.NoteInterrupted(cur.ID); twice {
+	e.Offers.ForgetBox()
+	cur, had := e.Offers.Current()
+	if twice := e.Offers.NoteInterrupted(cur.ID); twice {
 		log.Printf("engines: %s: the offer %s has been interrupted twice in a row; skipping it for this demand",
-			e.def.Key, cur.ID)
+			e.Def.Key, cur.ID)
 	}
 	if had {
-		e.offers.Settle(engineOfferInterrupted)
+		e.Offers.Settle(engineOfferInterrupted)
 	}
 	e.noteInterrupted(ctx, cur)
 	// From the TOP of the list, as decision 4 says: the cheapest offer that fits is the one the
 	// operator asked for, and an interruption says nothing about the offers above the one that
 	// was reclaimed. The candidates are re-derived because the catalogue may have moved since
 	// this demand began; the skip lists are what the restart keeps.
-	next, ok := e.offers.Restart(e.candidateOffers(ctx))
+	next, ok := e.Offers.Restart(e.CandidateOffers(ctx))
 	if !ok {
 		log.Printf("engines: %s: the box was taken away and every offer has been skipped (%s)",
-			e.def.Key, e.offerTrailLine())
+			e.Def.Key, e.offerTrailLine())
 		return errEngineOffersSpent
 	}
-	log.Printf("engines: %s: the box was taken away; rebuilding from %s (%s)", e.def.Key, next.ID, next.BuyOption())
+	log.Printf("engines: %s: the box was taken away; rebuilding from %s (%s)", e.Def.Key, next.ID, next.BuyOption())
 	return e.walkOffers(ctx, false)
 }
 
@@ -401,7 +401,7 @@ func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineService
 // decided to make, and it is the only place the operator can see that a box they are paying for
 // was taken away and replaced.
 func (e *engineRuntimeState) noteInterrupted(ctx context.Context, c engineClass) {
-	if e == nil || e.audit == nil {
+	if e == nil || e.Audit == nil {
 		return
 	}
 	target := c.ID
@@ -410,9 +410,9 @@ func (e *engineRuntimeState) noteInterrupted(ctx context.Context, c engineClass)
 		// the box is gone either way, and the tags on the next one say what replaced it.
 		target = "none"
 	}
-	_ = e.audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
-		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.def.Key + "-controller",
-		Action: "engine." + e.def.Key + ".interrupted", Target: target,
+	_ = e.Audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
+		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.Def.Key + "-controller",
+		Action: "engine." + e.Def.Key + ".interrupted", Target: target,
 		Detail: "the box was taken away while the service still wanted a task", At: store.NowTS(),
 	})
 }
@@ -429,7 +429,7 @@ const engineBoxDepartGrace = 2 * time.Minute
 // three), but it is only called a leak after long enough that it cannot be a start in progress.
 const engineBoxStrayAfter = 15 * time.Minute
 
-// sweepBoxes is decision 5, in both directions, on every controller tick.
+// SweepBoxes is decision 5, in both directions, on every controller tick.
 //
 // 🔴 Neither direction consults the CP's memory, and that is ADR 0045 decision 29 applied to a
 // GPU: "when the thing is in AWS and its name is in the DB, a cleanup that can only be reached
@@ -444,8 +444,8 @@ const engineBoxStrayAfter = 15 * time.Minute
 //	    deregistered. The slot pool's own ghost sweep no longer sees these (decision 3), and a
 //	    ghost that looks ACTIVE still satisfies placement constraints, so ECS aims the next task
 //	    at a box that is not there (ADR 0045 decision 3-2).
-func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceView) {
-	if e == nil || e.fleet == nil {
+func (e *engineRuntimeState) SweepBoxes(ctx context.Context, view engineServiceView) {
+	if e == nil || e.Fleet == nil {
 		return
 	}
 	// A box bought seconds ago has no task on it BY CONSTRUCTION — the desired count is what
@@ -455,19 +455,19 @@ func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceV
 	// driving is exactly a stray. That is what covers the walk nobody drives any more — a start
 	// or a rebuild whose engine was switched off while its box was still booting, which has no
 	// path back into walkOffers at all.
-	if waited, inFlight := e.offers.WaitedForBox(); inFlight && waited < e.offers.Budget()+engineBoxDepartGrace {
+	if waited, inFlight := e.Offers.WaitedForBox(); inFlight && waited < e.Offers.Budget()+engineBoxDepartGrace {
 		return
 	}
 	registered := map[string]engineBox{}
 	busy := 0
-	for _, b := range e.ecs.Boxes(ctx) {
+	for _, b := range e.ECS.Boxes(ctx) {
 		registered[b.InstanceID] = b
 		if b.Tasks > 0 {
 			busy++
 		}
 	}
 	live := map[string]bool{}
-	for _, fb := range e.fleet.Boxes(ctx) {
+	for _, fb := range e.Fleet.Boxes(ctx) {
 		if !fb.Alive() {
 			continue
 		}
@@ -496,16 +496,16 @@ func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceV
 			continue
 		}
 		e.endBox(ctx, fb.InstanceID, why)
-		e.offers.ForgetBox()
+		e.Offers.ForgetBox()
 	}
 	for id, ci := range registered {
 		if live[id] {
 			continue
 		}
 		log.Printf("engines: %s: deregistering the ghost container instance %s (ec2 %s is gone)",
-			e.def.Key, ci.ARN, id)
-		if err := e.ecs.DeregisterBox(ctx, ci.ARN); err != nil {
-			log.Printf("engines: %s: deregistering %s failed: %v", e.def.Key, id, err)
+			e.Def.Key, ci.ARN, id)
+		if err := e.ECS.DeregisterBox(ctx, ci.ARN); err != nil {
+			log.Printf("engines: %s: deregistering %s failed: %v", e.Def.Key, id, err)
 			continue
 		}
 		e.noteBoxAction(ctx, id, "deregistered a ghost container instance")
@@ -524,16 +524,16 @@ func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceV
 // constraints (ADR 0045 decision 3-2). Deregistering first also means a failed terminate degrades
 // into direction (b) of the sweep rather than into a live box ECS will not place on.
 func (e *engineRuntimeState) endBox(ctx context.Context, instanceID, why string) {
-	if b, ok := e.ecs.BoxFor(ctx, instanceID); ok {
-		if err := e.ecs.DeregisterBox(ctx, b.ARN); err != nil {
-			log.Printf("engines: %s: deregistering %s before terminating it failed: %v", e.def.Key, instanceID, err)
+	if b, ok := e.ECS.BoxFor(ctx, instanceID); ok {
+		if err := e.ECS.DeregisterBox(ctx, b.ARN); err != nil {
+			log.Printf("engines: %s: deregistering %s before terminating it failed: %v", e.Def.Key, instanceID, err)
 		}
 	}
-	if err := e.fleet.Terminate(ctx, instanceID); err != nil {
-		log.Printf("engines: %s: terminating the box %s (%s) failed: %v", e.def.Key, instanceID, why, err)
+	if err := e.Fleet.Terminate(ctx, instanceID); err != nil {
+		log.Printf("engines: %s: terminating the box %s (%s) failed: %v", e.Def.Key, instanceID, why, err)
 		return
 	}
-	log.Printf("engines: %s: terminated the box %s (%s)", e.def.Key, instanceID, why)
+	log.Printf("engines: %s: terminated the box %s (%s)", e.Def.Key, instanceID, why)
 	e.noteBoxAction(ctx, instanceID, "terminated: "+why)
 }
 
@@ -550,16 +550,16 @@ func (e *engineRuntimeState) endBox(ctx context.Context, instanceID, why string)
 // written (noteBoxAction, noteInterrupted) — recomputing it here would be a second, driftable
 // copy of what those lines already say once.
 func (e *engineRuntimeState) noteOffer(ctx context.Context, c engineClass, instanceID, instanceType, after string) {
-	if e == nil || e.audit == nil {
+	if e == nil || e.Audit == nil {
 		return
 	}
 	detail := fmt.Sprintf("buy=%s instance=%s type=%s price=%.2f", c.BuyOption(), instanceID, instanceType, c.UsdPerHour)
 	if after != "" && after != engineOfferActive {
 		detail += " after=" + after
 	}
-	_ = e.audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
-		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.def.Key + "-controller",
-		Action: "engine." + e.def.Key + ".offer", Target: c.ID, Detail: detail, At: store.NowTS(),
+	_ = e.Audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
+		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.Def.Key + "-controller",
+		Action: "engine." + e.Def.Key + ".offer", Target: c.ID, Detail: detail, At: store.NowTS(),
 	})
 }
 
@@ -567,24 +567,24 @@ func (e *engineRuntimeState) noteOffer(ctx context.Context, c engineClass, insta
 // spends — or stops spending — money without anybody asking, so it is audited rather than logged
 // (ADR 0077 decision 5).
 func (e *engineRuntimeState) noteBoxAction(ctx context.Context, instanceID, what string) {
-	if e == nil || e.audit == nil {
+	if e == nil || e.Audit == nil {
 		return
 	}
-	_ = e.audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
-		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.def.Key + "-controller",
-		Action: "engine." + e.def.Key + ".box", Target: instanceID, Detail: what, At: store.NowTS(),
+	_ = e.Audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
+		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.Def.Key + "-controller",
+		Action: "engine." + e.Def.Key + ".box", Target: instanceID, Detail: what, At: store.NowTS(),
 	})
 }
 
 // noteNoBox records a walk that ended with nothing bought, with the trail that says what each
 // offer answered.
 func (e *engineRuntimeState) noteNoBox(ctx context.Context) {
-	if e == nil || e.audit == nil {
+	if e == nil || e.Audit == nil {
 		return
 	}
-	_ = e.audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
-		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.def.Key + "-controller",
-		Action: "engine." + e.def.Key + ".offer", Target: "none",
+	_ = e.Audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
+		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.Def.Key + "-controller",
+		Action: "engine." + e.Def.Key + ".offer", Target: "none",
 		Detail: "no offer produced a box: " + e.offerTrailLine(), At: store.NowTS(),
 	})
 }
@@ -593,18 +593,18 @@ func (e *engineRuntimeState) noteNoBox(ctx context.Context) {
 // between two things the operator declared (the models and the offers), so it belongs in the
 // ledger next to the charges that did not happen because of it.
 func (e *engineRuntimeState) noteNoOffer(ctx context.Context) {
-	if !e.offers.NoteNoOfferOnce() {
+	if !e.Offers.NoteNoOfferOnce() {
 		return
 	}
-	need, source, id := engineVramDemand(e.catalog.List(ctx))
+	need, source, id := engineVramDemand(e.Catalog.List(ctx))
 	log.Printf("engines: %s: not starting — no declared offer holds %d MiB (%s, %s); the largest is %s",
-		e.def.Key, need, source, id, engineLargestOfferLabel(e.offerList()))
-	if e.audit == nil {
+		e.Def.Key, need, source, id, engineLargestOfferLabel(e.offerList()))
+	if e.Audit == nil {
 		return
 	}
-	_ = e.audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
-		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.def.Key + "-controller",
-		Action: "engine." + e.def.Key + ".offer", Target: "none",
+	_ = e.Audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
+		ID: store.NewID(), TenantID: "", ActorKind: "system", ActorID: "engine-" + e.Def.Key + "-controller",
+		Action: "engine." + e.Def.Key + ".offer", Target: "none",
 		Detail: fmt.Sprintf("no offer holds %d MiB (%s, %s)", need, source, id), At: store.NowTS(),
 	})
 }
@@ -627,7 +627,7 @@ func engineLargestOfferLabel(list []engineClass) string {
 // offerTrailLine is the walk in one line, for the log that closes it.
 func (e *engineRuntimeState) offerTrailLine() string {
 	parts := make([]string, 0, 4)
-	for _, a := range e.offers.Attempts() {
+	for _, a := range e.Offers.Attempts() {
 		parts = append(parts, a.ID+"="+a.Result)
 	}
 	if len(parts) == 0 {
@@ -636,18 +636,18 @@ func (e *engineRuntimeState) offerTrailLine() string {
 	return strings.Join(parts, " ")
 }
 
-// offerOnBox is decision 8's replacement for ADR 0075 decision 11: which offer this engine is
+// OfferOnBox is decision 8's replacement for ADR 0075 decision 11: which offer this engine is
 // running on, read off THE BOX'S OWN TAGS rather than off the service.
 //
 // The service can no longer answer it — it declares a launch type and has no strategy to read
 // (decision 2) — and the box is the better source anyway: `af-engine-offer` and `af-engine-buy`
 // were written by the call that bought it, so they name the row that was actually paid for even
 // after the table has been edited underneath.
-func (e *engineRuntimeState) offerOnBox(ctx context.Context) (string, string, bool) {
-	if e == nil || e.fleet == nil {
+func (e *engineRuntimeState) OfferOnBox(ctx context.Context) (string, string, bool) {
+	if e == nil || e.Fleet == nil {
 		return "", "", false
 	}
-	b, ok := e.fleet.Current(ctx)
+	b, ok := e.Fleet.Current(ctx)
 	if !ok || b.OfferID == "" {
 		return "", "", false
 	}

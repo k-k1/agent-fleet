@@ -125,10 +125,10 @@ func (p enginePlan) main() (enginePlanFile, bool) {
 // file, and reading it HERE is what keeps one header read serving both.
 func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, e *engineRuntimeState,
 	b engineIngestBody, res engineResolved) (enginePlan, string) {
-	role, provider := e.def.Key, e.def.Provider
-	images := e.def.APIFamily() == engineAPIImages
+	role, provider := e.Def.Key, e.Def.Provider
+	images := e.Def.APIFamily() == engineAPIImages
 	lora := strings.EqualFold(strings.TrimSpace(b.Kind), engineModelKindLora)
-	rows := e.catalog.List(ctx)
+	rows := e.Catalog.List(ctx)
 
 	plan := enginePlan{Files: []enginePlanFile{}, Warnings: []string{}}
 	// ⚠️ The operator's declaration first, the CP's reading of the upstream second, and the

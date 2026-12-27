@@ -126,7 +126,7 @@ func engineVaeMissing(provider string, m store.EngineModel) bool {
 // (measured twice on this deployment).
 func engineVaeGuard(ctx context.Context, e *engineRuntimeState, id string) *apiError {
 	m, ok := engineCatalogModel(ctx, e, id)
-	if !ok || !engineVaeMissing(e.def.Provider, m) {
+	if !ok || !engineVaeMissing(e.Def.Provider, m) {
 		return nil
 	}
 	fix := "take a " + strings.TrimSpace(m.BaseModel) + " VAE in and attach it to this row under `--vae`"

@@ -55,7 +55,7 @@ type engineIngestBody struct {
 // It exists so that the licence, the gating and the size are on screen BEFORE the checkbox that
 // accepts the licence — an acceptance offered ahead of the terms is not one.
 func (a engineAdminAPI) resolveIngest(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
-	e := a.reg.get(strings.TrimSpace(r.PathValue("key")))
+	e := a.reg.Get(strings.TrimSpace(r.PathValue("key")))
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
 		return
@@ -91,7 +91,7 @@ func (a engineAdminAPI) resolveIngest(w http.ResponseWriter, r *http.Request, g 
 	row := engineResolvedRow(res, engineDeploymentTokens{
 		hf:      a.hfTokens().Configured(r.Context()),
 		civitai: a.civitaiTokens().Configured(r.Context()),
-	}, e.def.Provider, geom)
+	}, e.Def.Provider, geom)
 	// 🔴 The PLAN (ADR 0085 decision 4): what one press would do, priced, with the destination
 	// keys the CP has already decided. It is the whole answer to "what will this button cost" —
 	// the field-by-field version the form used to assemble a request out of (`family_vae`,
@@ -231,7 +231,7 @@ func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provid
 // engineIngestKindFor says what an engine takes in, which is what the file list is filtered by.
 // The catalogue's `kind` is the same word the panel sends when it starts one.
 func engineIngestKindFor(e *engineRuntimeState) string {
-	if e.def.APIFamily() == engineAPIImages {
+	if e.Def.APIFamily() == engineAPIImages {
 		return "checkpoint"
 	}
 	return "gguf"
@@ -245,7 +245,7 @@ func engineIngestKindFor(e *engineRuntimeState) string {
 // It starts nothing, like the resolve, and it is the same read: whatever is picked here is
 // resolved out of an answer with the same shape a moment later.
 func (a engineAdminAPI) listIngestFiles(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
-	e := a.reg.get(strings.TrimSpace(r.PathValue("key")))
+	e := a.reg.Get(strings.TrimSpace(r.PathValue("key")))
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
 		return
@@ -341,7 +341,7 @@ func (a engineAdminAPI) engineListKV(ctx context.Context, src engineIngestSource
 // itself.
 func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
 	key := strings.TrimSpace(r.PathValue("key"))
-	e := a.reg.get(key)
+	e := a.reg.Get(key)
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
@@ -351,7 +351,7 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	if a.refuseBorrowedWrite(w, e, "taking a model in") {
 		return
 	}
-	ing := a.reg.ingester()
+	ing := a.reg.Ingester()
 	if ing == nil {
 		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment's engine stack declares no ingest task — stage the file by hand and register it"})
@@ -427,11 +427,11 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	// registered, enabled, offered in generate_image's list — and fails at generation with a
 	// message about a template, minutes and a cold start later (ADR 0072 decision 2).
 	if !strings.EqualFold(strings.TrimSpace(b.Kind), engineModelKindLora) &&
-		!engineBaseModelValid(e.def.Provider, plan.BaseModel) {
+		!engineBaseModelValid(e.Def.Provider, plan.BaseModel) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
 			"declare base_model as one of %s: this engine runs %s, which picks a workflow by family"+
 				" and will not guess one%s",
-			strings.Join(engineBaseModelsFor(e.def.Provider), ", "), e.def.Provider,
+			strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider,
 			engineBaseModelHint(res.BaseModel))})
 		return
 	}
@@ -440,7 +440,7 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	// working row's files, licence and enabled state with the new ones, and nobody would connect
 	// the two events. Only an id the REQUEST named can reach this — a proposed one is made unique
 	// against the catalogue by the plan.
-	for _, m := range e.catalog.List(r.Context()) {
+	for _, m := range e.Catalog.List(r.Context()) {
 		if m.ID != id {
 			continue
 		}
@@ -607,7 +607,7 @@ func enginePlanChanged(plan enginePlan) string {
 func (a engineAdminAPI) deleteIngest(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	id := strings.TrimSpace(r.PathValue("id"))
-	if a.reg.get(key) == nil {
+	if a.reg.Get(key) == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
@@ -884,7 +884,7 @@ func engineBaseModelHint(upstream string) string {
 // It starts nothing and writes nothing: a bad search costs one metadata read, which is why it
 // is safe to call while somebody is typing.
 func (a engineAdminAPI) searchIngest(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
-	e := a.reg.get(strings.TrimSpace(r.PathValue("key")))
+	e := a.reg.Get(strings.TrimSpace(r.PathValue("key")))
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
 		return
@@ -895,7 +895,7 @@ func (a engineAdminAPI) searchIngest(w http.ResponseWriter, r *http.Request, _ e
 	//
 	// The engine's PROVIDER rides along because it decides the family vocabulary, and a
 	// suggestion outside that vocabulary is one the ingest would refuse (engineFamilyGuess).
-	a.answerSearch(w, r, engineIngestKindFor(e), e.def.Provider)
+	a.answerSearch(w, r, engineIngestKindFor(e), e.Def.Provider)
 }
 
 // browseSearch (POST /api/admin/engines/search) is the same read with no engine in the path.
@@ -992,7 +992,7 @@ func (a engineAdminAPI) answerSearch(w http.ResponseWriter, r *http.Request, kin
 // versionsIngest returns the selectable revisions before the files in one revision are listed.
 // It reads metadata only and uses the same ingest-admin authorization as search/files/resolve.
 func (a engineAdminAPI) versionsIngest(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
-	e := a.reg.get(strings.TrimSpace(r.PathValue("key")))
+	e := a.reg.Get(strings.TrimSpace(r.PathValue("key")))
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
 		return
@@ -1016,7 +1016,7 @@ func (a engineAdminAPI) versionsIngest(w http.ResponseWriter, r *http.Request, _
 // granted tenant_admin who may take a model in may read what one offers just as well.
 func (a engineAdminAPI) discoverModelsGrant(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
 	key := strings.TrimSpace(r.PathValue("key"))
-	e := a.reg.get(key)
+	e := a.reg.Get(key)
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
@@ -1024,9 +1024,9 @@ func (a engineAdminAPI) discoverModelsGrant(w http.ResponseWriter, r *http.Reque
 	// A borrowed row's catalogue is a read-only mirror of the far deployment's (ADR 0079
 	// decision 7), and there is nothing on THIS deployment's network behind it — the LAN it
 	// would dial is the far side's, not this one's (ADR 0082 decision 7).
-	if e.def.Remote() {
+	if e.Def.Remote() {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineNotOurs,
-			"engine " + key + " is borrowed from " + e.def.URL + ", and its catalogue is a read-only" +
+			"engine " + key + " is borrowed from " + e.Def.URL + ", and its catalogue is a read-only" +
 				" mirror — there is nothing on this deployment's own network to discover"})
 		return
 	}
@@ -1034,13 +1034,13 @@ func (a engineAdminAPI) discoverModelsGrant(w http.ResponseWriter, r *http.Reque
 	// directly. A managed comfy row is asleep most of the time and starting it to answer this
 	// button would be exactly the GPU purchase decision 7 forbids; a non-comfy provider (an LLM
 	// role, or the retired sdcpp vocabulary) has no /object_info at all.
-	if !e.def.External() || e.def.Provider != "comfy" {
+	if !e.Def.External() || e.Def.Provider != "comfy" {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineDiscoverUnsupported,
 			"engine " + key + " is not an external ComfyUI row — discovery only reads a LAN machine" +
 				" this deployment does not manage and never starts"})
 		return
 	}
-	res, err := e.discover.Get(r.Context(), e.dial())
+	res, err := e.Discover.Get(r.Context(), e.Dial())
 	if err != nil {
 		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeEngineDiscoverUnreachable, err.Error()})
 		return
