@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -222,7 +223,7 @@ func TestEngineGatewayDoesNotHoldWhatItCannotKnow(t *testing.T) {
 		t.Error("a deployment with no parameter base built a pending reader")
 	}
 	// nil is the shape the gateway asks, so it has to answer rather than panic.
-	if got := (*enginePending)(nil).missing(context.Background(), store.EngineModel{}); got != nil {
+	if got := (*enginePending)(nil).Missing(context.Background(), store.EngineModel{}); got != nil {
 		t.Errorf("a nil reader answered %v", got)
 	}
 }
@@ -299,9 +300,9 @@ func TestEnginePendingRefusalIsLoggedOncePerMinute(t *testing.T) {
 func TestEnginePendingRefusalLogThrottleIsWhatSuppressesTheSecondLine(t *testing.T) {
 	var buf bytes.Buffer
 	defer captureLog(&buf)()
-	prev := enginePendingLogEvery
-	enginePendingLogEvery = 0
-	defer func() { enginePendingLogEvery = prev }()
+	prev := enginecatalog.PendingLogEvery
+	enginecatalog.PendingLogEvery = 0
+	defer func() { enginecatalog.PendingLogEvery = prev }()
 
 	g, e, _ := pendingEngine(t, &fakePendingSSM{
 		value: `["image/diffusion_models/z_image_turbo_bf16.safetensors"]`})
@@ -324,23 +325,23 @@ func TestEnginePendingRefusalLogThrottleIsWhatSuppressesTheSecondLine(t *testing
 func TestEnginePendingLogSlotIsPerRoleAndModel(t *testing.T) {
 	p := newEnginePending(&fakePendingSSM{}, "/af-ws/engines", "image")
 	now := time.Now()
-	if !p.claimLogSlot("image", "z-image-turbo", now) {
+	if !p.ClaimLogSlot("image", "z-image-turbo", now) {
 		t.Fatal("the first claim was refused")
 	}
-	if p.claimLogSlot("image", "z-image-turbo", now.Add(time.Second)) {
+	if p.ClaimLogSlot("image", "z-image-turbo", now.Add(time.Second)) {
 		t.Error("the same (role, model) claimed a slot again within the minute")
 	}
-	if !p.claimLogSlot("llm", "z-image-turbo", now.Add(time.Second)) {
+	if !p.ClaimLogSlot("llm", "z-image-turbo", now.Add(time.Second)) {
 		t.Error("another role was silenced by the first one's slot")
 	}
-	if !p.claimLogSlot("image", "flux-2-klein", now.Add(time.Second)) {
+	if !p.ClaimLogSlot("image", "flux-2-klein", now.Add(time.Second)) {
 		t.Error("another model was silenced by the first one's slot")
 	}
-	if !p.claimLogSlot("image", "z-image-turbo", now.Add(enginePendingLogEvery)) {
+	if !p.ClaimLogSlot("image", "z-image-turbo", now.Add(enginecatalog.PendingLogEvery)) {
 		t.Error("the slot never reopened")
 	}
 	// The gateway asks a nil reader on every deployment that has no pending parameter.
-	if (*enginePending)(nil).claimLogSlot("image", "z-image-turbo", now) {
+	if (*enginePending)(nil).ClaimLogSlot("image", "z-image-turbo", now) {
 		t.Error("a nil reader claimed a log slot")
 	}
 }

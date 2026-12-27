@@ -28,6 +28,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/comfyguard"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
@@ -79,10 +80,10 @@ type engineRuntimeState struct {
 	// the admin toggle starts the box itself because somebody is watching, and the controller's
 	// next tick agrees — and two CreateFleet calls a second apart are two GPUs.
 	startMu sync.Mutex
-	// jobs records which membership submitted each ComfyUI prompt (engine_comfy_guard.go); read
+	// jobs records which membership submitted each ComfyUI prompt (internal/comfyguard); read
 	// through jobOwners().
 	jobsOnce sync.Once
-	jobs     *engineJobOwners
+	jobs     *comfyguard.Owners
 	// offers is the state of rule 2 for the demand being served right now (ADR 0075 decision 5):
 	// which offer the strategy was last written to, when, and what every earlier one answered.
 	// Never nil, and inert for an engine that declares no offer — nothing consults it.
@@ -124,6 +125,16 @@ type engineRuntimeState struct {
 	// lifecycles), so all three can be waited on. Methods are nil-safe, like engineDemand's,
 	// for the test helpers that build a row by hand without wiring one.
 	inflight *engineInFlight
+}
+
+// jobOwners is the engine's owner map, created on first use.
+func (e *engineRuntimeState) jobOwners() *comfyguard.Owners {
+	e.jobsOnce.Do(func() {
+		if e.jobs == nil {
+			e.jobs = comfyguard.NewOwners()
+		}
+	})
+	return e.jobs
 }
 
 // engineServed is which model this engine last answered with, and how often that changed.

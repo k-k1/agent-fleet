@@ -1004,7 +1004,7 @@ publishes it: `<EnginesSsmParamName>/<role>/pending`, beside the active set it i
 - a failed write is logged and **not** fatal. The sync is what matters; the parameter is an
   optimisation of the refusal.
 
-The Control Plane reads it in `engine_pending.go` and answers `503 engine_waking` — the
+The Control Plane reads it in `internal/enginecatalog/pending.go` and answers `503 engine_waking` — the
 retryable refusal every caller in the fleet already handles — for a request naming a model
 whose files are on that list, instead of the engine's own bare 400 (ADR 0072 P2 欠落 7). 🔴 A
 parameter that is **absent or unreadable is UNKNOWN, never "still syncing"**: a deployment

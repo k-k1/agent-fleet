@@ -395,6 +395,7 @@ func engineIngestGeometry(ctx context.Context, kind string, res engineResolved, 
 type (
 	engineCatalog     = enginecatalog.Catalog
 	engineSSMWriteAPI = enginecatalog.SSMWriteAPI
+	enginePending     = enginecatalog.Pending
 )
 
 const (
@@ -452,4 +453,8 @@ func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
 		return nil // an inline dev table, or a CP with no AWS: nothing reads it
 	}
 	return enginecatalog.PublishActiveSet(ctx, e.ssm, e.activeParam, e.def.Key, e.catalog.List(ctx))
+}
+
+func newEnginePending(api engineSSMAPI, base, key string) *enginePending {
+	return enginecatalog.NewPending(api, base, key)
 }
