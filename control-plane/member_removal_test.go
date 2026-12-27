@@ -866,10 +866,10 @@ func TestRemovedMembersEngineStreamEnds(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("control: the stream never reached the engine")
 	}
-	if err := g.mgr.store.SetMembershipStatus(context.Background(), mid, "inactive"); err != nil {
+	if err := g.host.(engineGatewayCP).m.store.SetMembershipStatus(context.Background(), mid, "inactive"); err != nil {
 		t.Fatal(err)
 	}
-	g.mgr.sweepRemovedMemberConns(context.Background())
+	g.host.(engineGatewayCP).m.sweepRemovedMemberConns(context.Background())
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

@@ -305,7 +305,7 @@ func TestEngineSessionTokenDiesWithTheEpoch(t *testing.T) {
 	st, mgr, victim, tn := destroyFixture(t, &envRecordingFactory{})
 	mgr.master32 = []byte("master-key-for-bridge-tests-00000")
 	memID := membershipIDOf(t, st, victim, tn)
-	g := engineGateway{mgr: mgr, reg: &engineRegistry{SignKey: engineSignKey(mgr.tokenSigningRoot())}}
+	g := newEngineGateway(mgr, &engineRegistry{SignKey: engineSignKey(mgr.tokenSigningRoot())})
 	epoch, _ := mgr.bridgeEpoch(ctx, memID)
 	tok := mintEngineSessionToken(bridgeKeyAt(g.reg.SignKey, epoch), memID, "s1", "llm", timeNowPlus())
 	if c, ok := g.verifyEngineSession(ctx, tok, timeNow()); !ok || c.MembershipID != memID {
@@ -328,7 +328,7 @@ func TestAdminIssuedEngineTokenWorksAfterRotationAndReactivation(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, reg, a := issueTokenFixture(t)
 	mem := issueTokenMember(t, st, "acme", "borrow-bot", "member")
-	g := engineGateway{mgr: mgr, reg: reg}
+	g := newEngineGateway(mgr, reg)
 	fetch := func() string {
 		t.Helper()
 		rec, out := callIssueToken(a, `{"tenant_slug":"acme","user_key":"borrow-bot"}`)
@@ -341,8 +341,16 @@ func TestAdminIssuedEngineTokenWorksAfterRotationAndReactivation(t *testing.T) {
 	accepted := func(tok string) bool {
 		req := httptest.NewRequest("POST", "/internal/engine/token", nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
-		_, _, aerr := g.issuerMembership(req)
-		return aerr == nil
+		mv, key, aerr := g.issuerMembership(req)
+		if aerr != nil {
+			return false
+		}
+		// What an accepted token buys has to verify too: the key handed back is of its epoch.
+		sess := mintEngineSessionToken(key, mv.MembershipID, "s1", "llm", timeNowPlus())
+		if _, ok := g.verifyEngineSession(ctx, sess, timeNow()); !ok {
+			t.Error("the session token bought with an accepted token does not verify")
+		}
+		return true
 	}
 	first := fetch()
 	if !accepted(first) {
@@ -402,7 +410,7 @@ func TestEngineSessionMintAcrossARotationIsDead(t *testing.T) {
 	req.Body = &rotatingBody{
 		Reader: strings.NewReader(`{"session":"s1","key":"llm"}`),
 		before: func() {
-			if _, _, err := g.mgr.rotateBridgeTokens(context.Background(), mid); err != nil {
+			if _, _, err := g.host.(engineGatewayCP).m.rotateBridgeTokens(context.Background(), mid); err != nil {
 				t.Fatal(err)
 			}
 		},

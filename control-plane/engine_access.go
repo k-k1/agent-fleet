@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -19,6 +20,13 @@ import (
 // layer alone), memberEngineGate adds the member layer.
 type engineRoleGate interface {
 	engineRoleAllowed(api string) bool
+}
+
+// engineGate is a gate that can also say why it refuses.
+type engineGate interface {
+	engineRoleGate
+	// forbidden is the refusal for a role that may not be used, or nil.
+	forbidden(api string) *apiError
 }
 
 // engineAccessRole maps the gateway's api name onto the vocabulary the tenant limits and
@@ -63,18 +71,42 @@ func (g memberEngineGate) forbidden(api string) *apiError {
 	return nil
 }
 
-// engineGateFor is the request-time read for gates 1-3 and /props: uncached, like
+// engineForbiddenErr is what gates 2 and 3 (ADR 0084 decision 8) answer when a tenant has
+// been denied the engine's role. Its own code, not `engine_off`: an operator switch and a
+// tenant grant are different axes, and the operator-facing panel (`/api/admin/engines`)
+// never changes because of this — knowing which one applies is the caller's only way to
+// tell "nobody may use this" from "you may not".
+func engineForbiddenErr(role string) *apiError {
+	return &apiError{http.StatusForbidden, "engine_forbidden", "this tenant is not allowed to use the " + role + " engine"}
+}
+
+// tenantLimitsFor reads and parses the caller's tenant limits (ADR 0084 decision 7). An
+// unreadable tenant is answered as an internal error rather than as allowed or forbidden —
+// GPU spend is a cost decision, and a stale or missing row here must never silently open a
+// gate the operator closed, nor silently close one they left open.
+func (c engineGatewayCP) tenantLimitsFor(ctx context.Context, tenantID string) (tenantLimits, *apiError) {
+	if c.m == nil || c.m.store == nil {
+		return tenantLimits{}, internalErr(errors.New("no store"))
+	}
+	t, err := c.m.store.GetTenant(ctx, tenantID)
+	if err != nil {
+		return tenantLimits{}, internalErr(err)
+	}
+	return parseLimits(t.Limits), nil
+}
+
+// GateFor is the request-time read for gates 1-3 and /props: uncached, like
 // tenantLimitsFor, because each call authorizes exactly one request. The member layer is the
 // narrowed read (one query, at most one row per role), since gate 3 runs on every relayed
 // request and the whole tenant's grants would scale that with the member count.
-func (g engineGateway) engineGateFor(ctx context.Context, mv store.MembershipView) (memberEngineGate, *apiError) {
-	lim, aerr := g.tenantLimitsFor(ctx, mv.TenantID)
+func (c engineGatewayCP) GateFor(ctx context.Context, mv store.MembershipView) (engineGate, *apiError) {
+	lim, aerr := c.tenantLimitsFor(ctx, mv.TenantID)
 	if aerr != nil {
-		return memberEngineGate{}, aerr
+		return nil, aerr
 	}
-	acc, err := g.mgr.store.GetMemberEngineAccess(ctx, mv.TenantID, mv.MembershipID)
+	acc, err := c.m.store.GetMemberEngineAccess(ctx, mv.TenantID, mv.MembershipID)
 	if err != nil {
-		return memberEngineGate{}, internalErr(err)
+		return nil, internalErr(err)
 	}
 	return memberEngineGate{lim: lim, acc: acc, membershipID: mv.MembershipID}, nil
 }

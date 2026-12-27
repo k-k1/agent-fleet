@@ -131,7 +131,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 	}
 	mgr := &manager{store: st}
 	a := newEngineAdminAPI(mgr, reg, st)
-	g := engineGateway{mgr: mgr, reg: reg}
+	g := newEngineGateway(mgr, reg)
 	if code, out := adminModel(t, a, "POST", "image", "",
 		`{"id":"sdxl-base-1.0","kind":"checkpoint","base_model":"sdxl",
 		  "files":[{"s3Key":"checkpoints/sd_xl_base_1.0.safetensors"}]}`); code != http.StatusOK {

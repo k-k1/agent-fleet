@@ -175,7 +175,7 @@ func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineR
 
 // --- gate 4's tenant-limits cache (ADR 0084 decision 8) -----------------------------------
 //
-// engine_gateway.go's tenantLimitsFor reads GetTenant on every call with no cache at all,
+// engine_access.go's tenantLimitsFor reads GetTenant on every call with no cache at all,
 // which is fine for its three callers — each is one request, spending one store read to
 // authorize it. This is a different shape: the events stream calls its equivalent once per
 // SUBSCRIBER every 4 seconds for as long as a tab stays open, so reading GetTenant directly

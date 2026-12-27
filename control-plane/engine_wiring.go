@@ -413,3 +413,42 @@ func newEngineAdminAPI(mgr *manager, reg *engineRegistry, settings store.Setting
 	}
 	return a
 }
+
+// engineGatewayCP is the Control Plane as the gateway sees it. GateFor is in engine_access.go.
+type engineGatewayCP struct{ m *manager }
+
+func newEngineGateway(mgr *manager, reg *engineRegistry) engineGateway {
+	g := engineGateway{host: engineGatewayCP{mgr}, reg: reg}
+	if mgr != nil {
+		g.store = mgr.store
+	}
+	return g
+}
+
+func (c engineGatewayCP) IssuerOf(ctx context.Context, signKey []byte, tok string) (string, []byte, bool) {
+	mid, epoch, ok := c.m.verifyBridgeAt(ctx, signKey, tok, verifyEngineIssueToken)
+	if !ok {
+		return "", nil, false
+	}
+	return mid, bridgeKeyAt(signKey, epoch), true
+}
+
+func (c engineGatewayCP) SessionKey(ctx context.Context, signKey []byte, membershipID string) ([]byte, bool) {
+	epoch, ok := c.m.bridgeEpoch(ctx, membershipID)
+	if !ok {
+		return nil, false
+	}
+	return bridgeKeyAt(signKey, epoch), true
+}
+
+func (c engineGatewayCP) TrackMember(ctx context.Context, membershipID string) (context.Context, func()) {
+	return c.m.memberConns.track(ctx, membershipID)
+}
+
+func (c engineGatewayCP) AgentOf(ctx context.Context, identityID, membershipID string) (string, string, bool) {
+	res, aerr := c.m.resolveByMembership(ctx, identityID, membershipID)
+	if aerr != nil || res == nil || res.rt == nil || res.rt.Endpoint() == "" {
+		return "", "", false
+	}
+	return res.rt.Endpoint(), res.rt.Token(), true
+}

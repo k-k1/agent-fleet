@@ -156,8 +156,25 @@ func engineWakingRetryAfter() int { return int(engineReadyPoll.Seconds() * 2) }
 const engineMaxRequestBody = 32 << 20
 
 type engineGateway struct {
-	mgr *manager
-	reg *engineRegistry
+	store store.Store // nil in a deployment without one: nothing is attributed or resolved
+	host  engineGatewayHost
+	reg   *engineRegistry
+}
+
+// engineGatewayHost is what the gateway needs of the Control Plane besides its store: whose
+// token this is, what that member may use, and the way back to the member's Workspace.
+type engineGatewayHost interface {
+	// IssuerOf answers whose issuing token tok is, and the key of the epoch it verified under.
+	IssuerOf(ctx context.Context, signKey []byte, tok string) (membershipID string, key []byte, ok bool)
+	// SessionKey is the key the membership's session tokens verify under now.
+	SessionKey(ctx context.Context, signKey []byte, membershipID string) (key []byte, ok bool)
+	// GateFor reads what the tenant and the member may use. Uncached: it authorizes one request.
+	GateFor(ctx context.Context, mv store.MembershipView) (engineGate, *apiError)
+	// TrackMember ends the returned context when the membership is removed.
+	TrackMember(ctx context.Context, membershipID string) (context.Context, func())
+	// AgentOf is the Agent of a member's running Workspace. It CREATES a Workspace for a
+	// membership that has none, so ask the store first.
+	AgentOf(ctx context.Context, identityID, membershipID string) (endpoint, token string, ok bool)
 }
 
 // registerEngineRoutes wires the gateway (called from buildMux).
@@ -187,7 +204,7 @@ func registerEngineRoutes(mux *http.ServeMux, cfg config) *engineRegistry {
 	if reg == nil {
 		return nil
 	}
-	g := engineGateway{mgr: cfg.mgr, reg: reg}
+	g := newEngineGateway(cfg.mgr, reg)
 	// Session-exempt, like /mcp and /git/*: the caller is a Workspace with a token, not a
 	// browser with a login cookie, and the ingress passes both through untouched.
 	exemptPrefix("/engine/", "/internal/engine/")
@@ -210,7 +227,7 @@ func registerEngineRoutes(mux *http.ServeMux, cfg config) *engineRegistry {
 // (the same membership's engine access), so a wrong name costs a mislabelled usage row, not
 // access to anything. Verifying it would mean a CP→Agent round trip on every session launch.
 func (g engineGateway) issueSessionToken(w http.ResponseWriter, r *http.Request) {
-	mv, epoch, aerr := g.issuerMembership(r)
+	mv, signKey, aerr := g.issuerMembership(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -235,7 +252,7 @@ func (g engineGateway) issueSessionToken(w http.ResponseWriter, r *http.Request)
 	// ADR 0084 decision 8, gate 2: a safety net for the up-to-ten-minute window the catalogue
 	// (gate 1) stays cached on the Agent side. Without this, a tenant denied mid-window could
 	// still buy a session token for the role it no longer holds.
-	gate, aerr := g.engineGateFor(r.Context(), mv)
+	gate, aerr := g.host.GateFor(r.Context(), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -248,7 +265,7 @@ func (g engineGateway) issueSessionToken(w http.ResponseWriter, r *http.Request)
 	// Bound to the epoch the issuing token verified under (issue #3452), not to one read now:
 	// a rotation while the body was read leaves this token dead on arrival instead of buying a
 	// current one with a revoked credential.
-	tok := mintEngineSessionToken(bridgeKeyAt(g.reg.SignKey, epoch), mv.MembershipID, strings.TrimSpace(req.Session), key, exp)
+	tok := mintEngineSessionToken(signKey, mv.MembershipID, strings.TrimSpace(req.Session), key, exp)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      tok,
 		"expires_at": exp.UTC().Format(time.RFC3339),
@@ -267,7 +284,7 @@ func (g engineGateway) catalog(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, aerr)
 		return
 	}
-	gate, aerr := g.engineGateFor(r.Context(), mv)
+	gate, aerr := g.host.GateFor(r.Context(), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -378,50 +395,26 @@ func engineStartWindow(models []store.EngineModel) (int, int) {
 	return first.ContextTokens, first.MaxOutputTokens
 }
 
-// tenantLimitsFor reads and parses the caller's tenant limits (ADR 0084 decision 7). An
-// unreadable tenant is answered as an internal error rather than as allowed or forbidden —
-// GPU spend is a cost decision, and a stale or missing row here must never silently open a
-// gate the operator closed, nor silently close one they left open.
-func (g engineGateway) tenantLimitsFor(ctx context.Context, tenantID string) (tenantLimits, *apiError) {
-	if g.mgr == nil || g.mgr.store == nil {
-		return tenantLimits{}, internalErr(errors.New("no store"))
-	}
-	t, err := g.mgr.store.GetTenant(ctx, tenantID)
-	if err != nil {
-		return tenantLimits{}, internalErr(err)
-	}
-	return parseLimits(t.Limits), nil
-}
-
-// engineForbiddenErr is what gates 2 and 3 (ADR 0084 decision 8) answer when a tenant has
-// been denied the engine's role. Its own code, not `engine_off`: an operator switch and a
-// tenant grant are different axes, and the operator-facing panel (`/api/admin/engines`)
-// never changes because of this — knowing which one applies is the caller's only way to
-// tell "nobody may use this" from "you may not".
-func engineForbiddenErr(role string) *apiError {
-	return &apiError{http.StatusForbidden, "engine_forbidden", "this tenant is not allowed to use the " + role + " engine"}
-}
-
-func (g engineGateway) issuerMembership(r *http.Request) (store.MembershipView, int64, *apiError) {
+func (g engineGateway) issuerMembership(r *http.Request) (store.MembershipView, []byte, *apiError) {
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	// The epoch the token verified under is returned with the membership: a session token
-	// minted from it must be signed under that same epoch, never one read again later (a
+	// The key of the epoch the token verified under is returned with the membership: a session
+	// token minted from it must be signed under that same epoch, never one read again later (a
 	// rotation in between would otherwise turn a revoked credential into a current one).
-	mid, epoch, ok := g.mgr.verifyBridgeAt(r.Context(), g.reg.SignKey, tok, verifyEngineIssueToken)
+	mid, signKey, ok := g.host.IssuerOf(r.Context(), g.reg.SignKey, tok)
 	if !ok {
-		return store.MembershipView{}, 0, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid engine token"}
+		return store.MembershipView{}, nil, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid engine token"}
 	}
 	mv, aerr := g.liveMembership(r.Context(), mid)
-	return mv, epoch, aerr
+	return mv, signKey, aerr
 }
 
 // liveMembership resolves the membership from the store rather than from the token, so a
 // member who was removed loses the engine at once rather than at the token's expiry.
 func (g engineGateway) liveMembership(ctx context.Context, mid string) (store.MembershipView, *apiError) {
-	if g.mgr == nil || g.mgr.store == nil {
+	if g.store == nil {
 		return store.MembershipView{}, internalErr(errors.New("no store"))
 	}
-	mv, ok, err := g.mgr.store.GetMembershipByID(ctx, mid)
+	mv, ok, err := g.store.GetMembershipByID(ctx, mid)
 	if err != nil {
 		return store.MembershipView{}, internalErr(err)
 	}
@@ -487,13 +480,13 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// A generation can stream for minutes on a token issued before a removal; filing it
 	// under the membership lets the removal end it (member_removal.go).
-	rctx, untrack := g.mgr.memberConns.track(r.Context(), mv.MembershipID)
+	rctx, untrack := g.host.TrackMember(r.Context(), mv.MembershipID)
 	defer untrack()
 	r = r.WithContext(rctx)
 	// ADR 0084 decision 8, gate 3: the other safety net, for the session token's own 30-day
 	// life. It costs two small reads per request — the tenant row and this member's grant
 	// (#1215), the latter narrowed to at most one row per role.
-	gate, aerr := g.engineGateFor(r.Context(), mv)
+	gate, aerr := g.host.GateFor(r.Context(), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -665,10 +658,10 @@ func (g engineGateway) props(w http.ResponseWriter, r *http.Request) {
 	}
 	// A generation can stream for minutes on a token issued before a removal; filing it
 	// under the membership lets the removal end it (member_removal.go).
-	rctx, untrack := g.mgr.memberConns.track(r.Context(), mv.MembershipID)
+	rctx, untrack := g.host.TrackMember(r.Context(), mv.MembershipID)
 	defer untrack()
 	r = r.WithContext(rctx)
-	gate, aerr := g.engineGateFor(r.Context(), mv)
+	gate, aerr := g.host.GateFor(r.Context(), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -1646,11 +1639,11 @@ func (g engineGateway) verifyEngineSession(ctx context.Context, tok string, now 
 	if !ok {
 		return engineSessionClaims{}, false
 	}
-	epoch, ok := g.mgr.bridgeEpoch(ctx, mid)
+	signKey, ok := g.host.SessionKey(ctx, g.reg.SignKey, mid)
 	if !ok {
 		return engineSessionClaims{}, false
 	}
-	claims, ok := verifyEngineSessionToken(bridgeKeyAt(g.reg.SignKey, epoch), tok, now)
+	claims, ok := verifyEngineSessionToken(signKey, tok, now)
 	if !ok || claims.MembershipID != mid {
 		return engineSessionClaims{}, false
 	}
