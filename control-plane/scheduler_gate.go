@@ -16,6 +16,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
 // Gated schedules (ADR 0021 addendum of 2026-11-10, issue #1763 slice 1). A schedule may carry
@@ -407,13 +408,13 @@ func evaluateWorkItemsGateOnce(ctx context.Context, rt runtime.Runtime, qs gateQ
 	if rt.State(ctx) != "running" {
 		return nil, errGateNotRunning
 	}
-	rows, errs, _, err := fetchWorkItemsFromAgent(ctx, rt, []store.WorkItemQuery{q})
+	rows, errs, _, err := workitemsrv.Fetch(ctx, agentHTTPClient, rt, []store.WorkItemQuery{q})
 	if err != nil {
-		var he *httpStatusError
+		var he *workitemsrv.StatusError
 		if errors.As(err, &he) {
 			// The Agent answered and said no (an older Agent without the route, a refusal): a
 			// standing problem the member should hear about.
-			return nil, fmt.Errorf("%s (HTTP %d)", he.msg, he.code)
+			return nil, fmt.Errorf("%s (HTTP %d)", he.Msg, he.Code)
 		}
 		// A cancelled tick (shutdown) lands here too and must not read as a gate error.
 		return nil, errGateUnreachable

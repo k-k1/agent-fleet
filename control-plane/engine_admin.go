@@ -136,7 +136,7 @@ func (a engineAdminAPI) putIdle(w http.ResponseWriter, r *http.Request, ident st
 	writeJSON(w, http.StatusOK, a.row(r.Context(), e))
 }
 
-// engineDisplayState is ttsDisplayState's twin, for the same reason: right after OFF is
+// engineDisplayState is the twin of ttssrv's ttsDisplayState, for the same reason: right after OFF is
 // pressed the desired count has not moved yet, and answering "running" there reports the
 // opposite of what the administrator just asked for.
 func engineDisplayState(raw, mode string) string {

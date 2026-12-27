@@ -1,4 +1,4 @@
-package main
+package workitemsrv
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func jiraProjectsEnv(t *testing.T, state, answer string, status int) (workItemsAPI, func(mid string) *resolved, *int32, *time.Time) {
+func jiraProjectsEnv(t *testing.T, state, answer string, status int) (API, func(mid string) *Resolved, *int32, *time.Time) {
 	t.Helper()
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,15 +32,15 @@ func jiraProjectsEnv(t *testing.T, state, answer string, status int) (workItemsA
 	jiraProjects = newJiraProjectsCache()
 	jiraProjects.now = func() time.Time { return clock }
 	t.Cleanup(func() { jiraProjects = newJiraProjectsCache() })
-	res := func(mid string) *resolved {
-		return &resolved{rt: stubRuntime{endpoint: srv.URL, token: "tok", state: state}, mv: store.MembershipView{MembershipID: mid}}
+	res := func(mid string) *Resolved {
+		return &Resolved{RT: stubRuntime{endpoint: srv.URL, token: "tok", state: state}, MV: store.MembershipView{MembershipID: mid}}
 	}
-	return workItemsAPI{}, res, &hits, &clock
+	return New(nil, nil, http.DefaultClient, fakeCP{}), res, &hits, &clock
 }
 
-func getJiraProjects(a workItemsAPI, res *resolved) string {
+func getJiraProjects(a API, res *Resolved) string {
 	w := httptest.NewRecorder()
-	a.jiraProjectsList(w, httptest.NewRequest("GET", "/api/work-items/jira-projects", nil), res)
+	a.JiraProjects(w, httptest.NewRequest("GET", "/api/work-items/jira-projects", nil), res)
 	return strings.TrimSpace(w.Body.String())
 }
 
@@ -78,7 +78,7 @@ func TestJiraProjectsStoppedServesStaleButNeverStartsOrReads(t *testing.T) {
 	a, res, hits, clock := jiraProjectsEnv(t, "running", projAnswer, 200)
 	getJiraProjects(a, res("m1"))
 	stopped := res("m1")
-	stopped.rt = stubRuntime{endpoint: stopped.rt.Endpoint(), token: "tok", state: "stopped"}
+	stopped.RT = stubRuntime{endpoint: stopped.RT.Endpoint(), token: "tok", state: "stopped"}
 
 	*clock = clock.Add(3 * time.Hour)
 	if got := getJiraProjects(a, stopped); got != projAnswer {
@@ -217,8 +217,8 @@ func (g *gateRuntime) State(ctx context.Context) string {
 func TestJiraProjectsAReadFinishedWhileAnotherCallerWasInStateIsNotRepeated(t *testing.T) {
 	a, res, hits, _ := jiraProjectsEnv(t, "running", projAnswer, 200)
 	base := res("m1")
-	g := &gateRuntime{stubRuntime: base.rt.(stubRuntime), entered: make(chan struct{}), release: make(chan struct{})}
-	ra := &resolved{rt: g, mv: base.mv}
+	g := &gateRuntime{stubRuntime: base.RT.(stubRuntime), entered: make(chan struct{}), release: make(chan struct{})}
+	ra := &Resolved{RT: g, MV: base.MV}
 
 	done := make(chan string)
 	go func() { done <- getJiraProjects(a, ra) }() // A: cache miss, parked inside State

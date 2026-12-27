@@ -174,7 +174,7 @@ func (a eventsAPI) stream(w http.ResponseWriter, r *http.Request, res *resolved)
 		// from the provider is refreshAsync's job on its own goroutine. A tick that
 		// waited on an external API round trip would stall every other stream this
 		// subscriber has.
-		if p, aerr := a.wi.workItemsPayload(ctx, res, state); aerr == nil {
+		if p, aerr := a.wi.Payload(ctx, workItemsResolved(res), state); aerr == nil {
 			wrote = emit("workitems", p) || wrote
 		}
 		// ADR 0084 decision 8, gate 4: a row for a role this subscriber's tenant or seat was

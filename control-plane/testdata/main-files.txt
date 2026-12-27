@@ -205,9 +205,7 @@ usage_history.go
 usage_hourly.go
 usage_monthly.go
 version_info.go
-workitems.go
-workitems_jira_projects.go
-workitems_search.go
+workitems_wiring.go
 workspace_boost.go
 workspace_docs.go
 workspace_handlers.go

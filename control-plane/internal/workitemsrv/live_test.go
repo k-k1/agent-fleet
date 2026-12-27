@@ -1,4 +1,4 @@
-package main
+package workitemsrv
 
 import (
 	"context"
@@ -35,7 +35,7 @@ func liveEnv(t *testing.T, detail func() (int, string), onFetch func()) *workIte
 		}
 	}))
 	t.Cleanup(srv.Close)
-	env.res = &resolved{rt: stubRuntime{endpoint: srv.URL, token: "tok", state: "running"}, mv: env.res.mv}
+	env.res = &Resolved{RT: stubRuntime{endpoint: srv.URL, token: "tok", state: "running"}, MV: env.res.MV}
 	return env
 }
 
@@ -72,7 +72,7 @@ func (e *workItemEnv) rows(t *testing.T) map[string]store.WorkItem {
 func (e *workItemEnv) openPanel(t *testing.T, in string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	e.api.detail(w, httptest.NewRequest("POST", "/api/work-items/detail", strings.NewReader(in)), e.res)
+	e.api.Detail(w, httptest.NewRequest("POST", "/api/work-items/detail", strings.NewReader(in)), e.res)
 	return w
 }
 
@@ -366,7 +366,7 @@ func TestWorkItemShorterReadsKeepThePanelsHeldWorkflows(t *testing.T) {
 
 	read := watchingress.PRRead{Title: "watched", State: "open", Head: "abc123", Merge: "mergeable"}
 	read.Checks.State, read.Checks.Total = "passed", 1
-	if _, err := recordWatchPRRead(context.Background(), env.api.store, env.res.mv.MembershipID, "acme/web#7", read, time.Now()); err != nil {
+	if _, err := RecordWatchPRRead(context.Background(), env.api.store, env.res.MV.MembershipID, "acme/web#7", read, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if r := env.rows(t)["q1 acme/web#7"]; r.Title != "watched" {

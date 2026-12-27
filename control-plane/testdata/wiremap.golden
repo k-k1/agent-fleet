@@ -83,6 +83,8 @@ internal/ttssrv/api.go adminAPI.get x1 {dict,enabled,engine,managed,mode,polly}
 internal/ttssrv/api.go adminAPI.put x1 {dict,enabled,engine,managed,mode,polly}
 internal/ttssrv/api.go adminAPI.putDict x1 {dict,enabled,engine,managed,mode,polly}
 internal/ttssrv/wake.go wakeAPI.post x1 {providers,started}
+internal/workitemsrv/api.go API.DeleteQuery x1 {ok}
+internal/workitemsrv/api.go API.DeleteSession x1 {ok}
 internal_git.go gitServerAPI.branches x1 {branches,default_branch}
 internal_git.go gitServerAPI.repoDelete x1 {deleted}
 internal_git.go gitServerAPI.reposList x1 {repos}
@@ -144,8 +146,6 @@ update.go updateApply x2 {error}
 update.go updateApply x2 {mode,ok,to}
 usage.go adminAPI.usage x1 {days,from,monthly,monthly_members,monthly_members_total,to,totals} cond{monthly,monthly_members,monthly_members_total}
 usage_monthly.go adminAPI.oneMemberUsageMonthly x1 {from,monthly,to}
-workitems.go workItemsAPI.deleteQuery x1 {ok}
-workitems.go workItemsAPI.deleteSession x1 {ok}
 workspace_handlers.go workspaceAPI.get x1 {agentSilent,bootPhase,browserUnavailable,docsRoot,homeWipeFailed,name,slotReplace,stale,state} cond{agentSilent,bootPhase,browserUnavailable,docsRoot,homeWipeFailed,slotReplace,stale}
 workspace_handlers.go workspaceAPI.memberHomeWipe x2 {name,state}
 workspace_handlers.go workspaceAPI.sessionsList x1 {sessions}

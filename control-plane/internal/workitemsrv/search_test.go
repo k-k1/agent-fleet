@@ -1,4 +1,4 @@
-package main
+package workitemsrv
 
 import (
 	"context"
@@ -62,7 +62,7 @@ func TestNarrowWorkItemQuery(t *testing.T) {
 
 func searchReq(env *workItemEnv, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	env.api.search(w, httptest.NewRequest("POST", "/api/work-items/search", strings.NewReader(body)), env.res)
+	env.api.Search(w, httptest.NewRequest("POST", "/api/work-items/search", strings.NewReader(body)), env.res)
 	return w
 }
 

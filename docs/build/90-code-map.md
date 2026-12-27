@@ -83,7 +83,7 @@ as its context (the root `.dockerignore`).
 | Self-hosted engines | `engines.go` and `engine_*.go`; the gateway a workspace calls is `engine_gateway.go` ([03 §3.9](03-control-plane.md#39-self-hosted-engines)) |
 | Text-to-speech | `internal/ttssrv` (seam: `tts_wiring.go`) |
 | Sharing and handoff | `session_share*.go`, `session_handoff.go` |
-| Work items | `workitems*.go` |
+| Work items | `internal/workitemsrv` (seam: `workitems_wiring.go`) |
 | The guide in containers | `workspace_docs.go` (staging) and `docs_bridge.go` (the pull path) |
 | Idle stop | `reaper.go` (with `connRegistry`), `internal/agentsession/activity.go`, `idle_forecast.go` |
 

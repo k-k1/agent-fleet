@@ -1,4 +1,4 @@
-package main
+package workitemsrv
 
 import (
 	"bytes"
@@ -133,20 +133,20 @@ func (c *jiraProjectsCache) put(membership string, w jiraProjectsWire) {
 	c.m[membership] = jiraProjectsEntry{wire: w, at: c.now()}
 }
 
-// jiraProjectsList — GET /api/work-items/jira-projects. Always 200 with a (possibly empty) list:
+// JiraProjects — GET /api/work-items/jira-projects. Always 200 with a (possibly empty) list:
 // the caller is a renderer deciding whether to draw links, and every failure means "none".
-func (a workItemsAPI) jiraProjectsList(w http.ResponseWriter, r *http.Request, res *resolved) {
-	mid := res.mv.MembershipID
+func (a API) JiraProjects(w http.ResponseWriter, r *http.Request, res *Resolved) {
+	mid := res.MV.MembershipID
 	cached, have := jiraProjects.get(mid)
 	if have && jiraProjects.now().Sub(cached.at) <= jiraProjectsFresh {
 		writeJSON(w, http.StatusOK, cached.wire)
 		return
 	}
-	if res.rt.State(r.Context()) == "running" {
+	if res.RT.State(r.Context()) == "running" {
 		lead, skip, wait := jiraProjects.begin(mid)
 		switch {
 		case lead:
-			fresh, ok := fetchJiraProjects(r.Context(), res)
+			fresh, ok := fetchJiraProjects(r.Context(), a.client, res)
 			if ok {
 				jiraProjects.put(mid, fresh)
 			}
@@ -172,17 +172,17 @@ func (a workItemsAPI) jiraProjectsList(w http.ResponseWriter, r *http.Request, r
 	writeJSON(w, http.StatusOK, jiraProjectsWire{Keys: []string{}})
 }
 
-func fetchJiraProjects(ctx context.Context, res *resolved) (jiraProjectsWire, bool) {
+func fetchJiraProjects(ctx context.Context, client *http.Client, res *Resolved) (jiraProjectsWire, bool) {
 	var none jiraProjectsWire
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.rt.Endpoint()+"/work-items/jira-projects", bytes.NewReader([]byte("{}")))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.RT.Endpoint()+"/work-items/jira-projects", bytes.NewReader([]byte("{}")))
 	if err != nil {
 		return none, false
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if tok := res.rt.Token(); tok != "" {
+	if tok := res.RT.Token(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return none, false
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -420,6 +421,16 @@ func TestEvaluateWorkItemsGateAgainstAgent(t *testing.T) {
 	dead.Close()
 	if _, err := evaluateWorkItemsGate(ctx, stubRuntime{endpoint: dead.URL}, st, sch); err != errGateUnreachable {
 		t.Fatalf("a dead Agent: err=%v, want unreachable", err)
+	}
+	// An Agent that answers and says no is a standing problem, told with its status; it must not read
+	// as unreachable, which is skipped in silence.
+	for _, code := range []int{http.StatusNotFound, http.StatusForbidden} {
+		no := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+		_, err := evaluateWorkItemsGate(ctx, stubRuntime{endpoint: no.URL}, st, sch)
+		no.Close()
+		if err == nil || err == errGateUnreachable || !strings.Contains(err.Error(), fmt.Sprintf("(HTTP %d)", code)) {
+			t.Errorf("an agent answering %d: err = %v, want a refusal that names the status", code, err)
+		}
 	}
 }
 

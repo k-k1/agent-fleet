@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -83,14 +84,15 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 	// (manager.memberOriginMarkBuffered, which signs by relay row), are the CP handlers that sign
 	// for themselves. Each listed route must name its function, that function must be the one
 	// signing, and its body must carry the route's path literals; moving or deleting the signing
-	// call fails here whatever strings remain elsewhere.
+	// call fails here whatever strings remain elsewhere. A handler set in a package of its own
+	// signs through its seam's SignMember and is named with its package (workitemsrv.API.Merge).
 	signers := directSigners(t)
 	listed := map[string]bool{}
 	for _, d := range direct {
 		listed[d.fn] = true
 		lits, ok := signers[d.fn]
 		if !ok {
-			problems = append(problems, "direct route "+d.route+": "+d.fn+" does not call memberOriginSign")
+			problems = append(problems, "direct route "+d.route+": "+d.fn+" does not sign (memberOriginSign, or SignMember in a package)")
 			continue
 		}
 		for _, piece := range strings.FieldsFunc(d.route[strings.Index(d.route, " ")+1:], func(r rune) bool { return r == '{' || r == '}' }) {
@@ -104,7 +106,7 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 	}
 	for fn := range signers {
 		if !listed[fn] {
-			problems = append(problems, fn+" calls memberOriginSign but no direct route in the list names it")
+			problems = append(problems, fn+" signs but no direct route in the list names it")
 		}
 	}
 	sort.Strings(problems)
@@ -113,14 +115,30 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 	}
 }
 
-// directSigners maps every non-test function that calls memberOriginSign (other than the relay
-// path's own) to the string literals in its body.
+// directSigners maps every non-test function that signs to the string literals in its body: one that
+// calls memberOriginSign, or SignMember, through which a package under internal/ signs. Left out are
+// the relay path's own and the seam behind SignMember, which must itself call memberOriginSign.
 func directSigners(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := filepath.WalkDir("internal", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == "testdata" {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".go") {
+			files = append(files, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seamSigns := false
 	out := map[string]map[string]bool{}
 	fset := token.NewFileSet()
 	for _, f := range files {
@@ -146,13 +164,17 @@ func directSigners(t *testing.T) map[string]map[string]bool {
 					name = id.Name + "." + name
 				}
 			}
-			signs := false
+			if dir := filepath.Dir(f); dir != "." {
+				name = filepath.Base(dir) + "." + name
+			}
+			signs, signsItself := false, false
 			lits := map[string]bool{}
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.CallExpr:
-					if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "memberOriginSign" {
+					if sel, ok := n.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "memberOriginSign" || sel.Sel.Name == "SignMember") {
 						signs = true
+						signsItself = signsItself || sel.Sel.Name == "memberOriginSign"
 					}
 				case *ast.BasicLit:
 					if n.Kind == token.STRING {
@@ -163,10 +185,17 @@ func directSigners(t *testing.T) map[string]map[string]bool {
 				}
 				return true
 			})
+			if name == "workItemsCP.SignMember" {
+				seamSigns = signsItself
+				continue
+			}
 			if signs && name != "manager.memberOriginMarkBuffered" {
 				out[name] = lits
 			}
 		}
+	}
+	if !seamSigns {
+		t.Error("workItemsCP.SignMember does not call memberOriginSign: the packages behind it would not sign")
 	}
 	return out
 }
