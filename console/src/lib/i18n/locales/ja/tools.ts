@@ -1301,7 +1301,7 @@ export const tools = {
   "git.forge_gitlab_scopes_narrow": "使わない場合のスコープ:",
   "git.forge_gitea_scopes": "必要な権限:",
   "git.forge_gitea_comment_scope": "作業の報告もコメントする場合は追加:",
-  "git.forge_gitea_issue_scope": "Issue の一覧とリンクだけ使う場合は代わりに追加:",
+  "git.forge_gitea_issue_scope": "Issue・プルリクエストの一覧や Issue のリンクだけ使う場合は代わりに追加:",
   "git.forge_selfhosted_hint": "gitlab.com 以外のサーバーは、ワークスペースから届く必要があります。確認が接続エラーで失敗したら、管理者にそのホストを egress の許可リストへ追加してもらってください。URL には https://example.com/git のようにパスを含められます。",
   "git.forge_probe_failed": "サーバーに接続できませんでした: {msg}",
   "git.forge_err_unauthorized": "サーバーがトークンを受け付けませんでした。有効期限と必要なスコープを確認してください。",

@@ -1300,7 +1300,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "git.forge_gitlab_scopes_narrow": "Scopes without them:",
   "git.forge_gitea_scopes": "Required permissions:",
   "git.forge_gitea_comment_scope": "To also comment work back, add:",
-  "git.forge_gitea_issue_scope": "To only list and link issues, add instead:",
+  "git.forge_gitea_issue_scope": "To only list issues and pull requests, or link issues, add instead:",
   "git.forge_selfhosted_hint": "For a server other than gitlab.com, the workspace has to be able to reach it: if the check fails with a connection error, ask your administrator to add its host to the egress allowlist. A server URL can include a path, such as https://example.com/git.",
   "git.forge_probe_failed": "Couldn't reach the server: {msg}",
   "git.forge_err_unauthorized": "The server refused the token. Check that it is valid and has the required scopes.",
