@@ -23,6 +23,8 @@ import { useBackClose } from "../../lib/backClose.ts";
 import { Modal } from "../../ui/Modal.tsx";
 import { useCostProfile } from "../cost/CloudCostView.tsx";
 import { TENANT_SCOPE_SECTIONS, TenantScopeBody, tenantScopeGroups } from "./tenant/tenantScope.tsx";
+import { SectionBoundary } from "./parts/SectionBoundary.tsx";
+import { useRevealActiveRailItem } from "./parts/useRevealActiveRailItem.ts";
 import type { Member, Tenant } from "./parts/adminShared.ts";
 
 export function TenantDialog() {
@@ -96,6 +98,8 @@ export function TenantDialog() {
     setEntered(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to a new target only
   }, [slugTarget]);
+  const railRef = useRef<HTMLElement>(null);
+  useRevealActiveRailItem(railRef);
   // Device back closes the detail first rather than the whole modal: this layer is pushed after
   // the rail's, so it is popped first.
   useBackClose(() => setMember(null), !!member);
@@ -169,7 +173,7 @@ export function TenantDialog() {
     <Modal title={tr("tenant.title")} onClose={closeTenantSettings} className="settings-modal ui-bare-btns ui-bare-btns--settings tenant-modal">
       <div className="ui-modal-body settings-modal-body">
         <div className={"settings-layout" + (entered ? " entered" : "")}>
-          <nav className="settings-rail" aria-label={tr("tenant.title")}>
+          <nav className="settings-rail" ref={railRef} aria-label={tr("tenant.title")}>
             {/* A switcher for people who administer several tenants. With only one there is
                 nothing to choose, so it is not rendered — as in personal settings, no controls
                 that do nothing. */}
@@ -223,7 +227,7 @@ export function TenantDialog() {
                 {currentLabel}
               </span>
             </div>
-            {body()}
+            <SectionBoundary resetKey={`${slug}/${shown}/${member?.user_key ?? ""}`}>{body()}</SectionBoundary>
           </div>
         </div>
       </div>

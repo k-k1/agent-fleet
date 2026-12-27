@@ -46,11 +46,9 @@ export function TenantLimitBoardView({ slug }: { slug: string }) {
           {tr("limits.tenant_title")}
           <span className="af-note">{enabled ? tr("limits.tenant_on") : tr("limits.tenant_off_short")}</span>
         </h4>
-        <label className="admin-fld wide">
-          <span>
-            <input type="checkbox" checked={enabled} disabled={busy} onChange={(e) => void set(e.target.checked)} />{" "}
-            {tr("limits.tenant_toggle")}
-          </span>
+        <label className="admin-check">
+          <input type="checkbox" checked={enabled} disabled={busy} onChange={(e) => void set(e.target.checked)} />
+          <span>{tr("limits.tenant_toggle")}</span>
         </label>
         <p className="admin-hint">{tr("limits.tenant_hint")}</p>
         <p className="admin-hint">{tr("limits.tenant_pooling")}</p>

@@ -67,6 +67,8 @@ beforeEach(() => {
   failing = "";
   scrolled.length = 0;
   Element.prototype.scrollIntoView = function (this: Element) {
+    // The dialog keeps its chosen rail item in sight too; only the cards are counted here.
+    if (this.classList.contains("settings-rail-item")) return;
     const id = this.querySelector<HTMLInputElement>('input[type="text"]')?.value ?? "";
     scrolled.push(id + (this.querySelector(".admin-hint--warn a") ? " marked" : ""));
   };

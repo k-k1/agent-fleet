@@ -353,6 +353,12 @@
   font-weight: 600;
 }
 
+/* The table becomes stacked rows where its columns no longer fit; the width that matters is the
+   pane's, not the window's (the rail takes its share above 760px). */
+.instr-tab {
+  container: instr / inline-size;
+}
+
 .instr-targets {
   width: 100%;
   border-collapse: collapse;
@@ -372,9 +378,12 @@
   white-space: nowrap;
 }
 
+/* Takes what the other columns leave: without max-width:0 the unwrappable path holds the column
+   at its full width and squeezes the status text to a few characters a line. */
 .instr-targets .instr-where {
   color: var(--muted);
-  min-width: 0;
+  width: 100%;
+  max-width: 0;
 }
 
 .instr-where code {
@@ -407,6 +416,60 @@
 
 .instr-unsupported {
   opacity: 0.7;
+}
+
+.instr-targets .choice-seg,
+.instr-state {
+  white-space: nowrap;
+}
+
+.instr-targets .choice-seg {
+  flex-wrap: nowrap;
+}
+
+@container instr (max-width: 620px) {
+  .instr-targets,
+  .instr-targets tbody {
+    display: block;
+  }
+
+  .instr-targets tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .instr-targets td {
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .instr-targets td:empty {
+    display: none;
+  }
+
+  .instr-targets .instr-kind {
+    flex: 1 1 8em;
+  }
+
+  /* Path, then "view", on lines of their own under the name, switch and status. */
+  .instr-targets .instr-where {
+    order: 1;
+    flex: 1 1 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .instr-targets td:last-child {
+    order: 2;
+  }
+
+  .instr-where code {
+    max-width: 100%;
+  }
 }
 
 .instr-peek {

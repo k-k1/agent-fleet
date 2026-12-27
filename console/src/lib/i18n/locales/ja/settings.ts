@@ -844,6 +844,9 @@ export const settings = {
   "set.group_outside": "外部からのアクセス",
   "set.group_workspace": "ワークスペース",
   "set.back": "設定一覧",
+  "set.section_failed": "このセクションを表示できませんでした",
+  "set.section_failed_hint": "ほかのセクションはそのまま使えます。",
+  "set.section_retry": "再試行",
   "set.prefs_unsynced": "設定をサーバーに保存できていません。変更はこのブラウザにだけあり、エージェントは前の設定のまま動きます。",
   "set.prefs_retry": "再送",
 

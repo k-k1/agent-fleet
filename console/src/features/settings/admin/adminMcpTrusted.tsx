@@ -114,8 +114,8 @@ export function McpTrustedHostsView() {
           </p>
         )}
         {data && !data.served && <p className="form-err">{tr("admin.mcptrust_not_served")}</p>}
-        <label className="brand-field">
-          {tr("admin.mcptrust_hosts")}
+        <div className="brand-field">
+          <label htmlFor="mcptrust-hosts">{tr("admin.mcptrust_hosts")}</label>
           <textarea {...NO_AUTOFILL}
             id="mcptrust-hosts"
             className="mono"
@@ -128,7 +128,7 @@ export function McpTrustedHostsView() {
               setSaved(false);
             }}
           />
-        </label>
+        </div>
         {data && <p className="muted">{tr(SOURCE_KEY[data.source])}</p>}
         {data && data.hosts.length === 0 && <p className="muted">{tr("admin.mcptrust_none")}</p>}
         <div className="usage-toolbar">

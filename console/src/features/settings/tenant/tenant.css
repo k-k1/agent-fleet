@@ -596,6 +596,18 @@
   font-size: var(--fs-12);
 }
 
+.add-member > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Wide enough for the longer placeholder (the user_key one); where it is not, the row wraps. */
+.add-member input {
+  flex: 1 1 auto;
+  min-width: min(100%, 18em);
+}
+
 /* member detail */
 .member-head {
   display: flex;
