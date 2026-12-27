@@ -181,23 +181,28 @@ func (k *Keeper) load() (record, error) {
 	if err != nil {
 		return record{}, fmt.Errorf("the main conversation could not be read: %w", err)
 	}
-	var rec record
-	if err := json.Unmarshal(b, &rec); err != nil {
+	var file struct {
+		Messages []json.RawMessage `json:"messages"`
+		ReadTo   string            `json:"readTo"`
+	}
+	if err := json.Unmarshal(b, &file); err != nil {
 		// It does not mend by itself, and refusing would leave the member without the Assistant.
 		log.Printf("assistant: the main conversation is damaged and starts over: %v", err)
 		return record{}, nil
 	}
-	return rec.mended(), nil
+	return mended(file.Messages, file.ReadTo), nil
 }
 
 // mended is the record without its damaged messages. The Control Plane refuses an answer with one of
 // them whole (checkAnswer), so a single one would hide the conversation until it left the record.
-func (rec record) mended() record {
-	out := record{ReadTo: rec.ReadTo}
+func mended(raws []json.RawMessage, readTo string) record {
+	out := record{ReadTo: readTo}
 	ids := map[string]bool{}
-	for _, m := range rec.Messages {
-		if !m.whole() || ids[m.ID] {
-			if m.ID == rec.ReadTo && !ids[m.ID] { // what is before it was read too
+	for _, raw := range raws {
+		var m Message
+		err := json.Unmarshal(raw, &m) // a field of another type leaves the others, the id too
+		if err != nil || !m.whole() || ids[m.ID] {
+			if readTo != "" && m.ID == readTo && !ids[m.ID] { // what is before it was read too
 				out.ReadTo = ""
 				if n := len(out.Messages); n > 0 {
 					out.ReadTo = out.Messages[n-1].ID
@@ -208,7 +213,7 @@ func (rec record) mended() record {
 		ids[m.ID] = true
 		out.Messages = append(out.Messages, m)
 	}
-	if n := len(rec.Messages) - len(out.Messages); n > 0 {
+	if n := len(raws) - len(out.Messages); n > 0 {
 		log.Printf("assistant: %d damaged messages of the main conversation are left out", n)
 	}
 	return out

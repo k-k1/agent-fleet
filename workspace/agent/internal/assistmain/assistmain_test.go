@@ -222,11 +222,14 @@ func TestADamagedMessageIsLeftOutAndTheRestStays(t *testing.T) {
 	const good = `{"id":"ID","kind":"summary","at":"t","day":"d","facts":[]}`
 	msg := func(id string) string { return strings.Replace(good, "ID", id, 1) }
 	for name, c := range map[string]struct{ bad, readTo, wantRead string }{
-		"no id":                  {msg(""), "a", "a"},
-		"twice":                  {msg("a"), "a", "a"},
-		"no time":                {`{"id":"x","kind":"summary","facts":[]}`, "x", "a"},
-		"a fact without its key": {`{"id":"x","kind":"summary","at":"t","facts":[{"kind":"session"}]}`, "b", "b"},
-		"unsure of nothing":      {`{"id":"x","kind":"summary","at":"t","unsure":[{}]}`, "", ""},
+		"no id":                    {msg(""), "a", "a"},
+		"twice":                    {msg("a"), "a", "a"},
+		"no time":                  {`{"id":"x","kind":"summary","facts":[]}`, "x", "a"},
+		"a fact without its key":   {`{"id":"x","kind":"summary","at":"t","facts":[{"kind":"session"}]}`, "b", "b"},
+		"no id, nothing read":      {msg(""), "", ""},
+		"facts of another type":    {`{"id":"x","kind":"summary","at":"t","facts":{}}`, "x", "a"},
+		"a message that is a text": {`"x"`, "b", "b"},
+		"unsure of nothing":        {`{"id":"x","kind":"summary","at":"t","unsure":[{}]}`, "", ""},
 	} {
 		f := setup(t)
 		f.open()

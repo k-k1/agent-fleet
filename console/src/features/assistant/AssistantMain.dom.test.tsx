@@ -10,6 +10,8 @@ const calls: { url: string; method?: string; body: unknown }[] = [];
 let answer: () => Response | Promise<Response>;
 let readAnswer: () => Response | Promise<Response>;
 let create: () => Response | Promise<Response>;
+/** What is in a conversation that was made and not opened. */
+let left: () => Response;
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
 vi.stubGlobal(
   "fetch",
@@ -18,6 +20,7 @@ vi.stubGlobal(
     calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (url.includes("api/assistant/main")) return answer();
     if (url.includes("api/assistant/read")) return readAnswer();
+    if (url.includes("api/chat/conversations/")) return left();
     if (url.includes("api/chat/conversations")) return create();
     return json({});
   }),
@@ -109,6 +112,7 @@ beforeEach(() => {
   screen = 100;
   readAnswer = () => new Response(null, { status: 204 });
   create = () => json({ id: "c1" });
+  left = () => json({ id: "c1", messages: [] });
   opening = () => true;
   setUser("me");
   useTenantStore.setState({ resolved: true });
@@ -197,6 +201,34 @@ describe("the main conversation", () => {
       expect(reads()).toEqual(["m1"]);
     } finally {
       delete (document as Partial<Document>).elementFromPoint;
+      cover.remove();
+    }
+  });
+
+  it("looks again with one timer, however much is covered, and with none once closed", async () => {
+    const cover = document.body.appendChild(document.createElement("div"));
+    document.elementFromPoint = () => cover;
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    const live = () => {
+      const made = set.mock.results.filter((_, i) => set.mock.calls[i][1] === 500).map((r) => r.value);
+      return made.filter((t) => !clear.mock.calls.some((c) => c[0] === t)).length;
+    };
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 100, left: 0 }) as DOMRect; // all on screen
+    try {
+      await mount(many("m1"));
+      await scrollTo(0);
+      await scrollTo(0);
+      expect(live()).toBe(1);
+      await act(async () => root.render(null));
+      expect(live()).toBe(0);
+      expect(reads()).toEqual([]);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = rect;
+      delete (document as Partial<Document>).elementFromPoint;
+      set.mockRestore();
+      clear.mockRestore();
       cover.remove();
     }
   });
@@ -587,8 +619,40 @@ describe("the main conversation", () => {
     const gone = (oldValue: string) => act(async () => window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue: null })));
     await gone("An older one");
     expect(host.querySelector("textarea")!.value).toBe("Shared");
+    localStorage.setItem(key, "Written there since"); // the news came late
     await gone("Shared");
+    expect(host.querySelector("textarea")!.value).toBe("Written there since");
+    expect(localStorage.getItem(key)).toBe("Written there since");
+    localStorage.removeItem(key);
+    await gone("Written there since");
     expect(host.querySelector("textarea")!.value).toBe("");
+  });
+
+  it("does not ask what another tab handed over meanwhile", async () => {
+    await mount(view());
+    await type("Once only");
+    const key = Object.keys(localStorage).find((k) => k.startsWith("af.assistant-main-draft."))!;
+    confirming = () => {
+      localStorage.removeItem(key);
+      window.dispatchEvent(new StorageEvent("storage", { key, oldValue: "Once only", newValue: null }));
+    };
+    await press("Ask");
+    await settle();
+    expect(openChat).not.toHaveBeenCalled();
+    expect(host.querySelector("textarea")!.value).toBe("");
+    await type("Another");
+    expect(button("Ask").disabled).toBe(false);
+  });
+
+  it("keeps a conversation that somebody used before it was given up", async () => {
+    await mount(view());
+    await type("Not yet");
+    opening = () => false;
+    left = () => json({ id: "c1", messages: [{ role: "user", content: "x" }] });
+    await press("Ask");
+    await settle();
+    expect(calls.some((c) => c.url.includes("conversations/c1"))).toBe(true);
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
   it("keeps the draft when the chat did not open", async () => {

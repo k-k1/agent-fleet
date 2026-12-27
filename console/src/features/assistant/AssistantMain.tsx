@@ -24,7 +24,7 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { sessionOpenable } from "../sessions/sessionOpenable.ts";
 import { useSchedulesOffered } from "../schedules/offered.ts";
 import { ViewNav } from "../settings/parts/viewNav.tsx";
-import { chatCreate, chatDelete } from "../chat/api.ts";
+import { chatCreate, chatDelete, chatGet } from "../chat/api.ts";
 import { openChatAsked } from "../chat/open.ts";
 import { assistantMain, assistantRead } from "./api.ts";
 import type { Fact, MainView, Message, Source } from "./api.ts";
@@ -216,13 +216,15 @@ function Talk({ view, newFrom, place, onTodo, onSeen }: { view: MainView; newFro
       const { top, bottom, left } = el.getBoundingClientRect();
       const covered = (y: number) =>
         typeof document.elementFromPoint === "function" && !el.contains(document.elementFromPoint(left + el.clientWidth / 2, y));
+      let hidden = false;
       const shown = [...el.querySelectorAll<HTMLElement>("[data-msg]")].filter((m) => {
         const end = m.getBoundingClientRect().bottom;
         if (end <= top || end > bottom + 1) return false;
         if (!covered(Math.min(end, bottom) - 1)) return true;
-        again = setTimeout(look, 500);
+        hidden = true;
         return false;
       });
+      if (hidden) again = setTimeout(look, 500); // one, however many messages are covered
       onSeen(shown.map((m) => m.dataset.msg!));
     };
     look();
@@ -429,10 +431,14 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
       here.current = false;
     };
   }, []);
-  // Another tab shows the same draft, and one of them handed it to a chat (or emptied it).
+  // Another tab shows the same draft, and one of them handed it to a chat (or emptied it). The news
+  // can come late, when something else is stored by then: that is taken over and not wiped.
+  const away = useRef<string | null>(null);
   useEffect(() => {
     const gone = (e: StorageEvent) => {
-      if (draft && e.key === draft && e.newValue === null) setText((now) => (now === e.oldValue ? "" : now));
+      if (!draft || e.key !== draft || e.newValue !== null) return;
+      away.current = e.oldValue;
+      setText((now) => (now === e.oldValue ? readDraft(draft) : now));
     };
     window.addEventListener("storage", gone);
     return () => window.removeEventListener("storage", gone);
@@ -442,12 +448,18 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
     e?.preventDefault();
     if (!ready) return;
     setBusy(true);
+    away.current = null;
     // The conversation and the draft stay with whom they are of, and a closed pane opens nothing.
-    const wanted = () => getFoldScopeRev() === rev && here.current;
+    // Nor is a text asked twice that another tab handed over meanwhile.
+    const wanted = () => getFoldScopeRev() === rev && here.current && away.current !== text;
     const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
-    // A conversation that is not opened would stay behind, empty and in no list.
-    const drop = () => {
-      if (c?.id && getFoldScopeRev() === rev) chatDelete(c.id).catch(() => {});
+    // A conversation that is not opened would stay behind, empty and in no list. Another client can
+    // have used it while an editor was being confirmed, so it is asked for again first.
+    const drop = async () => {
+      setBusy(false);
+      if (!c?.id || getFoldScopeRev() !== rev) return;
+      const left = await chatGet(c.id).catch(() => null);
+      if (left?.id && left.messages?.length === 0 && getFoldScopeRev() === rev) await chatDelete(c.id).catch(() => {});
     };
     if (!wanted()) return drop();
     if (!c?.id) {
@@ -459,9 +471,9 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
       // What was typed meanwhile stays. The chat can have taken this view's place, and a view that is
       // gone no longer writes its draft.
       if (readDraft(draft) === text) clearDraft(draft);
-      setText((now) => (now === text ? "" : now));
+      setText((now) => (now === text ? readDraft(draft) : now));
     });
-    if (!opened) drop();
+    if (!opened) return drop();
     setBusy(false);
   };
   const onKey = (e: KeyboardEvent) => {
