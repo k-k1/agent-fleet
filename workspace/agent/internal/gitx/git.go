@@ -1542,36 +1542,41 @@ func GitCreateBranch(dir, branch, sha string) bool {
 	return runOwnRepo(dir, "branch", branch, sha)
 }
 
-// MergedLocalBranches returns dir's local branches already contained in HEAD (safe to
-// delete — their commits live in the current line), excluding the checked-out branch.
-// Worktree-checked-out branches are also excluded (git refuses to delete those). The
-// cleanup survey uses this to propose merged temp/* branches left behind by removed
-// worktrees.
+// MergedLocalBranches returns dir's local branches that are contained in HEAD and that
+// `git branch -d` accepts, for the cleanup survey (merged temp/* branches left behind by
+// removed worktrees). The survey preselects these rows, so when in doubt leave one out.
+//
+// Never returned: a branch checked out in any worktree (the current one included); main,
+// master, develop and whatever origin/HEAD names, since a long-lived branch is often
+// "merged" without being finished; and a branch ahead of its upstream, which `-d` refuses
+// even when HEAD contains it.
 func MergedLocalBranches(dir string) []string {
-	// `--merged` (no ref) = merged into HEAD. Tab-separated so empty fields survive the
-	// split: name \t worktreepath (non-empty = checked out somewhere) \t HEAD ("*" =
-	// current). Skip the current branch and any worktree-checked-out branch (git refuses
-	// to delete those), plus the trunk.
-	out, err := Run(dir, "branch", "--merged",
-		"--format=%(refname:short)%09%(worktreepath)%09%(HEAD)")
+	// for-each-ref, not `branch --merged`: a bare --merged takes the next argument as its
+	// commit, and branch also lists a detached HEAD as a pseudo row. lstrip=2, not :short,
+	// which answers "heads/x" when a tag is also named x. runRaw, because the last row may
+	// end in empty fields that trimming would remove along with their tabs.
+	out, err := runRaw(dir, nil, "for-each-ref", "--merged=HEAD",
+		"--format=%(refname:lstrip=2)%09%(if)%(worktreepath)%(then)+%(end)%09%(upstream:trackshort)",
+		"refs/heads/")
 	if err != nil {
 		return nil
 	}
+	// Empty when the clone has no origin/HEAD, which matches no branch name.
+	ref, _ := refOutput(dir, nil, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+	defaultBranch := strings.TrimPrefix(ref, "refs/remotes/origin/")
 	var names []string
 	for _, ln := range strings.Split(out, "\n") {
-		if strings.TrimSpace(ln) == "" {
-			continue
-		}
 		f := strings.Split(ln, "\t")
-		if len(f) < 3 {
+		if len(f) != 3 {
 			continue
 		}
-		name, worktreePath, head := f[0], f[1], f[2]
-		if name == "" || name == "main" || name == "master" {
+		name, inWorktree, track := f[0], f[1] != "", f[2]
+		switch name {
+		case "", "main", "master", "develop", defaultBranch:
 			continue
 		}
-		if strings.TrimSpace(worktreePath) != "" || strings.TrimSpace(head) == "*" {
-			continue // checked out in a worktree or the current branch → not deletable
+		if inWorktree || strings.Contains(track, ">") { // ">" ahead, "<>" diverged
+			continue
 		}
 		names = append(names, name)
 	}
