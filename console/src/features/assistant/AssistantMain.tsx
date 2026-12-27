@@ -15,6 +15,7 @@ import { fmtDateTime, relTime } from "../../lib/intl.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { clearDraft, readDraft, useDraft } from "../../lib/draft.ts";
 import { getTenant, getUser } from "../../core/api/client.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
@@ -382,8 +383,12 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
   const tr = useT();
   const toast = useToast();
   const modSend = useSettings().mirrorSend !== "enter";
-  // One draft for each user and tenant: what was written for one is not for another.
-  const [draft] = useState(() => "af.assistant-main-draft." + JSON.stringify([getUser(), getTenant()]));
+  // One draft for each user and tenant: what was written for one is not for another. Without a user it
+  // is not stored, since the next one without a name in this browser can be someone else.
+  const [draft] = useState(() => (getUser() ? "af.assistant-main-draft." + JSON.stringify([getUser(), getTenant()]) : null));
+  // The Console can start before it learns who is signed in. What was typed by then would be nobody's,
+  // and gone once the name is there.
+  const known = useTenantStore((s) => s.resolved);
   const [text, setText] = useDraft(draft);
   const [busy, setBusy] = useState(false);
   const here = useRef(false);
@@ -393,7 +398,7 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
       here.current = false;
     };
   }, []);
-  const ready = running && !busy && !!text.trim();
+  const ready = known && running && !busy && !!text.trim();
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!ready) return;
@@ -407,15 +412,13 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
       toast(tr("asst.main.ask_failed"));
       return;
     }
-    const opened = await openChatAsked(c.id, text, wanted);
+    await openChatAsked(c.id, text, wanted, () => {
+      // What was typed meanwhile stays. The chat can have taken this view's place, and a view that is
+      // gone no longer writes its draft.
+      if (readDraft(draft) === text) clearDraft(draft);
+      setText((now) => (now === text ? "" : now));
+    });
     setBusy(false);
-    // The chat takes the text only under the same user and tenant; otherwise the draft is all there is
-    // of it. Whether this view is still there does not matter: the chat may have replaced it.
-    if (!opened || getFoldScopeRev() !== rev) return;
-    // What was typed meanwhile stays. The chat can have taken this view's place, and a view that is
-    // gone no longer writes its draft.
-    if (readDraft(draft) === text) clearDraft(draft);
-    setText((now) => (now === text ? "" : now));
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
@@ -425,6 +428,7 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
     <form className="asstmain-ask" hidden={hidden} onSubmit={(e) => void submit(e)}>
       <textarea
         {...NO_AUTOFILL}
+        disabled={!known}
         rows={2}
         value={text}
         aria-label={tr("asst.main.ask_label")}

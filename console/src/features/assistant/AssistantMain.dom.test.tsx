@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Fact, MainView } from "./api.ts";
+import { setChatSeed, takeChatSeed } from "../chat/chatSeed.ts";
 
 const calls: { url: string; body: unknown }[] = [];
 let answer: () => Response | Promise<Response>;
@@ -44,12 +45,15 @@ const reads = () => calls.filter((c) => c.url.includes("assistant/read")).map((c
 
 const openChat = vi.fn();
 vi.mock("../chat/open.ts", () => ({
-  openChatAsked: async (id: string, text: string, wanted: () => boolean) => {
+  openChatAsked: async (id: string, text: string, wanted: () => boolean, taken: () => void) => {
     const wait = confirming();
     if (wait) await wait; // no tick without one: React would draw the view again in it
     if (!wanted()) return false;
     openChat(id, text);
-    return opening();
+    setChatSeed(id, text, taken);
+    const opened = opening();
+    if (opened) takeChatSeed(id); // as the chat does once it is there
+    return opened;
   },
 }));
 let opening: () => boolean;
@@ -105,6 +109,8 @@ beforeEach(() => {
   readAnswer = () => new Response(null, { status: 204 });
   create = () => json({ id: "c1" });
   opening = () => true;
+  setUser("me");
+  useTenantStore.setState({ resolved: true });
   confirming = () => undefined;
   useReposStore.setState({ repos: [] });
   useWorkspaceStore.setState({ state: "running" });
@@ -426,7 +432,7 @@ describe("the main conversation", () => {
       expect(host.textContent).not.toContain("Of the earlier stay");
       expect(host.querySelector(".asstmain-count")).toBeNull();
       expect(host.querySelector("textarea")!.value).toBe(name.startsWith("a switch") ? "Mine" : "");
-      await signIn("");
+      await signIn("me");
       await goTo("");
     });
   }
@@ -473,7 +479,32 @@ describe("the main conversation", () => {
     await settle();
     expect(asked).toBe(true);
     expect(openChat).not.toHaveBeenCalled();
-    await act(async () => setUser(""));
+    await act(async () => setUser("me"));
+  });
+
+  it("takes no text before it is known who is signed in", async () => {
+    setUser("");
+    useTenantStore.setState({ resolved: false });
+    await mount(view());
+    expect(host.querySelector("textarea")!.disabled).toBe(true);
+    await act(async () => {
+      setUser("me");
+      useTenantStore.setState({ resolved: true });
+    });
+    await settle();
+    expect(host.querySelector("textarea")!.disabled).toBe(false);
+  });
+
+  it("stores no draft where there is no user", async () => {
+    setUser("");
+    await mount(view());
+    await type("Of nobody");
+    expect(host.querySelector("textarea")!.value).toBe("Of nobody");
+    expect(JSON.stringify({ ...localStorage })).not.toContain("Of nobody");
+    await press("Ask");
+    await settle();
+    expect(openChat).toHaveBeenCalledWith("c1", "Of nobody");
+    expect(host.querySelector("textarea")!.value).toBe("");
   });
 
   it("keeps the draft for its user when another came right after the chat opened", async () => {
@@ -484,7 +515,7 @@ describe("the main conversation", () => {
     await settle();
     expect(openChat).toHaveBeenCalledTimes(1);
     expect(host.querySelector("textarea")!.value).toBe("");
-    await act(async () => setUser(""));
+    await act(async () => setUser("me"));
     await settle();
     expect(host.querySelector("textarea")!.value).toBe("Still of the first user");
   });

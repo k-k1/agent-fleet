@@ -11,10 +11,11 @@ import { getFoldScopeRev } from "../../lib/foldStore.ts";
 // A seed is of the user and tenant it was written under. The chat takes it a little after the pane
 // opened, and by then someone else can be signed in: the composer would show, and keep as a draft,
 // what the earlier one wrote, even where the conversation itself is refused.
-const seeds = new Map<string, { text: string; rev: number }>();
+const seeds = new Map<string, { text: string; rev: number; taken?: () => void }>();
 
-export function setChatSeed(conversationId: string, seed: string): void {
-  if (seed) seeds.set(conversationId, { text: seed, rev: getFoldScopeRev() });
+/** `taken` is called when the chat takes the seed: only then may its source be given up. */
+export function setChatSeed(conversationId: string, seed: string, taken?: () => void): void {
+  if (seed) seeds.set(conversationId, { text: seed, rev: getFoldScopeRev(), taken });
 }
 
 // takeChatSeed returns the pending seed for a conversation and clears it (one-shot). A seed of
@@ -22,5 +23,7 @@ export function setChatSeed(conversationId: string, seed: string): void {
 export function takeChatSeed(conversationId: string): string | undefined {
   const s = seeds.get(conversationId);
   seeds.delete(conversationId);
-  return s?.rev === getFoldScopeRev() ? s.text : undefined;
+  if (s?.rev !== getFoldScopeRev()) return undefined;
+  s.taken?.();
+  return s.text;
 }
