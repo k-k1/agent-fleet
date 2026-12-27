@@ -133,7 +133,7 @@ func TestSSHDeviceRoutesFollowTheSelectedTenant(t *testing.T) {
 	if rec := call(r, http.MethodDelete, "/api/ssh/devices/"+other.device); rec.Code != http.StatusNotFound || revoked(other) {
 		t.Errorf("revoking through the wrong tenant: %d, revoked %v", rec.Code, revoked(other))
 	}
-	if rec := call(other, http.MethodDelete, "/api/ssh/devices/"+other.device); rec.Code >= 300 || !revoked(other) || revoked(r) {
+	if rec := call(other, http.MethodDelete, "/api/ssh/devices/"+other.device); rec.Code != http.StatusNoContent || !revoked(other) || revoked(r) {
 		t.Errorf("revoking: %d, revoked %v and the other tenant's %v", rec.Code, revoked(other), revoked(r))
 	}
 }

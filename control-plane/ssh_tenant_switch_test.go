@@ -184,6 +184,9 @@ func TestTenantSSHSwitchOffClosesThatTenantsStreams(t *testing.T) {
 		sshtest.Echoes(t, others, "another tenant's stream")
 		time.Sleep(20 * time.Millisecond)
 	}
+	// Its handler writes the closing record on its own; the database must still be open then.
+	others.Close()
+	sshtest.Wait(t, "the other closing to be audited", func() bool { return len(other.audits("ssh.stream.close")) == 1 })
 	if len(spy.calls) != 2 || !spy.calls[0] || spy.calls[1] {
 		t.Errorf("store calls = %v, want [true false]", spy.calls)
 	}
