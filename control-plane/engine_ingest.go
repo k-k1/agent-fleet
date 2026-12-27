@@ -41,6 +41,8 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -61,11 +63,6 @@ var (
 	engineCivitaiBase    = "https://civitai.com"
 	engineCivitaiRedBase = "https://civitai.red"
 )
-
-// engineIngestHTTP talks to Hugging Face and Civitai. A real timeout because these are metadata
-// calls on the admin path — the DOWNLOAD is the task's job and takes minutes, this takes
-// milliseconds or it is broken.
-var engineIngestHTTP = &http.Client{Timeout: 20 * time.Second}
 
 // engineIngestSource is where a file comes from, exactly one of the three.
 type engineIngestSource struct {
@@ -134,8 +131,8 @@ type engineResolved struct {
 	DisplayName, VersionName string
 	PreviewURL, ThumbURL     string
 	// ParamsHint is what the author's own description says about how to run this, read out of
-	// prose (engine_params_hint.go). Offered to the form, never stored from here.
-	ParamsHint engineParamsHint
+	// prose (internal/modelfile/params_hint.go). Offered to the form, never stored from here.
+	ParamsHint modelfile.ParamsHint
 	Source     string // what a person reads in the job list
 	// ArtifactIdentity is the immutable machine answer to "are these the same bytes from the
 	// same selected source". It is persisted per S3 object and compared verbatim on reuse;
@@ -424,7 +421,7 @@ func engineResolveHF(ctx context.Context, hf engineIngestHF) (engineResolved, *a
 	}
 	// The model card, as text. It is the one place a Hugging Face author writes down how to run
 	// the thing, and reading it costs one more GET on a route that has already made two.
-	out.ParamsHint = engineParamsFromText(engineReadText(ctx,
+	out.ParamsHint = modelfile.ParamsFromText(modelfile.ReadText(ctx,
 		engineIngestBase+"/"+repo+"/raw/"+url.PathEscape(rev)+"/README.md"))
 	for _, s := range doc.Siblings {
 		if s.Name != file {
@@ -626,9 +623,9 @@ func engineResolveCivitai(ctx context.Context, c engineIngestCivitai) (engineRes
 		model.NSFW = model.NSFW || doc.Model.NSFW
 		model.POI = model.POI || doc.Model.POI
 		// The version's own description first: when it states settings they are this version's.
-		hint := engineParamsFromText(engineStripHTML(doc.Description))
-		if hint.empty() {
-			hint = engineParamsFromText(engineStripHTML(model.Description))
+		hint := modelfile.ParamsFromText(modelfile.StripHTML(doc.Description))
+		if hint.Empty() {
+			hint = modelfile.ParamsFromText(modelfile.StripHTML(model.Description))
 		}
 		hash := strings.ToLower(f.Hashes.SHA256)
 		images := make([]string, 0, len(doc.Images))
@@ -693,7 +690,7 @@ func engineCivitaiAnonymous(ctx context.Context, target string) bool {
 	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
 		return true
 	}
-	// Its own budget, well under engineIngestHTTP's: this rides on the admin path while
+	// Its own budget, well under modelfile.HTTP's: this rides on the admin path while
 	// somebody is typing, and the answer is a status line.
 	c, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -702,7 +699,7 @@ func engineCivitaiAnonymous(ctx context.Context, target string) bool {
 		return true
 	}
 	req.Header.Set("Range", "bytes=0-0")
-	resp, err := engineIngestHTTP.Do(req)
+	resp, err := modelfile.HTTP.Do(req)
 	if err != nil {
 		return true
 	}
@@ -756,7 +753,7 @@ func engineIngestGetJSON(ctx context.Context, target string, out any) *apiError 
 	if err != nil {
 		return &apiError{http.StatusBadRequest, errCodeIngestBadSource, err.Error()}
 	}
-	resp, err := engineIngestHTTP.Do(req)
+	resp, err := modelfile.HTTP.Do(req)
 	if err != nil {
 		// The CP reaches these through the NAT. A deployment that blocks outbound traffic gets
 		// this, and the answer is the manual `run-task`, so say which way the call was going.
@@ -831,7 +828,7 @@ type engineIngester struct {
 	store         store.EngineIngestStore
 	models        store.EngineModelStore
 	storageMu     sync.RWMutex
-	storage       *engineStorage
+	storage       *modelstore.Bucket
 	// onDone is called after a job created its catalogue row, so the registry can invalidate
 	// its cache and the panel shows the new row without waiting for the TTL.
 	onDone func(role string)
@@ -901,7 +898,7 @@ func (g *engineIngester) adopt(def engineIngestDef,
 	return true
 }
 
-func (g *engineIngester) storageChecker() *engineStorage {
+func (g *engineIngester) storageChecker() *modelstore.Bucket {
 	if g == nil {
 		return nil
 	}
@@ -910,13 +907,13 @@ func (g *engineIngester) storageChecker() *engineStorage {
 	return g.storage
 }
 
-func (g *engineIngester) setStorage(storage *engineStorage) bool {
-	if g == nil || storage == nil || strings.TrimSpace(storage.scope) == "" {
+func (g *engineIngester) setStorage(storage *modelstore.Bucket) bool {
+	if g == nil || storage == nil || strings.TrimSpace(storage.Scope) == "" {
 		return false
 	}
 	g.storageMu.Lock()
 	defer g.storageMu.Unlock()
-	if g.storage != nil && g.storage.scope == storage.scope && g.storage.metadata != nil {
+	if g.storage != nil && g.storage.Scope == storage.Scope && g.storage.Metadata != nil {
 		return false
 	}
 	g.storage = storage
@@ -967,12 +964,12 @@ type engineIngestRequest struct {
 	// looks. Empty for every ordinary ingest, which is what makes the task's default MODE the
 	// download it has always been.
 	MoveFrom string
-	// The attention geometry read from the GGUF header before the job started (engine_gguf.go).
+	// The attention geometry read from the GGUF header before the job started (internal/modelfile/gguf.go).
 	// Zero means it could not be read — a gated repository with no token, a file that is not a
 	// GGUF, an upstream that refused the Range — and the row keeps the floor it always had.
-	KVGeom engineKVGeometry
+	KVGeom modelfile.Geometry
 	// VaeBundled is the same kind of fact for the image role, read from the safetensors header
-	// before the job started (engine_safetensors.go): does this checkpoint carry the VAE its
+	// before the job started (internal/modelfile/safetensors.go): does this checkpoint carry the VAE its
 	// family decodes with. Written onto the FILE, so it survives the row being edited and moves
 	// with a replacement.
 	VaeBundled string
@@ -1263,7 +1260,7 @@ func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, j
 		VaeBundled: req.VaeBundled,
 	}
 	if strings.TrimSpace(req.FileFlag) == "--vae" {
-		file.VaeBundled = engineVaeYes
+		file.VaeBundled = modelfile.VaeYes
 	}
 	if req.MoveFrom != "" {
 		// The bytes did not change, so neither does what is known about them: the size, the
@@ -1317,7 +1314,7 @@ func (g *engineIngester) install(ctx context.Context, req engineIngestRequest, j
 		// passes nil and the checkpoint's numbers stand.
 		var kv *store.EngineModelKV
 		if strings.TrimSpace(req.FileFlag) == "" {
-			stored := engineStoreKV(req.KVGeom)
+			stored := modelfile.StoreKV(req.KVGeom)
 			kv = &stored
 		}
 		found, err := g.models.ReplaceEngineModelFile(ctx, req.Role, req.ModelID, file, kv)
@@ -1483,7 +1480,7 @@ func (g *engineIngester) followUpFile(ctx context.Context, req engineIngestReque
 		}
 		if flag == "--vae" {
 			// The mark the VAE remedy exists to clear. A text encoder has no such question.
-			file.VaeBundled = engineVaeYes
+			file.VaeBundled = modelfile.VaeYes
 		}
 		found, err := g.models.AppendEngineModelFile(ctx, req.Role, req.ModelID, file)
 		if err != nil || !found {
@@ -1704,4 +1701,41 @@ func (g *engineIngester) deleteObjects(ctx context.Context, keys []string) error
 	}
 	log.Printf("engines: deleting %d staged file(s) from the bucket", len(keys))
 	return nil
+}
+
+// engineIngestGeometry is the ingest path's one attempt at a model's geometry.
+//
+// Deliberately best-effort and silent about most failures: this runs while an administrator is
+// waiting for a job to start, the answer is an IMPROVEMENT to an estimate rather than anything
+// the ingest depends on, and every way it can fail already has a defined outcome — the row
+// keeps its floor.
+//
+// Only GGUF is attempted. A safetensors checkpoint carries no such header, and ADR 0074's first
+// measurement showed the image role's memory is dominated by compute buffers rather than by
+// anything a header could declare.
+func engineIngestGeometry(ctx context.Context, kind string, res engineResolved,
+	tokens *engineHfTokens) modelfile.Geometry {
+	if !strings.EqualFold(strings.TrimSpace(kind), "gguf") {
+		return modelfile.Geometry{}
+	}
+	url := strings.TrimSpace(res.DownloadURL)
+	if url == "" {
+		return modelfile.Geometry{}
+	}
+	// A gated repository refuses the FILE to an anonymous caller even though it answered the
+	// metadata (ADR 0072, "P5 を実機で押した"), so the registered token is used here for the
+	// same reason the ingest task needs it. Without one, the read simply does not happen.
+	var token string
+	if res.Gated && tokens != nil {
+		if t, aerr := tokens.plaintext(ctx); aerr == nil {
+			token = t
+		}
+	}
+	geom, err := modelfile.GGUFGeometry(ctx, url, token)
+	if err != nil {
+		log.Printf("engines: %s: no KV geometry from the GGUF header (%v) - the row keeps its floor",
+			res.Source, err)
+		return modelfile.Geometry{}
+	}
+	return geom
 }

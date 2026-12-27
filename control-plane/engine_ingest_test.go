@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -96,7 +97,7 @@ func TestEngineResolveHuggingFace(t *testing.T) {
 		"qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", "commit-a", got.SHA256) {
 		t.Errorf("artifact identity = %q", got.ArtifactIdentity)
 	}
-	if row := engineResolvedRow(got, engineDeploymentTokens{}, "", engineKVGeometry{}); row["artifact_identity"] != got.ArtifactIdentity {
+	if row := engineResolvedRow(got, engineDeploymentTokens{}, "", modelfile.Geometry{}); row["artifact_identity"] != got.ArtifactIdentity {
 		t.Errorf("resolve wire artifact_identity = %v, want %q", row["artifact_identity"], got.ArtifactIdentity)
 	}
 	if engineCommercialUse(got) != "yes" {
@@ -417,7 +418,7 @@ func TestEngineResolveCarriesTheModelsOwnContextLength(t *testing.T) {
 	if got.ContextLength != 32768 {
 		t.Errorf("context_length = %d, want 32768", got.ContextLength)
 	}
-	if row := engineResolvedRow(got, engineDeploymentTokens{}, "", engineKVGeometry{}); row["context_length"] != 32768 {
+	if row := engineResolvedRow(got, engineDeploymentTokens{}, "", modelfile.Geometry{}); row["context_length"] != 32768 {
 		t.Errorf("the panel is not told the context length: %v", row["context_length"])
 	}
 
@@ -428,7 +429,7 @@ func TestEngineResolveCarriesTheModelsOwnContextLength(t *testing.T) {
 	if aerr != nil {
 		t.Fatalf("gated resolve: %v", aerr.message)
 	}
-	if _, ok := engineResolvedRow(flux, engineDeploymentTokens{}, "", engineKVGeometry{})["context_length"]; ok {
+	if _, ok := engineResolvedRow(flux, engineDeploymentTokens{}, "", modelfile.Geometry{})["context_length"]; ok {
 		t.Error("a repository with no gguf metadata reported a context length")
 	}
 }
@@ -443,15 +444,15 @@ func TestEngineResolveCarriesTheModelsOwnContextLength(t *testing.T) {
 // when this is read; the cache is linear in it, so one number answers every value.
 func TestEngineResolvedRowCarriesTheKVCostPerThousandTokens(t *testing.T) {
 	// The 30B this deployment runs: 48 layers, 4 KV heads, 128/128 — 3072 MiB at 32768 tokens
-	// (engine_gguf_test.go), so 96 MiB per 1024.
-	row := engineResolvedRow(engineResolved{}, engineDeploymentTokens{}, "", engineKVGeometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128})
+	// (internal/modelfile/gguf_test.go), so 96 MiB per 1024.
+	row := engineResolvedRow(engineResolved{}, engineDeploymentTokens{}, "", modelfile.Geometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128})
 	if row["kv_mib_per_1k_tokens"] != 96 {
 		t.Errorf("kv_mib_per_1k_tokens = %v, want 96", row["kv_mib_per_1k_tokens"])
 	}
 	// 🔴 ABSENT, not zero. The header read is best-effort and silent by design, and a 0 on the
 	// wire is a model whose window is free — which is the lie this whole field exists to stop.
 	// A partial geometry is the same case: three numbers out of four answer nothing.
-	for _, g := range []engineKVGeometry{{}, {Layers: 48, HeadsKV: 4, KeyLen: 128}} {
+	for _, g := range []modelfile.Geometry{{}, {Layers: 48, HeadsKV: 4, KeyLen: 128}} {
 		if v, ok := engineResolvedRow(engineResolved{}, engineDeploymentTokens{}, "", g)["kv_mib_per_1k_tokens"]; ok {
 			t.Errorf("geometry %+v reported a KV cost of %v — unread must not read as measured", g, v)
 		}
@@ -523,7 +524,7 @@ func TestEngineResolveCivitai(t *testing.T) {
 	if got.LoginRequired {
 		t.Error("a downloadable asset was marked as needing an account")
 	}
-	if row := engineResolvedRow(got, engineDeploymentTokens{}, "", engineKVGeometry{}); row["can_ingest"] != true {
+	if row := engineResolvedRow(got, engineDeploymentTokens{}, "", modelfile.Geometry{}); row["can_ingest"] != true {
 		t.Errorf("can_ingest = %v for an asset with no wall at all", row["can_ingest"])
 	}
 }
@@ -549,7 +550,7 @@ func TestEngineResolveCivitaiSpotsAnAssetThatNeedsAnAccount(t *testing.T) {
 		if !got.LoginRequired {
 			t.Errorf("a %d download resolved as freely fetchable", status)
 		}
-		row := engineResolvedRow(got, engineDeploymentTokens{hf: true}, "", engineKVGeometry{})
+		row := engineResolvedRow(got, engineDeploymentTokens{hf: true}, "", modelfile.Geometry{})
 		if row["can_ingest"] != false || row["login_required"] != true {
 			t.Errorf("the panel is not told (%d): %v", status, row)
 		}
@@ -564,7 +565,7 @@ func TestEngineResolveCivitaiSpotsAnAssetThatNeedsAnAccount(t *testing.T) {
 		// here was refusing a download that could have run. It is a warning rather than a
 		// promise: the CP resolves anonymously and cannot ask whether that account satisfies
 		// this uploader, the same honesty `gated_needs_acceptance` is built on.
-		withCivitai := engineResolvedRow(got, engineDeploymentTokens{civitai: true}, "", engineKVGeometry{})
+		withCivitai := engineResolvedRow(got, engineDeploymentTokens{civitai: true}, "", modelfile.Geometry{})
 		if withCivitai["can_ingest"] != true || withCivitai["civitai_needs_account"] != true {
 			t.Errorf("a registered Civitai token still cannot start the download (%d): %v", status, withCivitai)
 		}
@@ -1056,18 +1057,18 @@ func TestEngineIngestRecordsARefusedRunTask(t *testing.T) {
 // with no HF token is refused at the API, before anything is started.
 func TestEngineResolvedRowRefusesGatedWithoutAToken(t *testing.T) {
 	res := engineResolved{Gated: true, LicenseName: "flux-1-dev-non-commercial-license"}
-	row := engineResolvedRow(res, engineDeploymentTokens{}, "", engineKVGeometry{})
+	row := engineResolvedRow(res, engineDeploymentTokens{}, "", modelfile.Geometry{})
 	if row["can_ingest"] != false {
 		t.Error("a gated model read as ingestible with no token")
 	}
 	if row["commercial_use"] != "no" {
 		t.Errorf("commercial_use = %v", row["commercial_use"])
 	}
-	if engineResolvedRow(res, engineDeploymentTokens{hf: true}, "", engineKVGeometry{})["can_ingest"] != true {
+	if engineResolvedRow(res, engineDeploymentTokens{hf: true}, "", modelfile.Geometry{})["can_ingest"] != true {
 		t.Error("a gated model with a token configured was still refused")
 	}
 	// An ungated model needs no token at all.
-	if engineResolvedRow(engineResolved{}, engineDeploymentTokens{}, "", engineKVGeometry{})["can_ingest"] != true {
+	if engineResolvedRow(engineResolved{}, engineDeploymentTokens{}, "", modelfile.Geometry{})["can_ingest"] != true {
 		t.Error("an ungated model was refused")
 	}
 	b, _ := json.Marshal(row)
@@ -1112,7 +1113,7 @@ func TestEngineIngestReplaceKeepsTheRowAndRewritesTheGeometry(t *testing.T) {
 	req.Resolved.Source = "hf:x/y/new-q8_0.gguf"
 	req.Resolved.Bytes = 1_894_532_000
 	// The new file's own header, read at the start of the job exactly as a creating ingest does.
-	req.KVGeom = engineKVGeometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128}
+	req.KVGeom = modelfile.Geometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128}
 	// None of these may reach the row: a replace changes one file.
 	req.ContextTokens, req.MaxOutput = 1024, 128
 	req.AcceptedBy, req.AcceptedTenant = "u2", "t-other"

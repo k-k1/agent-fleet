@@ -9,6 +9,8 @@ package main
 
 import (
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 )
 
 // hfLadderStub points the ingest at the local Hugging Face stub. 🔴 Its own helper because
@@ -72,22 +74,22 @@ func TestIngestListCarriesTheRoleAndStillListsEverything(t *testing.T) {
 // 66,560 MiB. The arithmetic was never wrong — the window was, because the panel pre-filled the
 // field with a ceiling the CP sends labelled as a ceiling.
 func TestKVCacheReproducesTheFigureTheOperatorReported(t *testing.T) {
-	qwen := engineKVGeometry{Layers: 65, HeadsKV: 4, KeyLen: 256, ValLen: 256}
-	if got := engineKVCacheMiB(qwen, 262144); got != 66560 {
+	qwen := modelfile.Geometry{Layers: 65, HeadsKV: 4, KeyLen: 256, ValLen: 256}
+	if got := modelfile.KVCacheMiB(qwen, 262144); got != 66560 {
 		t.Errorf("KV at the published ceiling = %d MiB, want 66560", got)
 	}
 	// And at a window this deployment can actually run, on a card it actually has.
-	if got := engineKVCacheMiB(qwen, 32768); got != 8320 {
+	if got := modelfile.KVCacheMiB(qwen, 32768); got != 8320 {
 		t.Errorf("KV at 32768 = %d MiB, want 8320", got)
 	}
 	// Per 1,024 tokens is what rides on the wire, because the cache is linear in the window and
 	// one number then answers every value somebody can type into the field.
-	if got := engineKVCacheMiB(qwen, 1024); got != 260 {
+	if got := modelfile.KVCacheMiB(qwen, 1024); got != 260 {
 		t.Errorf("KV per 1k = %d MiB, want 260", got)
 	}
 	// The 64-block builds of the SAME repository answer 256, which is why the listing names the
 	// file its figure came from instead of claiming to speak for every file.
-	if got := engineKVCacheMiB(engineKVGeometry{Layers: 64, HeadsKV: 4, KeyLen: 256, ValLen: 256}, 1024); got != 256 {
+	if got := modelfile.KVCacheMiB(modelfile.Geometry{Layers: 64, HeadsKV: 4, KeyLen: 256, ValLen: 256}, 1024); got != 256 {
 		t.Errorf("KV per 1k for a 64-block build = %d MiB, want 256", got)
 	}
 }

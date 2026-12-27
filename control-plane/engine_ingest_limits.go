@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 )
 
 const (
@@ -257,7 +259,7 @@ func engineProbeLogin(ctx context.Context, target string) string {
 	if err != nil {
 		return ""
 	}
-	resp, err := engineIngestHTTP.Do(req)
+	resp, err := modelfile.HTTP.Do(req)
 	if err != nil {
 		return ""
 	}

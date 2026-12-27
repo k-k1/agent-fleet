@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -79,18 +81,18 @@ func engineAnimaRepos() map[string][]string {
 }
 
 // enginePlanAPI is a comfy engine with an ingester that can answer "is it in the bucket".
-func enginePlanAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store, *fakeEngineStorageHead) {
+func enginePlanAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store, *modelstoretest.Metadata) {
 	t.Helper()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	e.settings, e.ctrl = st, nil
 	e.catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	head := &fakeEngineStorageHead{states: map[string]string{}, bytes: map[string]int64{}}
+	head := &modelstoretest.Metadata{States: map[string]string{}, Bytes: map[string]int64{}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: newEngineStorage("image", head),
+		storage: modelstore.New("image", head),
 	}
 	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st, head
 }
@@ -223,7 +225,7 @@ func TestPlanReusesAPartTheDeploymentAlreadyHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.catalog.invalidate()
-	head.states[vaeKey] = engineStoragePresent
+	head.States[vaeKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"Comfy-Org/Krea-2","file":"split_files/diffusion_models/krea2.safetensors"}}}`)
@@ -267,7 +269,7 @@ func TestPlanMovesBytesThatAreHereUnderAKeyNoLoaderLists(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	head.states[wrong] = engineStoragePresent
+	head.States[wrong] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
@@ -405,7 +407,7 @@ func TestPlanTokenIsStableAndMovesWithTheBucket(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.catalog.invalidate()
-	head.states[vaeKey] = engineStoragePresent
+	head.States[vaeKey] = modelstore.Present
 
 	if moved := enginePlanOf(t, a, e, body); moved.PlanToken == first.PlanToken {
 		t.Error("a download that became a reuse left the token unchanged — the press could not notice")
@@ -602,18 +604,18 @@ func TestPlanTokenDoesNotMoveWithTheID(t *testing.T) {
 func TestLedgerLookupNeedsBothProofs(t *testing.T) {
 	t.Parallel()
 	key, identity := "image/vae/x.safetensors", "hf:a/b@c/x.safetensors#sha256:dd"
-	head := &fakeEngineStorageHead{states: map[string]string{}, bytes: map[string]int64{}}
+	head := &modelstoretest.Metadata{States: map[string]string{}, Bytes: map[string]int64{}}
 	held := enginePartsHeld{
 		known: map[string]*engineKnownArtifact{
 			key: {S3Key: key, ArtifactIdentity: identity, Reusable: true, ModelIDs: map[string]struct{}{}},
 		},
-		storage: newEngineStorage("image", head),
+		storage: modelstore.New("image", head),
 	}
 	ctx := context.Background()
 	if _, _, ok := engineLedgerLookup(ctx, held, identity); ok {
 		t.Error("a record with no object was read as bytes in the bucket")
 	}
-	head.states[key] = engineStoragePresent
+	head.States[key] = modelstore.Present
 	if at, _, ok := engineLedgerLookup(ctx, held, identity); !ok || at != key {
 		t.Errorf("lookup = %q %v, want the key", at, ok)
 	}
@@ -661,7 +663,7 @@ func TestPlanWarnsWhenPartDestinationIsHeldByARow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	head.states[clipKey] = engineStoragePresent
+	head.States[clipKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, body)
 	if len(plan.Warnings) == 0 {
@@ -733,7 +735,7 @@ func TestPlanWarnsWhenPartDestinationIsHeldByAJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.catalog.invalidate()
-	head.states[clipKey] = engineStoragePresent
+	head.States[clipKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
@@ -770,9 +772,9 @@ func TestPlanNoWarningWhenPartDestinationIsOrphanedRecord(t *testing.T) {
 	}
 	e.catalog.invalidate()
 	// Explicitly mark the key as missing (bytes purged). Without this, the fake storage returns
-	// engineStorageUnknown (the default for an absent map entry), which engineIngestDestinationUnused
+	// modelstore.Unknown (the default for an absent map entry), which engineIngestDestinationUnused
 	// treats as "cannot verify → refuse conservatively" — that is correct behaviour, not a test bug.
-	head.states[clipKey] = engineStorageMissing
+	head.States[clipKey] = modelstore.Missing
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
@@ -795,7 +797,7 @@ func TestIngestStoresConflictInPartFollowUpSpec(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	head.states[clipKey] = engineStoragePresent
+	head.States[clipKey] = modelstore.Present
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(
@@ -875,7 +877,7 @@ func TestPlanAllReusePartsSkipListEngineModels(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		head.states[row.key] = engineStoragePresent
+		head.States[row.key] = modelstore.Present
 	}
 	e.catalog.invalidate()
 

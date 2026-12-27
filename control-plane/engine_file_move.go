@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -126,7 +127,7 @@ func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePa
 			"this deployment cannot check the bucket right now, so "+fix.From+" was not moved",
 			nil, &apiNext{Act: "wait", Target: id})
 	}
-	if check := held.storage.verify(ctx, fix.From); check.State != engineStoragePresent {
+	if check := held.storage.Verify(ctx, fix.From); check.State != modelstore.Present {
 		return refuse(http.StatusConflict, errCodeEngineBadBody,
 			"there is nothing at "+fix.From+" to move: this row's weights have to be taken in again",
 			&apiHolder{Kind: "object", Key: fix.From}, &apiNext{Act: "register", Target: id})

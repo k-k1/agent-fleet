@@ -1,6 +1,9 @@
-package main
+// Package modelfile reads what a model file says about itself, from the first bytes of a GGUF or
+// safetensors file, and the generation settings its author wrote down in prose. Nothing here
+// writes a catalogue row.
+package modelfile
 
-// engine_gguf.go — the attention geometry a KV-cache estimate needs, read from a model's own
+// gguf.go — the attention geometry a KV-cache estimate needs, read from a model's own
 // GGUF header (ADR 0074 open question 7).
 //
 // Why this file exists at all: the VRAM answer used to be the weights and nothing else
@@ -13,9 +16,9 @@ package main
 //     (measured 2026-09-11 on Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF). So the file itself is the
 //     only source.
 //   - There are two copies to read and this file reads both. The one at the SOURCE, over the
-//     same HTTP the resolve already uses (engineGGUFGeometry), and the one already in this
-//     deployment's BUCKET, through engineStorageMetadataPort.Prefix
-//     (engineGGUFGeometryOfObject). The second road was missing until 2026-09-19, and its
+//     same HTTP the resolve already uses (GGUFGeometry), and the one already in this
+//     deployment's BUCKET, through modelstore.Bucket.Prefix
+//     (GGUFGeometryOfObject). The second road was missing until 2026-09-19, and its
 //     absence is why every llm row on both deployments answered `vram_need_source: floor` — the
 //     weights and nothing else — which fits almost any card and so let a row declaring 262,144
 //     tokens be switched on without a word.
@@ -51,6 +54,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -89,14 +93,14 @@ const (
 // window, and the one that must never be confused with "this is not a GGUF file".
 var errGGUFShort = errors.New("gguf: header window is short")
 
-// engineKVGeometry is what a KV-cache estimate is computed from. The first four are required:
+// Geometry is what a KV-cache estimate is computed from. The first four are required:
 // a partially read header answers nothing, because the product of four numbers with one
 // missing is not a smaller estimate, it is a wrong one.
 //
 // The last two are OPTIONAL modifiers, and 0 means "this architecture does not have one" —
 // which is the same answer as a row read before they were parsed, and reduces to the plain
 // `every layer caches every token` formula either way.
-type engineKVGeometry struct {
+type Geometry struct {
 	Layers  int // <arch>.block_count
 	HeadsKV int // <arch>.attention.head_count_kv
 	KeyLen  int // <arch>.attention.key_length, else embedding_length / head_count
@@ -131,12 +135,12 @@ type engineKVGeometry struct {
 	// ggufLayerWidths for the rules, all taken from llama.cpp's own loader.
 	//
 	// Non-zero on every header this reader completes. Both zero means a row read before they
-	// existed, and engineKVCacheMiB falls back to the four-number formula for it.
+	// existed, and KVCacheMiB falls back to the four-number formula for it.
 	FullWidth, SWAWidth, SlidingWindow int
 
 	// Ceiling is `<arch>.context_length`: the largest window the model was TRAINED for. Not part
 	// of the cache arithmetic at all — it is read here because it is in the same header, on the
-	// same pass, and because the bucket road (engineGGUFGeometryOfObject) has no other way to
+	// same pass, and because the bucket road (GGUFGeometryOfObject) has no other way to
 	// learn it. 🔴 A ceiling, not a setting.
 	Ceiling int
 
@@ -147,13 +151,13 @@ type engineKVGeometry struct {
 	PastArch bool
 }
 
-func (g engineKVGeometry) complete() bool {
+func (g Geometry) Complete() bool {
 	return g.Layers > 0 && g.HeadsKV > 0 && g.KeyLen > 0 && g.ValLen > 0
 }
 
 // settled is complete AND known to have nothing optional still ahead of it — the only state in
 // which a short read may be stored. See PastArch.
-func (g engineKVGeometry) settled() bool { return g.complete() && g.PastArch }
+func (g Geometry) settled() bool { return g.Complete() && g.PastArch }
 
 // cacheLayers is how many of block_count actually hold a per-token KV cache.
 //
@@ -161,7 +165,7 @@ func (g engineKVGeometry) settled() bool { return g.complete() && g.PastArch }
 // --ctx-size 262144 asked the CUDA backend for `allocating 16384.00 MiB` and named the failure
 // `failed to allocate buffer for kv cache`. (65-1)/4 = 16 layers x 4 kv heads x (256+256) x
 // 262144 x 2 B is 16384.00 MiB exactly — the plain block_count form says 66560.
-func (g engineKVGeometry) cacheLayers() int {
+func (g Geometry) cacheLayers() int {
 	n := g.Layers
 	// Guarded rather than trusted: a header claiming more prediction heads than it has blocks
 	// is nonsense, and subtracting it would turn an over-estimate into a zero.
@@ -344,34 +348,34 @@ func (r *ggufReader) intArray() ([]int, error) {
 // parseGGUFGeometry reads the header out of a prefix of a GGUF file: every `<arch>.*` key, which
 // llama.cpp's converter writes ahead of the tokenizer, so the common case never touches most of
 // the window.
-func parseGGUFGeometry(buf []byte) (engineKVGeometry, error) {
+func parseGGUFGeometry(buf []byte) (Geometry, error) {
 	r := &ggufReader{b: buf}
 	magic, err := r.take(4)
 	if err != nil {
-		return engineKVGeometry{}, err
+		return Geometry{}, err
 	}
 	if string(magic) != "GGUF" {
-		return engineKVGeometry{}, errors.New("gguf: not a GGUF file")
+		return Geometry{}, errors.New("gguf: not a GGUF file")
 	}
 	version, err := r.u32()
 	if err != nil {
-		return engineKVGeometry{}, err
+		return Geometry{}, err
 	}
 	// v2 and v3 share this layout (v3 only added new value types). v1 counted with uint32 and
 	// is refused rather than mis-parsed — llama.cpp has not written one since 2023.
 	if version < 2 || version > 3 {
-		return engineKVGeometry{}, fmt.Errorf("gguf: unsupported version %d", version)
+		return Geometry{}, fmt.Errorf("gguf: unsupported version %d", version)
 	}
 	if _, err := r.u64(); err != nil { // tensor count, not needed
-		return engineKVGeometry{}, err
+		return Geometry{}, err
 	}
 	kvCount, err := r.u64()
 	if err != nil {
-		return engineKVGeometry{}, err
+		return Geometry{}, err
 	}
 
 	var arch string
-	var geom engineKVGeometry
+	var geom Geometry
 	var layers ggufLayerKeys
 	var embedding, heads int
 	// 🔴 The marker that says a short read is nevertheless a COMPLETE one. llama.cpp's converter
@@ -384,7 +388,7 @@ func parseGGUFGeometry(buf []byte) (engineKVGeometry, error) {
 	// 🔴 A short window ends the scan and does NOT end the parse. The scan walks on into
 	// `tokenizer.ggml.tokens`, megabytes long, which no window this file fetches contains — so
 	// ending there is the normal way a good read finishes, and what was read still has to be
-	// folded. The error travels with the answer, so engineGGUFGeometryFrom can tell a read that
+	// folded. The error travels with the answer, so ggufGeometryFrom can tell a read that
 	// ended past the architecture keys (PastArch) from one that ended inside them.
 	scan := func() error {
 		for i := uint64(0); i < kvCount; i++ {
@@ -499,7 +503,7 @@ func parseGGUFGeometry(buf []byte) (engineKVGeometry, error) {
 	for _, h := range layers.headsKV {
 		geom.HeadsKV = max(geom.HeadsKV, h)
 	}
-	if !geom.complete() {
+	if !geom.Complete() {
 		if scanErr != nil {
 			return geom, scanErr
 		}
@@ -564,8 +568,8 @@ var ggufSWAPeriod = map[string]struct {
 //
 // Measured against llama-server on 2026-09-28 (-c 24576, four slots): gemma-4-12b 8 full
 // layers at 384.00 MiB and 40 sliding at 1440.00, gpt-oss-20b 12 and 12 at 576.00 and 24.00,
-// LFM2.5-8B-A1B 6 attention layers at 288.00 — each what engineKVCacheMiB computes from these.
-func ggufLayerWidths(arch string, g engineKVGeometry, k ggufLayerKeys) (full, swa int, err error) {
+// LFM2.5-8B-A1B 6 attention layers at 288.00 — each what KVCacheMiB computes from these.
+func ggufLayerWidths(arch string, g Geometry, k ggufLayerKeys) (full, swa int, err error) {
 	// A per-layer array that does not cover every block is a header this reader does not
 	// understand, and guessing the missing layers would be guessing the cache.
 	if k.headsKV != nil && len(k.headsKV) != g.Layers {
@@ -629,18 +633,18 @@ func ggufLayerWidths(arch string, g engineKVGeometry, k ggufLayerKeys) (full, sw
 	return full, swa, nil
 }
 
-// engineGGUFGeometry fetches enough of a GGUF file to read its geometry, over HTTP Range.
+// GGUFGeometry fetches enough of a GGUF file to read its geometry, over HTTP Range.
 //
 // `token` is the operator's Hugging Face token when one is registered, for exactly the reason
 // the ingest needs it: a gated repository answers metadata anonymously but refuses the FILE.
 // Without it a gated model's row simply stays unknown.
-func engineGGUFGeometry(ctx context.Context, url, token string) (engineKVGeometry, error) {
-	return engineGGUFGeometryFrom(func(window int) ([]byte, error) {
-		return engineGGUFBytes(ctx, url, token, window)
+func GGUFGeometry(ctx context.Context, url, token string) (Geometry, error) {
+	return ggufGeometryFrom(func(window int) ([]byte, error) {
+		return ggufBytes(ctx, url, token, window)
 	})
 }
 
-// engineGGUFGeometryFrom walks the two-window ladder over whatever supplies the bytes — the
+// ggufGeometryFrom walks the two-window ladder over whatever supplies the bytes — the
 // upstream URL or this deployment's own bucket — so both roads answer the same way.
 //
 // 🔴 The bigger window is tried even when the smaller one already produced a COMPLETE geometry.
@@ -649,8 +653,8 @@ func engineGGUFGeometry(ctx context.Context, url, token string) (engineKVGeometr
 // estimate four times too high. A partial answer is kept only as the fallback for when the
 // second read fails or is short too — better than nothing, and strictly what the previous
 // behaviour gave.
-func engineGGUFGeometryFrom(read func(window int) ([]byte, error)) (engineKVGeometry, error) {
-	var best engineKVGeometry
+func ggufGeometryFrom(read func(window int) ([]byte, error)) (Geometry, error) {
+	var best Geometry
 	for _, window := range []int{ggufHeadWindow, ggufHeadMax} {
 		buf, err := read(window)
 		if err != nil {
@@ -670,7 +674,7 @@ func engineGGUFGeometryFrom(read func(window int) ([]byte, error)) (engineKVGeom
 			//
 			// Nothing usable comes back with it either: "err != nil means do not use this" is a
 			// property here rather than a convention every caller has to remember.
-			return engineKVGeometry{}, err
+			return Geometry{}, err
 		}
 		// 🔴 `settled`, not `complete`. Four numbers in hand is not the same as "the header had
 		// nothing else to say": the optional modifiers come after them, and a window that ended
@@ -691,11 +695,11 @@ func engineGGUFGeometryFrom(read func(window int) ([]byte, error)) (engineKVGeom
 	// there may be a modifier past it and there is no way to know. Refused rather than stored,
 	// for the same reason an unfinishable header is: `floor` says "we do not know" out loud,
 	// and a wrong `weights_kv` does not.
-	return engineKVGeometry{}, errGGUFShort
+	return Geometry{}, errGGUFShort
 }
 
-// engineGGUFBytes is the first `window` bytes of the file at url, over HTTP Range.
-func engineGGUFBytes(ctx context.Context, url, token string, window int) ([]byte, error) {
+// ggufBytes is the first `window` bytes of the file at url, over HTTP Range.
+func ggufBytes(ctx context.Context, url, token string, window int) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -704,7 +708,7 @@ func engineGGUFBytes(ctx context.Context, url, token string, window int) ([]byte
 	if t := strings.TrimSpace(token); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
 	}
-	resp, err := engineIngestHTTP.Do(req)
+	resp, err := HTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -724,26 +728,26 @@ func engineGGUFBytes(ctx context.Context, url, token string, window int) ([]byte
 // Measured 2026-09-28, the log line `n_parallel is set to auto, using n_parallel = 4 and
 // kv_unified = true`. An operator who adds `-np` or `--swa-full` there moves the real figure.
 const (
-	engineLlmSlots  = 4
-	engineLlmUbatch = 512
+	llmSlots  = 4
+	llmUbatch = 512
 )
 
-// engineSWACells is how many tokens a sliding-window layer's cache holds: llama.cpp's
+// swaCells is how many tokens a sliding-window layer's cache holds: llama.cpp's
 // llama_kv_cache_iswa sizes it `GGML_PAD(min(n_ctx, n_swa × n_seq + n_ubatch), 256)` with a unified
 // cache. Every slot keeps its own window, and the micro-batch in flight is on top — so gpt-oss's
 // 128-token window is 1024 cells, not 128. contextTokens <= 0 asks for the cap alone.
-func engineSWACells(slidingWindow, contextTokens int) int {
-	cells := slidingWindow*engineLlmSlots + engineLlmUbatch
+func swaCells(slidingWindow, contextTokens int) int {
+	cells := slidingWindow*llmSlots + llmUbatch
 	if contextTokens > 0 && contextTokens < cells {
 		cells = contextTokens
 	}
 	return (cells + 255) / 256 * 256
 }
 
-// engineKVCacheMiB is the KV cache one model wants at a window, in MiB — llama.cpp's own
+// KVCacheMiB is the KV cache one model wants at a window, in MiB — llama.cpp's own
 // `llama_kv_cache: size = …`, f16.
 //
-// `FullWidth × ctx + SWAWidth × engineSWACells(ctx)`, elements of two bytes. The full layers
+// `FullWidth × ctx + SWAWidth × swaCells(ctx)`, elements of two bytes. The full layers
 // grow with the window and the sliding ones stop at their cap. Measured 2026-09-28 against
 // llama-server at -c 24576 (see ggufLayerWidths): 1824, 600 and 288 MiB, exact to the MiB.
 //
@@ -755,16 +759,16 @@ func engineSWACells(slidingWindow, contextTokens int) int {
 // What this does NOT count is the fixed state of the layers that hold no KV cache — LFM2's
 // convolutions, a hybrid's recurrent layers. It is per sequence rather than per token, and small
 // where measured: LFM2.5-8B-A1B's is 1.12 MiB over 18 layers and four slots.
-func engineKVCacheMiB(g engineKVGeometry, contextTokens int) int {
-	if !g.complete() || contextTokens <= 0 {
+func KVCacheMiB(g Geometry, contextTokens int) int {
+	if !g.Complete() || contextTokens <= 0 {
 		return 0
 	}
 	const bytesPerElement = 2 // f16; see the note at the top of this file
 	var total int64
-	if g.layered() {
+	if g.Layered() {
 		total = int64(g.FullWidth) * int64(contextTokens) * bytesPerElement
 		if g.SWAWidth > 0 {
-			total += int64(g.SWAWidth) * int64(engineSWACells(g.SlidingWindow, contextTokens)) * bytesPerElement
+			total += int64(g.SWAWidth) * int64(swaCells(g.SlidingWindow, contextTokens)) * bytesPerElement
 		}
 	} else {
 		layers := g.cacheLayers()
@@ -777,7 +781,7 @@ func engineKVCacheMiB(g engineKVGeometry, contextTokens int) int {
 	return int(total / (1024 * 1024))
 }
 
-// engineKVPricing is the cache as the panel prices it: MiB per 1024 tokens of window for the
+// KVPricing is the cache as the panel prices it: MiB per 1024 tokens of window for the
 // layers that grow with it, plus the MiB the sliding-window layers hold at their cap whatever the
 // window. The panel multiplies the first and adds the second.
 //
@@ -785,77 +789,40 @@ func engineKVCacheMiB(g engineKVGeometry, contextTokens int) int {
 // sliding layers are 1440 of its 1824 MiB at 24,576 tokens and exactly the same 1440 at 131,072 —
 // one per-1k figure taken at 1024 tokens would put them in the rate and multiply them by 128.
 //
-// The fixed part is taken at the cap, so a window smaller than engineSWACells' cap (4608 tokens
+// The fixed part is taken at the cap, so a window smaller than swaCells' cap (4608 tokens
 // for gemma-4) is over-stated by the difference: the safe direction, at windows nobody runs.
-func engineKVPricing(g engineKVGeometry) (per1k, fixed int) {
-	if !g.complete() {
+func KVPricing(g Geometry) (per1k, fixed int) {
+	if !g.Complete() {
 		return 0, 0
 	}
-	if !g.layered() {
+	if !g.Layered() {
 		layers := g.cacheLayers()
 		if layers <= 0 {
 			return 0, 0
 		}
-		return engineCeilMiB(int64(layers) * int64(g.HeadsKV) * int64(g.KeyLen+g.ValLen) * 1024 * 2), 0
+		return ceilMiB(int64(layers) * int64(g.HeadsKV) * int64(g.KeyLen+g.ValLen) * 1024 * 2), 0
 	}
 	const bytesPerElement = 2
-	per1k = engineCeilMiB(int64(g.FullWidth) * 1024 * bytesPerElement)
-	fixed = engineCeilMiB(int64(g.SWAWidth) * int64(engineSWACells(g.SlidingWindow, 0)) * bytesPerElement)
+	per1k = ceilMiB(int64(g.FullWidth) * 1024 * bytesPerElement)
+	fixed = ceilMiB(int64(g.SWAWidth) * int64(swaCells(g.SlidingWindow, 0)) * bytesPerElement)
 	return per1k, fixed
 }
 
-// engineCeilMiB rounds bytes UP to MiB. 🔴 The panel multiplies per1k by the window, so a fraction
+// ceilMiB rounds bytes UP to MiB. 🔴 The panel multiplies per1k by the window, so a fraction
 // dropped here is dropped 256 times at 262,144 tokens: a width of 1,000 elements is 1.95 MiB per
 // 1k, and truncated to 1 it prices a 512 MiB cache at 256.
-func engineCeilMiB(bytes int64) int {
+func ceilMiB(bytes int64) int {
 	return int((bytes + 1<<20 - 1) >> 20)
 }
 
-// engineIngestGeometry is the ingest path's one attempt at a model's geometry.
-//
-// Deliberately best-effort and silent about most failures: this runs while an administrator is
-// waiting for a job to start, the answer is an IMPROVEMENT to an estimate rather than anything
-// the ingest depends on, and every way it can fail already has a defined outcome — the row
-// keeps its floor.
-//
-// Only GGUF is attempted. A safetensors checkpoint carries no such header, and ADR 0074's first
-// measurement showed the image role's memory is dominated by compute buffers rather than by
-// anything a header could declare.
-func engineIngestGeometry(ctx context.Context, kind string, res engineResolved,
-	tokens *engineHfTokens) engineKVGeometry {
-	if !strings.EqualFold(strings.TrimSpace(kind), "gguf") {
-		return engineKVGeometry{}
-	}
-	url := strings.TrimSpace(res.DownloadURL)
-	if url == "" {
-		return engineKVGeometry{}
-	}
-	// A gated repository refuses the FILE to an anonymous caller even though it answered the
-	// metadata (ADR 0072, "P5 を実機で押した"), so the registered token is used here for the
-	// same reason the ingest task needs it. Without one, the read simply does not happen.
-	var token string
-	if res.Gated && tokens != nil {
-		if t, aerr := tokens.plaintext(ctx); aerr == nil {
-			token = t
-		}
-	}
-	geom, err := engineGGUFGeometry(ctx, url, token)
-	if err != nil {
-		log.Printf("engines: %s: no KV geometry from the GGUF header (%v) - the row keeps its floor",
-			res.Source, err)
-		return engineKVGeometry{}
-	}
-	return geom
-}
-
-// engineGGUFName is whether a key names a file this reader can parse at all. The bucket holds
+// ggufName is whether a key names a file this reader can parse at all. The bucket holds
 // safetensors beside GGUFs and a prefix read of the wrong format is a wasted round trip that
-// ends in "not a GGUF file" — the same guard engineSafetensorsName is for the other question.
-func engineGGUFName(key string) bool {
+// ends in "not a GGUF file" — the same guard SafetensorsName is for the other question.
+func ggufName(key string) bool {
 	return strings.EqualFold(path.Ext(strings.TrimSpace(key)), ".gguf")
 }
 
-// engineGGUFGeometryOfObject is the geometry of a file whose bytes are already in this
+// GGUFGeometryOfObject is the geometry of a file whose bytes are already in this
 // deployment's bucket — the road `POST …/models` and `…/objects/register` take, where there is
 // no upstream URL to read and there may never have been one (the bytes can outlive the job that
 // fetched them).
@@ -866,41 +833,41 @@ func engineGGUFName(key string) bool {
 // weights and nothing else, which fits almost any card and so let a row declaring 262,144 tokens
 // be switched on without a word (ADR 0074's 2026-09-19 follow-up).
 //
-// Best-effort and deliberately quiet, exactly like engineVaeOfObject next door: a refused read,
+// Best-effort and deliberately quiet, exactly like engineVaeOfObject in package main: a refused read,
 // an unconfigured bucket, a file that is not a GGUF, a header past the ceiling — all of them
 // leave the geometry unknown, which is where the row already was. The one thing it must not do
 // is fail the press.
-func engineGGUFGeometryOfObject(ctx context.Context, key string, storage *engineStorage) engineKVGeometry {
-	if !engineGGUFName(key) || storage == nil || !storage.configured() {
-		return engineKVGeometry{}
+func GGUFGeometryOfObject(ctx context.Context, key string, storage *modelstore.Bucket) Geometry {
+	if !ggufName(key) || storage == nil || !storage.Configured() {
+		return Geometry{}
 	}
-	geom, err := engineGGUFGeometryFrom(func(window int) ([]byte, error) {
-		return storage.prefix(ctx, key, window)
+	geom, err := ggufGeometryFrom(func(window int) ([]byte, error) {
+		return storage.Prefix(ctx, key, window)
 	})
 	if err != nil {
 		log.Printf("engines: %s: the attention geometry went unread (%v)", key, err)
-		return engineKVGeometry{}
+		return Geometry{}
 	}
 	return geom
 }
 
-// engineGeometryFile names the file whose header answers for the row: its own weights, under the
+// GeometryFile names the file whose header answers for the row: its own weights, under the
 // unflagged slot. Every other flag names a part, and a text encoder's header says nothing about
 // the model that loads it — the same rule engineVaeMainFile states for the other question.
-func engineGeometryFile(m store.EngineModel) (string, bool) {
+func GeometryFile(m store.EngineModel) (string, bool) {
 	for _, f := range m.Files {
-		if strings.TrimSpace(f.Flag) == "" && engineGGUFName(f.S3Key) {
+		if strings.TrimSpace(f.Flag) == "" && ggufName(f.S3Key) {
 			return f.S3Key, true
 		}
 	}
 	return "", false
 }
 
-// engineApplyGeometry writes a read header onto a row. One function, with engineRowGeometry and
-// engineStoreKV beside it, because the fields are one fact: a row carrying some of them and not
+// ApplyGeometry writes a read header onto a row. One function, with RowGeometry and
+// StoreKV beside it, because the fields are one fact: a row carrying some of them and not
 // the rest estimates its cache off a shape no file has, which is the bug this whole pass exists
 // to close.
-func engineApplyGeometry(m *store.EngineModel, geom engineKVGeometry) {
+func ApplyGeometry(m *store.EngineModel, geom Geometry) {
 	m.KVLayers, m.KVHeadsKV = geom.Layers, geom.HeadsKV
 	m.KVKeyLen, m.KVValueLen = geom.KeyLen, geom.ValLen
 	m.KVNextN, m.KVFullAttnInterval = geom.NextN, geom.FullAttnInterval
@@ -912,10 +879,10 @@ func engineApplyGeometry(m *store.EngineModel, geom engineKVGeometry) {
 	}
 }
 
-// engineRowGeometry is the geometry a row stored — what every estimate of a registered model is
+// RowGeometry is the geometry a row stored — what every estimate of a registered model is
 // computed from.
-func engineRowGeometry(m store.EngineModel) engineKVGeometry {
-	return engineKVGeometry{
+func RowGeometry(m store.EngineModel) Geometry {
+	return Geometry{
 		Layers: m.KVLayers, HeadsKV: m.KVHeadsKV, KeyLen: m.KVKeyLen, ValLen: m.KVValueLen,
 		NextN: m.KVNextN, FullAttnInterval: m.KVFullAttnInterval,
 		FullWidth: m.KVFullWidth, SWAWidth: m.KVSWAWidth, SlidingWindow: m.KVSlidingWindow,
@@ -923,8 +890,8 @@ func engineRowGeometry(m store.EngineModel) engineKVGeometry {
 	}
 }
 
-// engineStoreKV is a read header as the targeted writes take it.
-func engineStoreKV(g engineKVGeometry) store.EngineModelKV {
+// StoreKV is a read header as the targeted writes take it.
+func StoreKV(g Geometry) store.EngineModelKV {
 	return store.EngineModelKV{
 		Layers: g.Layers, HeadsKV: g.HeadsKV, KeyLen: g.KeyLen, ValueLen: g.ValLen,
 		NextN: g.NextN, FullAttnInterval: g.FullAttnInterval,
@@ -935,4 +902,4 @@ func engineStoreKV(g engineKVGeometry) store.EngineModelKV {
 
 // layered is whether this geometry was read layer by layer. A row stored before that carries
 // only the per-model numbers, which mis-size any model whose layers differ.
-func (g engineKVGeometry) layered() bool { return g.FullWidth > 0 || g.SWAWidth > 0 }
+func (g Geometry) Layered() bool { return g.FullWidth > 0 || g.SWAWidth > 0 }
