@@ -24,11 +24,13 @@ interface LayoutStore {
    * render can't clobber a saved layout before it's been read. */
   hydrated: boolean;
   /** `defer` coalesces only the history-entry restamp into a single trailing call (for divider
-   * drags). */
+   * drags). A change that has to wait for the unsaved-editor confirmation is dropped when the
+   * layout, the user or the tenant is another one by the time it is answered. */
   commit(next: Layout, push?: boolean, defer?: boolean): void;
   /** Action-route commit whose caller must know whether dirty navigation won. `ready` is asked
-   *  right before the commit, with no wait in between: the confirmation can stay open across a
-   *  change of user that leaves the layout as it is. False from it commits nothing. */
+   *  right before the commit, with no wait in between, for what the caller alone can tell (its
+   *  view is gone, say); the layout, the user and the tenant are checked here. False from it
+   *  commits nothing. */
   commitAction(next: Layout, push?: boolean, ready?: () => boolean): Promise<boolean>;
   /** Restore the tenant's saved split (or reset). Called at boot + tenant switch. */
   load(slug: string): void;
@@ -177,6 +179,19 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
       stampNow(next);
     }
   };
+  // Taken when a plan is made, asked once the confirmation is answered. The owner is compared apart
+  // from the layout: a change of user inside one tenant leaves the layout as it is while the dialog
+  // is open (App's reload asks a confirmation of its own, refused because one is open), and
+  // persist() writes under whoever is current.
+  const plannedFor = (): { layout: () => boolean; owner: () => boolean } => {
+    const layout = get().layout;
+    const user = getUser();
+    const tenant = getTenant();
+    return {
+      layout: () => get().layout === layout,
+      owner: () => getUser() === user && getTenant() === tenant,
+    };
+  };
   const commit = (next: Layout, push = true, defer = false): void => {
     const cur = get().layout;
     const destroyed = dirtyPanesDestroyedByLayout(cur, next);
@@ -184,8 +199,9 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
       commitUnchecked(next, push, defer);
       return;
     }
+    const planned = plannedFor();
     void confirmDirtyNavigation("layout", destroyed).then((proceed) => {
-      if (proceed) commitUnchecked(next, push, defer);
+      if (proceed && planned.layout() && planned.owner()) commitUnchecked(next, push, defer);
     });
   };
   return {
@@ -195,12 +211,12 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
     commit,
 
     async commitAction(next: Layout, push = true, ready?: () => boolean) {
-      const cur = get().layout;
-      const destroyed = dirtyPanesDestroyedByLayout(cur, next);
+      const planned = plannedFor();
+      const destroyed = dirtyPanesDestroyedByLayout(get().layout, next);
       if (destroyed.length > 0 && !(await confirmDirtyNavigation("layout", destroyed))) return false;
       // A dialog may have stayed open while another action changed the layout.
       // Never apply an action plan calculated from a stale snapshot.
-      if (get().layout !== cur) return false;
+      if (!planned.layout() || !planned.owner()) return false;
       if (ready && !ready()) return false;
       commitUnchecked(next, push);
       return true;
@@ -239,17 +255,19 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
         if (get().hydrated) schedulePersist();
         return;
       }
+      const planned = plannedFor();
       void confirmDirtyNavigation("history", destroyed).then((proceed) => {
         // Do not apply if another commit landed while the confirm dialog was open, so a stale
         // layout from history cannot overwrite and lose it (the Cancel-side restore push is
         // unnecessary too: the newer commit pushed its own history entry).
-        if (get().layout !== cur) return;
-        if (proceed) {
+        if (!planned.layout()) return;
+        if (proceed && planned.owner()) {
           set({ layout: l });
           if (get().hydrated) schedulePersist();
         } else {
           // popstate already moved the browser cursor. Restore the current layout as
-          // a fresh entry so Cancel also cancels the visible navigation.
+          // a fresh entry so Cancel (or an answer that came under another user) also cancels
+          // the visible navigation.
           try { history.pushState({ __af: true, layout: cur }, ""); } catch {}
         }
       });
