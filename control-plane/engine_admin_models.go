@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -181,9 +182,9 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 		found, err = a.mgr.store.SetEngineModelTrainedWords(ctx, key, id, engineTrimStrings(*b.TrainedWords))
 		action = "trained_words"
 	case b.Params != nil:
-		// Cleaned, not refused: engineParamsClean drops what the provider could not run and
+		// Cleaned, not refused: modelfile.ParamsClean drops what the provider could not run and
 		// keeps the rest, and a set that cleans down to nothing clears the row's declaration.
-		p := engineParamsClean(b.Params)
+		p := modelfile.ParamsClean(b.Params)
 		found, err = a.mgr.store.SetEngineModelParams(ctx, key, id, p)
 		action = "params"
 		if p == nil {
@@ -543,7 +544,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 		Precision:  strings.TrimSpace(b.Precision), BaseModel: strings.TrimSpace(b.BaseModel),
 		Source:       strings.TrimSpace(b.Source),
 		TrainedWords: engineTrimStrings(b.TrainedWords),
-		Params:       engineParamsClean(b.Params),
+		Params:       modelfile.ParamsClean(b.Params),
 	}
 	// 🔴 What is NOT copied across with it: the licence ACCEPTANCE. `license_accepted_by` and
 	// its tenant and timestamp are the record of a human act (ADR 0072 decision 10), and a row
@@ -581,7 +582,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 		// the bucket rather than leaving the row with no verdict. A hand-registered SD1.5/SDXL
 		// checkpoint is otherwise exactly the row `vae_missing` cannot mark and 揃える cannot
 		// repair — and nobody finds out until every request fails inside ComfyUI.
-		if file.VaeBundled == engineVaeUnknown && engineVaeMainFile(file.Flag) {
+		if file.VaeBundled == modelfile.VaeUnknown && engineVaeMainFile(file.Flag) {
 			file.VaeBundled = engineVaeOfObject(r.Context(), e.def.Provider, m.Kind, k, a.engineStorageBytes())
 		}
 		m.Files = append(m.Files, file)
@@ -596,9 +597,9 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 	// the weights and nothing else and therefore fits almost any card. Best-effort: a refused
 	// read leaves the row exactly where it would have been.
 	if !engineModelIsLora(m) && m.ContextCeiling == 0 && m.KVLayers == 0 {
-		if key, ok := engineGeometryFile(m); ok {
-			if geom := engineGGUFGeometryOfObject(r.Context(), key, a.engineStorageBytes()); geom.complete() {
-				engineApplyGeometry(&m, geom)
+		if key, ok := modelfile.GeometryFile(m); ok {
+			if geom := modelfile.GGUFGeometryOfObject(r.Context(), key, a.engineStorageBytes()); geom.Complete() {
+				modelfile.ApplyGeometry(&m, geom)
 			}
 		}
 	}
@@ -804,7 +805,7 @@ func engineKeptBecause(keys []string, keep map[string]string) string {
 
 // healGeometry reads a row's GGUF header out of the bucket and stores it, when the row has none.
 //
-// The gap it closes: engine_gguf.go reads a header at the RESOLVE, over the upstream URL, and a
+// The gap it closes: internal/modelfile/gguf.go reads a header at the RESOLVE, over the upstream URL, and a
 // row that never went down that road — registered from the bucket, rebuilt from a ledger key, or
 // simply taken in before the read existed — has no geometry and never gets one. Both deployments
 // are entirely in that state, which is why every llm row answers `vram_need_source: floor` and
@@ -824,7 +825,7 @@ func (a engineAdminAPI) healGeometry(ctx context.Context, e *engineRuntimeState,
 	//
 	// ⚠️ Which makes it "at most once per loading write", not "once": a header declaring no
 	// `<arch>.context_length` is read again every time. llama.cpp's converter always writes one,
-	// so this is a supported-input assumption rather than a leak — see engine_gguf.go's header.
+	// so this is a supported-input assumption rather than a leak — see internal/modelfile/gguf.go's header.
 	//
 	// And the widths likewise: a row read before them sizes a sliding or convolutional model as
 	// if every layer were full — twice gpt-oss-20b's measured cache — so a row without them is
@@ -832,15 +833,15 @@ func (a engineAdminAPI) healGeometry(ctx context.Context, e *engineRuntimeState,
 	// per-layer fold refuses (a per-layer array that does not cover every block) therefore stays
 	// in the "read again on every loading write" set above: the same bounded cost, and a refused
 	// bucket read has to be retried anyway.
-	if !ok || engineModelIsLora(cur) || (cur.ContextCeiling > 0 && engineRowGeometry(cur).layered()) {
+	if !ok || engineModelIsLora(cur) || (cur.ContextCeiling > 0 && modelfile.RowGeometry(cur).Layered()) {
 		return
 	}
-	key, ok := engineGeometryFile(cur)
+	key, ok := modelfile.GeometryFile(cur)
 	if !ok {
 		return
 	}
-	geom := engineGGUFGeometryOfObject(ctx, key, a.engineStorageBytes())
-	if !geom.complete() {
+	geom := modelfile.GGUFGeometryOfObject(ctx, key, a.engineStorageBytes())
+	if !geom.Complete() {
 		return
 	}
 	// 🔴 A targeted write. `cur` was read BEFORE a network round trip to object storage, so it
@@ -848,7 +849,7 @@ func (a engineAdminAPI) healGeometry(ctx context.Context, e *engineRuntimeState,
 	// changed while the read was in flight.
 	// cur.Files is the declaration the header was read out of — compared on write, so a
 	// replacement that landed while the read was in flight leaves this write with nothing to do.
-	if _, err := a.mgr.store.SetEngineModelGeometry(ctx, e.def.Key, id, cur.Files, engineStoreKV(geom)); err != nil {
+	if _, err := a.mgr.store.SetEngineModelGeometry(ctx, e.def.Key, id, cur.Files, modelfile.StoreKV(geom)); err != nil {
 		log.Printf("engines: %s/%s: the geometry was read and could not be stored (%v)", e.def.Key, id, err)
 		return
 	}

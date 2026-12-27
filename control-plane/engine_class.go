@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -45,11 +46,11 @@ func engineModelVramNeed(m store.EngineModel) (int, string) {
 	}
 	weights := int(total / (1024 * 1024))
 	// The KV cache, when the row knows enough to say. Both halves are required and neither is
-	// guessed: the geometry comes from the GGUF header (engine_gguf.go) and the window is the
+	// guessed: the geometry comes from the GGUF header (internal/modelfile/gguf.go) and the window is the
 	// operator's declared `context_tokens`, because llama.cpp allocates for the context it is
 	// GIVEN, not the one the model was trained at — measured, a 1.5B whose header says 32768
 	// allocated 448 MiB for the 16384 it was started with.
-	if kv := engineKVCacheMiB(engineRowGeometry(m), m.ContextTokens); kv > 0 {
+	if kv := modelfile.KVCacheMiB(modelfile.RowGeometry(m), m.ContextTokens); kv > 0 {
 		return weights + kv, engineVramWeightsKV
 	}
 	return weights, engineVramFloor

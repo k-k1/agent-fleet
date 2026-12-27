@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -209,7 +210,7 @@ func engineCompleteVaeUnread(provider string, m store.EngineModel) []string {
 		return nil
 	}
 	f, ok := engineVaeCheckpoint(m)
-	if !ok || strings.TrimSpace(f.VaeBundled) != engineVaeUnknown {
+	if !ok || strings.TrimSpace(f.VaeBundled) != modelfile.VaeUnknown {
 		return nil
 	}
 	return []string{"nobody has read " + path.Base(strings.TrimSpace(f.S3Key)) + ", so whether it carries a VAE" +
@@ -430,7 +431,7 @@ func engineCompleteDeclaration(flag, key string, object *engineObjectRow) store.
 		file.Bytes, file.Source, file.ArtifactIdentity = object.Bytes, object.Source, object.ArtifactIdentity
 	}
 	if flag == "--vae" {
-		file.VaeBundled = engineVaeYes
+		file.VaeBundled = modelfile.VaeYes
 	}
 	return file
 }

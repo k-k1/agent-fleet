@@ -23,6 +23,9 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -1525,13 +1528,13 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 	// The bucket really holds the job's key. A `done` or `failed` job only holds its destination
 	// while bytes are at it (engineIngestDestinationUnused), so without this the refusal under
 	// test would be the "could not look" one instead.
-	bucket := &fakeEngineStorageHead{states: map[string]string{
-		"image/checkpoints/job-history.safetensors": engineStoragePresent,
+	bucket := &modelstoretest.Metadata{States: map[string]string{
+		"image/checkpoints/job-history.safetensors": modelstore.Present,
 	}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		cluster: "c", ecs: ecsAPI, store: st, models: st,
-		storage: newEngineStorage("models", bucket),
+		storage: modelstore.New("models", bucket),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
@@ -1630,15 +1633,15 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 		target string
 	}{
 		// The bytes are gone: the job is a memory, and nothing can be overwritten.
-		{name: "deleted", state: engineStorageMissing, code: http.StatusOK},
+		{name: "deleted", state: modelstore.Missing, code: http.StatusOK},
 		// The bytes are there. This is what the fence exists for, and the way out names the job.
-		{name: "still there", state: engineStoragePresent, code: http.StatusConflict,
+		{name: "still there", state: modelstore.Present, code: http.StatusConflict,
 			next: "dismiss_job", target: "old-ingest"},
 		// 🔴 Nobody could look. Not being able to ask is not proof the key is free, so it stays
 		// held — and the answer says which of the two it is rather than asserting bytes it did not
 		// see. `wait`, not `dismiss_job`: forgetting the job would drop the only written address
 		// for bytes that may well still be there.
-		{name: "bucket refused", state: engineStorageUnknown, code: http.StatusConflict,
+		{name: "bucket refused", state: modelstore.Unknown, code: http.StatusConflict,
 			next: "wait", target: "old-ingest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1651,7 +1654,7 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 			reg.ing = &engineIngester{
 				def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 				cluster: "c", ecs: ecsAPI, store: st, models: st,
-				storage: newEngineStorage("models", &fakeEngineStorageHead{states: map[string]string{key: tc.state}}),
+				storage: modelstore.New("models", &modelstoretest.Metadata{States: map[string]string{key: tc.state}}),
 			}
 			a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 			// The finished ingest that wrote those bytes, still in the history — which is right:
@@ -1711,7 +1714,7 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 			// 🔴 The sentence must not assert bytes nobody saw. "it holds bytes a record still
 			// describes" is what sent the operator to dismiss a job over a key that was empty.
 			said := strings.Contains(out.Error.Message, "holds bytes a record still describes")
-			if want := tc.state == engineStoragePresent; said != want {
+			if want := tc.state == modelstore.Present; said != want {
 				t.Errorf("the refusal claims the bytes are there = %v, want %v: %s", said, want, out.Error.Message)
 			}
 		})
@@ -2076,7 +2079,7 @@ func TestEngineAdminWillNotCallAFloorAFitWhenAWindowIsDeclared(t *testing.T) {
 	}
 }
 
-// 🔥 The gap engine_gguf.go's own header comment admitted and nobody had closed: "a row
+// 🔥 The gap internal/modelfile/gguf.go's own header comment admitted and nobody had closed: "a row
 // registered from the bucket still reaches this reader through no road, so its geometry stays
 // unknown". BOTH deployments are entirely in that state — every llm row answers
 // `vram_need_source: floor`, the weights and nothing else — so the guard above could only ask
@@ -2090,24 +2093,15 @@ func TestEngineAdminHealsAMissingGeometryFromTheBucket(t *testing.T) {
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
 	e.catalog = newEngineCatalog(st, "image")
 	key := "image/checkpoints/qwen.gguf"
-	bucket := &fakeEngineStorageHead{
-		states: map[string]string{key: engineStoragePresent},
-		head: map[string][]byte{key: ggufBuild(t, 3, []ggufKV{
-			{"general.architecture", ggufTypeString, "qwen35"},
-			{"qwen35.block_count", ggufTypeUint32, 65},
-			{"qwen35.context_length", ggufTypeUint32, 262144},
-			{"qwen35.attention.head_count_kv", ggufTypeUint32, 4},
-			{"qwen35.attention.key_length", ggufTypeUint32, 256},
-			{"qwen35.attention.value_length", ggufTypeUint32, 256},
-			{"qwen35.nextn_predict_layers", ggufTypeUint32, 1},
-			{"qwen35.full_attention_interval", ggufTypeUint32, 4},
-		})},
+	bucket := &modelstoretest.Metadata{
+		States: map[string]string{key: modelstore.Present},
+		Head:   map[string][]byte{key: modelfiletest.Qwen35Header(t)},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: newEngineStorage("models", bucket),
+		storage: modelstore.New("models", bucket),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
@@ -2162,15 +2156,15 @@ func TestEngineAdminGeometryHealIsBestEffort(t *testing.T) {
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
 	e.catalog = newEngineCatalog(st, "image")
 	key := "image/checkpoints/unreadable.gguf"
-	bucket := &fakeEngineStorageHead{
-		states:    map[string]string{key: engineStoragePresent},
-		prefixErr: map[string]error{key: errors.New("AccessDenied")},
+	bucket := &modelstoretest.Metadata{
+		States:    map[string]string{key: modelstore.Present},
+		PrefixErr: map[string]error{key: errors.New("AccessDenied")},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: newEngineStorage("models", bucket),
+		storage: modelstore.New("models", bucket),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
@@ -2213,25 +2207,16 @@ func TestEngineAdminGeometryHealDoesNotRevertAConcurrentEdit(t *testing.T) {
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
 	e.catalog = newEngineCatalog(st, "image")
 	key := "image/checkpoints/qwen.gguf"
-	header := ggufBuild(t, 3, []ggufKV{
-		{"general.architecture", ggufTypeString, "qwen35"},
-		{"qwen35.block_count", ggufTypeUint32, 65},
-		{"qwen35.context_length", ggufTypeUint32, 262144},
-		{"qwen35.attention.head_count_kv", ggufTypeUint32, 4},
-		{"qwen35.attention.key_length", ggufTypeUint32, 256},
-		{"qwen35.attention.value_length", ggufTypeUint32, 256},
-		{"qwen35.nextn_predict_layers", ggufTypeUint32, 1},
-		{"qwen35.full_attention_interval", ggufTypeUint32, 4},
-	})
-	bucket := &fakeEngineStorageHead{
-		states: map[string]string{key: engineStoragePresent},
-		head:   map[string][]byte{key: header},
+	header := modelfiletest.Qwen35Header(t)
+	bucket := &modelstoretest.Metadata{
+		States: map[string]string{key: modelstore.Present},
+		Head:   map[string][]byte{key: header},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: newEngineStorage("models", bucket),
+		storage: modelstore.New("models", bucket),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
@@ -2277,24 +2262,15 @@ func TestEngineAdminGeometryHealUpgradesAPreModifierRow(t *testing.T) {
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
 	e.catalog = newEngineCatalog(st, "image")
 	key := "image/checkpoints/qwen.gguf"
-	bucket := &fakeEngineStorageHead{
-		states: map[string]string{key: engineStoragePresent},
-		head: map[string][]byte{key: ggufBuild(t, 3, []ggufKV{
-			{"general.architecture", ggufTypeString, "qwen35"},
-			{"qwen35.block_count", ggufTypeUint32, 65},
-			{"qwen35.context_length", ggufTypeUint32, 262144},
-			{"qwen35.attention.head_count_kv", ggufTypeUint32, 4},
-			{"qwen35.attention.key_length", ggufTypeUint32, 256},
-			{"qwen35.attention.value_length", ggufTypeUint32, 256},
-			{"qwen35.nextn_predict_layers", ggufTypeUint32, 1},
-			{"qwen35.full_attention_interval", ggufTypeUint32, 4},
-		})},
+	bucket := &modelstoretest.Metadata{
+		States: map[string]string{key: modelstore.Present},
+		Head:   map[string][]byte{key: modelfiletest.Qwen35Header(t)},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: newEngineStorage("models", bucket),
+		storage: modelstore.New("models", bucket),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	// The 0062 shape: four numbers, no modifiers, no ceiling.
@@ -2371,24 +2347,15 @@ func TestEngineAdminGeometryHealWillNotStapleAnOldShapeToANewFile(t *testing.T) 
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
 	e.catalog = newEngineCatalog(st, "image")
 	old := "image/checkpoints/old.gguf"
-	bucket := &fakeEngineStorageHead{
-		states: map[string]string{old: engineStoragePresent},
-		head: map[string][]byte{old: ggufBuild(t, 3, []ggufKV{
-			{"general.architecture", ggufTypeString, "qwen35"},
-			{"qwen35.block_count", ggufTypeUint32, 65},
-			{"qwen35.context_length", ggufTypeUint32, 262144},
-			{"qwen35.attention.head_count_kv", ggufTypeUint32, 4},
-			{"qwen35.attention.key_length", ggufTypeUint32, 256},
-			{"qwen35.attention.value_length", ggufTypeUint32, 256},
-			{"qwen35.nextn_predict_layers", ggufTypeUint32, 1},
-			{"qwen35.full_attention_interval", ggufTypeUint32, 4},
-		})},
+	bucket := &modelstoretest.Metadata{
+		States: map[string]string{old: modelstore.Present},
+		Head:   map[string][]byte{old: modelfiletest.Qwen35Header(t)},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
 		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: newEngineStorage("models", bucket),
+		storage: modelstore.New("models", bucket),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{

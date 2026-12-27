@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -119,7 +121,7 @@ func (p enginePlan) main() (enginePlanFile, bool) {
 // enginePlanFor works out what taking `b` in would do, without doing any of it.
 //
 // It answers a second value: what the checkpoint's own header said about the VAE
-// (engine_safetensors.go). The resolve route puts that on screen and the press writes it onto the
+// (internal/modelfile/safetensors.go). The resolve route puts that on screen and the press writes it onto the
 // file, and reading it HERE is what keeps one header read serving both.
 func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, e *engineRuntimeState,
 	b engineIngestBody, res engineResolved) (enginePlan, string) {
@@ -217,11 +219,11 @@ func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, 
 	// reads a WHOLE checkpoint only — a split family's main file is a diffusion model and the
 	// question is meaningless for it, and the families that answer it (engineFamilyVaes) are all
 	// of the first kind.
-	vae := engineVaeUnknown
+	vae := modelfile.VaeUnknown
 	if main, ok := plan.main(); ok && plan.MainFlag == "" {
 		vae = engineVaeOfIngest(ctx, provider, b.Kind, main.Key, res, a.hfTokens())
 	}
-	if vae == engineVaeNo && !enginePlanHasFlag(plan.Files, "--vae") {
+	if vae == modelfile.VaeNo && !enginePlanHasFlag(plan.Files, "--vae") {
 		if v, ok := engineFamilyVaes[base]; ok {
 			vres, aerr := engineIngestResolve(ctx, engineIngestSource{HF: &engineIngestHF{Repo: v.Repo, File: v.File}})
 			if aerr != nil {
@@ -335,7 +337,7 @@ func engineLedgerLookup(ctx context.Context, held enginePartsHeld, identity stri
 		case a.ArtifactIdentity != identity:
 			continue
 		}
-		if held.storage.verify(ctx, k).State != engineStoragePresent {
+		if held.storage.Verify(ctx, k).State != modelstore.Present {
 			continue
 		}
 		return k, a, true

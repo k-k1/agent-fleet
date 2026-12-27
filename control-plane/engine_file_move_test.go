@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -96,7 +98,7 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 		t.Fatal(err)
 	}
 	from := animaMisplacedRow().Files[0].S3Key
-	head := &fakeEngineStorageHead{states: map[string]string{from: engineStoragePresent}}
+	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
 	ecsAPI := &fakeIngestECS{}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	e.settings, e.ctrl = st, nil
@@ -104,7 +106,7 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: newEngineStorage("models", head),
+		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: modelstore.New("models", head),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
@@ -205,7 +207,7 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := animaMisplacedRow().Files[0].S3Key
-	head := &fakeEngineStorageHead{states: map[string]string{from: engineStoragePresent}}
+	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
 	ecsAPI := &fakeIngestECS{fail: "TaskDefinition is inactive"}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	e.settings, e.ctrl = st, nil
@@ -213,7 +215,7 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: newEngineStorage("models", head),
+		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: modelstore.New("models", head),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	press := func() (int, string) {
@@ -258,7 +260,7 @@ func TestCompleteRefusesToMoveBytesAnotherRowDeclares(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := row.Files[0].S3Key
-	head := &fakeEngineStorageHead{states: map[string]string{from: engineStoragePresent}}
+	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
 	ecsAPI := &fakeIngestECS{}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	e.settings, e.ctrl = st, nil
@@ -266,7 +268,7 @@ func TestCompleteRefusesToMoveBytesAnotherRowDeclares(t *testing.T) {
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: newEngineStorage("models", head),
+		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: modelstore.New("models", head),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	rec := httptest.NewRecorder()
@@ -291,7 +293,7 @@ func TestCompleteRefusesToMoveBytesThatAreNotThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := animaMisplacedRow().Files[0].S3Key
-	head := &fakeEngineStorageHead{states: map[string]string{from: engineStorageMissing}}
+	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Missing}}
 	ecsAPI := &fakeIngestECS{}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	e.settings, e.ctrl = st, nil
@@ -299,7 +301,7 @@ func TestCompleteRefusesToMoveBytesThatAreNotThere(t *testing.T) {
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	reg.ing = &engineIngester{
 		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: newEngineStorage("models", head),
+		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: modelstore.New("models", head),
 	}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	rec := httptest.NewRecorder()

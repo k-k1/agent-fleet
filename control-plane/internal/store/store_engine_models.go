@@ -56,12 +56,12 @@ type EngineModel struct {
 	//
 	// Unlike the four above, a zero here is SAFE: it means the architecture has no such field,
 	// or the row was written before they were read, and both reduce to "every layer caches".
-	// See engineKVGeometry.cacheLayers for the measurement that made them necessary.
+	// See modelfile.Geometry.cacheLayers for the measurement that made them necessary.
 	KVNextN, KVFullAttnInterval int
 	// The per-layer geometry, folded into what the cache arithmetic needs: KVFullWidth and
 	// KVSWAWidth are Σ n_head_kv(il) × (key_length(il) + value_length(il)) over the layers that
 	// cache every token and over the sliding-window layers, and KVSlidingWindow is
-	// <arch>.attention.sliding_window. See engineKVGeometry.FullWidth for how they are read.
+	// <arch>.attention.sliding_window. See modelfile.Geometry.FullWidth for how they are read.
 	//
 	// When either width is non-zero it SUPERSEDES the formula over the six columns above, which
 	// can only describe a model whose layers all look alike. All three zero means the row was
@@ -249,7 +249,7 @@ type EngineModelFile struct {
 	// not permission to reuse whatever bytes happen to occupy the key now.
 	ArtifactIdentity string `json:"artifactIdentity,omitempty"`
 	// VaeBundled is whether THIS file carries the VAE tensors its family decodes with — "yes",
-	// "no", or absent for "nobody read the header" (engine_safetensors.go). It decides the one
+	// "no", or absent for "nobody read the header" (internal/modelfile/safetensors.go). It decides the one
 	// fault that otherwise costs a checkpoint switch to discover: an SDXL checkpoint published
 	// without a VAE validates, loads, and then fails every request inside ComfyUI.
 	//

@@ -16,6 +16,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -27,7 +31,7 @@ type engineLedgerHarness struct {
 	e      *engineRuntimeState
 	st     *store.SQL
 	role   string
-	bucket *fakeEngineStorageHead
+	bucket *modelstoretest.Metadata
 	ecs    *fakeIngestECS
 }
 
@@ -60,13 +64,13 @@ func newEngineLedgerHarnessFor(t *testing.T, e *engineRuntimeState) *engineLedge
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{role: e}}
 	h := &engineLedgerHarness{
 		e: e, st: st, role: role, ecs: &fakeIngestECS{},
-		bucket: &fakeEngineStorageHead{states: map[string]string{}, bytes: map[string]int64{}},
+		bucket: &modelstoretest.Metadata{States: map[string]string{}, Bytes: map[string]int64{}},
 	}
 	reg.ing = &engineIngester{
 		def: engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"},
 			SecurityGroups: []string{"sg-1"}, Bucket: "models"},
 		cluster: "c", ecs: h.ecs, store: st, models: st,
-		storage: newEngineStorage("models", h.bucket),
+		storage: modelstore.New("models", h.bucket),
 	}
 	h.a = engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	return h
@@ -74,18 +78,18 @@ func newEngineLedgerHarnessFor(t *testing.T, e *engineRuntimeState) *engineLedge
 
 // put stages bytes in the fake bucket.
 func (h *engineLedgerHarness) put(key string, bytes int64) {
-	h.bucket.states[key] = engineStoragePresent
-	h.bucket.bytes[key] = bytes
+	h.bucket.States[key] = modelstore.Present
+	h.bucket.Bytes[key] = bytes
 }
 
 // header stages what the first bytes of an object ARE, which is the only thing the VAE question
 // can be answered from. A key put without one is present and unreadable — the ordinary state of
 // every object in these tests, and the state whose verdict is "nobody read it".
 func (h *engineLedgerHarness) header(key string, head []byte) {
-	if h.bucket.head == nil {
-		h.bucket.head = map[string][]byte{}
+	if h.bucket.Head == nil {
+		h.bucket.Head = map[string][]byte{}
 	}
-	h.bucket.head[key] = head
+	h.bucket.Head[key] = head
 }
 
 func (h *engineLedgerHarness) row(t *testing.T, m store.EngineModel) {
@@ -177,7 +181,7 @@ func TestLedgerAgreesWithTheKeyTheIngestComposes(t *testing.T) {
 func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 	now := time.Date(2026, 9, 15, 4, 0, 0, 0, time.UTC)
 	l := engineLedgerJoin("image",
-		[]engineStorageObject{
+		[]modelstore.Object{
 			{Key: "image/vae/qwen_image_vae.safetensors", Bytes: 253_800_000, LastModified: now},
 			{Key: "image/checkpoints/orphan.safetensors", Bytes: 42},
 		},
@@ -197,7 +201,7 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 		}})
 
 	vae := l.at("image/vae/qwen_image_vae.safetensors")
-	if vae == nil || vae.State != engineStoragePresent || len(vae.DeclaredBy) != 1 ||
+	if vae == nil || vae.State != modelstore.Present || len(vae.DeclaredBy) != 1 ||
 		vae.DeclaredBy[0].ModelID != "anima-v1" || vae.DeclaredBy[0].Flag != "--vae" {
 		t.Fatalf("the declared VAE = %+v", vae)
 	}
@@ -206,11 +210,11 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 	}
 	// 🔴 The line the old storage route could not draw at all: bytes nobody reads.
 	if orphan := l.at("image/checkpoints/orphan.safetensors"); orphan == nil ||
-		len(orphan.DeclaredBy) != 0 || orphan.State != engineStoragePresent {
+		len(orphan.DeclaredBy) != 0 || orphan.State != modelstore.Present {
 		t.Errorf("the orphan = %+v, want present and declared by nobody", l.at("image/checkpoints/orphan.safetensors"))
 	}
 	// And its opposite: a row pointing at a key the bucket does not hold.
-	if gone := l.at("image/diffusion_models/gone.safetensors"); gone == nil || gone.State != engineStorageMissing {
+	if gone := l.at("image/diffusion_models/gone.safetensors"); gone == nil || gone.State != modelstore.Missing {
 		t.Errorf("the purged key = %+v, want missing", l.at("image/diffusion_models/gone.safetensors"))
 	}
 	if l.at("llm/elsewhere.gguf") != nil {
@@ -254,7 +258,7 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 // denied is therefore the one failure this route must never have.
 func TestLedgerRefusesRatherThanAnsweringAnEmptyBucket(t *testing.T) {
 	h := newEngineLedgerHarness(t)
-	h.bucket.listErr = errEngineStorageUnconfigured
+	h.bucket.ListErr = modelstore.ErrUnconfigured
 	rec := h.call(t, h.a.getObjects, "GET", "/api/admin/engines/image/objects", "", nil)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a refused listing = %d %s, want 503", rec.Code, rec.Body.String())
@@ -369,20 +373,20 @@ func TestRegisterReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 		{
 			name:    "published with no VAE",
 			tensors: []string{"model.diffusion_model.input_blocks.0.0.weight"},
-			verdict: engineVaeNo, attach: true,
+			verdict: modelfile.VaeNo, attach: true,
 		},
 		{
 			name: "bundling its own",
 			tensors: []string{"model.diffusion_model.input_blocks.0.0.weight",
 				"first_stage_model.decoder.conv_in.weight"},
-			verdict: engineVaeYes, attach: false,
+			verdict: modelfile.VaeYes, attach: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newEngineLedgerHarness(t)
 			const key = "image/checkpoints/somexl_v3.safetensors"
 			h.put(key, 6_900_000_000)
-			h.header(key, safetensorsFixture(t, tc.tensors))
+			h.header(key, modelfiletest.Safetensors(t, tc.tensors))
 			// The family's own VAE, already in the bucket: the remedy is then a declaration and
 			// this test reaches no network at all.
 			h.put(engineFamilyVaes["sdxl"].S3Key, 334_600_000)
@@ -436,7 +440,7 @@ func TestRegisterRebuildsAChatRowFromFlatBytes(t *testing.T) {
 	h := newEngineLedgerChatHarness(t)
 	const key = "llm/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
 	h.put(key, 1_120_000_000)
-	h.header(key, qwen2Header(t))
+	h.header(key, modelfiletest.Qwen2Header(t))
 
 	rec := h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/llm/objects/register",
 		`{"key":"`+key+`"}`, nil)
@@ -560,7 +564,7 @@ func TestRegisterRefusesAPartAndAKeyNobodyOwns(t *testing.T) {
 			rec.Code, rec.Body.String())
 	}
 	// A key with nothing at it is a 404 and never a row: HeadObject is asked, not the listing.
-	h.bucket.states["image/checkpoints/never-uploaded.safetensors"] = engineStorageMissing
+	h.bucket.States["image/checkpoints/never-uploaded.safetensors"] = modelstore.Missing
 	rec = h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 		`{"key":"image/checkpoints/never-uploaded.safetensors"}`, nil)
 	if rec.Code != http.StatusNotFound {
@@ -569,7 +573,7 @@ func TestRegisterRefusesAPartAndAKeyNobodyOwns(t *testing.T) {
 	// 🔴 And a bucket that could not be ASKED is a 503, never a 404. Treating an inability to look
 	// as absence is what would register a row pointing at nothing — the same rule HeadObject's
 	// classification is built on.
-	h.bucket.states["image/checkpoints/unaskable.safetensors"] = engineStorageUnknown
+	h.bucket.States["image/checkpoints/unaskable.safetensors"] = modelstore.Unknown
 	rec = h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 		`{"key":"image/checkpoints/unaskable.safetensors"}`, nil)
 	if rec.Code != http.StatusServiceUnavailable {
@@ -675,7 +679,7 @@ func TestLedgerDropsAKeyWithNeitherBytesNorADeclaration(t *testing.T) {
 	if strings.Join(keys, " ") != strings.Join(want, " ") {
 		t.Fatalf("ledger = %v, want %v", keys, want)
 	}
-	if l.at("image/vae/declared-but-purged.safetensors").State != engineStorageMissing {
+	if l.at("image/vae/declared-but-purged.safetensors").State != modelstore.Missing {
 		t.Error("a row pointing at nothing lost its missing mark, which is the fault it reports")
 	}
 }
@@ -710,7 +714,7 @@ func TestDeleteObjectShowsTheDeletionInTheLedger(t *testing.T) {
 		t.Fatalf("a second press = %d, %d tasks; want 200 and still one task", again.Code, len(h.ecs.run))
 	}
 	// And once the bytes are gone the line goes with them, rather than turning into `missing`.
-	delete(h.bucket.states, "image/checkpoints/orphan.safetensors")
+	delete(h.bucket.States, "image/checkpoints/orphan.safetensors")
 	led = h.call(t, h.a.getObjects, "GET", "/api/admin/engines/image/objects", "", nil)
 	if err := json.Unmarshal(led.Body.Bytes(), &ledger); err != nil {
 		t.Fatal(err)
@@ -722,7 +726,7 @@ func TestDeleteObjectShowsTheDeletionInTheLedger(t *testing.T) {
 
 // An object being deleted is not one to declare or move onto: the bytes are on their way out.
 func TestLedgerWillNotOfferAnObjectThatIsBeingDeleted(t *testing.T) {
-	l := engineLedgerJoin("image", []engineStorageObject{
+	l := engineLedgerJoin("image", []modelstore.Object{
 		{Key: "image/vae/qwen_image_vae.safetensors", Bytes: 10},
 	}, nil, nil)
 	l.applyDeleting(map[string]time.Time{"image/vae/qwen_image_vae.safetensors": time.Now()})

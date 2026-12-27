@@ -14,15 +14,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // ledgerOf builds a ledger from a bucket listing alone, which is every case below except the ones
 // that are about a declaration.
 func ledgerOf(keys ...string) *engineLedger {
-	objects := make([]engineStorageObject, 0, len(keys))
+	objects := make([]modelstore.Object, 0, len(keys))
 	for _, key := range keys {
-		objects = append(objects, engineStorageObject{Key: key, Bytes: 1_000})
+		objects = append(objects, modelstore.Object{Key: key, Bytes: 1_000})
 	}
 	return engineLedgerJoin("image", objects, nil, nil)
 }
@@ -174,7 +176,7 @@ func TestCompleteAsksWhenARoleHasSeveralCandidates(t *testing.T) {
 // would be a row that validates and fails inside ComfyUI.
 func TestCompleteWillNotGuessWhichEncoderIsWhich(t *testing.T) {
 	m := store.EngineModel{Role: "image", ID: "sd35", Kind: "checkpoint", BaseModel: "sd35",
-		Files: []store.EngineModelFile{{S3Key: "image/checkpoints/sd35.safetensors", VaeBundled: engineVaeYes}}}
+		Files: []store.EngineModelFile{{S3Key: "image/checkpoints/sd35.safetensors", VaeBundled: modelfile.VaeYes}}}
 	files := planActions(t, m, ledgerOf("image/checkpoints/sd35.safetensors",
 		"image/text_encoders/clip_l.safetensors"), engineCompleteBody{})
 	for _, flag := range []string{"--clip_l", "--clip_g", "--t5xxl"} {
@@ -219,7 +221,7 @@ func TestCompleteRefusesToTakeAFilledSlotWithoutReplace(t *testing.T) {
 func TestCompleteMovesAWholeCheckpointThatIsTooDeep(t *testing.T) {
 	misplaced := "image/checkpoints/split_files/sdxl_base.safetensors"
 	m := store.EngineModel{Role: "image", ID: "sdxl", Kind: "checkpoint", BaseModel: "sdxl",
-		Files: []store.EngineModelFile{{S3Key: misplaced, VaeBundled: engineVaeYes}}}
+		Files: []store.EngineModelFile{{S3Key: misplaced, VaeBundled: modelfile.VaeYes}}}
 	fix, ok := engineCompleteMainFix("image", true, "sdxl", m)
 	if !ok || fix.Flag != "" || fix.To != "image/checkpoints/sdxl_base.safetensors" {
 		t.Fatalf("fix = %+v (%v), want the unflagged slot moved one directory up", fix, ok)
@@ -236,7 +238,7 @@ func TestCompleteMovesAWholeCheckpointThatIsTooDeep(t *testing.T) {
 // whose checkpoint was READ and carries none cannot generate a picture at all.
 func TestCompleteOffersTheFamilyVaeToACheckpointThatCarriesNone(t *testing.T) {
 	m := store.EngineModel{Role: "image", ID: "sdxl", Kind: "checkpoint", BaseModel: "sdxl",
-		Files: []store.EngineModelFile{{S3Key: "image/checkpoints/sdxl.safetensors", VaeBundled: engineVaeNo}}}
+		Files: []store.EngineModelFile{{S3Key: "image/checkpoints/sdxl.safetensors", VaeBundled: modelfile.VaeNo}}}
 	l := ledgerOf("image/checkpoints/sdxl.safetensors", "image/vae/sdxl_vae.safetensors")
 	files := planActions(t, m, l, engineCompleteBody{})
 	if got := files["--vae"]; got.Action != engineCompleteActDeclare ||
@@ -244,7 +246,7 @@ func TestCompleteOffersTheFamilyVaeToACheckpointThatCarriesNone(t *testing.T) {
 		t.Fatalf("the family VAE = %+v, want the stock file declared from the bucket", got)
 	}
 	// A checkpoint that carries its own is asked nothing.
-	m.Files[0].VaeBundled = engineVaeYes
+	m.Files[0].VaeBundled = modelfile.VaeYes
 	if got := planActions(t, m, l, engineCompleteBody{}); len(got) != 0 {
 		t.Errorf("a complete row was offered %+v", got)
 	}

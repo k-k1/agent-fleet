@@ -1,6 +1,6 @@
-package main
+package modelfile
 
-// engine_safetensors.go — "does this checkpoint carry a VAE", read from the file's own tensor
+// safetensors.go — "does this checkpoint carry a VAE", read from the file's own tensor
 // list (ADR 0072 follow-up, VAE detection).
 //
 // Why a header read rather than a rule: an SDXL checkpoint published without VAE tensors passes
@@ -19,7 +19,7 @@ package main
 //
 // Where the bytes are read FROM is whichever road holds them: the upstream URL over HTTP Range
 // before anything is downloaded, and this deployment's own bucket for a file that is already
-// here. The parser is the same one either way (engineSafetensorsVaeOf), because the verdict is
+// here. The parser is the same one either way (SafetensorsVaeOf), because the verdict is
 // written into a row once and read from there forever — two roads that disagreed would be two
 // rows that disagree.
 //
@@ -42,9 +42,9 @@ import (
 // The three answers. Empty is "nobody read it", which is what every row taken in before this
 // existed carries and what a failed read leaves behind.
 const (
-	engineVaeUnknown = ""
-	engineVaeYes     = "yes"
-	engineVaeNo      = "no"
+	VaeUnknown = ""
+	VaeYes     = "yes"
+	VaeNo      = "no"
 )
 
 // safetensorsHeadWindow is the first read. A single-file SDXL checkpoint's header is a few
@@ -71,13 +71,13 @@ var errSafetensorsShort = errors.New("safetensors: header window is short")
 // declaring every checkpoint fine, which is the direction that fails silently.
 var safetensorsVaePrefixes = []string{"first_stage_model.", "vae."}
 
-// engineSafetensorsHasVae reads a prefix of a safetensors file and answers whether its tensor
+// safetensorsHasVae reads a prefix of a safetensors file and answers whether its tensor
 // list includes a VAE.
 //
 // It parses the header by STREAMING the keys rather than unmarshalling it whole: the values are
 // per-tensor objects nothing here reads, and a checkpoint's header is large enough that decoding
 // it into a map is a megabyte of garbage per read for one boolean.
-func engineSafetensorsHasVae(buf []byte) (bool, error) {
+func safetensorsHasVae(buf []byte) (bool, error) {
 	if len(buf) < 8 {
 		return false, errSafetensorsShort
 	}
@@ -119,7 +119,7 @@ func engineSafetensorsHasVae(buf []byte) (bool, error) {
 	return false, nil
 }
 
-// engineSafetensorsVaeOf is the whole verdict, expressed over a source that can hand back the
+// SafetensorsVaeOf is the whole verdict, expressed over a source that can hand back the
 // first n bytes of the file and nothing else.
 //
 // The two-step window is what this owns and what every caller would otherwise re-invent: one
@@ -132,40 +132,40 @@ func engineSafetensorsHasVae(buf []byte) (bool, error) {
 // (engineVaeOfIngest), and out of this deployment's own bucket for a row registered from bytes
 // that are already here (engineVaeOfObject). The verdict is written into a catalogue row once and
 // read from there forever, so two roads that disagreed would be two rows that disagree.
-func engineSafetensorsVaeOf(read func(window int) ([]byte, error)) (string, error) {
-	has, err := engineSafetensorsTry(read, safetensorsHeadWindow)
+func SafetensorsVaeOf(read func(window int) ([]byte, error)) (string, error) {
+	has, err := safetensorsTry(read, safetensorsHeadWindow)
 	if errors.Is(err, errSafetensorsShort) {
-		has, err = engineSafetensorsTry(read, safetensorsHeadMax)
+		has, err = safetensorsTry(read, safetensorsHeadMax)
 	}
 	if err != nil {
-		return engineVaeUnknown, err
+		return VaeUnknown, err
 	}
 	if has {
-		return engineVaeYes, nil
+		return VaeYes, nil
 	}
-	return engineVaeNo, nil
+	return VaeNo, nil
 }
 
-func engineSafetensorsTry(read func(window int) ([]byte, error), window int) (bool, error) {
+func safetensorsTry(read func(window int) ([]byte, error), window int) (bool, error) {
 	buf, err := read(window)
 	if err != nil {
 		return false, err
 	}
-	return engineSafetensorsHasVae(buf)
+	return safetensorsHasVae(buf)
 }
 
-// engineSafetensorsVae fetches enough of a file to answer the question, over HTTP Range.
+// SafetensorsVae fetches enough of a file to answer the question, over HTTP Range.
 //
 // `token` is the operator's Hugging Face token when one is registered, for the same reason the
 // GGUF geometry read needs it: a gated repository answers metadata anonymously and refuses the
 // file. Without one, a gated model's verdict simply stays unknown.
-func engineSafetensorsVae(ctx context.Context, url, token string) (string, error) {
-	return engineSafetensorsVaeOf(func(window int) ([]byte, error) {
-		return engineSafetensorsHead(ctx, url, token, window)
+func SafetensorsVae(ctx context.Context, url, token string) (string, error) {
+	return SafetensorsVaeOf(func(window int) ([]byte, error) {
+		return safetensorsHead(ctx, url, token, window)
 	})
 }
 
-func engineSafetensorsHead(ctx context.Context, url, token string, window int) ([]byte, error) {
+func safetensorsHead(ctx context.Context, url, token string, window int) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -174,7 +174,7 @@ func engineSafetensorsHead(ctx context.Context, url, token string, window int) (
 	if t := strings.TrimSpace(token); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
 	}
-	resp, err := engineIngestHTTP.Do(req)
+	resp, err := HTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -188,10 +188,10 @@ func engineSafetensorsHead(ctx context.Context, url, token string, window int) (
 	return io.ReadAll(io.LimitReader(resp.Body, int64(window)))
 }
 
-// engineSafetensorsName says whether a file is one this can be asked about at all. A `.ckpt` is
+// SafetensorsName says whether a file is one this can be asked about at all. A `.ckpt` is
 // a pickle with no header to read, and a row holding one keeps the unknown verdict rather than
 // being reported as a checkpoint with no VAE.
-func engineSafetensorsName(name string) bool {
+func SafetensorsName(name string) bool {
 	l := strings.ToLower(strings.TrimSpace(name))
 	return strings.HasSuffix(l, ".safetensors") || strings.HasSuffix(l, ".sft")
 }

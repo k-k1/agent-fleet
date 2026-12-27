@@ -40,6 +40,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -811,8 +812,8 @@ func engineAdminModelRow(m store.EngineModel) map[string]any {
 	// zero" are different facts, and a 0 would be drawn as a window that costs nothing.
 	//
 	// kv_mib_fixed rides with it for the sliding-window layers, whose cache stops growing at
-	// their cap — see engineKVPricing. Absent when there are none, like its neighbour.
-	if per1k, fixed := engineKVPricing(engineRowGeometry(m)); per1k > 0 || fixed > 0 {
+	// their cap — see modelfile.KVPricing. Absent when there are none, like its neighbour.
+	if per1k, fixed := modelfile.KVPricing(modelfile.RowGeometry(m)); per1k > 0 || fixed > 0 {
 		row["kv_mib_per_1k_tokens"] = per1k
 		if fixed > 0 {
 			row["kv_mib_fixed"] = fixed
