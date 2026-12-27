@@ -20,6 +20,7 @@ type discFake struct {
 	// updatedAt a minute behind and without its newest comment.
 	fail    map[int]bool
 	trail   int
+	slow    int  // the comments read of that discussion never answers
 	limited bool // comments reads answer a rate limit
 	reads   map[string]int
 }
@@ -137,6 +138,10 @@ func (f *discFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.limited {
 			w.Header().Set("Retry-After", "600")
 			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if f.slow == d.n {
+			<-r.Context().Done()
 			return
 		}
 		if f.fail[d.n] {
@@ -450,7 +455,7 @@ func TestDiscussionAnswered(t *testing.T) {
 	r.told()
 	d.answerAt = "2026-11-08T12:10:00Z"
 	r.tick(2)
-	r.told("Discussion o/r#1 has an answer marked.")
+	r.told("An answer was marked in discussion o/r#1.")
 	// One that is marked already is told at once, and another answer is news.
 	r.watch("b", "o/r#1", UntilFirst, EventDiscussionAnswered)
 	r.tick(1)
@@ -501,8 +506,8 @@ func TestDiscussionCommentWatchJoinsAQuietOne(t *testing.T) {
 	}
 }
 
-// One discussion GitHub cannot answer for holds back neither a new discussion nor another's
-// comments, and shows as an error once nothing else is read.
+// One discussion GitHub cannot answer for holds back neither a new discussion, nor another's
+// comments, nor an answer, and shows as an error meanwhile.
 func TestDiscussionCommentsFailure(t *testing.T) {
 	r := newDiscRig(t)
 	other := r.open(2, discMe, "Other")
@@ -515,17 +520,95 @@ func TestDiscussionCommentsFailure(t *testing.T) {
 	if e := r.e.List("a")[0].LastErr; e != "" {
 		t.Fatalf("failed after two reads: %s", e)
 	}
-	r.tick(1)
-	if e := r.e.List("a")[0].LastErr; !strings.Contains(e, "could not be read 3 times") || !strings.Contains(e, "502") {
-		t.Fatalf("a failure that persists does not show: %q", e)
-	}
 	r.comment(other, "o1", "eve")
 	r.open(3, "eve", "New")
 	r.tick(5)
 	r.told("discussion #3", "comment by eve on #2")
+	if e := r.e.List("a")[0].LastErr; !strings.Contains(e, "comments of discussion #1 could not be read 7 times") || !strings.Contains(e, "502") {
+		t.Fatalf("a failure that persists does not show: %q", e)
+	}
 	r.f.fail = nil
-	r.tick(6)
+	r.tick(1)
 	r.told("comment by bob on #1")
+	if e := r.e.List("a")[0].LastErr; e != "" {
+		t.Errorf("still an error after a good read: %s", e)
+	}
+}
+
+func TestDiscussionAnswerIsToldWhileCommentsFail(t *testing.T) {
+	r := newDiscRig(t)
+	d := r.f.list[0]
+	d.answerable, d.answerAt = true, "2026-11-08T12:10:00Z"
+	r.watch("a", "o/r#1", UntilDeadline, "discussion.*")
+	r.tick(2)
+	r.told("discussion.answered")
+	r.f.fail = map[int]bool{1: true}
+	r.comment(d, "c2", "bob")
+	r.tick(5)
+	r.told()
+	r.watch("b", "o/r#1", UntilFirst, EventDiscussionAnswered)
+	r.tick(1)
+	r.told("An answer was marked")
+}
+
+// A discussion whose comments do not answer in time leaves the others time in the same poll.
+func TestSlowDiscussionDoesNotStopTheOthers(t *testing.T) {
+	r := newDiscRig(t)
+	r.e.sources[DiscussionsKind].(*GitHubDiscussions).readMax = 100 * time.Millisecond
+	r.e.pollTimeout = 2 * time.Second
+	other := r.open(2, discMe, "Other")
+	r.c.add(time.Minute)
+	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.f.slow = 1
+	r.comment(r.f.list[0], "c2", "bob")
+	r.c.add(time.Second)
+	r.comment(other, "o1", "eve")
+	r.tick(1)
+	r.told("comment by eve on #2")
+	r.tick(2)
+	if e := r.e.List("a")[0].LastErr; !strings.Contains(e, "discussion #1") {
+		t.Errorf("the slow one does not show: %q", e)
+	}
+	r.f.slow = 0
+	r.tick(1)
+	r.told("comment by bob on #1")
+}
+
+// The whole poll running out of time still keeps which discussion used it up.
+func TestDiscussionThatUsesUpThePollIsReadLast(t *testing.T) {
+	r := newDiscRig(t)
+	r.e.pollTimeout = 200 * time.Millisecond
+	other := r.open(2, discMe, "Other")
+	r.c.add(time.Minute)
+	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.f.slow = 1
+	r.comment(r.f.list[0], "c2", "bob")
+	r.c.add(time.Second)
+	r.comment(other, "o1", "eve")
+	r.tick(2)
+	r.told("comment by eve on #2")
+}
+
+// A full page of comments with their replies is a few MiB.
+func TestDiscussionLargeAnswerIsRead(t *testing.T) {
+	r := newDiscRig(t)
+	d := r.f.list[0]
+	r.watch("a", "o/r#1", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	name := strings.Repeat("n", 300)
+	for i := range 100 {
+		c := r.comment(d, fmt.Sprint("k", i), name)
+		for j := range 30 {
+			r.reply(d, c, fmt.Sprint("k", i, "-", j), name)
+		}
+	}
+	if b, _ := json.Marshal(d.comments[1].body()); len(b)*100 < 1<<20 {
+		t.Fatalf("the answer has only about %d bytes", len(b)*100)
+	}
+	r.tick(1)
+	r.told("100 new comments and replies")
 }
 
 // As many discussions as one poll reads fail, and all moved before the one that can be read.
@@ -612,7 +695,7 @@ func TestDiscussionPostsAreBounded(t *testing.T) {
 	}
 	r.sink.answer = Ready
 	r.tick(1)
-	r.told("100 new comments and replies in discussion o/r#1. Older ones may be missing")
+	r.told("100 new comments and replies in discussion o/r#1. Some may be missing here")
 	r.tick(3)
 	r.told()
 	// Nothing went missing since that notice: the ones dropped before are not dropped again.
@@ -620,6 +703,109 @@ func TestDiscussionPostsAreBounded(t *testing.T) {
 	r.tick(1)
 	if n := r.sink.notices; len(n) != 1 || !strings.Contains(n[0], "1 new comment or reply in") || strings.Contains(n[0], "missing") {
 		t.Fatalf("after the burst: %v", n)
+	}
+}
+
+// Comments do not push out a new discussion that waits, nor the other way round.
+func TestDiscussionTypesDoNotPushEachOtherOut(t *testing.T) {
+	r := newDiscRig(t)
+	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCreated)
+	r.watch("b", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.open(2, "eve", "New")
+	for i := range discussionPosts + 1 {
+		r.c.add(time.Second)
+		r.comment(r.f.list[0], fmt.Sprint("n", i), "bob")
+	}
+	r.tick(1)
+	r.told("discussion #2 by eve", "100 new comments and replies in the discussions of o/r. Some may be missing here")
+	if strings.Contains(fmt.Sprint(r.sink.cards[0]), "incomplete") {
+		t.Error("the new discussion's notice says that posts are missing")
+	}
+}
+
+// Posts that are found only when a hundred newer ones are kept already are not told, and the notice
+// says that some are missing even with no other post to tell.
+func TestDiscussionPostsFoundTooLateAreSaidToBeMissing(t *testing.T) {
+	r := newDiscRig(t)
+	busy := r.open(2, discMe, "Busy")
+	r.c.add(time.Minute)
+	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.f.fail = map[int]bool{1: true}
+	r.comment(r.f.list[0], "late", "ann")
+	for i := range discussionPosts + 1 {
+		r.c.add(time.Second)
+		r.comment(busy, fmt.Sprint("n", i), "bob")
+	}
+	r.tick(3)
+	r.told("100 new comments and replies in the discussions of o/r. Some may be missing here")
+	r.f.fail = nil
+	r.tick(1)
+	r.told("There were new comments and replies in the discussions of o/r. Some may be missing here")
+	r.tick(3)
+	r.told()
+}
+
+// Two watches of one session made at different times hold different posts of one read. The notice
+// that has all of them tells both; one that has fewer does not hide the rest.
+func TestDiscussionTwinWatchesOfOneSession(t *testing.T) {
+	r := newDiscRig(t)
+	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCreated)
+	r.tick(1)
+	r.sink.answer = Wait
+	r.open(2, "eve", "First")
+	r.tick(1)
+	r.watch("a", "o/r:discussions", UntilDeadline, "discussion.*")
+	r.tick(1)
+	r.open(3, "eve", "Second")
+	r.tick(1)
+	r.sink.answer = Ready
+	r.tick(2)
+	r.told("2 new discussions in o/r.")
+
+	at := time.Unix(1, 0)
+	ev := func(result string, items ...string) Event {
+		e := Event{Type: EventDiscussionCreated, Subject: "s", At: at, Result: result}
+		for _, i := range items {
+			e.Data = append(e.Data, DataItem{Text: i})
+		}
+		return e
+	}
+	many := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "x"}
+	for _, tc := range []struct {
+		p, ev Event
+		want  bool
+	}{
+		{ev("", "a"), ev("", "b", "a"), true},
+		{ev("", "a", "b"), ev("", "b"), false},
+		{ev("", "x"), ev("", many...), false},          // it is not among the ones shown
+		{ev("", many...), ev("", many[:10]...), false}, // the one p does not show is missing
+		{ev("incomplete", "a"), ev("", "a"), false},
+		{ev("incomplete", "a"), ev("incomplete", "a", "b"), true},
+	} {
+		if got := toldBy(tc.p, tc.ev); got != tc.want {
+			t.Errorf("toldBy(%v, %v) = %v", tc.p.Data, tc.ev.Data, got)
+		}
+	}
+}
+
+// A post deleted while the notice waits is not in it.
+func TestDiscussionPostDeletedWhileTheNoticeWaits(t *testing.T) {
+	r := newDiscRig(t)
+	d := r.f.list[0]
+	r.watch("a", "o/r#1", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.sink.answer = Wait
+	c := r.comment(d, "c2", "ann")
+	r.tick(1)
+	c.deleted = true
+	r.comment(d, "c3", "eve")
+	r.tick(1)
+	r.sink.answer = Ready
+	r.tick(1)
+	if n := r.sink.notices; len(n) != 1 || !strings.Contains(n[0], "1 new comment or reply") || !strings.Contains(n[0], "by eve") {
+		t.Fatalf("told %v", n)
 	}
 }
 
@@ -653,22 +839,21 @@ func TestDiscussionReadsCountAgainstTheShare(t *testing.T) {
 	}
 }
 
-// A cursor that was lost starts again from what is there, above every number already told.
+// A cursor that was lost starts again from what is there, above every number already told: here the
+// discussion told is gone from the list, so the activity left is older than it.
 func TestDiscussionCursorLostStartsAgain(t *testing.T) {
 	r := newDiscRig(t)
 	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCreated)
-	// More posts at once than seconds have gone by, so their numbers are ahead of the activity's time.
-	for n := 2; n < 92; n++ {
-		r.open(n, "eve", "First")
-	}
+	r.open(2, "eve", "First")
 	r.tick(2)
-	r.told("90 new discussions")
+	r.told("discussion #2")
 	ss := r.e.state.Subjects["github:o/r/discussions"]
 	ss.Cursor = nil
 	r.e.state.Subjects["github:o/r/discussions"] = ss
+	r.f.list = r.f.list[:1]
 	r.tick(1)
 	r.told()
-	r.open(92, "eve", "Second")
+	r.open(3, "eve", "Second")
 	r.tick(2)
-	r.told("discussion #92")
+	r.told("discussion #3")
 }

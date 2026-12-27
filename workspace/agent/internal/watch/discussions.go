@@ -55,11 +55,13 @@ const (
 	// pages of 100 comments of one: a reply can be under any comment, not only a recent one.
 	discussionReads = 8
 	discussionPages = 5
-	// discussionPosts bounds the posts kept.
+	// discussionPosts bounds the posts kept of each event type.
 	discussionPosts = 100
-	// discussionFailLimit is how many polls in a row may fail to read any comments before the read
-	// as a whole fails and shows in list_watches.
+	// discussionFailLimit is how many reads in a row of one discussion's comments may fail before
+	// list_watches shows it.
 	discussionFailLimit = 3
+	// discussionReadMax bounds the reads of one discussion, so a slow one leaves the others time.
+	discussionReadMax = 10 * time.Second
 )
 
 var (
@@ -117,6 +119,8 @@ func discussionsSubject(repo string, n int) SubjectID {
 type GitHubDiscussions struct {
 	GH  *GitHub
 	one bool
+	// readMax replaces discussionReadMax in tests; 0 is the default.
+	readMax time.Duration
 }
 
 // NewGitHubDiscussions returns the source for a repository's discussions over gh.
@@ -199,7 +203,7 @@ func (a *GitHubDiscussions) Resolve(ctx context.Context, ref, defaultRepo string
 			return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is in a category without answers, so discussion.answered would never come; watch discussion.commented", repo, n)}
 		}
 	}
-	seed, _ := json.Marshal(newDiscCursor(list))
+	seed, _ := json.Marshal(newDiscCursor(list, a.GH.clock()))
 	return Resolved{Subject: discussionsSubject(repo, n), URL: SafeURL(url), Seed: seed}, nil
 }
 
@@ -224,18 +228,21 @@ type discCursor struct {
 	// while a read that did not know of it is in flight.
 	Quiet time.Time `json:"quiet"`
 	Top   time.Time `json:"top"`
-	// N is the number of the last post found. It starts at Since, so a cursor that was lost and
-	// started again never numbers a post below one already told. 0 is a cursor that was not seeded.
+	// N is the number of the last post found. It starts at the clock's microseconds, which posts are
+	// never found as fast as, so a cursor that was lost and started again never numbers a post below
+	// one already told. 0 is a cursor that was not seeded.
 	N     int        `json:"n"`
 	Posts []discPost `json:"posts,omitempty"`
-	// Cut is when the newest post there was no room to keep was written, and Dropped the highest
-	// number among those. A post as old as Cut counts as known: telling a post twice is worse than
-	// missing one that turns up behind a hundred newer ones.
-	Cut     time.Time `json:"cut"`
-	Dropped int       `json:"dropped,omitempty"`
-	// Answer is the time of the answer reported last.
-	Answer string `json:"answer,omitempty"`
-	Fails  int    `json:"fails,omitempty"`
+	// Cuts says, by event type, what there was no room to keep.
+	Cuts map[string]discCut `json:"cuts,omitempty"`
+}
+
+// discCut is when the newest post that was not kept was written, and the highest number among those
+// posts. One as old as At is not taken any more: telling a post twice is worse than missing one that
+// turns up behind a hundred newer ones, which the notice then says.
+type discCut struct {
+	At time.Time `json:"at"`
+	N  int       `json:"n"`
 }
 
 // discRead is when a discussion had last moved when its comments were read. GitHub's times have whole seconds
@@ -244,7 +251,8 @@ type discCursor struct {
 type discRead struct {
 	At      time.Time `json:"at"`
 	Settled bool      `json:"settled,omitempty"`
-	Failed  bool      `json:"failed,omitempty"`
+	// Failed counts the reads since that failed.
+	Failed int `json:"failed,omitempty"`
 }
 
 // discPost is a discussion, a comment or a reply (Role). Title, Author and URL are provider text.
@@ -259,11 +267,8 @@ type discPost struct {
 	At     time.Time `json:"at"`
 }
 
-func newDiscCursor(list []ghDiscussion) discCursor {
-	var c discCursor
-	c.Since = newestUpdate(list)
-	c.N = max(int(c.Since.Unix()), 1)
-	return c
+func newDiscCursor(list []ghDiscussion, now time.Time) discCursor {
+	return discCursor{Since: newestUpdate(list), N: int(now.UnixMicro())}
 }
 
 func newestUpdate(list []ghDiscussion) time.Time {
@@ -277,11 +282,24 @@ func newestUpdate(list []ghDiscussion) time.Time {
 }
 
 // take numbers and keeps the posts not known yet that were written at or after since. The member's
-// own are not news.
-func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since time.Time) {
+// own are not news, and one deleted since it was found is dropped. seen is how far an earlier read
+// got: a post older than a cut that it cannot have seen is missing from every notice, and counts as
+// not kept.
+func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, seen time.Time) {
+	typ := discussionType(role)
 	for _, p := range posts {
-		if p.ViewerDidAuthor || p.ID == "" || p.DeletedAt != "" || p.CreatedAt.Before(since) || !p.CreatedAt.After(c.Cut) ||
-			slices.ContainsFunc(c.Posts, func(k discPost) bool { return k.ID == p.ID }) {
+		known := slices.IndexFunc(c.Posts, func(k discPost) bool { return k.ID == p.ID })
+		if p.DeletedAt != "" && known >= 0 {
+			c.Posts = slices.Delete(c.Posts, known, known+1)
+		}
+		if p.ViewerDidAuthor || p.ID == "" || p.DeletedAt != "" || p.CreatedAt.Before(since) || known >= 0 {
+			continue
+		}
+		if cut := c.Cuts[typ]; !p.CreatedAt.After(cut.At) {
+			if p.CreatedAt.After(seen) {
+				c.N++
+				c.Cuts[typ] = discCut{At: cut.At, N: c.N}
+			}
 			continue
 		}
 		c.N++
@@ -290,13 +308,28 @@ func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since tim
 	}
 }
 
-// trim drops the oldest posts there is no room for. It runs once a poll's posts are all taken: Cut
-// would otherwise hide an older discussion's posts read after a busier one's.
+// trim drops the oldest posts of each type there is no room for. It runs once a poll's posts are all
+// taken: a cut would otherwise hide an older discussion's posts read after a busier one's.
 func (c *discCursor) trim() {
 	slices.SortStableFunc(c.Posts, func(a, b discPost) int { return a.At.Compare(b.At) })
-	for len(c.Posts) > discussionPosts {
-		c.Cut, c.Dropped = c.Posts[0].At, max(c.Dropped, c.Posts[0].N)
-		c.Posts = c.Posts[1:]
+	for _, typ := range []string{EventDiscussionCreated, EventDiscussionCommented} {
+		over := -discussionPosts
+		for _, p := range c.Posts {
+			if p.typ() == typ {
+				over++
+			}
+		}
+		c.Posts = slices.DeleteFunc(c.Posts, func(p discPost) bool {
+			if p.typ() != typ || over <= 0 {
+				return false
+			}
+			over--
+			if c.Cuts == nil {
+				c.Cuts = map[string]discCut{}
+			}
+			c.Cuts[typ] = discCut{At: p.At, N: max(c.Cuts[typ].N, p.N)}
+			return true
+		})
 	}
 }
 
@@ -328,42 +361,26 @@ func (a *GitHubDiscussions) Poll(ctx context.Context, subject SubjectID, raw jso
 		_ = json.Unmarshal(raw, &cur)
 	}
 	if cur.N == 0 {
-		// No seed (a lost state): what is there is history, the newest activity included, and may have
-		// been told under a number up to now.
-		cur = newDiscCursor(list)
+		// No seed (a lost state): what is there is history, the newest activity included.
+		cur = newDiscCursor(list, a.GH.clock())
 		cur.Since = cur.Since.Add(time.Second)
-		cur.N = max(cur.N, int(a.GH.clock().Unix()))
 	}
-	before, answered := cur.N, cur.Answer
-	if a.one {
-		cur.Answer = list[0].AnswerChosenAt
-	} else {
+	if !a.one {
 		for _, d := range list {
-			cur.take(d, RoleDiscussion, []ghPost{d.ghPost}, cur.Since)
+			cur.take(d, RoleDiscussion, []ghPost{d.ghPost}, cur.Since, cur.Top)
 		}
 	}
 	hint := Hint{After: discussionAfter}
 	top := newestUpdate(list)
 	if want == nil || selects(want, EventDiscussionCommented) {
-		more, read, err := a.readComments(ctx, repo, list, &cur)
+		// What could not be read keeps nothing else from being told: it shows in list_watches. A
+		// rate limit is the connection's, so the next list read waits it out.
+		more, err := a.readComments(ctx, repo, list, &cur)
 		if more {
 			hint.After = discussionBusyAfter
 		}
-		fresh := cur.N > before || cur.Answer != answered
-		var rl *ErrRateLimited
-		switch {
-		case err == nil || read:
-			cur.Fails = 0
-		case errors.As(err, &rl):
-			if !fresh {
-				return nil, raw, Hint{}, err
-			}
-		default:
-			// What this poll did find is told; with nothing to tell, a failure that persists shows in
-			// list_watches instead of leaving the watch silent.
-			if cur.Fails++; cur.Fails >= discussionFailLimit && !fresh {
-				return nil, raw, Hint{}, fmt.Errorf("the comments could not be read %d times: %w", cur.Fails, err)
-			}
+		if err != nil {
+			hint.Partial = err.Error()
 		}
 	} else {
 		cur.Read, cur.Quiet = nil, cur.Top
@@ -389,7 +406,7 @@ func (a *GitHubDiscussions) Poll(ctx context.Context, subject SubjectID, raw jso
 		ev := event(EventDiscussionAnswered)
 		// Marked, taken back and marked again is a new answer.
 		ev.Version = list[0].AnswerChosenAt
-		ev.Summary = fmt.Sprintf("Discussion %s has an answer marked.", ev.Ref)
+		ev.Summary = fmt.Sprintf("An answer was marked in discussion %s.", ev.Ref)
 		if p := list[0].Answer; p != nil {
 			ev.Data = []DataItem{{Text: "answer by " + p.author(), URL: SafeURL(p.URL), Role: RoleAnswer, Name: p.author()}}
 		}
@@ -401,14 +418,14 @@ func (a *GitHubDiscussions) Poll(ctx context.Context, subject SubjectID, raw jso
 
 // readComments reads the comments of the listed discussions that moved since they were last read,
 // the least recently moved first and those that failed before last, so one GitHub cannot answer for
-// does not keep the others waiting. more says some are left for the next poll, and read that at
-// least one was read; err is the first failure.
-func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list []ghDiscussion, cur *discCursor) (more, read bool, err error) {
+// does not keep the others waiting. more says some are left for the next poll; err is a rate limit,
+// or the failure of a discussion that could not be read discussionFailLimit times in a row.
+func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list []ghDiscussion, cur *discCursor) (more bool, err error) {
 	since := cur.Since
 	if cur.Quiet.After(since) {
 		since = cur.Quiet
 	}
-	next := map[int]discRead{}
+	next, failed := map[int]discRead{}, map[int]error{}
 	var due []ghDiscussion
 	for _, d := range list {
 		r, ok := cur.Read[d.Number]
@@ -422,7 +439,7 @@ func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list 
 	}
 	cur.Read = next
 	slices.SortStableFunc(due, func(x, y ghDiscussion) int {
-		if fx, fy := next[x.Number].Failed, next[y.Number].Failed; fx != fy {
+		if fx, fy := next[x.Number].Failed > 0, next[y.Number].Failed > 0; fx != fy {
 			if fx {
 				return 1
 			}
@@ -431,38 +448,55 @@ func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list 
 		return x.UpdatedAt.Compare(y.UpdatedAt)
 	})
 	for i, d := range due {
-		if i == discussionReads {
-			return true, read, err
+		if i == discussionReads || ctx.Err() != nil {
+			more = true
+			break
 		}
-		updated, comments, replies, rerr := a.GH.discussionPosts(ctx, repo, d.Number)
+		dctx, cancel := context.WithTimeout(ctx, cmp.Or(a.readMax, discussionReadMax))
+		updated, comments, replies, rerr := a.GH.discussionPosts(dctx, repo, d.Number)
+		cancel()
 		r := next[d.Number]
 		var rl *ErrRateLimited
 		switch {
-		case errors.As(rerr, &rl) || rerr != nil && ctx.Err() != nil:
-			return true, read, cmp.Or(err, rerr)
+		case errors.As(rerr, &rl):
+			return true, rerr
+		case errors.Is(ctx.Err(), context.Canceled):
+			return true, nil // the Agent is stopping
 		case notFoundAt(rerr, "discussion"):
 			// Deleted since the list was read; the next list says so.
 		case rerr != nil:
-			if !r.Failed {
+			if r.Failed == 0 {
 				log.Printf("watch: comments of discussion %s#%d: %v", repo, d.Number, rerr)
 			}
-			r.Failed = true
+			r.Failed++
 			next[d.Number] = r
-			err = cmp.Or(err, rerr)
 		default:
-			cur.take(d, RoleComment, comments, since)
-			cur.take(d, RoleReply, replies, since)
+			cur.take(d, RoleComment, comments, since, r.At)
+			cur.take(d, RoleReply, replies, since, r.At)
 			// An answer that trails the list leaves At behind it, so the discussion stays due.
 			next[d.Number] = discRead{At: updated, Settled: r.At.Equal(updated)}
-			read = true
+		}
+		if rerr != nil {
+			failed[d.Number] = rerr
 		}
 	}
-	return false, read, err
+	for _, d := range due {
+		if n := next[d.Number].Failed; n >= discussionFailLimit {
+			err = fmt.Errorf("the comments of discussion #%d could not be read %d times", d.Number, n)
+			if last := failed[d.Number]; last != nil {
+				err = fmt.Errorf("%w: %w", err, last)
+			}
+			break
+		}
+	}
+	return more, err
 }
 
 // typ is the event type a post belongs to.
-func (p discPost) typ() string {
-	if p.Role == RoleDiscussion {
+func (p discPost) typ() string { return discussionType(p.Role) }
+
+func discussionType(role string) string {
+	if role == RoleDiscussion {
 		return EventDiscussionCreated
 	}
 	return EventDiscussionCommented
@@ -488,7 +522,12 @@ func (a *GitHubDiscussions) Narrow(ev Event, cursor json.RawMessage, sub Subscri
 			upTo = max(upTo, p.N)
 		}
 	}
-	if len(news) == 0 {
+	cut := cur.Cuts[ev.Type]
+	missing := cut.N > last && after(cut.At)
+	if missing {
+		upTo = max(upTo, cut.N)
+	}
+	if len(news) == 0 && !missing {
 		return ev, false
 	}
 	ev.Version = strconv.Itoa(upTo)
@@ -500,20 +539,35 @@ func (a *GitHubDiscussions) Narrow(ev Event, cursor json.RawMessage, sub Subscri
 		}
 		ev.Data = append(ev.Data, DataItem{Text: what, URL: p.URL, Role: p.Role, Name: fmt.Sprintf("%s · #%d %s", p.Author, p.Num, p.Title)})
 	}
-	n := len(news)
+	one, many, where := "new comment or reply", "new comments and replies", "the discussions of "+ev.Ref
 	switch {
 	case ev.Type == EventDiscussionCreated:
-		ev.Summary = plural(n, "new discussion", "new discussions") + " in " + ev.Ref + "."
+		one, many, where = "new discussion", "new discussions", ev.Ref
 	case a.one:
-		ev.Summary = plural(n, "new comment or reply", "new comments and replies") + " in discussion " + ev.Ref + "."
-	default:
-		ev.Summary = plural(n, "new comment or reply", "new comments and replies") + " in the discussions of " + ev.Ref + "."
+		where = "discussion " + ev.Ref
 	}
-	if cur.Dropped > last && after(cur.Cut) {
-		ev.Summary += " Older ones may be missing: there were too many to keep."
+	if len(news) > 0 {
+		ev.Summary = plural(len(news), one, many) + " in " + where + "."
+	} else {
+		ev.Summary = "There were " + many + " in " + where + "."
+	}
+	if missing {
+		ev.Summary += " Some may be missing here: there were too many to keep."
 		ev.Result = "incomplete"
 	}
 	return ev, true
+}
+
+// postsCover reports whether the notice of ev tells everything p's own would: every post of p is in
+// ev, the ones p's notice shows are shown, and a warning of missing ones is there too.
+func postsCover(ev, p Event) bool {
+	in := func(d DataItem, list []DataItem) bool { return slices.ContainsFunc(list, d.same) }
+	for i, d := range p.Data {
+		if !in(d, ev.Data) || i < dataShown(p.Data) && !in(d, ev.Data[:dataShown(ev.Data)]) {
+			return false
+		}
+	}
+	return p.Result == "" || p.Result == ev.Result
 }
 
 func plural(n int, one, many string) string {

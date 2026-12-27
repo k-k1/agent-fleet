@@ -871,7 +871,7 @@ func (e *Engine) Tick(ctx context.Context) {
 			e.state.Subjects[p.id] = ss
 			continue
 		}
-		ss.Fails, ss.Gone, ss.LastErr = 0, 0, ""
+		ss.Fails, ss.Gone, ss.LastErr = 0, 0, p.hint.Partial
 		ss.Cursor = p.cursor
 		ss.Settled = p.hint.Settled
 		ss.View = nil
@@ -1240,11 +1240,15 @@ func sameResult(a, b Event) bool {
 // toldBy reports whether a twin watch's pending p is told by the notice of ev, so the twin is
 // consumed without a notice of its own. Two watches with different baselines (BaselineSeeder)
 // can hold events of one read that tell different sets of tags, under the same newest tag or
-// not: the twin is told only when ev's set holds all of p's. Every other pair is sameResult, and
+// not: the twin is told only when ev's set holds all of p's. So can two watches of one subject's
+// discussions that were made at different times (Narrower). Every other pair is sameResult, and
 // of one type it must also read the same.
 func toldBy(p, ev Event) bool {
 	if p.Type == EventTagCreated && ev.Type == EventTagCreated {
 		return p.Subject == ev.Subject && tagsCover(ev, p)
+	}
+	if p.Type == ev.Type && (p.Type == EventDiscussionCreated || p.Type == EventDiscussionCommented) {
+		return p.Subject == ev.Subject && postsCover(ev, p)
 	}
 	if !sameResult(p, ev) {
 		return false

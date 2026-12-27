@@ -702,7 +702,7 @@ func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]
 			Path    []any  `json:"path"`
 		} `json:"errors"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&env); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&env); err != nil {
 		return fmt.Errorf("GitHub's GraphQL answer could not be read: %w", err)
 	}
 	if len(env.Errors) > 0 {

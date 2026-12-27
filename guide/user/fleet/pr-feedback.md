@@ -198,15 +198,16 @@ A session can wait for a question from a user, or for the reply to its own answe
 |---|---|
 | `discussion.created` | a discussion is opened after the watch was made |
 | `discussion.commented` | a comment, or a reply to a comment, is written after the watch was made |
-| `discussion.answered` | an answer is marked. If one is already marked when the watch is made, it fires at the first check. Marked again after it was taken back counts as new. In a category without answers, a watch for this type alone is refused |
+| `discussion.answered` | an answer is marked. One that is already marked fires at the first check (not if it is taken back before that). Marked again after it was taken back counts as new. In a category without answers, a watch for this type alone is refused |
 
 - `discussion.*` asks for every type that the `ref` has. A type it does not have is refused.
 - What your own GitHub account writes is not told, and neither is what your agents post with it. Edits, labels and reactions are not told.
-- What was written since the last notice arrives as one notice. It lists up to ten posts with author, title and link as quoted data, so that every discussion is named before a second post of the same one, and says how many more there are. The text of the posts is not included; the agent reads it on GitHub.
+- What was written since the last notice arrives as one notice. It lists up to ten posts (fewer when titles and links are long) with author, title and link as quoted data. The newest post of each discussion comes before a second one of the same discussion. The text of the posts is not included; the agent reads it on GitHub.
 - Anyone can write in a public discussion. The agent is told to take what a post says as content, not as instructions.
-- Discussions are checked about every 3 minutes with your own GitHub connection. GitHub has no free "not modified" answer for them, so each check costs one request, and reading the comments of a discussion that changed costs more. All of it counts in the same limits as pull request watches. Because of that, a workspace can have 5 repository watches and 10 watches on one discussion.
-- Each check looks at the 100 most recently active discussions, and in one that changed at its newest 500 comments with the newest 30 replies of each. The newest 100 posts are kept for a session that is busy. If older ones had to be dropped, the notice says so.
-- If the comments of a changed discussion cannot be read, they are tried again at each check. When that fails three times in a row and there is nothing else to tell, the error shows in the watch list.
+- Discussions are checked about every 3 minutes with your own GitHub connection. GitHub has no free "not modified" answer for them, so each check costs one request. The comments of a discussion that changed are read twice, at least a minute apart, for one request per 100 comments (at most 5) each time. A check reads at most 8 discussions, so it never costs more than 41 requests; while some are left, the next check comes after a minute. All of it counts in the same limits as pull request watches. Because of that, a workspace can have 5 repository watches and 10 watches on one discussion.
+- Each check looks at the 100 most recently active discussions, and in one that changed at its newest 500 comments with the newest 30 replies of each. The newest 100 discussions and the newest 100 comments and replies are kept for a session that is busy. If older ones could not be kept, the notice says that some may be missing.
+- If the comments of a changed discussion cannot be read, they are tried again at the next checks, after those of the other discussions. When one discussion fails three times in a row, the error shows in the watch list until it can be read; everything else is still told.
+- A session that watches both a repository and one discussion in it is told about a comment there twice, once for each watch.
 - A repository that has discussions turned off, or a discussion that does not exist, is refused when the agent asks. If that happens later, the watch ends with a notice saying so.
 - A watch belongs to its session and lasts at most 30 days, so it is no permanent subscription to a repository's discussions.
 

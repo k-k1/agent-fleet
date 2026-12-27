@@ -111,6 +111,9 @@ type Hint struct {
 	// PokeUnserved says the read could not refresh what a poke was about (it still succeeded
 	// for the rest), so the engine keeps the poke time for the next read.
 	PokeUnserved bool
+	// Partial is what a read that otherwise succeeded could not get; "" for nothing. Its events and
+	// cursor count, and list_watches shows the text as the subject's error.
+	Partial string
 	// View is what the read saw of the subject, for the member's watch row. nil: this source has
 	// nothing to show. It is built from the reads the poll already made; a source never makes a
 	// request for it.
