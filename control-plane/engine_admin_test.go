@@ -23,6 +23,7 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken/enginetokentest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
@@ -1979,7 +1980,7 @@ func TestEngineCatalogRowCarriesLicenceAndSource(t *testing.T) {
 // 🔴 The other half of the refusal above, and the bug it was hiding: a deployment that HAS
 // registered a Civitai account was refused too.
 //
-// The account is registered (engine_civitai_token.go), sealed, carried to the secret the fetch
+// The account is registered (internal/enginetoken/civitai.go), sealed, carried to the secret the fetch
 // container reads, and sent as `Authorization: Bearer $CIVITAI_TOKEN`
 // (deploy/aws/ecs/engine-tools/ingest-fetch.sh) — so the download this refused could have run.
 // The CP still cannot verify that the account satisfies THIS uploader (early access is bought
@@ -1995,9 +1996,9 @@ func TestEngineIngestStartsALoginWalledAssetWhenACivitaiTokenIsRegistered(t *tes
 	m.custodian = newLocalCustodian(m.master32)
 	def := engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"},
 		CivitaiTokenSecret: "arn:aws:secretsmanager:ap-northeast-1:1:secret:af-x-civitai"}
-	tokens := newEngineCivitaiTokens(def, st, m, &fakeSecrets{})
-	if aerr := tokens.set(t.Context(), "civitai_secret_value", "admin1"); aerr != nil {
-		t.Fatalf("registering the account: %v", aerr.message)
+	tokens := newEngineCivitaiTokens(def, st, m, &enginetokentest.Secrets{})
+	if aerr := tokens.Set(t.Context(), "civitai_secret_value", "admin1"); aerr != nil {
+		t.Fatalf("registering the account: %v", aerr.Message)
 	}
 	a.reg.ing = &engineIngester{
 		def: def, cluster: "c", ecs: ecsAPI, store: st, models: st, civitaiTokens: tokens,

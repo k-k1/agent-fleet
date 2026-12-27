@@ -89,8 +89,8 @@ func (a engineAdminAPI) resolveIngest(w http.ResponseWriter, r *http.Request, g 
 	}
 	geom := engineIngestGeometry(r.Context(), kind, res, a.hfTokens())
 	row := engineResolvedRow(res, engineDeploymentTokens{
-		hf:      a.hfTokens().configured(r.Context()),
-		civitai: a.civitaiTokens().configured(r.Context()),
+		hf:      a.hfTokens().Configured(r.Context()),
+		civitai: a.civitaiTokens().Configured(r.Context()),
 	}, e.def.Provider, geom)
 	// 🔴 The PLAN (ADR 0085 decision 4): what one press would do, priced, with the destination
 	// keys the CP has already decided. It is the whole answer to "what will this button cost" —
@@ -146,7 +146,7 @@ func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provid
 	// uploader's switch, and the two are satisfied by accounts on different services.
 	//
 	// ⚠️ "There is nothing on this deployment that could satisfy it" was true when this note was
-	// written and is not any more — engine_civitai_token.go registers the account and the fetch
+	// written and is not any more — internal/enginetoken/civitai.go registers the account and the fetch
 	// container sends it. What remains true is that the CP cannot tell whether THAT account
 	// satisfies THIS uploader (early access is bought per creator), so with a token registered
 	// this is a warning and without one it is still a refusal.
@@ -409,14 +409,14 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	// ADR 0072 P2 欠落 5 measured. Asked only of a plan that will actually fetch — bytes this
 	// deployment already holds were paid for under an account it no longer needs.
 	if main.Action == enginePlanDownload {
-		if res.LoginRequired && !ing.civitai().configured(r.Context()) {
+		if res.LoginRequired && !ing.civitai().Configured(r.Context()) {
 			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeIngestCivitaiLogin,
 				"the person who uploaded this asset requires a logged-in account to download it, and this " +
 					"deployment has no Civitai token registered — register one below, pick another asset, " +
 					"or stage the file by hand and register it"})
 			return
 		}
-		if res.Gated && !ing.hfTokens().configured(r.Context()) {
+		if res.Gated && !ing.hfTokens().Configured(r.Context()) {
 			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeIngestGatedNoToken,
 				"that repository is gated: accept its terms on Hugging Face with the operator's account " +
 					"and register that account's token below — it is read by the ingest task only"})

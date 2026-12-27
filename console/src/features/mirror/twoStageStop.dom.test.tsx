@@ -184,6 +184,22 @@ it("opens the terminal for a connector sign-in and restores the composer after d
   expect(host?.textContent).not.toContain(t("mirror.connector_sign_in_hint"));
 });
 
+it("sends the member to the terminal for agy's first-run setup and restores the composer after it", async () => {
+  const toggle = vi.fn();
+  messages = { ...messages, status: "permission", terminalState: "agy_setup" };
+  await mount("tui", toggle);
+  expect(composer()).toBeNull();
+  expect(host?.textContent).toContain(t("mirror.agy_setup_hint"));
+  await click($(".mirror-compose-resume button"));
+  expect(toggle).toHaveBeenCalledWith(false);
+  expect(turnBodies).toEqual([]);
+  delete messages.terminalState;
+  messages = { ...messages, status: "idle" };
+  await repoll();
+  expect(composer()).not.toBeNull();
+  expect(host?.textContent).not.toContain(t("mirror.agy_setup_hint"));
+});
+
 describe("stop button", () => {
   it("stays pressable while a stop is in flight, and a second press sends a second stop", async () => {
     let release!: () => void;

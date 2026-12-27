@@ -75,7 +75,7 @@ func (g engineCivitaiRed) available() bool { return g.offered }
 //
 // An unreadable store answers the boot value rather than "off": the row is an OVERRIDE, and a
 // store that cannot be read has not said anything to override it with. That is the same
-// tie-break brandResolver.resolve and engineCivitaiTokens.configured already make — a read
+// tie-break brandResolver.resolve and engineCivitaiTokens.Configured already make — a read
 // failure never invents a value.
 func (g engineCivitaiRed) on(ctx context.Context) bool {
 	if !g.offered {

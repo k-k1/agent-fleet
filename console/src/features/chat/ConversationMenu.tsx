@@ -14,7 +14,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { copyText } from "../../lib/clipboard.ts";
-import { getTenant } from "../../core/api/client.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { convInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -23,14 +23,14 @@ import { convsOf, useChatStore } from "./store.ts";
 import { ChatTitleModal } from "./ChatTitleModal.tsx";
 import type { ConversationMeta } from "../../types/chat.ts";
 
-/** Re-reads the conversation list into the store. An answer asked under a previous tenant
- *  must not repopulate what the switch emptied. */
+/** Re-reads the conversation list into the store. An answer asked under a previous user
+ *  or tenant must not repopulate what the change emptied. */
 export function refreshConversations(): void {
-  const started = getTenant();
+  const started = getFoldScopeRev();
   chatList()
     .then((r) => {
       const list = convsOf(r);
-      if (getTenant() === started && list) useChatStore.getState().setConvs(list);
+      if (getFoldScopeRev() === started && list) useChatStore.getState().setConvs(list);
     })
     .catch(() => {});
 }
@@ -84,8 +84,8 @@ export function ConversationMenu({ c, open, place, onClose }: ConversationMenuPr
     }
     // A list refresh can race this mutation. Keep the menu and badge in sync
     // with the value the server just accepted.
-    const all = useChatStore.getState().convs ?? [];
-    useChatStore.getState().setConvs(all.map((item) => (item.id === c.id ? { ...item, locked: res?.locked ?? locked } : item)));
+    const all = useChatStore.getState().convs;
+    if (all) useChatStore.getState().setConvs(all.map((item) => (item.id === c.id ? { ...item, locked: res?.locked ?? locked } : item)));
     toast(locked ? tr("asst.locked_on") : tr("asst.locked_off"), { kind: "success" });
     refreshConversations();
   };

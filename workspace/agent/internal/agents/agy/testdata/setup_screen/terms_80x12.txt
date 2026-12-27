@@ -1,0 +1,12 @@
+Terms of Service & Data Use
+
+AI coding agents are known to have certain security risks, including autonomous
+code execution, data exfiltration, prompt injection and supply chain risks.
+Ensure that you monitor and verify all actions taken by the agent.
+
+--------------------------------------------------------------------------------
+  (1–7 of 18 lines)
+
+    [Previous]      [Done]
+
+  ↑/↓ Navigate · enter Toggle · shift+↑/↓ Scroll

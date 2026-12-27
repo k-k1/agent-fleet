@@ -63,10 +63,14 @@ Agent Fleet can record a detected usage-limit refusal as a failed turn even when
 
 - Agent Fleet writes the `agent-fleet` entry in `~/.gemini/config/hooks.json` on each start to report the conversation, work state and executed commands in the mirror. It preserves other entries.
 - Agent Fleet marks the working directory as trusted at startup so agy can run without waiting for a trust prompt.
-- Agent Fleet keeps telemetry disabled.
+- Agent Fleet keeps telemetry disabled. Sign-in from the card leaves the data-collection box on agy's terms screen unchecked, and agy saves that choice to the Google account. If an earlier sign-in turned data collection on, connect again from the card to turn it off.
 - Agent Fleet turns "Show Feedback Survey" off when the user has not configured it. It preserves user-configured values.
 
 ## Troubleshooting
+
+### A session says "Antigravity CLI is showing its first-run setup"
+
+agy is on its color scheme or terms-of-service screen, which takes no prompt. Open the terminal and answer it there. On the terms screen, the checkbox is consent for Google to collect your interaction data; leave it unchecked if you do not want that. To skip these screens in new sessions, connect again from the Antigravity card. A session that is already open keeps the screen until you answer it or start it again.
 
 ### The card says "Not available on this host", and agy is not among the launch choices
 

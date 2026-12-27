@@ -45,7 +45,7 @@ import { useSessionNotifications } from "../features/sessions/useSessionNotifica
 import { useReposStore, startReposPolling } from "../features/repos/store.ts";
 import { startRepoJobsPolling, useRepoJobsStore } from "../features/repos/jobs.ts";
 import { wireFilesSessionRefresh } from "../features/files/sessionRefresh.ts";
-import { useChatStore, startChatPolling } from "../features/chat/store.ts";
+import { startChatPolling } from "../features/chat/store.ts";
 import { publishBrowserTimeZone } from "../lib/browserTimeZone.ts";
 import { startAppearanceShuffle } from "../lib/appearanceShuffle.ts";
 import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
@@ -405,12 +405,12 @@ export function App() {
       useReposStore.getState().clear();
       useSpacesStore.getState().clear();
       // Same for the other workspace-proxied snapshots: the Agent's answers (connections, import
-      // jobs, cloud logins, the chat list) are not keyed on the tenant, so drop and re-ask. The
-      // FILES tree, the connection hook and the chat rail reload on the tenant themselves.
+      // jobs, cloud logins) are not keyed on the tenant, so drop and re-ask. The FILES tree, the
+      // connection hook and the chat rail reload on the tenant themselves, and the chat store
+      // empties itself.
       clearCachedConns();
       useRepoJobsStore.getState().reset();
       void useRepoJobsStore.getState().refresh();
-      useChatStore.getState().resetConvs();
       reloadCloudLogins();
       const confirm = useAwsConfirmStore.getState();
       confirm.reset();

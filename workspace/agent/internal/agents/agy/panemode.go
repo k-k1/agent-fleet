@@ -26,7 +26,8 @@ func PaneMode(s string) string {
 	return ""
 }
 
-// PaneBootScreen reports agy's "Signing in..." boot screen: a line that is that status alone
+// PaneBootScreen reports a screen that loses typed text before the composer exists: the first-run
+// screens (PaneSetupScreen), or the "Signing in..." boot screen: a line that is that status alone
 // (a braille or quarter-circle spinner glyph may precede it) among the last six non-blank lines of
 // a pane with no composer footer, and no login chooser among them. Any other prefix is text:
 // "> Signing in..." and "- Signing in..." are a quotation or a list item, not the status. The
@@ -34,6 +35,10 @@ func PaneMode(s string) string {
 func PaneBootScreen(s string) bool {
 	if PaneMode(s) != "" {
 		return false
+	}
+	// The launch prompt's last look asks only this, not PromptModal.
+	if PaneSetupScreen(s) {
+		return true
 	}
 	found := false
 	for _, line := range strings.Split(agents.PaneTail(s, 6), "\n") {

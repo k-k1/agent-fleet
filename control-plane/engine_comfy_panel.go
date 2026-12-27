@@ -17,7 +17,7 @@ package main
 // environment names, and the panel URL may be a different one.
 //
 // Stored as one settings row holding the URL and the key sealed like the Hugging Face token
-// (engine_hf_token.go): the deployment-wide custodian key, plaintext only on a deployment with no
+// (internal/enginetoken/hf.go): the deployment-wide custodian key, plaintext only on a deployment with no
 // master key. The key is write-only — no route answers it, neither the audit log nor a log line
 // carries it, and the panel row's requests do not follow a redirect off the URL's origin.
 

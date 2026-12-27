@@ -220,9 +220,12 @@ evidence. Pass `--label` when you file it: one of `bug` / `enhancement` /
 something outside the issue; first body line `Waiting on: <what>, <when / #N>`) where
 they apply. Close an issue with a three-line comment: evidence, why, and what would
 reopen it. A live check still owed does not keep an implemented issue open: the last
-PR says `Closes #N`, carries `needs-live-run` and holds the steps in `## Live check`; only
-a check that needs something the release's sandbox pass lacks (real hardware, an outside
-account, a real usage limit) stays as an open `needs-live-run` issue. An issue is public the moment it is filed and skips the secret scans, so no
+PR says `Closes #N`. `needs-live-run` is **off by default**: add it, with the steps in
+`## Live check`, only when the check depends on what tests can only fake (a real agent CLI,
+an external service, deployment or infrastructure) or a failure would lose data, leak it or
+lock someone out (`docs/CONVENTIONS.md` §10, which also says when the label expires). Only
+such a check that needs something the release's sandbox pass lacks (real hardware, an
+outside account) stays as an open `needs-live-run` issue. An issue is public the moment it is filed and skips the secret scans, so no
 real hostnames, account IDs or tokens. Full rule: `docs/CONVENTIONS.md` §10.
 
 ## Running the Console tests

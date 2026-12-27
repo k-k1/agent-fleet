@@ -12,7 +12,7 @@
 #   CREDENTIAL_FOR "hf" or "civitai" when the Control Plane resolved the source from that
 #                 service; empty for a plain url, which is fetched with no Authorization at all
 #   HF_TOKEN      injected from Secrets Manager; "-" is the sentinel for "no token registered"
-#   CIVITAI_TOKEN the same, for a Civitai account (engine_civitai_token.go). Only one of the two
+#   CIVITAI_TOKEN the same, for a Civitai account (internal/enginetoken/civitai.go). Only one of the two
 #                 is ever sent, chosen by CREDENTIAL_FOR and only to that service's own exact hostnames: a foreign Bearer token offered to
 #                 the other service is not "harmless" — a value it does not recognise is not
 #                 guaranteed to be read as anonymous.
