@@ -10,11 +10,18 @@ const api = vi.hoisted(() => ({
   chatCreate: vi.fn(),
   chatStream: vi.fn(),
   chatPasteImage: vi.fn(),
+  chatCompact: vi.fn(),
+  chatSetAgent: vi.fn(),
+  chatRefreshPlan: vi.fn(),
   assistantGet: vi.fn(),
 }));
 vi.mock("./api.ts", async (orig) => ({ ...((await orig()) as object), ...api }));
 const startTts = vi.hoisted(() => vi.fn());
 vi.mock("./tts.ts", async (orig) => ({ ...((await orig()) as object), startTts }));
+vi.mock("../settings/personal/offeredChatKinds.ts", () => {
+  const kinds = new Set(["claude", "codex"]);
+  return { useOfferedChatKinds: () => kinds };
+});
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
 
@@ -23,6 +30,7 @@ const { useChatStore } = await import("./store.ts");
 const { setSetting } = await import("../../lib/settings.ts");
 const { setChatSeed } = await import("./chatSeed.ts");
 const { setTenant, setUser } = await import("../../core/api/client.ts");
+const { getFoldScopeRev } = await import("../../lib/foldStore.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
@@ -354,4 +362,35 @@ it("still hands a turn to the pane that is opened again by the same user", async
   await act(async () => turn.onDone!(answered("Told to the first") as never));
   await end();
   expect(host.textContent).toContain("Told to the first");
+});
+
+const press = async (find: () => Element | null | undefined) => {
+  await act(async () => (find() as HTMLElement).click());
+  await settle();
+};
+it.each([
+  ["a compaction", api.chatCompact, () => press(() => host.querySelector(".cb-action"))],
+  ["a switch of the agent", api.chatSetAgent, async () => {
+    await press(() => host.querySelector(".chat-agent-caret")!.closest("button"));
+    await press(() => document.querySelector('.chat-agent-menu [aria-checked="false"]'));
+  }],
+  ["a new plan", api.chatRefreshPlan, async () => {
+    await press(() => host.querySelector(".codicon-checklist")!.closest("button"));
+    await press(() => host.querySelector(".chat-plan .cp-btn"));
+  }],
+])("keeps the result of %s from the next user, whose own turn goes on", async (_what, call, start) => {
+  let answer!: (c: unknown) => void;
+  call.mockImplementation(() => new Promise((r) => (answer = r)));
+  api.chatGet.mockResolvedValue({ ...conv("c1"), context: { tokens: 10, read: 10 } });
+  await show({ conversationId: "c1" });
+  await start();
+  expect(call).toHaveBeenCalledTimes(1);
+  api.chatGet.mockResolvedValue(REFUSED);
+  await signIn("second");
+  // The second user's own turn in a conversation of the same id.
+  await act(async () => useChatStore.getState().markBusy("c1", true, getFoldScopeRev()));
+  await act(async () => answer(answered("Told to the first")));
+  await settle();
+  expect(host.textContent).not.toContain("to the first");
+  expect([useChatStore.getState().busy, useChatStore.getState().snapshots]).toEqual([{ c1: true }, {}]);
 });
