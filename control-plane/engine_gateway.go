@@ -59,13 +59,13 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/comfyguard"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -154,22 +154,6 @@ func engineWakingRetryAfter() int { return int(engineReadyPoll.Seconds() * 2) }
 // an unbounded read here is a way to spend the CP's memory from a Workspace. opencode's
 // largest measured request is 70 KB, with 18.7k tokens of context in it.
 const engineMaxRequestBody = 32 << 20
-
-// engineClient is the upstream client. No timeout at all, and that is deliberate: a
-// generation legitimately runs for many minutes, and the bound that matters (the wake
-// timeout, and the caller hanging up) is carried on the context instead. Only the connection
-// phase is bounded.
-var engineClient = &http.Client{
-	Transport: &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		ResponseHeaderTimeout: 0,
-		IdleConnTimeout:       90 * time.Second,
-		// The engine is one task behind one Cloud Map name; more than a handful of idle
-		// connections to it is pointless.
-		MaxIdleConnsPerHost: 4,
-	},
-	CheckRedirect: engineCheckRedirect,
-}
 
 type engineGateway struct {
 	mgr *manager
@@ -739,7 +723,7 @@ func (g engineGateway) props(w http.ResponseWriter, r *http.Request) {
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	resp, err := engineDo(eng, req)
+	resp, err := enginedial.Do(eng.dial(), req)
 	if err != nil {
 		// A box that is asleep (or, borrowed, a far gateway that is itself down) answers here,
 		// fast, because enginePropsTimeout never gives it the minutes ensureReady would. This is
@@ -893,7 +877,7 @@ func enginePropsLiveModelWindows(ctx context.Context, eng *engineRuntimeState, b
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	resp, err := engineDo(eng, req)
+	resp, err := enginedial.Do(eng.dial(), req)
 	if err != nil {
 		return nil
 	}
@@ -1466,7 +1450,7 @@ func (g engineGateway) dial(ctx context.Context, eng *engineRuntimeState, r *htt
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	resp, err := engineDo(eng, req)
+	resp, err := enginedial.Do(eng.dial(), req)
 	if err != nil {
 		return upstreamStart{err: engineRelayErr(ctx, eng, err)}
 	}
@@ -1543,7 +1527,7 @@ func enginePathSafe(p string) bool {
 // `engine_waking` (ADR 0079 decision 6).
 //
 // 🔴 This, and not the longer hold, is what makes a borrowed cold start work. Without it the
-// deadline fires inside engineClient.Do and `plain` reports `engine_unavailable` — which both
+// deadline fires inside enginedial.Client.Do and `plain` reports `engine_unavailable` — which both
 // image providers refuse to retry (workspace/agent/internal/imagegen/sdcpp.go's sdcppRetryable,
 // shared with comfy), while they retry `engine_waking` for sixteen minutes. A GPU on its way up
 // over there would be a permanent failure over here, reported as a start that failed.
@@ -1620,18 +1604,18 @@ func (g engineGateway) ensureReady(ctx context.Context, eng *engineRuntimeState)
 	// budget first, and that budget sits in front of the PREFERRED route: a member whose LAN box
 	// is switched off pays it before every single picture, and falling through to the next
 	// provider is meant to be the cheap part. Measured: 3.05-3.11 s per attempt against a
-	// switched-off LAN host (see engineExternalDownTTL).
+	// switched-off LAN host (internal/enginedial/memory.go).
 	//
 	// Managed rows never take this branch: theirs is the wait for a box being bought, where "not
 	// answering" is the expected state and remembering it would refuse the engine mid-start.
-	if eng.def.External() && eng.downRecently() {
+	if eng.def.External() && eng.extDown.Recently() {
 		return eng.ensureStarted(ctx)
 	}
 	waitStarted := time.Now()
 	for {
 		healthy := engineHealthy(ctx, eng)
 		if eng.def.External() {
-			eng.noteProbe(healthy)
+			eng.extDown.Note(healthy)
 		}
 		if healthy {
 			return nil
@@ -1685,7 +1669,7 @@ func (e *engineRuntimeState) ensureStarted(ctx context.Context) error {
 	// (ADR 0071 decision 5), a budget meant for buying a box and pulling weights from S3 — so
 	// this fails at once and names the URL and the path the operator has to go and look at.
 	if e.ecs == nil {
-		return errors.New(engineExternalUnreachableMsg(e.def))
+		return errors.New(enginedial.UnreachableMsg(e.def))
 	}
 	view, err := e.ecs.View(ctx)
 	if err != nil {
@@ -1739,56 +1723,6 @@ func (e *engineRuntimeState) ensureStarted(ctx context.Context) error {
 	return nil
 }
 
-// engineHealthPath is where this engine says whether it is up. "/health" is the default every
-// table written before the image role relied on; the comfy role declares /system_stats.
-func engineHealthPath(d engineDef) string {
-	if p := strings.TrimSpace(d.Health); p != "" {
-		return p
-	}
-	return "/health"
-}
-
-// engineHealthURL is that path against the engine's own base. Built in one place because the
-// refusal an externally managed engine answers with names it (ADR 0076 decision 4), and a
-// message pointing at a URL nothing actually dialled would send the operator to the wrong box.
-func engineHealthURL(d engineDef) string {
-	return strings.TrimRight(d.URL, "/") + engineHealthPath(d)
-}
-
-// engineExternalUnreachableMsg is what an externally managed row's own URL means when it does
-// not answer: nothing here started it and nothing here will (ADR 0076 decision 4). Shared with
-// the discovery probe (ADR 0082 decision 7, engine_discover.go) so the two ways an operator
-// learns "that PC is off" say exactly the same sentence.
-func engineExternalUnreachableMsg(d engineDef) string {
-	return fmt.Sprintf("%s is not answering; this engine is externally managed and nothing here can start it",
-		engineHealthURL(d))
-}
-
-// engineHealthy asks the engine's health endpoint. A short timeout on purpose: while the
-// service is at desired 0 the Cloud Map name does not resolve at all, and that lookup
-// failing fast is the normal case, not an error worth logging.
-func engineHealthy(ctx context.Context, eng *engineRuntimeState) bool {
-	c, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(c, http.MethodGet, engineHealthURL(eng.def), nil)
-	if err != nil {
-		return false
-	}
-	if eng.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+eng.apiKey)
-	}
-	resp, err := engineDo(eng, req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-	// llama-server answers 503 with {"status":"loading model"} while the weights go into
-	// VRAM — the 267 seconds that dominate a cold start. That is precisely NOT ready, and
-	// treating any answer as ready would send the first request into it.
-	return resp.StatusCode == http.StatusOK
-}
-
 // warmProbe is the controller's readiness gate for this engine.
 //
 // Without a WarmPath it is the same health check the gateway waits on, so the two cannot
@@ -1803,60 +1737,6 @@ func (e *engineRuntimeState) warmProbe(ctx context.Context, _ bool) bool {
 		return engineHealthy(ctx, e)
 	}
 	return len(engineLoadedModels(ctx, e)) > 0
-}
-
-// engineLoadedModels asks the router which models have weights in memory right now.
-//
-// ⚠️ This is the one question the CP does put to an engine, and it is legitimate under ADR 0053
-// because it is not a DECLARATION: what may be loaded is the catalogue's answer, given while the
-// box is asleep; what IS loaded is a fact only the running process holds. Nothing here decides
-// what may be offered.
-//
-// "Loaded" is the only value that counts as warm. `sleeping` (the router's idle unload) and
-// `loading` both mean the next request pays for weights again, which is exactly what warm is
-// supposed to promise it will not.
-func engineLoadedModels(ctx context.Context, eng *engineRuntimeState) []string {
-	path := strings.TrimSpace(eng.def.WarmPath)
-	if path == "" {
-		return nil
-	}
-	c, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(c, http.MethodGet, strings.TrimRight(eng.def.URL, "/")+path, nil)
-	if err != nil {
-		return nil
-	}
-	if eng.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+eng.apiKey)
-	}
-	resp, err := engineDo(eng, req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
-	var doc struct {
-		Data []struct {
-			ID     string `json:"id"`
-			Status struct {
-				Value string `json:"value"`
-			} `json:"status"`
-		} `json:"data"`
-	}
-	// Capped: the router lists every model it knows with its full argument list and metadata,
-	// and this runs on a 30-second timer.
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
-		return nil
-	}
-	var out []string
-	for _, m := range doc.Data {
-		if strings.EqualFold(m.Status.Value, "loaded") {
-			out = append(out, m.ID)
-		}
-	}
-	return out
 }
 
 // verifyEngineSession verifies a session token under its membership's current bridge epoch.

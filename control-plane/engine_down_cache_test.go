@@ -14,7 +14,8 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 )
 
 // countingEngine is an external row pointing at a server that counts health probes and can be
@@ -69,11 +70,9 @@ func TestAHealthyProbeClearsTheWindow(t *testing.T) {
 		t.Fatal("ensureReady on a dead external row returned nil, want the refusal")
 	}
 	healthy.Store(true)
-	// Still inside the window, so this one is refused from the cache — that is the cost of the
-	// cache and it is bounded by engineExternalDownTTL.
-	e.extDown.mu.Lock()
-	e.extDown.at = time.Now().Add(-engineExternalDownTTL - time.Second)
-	e.extDown.mu.Unlock()
+	// Still inside the window, so the box is refused from the cache — that is the cost of the
+	// cache. A fresh one stands for the window's end, which internal/enginedial's own test covers.
+	e.extDown = enginedial.DownCache{}
 
 	if err := g.ensureReady(context.Background(), e); err != nil {
 		t.Fatalf("ensureReady after the window and with the box up = %v, want nil", err)

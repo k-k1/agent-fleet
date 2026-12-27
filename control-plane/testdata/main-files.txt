@@ -49,7 +49,6 @@ engine_civitai_red.go
 engine_class.go
 engine_comfy_panel.go
 engine_complete.go
-engine_discover.go
 engine_family_parts.go
 engine_file_move.go
 engine_gateway.go

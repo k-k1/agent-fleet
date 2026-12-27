@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -315,7 +316,7 @@ func TestEnginePropsBorrowedRowAsksTheFarGatewaysOwnRoute(t *testing.T) {
 	}))
 	defer far.Close()
 
-	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, engineClient)
+	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, enginedial.Client)
 	rem := remotes.ForKey("llm")
 	eng := &engineRuntimeState{
 		def: engineDef{
@@ -563,7 +564,7 @@ func TestEnginePropsBorrowedRowNeverAugmentedLocally(t *testing.T) {
 	}))
 	defer far.Close()
 
-	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, engineClient)
+	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, enginedial.Client)
 	rem := remotes.ForKey("llm")
 	eng := &engineRuntimeState{
 		def: engineDef{

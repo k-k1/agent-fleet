@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 )
 
 // --- the fake far deployment ----------------------------------------------------
@@ -140,7 +141,7 @@ func silentFar(t *testing.T, key string, entered chan struct{}) (*farGateway, *h
 func newTestRemoteEngine(t *testing.T, base, key string) *engineRuntimeState {
 	t.Helper()
 	remotes := engine.NewRemotesFor(strings.TrimRight(base, "/"), "afei_borrower", nil,
-		catalogOverlay{catalog: `{"engines":[{"key":"` + key + `","model_rows":[{"id":"m-1"}]}]}`, next: engineClient})
+		catalogOverlay{catalog: `{"engines":[{"key":"` + key + `","model_rows":[{"id":"m-1"}]}]}`, next: enginedial.Client})
 	remotes.RefreshAll(context.Background(), nopRemoteHost{})
 	rem := remotes.ForKey(key)
 	def := engineDef{
@@ -354,7 +355,7 @@ func TestRemoteEngineRelaysTheFarWakingRefusal(t *testing.T) {
 }
 
 // 🔥 The load-bearing one. When the LOCAL hold expires first — which it does whenever the far
-// operator raised their own knob — the deadline fires inside engineClient.Do, and without the
+// operator raised their own knob — the deadline fires inside enginedial.Client.Do, and without the
 // mapping `plain` reports `engine_unavailable`. Both image providers retry `engine_waking` for
 // sixteen minutes and `engine_unavailable` not at all (sdcppRetryable, shared with comfy), so a
 // GPU on its way up over there would be a permanent failure over here.

@@ -10,11 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // fakeComfyObjectInfo answers ComfyUI's /object_info/<node> for exactly the three loaders
-// engine_discover.go asks about, with the enum shape a real installation answers:
+// internal/enginedial asks about, with the enum shape a real installation answers:
 // {"<node>":{"input":{"required":{"<field>":[[...names...],{}]}}}}.
 func fakeComfyObjectInfo(t *testing.T, byNode map[string][]string) *httptest.Server {
 	t.Helper()
@@ -69,9 +70,9 @@ func TestEngineDiscoverProbeOffersCandidatesWithoutWritingTheCatalogue(t *testin
 	st := testSettingsStore(t)
 	e.catalog = newEngineCatalog(st, "comfy-lan")
 
-	res, err := e.discoverModels(context.Background())
+	res, err := e.discover.Get(context.Background(), e.dial())
 	if err != nil {
-		t.Fatalf("discoverModels = %v, want no error", err)
+		t.Fatalf("discovery = %v, want no error", err)
 	}
 	if len(res.Checkpoints) != 2 {
 		t.Fatalf("checkpoints = %#v, want 2", res.Checkpoints)
@@ -132,20 +133,20 @@ func TestEngineDiscoverProbeGivesUpWithinBudgetWhenTheHostIsDown(t *testing.T) {
 	e.catalog = newEngineCatalog(st, "comfy-lan")
 
 	start := time.Now()
-	_, err := e.discoverModels(context.Background())
+	_, err := e.discover.Get(context.Background(), e.dial())
 	elapsed := time.Since(start)
 
 	if err == nil {
-		t.Fatal("discoverModels = nil error, want the host-down refusal")
+		t.Fatal("discovery = nil error, want the host-down refusal")
 	}
 	if !strings.Contains(err.Error(), "is not answering") {
 		t.Errorf("error = %q, want the same sentence ensureStarted refuses a generation with", err.Error())
 	}
-	// engineExternalWarmTimeout is 2s; three loaders run CONCURRENTLY, so the whole probe must
+	// The dial budget is 2s; three loaders run CONCURRENTLY, so the whole probe must
 	// not cost anywhere near 3x that — generous slack for a loaded CI host, but well short of
 	// the gateway's own 5-second health budget this must not reuse.
 	if elapsed > 4*time.Second {
-		t.Errorf("discoverModels blocked for %s against a host that never answers; want well under the gateway's 5s health budget", elapsed)
+		t.Errorf("discovery blocked for %s against a host that never answers; want well under the gateway's 5s health budget", elapsed)
 	}
 }
 
@@ -168,12 +169,12 @@ func TestEngineDiscoverProbeCachesWithinTTL(t *testing.T) {
 	st := testSettingsStore(t)
 	e.catalog = newEngineCatalog(st, "comfy-lan")
 
-	if _, err := e.discoverModels(context.Background()); err != nil {
-		t.Fatalf("first discoverModels: %v", err)
+	if _, err := e.discover.Get(context.Background(), e.dial()); err != nil {
+		t.Fatalf("first discovery: %v", err)
 	}
 	first := hits.Load()
-	if _, err := e.discoverModels(context.Background()); err != nil {
-		t.Fatalf("second discoverModels: %v", err)
+	if _, err := e.discover.Get(context.Background(), e.dial()); err != nil {
+		t.Fatalf("second discovery: %v", err)
 	}
 	if n := hits.Load(); n != first {
 		t.Errorf("a second press within the TTL cost %d more upstream requests, want 0 (cached)", n-first)
@@ -247,7 +248,7 @@ func TestDiscoverModelsRouteSucceedsOnAnExternalComfyRow(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("discover on an external row = %d (%s)", rec.Code, rec.Body.String())
 	}
-	var out engineDiscoverResult
+	var out enginedial.Candidates
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode: %v (%s)", err, rec.Body.String())
 	}

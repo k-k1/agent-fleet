@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -225,7 +226,7 @@ func TestEngineCatalogSourceFailureKeepsThePreviousAnswer(t *testing.T) {
 func TestBorrowedWarmComesFromTheMirror(t *testing.T) {
 	remotes := engine.NewRemotesFor("https://af.example.invalid", "afei_borrower", nil, catalogOverlay{
 		catalog: `{"engines":[{"key":"image","negative_always":"  watermark  ","model_rows":[{"id":"sdxl","warm":true}]}]}`,
-		next:    engineClient,
+		next:    enginedial.Client,
 	})
 	rem := remotes.ForKey("image")
 	e := &engineRuntimeState{
