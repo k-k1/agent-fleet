@@ -350,6 +350,20 @@ describe("SsmTab shared sign-ins", () => {
     expect(confirms).toHaveLength(1);
   });
 
+  it("re-reads the list after a logout whose answer was lost, since it may have gone through", async () => {
+    await mount();
+    let reads = -1;
+    duringLogout = () => {
+      reads = stateReads;
+      throw new Error("connection lost");
+    };
+    await click(header()!.querySelector<HTMLButtonElement>("button.ssm-signin-logout")!);
+    expect(logouts).toEqual(["a"]);
+    expect(toasts).toEqual([t("awslogin.logout_failed", { msg: "connection lost" })]);
+    expect(stateReads).toBe(reads + 1);
+    expect(useAwsLoginStore.getState().loggingOut).toEqual({});
+  });
+
   describe.each([
     ["another tenant", () => setFoldScope({ tenant: "t2" })],
     ["another user", () => setFoldScope({ user: "other" })],
