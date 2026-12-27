@@ -229,7 +229,7 @@ func TestRewrapKeysReSealsEveryTarget(t *testing.T) {
 			if dek, err := mgr.resolveWrappedDEK(ctx, ws, "a-acme-co-jp"); err != nil || dek != hex.EncodeToString(seeds["wrapped_dek"].plain) {
 				t.Errorf("resolveDEK after rewrap = %v; want the stored DEK", err)
 			}
-			if tok, aerr := newEngineHfTokensForTest(st, mgr).plaintext(ctx); aerr != nil || tok != "hf_tok" {
+			if tok, aerr := newEngineHfTokensForTest(st, mgr).Plaintext(ctx); aerr != nil || tok != "hf_tok" {
 				t.Errorf("hf token after rewrap = %q, %v", tok, aerr)
 			}
 
@@ -248,7 +248,7 @@ func TestRewrapKeysReSealsEveryTarget(t *testing.T) {
 }
 
 func newEngineHfTokensForTest(st *store.SQL, mgr *manager) *engineHfTokens {
-	return &engineHfTokens{settings: st, sealer: mgr}
+	return newEngineHfTokens(engineIngestDef{}, st, mgr, nil)
 }
 
 // denyDecryptKMS is a key the role may generate data keys under but not decrypt with.
@@ -445,7 +445,8 @@ func TestRewrapKeysMainConfig(t *testing.T) {
 }
 
 // rewrapSealSites maps every call that seals a value (a .Wrap call, or the shared
-// sealTenantSecret) to the rewrap target that re-seals what it stores, by "file:function".
+// sealTenantSecret, which internal/enginetoken calls as SealTenantSecret) to the rewrap target
+// that re-seals what it stores, by "file:function".
 // "" marks a call that stores nothing itself: the shared sealer, whose callers are listed, and
 // the command's own re-seal.
 var rewrapSealSites = map[string]string{
@@ -462,8 +463,9 @@ var rewrapSealSites = map[string]string{
 	"dev_idp_keys.go:mint":                      "dev_idp_key",
 	"dev_idp_client.go:ensureDevIdPClient":      "dev_idp_client",
 	"dev_idp_client.go:rotateDevIdPSecret":      "dev_idp_client",
-	"engine_hf_token.go:set":                    engineHfTokenSetting,
-	"engine_civitai_token.go:set":               engineCivitaiTokenSetting,
+	"internal/enginetoken/hf.go:Set":            engineHfTokenSetting,
+	"internal/enginetoken/civitai.go:Set":       engineCivitaiTokenSetting,
+	"engine_wiring.go:SealTenantSecret":         "",
 	"engine_comfy_panel.go:seal":                engineComfySetting,
 	"rewrap_keys.go:rewrapOne":                  "",
 	"plaintext_sealed.go:sealPlaintextOne":      "",
@@ -515,7 +517,8 @@ func TestRewrapTargetsCoverSealCallSites(t *testing.T) {
 				case *ast.Ident:
 					name = fun.Name
 				}
-				if (name == "Wrap" && len(call.Args) == 3) || name == "sealTenantSecret" {
+				if (name == "Wrap" && len(call.Args) == 3) ||
+					name == "sealTenantSecret" || name == "SealTenantSecret" {
 					found[filepath.ToSlash(path)+":"+fn.Name.Name] = true
 				}
 				return true

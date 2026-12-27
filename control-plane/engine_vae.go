@@ -163,7 +163,7 @@ func engineVaeOfIngest(ctx context.Context, provider, kind, key string,
 	}
 	token := ""
 	if res.Gated && tokens != nil {
-		if t, aerr := tokens.plaintext(ctx); aerr == nil {
+		if t, aerr := tokens.Plaintext(ctx); aerr == nil {
 			token = t
 		}
 	}

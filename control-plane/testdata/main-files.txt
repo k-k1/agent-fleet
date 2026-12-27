@@ -44,9 +44,9 @@ engine_admin_ingest.go
 engine_admin_models.go
 engine_admin_routes.go
 engine_admin_row.go
+engine_admin_tokens.go
 engine_catalog.go
 engine_civitai_red.go
-engine_civitai_token.go
 engine_class.go
 engine_comfy_guard.go
 engine_comfy_panel.go
@@ -55,7 +55,6 @@ engine_discover.go
 engine_family_parts.go
 engine_file_move.go
 engine_gateway.go
-engine_hf_token.go
 engine_ingest.go
 engine_ingest_perm.go
 engine_issue_token.go

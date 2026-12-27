@@ -1,9 +1,9 @@
 package main
 
 // engine_wiring.go — aliases and forwarders for the engine packages: internal/engine (#3810),
-// internal/enginectl, internal/enginefleet, internal/enginetable and internal/modelsource. They
-// carry exported names; main keeps its historical unexported ones so the engine call sites and
-// tests do not change.
+// internal/enginectl, internal/enginefleet, internal/enginetable, internal/enginetoken and
+// internal/modelsource. They carry exported names; main keeps its historical unexported ones so
+// the engine call sites and tests do not change.
 
 import (
 	"context"
@@ -14,7 +14,9 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetable"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 type (
@@ -274,3 +276,64 @@ func engineCommercialUse(r engineResolved) string { return modelsource.Commercia
 func engineSourceURL(source string) string { return modelsource.SourceURL(source) }
 
 func engineBaseName(file string) string { return modelsource.BaseName(file) }
+
+// The accounts models are fetched with (internal/enginetoken).
+type (
+	engineHfTokens      = enginetoken.HF
+	engineCivitaiTokens = enginetoken.Civitai
+)
+
+const (
+	engineHfTokenSetting         = enginetoken.HFSetting
+	engineHfTokenRefSetting      = enginetoken.HFRefSetting
+	engineHfTokenKeyRef          = enginetoken.HFKeyRef
+	engineCivitaiTokenSetting    = enginetoken.CivitaiSetting
+	engineCivitaiTokenRefSetting = enginetoken.CivitaiRefSetting
+	engineCivitaiTokenKeyRef     = enginetoken.CivitaiKeyRef
+)
+
+// engineTokenSealer is the manager's envelope, as the engine settings use it.
+type engineTokenSealer interface {
+	sealTenantSecret(ctx context.Context, keyRef, secret string) (enc, ref string, err error)
+	openTenantSecret(ctx context.Context, enc, keyRef string) (string, error)
+}
+
+// engineTokenSeal gives internal/enginetoken the manager's envelope, whose methods are private
+// to package main.
+type engineTokenSeal struct{ s engineTokenSealer }
+
+func (e engineTokenSeal) SealTenantSecret(ctx context.Context, keyRef, secret string) (enc, ref string, err error) {
+	return e.s.sealTenantSecret(ctx, keyRef, secret)
+}
+
+func (e engineTokenSeal) OpenTenantSecret(ctx context.Context, enc, keyRef string) (string, error) {
+	return e.s.openTenantSecret(ctx, enc, keyRef)
+}
+
+// engineTokenSealOf keeps an absent sealer absent: internal/enginetoken asks for nil, and a
+// wrapped nil would pass that check and panic at the first registration.
+func engineTokenSealOf(s engineTokenSealer) enginetoken.Sealer {
+	if s == nil {
+		return nil
+	}
+	return engineTokenSeal{s}
+}
+
+func newEngineHfTokens(def engineIngestDef, settings store.SettingsStore,
+	sealer engineTokenSealer, sm enginetoken.SecretWriter) *engineHfTokens {
+	return enginetoken.NewHF(def, settings, engineTokenSealOf(sealer), sm)
+}
+
+func newEngineCivitaiTokens(def engineIngestDef, settings store.SettingsStore,
+	sealer engineTokenSealer, sm enginetoken.SecretWriter) *engineCivitaiTokens {
+	return enginetoken.NewCivitai(def, settings, engineTokenSealOf(sealer), sm)
+}
+
+// engineTokenErr turns a refusal of internal/enginetoken into main's. Nil stays nil: every
+// caller asks `aerr != nil` first.
+func engineTokenErr(e *enginetoken.APIError) *apiError {
+	if e == nil {
+		return nil
+	}
+	return &apiError{status: e.Status, code: e.Code, message: e.Message}
+}
