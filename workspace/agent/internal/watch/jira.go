@@ -699,7 +699,7 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 	if category == "" {
 		category = "unknown"
 	}
-	statusData := DataItem{Text: "status: " + t.StatusName}
+	statusData := DataItem{Text: "status: " + t.StatusName, Role: RoleStatus, Name: t.StatusName}
 	wants := func(typ string) bool { return want == nil || selects(want, typ) }
 	var events []Event
 	if wants(EventJiraStatusChanged) {
@@ -709,7 +709,7 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 			// A status first read before a watch was made is history for it: only a move after the
 			// watch is told. The count tells a status entered again from the one told before; a move
 			// away and back between two reads is not one (the guide says so).
-			ev = &Event{Version: t.StatusID + "#" + strconv.Itoa(cur.StatusMoves), Occurred: jiraLongAgo,
+			ev = &Event{Version: t.StatusID + "#" + strconv.Itoa(cur.StatusMoves), Occurred: jiraLongAgo, Result: "changed",
 				Summary: fmt.Sprintf("%s changed status (now in the %s category).", ref, category)}
 			if cur.StatusSince != "" {
 				ev.Occurred = at
@@ -719,23 +719,24 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 			}
 		case "category":
 			if jiraCategories[target] && t.Category == target {
-				ev = &Event{Version: "e" + strconv.Itoa(cur.CategoryEntries),
+				ev = &Event{Version: "e" + strconv.Itoa(cur.CategoryEntries), Result: "reached",
 					Summary: fmt.Sprintf("%s reached the %s status category.", ref, target)}
 			}
 		case "status":
 			if t.StatusID == target {
-				ev = &Event{Version: "e" + strconv.Itoa(cur.StatusEntries),
+				ev = &Event{Version: "e" + strconv.Itoa(cur.StatusEntries), Result: "reached",
 					Summary: fmt.Sprintf("%s reached the watched status (%s category).", ref, category)}
 			}
 		}
 		if ev != nil {
-			ev.Source, ev.Subject, ev.Type, ev.At, ev.Data = JiraKind, subject, EventJiraStatusChanged, at, []DataItem{statusData}
+			ev.Source, ev.Subject, ev.Type, ev.At, ev.Data, ev.Ref = JiraKind, subject, EventJiraStatusChanged, at, []DataItem{statusData}, key
 			events = append(events, *ev)
 		}
 	}
 	if wants(EventJiraResolved) && t.Resolved {
 		events = append(events, Event{Source: JiraKind, Subject: subject, Type: EventJiraResolved, Version: "e" + strconv.Itoa(cur.ResolveEntries),
-			Summary: ref + " was resolved.", Data: []DataItem{{Text: "resolution: " + t.Resolution}, statusData}, At: at})
+			Summary: ref + " was resolved.", At: at, Ref: key,
+			Data: []DataItem{{Text: "resolution: " + t.Resolution, Role: RoleResolution, Name: t.Resolution}, statusData}})
 	}
 	out, _ := json.Marshal(cur)
 	return events, out, Hint{After: jiraPollAfter}, nil

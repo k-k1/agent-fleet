@@ -327,10 +327,11 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 	cur.ViewV = ghViewV
 	pr := cur.Pull.Val
 	at := g.clock()
+	num := fmt.Sprintf("%s#%d", repo, n)
 	ev := func(typ, version, summary string, data []DataItem) Event {
-		return Event{Source: "github", Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at.UTC()}
+		return Event{Source: "github", Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at.UTC(), Ref: num}
 	}
-	ref := fmt.Sprintf("PR %s#%d", repo, n)
+	ref := "PR " + num
 	if pr.Merged || pr.State == "closed" {
 		out, _ := json.Marshal(cur)
 		if pr.Merged {
@@ -379,6 +380,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			sum := fmt.Sprintf("Checks on %s finished on %s: %s.", ref, short(head), result)
 			completed := ev("pr.checks.completed", version, sum, cs.failed)
 			completed.Failed = len(cs.failed) > 0
+			completed.Result = checksResult(completed.Failed)
 			events = append(events, completed)
 			if len(cs.failed) > 0 {
 				checksOK = false
@@ -487,6 +489,14 @@ func ghOpenView(pr ghPull, checks ViewChecks) *SubjectView {
 		v.Merge = MergeConflict
 	}
 	return v
+}
+
+// checksResult is a finished CI's Event.Result.
+func checksResult(failed bool) string {
+	if failed {
+		return ChecksFailed
+	}
+	return ChecksPassed
 }
 
 func short(sha string) string {

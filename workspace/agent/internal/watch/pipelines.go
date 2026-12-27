@@ -590,7 +590,8 @@ func (p *BitbucketPipelines) runEvents(ctx context.Context, subject SubjectID, r
 		version = fmt.Sprintf("%d:%d", run.BuildNumber, t.Unix())
 	}
 	summary := fmt.Sprintf("%s completed: %s.", label, plResultWord(run.State.Result.Name))
-	data := []DataItem{{Text: "Pipeline run on " + plBranchLabel(run), URL: plRunURL(repo, run.BuildNumber)}}
+	data := []DataItem{{Text: "Pipeline run on " + plBranchLabel(run), URL: plRunURL(repo, run.BuildNumber),
+		Role: RoleRun, Name: strings.TrimSpace(fmt.Sprintf("%s #%d", plBranchLabel(run), run.BuildNumber))}}
 	failed := plFailedResults[run.State.Result.Name]
 	if failed {
 		if cur.StepsKey != version {
@@ -601,12 +602,13 @@ func (p *BitbucketPipelines) runEvents(ctx context.Context, subject SubjectID, r
 			cur.StepsKey, cur.Failed = version, steps
 		}
 		for _, s := range cur.Failed {
-			data = append(data, DataItem{Text: "Failed step: " + s, URL: plRunURL(repo, run.BuildNumber)})
+			data = append(data, DataItem{Text: "Failed step: " + s, URL: plRunURL(repo, run.BuildNumber), Role: RoleStep, Name: s})
 		}
 	}
 	at := p.clock().UTC()
 	mk := func(typ string) Event {
-		return Event{Source: PipelinesKind, Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at}
+		return Event{Source: PipelinesKind, Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at,
+			Ref: repo, Result: plResultWord(run.State.Result.Name)}
 	}
 	evs := []Event{mk(EventRunCompleted)}
 	if failed {

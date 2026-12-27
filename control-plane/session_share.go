@@ -688,8 +688,9 @@ func sharedTranscriptDTO(payload map[string]any) map[string]any {
 }
 
 // sharedNotice is the allowlist for what an Agent notice says as data (transcript.Notice), so the
-// recipient sees the same card as the owner. Every value in it is also in the turn's text, which
-// passes as it is.
+// recipient sees the same card as the owner. Every value it passes is also in the turn's text,
+// which passes as it is. An event's "name" is not (the names of a Teams team and channel), so it
+// stays with the owner.
 func sharedNotice(notice map[string]any) map[string]any {
 	out := map[string]any{}
 	copyAllowed(out, notice, "kind", "minutes", "detail")
@@ -711,13 +712,13 @@ func sharedNotice(notice map[string]any) map[string]any {
 			continue
 		}
 		e := map[string]any{}
-		copyAllowed(e, event, "source", "type", "ref", "url", "count")
+		copyAllowed(e, event, "source", "type", "ref", "url", "count", "result", "at", "more")
 		items, _ := event["items"].([]any)
 		visible := make([]any, 0, len(items))
 		for _, itemRaw := range items {
 			if item, ok := itemRaw.(map[string]any); ok {
 				i := map[string]any{}
-				copyAllowed(i, item, "text", "url")
+				copyAllowed(i, item, "role", "text", "url", "state", "at")
 				visible = append(visible, i)
 			}
 		}

@@ -342,13 +342,17 @@ func (a *GitHubReleases) Poll(ctx context.Context, subject SubjectID, raw json.R
 		if best.Prerelease {
 			kind = "pre-release"
 		}
-		data := []DataItem{{Text: "Release name: " + best.Name, URL: SafeURL(best.HTMLURL)}}
+		data := []DataItem{{Text: "Release name: " + best.Name, URL: SafeURL(best.HTMLURL), Role: RoleRelease}}
+		if best.Name != best.TagName {
+			data[0].Name = best.Name // one named after its tag is on the card once
+		}
 		if n := strings.TrimSpace(best.Body); n != "" {
-			data = append(data, DataItem{Text: "Release notes: " + CleanText(n, releaseNotesMax)})
+			data = append(data, DataItem{Text: "Release notes: " + CleanText(n, releaseNotesMax), Role: RoleNotes})
 		}
 		evs = []Event{{
 			Source: ReleasesKind, Subject: subject, Type: EventReleasePublished, Version: strconv.FormatInt(best.ID, 10),
 			Summary: fmt.Sprintf("New %s published in %s: tag %s.", kind, repo, best.TagName), Data: data, At: a.GH.clock().UTC(),
+			Ref: repo, Result: kind, Named: []DataItem{{Text: best.TagName, URL: SafeURL(best.HTMLURL), Role: RoleTag, Name: best.TagName}},
 		}}
 	}
 	return evs, out, Hint{After: releasesIdleAfter}, nil
@@ -647,11 +651,12 @@ func tagEvent(repo string, subject SubjectID, fresh []string, gen map[string]int
 	}
 	var data []DataItem
 	for _, n := range fresh[:len(fresh)-1] {
-		data = append(data, DataItem{Text: tagAlsoPrefix + n})
+		data = append(data, DataItem{Text: tagAlsoPrefix + n, Role: RoleTag, Name: n})
 	}
 	return Event{
 		Source: TagsKind, Subject: subject, Type: EventTagCreated, Version: version,
 		Summary: fmt.Sprintf("New tag created in %s: %s.", repo, newest), Data: data, At: at,
+		Ref: repo, Named: []DataItem{{Text: newest, Role: RoleTag, Name: newest}},
 	}
 }
 

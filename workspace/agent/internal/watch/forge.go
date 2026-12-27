@@ -420,6 +420,6 @@ func (f *Forge) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage
 	if f.ForgeKind == "gitlab" {
 		what = "MR"
 	}
-	events, out, hint := cachedPRPoll(f.ForgeKind, subject, fmt.Sprintf("%s %s%s%d", what, r.repo, f.mark(), r.n), "was closed without being merged", raw, pr)
+	events, out, hint := cachedPRPoll(f.ForgeKind, subject, what, fmt.Sprintf("%s%s%d", r.repo, f.mark(), r.n), "was closed without being merged", raw, pr)
 	return events, out, hint, nil
 }

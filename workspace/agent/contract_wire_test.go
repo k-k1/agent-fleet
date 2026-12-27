@@ -457,7 +457,7 @@ func agentContractFamilies() []contractFamily {
 			binding: transcriptNoticeEventBinding,
 			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
 			tsName:  "NoticeEvent",
-			tsKeys:  keySet("source", "type", "ref", "url", "count", "items"),
+			tsKeys:  keySet("source", "type", "ref", "name", "url", "count", "result", "at", "items", "more"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -467,7 +467,7 @@ func agentContractFamilies() []contractFamily {
 			binding: transcriptNoticeItemBinding,
 			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
 			tsName:  "NoticeItem",
-			tsKeys:  keySet("text", "url"),
+			tsKeys:  keySet("role", "text", "url", "state", "at"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -495,10 +495,11 @@ var transcriptNoticeBinding = map[string]string{
 }
 
 var transcriptNoticeEventBinding = map[string]string{
-	"Source": "source", "Type": "type", "Ref": "ref", "URL": "url", "Count": "count", "Items": "items",
+	"Source": "source", "Type": "type", "Ref": "ref", "Name": "name", "URL": "url", "Count": "count",
+	"Result": "result", "At": "at", "Items": "items", "More": "more",
 }
 
-var transcriptNoticeItemBinding = map[string]string{"Text": "text", "URL": "url"}
+var transcriptNoticeItemBinding = map[string]string{"Role": "role", "Text": "text", "URL": "url", "State": "state", "At": "at"}
 
 var agentMemChangeViewBinding = map[string]string{
 	"Commit": "commit", "At": "at", "Op": "op", "Scope": "scope", "Project": "project",

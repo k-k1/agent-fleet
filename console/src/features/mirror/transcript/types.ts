@@ -80,7 +80,7 @@ export interface Part {
  *  from a provider: render them as text, and link a URL only through safeWatchUrl. */
 export interface Notice {
   kind: string;
-  sessions?: string[]; // names of the sessions it is about
+  sessions?: string[]; // names of the sessions it is about; kind watch: the child that asked for the watch
   minutes?: number;
   detail?: string;
   events?: NoticeEvent[];
@@ -90,14 +90,21 @@ export interface NoticeEvent {
   source: string;
   type: string; // the watch event type ("pr.checks.failed")
   ref?: string;
+  name?: string; // the provider's name for the subject, instead of ref; absent in a shared view
   url?: string;
   count?: number;
+  result?: string; // how it ended, in the source's own words ("passed", "cancelled")
+  at?: string; // when a timer was due
   items?: NoticeItem[];
+  more?: number; // further items the text left out as well
 }
 
 export interface NoticeItem {
+  role?: string; // what it is to the event ("job", "mention"); absent when it needs no word
   text: string;
   url?: string;
+  state?: string; // the provider's own word for its state ("major_outage")
+  at?: string;
 }
 
 export interface Turn {

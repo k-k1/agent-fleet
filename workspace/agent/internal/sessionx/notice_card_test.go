@@ -113,13 +113,35 @@ func TestPRFeedbackNoticesAreServedAsData(t *testing.T) {
 	}})
 }
 
-// A session's own watch has no data yet: the mirror keeps showing its text.
-func TestWatchNoticeIsServedAsText(t *testing.T) {
+func TestWatchNoticeIsServedAsData(t *testing.T) {
 	f := newWatchFixture(t)
-	if err := newWatchSink().Inject(watch.Subscription{ID: "w1", Owner: "a"}, []watch.Event{{Source: "github", Type: "pr.merged"}}); err != nil {
-		t.Fatal(err)
+	const pr = "https://github.com/o/r/pull/7"
+	at := time.Date(2026, 1, 1, 2, 3, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		sub  watch.Subscription
+		ev   watch.Event
+		want *transcript.Notice
+	}{
+		{watch.Subscription{URL: pr}, watch.Event{Source: "github", Type: "pr.checks.completed", Ref: "o/r#7", Result: "passed"},
+			&transcript.Notice{Events: []transcript.NoticeEvent{{Source: "github", Type: "pr.checks.completed", Ref: "o/r#7", URL: pr, Result: "passed"}}}},
+		// A child's watch delivered here names the child.
+		{watch.Subscription{Requester: "kid"}, watch.Event{Source: "github", Type: "pr.merged", Ref: "o/r#7"},
+			&transcript.Notice{Sessions: []string{"kid"}, Events: []transcript.NoticeEvent{{Source: "github", Type: "pr.merged", Ref: "o/r#7"}}}},
+		{watch.Subscription{Name: "Team > General"}, watch.Event{Source: "teams", Type: "teams.mention",
+			Data: []watch.DataItem{{Text: "thread 1: Alice", Role: watch.RoleMention, Name: "Alice", At: at, Key: "1/2"}}},
+			&transcript.Notice{Events: []transcript.NoticeEvent{{Source: "teams", Type: "teams.mention", Name: "Team > General",
+				Items: []transcript.NoticeItem{{Role: "mention", Text: "Alice", At: "2026-01-01T02:03:00Z"}}}}}},
+	} {
+		tc.sub.ID, tc.sub.Owner, tc.want.Kind = "w1", "a", "watch"
+		if err := newWatchSink().Inject(tc.sub, []watch.Event{tc.ev}); err != nil {
+			t.Fatal(err)
+		}
+		text := strings.TrimPrefix(f.sent[len(f.sent)-1], "a|")
+		if text != watch.Notice(tc.sub, tc.ev) {
+			t.Errorf("the agent was given %q", text)
+		}
+		wantNotice(t, "a", text, tc.want)
 	}
-	wantNotice(t, "a", strings.TrimPrefix(f.sent[0], "a|"), nil)
 }
 
 // The usage-limit resume arrives as a schedule's prompt. Only the fixed wording behind the Agent's

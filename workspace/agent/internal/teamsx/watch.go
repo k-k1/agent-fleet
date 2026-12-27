@@ -1,6 +1,7 @@
 package teamsx
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -524,6 +525,7 @@ func (w *MentionWatch) Narrow(ev watch.Event, cursor json.RawMessage, sub watch.
 	}
 	if missed {
 		say = append(say, "Some messages could not be read, so a mention may be missing.")
+		ev.Result = "incomplete"
 	}
 	ev.Summary = strings.Join(say, " ")
 	return ev, true
@@ -548,7 +550,8 @@ func byThread(ms []mention) (out []watch.DataItem, threads int) {
 			if who == "" {
 				who = "someone"
 			}
-			out = append(out, watch.DataItem{Text: fmt.Sprintf("thread %d: %s at %s", i+1, who, m.Sent.Format("2006-01-02 15:04 MST")), URL: m.Link, Key: m.Root + "/" + m.ID})
+			out = append(out, watch.DataItem{Text: fmt.Sprintf("thread %d: %s at %s", i+1, who, m.Sent.Format("2006-01-02 15:04 MST")), URL: m.Link, Key: m.Root + "/" + m.ID,
+				Role: watch.RoleMention, Name: cmp.Or(strings.TrimSpace(m.From), "?"), At: m.Sent.UTC()})
 		}
 	}
 	return out, len(order)

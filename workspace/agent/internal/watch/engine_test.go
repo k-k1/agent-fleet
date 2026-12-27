@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 type fakeSource struct {
@@ -90,6 +92,7 @@ type fakeSink struct {
 	gone      map[string]bool
 	told      []string
 	notices   []string
+	cards     []transcript.NoticeEvent
 	asked     map[string]int
 	forgot    []string
 	injectErr error
@@ -129,6 +132,7 @@ func (f *fakeSink) Inject(sub Subscription, evs []Event) error {
 	for _, ev := range evs {
 		f.told = append(f.told, sub.Owner+":"+ev.Type+":"+ev.Version)
 		f.notices = append(f.notices, Notice(sub, ev))
+		f.cards = append(f.cards, Card(sub, ev))
 	}
 	return nil
 }
@@ -652,6 +656,7 @@ func TestAGoneSubjectEndsItsWatchWithAReasonAfterConfirmation(t *testing.T) {
 	if !strings.Contains(sink.notices[0], "This watch has ended: the run was deleted") || !strings.Contains(sink.notices[0], "This watch has ended; call watch again") {
 		t.Fatalf("notice = %s", sink.notices[0])
 	}
+	wantCardJSON(t, sink.cards, `{"source":"fake","type":"watch.ended"}`)
 	if len(e.List("a")) != 0 {
 		t.Fatal("the watch is still listed after its ending was told, even though it was a deadline watch")
 	}

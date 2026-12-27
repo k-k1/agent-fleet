@@ -13,8 +13,9 @@ vi.mock("../../sessions/open.ts", async (orig) => ({ ...(await orig<object>()), 
 import { TranscriptView, resetWatchStarts } from "./TranscriptView.tsx";
 import { groupTurns, noticeKindOf } from "./model.ts";
 import type { TranscriptCaps } from "./capabilities.ts";
-import type { Notice, Turn } from "./types.ts";
-import { t } from "../../../lib/i18n/index.ts";
+import type { Notice, NoticeEvent, Turn } from "./types.ts";
+import { t, tCount } from "../../../lib/i18n/index.ts";
+import { fmtDateTime } from "../../../lib/intl.ts";
 import { useSessionsStore } from "../../sessions/store.ts";
 import type { Session } from "../../../types/session.ts";
 
@@ -172,6 +173,184 @@ describe("notice card", () => {
     expect(own.querySelector(".mt-op")).toBeNull();
     expect(card.querySelector(".mt-notice-what")!.textContent).toBe(t("mirror.notice_limit_resume"));
     expect(card.querySelector(".mt-op")!.textContent).toContain(t("mirror.from_schedule"));
+  });
+});
+
+describe("watch notice card", () => {
+  type Key = Parameters<typeof t>[0];
+  const watch = (...events: NoticeEvent[]): Turn[] => turn({ kind: "watch", events });
+  const items = (el: HTMLElement) => [...el.querySelectorAll(".mt-notice-items li")].map((i) => i.textContent);
+  const links = (el: HTMLElement) => [...el.querySelectorAll(".mt-notice a")].map((a) => [a.textContent, a.getAttribute("href")]);
+
+  it.each<[string, string, string | undefined, string]>([
+    ["github", "pr.checks.completed", "passed", "notice_checks_passed"],
+    ["github", "pr.checks.completed", "failed", "notice_checks_failed"],
+    ["bitbucket", "pr.checks.failed", undefined, "notice_checks_failed"],
+    ["github", "pr.checks.failing", undefined, "notice_checks_failing"],
+    ["gitlab", "pr.merged", undefined, "notice_pr_merged"],
+    ["gitea", "pr.closed", undefined, "notice_pr_closed"],
+    ["github", "pr.conflict", undefined, "notice_pr_conflict"],
+    ["github", "pr.mergeable", undefined, "notice_pr_mergeable"],
+    ["github", "pr.ready", undefined, "notice_pr_ready"],
+    ["github", "pr.review.changes_requested", undefined, "notice_changes_requested"],
+    ["github_actions", "ci.run.completed", "success", "notice_run_passed"],
+    ["github_actions", "ci.run.failed", "startup_failure", "notice_run_failed"],
+    ["github_actions", "ci.run.failed", "timed_out", "notice_run_timed_out"],
+    ["github_actions", "ci.run.completed", "action_required", "notice_run_held"],
+    ["github_actions", "ci.run.completed", "skipped", "notice_run_finished"],
+    ["bitbucket_pipelines", "ci.run.completed", "successful", "notice_run_passed"],
+    ["bitbucket_pipelines", "ci.run.failed", "error", "notice_run_failed"],
+    ["bitbucket_pipelines", "ci.run.failed", "stopped", "notice_run_cancelled"],
+    ["bitbucket_pipelines", "ci.run.failed", "expired", "notice_run_timed_out"],
+    ["github_issues", "issue.closed", "completed", "notice_issue_completed"],
+    ["github_issues", "issue.closed", "not_planned", "notice_issue_not_planned"],
+    ["github_issues", "issue.closed", "duplicate", "notice_issue_duplicate"],
+    ["github_issues", "issue.closed", "unspecified", "notice_issue_closed"],
+    ["github_issues", "issue.reopened", undefined, "notice_issue_reopened"],
+    ["github_issues", "issue.labeled", undefined, "notice_issue_labeled"],
+    ["jira", "jira.status.changed", "changed", "notice_jira_changed"],
+    ["jira", "jira.status.changed", "reached", "notice_jira_reached"],
+    ["jira", "jira.resolved", undefined, "notice_jira_resolved"],
+    ["status", "status.degraded", undefined, "notice_status_degraded"],
+    ["status", "status.recovered", undefined, "notice_status_recovered"],
+    ["status", "status.incident.resolved", undefined, "notice_status_incident"],
+    ["fleet", "fleet.session.idle", undefined, "notice_session_idle"],
+    ["fleet", "fleet.session.stopped", undefined, "notice_session_stopped"],
+    ["fleet", "fleet.quota.reopened", undefined, "notice_session_quota"],
+    ["jira", "watch.ended", undefined, "notice_watch_ended"],
+  ])("words %s %s (%s)", (source, type, result, key) => {
+    const el = render(watch({ source, type, result, ref: "the ref" }));
+    expect(lines(el)).toEqual([t(`mirror.${key}` as Key) + "the ref"]);
+  });
+
+  it.each<[string, string, string | undefined, string]>([
+    ["github_releases", "github.release.published", "release", "notice_release"],
+    ["github_releases", "github.release.published", "pre-release", "notice_prerelease"],
+    ["github_tags", "github.tag.created", undefined, "notice_tag"],
+  ])("names the tag of %s %s (%s)", (source, type, result, key) => {
+    const el = render(watch({ source, type, result, ref: "o/r", items: [{ role: "tag", text: "v2" }] }));
+    expect(lines(el)[0]).toContain(t(`mirror.${key}` as Key) + "o/r");
+    expect(items(el)).toEqual([t("mirror.notice_role_tag") + "v2"]);
+  });
+
+  it("counts unresolved review threads", () => {
+    const el = render(watch({ source: "github", type: "pr.review.threads_unresolved", ref: "o/r#7", count: 2 }));
+    expect(lines(el)).toEqual([tCount("mirror.notice_threads", 2) + "o/r#7"]);
+  });
+
+  it("names a run and its failed jobs, and says how many are left out", () => {
+    const run = "https://github.com/o/r/actions/runs/5";
+    const el = render(
+      watch({
+        source: "github_actions", type: "ci.run.failed", ref: "o/r", result: "failure", more: 4,
+        items: [
+          { role: "run", text: "CI #5", url: run },
+          { role: "job", text: "<b>test</b>", url: "https://evil.example/x" },
+        ],
+      }),
+    );
+    expect(items(el)).toEqual([
+      t("mirror.notice_role_run") + "CI #5",
+      t("mirror.notice_role_job") + "<b>test</b>",
+      t("mirror.notice_more", { count: 4 }),
+    ]);
+    expect(links(el)).toEqual([["CI #5", run]]);
+  });
+
+  it("says who mentioned the member, when, and links the posts on a Teams host only", () => {
+    const post = "https://teams.microsoft.com/l/message/1";
+    const at = "2026-12-27T02:22:00Z";
+    const event: NoticeEvent = {
+      source: "teams", type: "teams.mention", name: "Team > Channel", url: "https://teams.microsoft.com/l/channel/1", more: 1,
+      items: [
+        { role: "mention", text: "Alice", at, url: post },
+        { role: "mention", text: "Bob", at: "nonsense", url: "https://github.com/o/r" },
+      ],
+    };
+    const el = render(watch(event));
+    expect(lines(el)[0]).toContain(tCount("mirror.notice_mentions", 3) + "Team > Channel");
+    expect(items(el)).toEqual(["Alice" + fmtDateTime(at) + t("mirror.notice_open_post"), "Bob", t("mirror.notice_more", { count: 1 })]);
+    expect(links(el)).toEqual([["Team > Channel", event.url], [t("mirror.notice_open_post"), post]]);
+  });
+
+  it("warns of mentions that may be missing, with or without any to show", () => {
+    const missed: NoticeEvent = { source: "teams", type: "teams.mention", name: "Team > Channel", result: "incomplete" };
+    expect(lines(render(watch(missed)))).toEqual([t("mirror.notice_mentions_missed") + "Team > Channel"]);
+    act(() => root!.unmount());
+    host!.remove();
+    const both = lines(render(watch({ ...missed, items: [{ role: "mention", text: "Alice" }] })));
+    expect(both).toHaveLength(2);
+    expect(both[1]).toBe(t("mirror.notice_mentions_missed"));
+  });
+
+  it("shows a timer's due time, and none for one it cannot read", () => {
+    const at = "2026-12-27T02:22:00Z";
+    const el = render(watch({ source: "time", type: "time.fired", at }, { source: "time", type: "time.fired", at: "x" }));
+    expect(lines(el)).toEqual([t("mirror.notice_time") + fmtDateTime(at), t("mirror.notice_time")]);
+  });
+
+  it("words a service's component and incident states, and keeps one it does not know", () => {
+    const el = render(
+      watch({
+        source: "status", type: "status.degraded", ref: "github",
+        items: [
+          { role: "component", text: "Actions", state: "major_outage" },
+          { role: "incident", text: "Slow", state: "constructor" },
+        ],
+      }),
+    );
+    expect(lines(el)[0]).toContain(t("mirror.notice_status_degraded") + "GitHub");
+    expect(items(el)).toEqual([
+      t("mirror.notice_role_component") + "Actions" + t("mirror.notice_state_major"),
+      t("mirror.notice_role_incident") + "Slowconstructor",
+    ]);
+  });
+
+  it("names a watched session, and the child that asked for the watch, by title", () => {
+    useSessionsStore.setState({
+      sessions: [{ name: "c1", title: "Reviewer" } as Session, { name: "c2", title: "Implementer" } as Session],
+    });
+    const el = render(turn({ kind: "watch", sessions: ["c2"], events: [{ source: "fleet", type: "fleet.session.idle", ref: "c1" }] }));
+    expect(el.querySelector(".mt-notice-ref")!.textContent).toBe("Reviewer");
+    act(() => el.querySelector<HTMLButtonElement>(".mt-notice-ref button")!.click());
+    expect(openChat).toHaveBeenCalledWith("c1");
+    expect(items(el)).toEqual([t("mirror.notice_role_requester") + "Implementer"]);
+  });
+
+  it("shows a member's own source in its own words, as text", () => {
+    const el = render(
+      watch({ source: "ext.pager", type: "ext.pager.alert.fired", ref: "svc-1", url: "https://pager.example/1", items: [{ text: "<i>CPU</i> high" }] }),
+    );
+    expect(lines(el)[0]).toContain(t("mirror.notice_ext", { source: "pager", type: "alert.fired" }) + "svc-1");
+    expect(items(el)).toEqual(["<i>CPU</i> high"]);
+    expect(links(el)).toEqual([]);
+  });
+
+  it.each<[string, NoticeEvent[]]>([
+    ["no event", []],
+    ["an unknown type", [{ source: "github", type: "pr.new" }]],
+    ["an unknown source", [{ source: "ext.pager", type: "ext.other.fired" }]],
+    ["an unknown role", [{ source: "github", type: "pr.merged", items: [{ role: "toString", text: "x" }] }]],
+    ["checks without their result", [{ source: "github", type: "pr.checks.completed" }]],
+    ["unresolved threads without their number", [{ source: "github", type: "pr.review.threads_unresolved" }]],
+    ["a run with an unknown result", [{ source: "github_actions", type: "ci.run.completed", result: "aborted" }]],
+    ["a close without its reason", [{ source: "github_issues", type: "issue.closed" }]],
+    ["a close with an unknown reason", [{ source: "github_issues", type: "issue.closed", result: "moved" }]],
+    ["a release without its kind", [{ source: "github_releases", type: "github.release.published", items: [{ role: "tag", text: "v2" }] }]],
+    ["a release without its tag", [{ source: "github_releases", type: "github.release.published", result: "release" }]],
+    ["a tag without its name", [{ source: "github_tags", type: "github.tag.created" }]],
+    ["mentions with an unknown result", [{ source: "teams", type: "teams.mention", result: "x", items: [{ role: "mention", text: "A" }] }]],
+    ["a mention without its role", [{ source: "teams", type: "teams.mention", items: [{ text: "thread 1: A at 2026-01-01" }] }]],
+    ["a label without its role", [{ source: "github_issues", type: "issue.labeled", items: [{ text: "added: a" }] }]],
+    ["a component without its role", [{ source: "status", type: "status.degraded", items: [{ text: "Component: A" }] }]],
+    ["a run without its result", [{ source: "github_actions", type: "ci.run.completed" }]],
+    ["a status change without its kind", [{ source: "jira", type: "jira.status.changed" }]],
+    ["a mention with nobody", [{ source: "teams", type: "teams.mention" }]],
+    ["a known event beside an unknown one", [{ source: "github", type: "pr.merged" }, { source: "github", type: "pr.new" }]],
+  ])("shows the text as before for %s", (_, events) => {
+    const el = render(watch(...events));
+    expect(el.querySelector(".mt-notice")).toBeNull();
+    expect(el.querySelector(".mt-user-text")!.textContent).toContain(TEXT);
   });
 });
 

@@ -204,7 +204,7 @@ Chat displays a source label on prompts delivered outside direct member input.
 | Shared working copy | Automatic notice that another session now works in this session's working copy |
 | Notice | Any other automated notice from the agent |
 
-Automatic notices other than a watch notice appear as a short card that says what happened, with links to the pull request, checks or sessions concerned. **Full text given to the agent** opens the prompt the agent received. Copy copies that full text. Watch notices, and notices recorded by an earlier version, show the full text directly.
+Automatic notices appear as a short card that says what happened, with links to the pull request, checks, posts or sessions concerned. An address on a host other than GitHub, Bitbucket, Microsoft Teams or your connected GitLab or Gitea server is not a link. **Full text given to the agent** opens the prompt the agent received. Copy copies that full text. A notice recorded by an earlier version, or of a kind the Console does not know, shows the full text directly. In a shared conversation, the card leaves out the names of the Teams team and channel.
 
 ## Right-click menus
 
