@@ -37,6 +37,8 @@ type liveProbes struct {
 	paneIdleSettled func(name string) bool
 	// toolAlive: a tool process (a run_command and its subtree) runs under the agy pane.
 	toolAlive func(name string) bool
+	// setupScreen: the pane shows agy's first-run screens (setup_screen.go).
+	setupScreen func(m session.Meta) bool
 }
 
 var realProbes = liveProbes{
@@ -44,6 +46,7 @@ var realProbes = liveProbes{
 	dbModTime:       dbModTime,
 	paneIdleSettled: paneIdleSettled,
 	toolAlive:       toolProcessAlive,
+	setupScreen:     onSetupScreen,
 }
 
 // settleWorking applies the bounds to a DB verdict of "working": "idle" when the pane

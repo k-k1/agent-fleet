@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -31,6 +32,15 @@ func sessionTerminalState(name string) (string, *claude.CompactProgress) {
 		return "", nil
 	}
 	return claude.ClassifyPane(string(out))
+}
+
+// agyTerminalState is agy's first-run screens (agy.SetupScreenState), which only the pane shows.
+func agyTerminalState(name string) string {
+	m, ok := session.ReadMeta(name)
+	if !ok {
+		return ""
+	}
+	return agy.TerminalState(m)
 }
 
 // codexTerminalState detects codex terminal-only states the chat can't otherwise see,

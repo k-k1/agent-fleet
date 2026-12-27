@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
@@ -2125,6 +2126,8 @@ func blockedErrCode(state string) string {
 		return "permission_pending"
 	case claude.ConnectorSignInState:
 		return "connector_sign_in_pending"
+	case agy.SetupScreenState:
+		return "agy_setup_pending"
 	case agents.StateAuth:
 		return "auth_expired"
 	}
@@ -2141,6 +2144,8 @@ func blockedErrMessage(state string) string {
 		return "a permission prompt is awaiting a decision; review and answer it in the terminal before sending"
 	case claude.ConnectorSignInState:
 		return "Claude Code is waiting for a connector sign-in choice; answer it in the terminal before sending"
+	case agy.SetupScreenState:
+		return "Antigravity CLI is showing its first-run setup screens (color scheme, terms of service); answer them in the terminal before sending (typed text is lost there, and Enter can turn the data-collection box on)"
 	case "update":
 		return "codex is showing its update menu; choose Skip from the Console's notice or in the terminal (typed text would be taken by the menu, whose first row, Update now, exits the session)"
 	case "locked":

@@ -12,7 +12,7 @@ type transcriptTraits struct {
 	// instead of the generic windower over transcript.Turns.
 	ownMessagesPath bool
 	// terminalState reports a terminal-only state the transcript never shows
-	// (codex's startup update menu); "" when none.
+	// (codex's startup update menu, agy's first-run screens); "" when none.
 	terminalState func(name string) string
 	// normalModeLabel is the managed mode label for TranscriptData.Mode
 	// "normal"; "" means "Default".
@@ -25,6 +25,7 @@ type transcriptTraits struct {
 var transcriptTraitTable = map[string]transcriptTraits{
 	session.KindClaude:   {ownMessagesPath: true},
 	session.KindCodex:    {terminalState: codexTerminalState, planInMeta: true},
+	session.KindAgy:      {terminalState: agyTerminalState},
 	session.KindOpencode: {normalModeLabel: "Build"}, // same vocabulary as Console's defaultModeLabel
 }
 

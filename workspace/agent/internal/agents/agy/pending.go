@@ -207,6 +207,11 @@ func protoField(b []byte, num uint64, wire uint64) (v uint64, data []byte, found
 func LiveState(m session.Meta) string { return liveState(m, realProbes) }
 
 func liveState(m session.Meta, p liveProbes) string {
+	// The first-run screens take no prompt, so they must not read as idle. A member answers
+	// them in the terminal, hence "permission".
+	if p.setupScreen != nil && p.setupScreen(m) {
+		return "permission"
+	}
 	r, ok := lastStep(m)
 	if ok {
 		if st := dbState(r); st == "question" || st == "permission" {

@@ -33,7 +33,7 @@ import (
 //	→ authorize URL + code paste field
 //	→ plan (agy 1.6.4; loginplan.go)
 //	→ color scheme (default "terminal")
-//	→ ToS + Interactions data-collection toggle (default on, always turned off here)
+//	→ ToS + Interactions data-collection box (tosbox.go; always left unchecked)
 //	→ workspace trust (skipped when the dir is trusted already)
 //	→ main screen ("? for shortcuts" footer)
 //
@@ -324,9 +324,18 @@ func driveOnboarding(f *agents.Flow, code string, timeout time.Duration, signedI
 		}
 		// Color scheme: Enter confirms the default "terminal".
 		step(out, "color", colorRe, keyEnter)
-		// ToS: focus starts on the toggle, Enter turns it off ([x]→[ ]), Down reaches
-		// [Previous], Right [Done], Enter confirms (the measured sequence).
-		step(out, "tos", tosRe, keyEnter, keyDown, keyRight, keyEnter)
+		// ToS: focus starts on the box. It is read before any key, because Enter toggles it: an
+		// unchecked box gets none, and Done is not pressed while it still shows checked (a toggle
+		// that did not take ends as a timeout, not as an opt-in). Down reaches [Previous], Right
+		// [Done], Enter confirms.
+		if checked, drawn := tosBox(out); drawn && !done["tos"] {
+			switch {
+			case !checked:
+				step(out, "tos", tosRe, keyDown, keyRight, keyEnter)
+			case !done["uncheck"]:
+				step(out, "uncheck", tosRe, keyEnter)
+			}
+		}
 		// workspace trust: the login-flow dir is trusted in advance so this normally does not
 		// appear, but answer it if it does. Never press Enter blind — upstream reorders the
 		// choices, and from that day on "approve" becomes "exit" (it happened with claude
