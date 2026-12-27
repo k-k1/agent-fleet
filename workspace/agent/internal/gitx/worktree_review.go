@@ -52,14 +52,16 @@ func FetchReviewHead(dir, ref string, still func() error) (string, error) {
 // and deletes refs), so a temporary ref here would fail the other fetches. FETCH_HEAD is no way out:
 // it is one file that every fetch in the repository writes. --dry-run --porcelain prints the commit
 // instead, and still brings its objects in; the rev-parse at the end fails if a git ever stops doing
-// so. The empty --refmap keeps git from moving origin's tracking refs, where two fetches at once fail
-// on each other's lock, and --porcelain is refused together with a fetch of submodules. still is asked
-// once the commit is here, before anything is made of it: its error means origin is no longer the
-// repository the caller checked.
+// so. The empty --refmap keeps git from moving origin's tracking refs, and fetch.writeCommitGraph=false
+// from writing the commit graph a member's configuration may ask for: two fetches at once fail on each
+// other's lock in both. --no-recurse-submodules overrides a configuration that would fetch the clone's
+// submodules too; the new worktree updates its own. still is asked once the commit is here, before
+// anything is made of it: its error means origin is no longer the repository the caller checked.
 func fetchFromOrigin(dir, ref string, still func() error) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
-	cmd := CmdContext(ctx, dir, "fetch", "--dry-run", "--porcelain", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin", "+"+ref)
+	cmd := CmdContext(ctx, dir, "-c", "fetch.writeCommitGraph=false",
+		"fetch", "--dry-run", "--porcelain", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin", "+"+ref)
 	cmd.Env = append(cmd.Env, "LC_ALL=C") // the message below is read
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -72,7 +74,8 @@ func fetchFromOrigin(dir, ref string, still func() error) (string, error) {
 	}
 	tip := fetchedCommit(string(out))
 	if tip == "" {
-		return "", fmt.Errorf("cannot fetch %s from origin: git named no commit: %q", ref, out)
+		// A ref git turns down, such as one of a shallow origin, is only a warning to it.
+		return "", fmt.Errorf("cannot fetch %s from origin: git named no commit: %s", ref, strings.TrimSpace(stderr.String()))
 	}
 	if err := still(); err != nil {
 		return "", err
@@ -81,10 +84,10 @@ func fetchFromOrigin(dir, ref string, still func() error) (string, error) {
 }
 
 // fetchedCommit is the new object id in the output of `git fetch --porcelain` for a ref fetched into
-// none of the repository's: "<flag> <old id> <new id> FETCH_HEAD". "" when no line is one.
+// none of the repository's: "* <old id> <new id> FETCH_HEAD". "" when no line is one.
 func fetchedCommit(out string) string {
 	for _, line := range strings.Split(out, "\n") {
-		if f := strings.Fields(line); len(f) == 4 && f[3] == "FETCH_HEAD" {
+		if f := strings.Fields(line); len(f) == 4 && f[0] == "*" && f[3] == "FETCH_HEAD" {
 			return f[2]
 		}
 	}

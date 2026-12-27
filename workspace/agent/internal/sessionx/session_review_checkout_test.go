@@ -180,6 +180,8 @@ func TestReviewFetchWritesNoRef(t *testing.T) {
 	if err := os.WriteFile(fetchHead, []byte("another fetch's\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Written by a fetch when the member's configuration asks for it, under one lock for the repository.
+	runIntegrationGit(t, p.repo, "config", "fetch.writeCommitGraph", "true")
 	before := refs()
 	asked := 0
 	still := func() error {
@@ -211,6 +213,22 @@ func TestReviewFetchWritesNoRef(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(fetchHead); string(b) != "another fetch's\n" {
 		t.Errorf("FETCH_HEAD holds %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(p.repo, ".git", "objects", "info", "commit-graphs")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the fetch wrote the commit graph (%v)", err)
+	}
+}
+
+// git only warns about a ref it turns down and exits 0: the warning is the one place that says why.
+func TestReviewFetchTellsWhyGitTurnedTheRefDown(t *testing.T) {
+	p, _, _, _ := reviewProbe(t)
+	shallow := filepath.Join(p.home, "shallow.git")
+	runIntegrationGit(t, p.home, "clone", "--quiet", "--bare", "--depth=1", "--branch=topic",
+		"file://"+filepath.Join(p.home, "origin.git"), shallow)
+	runIntegrationGit(t, p.repo, "remote", "set-url", "origin", "file://"+shallow)
+	_, err := gitx.EnsureOriginBranch(p.repo, "topic", func() error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "shallow") {
+		t.Fatalf("EnsureOriginBranch = %v, want git's reason", err)
 	}
 }
 
