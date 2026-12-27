@@ -155,7 +155,7 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 // read of the PR, the one the engine is fed, shows to be over: two closes read by one poll's rows.
 // Only a real close time tells two apart (watch.ClosedAgain); one told before is kept back by its
 // once key. reads are the holds as each row read them; newest is per subject. A notice the outbox
-// refuses is not tried again: the link holds the change by now.
+// refuses is not tried again: the row's link records that read, so no later poll takes it for news.
 func tellEarlierCloses(reads []prNoticeHold, newest map[watch.SubjectID]*branchpr.PR, now time.Time) {
 	sort.SliceStable(reads, func(i, j int) bool {
 		if a, b := reads[i].pr.ObservedAt, reads[j].pr.ObservedAt; !a.Equal(b) {

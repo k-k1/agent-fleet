@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"os"
 	"slices"
 	"testing"
@@ -46,6 +47,7 @@ func TestAForgeCloseAfterALostOneNothingReadOpenIsTold(t *testing.T) {
 					if then == "its time later" {
 						f.row("a", f.pr("closed", answered))
 						f.wantCloses("read without its time", closes)
+						f.restart() // what held the close back has to come off disk
 					}
 					f.row("a", f.pr("closed", later))
 					f.watched("a", f.pr("closed", later))
@@ -216,4 +218,40 @@ func TestAForgePollTellsAMergeAfterAClose(t *testing.T) {
 			t.Fatalf("notices %v, want the close and the merge", kinds)
 		}
 	})
+}
+
+// Bitbucket names no close time, so the mark of the reopen is all that tells a second close whose
+// reopen only the tick read. A later update to the closed PR is no news.
+func TestABitbucketCloseAfterAReopenOnlyTheTickReadIsTold(t *testing.T) {
+	f, _, restart, _ := brokenWatchFixture(t)
+	const url = "https://bitbucket.org/w/r/pull-requests/7"
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt/a", Kind: session.KindClaude, Links: []session.WorkItemLink{
+		{Provider: "bitbucket", Key: "w/r#7", Role: session.LinkWorking, State: "open", URL: url}}})
+	read := func(state, updated string) *branchpr.PR {
+		return &branchpr.PR{Number: 7, State: state, URL: url, ClosedAt: updated, Head: "h1", ObservedAt: time.Now()}
+	}
+	row := func(state, updated string) { f.poll(prRowsOf(read(state, updated), "a")) }
+	want := func(step string, n int) {
+		t.Helper()
+		got := 0
+		for _, sent := range *f.sent {
+			if sent.ev.Kind == prClosedNotice {
+				got++
+			}
+		}
+		if got != n {
+			t.Fatalf("%s: %d close notices, want %d", step, got, n)
+		}
+	}
+	row("open", "")
+	row("closed", "2026-12-01T00:00:00Z")
+	row("closed", "2026-12-01T00:30:00Z")
+	want("one close", 1)
+	recordWatchedLinkStates([]*prWatched{{provider: "bitbucket", linkKey: "w/r#7", pr: read("open", ""),
+		holders: []prHolder{{name: "a", role: session.LinkWorking}}}}, time.Now())
+	row("closed", "2026-12-01T01:00:00Z")
+	want("second close", 2)
+	restart()
+	row("closed", "2026-12-01T02:00:00Z")
+	want("a later update", 2)
 }
