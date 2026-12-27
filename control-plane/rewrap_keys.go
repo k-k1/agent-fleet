@@ -23,6 +23,7 @@ import (
 	"syscall"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -132,12 +133,12 @@ func rewrapSettingPair(st *store.SQL, valueKey, refKey, keyRef string) rewrapTar
 // rewrapComfyRecord is the ComfyUI panel record: one JSON setting with the sealed key inside.
 func rewrapComfyRecord(st *store.SQL) rewrapTarget {
 	return rewrapTarget{
-		name: engineComfySetting,
+		name: engineadmin.ComfySetting,
 		plain: &rewrapPlain{
 			encoding: store.PlainRaw,
-			ref:      func(context.Context, string) (string, error) { return engineComfyKeyRef, nil },
+			ref:      func(context.Context, string) (string, error) { return engineadmin.ComfyKeyRef, nil },
 			seal: func(ctx context.Context, _ string, it rewrapItem, sealed, ref string) (bool, error) {
-				var rec engineComfyRecord
+				var rec engineadmin.ComfyRecord
 				if err := json.Unmarshal([]byte(it.raw), &rec); err != nil {
 					return false, err
 				}
@@ -146,23 +147,23 @@ func rewrapComfyRecord(st *store.SQL) rewrapTarget {
 				if err != nil {
 					return false, err
 				}
-				return st.SwapSetting(ctx, engineComfySetting, it.raw, string(b))
+				return st.SwapSetting(ctx, engineadmin.ComfySetting, it.raw, string(b))
 			},
 		},
-		ids: settingIDs(st, engineComfySetting),
+		ids: settingIDs(st, engineadmin.ComfySetting),
 		load: func(ctx context.Context, _ string) (rewrapItem, bool, error) {
-			raw, err := st.GetSetting(ctx, engineComfySetting)
+			raw, err := st.GetSetting(ctx, engineadmin.ComfySetting)
 			if err != nil || raw == "" {
 				return rewrapItem{}, false, err
 			}
-			var rec engineComfyRecord
+			var rec engineadmin.ComfyRecord
 			if err := json.Unmarshal([]byte(raw), &rec); err != nil {
 				return rewrapItem{}, false, fmt.Errorf("parse the stored record: %w", err)
 			}
 			return rewrapItem{sealed: rec.KeyEnc, keyRef: rec.KeyRef, raw: raw}, true, nil
 		},
 		swap: func(ctx context.Context, _ string, it rewrapItem, sealed string) (bool, error) {
-			var rec engineComfyRecord
+			var rec engineadmin.ComfyRecord
 			if err := json.Unmarshal([]byte(it.raw), &rec); err != nil {
 				return false, err
 			}
@@ -171,7 +172,7 @@ func rewrapComfyRecord(st *store.SQL) rewrapTarget {
 			if err != nil {
 				return false, err
 			}
-			return st.SwapSetting(ctx, engineComfySetting, it.raw, string(b))
+			return st.SwapSetting(ctx, engineadmin.ComfySetting, it.raw, string(b))
 		},
 	}
 }

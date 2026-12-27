@@ -69,7 +69,7 @@ type Catalog struct {
 	// 🔴 A SOURCE, not a store: ADR 0079's review found that handing this type a
 	// store.EngineModelStore whose writes refuse would refuse nothing at all, because no write ever
 	// travels through here — every one of them addresses mgr.store directly, keyed by the role in
-	// the request path. Refusing a write is engine_admin.go's job; this is only the read.
+	// the request path. Refusing a write is internal/engineadmin/admin.go's job; this is only the read.
 	Source func(context.Context) ([]store.EngineModel, error)
 
 	mu     sync.Mutex
@@ -199,19 +199,19 @@ var ComfyRequiredFlags = map[string][]string{
 	// qwen-image-edit-2509 (ADR 0094 decision 1) is the same three-part shape as anima and
 	// krea2: a diffusion model, a text encoder (Qwen2.5-VL-7B, declared as --clip_l by the same
 	// "one encoder, one flag" convention those two follow), and the Qwen-Image VAE — the same
-	// VAE file anima and krea2 already declare. engine_family_parts.go is what lets 1-press
+	// VAE file anima and krea2 already declare. internal/engineadmin/family_parts.go is what lets 1-press
 	// ingest find the other two.
 	"qwen-image-edit-2509": {"--diffusion-model", "--clip_l", "--vae"},
 	// 2511 declares the same three roles and the same two non-main FILES: it is a separate family
 	// because the graph is wired differently (ADR 0094 decision 6), not because it reads anything
 	// else. Two rows pointing at one text encoder and one VAE is what the shared S3 keys in
-	// engine_family_parts.go are for.
+	// internal/engineadmin/family_parts.go are for.
 	"qwen-image-edit-2511": {"--diffusion-model", "--clip_l", "--vae"},
 	// qwen-image-2.1 (ADR 0098) is the same three ROLES again and shares not one FILE with the
 	// two above, which is the thing to read this line for. Its text encoder is Qwen3-VL-8B rather
 	// than Qwen2.5-VL-7B, and its autoencoder is a 64-channel RGBA one at a downscale of 16 —
 	// measured, comfy/latent_formats.py's QwenImage21 — against the 16-channel Qwen-Image VAE the
-	// four families above all point at. The S3 keys in engine_family_parts.go are therefore new
+	// four families above all point at. The S3 keys in internal/engineadmin/family_parts.go are therefore new
 	// keys and not shared ones: handing this family the Qwen-Image VAE decodes to noise.
 	"qwen-image-2.1": {"--diffusion-model", "--clip_l", "--vae"},
 }
@@ -455,7 +455,7 @@ const loraScaleArg = "--scale"
 // neither is ever guessed from a name.
 //
 // A LoRA whose base is disabled or absent is pinned to NOTHING rather than to something else.
-// That case is not silent: package main's engineAdminAPI.Row marks the row `lora_base_missing`, because an
+// That case is not silent: engineadmin.Panel.Row marks the row `lora_base_missing`, because an
 // adapter that quietly does nothing looks exactly like one that is working.
 func lorasPinnedTo(base string, rows []store.EngineModel) []string {
 	base = strings.TrimSpace(base)
@@ -774,7 +774,7 @@ func AdminRow(m store.EngineModel) map[string]any {
 		row["vram_need_source"] = engine.VramUnknown
 	}
 	// What the KV cache costs per 1024 tokens of window, the same figure the ingest form is
-	// given (engineResolvedRow). The panel MULTIPLIES it, so one number answers every window
+	// given (engineadmin.ResolvedRow). The panel MULTIPLIES it, so one number answers every window
 	// somebody could type — and it is what lets an ALREADY REGISTERED row be judged and
 	// re-fitted without going back through the ingest. Until this was here the edit dialog had
 	// raw number boxes and no verdict, so correcting a window meant doing the arithmetic by

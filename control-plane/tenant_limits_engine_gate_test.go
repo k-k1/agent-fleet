@@ -132,7 +132,7 @@ func TestSetTenantLimitsPushesTheTenantScopedCatalogChange(t *testing.T) {
 
 // The gate is super_admin's business (ADR 0084 decision 7): "may this tenant spend on a GPU
 // box at all" is not something a tenant_admin decides about their own tenant, so their own
-// admin roster row must not even carry the field — same rule engine_ingest_perm.go already
+// admin roster row must not even carry the field — same rule internal/engineadmin/ingest_perm.go already
 // applies to the operator-only columns on the engine panel.
 func TestListTenantsOmitsEngineGateFromATenantAdminsOwnRow(t *testing.T) {
 	ctx := context.Background()

@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_objects.go — the bucket read as the ledger (ADR 0085 decisions 2, 3 and 7).
+// objects.go — the bucket read as the ledger (ADR 0085 decisions 2, 3 and 7).
 //
 // 🔴 Why this exists, in one measurement. On 2026-09-15 af-sandbox held about 24 GB under
 // `image/` that the panel could not show at all: the rows had been forgotten, the jobs
@@ -20,7 +20,7 @@ package main
 // The acts are on the MODEL, never on a part (decision 3). The one object-side act is
 // `register`, and it is still an act on a model: it creates the row that forgotten bytes belong
 // to — a checkpoint for an image engine, a gguf for a chat one — and then runs `complete`
-// (engine_complete.go) on it.
+// (complete.go) on it.
 
 import (
 	"context"
@@ -34,7 +34,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -44,29 +49,29 @@ import (
 // Console draws placement as a repair button and a third state would be a button that does
 // nothing.
 const (
-	engineObjectPlacementOK        = "ok"
-	engineObjectPlacementMisplaced = "misplaced"
+	ObjectPlacementOK        = "ok"
+	ObjectPlacementMisplaced = "misplaced"
 )
 
 // The object's state. `present` / `missing` are the bucket's answer; `uploading` and `failed` are
 // a job's (decision 6 — a job is its destination object's progress, not a second list).
 const (
 	engineObjectUploading = "uploading"
-	engineObjectFailed    = "failed"
-	// engineObjectDeleting is the only one of the four that no database row is behind: the CP has
+	ObjectFailed          = "failed"
+	// ObjectDeleting is the only one of the four that no database row is behind: the CP has
 	// no s3:DeleteObject, the ingest task does the deleting, and that task writes no job row. It
 	// is held in memory by the storage view (modelstore.Bucket.MarkDeleting) and bounded by a TTL,
 	// because nothing ever comes back to say the task finished.
-	engineObjectDeleting = "deleting"
+	ObjectDeleting = "deleting"
 )
 
-// engineObjectRoleDirOther is every key the loader-directory table has no opinion about: a file
+// ObjectRoleDirOther is every key the loader-directory table has no opinion about: a file
 // at the role's own root, a directory nothing enumerates, and anything whose name is not a model
 // file at all. 🔴 Those are LISTED rather than hidden — a `.json` nobody declares is still bytes
 // in the bucket, and a ledger that quietly dropped it would be the fault this file exists to end.
-const engineObjectRoleDirOther = "other"
+const ObjectRoleDirOther = "other"
 
-// engineObjectRoleDirs is engineComfyRoleDir read backwards: the directories a ComfyUI loader
+// engineObjectRoleDirs is enginecatalog.ComfyRoleDir read backwards: the directories a ComfyUI loader
 // enumerates, and the flag each one is the home of. `text_encoders` maps to `--clip_l` because
 // all three encoders share that directory (TripleCLIPLoader enumerates it) — which flag of the
 // three a file plays is a question the ledger cannot answer from a path, and does not try to.
@@ -92,7 +97,7 @@ func engineModelFileName(key string) bool {
 	return false
 }
 
-// engineObjectRoleDir classifies one key by its FIRST path segment under the role.
+// ObjectRoleDir classifies one key by its FIRST path segment under the role.
 //
 // 🔴 The first segment and not "does the key contain `vae/` anywhere": `image/checkpoints/
 // split_files/vae/x.safetensors` is a checkpoints object staged two directories too deep, and
@@ -103,34 +108,34 @@ func engineModelFileName(key string) bool {
 // so its files sit at the role's own root and its shards under `llm/<model name>/`, and neither
 // first segment is in the table — both answer `other` and `placement: ok`, which is exactly true.
 // Which of those keys is a MODEL is a different question and is engineObjectIsMainFile's.
-func engineObjectRoleDir(role, key string) string {
+func ObjectRoleDir(role, key string) string {
 	rest := strings.TrimPrefix(key, strings.TrimSpace(role)+"/")
 	if rest == key || !engineModelFileName(rest) {
-		return engineObjectRoleDirOther
+		return ObjectRoleDirOther
 	}
 	i := strings.Index(rest, "/")
 	if i <= 0 {
-		return engineObjectRoleDirOther
+		return ObjectRoleDirOther
 	}
 	if _, ok := engineObjectRoleDirs[rest[:i]]; ok {
 		return rest[:i]
 	}
-	return engineObjectRoleDirOther
+	return ObjectRoleDirOther
 }
 
-// engineObjectPlacement answers whether the key is the one `engineComfyKeyFor` would compose for
+// ObjectPlacement answers whether the key is the one `enginecatalog.ComfyKeyFor` would compose for
 // a file of that directory: `<role>/<dir>/<base name>`, flat. Anything deeper is `misplaced`,
 // which is the single fact both of af-sandbox's two failure shapes reduce to —
 // `image/checkpoints/…` for a split family's weights, and `image/diffusion_models/split_files/…`
 // with the role chosen correctly.
-func engineObjectPlacement(role, key, roleDir string) string {
-	if roleDir == engineObjectRoleDirOther {
-		return engineObjectPlacementOK
+func ObjectPlacement(role, key, roleDir string) string {
+	if roleDir == ObjectRoleDirOther {
+		return ObjectPlacementOK
 	}
 	if strings.TrimSpace(role)+"/"+roleDir+"/"+path.Base(key) == key {
-		return engineObjectPlacementOK
+		return ObjectPlacementOK
 	}
-	return engineObjectPlacementMisplaced
+	return ObjectPlacementMisplaced
 }
 
 // engineObjectDeclaredBy is one row that names this key, and the role it reads it as. Both,
@@ -151,8 +156,8 @@ type engineObjectJob struct {
 	CreatedAt string `json:"created_at"`
 }
 
-// engineObjectRow is one line of the ledger.
-type engineObjectRow struct {
+// ObjectRow is one line of the ledger.
+type ObjectRow struct {
 	Key          string `json:"key"`
 	Bytes        int64  `json:"bytes"`
 	LastModified string `json:"last_modified,omitempty"`
@@ -169,26 +174,26 @@ type engineObjectRow struct {
 	Job              *engineObjectJob         `json:"job,omitempty"`
 
 	// tenants is who may see this row, and it stays off the wire: the visibility rule is the
-	// job list's (engine_ingest_perm.go) and a granted tenant learning which OTHER tenant put
+	// job list's (ingest_perm.go) and a granted tenant learning which OTHER tenant put
 	// an object there is not part of it.
 	tenants map[string]struct{} `json:"-"`
 }
 
-type engineObjectsResponse struct {
-	Objects   []engineObjectRow `json:"objects"`
-	CheckedAt string            `json:"checked_at"`
+type ObjectsResponse struct {
+	Objects   []ObjectRow `json:"objects"`
+	CheckedAt string      `json:"checked_at"`
 }
 
-// engineLedger is the joined table, kept addressable by key because both acts on it
+// Ledger is the joined table, kept addressable by key because both acts on it
 // (`register`, `complete`) ask "what does the bucket hold for this one role".
-type engineLedger struct {
+type Ledger struct {
 	role      string
-	Objects   []engineObjectRow
-	byKey     map[string]*engineObjectRow
+	Objects   []ObjectRow
+	byKey     map[string]*ObjectRow
 	checkedAt string
 }
 
-func (l *engineLedger) At(key string) *engineObjectRow {
+func (l *Ledger) At(key string) *ObjectRow {
 	if l == nil || l.byKey == nil {
 		return nil
 	}
@@ -202,7 +207,7 @@ func (l *engineLedger) At(key string) *engineObjectRow {
 // makes the definition of a holder: an object, or a task that could have written one). On
 // af-sandbox three failed attempts at a repair fenced off the very repair they were attempting,
 // and the operator had no way to see why.
-func (l *engineLedger) Present(key string) *engineObjectRow {
+func (l *Ledger) Present(key string) *ObjectRow {
 	row := l.At(key)
 	if row == nil || row.State != modelstore.Present || l.inFlight(row) {
 		return nil
@@ -213,17 +218,17 @@ func (l *engineLedger) Present(key string) *engineObjectRow {
 // inFlight is "a task is doing something to these bytes right now", which is the only condition
 // that fences an object off: an upload that may replace them, or a deletion that may remove them.
 // A FAILED job is not one (PR #691's rule) — it is a line with a dismiss button, not a lock.
-func (l *engineLedger) inFlight(row *engineObjectRow) bool {
+func (l *Ledger) inFlight(row *ObjectRow) bool {
 	if row == nil || row.Job == nil {
 		return false
 	}
-	return row.Job.State == engineObjectUploading || row.Job.State == engineObjectDeleting
+	return row.Job.State == engineObjectUploading || row.Job.State == ObjectDeleting
 }
 
 // InDir is every present object of one loader directory, in key order. The candidate pool a
 // missing role is filled from (decision 3).
-func (l *engineLedger) InDir(dir string) []*engineObjectRow {
-	var out []*engineObjectRow
+func (l *Ledger) InDir(dir string) []*ObjectRow {
+	var out []*ObjectRow
 	for i := range l.Objects {
 		if l.Objects[i].RoleDir == dir && l.Objects[i].State == modelstore.Present && !l.inFlight(&l.Objects[i]) {
 			out = append(out, &l.Objects[i])
@@ -237,8 +242,8 @@ func (l *engineLedger) InDir(dir string) []*engineObjectRow {
 // nothing recorded is exactly the one this road exists for — af-sandbox's parts were at both the
 // wrong and the right keys with their jobs dismissed. The move it earns costs no download and is
 // reversible; declaring it is what the operator confirms by pressing.
-func (l *engineLedger) sameBaseName(name, dir string) []*engineObjectRow {
-	var out []*engineObjectRow
+func (l *Ledger) sameBaseName(name, dir string) []*ObjectRow {
+	var out []*ObjectRow
 	for _, row := range l.InDir(dir) {
 		if path.Base(row.Key) == name {
 			out = append(out, row)
@@ -250,12 +255,12 @@ func (l *engineLedger) sameBaseName(name, dir string) []*engineObjectRow {
 // engineLedgerFor lists the role's prefix and joins it with the catalogue and the job history.
 //
 // Every row of every ROLE is read for `declared_by`, by the same rule
-// engineIngestDestinationUnused follows: nothing says the row that reads a key is in the role
+// IngestDestinationUnused follows: nothing says the row that reads a key is in the role
 // whose prefix the key sits under, and a ledger that missed one would offer to delete bytes a
 // model still loads.
-func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engineLedger, *apiRefusal) {
+func (a Panel) engineLedgerFor(ctx context.Context, role string) (*Ledger, *Refusal) {
 	if a.Store == nil {
-		return nil, &apiRefusal{apiError: internalErr(errors.New("no store"))}
+		return nil, &Refusal{APIError: internalErr(errors.New("no store"))}
 	}
 	ing := a.Reg.Ingester()
 	if ing == nil || ing.Storage() == nil {
@@ -273,7 +278,7 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 	}
 	models, err := a.Store.ListEngineModels(ctx, "")
 	if err != nil {
-		return nil, &apiRefusal{apiError: internalErr(err)}
+		return nil, &Refusal{APIError: internalErr(err)}
 	}
 	jobs, err := a.Store.ListEngineIngestJobsForStorage(ctx, role)
 	if err != nil {
@@ -282,7 +287,7 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 		log.Printf("engines: the ledger could not read %s's ingest jobs (%v): objects will carry no job state", role, err)
 		jobs = nil
 	}
-	ledger := engineLedgerJoin(role, objects, models, jobs)
+	ledger := LedgerJoin(role, objects, models, jobs)
 	// And the deletions somebody pressed that the bucket has not caught up with yet. Applied
 	// AFTER the join rather than inside it: the join is what a golden pins (family × ledger
 	// state), and this is wall-clock state of one process.
@@ -297,7 +302,7 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 //
 // 🔴 It carries no job id, because there is no job row to dismiss: the deletion is an ECS task the
 // CP started and does not own (ADR 0072 decision 7). The Console draws "deleting" and no button.
-func (l *engineLedger) ApplyDeleting(started map[string]time.Time) {
+func (l *Ledger) ApplyDeleting(started map[string]time.Time) {
 	for key, at := range started {
 		row := l.At(key)
 		if row == nil || row.State != modelstore.Present {
@@ -307,28 +312,28 @@ func (l *engineLedger) ApplyDeleting(started map[string]time.Time) {
 		}
 		// A deletion in flight outranks whatever an earlier job said about the key: it is the act
 		// happening now, and it is the one that decides whether these bytes are still here.
-		row.Job = &engineObjectJob{State: engineObjectDeleting, CreatedAt: at.UTC().Format(time.RFC3339)}
+		row.Job = &engineObjectJob{State: ObjectDeleting, CreatedAt: at.UTC().Format(time.RFC3339)}
 	}
 }
 
-// engineLedgerJoin is the pure half, so the classification can be pinned as a golden without a
+// LedgerJoin is the pure half, so the classification can be pinned as a golden without a
 // bucket, a store or a clock (engine_objects_test.go).
-func engineLedgerJoin(role string, objects []modelstore.Object, models []store.EngineModel,
-	jobs []store.EngineIngestJob) *engineLedger {
+func LedgerJoin(role string, objects []modelstore.Object, models []store.EngineModel,
+	jobs []store.EngineIngestJob) *Ledger {
 	prefix := strings.TrimSpace(role) + "/"
-	l := &engineLedger{role: role, byKey: map[string]*engineObjectRow{},
+	l := &Ledger{role: role, byKey: map[string]*ObjectRow{},
 		checkedAt: time.Now().UTC().Format(time.RFC3339)}
 	// 🔴 The rows are built as pointers in a map and copied into the slice at the end. Appending
 	// to the slice while handing pointers into it out reallocates the backing array, and every
 	// pointer taken before the growth then addresses a row nobody reads again — which looked
 	// exactly like a catalogue whose declarations had vanished.
-	add := func(key string) *engineObjectRow {
+	add := func(key string) *ObjectRow {
 		if row, ok := l.byKey[key]; ok {
 			return row
 		}
-		dir := engineObjectRoleDir(role, key)
-		row := &engineObjectRow{
-			Key: key, RoleDir: dir, Placement: engineObjectPlacement(role, key, dir),
+		dir := ObjectRoleDir(role, key)
+		row := &ObjectRow{
+			Key: key, RoleDir: dir, Placement: ObjectPlacement(role, key, dir),
 			State: modelstore.Missing, DeclaredBy: []engineObjectDeclaredBy{},
 			tenants: map[string]struct{}{},
 		}
@@ -395,10 +400,10 @@ func engineLedgerJoin(role string, objects []modelstore.Object, models []store.E
 				row.State = engineObjectUploading
 			}
 		case store.EngineIngestFailed:
-			row.Job = &engineObjectJob{ID: j.ID, State: engineObjectFailed,
+			row.Job = &engineObjectJob{ID: j.ID, State: ObjectFailed,
 				Message: j.Message, CreatedAt: j.CreatedAt}
 			if row.State != modelstore.Present {
-				row.State = engineObjectFailed
+				row.State = ObjectFailed
 			}
 		default:
 			// A finished job leaves provenance and nothing to press. The row's own declaration
@@ -407,7 +412,7 @@ func engineLedgerJoin(role string, objects []modelstore.Object, models []store.E
 			if row.Source == "" {
 				row.Source = strings.TrimSpace(j.Source)
 			}
-			var spec engineIngestRequest
+			var spec engineingest.Request
 			if json.Unmarshal([]byte(j.Spec), &spec) == nil {
 				if row.ArtifactIdentity == "" {
 					row.ArtifactIdentity = strings.TrimSpace(spec.Resolved.ArtifactIdentity)
@@ -421,7 +426,7 @@ func engineLedgerJoin(role string, objects []modelstore.Object, models []store.E
 			}
 		}
 	}
-	l.Objects = make([]engineObjectRow, 0, len(l.byKey))
+	l.Objects = make([]ObjectRow, 0, len(l.byKey))
 	for key, row := range l.byKey {
 		// 🔴 No bytes and nobody pointing at them is not a ledger entry at all — it is the memory
 		// of a job. Measured on af-sandbox (2026-09-15, build 0a89569e): after 消す ran MODE=delete
@@ -448,19 +453,19 @@ func engineLedgerJoin(role string, objects []modelstore.Object, models []store.E
 	return l
 }
 
-// engineLedgerVisible narrows the ledger to what a granted tenant_admin may see: the objects its
+// LedgerVisible narrows the ledger to what a granted tenant_admin may see: the objects its
 // own jobs produced or its own rows declare (the rule ListEngineIngestJobsByTenant already
 // applies to the job list). A super_admin sees the prefix.
 //
 // 🔴 The bucket is the OPERATOR's. A granted tenant sees what it put there and nothing else —
 // not because another tenant's model name is a secret (every model id is visible from every
-// tenant, engine_ingest_perm.go says so out loud) but because the ledger's acts are deletion and
+// tenant, ingest_perm.go says so out loud) but because the ledger's acts are deletion and
 // registration, and neither may reach bytes somebody else paid for.
-func engineLedgerVisible(l *engineLedger, g engineIngestGrant) []engineObjectRow {
+func LedgerVisible(l *Ledger, g IngestGrant) []ObjectRow {
 	if g.Super {
 		return l.Objects
 	}
-	out := make([]engineObjectRow, 0, len(l.Objects))
+	out := make([]ObjectRow, 0, len(l.Objects))
 	for _, row := range l.Objects {
 		if _, ok := row.tenants[g.TenantID]; ok {
 			out = append(out, row)
@@ -469,7 +474,7 @@ func engineLedgerVisible(l *engineLedger, g engineIngestGrant) []engineObjectRow
 	return out
 }
 
-func engineLedgerMayTouch(row *engineObjectRow, g engineIngestGrant) bool {
+func engineLedgerMayTouch(row *ObjectRow, g IngestGrant) bool {
 	if g.Super {
 		return true
 	}
@@ -480,33 +485,13 @@ func engineLedgerMayTouch(row *engineObjectRow, g engineIngestGrant) bool {
 	return ok
 }
 
-// registerEngineObjectRoutes is the ledger's four routes, together (ADR 0085 decisions 2, 3, 7).
-//
-// One function called from one line of registerEngineAdminRoutes on purpose: three lanes were
-// writing this ADR's P1 at once, and a route table every one of them appends to is one merge
-// conflict per lane.
-func registerEngineObjectRoutes(mux *http.ServeMux, a engineAdminAPI) {
-	// The ledger itself. Under the ingest authority rather than super_admin: the scope is the
-	// grant's, and a granted tenant that may take a model in has to be able to see what its own
-	// downloads left in the bucket.
-	mux.HandleFunc("GET /api/admin/engines/{key}/objects", a.WithIngestAdmin(a.GetObjects))
-	// Registering a checkpoint that is already in the bucket — the road back for a deployment
-	// that finds itself where af-sandbox was on 2026-09-15: bytes present, rows gone.
-	mux.HandleFunc("POST /api/admin/engines/{key}/objects/register", a.WithIngestAdmin(a.PostObjectRegister))
-	// And forgetting the bytes. The CP has no s3:DeleteObject (ADR 0072 decision 7), so this is
-	// MODE=delete on the ingest task, refused while any row declares the key.
-	mux.HandleFunc("DELETE /api/admin/engines/{key}/objects", a.WithIngestAdmin(a.DeleteObject))
-	// The row as the subject: what the family reads, what the row has, what the bucket holds.
-	mux.HandleFunc("POST /api/admin/engines/{key}/models/{id}/complete", a.WithIngestAdmin(a.CompleteModel))
-}
-
 // engineObjectsEngine is the four routes' shared preamble: the engine exists, and its catalogue
 // is this deployment's to write.
-func (a engineAdminAPI) engineObjectsEngine(w http.ResponseWriter, r *http.Request, what string) (*engineRuntimeState, bool) {
+func (a Panel) engineObjectsEngine(w http.ResponseWriter, r *http.Request, what string) (*enginerun.State, bool) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return nil, false
 	}
 	if what != "" && a.refuseBorrowedWrite(w, e, what) {
@@ -516,7 +501,7 @@ func (a engineAdminAPI) engineObjectsEngine(w http.ResponseWriter, r *http.Reque
 }
 
 // GetObjects (GET …/objects) is the ledger.
-func (a engineAdminAPI) GetObjects(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a Panel) GetObjects(w http.ResponseWriter, r *http.Request, g IngestGrant) {
 	e, ok := a.engineObjectsEngine(w, r, "")
 	if !ok {
 		return
@@ -536,8 +521,8 @@ func (a engineAdminAPI) GetObjects(w http.ResponseWriter, r *http.Request, g eng
 		writeAPIRefusal(w, aerr)
 		return
 	}
-	writeJSON(w, http.StatusOK, engineObjectsResponse{
-		Objects: engineLedgerVisible(ledger, g), CheckedAt: ledger.checkedAt,
+	writeJSON(w, http.StatusOK, ObjectsResponse{
+		Objects: LedgerVisible(ledger, g), CheckedAt: ledger.checkedAt,
 	})
 }
 
@@ -553,13 +538,13 @@ type engineObjectRegisterBody struct {
 	ID string `json:"id"`
 }
 
-type engineObjectRegisterAnswer struct {
+type ObjectRegisterAnswer struct {
 	ModelID string `json:"model_id"`
 	// Moved says the bytes are being relocated to the key a loader lists. False is the ordinary
 	// answer for an object that was already in the right place.
-	Moved    bool                 `json:"moved"`
-	Jobs     []map[string]any     `json:"jobs"`
-	Complete engineCompleteAnswer `json:"complete"`
+	Moved    bool             `json:"moved"`
+	Jobs     []map[string]any `json:"jobs"`
+	Complete CompleteAnswer   `json:"complete"`
 }
 
 // PostObjectRegister (POST …/objects/register) turns bytes nobody declares into the checkpoint
@@ -574,7 +559,7 @@ type engineObjectRegisterAnswer struct {
 // The licence acceptance is deliberately NOT recorded: assigning bytes that are already here is
 // not the human act of accepting a licence, and the person registering them may not be the person
 // who accepted anything. The row is created disabled, like every other row this panel writes.
-func (a engineAdminAPI) PostObjectRegister(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a Panel) PostObjectRegister(w http.ResponseWriter, r *http.Request, g IngestGrant) {
 	e, ok := a.engineObjectsEngine(w, r, "registering an object")
 	if !ok {
 		return
@@ -610,24 +595,24 @@ func (a engineAdminAPI) PostObjectRegister(w http.ResponseWriter, r *http.Reques
 		writeAPIRefusal(w, aerr)
 		return
 	}
-	images := e.Def.APIFamily() == engineAPIImages
+	images := e.Def.APIFamily() == engine.APIImages
 	if aerr := engineObjectRegisterable(object, role, key, images); aerr != nil {
 		writeAPIRefusal(w, aerr)
 		return
 	}
 	rows := e.Catalog.List(ctx)
-	id, aerr := engineObjectProposedID(strings.TrimSpace(b.ID), key, rows)
+	id, aerr := ObjectProposedID(strings.TrimSpace(b.ID), key, rows)
 	if aerr != nil {
 		writeAPIRefusal(w, aerr)
 		return
 	}
 	family := strings.TrimSpace(b.BaseModel)
 	if family == "" {
-		family = engineFamilyGuess(e.Def.Provider, path.Base(key))
+		family = modelsource.FamilyGuess(e.Def.Provider, path.Base(key))
 	}
-	if family != "" && !engineBaseModelValid(e.Def.Provider, family) {
+	if family != "" && !enginecatalog.BaseModelValid(e.Def.Provider, family) {
 		writeAPIRefusal(w, refuse(http.StatusBadRequest, errCodeEngineBadBody,
-			"base_model must be one of "+strings.Join(engineBaseModelsFor(e.Def.Provider), ", ")+
+			"base_model must be one of "+strings.Join(engine.BaseModelsFor(e.Def.Provider), ", ")+
 				" (this engine runs "+e.Def.Provider+", which picks a workflow by family and will not guess one)",
 			nil, nil))
 		return
@@ -647,7 +632,7 @@ func (a engineAdminAPI) PostObjectRegister(w http.ResponseWriter, r *http.Reques
 			// and without it a registered SD1.5/SDXL row carries no verdict, so the 揃える below
 			// would not offer the family's VAE and the row would be enabled straight into
 			// `VAE is invalid: None` (the fault internal/modelfile/safetensors.go was written for).
-			VaeBundled: engineVaeOfObject(ctx, e.Def.Provider, kind, key, a.engineStorageBytes()),
+			VaeBundled: VaeOfObject(ctx, e.Def.Provider, kind, key, a.engineStorageBytes()),
 		}},
 	}
 	// The other fact these bytes state, for the other role: a GGUF's attention geometry, which is
@@ -658,7 +643,7 @@ func (a engineAdminAPI) PostObjectRegister(w http.ResponseWriter, r *http.Reques
 	// Best-effort: a refused read leaves the row exactly where it would have been, and
 	// HealGeometry will try again the next time the panel reads it.
 	//
-	// Asked of a gguf ROW and not merely of a `.gguf` key, which is the guard engineIngestGeometry
+	// Asked of a gguf ROW and not merely of a `.gguf` key, which is the guard engineingest.Geometry
 	// applies for the same reason: an image engine can be given a GGUF diffusion model, and its
 	// memory is dominated by ComfyUI's compute buffers rather than by a KV cache (ADR 0074's first
 	// measurement) — so an attention geometry written there would be a number about nothing.
@@ -675,7 +660,7 @@ func (a engineAdminAPI) PostObjectRegister(w http.ResponseWriter, r *http.Reques
 	if !created {
 		writeAPIRefusal(w, refuse(http.StatusConflict, errCodeIngestIDExists,
 			"the catalogue already holds a row called "+id+" for engine "+role,
-			&apiHolder{Kind: "row", ID: id}, &apiNext{Act: "complete", Target: id}))
+			&Holder{Kind: "row", ID: id}, &Next{Act: "complete", Target: id}))
 		return
 	}
 	e.Catalog.Invalidate()
@@ -684,22 +669,22 @@ func (a engineAdminAPI) PostObjectRegister(w http.ResponseWriter, r *http.Reques
 	// And the second half of the press: the misplaced weights are moved and everything the ledger
 	// already holds for this family is declared. Downloads are NOT started here — they would
 	// spend a licence acceptance this route deliberately did not take.
-	answer, jobs, aerr := a.engineCompleteRun(ctx, r, g, e, id, engineCompleteBody{}, ledger, false)
+	answer, jobs, aerr := a.engineCompleteRun(ctx, r, g, e, id, CompleteBody{}, ledger, false)
 	if aerr != nil {
 		// The row stands. It is the thing that makes the object visible and repairable at all, and
 		// the refusal says what to press next on it.
 		writeAPIRefusal(w, aerr)
 		return
 	}
-	writeJSON(w, http.StatusOK, engineObjectRegisterAnswer{
-		ModelID: id, Moved: answer.Action == engineCompleteMoving, Jobs: jobs, Complete: answer,
+	writeJSON(w, http.StatusOK, ObjectRegisterAnswer{
+		ModelID: id, Moved: answer.Action == CompleteMoving, Jobs: jobs, Complete: answer,
 	})
 }
 
 // engineObjectRowKind is what a row registered from bytes is: a checkpoint for an image engine, a
 // gguf for a chat one. The same rule the ingest form applies, and the one thing a key cannot say.
-func engineObjectRowKind(e *engineRuntimeState) string {
-	if e.Def.APIFamily() == engineAPIChat {
+func engineObjectRowKind(e *enginerun.State) string {
+	if e.Def.APIFamily() == engine.APIChat {
 		return "gguf"
 	}
 	return "checkpoint"
@@ -708,7 +693,7 @@ func engineObjectRowKind(e *engineRuntimeState) string {
 // engineObjectKeyInRole keeps the route from becoming an existence oracle for another prefix.
 // The retired storage route had that property by accepting no key at all; this one takes a key,
 // so it earns the same property by checking it.
-func engineObjectKeyInRole(role, key string) *apiRefusal {
+func engineObjectKeyInRole(role, key string) *Refusal {
 	switch {
 	case key == "":
 		return refuse(http.StatusBadRequest, errCodeEngineBadBody, "key is required", nil, nil)
@@ -723,7 +708,7 @@ func engineObjectKeyInRole(role, key string) *apiRefusal {
 // a question about a file this deployment already holds. Nil when this deployment has no ingester
 // or no bucket, which every caller treats as "the question went unanswered" — the same shape a
 // refused read has, and never a reason to refuse the write.
-func (a engineAdminAPI) engineStorageBytes() *modelstore.Bucket {
+func (a Panel) engineStorageBytes() *modelstore.Bucket {
 	ing := a.Reg.Ingester()
 	if ing == nil {
 		return nil
@@ -734,7 +719,7 @@ func (a engineAdminAPI) engineStorageBytes() *modelstore.Bucket {
 // engineObjectMustExist is the HeadObject the register and the delete both owe: a 404 for a key
 // with nothing at it, and a 503 — never a 404 — when the deployment could not ask. Treating an
 // inability to look as absence is what would register a row pointing at nothing.
-func (a engineAdminAPI) engineObjectMustExist(ctx context.Context, key string) *apiRefusal {
+func (a Panel) engineObjectMustExist(ctx context.Context, key string) *Refusal {
 	ing := a.Reg.Ingester()
 	if ing == nil || ing.Storage() == nil {
 		return refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
@@ -746,12 +731,12 @@ func (a engineAdminAPI) engineObjectMustExist(ctx context.Context, key string) *
 	case modelstore.Missing:
 		return refuse(http.StatusNotFound, errCodeEngineBadBody,
 			"there is nothing at "+key+" — this key is not in the bucket",
-			&apiHolder{Kind: "object", Key: key}, nil)
+			&Holder{Kind: "object", Key: key}, nil)
 	default:
 		return refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"the bucket could not be asked about "+key+"; access denied and missing configuration"+
 				" are not treated as absence",
-			&apiHolder{Kind: "object", Key: key}, &apiNext{Act: "wait"})
+			&Holder{Kind: "object", Key: key}, &Next{Act: "wait"})
 	}
 }
 
@@ -760,22 +745,22 @@ func (a engineAdminAPI) engineObjectMustExist(ctx context.Context, key string) *
 // 🔴 A part gets no button of its own (decision 3). An encoder or a VAE registered as its own row
 // is what put parts in the registered list beside the checkpoints, where they can never be
 // enabled and help nothing — they are attached by the 揃える of whichever checkpoint reads them.
-func engineObjectRegisterable(object *engineObjectRow, role, key string, images bool) *apiRefusal {
+func engineObjectRegisterable(object *ObjectRow, role, key string, images bool) *Refusal {
 	if object == nil {
 		return refuse(http.StatusNotFound, errCodeEngineBadBody,
 			"the ledger holds no object at "+key+" for this engine",
-			&apiHolder{Kind: "object", Key: key}, nil)
+			&Holder{Kind: "object", Key: key}, nil)
 	}
 	if len(object.DeclaredBy) > 0 {
 		id := object.DeclaredBy[0].ModelID
 		return refuse(http.StatusConflict, errCodeEngineBadBody,
 			key+" is already declared by "+id+" — that row's 揃える is what repairs it",
-			&apiHolder{Kind: "row", ID: id, Key: key}, &apiNext{Act: "complete", Target: id})
+			&Holder{Kind: "row", ID: id, Key: key}, &Next{Act: "complete", Target: id})
 	}
 	if object.Job != nil && object.Job.State == engineObjectUploading {
 		return refuse(http.StatusConflict, errCodeEngineBadBody,
 			"an ingest is still writing "+key+" — it will register its own row when it lands",
-			&apiHolder{Kind: "job", ID: object.Job.ID, Key: key}, &apiNext{Act: "wait"})
+			&Holder{Kind: "job", ID: object.Job.ID, Key: key}, &Next{Act: "wait"})
 	}
 	// The path has to NAME a main-file directory. Misplaced is the normal case here (that is what
 	// this button is for), so it is the directory the bytes were aimed at that decides, not the
@@ -784,7 +769,7 @@ func engineObjectRegisterable(object *engineObjectRow, role, key string, images 
 		return refuse(http.StatusBadRequest, errCodeEngineBadBody,
 			key+" is not a model's own weights: a part is attached by the 揃える of the model that"+
 				" reads it, never registered as a model of its own",
-			&apiHolder{Kind: "object", Key: key}, nil)
+			&Holder{Kind: "object", Key: key}, nil)
 	}
 	return nil
 }
@@ -792,7 +777,7 @@ func engineObjectRegisterable(object *engineObjectRow, role, key string, images 
 // engineObjectIsMainFile answers whether a key names this ROLE's own weights — the thing a person
 // means by "a model" — rather than a part.
 //
-// The two roles answer it from different layouts, because that is what `engineIngestKeyFor`
+// The two roles answer it from different layouts, because that is what `IngestKeyFor`
 // composes for each of them:
 //
 //   - The image role is ComfyUI's, one directory per loader. The question is which DIRECTORY the
@@ -813,14 +798,14 @@ func engineObjectIsMainFile(role, key string, images bool) bool {
 	return rest != key && rest != "" && !strings.Contains(rest, "/")
 }
 
-// engineObjectProposedID is the id a registered row gets: the file's stem without the
+// ObjectProposedID is the id a registered row gets: the file's stem without the
 // quantisation tag that names the file rather than the model, made unique against the catalogue
 // by suffix.
 //
 // 🔴 An id the operator SUPPLIED is never silently suffixed. "Register this as anima" answering
 // with a row called `anima-2` is the kind of quiet difference that ends in the wrong model being
 // enabled; the collision is a refusal that names the row in the way.
-func engineObjectProposedID(want, key string, rows []store.EngineModel) (string, *apiRefusal) {
+func ObjectProposedID(want, key string, rows []store.EngineModel) (string, *Refusal) {
 	taken := map[string]bool{}
 	for _, m := range rows {
 		taken[strings.TrimSpace(m.ID)] = true
@@ -829,11 +814,11 @@ func engineObjectProposedID(want, key string, rows []store.EngineModel) (string,
 		if taken[want] {
 			return "", refuse(http.StatusConflict, errCodeIngestIDExists,
 				"the catalogue already holds a row called "+want,
-				&apiHolder{Kind: "row", ID: want}, &apiNext{Act: "complete", Target: want})
+				&Holder{Kind: "row", ID: want}, &Next{Act: "complete", Target: want})
 		}
 		return want, nil
 	}
-	base := engineObjectIDFromKey(key)
+	base := ObjectIDFromKey(key)
 	if base == "" {
 		return "", refuse(http.StatusBadRequest, errCodeEngineBadBody,
 			"no id could be proposed from "+key+" — say which id this model should have", nil, nil)
@@ -845,14 +830,14 @@ func engineObjectProposedID(want, key string, rows []store.EngineModel) (string,
 	return id, nil
 }
 
-// engineObjectIDFromKey is the Console's engineIdFromFile, in Go and reading a bucket key. The two
+// ObjectIDFromKey is the Console's engineIdFromFile, in Go and reading a bucket key. The two
 // strip the same two things — the extension and the quantisation/precision tag — because two
 // quantisations of one model are one model, and the suffix is what names the FILE.
 //
 // ⚠️ Written here rather than shared with the plan's proposal (ADR 0085 decision 4): that one is
 // resolving an UPSTREAM file and is another lane's. If the two ever disagree the plan's wins —
 // it has the repository's own metadata and this has a path.
-func engineObjectIDFromKey(key string) string {
+func ObjectIDFromKey(key string) string {
 	name := strings.ToLower(path.Base(strings.TrimSpace(key)))
 	for _, ext := range engineModelFileExts {
 		if strings.HasSuffix(name, ext) {
@@ -891,7 +876,7 @@ type engineObjectDeleteAnswer struct {
 }
 
 // DeleteObject (DELETE …/objects) forgets the bytes of an object nothing declares.
-func (a engineAdminAPI) DeleteObject(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a Panel) DeleteObject(w http.ResponseWriter, r *http.Request, g IngestGrant) {
 	e, ok := a.engineObjectsEngine(w, r, "deleting an object")
 	if !ok {
 		return
@@ -915,7 +900,7 @@ func (a engineAdminAPI) DeleteObject(w http.ResponseWriter, r *http.Request, g e
 	if !engineLedgerMayTouch(object, g) || object == nil || object.State == modelstore.Missing {
 		writeAPIRefusal(w, refuse(http.StatusNotFound, errCodeEngineBadBody,
 			"the ledger holds no object at "+key+" for this engine",
-			&apiHolder{Kind: "object", Key: key}, nil))
+			&Holder{Kind: "object", Key: key}, nil))
 		return
 	}
 	if len(object.DeclaredBy) > 0 {
@@ -923,20 +908,20 @@ func (a engineAdminAPI) DeleteObject(w http.ResponseWriter, r *http.Request, g e
 		writeAPIRefusal(w, refuse(http.StatusConflict, errCodeEngineBadBody,
 			key+" is declared by "+id+", and deleting it would leave that row pointing at nothing"+
 				" — forget the row first, or delete it with ?purge=1",
-			&apiHolder{Kind: "row", ID: id, Key: key}, &apiNext{Act: "forget_row", Target: id}))
+			&Holder{Kind: "row", ID: id, Key: key}, &Next{Act: "forget_row", Target: id}))
 		return
 	}
 	if object.Job != nil && object.Job.State == engineObjectUploading {
 		writeAPIRefusal(w, refuse(http.StatusConflict, errCodeEngineBadBody,
 			"an ingest is still writing "+key+" — forgetting the row does not stop the task, and the"+
 				" task would write these bytes again after the delete",
-			&apiHolder{Kind: "job", ID: object.Job.ID, Key: key}, &apiNext{Act: "wait"}))
+			&Holder{Kind: "job", ID: object.Job.ID, Key: key}, &Next{Act: "wait"}))
 		return
 	}
 	// Pressing 消す twice is the SAME act, not an error: the first task is still running and the
 	// object is still listed, which is exactly what makes somebody press again. Answering 200
 	// without starting a second task keeps the button honest and the bill unchanged.
-	if object.Job != nil && object.Job.State == engineObjectDeleting {
+	if object.Job != nil && object.Job.State == ObjectDeleting {
 		writeJSON(w, http.StatusOK, engineObjectDeleteAnswer{Deleting: key})
 		return
 	}
@@ -948,7 +933,7 @@ func (a engineAdminAPI) DeleteObject(w http.ResponseWriter, r *http.Request, g e
 		return
 	}
 	if err := ing.DeleteObjects(ctx, []string{key}); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadGateway, errCodeEngineECSError, err.Error()})
+		writeAPIErr(w, &APIError{http.StatusBadGateway, errCodeEngineECSError, err.Error()})
 		return
 	}
 	// The press is recorded before the answer, so the very next ledger read draws it.

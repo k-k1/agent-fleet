@@ -18,6 +18,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -125,10 +126,10 @@ func seedLegacyRows(t *testing.T, st *store.SQL, local *localCustodian) (map[str
 	setting(engineHfTokenRefSetting, engineHfTokenKeyRef)
 	setting(engineCivitaiTokenSetting, put(engineCivitaiTokenSetting, engineCivitaiTokenSetting, engineCivitaiTokenKeyRef, []byte("cv_tok")))
 	setting(engineCivitaiTokenRefSetting, engineCivitaiTokenKeyRef)
-	rec, _ := json.Marshal(engineComfyRecord{URL: "http://10.0.0.5:8188",
-		KeyEnc: put(engineComfySetting, engineComfySetting, engineComfyKeyRef, []byte("comfy-key")),
-		KeyRef: engineComfyKeyRef, By: "op@acme.co.jp", At: now})
-	setting(engineComfySetting, string(rec))
+	rec, _ := json.Marshal(engineadmin.ComfyRecord{URL: "http://10.0.0.5:8188",
+		KeyEnc: put(engineadmin.ComfySetting, engineadmin.ComfySetting, engineadmin.ComfyKeyRef, []byte("comfy-key")),
+		KeyRef: engineadmin.ComfyKeyRef, By: "op@acme.co.jp", At: now})
+	setting(engineadmin.ComfySetting, string(rec))
 	return out, ws
 }
 
@@ -219,7 +220,7 @@ func TestRewrapKeysReSealsEveryTarget(t *testing.T) {
 				t.Errorf("plaintext mcp row became %.12q", v.Value)
 			}
 			// The rest of the ComfyUI record survives the rewrite.
-			if it := openTarget(t, targets[len(targets)-1], engineComfySetting); !strings.Contains(it.raw, "http://10.0.0.5:8188") || !strings.Contains(it.raw, "op@acme.co.jp") {
+			if it := openTarget(t, targets[len(targets)-1], engineadmin.ComfySetting); !strings.Contains(it.raw, "http://10.0.0.5:8188") || !strings.Contains(it.raw, "op@acme.co.jp") {
 				t.Errorf("comfy record lost fields: %s", it.raw)
 			}
 			// The Control Plane's own read path agrees.
@@ -466,7 +467,7 @@ var rewrapSealSites = map[string]string{
 	"internal/enginetoken/hf.go:Set":            engineHfTokenSetting,
 	"internal/enginetoken/civitai.go:Set":       engineCivitaiTokenSetting,
 	"engine_wiring.go:SealTenantSecret":         "",
-	"engine_comfy_panel.go:Seal":                engineComfySetting,
+	"internal/engineadmin/comfy_panel.go:Seal":  engineadmin.ComfySetting,
 	"rewrap_keys.go:rewrapOne":                  "",
 	"plaintext_sealed.go:sealPlaintextOne":      "",
 }

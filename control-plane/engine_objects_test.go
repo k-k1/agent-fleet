@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
@@ -29,7 +30,7 @@ import (
 // storage: a key `present` in it is an object both the listing and HeadObject answer for, which
 // keeps one fixture as the single statement about what exists.
 type engineLedgerHarness struct {
-	a      engineAdminAPI
+	a      engineadmin.Panel
 	e      *engineRuntimeState
 	st     *store.SQL
 	role   string
@@ -103,7 +104,7 @@ func (h *engineLedgerHarness) row(t *testing.T, m store.EngineModel) {
 	h.e.Catalog.Invalidate()
 }
 
-func (h *engineLedgerHarness) call(t *testing.T, fn func(http.ResponseWriter, *http.Request, engineIngestGrant),
+func (h *engineLedgerHarness) call(t *testing.T, fn func(http.ResponseWriter, *http.Request, engineadmin.IngestGrant),
 	method, path, body string, values map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -112,7 +113,7 @@ func (h *engineLedgerHarness) call(t *testing.T, fn func(http.ResponseWriter, *h
 	for k, v := range values {
 		r.SetPathValue(k, v)
 	}
-	fn(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+	fn(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	return rec
 }
 
@@ -128,32 +129,32 @@ func (h *engineLedgerHarness) call(t *testing.T, fn func(http.ResponseWriter, *h
 func TestLedgerPinsTheSandboxPlacementClassification(t *testing.T) {
 	want := map[string]struct{ dir, placement string }{
 		// The eight the operator could not see, and could not repair without a row.
-		"image/checkpoints/split_files/diffusion_models/anima_v1.safetensors":       {"checkpoints", engineObjectPlacementMisplaced},
-		"image/checkpoints/split_files/diffusion_models/krea2_raw.safetensors":      {"checkpoints", engineObjectPlacementMisplaced},
-		"image/checkpoints/split_files/text_encoders/qwen_3_06b_base.safetensors":   {"checkpoints", engineObjectPlacementMisplaced},
-		"image/checkpoints/split_files/vae/qwen_image_vae.safetensors":              {"checkpoints", engineObjectPlacementMisplaced},
-		"image/diffusion_models/split_files/diffusion_models/anima_v1.safetensors":  {"diffusion_models", engineObjectPlacementMisplaced},
-		"image/text_encoders/split_files/text_encoders/qwen_3_06b_base.safetensors": {"text_encoders", engineObjectPlacementMisplaced},
-		"image/text_encoders/text_encoders/qwen3vl_4b_fp8_scaled.safetensors":       {"text_encoders", engineObjectPlacementMisplaced},
-		"image/vae/split_files/vae/qwen_image_vae.safetensors":                      {"vae", engineObjectPlacementMisplaced},
+		"image/checkpoints/split_files/diffusion_models/anima_v1.safetensors":       {"checkpoints", engineadmin.ObjectPlacementMisplaced},
+		"image/checkpoints/split_files/diffusion_models/krea2_raw.safetensors":      {"checkpoints", engineadmin.ObjectPlacementMisplaced},
+		"image/checkpoints/split_files/text_encoders/qwen_3_06b_base.safetensors":   {"checkpoints", engineadmin.ObjectPlacementMisplaced},
+		"image/checkpoints/split_files/vae/qwen_image_vae.safetensors":              {"checkpoints", engineadmin.ObjectPlacementMisplaced},
+		"image/diffusion_models/split_files/diffusion_models/anima_v1.safetensors":  {"diffusion_models", engineadmin.ObjectPlacementMisplaced},
+		"image/text_encoders/split_files/text_encoders/qwen_3_06b_base.safetensors": {"text_encoders", engineadmin.ObjectPlacementMisplaced},
+		"image/text_encoders/text_encoders/qwen3vl_4b_fp8_scaled.safetensors":       {"text_encoders", engineadmin.ObjectPlacementMisplaced},
+		"image/vae/split_files/vae/qwen_image_vae.safetensors":                      {"vae", engineadmin.ObjectPlacementMisplaced},
 		// And the three that were right all along — the parts were at BOTH keys.
-		"image/diffusion_models/anima_v1.safetensors":     {"diffusion_models", engineObjectPlacementOK},
-		"image/text_encoders/qwen_3_06b_base.safetensors": {"text_encoders", engineObjectPlacementOK},
-		"image/vae/qwen_image_vae.safetensors":            {"vae", engineObjectPlacementOK},
+		"image/diffusion_models/anima_v1.safetensors":     {"diffusion_models", engineadmin.ObjectPlacementOK},
+		"image/text_encoders/qwen_3_06b_base.safetensors": {"text_encoders", engineadmin.ObjectPlacementOK},
+		"image/vae/qwen_image_vae.safetensors":            {"vae", engineadmin.ObjectPlacementOK},
 		// Listed rather than hidden (ADR 0085 decision 2): not a model file, so the table has no
 		// opinion about where it belongs — but it is still bytes in the bucket.
-		"image/checkpoints/anima_v1.json": {engineObjectRoleDirOther, engineObjectPlacementOK},
+		"image/checkpoints/anima_v1.json": {engineadmin.ObjectRoleDirOther, engineadmin.ObjectPlacementOK},
 		// The llm role's shards, whose first segment is a model name rather than a loader
 		// directory (ADR 0085 open question 3). Under `image/` here only to prove the rule is the
 		// path's and not the role's.
-		"image/qwen3-30b/model-00001-of-00002.gguf": {engineObjectRoleDirOther, engineObjectPlacementOK},
+		"image/qwen3-30b/model-00001-of-00002.gguf": {engineadmin.ObjectRoleDirOther, engineadmin.ObjectPlacementOK},
 	}
 	for key, w := range want {
-		dir := engineObjectRoleDir("image", key)
+		dir := engineadmin.ObjectRoleDir("image", key)
 		if dir != w.dir {
 			t.Errorf("%s: role_dir = %q, want %q", key, dir, w.dir)
 		}
-		if got := engineObjectPlacement("image", key, dir); got != w.placement {
+		if got := engineadmin.ObjectPlacement("image", key, dir); got != w.placement {
 			t.Errorf("%s: placement = %q, want %q", key, got, w.placement)
 		}
 	}
@@ -166,12 +167,12 @@ func TestLedgerAgreesWithTheKeyTheIngestComposes(t *testing.T) {
 	for _, flag := range enginecatalog.ComfyFileFlags {
 		for _, lora := range []bool{false, true} {
 			key := engineComfyKeyFor("image", flag, "split_files/x/model.safetensors", lora)
-			dir := engineObjectRoleDir("image", key)
-			if dir == engineObjectRoleDirOther {
+			dir := engineadmin.ObjectRoleDir("image", key)
+			if dir == engineadmin.ObjectRoleDirOther {
 				t.Errorf("%s (flag %q, lora %v) classified as %q", key, flag, lora, dir)
 				continue
 			}
-			if got := engineObjectPlacement("image", key, dir); got != engineObjectPlacementOK {
+			if got := engineadmin.ObjectPlacement("image", key, dir); got != engineadmin.ObjectPlacementOK {
 				t.Errorf("%s (flag %q, lora %v) = %q, want ok", key, flag, lora, got)
 			}
 		}
@@ -182,7 +183,7 @@ func TestLedgerAgreesWithTheKeyTheIngestComposes(t *testing.T) {
 // nothing is a ledger fact rather than a silence.
 func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 	now := time.Date(2026, 9, 15, 4, 0, 0, 0, time.UTC)
-	l := engineLedgerJoin("image",
+	l := engineadmin.LedgerJoin("image",
 		[]modelstore.Object{
 			{Key: "image/vae/qwen_image_vae.safetensors", Bytes: 253_800_000, LastModified: now},
 			{Key: "image/checkpoints/orphan.safetensors", Bytes: 42},
@@ -224,7 +225,7 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 	}
 	// A failed job is its destination object's state, with the one act it earns (decision 6).
 	failed := l.At("image/text_encoders/qwen_3_06b_base.safetensors")
-	if failed == nil || failed.State != engineObjectFailed || failed.Job == nil || failed.Job.ID != "j1" {
+	if failed == nil || failed.State != engineadmin.ObjectFailed || failed.Job == nil || failed.Job.ID != "j1" {
 		t.Fatalf("the failed job's key = %+v", failed)
 	}
 	if failed.Job.Message != "sha256 mismatch" {
@@ -241,7 +242,7 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 		{"t2", []string{"image/text_encoders/qwen_3_06b_base.safetensors"}},
 		{"t3", nil},
 	} {
-		got := engineLedgerVisible(l, engineIngestGrant{TenantID: tc.tenant})
+		got := engineadmin.LedgerVisible(l, engineadmin.IngestGrant{TenantID: tc.tenant})
 		var keys []string
 		for _, row := range got {
 			keys = append(keys, row.Key)
@@ -250,7 +251,7 @@ func TestLedgerJoinsTheBucketWithTheCatalogueAndTheJobs(t *testing.T) {
 			t.Errorf("%s sees %v, want %v", tc.tenant, keys, tc.want)
 		}
 	}
-	if got := engineLedgerVisible(l, engineIngestGrant{Super: true}); len(got) != 4 {
+	if got := engineadmin.LedgerVisible(l, engineadmin.IngestGrant{Super: true}); len(got) != 4 {
 		t.Errorf("the operator sees %d rows, want every one of them", len(got))
 	}
 }
@@ -281,7 +282,7 @@ func TestLedgerRouteAnswersTheJoinedTable(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("getObjects = %d %s", rec.Code, rec.Body.String())
 	}
-	var answer engineObjectsResponse
+	var answer engineadmin.ObjectsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +290,7 @@ func TestLedgerRouteAnswersTheJoinedTable(t *testing.T) {
 		t.Fatalf("answer = %+v", answer)
 	}
 	main := answer.Objects[0]
-	if main.Placement != engineObjectPlacementMisplaced || main.RoleDir != "checkpoints" ||
+	if main.Placement != engineadmin.ObjectPlacementMisplaced || main.RoleDir != "checkpoints" ||
 		len(main.DeclaredBy) != 0 || main.Bytes != 4_180_000_000 {
 		t.Errorf("the misplaced weights = %+v", main)
 	}
@@ -310,14 +311,14 @@ func TestRegisterRebuildsARowAndMovesItsWeights(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("register = %d %s", rec.Code, rec.Body.String())
 	}
-	var answer engineObjectRegisterAnswer
+	var answer engineadmin.ObjectRegisterAnswer
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
 	}
 	if answer.ModelID != "anima_v1" || !answer.Moved {
 		t.Fatalf("answer = %+v, want the proposed id and a move", answer)
 	}
-	m, ok := engineCatalogModel(t.Context(), h.e, "anima_v1")
+	m, ok := engineadmin.CatalogModel(t.Context(), h.e, "anima_v1")
 	if !ok {
 		t.Fatal("no row was created")
 	}
@@ -391,18 +392,18 @@ func TestRegisterReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 			h.header(key, modelfiletest.Safetensors(t, tc.tensors))
 			// The family's own VAE, already in the bucket: the remedy is then a declaration and
 			// this test reaches no network at all.
-			h.put(engineFamilyVaes["sdxl"].S3Key, 334_600_000)
+			h.put(engineadmin.FamilyVaes["sdxl"].S3Key, 334_600_000)
 
 			rec := h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 				`{"key":"`+key+`","base_model":"sdxl"}`, nil)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("register = %d %s", rec.Code, rec.Body.String())
 			}
-			m, ok := engineCatalogModel(t.Context(), h.e, "somexl_v3")
+			m, ok := engineadmin.CatalogModel(t.Context(), h.e, "somexl_v3")
 			if !ok {
 				t.Fatal("no row was created")
 			}
-			main, ok := engineVaeCheckpoint(m)
+			main, ok := engineadmin.VaeCheckpoint(m)
 			if !ok {
 				t.Fatalf("the row declares no checkpoint: %+v", m.Files)
 			}
@@ -415,14 +416,14 @@ func TestRegisterReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 					vae = f.S3Key
 				}
 			}
-			if tc.attach && vae != engineFamilyVaes["sdxl"].S3Key {
+			if tc.attach && vae != engineadmin.FamilyVaes["sdxl"].S3Key {
 				t.Fatalf("--vae = %q, want the family's own VAE attached by the same press", vae)
 			}
 			if !tc.attach && vae != "" {
 				t.Fatalf("--vae = %q was attached to a checkpoint that carries one", vae)
 			}
 			// And the mark follows from the verdict, which is what refuses Enable.
-			if got := engineVaeMissing(h.e.Def.Provider, m); got {
+			if got := engineadmin.VaeMissing(h.e.Def.Provider, m); got {
 				t.Errorf("the row is marked vae_missing after 揃える attached %q", vae)
 			}
 		})
@@ -449,7 +450,7 @@ func TestRegisterRebuildsAChatRowFromFlatBytes(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("register = %d %s", rec.Code, rec.Body.String())
 	}
-	var answer engineObjectRegisterAnswer
+	var answer engineadmin.ObjectRegisterAnswer
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +461,7 @@ func TestRegisterRebuildsAChatRowFromFlatBytes(t *testing.T) {
 	if answer.Moved {
 		t.Errorf("the press reports a move of bytes that are already where the preset points")
 	}
-	m, ok := engineCatalogModel(t.Context(), h.e, answer.ModelID)
+	m, ok := engineadmin.CatalogModel(t.Context(), h.e, answer.ModelID)
 	if !ok {
 		t.Fatal("no row was created")
 	}
@@ -512,10 +513,10 @@ func TestRegisterRefusesAChatAdapterAndAShard(t *testing.T) {
 func TestCompletePlansNoMoveForAFlatChatRow(t *testing.T) {
 	m := store.EngineModel{Role: "llm", ID: "qwen2", Kind: "gguf",
 		Files: []store.EngineModelFile{{S3Key: "llm/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"}}}
-	if fix, ok := engineCompleteMainFix("llm", false, "", m); ok {
+	if fix, ok := engineadmin.CompleteMainFix("llm", false, "", m); ok {
 		t.Fatalf("揃える would move the row's weights to %q", fix.To)
 	}
-	steps, aerr := engineCompletePlan(t.Context(), "llm", "llamacpp", false, m, ledgerOf(), engineCompleteBody{})
+	steps, aerr := engineadmin.CompletePlan(t.Context(), "llm", "llamacpp", false, m, ledgerOf(), engineadmin.CompleteBody{})
 	if aerr != nil {
 		t.Fatalf("plan = %+v", aerr)
 	}
@@ -526,7 +527,7 @@ func TestCompletePlansNoMoveForAFlatChatRow(t *testing.T) {
 	// own flat layout rather than a loader directory that does not exist for this role.
 	deep := store.EngineModel{Role: "llm", ID: "qwen2", Kind: "gguf",
 		Files: []store.EngineModelFile{{S3Key: "llm/qwen3-30b/qwen3.gguf"}}}
-	fix, ok := engineCompleteMainFix("llm", false, "", deep)
+	fix, ok := engineadmin.CompleteMainFix("llm", false, "", deep)
 	if !ok || fix.To != "llm/qwen3.gguf" {
 		t.Fatalf("fix = %+v (%v), want a move to the role's own root", fix, ok)
 	}
@@ -606,8 +607,8 @@ func TestDeleteObjectRefusesWhileARowDeclaresIt(t *testing.T) {
 	}
 	var body struct {
 		Error struct {
-			Holder apiHolder `json:"holder"`
-			Next   apiNext   `json:"next"`
+			Holder engineadmin.Holder `json:"holder"`
+			Next   engineadmin.Next   `json:"next"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -638,18 +639,18 @@ func TestObjectIDFromKeyDropsTheQuantisationTag(t *testing.T) {
 		"llm/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf":                         "qwen2.5-coder-0.5b-instruct",
 		"image/checkpoints/Model-BF16.safetensors":                            "model",
 	} {
-		if got := engineObjectIDFromKey(key); got != want {
+		if got := engineadmin.ObjectIDFromKey(key); got != want {
 			t.Errorf("engineObjectIDFromKey(%q) = %q, want %q", key, got, want)
 		}
 	}
 	// A proposal that collides is suffixed; an id the operator SUPPLIED is refused instead, because
 	// answering "anima" with a row called "anima-2" is how the wrong model gets enabled.
 	rows := []store.EngineModel{{ID: "anima_v1"}}
-	got, aerr := engineObjectProposedID("", "image/checkpoints/anima_v1.safetensors", rows)
+	got, aerr := engineadmin.ObjectProposedID("", "image/checkpoints/anima_v1.safetensors", rows)
 	if aerr != nil || got != "anima_v1-2" {
 		t.Errorf("proposal = %q %v, want the suffixed id", got, aerr)
 	}
-	if _, aerr := engineObjectProposedID("anima_v1", "", rows); aerr == nil || aerr.status != http.StatusConflict {
+	if _, aerr := engineadmin.ObjectProposedID("anima_v1", "", rows); aerr == nil || aerr.Status != http.StatusConflict {
 		t.Errorf("a supplied id that collides = %v, want 409", aerr)
 	}
 }
@@ -662,7 +663,7 @@ func TestObjectIDFromKeyDropsTheQuantisationTag(t *testing.T) {
 // object (decision 6), not a record OF one. `missing` is kept for the case it was written for —
 // a ROW pointing at nothing — because that is a fault with a button.
 func TestLedgerDropsAKeyWithNeitherBytesNorADeclaration(t *testing.T) {
-	l := engineLedgerJoin("image", nil,
+	l := engineadmin.LedgerJoin("image", nil,
 		[]store.EngineModel{{Role: "image", ID: "krea2", Files: []store.EngineModelFile{
 			{Flag: "--vae", S3Key: "image/vae/declared-but-purged.safetensors"},
 		}}},
@@ -697,12 +698,12 @@ func TestDeleteObjectShowsTheDeletionInTheLedger(t *testing.T) {
 		t.Fatalf("delete = %d %s", rec.Code, rec.Body.String())
 	}
 	led := h.call(t, h.a.GetObjects, "GET", "/api/admin/engines/image/objects", "", nil)
-	var ledger engineObjectsResponse
+	var ledger engineadmin.ObjectsResponse
 	if err := json.Unmarshal(led.Body.Bytes(), &ledger); err != nil {
 		t.Fatal(err)
 	}
 	if len(ledger.Objects) != 1 || ledger.Objects[0].Job == nil ||
-		ledger.Objects[0].Job.State != engineObjectDeleting {
+		ledger.Objects[0].Job.State != engineadmin.ObjectDeleting {
 		t.Fatalf("the ledger = %+v, want the object drawn as deleting", ledger.Objects)
 	}
 	// No id, because there is no job row to dismiss — the CP started an ECS task it does not own.
@@ -728,7 +729,7 @@ func TestDeleteObjectShowsTheDeletionInTheLedger(t *testing.T) {
 
 // An object being deleted is not one to declare or move onto: the bytes are on their way out.
 func TestLedgerWillNotOfferAnObjectThatIsBeingDeleted(t *testing.T) {
-	l := engineLedgerJoin("image", []modelstore.Object{
+	l := engineadmin.LedgerJoin("image", []modelstore.Object{
 		{Key: "image/vae/qwen_image_vae.safetensors", Bytes: 10},
 	}, nil, nil)
 	l.ApplyDeleting(map[string]time.Time{"image/vae/qwen_image_vae.safetensors": time.Now()})

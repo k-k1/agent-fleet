@@ -1,0 +1,36 @@
+package engineadmin
+
+// The refusal codes of the panel. package main's errcodes.go declares the same names with the same
+// values: it is the list the Console's catalogue is checked against.
+const (
+	errCodeEngineBadBody               = "bad_body"
+	errCodeEngineCivitaiRedOff         = "engine_civitai_red_off"
+	errCodeEngineCivitaiRedUnavailable = "engine_civitai_red_unavailable"
+	errCodeEngineClassUnknown          = "engine_class_unknown"
+	errCodeEngineComfyManaged          = "engine_comfy_managed"
+	errCodeEngineComfyStoreFailed      = "engine_comfy_store_failed"
+	errCodeEngineComfyURLCredentials   = "engine_comfy_url_credentials"
+	errCodeEngineComfyURLInvalid       = "engine_comfy_url_invalid"
+	errCodeEngineComfyUnsupported      = "engine_comfy_unsupported"
+	errCodeEngineDiscoverUnreachable   = "engine_discover_unreachable"
+	errCodeEngineDiscoverUnsupported   = "engine_discover_unsupported"
+	errCodeEngineECSError              = "engine_ecs_error"
+	errCodeEngineFilesMissing          = "engine_files_missing"
+	errCodeEngineModelUnknown          = "model_unknown"
+	errCodeEngineNoSource              = "engine_no_source"
+	errCodeEngineNotOurs               = "engine_not_ours"
+	errCodeEnginePlanStale             = "engine_plan_stale"
+	errCodeEnginePublishFailed         = "engine_publish_failed"
+	errCodeEngineSlotFilled            = "engine_slot_filled"
+	errCodeEngineUnknown               = "engine_unknown"
+	errCodeEngineVaeMissing            = "engine_vae_missing"
+	errCodeEngineVramConfirm           = "engine_vram_confirm"
+	errCodeIngestBadSource             = "bad_source"
+	errCodeIngestCivitaiLogin          = "civitai_login_required"
+	errCodeIngestGatedNoToken          = "gated_no_token"
+	errCodeIngestIDExists              = "model_id_exists"
+	errCodeIngestJobLive               = "ingest_job_live"
+	errCodeIngestJobUnknown            = "ingest_job_unknown"
+	errCodeIngestNotAccepted           = "license_not_accepted"
+	errCodeIngestUnavailable           = "ingest_unavailable"
+)

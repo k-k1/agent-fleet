@@ -1,25 +1,25 @@
-package main
+package engineadmin
 
-// engine_vae.go — the family VAE a checkpoint that carries none has to borrow (ADR 0072
+// vae.go — the family VAE a checkpoint that carries none has to borrow (ADR 0072
 // follow-up, VAE detection).
 //
 // internal/modelfile/safetensors.go answers "does this file bundle a VAE". This file is what the deployment
 // then DOES about a "no": mark the row and refuse to switch it on. The remedy is 揃える
-// (engine_complete.go), which folds the family's own VAE into the gap it closes and attaches it
+// (complete.go), which folds the family's own VAE into the gap it closes and attaches it
 // under `--vae` — the declaration comfyCheckpointVAE reads
 // (workspace/agent/internal/imagegen/comfy_workflows.go).
 //
 // 🔴 The verdict is read ONCE, when the row's checkpoint is declared, and never again: the header
 // scan and the per-row re-read left with their routes (ADR 0085 P3). What the row is declared BY
 // decides which road reads it — engineVaeOfIngest at the upstream URL for a press that takes the
-// file in, engineVaeOfObject out of this deployment's own bucket for one that registers bytes
+// file in, VaeOfObject out of this deployment's own bucket for one that registers bytes
 // already here (`…/objects/register`, `POST …/models`). A seeded row reaches neither, and an
 // absent verdict is deliberately not a mark, so such a row is neither marked nor offered the
 // family's VAE by 揃える — which 揃える's check says out loud rather than leaving it to be read as
 // "nothing is wrong". Its `--vae` is declared by hand (`PUT …/models/{id}`) until then.
 //
 // 🔴 Only the single-checkpoint families are asked about. flux1, flux2-klein and zimage
-// already REQUIRE a `--vae` file to be declared (engineComfyRequiredFlags), so a row of theirs
+// already REQUIRE a `--vae` file to be declared (enginecatalog.ComfyRequiredFlags), so a row of theirs
 // that has none is already marked and refused by the files guard — a second mark saying the same
 // thing is one too many. sd15, sdxl and sd35 are the ones whose template falls back to the
 // checkpoint's own third output, and that is exactly the fallback that yields None.
@@ -30,7 +30,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -52,7 +57,7 @@ type engineFamilyVae struct {
 // would fail with a 403 in a job reconciler where nobody is waiting to read it. A sd35 row that
 // really has no VAE therefore gets the mark and the refusal, and its fix is the manual
 // declaration the guide describes.
-var engineFamilyVaes = map[string]engineFamilyVae{
+var FamilyVaes = map[string]engineFamilyVae{
 	// 🔴 SD1.5's autoencoder is NOT SDXL's — the two are different architectures and swapping
 	// them decodes to colour mush rather than failing. The stock file is Stability's own
 	// ft-MSE fine-tune, which is ungated, so this family can be repaired automatically the way
@@ -77,7 +82,7 @@ var engineVaeFamilies = map[string]bool{"sd15": true, "sdxl": true, "sd35": true
 // dispatches on a family, is not a LoRA, declares one of the families above, and does not
 // already declare a `--vae` of its own.
 func engineVaeAsked(provider string, m store.EngineModel) bool {
-	if engineBaseModelsFor(provider) == nil || engineModelIsLora(m) {
+	if engine.BaseModelsFor(provider) == nil || enginecatalog.IsLora(m) {
 		return false
 	}
 	if !engineVaeFamilies[strings.TrimSpace(m.BaseModel)] {
@@ -91,10 +96,10 @@ func engineVaeAsked(provider string, m store.EngineModel) bool {
 	return true
 }
 
-// engineVaeCheckpoint is the row's own checkpoint file — the unflagged slot, which is the file
+// VaeCheckpoint is the row's own checkpoint file — the unflagged slot, which is the file
 // whose header answers the question. Absent for a row that has none, which the files guard
 // already refuses for its own reasons.
-func engineVaeCheckpoint(m store.EngineModel) (store.EngineModelFile, bool) {
+func VaeCheckpoint(m store.EngineModel) (store.EngineModelFile, bool) {
 	for _, f := range m.Files {
 		if strings.TrimSpace(f.Flag) == "" && strings.TrimSpace(f.S3Key) != "" {
 			return f, true
@@ -103,17 +108,17 @@ func engineVaeCheckpoint(m store.EngineModel) (store.EngineModelFile, bool) {
 	return store.EngineModelFile{}, false
 }
 
-// engineVaeMissing is the mark: this row's checkpoint was READ and carries no VAE, and the row
+// VaeMissing is the mark: this row's checkpoint was READ and carries no VAE, and the row
 // declares none either.
 //
 // 🔴 It is false for a row nobody has read. "Not read" and "has none" are different facts, and
 // a mark that folded them would put a red line on every row taken in before the header was ever
 // looked at — which is most of them, and which would make the mark worth nothing.
-func engineVaeMissing(provider string, m store.EngineModel) bool {
+func VaeMissing(provider string, m store.EngineModel) bool {
 	if !engineVaeAsked(provider, m) {
 		return false
 	}
-	f, ok := engineVaeCheckpoint(m)
+	f, ok := VaeCheckpoint(m)
 	return ok && f.VaeBundled == modelfile.VaeNo
 }
 
@@ -124,16 +129,16 @@ func engineVaeMissing(provider string, m store.EngineModel) bool {
 // has no other source of one, and the failure is inside ComfyUI after the box has paid a 1-2.5
 // minute checkpoint switch — for EVERY request, on every op, until the row declares a file
 // (measured twice on this deployment).
-func engineVaeGuard(ctx context.Context, e *engineRuntimeState, id string) *apiError {
-	m, ok := engineCatalogModel(ctx, e, id)
-	if !ok || !engineVaeMissing(e.Def.Provider, m) {
+func engineVaeGuard(ctx context.Context, e *enginerun.State, id string) *APIError {
+	m, ok := CatalogModel(ctx, e, id)
+	if !ok || !VaeMissing(e.Def.Provider, m) {
 		return nil
 	}
 	fix := "take a " + strings.TrimSpace(m.BaseModel) + " VAE in and attach it to this row under `--vae`"
-	if v, ok := engineFamilyVaes[strings.TrimSpace(m.BaseModel)]; ok {
+	if v, ok := FamilyVaes[strings.TrimSpace(m.BaseModel)]; ok {
 		fix = "the panel's own button takes " + v.Repo + "/" + v.File + " in and attaches it under `--vae`"
 	}
-	return &apiError{http.StatusConflict, errCodeEngineVaeMissing,
+	return &APIError{http.StatusConflict, errCodeEngineVaeMissing,
 		m.ID + " is a " + strings.TrimSpace(m.BaseModel) + " checkpoint published with no VAE of its own," +
 			" so nothing would encode or decode the picture: every request would fail inside the engine" +
 			" after paying the checkpoint switch, whatever the prompt, size or operation. " + fix}
@@ -151,11 +156,11 @@ func engineVaeGuard(ctx context.Context, e *engineRuntimeState, id string) *apiE
 // offered FROM this answer), so gating on it would mean never reading the header on the one
 // screen that can still act on it.
 func engineVaeOfIngest(ctx context.Context, provider, kind, key string,
-	res engineResolved, tokens *engineHfTokens) string {
-	if engineBaseModelsFor(provider) == nil {
+	res modelsource.Resolved, tokens *enginetoken.HF) string {
+	if engine.BaseModelsFor(provider) == nil {
 		return modelfile.VaeUnknown
 	}
-	if strings.EqualFold(strings.TrimSpace(kind), engineModelKindLora) {
+	if strings.EqualFold(strings.TrimSpace(kind), engine.ModelKindLora) {
 		return modelfile.VaeUnknown
 	}
 	if !modelfile.SafetensorsName(key) || strings.TrimSpace(res.DownloadURL) == "" {
@@ -177,7 +182,7 @@ func engineVaeOfIngest(ctx context.Context, provider, kind, key string,
 	return verdict
 }
 
-// engineVaeOfObject is the same verdict for a file whose bytes are already in this deployment's
+// VaeOfObject is the same verdict for a file whose bytes are already in this deployment's
 // bucket — the road `…/objects/register` and `POST …/models` take, where there is no upstream URL
 // to read and never was one (the bytes may have outlived the job that fetched them).
 //
@@ -190,11 +195,11 @@ func engineVaeOfIngest(ctx context.Context, provider, kind, key string,
 // is not one either, and for the llm role the question is meaningless. The FAMILY is not a guard
 // here for the same reason it is not one there — sd15/sdxl is decided elsewhere (engineVaeAsked),
 // and the fact belongs to the bytes whichever family ends up claiming them.
-func engineVaeOfObject(ctx context.Context, provider, kind, key string, storage *modelstore.Bucket) string {
-	if engineBaseModelsFor(provider) == nil {
+func VaeOfObject(ctx context.Context, provider, kind, key string, storage *modelstore.Bucket) string {
+	if engine.BaseModelsFor(provider) == nil {
 		return modelfile.VaeUnknown
 	}
-	if strings.EqualFold(strings.TrimSpace(kind), engineModelKindLora) {
+	if strings.EqualFold(strings.TrimSpace(kind), engine.ModelKindLora) {
 		return modelfile.VaeUnknown
 	}
 	if !modelfile.SafetensorsName(key) || !storage.Configured() {

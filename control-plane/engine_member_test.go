@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -111,7 +112,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 	ctx := context.Background()
 	modeKey := engineSettingsFor("image").Mode
 
-	newCase := func(t *testing.T, desired, running int32) (*engineRuntimeState, engineAdminAPI, store.SettingsStore) {
+	newCase := func(t *testing.T, desired, running int32) (*engineRuntimeState, engineadmin.Panel, store.SettingsStore) {
 		st := testSettingsStore(t)
 		f := &engineTestECS{desired: desired, running: running}
 		e := newMemberTestEngine(t, f, st)
@@ -224,7 +225,7 @@ func TestEngineMemberRowExternalOmitsState(t *testing.T) {
 	}
 	member := engineMemberRow(full)
 	if _, present := member["state"]; present {
-		t.Error("engineMemberRow let state through pickKeys for an external row")
+		t.Error("engineMemberRow let state through PickKeys for an external row")
 	}
 }
 

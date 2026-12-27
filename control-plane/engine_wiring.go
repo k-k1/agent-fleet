@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
@@ -41,7 +42,6 @@ type (
 // The on-demand controller (internal/enginectl), under the names main has for it.
 type (
 	engineAuditor     = enginectl.Auditor
-	engineBox         = enginectl.Box
 	engineControlCfg  = enginectl.Config
 	engineController  = enginectl.Controller
 	engineDemand      = enginectl.Demand
@@ -128,31 +128,15 @@ const (
 	engineVramUnknown   = engine.VramUnknown
 )
 
-var (
-	errEngineBoxRegistering = engine.ErrBoxRegistering
-)
-
 func newEngineOfferRun(budget time.Duration) *engineOfferRun { return engine.NewOfferRun(budget) }
 
 func imageProviderServable(d engineDef) bool { return engine.ImageProviderServable(d) }
 
 func parseEngineClasses(spec string) []engineClass { return engine.ParseClasses(spec) }
 
-func engineClassByID(list []engineClass, id string) (engineClass, bool) {
-	return engine.ClassByID(list, id)
-}
-
-func engineClassFits(c engineClass, needMiB int) bool { return engine.ClassFits(c, needMiB) }
-
 func engineClassSettingKey(key string) string { return engine.ClassSettingKey(key) }
 
 func engineSpotSettingKey(key string) string { return engine.SpotSettingKey(key) }
-
-func engineClassesHaveSpot(list []engineClass) bool { return engine.ClassesHaveSpot(list) }
-
-func engineClassHasType(c engineClass, instanceType string) bool {
-	return engine.ClassHasType(c, instanceType)
-}
 
 func engineSignKey(master32 []byte) []byte { return engine.SignKey(master32) }
 
@@ -222,8 +206,6 @@ func engineControlCfgFor(d engineDef) engineControlCfg { return enginerun.Contro
 // Which checkpoint families a provider dispatches on.
 var engineComfyFamilies = engine.ComfyFamilies
 
-func engineBaseModelsFor(provider string) []string { return engine.BaseModelsFor(provider) }
-
 // The two places a model is taken in from (internal/modelsource).
 type (
 	engineIngestSource  = modelsource.Source
@@ -231,50 +213,6 @@ type (
 	engineIngestCivitai = modelsource.Civitai
 	engineResolved      = modelsource.Resolved
 )
-
-// engineSourceErr turns a refusal of internal/modelsource into main's. Nil stays nil: every
-// caller asks `aerr != nil` first.
-func engineSourceErr(e *modelsource.APIError) *apiError {
-	if e == nil {
-		return nil
-	}
-	return &apiError{status: e.Status, code: e.Code, message: e.Message}
-}
-
-func engineIngestResolve(ctx context.Context, src engineIngestSource) (engineResolved, *apiError) {
-	res, err := modelsource.Resolve(ctx, src)
-	return res, engineSourceErr(err)
-}
-
-func engineIngestList(ctx context.Context, src engineIngestSource, kind string) ([]modelsource.Candidate, *apiError) {
-	files, err := modelsource.List(ctx, src, kind)
-	return files, engineSourceErr(err)
-}
-
-func engineSearchHFPage(ctx context.Context, req modelsource.SearchReq) ([]modelsource.SearchHit, string, *apiError) {
-	hits, next, err := modelsource.SearchHFPage(ctx, req)
-	return hits, next, engineSourceErr(err)
-}
-
-func engineSearchCivitaiPage(ctx context.Context, req modelsource.SearchReq, nsfw bool) ([]modelsource.SearchHit, string, *apiError) {
-	hits, next, err := modelsource.SearchCivitaiPage(ctx, req, nsfw)
-	return hits, next, engineSourceErr(err)
-}
-
-func engineIngestVersions(ctx context.Context, req modelsource.VersionsReq, kind string) (modelsource.VersionsAnswer, *apiError) {
-	answer, err := modelsource.Versions(ctx, req, kind)
-	return answer, engineSourceErr(err)
-}
-
-func engineSourceAllowedForKind(kind string, src engineIngestSource) *apiError {
-	return engineSourceErr(modelsource.SourceAllowedForKind(kind, src))
-}
-
-func engineFamilyGuess(provider, upstream string) string {
-	return modelsource.FamilyGuess(provider, upstream)
-}
-
-func engineCommercialUse(r engineResolved) string { return modelsource.CommercialUse(r) }
 
 func engineSourceURL(source string) string { return modelsource.SourceURL(source) }
 
@@ -332,15 +270,6 @@ func newEngineCivitaiTokens(def engineIngestDef, settings store.SettingsStore,
 	return enginetoken.NewCivitai(def, settings, engineTokenSealOf(sealer), sm)
 }
 
-// engineTokenErr turns a refusal of internal/enginetoken into main's. Nil stays nil: every
-// caller asks `aerr != nil` first.
-func engineTokenErr(e *enginetoken.APIError) *apiError {
-	if e == nil {
-		return nil
-	}
-	return &apiError{status: e.Status, code: e.Code, message: e.Message}
-}
-
 // The job that takes a model in (internal/engineingest).
 type (
 	engineIngester       = engineingest.Ingester
@@ -356,34 +285,16 @@ func newEngineIngester(c engineIngesterConfig) *engineIngester {
 		// The holder and the next act are dropped here and only here: the ingester answers a bare
 		// refusal, and the routes that can draw a button (PostIngest) ask the same question
 		// themselves before calling it.
-		aerr := engineIngestDestinationUnused(ctx, c.Models, c.Store, storage, role, s3key).Plain()
+		aerr := engineadmin.IngestDestinationUnused(ctx, c.Models, c.Store, storage, role, s3key).Plain()
 		if aerr == nil {
 			return nil
 		}
-		return &engineingest.APIError{Status: aerr.status, Code: aerr.code, Message: aerr.message}
+		return &engineingest.APIError{Status: aerr.Status, Code: aerr.Code, Message: aerr.Message}
 	}
 	return engineingest.New(c)
 }
 
-// engineIngestErr turns a refusal of internal/engineingest into main's. Nil stays nil: every
-// caller asks `aerr != nil` first.
-func engineIngestErr(e *engineingest.APIError) *apiError {
-	if e == nil {
-		return nil
-	}
-	return &apiError{status: e.Status, code: e.Code, message: e.Message}
-}
-
-// engineIngestStarted is engineIngestErr for the calls that answer a job beside the refusal.
-func engineIngestStarted(j store.EngineIngestJob, e *engineingest.APIError) (store.EngineIngestJob, *apiError) {
-	return j, engineIngestErr(e)
-}
-
 func engineIngestFailureCode(source, msg string) string { return engineingest.FailureCode(source, msg) }
-
-func engineFlagLabel(flag string) string { return engineingest.FlagLabel(flag) }
-
-func engineLicenceLabel(res engineResolved) string { return modelsource.LicenceLabel(res) }
 
 func engineIngestGeometry(ctx context.Context, kind string, res engineResolved, tokens *engineHfTokens) modelfile.Geometry {
 	return engineingest.Geometry(ctx, kind, res, tokens)
@@ -411,22 +322,10 @@ func engineMissingFileFlags(provider string, m store.EngineModel) []string {
 	return enginecatalog.MissingFileFlags(provider, m)
 }
 
-func engineFamilyMainFlag(family string) string { return enginecatalog.FamilyMainFlag(family) }
-
 func engineComfyRoleDir(flag string, lora bool) string { return enginecatalog.ComfyRoleDir(flag, lora) }
 
 func engineComfyKeyFor(role, flag, file string, lora bool) string {
 	return enginecatalog.ComfyKeyFor(role, flag, file, lora)
-}
-
-func engineFileFlagsFor(provider string) []string { return enginecatalog.FileFlagsFor(provider) }
-
-func engineBaseModelValid(provider, baseModel string) bool {
-	return enginecatalog.BaseModelValid(provider, baseModel)
-}
-
-func engineLoraBasePresent(lora store.EngineModel, rows []store.EngineModel) bool {
-	return enginecatalog.LoraBasePresent(lora, rows)
 }
 
 func engineActiveParamName(base, key string) string { return enginecatalog.ActiveParamName(base, key) }
@@ -463,16 +362,27 @@ func engineAdminCPOf(mgr *manager) engineAdminCP {
 	return engineAdminCP{engineTokenSealOf(mgr), mgr}
 }
 
-func (c engineAdminCP) IdentityFor(ctx context.Context, r *http.Request) (store.Identity, *apiError) {
-	return c.m.identityFor(ctx, r)
+// engineAdminErr turns main's refusal into the panel's. Nil stays nil: every caller asks
+// `aerr != nil` first.
+func engineAdminErr(e *apiError) *engineadmin.APIError {
+	if e == nil {
+		return nil
+	}
+	return &engineadmin.APIError{Status: e.status, Code: e.code, Message: e.message}
 }
 
-func (c engineAdminCP) SelectMembership(ms []store.MembershipView, tenantSel string) (store.MembershipView, *apiError) {
-	return selectMembership(ms, tenantSel)
+func (c engineAdminCP) IdentityFor(ctx context.Context, r *http.Request) (store.Identity, *engineadmin.APIError) {
+	ident, aerr := c.m.identityFor(ctx, r)
+	return ident, engineAdminErr(aerr)
 }
 
-func (c engineAdminCP) CheckTenantAdminAccess(ctx context.Context, ident store.Identity, tenantID, slug string) *apiError {
-	return c.m.checkTenantAdminAccess(ctx, ident, tenantID, slug)
+func (c engineAdminCP) SelectMembership(ms []store.MembershipView, tenantSel string) (store.MembershipView, *engineadmin.APIError) {
+	mv, aerr := selectMembership(ms, tenantSel)
+	return mv, engineAdminErr(aerr)
+}
+
+func (c engineAdminCP) CheckTenantAdminAccess(ctx context.Context, ident store.Identity, tenantID, slug string) *engineadmin.APIError {
+	return engineAdminErr(c.m.checkTenantAdminAccess(ctx, ident, tenantID, slug))
 }
 
 func (c engineAdminCP) AllowsEngineIngest(limits string) bool {
@@ -483,16 +393,21 @@ func (c engineAdminCP) CatalogChanged(ctx context.Context, role string) {
 	notifyEngineCatalogChanged(ctx, c.m, role)
 }
 
+func (c engineAdminCP) UsageHourWindow(r *http.Request, now time.Time) (string, string, string, string, *engineadmin.APIError) {
+	fromDay, toDay, fromHour, toHour, aerr := usageHourWindow(r, now)
+	return fromDay, toDay, fromHour, toHour, engineAdminErr(aerr)
+}
+
 // engineComfyPanelOf is nil on a CP with no store.
-func engineComfyPanelOf(mgr *manager) *engineComfyPanel {
+func engineComfyPanelOf(mgr *manager) *engineadmin.ComfyPanel {
 	if mgr == nil || mgr.store == nil {
 		return nil
 	}
-	return newEngineComfyPanel(mgr.store, engineTokenSealOf(mgr))
+	return engineadmin.NewComfyPanel(mgr.store, engineTokenSealOf(mgr))
 }
 
-func newEngineAdminAPI(mgr *manager, reg *engineRegistry, settings store.SettingsStore) engineAdminAPI {
-	a := engineAdminAPI{Host: engineAdminCPOf(mgr), Reg: reg, Settings: settings}
+func newEngineAdminAPI(mgr *manager, reg *engineRegistry, settings store.SettingsStore) engineadmin.Panel {
+	a := engineadmin.Panel{Host: engineAdminCPOf(mgr), Reg: reg, Settings: settings}
 	if mgr != nil {
 		a.Store = mgr.store
 	}

@@ -254,7 +254,7 @@ type Request struct {
 	// with a replacement.
 	VaeBundled string
 	// PartsFollowUp is the same promise for a SPLIT family's own parts — the text encoder and
-	// VAE a diffusion model cannot generate without (engine_family_parts.go). A list rather than
+	// VAE a diffusion model cannot generate without (internal/engineadmin/family_parts.go). A list rather than
 	// one, because a family needs all of them or the row stays refused.
 	PartsFollowUp []FollowUp
 	// PartsMove is, per file flag, the key a follow-up part's bytes are at TODAY, when the plan
@@ -712,7 +712,7 @@ func (g *Ingester) followUpVae(ctx context.Context, req Request) {
 	if fu := req.VaeFollowUp; fu != nil {
 		g.followUpFile(ctx, req, *fu)
 	}
-	// The SPLIT families' parts (engine_family_parts.go) ride the same path: same promise, same
+	// The SPLIT families' parts (internal/engineadmin/family_parts.go) ride the same path: same promise, same
 	// place it has to be kept, and the only thing that differs is which flag the file lands
 	// under — which is why the loop is over one list rather than a second copy of this function.
 	for _, fu := range req.PartsFollowUp {
@@ -1005,7 +1005,7 @@ func Geometry(ctx context.Context, kind string, res modelsource.Resolved,
 // looking at the screen.
 type FollowUp struct {
 	// Flag is the role the file is attached under. Empty means `--vae`, which is what this type
-	// carried before a SPLIT family's other parts (engine_family_parts.go) reused it — the zero
+	// carried before a SPLIT family's other parts (internal/engineadmin/family_parts.go) reused it — the zero
 	// value therefore stays the VAE remedy's own meaning and no stored job changes shape.
 	Flag  string
 	S3Key string
@@ -1018,7 +1018,7 @@ type FollowUp struct {
 	Source, ArtifactIdentity string
 	// Conflict is set when the destination key is ALREADY recorded by something this plan
 	// cannot prove is the same file. It is not a download that failed — it is a download that
-	// must not be offered: package main's engineIngestDestinationUnused refuses one to a taken key, so the
+	// must not be offered: engineadmin.IngestDestinationUnused refuses one to a taken key, so the
 	// press would end in "the S3 key … is already recorded" minutes after somebody accepted a
 	// licence for it. Carried so the panel can say WHICH row or job is holding the key.
 	Conflict string

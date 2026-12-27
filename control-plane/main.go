@@ -906,16 +906,7 @@ func superAdminEmailList() []string {
 
 // envBool parses a boolean env var (1/true/yes/on = true, 0/false/no/off = false);
 // blank or unrecognized falls back to def.
-func envBool(k string, def bool) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return def
-	}
-}
+func envBool(k string, def bool) bool { return envx.Bool(k, def) }
 
 // cookiePurposeKeysFromEnv is on unless AF_COOKIE_PURPOSE_KEYS is explicitly 0/false/no/off
 // (ECS: CookiePurposeKeys=0). An empty value, which is what an untouched ECS parameter passes,

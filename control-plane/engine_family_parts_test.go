@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -20,7 +21,7 @@ import (
 // vocabulary it is written in: every part names a flag its family's template actually reads
 // (engineComfyRequiredFlags), and names a Hugging Face repository rather than a bare file.
 func TestFamilyPartsNameFilesTheirFamilyReads(t *testing.T) {
-	for family, parts := range engineFamilyParts {
+	for family, parts := range engineadmin.FamilyParts {
 		want := map[string]bool{}
 		for _, flag := range engineComfyRequiredFlags[family] {
 			want[flag] = true
@@ -53,8 +54,8 @@ func TestFamilyPartsNameFilesTheirFamilyReads(t *testing.T) {
 // declaring them from different repositories would download it twice into two keys. This is the
 // test that keeps the table honest about that.
 func TestFamilyPartsShareOneSourceForOneKey(t *testing.T) {
-	byKey := map[string]engineFamilyPart{}
-	for family, parts := range engineFamilyParts {
+	byKey := map[string]engineadmin.FamilyPart{}
+	for family, parts := range engineadmin.FamilyParts {
 		for _, p := range parts {
 			if seen, ok := byKey[p.S3Key]; ok && (seen.Repo != p.Repo || seen.File != p.File) {
 				t.Errorf("%s declares %s from %s/%s while another family declares it from %s/%s:"+
@@ -83,7 +84,7 @@ func TestIngestIgnoresARoleTheRequestClaims(t *testing.T) {
 	  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 	r.SetPathValue("key", "image")
-	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the press = %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -135,7 +136,7 @@ func TestIngestStagesASplitFamilysWeightsWhereItsLoaderLooks(t *testing.T) {
 		  "source":{"hf":{"repo":"`+repo+`","file":"`+file+`"}}}`)
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+		a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 		return rec.Code, rec.Body.String()
 	}
 

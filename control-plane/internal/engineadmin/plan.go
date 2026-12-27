@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_plan.go — what one press of 取り込む will do, decided by the Control Plane
+// plan.go — what one press of 取り込む will do, decided by the Control Plane
 // (ADR 0085 decisions 1 and 4).
 //
 // Three parties used to decide where a file lands: the form composed the destination key, the CP
@@ -27,8 +27,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -36,13 +40,13 @@ import (
 // The three things a press can do to one file, and the only three. `reuse` and `move` both cost
 // nothing to download: the bytes are already this deployment's.
 const (
-	enginePlanDownload = "download"
-	enginePlanReuse    = "reuse"
-	enginePlanMove     = "move"
+	PlanDownload = "download"
+	PlanReuse    = "reuse"
+	PlanMove     = "move"
 )
 
-// enginePlanFile is one file the press will put where a loader can find it.
-type enginePlanFile struct {
+// PlanFile is one file the press will put where a loader can find it.
+type PlanFile struct {
 	Flag  string `json:"flag"`
 	Name  string `json:"name"`
 	Bytes int64  `json:"bytes"`
@@ -60,21 +64,21 @@ type enginePlanFile struct {
 	// The plan's working notes, deliberately off the wire and therefore out of the token: the
 	// upstream read this line was priced from, and the deployment's own record of the bytes when
 	// there is one. Both are what the press needs and neither is a fact the operator decides on.
-	resolved engineResolved
-	known    *engineKnownArtifact
+	resolved modelsource.Resolved
+	known    *KnownArtifact
 	// conflict is non-empty when the destination key is already recorded by something this plan
 	// cannot prove is the same file. Set only on download parts; carried into the follow-up spec
 	// so followUpFile skips the download rather than racing a refused RunTask in the reconciler.
 	conflict string
 }
 
-// enginePlan is the whole answer for one press.
+// Plan is the whole answer for one press.
 //
 // `warnings` is where a family whose parts nobody has measured says so. It never invents a path:
 // ADR 0072's 2026-09-15 addendum measured what that costs — an entry written from memory is a 404
 // minutes after a press — so the plan names the ROLE the person will still have to supply and
 // stops there.
-type enginePlan struct {
+type Plan struct {
 	PlanToken string `json:"plan_token"`
 	ID        string `json:"id"`
 	BaseModel string `json:"base_model,omitempty"`
@@ -82,11 +86,11 @@ type enginePlan struct {
 	// which family this is. A closed list rather than a free string: storing an upstream display
 	// name as a family is what ADR 0072 decision 2 forbids, and it produced rows that looked
 	// complete and refused to generate.
-	BaseModelCandidates []string         `json:"base_model_candidates,omitempty"`
-	MainFlag            string           `json:"main_flag"`
-	Files               []enginePlanFile `json:"files"`
-	BytesToDownload     int64            `json:"bytes_to_download"`
-	Warnings            []string         `json:"warnings"`
+	BaseModelCandidates []string   `json:"base_model_candidates,omitempty"`
+	MainFlag            string     `json:"main_flag"`
+	Files               []PlanFile `json:"files"`
+	BytesToDownload     int64      `json:"bytes_to_download"`
+	Warnings            []string   `json:"warnings"`
 }
 
 // token is the plan's fingerprint: sha256 of its own normalised JSON, first 16 hex characters.
@@ -98,7 +102,7 @@ type enginePlan struct {
 // ID is excluded from the hash because it names what the row will be called — a decision the
 // operator makes at the press (details form), not part of what the plan priced. The PostIngest
 // route has its own duplicate-id check; hashing the id here would make every edit to it a 409.
-func (p enginePlan) token() string {
+func (p Plan) token() string {
 	bare := p
 	bare.PlanToken = ""
 	bare.ID = ""
@@ -111,9 +115,9 @@ func (p enginePlan) token() string {
 }
 
 // Main is the file the row is named after — the first line of every plan.
-func (p enginePlan) Main() (enginePlanFile, bool) {
+func (p Plan) Main() (PlanFile, bool) {
 	if len(p.Files) == 0 {
-		return enginePlanFile{}, false
+		return PlanFile{}, false
 	}
 	return p.Files[0], true
 }
@@ -123,14 +127,14 @@ func (p enginePlan) Main() (enginePlanFile, bool) {
 // It answers a second value: what the checkpoint's own header said about the VAE
 // (internal/modelfile/safetensors.go). The resolve route puts that on screen and the press writes it onto the
 // file, and reading it HERE is what keeps one header read serving both.
-func (a engineAdminAPI) EnginePlanFor(ctx context.Context, g engineIngestGrant, e *engineRuntimeState,
-	b engineIngestBody, res engineResolved) (enginePlan, string) {
+func (a Panel) EnginePlanFor(ctx context.Context, g IngestGrant, e *enginerun.State,
+	b IngestBody, res modelsource.Resolved) (Plan, string) {
 	role, provider := e.Def.Key, e.Def.Provider
-	images := e.Def.APIFamily() == engineAPIImages
-	lora := strings.EqualFold(strings.TrimSpace(b.Kind), engineModelKindLora)
+	images := e.Def.APIFamily() == engine.APIImages
+	lora := strings.EqualFold(strings.TrimSpace(b.Kind), engine.ModelKindLora)
 	rows := e.Catalog.List(ctx)
 
-	plan := enginePlan{Files: []enginePlanFile{}, Warnings: []string{}}
+	plan := Plan{Files: []PlanFile{}, Warnings: []string{}}
 	// ⚠️ The operator's declaration first, the CP's reading of the upstream second, and the
 	// upstream's own string only where nothing dispatches on it. Hugging Face and Civitai publish
 	// a display name — "SDXL 1.0", "Flux.1 D" — which is descriptive metadata and not the key the
@@ -139,30 +143,30 @@ func (a engineAdminAPI) EnginePlanFor(ctx context.Context, g engineIngestGrant, 
 	if base == "" {
 		base = enginePlanFamily(provider, b.Source, res)
 	}
-	if base == "" && engineBaseModelValid(provider, res.BaseModel) {
+	if base == "" && enginecatalog.BaseModelValid(provider, res.BaseModel) {
 		base = strings.TrimSpace(res.BaseModel)
 	}
 	if base != "" {
 		plan.BaseModel = base
 	} else {
-		plan.BaseModelCandidates = engineBaseModelsFor(provider)
+		plan.BaseModelCandidates = engine.BaseModelsFor(provider)
 	}
 	// What role the file being taken in plays. A split family reads no whole checkpoint, so for
 	// those the main file is the family's own weights and the empty flag is not an answer at all
 	// — which is the mistake every Anima row on af-sandbox was made with, because the form
 	// offered "the whole checkpoint" first.
 	if !lora {
-		plan.MainFlag = engineFamilyMainFlag(base)
+		plan.MainFlag = enginecatalog.FamilyMainFlag(base)
 	}
 
 	name := engineUpstreamFileName(b.Source, res)
-	plan.ID = enginePlanID(b.ID, name, rows)
+	plan.ID = PlanID(b.ID, name, rows)
 
 	held := a.enginePartsHeld(ctx, g, role)
 	plan.Files = append(plan.Files, enginePlanLine(ctx, held, plan.MainFlag, name,
-		engineIngestKeyFor(role, images, plan.MainFlag, name, lora), res))
+		IngestKeyFor(role, images, plan.MainFlag, name, lora), res))
 
-	// The family's other files, from the table of what each one reads (engine_family_parts.go).
+	// The family's other files, from the table of what each one reads (family_parts.go).
 	// Every one of them is planned the same way the main file is, so a part this deployment
 	// already holds is a declaration rather than a second download — the Qwen-Image VAE is shared
 	// by two families and the second row of either must not pay for it twice.
@@ -178,8 +182,8 @@ func (a engineAdminAPI) EnginePlanFor(ctx context.Context, g engineIngestGrant, 
 		rowsFetched bool
 		rowsFetchOK bool
 	)
-	for _, p := range engineFamilyPartsFor(base) {
-		pres, aerr := engineIngestResolve(ctx, engineIngestSource{HF: &engineIngestHF{Repo: p.Repo, File: p.File}})
+	for _, p := range FamilyPartsFor(base) {
+		pres, aerr := engineIngestResolve(ctx, modelsource.Source{HF: &modelsource.HF{Repo: p.Repo, File: p.File}})
 		if aerr != nil {
 			// Said out loud rather than dropped: a part whose upstream could not be read is one
 			// this press cannot promise, and a plan that quietly omitted it would report a row as
@@ -188,10 +192,10 @@ func (a engineAdminAPI) EnginePlanFor(ctx context.Context, g engineIngestGrant, 
 				p.Flag+" will have to be attached to this row afterwards")
 			continue
 		}
-		pname := engineBaseName(p.File)
-		pkey := engineIngestKeyFor(role, images, p.Flag, pname, false)
+		pname := modelsource.BaseName(p.File)
+		pkey := IngestKeyFor(role, images, p.Flag, pname, false)
 		pf := enginePlanLine(ctx, held, p.Flag, pname, pkey, pres)
-		if pf.Action == enginePlanDownload && a.Store != nil {
+		if pf.Action == PlanDownload && a.Store != nil {
 			if !rowsFetched {
 				rowsFetched = true
 				var err error
@@ -206,7 +210,7 @@ func (a engineAdminAPI) EnginePlanFor(ctx context.Context, g engineIngestGrant, 
 			if rowsFetchOK {
 				if ref := enginePartDestinationCheck(ctx, allRows, a.Store,
 					a.engineStorageBytes(), role, pkey); ref != nil {
-					pf.conflict = ref.message
+					pf.conflict = ref.Message
 					plan.Warnings = append(plan.Warnings, partDestinationWarning(p.Flag, pkey, ref))
 				}
 			}
@@ -217,22 +221,22 @@ func (a engineAdminAPI) EnginePlanFor(ctx context.Context, g engineIngestGrant, 
 	// And the one header read that decides whether this row could decode a picture at all: does
 	// the checkpoint carry the VAE its family reads (ADR 0072 follow-up). Asked of a family that
 	// reads a WHOLE checkpoint only — a split family's main file is a diffusion model and the
-	// question is meaningless for it, and the families that answer it (engineFamilyVaes) are all
+	// question is meaningless for it, and the families that answer it (FamilyVaes) are all
 	// of the first kind.
 	vae := modelfile.VaeUnknown
 	if main, ok := plan.Main(); ok && plan.MainFlag == "" {
 		vae = engineVaeOfIngest(ctx, provider, b.Kind, main.Key, res, a.hfTokens())
 	}
 	if vae == modelfile.VaeNo && !enginePlanHasFlag(plan.Files, "--vae") {
-		if v, ok := engineFamilyVaes[base]; ok {
-			vres, aerr := engineIngestResolve(ctx, engineIngestSource{HF: &engineIngestHF{Repo: v.Repo, File: v.File}})
+		if v, ok := FamilyVaes[base]; ok {
+			vres, aerr := engineIngestResolve(ctx, modelsource.Source{HF: &modelsource.HF{Repo: v.Repo, File: v.File}})
 			if aerr != nil {
 				plan.Warnings = append(plan.Warnings, v.Repo+"/"+v.File+" could not be read, so this "+
 					base+" checkpoint will have no VAE until one is attached")
 			} else {
-				vname := engineBaseName(v.File)
+				vname := modelsource.BaseName(v.File)
 				plan.Files = append(plan.Files, enginePlanLine(ctx, held, "--vae", vname,
-					engineIngestKeyFor(role, images, "--vae", vname, false), vres))
+					IngestKeyFor(role, images, "--vae", vname, false), vres))
 			}
 		}
 	}
@@ -240,16 +244,16 @@ func (a engineAdminAPI) EnginePlanFor(ctx context.Context, g engineIngestGrant, 
 	// What the family reads and this plan cannot supply. The roles are named and no path is
 	// guessed: sd35, zimage and flux2-klein have no measured part list, and the honest
 	// answer is which slots the person will be filling by hand.
-	for _, want := range engineComfyRequiredFlags[base] {
+	for _, want := range enginecatalog.ComfyRequiredFlags[base] {
 		if enginePlanHasFlag(plan.Files, want) {
 			continue
 		}
-		plan.Warnings = append(plan.Warnings, "the "+base+" family also reads a "+engineFlagLabel(want)+
+		plan.Warnings = append(plan.Warnings, "the "+base+" family also reads a "+engineingest.FlagLabel(want)+
 			" file and this deployment has no measured source for it: that role has to be supplied afterwards")
 	}
 
 	for _, f := range plan.Files {
-		if f.Action == enginePlanDownload {
+		if f.Action == PlanDownload {
 			plan.BytesToDownload += f.Bytes
 		}
 	}
@@ -270,7 +274,7 @@ func (a engineAdminAPI) EnginePlanFor(ctx context.Context, g engineIngestGrant, 
 // The repository's last segment first, because it is the product's name; then the whole path,
 // then the filename. A hint that recognises nothing contributes nothing: the guess returns "" and
 // the plan offers the vocabulary instead of inventing a family.
-func enginePlanFamily(provider string, src engineIngestSource, res engineResolved) string {
+func enginePlanFamily(provider string, src modelsource.Source, res modelsource.Resolved) string {
 	hints := []string{res.BaseModel}
 	if src.HF != nil {
 		repo := strings.Trim(strings.TrimSpace(src.HF.Repo), "/")
@@ -279,9 +283,9 @@ func enginePlanFamily(provider string, src engineIngestSource, res engineResolve
 		}
 		hints = append(hints, repo)
 	}
-	hints = append(hints, engineIDFromFile(engineUpstreamFileName(src, res)))
+	hints = append(hints, IDFromFile(engineUpstreamFileName(src, res)))
 	for _, h := range hints {
-		if fam := engineFamilyGuess(provider, h); fam != "" {
+		if fam := modelsource.FamilyGuess(provider, h); fam != "" {
 			return fam
 		}
 	}
@@ -289,37 +293,37 @@ func enginePlanFamily(provider string, src engineIngestSource, res engineResolve
 }
 
 // enginePlanLine prices ONE file against what the deployment already holds.
-func enginePlanLine(ctx context.Context, held enginePartsHeld, flag, name, key string,
-	res engineResolved) enginePlanFile {
-	f := enginePlanFile{
-		Flag: flag, Name: name, Bytes: res.Bytes, Action: enginePlanDownload,
+func enginePlanLine(ctx context.Context, held PartsHeld, flag, name, key string,
+	res modelsource.Resolved) PlanFile {
+	f := PlanFile{
+		Flag: flag, Name: name, Bytes: res.Bytes, Action: PlanDownload,
 		Source: res.Source, Key: key, resolved: res,
 	}
-	at, known, ok := engineLedgerLookup(ctx, held, res.ArtifactIdentity)
+	at, known, ok := LedgerLookup(ctx, held, res.ArtifactIdentity)
 	if !ok {
 		return f
 	}
 	f.Source, f.known = at, known
 	if at == key {
-		f.Action = enginePlanReuse
+		f.Action = PlanReuse
 	} else {
-		f.Action = enginePlanMove
+		f.Action = PlanMove
 	}
 	return f
 }
 
-// engineLedgerLookup answers "where in this bucket are these exact bytes already".
+// LedgerLookup answers "where in this bucket are these exact bytes already".
 //
 // 🔴 This is the seam ADR 0085 decision 2's ledger (`GET …/objects`, lane A) replaces, and it is
 // one function so that the replacement is one function. What it joins today is what the CP has:
 // the keys the catalogue and the finished jobs record, with the upstream identity each was
-// verified against before upload (engineKnownArtifacts), and one HeadObject proving bytes occupy
+// verified against before upload (KnownArtifacts), and one HeadObject proving bytes occupy
 // that key NOW. Neither proof substitutes for the other — a record with no object is a key whose
 // bytes were purged, and an object with no record is bytes nobody can state the provenance of.
 //
 // The scan is in key order because the plan's token is a hash of its own answer: a map iteration
 // would make the same bucket produce two different plans and every second press go stale.
-func engineLedgerLookup(ctx context.Context, held enginePartsHeld, identity string) (string, *engineKnownArtifact, bool) {
+func LedgerLookup(ctx context.Context, held PartsHeld, identity string) (string, *KnownArtifact, bool) {
 	identity = strings.TrimSpace(identity)
 	if identity == "" || held.Known == nil || held.Storage == nil {
 		return "", nil, false
@@ -345,7 +349,7 @@ func engineLedgerLookup(ctx context.Context, held enginePartsHeld, identity stri
 	return "", nil, false
 }
 
-func enginePlanHasFlag(files []enginePlanFile, flag string) bool {
+func enginePlanHasFlag(files []PlanFile, flag string) bool {
 	for _, f := range files {
 		if f.Flag == flag {
 			return true
@@ -354,19 +358,19 @@ func enginePlanHasFlag(files []enginePlanFile, flag string) bool {
 	return false
 }
 
-// engineIngestKeyFor is where a file of this role belongs, and the CP is the only party that
+// IngestKeyFor is where a file of this role belongs, and the CP is the only party that
 // answers it (ADR 0085 decision 1).
 //
 // 🔴 The layout follows the ROLE, not the provider. The image role is ComfyUI's, one directory
-// per loader (engineComfyKeyFor) — and a provider with no file vocabulary at all (sdcpp) still
+// per loader (enginecatalog.ComfyKeyFor) — and a provider with no file vocabulary at all (sdcpp) still
 // stages its one whole file under `image/checkpoints/`, which is where its own loader looks and
 // where every such row already is. The llm role is flat under its own prefix, with adapters in
 // `llm/loras/`: that is what the preset points at, file by file (ADR 0072 decision 5).
-func engineIngestKeyFor(role string, images bool, flag, file string, lora bool) string {
+func IngestKeyFor(role string, images bool, flag, file string, lora bool) string {
 	if images {
-		return engineComfyKeyFor(role, flag, file, lora)
+		return enginecatalog.ComfyKeyFor(role, flag, file, lora)
 	}
-	name := engineBaseName(file)
+	name := modelsource.BaseName(file)
 	if lora {
 		return strings.TrimSpace(role) + "/loras/" + name
 	}
@@ -380,18 +384,18 @@ func engineIngestKeyFor(role string, images bool, flag, file string, lora bool) 
 // all three sources (`hf:repo@rev/path#…`, `civitai:<version>/<name>#…`, `url:<url>#…`) and is
 // the only place a Civitai version's name appears when the request did not pick one; and the
 // download URL last, which for Civitai is a numeric endpoint with no name in it at all.
-func engineUpstreamFileName(src engineIngestSource, res engineResolved) string {
+func engineUpstreamFileName(src modelsource.Source, res modelsource.Resolved) string {
 	switch {
 	case src.HF != nil && strings.TrimSpace(src.HF.File) != "":
-		return engineBaseName(src.HF.File)
+		return modelsource.BaseName(src.HF.File)
 	case src.Civitai != nil && strings.TrimSpace(src.Civitai.File) != "":
-		return engineBaseName(src.Civitai.File)
+		return modelsource.BaseName(src.Civitai.File)
 	}
 	if id := strings.TrimSpace(res.ArtifactIdentity); id != "" {
 		if at := strings.Index(id, "#"); at >= 0 {
 			id = id[:at]
 		}
-		if name := engineBaseName(id); name != "" {
+		if name := modelsource.BaseName(id); name != "" {
 			return name
 		}
 	}
@@ -399,10 +403,10 @@ func engineUpstreamFileName(src engineIngestSource, res engineResolved) string {
 	if at := strings.IndexAny(u, "?#"); at >= 0 {
 		u = u[:at]
 	}
-	return engineBaseName(u)
+	return modelsource.BaseName(u)
 }
 
-// engineIDFromFile proposes a catalogue id from the name of the file that was picked. The same
+// IDFromFile proposes a catalogue id from the name of the file that was picked. The same
 // derivation the Console offered while the person typed one (ADR 0085 decision 4 moves it here,
 // because the id also has to be unique against a catalogue the form cannot see).
 //
@@ -417,24 +421,24 @@ func engineUpstreamFileName(src engineIngestSource, res engineResolved) string {
 // `UD-IQ4_XS` proposed the SAME `qwen3.8-27b-ud`, so the second row taken in became
 // `qwen3.8-27b-ud-2` — a numeric suffix in place of the one fact that tells them apart, in the id
 // the launch menu shows a member.
-func engineIDFromFile(file string) string {
-	return strings.ToLower(enginecatalog.TrimFileExt(engineBaseName(file)))
+func IDFromFile(file string) string {
+	return strings.ToLower(enginecatalog.TrimFileExt(modelsource.BaseName(file)))
 }
 
 // enginePlanIDMax bounds the suffix search. A hundred rows of one name is not a catalogue anybody
 // is reading, and an unbounded loop here would be a request that never answers.
 const enginePlanIDMax = 100
 
-// enginePlanID is the id the row will be created under: what the request asked for, or a proposal
+// PlanID is the id the row will be created under: what the request asked for, or a proposal
 // made unique against the catalogue by suffix.
 //
 // 🔴 Deterministic to the last branch. The plan's token is a hash of this answer, so an id that
 // depended on a clock or a random suffix would make every press stale.
-func enginePlanID(asked, file string, rows []store.EngineModel) string {
+func PlanID(asked, file string, rows []store.EngineModel) string {
 	if id := strings.TrimSpace(asked); id != "" {
 		return id
 	}
-	base := engineIDFromFile(file)
+	base := IDFromFile(file)
 	if base == "" {
 		base = "model"
 	}
@@ -457,7 +461,7 @@ func enginePlanID(asked, file string, rows []store.EngineModel) string {
 // held, using the holder and next-step carried in ref. The key appears once (in "lands at"),
 // and the action the operator needs differs by holder kind: a row is completed or rerouted,
 // a job is dismissed (bytes present) or awaited (bucket unverifiable).
-func partDestinationWarning(flag, s3key string, ref *apiRefusal) string {
+func partDestinationWarning(flag, s3key string, ref *Refusal) string {
 	if ref == nil || ref.Holder == nil || ref.Next == nil {
 		return flag + " lands at " + s3key + ", which is already recorded; free that slot before pressing"
 	}

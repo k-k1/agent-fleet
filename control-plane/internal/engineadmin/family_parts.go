@@ -1,10 +1,10 @@
-package main
+package engineadmin
 
-// engine_family_parts.go — the files a SPLIT family needs beside its diffusion model (ADR 0072
+// family_parts.go — the files a SPLIT family needs beside its diffusion model (ADR 0072
 // decision 2, follow-up to the VAE remedy next door). The press that takes them in is
-// engine_complete.go's: this is the table it and the plan (engine_plan.go) both read.
+// complete.go's: this is the table it and the plan (plan.go) both read.
 //
-// engine_vae.go answers "this checkpoint carries no VAE" for the two single-file families. This
+// vae.go answers "this checkpoint carries no VAE" for the two single-file families. This
 // is the other half of the same fault, and it is the bigger one: klein, Z-Image, Anima and Krea 2
 // are not published as a checkpoint at all. They are a diffusion model, a text encoder and a VAE,
 // and taking the diffusion model in leaves a row that is marked `files_missing`, cannot be
@@ -32,9 +32,9 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 )
 
-// engineFamilyPart is one file a family's template reads, as the ingest would declare it.
-type engineFamilyPart struct {
-	// Flag is the role this file plays — the same vocabulary engineComfyRequiredFlags is written
+// FamilyPart is one file a family's template reads, as the ingest would declare it.
+type FamilyPart struct {
+	// Flag is the role this file plays — the same vocabulary enginecatalog.ComfyRequiredFlags is written
 	// in, which is what makes "the parts this row is missing" a set subtraction.
 	Flag string
 	Repo string
@@ -49,7 +49,7 @@ type engineFamilyPart struct {
 // (measured). They are declared from ONE repository rather than each from its own, because the
 // reuse check compares the artifact identity (`hf:<repo>@<rev>/<path>#sha256:…`) and not the
 // hash: the same bytes from two repositories are two identities, two downloads and two keys.
-var engineFamilyParts = map[string][]engineFamilyPart{
+var FamilyParts = map[string][]FamilyPart{
 	"anima": {
 		{Flag: "--clip_l", Repo: "circlestone-labs/Anima",
 			File:  "split_files/text_encoders/qwen_3_06b_base.safetensors",
@@ -173,31 +173,31 @@ var engineFamilyParts = map[string][]engineFamilyPart{
 	},
 }
 
-// engineFamilyPartsFor is the parts a family declares, or nothing.
-func engineFamilyPartsFor(family string) []engineFamilyPart {
-	return engineFamilyParts[strings.TrimSpace(family)]
+// FamilyPartsFor is the parts a family declares, or nothing.
+func FamilyPartsFor(family string) []FamilyPart {
+	return FamilyParts[strings.TrimSpace(family)]
 }
 
-// enginePartsHeld is what the deployment ALREADY has, for a plan that would rather declare than
+// PartsHeld is what the deployment ALREADY has, for a plan that would rather declare than
 // download. Two independent things, because they answer different halves of "is it here":
 //
 //	known    — every S3 key this deployment has a record of, from the catalogue AND from finished
-//	           ingest jobs (engineKnownArtifacts), with the upstream identity it was verified
+//	           ingest jobs (KnownArtifacts), with the upstream identity it was verified
 //	           against before upload;
 //	storage  — HeadObject, which is the only thing that proves bytes occupy that key NOW.
 //
 // 🔴 Neither substitutes for the other: a record without an object is a key whose bytes were
 // purged, and an object without a record is bytes nobody can say the provenance of.
-type enginePartsHeld struct {
-	Known   map[string]*engineKnownArtifact
+type PartsHeld struct {
+	Known   map[string]*KnownArtifact
 	Storage *modelstore.Bucket
 }
 
-// enginePartsHeld gathers the two records a plan reuses bytes from. It is on the admin API
+// PartsHeld gathers the two records a plan reuses bytes from. It is on the admin API
 // because both of its sources are: the catalogue and the job history are read through the same
 // grant the caller already holds, and the storage checker lives on the ingester.
-func (a engineAdminAPI) enginePartsHeld(ctx context.Context, g engineIngestGrant, role string) enginePartsHeld {
-	held := enginePartsHeld{}
+func (a Panel) enginePartsHeld(ctx context.Context, g IngestGrant, role string) PartsHeld {
+	held := PartsHeld{}
 	models, jobs, err := a.engineStorageRows(ctx, g, role)
 	if err != nil {
 		// Not fatal: without the job history a part is simply downloaded again, which is the
@@ -205,7 +205,7 @@ func (a engineAdminAPI) enginePartsHeld(ctx context.Context, g engineIngestGrant
 		log.Printf("engines: parts plan could not read %s's storage rows (%v): reuse is skipped", role, err)
 		return held
 	}
-	held.Known = engineKnownArtifacts(models, jobs)
+	held.Known = KnownArtifacts(models, jobs)
 	if ing := a.Reg.Ingester(); ing != nil {
 		held.Storage = ing.Storage()
 	}

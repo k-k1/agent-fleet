@@ -1814,7 +1814,7 @@ the bucket and each loader enumerates one directory — without downloading byte
 already owns: measured on af-sandbox 2026-09-15, every Anima and Krea 2 row held its 4.2 / 13.1 GB
 of weights under `image/checkpoints/split_files/…`. S3 copies large objects in parts by itself,
 so the ephemeral disk is not involved and `IngestDiskGiB` does not bound what can be moved. The
-Control Plane starts it as an ordinary ingest job (`engine_file_move.go`), so the panel watches
+Control Plane starts it as an ordinary ingest job (`internal/engineadmin/file_move.go`), so the panel watches
 it like any other and the catalogue change lands when the task does.
 
 ### `IngestCpu` / `IngestMemory` / `IngestDiskGiB`

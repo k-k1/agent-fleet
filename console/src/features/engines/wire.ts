@@ -1,7 +1,7 @@
 // Engine indicator — wire types and pure read/derive helpers (ADR 0084 decisions 1/3/4/5/6/11).
 //
-// The member row is the admin row (`engine_admin_row.go` row()) with everything a member cannot
-// act on cut away, the same way `engineTenantAdminRow` cuts a tenant_admin row down
+// The member row is the admin row (`internal/engineadmin/row.go` Row()) with everything a member cannot
+// act on cut away, the same way `engineadmin.TenantAdminRow` cuts a tenant_admin row down
 // (decision 3). Every field here is OMITTED — never null/0/false — when the CP has no honest
 // answer for it, so nothing on this side may invent a fallback (decision 4): an absent
 // `stop_eta` means no countdown, not "unknown, so 0"; an absent role entirely means the pill
@@ -34,7 +34,7 @@ export interface EngineQueue {
 export interface EngineMemberRow {
   key: string;
   api: EngineRole;
-  /** `stopped | starting | running | stopping` — the same words `engineDisplayState()`
+  /** `stopped | starting | running | stopping` — the same words `engineadmin.DisplayState()`
    *  returns on the admin panel (decision 4). Absent for an external/remote row: this
    *  deployment does not manage it and must not claim to know its state. */
   state?: string;

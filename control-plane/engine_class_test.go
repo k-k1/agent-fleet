@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -201,13 +202,13 @@ func TestStartGateDoesNotReopenAWalkThatHasAlreadyBought(t *testing.T) {
 
 // --- the admin routes ----------------------------------------------------------------
 
-func classAdminAPI(t *testing.T, e *engineRuntimeState, st store.Store) engineAdminAPI {
+func classAdminAPI(t *testing.T, e *engineRuntimeState, st store.Store) engineadmin.Panel {
 	t.Helper()
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	return newEngineAdminAPI(&manager{store: st}, reg, st)
 }
 
-func putClass(t *testing.T, a engineAdminAPI, body string) (int, map[string]any) {
+func putClass(t *testing.T, a engineadmin.Panel, body string) (int, map[string]any) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("PUT", "/api/admin/engines/image/class", strings.NewReader(body))
@@ -260,7 +261,7 @@ func TestPutClassStoresTheChoice(t *testing.T) {
 	}
 }
 
-func putSpot(t *testing.T, a engineAdminAPI, body string) (int, map[string]any) {
+func putSpot(t *testing.T, a engineadmin.Panel, body string) (int, map[string]any) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("PUT", "/api/admin/engines/image/spot", strings.NewReader(body))
@@ -392,7 +393,7 @@ func TestPutModelAsksBeforeEnablingAModelThatDoesNotFit(t *testing.T) {
 	}
 }
 
-func putModelReq(t *testing.T, a engineAdminAPI, id, body string) (int, map[string]any) {
+func putModelReq(t *testing.T, a engineadmin.Panel, id, body string) (int, map[string]any) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("PUT", "/api/admin/engines/image/models/"+id, strings.NewReader(body))

@@ -188,7 +188,7 @@ describe("CivitaiTokenPanel", () => {
   });
 });
 
-// The super_admin's half of the Civitai Red gate (control-plane/engine_civitai_red.go). The
+// The super_admin's half of the Civitai Red gate (control-plane/internal/engineadmin/civitai_red.go). The
 // other half is the deployment's own: where it was never given the source there is nothing to
 // press, and a checkbox that cannot move is worse than no checkbox.
 describe("CivitaiRedPanel", () => {

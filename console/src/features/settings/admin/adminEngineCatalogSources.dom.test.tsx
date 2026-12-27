@@ -1,4 +1,4 @@
-// Which search sources a deployment offers (control-plane/engine_civitai_red.go).
+// Which search sources a deployment offers (control-plane/internal/engineadmin/civitai_red.go).
 //
 // 🔴 The tab strips are drawn from the engine list's `catalog_sources` and never from a literal,
 // because the CP refuses a search for a source it does not offer: a strip that keeps its own list

@@ -132,3 +132,17 @@ func TestEngineIngestErrCodesMatchRootConstants(t *testing.T) {
 		t.Errorf("internal/engineingest declares %d codes, this test knows %d", len(local), len(pairs))
 	}
 }
+
+// internal/engineadmin declares the codes of its refusals under the names errcodes.go has.
+func TestEngineAdminErrCodesMatchRootConstants(t *testing.T) {
+	root := stringConsts(t, "errcodes.go")
+	local := stringConsts(t, "internal/engineadmin/errcodes.go")
+	if len(local) < 25 {
+		t.Fatalf("only %d codes were read = this check has gone silent", len(local))
+	}
+	for name, code := range local {
+		if want, ok := root[name]; !ok || code != want {
+			t.Errorf("%s = %q, errcodes.go has %q (found=%v)", name, code, want, ok)
+		}
+	}
+}

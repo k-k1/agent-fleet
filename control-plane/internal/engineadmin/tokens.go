@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_admin_tokens.go — the admin routes of the two source accounts, Hugging Face and
+// tokens.go — the admin routes of the two source accounts, Hugging Face and
 // Civitai. The tokens themselves are internal/enginetoken.
 
 import (
@@ -8,10 +8,11 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func (a engineAdminAPI) hfTokens() *engineHfTokens {
+func (a Panel) hfTokens() *enginetoken.HF {
 	if ing := a.Reg.Ingester(); ing != nil {
 		return ing.HFTokens()
 	}
@@ -21,22 +22,22 @@ func (a engineAdminAPI) hfTokens() *engineHfTokens {
 // GetHfToken (GET /api/admin/engines/hf-token) answers whether a token is registered, by whom
 // and when — never the value. There is no route that returns it: the CP cannot read the secret
 // and does not offer to unseal the setting for a screen.
-func (a engineAdminAPI) GetHfToken(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+func (a Panel) GetHfToken(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	writeJSON(w, http.StatusOK, a.hfTokens().View(r.Context()))
 }
 
 // PutHfToken registers or replaces the token.
-func (a engineAdminAPI) PutHfToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) PutHfToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	t := a.hfTokens()
 	if t == nil {
-		writeAPIErr(w, engineTokenErr((&engineHfTokens{}).Unsupported()))
+		writeAPIErr(w, engineTokenErr((&enginetoken.HF{}).Unsupported()))
 		return
 	}
 	var b struct {
 		Token string `json:"token"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	if apiErr := engineTokenErr(t.Set(r.Context(), b.Token, ident.ID)); apiErr != nil {
@@ -49,10 +50,10 @@ func (a engineAdminAPI) PutHfToken(w http.ResponseWriter, r *http.Request, ident
 }
 
 // DeleteHfToken forgets it.
-func (a engineAdminAPI) DeleteHfToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) DeleteHfToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	t := a.hfTokens()
 	if t == nil {
-		writeAPIErr(w, engineTokenErr((&engineHfTokens{}).Unsupported()))
+		writeAPIErr(w, engineTokenErr((&enginetoken.HF{}).Unsupported()))
 		return
 	}
 	if apiErr := engineTokenErr(t.Clear(r.Context(), ident.ID)); apiErr != nil {
@@ -64,7 +65,7 @@ func (a engineAdminAPI) DeleteHfToken(w http.ResponseWriter, r *http.Request, id
 	writeJSON(w, http.StatusOK, t.View(r.Context()))
 }
 
-func (a engineAdminAPI) civitaiTokens() *engineCivitaiTokens {
+func (a Panel) civitaiTokens() *enginetoken.Civitai {
 	if ing := a.Reg.Ingester(); ing != nil {
 		return ing.Civitai()
 	}
@@ -73,22 +74,22 @@ func (a engineAdminAPI) civitaiTokens() *engineCivitaiTokens {
 
 // GetCivitaiToken (GET /api/admin/engines/civitai-token) answers whether a token is registered,
 // by whom and when — never the value.
-func (a engineAdminAPI) GetCivitaiToken(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+func (a Panel) GetCivitaiToken(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	writeJSON(w, http.StatusOK, a.civitaiTokens().View(r.Context()))
 }
 
 // PutCivitaiToken registers or replaces the token.
-func (a engineAdminAPI) PutCivitaiToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) PutCivitaiToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	t := a.civitaiTokens()
 	if t == nil {
-		writeAPIErr(w, engineTokenErr((&engineCivitaiTokens{}).Unsupported()))
+		writeAPIErr(w, engineTokenErr((&enginetoken.Civitai{}).Unsupported()))
 		return
 	}
 	var b struct {
 		Token string `json:"token"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	if apiErr := engineTokenErr(t.Set(r.Context(), b.Token, ident.ID)); apiErr != nil {
@@ -101,10 +102,10 @@ func (a engineAdminAPI) PutCivitaiToken(w http.ResponseWriter, r *http.Request, 
 }
 
 // DeleteCivitaiToken forgets it.
-func (a engineAdminAPI) DeleteCivitaiToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) DeleteCivitaiToken(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	t := a.civitaiTokens()
 	if t == nil {
-		writeAPIErr(w, engineTokenErr((&engineCivitaiTokens{}).Unsupported()))
+		writeAPIErr(w, engineTokenErr((&enginetoken.Civitai{}).Unsupported()))
 		return
 	}
 	if apiErr := engineTokenErr(t.Clear(r.Context(), ident.ID)); apiErr != nil {

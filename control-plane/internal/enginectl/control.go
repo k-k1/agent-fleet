@@ -629,7 +629,7 @@ func (c *Controller) Tick(ctx context.Context) time.Duration {
 	// any other tick.
 	c.NoteMemberSnapshot(view.State, view.Desired, now)
 	replaced := c.noteReplacement(ctx, view)
-	// The RAW state, not engineDisplayState's: the heatmap records what the hardware did,
+	// The RAW state, not engineadmin.DisplayState's: the heatmap records what the hardware did,
 	// and the display state is a statement about the button that was just pressed.
 	// Deliberately above the first-pass return below — that tick observed the engine just as
 	// well as any other, it merely has nothing to decide.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -24,7 +25,7 @@ import (
 //	akira@example.com  tenant_admin of acme      (granted)
 //	bea@example.com    tenant_admin of beta      (not granted)
 //	minoru@example.com plain member of acme      (granted tenant, wrong role)
-func engineIngestPermFixture(t *testing.T) (engineAdminAPI, map[string]string) {
+func engineIngestPermFixture(t *testing.T) (engineadmin.Panel, map[string]string) {
 	t.Helper()
 	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
@@ -75,7 +76,7 @@ func engineIngestPermFixture(t *testing.T) (engineAdminAPI, map[string]string) {
 }
 
 // gateFor runs the gate for one caller and reports (status, granting tenant id).
-func gateFor(t *testing.T, a engineAdminAPI, email string) (int, string) {
+func gateFor(t *testing.T, a engineadmin.Panel, email string) (int, string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", nil)
@@ -175,7 +176,7 @@ func TestEngineIngestGrantSurvivesTheLimitsRoundTrip(t *testing.T) {
 // engineReducedAPI is a registry with a catalogue row and an ECS view, so the full row carries
 // the fields the reduced one has to be missing. A row with nothing in it would let an empty
 // trim pass every assertion below.
-func engineReducedAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store) {
+func engineReducedAPI(t *testing.T) (engineadmin.Panel, *engineRuntimeState, store.Store) {
 	t.Helper()
 	st := testSettingsStore(t)
 	reg, e := newAdminTestRegistry(t, &engineTestECS{desired: 1, running: 1}, st)
@@ -248,7 +249,7 @@ func TestTenantAdminRowIsASubsetOfTheOperators(t *testing.T) {
 		}
 	}
 
-	reduced := engineTenantAdminRow(full)
+	reduced := engineadmin.TenantAdminRow(full)
 
 	// (1) Containment: every key that survived carries the operator's own value.
 	for k, v := range reduced {
@@ -300,7 +301,7 @@ func TestTenantAdminRowIsASubsetOfTheOperators(t *testing.T) {
 // what the panel branches on.
 func TestEngineListAnswersEachCallerTheRowTheyMayHave(t *testing.T) {
 	a, _, _ := engineReducedAPI(t)
-	list := func(g engineIngestGrant) (bool, map[string]any) {
+	list := func(g engineadmin.IngestGrant) (bool, map[string]any) {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil), g)
@@ -321,12 +322,12 @@ func TestEngineListAnswersEachCallerTheRowTheyMayHave(t *testing.T) {
 	}
 
 	// Positive control: the operator still gets everything, including the flag that says so.
-	super, row := list(engineIngestGrant{Ident: store.Identity{ID: "u0"}, Super: true})
+	super, row := list(engineadmin.IngestGrant{Ident: store.Identity{ID: "u0"}, Super: true})
 	if !super || row["mode"] == nil || row["state"] == nil {
 		t.Fatalf("the operator's own answer was trimmed: super=%v row=%v", super, row)
 	}
 
-	super, row = list(engineIngestGrant{Ident: store.Identity{ID: "u1"}, TenantID: "t-acme"})
+	super, row = list(engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, TenantID: "t-acme"})
 	if super {
 		t.Error("super_admin came back true for a tenant_admin — the panel draws controls off this")
 	}

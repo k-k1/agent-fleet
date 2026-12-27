@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -332,11 +333,11 @@ func TestEngineGatewayFailsAtOnceWhenAnExternalEngineIsDown(t *testing.T) {
 // --- decision 5: the row, the modes ---------------------------------------------
 
 // adminRowFor drives the real list handler and returns the one row in it.
-func adminRowFor(t *testing.T, a engineAdminAPI) map[string]any {
+func adminRowFor(t *testing.T, a engineadmin.Panel) map[string]any {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
-		engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+		engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	var out struct {
 		Engines []map[string]any `json:"engines"`
 	}

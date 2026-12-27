@@ -106,7 +106,7 @@ export function RegisteredCatalog({ row, kind, onKind, paneId, isSuper, readOnly
   // its destination object's `uploading` state, so the ledger is what polls. A delete is the same
   // shape from the other side — a task nobody can see the end of except by listing again.
   // 🔴 Read the JOB as well as the state. A key that already holds bytes keeps `state: "present"`
-  // while a task writes over it (engine_objects.go:354 only promotes an ABSENT object to
+  // while a task writes over it (internal/engineadmin/objects.go only promotes an ABSENT object to
   // `uploading`), so an ingest in flight is invisible if only the state is consulted.
   const live = deletingKeys.length > 0 || (objects || []).some(inFlight);
   useInterval(() => void loadObjects(), live ? 5000 : null);

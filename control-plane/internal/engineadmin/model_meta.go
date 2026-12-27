@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_model_meta.go — re-reading a model page for the name and the picture (ADR 0088).
+// model_meta.go — re-reading a model page for the name and the picture (ADR 0088).
 //
 // The ingest writes both at the moment it resolves a source, so a row taken in from now on
 // arrives with them. This is the other half, and without it the feature would only ever apply to
@@ -17,19 +17,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// registerEngineMetaRoutes is called from one line of registerEngineAdminRoutes, for the reason
-// registerEngineObjectRoutes is: a route table every lane appends to is one merge conflict per
-// lane.
-func registerEngineMetaRoutes(mux *http.ServeMux, a engineAdminAPI) {
-	// Under the ingest authority rather than super_admin, like 揃える next door: it reads the same
-	// upstream the ingest reads and writes nothing a member can see.
-	mux.HandleFunc("POST /api/admin/engines/{key}/models/{id}/meta", a.WithIngestAdmin(a.RefreshModelMeta))
-}
-
-// engineSourceForRead turns a row's stored `source` back into the shape the resolve takes.
+// SourceForRead turns a row's stored `source` back into the shape the resolve takes.
 //
 // 🔴 It is the inverse of what the ingest wrote and of nothing else. A `url:` source and a source
 // nobody recorded both answer false: the first addresses the weights themselves — there is no
@@ -40,23 +32,23 @@ func registerEngineMetaRoutes(mux *http.ServeMux, a engineAdminAPI) {
 // and this caller wants the repository's model card. The stored spelling is `hf:<owner>/<repo>/<file>`,
 // so the file is what the last slash separates — and a legacy source with no file is refused
 // rather than guessed at.
-func engineSourceForRead(source string) (engineIngestSource, bool) {
+func SourceForRead(source string) (modelsource.Source, bool) {
 	s := strings.TrimSpace(source)
 	switch {
 	case strings.HasPrefix(s, "hf:"):
 		parts := strings.SplitN(strings.TrimPrefix(s, "hf:"), "/", 3)
 		if len(parts) < 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-			return engineIngestSource{}, false
+			return modelsource.Source{}, false
 		}
-		return engineIngestSource{HF: &engineIngestHF{Repo: parts[0] + "/" + parts[1], File: parts[2]}}, true
+		return modelsource.Source{HF: &modelsource.HF{Repo: parts[0] + "/" + parts[1], File: parts[2]}}, true
 	case strings.HasPrefix(s, "civitai:"):
 		id, err := strconv.Atoi(strings.TrimPrefix(s, "civitai:"))
 		if err != nil || id <= 0 {
-			return engineIngestSource{}, false
+			return modelsource.Source{}, false
 		}
-		return engineIngestSource{Civitai: &engineIngestCivitai{VersionID: id}}, true
+		return modelsource.Source{Civitai: &modelsource.Civitai{VersionID: id}}, true
 	}
-	return engineIngestSource{}, false
+	return modelsource.Source{}, false
 }
 
 // engineNoSourceMessage says which of the two "no page to read" cases this row is, because they
@@ -77,7 +69,7 @@ func engineNoSourceMessage(id, source string) string {
 // where one would do — Civitai's version document, its model document, and the anonymous probe of
 // the download URL — and it buys the thing that matters: there is ONE way this deployment reads a
 // model page, so a name here can never come from a document the ingest does not read.
-func (a engineAdminAPI) RefreshModelMeta(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a Panel) RefreshModelMeta(w http.ResponseWriter, r *http.Request, g IngestGrant) {
 	e, ok := a.engineObjectsEngine(w, r, "re-reading a model page")
 	if !ok {
 		return
@@ -88,15 +80,15 @@ func (a engineAdminAPI) RefreshModelMeta(w http.ResponseWriter, r *http.Request,
 	}
 	ctx := r.Context()
 	id := strings.TrimSpace(r.PathValue("id"))
-	m, ok := engineCatalogModel(ctx, e, id)
+	m, ok := CatalogModel(ctx, e, id)
 	if !ok {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineModelUnknown,
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineModelUnknown,
 			"no model " + id + " for engine " + e.Def.Key})
 		return
 	}
-	src, ok := engineSourceForRead(m.Source)
+	src, ok := SourceForRead(m.Source)
 	if !ok {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineNoSource,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineNoSource,
 			engineNoSourceMessage(id, m.Source)})
 		return
 	}
@@ -115,7 +107,7 @@ func (a engineAdminAPI) RefreshModelMeta(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if !found {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineModelUnknown,
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineModelUnknown,
 			"no model " + id + " for engine " + e.Def.Key})
 		return
 	}

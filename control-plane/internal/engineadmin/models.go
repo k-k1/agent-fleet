@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_admin_models.go — the model catalogue writes on the admin panel: switching, adding and
+// models.go — the model catalogue writes on the admin panel: switching, adding and
 // forgetting a row, and the VRAM and file guards they share (ADR 0072).
 
 import (
@@ -12,6 +12,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -32,12 +36,12 @@ import (
 // the next start (decision 4): the box holds one checkpoint chosen by a startup flag, and
 // silently redeploying the service would kill whatever generation is in flight. The panel says
 // so; a deliberate restart is the mode toggle.
-func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) PutModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	id := strings.TrimSpace(r.PathValue("id"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	if a.refuseBorrowedWrite(w, e, "what this engine may load") {
@@ -79,7 +83,7 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 		// round trip to move one number.
 		Params *store.EngineParams `json:"params"`
 		// ContextTokens and MaxOutputTokens are ONE declaration and travel together: the row
-		// answers max_output_tokens only when context_tokens is above zero (engineAdminModelRow),
+		// answers max_output_tokens only when context_tokens is above zero (enginecatalog.AdminRow),
 		// so moving one alone leaves a row the panel cannot explain. A missing half is read from
 		// the stored row, which is what makes "raise the cap" a one-field request.
 		//
@@ -98,7 +102,7 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 		ConfirmVram bool `json:"confirm_vram"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 
@@ -157,17 +161,17 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 		isLora := false
 		for _, m := range e.Catalog.List(ctx) {
 			if m.ID == id {
-				isLora = engineModelIsLora(m)
+				isLora = enginecatalog.IsLora(m)
 			}
 		}
 		// The same rule the register route applies, for the same reason: a family that names no
 		// template leaves a row that can be enabled, appears by name in generate_image's list,
 		// and is refused only at generation.
-		if !isLora && !engineBaseModelValid(e.Def.Provider, want) {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
+		if !isLora && !enginecatalog.BaseModelValid(e.Def.Provider, want) {
+			writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
 				"base_model must be one of %s (this engine runs %s, which picks a workflow by family"+
 					" and will not guess one); %q is not a family",
-				strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, want)})
+				strings.Join(engine.BaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, want)})
 			return
 		}
 		found, err = a.Store.SetEngineModelBaseModel(ctx, key, id, want)
@@ -192,7 +196,7 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 			action = "params cleared"
 		}
 	case b.ContextTokens != nil || b.MaxOutputTokens != nil:
-		cur, ok := engineCatalogModel(ctx, e, id)
+		cur, ok := CatalogModel(ctx, e, id)
 		if !ok {
 			break // found stays false, and the 404 below is the answer
 		}
@@ -204,7 +208,7 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 			next.MaxOutputTokens = *b.MaxOutputTokens
 		}
 		if next.ContextTokens < 0 || next.MaxOutputTokens < 0 {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+			writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
 				"context_tokens and max_output_tokens cannot be negative; 0 means undeclared"})
 			return
 		}
@@ -221,12 +225,12 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 		found, err = a.Store.SetEngineModelWindow(ctx, key, id, next.ContextTokens, next.MaxOutputTokens)
 		action = fmt.Sprintf("window %d/%d", next.ContextTokens, next.MaxOutputTokens)
 	case b.VramMiB != nil:
-		cur, ok := engineCatalogModel(ctx, e, id)
+		cur, ok := CatalogModel(ctx, e, id)
 		if !ok {
 			break
 		}
 		if *b.VramMiB < 0 {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+			writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
 				"vram_mib cannot be negative; 0 withdraws the measurement"})
 			return
 		}
@@ -253,7 +257,7 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 	default:
 		// An empty body must not be read as "switch it off", for the same reason the mode
 		// route refuses one.
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
 			"enabled, selected, default, base_model, negative_prompt, trained_words, params," +
 				" context_tokens, max_output_tokens or vram_mib is required"})
 		return
@@ -263,7 +267,7 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 		return
 	}
 	if !found {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineModelUnknown, "no model " + id + " for engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineModelUnknown, "no model " + id + " for engine " + key})
 		return
 	}
 	e.Catalog.Invalidate()
@@ -273,7 +277,7 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 	// starting with the old one — which is the exact failure "publish the active set" exists to
 	// prevent, and it would only be noticed at the next cold start.
 	if perr := e.PublishActiveSet(ctx); perr != nil {
-		writeAPIErr(w, &apiError{http.StatusBadGateway, errCodeEnginePublishFailed, perr.Error()})
+		writeAPIErr(w, &APIError{http.StatusBadGateway, errCodeEnginePublishFailed, perr.Error()})
 		return
 	}
 	a.audit(ctx, ident, "engine."+key+".model", action+" "+id)
@@ -296,8 +300,8 @@ func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident s
 //     about every unmeasured model would teach people to click through the one that matters;
 //   - it does not run at all where there is no ladder, because then there is no rung to compare
 //     against and the box is whatever CloudFormation bought.
-func engineVramGuard(ctx context.Context, e *engineRuntimeState, id string) *apiError {
-	m, ok := engineCatalogModel(ctx, e, id)
+func engineVramGuard(ctx context.Context, e *enginerun.State, id string) *APIError {
+	m, ok := CatalogModel(ctx, e, id)
 	if !ok {
 		return nil
 	}
@@ -315,7 +319,7 @@ func engineVramGuard(ctx context.Context, e *engineRuntimeState, id string) *api
 //
 // A row nothing would load is not asked about: `enabled`, `selected` and `default` are the three
 // states that put weights on the card, and editing a disabled row costs nothing to get wrong.
-func engineVramGuardEdit(ctx context.Context, e *engineRuntimeState, cur, next store.EngineModel, confirmed bool) *apiError {
+func engineVramGuardEdit(ctx context.Context, e *enginerun.State, cur, next store.EngineModel, confirmed bool) *APIError {
 	if confirmed || !(cur.Enabled || cur.Selected || cur.Default) {
 		return nil
 	}
@@ -324,12 +328,12 @@ func engineVramGuardEdit(ctx context.Context, e *engineRuntimeState, cur, next s
 
 // engineVramGuardRow judges one row VALUE against the chosen rung. Taking the row rather than an
 // id is what lets an edit be judged on the numbers it is about to write.
-func engineVramGuardRow(ctx context.Context, e *engineRuntimeState, m store.EngineModel) *apiError {
+func engineVramGuardRow(ctx context.Context, e *enginerun.State, m store.EngineModel) *APIError {
 	sel, ok := e.SelectedClass(ctx)
-	if !ok || sel.VramMiB <= 0 || engineModelIsLora(m) {
+	if !ok || sel.VramMiB <= 0 || enginecatalog.IsLora(m) {
 		return nil
 	}
-	need, source := engineModelVramNeed(m)
+	need, source := enginecatalog.VramNeed(m)
 	// 🔴 A floor for a row that declares a WINDOW is the one estimate that is known to be
 	// missing a term which GROWS with that window, and it is the shape that has actually put a
 	// card out of memory: af-sandbox's Qwen3.8-27B row declares 262144 and no geometry, so the
@@ -349,35 +353,35 @@ func engineVramGuardRow(ctx context.Context, e *engineRuntimeState, m store.Engi
 	// `unknown` line below, and is switched on without anybody looking — which is the seeded
 	// `qwen3-coder-30b-a3b` row on both deployments, enabled, declaring 32,768 tokens and not
 	// one measurable byte.
-	if (source == engineVramFloor || source == engineVramUnknown) &&
-		m.ContextTokens > 0 && engineClassFits(sel, need) {
+	if (source == engine.VramFloor || source == engine.VramUnknown) &&
+		m.ContextTokens > 0 && engine.ClassFits(sel, need) {
 		// 🔴 Two different rows land here and they are not missing the same thing. A `floor` row
 		// has its weights and no header; an `unknown` one declares no measurable bytes at all —
 		// and it may well HAVE a geometry, so telling it "no attention geometry" sends the
 		// operator looking for a header that is already read.
 		missing := fmt.Sprintf("a KV cache that cannot be sized (no attention geometry) on top of %d MiB of weights", need)
-		if source == engineVramUnknown {
+		if source == engine.VramUnknown {
 			missing = "weights this deployment cannot size (its files declare no bytes) plus whatever cache that window needs"
 		}
-		return &apiError{http.StatusConflict, errCodeEngineVramConfirm, fmt.Sprintf(
+		return &APIError{http.StatusConflict, errCodeEngineVramConfirm, fmt.Sprintf(
 			"%s declares a %d-token window and wants %s, so the %s class's %d MiB cannot be said"+
 				" to fit; repeat with confirm_vram, or declare vram_mib",
 			m.ID, m.ContextTokens, missing, sel.ID, sel.VramMiB)}
 	}
-	if source == engineVramUnknown || engineClassFits(sel, need) {
+	if source == engine.VramUnknown || engine.ClassFits(sel, need) {
 		return nil
 	}
 	at := "at least "
-	if source == engineVramDeclared {
+	if source == engine.VramDeclared {
 		at = ""
 	}
-	return &apiError{http.StatusConflict, errCodeEngineVramConfirm, fmt.Sprintf(
+	return &APIError{http.StatusConflict, errCodeEngineVramConfirm, fmt.Sprintf(
 		"%s wants %s%d MiB of VRAM and the %s class declares %d MiB; repeat with confirm_vram to enable it anyway",
 		m.ID, at, need, sel.ID, sel.VramMiB)}
 }
 
-// engineCatalogModel finds one row of an engine's catalogue by id.
-func engineCatalogModel(ctx context.Context, e *engineRuntimeState, id string) (store.EngineModel, bool) {
+// CatalogModel finds one row of an engine's catalogue by id.
+func CatalogModel(ctx context.Context, e *enginerun.State, id string) (store.EngineModel, bool) {
 	for _, m := range e.Catalog.List(ctx) {
 		if m.ID == id {
 			return m, true
@@ -394,20 +398,20 @@ func engineCatalogModel(ctx context.Context, e *engineRuntimeState, id string) (
 // the declaration does instead is put `files_missing` on the panel — the mark that used to
 // disappear the moment a family was chosen, which is how `flux1-dev` came to look healthier
 // after being told what it was.
-func engineFilesGuard(ctx context.Context, e *engineRuntimeState, id string) *apiError {
+func engineFilesGuard(ctx context.Context, e *enginerun.State, id string) *APIError {
 	for _, m := range e.Catalog.List(ctx) {
 		if m.ID != id {
 			continue
 		}
-		missing := engineMissingFileFlags(e.Def.Provider, m)
+		missing := enginecatalog.MissingFileFlags(e.Def.Provider, m)
 		if len(missing) == 0 {
 			return nil
 		}
 		named := make([]string, 0, len(missing))
 		for _, f := range missing {
-			named = append(named, engineFlagLabel(f))
+			named = append(named, engineingest.FlagLabel(f))
 		}
-		return &apiError{http.StatusConflict, errCodeEngineFilesMissing, fmt.Sprintf(
+		return &APIError{http.StatusConflict, errCodeEngineFilesMissing, fmt.Sprintf(
 			"%s declares base_model %s, and that workflow reads %s — this row has no such file,"+
 				" so it would be offered by name and refused at generation. Take the missing"+
 				" part(s) in and attach them to this row first",
@@ -429,7 +433,7 @@ type engineModelFileBody struct {
 	// operation that exists to restore a forgotten row (ADR 0072 P6 R2).
 	Source string `json:"source"`
 	// Whether this file bundles its family's VAE, carried for the same round-trip reason — the row
-	// ANSWERS `vae_bundled` per file (engineModelFileRows). Only "yes" and "no" survive
+	// ANSWERS `vae_bundled` per file (enginecatalog.FileRows). Only "yes" and "no" survive
 	// (engineVaeVerdict); anything else is "nobody read it", and for the row's own weights that is
 	// what sends the route to the file's header instead.
 	VaeBundled string `json:"vae_bundled"`
@@ -444,14 +448,14 @@ type engineModelFileBody struct {
 // (a base name is not a key: two directories hold `model.safetensors`). With neither, the
 // caller gets the shape it got wrong rather than "at least one file is required", which for a
 // hand-written body would send them looking in the wrong place.
-func engineFilesFromBody(raw json.RawMessage, rows []engineModelFileBody) ([]engineModelFileBody, *apiError) {
+func engineFilesFromBody(raw json.RawMessage, rows []engineModelFileBody) ([]engineModelFileBody, *APIError) {
 	var files []engineModelFileBody
 	if len(raw) > 0 && string(raw) != "null" {
 		if err := json.Unmarshal(raw, &files); err == nil && len(files) > 0 {
 			return files, nil
 		}
 		if len(rows) == 0 {
-			return nil, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+			return nil, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
 				`files has to be a list of {"s3Key":…,"flag":…,"bytes":…} — a list of names is what a` +
 					` row ANSWERS with, and its machine-readable half is file_rows`}
 		}
@@ -472,11 +476,11 @@ func engineFilesFromBody(raw json.RawMessage, rows []engineModelFileBody) ([]eng
 // separate preserves the manual route when AWS access is absent or denied. The header read below
 // does not change that: it can only ADD a verdict, and a key with nothing at it simply fails to
 // answer, exactly as a deployment with no bucket does.
-func (a engineAdminAPI) PostModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) PostModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	if a.refuseBorrowedWrite(w, e, "registering a model") {
@@ -528,12 +532,12 @@ func (a engineAdminAPI) PostModel(w http.ResponseWriter, r *http.Request, ident 
 		Params *store.EngineParams `json:"params"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	id := strings.TrimSpace(b.ID)
 	if id == "" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "id is required"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "id is required"})
 		return
 	}
 	m := store.EngineModel{
@@ -563,7 +567,7 @@ func (a engineAdminAPI) PostModel(w http.ResponseWriter, r *http.Request, ident 
 	// than `unknown`: "nobody recorded one" and "recorded, and the terms could not be read" are
 	// different facts, and the panel draws them differently.
 	if m.License != "" || m.LicenseName != "" {
-		m.CommercialUse = engineCommercialUse(engineResolved{License: m.License, LicenseName: m.LicenseName})
+		m.CommercialUse = modelsource.CommercialUse(modelsource.Resolved{License: m.License, LicenseName: m.LicenseName})
 	}
 	files, aerr := engineFilesFromBody(b.Files, b.FileRows)
 	if aerr != nil {
@@ -584,12 +588,12 @@ func (a engineAdminAPI) PostModel(w http.ResponseWriter, r *http.Request, ident 
 		// checkpoint is otherwise exactly the row `vae_missing` cannot mark and 揃える cannot
 		// repair — and nobody finds out until every request fails inside ComfyUI.
 		if file.VaeBundled == modelfile.VaeUnknown && engineVaeMainFile(file.Flag) {
-			file.VaeBundled = engineVaeOfObject(r.Context(), e.Def.Provider, m.Kind, k, a.engineStorageBytes())
+			file.VaeBundled = VaeOfObject(r.Context(), e.Def.Provider, m.Kind, k, a.engineStorageBytes())
 		}
 		m.Files = append(m.Files, file)
 	}
 	if len(m.Files) == 0 {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "at least one file (s3Key) is required"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "at least one file (s3Key) is required"})
 		return
 	}
 	// The same read the VAE question does above, for the other fact a header states. A row that
@@ -597,7 +601,7 @@ func (a engineAdminAPI) PostModel(w http.ResponseWriter, r *http.Request, ident 
 	// without it every hand-registered and every rebuilt row answers its FLOOR forever, which is
 	// the weights and nothing else and therefore fits almost any card. Best-effort: a refused
 	// read leaves the row exactly where it would have been.
-	if !engineModelIsLora(m) && m.ContextCeiling == 0 && m.KVLayers == 0 {
+	if !enginecatalog.IsLora(m) && m.ContextCeiling == 0 && m.KVLayers == 0 {
 		if key, ok := modelfile.GeometryFile(m); ok {
 			if geom := modelfile.GGUFGeometryOfObject(r.Context(), key, a.engineStorageBytes()); geom.Complete() {
 				modelfile.ApplyGeometry(&m, geom)
@@ -608,11 +612,11 @@ func (a engineAdminAPI) PostModel(w http.ResponseWriter, r *http.Request, ident 
 	// the operator's own words, rather than as a ComfyUI validation error a cold start and a
 	// generation later. LoRAs are exempt: their base_model is a compatibility target for a
 	// future phase, not a workflow template, so an upstream spelling is legitimate there.
-	if !engineModelIsLora(m) && !engineBaseModelValid(e.Def.Provider, m.BaseModel) {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
+	if !enginecatalog.IsLora(m) && !enginecatalog.BaseModelValid(e.Def.Provider, m.BaseModel) {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
 			"base_model must be one of %s (this engine runs %s, which picks a workflow by family and"+
 				" will not guess one); %q is not a family",
-			strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, m.BaseModel)})
+			strings.Join(engine.BaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, m.BaseModel)})
 		return
 	}
 	if err := a.Store.PutEngineModel(r.Context(), m); err != nil {
@@ -631,12 +635,12 @@ func (a engineAdminAPI) PostModel(w http.ResponseWriter, r *http.Request, ident 
 // s3:DeleteObject and is not getting one (ADR 0072 decision 7 — the delete belongs to the
 // ingest task, phase P4). Saying so is the point; a route that silently left 7 GB behind while
 // looking like a delete is worse than one that does not offer it.
-func (a engineAdminAPI) DeleteModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Panel) DeleteModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	id := strings.TrimSpace(r.PathValue("id"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	if a.refuseBorrowedWrite(w, e, "forgetting a model") {
@@ -687,7 +691,7 @@ func (a engineAdminAPI) DeleteModel(w http.ResponseWriter, r *http.Request, iden
 		if purge != nil {
 			purge.Done(r.Context(), "no such model", http.StatusNotFound)
 		}
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineModelUnknown, "no model " + id + " for engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineModelUnknown, "no model " + id + " for engine " + key})
 		return
 	}
 	// ?purge=1 also deletes the bytes — and the CP cannot: it has no s3:DeleteObject and is not
@@ -746,7 +750,7 @@ func (a engineAdminAPI) DeleteModel(w http.ResponseWriter, r *http.Request, iden
 		if purge != nil {
 			purge.Done(r.Context(), purged+"; the active set was not published: "+perr.Error(), http.StatusBadGateway)
 		}
-		writeAPIErr(w, &apiError{http.StatusBadGateway, errCodeEnginePublishFailed, perr.Error()})
+		writeAPIErr(w, &APIError{http.StatusBadGateway, errCodeEnginePublishFailed, perr.Error()})
 		return
 	}
 	// A purge's outcome row is its whole record; a second "forget" row would make one request
@@ -816,8 +820,8 @@ func engineKeptBecause(keys []string, keep map[string]string) string {
 // for, and none of its outcomes are that operator's problem: an unconfigured bucket, a refused
 // read, a file that is not a GGUF, a header past the ceiling, a losing race with another writer.
 // The row simply stays where it was, which is where it already is when this is not called at all.
-func (a engineAdminAPI) HealGeometry(ctx context.Context, e *engineRuntimeState, id string) {
-	cur, ok := engineCatalogModel(ctx, e, id)
+func (a Panel) HealGeometry(ctx context.Context, e *enginerun.State, id string) {
+	cur, ok := CatalogModel(ctx, e, id)
 	// 🔴 The skip is on the CEILING and not on KVLayers, which is what a row read before these
 	// columns existed still has. Migration 0062 stored four numbers and multiplied by all of
 	// them; such a row carries a geometry that looks present and prices its cache four times too
@@ -834,7 +838,7 @@ func (a engineAdminAPI) HealGeometry(ctx context.Context, e *engineRuntimeState,
 	// per-layer fold refuses (a per-layer array that does not cover every block) therefore stays
 	// in the "read again on every loading write" set above: the same bounded cost, and a refused
 	// bucket read has to be retried anyway.
-	if !ok || engineModelIsLora(cur) || (cur.ContextCeiling > 0 && modelfile.RowGeometry(cur).Layered()) {
+	if !ok || enginecatalog.IsLora(cur) || (cur.ContextCeiling > 0 && modelfile.RowGeometry(cur).Layered()) {
 		return
 	}
 	key, ok := modelfile.GeometryFile(cur)

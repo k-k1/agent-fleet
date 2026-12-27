@@ -22,6 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken/enginetokentest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
@@ -40,7 +41,7 @@ func newAdminTestRegistry(t *testing.T, api engineECSAPI, st store.SettingsStore
 	return &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, e
 }
 
-func adminPut(t *testing.T, a engineAdminAPI, key, body string) (int, map[string]any) {
+func adminPut(t *testing.T, a engineadmin.Panel, key, body string) (int, map[string]any) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("PUT", "/api/admin/engines/"+key, strings.NewReader(body))
@@ -71,7 +72,7 @@ func TestEngineAdminModes(t *testing.T) {
 	}
 	// Unlike the TTS toggle there is no undo window, so by the time the answer is written the
 	// desired count has already moved. (What a real ECS reports while the task is still going
-	// away is engineDisplayState's job, tested on its own below.)
+	// away is engineadmin.DisplayState's job, tested on its own below.)
 	if out["state"] != "stopped" {
 		t.Errorf("after off: state=%v, want stopped", out["state"])
 	}
@@ -239,7 +240,7 @@ func TestEngineAdminListsEveryEngine(t *testing.T) {
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	rec := httptest.NewRecorder()
-	a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil), engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+	a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil), engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get = %d", rec.Code)
 	}
@@ -361,7 +362,7 @@ func TestEngineDisplayStateDoesNotContradictTheButton(t *testing.T) {
 		{"running", engineModeOn, "running"},
 		{"running", engineModeOnDemand, "running"},
 	} {
-		if got := engineDisplayState(tc.raw, tc.mode); got != tc.want {
+		if got := engineadmin.DisplayState(tc.raw, tc.mode); got != tc.want {
 			t.Errorf("engineDisplayState(%q, %q) = %q, want %q", tc.raw, tc.mode, got, tc.want)
 		}
 	}
@@ -371,7 +372,7 @@ func TestEngineDisplayStateDoesNotContradictTheButton(t *testing.T) {
 
 // engineModelAdminAPI is the admin API wired to a real store, so the catalogue routes exercise
 // the exclusivity the store enforces rather than a stub that agrees with them.
-func engineModelAdminAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store) {
+func engineModelAdminAPI(t *testing.T) (engineadmin.Panel, *engineRuntimeState, store.Store) {
 	t.Helper()
 	st := testSettingsStore(t)
 	reg, e := newAdminTestRegistry(t, &engineTestECS{}, st)
@@ -381,7 +382,7 @@ func engineModelAdminAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, sto
 	return newEngineAdminAPI(&manager{store: st}, reg, st), e, st
 }
 
-func adminModel(t *testing.T, a engineAdminAPI, method, key, id, body string) (int, map[string]any) {
+func adminModel(t *testing.T, a engineadmin.Panel, method, key, id, body string) (int, map[string]any) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	path := "/api/admin/engines/" + key + "/models"
@@ -437,7 +438,7 @@ func TestEngineIngestRefusesAnIdTheCatalogueAlreadyHas(t *testing.T) {
 	  "sha256":"`+strings.Repeat("a", 64)+`"}}`)
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 	r.SetPathValue("key", "image")
-	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("ingest onto an existing id = %d, want 409 (body %s)", rec.Code, rec.Body.String())
 	}
@@ -460,7 +461,7 @@ func TestEngineIngestRefusesAnIdTheCatalogueAlreadyHas(t *testing.T) {
 	body2 := enginePressBody(t, a, "image", strings.Replace(body, `"id":"sdxl-base-1.0"`, `"id":"sdxl-base-1.1"`, 1))
 	r2 := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body2))
 	r2.SetPathValue("key", "image")
-	a.PostIngest(rec2, r2, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+	a.PostIngest(rec2, r2, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec2.Code == http.StatusConflict {
 		t.Errorf("a free id was refused as a duplicate: %s", rec2.Body.String())
 	}
@@ -491,7 +492,7 @@ func TestIngestRefusesAPressWithNoPlan(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+		a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		return rec.Code, rec.Body.String()
 	}
 	bare := `{"id":"sdxl-base-1.0","kind":"checkpoint","base_model":"sdxl","license_accepted":true,
@@ -534,7 +535,7 @@ func TestEngineIngestRefusesACivitaiAssetThatNeedsAnAccount(t *testing.T) {
 		enginePressBody(t, a, "image", `{"id":"dreamshaper-8","kind":"checkpoint",
 		  "license_accepted":true,"base_model":"sdxl","source":{"civitai":{"versionId":128713}}}`)))
 	r.SetPathValue("key", "image")
-	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("ingest of a login-walled asset = %d, want 400 (%s)", rec.Code, rec.Body.String())
 	}
@@ -791,7 +792,7 @@ func TestEngineAdminRowCanBePostedBackToRebuildIt(t *testing.T) {
 	// What a super_admin can actually read back.
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/api/admin/engines", nil)
-	a.Get(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+	a.Get(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	var listed struct {
 		Engines []struct {
 			ModelRows []map[string]any `json:"model_rows"`
@@ -1296,7 +1297,7 @@ func TestEngineAdminSetsTheEngineExclusionList(t *testing.T) {
 
 // engineWindowTestEngine is an engine with a ladder, so the VRAM guard has a rung to compare
 // against, and a real store, so the edit can be read back.
-func engineWindowTestEngine(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store) {
+func engineWindowTestEngine(t *testing.T) (engineadmin.Panel, *engineRuntimeState, store.Store) {
 	t.Helper()
 	st := testSettingsStore(t)
 	e := newClassTestEngine(t, &engineTestECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
@@ -1527,7 +1528,7 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 	ecsAPI := &fakeIngestECS{}
 	// The bucket really holds the job's key. A `done` or `failed` job only holds its destination
-	// while bytes are at it (engineIngestDestinationUnused), so without this the refusal under
+	// while bytes are at it (engineadmin.IngestDestinationUnused), so without this the refusal under
 	// test would be the "could not look" one instead.
 	bucket := &modelstoretest.Metadata{States: map[string]string{
 		"image/checkpoints/job-history.safetensors": modelstore.Present,
@@ -1564,7 +1565,7 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/ingest", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, TenantID: "t-acme"})
+		a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, TenantID: "t-acme"})
 		return rec.Code, rec.Body.String()
 	}
 
@@ -1583,8 +1584,8 @@ func TestEngineIngestRejectsARecordedDestinationBeforeUpload(t *testing.T) {
 		}
 		var out struct {
 			Error struct {
-				Holder *apiHolder `json:"holder"`
-				Next   *apiNext   `json:"next"`
+				Holder *engineadmin.Holder `json:"holder"`
+				Next   *engineadmin.Next   `json:"next"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(body), &out); err != nil {
@@ -1676,7 +1677,7 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 			rec := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/ingest", strings.NewReader(body))
 			r.SetPathValue("key", "image")
-			a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, TenantID: "t-acme"})
+			a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, TenantID: "t-acme"})
 
 			if rec.Code != tc.code {
 				t.Fatalf("ingest = %d (%s), want %d", rec.Code, rec.Body.String(), tc.code)
@@ -1692,9 +1693,9 @@ func TestARecordedDestinationIsHeldOnlyWhileTheBytesAreThere(t *testing.T) {
 			}
 			var out struct {
 				Error struct {
-					Message string     `json:"message"`
-					Holder  *apiHolder `json:"holder"`
-					Next    *apiNext   `json:"next"`
+					Message string              `json:"message"`
+					Holder  *engineadmin.Holder `json:"holder"`
+					Next    *engineadmin.Next   `json:"next"`
 				} `json:"error"`
 			}
 			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
@@ -1806,7 +1807,7 @@ func TestEngineIngestIsRefusedForABorrowedRoleAndAllowedForAnExternalOne(t *test
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/admin/engines/"+e.Def.Key+"/ingest", strings.NewReader(body()))
 		r.SetPathValue("key", e.Def.Key)
-		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+		a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		return rec.Code, rec.Body.String()
 	}
 
@@ -1848,7 +1849,7 @@ func TestIngestJobRowSaysWhatTheFileWasTakenInAs(t *testing.T) {
 	}
 	spec, _ := json.Marshal(engineIngestRequest{Kind: "checkpoint", FileFlag: "--clip_l"})
 	job.Spec = string(spec)
-	row := engineIngestJobRow(job)
+	row := engineadmin.IngestJobRow(job)
 	if row["kind"] != "checkpoint" || row["file_flag"] != "--clip_l" {
 		t.Errorf("row = %v, want the kind and the file's role", row)
 	}
@@ -1862,11 +1863,11 @@ func TestIngestJobRowSaysWhatTheFileWasTakenInAs(t *testing.T) {
 	// A job taken in before these fields existed decodes with them empty, and says nothing
 	// rather than guessing — the form then opens with one fewer answer filled in.
 	job.Spec = `{"Role":"image","ModelID":"clip-l"}`
-	if row := engineIngestJobRow(job); row["kind"] != nil || row["file_flag"] != nil {
+	if row := engineadmin.IngestJobRow(job); row["kind"] != nil || row["file_flag"] != nil {
 		t.Errorf("an old job invented an answer: %v", row)
 	}
 	job.Spec = "not json at all"
-	if row := engineIngestJobRow(job); row["kind"] != nil || row["file_flag"] != nil {
+	if row := engineadmin.IngestJobRow(job); row["kind"] != nil || row["file_flag"] != nil {
 		t.Errorf("an unreadable spec invented an answer: %v", row)
 	}
 }
@@ -2010,7 +2011,7 @@ func TestEngineIngestStartsALoginWalledAssetWhenACivitaiTokenIsRegistered(t *tes
 		enginePressBody(t, a, "image", `{"id":"dreamshaper-8","kind":"checkpoint",
 		  "license_accepted":true,"base_model":"sdxl","source":{"civitai":{"versionId":128713}}}`)))
 	r.SetPathValue("key", "image")
-	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ingest with a registered Civitai account = %d, want it to start (%s)", rec.Code, rec.Body.String())
 	}
@@ -2418,7 +2419,7 @@ func TestIngestAcceptsTokenWhenOnlyIDChanges(t *testing.T) {
 			`"source":{"hf":{"repo":"circlestone-labs/Anima",`+
 			`"file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`))
 	r.SetPathValue("key", "image")
-	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 
 	// Must NOT be 409 engine_plan_stale.
 	if rec.Code == http.StatusConflict && strings.Contains(rec.Body.String(), errCodeEnginePlanStale) {

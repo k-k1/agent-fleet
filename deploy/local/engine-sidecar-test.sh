@@ -132,7 +132,7 @@ STUB
 chmod +x "$WORK/bin/aws"
 export PATH="$WORK/bin:$PATH"
 
-# 🔴 The repair for bytes staged where no ComfyUI loader lists them (engine_file_move.go). It is
+# 🔴 The repair for bytes staged where no ComfyUI loader lists them (internal/engineadmin/file_move.go). It is
 # the ONE ingest mode that touches no upstream, and the thing that makes it affordable — a 13 GB
 # file relocated for one API call instead of a second download — is that the fetch container is
 # told to do nothing and the upload container runs `aws s3 mv` inside one bucket. Both halves are

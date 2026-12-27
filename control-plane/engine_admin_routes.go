@@ -1,11 +1,12 @@
 package main
 
 // engine_admin_routes.go — the super-admin engine routes and who may call each. The handler set
-// (engineAdminAPI) and what the mode toggle means are in engine_admin.go.
+// (engineadmin.Panel) and what the mode toggle means are in internal/engineadmin/admin.go.
 
 import (
 	"net/http"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -63,7 +64,7 @@ func registerEngineAdminRoutes(mux *http.ServeMux, cfg config, reg *engineRegist
 	//
 	// These are the ONLY engine routes that are not super_admin: a tenant_admin of a tenant
 	// the operator granted `allow_engine_ingest` may drive them too (ADR 0072 open question 11 —
-	// engine_ingest_perm.go says why the axis stops here).
+	// internal/engineadmin/ingest_perm.go says why the axis stops here).
 	mux.HandleFunc("POST /api/admin/engines/{key}/ingest", a.WithIngestAdmin(a.PostIngest))
 	// And dismissing a job. The list itself is gone (ADR 0085 decision 6 — a job is its
 	// destination object's progress in the ledger, not a second list), but a `failed` one is an
@@ -99,12 +100,12 @@ func registerEngineAdminRoutes(mux *http.ServeMux, cfg config, reg *engineRegist
 	mux.HandleFunc("GET /api/admin/engines/civitai-token", auth.withSuperAdmin(a.GetCivitaiToken))
 	mux.HandleFunc("PUT /api/admin/engines/civitai-token", auth.withSuperAdmin(a.PutCivitaiToken))
 	mux.HandleFunc("DELETE /api/admin/engines/civitai-token", auth.withSuperAdmin(a.DeleteCivitaiToken))
-	// The LAN ComfyUI's URL and key (engine_comfy_panel.go, #957). Super_admin like the tokens:
+	// The LAN ComfyUI's URL and key (internal/engineadmin/comfy_panel.go, #957). Super_admin like the tokens:
 	// it decides where every member's images are sent, and the key is a credential. Read through
 	// GET /api/admin/engines' `comfy_lan`; there is no GET of its own.
 	mux.HandleFunc("PUT /api/admin/engines/comfy-lan", auth.withSuperAdmin(a.PutComfyLan))
 	mux.HandleFunc("DELETE /api/admin/engines/comfy-lan", auth.withSuperAdmin(a.DeleteComfyLan))
-	// Whether the catalogue's search offers Civitai Red at all (engine_civitai_red.go). Under
+	// Whether the catalogue's search offers Civitai Red at all (internal/engineadmin/civitai_red.go). Under
 	// engines rather than beside the egress mode because it is a property of this panel's own
 	// search, and super_admin like every other deployment-wide write — a granted tenant_admin
 	// reads the resulting list off GET /api/admin/engines below and moves nothing.
@@ -121,4 +122,33 @@ func registerEngineAdminRoutes(mux *http.ServeMux, cfg config, reg *engineRegist
 	// Super_admin only and never GET — it opens every engine here, so a tenant-scoped role is
 	// not in proportion, and a credential does not belong in a URL. engine_issue_token.go.
 	mux.HandleFunc("POST /api/admin/engines/issue-token", auth.withSuperAdmin(lend.postIssueToken))
+}
+
+// registerEngineObjectRoutes is the ledger's four routes, together (ADR 0085 decisions 2, 3, 7).
+//
+// One function called from one line of registerEngineAdminRoutes on purpose: three lanes were
+// writing this ADR's P1 at once, and a route table every one of them appends to is one merge
+// conflict per lane.
+func registerEngineObjectRoutes(mux *http.ServeMux, a engineadmin.Panel) {
+	// The ledger itself. Under the ingest authority rather than super_admin: the scope is the
+	// grant's, and a granted tenant that may take a model in has to be able to see what its own
+	// downloads left in the bucket.
+	mux.HandleFunc("GET /api/admin/engines/{key}/objects", a.WithIngestAdmin(a.GetObjects))
+	// Registering a checkpoint that is already in the bucket — the road back for a deployment
+	// that finds itself where af-sandbox was on 2026-09-15: bytes present, rows gone.
+	mux.HandleFunc("POST /api/admin/engines/{key}/objects/register", a.WithIngestAdmin(a.PostObjectRegister))
+	// And forgetting the bytes. The CP has no s3:DeleteObject (ADR 0072 decision 7), so this is
+	// MODE=delete on the ingest task, refused while any row declares the key.
+	mux.HandleFunc("DELETE /api/admin/engines/{key}/objects", a.WithIngestAdmin(a.DeleteObject))
+	// The row as the subject: what the family reads, what the row has, what the bucket holds.
+	mux.HandleFunc("POST /api/admin/engines/{key}/models/{id}/complete", a.WithIngestAdmin(a.CompleteModel))
+}
+
+// registerEngineMetaRoutes is called from one line of registerEngineAdminRoutes, for the reason
+// registerEngineObjectRoutes is: a route table every lane appends to is one merge conflict per
+// lane.
+func registerEngineMetaRoutes(mux *http.ServeMux, a engineadmin.Panel) {
+	// Under the ingest authority rather than super_admin, like 揃える next door: it reads the same
+	// upstream the ingest reads and writes nothing a member can see.
+	mux.HandleFunc("POST /api/admin/engines/{key}/models/{id}/meta", a.WithIngestAdmin(a.RefreshModelMeta))
 }

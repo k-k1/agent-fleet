@@ -94,7 +94,7 @@ export function modelFit(
  * itself.
  *
  * 🔴 This exists because the field used to be pre-filled with the model's published CEILING, and
- * the CP sends that value labelled "a ceiling, not a setting" (`engine_admin.go`, which notes the
+ * the CP sends that value labelled "a ceiling, not a setting" (`internal/engineadmin/admin.go`, which notes the
  * 30B here publishes 262144 and is run at 32768). The panel then priced the KV cache at the
  * ceiling: 66,560 MiB for a 27B (measured 2026-09-18), which reads as "this will never run" for a
  * model that runs fine at 32768.

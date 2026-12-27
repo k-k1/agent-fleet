@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -21,21 +22,21 @@ import (
 
 // ledgerOf builds a ledger from a bucket listing alone, which is every case below except the ones
 // that are about a declaration.
-func ledgerOf(keys ...string) *engineLedger {
+func ledgerOf(keys ...string) *engineadmin.Ledger {
 	objects := make([]modelstore.Object, 0, len(keys))
 	for _, key := range keys {
 		objects = append(objects, modelstore.Object{Key: key, Bytes: 1_000})
 	}
-	return engineLedgerJoin("image", objects, nil, nil)
+	return engineadmin.LedgerJoin("image", objects, nil, nil)
 }
 
-func planActions(t *testing.T, m store.EngineModel, l *engineLedger, b engineCompleteBody) map[string]engineCompleteFile {
+func planActions(t *testing.T, m store.EngineModel, l *engineadmin.Ledger, b engineadmin.CompleteBody) map[string]engineadmin.CompleteFile {
 	t.Helper()
-	steps, aerr := engineCompletePlan(t.Context(), "image", "comfy", true, m, l, b)
+	steps, aerr := engineadmin.CompletePlan(t.Context(), "image", "comfy", true, m, l, b)
 	if aerr != nil {
-		t.Fatalf("plan refused: %v", aerr.message)
+		t.Fatalf("plan refused: %v", aerr.Message)
 	}
-	out := map[string]engineCompleteFile{}
+	out := map[string]engineadmin.CompleteFile{}
 	for _, s := range steps {
 		out[s.Wire.Flag] = s.Wire
 	}
@@ -55,15 +56,15 @@ func TestCompletePlansOnlyTheMoveWhenThePartsAreAlreadyAttached(t *testing.T) {
 		}}
 	l := ledgerOf(misplaced, "image/text_encoders/qwen_3_06b_base.safetensors",
 		"image/vae/qwen_image_vae.safetensors")
-	steps, aerr := engineCompletePlan(t.Context(), "image", "comfy", true, m, l, engineCompleteBody{})
+	steps, aerr := engineadmin.CompletePlan(t.Context(), "image", "comfy", true, m, l, engineadmin.CompleteBody{})
 	if aerr != nil {
-		t.Fatalf("plan refused: %v", aerr.message)
+		t.Fatalf("plan refused: %v", aerr.Message)
 	}
 	if len(steps) != 1 {
 		t.Fatalf("plan = %+v, want the move alone", steps)
 	}
 	s := steps[0]
-	if s.Wire.Action != engineCompleteActMove || s.Wire.Flag != "--diffusion-model" ||
+	if s.Wire.Action != engineadmin.CompleteActMove || s.Wire.Flag != "--diffusion-model" ||
 		s.From != misplaced || s.To != "image/diffusion_models/anima_v1.safetensors" {
 		t.Fatalf("the step = %+v (%s -> %s)", s.Wire, s.From, s.To)
 	}
@@ -73,7 +74,7 @@ func TestCompletePlansOnlyTheMoveWhenThePartsAreAlreadyAttached(t *testing.T) {
 	if s.File.ArtifactIdentity != "hf:circlestone-labs/Anima@main/x#sha256:ab" {
 		t.Errorf("the move lost the artifact identity: %+v", s.File)
 	}
-	if answer := engineCompleteAnswerOf(steps); answer.Action != engineCompleteMoving ||
+	if answer := engineadmin.CompleteAnswerOf(steps); answer.Action != engineadmin.CompleteMoving ||
 		answer.BytesToDownload != 0 {
 		t.Errorf("answer = %+v, want a move that costs nothing", answer)
 	}
@@ -92,9 +93,9 @@ func TestCompleteDeclaresAPartTheLedgerAlreadyHoldsAtTheRightKey(t *testing.T) {
 		"image/vae/qwen_image_vae.safetensors")
 	// No HTTP stub is installed, so a plan that reached the network for this part would fail —
 	// which is the assertion: this answer comes from the ledger alone.
-	files := planActions(t, m, l, engineCompleteBody{})
+	files := planActions(t, m, l, engineadmin.CompleteBody{})
 	vae := files["--vae"]
-	if vae.Action != engineCompleteActDeclare || vae.Key != "image/vae/qwen_image_vae.safetensors" {
+	if vae.Action != engineadmin.CompleteActDeclare || vae.Key != "image/vae/qwen_image_vae.safetensors" {
 		t.Fatalf("the VAE = %+v, want it declared from what is already here", vae)
 	}
 	if len(files) != 1 {
@@ -113,8 +114,8 @@ func TestCompleteMovesAPartTheLedgerHoldsUnderTheWrongKey(t *testing.T) {
 	l := ledgerOf("image/diffusion_models/krea2_raw.safetensors",
 		"image/text_encoders/qwen3vl_4b_fp8_scaled.safetensors",
 		"image/vae/split_files/vae/qwen_image_vae.safetensors")
-	files := planActions(t, m, l, engineCompleteBody{})
-	if got := files["--vae"]; got.Action != engineCompleteActMove ||
+	files := planActions(t, m, l, engineadmin.CompleteBody{})
+	if got := files["--vae"]; got.Action != engineadmin.CompleteActMove ||
 		got.Key != "image/vae/qwen_image_vae.safetensors" {
 		t.Fatalf("the VAE = %+v, want the bytes moved into place rather than downloaded again", got)
 	}
@@ -125,14 +126,14 @@ func TestCompleteMovesAPartTheLedgerHoldsUnderTheWrongKey(t *testing.T) {
 func TestCompleteAnswersUnknownForAFamilyWithNoPartTable(t *testing.T) {
 	m := store.EngineModel{Role: "image", ID: "klein", Kind: "checkpoint", BaseModel: "flux2-klein",
 		Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/klein.safetensors"}}}
-	files := planActions(t, m, ledgerOf("image/diffusion_models/klein.safetensors"), engineCompleteBody{})
+	files := planActions(t, m, ledgerOf("image/diffusion_models/klein.safetensors"), engineadmin.CompleteBody{})
 	for _, flag := range []string{"--clip_l", "--vae"} {
-		if got := files[flag]; got.Action != engineCompleteActUnknown {
+		if got := files[flag]; got.Action != engineadmin.CompleteActUnknown {
 			t.Errorf("%s = %+v, want unknown", flag, got)
 		}
 	}
-	steps, _ := engineCompletePlan(t.Context(), "image", "comfy", true, m, ledgerOf(), engineCompleteBody{})
-	if answer := engineCompleteAnswerOf(steps); answer.Action != engineCompleteUnknown {
+	steps, _ := engineadmin.CompletePlan(t.Context(), "image", "comfy", true, m, ledgerOf(), engineadmin.CompleteBody{})
+	if answer := engineadmin.CompleteAnswerOf(steps); answer.Action != engineadmin.CompleteUnknown {
 		t.Errorf("answer = %+v, want unknown", answer)
 	}
 }
@@ -146,27 +147,27 @@ func TestCompleteAsksWhenARoleHasSeveralCandidates(t *testing.T) {
 	l := ledgerOf("image/diffusion_models/klein.safetensors",
 		"image/vae/ae.safetensors", "image/vae/qwen_image_vae.safetensors",
 		"image/text_encoders/clip_l.safetensors")
-	files := planActions(t, m, l, engineCompleteBody{})
+	files := planActions(t, m, l, engineadmin.CompleteBody{})
 	vae := files["--vae"]
-	if vae.Action != engineCompleteActChoose || len(vae.Candidates) != 2 ||
+	if vae.Action != engineadmin.CompleteActChoose || len(vae.Candidates) != 2 ||
 		vae.Candidates[0].Key != "image/vae/ae.safetensors" {
 		t.Fatalf("the VAE = %+v, want both candidates and no decision", vae)
 	}
 	// One candidate for a role no other missing role shares a directory with IS decided: the press
 	// just uses it.
-	if got := files["--clip_l"]; got.Action != engineCompleteActDeclare ||
+	if got := files["--clip_l"]; got.Action != engineadmin.CompleteActDeclare ||
 		got.Key != "image/text_encoders/clip_l.safetensors" {
 		t.Errorf("the encoder = %+v, want the single candidate used", got)
 	}
 	// And the whole press stops: `choose` outranks everything, because a request that moved two
 	// files and then asked a question would have spent the irreversible half first.
-	steps, _ := engineCompletePlan(t.Context(), "image", "comfy", true, m, l, engineCompleteBody{})
-	if answer := engineCompleteAnswerOf(steps); answer.Action != engineCompleteChoose {
+	steps, _ := engineadmin.CompletePlan(t.Context(), "image", "comfy", true, m, l, engineadmin.CompleteBody{})
+	if answer := engineadmin.CompleteAnswerOf(steps); answer.Action != engineadmin.CompleteChoose {
 		t.Errorf("answer = %+v, want choose", answer)
 	}
 	// The pick resolves it, and it is made FOR this checkpoint.
-	picked := planActions(t, m, l, engineCompleteBody{Choices: map[string]string{"--vae": "image/vae/ae.safetensors"}})
-	if got := picked["--vae"]; got.Action != engineCompleteActDeclare || got.Key != "image/vae/ae.safetensors" {
+	picked := planActions(t, m, l, engineadmin.CompleteBody{Choices: map[string]string{"--vae": "image/vae/ae.safetensors"}})
+	if got := picked["--vae"]; got.Action != engineadmin.CompleteActDeclare || got.Key != "image/vae/ae.safetensors" {
 		t.Errorf("the picked VAE = %+v", got)
 	}
 }
@@ -178,9 +179,9 @@ func TestCompleteWillNotGuessWhichEncoderIsWhich(t *testing.T) {
 	m := store.EngineModel{Role: "image", ID: "sd35", Kind: "checkpoint", BaseModel: "sd35",
 		Files: []store.EngineModelFile{{S3Key: "image/checkpoints/sd35.safetensors", VaeBundled: modelfile.VaeYes}}}
 	files := planActions(t, m, ledgerOf("image/checkpoints/sd35.safetensors",
-		"image/text_encoders/clip_l.safetensors"), engineCompleteBody{})
+		"image/text_encoders/clip_l.safetensors"), engineadmin.CompleteBody{})
 	for _, flag := range []string{"--clip_l", "--clip_g", "--t5xxl"} {
-		if got := files[flag]; got.Action != engineCompleteActChoose {
+		if got := files[flag]; got.Action != engineadmin.CompleteActChoose {
 			t.Errorf("%s = %+v, want the operator asked", flag, got)
 		}
 	}
@@ -198,56 +199,56 @@ func TestCompleteRefusesToTakeAFilledSlotWithoutReplace(t *testing.T) {
 	l := ledgerOf("image/diffusion_models/krea2_raw.safetensors",
 		"image/text_encoders/qwen3vl_4b_fp8_scaled.safetensors",
 		"image/vae/qwen_image_vae.safetensors", "image/vae/ae.safetensors")
-	body := engineCompleteBody{Choices: map[string]string{"--vae": "image/vae/ae.safetensors"}}
-	_, aerr := engineCompletePlan(t.Context(), "image", "comfy", true, m, l, body)
-	if aerr == nil || aerr.status != http.StatusConflict {
+	body := engineadmin.CompleteBody{Choices: map[string]string{"--vae": "image/vae/ae.safetensors"}}
+	_, aerr := engineadmin.CompletePlan(t.Context(), "image", "comfy", true, m, l, body)
+	if aerr == nil || aerr.Status != http.StatusConflict {
 		t.Fatalf("swapping a filled slot = %v, want 409", aerr)
 	}
-	if aerr.code != errCodeEngineSlotFilled || aerr.Next == nil || aerr.Next.Act != "replace" ||
+	if aerr.Code != errCodeEngineSlotFilled || aerr.Next == nil || aerr.Next.Act != "replace" ||
 		aerr.Holder == nil || aerr.Holder.ID != "krea2" {
 		t.Fatalf("the refusal carries %+v / %+v, want the row and the act that gets past it",
 			aerr.Holder, aerr.Next)
 	}
 	body.Replace = true
 	files := planActions(t, m, l, body)
-	if got := files["--vae"]; got.Action != engineCompleteActDeclare || got.Key != "image/vae/ae.safetensors" {
+	if got := files["--vae"]; got.Action != engineadmin.CompleteActDeclare || got.Key != "image/vae/ae.safetensors" {
 		t.Fatalf("the swap = %+v", got)
 	}
 }
 
-// The row's own weights, for a family whose template reads a WHOLE checkpoint. engineMainFileFixFor
+// The row's own weights, for a family whose template reads a WHOLE checkpoint. engineadmin.MainFileFixFor
 // has nothing to say about sd15 / sdxl / sd35 — there is no role flag to gain — and their bytes
 // land under `image/checkpoints/split_files/…` from exactly the same form.
 func TestCompleteMovesAWholeCheckpointThatIsTooDeep(t *testing.T) {
 	misplaced := "image/checkpoints/split_files/sdxl_base.safetensors"
 	m := store.EngineModel{Role: "image", ID: "sdxl", Kind: "checkpoint", BaseModel: "sdxl",
 		Files: []store.EngineModelFile{{S3Key: misplaced, VaeBundled: modelfile.VaeYes}}}
-	fix, ok := engineCompleteMainFix("image", true, "sdxl", m)
+	fix, ok := engineadmin.CompleteMainFix("image", true, "sdxl", m)
 	if !ok || fix.Flag != "" || fix.To != "image/checkpoints/sdxl_base.safetensors" {
 		t.Fatalf("fix = %+v (%v), want the unflagged slot moved one directory up", fix, ok)
 	}
 	// And a file already where its loader looks is not a repair anybody is offered.
 	m.Files[0].S3Key = "image/checkpoints/sdxl_base.safetensors"
-	if _, ok := engineCompleteMainFix("image", true, "sdxl", m); ok {
+	if _, ok := engineadmin.CompleteMainFix("image", true, "sdxl", m); ok {
 		t.Error("a correctly placed checkpoint was offered a move")
 	}
 }
 
-// The family VAE joins the gap by engine_vae.go's rule and not by set subtraction: sd15's
+// The family VAE joins the gap by internal/engineadmin/vae.go's rule and not by set subtraction: sd15's
 // template reads the checkpoint's own third output, so `--vae` is not a required flag — and a row
 // whose checkpoint was READ and carries none cannot generate a picture at all.
 func TestCompleteOffersTheFamilyVaeToACheckpointThatCarriesNone(t *testing.T) {
 	m := store.EngineModel{Role: "image", ID: "sdxl", Kind: "checkpoint", BaseModel: "sdxl",
 		Files: []store.EngineModelFile{{S3Key: "image/checkpoints/sdxl.safetensors", VaeBundled: modelfile.VaeNo}}}
 	l := ledgerOf("image/checkpoints/sdxl.safetensors", "image/vae/sdxl_vae.safetensors")
-	files := planActions(t, m, l, engineCompleteBody{})
-	if got := files["--vae"]; got.Action != engineCompleteActDeclare ||
+	files := planActions(t, m, l, engineadmin.CompleteBody{})
+	if got := files["--vae"]; got.Action != engineadmin.CompleteActDeclare ||
 		got.Key != "image/vae/sdxl_vae.safetensors" {
 		t.Fatalf("the family VAE = %+v, want the stock file declared from the bucket", got)
 	}
 	// A checkpoint that carries its own is asked nothing.
 	m.Files[0].VaeBundled = modelfile.VaeYes
-	if got := planActions(t, m, l, engineCompleteBody{}); len(got) != 0 {
+	if got := planActions(t, m, l, engineadmin.CompleteBody{}); len(got) != 0 {
 		t.Errorf("a complete row was offered %+v", got)
 	}
 }
@@ -270,7 +271,7 @@ func TestCompleteRouteAttachesWhatIsAlreadyHereAndThenSaysNone(t *testing.T) {
 	if len(h.ecs.Run) != 0 {
 		t.Errorf("%d tasks were started for bytes this deployment already holds", len(h.ecs.Run))
 	}
-	m, _ := engineCatalogModel(t.Context(), h.e, "anima_v1")
+	m, _ := engineadmin.CatalogModel(t.Context(), h.e, "anima_v1")
 	if len(engineMissingFileFlags("comfy", m)) != 0 {
 		t.Errorf("the row is still refused by the files guard: %+v", m.Files)
 	}
@@ -292,12 +293,12 @@ func TestCompleteTakesFlux1PartsInWithOnePress(t *testing.T) {
 
 	rec := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/flux1-dev-fp8/complete",
 		`{"check":true}`, map[string]string{"id": "flux1-dev-fp8"})
-	var check engineCompleteAnswer
+	var check engineadmin.CompleteAnswer
 	if err := json.Unmarshal(rec.Body.Bytes(), &check); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("check = %d %s (%v)", rec.Code, rec.Body.String(), err)
 	}
-	want := map[string]engineFamilyPart{}
-	for _, p := range engineFamilyPartsFor("flux1") {
+	want := map[string]engineadmin.FamilyPart{}
+	for _, p := range engineadmin.FamilyPartsFor("flux1") {
 		want[p.Flag] = p
 	}
 	if len(want) != 3 || len(check.Files) != len(want) {
@@ -305,7 +306,7 @@ func TestCompleteTakesFlux1PartsInWithOnePress(t *testing.T) {
 	}
 	for _, f := range check.Files {
 		p, ok := want[f.Flag]
-		if !ok || f.Action != engineCompleteActDownload || f.Bytes != 1_000_000 || f.Key != p.S3Key ||
+		if !ok || f.Action != engineadmin.CompleteActDownload || f.Bytes != 1_000_000 || f.Key != p.S3Key ||
 			!strings.Contains(f.Source, p.Repo+"/"+p.File) {
 			t.Errorf("%s = %+v, want a priced download of %s/%s to %s", f.Flag, f, p.Repo, p.File, p.S3Key)
 		}
@@ -350,14 +351,14 @@ func TestCompleteSecondFlux1RowReusesTheStagedParts(t *testing.T) {
 	engineHFRepoStub(t, nil)
 	rec := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/flux1-schnell-fp8/complete",
 		`{}`, map[string]string{"id": "flux1-schnell-fp8"})
-	var answer engineCompleteAnswer
+	var answer engineadmin.CompleteAnswer
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("complete = %d %s (%v)", rec.Code, rec.Body.String(), err)
 	}
 	if answer.BytesToDownload != 0 || len(h.ecs.Run) != 0 {
 		t.Errorf("%d byte(s) and %d task(s) for parts this deployment holds", answer.BytesToDownload, len(h.ecs.Run))
 	}
-	m, _ := engineCatalogModel(t.Context(), h.e, "flux1-schnell-fp8")
+	m, _ := engineadmin.CatalogModel(t.Context(), h.e, "flux1-schnell-fp8")
 	if missing := engineMissingFileFlags("comfy", m); len(missing) != 0 {
 		t.Errorf("the row still misses %v: %+v", missing, m.Files)
 	}
@@ -377,7 +378,7 @@ func TestCompleteCheckActsOnNothing(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"action":"attached"`) {
 		t.Fatalf("check = %d %s", rec.Code, rec.Body.String())
 	}
-	m, _ := engineCatalogModel(t.Context(), h.e, "krea2")
+	m, _ := engineadmin.CatalogModel(t.Context(), h.e, "krea2")
 	for _, f := range m.Files {
 		if f.Flag == "--vae" {
 			t.Fatalf("a check wrote a declaration: %+v", m.Files)
@@ -404,11 +405,11 @@ func TestCompleteAnswersWhatTheConsoleDrawsButtonsFrom(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("register = %d %s", rec.Code, rec.Body.String())
 	}
-	var answer engineObjectRegisterAnswer
+	var answer engineadmin.ObjectRegisterAnswer
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
 	}
-	if len(answer.Jobs) != 1 || answer.Jobs[0]["action"] != enginePlanMove {
+	if len(answer.Jobs) != 1 || answer.Jobs[0]["action"] != engineadmin.PlanMove {
 		t.Fatalf("jobs = %+v, want one job that says it is a move", answer.Jobs)
 	}
 	jobID, _ := answer.Jobs[0]["id"].(string)
@@ -417,13 +418,13 @@ func TestCompleteAnswersWhatTheConsoleDrawsButtonsFrom(t *testing.T) {
 		t.Fatalf("the job row's id is not the ingest job's: %q vs %+v (%v)", jobID, stored, err)
 	}
 	for _, f := range answer.Complete.Files {
-		if f.Action == engineCompleteActChoose && f.Flag == "" {
+		if f.Action == engineadmin.CompleteActChoose && f.Flag == "" {
 			t.Errorf("the whole-checkpoint slot was put to the operator as a choice: %+v", f)
 		}
 	}
 	// And the ledger lends that same id to the object, which is what the dismiss button addresses.
 	led := h.call(t, h.a.GetObjects, "GET", "/api/admin/engines/image/objects", "", nil)
-	var ledger engineObjectsResponse
+	var ledger engineadmin.ObjectsResponse
 	if err := json.Unmarshal(led.Body.Bytes(), &ledger); err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +449,7 @@ func TestCompleteNeverAsksAboutTheWholeCheckpointSlot(t *testing.T) {
 		m := store.EngineModel{Role: "image", ID: "x", Kind: "checkpoint", BaseModel: family}
 		files := planActions(t, m, ledgerOf("image/checkpoints/a.safetensors",
 			"image/checkpoints/b.safetensors", "image/vae/v1.safetensors",
-			"image/vae/v2.safetensors", "image/text_encoders/e1.safetensors"), engineCompleteBody{})
+			"image/vae/v2.safetensors", "image/text_encoders/e1.safetensors"), engineadmin.CompleteBody{})
 		if got, ok := files[""]; ok {
 			t.Errorf("%s put the unflagged slot on the wire as %+v", family, got)
 		}

@@ -26,7 +26,7 @@ func TestEngineIngestCredentialMarkerReachesTheFetchTask(t *testing.T) {
 	got, aerr := engineResolveHFFile(context.Background(), engineIngestHF{Repo: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
 		File: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"})
 	if aerr != nil {
-		t.Fatalf("resolve hf: %v", aerr.message)
+		t.Fatalf("resolve hf: %v", aerr.Message)
 	}
 	if got.CredentialFor != "hf" {
 		t.Errorf("hf CredentialFor = %q", got.CredentialFor)
@@ -35,7 +35,7 @@ func TestEngineIngestCredentialMarkerReachesTheFetchTask(t *testing.T) {
 	civitaiStub(t, 200)
 	cv, aerr := engineResolveCivitaiVersion(context.Background(), engineIngestCivitai{VersionID: 128713})
 	if aerr != nil {
-		t.Fatalf("resolve civitai: %v", aerr.message)
+		t.Fatalf("resolve civitai: %v", aerr.Message)
 	}
 	if cv.CredentialFor != "civitai" {
 		t.Errorf("civitai CredentialFor = %q", cv.CredentialFor)
@@ -64,7 +64,7 @@ func TestEngineIngestCredentialMarkerReachesTheFetchTask(t *testing.T) {
 	if e := fetchEnv(got); e["CREDENTIAL_FOR"] != "hf" {
 		t.Errorf("hf fetch env = %v", e)
 	}
-	plain, _ := engineIngestResolve(context.Background(), engineIngestSource{URL: "https://example.com/m.gguf", SHA256: strings.Repeat("a", 64)})
+	plain, _ := modelsource.Resolve(context.Background(), engineIngestSource{URL: "https://example.com/m.gguf", SHA256: strings.Repeat("a", 64)})
 	if e := fetchEnv(plain); e["CREDENTIAL_FOR"] != "" {
 		t.Errorf("plain url fetch env = %v", e)
 	}

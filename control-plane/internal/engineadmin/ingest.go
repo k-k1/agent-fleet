@@ -1,6 +1,6 @@
-package main
+package engineadmin
 
-// engine_admin_ingest.go — taking a model in: resolve, file listing, the ingest itself and its
+// ingest.go — taking a model in: resolve, file listing, the ingest itself and its
 // destination checks (ADR 0072 decision 6, ADR 0085).
 
 import (
@@ -12,6 +12,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
@@ -20,9 +24,9 @@ import (
 
 // --- taking a model in (ADR 0072 decision 6, phase P4) -------------------------
 
-// engineIngestBody is what the panel posts. The SOURCE is one of three shapes; everything else
+// IngestBody is what the panel posts. The SOURCE is one of three shapes; everything else
 // is what the catalogue row should say once the bytes are in the bucket.
-type engineIngestBody struct {
+type IngestBody struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
 	// PlanToken is the fingerprint of the plan the person pressed (ADR 0085 decision 4), and it is
@@ -31,7 +35,7 @@ type engineIngestBody struct {
 	// The refusal sends the caller back through `…/ingest/resolve`, which is where a plan and its
 	// token come from.
 	PlanToken string             `json:"plan_token"`
-	Source    engineIngestSource `json:"source"`
+	Source    modelsource.Source `json:"source"`
 
 	Description     string   `json:"description"`
 	BaseModel       string   `json:"base_model"`
@@ -54,15 +58,15 @@ type engineIngestBody struct {
 //
 // It exists so that the licence, the gating and the size are on screen BEFORE the checkbox that
 // accepts the licence — an acceptance offered ahead of the terms is not one.
-func (a engineAdminAPI) ResolveIngest(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a Panel) ResolveIngest(w http.ResponseWriter, r *http.Request, g IngestGrant) {
 	e := a.Reg.Get(strings.TrimSpace(r.PathValue("key")))
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
 		return
 	}
-	var b engineIngestBody
+	var b IngestBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	if aerr := engineSourceAllowedForKind(engineIngestKindFor(e), b.Source); aerr != nil {
@@ -87,8 +91,8 @@ func (a engineAdminAPI) ResolveIngest(w http.ResponseWriter, r *http.Request, g 
 	if kind == "" {
 		kind = engineIngestKindFor(e)
 	}
-	geom := engineIngestGeometry(r.Context(), kind, res, a.hfTokens())
-	row := engineResolvedRow(res, engineDeploymentTokens{
+	geom := engineingest.Geometry(r.Context(), kind, res, a.hfTokens())
+	row := ResolvedRow(res, DeploymentTokens{
 		HF:      a.hfTokens().Configured(r.Context()),
 		Civitai: a.civitaiTokens().Configured(r.Context()),
 	}, e.Def.Provider, geom)
@@ -110,24 +114,24 @@ func (a engineAdminAPI) ResolveIngest(w http.ResponseWriter, r *http.Request, g 
 	writeJSON(w, http.StatusOK, row)
 }
 
-// engineResolvedRow is what the panel draws before anything is started. `can_ingest` is the
+// ResolvedRow is what the panel draws before anything is started. `can_ingest` is the
 // verdict this route exists for: a gated repository on a deployment with no HF token cannot be
 // taken in, and saying so here costs nothing — finding out from a 401 costs a Fargate task and
 // a confused administrator.
-// engineDeploymentTokens is which accounts this deployment can download AS. Two unrelated
+// DeploymentTokens is which accounts this deployment can download AS. Two unrelated
 // services, so two bits — and a struct rather than two bools in a row, because the call sites
 // that pass them are the ones deciding whether a file is reachable at all.
-type engineDeploymentTokens struct {
+type DeploymentTokens struct {
 	HF      bool
 	Civitai bool
 }
 
-func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provider string, geom modelfile.Geometry) map[string]any {
+func ResolvedRow(res modelsource.Resolved, tokens DeploymentTokens, provider string, geom modelfile.Geometry) map[string]any {
 	row := map[string]any{
 		"sha256":         res.SHA256,
 		"bytes":          res.Bytes,
 		"gated":          res.Gated,
-		"commercial_use": engineCommercialUse(res),
+		"commercial_use": modelsource.CommercialUse(res),
 		"source":         res.Source,
 		// 🔴 Each restriction is answered by ITS OWN account. A Hugging Face token does nothing
 		// for a Civitai uploader's login switch, and until the Civitai token was consulted here
@@ -181,7 +185,7 @@ func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provid
 	// field from `base_model` on purpose: one is what the upstream published and the other is a
 	// suggestion for the picker, and the day they are folded together is the day an upstream
 	// display name gets stored as a family again (ADR 0072 decision 2, P2 実機検証).
-	if fam := engineFamilyGuess(provider, res.BaseModel); fam != "" {
+	if fam := modelsource.FamilyGuess(provider, res.BaseModel); fam != "" {
 		row["base_model_suggest"] = fam
 	}
 	if len(res.Restrictions) > 0 {
@@ -230,8 +234,8 @@ func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provid
 
 // engineIngestKindFor says what an engine takes in, which is what the file list is filtered by.
 // The catalogue's `kind` is the same word the panel sends when it starts one.
-func engineIngestKindFor(e *engineRuntimeState) string {
-	if e.Def.APIFamily() == engineAPIImages {
+func engineIngestKindFor(e *enginerun.State) string {
+	if e.Def.APIFamily() == engine.APIImages {
 		return "checkpoint"
 	}
 	return "gguf"
@@ -244,15 +248,15 @@ func engineIngestKindFor(e *engineRuntimeState) string {
 //
 // It starts nothing, like the resolve, and it is the same read: whatever is picked here is
 // resolved out of an answer with the same shape a moment later.
-func (a engineAdminAPI) ListIngestFiles(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
+func (a Panel) ListIngestFiles(w http.ResponseWriter, r *http.Request, _ IngestGrant) {
 	e := a.Reg.Get(strings.TrimSpace(r.PathValue("key")))
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
 		return
 	}
-	var b engineIngestBody
+	var b IngestBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	if aerr := engineSourceAllowedForKind(engineIngestKindFor(e), b.Source); aerr != nil {
@@ -292,7 +296,7 @@ func (a engineAdminAPI) ListIngestFiles(w http.ResponseWriter, r *http.Request, 
 // ranged GET leaves the field off, and the panel then prices weights alone and says so. It costs
 // one 1 MiB request per listing, which is what makes a thirty-file repository affordable to show
 // at all — thirty header reads would be thirty.
-func (a engineAdminAPI) engineListKV(ctx context.Context, src engineIngestSource,
+func (a Panel) engineListKV(ctx context.Context, src modelsource.Source,
 	files []modelsource.Candidate, kind string) (per1k, fixed int, from string) {
 	if !strings.EqualFold(strings.TrimSpace(kind), "gguf") {
 		return 0, 0, ""
@@ -320,7 +324,7 @@ func (a engineAdminAPI) engineListKV(ctx context.Context, src engineIngestSource
 		if aerr != nil {
 			return 0, 0, ""
 		}
-		geom := engineIngestGeometry(ctx, kind, res, a.hfTokens())
+		geom := engineingest.Geometry(ctx, kind, res, a.hfTokens())
 		if per1k, fixed := modelfile.KVPricing(geom); per1k > 0 || fixed > 0 {
 			return per1k, fixed, f.Name
 		}
@@ -331,7 +335,7 @@ func (a engineAdminAPI) engineListKV(ctx context.Context, src engineIngestSource
 
 // PostIngest (POST …/ingest) is the one press (ADR 0085 decisions 1, 3 and 4).
 //
-// It resolves the source, re-plans what taking it in would do (engine_plan.go), refuses a plan
+// It resolves the source, re-plans what taking it in would do (plan.go), refuses a plan
 // the person cannot have been looking at, and then does exactly what the plan says: the main file
 // downloaded, declared or moved, and the family's other files promised as follow-ups.
 //
@@ -339,11 +343,11 @@ func (a engineAdminAPI) engineListKV(ctx context.Context, src engineIngestSource
 // calls a key can become held, a licence can change and an object can be purged — this is the
 // call that spends a Fargate task and gigabytes of egress, so it decides from a plan it made
 // itself.
-func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a Panel) PostIngest(w http.ResponseWriter, r *http.Request, g IngestGrant) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	// There is no bucket and no active set on this side for a borrowed role, so an ingest here
@@ -353,13 +357,13 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 	}
 	ing := a.Reg.Ingester()
 	if ing == nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeIngestUnavailable,
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment's engine stack declares no ingest task — stage the file by hand and register it"})
 		return
 	}
-	var b engineIngestBody
+	var b IngestBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	if aerr := engineSourceAllowedForKind(engineIngestKindFor(e), b.Source); aerr != nil {
@@ -372,13 +376,13 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 	// "resolve again" rather than with `next`, because the act it is missing is not one the
 	// Console performs on a row: it is the read that makes the card.
 	if strings.TrimSpace(b.PlanToken) == "" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
 			"plan_token is required: ask POST /api/admin/engines/" + key + "/ingest/resolve what taking " +
 				"this source in would do, show the person that plan, and send back its plan_token"})
 		return
 	}
 	if !b.LicenseAccepted {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeIngestNotAccepted,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeIngestNotAccepted,
 			"the licence has to be accepted before a model is taken in"})
 		return
 	}
@@ -401,23 +405,23 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 		writeAPIRefusalWith(w, refuse(http.StatusConflict, errCodeEnginePlanStale,
 			"what taking "+main.Name+" in would do has changed since that plan was made ("+
 				enginePlanChanged(plan)+"): look at the plan beside this error and press again",
-			&apiHolder{Kind: "object", Key: main.Key}, &apiNext{Act: "wait", Target: id}), "plan", plan)
+			&Holder{Kind: "object", Key: main.Key}, &Next{Act: "wait", Target: id}), "plan", plan)
 		return
 	}
 	// ⚠️ Refused BEFORE a task is started, for the same reason the gated case below is: without an
 	// account the download is the bare `curl: (22) … 401` nine minutes into a Fargate task that
 	// ADR 0072 P2 欠落 5 measured. Asked only of a plan that will actually fetch — bytes this
 	// deployment already holds were paid for under an account it no longer needs.
-	if main.Action == enginePlanDownload {
+	if main.Action == PlanDownload {
 		if res.LoginRequired && !ing.Civitai().Configured(r.Context()) {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeIngestCivitaiLogin,
+			writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeIngestCivitaiLogin,
 				"the person who uploaded this asset requires a logged-in account to download it, and this " +
 					"deployment has no Civitai token registered — register one below, pick another asset, " +
 					"or stage the file by hand and register it"})
 			return
 		}
 		if res.Gated && !ing.HFTokens().Configured(r.Context()) {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeIngestGatedNoToken,
+			writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeIngestGatedNoToken,
 				"that repository is gated: accept its terms on Hugging Face with the operator's account " +
 					"and register that account's token below — it is read by the ingest task only"})
 			return
@@ -426,12 +430,12 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 	// The family, which the provider dispatches a workflow on. A row written without one is
 	// registered, enabled, offered in generate_image's list — and fails at generation with a
 	// message about a template, minutes and a cold start later (ADR 0072 decision 2).
-	if !strings.EqualFold(strings.TrimSpace(b.Kind), engineModelKindLora) &&
-		!engineBaseModelValid(e.Def.Provider, plan.BaseModel) {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
+	if !strings.EqualFold(strings.TrimSpace(b.Kind), engine.ModelKindLora) &&
+		!enginecatalog.BaseModelValid(e.Def.Provider, plan.BaseModel) {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
 			"declare base_model as one of %s: this engine runs %s, which picks a workflow by family"+
 				" and will not guess one%s",
-			strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider,
+			strings.Join(engine.BaseModelsFor(e.Def.Provider), ", "), e.Def.Provider,
 			engineBaseModelHint(res.BaseModel))})
 		return
 	}
@@ -447,19 +451,19 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 		writeAPIRefusal(w, refuse(http.StatusConflict, errCodeIngestIDExists,
 			"this engine already has a model called "+id+" — press 揃える on that row to give it what it is"+
 				" missing, or take this one in under another id",
-			&apiHolder{Kind: "row", ID: id}, &apiNext{Act: "complete", Target: id}))
+			&Holder{Kind: "row", ID: id}, &Next{Act: "complete", Target: id}))
 		return
 	}
 	// The upload task writes its destination before this request can install the catalogue
 	// transition, so a key another row or any tenant's job already names is not a vacant
 	// filename. Not asked of a reuse: there the destination IS where the bytes are, and whatever
 	// record vouched for them is exactly what would answer "taken".
-	if main.Action != enginePlanReuse {
+	if main.Action != PlanReuse {
 		if a.Store == nil {
 			writeAPIErr(w, internalErr(errors.New("no store")))
 			return
 		}
-		if ref := engineIngestDestinationUnused(r.Context(), a.Store, a.Store,
+		if ref := IngestDestinationUnused(r.Context(), a.Store, a.Store,
 			a.engineStorageBytes(), key, main.Key); ref != nil {
 			writeAPIRefusal(w, ref)
 			return
@@ -468,7 +472,7 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 	// The attention geometry, read from the header of the file about to be taken in — the one
 	// moment it can be had, since the CP's S3 port exposes metadata rather than object bytes.
 	// Best-effort by design: anything that cannot be read leaves the row at its floor.
-	geom := engineIngestGeometry(r.Context(), b.Kind, res, ing.HFTokens())
+	geom := engineingest.Geometry(r.Context(), b.Kind, res, ing.HFTokens())
 	// For bytes this deployment already holds, what it recorded about them the first time beats
 	// what could be read now: the header read above may have been refused, and the file has not
 	// changed since somebody paid for it.
@@ -482,8 +486,8 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 			vae = main.known.VaeBundled
 		}
 	}
-	followUps, moves := enginePlanFollowUps(plan)
-	req := engineIngestRequest{
+	followUps, moves := PlanFollowUps(plan)
+	req := engineingest.Request{
 		Role: key, ModelID: id, Kind: strings.TrimSpace(b.Kind), S3Key: main.Key,
 		KVGeom:        geom,
 		Description:   strings.TrimSpace(b.Description),
@@ -495,17 +499,17 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 		// screen when the box was ticked, and upstream relicensing must not rewrite what
 		// somebody agreed to.
 		AcceptedBy: g.Ident.ID, AcceptedTenant: g.TenantID,
-		AcceptedLicense: engineLicenceLabel(res),
+		AcceptedLicense: modelsource.LicenceLabel(res),
 		Resolved:        res,
 		FileFlag:        main.Flag,
 		VaeBundled:      vae, PartsFollowUp: followUps, PartsMove: moves,
 	}
-	if main.Action == enginePlanMove {
+	if main.Action == PlanMove {
 		req.MoveFrom = main.Source
 	}
 	var job store.EngineIngestJob
 	switch main.Action {
-	case enginePlanReuse, enginePlanMove:
+	case PlanReuse, PlanMove:
 		job, aerr = engineIngestStarted(ing.Reuse(r.Context(), req))
 	default:
 		job, aerr = engineIngestStarted(ing.Start(r.Context(), req))
@@ -518,12 +522,12 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 	// to the terms at this moment, and that is true even if Hugging Face then times out.
 	// Scoped to the granting tenant, so a tenant_admin's ingest is readable in that tenant's
 	// own audit view rather than only in the deployment-wide one.
-	auditTarget := id + " from " + res.Source + " (licence " + engineLicenceLabel(res) + " accepted)"
-	if main.Action != enginePlanDownload {
+	auditTarget := id + " from " + res.Source + " (licence " + modelsource.LicenceLabel(res) + " accepted)"
+	if main.Action != PlanDownload {
 		auditTarget += " by " + main.Action + " of " + main.Source
 	}
 	a.auditFor(r, g, "engine."+key+".ingest", auditTarget)
-	row := engineIngestJobRow(job)
+	row := IngestJobRow(job)
 	// Which of the three happened (ADR 0085 decision 1). The job row cannot say it — a move and a
 	// download are the same task to the reconciler — and it is the one thing a person watching
 	// this press wants to know before the progress bar does anything.
@@ -531,28 +535,28 @@ func (a engineAdminAPI) PostIngest(w http.ResponseWriter, r *http.Request, g eng
 	writeJSON(w, http.StatusOK, row)
 }
 
-// enginePlanFollowUps turns everything after the main file into the promises the reconciler keeps
+// PlanFollowUps turns everything after the main file into the promises the reconciler keeps
 // once the row exists (internal/engineingest).
 //
 // Two values because the follow-up carries no origin of its own: `moves` is, per flag, the key a
 // part's bytes are at today, and it is what turns that second job into a server-side `aws s3 mv`
 // rather than a download of bytes this deployment has already bought.
-func enginePlanFollowUps(plan enginePlan) ([]engineVaeFollowUp, map[string]string) {
+func PlanFollowUps(plan Plan) ([]engineingest.FollowUp, map[string]string) {
 	if len(plan.Files) < 2 {
 		return nil, nil
 	}
-	var out []engineVaeFollowUp
+	var out []engineingest.FollowUp
 	moves := map[string]string{}
 	for _, f := range plan.Files[1:] {
-		fu := engineVaeFollowUp{Flag: f.Flag, S3Key: f.Key, Resolved: f.resolved}
+		fu := engineingest.FollowUp{Flag: f.Flag, S3Key: f.Key, Resolved: f.resolved}
 		switch f.Action {
-		case enginePlanReuse:
+		case PlanReuse:
 			fu.Staged, fu.Bytes = true, f.Bytes
 			fu.Source, fu.ArtifactIdentity = f.resolved.Source, f.resolved.ArtifactIdentity
 			if f.known != nil && f.known.Source != "" {
 				fu.Source = f.known.Source
 			}
-		case enginePlanMove:
+		case PlanMove:
 			moves[f.Flag] = f.Source
 		default:
 			// download: carry the conflict reason so followUpFile skips the RunTask rather
@@ -569,13 +573,13 @@ func enginePlanFollowUps(plan enginePlan) ([]engineVaeFollowUp, map[string]strin
 
 // enginePlanChanged is the one sentence a stale plan owes its reader: what the CP would do NOW,
 // as a cost and a count, so the refusal is not "something changed, look again".
-func enginePlanChanged(plan enginePlan) string {
+func enginePlanChanged(plan Plan) string {
 	acts := map[string]int{}
 	for _, f := range plan.Files {
 		acts[f.Action]++
 	}
 	return fmt.Sprintf("%d file(s), %d to download, %d already here, %d to move, %d bytes",
-		len(plan.Files), acts[enginePlanDownload], acts[enginePlanReuse], acts[enginePlanMove],
+		len(plan.Files), acts[PlanDownload], acts[PlanReuse], acts[PlanMove],
 		plan.BytesToDownload)
 }
 
@@ -604,11 +608,11 @@ func enginePlanChanged(plan enginePlan) string {
 // deployment's own — the far catalogue is mirrored, its jobs are not — so refusing here would
 // strand the rows a role left behind when it became borrowed. The panel still offers no button
 // there, because that whole screen is read-only for a mirror.
-func (a engineAdminAPI) DeleteIngest(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a Panel) DeleteIngest(w http.ResponseWriter, r *http.Request, g IngestGrant) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	id := strings.TrimSpace(r.PathValue("id"))
 	if a.Reg.Get(key) == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	if a.Store == nil {
@@ -621,7 +625,7 @@ func (a engineAdminAPI) DeleteIngest(w http.ResponseWriter, r *http.Request, g e
 		return
 	}
 	if !ok || j.Role != key || (!g.Super && j.TenantID != g.TenantID) {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeIngestJobUnknown,
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeIngestJobUnknown,
 			"no ingest job " + id + " for engine " + key})
 		return
 	}
@@ -630,7 +634,7 @@ func (a engineAdminAPI) DeleteIngest(w http.ResponseWriter, r *http.Request, g e
 			"that job is still running: forgetting the row would not stop the task, which keeps"+
 				" downloading and writes its catalogue row when it finishes — wait for it to end,"+
 				" and forget it then",
-			&apiHolder{Kind: "task", ID: id, Key: j.S3Key}, &apiNext{Act: "wait", Target: id}))
+			&Holder{Kind: "task", ID: id, Key: j.S3Key}, &Next{Act: "wait", Target: id}))
 		return
 	}
 	if _, err := a.Store.DeleteEngineIngestJob(r.Context(), id); err != nil {
@@ -655,7 +659,7 @@ func (a engineAdminAPI) DeleteIngest(w http.ResponseWriter, r *http.Request, g e
 // IngestListBody is the `{"jobs": …}` answer the delete gives back, narrowed to the caller's
 // authority — the same narrowing the ledger applies, so dismissing a job cannot show a caller
 // jobs the ledger would have hidden.
-func (a engineAdminAPI) IngestListBody(r *http.Request, g engineIngestGrant, key string) (map[string]any, error) {
+func (a Panel) IngestListBody(r *http.Request, g IngestGrant, key string) (map[string]any, error) {
 	jobs, err := a.ingestJobsFor(r, g, key)
 	if err != nil {
 		return nil, err
@@ -672,7 +676,7 @@ func (a engineAdminAPI) IngestListBody(r *http.Request, g engineIngestGrant, key
 	}
 	out := make([]map[string]any, 0, len(jobs))
 	for _, j := range jobs {
-		row := engineIngestJobRow(j)
+		row := IngestJobRow(j)
 		if by := engineIngestKeyUsedBy(rows, j.S3Key); by != "" {
 			row["key_used_by"] = by
 		}
@@ -693,7 +697,7 @@ func (a engineAdminAPI) IngestListBody(r *http.Request, g engineIngestGrant, key
 //     of it, and deleting it leaves bytes in the bucket that nothing can name again.
 //
 // 🔴 It says who POINTS at the file. It never says the file is there: only the ledger's own read
-// of the bucket does (engine_objects.go), and `DeleteModel?purge=1` can delete the bytes while
+// of the bucket does (objects.go), and `DeleteModel?purge=1` can delete the bytes while
 // leaving the job `done` for ever.
 func engineIngestKeyUsedBy(rows []store.EngineModel, s3key string) string {
 	if strings.TrimSpace(s3key) == "" {
@@ -709,7 +713,7 @@ func engineIngestKeyUsedBy(rows []store.EngineModel, s3key string) string {
 	return ""
 }
 
-// engineIngestJobRow is one job as the panel reads it. Nearly all of the SPEC stays off the
+// IngestJobRow is one job as the panel reads it. Nearly all of the SPEC stays off the
 // wire: it is this process's own shape, and a job list is not where a catalogue row is edited.
 //
 // Two of its fields do ride along, and only because a finished job is how a file that is
@@ -719,7 +723,7 @@ func engineIngestKeyUsedBy(rows []store.EngineModel, s3key string) string {
 // it wrong are silent until the next cold start: a LoRA registered as a checkpoint is a row
 // that starts nothing, and a text encoder registered with no flag becomes the checkpoint of its
 // own row.
-func engineIngestJobRow(j store.EngineIngestJob) map[string]any {
+func IngestJobRow(j store.EngineIngestJob) map[string]any {
 	row := map[string]any{
 		"id": j.ID, "model_id": j.ModelID, "s3_key": j.S3Key,
 		"source": j.Source, "state": j.State, "created_at": j.CreatedAt,
@@ -745,7 +749,7 @@ func engineIngestJobRow(j store.EngineIngestJob) map[string]any {
 	// What the operator has to DO about it, when the task's own words say. The message stays as
 	// it is — it is the task's sentence and sometimes the only detail there is — and this rides
 	// beside it so the panel can add the action in the reader's language.
-	if code := engineIngestFailureCode(j.Source, j.Message); code != "" {
+	if code := engineingest.FailureCode(j.Source, j.Message); code != "" {
 		row["code"] = code
 	}
 	return row
@@ -760,7 +764,7 @@ func engineFirstNonEmpty(v ...string) string {
 	return ""
 }
 
-// engineIngestDestinationUnused refuses an upload destination before RunTask is called. S3 has no
+// IngestDestinationUnused refuses an upload destination before RunTask is called. S3 has no
 // compare-and-swap with the catalogue transition, so treating a recorded key as reusable for a
 // different download would let the upload overwrite it even when the later installation fails.
 // Job rows are checked across tenants without revealing which tenant recorded the key: tenant
@@ -768,7 +772,7 @@ func engineFirstNonEmpty(v ...string) string {
 //
 // 🔴 A finished job holds the key only while BYTES ARE AT IT. Decision 6's holder is an object, or
 // a task that could still write one — and a `done` job is provenance ON an object, not a record OF
-// one, which is the same sentence the ledger already applies on the read side (engineLedgerJoin).
+// one, which is the same sentence the ledger already applies on the read side (LedgerJoin).
 // Without the bucket read below, 消す on an orphan left the key permanently unusable: the object
 // was gone, the ledger correctly stopped drawing it, and taking the same model in again was
 // refused with "it holds bytes a record still describes" — a claim about bytes that no longer
@@ -779,15 +783,15 @@ func engineFirstNonEmpty(v ...string) string {
 // `storage` may be nil, and an unreadable bucket keeps the key HELD: an inability to look is not
 // proof the bytes are gone, and the refusal then says which of the two it is (the direction that
 // costs a retry, rather than the one that overwrites a file somebody paid for).
-func engineIngestDestinationUnused(ctx context.Context, models store.EngineModelStore, jobs store.EngineIngestStore,
-	storage *modelstore.Bucket, role, s3key string) *apiRefusal {
+func IngestDestinationUnused(ctx context.Context, models store.EngineModelStore, jobs store.EngineIngestStore,
+	storage *modelstore.Bucket, role, s3key string) *Refusal {
 	if models == nil || jobs == nil {
-		return &apiRefusal{apiError: internalErr(errors.New("no store"))}
+		return &Refusal{APIError: internalErr(errors.New("no store"))}
 	}
 	// Scan every role so an old malformed row pointing across role prefixes remains protected.
 	rows, err := models.ListEngineModels(ctx, "")
 	if err != nil {
-		return &apiRefusal{apiError: internalErr(err)}
+		return &Refusal{APIError: internalErr(err)}
 	}
 	return enginePartDestinationCheck(ctx, rows, jobs, storage, role, s3key)
 }
@@ -795,16 +799,16 @@ func engineIngestDestinationUnused(ctx context.Context, models store.EngineModel
 // enginePartDestinationCheck is the row-and-job guard with a pre-fetched row list, so the parts
 // loop (EnginePlanFor) can check each download key without re-listing the whole catalogue per key.
 // The row list must have been fetched with an empty role filter (all roles), for the same reason
-// engineIngestDestinationUnused uses one: an old malformed row pointing across role prefixes must
+// IngestDestinationUnused uses one: an old malformed row pointing across role prefixes must
 // still be protected.
 func enginePartDestinationCheck(ctx context.Context, rows []store.EngineModel, jobs store.EngineIngestStore,
-	storage *modelstore.Bucket, role, s3key string) *apiRefusal {
+	storage *modelstore.Bucket, role, s3key string) *Refusal {
 	for _, model := range rows {
 		for _, file := range model.Files {
 			if strings.TrimSpace(file.S3Key) == s3key {
 				return ingestDestinationTaken(s3key, "the row "+model.ID+" declares it",
-					&apiHolder{Kind: "row", ID: model.ID, Key: s3key},
-					&apiNext{Act: "complete", Target: model.ID})
+					&Holder{Kind: "row", ID: model.ID, Key: s3key},
+					&Next{Act: "complete", Target: model.ID})
 			}
 		}
 	}
@@ -813,7 +817,7 @@ func enginePartDestinationCheck(ctx context.Context, rows []store.EngineModel, j
 	}
 	job, recorded, err := jobs.EngineIngestJobForS3Key(ctx, role, s3key)
 	if err != nil {
-		return &apiRefusal{apiError: internalErr(err)}
+		return &Refusal{APIError: internalErr(err)}
 	}
 	if !recorded {
 		return nil
@@ -826,8 +830,8 @@ func enginePartDestinationCheck(ctx context.Context, rows []store.EngineModel, j
 		return nil
 	case modelstore.Present:
 		return ingestDestinationTaken(s3key, "an earlier ingest job recorded it",
-			&apiHolder{Kind: "job", ID: job.ID, Key: s3key},
-			&apiNext{Act: "dismiss_job", Target: job.ID})
+			&Holder{Kind: "job", ID: job.ID, Key: s3key},
+			&Next{Act: "dismiss_job", Target: job.ID})
 	default:
 		return ingestDestinationUnverifiable(s3key, job.ID)
 	}
@@ -841,7 +845,7 @@ func enginePartDestinationCheck(ctx context.Context, rows []store.EngineModel, j
 //
 // The sentence stays for a log and for a reader with no Console; the two fields are what the
 // Console turns into the button on the error line (ADR 0085 decision 5).
-func ingestDestinationTaken(s3key, by string, holder *apiHolder, next *apiNext) *apiRefusal {
+func ingestDestinationTaken(s3key, by string, holder *Holder, next *Next) *Refusal {
 	return refuse(http.StatusConflict, errCodeEngineBadBody,
 		"the S3 key "+s3key+" is already recorded ("+by+"); it holds bytes a record still describes, so this"+
 			" download would overwrite them", holder, next)
@@ -857,13 +861,13 @@ func ingestDestinationTaken(s3key, by string, holder *apiHolder, next *apiNext) 
 // the operator can answer either. It carries no target — what is being waited for is the BUCKET,
 // not the job — while the holder still names the job, because that is what a person reading this
 // has to go and look at.
-func ingestDestinationUnverifiable(s3key, jobID string) *apiRefusal {
+func ingestDestinationUnverifiable(s3key, jobID string) *Refusal {
 	return refuse(http.StatusConflict, errCodeEngineBadBody,
 		"the S3 key "+s3key+" is recorded by an earlier ingest job, and the bucket could not be asked whether"+
 			" anything is still at it — access denied, a missing configuration and a timeout all answer this way."+
 			" Not being able to look is not proof the key is free, so the download is refused rather than"+
 			" allowed to overwrite a file somebody paid for. Press again once the bucket answers",
-		&apiHolder{Kind: "job", ID: jobID, Key: s3key}, &apiNext{Act: "wait"})
+		&Holder{Kind: "job", ID: jobID, Key: s3key}, &Next{Act: "wait"})
 }
 
 // engineBaseModelHint quotes what the repository called this model, so the refusal above ends
@@ -883,10 +887,10 @@ func engineBaseModelHint(upstream string) string {
 //
 // It starts nothing and writes nothing: a bad search costs one metadata read, which is why it
 // is safe to call while somebody is typing.
-func (a engineAdminAPI) SearchIngest(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
+func (a Panel) SearchIngest(w http.ResponseWriter, r *http.Request, _ IngestGrant) {
 	e := a.Reg.Get(strings.TrimSpace(r.PathValue("key")))
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
 		return
 	}
 	// Deliberately NOT gated on the engine's mode. An engine switched off is a deployment
@@ -894,7 +898,7 @@ func (a engineAdminAPI) SearchIngest(w http.ResponseWriter, r *http.Request, _ e
 	// administrator may look at what there is to stage for when it comes back.
 	//
 	// The engine's PROVIDER rides along because it decides the family vocabulary, and a
-	// suggestion outside that vocabulary is one the ingest would refuse (engineFamilyGuess).
+	// suggestion outside that vocabulary is one the ingest would refuse (modelsource.FamilyGuess).
 	a.answerSearch(w, r, engineIngestKindFor(e), e.Def.Provider)
 }
 
@@ -905,7 +909,7 @@ func (a engineAdminAPI) SearchIngest(w http.ResponseWriter, r *http.Request, _ e
 // Nothing about asking Hugging Face what exists needs an engine: the CP holds no token, reads
 // no bucket and starts no task (decision 6). Staging one still needs a role to stage it INTO,
 // so this is browsing and the panel says so.
-func (a engineAdminAPI) BrowseSearch(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
+func (a Panel) BrowseSearch(w http.ResponseWriter, r *http.Request, _ IngestGrant) {
 	// With no engine there is nothing to derive the kind from, so the caller states it. An
 	// unknown one is not defaulted: quietly answering GGUFs to somebody who asked for
 	// checkpoints is a list that looks like an answer.
@@ -915,7 +919,7 @@ func (a engineAdminAPI) BrowseSearch(w http.ResponseWriter, r *http.Request, _ e
 		kind = "gguf"
 	case "checkpoint":
 	default:
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
 			"unknown kind " + kind + " (gguf or checkpoint)"})
 		return
 	}
@@ -926,7 +930,7 @@ func (a engineAdminAPI) BrowseSearch(w http.ResponseWriter, r *http.Request, _ e
 }
 
 // answerSearch is the body both routes share.
-func (a engineAdminAPI) answerSearch(w http.ResponseWriter, r *http.Request, kind, provider string) {
+func (a Panel) answerSearch(w http.ResponseWriter, r *http.Request, kind, provider string) {
 	var b struct {
 		Q      string `json:"q"`
 		Source string `json:"source"`
@@ -936,7 +940,7 @@ func (a engineAdminAPI) answerSearch(w http.ResponseWriter, r *http.Request, kin
 		Family string `json:"family"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	// An empty q is allowed on purpose: with no words it is a ranking of what this engine can
@@ -946,8 +950,8 @@ func (a engineAdminAPI) answerSearch(w http.ResponseWriter, r *http.Request, kin
 	// upstreams answer an unknown value with an empty page rather than an error.
 	family := strings.TrimSpace(b.Family)
 	if !modelsource.FamilyValidFor(provider, family) {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
-			"family has to be one of " + strings.Join(engineComfyFamilies, ", ")})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
+			"family has to be one of " + strings.Join(engine.ComfyFamilies, ", ")})
 		return
 	}
 	req := modelsource.SearchReq{
@@ -962,13 +966,13 @@ func (a engineAdminAPI) answerSearch(w http.ResponseWriter, r *http.Request, kin
 	var (
 		hits       []modelsource.SearchHit
 		nextCursor string
-		aerr       *apiError
+		aerr       *APIError
 	)
 	switch strings.TrimSpace(b.Source) {
 	case "civitai":
 		hits, nextCursor, aerr = engineSearchCivitaiPage(r.Context(), req, false)
 	case "civitai-red":
-		// The deployment's own gate (engine_civitai_red.go). Here and not in the Console: this
+		// The deployment's own gate (civitai_red.go). Here and not in the Console: this
 		// route admits a granted tenant_admin, so a tab that was never drawn is not a refusal.
 		if !a.civitaiRed().On(r.Context()) {
 			writeAPIErr(w, engineCivitaiRedOff())
@@ -978,7 +982,7 @@ func (a engineAdminAPI) answerSearch(w http.ResponseWriter, r *http.Request, kin
 	case "", "hf":
 		hits, nextCursor, aerr = engineSearchHFPage(r.Context(), req)
 	default:
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeIngestBadSource,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeIngestBadSource,
 			"source has to be hf, civitai or civitai-red"})
 		return
 	}
@@ -991,15 +995,15 @@ func (a engineAdminAPI) answerSearch(w http.ResponseWriter, r *http.Request, kin
 
 // VersionsIngest returns the selectable revisions before the files in one revision are listed.
 // It reads metadata only and uses the same ingest-admin authorization as search/files/resolve.
-func (a engineAdminAPI) VersionsIngest(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
+func (a Panel) VersionsIngest(w http.ResponseWriter, r *http.Request, _ IngestGrant) {
 	e := a.Reg.Get(strings.TrimSpace(r.PathValue("key")))
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
 		return
 	}
 	var b modelsource.VersionsReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
 	answer, aerr := engineIngestVersions(r.Context(), b, engineIngestKindFor(e))
@@ -1011,21 +1015,21 @@ func (a engineAdminAPI) VersionsIngest(w http.ResponseWriter, r *http.Request, _
 }
 
 // DiscoverModelsGrant (POST /api/admin/engines/{key}/discover) is the route the button calls.
-// Under ingest authority like the rest of the ingest form (engine_ingest_perm.go) rather than
+// Under ingest authority like the rest of the ingest form (ingest_perm.go) rather than
 // super_admin only: this is the other way a row's files get chosen instead of typed, and a
 // granted tenant_admin who may take a model in may read what one offers just as well.
-func (a engineAdminAPI) DiscoverModelsGrant(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
+func (a Panel) DiscoverModelsGrant(w http.ResponseWriter, r *http.Request, _ IngestGrant) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	e := a.Reg.Get(key)
 	if e == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
 	// A borrowed row's catalogue is a read-only mirror of the far deployment's (ADR 0079
 	// decision 7), and there is nothing on THIS deployment's network behind it — the LAN it
 	// would dial is the far side's, not this one's (ADR 0082 decision 7).
 	if e.Def.Remote() {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineNotOurs,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineNotOurs,
 			"engine " + key + " is borrowed from " + e.Def.URL + ", and its catalogue is a read-only" +
 				" mirror — there is nothing on this deployment's own network to discover"})
 		return
@@ -1035,14 +1039,14 @@ func (a engineAdminAPI) DiscoverModelsGrant(w http.ResponseWriter, r *http.Reque
 	// button would be exactly the GPU purchase decision 7 forbids; a non-comfy provider (an LLM
 	// role, or the retired sdcpp vocabulary) has no /object_info at all.
 	if !e.Def.External() || e.Def.Provider != "comfy" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineDiscoverUnsupported,
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineDiscoverUnsupported,
 			"engine " + key + " is not an external ComfyUI row — discovery only reads a LAN machine" +
 				" this deployment does not manage and never starts"})
 		return
 	}
 	res, err := e.Discover.Get(r.Context(), e.Dial())
 	if err != nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeEngineDiscoverUnreachable, err.Error()})
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, errCodeEngineDiscoverUnreachable, err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
