@@ -35,7 +35,7 @@ func (s *writeAfterStore) UpdateSchedule(ctx context.Context, sc store.Schedule,
 // what refuses them is the booking, and the answer (schedule_run_raced) lets the same form retry.
 // On both dialects.
 func TestScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T) {
-	archiveDialects(t, testScheduleEditReadBeforeAFireKeepsTheSlotSpent)
+	eachStoreDialect(t, testScheduleEditReadBeforeAFireKeepsTheSlotSpent)
 }
 
 func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQL) {

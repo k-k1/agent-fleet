@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"bytes"
@@ -51,7 +51,7 @@ type egressProxy struct {
 	rt   *http.Transport
 }
 
-func runEgressProxy() {
+func RunProxy() {
 	listen := envx.Or("AF_EGRESS_LISTEN", ":3128")
 	// Static seed: built-in defaults + optional file + AF_EGRESS_ENFORCE. When a CP
 	// policy URL is configured it overrides this on first poll (docs/log/20 M3).
@@ -153,10 +153,10 @@ func (p *egressProxy) decide(host string) bool {
 	return allowed || !pol.enforce
 }
 
-// internalEgressDest is a look-ahead for callers that judge a destination without
+// InternalDest is a look-ahead for callers that judge a destination without
 // connecting (engine_ingest): true when any address the name resolves to is refused. It is
 // advisory; a connection that matters is checked by egressallow.ProxyDialControl at dial time.
-func internalEgressDest(host string) bool {
+func InternalDest(host string) bool {
 	ips, err := net.LookupIP(host)
 	if err != nil {
 		return false // unresolvable: let the dial fail on its own
@@ -382,7 +382,7 @@ func (b *egressBatcher) run(ctx context.Context) {
 }
 
 // maxEgressReportBytes keeps one report well under the CP's 1 MiB ingest limit
-// (egressAPI.ingest). Measured: 5000 buckets of 248-character hosts marshal to ~1.4 MB,
+// (API.Ingest). Measured: 5000 buckets of 248-character hosts marshal to ~1.4 MB,
 // so an uncapped batch accumulated during an outage would be answered 400 forever.
 const maxEgressReportBytes = 256 << 10
 

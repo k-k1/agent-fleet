@@ -1,6 +1,6 @@
 ---
 audience: "the deployment administrator (super_admin) narrowing what workspaces can reach"
-source_of_truth: "the Console's Admin > \"Egress\" and the Control Plane's egress allowlist (`control-plane/egress*.go`)"
+source_of_truth: "the Console's Admin > \"Egress\" and the Control Plane's egress allowlist (`control-plane/internal/egresssrv`)"
 ---
 
 # Control outbound traffic

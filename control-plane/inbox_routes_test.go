@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
@@ -75,7 +76,7 @@ func newInboxEnvOn(t *testing.T, st *store.SQL) *inboxEnv {
 		}
 		e.members[m.name] = mem.ID
 	}
-	e.mux = buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{}})
+	e.mux = buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egresssrv.AuditDedup{}})
 	return e
 }
 

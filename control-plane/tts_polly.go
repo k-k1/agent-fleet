@@ -42,7 +42,7 @@ type pollyProvider struct {
 // the same because Polly runs under the CP's own role.
 func newPollyProvider() *pollyProvider {
 	return &pollyProvider{
-		region: firstEnv("AF_POLLY_REGION", "AF_ECS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"),
+		region: envx.First("AF_POLLY_REGION", "AF_ECS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"),
 		engine: envx.Or("AF_POLLY_ENGINE", "neural"),
 	}
 }

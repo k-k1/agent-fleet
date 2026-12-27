@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 // Egress report delivery (#2603): the proxy keeps a batch until the CP answers 2xx, bounds
 // what it holds while the CP is away, and the CP answers 5xx when it could not record.
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 // fakeIngest answers each POST per script: "drop" kills the connection (transport error),
@@ -268,18 +269,18 @@ func (s *failingEgressStore) InsertAudit(ctx context.Context, a store.AuditLog) 
 	return s.egressStore.InsertAudit(ctx, a)
 }
 
-func ingestWith(t *testing.T, eg egressAPI, body string) int {
+func ingestWith(t *testing.T, eg API, body string) int {
 	t.Helper()
 	r := httptest.NewRequest("POST", "/internal/egress", strings.NewReader(body))
 	r.Header.Set("Authorization", "Bearer tok")
 	w := httptest.NewRecorder()
-	eg.ingest(w, r)
+	eg.Ingest(w, r)
 	return w.Code
 }
 
 func TestEgressIngestStoreFailureAnswers5xx(t *testing.T) {
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ func TestEgressIngestStoreFailureAnswers5xx(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs := &failingEgressStore{egressStore: st, recordErr: errors.New("db down")}
-	eg := egressAPI{token: "tok", dedup: &egressAuditDedup{}, store: fs}
+	eg := API{token: "tok", dedup: &AuditDedup{}, store: fs}
 	body := `{"events":[{"host":"a.example","allowed":true,"count":2}]}`
 
 	if code := ingestWith(t, eg, body); code != http.StatusInternalServerError {
@@ -319,7 +320,7 @@ func TestEgressIngestStoreFailureAnswers5xx(t *testing.T) {
 
 func TestEgressIngestAuditsDropped(t *testing.T) {
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +328,7 @@ func TestEgressIngestAuditsDropped(t *testing.T) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	eg := egressAPI{token: "tok", store: st}
+	eg := API{token: "tok", store: st}
 	if code := ingestWith(t, eg, `{"events":[],"dropped":12}`); code != http.StatusNoContent {
 		t.Fatalf("want 204 got %d", code)
 	}

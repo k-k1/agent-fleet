@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-// maxBatchBytes keeps one POST well under the CP's 1 MiB ingest limit (egressAPI.ingest).
+// maxBatchBytes keeps one POST well under the CP's 1 MiB ingest limit (egresssrv.API.Ingest).
 const maxBatchBytes = 256 << 10
 
 // maxLine bounds one log line. The format's fields are short; a longer line is not one
@@ -241,7 +241,7 @@ func squidConv(snap *snapshot) lineConv {
 		}
 		if l.duplicate {
 			// Count 0 pairs with the skip in readBatchWith; the CP would count a
-			// shipped Count-0 event as 1 (egress.go), so it must never be sent.
+			// shipped Count-0 event as 1 (egresssrv/api.go), so it must never be sent.
 			return Event{}, true
 		}
 		return Event{

@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"context"
@@ -18,8 +18,8 @@ func TestParseEgressRetention(t *testing.T) {
 		"": 30 * day, "7": 7 * day, "0": 0, "-1": 30 * day, "abc": 30 * day, "1.5": 30 * day,
 		"106752": 30 * day, "213504": 30 * day, "9999999999999": 30 * day, "106751": 106751 * day,
 	} {
-		if got := parseEgressRetention(in); got != want {
-			t.Errorf("parseEgressRetention(%q) = %s, want %s", in, got, want)
+		if got := ParseRetention(in); got != want {
+			t.Errorf("ParseRetention(%q) = %s, want %s", in, got, want)
 		}
 	}
 }
@@ -29,9 +29,9 @@ func TestParseEgressRetention(t *testing.T) {
 // it a second time.
 func TestEgressIngestRefusesEventsOlderThanRetention(t *testing.T) {
 	ctx := context.Background()
-	st, _, mgr := reaperLifecycleFixture(t)
+	st, _, mgr := workspaceFixture(t)
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
-	eg := newEgressAPI(mgr, "tok", "", &egressAuditDedup{}, nil)
+	eg := New(Options{Store: mgr.store, Token: "tok", Dedup: &AuditDedup{}})
 	eg.retention = 30 * 24 * time.Hour
 	eg.now = func() time.Time { return now }
 	ms := func(d time.Time) string { return strconv.FormatInt(d.UnixMilli(), 10) }
@@ -41,7 +41,7 @@ func TestEgressIngestRefusesEventsOlderThanRetention(t *testing.T) {
 		r := httptest.NewRequest("POST", "/internal/egress", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer tok")
 		w := httptest.NewRecorder()
-		eg.ingest(w, r)
+		eg.Ingest(w, r)
 		if w.Code != 204 {
 			t.Fatalf("%s: want 204 so the gateway does not retry, got %d", id, w.Code)
 		}
@@ -71,9 +71,9 @@ func TestEgressIngestRefusesEventsOlderThanRetention(t *testing.T) {
 // ended before them, only while it holds the lease.
 func TestEgressPurgerDeletesExpiredRowsUnderTheLease(t *testing.T) {
 	ctx := context.Background()
-	st, _, mgr := reaperLifecycleFixture(t)
+	st, _, mgr := workspaceFixture(t)
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
-	p := newEgressPurger(mgr, 30*24*time.Hour)
+	p := NewPurger(mgr.store, 30*24*time.Hour)
 	p.now = func() time.Time { return now }
 	p.batch, p.pause = 2, 0
 	at := func(d time.Duration) int64 { return now.Add(-d).UnixMilli() }
@@ -128,33 +128,33 @@ func TestEgressPurgerDeletesExpiredRowsUnderTheLease(t *testing.T) {
 // already counted) be stored and counted again by a resend.
 func TestEgressPurgedEventStaysRefusedAfterRetentionChanges(t *testing.T) {
 	ctx := context.Background()
-	st, _, mgr := reaperLifecycleFixture(t)
+	st, _, mgr := workspaceFixture(t)
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	x := now.Add(-35 * 24 * time.Hour)
-	post := func(eg egressAPI) {
+	post := func(eg API) {
 		t.Helper()
 		body := `{"events":[{"id":"x:1","at":` + strconv.FormatInt(x.UnixMilli(), 10) + `,"source":"10.0.1.5","host":"a.example","allowed":true,"count":1}]}`
 		r := httptest.NewRequest("POST", "/internal/egress", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer tok")
 		w := httptest.NewRecorder()
-		eg.ingest(w, r)
+		eg.Ingest(w, r)
 		if w.Code != 204 {
 			t.Fatalf("want 204, got %d", w.Code)
 		}
 	}
 	clock := func() time.Time { return now }
 	// X is ingested while the retention is 60 days, then a 30-day purge deletes it.
-	long := newEgressAPI(mgr, "tok", "", &egressAuditDedup{}, nil)
+	long := New(Options{Store: mgr.store, Token: "tok", Dedup: &AuditDedup{}})
 	long.retention, long.now = 60*24*time.Hour, clock
 	post(long)
-	p := newEgressPurger(mgr, 30*24*time.Hour)
+	p := NewPurger(mgr.store, 30*24*time.Hour)
 	p.now = clock
 	p.purge(ctx)
 	if got, _ := st.ListAttributedEgressEvents(ctx, 0, 10); len(got) != 0 {
 		t.Fatalf("the purge should have deleted X, got %+v", got)
 	}
 	for name, retention := range map[string]time.Duration{"60 days": 60 * 24 * time.Hour, "off": 0} {
-		eg := newEgressAPI(mgr, "tok", "", &egressAuditDedup{}, nil)
+		eg := New(Options{Store: mgr.store, Token: "tok", Dedup: &AuditDedup{}})
 		eg.retention, eg.now = retention, clock
 		post(eg)
 		if got, _ := st.ListAttributedEgressEvents(ctx, 0, 10); len(got) != 0 {
@@ -177,7 +177,7 @@ func (failingEventPurge) PurgeEgressEvents(context.Context, int64, int) (int, er
 // would read as unattributed.
 func TestEgressPurgeKeepsAddressRowsWhenTheEventDeleteFails(t *testing.T) {
 	ctx := context.Background()
-	st, _, mgr := reaperLifecycleFixture(t)
+	st, _, mgr := workspaceFixture(t)
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-40 * 24 * time.Hour).UnixMilli()
 	if _, err := st.RecordEgressEvent(ctx, "2026-09-15", store.EgressEvent{ID: "e", At: old + 1000, Source: "10.0.1.5", Host: "a.example", Allowed: true, Count: 1}, 1); err != nil {
@@ -187,7 +187,7 @@ func TestEgressPurgeKeepsAddressRowsWhenTheEventDeleteFails(t *testing.T) {
 		{WorkspaceID: "w", Address: "10.0.1.5", Ref: "r", From: old, Until: old + 5000}}); err != nil {
 		t.Fatal(err)
 	}
-	p := newEgressPurger(mgr, 30*24*time.Hour)
+	p := NewPurger(mgr.store, 30*24*time.Hour)
 	p.now = func() time.Time { return now }
 	p.st = failingEventPurge{st}
 	p.purge(ctx)

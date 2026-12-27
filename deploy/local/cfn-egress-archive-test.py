@@ -204,15 +204,15 @@ def check_ingress(t):
 
 def check_go():
     fails = []
-    sink = open(os.path.join(CP, "egress_archive_sink.go")).read()
+    sink = open(os.path.join(CP, "internal", "egresssrv", "archive_sink.go")).read()
     ops = set(re.findall(r"api\.(\w+)\(", sink))
     if ops != {"PutObject", "HeadObject", "GetObject"}:
-        fails.append("egress_archive_sink.go calls S3 operations %s; the grants cover PutObject, HeadObject "
+        fails.append("archive_sink.go calls S3 operations %s; the grants cover PutObject, HeadObject "
                      "(GetObject) and GetObject only" % sorted(ops))
-    arch = open(os.path.join(CP, "egress_archive.go")).read()
+    arch = open(os.path.join(CP, "internal", "egresssrv", "archive.go")).read()
     keys = re.findall(r'Sprintf\("(egress/[^"]*)"', arch)
     if len(keys) < 2:
-        fails.append("egress_archive.go: fewer than two archive keys starting with egress/")
+        fails.append("archive.go: fewer than two archive keys starting with egress/")
     return fails
 
 

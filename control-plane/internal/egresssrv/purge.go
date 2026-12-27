@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"context"
@@ -33,12 +33,12 @@ const (
 // egressRetentionMaxDays keeps days*24h inside time.Duration's int64 nanoseconds.
 const egressRetentionMaxDays = int(math.MaxInt64 / int64(24*time.Hour))
 
-// parseEgressRetention reads AF_EGRESS_EVENT_RETENTION_DAYS: whole days raw events are kept.
+// ParseRetention reads AF_EGRESS_EVENT_RETENTION_DAYS: whole days raw events are kept.
 // Empty means the default and 0 means keep forever (no purge; what was purged earlier stays
 // refused, see RaiseEgressEventFloor). Anything else that is not a number of days, including
 // one too large for a time.Duration, is logged and replaced by the default: a typo must not
 // silently switch deletion off or on.
-func parseEgressRetention(v string) time.Duration {
+func ParseRetention(v string) time.Duration {
 	if v == "" {
 		return egressEventRetentionDefault
 	}
@@ -64,18 +64,18 @@ type egressPurger struct {
 	pause     time.Duration
 	holder    string
 	now       func() time.Time
-	// archive, when set, stores every UTC day before the cutoff before it is deleted.
-	archive *egressArchiver
+	// Archive, when set, stores every UTC day before the cutoff before it is deleted.
+	Archive *egressArchiver
 }
 
-func newEgressPurger(mgr *manager, retention time.Duration) *egressPurger {
+func NewPurger(st store.Store, retention time.Duration) *egressPurger {
 	return &egressPurger{
-		st: mgr.store, leases: mgr.store, retention: retention, interval: egressPurgeInterval,
+		st: st, leases: st, retention: retention, interval: egressPurgeInterval,
 		batch: egressPurgeBatch, pause: egressPurgePause, holder: store.NewID(), now: time.Now,
 	}
 }
 
-func (p *egressPurger) run(ctx context.Context) {
+func (p *egressPurger) Run(ctx context.Context) {
 	log.Printf("egress purge: keeping raw events %s", p.retention)
 	t := time.NewTicker(p.interval)
 	defer t.Stop()
@@ -114,7 +114,7 @@ func (p *egressPurger) tick(ctx context.Context) {
 // events were deleted without error: otherwise a kept event would lose its holder.
 func (p *egressPurger) purge(ctx context.Context) {
 	before := p.now().Add(-p.retention).UnixMilli()
-	if p.archive != nil {
+	if p.Archive != nil {
 		// Only whole UTC days are archived, so the cutoff is the midnight at or before the
 		// retention instant: events in the day still crossing it stay until it is whole.
 		before = egressDayStart(before)
@@ -125,8 +125,8 @@ func (p *egressPurger) purge(ctx context.Context) {
 		log.Printf("egress purge: raise floor: %v", err)
 		return
 	}
-	if p.archive != nil {
-		upTo, err := p.archive.archive(ctx, before)
+	if p.Archive != nil {
+		upTo, err := p.Archive.archive(ctx, before)
 		if err != nil {
 			log.Printf("egress purge: %v (nothing from that day on is deleted; retried next run)", err)
 		}
@@ -139,7 +139,7 @@ func (p *egressPurger) purge(ctx context.Context) {
 	events, err := p.drain(ctx, func() (int, error) { return p.st.PurgeEgressEvents(ctx, before, p.batch) })
 	var addrs int
 	if err == nil && ctx.Err() == nil {
-		if p.archive != nil {
+		if p.Archive != nil {
 			addrs, err = p.purgeArchivedAddresses(ctx, before)
 		} else {
 			addrs, err = p.drain(ctx, func() (int, error) { return p.st.PurgeWorkspaceAddresses(ctx, before, p.batch) })
@@ -180,7 +180,7 @@ func (p *egressPurger) drain(ctx context.Context, del func() (int, error)) (int,
 // are not closed to new writers by the floor, so deleting by time could take a row that
 // arrived or changed after its day object was written.
 func (p *egressPurger) purgeArchivedAddresses(ctx context.Context, before int64) (int, error) {
-	rows, err := p.archive.archiveAddresses(ctx, before)
+	rows, err := p.Archive.archiveAddresses(ctx, before)
 	if err != nil {
 		return 0, err
 	}

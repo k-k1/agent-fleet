@@ -5,7 +5,7 @@ package main
 // same gap on the CP side.
 //
 // The CP has no helper that reads the Console catalog, so the whole convention was a
-// comment in `egress_member.go` and `internal/mcpsrv/mcp_server.go` saying "when adding
+// comment in `internal/egresssrv/member.go` and `internal/mcpsrv/mcp_server.go` saying "when adding
 // or renaming one, update err.<code> in errors.ts too". Change a spelling and both Go and
 // the Console stay green while the screen alone falls back to the developer-facing
 // message.

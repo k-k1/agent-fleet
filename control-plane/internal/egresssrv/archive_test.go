@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"bufio"
@@ -226,11 +226,11 @@ func TestNewEgressArchiveSinkRejectsBadURLs(t *testing.T) {
 		if u == "file:///" {
 			continue // the filesystem root is absolute, so it parses; operators choose their directory
 		}
-		if _, err := newEgressArchiveSink(context.Background(), u); err == nil {
+		if _, err := NewArchiveSink(context.Background(), u); err == nil {
 			t.Errorf("%q must be rejected", u)
 		}
 	}
-	if s, err := newEgressArchiveSink(context.Background(), "file://"+t.TempDir()); err != nil || s == nil {
+	if s, err := NewArchiveSink(context.Background(), "file://"+t.TempDir()); err != nil || s == nil {
 		t.Errorf("file url: %v", err)
 	}
 }
@@ -250,7 +250,7 @@ func (f failDay) Put(ctx context.Context, k string, b io.ReadSeeker, n int64) er
 
 // archiveDialects runs f on SQLite and, when AF_TEST_DATABASE_URL is set, Postgres.
 func archiveDialects(t *testing.T, f func(t *testing.T, st *store.SQL)) {
-	t.Run("sqlite", func(t *testing.T) { f(t, openLimitStore(t)) })
+	t.Run("sqlite", func(t *testing.T) { f(t, openStore(t)) })
 	t.Run("postgres", func(t *testing.T) {
 		url, ok := storetest.MigratedPostgres(t)
 		if !ok {
@@ -274,8 +274,8 @@ func archivePurger(st *store.SQL, sink egressArchiveSink) *egressPurger {
 	p := &egressPurger{st: st, leases: st, retention: 30 * 24 * time.Hour, interval: time.Minute,
 		batch: 2, pause: 0, holder: "h", now: func() time.Time { return archiveNow }}
 	if sink != nil {
-		p.archive = newEgressArchiver(st, sink)
-		p.archive.batch = 2
+		p.Archive = NewArchiver(st, sink)
+		p.Archive.batch = 2
 	}
 	return p
 }
@@ -428,7 +428,7 @@ func TestEgressArchiveIsNotRewrittenAfterAPartialDelete(t *testing.T) {
 		sink := newMemSink()
 		p := archivePurger(st, sink)
 		before := egressDayStart(archiveNow.Add(-p.retention).UnixMilli())
-		if _, err := p.archive.archive(ctx, before); err != nil {
+		if _, err := p.Archive.archive(ctx, before); err != nil {
 			t.Fatal(err)
 		}
 		key := "egress/yyyy=2026/mm=09/dd=20/events-2026-09-20.jsonl.gz"
@@ -561,7 +561,7 @@ func TestEgressPurgeKeepsAddressRowsThatChangedDuringTheArchive(t *testing.T) {
 			{WorkspaceID: "w8", Address: "10.0.1.8", Ref: "after", From: day(1), Until: day(2)}}); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := p.archive.archiveAddresses(ctx, day(25))
+		rows, err := p.Archive.archiveAddresses(ctx, day(25))
 		if err != nil || len(rows) != 1 || rows[0].Ref != "after" {
 			t.Fatalf("rows = %+v (%v)", rows, err)
 		}

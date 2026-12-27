@@ -324,7 +324,7 @@ export const errors = {
   "err.mcp_kind_unknown": "未知のエージェント種別です",
   "err.mcp_timeout_range": "タイムアウトは 1000〜120000 ミリ秒で指定してください",
   "err.mcp_headers_unreadable": "保存済みのヘッダを復号できません。すべてのヘッダ値を再入力してください",
-  // egress 許可リストの申請（docs/log/48 §9 / control-plane/egress_member.go）
+  // egress 許可リストの申請（docs/log/48 §9 / control-plane/internal/egresssrv/member.go）
   "err.egress_entry_invalid":
     "許可リストにはホスト名か .suffix.example.com の形式を指定してください（スキーム・ポート・パスは使えません）",
   "err.egress_entry_too_broad": "TLD 全体（.com など）は申請できません。ドメイン単位で指定してください",

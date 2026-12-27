@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"context"
@@ -17,6 +17,9 @@ import (
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"google.golang.org/api/googleapi"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
+	"github.com/k-k1/agent-fleet/control-plane/internal/objstore"
 )
 
 // egressArchiveSink is where the egress archive objects go. Put stores the key atomically:
@@ -35,9 +38,9 @@ type egressArchiveSink interface {
 	Put(ctx context.Context, key string, body io.ReadSeeker, size int64) error
 }
 
-// newEgressArchiveSink builds the sink AF_EGRESS_ARCHIVE_URL names: s3://bucket[/prefix],
+// NewArchiveSink builds the sink AF_EGRESS_ARCHIVE_URL names: s3://bucket[/prefix],
 // gs://bucket[/prefix] or file:///absolute/dir.
-func newEgressArchiveSink(ctx context.Context, raw string) (egressArchiveSink, error) {
+func NewArchiveSink(ctx context.Context, raw string) (egressArchiveSink, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("AF_EGRESS_ARCHIVE_URL: %w", err)
@@ -49,7 +52,7 @@ func newEgressArchiveSink(ctx context.Context, raw string) (egressArchiveSink, e
 		if u.Host == "" {
 			return nil, errors.New("AF_EGRESS_ARCHIVE_URL: s3:// needs a bucket")
 		}
-		region := firstEnv("AF_ECS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION")
+		region := envx.First("AF_ECS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION")
 		ac, err := awscfg.LoadDefaultConfig(ctx, awscfg.WithRegion(region))
 		if err != nil {
 			return nil, fmt.Errorf("AF_EGRESS_ARCHIVE_URL: aws config: %w", err)
@@ -272,7 +275,7 @@ func (s *egressArchiveS3) Exists(ctx context.Context, key string) (bool, error) 
 	if err == nil {
 		return true, nil
 	}
-	if engineStorageNotFound(err) {
+	if objstore.NotFound(err) {
 		return false, nil
 	}
 	return false, err

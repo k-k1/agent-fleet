@@ -384,7 +384,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 		haveAWS bool
 	)
 	if name != "" || engineTableNeedsAWS(table) {
-		region := firstEnv("AF_ECS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION")
+		region := envx.First("AF_ECS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION")
 		cfg, err := awscfg.LoadDefaultConfig(ctx, awscfg.WithRegion(region))
 		if err != nil {
 			log.Printf("engines: disabled (aws config: %v)", err)
@@ -458,7 +458,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 	if mgr != nil {
 		reg.signKey = engineSignKey(mgr.tokenSigningRoot())
 	}
-	cluster := firstEnv("AF_ENGINE_ECS_CLUSTER", "AF_ECS_CLUSTER")
+	cluster := envx.First("AF_ENGINE_ECS_CLUSTER", "AF_ECS_CLUSTER")
 	// Taking models in (ADR 0072 decision 6). Only wired when the stack declared an ingest task
 	// AND there is somewhere to keep the jobs: without either, the panel says so and the manual
 	// route stays. The reconcile loop is started here rather than per engine — one task

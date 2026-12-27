@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"context"
@@ -13,10 +13,10 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 )
 
-// runEgressAgent is `control-plane egress-agent`. SIGTERM cancels it, in-flight request
+// RunAgent is `control-plane egress-agent`. SIGTERM cancels it, in-flight request
 // included; an offset is committed only after the CP accepted the lines, so a batch cut
 // off by the stop is resent on the next start and nothing is lost.
-func runEgressAgent() {
+func RunAgent() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := egressagent.Run(ctx, egressagent.FromEnv()); err != nil {
@@ -24,12 +24,12 @@ func runEgressAgent() {
 	}
 }
 
-// runEgressRelay is `control-plane egress-relay`. SIGTERM stops accepting; tunnels already
+// RunRelay is `control-plane egress-relay`. SIGTERM stops accepting; tunnels already
 // open end with the process.
 //
 // `--mode tcp` runs the TCP passthrough relay instead (egressagent.TCPRelay), a separate
 // process from the 443 relay so a fault in one leaves the other's connections alone.
-func runEgressRelay() {
+func RunRelay() {
 	if len(os.Args) > 2 {
 		if len(os.Args) != 4 || os.Args[2] != "--mode" || os.Args[3] != "tcp" {
 			log.Fatalf("usage: egress-relay [--mode tcp]")

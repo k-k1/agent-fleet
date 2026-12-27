@@ -44,7 +44,7 @@ func (f *duringFirer) count(id string) int {
 // still stamped and appended to the history. An edit that leaves the time alone does not count
 // as a new booking, so the slot is spent and does not fire twice. On both dialects.
 func TestSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T) {
-	archiveDialects(t, testSchedulerFireKeepsABookingMadeDuringDelivery)
+	eachStoreDialect(t, testSchedulerFireKeepsABookingMadeDuringDelivery)
 }
 
 func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQL) {

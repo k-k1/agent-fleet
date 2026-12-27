@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"log"
@@ -14,7 +14,7 @@ import (
 // Egress attribution (ADR 0122, addendum 2026-10-24): which workspace made a connection the
 // gateway saw. The event keeps the raw source address. This file decides, at read time,
 // what that address meant at the event's time, from the rows the address recorder keeps
-// (egress_address_recorder.go).
+// (address_recorder.go).
 //
 // Read time rather than ingest time because a holder can be recorded after its first
 // connection: a task replaced by ECS on its own makes connections before the next
@@ -29,11 +29,11 @@ const (
 	egressInfrastructure = "infrastructure"
 )
 
-// parseEgressInfraCIDRs reads AF_EGRESS_INFRA_CIDRS: the ranges the stack's own machines
+// ParseInfraCIDRs reads AF_EGRESS_INFRA_CIDRS: the ranges the stack's own machines
 // send from (nodes, ecs-ec2 slot instances, the CP), comma- or space-separated. An entry
 // that does not parse is logged and skipped, so a typo narrows the class instead of
 // stopping the CP.
-func parseEgressInfraCIDRs(v string) []netip.Prefix {
+func ParseInfraCIDRs(v string) []netip.Prefix {
 	var out []netip.Prefix
 	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' }) {
 		p, err := netip.ParsePrefix(f)
@@ -98,9 +98,9 @@ type egressEventsWire struct {
 	Minutes int               `json:"minutes"`
 }
 
-// events (GET /api/admin/egress/events?minutes=N&limit=M) serves the newest raw events with
+// Events (GET /api/admin/egress/events?minutes=N&limit=M) serves the newest raw events with
 // their attribution. Deployment-wide, so super_admin only, like stats.
-func (a egressAPI) events(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+func (a API) Events(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	minutes, limit := 60, 200
 	if v, err := strconv.Atoi(r.URL.Query().Get("minutes")); err == nil && v > 0 && v <= 7*24*60 {
 		minutes = v

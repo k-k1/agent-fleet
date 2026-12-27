@@ -73,7 +73,7 @@ as its context (the root `.dockerignore`).
 | Store | `internal/store`: `store.go` is the port (the `Store` union), each domain's row types, sub-interface and SQL sit together in `store_<domain>.go`, `store_sql.go` is the shared SQL, `store_sqlite.go` and `store_postgres.go` the dialects, each embedding its own migration directory ([06 §6.1](06-data.md#61-store-layout)) |
 | Keys | `custodian.go`, `dek.go` |
 | Internal git | `internal_git*.go`, `git_http.go`, `git_lfs*.go`, `git_gc.go` ([91](91-internal-git.md)) |
-| Egress | `egress*.go` ([03 §3.8](03-control-plane.md#38-the-cps-half-of-egress-control)) |
+| Egress | `internal/egresssrv` (seam: `egress_wiring.go`) ([03 §3.8](03-control-plane.md#38-the-cps-half-of-egress-control)) |
 | Endpoints the agent calls under `/internal/` | `*_bridge.go`, for example docs, memos, schedules and AWS profiles ([05 §5.2](05-api.md#52-the-internal-surface)) |
 | Audit, metrics, usage, cost | `audit.go` (the read side; the write side is `auditActionTarget`, from each relay row's `audit` in `relays_*.go`), `claude_audit.go`, `metrics.go`, `usage*.go`, `cloudcost.go`, `cost_*.go` |
 | Workspace SSH (sign-in, relay, devices) | `internal/sshsrv` (its seam is `ssh_wiring.go`) ([decisions/0152](../decisions/0152-workspace-ssh.md)) |

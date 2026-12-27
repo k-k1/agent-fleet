@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"bufio"
@@ -222,8 +222,8 @@ func TestEgressProxyRelaysAllowedDestination(t *testing.T) {
 func TestInternalEgressDestKeepsProxyScope(t *testing.T) {
 	for host, want := range map[string]bool{"10.0.0.5": false, "192.168.1.9": false, "93.184.216.34": false,
 		"127.0.0.1": true, "169.254.169.254": true, "0.0.0.0": true} {
-		if got := internalEgressDest(host); got != want {
-			t.Errorf("internalEgressDest(%s) = %v, want %v", host, got, want)
+		if got := InternalDest(host); got != want {
+			t.Errorf("InternalDest(%s) = %v, want %v", host, got, want)
 		}
 	}
 }

@@ -1,6 +1,6 @@
 ---
 audience: "ワークスペースから外への通信を絞るデプロイメント管理者（super_admin）"
-source_of_truth: "Console の 管理 >「通信」、Control Plane の egress の許可リスト（`control-plane/egress*.go`）"
+source_of_truth: "Console の 管理 >「通信」、Control Plane の egress の許可リスト（`control-plane/internal/egresssrv`）"
 ---
 
 # 外向きの通信を制御する

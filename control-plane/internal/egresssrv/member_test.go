@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 // Member-facing egress check / propose (docs/log/48 §9). What these pin:
 //   - the verdict is the SAME policy the proxy enforces (defaults ∪ active entries),
@@ -19,12 +19,13 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 func newEgressMemberFixture(t *testing.T) (*store.SQL, context.Context) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -46,10 +47,10 @@ type checkBody struct {
 	} `json:"hosts"`
 }
 
-func runCheck(t *testing.T, eg egressAPI, query string) checkBody {
+func runCheck(t *testing.T, eg API, query string) checkBody {
 	t.Helper()
 	w := httptest.NewRecorder()
-	eg.checkHosts(w, httptest.NewRequest("GET", "/api/egress/check?"+query, nil), store.Identity{}, store.MembershipView{})
+	eg.CheckHosts(w, httptest.NewRequest("GET", "/api/egress/check?"+query, nil), store.Identity{}, store.MembershipView{})
 	if w.Code != 200 {
 		t.Fatalf("check: want 200 got %d (%s)", w.Code, w.Body.String())
 	}
@@ -66,7 +67,7 @@ func TestEgressCheckVerdicts(t *testing.T) {
 	_ = st.AddAllowlist(ctx, store.AllowlistEntry{ID: store.NewID(), Entry: ".wanted.example", State: "proposed", AddedAt: store.NowTS()})
 	// A retired entry is neither allowed nor pending — it must not read as either.
 	_ = st.AddAllowlist(ctx, store.AllowlistEntry{ID: store.NewID(), Entry: "old.example", State: "retired", AddedAt: store.NowTS()})
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 
 	got := runCheck(t, eg, "host=mcp.internal&host=api.anthropic.com&host=srv.wanted.example&host=old.example&host=nope.example")
 	if !got.Configured || got.Enforce || got.Mode != "log-only" {
@@ -139,10 +140,10 @@ func TestEgressCheckUnreadablePolicyIsAnError(t *testing.T) {
 		"pending":        {egressStore: st, listAllowlistErr: boom},
 	} {
 		t.Run(name, func(t *testing.T) {
-			eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+			eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 			eg.store = fs
 			w := httptest.NewRecorder()
-			eg.checkHosts(w, httptest.NewRequest("GET", "/api/egress/check?host=mcp.internal", nil), store.Identity{}, store.MembershipView{})
+			eg.CheckHosts(w, httptest.NewRequest("GET", "/api/egress/check?host=mcp.internal", nil), store.Identity{}, store.MembershipView{})
 			if w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("want 503 got %d (%s)", w.Code, w.Body.String())
 			}
@@ -167,12 +168,12 @@ func TestEgressCheckUnreadablePolicyIsAnError(t *testing.T) {
 func TestEgressPolicyServedWhenActiveEntriesUnreadable(t *testing.T) {
 	st, ctx := newEgressMemberFixture(t)
 	_ = st.SetSetting(ctx, "egress_mode", "enforce")
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 	eg.store = &unreadableEgressStore{egressStore: st, listActiveErr: errors.New("db down")}
 	r := httptest.NewRequest("GET", "/internal/egress/policy", nil)
 	r.Header.Set("Authorization", "Bearer tok")
 	w := httptest.NewRecorder()
-	eg.policy(w, r)
+	eg.Policy(w, r)
 	var body struct {
 		Allowlist []string
 		Enforce   bool
@@ -190,7 +191,7 @@ func TestEgressPolicyServedWhenActiveEntriesUnreadable(t *testing.T) {
 func TestEgressCheckNormalizesInput(t *testing.T) {
 	st, ctx := newEgressMemberFixture(t)
 	_ = st.AddAllowlist(ctx, store.AllowlistEntry{ID: store.NewID(), Entry: "mcp.internal", State: "active", AddedAt: store.NowTS()})
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 
 	got := runCheck(t, eg, "host="+"https%3A%2F%2FMCP.Internal%3A8443%2Fmcp")
 	v, ok := got.Hosts["https://MCP.Internal:8443/mcp"]
@@ -206,16 +207,16 @@ func TestEgressCheckNormalizesInput(t *testing.T) {
 // told so rather than warning about a policy this deployment does not apply.
 func TestEgressCheckUnconfiguredDeployment(t *testing.T) {
 	st, _ := newEgressMemberFixture(t)
-	eg := newEgressAPI(&manager{store: st}, "tok", "", nil, nil)
+	eg := New(Options{Store: st, Token: "tok"})
 	if got := runCheck(t, eg, "host=nope.example"); got.Configured {
 		t.Fatalf("no AF_EGRESS_PROXY_ADDR must report configured=false: %+v", got)
 	}
 }
 
-func propose(t *testing.T, eg egressAPI, body string) (int, map[string]any) {
+func propose(t *testing.T, eg API, body string) (int, map[string]any) {
 	t.Helper()
 	w := httptest.NewRecorder()
-	eg.propose(w, httptest.NewRequest("POST", "/api/egress/propose", strings.NewReader(body)),
+	eg.Propose(w, httptest.NewRequest("POST", "/api/egress/propose", strings.NewReader(body)),
 		store.Identity{ID: "u1", Email: "member@x"}, store.MembershipView{TenantID: "t1"})
 	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
@@ -225,7 +226,7 @@ func propose(t *testing.T, eg egressAPI, body string) (int, map[string]any) {
 // The whole point of the member face: it can ask, it cannot allow.
 func TestEgressProposeNeverBecomesEffective(t *testing.T) {
 	st, ctx := newEgressMemberFixture(t)
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 
 	code, out := propose(t, eg, `{"entry":"MCP.Example.COM.","reason":"wiki MCP server"}`)
 	if code != 200 || out["state"] != "proposed" || out["entry"] != "mcp.example.com" {
@@ -265,7 +266,7 @@ func TestEgressProposeNeverBecomesEffective(t *testing.T) {
 
 func TestEgressProposeCollapsesDuplicates(t *testing.T) {
 	st, ctx := newEgressMemberFixture(t)
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 
 	if code, _ := propose(t, eg, `{"entry":"dup.example"}`); code != 200 {
 		t.Fatalf("first: %d", code)
@@ -301,7 +302,7 @@ func TestEgressProposeCollapsesDuplicates(t *testing.T) {
 
 func TestEgressProposeRejectsBadEntries(t *testing.T) {
 	st, ctx := newEgressMemberFixture(t)
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 
 	for _, tc := range []struct{ entry, code string }{
 		{"https://mcp.example.com/mcp", codeEgressEntryInvalid}, // a URL never matches as an entry
@@ -314,7 +315,7 @@ func TestEgressProposeRejectsBadEntries(t *testing.T) {
 		{"*.com", codeEgressEntryBroad},
 	} {
 		w := httptest.NewRecorder()
-		eg.propose(w, httptest.NewRequest("POST", "/api/egress/propose",
+		eg.Propose(w, httptest.NewRequest("POST", "/api/egress/propose",
 			strings.NewReader(`{"entry":`+quoteJSON(tc.entry)+`}`)), store.Identity{Email: "m@x"}, store.MembershipView{})
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("%q: want 400 got %d (%s)", tc.entry, w.Code, w.Body.String())

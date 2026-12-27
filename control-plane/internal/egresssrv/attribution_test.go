@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"context"
@@ -18,8 +18,8 @@ import (
 // once; the own proxy's id-less events keep their old at-least-once behaviour.
 func TestEgressIngestStoresGatewayEventsOnce(t *testing.T) {
 	ctx := context.Background()
-	st, _, mgr := reaperLifecycleFixture(t)
-	eg := newEgressAPI(mgr, "tok", "", &egressAuditDedup{}, nil)
+	st, _, mgr := workspaceFixture(t)
+	eg := New(Options{Store: mgr.store, Token: "tok", Dedup: &AuditDedup{}})
 	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC).UnixMilli()
 	body := `{"events":[` +
 		`{"id":"gw:100","at":` + strconv.FormatInt(at, 10) + `,"source":"10.0.1.5","dest":"140.82.112.3","host":"GitHub.com","allowed":true,"count":1},` +
@@ -29,7 +29,7 @@ func TestEgressIngestStoresGatewayEventsOnce(t *testing.T) {
 		r := httptest.NewRequest("POST", "/internal/egress", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer tok")
 		w := httptest.NewRecorder()
-		eg.ingest(w, r)
+		eg.Ingest(w, r)
 		if w.Code != 204 {
 			t.Fatalf("post %d: want 204, got %d", i, w.Code)
 		}
@@ -57,7 +57,7 @@ func TestEgressIngestStoresGatewayEventsOnce(t *testing.T) {
 }
 
 func TestEgressAttributionOf(t *testing.T) {
-	infra := parseEgressInfraCIDRs("10.0.0.0/24, 10.9.9.9 not-a-cidr")
+	infra := ParseInfraCIDRs("10.0.0.0/24, 10.9.9.9 not-a-cidr")
 	if len(infra) != 2 {
 		t.Fatalf("want two infra ranges (one prefix, one bare address), got %v", infra)
 	}
@@ -84,7 +84,7 @@ func TestEgressAttributionOf(t *testing.T) {
 }
 
 type addressStub struct {
-	hibernateStub
+	stoppedStub
 	held       []runtime.HeldAddress
 	unresolved []string
 	err        error
@@ -122,14 +122,14 @@ func openAddressRefs(t *testing.T, st *store.SQL, m string) []string {
 // open, a vanished holder closes it, and a stopped workspace with nothing open is not asked.
 func TestAddressRecorderKeepsIntervals(t *testing.T) {
 	ctx := context.Background()
-	st, ws, mgr := reaperLifecycleFixture(t)
+	st, ws, mgr := workspaceFixture(t)
 	rt := &addressStub{}
 	// Recent enough for the events endpoint's default window.
 	base := time.Now().Add(-time.Minute).UnixMilli()
 	mgr.rtFactory = stubFactory{rt: rt}
 	clock := time.UnixMilli(base + 10_000)
-	ar := &addressRecorder{mgr: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
-	eg := newEgressAPI(mgr, "tok", "", nil, nil)
+	ar := &addressRecorder{st: mgr.store, runtimes: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
+	eg := New(Options{Store: mgr.store, Token: "tok"})
 
 	rt.held = []runtime.HeldAddress{{Address: "10.0.1.5", Ref: "task/1", From: time.UnixMilli(base + 1_000)}}
 	ar.tick(ctx)
@@ -163,7 +163,7 @@ func TestAddressRecorderKeepsIntervals(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	eg.events(w, httptest.NewRequest("GET", "/api/admin/egress/events", nil), store.Identity{})
+	eg.Events(w, httptest.NewRequest("GET", "/api/admin/egress/events", nil), store.Identity{})
 	var resp egressEventsWire
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode %s: %v", w.Body.String(), err)
@@ -232,9 +232,9 @@ func TestAddressRecorderKeepsIntervals(t *testing.T) {
 // no tick fails because of it.
 func TestAddressRecorderRecoversFromAnAgedOutTask(t *testing.T) {
 	ctx := context.Background()
-	st, ws, mgr := reaperLifecycleFixture(t)
+	st, ws, mgr := workspaceFixture(t)
 	clock := time.Now()
-	ar := &addressRecorder{mgr: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
+	ar := &addressRecorder{st: mgr.store, runtimes: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
 	rt := &addressStub{held: []runtime.HeldAddress{{Address: "10.0.1.5", Ref: "task/A", From: clock.Add(-2 * time.Hour)}}}
 	mgr.rtFactory = stubFactory{rt: rt}
 	ar.tick(ctx)
@@ -269,7 +269,7 @@ func TestAddressRecorderRecoversFromAnAgedOutTask(t *testing.T) {
 // A sweep cut off by its deadline resumes with the workspaces it did not reach.
 func TestAddressRecorderResumesWhereTheSweepStopped(t *testing.T) {
 	ctx := context.Background()
-	st, ws0, mgr := reaperLifecycleFixture(t)
+	st, ws0, mgr := workspaceFixture(t)
 	stubs := stubsByName{ws0.ContainerName: &addressStub{}}
 	for _, name := range []string{"ws-b", "ws-c"} {
 		id, _ := st.UpsertIdentity(ctx, name+"@example.com", name, "")
@@ -284,7 +284,7 @@ func TestAddressRecorderResumesWhereTheSweepStopped(t *testing.T) {
 	}
 	mgr.rtFactory = stubs
 	clock := time.Now()
-	ar := &addressRecorder{mgr: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
+	ar := &addressRecorder{st: mgr.store, runtimes: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
 
 	// The deadline runs out while the second workspace is being asked.
 	sctx, cancel := context.WithCancel(ctx)
@@ -316,14 +316,14 @@ func TestAddressRecorderResumesWhereTheSweepStopped(t *testing.T) {
 // empty, so only the release hook can put its address on record.
 func TestReleaseHookRecordsAnAddressTheNextSweepCannotSee(t *testing.T) {
 	ctx := context.Background()
-	st, ws, mgr := reaperLifecycleFixture(t)
+	st, ws, mgr := workspaceFixture(t)
 	rt := &addressStub{}
 	mgr.rtFactory = stubFactory{rt: rt}
 	base := time.Now().Add(-time.Minute)
 	clock := base.Add(30 * time.Second)
-	ar := &addressRecorder{mgr: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
+	ar := &addressRecorder{st: mgr.store, runtimes: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
 
-	addressReleaseHook(mgr)(ctx, ws.MembershipID, ws.ID, []runtime.HeldAddress{{Address: "10.4.0.7", Ref: "pod-uid", From: base}})
+	AddressReleaseHook(func() store.Store { return mgr.store })(ctx, ws.MembershipID, ws.ID, []runtime.HeldAddress{{Address: "10.4.0.7", Ref: "pod-uid", From: base}})
 	ar.tick(ctx) // the pod is gone: the read is empty
 	if got := openAddressRefs(t, st, ws.MembershipID); len(got) != 0 {
 		t.Errorf("the released address must be closed by the next sweep: %v", got)
@@ -373,13 +373,13 @@ func (s snapshotOf) ReporterFor(runtime.Runtime) (runtime.AddressReporter, bool)
 // answered from it, and a snapshot that fails closes nothing.
 func TestAddressRecorderReadsFromTheSweepSnapshot(t *testing.T) {
 	ctx := context.Background()
-	st, ws, mgr := reaperLifecycleFixture(t)
+	st, ws, mgr := workspaceFixture(t)
 	own := &addressStub{}
 	snapRep := &addressStub{}
 	var snapshots int
 	mgr.rtFactory = snapshotFactory{stubFactory{rt: own}, &snapshots, snapRep}
 	clock := time.Now()
-	ar := &addressRecorder{mgr: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
+	ar := &addressRecorder{st: mgr.store, runtimes: mgr, interval: time.Minute, holder: "cp-1", now: func() time.Time { return clock }}
 
 	snapRep.held = []runtime.HeldAddress{{Address: "10.0.1.5", Ref: "task/1", From: clock.Add(-time.Minute)}}
 	ar.tick(ctx)

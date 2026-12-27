@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"bufio"
@@ -99,7 +99,7 @@ type egressArchiver struct {
 	batch int
 }
 
-func newEgressArchiver(st store.EgressAttributionStore, sink egressArchiveSink) *egressArchiver {
+func NewArchiver(st store.EgressAttributionStore, sink egressArchiveSink) *egressArchiver {
 	return &egressArchiver{st: st, sink: sink, batch: egressPurgeBatch}
 }
 

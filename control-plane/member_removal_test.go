@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/providedroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routegateway"
@@ -56,7 +57,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		conns: newConnRegistry(), master32: []byte("master-key-member-removal-0000000"),
 		publicBaseURL: "https://af.example", rtFactory: &stopRecordingFactory{},
 	}
-	cfg := config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{},
+	cfg := config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egresssrv.AuditDedup{},
 		publicBaseURL: "https://af.example"}
 	mux := buildMux(cfg)
 	h := workspaceListenerHandler(mux, mgr)

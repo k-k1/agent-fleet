@@ -4,7 +4,7 @@
 # in both; keep the two in step). On an enforcing egress gateway a host missing from
 # defaultEgressAllowlist breaks that kind with nothing pointing at the cause.
 #
-# Read by egress_runtime_hosts_test.go (control-plane): defaultEgressAllowlist admits every
+# Read by runtime_hosts_test.go (control-plane/internal/egresssrv): defaultEgressAllowlist admits every
 # plain line, admits no "!" or "-" line, no host appears twice, and every destination tag
 # exists in internal/agentroutes/catalog.json.
 #
