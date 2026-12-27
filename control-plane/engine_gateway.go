@@ -643,7 +643,7 @@ func (g engineGateway) props(w http.ResponseWriter, r *http.Request) {
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	claims, ok := g.verifyEngineSession(r.Context(), tok, time.Now())
 	if !ok || claims.Key != key {
-		// Same one-message-out, reason-in-the-log split as serve() (:482) and for the same
+		// Same one-message-out, reason-in-the-log split as serve() and for the same
 		// reason: the caller can do nothing different about any of "not a token", "expired" or
 		// "a token for the other engine", and the operator is the one who needs to tell them
 		// apart.
