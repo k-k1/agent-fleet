@@ -139,8 +139,13 @@ func classify(r io.Reader) (string, string, bool) {
 		// A permission a subagent asks for blocks the member all the same.
 		if ev.AgentID != "" && ev.Type != "permission.requested" && ev.Type != "permission.completed" {
 			switch ev.Type {
-			case "assistant.turn_start":
-				subs[ev.AgentID] = true
+			case "assistant.turn_start", "assistant.message", "tool.execution_start":
+				subs[ev.AgentID] = true // the last two: output after an error is a retry
+			case "session.error":
+				// Like the parent's, a turn that died with an error writes no turn_end.
+				if isTurnError(ev.Data.Message) {
+					delete(subs, ev.AgentID)
+				}
 			case "assistant.turn_end", "subagent.completed", "subagent.failed", "abort":
 				delete(subs, ev.AgentID)
 			}

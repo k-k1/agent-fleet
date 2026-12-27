@@ -47,15 +47,17 @@ func recallFrom(rd io.Reader) agents.RecalledSettings {
 		line, err := br.ReadBytes('\n')
 		if bytes.Contains(line, []byte(`"session.`)) {
 			var ev struct {
-				Type string `json:"type"`
-				Data struct {
+				Type    string `json:"type"`
+				AgentID string `json:"agentId"`
+				Data    struct {
 					SelectedModel   string  `json:"selectedModel"`
 					NewModel        string  `json:"newModel"`
 					ReasoningEffort *string `json:"reasoningEffort"`
 					NewMode         string  `json:"newMode"`
 				} `json:"data"`
 			}
-			if json.Unmarshal(line, &ev) == nil {
+			// A subagent's settings are not the ones this session resumes with.
+			if json.Unmarshal(line, &ev) == nil && ev.AgentID == "" {
 				d := ev.Data
 				switch ev.Type {
 				case "session.start", "session.resume":

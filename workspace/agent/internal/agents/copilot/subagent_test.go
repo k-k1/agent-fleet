@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
@@ -128,6 +129,57 @@ func TestSubagentErrorIsNoTurnEnd(t *testing.T) {
 	}
 }
 
+// A background subagent can report after the parent's last turn. Its tokens still count, on a
+// row the chat hides, and the rows already served stay as they were.
+func TestSubagentTokensAfterTheLastParentTurn(t *testing.T) {
+	const parent = `{"type":"user.message","data":{"content":"go"}}
+{"type":"assistant.turn_start","data":{"turnId":"0"}}
+{"type":"assistant.message","data":{"content":"started","outputTokens":5}}
+{"type":"assistant.turn_end","data":{"turnId":"0"}}
+`
+	const late = `{"type":"assistant.turn_start","agentId":"a1","data":{}}
+{"type":"assistant.message","agentId":"a1","data":{"content":"late","model":"child","outputTokens":10}}
+{"type":"assistant.turn_end","agentId":"a1","data":{}}
+`
+	before := parseEvents(writeFixture(t, parent))
+	turns := parseEvents(writeFixture(t, parent+late))
+	if len(turns) != len(before)+1 || turns[1].OutTok != before[1].OutTok {
+		t.Fatalf("turns = %+v, want one row more and the answer untouched", turns)
+	}
+	got := turns[2]
+	if !got.Sidechain || got.OutTok != 10 || got.Model != "child" || got.Text != "" || got.Parts == nil || len(got.Parts) != 0 {
+		t.Errorf("row = %+v, want a sidechain row holding only the tokens", got)
+	}
+}
+
+// A picture drawn while no parent turn is open opens a row for its card.
+func TestSubagentPictureBetweenParentTurns(t *testing.T) {
+	const events = `{"type":"user.message","data":{"content":"go"}}
+{"type":"tool.execution_start","agentId":"a1","data":{"toolCallId":"s1","toolName":"af-generate_image","arguments":{}}}
+{"type":"tool.execution_complete","agentId":"a1","data":{"toolCallId":"s1","success":true,"result":{"content":"{\"files\":[{\"path\":\"/g/image-1.png\"}]}"}}}
+`
+	turns := parseEvents(writeFixture(t, events))
+	if len(turns) != 2 || len(turns[1].Parts) != 2 || turns[1].Parts[1].Kind != "userfile" || turns[1].Idx <= turns[0].Idx {
+		t.Errorf("turns = %+v, want the trace and the card", turns)
+	}
+}
+
+func TestSubagentPromptAndSettingsAreNotTheSessions(t *testing.T) {
+	line := []byte(`{"type":"user.message","agentId":"a1","timestamp":"2026-01-02T00:00:00Z","data":{"content":"go"}}`)
+	if userMessageHolds(line, time.Time{}, "go") {
+		t.Error("a subagent's prompt counted as the typed one")
+	}
+	if !userMessageHolds(bytes.Replace(line, []byte(`"agentId":"a1",`), nil, 1), time.Time{}, "go") {
+		t.Fatal("the session's own prompt is no longer seen")
+	}
+	got := recallFrom(strings.NewReader(`{"type":"session.start","data":{"selectedModel":"parent"}}
+{"type":"session.model_change","agentId":"a1","data":{"newModel":"child"}}
+`))
+	if got.Model != "parent" {
+		t.Errorf("recalled model = %q, want the session's", got.Model)
+	}
+}
+
 // A subagent's turn_end used to close the parent's open turn (the capture has that
 // interleaving), which reads idle in the middle of it.
 func TestSubagentEventsDoNotEndTheParentTurn(t *testing.T) {
@@ -170,17 +222,21 @@ func TestSubagentRunningAfterTheParentTurn(t *testing.T) {
 		sub    = ended + `{"type":"assistant.turn_start","agentId":"a1","data":{}}` + "\n"
 	)
 	for name, c := range map[string]struct{ events, want string }{
-		"running":    {sub, "working"},
-		"turn end":   {sub + `{"type":"assistant.turn_end","agentId":"a1","data":{}}`, "idle"},
-		"failed":     {sub + `{"type":"subagent.failed","agentId":"a1","data":{}}`, "idle"},
-		"completed":  {sub + `{"type":"subagent.completed","agentId":"a1","data":{}}`, "idle"},
-		"aborted":    {sub + `{"type":"abort","agentId":"a1","data":{}}`, "idle"},
-		"shutdown":   {sub + `{"type":"session.shutdown","data":{}}`, "idle"},
-		"resumed":    {sub + `{"type":"session.resume","data":{}}`, "idle"},
-		"next turn":  {sub + prompt + `{"type":"assistant.turn_end","data":{}}`, "idle"},
-		"root error": {sub + `{"type":"session.error","data":{"message":"boom"}}`, "idle"},
-		"own error":  {prompt + `{"type":"session.error","agentId":"a1","data":{"message":"boom"}}`, "working"},
-		"asks":       {ended + `{"type":"permission.requested","agentId":"a1","data":{"requestId":"r1"}}`, "question"},
+		"running":         {sub, "working"},
+		"turn end":        {sub + `{"type":"assistant.turn_end","agentId":"a1","data":{}}`, "idle"},
+		"failed":          {sub + `{"type":"subagent.failed","agentId":"a1","data":{}}`, "idle"},
+		"completed":       {sub + `{"type":"subagent.completed","agentId":"a1","data":{}}`, "idle"},
+		"aborted":         {sub + `{"type":"abort","agentId":"a1","data":{}}`, "idle"},
+		"shutdown":        {sub + `{"type":"session.shutdown","data":{}}`, "idle"},
+		"resumed":         {sub + `{"type":"session.resume","data":{}}`, "idle"},
+		"next turn":       {sub + prompt + `{"type":"assistant.turn_end","data":{}}`, "idle"},
+		"root error":      {sub + `{"type":"session.error","data":{"message":"boom"}}`, "idle"},
+		"own error":       {prompt + `{"type":"session.error","agentId":"a1","data":{"message":"boom"}}`, "working"},
+		"sub error":       {sub + `{"type":"session.error","agentId":"a1","data":{"message":"boom"}}`, "idle"},
+		"retried":         {sub + `{"type":"session.error","agentId":"a1","data":{"message":"boom"}}` + "\n" + `{"type":"assistant.message","agentId":"a1","data":{}}`, "working"},
+		"other's error":   {sub + `{"type":"session.error","agentId":"a2","data":{"message":"boom"}}`, "working"},
+		"fallback notice": {sub + `{"type":"session.error","agentId":"a1","data":{"message":"Model \"x\" from --model flag is not available. Using \"auto\" instead."}}`, "working"},
+		"asks":            {ended + `{"type":"permission.requested","agentId":"a1","data":{"requestId":"r1"}}`, "question"},
 		"answered": {ended + `{"type":"permission.requested","agentId":"a1","data":{"requestId":"r1"}}` + "\n" +
 			`{"type":"permission.completed","agentId":"a1","data":{"requestId":"r1"}}`, "idle"},
 	} {

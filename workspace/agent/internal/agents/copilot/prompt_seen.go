@@ -69,13 +69,14 @@ func userMessageHolds(line []byte, since time.Time, want string) bool {
 		return false // cheap filter: every other event skips the JSON decode
 	}
 	var ev struct {
-		Type string `json:"type"`
-		TS   string `json:"timestamp"`
-		Data struct {
+		Type    string `json:"type"`
+		TS      string `json:"timestamp"`
+		AgentID string `json:"agentId"`
+		Data    struct {
 			Content string `json:"content"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(bytes.TrimRight(line, "\n"), &ev) != nil || ev.Type != "user.message" {
+	if json.Unmarshal(bytes.TrimRight(line, "\n"), &ev) != nil || ev.Type != "user.message" || ev.AgentID != "" {
 		return false
 	}
 	ts, err := time.Parse(time.RFC3339Nano, ev.TS)

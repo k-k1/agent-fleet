@@ -89,9 +89,6 @@ func parseEvents(path string) []transcript.Turn {
 	// edits (the changed-files list reads them off Parts) and generated pictures. hidden holds
 	// its other tool calls by id until the result says whether one made a picture.
 	hidden := map[string]transcript.Part{}
-	// Output tokens a subagent spent, waiting for the next rendered parent turn: the usage
-	// figures are summed off turns, and a subagent can report while no parent turn is open.
-	subTok := 0
 
 	flush := func() {
 		if cur == nil {
@@ -120,8 +117,6 @@ func parseEvents(path string) []transcript.Turn {
 		}
 		cur.Text = text
 		if len(cur.Parts) > 0 {
-			cur.OutTok += subTok
-			subTok = 0
 			turns = append(turns, *cur)
 		}
 		cur = nil
@@ -158,13 +153,25 @@ func parseEvents(path string) []transcript.Turn {
 		// A subagent's prompt, replies, errors and turn boundaries are not the member's
 		// messages nor the parent's answer; the launching tool call carries its result.
 		if sub && ev.Type != "tool.execution_start" && ev.Type != "tool.execution_complete" {
+			// Its output tokens still count: on the parent's open turn, or, with none open (a
+			// background one reporting late), on a sidechain row of their own, which the chat
+			// hides and the usage figures sum.
 			if ev.Type == "assistant.message" {
 				var d struct {
-					OutputTokens int `json:"outputTokens"`
+					Model        string `json:"model"`
+					OutputTokens int    `json:"outputTokens"`
 				}
-				if json.Unmarshal(ev.Data, &d) == nil {
-					subTok += d.OutputTokens
+				if json.Unmarshal(ev.Data, &d) != nil || d.OutputTokens == 0 {
+					continue
 				}
+				if cur != nil {
+					cur.OutTok += d.OutputTokens
+					continue
+				}
+				turns = append(turns, transcript.Turn{
+					Role: "assistant", Sidechain: true, Model: d.Model, OutTok: d.OutputTokens,
+					TS: ev.TS, Idx: idx, Parts: []transcript.Part{},
+				})
 			}
 			continue
 		}
