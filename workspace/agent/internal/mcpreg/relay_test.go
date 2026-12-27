@@ -148,6 +148,32 @@ func cleanupAfterRelays(t *testing.T, restore func()) {
 	})
 }
 
+// A connection goroutine that has read its request and not yet counted itself is invisible to the
+// wait in settleRelays, so a handler that starts after the stop must serve nothing.
+func TestRelayHandlerStartingAfterTheStopServesNothing(t *testing.T) {
+	var h http.Handler
+	old := relayBuilt
+	relayBuilt = func(built http.Handler) { h = built }
+	t.Cleanup(func() { relayBuilt = old })
+	up := newUpstream(t, okFor("tok-initial"))
+	e := newRelayEnv(t, up)
+	call := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, e.base+relayPath(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Header.Set(RelayKeyHeader, e.key)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	// The control: the same call is served while the relay is up.
+	if rec := call(); rec.Code != http.StatusOK || up.count() != 1 {
+		t.Fatalf("before the stop: %d %q, %d upstream requests", rec.Code, rec.Body, up.count())
+	}
+	settleRelays(t)
+	if rec := call(); rec.Code != http.StatusServiceUnavailable || up.count() != 1 {
+		t.Fatalf("after the stop: %d %q, %d upstream requests", rec.Code, rec.Body, up.count())
+	}
+}
+
 type relayEnv struct {
 	t    *testing.T
 	up   *upstream

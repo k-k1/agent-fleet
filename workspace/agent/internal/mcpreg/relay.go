@@ -179,9 +179,13 @@ func StartRelay() (stop func(), err error) {
 	// so a config written meanwhile waits rather than naming a relay that refuses tool calls.
 	relay.mu.Lock()
 	meter := openMeterLocked()
+	stopped := new(atomic.Bool)
 	srv := &http.Server{
-		Handler:           relayHandler(cfg.Key, meter),
+		Handler:           relayHandler(cfg.Key, meter, stopped),
 		ReadHeaderTimeout: 15 * time.Second,
+	}
+	if relayBuilt != nil {
+		relayBuilt(srv.Handler)
 	}
 	if relayBeforePublish != nil {
 		relayBeforePublish()
@@ -203,6 +207,7 @@ func StartRelay() (stop func(), err error) {
 			relay.key, relay.port, relay.meter = "", 0, nil
 		}
 		relay.mu.Unlock()
+		stopped.Store(true) // before the Close: see relayServing
 		_ = srv.Close()
 		_ = ln.Close() // Serve may not have registered it yet; the port is free when stop returns
 		meter.close()
@@ -212,6 +217,10 @@ func StartRelay() (stop func(), err error) {
 // relayBeforePublish, when set, runs between opening a relay's counter and publishing it; a test
 // holds a start there.
 var relayBeforePublish func()
+
+// relayBuilt, when set, is given the handler of a relay being started; a test calls it after the
+// stop, as a connection that read its request just before would.
+var relayBuilt func(http.Handler)
 
 // relayDef is how an OAuth definition is spelled in a CLI's config: the relay URL and the key
 // header, nothing of the real server. ok is false when the definition may not be written now:
@@ -271,12 +280,20 @@ func viaRelay(d ServerDef) bool {
 // relayServing counts the requests being served by the handlers of every relay of the process. A
 // stop closes the connections and does not wait for their handlers, so a test waits for zero
 // before it puts back a package variable a handler reads.
+//
+// A handler may not have counted itself yet when that zero is read. It therefore counts first and
+// looks at its relay's stopped flag second, and the stop sets the flag first: a handler the wait
+// could not see serves nothing.
 var relayServing atomic.Int64
 
-func relayHandler(key string, meter *meterStore) http.Handler {
+func relayHandler(key string, meter *meterStore, stopped *atomic.Bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		relayServing.Add(1)
 		defer relayServing.Add(-1)
+		if stopped.Load() {
+			relayFail(w, http.StatusServiceUnavailable, "the MCP relay is stopping")
+			return
+		}
 		serveRelay(w, r, key, meter)
 	})
 }
