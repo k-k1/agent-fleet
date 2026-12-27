@@ -15,6 +15,12 @@ import (
 // and a line budget was rejected because every feature PR would edit it.
 const mainFilesAllowlist = "testdata/main-files.txt"
 
+// mainFilesCeiling is the most files the allowlist may hold. The list alone did not stop growth: a
+// new file only needs a new line, and package main went from 198 files to 233 that way (ADR 0161).
+// It only ever falls. It is a ceiling and not an exact count because two PRs that each move a file
+// out would write the same number here, merge cleanly, and leave main red.
+const mainFilesCeiling = 230
+
 // TestMainFilesAllowlist fails on a package-main file that is not listed and
 // on a listed file that no longer exists, so the list only ever shrinks.
 func TestMainFilesAllowlist(t *testing.T) {
@@ -53,6 +59,15 @@ func TestMainFilesAllowlist(t *testing.T) {
 	}
 	if len(listed) == 0 {
 		t.Fatalf("%s lists no files; the scan would accept nothing", mainFilesAllowlist)
+	}
+
+	switch n := len(listed); {
+	case n > mainFilesCeiling:
+		t.Errorf("%s lists %d files, ceiling %d: package main may not grow.\n"+
+			"Put the new code in internal/<pkg>. If a file really has to live in main, move another one out in the same PR; do not raise mainFilesCeiling (ADR 0161, P4).",
+			mainFilesAllowlist, n, mainFilesCeiling)
+	case n < mainFilesCeiling:
+		t.Logf("%s lists %d files, below the ceiling %d; lower mainFilesCeiling to %d in this PR.", mainFilesAllowlist, n, mainFilesCeiling, n)
 	}
 
 	var added, gone []string
