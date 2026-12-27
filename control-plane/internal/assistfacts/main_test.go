@@ -32,6 +32,38 @@ func found(rt runtime.Runtime) func(context.Context) (runtime.Runtime, error) {
 	return func(context.Context) (runtime.Runtime, error) { return rt, nil }
 }
 
+// unreadable is a workspace whose state could not be read: State would say "none".
+type unreadable struct{ fakeRuntime }
+
+func (unreadable) StateWithError(context.Context) (string, error) {
+	return "none", errors.New("inner detail")
+}
+
+func TestAStateThatCouldNotBeReadIsNotStopped(t *testing.T) {
+	f := setup(t)
+	rec := httptest.NewRecorder()
+	f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(unreadable{fakeRuntime{state: "none"}}), http.DefaultClient)
+	if body := rec.Body.String(); rec.Code != 200 || !strings.Contains(body, `"workspace":"failed"`) || strings.Contains(body, "inner") {
+		t.Errorf("%d %s", rec.Code, body)
+	}
+}
+
+// Every field handed down is compared, also those the Console does not draw.
+func TestAnAnswerThatDroppedAFieldIsRefused(t *testing.T) {
+	const full = `{"key":"k","version":"1","kind":"work_item","reasons":["open"],"item":"i","itemKind":"issue","repo":"acme/web","started":[{"session":"s1","at":"t"}],"detail":"d","messages":2,"since":"t","observedAt":"t","seen":"now"}`
+	var sources []string
+	for _, name := range agentSources {
+		sources = append(sources, `{"name":"`+name+`","read":true}`)
+	}
+	for _, drop := range []string{"", `"itemKind":"issue",`, `"repo":"acme/web",`, `"started":[{"session":"s1","at":"t"}],`, `"detail":"d",`, `"messages":2,`} {
+		out := mainAnswer{Messages: json.RawMessage(`[{"id":"m","kind":"summary","at":"t"}]`), Sources: json.RawMessage("[" + strings.Join(sources, ",") + "]"),
+			Facts: json.RawMessage("[" + strings.Replace(full, drop, "", 1) + "]")}
+		if err := checkAnswer(out, []byte(`{"facts":[`+full+`],"sources":[]}`)); (err == nil) != (drop == "") {
+			t.Errorf("without %s: %v", drop, err)
+		}
+	}
+}
+
 // Without a workspace, or with one that cannot be resolved, the Control Plane's facts are told.
 func TestHandleMainWithoutAWorkspace(t *testing.T) {
 	for want, err := range map[string]error{WorkspaceStopped: nil, WorkspaceFailed: errors.New("inner detail")} {

@@ -26,7 +26,7 @@ const (
 const (
 	WorkspaceRead    = "read"
 	WorkspaceStopped = "stopped" // not running, so not asked
-	WorkspaceFailed  = "failed"  // running, and gave no usable answer: an older Agent, or a failed read
+	WorkspaceFailed  = "failed"  // gave no usable answer (an older Agent, a failed read), or its state could not be read
 )
 
 // mainAnswer is the main conversation. The Agent's parts are passed on as they are.
@@ -62,8 +62,12 @@ func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.
 	}
 	out := mainAnswer{Workspace: WorkspaceStopped}
 	rt, err := find(r.Context())
-	if err == nil && rt != nil && rt.State(r.Context()) == "running" {
-		out, err = askAgent(r.Context(), rt, client, handed)
+	if err == nil && rt != nil {
+		// A state that could not be read is not "stopped", which is what State would make of it.
+		var state string
+		if state, err = runtime.StateWithError(r.Context(), rt); err == nil && state == "running" {
+			out, err = askAgent(r.Context(), rt, client, handed)
+		}
 	}
 	if err != nil {
 		log.Printf("assistant facts: the workspace of membership %s: %v", mv.MembershipID, err)
@@ -148,17 +152,18 @@ func (f answerFact) whole() bool {
 // because the Console takes the first of a name and the check would have to take the same one.
 func checkAnswer(out mainAnswer, handed []byte) error {
 	var facts []answerFact
+	var whole []Fact // the same with every field of the Control Plane's own
 	var sources []answerSource
 	var messages []answerMessage
 	var own struct {
-		Facts   []answerFact
+		Facts   []Fact
 		Sources []answerSource
 	}
 	for _, x := range []struct {
 		part string
 		raw  []byte
 		into any
-	}{{"facts", out.Facts, &facts}, {"sources", out.Sources, &sources}, {"messages", out.Messages, &messages}, {"handed", handed, &own}} {
+	}{{"facts", out.Facts, &facts}, {"facts", out.Facts, &whole}, {"sources", out.Sources, &sources}, {"messages", out.Messages, &messages}, {"handed", handed, &own}} {
 		if err := json.Unmarshal(x.raw, x.into); err != nil {
 			return fmt.Errorf("%s of the answer: %w", x.part, err)
 		}
@@ -166,15 +171,15 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 	if facts == nil || len(messages) == 0 { // null decodes too
 		return fmt.Errorf("an answer without facts or messages")
 	}
-	told, named := map[string]answerFact{}, map[string]answerSource{}
-	for _, f := range facts {
+	told, named := map[string]Fact{}, map[string]answerSource{}
+	for i, f := range facts {
 		if !f.whole() {
 			return fmt.Errorf("a fact without its fields")
 		}
 		if _, dup := told[f.Key]; dup {
 			return fmt.Errorf("two facts %q", f.Key)
 		}
-		told[f.Key] = f
+		told[f.Key] = whole[i]
 	}
 	for _, s := range sources {
 		if s.Name == "" || s.Read == nil || slices.ContainsFunc(s.Gaps, func(g Gap) bool { return g.Reason == "" }) {

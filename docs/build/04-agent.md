@@ -891,7 +891,7 @@ the member has read; it never goes back.
   with those after it, until they go back. The Console tells the Agent by itself, so that call is no
   activity that keeps the workspace running, and creates none (`passive` in the relay table).
 - **The record is `assistant-main/main.json` under `AgentStateDir`**, limited to the newest 200
-  messages. A damaged file starts over; a file that cannot be read is an error, not an empty record.
+  messages. A damaged message is left out, and a file that is no JSON starts over; a file that cannot be read is an error, not an empty record.
 
 ### Which language a prompt is written in
 

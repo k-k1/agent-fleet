@@ -187,7 +187,39 @@ func (k *Keeper) load() (record, error) {
 		log.Printf("assistant: the main conversation is damaged and starts over: %v", err)
 		return record{}, nil
 	}
-	return rec, nil
+	return rec.mended(), nil
+}
+
+// mended is the record without its damaged messages. The Control Plane refuses an answer with one of
+// them whole (checkAnswer), so a single one would hide the conversation until it left the record.
+func (rec record) mended() record {
+	out := record{ReadTo: rec.ReadTo}
+	ids := map[string]bool{}
+	for _, m := range rec.Messages {
+		if !m.whole() || ids[m.ID] {
+			if m.ID == rec.ReadTo && !ids[m.ID] { // what is before it was read too
+				out.ReadTo = ""
+				if n := len(out.Messages); n > 0 {
+					out.ReadTo = out.Messages[n-1].ID
+				}
+			}
+			continue
+		}
+		ids[m.ID] = true
+		out.Messages = append(out.Messages, m)
+	}
+	if n := len(rec.Messages) - len(out.Messages); n > 0 {
+		log.Printf("assistant: %d damaged messages of the main conversation are left out", n)
+	}
+	return out
+}
+
+func (m Message) whole() bool {
+	return m.ID != "" && m.Kind != "" && m.At != "" &&
+		!slices.ContainsFunc(m.Facts, func(f Fact) bool {
+			return f.Key == "" || f.Version == "" || f.Kind == "" || f.Seen == "" || f.Since == "" || f.ObservedAt == "" || len(f.Reasons) == 0
+		}) &&
+		!slices.ContainsFunc(m.Unsure, func(u Unsure) bool { return u.Source == "" || len(u.Reasons) == 0 })
 }
 
 func (k *Keeper) save(rec record, check func() error) error {

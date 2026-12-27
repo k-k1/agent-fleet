@@ -46,7 +46,7 @@ func (f *fixture) open(handed ...Fact) View {
 }
 
 func fact(kind, reason string) assistfacts.Fact {
-	return assistfacts.Fact{Key: kind + ":" + reason, Version: "v", Kind: kind, Reasons: []string{reason}}
+	return assistfacts.Fact{Key: kind + ":" + reason, Version: "v", Kind: kind, Reasons: []string{reason}, Since: "t", ObservedAt: "t", Seen: "now"}
 }
 
 func keys(facts []Fact) string {
@@ -218,6 +218,29 @@ func TestAFailedCollectionSaysNothing(t *testing.T) {
 	}
 }
 
+func TestADamagedMessageIsLeftOutAndTheRestStays(t *testing.T) {
+	const good = `{"id":"ID","kind":"summary","at":"t","day":"d","facts":[]}`
+	msg := func(id string) string { return strings.Replace(good, "ID", id, 1) }
+	for name, c := range map[string]struct{ bad, readTo, wantRead string }{
+		"no id":                  {msg(""), "a", "a"},
+		"twice":                  {msg("a"), "a", "a"},
+		"no time":                {`{"id":"x","kind":"summary","facts":[]}`, "x", "a"},
+		"a fact without its key": {`{"id":"x","kind":"summary","at":"t","facts":[{"kind":"session"}]}`, "b", "b"},
+		"unsure of nothing":      {`{"id":"x","kind":"summary","at":"t","unsure":[{}]}`, "", ""},
+	} {
+		f := setup(t)
+		f.open()
+		body := `{"messages":[` + msg("a") + "," + c.bad + "," + msg("b") + `],"readTo":"` + c.readTo + `"}`
+		if err := os.WriteFile(f.k.Path(), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		v := f.open()
+		if len(v.Messages) != 3 || v.Messages[0].ID != "a" || v.Messages[1].ID != "b" || v.ReadTo != c.wantRead {
+			t.Errorf("%s: read to %q of %+v", name, v.ReadTo, v.Messages)
+		}
+	}
+}
+
 func TestADamagedRecordStartsOverAndAnUnreadableOneDoesNot(t *testing.T) {
 	f := setup(t)
 	f.open()
@@ -245,7 +268,7 @@ func TestHandlers(t *testing.T) {
 		h(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), f.k)
 		return rec
 	}
-	rec := post(handleOpen, `{"facts":[{"key":"work_item:github:a#1","version":"1","kind":"work_item","reasons":["open"],"itemKind":"issue"}],"sources":[]}`)
+	rec := post(handleOpen, `{"facts":[{"key":"work_item:github:a#1","version":"1","kind":"work_item","reasons":["open"],"itemKind":"issue","since":"t","observedAt":"t","seen":"now"}],"sources":[]}`)
 	var v View
 	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || rec.Code != 200 || len(v.Facts) != 1 || v.Facts[0].ItemKind != "issue" {
 		t.Fatalf("open: %d %s %v", rec.Code, rec.Body, err)

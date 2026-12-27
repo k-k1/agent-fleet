@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { Fact, MainView } from "./api.ts";
 import { setChatSeed, takeChatSeed } from "../chat/chatSeed.ts";
 
-const calls: { url: string; body: unknown }[] = [];
+const calls: { url: string; method?: string; body: unknown }[] = [];
 let answer: () => Response | Promise<Response>;
 let readAnswer: () => Response | Promise<Response>;
 let create: () => Response | Promise<Response>;
@@ -15,7 +15,7 @@ vi.stubGlobal(
   "fetch",
   vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (url.includes("api/assistant/main")) return answer();
     if (url.includes("api/assistant/read")) return readAnswer();
     if (url.includes("api/chat/conversations")) return create();
@@ -68,6 +68,7 @@ const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { setPopoutMode } = await import("../../lib/popoutMode.ts");
 const { setTenant, setUser } = await import("../../core/api/client.ts");
 const { useReposStore } = await import("../repos/store.ts");
+const { useSessionsStore } = await import("../sessions/store.ts");
 const { useWorkItemModal } = await import("../workitems/modal.ts");
 const { useSettingsUI } = await import("../settings/store.ts");
 const { setLocale } = await import("../../lib/i18n/index.ts");
@@ -184,6 +185,39 @@ describe("the main conversation", () => {
     expect(reads()).toEqual(["m1"]);
   });
 
+  it("marks nothing under a drawer or a dialog, and looks again once that is gone", async () => {
+    const cover = document.body.appendChild(document.createElement("div"));
+    let covered = true;
+    document.elementFromPoint = () => (covered ? cover : body());
+    try {
+      await mount(view());
+      expect(reads()).toEqual([]);
+      covered = false;
+      await act(async () => await new Promise((r) => setTimeout(r, 600)));
+      expect(reads()).toEqual(["m1"]);
+    } finally {
+      delete (document as Partial<Document>).elementFromPoint;
+      cover.remove();
+    }
+  });
+
+  it("comes back from To do, or from a stop, to where the member was", async () => {
+    await mount(many("m1"));
+    await scrollTo(200);
+    await press("To do");
+    await press("Conversation");
+    expect(body().scrollTop).toBe(200);
+    await reload(view({ workspace: "stopped", messages: undefined }));
+    await scrollTo(0); // as a browser does to a list that got short
+    await reload(many("m3"));
+    expect(body().scrollTop).toBe(200);
+    // A message that came meanwhile is gone to.
+    await press("To do");
+    await reload(many("m3", 5));
+    await press("Conversation");
+    expect(body().scrollTop).toBe(300);
+  });
+
   it("marks nothing in a pane that is not shown", async () => {
     screen = 0;
     await mount(view());
@@ -285,6 +319,19 @@ describe("the main conversation", () => {
     };
     expect(await opened("https://github.com/acme/web/pull/7?x=1")).toBe("https://github.com/acme/web/pull/7");
     expect(await opened("https://evil.example/acme/web/pull/7")).not.toContain("evil");
+  });
+
+  it("opens the first session of a fact that is still one to open", async () => {
+    const f = fact({ sessions: [{ name: "s1", display: "" }, { name: "s2", display: "" }] });
+    const s = (name: string, o = {}) => ({ name, kind: "claude", alive: true, ...o }) as never;
+    await mount(view({ facts: [f] }));
+    await act(async () => useSessionsStore.setState({ loaded: true, sessions: [s("s2")] }));
+    await press("Open session");
+    expect(openSessionByName).toHaveBeenCalledWith("s2");
+    await act(async () => useSessionsStore.setState({ sessions: [s("s1", { kind: "shell", alive: false, resumable: false })] }));
+    expect(button("Open session")).toBeUndefined();
+    await act(async () => useSessionsStore.setState({ loaded: false, sessions: [] }));
+    expect(button("Open session")).toBeTruthy();
   });
 
   it("goes to the MCP server that asks for a sign-in", async () => {
@@ -533,6 +580,17 @@ describe("the main conversation", () => {
     expect(openChat).not.toHaveBeenCalled();
   });
 
+  it("gives up a draft that another tab handed over, and not one written since", async () => {
+    await mount(view());
+    await type("Shared");
+    const key = Object.keys(localStorage).find((k) => k.startsWith("af.assistant-main-draft."))!;
+    const gone = (oldValue: string) => act(async () => window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue: null })));
+    await gone("An older one");
+    expect(host.querySelector("textarea")!.value).toBe("Shared");
+    await gone("Shared");
+    expect(host.querySelector("textarea")!.value).toBe("");
+  });
+
   it("keeps the draft when the chat did not open", async () => {
     await mount(view());
     await type("Not yet");
@@ -541,6 +599,8 @@ describe("the main conversation", () => {
     await settle();
     expect(host.querySelector("textarea")!.value).toBe("Not yet");
     expect(button("Ask").disabled).toBe(false);
+    // Nor does the empty conversation stay behind.
+    expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual([expect.stringContaining("api/chat/conversations/c1")]);
     await type("");
   });
 

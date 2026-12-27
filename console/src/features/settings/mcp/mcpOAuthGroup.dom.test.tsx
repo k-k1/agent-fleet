@@ -965,6 +965,20 @@ describe("refusals shown on the tab", () => {
 });
 
 describe("a step-up is one server's", () => {
+  it("is what a request for that server goes to, and the panel for another member", async () => {
+    const { useSettingsUI } = await import("../store.ts");
+    fake.servers = [def("a"), def("b"), def("c")];
+    fake.granted = true;
+    fake.covers = ["a", "b", "c"];
+    fake.stepUps = { b: "wide:mail" };
+    useSettingsUI.setState({ settingsTarget: "mcp:b" });
+    await mount();
+    expect(q(".p-card-flash")).toEqual([rowOf("B")]);
+    q(".p-card-flash")[0]!.classList.remove("p-card-flash");
+    await act(async () => useSettingsUI.setState({ settingsTarget: "mcp:a" }));
+    expect(q(".p-card-flash")).toEqual(q('[data-testid="mcp-group"]'));
+  });
+
   it("shows on the row of the server whose tool asked, not on the group panel or the other rows", async () => {
     fake.servers = [def("a"), def("b"), def("c")];
     fake.granted = true;

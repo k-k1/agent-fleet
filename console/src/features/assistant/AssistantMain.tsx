@@ -4,7 +4,7 @@
 // Opening the view collects the facts again. It never starts the workspace: while that is stopped,
 // only what the Control Plane holds is shown, and the view says so.
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import type { FormEvent, KeyboardEvent, ReactNode } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from "react";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
@@ -20,9 +20,11 @@ import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useReposStore } from "../repos/store.ts";
+import { useSessionsStore } from "../sessions/store.ts";
+import { sessionOpenable } from "../sessions/sessionOpenable.ts";
 import { useSchedulesOffered } from "../schedules/offered.ts";
 import { ViewNav } from "../settings/parts/viewNav.tsx";
-import { chatCreate } from "../chat/api.ts";
+import { chatCreate, chatDelete } from "../chat/api.ts";
 import { openChatAsked } from "../chat/open.ts";
 import { assistantMain, assistantRead } from "./api.ts";
 import type { Fact, MainView, Message, Source } from "./api.ts";
@@ -57,6 +59,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const told = useRef("");
   // The messages whose end has been on screen.
   const ends = useRef(new Set<string>());
+  // Where the member was in the conversation. "To do" and a stopped workspace take it off the screen.
+  const place = useRef<Place | null>(null);
   const prefix = useId();
   const panel = useRef<HTMLDivElement>(null);
 
@@ -156,7 +160,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       )}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
-        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} onTodo={toTodo} onSeen={seen} />}
+        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} />}
         {view && tab === "todo" && <Todo view={view} />}
         {/* Mounted under both tabs: a press goes on while the member looks at the other one. */}
         <Ask hidden={tab !== "talk"} rev={rev} running={wsState === "running"} />
@@ -170,7 +174,13 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
 const readUpTo = (messages: Message[], ...ids: (string | undefined)[]): number =>
   Math.max(...ids.map((id) => messages.findIndex((m) => m.id === id)));
 
-function Talk({ view, newFrom, onTodo, onSeen }: { view: MainView; newFrom: string | null; onTodo(): void; onSeen(ids: string[]): void }) {
+interface Place {
+  top: number;
+  /** The newFrom it was under: another one means there are new messages to go to. */
+  newFrom: string | null;
+}
+
+function Talk({ view, newFrom, place, onTodo, onSeen }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void }) {
   const tr = useT();
   const messages = view.messages ?? [];
   const body = useRef<HTMLDivElement>(null);
@@ -180,23 +190,38 @@ function Talk({ view, newFrom, onTodo, onSeen }: { view: MainView; newFrom: stri
   // only a reader who was at the end.
   useEffect(() => {
     const el = body.current;
-    if (!el || !has || !atEnd.current) return;
+    if (!el || !has) return;
+    if (place.current && place.current.newFrom === newFrom) {
+      el.scrollTop = place.current.top;
+      return;
+    }
+    if (!atEnd.current) return;
     const mark = el.querySelector("[data-new]");
     if (mark) mark.scrollIntoView({ block: "start" });
     else el.scrollTop = el.scrollHeight;
-  }, [has, newFrom]);
+  }, [has, newFrom, place]);
   // A message is read once its end has been on screen: opening shows only the first unread ones. A
-  // hidden tab or a pane behind another shows nothing (the latter has no height).
+  // hidden tab or a pane behind another shows nothing (the latter has no height), and neither does
+  // what the phone's drawer or a dialog covers. Nothing tells when a cover goes, so it is looked at
+  // again while there is one.
   useEffect(() => {
     const el = body.current;
     if (!el) return;
+    let again: ReturnType<typeof setTimeout> | undefined;
     const look = () => {
+      clearTimeout(again);
       if (document.hidden || el.clientHeight === 0) return;
+      if (has) place.current = { top: el.scrollTop, newFrom };
       atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
-      const { top, bottom } = el.getBoundingClientRect();
+      const { top, bottom, left } = el.getBoundingClientRect();
+      const covered = (y: number) =>
+        typeof document.elementFromPoint === "function" && !el.contains(document.elementFromPoint(left + el.clientWidth / 2, y));
       const shown = [...el.querySelectorAll<HTMLElement>("[data-msg]")].filter((m) => {
         const end = m.getBoundingClientRect().bottom;
-        return end > top && end <= bottom + 1;
+        if (end <= top || end > bottom + 1) return false;
+        if (!covered(Math.min(end, bottom) - 1)) return true;
+        again = setTimeout(look, 500);
+        return false;
       });
       onSeen(shown.map((m) => m.dataset.msg!));
     };
@@ -206,11 +231,12 @@ function Talk({ view, newFrom, onTodo, onSeen }: { view: MainView; newFrom: stri
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(look);
     ro?.observe(el);
     return () => {
+      clearTimeout(again);
       el.removeEventListener("scroll", look);
       document.removeEventListener("visibilitychange", look);
       ro?.disconnect();
     };
-  }, [onSeen, newFrom]);
+  }, [onSeen, newFrom, has, place]);
   return (
     <div className="asstmain-body" ref={body}>
       {!has && (
@@ -303,9 +329,14 @@ function Actions({ f, main }: { f: Fact; main?: boolean }) {
   const alone = usePopoutMode() === "popout";
   const schedules = useSchedulesOffered();
   const title = factTitle(f);
+  const sessions = useSessionsStore((s) => s.sessions);
+  const loaded = useSessionsStore((s) => s.loaded);
+  const running = useWorkspaceStore((s) => s.state === "running");
+  // A session can be deleted, or no longer be one that opens, after the facts were collected.
+  const opens = (name: string) => !loaded || sessions.some((s) => s.name === name && sessionOpenable(s, running));
   return (
     <div className="asstmain-actions">
-      {factActions(f, repos).map((a, i) =>
+      {factActions(f, repos, opens).map((a, i) =>
         a.needs && (alone || (a.needs === "schedules" && !schedules)) ? (
           <span key={a.label} className="asstmain-faint">
             {tr(alone ? "asst.main.needs_full" : "asst.main.schedules_off")}
@@ -398,6 +429,14 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
       here.current = false;
     };
   }, []);
+  // Another tab shows the same draft, and one of them handed it to a chat (or emptied it).
+  useEffect(() => {
+    const gone = (e: StorageEvent) => {
+      if (draft && e.key === draft && e.newValue === null) setText((now) => (now === e.oldValue ? "" : now));
+    };
+    window.addEventListener("storage", gone);
+    return () => window.removeEventListener("storage", gone);
+  }, [draft, setText]);
   const ready = known && running && !busy && !!text.trim();
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -406,18 +445,23 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
     // The conversation and the draft stay with whom they are of, and a closed pane opens nothing.
     const wanted = () => getFoldScopeRev() === rev && here.current;
     const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
-    if (!wanted()) return;
+    // A conversation that is not opened would stay behind, empty and in no list.
+    const drop = () => {
+      if (c?.id && getFoldScopeRev() === rev) chatDelete(c.id).catch(() => {});
+    };
+    if (!wanted()) return drop();
     if (!c?.id) {
       setBusy(false);
       toast(tr("asst.main.ask_failed"));
       return;
     }
-    await openChatAsked(c.id, text, wanted, () => {
+    const opened = await openChatAsked(c.id, text, wanted, () => {
       // What was typed meanwhile stays. The chat can have taken this view's place, and a view that is
       // gone no longer writes its draft.
       if (readDraft(draft) === text) clearDraft(draft);
       setText((now) => (now === text ? "" : now));
     });
+    if (!opened) drop();
     setBusy(false);
   };
   const onKey = (e: KeyboardEvent) => {

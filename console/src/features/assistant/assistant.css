@@ -20,6 +20,19 @@
 .asstmain-tabs [role="tablist"] {
   border-bottom: 0;
 }
+/* Too narrow for one line: the tabs get their own, up to the pane's edges, which the band's padding
+   keeps free only for the controls of the first line. */
+@container paneview (max-width: 340px) {
+  .asstmain .view-head {
+    flex-wrap: wrap;
+  }
+  .asstmain-tabs {
+    order: 1;
+    width: calc(100% + 14px + var(--pane-ctl-w, 56px));
+    margin-right: calc(10px - var(--pane-ctl-w, 56px));
+    margin-left: -24px;
+  }
+}
 .asstmain-count {
   margin-left: 4px;
   color: var(--muted);

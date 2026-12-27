@@ -23,11 +23,12 @@ export interface FactAction {
   run(): void;
 }
 
-/** The actions of a fact, the main one first. `repos` are the working copies the Console can open. */
-export function factActions(f: Fact, repos: Repo[]): FactAction[] {
+/** The actions of a fact, the main one first. `repos` are the working copies the Console can open,
+ *  `opens` tells whether a session is one it can open. */
+export function factActions(f: Fact, repos: Repo[], opens: (session: string) => boolean): FactAction[] {
   const out: FactAction[] = [];
   const add = (label: MsgKey, icon: string, run: () => void, needs?: FactAction["needs"]) => out.push({ label, icon, run, needs });
-  const session = f.sessions?.[0]?.name;
+  const session = f.sessions?.find((s) => opens(s.name))?.name;
   const item = f.item ?? "";
   switch (f.kind) {
     case "sign_in":
