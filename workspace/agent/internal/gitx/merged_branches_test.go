@@ -36,14 +36,23 @@ func TestMergedLocalBranches(t *testing.T) {
 	// Not offered: long-lived names. trunk is what origin/HEAD names.
 	mustGit(t, dir, "branch", "develop")
 	mustGit(t, dir, "branch", "master")
+	mustGit(t, dir, "branch", "main")
 	// Not offered: merged into HEAD but ahead of its upstream.
 	mustGit(t, dir, "branch", "--track", "ahead-of-upstream", "origin/trunk")
+	// Not offered: diverged, its upstream and itself each hold a commit the other lacks.
+	mustGit(t, dir, "switch", "-c", "side")
+	mustGit(t, dir, "commit", "--allow-empty", "-m", "on the side")
+	mustGit(t, dir, "push", "origin", "side")
+	mustGit(t, dir, "switch", "trunk")
+	mustGit(t, dir, "branch", "-D", "side")
+	mustGit(t, dir, "branch", "--track", "diverged", "origin/side")
 	// Not offered: checked out in a linked worktree.
 	mustGit(t, dir, "worktree", "add", "-b", "in-worktree", filepath.Join(root, "wt"))
 
 	mustGit(t, dir, "switch", "-c", "current")
 	mustGit(t, dir, "commit", "--allow-empty", "-m", "second")
 	mustGit(t, dir, "branch", "-f", "ahead-of-upstream", "HEAD")
+	mustGit(t, dir, "branch", "-f", "diverged", "HEAD")
 	// Not offered: holds a commit HEAD does not.
 	mustGit(t, dir, "switch", "-c", "unmerged")
 	mustGit(t, dir, "commit", "--allow-empty", "-m", "third")
@@ -62,13 +71,22 @@ func TestMergedLocalBranches(t *testing.T) {
 	}
 	mustGit(t, dir, "switch", "current")
 
-	// The delete_branch handler runs `git branch -d`, so every offered name must pass it.
+	// The delete_branch handler runs `git branch -d`, so every offered name must pass it,
+	// and each branch left out for its upstream must be one it refuses.
 	for _, name := range want {
 		mustGit(t, dir, "branch", "-d", name)
 	}
-	cmd := exec.Command("git", "-C", dir, "branch", "-d", "ahead-of-upstream")
-	cmd.Env = os.Environ()
-	if out, err := cmd.CombinedOutput(); err == nil {
-		t.Fatalf("git branch -d accepted a branch ahead of its upstream, so leaving it out is wrong: %s", out)
+	for _, name := range []string{"ahead-of-upstream", "diverged"} {
+		cmd := exec.Command("git", "-C", dir, "branch", "-d", name)
+		cmd.Env = os.Environ()
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Fatalf("git branch -d accepted %s, so leaving it out is wrong: %s", name, out)
+		}
+	}
+
+	// Without origin/HEAD no name is known as the default, so only the fixed ones stay out.
+	mustGit(t, dir, "remote", "set-head", "origin", "--delete")
+	if got := MergedLocalBranches(dir); !slices.Equal(got, []string{"trunk"}) {
+		t.Fatalf("no origin/HEAD: MergedLocalBranches = %q, want [trunk]", got)
 	}
 }
