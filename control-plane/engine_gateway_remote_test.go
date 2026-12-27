@@ -489,15 +489,15 @@ func TestRemoteEngineStreamsThroughWithLocalHeartbeats(t *testing.T) {
 
 // --- review R11: the log line names the row --------------------------------------
 
-// A borrowed row has no ECS adapter, and eng.ECS.logKey() answers the bare word "engine" for
+// A borrowed row has no ECS adapter, and eng.ECS.LogKey() answers the bare word "engine" for
 // every one of them — so two roles borrowed from the same fleet are indistinguishable in the one
 // place an operator learns that one of them is failing.
 func TestEngineLogKeyNamesARowWithNoECSAdapter(t *testing.T) {
 	e := newTestRemoteEngine(t, "http://192.0.2.30", "image")
-	if got, want := e.logKey(), "engine image"; got != want {
+	if got, want := e.LogKey(), "engine image"; got != want {
 		t.Errorf("logKey() = %q, want %q", got, want)
 	}
-	if got := (*engineRuntimeState)(nil).logKey(); got != "engine" {
+	if got := (*engineRuntimeState)(nil).LogKey(); got != "engine" {
 		t.Errorf("nil logKey() = %q, want the anonymous fallback", got)
 	}
 }

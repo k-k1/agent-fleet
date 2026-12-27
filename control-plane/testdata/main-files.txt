@@ -46,7 +46,6 @@ engine_admin_routes.go
 engine_admin_row.go
 engine_admin_tokens.go
 engine_civitai_red.go
-engine_class.go
 engine_comfy_panel.go
 engine_complete.go
 engine_family_parts.go
@@ -57,11 +56,9 @@ engine_issue_token.go
 engine_member.go
 engine_model_meta.go
 engine_objects.go
-engine_offer.go
 engine_plan.go
 engine_refusal.go
 engine_storage.go
-engine_table_reload.go
 engine_usage.go
 engine_vae.go
 engine_wiring.go

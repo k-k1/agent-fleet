@@ -392,7 +392,7 @@ func TestComfyPanelDoesNotReplaceAManagedRow(t *testing.T) {
 	if s := comfyStatusOf(t, mustOK(t, a, "GET", "")); s.Available || s.Source != "table" {
 		t.Errorf("status = %+v, want unavailable with source table", s)
 	}
-	if reg.applyComfyPanel("http://192.0.2.20:8188", "") || reg.Get("image") != managed {
+	if reg.ApplyComfyPanel("http://192.0.2.20:8188", "") || reg.Get("image") != managed {
 		t.Error("applyComfyPanel replaced a managed row")
 	}
 }

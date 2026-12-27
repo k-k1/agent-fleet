@@ -36,7 +36,7 @@ func countingEngine(t *testing.T, healthy *atomic.Bool, probes *atomic.Int32) (*
 }
 
 // The whole point: the SECOND request does not dial at all. Nothing here can start an external
-// row, so the probe's only outcome is the refusal ensureStarted gives anyway.
+// row, so the probe's only outcome is the refusal EnsureStarted gives anyway.
 func TestExternalRowFoundDownIsNotProbedAgainWithinTheWindow(t *testing.T) {
 	var healthy atomic.Bool
 	var probes atomic.Int32

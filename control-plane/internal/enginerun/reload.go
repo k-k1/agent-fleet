@@ -1,12 +1,12 @@
-package main
+package enginerun
 
-// engine_table_reload.go — the engine TABLE, re-read while the Control Plane runs
+// reload.go — the engine TABLE, re-read while the Control Plane runs
 // (ADR 0074, the gap PR #520 measured).
 //
 // "Models are the catalogue, the chassis is the table" is the split ADR 0072 decision 7 drew:
 // what an engine may load is a database row an administrator edits, and what the engine IS —
 // its service, its health path, its GPU ladder — is the table 60-engines publishes to SSM. The
-// catalogue half was made live. The table half was read ONCE, in newEngineRegistry, so
+// catalogue half was made live. The table half was read ONCE, when the registry is built, so
 // changing a rung with a CloudFormation update reached a running CP only after a
 // `force-new-deployment` of the CP itself: about 100 seconds of blue/green for a change that
 // costs CloudFormation one API call. An exception to the whole point of the split, and an
@@ -24,7 +24,7 @@ package main
 // not on (#536 step 4).
 //
 // Everything else in a row is wired into objects that were built once and are being used right
-// now: the ECS client and cluster of engineECS, the controller's own goroutine and its
+// now: the ECS client and cluster of enginectl.ECS, the controller's own goroutine and its
 // intervals, the capacity client that is attached only when a ladder existed at start, the
 // demand window. Swapping those means
 // replacing the runtime state, which throws away what only this process knows — the demand
@@ -41,13 +41,17 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetable"
 )
 
-// engineTableReloader re-reads one SSM parameter and carries the ladder into the registry.
-type engineTableReloader struct {
-	api  engineSSMAPI
+// TableReloader re-reads one SSM parameter and carries the ladder into the registry.
+type TableReloader struct {
+	api  enginetable.SSMAPI
 	name string
-	reg  *engineRegistry
+	reg  *Registry
 	// last is the RAW value this reloader has already acted on. Text, not a parsed table: the
 	// common case by far is "nothing changed", and that has to cost a string compare.
 	//
@@ -57,35 +61,35 @@ type engineTableReloader struct {
 	last string
 }
 
-func newEngineTableReloader(api engineSSMAPI, name string, reg *engineRegistry, current string) *engineTableReloader {
+func NewTableReloader(api enginetable.SSMAPI, name string, reg *Registry, current string) *TableReloader {
 	if api == nil || strings.TrimSpace(name) == "" || reg == nil {
 		// No SSM (an inline AF_ENGINES_JSON table, a dev CP): there is nothing to re-read, and
 		// an inline table changes only when the process is restarted anyway.
 		return nil
 	}
-	return &engineTableReloader{api: api, name: strings.TrimSpace(name), reg: reg, last: current}
+	return &TableReloader{api: api, name: strings.TrimSpace(name), reg: reg, last: current}
 }
 
-// run polls until the context is cancelled.
-func (r *engineTableReloader) run(ctx context.Context) {
+// Run polls until the context is cancelled.
+func (r *TableReloader) Run(ctx context.Context) {
 	if r == nil {
 		return
 	}
-	t := time.NewTicker(engineCatalogCacheTTL)
+	t := time.NewTicker(enginecatalog.CacheTTL)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			r.tick(ctx)
+			r.Tick(ctx)
 		}
 	}
 }
 
-// tick reads the parameter once and applies what can be applied. It reports whether anything
+// Tick reads the parameter once and applies what can be applied. It reports whether anything
 // about the registry changed, which is what a test asserts on.
-func (r *engineTableReloader) tick(ctx context.Context) bool {
+func (r *TableReloader) Tick(ctx context.Context) bool {
 	if r == nil {
 		return false
 	}
@@ -99,19 +103,19 @@ func (r *engineTableReloader) tick(ctx context.Context) bool {
 	if raw == r.last {
 		return false
 	}
-	table, perr := parseEngineTable(raw)
+	table, perr := enginetable.Parse(raw)
 	if perr != nil {
 		r.last = raw // once, not every tick
 		log.Printf("engines: the table at %s changed and cannot be read (%v) - keeping the one this process started with", r.name, perr)
 		return false
 	}
 	r.last = raw
-	return r.apply(table)
+	return r.Apply(table)
 }
 
-// apply carries the new table into the registry. Every branch either changes something or says
+// Apply carries the new table into the registry. Every branch either changes something or says
 // why it did not.
-func (r *engineTableReloader) apply(table engineTable) bool {
+func (r *TableReloader) Apply(table engine.Table) bool {
 	changed := false
 	seen := map[string]bool{}
 	// The ingest runner, for a process that came up while the table had no rows and therefore no
@@ -135,7 +139,7 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 			// line asking for a restart, on the reasoning that building a controller from inside
 			// a poll would leave an engine with none of the state the rest of the process
 			// assumes. That reasoning was right and the conclusion was wrong: the construction is
-			// now ONE function (engineRegistry.Build), so an adopted role is built exactly as a
+			// now ONE function (Registry.Build), so an adopted role is built exactly as a
 			// boot-time one is.
 			//
 			// What made it worth changing is a window ADR 0077's migration opens: the
@@ -159,7 +163,7 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 			// restart request about a row the table never mentioned.
 			continue
 		}
-		next := parseEngineClasses(d.OffersSpec())
+		next := engine.ParseClasses(d.OffersSpec())
 		// 🔴 Adopting a ladder (or dropping the last rung) is not a rung change: the capacity
 		// client and the controller's start gate are attached at construction only when a
 		// ladder exists, so a ladder that appears here would be a list the panel shows and
@@ -170,7 +174,7 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 				d.Key, len(e.ClassList()), len(next))
 		} else if e.setClasses(next) {
 			changed = true
-			log.Printf("engines: %s instance classes re-read from %s: %s", d.Key, r.name, engineClassIDs(next))
+			log.Printf("engines: %s instance classes re-read from %s: %s", d.Key, r.name, classIDs(next))
 		}
 		// The LAUNCH TEMPLATE, live (ADR 0077 decision 1). It is the successor of the capacity
 		// provider name that used to travel here, and it travels for the same reason: a template
@@ -190,7 +194,7 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 			changed = true
 			log.Printf("engines: %s offer budget re-read from %s: %s", d.Key, r.name, d.OfferBudget())
 		}
-		if why := engineDefDriftedBeyondClasses(e.Def, d); why != "" {
+		if why := defDriftedBeyondClasses(e.Def, d); why != "" {
 			log.Printf("engines: %s changed in the table in a way this process cannot take live (%s) - restart the Control Plane", d.Key, why)
 		}
 	}
@@ -211,7 +215,7 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 	return changed
 }
 
-// engineDefDriftedBeyondClasses names the first field of a row that changed and cannot be
+// defDriftedBeyondClasses names the first field of a row that changed and cannot be
 // carried into a running process, or "" when only the ladder and the capacity provider moved.
 //
 // 🔴 `launchTemplate` is deliberately NOT in this list, for the reason its predecessor
@@ -224,7 +228,7 @@ func (r *engineTableReloader) apply(table engineTable) bool {
 // ⚠️ Going from "no launch template" to one, or back, IS beyond this: the fleet is attached at
 // construction (WireOffers), so a template that appears here would be a purchase path nothing
 // holds — the same shape as adopting a ladder, below.
-func engineDefDriftedBeyondClasses(was, now engineDef) string {
+func defDriftedBeyondClasses(was, now engine.Def) string {
 	if (strings.TrimSpace(was.LaunchTemplate) == "") != (strings.TrimSpace(now.LaunchTemplate) == "") {
 		return "launch template"
 	}
@@ -241,7 +245,7 @@ func engineDefDriftedBeyondClasses(was, now engineDef) string {
 		}
 	}
 	// The numbers the controller was built with. Its intervals are computed once in
-	// engineControlCfgFor and live in the goroutine that is running.
+	// ControlCfgFor and live in the goroutine that is running.
 	if was.IdleSec != now.IdleSec {
 		return "idle"
 	}
@@ -251,9 +255,9 @@ func engineDefDriftedBeyondClasses(was, now engineDef) string {
 	return ""
 }
 
-// engineClassIDs is the ladder in one line, for the log that says a reload happened. The ids
+// classIDs is the ladder in one line, for the log that says a reload happened. The ids
 // in declaration order, because the first is the default.
-func engineClassIDs(classes []engineClass) string {
+func classIDs(classes []engine.Class) string {
 	ids := make([]string, 0, len(classes))
 	for _, c := range classes {
 		ids = append(ids, c.ID)

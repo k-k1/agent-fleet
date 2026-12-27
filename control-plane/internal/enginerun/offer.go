@@ -1,6 +1,6 @@
-package main
+package enginerun
 
-// engine_offer.go — which box this role buys, out of a list of OFFERS (ADR 0075 P0, rebuilt on
+// offer.go — which box this role buys, out of a list of OFFERS (ADR 0075 P0, rebuilt on
 // ADR 0077 P1).
 //
 // ADR 0074 gave the role a ladder of rungs and let an administrator pick one. ADR 0075 kept the
@@ -24,8 +24,9 @@ package main
 // 🔴 The two invariants that keep this from being expensive:
 //
 //   - nothing in this file runs for a deployment that declares no offer. The hooks are attached
-//     in newEngineRegistry only when the list is non-empty AND a launch template is declared, so
-//     such a deployment makes not one extra ECS or EC2 call (ADR 0074 decision 3, inherited);
+//     where main builds the registry (engines.go) only when the list is non-empty AND a launch
+//     template is declared, so such a deployment makes not one extra ECS or EC2 call (ADR 0074
+//     decision 3, inherited);
 //   - going round the whole list once is ONE failure, not one per offer. The controller's
 //     cooldown doubles per consecutive failure up to 16x, and counting per offer would make a
 //     three-row list reach the four-hour cooldown three times as fast.
@@ -37,6 +38,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -57,7 +61,7 @@ import (
 // offer nobody buys; a start path with no departure would leave a GPU running after the idle
 // window closed; a departure with no rebuild would leave a reclaimed Spot box as an engine that
 // is `starting` for ever.
-func (e *engineRuntimeState) WireOffers(fleet *engineFleet) {
+func (e *State) WireOffers(fleet *enginefleet.Fleet) {
 	if e == nil || len(e.ClassList()) == 0 || fleet == nil {
 		return
 	}
@@ -79,7 +83,7 @@ func (e *engineRuntimeState) WireOffers(fleet *engineFleet) {
 }
 
 // setOfferBudget takes a new registration ceiling from the table, reporting whether it changed.
-func (e *engineRuntimeState) setOfferBudget(d time.Duration) bool {
+func (e *State) setOfferBudget(d time.Duration) bool {
 	if e == nil {
 		return false
 	}
@@ -89,7 +93,7 @@ func (e *engineRuntimeState) setOfferBudget(d time.Duration) bool {
 // offerList is the declared offers. Same storage as ADR 0074's ladder: an offer IS a rung with a
 // purchase option, and keeping one list is what stops the picker, the start gate and the panel
 // from ever disagreeing about what exists.
-func (e *engineRuntimeState) offerList() []engineClass { return e.ClassList() }
+func (e *State) offerList() []engine.Class { return e.ClassList() }
 
 // CandidateOffers is what this start may buy from, in the order it will try them (decisions 2
 // and 8 of ADR 0075, inherited by 0077 decision 8).
@@ -106,22 +110,22 @@ func (e *engineRuntimeState) offerList() []engineClass { return e.ClassList() }
 //     keeps starting the engine the plain way, because the offer hooks were never attached.
 //
 // 🔴 And a `spot` offer is a candidate only where an administrator has ACCEPTED INTERRUPTION
-// (engineSpotSettingKey). The filter is here, in the one place that decides what may be bought,
+// (engine.SpotSettingKey). The filter is here, in the one place that decides what may be bought,
 // and not in the panel that draws the list: the pin is the only half a picker could gate, and
 // every unpinned start — which is the normal one — walks this list instead. A gate on the select
 // alone would leave an engine nobody pinned quietly buying interruptible boxes with the box
 // unticked, which is the opposite of what ticking it means.
-func (e *engineRuntimeState) CandidateOffers(ctx context.Context) []engineClass {
+func (e *State) CandidateOffers(ctx context.Context) []engine.Class {
 	list := e.offerList()
 	if len(list) == 0 || e.Fleet == nil {
 		return nil
 	}
 	spotOK := e.SpotAllowed(ctx)
 	if id := e.SelectedClassID(ctx); id != "" {
-		c, ok := engineClassByID(list, id)
+		c, ok := engine.ClassByID(list, id)
 		switch {
-		case ok && id == c.ID && (spotOK || c.BuyOption() != engineBuySpot):
-			return []engineClass{c}
+		case ok && id == c.ID && (spotOK || c.BuyOption() != engine.BuySpot):
+			return []engine.Class{c}
 		case ok && id == c.ID:
 			// Pinned to an offer this role is not allowed to buy. Automatic, for the same reason
 			// as the undeclared pin below: the pin cannot be honoured, so the honest behaviour is
@@ -135,13 +139,13 @@ func (e *engineRuntimeState) CandidateOffers(ctx context.Context) []engineClass 
 			log.Printf("engines: %s: the pinned offer %q is not in the list; choosing automatically", e.Def.Key, id)
 		}
 	}
-	need, _, _ := engineVramDemand(e.Catalog.List(ctx))
-	out := make([]engineClass, 0, len(list))
+	need, _, _ := VramDemand(e.Catalog.List(ctx))
+	out := make([]engine.Class, 0, len(list))
 	for _, c := range list {
-		if !engineClassFits(c, need) {
+		if !engine.ClassFits(c, need) {
 			continue
 		}
-		if !spotOK && c.BuyOption() == engineBuySpot {
+		if !spotOK && c.BuyOption() == engine.BuySpot {
 			continue
 		}
 		out = append(out, c)
@@ -162,7 +166,7 @@ func (e *engineRuntimeState) CandidateOffers(ctx context.Context) []engineClass 
 //
 // Each iteration either returns or moves the walk on by one, so the loop is bounded by the
 // candidate list.
-func (e *engineRuntimeState) StartOnOffer(ctx context.Context) error {
+func (e *State) StartOnOffer(ctx context.Context) error {
 	if _, ok := e.Offers.Current(); !ok {
 		// No walk in progress. The only way here is a start that did not come through the gate,
 		// and starting the plain way is the same behaviour as every deployment without offers.
@@ -193,7 +197,7 @@ func (e *engineRuntimeState) StartOnOffer(ctx context.Context) error {
 // existed to avoid racing ECS's own re-placement — ECS buys nothing here).
 //
 // The caller holds startMu.
-func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
+func (e *State) walkOffers(ctx context.Context, ask bool) error {
 	c, ok := e.Offers.Current()
 	if !ok {
 		return nil
@@ -230,7 +234,7 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 			}
 			waited, started := e.Offers.WaitedForBox()
 			if !started || waited < e.Offers.Budget() {
-				return errEngineBoxRegistering
+				return engine.ErrBoxRegistering
 			}
 			// Past the ceiling. The box is ours and it is billing, so it goes before the next
 			// offer is tried — this is the one place ADR 0075's "two boxes" could still happen.
@@ -238,11 +242,11 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 				e.Def.Key, id, c.ID, e.Offers.Budget().Round(time.Second))
 			e.endBox(ctx, id, "it never registered with the cluster")
 			e.Offers.DropBox()
-			next, ok := e.nextOffer(ctx, engineOfferBudget)
+			next, ok := e.nextOffer(ctx, engine.OfferBudget)
 			if !ok {
-				return errEngineOffersSpent
+				return engine.ErrOffersSpent
 			}
-			c, after = next, engineOfferBudget
+			c, after = next, engine.OfferBudget
 			continue
 		}
 		id, instanceType, verdict := e.Fleet.Buy(ctx, c)
@@ -251,20 +255,20 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 			e.noteOffer(ctx, c, id, instanceType, after)
 			// Deliberately not "wait for it here": the caller may be an HTTP request, and the
 			// next tick is five seconds away.
-			return errEngineBoxRegistering
+			return engine.ErrBoxRegistering
 		}
-		if verdict.Action == engineFleetRefused {
+		if verdict.Action == enginefleet.Refused {
 			// 🔴 Not "try the next offer". The response said the deployment cannot launch
 			// anything — a missing `iam:PassRole` arrives as `UnauthorizedOperation` INSIDE a
 			// 200, in the same shape as "there was no stock" (measured, ADR 0077 P0) — so
 			// walking the list would ask the same impossible question once per row, every time
 			// demand appears. One failed start, and the cooldown holds it off.
 			e.Offers.Settle(verdict.Result)
-			return fmt.Errorf("%w: %s", errEngineFleetRefused, c.ID)
+			return fmt.Errorf("%w: %s", engine.ErrFleetRefused, c.ID)
 		}
 		next, ok := e.nextOffer(ctx, verdict.Result)
 		if !ok {
-			return errEngineOffersSpent
+			return engine.ErrOffersSpent
 		}
 		c, after = next, verdict.Result
 	}
@@ -273,14 +277,14 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 // nextOffer closes the current offer with `result` and answers with the next candidate worth
 // trying. false means the list has been gone round once — ONE failed start, which is what the
 // controller's cooldown counts.
-func (e *engineRuntimeState) nextOffer(ctx context.Context, result string) (engineClass, bool) {
+func (e *State) nextOffer(ctx context.Context, result string) (engine.Class, bool) {
 	e.Offers.Settle(result)
 	next, ok := e.Offers.Advance()
 	if !ok {
 		log.Printf("engines: %s: every offer was tried (%s); giving up on this start",
 			e.Def.Key, e.offerTrailLine())
 		e.noteNoBox(ctx)
-		return engineClass{}, false
+		return engine.Class{}, false
 	}
 	log.Printf("engines: %s: trying the offer %s (%s) after %s", e.Def.Key, next.ID, next.BuyOption(), result)
 	return next, true
@@ -290,7 +294,7 @@ func (e *engineRuntimeState) nextOffer(ctx context.Context, result string) (engi
 // starts the box itself because somebody is watching. It routes through exactly the same place
 // the controller's does: a second start path that moved the desired count on its own would be a
 // way round decision 2, and it would ask for a task on a cluster with no box in it.
-func (e *engineRuntimeState) StartEngine(ctx context.Context) error {
+func (e *State) StartEngine(ctx context.Context) error {
 	if len(e.offerList()) > 0 && e.Fleet != nil {
 		return e.StartOnOffer(ctx)
 	}
@@ -327,7 +331,7 @@ func (e *engineRuntimeState) StartEngine(ctx context.Context) error {
 // It returns the walk's error, which the controller turns into a failure or not: an interruption
 // is NOT a failure (rule 3: a Spot box dying suddenly is acceptable), a rebuild that cannot get a
 // box by the registration ceiling is.
-func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineServiceView, replaced bool) error {
+func (e *State) stepRebuild(ctx context.Context, view enginectl.ServiceView, replaced bool) error {
 	if e == nil || e.Fleet == nil {
 		return nil
 	}
@@ -380,7 +384,7 @@ func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineService
 			e.Def.Key, cur.ID)
 	}
 	if had {
-		e.Offers.Settle(engineOfferInterrupted)
+		e.Offers.Settle(engine.OfferInterrupted)
 	}
 	e.noteInterrupted(ctx, cur)
 	// From the TOP of the list, as decision 4 says: the cheapest offer that fits is the one the
@@ -391,7 +395,7 @@ func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineService
 	if !ok {
 		log.Printf("engines: %s: the box was taken away and every offer has been skipped (%s)",
 			e.Def.Key, e.offerTrailLine())
-		return errEngineOffersSpent
+		return engine.ErrOffersSpent
 	}
 	log.Printf("engines: %s: the box was taken away; rebuilding from %s (%s)", e.Def.Key, next.ID, next.BuyOption())
 	return e.walkOffers(ctx, false)
@@ -400,7 +404,7 @@ func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineService
 // noteInterrupted is the one audit line per interruption (decision 4). It is not a charge anybody
 // decided to make, and it is the only place the operator can see that a box they are paying for
 // was taken away and replaced.
-func (e *engineRuntimeState) noteInterrupted(ctx context.Context, c engineClass) {
+func (e *State) noteInterrupted(ctx context.Context, c engine.Class) {
 	if e == nil || e.Audit == nil {
 		return
 	}
@@ -419,15 +423,15 @@ func (e *engineRuntimeState) noteInterrupted(ctx context.Context, c engineClass)
 
 // --- decision 5: the box leaves when the service does -----------------------------------
 
-// engineBoxDepartGrace is how old a box has to be before a sweep at desired 0 may end it. It
+// boxDepartGrace is how old a box has to be before a sweep at desired 0 may end it. It
 // guards the seconds between `CreateFleet` returning and this process recording the purchase —
 // and, on a deployment running two Control Planes, the box the OTHER one has just bought.
-const engineBoxDepartGrace = 2 * time.Minute
+const boxDepartGrace = 2 * time.Minute
 
-// engineBoxStrayAfter is the same guard for a box found while the engine is up: one role runs one
+// boxStrayAfter is the same guard for a box found while the engine is up: one role runs one
 // box, so a second one with no task on it is a leak (ADR 0075 bought two, three times out of
 // three), but it is only called a leak after long enough that it cannot be a start in progress.
-const engineBoxStrayAfter = 15 * time.Minute
+const boxStrayAfter = 15 * time.Minute
 
 // SweepBoxes is decision 5, in both directions, on every controller tick.
 //
@@ -444,7 +448,7 @@ const engineBoxStrayAfter = 15 * time.Minute
 //	    deregistered. The slot pool's own ghost sweep no longer sees these (decision 3), and a
 //	    ghost that looks ACTIVE still satisfies placement constraints, so ECS aims the next task
 //	    at a box that is not there (ADR 0045 decision 3-2).
-func (e *engineRuntimeState) SweepBoxes(ctx context.Context, view engineServiceView) {
+func (e *State) SweepBoxes(ctx context.Context, view enginectl.ServiceView) {
 	if e == nil || e.Fleet == nil {
 		return
 	}
@@ -455,10 +459,10 @@ func (e *engineRuntimeState) SweepBoxes(ctx context.Context, view engineServiceV
 	// driving is exactly a stray. That is what covers the walk nobody drives any more — a start
 	// or a rebuild whose engine was switched off while its box was still booting, which has no
 	// path back into walkOffers at all.
-	if waited, inFlight := e.Offers.WaitedForBox(); inFlight && waited < e.Offers.Budget()+engineBoxDepartGrace {
+	if waited, inFlight := e.Offers.WaitedForBox(); inFlight && waited < e.Offers.Budget()+boxDepartGrace {
 		return
 	}
-	registered := map[string]engineBox{}
+	registered := map[string]enginectl.Box{}
 	busy := 0
 	for _, b := range e.ECS.Boxes(ctx) {
 		registered[b.InstanceID] = b
@@ -476,7 +480,7 @@ func (e *engineRuntimeState) SweepBoxes(ctx context.Context, view engineServiceV
 		if inCluster && ci.Tasks > 0 {
 			continue
 		}
-		grace, why := engineBoxDepartGrace, "the engine is stopped and nothing is running on it"
+		grace, why := boxDepartGrace, "the engine is stopped and nothing is running on it"
 		if view.Desired >= 1 {
 			// The engine wants a box. A second one with nothing on it is the two-box failure —
 			// but only when ANOTHER box is actually carrying the task, and only after long
@@ -490,7 +494,7 @@ func (e *engineRuntimeState) SweepBoxes(ctx context.Context, view engineServiceV
 			if busy == 0 {
 				continue
 			}
-			grace, why = engineBoxStrayAfter, "it is a second box with no task on it"
+			grace, why = boxStrayAfter, "it is a second box with no task on it"
 		}
 		if !fb.LaunchedAt.IsZero() && time.Since(fb.LaunchedAt) < grace {
 			continue
@@ -523,7 +527,7 @@ func (e *engineRuntimeState) SweepBoxes(ctx context.Context, view engineServiceV
 // ACTIVE with agentConnected false, and a ghost that looks ACTIVE still satisfies placement
 // constraints (ADR 0045 decision 3-2). Deregistering first also means a failed terminate degrades
 // into direction (b) of the sweep rather than into a live box ECS will not place on.
-func (e *engineRuntimeState) endBox(ctx context.Context, instanceID, why string) {
+func (e *State) endBox(ctx context.Context, instanceID, why string) {
 	if b, ok := e.ECS.BoxFor(ctx, instanceID); ok {
 		if err := e.ECS.DeregisterBox(ctx, b.ARN); err != nil {
 			log.Printf("engines: %s: deregistering %s before terminating it failed: %v", e.Def.Key, instanceID, err)
@@ -549,12 +553,12 @@ func (e *engineRuntimeState) endBox(ctx context.Context, instanceID, why string)
 // "engine.<key>.box"/"engine.<key>.interrupted" line for the same instance id, both already
 // written (noteBoxAction, noteInterrupted) — recomputing it here would be a second, driftable
 // copy of what those lines already say once.
-func (e *engineRuntimeState) noteOffer(ctx context.Context, c engineClass, instanceID, instanceType, after string) {
+func (e *State) noteOffer(ctx context.Context, c engine.Class, instanceID, instanceType, after string) {
 	if e == nil || e.Audit == nil {
 		return
 	}
 	detail := fmt.Sprintf("buy=%s instance=%s type=%s price=%.2f", c.BuyOption(), instanceID, instanceType, c.UsdPerHour)
-	if after != "" && after != engineOfferActive {
+	if after != "" && after != engine.OfferActive {
 		detail += " after=" + after
 	}
 	_ = e.Audit.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
@@ -566,7 +570,7 @@ func (e *engineRuntimeState) noteOffer(ctx context.Context, c engineClass, insta
 // noteBoxAction records what the CP did to a box it owns. The sweep is the one thing here that
 // spends — or stops spending — money without anybody asking, so it is audited rather than logged
 // (ADR 0077 decision 5).
-func (e *engineRuntimeState) noteBoxAction(ctx context.Context, instanceID, what string) {
+func (e *State) noteBoxAction(ctx context.Context, instanceID, what string) {
 	if e == nil || e.Audit == nil {
 		return
 	}
@@ -578,7 +582,7 @@ func (e *engineRuntimeState) noteBoxAction(ctx context.Context, instanceID, what
 
 // noteNoBox records a walk that ended with nothing bought, with the trail that says what each
 // offer answered.
-func (e *engineRuntimeState) noteNoBox(ctx context.Context) {
+func (e *State) noteNoBox(ctx context.Context) {
 	if e == nil || e.Audit == nil {
 		return
 	}
@@ -592,13 +596,13 @@ func (e *engineRuntimeState) noteNoBox(ctx context.Context) {
 // noteNoOffer records decision 2's refusal — once, not once per tick. It is a contradiction
 // between two things the operator declared (the models and the offers), so it belongs in the
 // ledger next to the charges that did not happen because of it.
-func (e *engineRuntimeState) noteNoOffer(ctx context.Context) {
+func (e *State) noteNoOffer(ctx context.Context) {
 	if !e.Offers.NoteNoOfferOnce() {
 		return
 	}
-	need, source, id := engineVramDemand(e.Catalog.List(ctx))
+	need, source, id := VramDemand(e.Catalog.List(ctx))
 	log.Printf("engines: %s: not starting — no declared offer holds %d MiB (%s, %s); the largest is %s",
-		e.Def.Key, need, source, id, engineLargestOfferLabel(e.offerList()))
+		e.Def.Key, need, source, id, largestOfferLabel(e.offerList()))
 	if e.Audit == nil {
 		return
 	}
@@ -609,10 +613,10 @@ func (e *engineRuntimeState) noteNoOffer(ctx context.Context) {
 	})
 }
 
-// engineLargestOfferLabel names the biggest offer there is, for the line that says none of them
+// largestOfferLabel names the biggest offer there is, for the line that says none of them
 // is big enough: the number the operator has to change is that one.
-func engineLargestOfferLabel(list []engineClass) string {
-	best, ok := engineClass{}, false
+func largestOfferLabel(list []engine.Class) string {
+	best, ok := engine.Class{}, false
 	for _, c := range list {
 		if !ok || c.VramMiB > best.VramMiB {
 			best, ok = c, true
@@ -625,7 +629,7 @@ func engineLargestOfferLabel(list []engineClass) string {
 }
 
 // offerTrailLine is the walk in one line, for the log that closes it.
-func (e *engineRuntimeState) offerTrailLine() string {
+func (e *State) offerTrailLine() string {
 	parts := make([]string, 0, 4)
 	for _, a := range e.Offers.Attempts() {
 		parts = append(parts, a.ID+"="+a.Result)
@@ -643,7 +647,7 @@ func (e *engineRuntimeState) offerTrailLine() string {
 // (decision 2) — and the box is the better source anyway: `af-engine-offer` and `af-engine-buy`
 // were written by the call that bought it, so they name the row that was actually paid for even
 // after the table has been edited underneath.
-func (e *engineRuntimeState) OfferOnBox(ctx context.Context) (string, string, bool) {
+func (e *State) OfferOnBox(ctx context.Context) (string, string, bool) {
 	if e == nil || e.Fleet == nil {
 		return "", "", false
 	}
@@ -652,8 +656,8 @@ func (e *engineRuntimeState) OfferOnBox(ctx context.Context) (string, string, bo
 		return "", "", false
 	}
 	buy := b.Buy
-	if buy != engineBuySpot {
-		buy = engineBuyOnDemand
+	if buy != engine.BuySpot {
+		buy = engine.BuyOnDemand
 	}
 	return b.OfferID, buy, true
 }

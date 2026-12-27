@@ -55,7 +55,7 @@ func TestEngineLifecyclePredicatesSplit(t *testing.T) {
 	}
 	// 🔴 The one that matters most, stated on its own because it is the whole reason the predicate
 	// was split: a remote row answering external() would inherit ADR 0076 decision 4 and fail
-	// every cold start, since ensureStarted's refusal is the "nobody starts it" answer.
+	// every cold start, since EnsureStarted's refusal is the "nobody starts it" answer.
 	if (engineDef{Lifecycle: engineLifecycleRemote}).External() {
 		t.Fatal("a remote row answers external() — it would fail every borrowed cold start")
 	}

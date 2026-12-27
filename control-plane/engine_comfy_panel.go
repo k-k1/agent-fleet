@@ -171,59 +171,6 @@ func engineComfyURLValid(raw string) (string, *apiError) {
 	return strings.TrimRight(s, "/"), nil
 }
 
-// applyComfyPanel makes the registry's image row what the panel now says: the panel's URL with
-// its key, else the fallback this process booted with, else no image row at all. The row is
-// REBUILT rather than edited, so the cached health answers (extWarm, ExtDown) that belonged to
-// the previous URL go with it — a panel that just named a new host must not be told the old
-// host's answer for ten more seconds.
-//
-// It reports false, and changes nothing, when a managed row holds the role.
-func (r *engineRegistry) applyComfyPanel(u, key string) bool {
-	if r == nil || r.BuildComfy == nil {
-		return false
-	}
-	r.ComfyMu.Lock()
-	defer r.ComfyMu.Unlock()
-	cur := r.Get("image")
-	if cur != nil && !cur.Def.NotManagedHere() {
-		return false
-	}
-	var next *engineRuntimeState
-	switch {
-	case u != "":
-		next = r.BuildComfy(engineComfyRow(u, engineOriginPanel))
-		if next != nil {
-			next.APIKey = key
-		}
-	case r.ComfyFallback != nil:
-		next = r.BuildComfy(*r.ComfyFallback)
-	}
-	r.Mu.Lock()
-	defer r.Mu.Unlock()
-	// Read again under the lock that guards the swap: the table reloader can adopt a managed image
-	// row (and start its controller) while BuildComfy ran, and overwriting it would leave that
-	// controller driving a GPU nothing in the registry can reach.
-	if now := r.ByKey["image"]; now != nil && !now.Def.NotManagedHere() {
-		return false
-	}
-	if next != nil {
-		r.ByKey["image"] = next
-		return true
-	}
-	// Cleared with nothing to fall back to. A borrowed row is left alone — the panel never put it
-	// there — and anything else the panel or the environment synthesised goes.
-	if now := r.ByKey["image"]; now != nil && !now.Def.Remote() {
-		delete(r.ByKey, "image")
-	}
-	return true
-}
-
-// engineComfyManaged reports whether a managed table row holds the image role.
-func (r *engineRegistry) engineComfyManaged() bool {
-	e := r.Get("image")
-	return e != nil && !e.Def.NotManagedHere()
-}
-
 // engineComfyLanStatus is what the panel reads, as GET /api/admin/engines' `comfy_lan` and as the
 // answer to a save. It never carries the key — not the value, its length or a prefix — only
 // whether one is set.
@@ -295,7 +242,7 @@ func (a engineAdminAPI) comfyLanStatus(ctx context.Context) engineComfyLanStatus
 	}
 	out.RemoteConfigured = strings.TrimSpace(envx.Or("AF_REMOTE_ENGINE_URL", "")) != ""
 	p := a.comfyPanel()
-	out.Available = p != nil && a.reg != nil && a.reg.BuildComfy != nil && !a.reg.engineComfyManaged()
+	out.Available = p != nil && a.reg != nil && a.reg.BuildComfy != nil && !a.reg.ComfyManaged()
 	if p == nil {
 		return out
 	}
@@ -379,7 +326,7 @@ func (a engineAdminAPI) saveAndApply(ctx context.Context, p *engineComfyPanel, p
 	if aerr := p.save(ctx, rec); aerr != nil {
 		return aerr
 	}
-	if !a.reg.applyComfyPanel(rec.URL, key) {
+	if !a.reg.ApplyComfyPanel(rec.URL, key) {
 		if aerr := p.save(context.WithoutCancel(ctx), prev); aerr != nil {
 			log.Printf("engines: a managed image row took the role during a panel save, and the previous panel value could not be restored: %s", aerr.message)
 		}
@@ -421,7 +368,7 @@ func (a engineAdminAPI) comfyWritable() (*engineComfyPanel, *apiError) {
 		return nil, &apiError{http.StatusConflict, errCodeEngineComfyUnsupported,
 			"this Control Plane has no store or no engine registry to keep a ComfyUI URL in"}
 	}
-	if a.reg.engineComfyManaged() {
+	if a.reg.ComfyManaged() {
 		return nil, engineComfyManagedErr()
 	}
 	return p, nil

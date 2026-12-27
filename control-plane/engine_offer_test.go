@@ -35,6 +35,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -674,7 +675,7 @@ func TestNoCandidateMeansNoStart(t *testing.T) {
 	e.Catalog.Invalidate()
 
 	ok, why := e.StartGate(t.Context())
-	if ok || why != engineReasonNoOffer {
+	if ok || why != enginectl.ReasonNoOffer {
 		t.Fatalf("gate = %v %q, want the start refused because no offer holds 90000 MiB", ok, why)
 	}
 	tickIntoAStart(t, e, st)
@@ -820,7 +821,7 @@ func TestASpotOfferAsksForPriceCapacityOptimizedAndTagsTheBox(t *testing.T) {
 // The audit line a purchase writes names the literal type EC2 Fleet bought and the row's
 // declared price, not just the offer id — a row widened to several types (like the spot3 row
 // above) cannot otherwise say which of them actually landed, or what it was expected to cost, to
-// anyone reading the ledger later (control-plane/engine_offer.go's noteOffer).
+// anyone reading the ledger later (internal/enginerun/offer.go's noteOffer).
 func TestAPurchaseAuditsTheInstanceTypeAndPrice(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
@@ -1072,7 +1073,7 @@ func TestABoxIsNotReadyUntilItsAgentIsConnected(t *testing.T) {
 
 // The other half of done item 3, on the TREE rather than on the behaviour: a guard inside a
 // function nobody has to go through is decoration. Every route that asks this service for a task
-// is in engine_offer.go, and the only one an engine with offers can reach is the one behind
+// is in internal/enginerun/offer.go, and the only one an engine with offers can reach is the one behind
 // `registered()`.
 func TestOnlyOneFileAsksForTheTask(t *testing.T) {
 	t.Parallel()
@@ -1106,10 +1107,10 @@ func TestOnlyOneFileAsksForTheTask(t *testing.T) {
 	}
 	// Positive control: the scanner really does find them. An empty result and a scanner that
 	// never ran look identical.
-	if hits["engine_offer.go"] == 0 {
-		t.Fatalf("the scanner found no start at all in engine_offer.go — it is not looking at anything")
+	if hits["internal/enginerun/offer.go"] == 0 {
+		t.Fatalf("the scanner found no start at all in internal/enginerun/offer.go — it is not looking at anything")
 	}
-	delete(hits, "engine_offer.go")
+	delete(hits, "internal/enginerun/offer.go")
 	if len(hits) != 0 {
 		t.Fatalf("a second file asks for the task: %v — every start has to go through the walk that owns the box", hits)
 	}
@@ -1393,21 +1394,21 @@ func TestTheOfferBudgetIsCarriedLive(t *testing.T) {
 			`"offers":"` + twoOffers + `","offerBudgetSec":` + fmt.Sprint(budget) + `}]}`
 	}
 	ssmc := &fakePendingSSM{value: row(900)}
-	r := newEngineTableReloader(ssmc, "/af-ws/engines", reg, "")
+	r := enginerun.NewTableReloader(ssmc, "/af-ws/engines", reg, "")
 
 	if got := e.Offers.Budget(); got != engineOfferBudgetDefault {
 		t.Fatalf("the fixture starts at %s, want the default", got)
 	}
-	if !r.tick(t.Context()) {
+	if !r.Tick(t.Context()) {
 		t.Fatal("a table with a new offer budget changed nothing")
 	}
 	if got := e.Offers.Budget(); got != 900*time.Second {
 		t.Fatalf("budget = %s after the reload, want 900s", got)
 	}
 	// Positive control for the poll: the same reloader on an unchanged value reports no change,
-	// so the assertion above is about the new figure and not about tick() always answering true.
+	// so the assertion above is about the new figure and not about Tick() always answering true.
 	ssmc.value = row(900)
-	if r.tick(t.Context()) {
+	if r.Tick(t.Context()) {
 		t.Error("an unchanged table reported a change")
 	}
 }

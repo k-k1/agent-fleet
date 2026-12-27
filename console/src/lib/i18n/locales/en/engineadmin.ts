@@ -564,7 +564,7 @@ export const engineadmin: Record<keyof typeof jaEngineadmin, string> = {
   "admin.engines_class_vram_many": "This engine chooses a checkpoint per request and keeps loaded ones in VRAM, so several can be resident at once; the figure above is the largest ONE of them.",
   "admin.engines_vram_src_declared": "measured",
   "admin.engines_vram_src_floor": "a weights-only floor",
-  // The CP answers this source too (engine_class.go), and until now neither catalogue had a word
+  // The CP answers this source too (enginecatalog.VramNeed), and until now neither catalogue had a word
   // for it — the confirmation dialog built its key by concatenation and drew a missing one.
   "admin.engines_vram_src_weights_kv": "a floor of the weights plus the KV cache",
   "admin.engines_vram_src_unknown": "unknown",

@@ -14,7 +14,6 @@ import (
 	"context"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
@@ -52,12 +51,12 @@ func (a engineMemberAPI) status(w http.ResponseWriter, r *http.Request, _ store.
 var engineMemberFields = []string{"key", "api", "state", "warm", "warm_model", "warm_model_label",
 	"stop_eta", "idle_secs", "lifecycle", "queue"}
 
-// engineMemberRow trims one source row (memberSourceRow's output) to what every member may see.
+// engineMemberRow trims one source row (engineMemberSourceRow's output) to what every member may see.
 func engineMemberRow(full map[string]any) map[string]any {
 	return pickKeys(full, engineMemberFields)
 }
 
-// memberSourceRow is engineMemberRow's input. It answers ok=false for the two cases decision 5
+// engineMemberSourceRow is engineMemberRow's input. It answers ok=false for the two cases decision 5
 // says must not produce a row at all — the pill has nothing to draw a control for, and "switched
 // off" and "not offered" are the same fact to somebody who cannot press either button:
 //
@@ -67,7 +66,7 @@ func engineMemberRow(full map[string]any) map[string]any {
 //
 // Tenant permission (decision 7) is NOT checked here — that is P0-C's gate, layered on top of
 // this stream rather than built into it (see the ADR's フェーズ note on why A lands before C).
-func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]any, bool) {
+func engineMemberSourceRow(ctx context.Context, e *engineRuntimeState) (map[string]any, bool) {
 	mode := e.Mode(ctx)
 	if mode == engineModeOff {
 		return nil, false
@@ -80,7 +79,7 @@ func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]an
 		"key":   e.Def.Key,
 		"api":   e.Def.APIFamily(),
 		"warm":  warm,
-		"queue": e.queueRow(),
+		"queue": engineQueueRow(e),
 	}
 	// Which model is in VRAM right now (ADR 0072 decision 7's warm_model), and the name a member
 	// reads it by (ADR 0090 decision 2 — the id rides too, and is what every reader falls back
@@ -114,14 +113,14 @@ func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]an
 	// DescribeServices next to the controller's own.
 	if state, desired, ok := e.Ctrl.MemberSnapshot(); ok {
 		row["state"] = engineDisplayState(state, mode)
-		if eta := enginectl.StopETA(mode, desired >= 1, e.demandAt(ctx), cfg); !eta.IsZero() {
+		if eta := enginectl.StopETA(mode, desired >= 1, engineDemandAt(ctx, e), cfg); !eta.IsZero() {
 			row["stop_eta"] = eta.UTC().Format(time.RFC3339)
 		}
 	}
 	return row, true
 }
 
-// queueRow is decision 6-A, P0's whole answer to "how many are waiting": the CP gateway's own
+// engineQueueRow is decision 6-A, P0's whole answer to "how many are waiting": the CP gateway's own
 // in-flight count for this row (A). B (the box's own /queue) and C (a member's own pending
 // batch) are P1. The wire shape is pinned in decision 6 (commit e68fece6, after the ADR briefly
 // wrote it two ways — nested here, flat `queue_counted_secs` in the ⚠️ paragraph):
@@ -134,9 +133,9 @@ func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]an
 // the traffic. It disappears once that grace period has passed rather than settling on a large
 // steady number: a field that counted up forever would be exactly the self-ticking value
 // decision 2 forbids.
-func (e *engineRuntimeState) queueRow() map[string]any {
-	row := map[string]any{"count": e.Inflight.count()}
-	if secs, ok := e.Inflight.countedSecs(); ok {
+func engineQueueRow(e *engineRuntimeState) map[string]any {
+	row := map[string]any{"count": e.Inflight.Count()}
+	if secs, ok := e.Inflight.CountedSecs(); ok {
 		row["counted_secs"] = secs
 	}
 	return row
@@ -164,7 +163,7 @@ func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineR
 		if !gate.engineRoleAllowed(e.Def.APIFamily()) {
 			continue
 		}
-		full, ok := e.memberSourceRow(ctx)
+		full, ok := engineMemberSourceRow(ctx, e)
 		if !ok {
 			continue
 		}
@@ -242,63 +241,4 @@ func tenantEngineAccessFor(ctx context.Context, mgr *manager, tenantID string) (
 // save reads the fresh row instead of waiting out tenantEngineLimitsTTL.
 func invalidateTenantEngineLimits(tenantID string) {
 	tenantEngineLimitsCache.Delete(tenantID)
-}
-
-// --- decision 6-A: the CP gateway's own in-flight count -----------------------------------
-
-// engineInFlightGrace is how long a freshly started process's count carries `counted_secs`
-// before the field is dropped (decision 6). Not pinned to a specific number in the ADR; chosen
-// comfortably longer than an ECS rolling deployment's own drain window (30-ingress's ALB
-// deregistration delay), which is the situation the field exists to flag — two CP processes
-// briefly splitting one row's traffic.
-const engineInFlightGrace = 60 * time.Second
-
-// engineInFlight is "how many requests is the CP gateway holding open for this row right now",
-// counted in the gateway's own memory (⚠️ decision 6): a CP replaced mid-rolling-deployment
-// starts this back at 0, which under-counts for as long as the old process still holds the other
-// half of the traffic. countedSecs is how a reader tells that window apart from "nobody is
-// waiting" — the same honesty engine_admin_row.go's window_counted_secs already carries for the
-// demand window, but shaped to disappear (see engineInFlightGrace) rather than tick forever.
-type engineInFlight struct {
-	n     int64
-	since time.Time // when THIS PROCESS started counting
-}
-
-func newEngineInFlight() *engineInFlight {
-	return &engineInFlight{since: time.Now()}
-}
-
-// begin/end bracket one held request. nil-safe like engineDemand's methods, for the test
-// helpers across this package that build a row by hand without wiring one.
-func (f *engineInFlight) begin() {
-	if f != nil {
-		atomic.AddInt64(&f.n, 1)
-	}
-}
-
-func (f *engineInFlight) end() {
-	if f != nil {
-		atomic.AddInt64(&f.n, -1)
-	}
-}
-
-func (f *engineInFlight) count() int {
-	if f == nil {
-		return 0
-	}
-	return int(atomic.LoadInt64(&f.n))
-}
-
-// countedSecs is how long this process has been counting, and ok is false once that has run
-// long enough to be trusted (engineInFlightGrace) — the point at which decision 6 says the
-// field must disappear rather than settle on a large, permanently climbing number.
-func (f *engineInFlight) countedSecs() (secs int, ok bool) {
-	if f == nil || f.since.IsZero() {
-		return 0, false
-	}
-	d := time.Since(f.since)
-	if d >= engineInFlightGrace {
-		return 0, false
-	}
-	return int(d.Seconds()), true
 }

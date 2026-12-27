@@ -15,7 +15,7 @@ package enginedial
 //   - it never polls. It runs once, when a person presses the button (ADR 0082 decision 7): the
 //     machine on the other end is somebody's own PC, and its files change only when a person put
 //     one there.
-//   - it never calls ensureReady / ensureStarted. Those exist to buy a GPU box, and an external
+//   - it never calls ensureReady / EnsureStarted. Those exist to buy a GPU box, and an external
 //     row has no box here to buy (ADR 0076 decision 4) — this dials the row's URL directly, the
 //     same way Healthy does, and answers "not reachable" rather than waiting on a start
 //     that would never come.
@@ -148,7 +148,7 @@ func discoverProbe(ctx context.Context, t Target) (Candidates, error) {
 		}
 	}
 	// Every loader failed the same way a health check does: the host is not answering at all,
-	// and the honest answer is the same sentence ensureStarted refuses a generation with, not an
+	// and the honest answer is the same sentence EnsureStarted refuses a generation with, not an
 	// empty list that reads as "this PC has nothing installed".
 	if answered == 0 {
 		return Candidates{}, firstErr
@@ -213,7 +213,7 @@ func objectInfoEnum(ctx context.Context, t Target, node, field string) ([]string
 	return names, nil
 }
 
-// errNotAnswering is what a dial failure means for this row: exactly what ensureStarted refuses
+// errNotAnswering is what a dial failure means for this row: exactly what EnsureStarted refuses
 // a generation with, so the operator reads the same sentence whichever door found the machine
 // off (ADR 0082 decision 7).
 func errNotAnswering(t Target) error {
