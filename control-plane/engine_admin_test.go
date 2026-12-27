@@ -1980,7 +1980,7 @@ func TestEngineCatalogRowCarriesLicenceAndSource(t *testing.T) {
 // 🔴 The other half of the refusal above, and the bug it was hiding: a deployment that HAS
 // registered a Civitai account was refused too.
 //
-// The account is registered (engine_civitai_token.go), sealed, carried to the secret the fetch
+// The account is registered (internal/enginetoken/civitai.go), sealed, carried to the secret the fetch
 // container reads, and sent as `Authorization: Bearer $CIVITAI_TOKEN`
 // (deploy/aws/ecs/engine-tools/ingest-fetch.sh) — so the download this refused could have run.
 // The CP still cannot verify that the account satisfies THIS uploader (early access is bought

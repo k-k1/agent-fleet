@@ -146,7 +146,7 @@ func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provid
 	// uploader's switch, and the two are satisfied by accounts on different services.
 	//
 	// ⚠️ "There is nothing on this deployment that could satisfy it" was true when this note was
-	// written and is not any more — engine_civitai_token.go registers the account and the fetch
+	// written and is not any more — internal/enginetoken/civitai.go registers the account and the fetch
 	// container sends it. What remains true is that the CP cannot tell whether THAT account
 	// satisfies THIS uploader (early access is bought per creator), so with a token registered
 	// this is a warning and without one it is still a refusal.

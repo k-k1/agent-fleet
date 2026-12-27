@@ -68,7 +68,7 @@ type engineIngester struct {
 	// needs the value rather than the fact that there is one.
 	tokens *engineHfTokens
 	// civitaiTokens is the same registration for Civitai, carried through its own secret
-	// (engine_civitai_token.go) rather than sharing the Hugging Face one: the two are
+	// (internal/enginetoken/civitai.go) rather than sharing the Hugging Face one: the two are
 	// unrelated accounts, and the fetch container picks between them by the download's host.
 	civitaiTokens *engineCivitaiTokens
 	cluster       string
@@ -769,7 +769,7 @@ func (g *engineIngester) followUpFile(ctx context.Context, req engineIngestReque
 // **401 and 403 are not the same failure**: 401 is a token that is not reaching the task
 // (register one, check the secret), 403 is a token that arrived and an account that has not
 // accepted THIS repository. A panel that said "gated" to both sends half its readers to the
-// wrong screen. Civitai's own token (registered the same way, `engine_civitai_token.go`) earns
+// wrong screen. Civitai's own token (registered the same way, `internal/enginetoken/civitai.go`) earns
 // the same two-way split.
 //
 // Read out of the message rather than carried on the job row: the status is the task's, the
