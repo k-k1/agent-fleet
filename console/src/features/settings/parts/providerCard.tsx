@@ -200,12 +200,12 @@ export function Hint({ children }: { children: ReactNode }) {
 // not instance- or subdomain-specific (so PagerDuty / Grafana, whose pages are
 // relative to the user's instance, don't get one). Matches the .flow-link style the
 // cards already use, with the link-external icon from the WS-bar "manage" links.
-export function IssueLink({ url }: { url: string }) {
+export function IssueLink({ url, label }: { url: string; label?: string }) {
   const tr = useT();
   return (
     <a href={url} target="_blank" rel="noopener" className="flow-link p-issue">
       <Icon name="link-external" className="p-issue-ic" />
-      {tr("provider.issue_link")}
+      {label ?? tr("provider.issue_link")}
     </a>
   );
 }
