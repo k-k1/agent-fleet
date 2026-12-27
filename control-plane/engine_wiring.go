@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 )
 
 type (
@@ -21,6 +23,28 @@ type (
 	engineSessionClaims = engine.SessionClaims
 	engineRemotes       = engine.Remotes
 	engineRemote        = engine.Remote
+)
+
+// The on-demand controller (internal/enginectl), under the names main has for it.
+type (
+	engineAuditor     = enginectl.Auditor
+	engineBox         = enginectl.Box
+	engineControlCfg  = enginectl.Config
+	engineController  = enginectl.Controller
+	engineDemand      = enginectl.Demand
+	engineECS         = enginectl.ECS
+	engineECSAPI      = enginectl.ECSAPI
+	engineServiceView = enginectl.ServiceView
+	engineSettings    = enginectl.Settings
+)
+
+// The three values an engine's mode setting takes (ADR 0070 decision 7). The desired count
+// is no longer the admin's intent — under on-demand it moves by itself — so the intent
+// lives here and only here.
+const (
+	engineModeOff      = enginemode.Off      // routing stops; the engine is stopped and stays stopped
+	engineModeOn       = enginemode.On       // keep the engine running whatever the demand
+	engineModeOnDemand = enginemode.OnDemand // start on demand, stop after the idle window
 )
 
 const (

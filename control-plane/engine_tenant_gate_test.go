@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -85,7 +86,7 @@ func engineTenantGateFixture(t *testing.T) (g engineGateway, membershipID map[st
 		def:     engineDef{Key: "llm", API: engineAPIChat, URL: up.URL, Health: "/health", Provider: "llamacpp"},
 		catalog: newEngineCatalog(st, "llm"),
 	}
-	e.demand = newEngineDemand(nil, engineSettingsFor("llm").demandAt, 5*time.Minute)
+	e.demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
 
 	reg := &engineRegistry{
 		byKey:   map[string]*engineRuntimeState{"llm": e},

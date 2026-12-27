@@ -66,18 +66,16 @@ func (e *engineRuntimeState) wireOffers(fleet *engineFleet) {
 	// deregistered before the terminate, so between those two steps only EC2 knows the box is
 	// still there.
 	if e.ecs != nil {
-		e.ecs.mu.Lock()
-		e.ecs.boxLive = fleet.live
-		e.ecs.mu.Unlock()
+		e.ecs.SetBoxLive(fleet.live)
 	}
 	if e.ctrl == nil {
 		return
 	}
-	e.ctrl.startGate = e.startGate
-	e.ctrl.startWith = e.startOnOffer
-	e.ctrl.startSettling = e.offers.StartInFlight
-	e.ctrl.boxStep = e.sweepBoxes
-	e.ctrl.rebuildStep = e.stepRebuild
+	e.ctrl.StartGate = e.startGate
+	e.ctrl.StartWith = e.startOnOffer
+	e.ctrl.StartSettling = e.offers.StartInFlight
+	e.ctrl.BoxStep = e.sweepBoxes
+	e.ctrl.RebuildStep = e.stepRebuild
 }
 
 // setOfferBudget takes a new registration ceiling from the table, reporting whether it changed.
@@ -168,7 +166,7 @@ func (e *engineRuntimeState) startOnOffer(ctx context.Context) error {
 	if _, ok := e.offers.Current(); !ok {
 		// No walk in progress. The only way here is a start that did not come through the gate,
 		// and starting the plain way is the same behaviour as every deployment without offers.
-		return e.ecs.setEnabled(ctx, true)
+		return e.ecs.SetEnabled(ctx, true)
 	}
 	// One buyer at a time. The admin toggle and the controller's tick can reach this within a
 	// second of each other (measured on the ADR 0075 deployment), and two `CreateFleet` calls a
@@ -179,7 +177,7 @@ func (e *engineRuntimeState) startOnOffer(ctx context.Context) error {
 	// makes it safe to forget the box once the count is written (below): the admin toggle calls
 	// this unconditionally on `mode=on`, so without it a press while the engine is already
 	// running would walk the list again and buy a second GPU.
-	if v, err := e.ecs.view(ctx); err == nil && v.desired >= 1 {
+	if v, err := e.ecs.View(ctx); err == nil && v.Desired >= 1 {
 		return nil
 	}
 	return e.walkOffers(ctx, true)
@@ -203,15 +201,15 @@ func (e *engineRuntimeState) walkOffers(ctx context.Context, ask bool) error {
 	after := ""
 	for {
 		if id := e.offers.BoxID(); id != "" {
-			b, known := e.ecs.boxFor(ctx, id)
-			if known && b.registered() {
+			b, known := e.ecs.BoxFor(ctx, id)
+			if known && b.Registered() {
 				// The box is in the cluster and ECS will place on it. This is the only line that
 				// asks for a task, and it carries the desired count alone — no strategy, no
 				// forced deployment, nothing that could replace a running one.
 				log.Printf("engines: %s: the box %s registered (%s)", e.def.Key, id,
 					map[bool]string{true: "asking for the task", false: "the pending task goes to it"}[ask])
 				if ask {
-					if err := e.ecs.setEnabled(ctx, true); err != nil {
+					if err := e.ecs.SetEnabled(ctx, true); err != nil {
 						return err
 					}
 				}
@@ -296,7 +294,7 @@ func (e *engineRuntimeState) startEngine(ctx context.Context) error {
 	if len(e.offerList()) > 0 && e.fleet != nil {
 		return e.startOnOffer(ctx)
 	}
-	return e.ecs.setEnabled(ctx, true)
+	return e.ecs.SetEnabled(ctx, true)
 }
 
 // --- decision 4: the box was taken away -------------------------------------------------
@@ -341,7 +339,7 @@ func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineService
 	// anywhere, and the box is ours and billing. Nothing would drive this walk again either —
 	// the rebuild's premise is a task the service wants — so the box goes here rather than
 	// waiting for the sweep's ceiling backstop.
-	if e.offers.RebuildAbandoned(view.desired) {
+	if e.offers.RebuildAbandoned(view.Desired) {
 		if id := e.offers.BoxID(); id != "" {
 			e.endBox(ctx, id, "the engine stopped while its replacement box was still registering")
 		}
@@ -355,7 +353,7 @@ func (e *engineRuntimeState) stepRebuild(ctx context.Context, view engineService
 		// the desired count is 1, because the controller's own decision is "do nothing" then.
 		return e.walkOffers(ctx, false)
 	}
-	if view.desired < 1 || e.offers.StartInFlight() {
+	if view.Desired < 1 || e.offers.StartInFlight() {
 		// Nothing is asked for, or a walk is already spending money on this demand. Note that
 		// desired 0 with the box gone is not an interruption but a DEPARTURE — the sweep's
 		// business (decision 5), and it has already run this tick.
@@ -462,9 +460,9 @@ func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceV
 	}
 	registered := map[string]engineBox{}
 	busy := 0
-	for _, b := range e.ecs.boxes(ctx) {
-		registered[b.instanceID] = b
-		if b.tasks > 0 {
+	for _, b := range e.ecs.Boxes(ctx) {
+		registered[b.InstanceID] = b
+		if b.Tasks > 0 {
 			busy++
 		}
 	}
@@ -475,11 +473,11 @@ func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceV
 		}
 		live[fb.instanceID] = true
 		ci, inCluster := registered[fb.instanceID]
-		if inCluster && ci.tasks > 0 {
+		if inCluster && ci.Tasks > 0 {
 			continue
 		}
 		grace, why := engineBoxDepartGrace, "the engine is stopped and nothing is running on it"
-		if view.desired >= 1 {
+		if view.Desired >= 1 {
 			// The engine wants a box. A second one with nothing on it is the two-box failure —
 			// but only when ANOTHER box is actually carrying the task, and only after long
 			// enough that it cannot be one still being placed.
@@ -505,8 +503,8 @@ func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceV
 			continue
 		}
 		log.Printf("engines: %s: deregistering the ghost container instance %s (ec2 %s is gone)",
-			e.def.Key, ci.arn, id)
-		if err := e.ecs.deregisterBox(ctx, ci.arn); err != nil {
+			e.def.Key, ci.ARN, id)
+		if err := e.ecs.DeregisterBox(ctx, ci.ARN); err != nil {
 			log.Printf("engines: %s: deregistering %s failed: %v", e.def.Key, id, err)
 			continue
 		}
@@ -526,8 +524,8 @@ func (e *engineRuntimeState) sweepBoxes(ctx context.Context, view engineServiceV
 // constraints (ADR 0045 decision 3-2). Deregistering first also means a failed terminate degrades
 // into direction (b) of the sweep rather than into a live box ECS will not place on.
 func (e *engineRuntimeState) endBox(ctx context.Context, instanceID, why string) {
-	if b, ok := e.ecs.boxFor(ctx, instanceID); ok {
-		if err := e.ecs.deregisterBox(ctx, b.arn); err != nil {
+	if b, ok := e.ecs.BoxFor(ctx, instanceID); ok {
+		if err := e.ecs.DeregisterBox(ctx, b.ARN); err != nil {
 			log.Printf("engines: %s: deregistering %s before terminating it failed: %v", e.def.Key, instanceID, err)
 		}
 	}

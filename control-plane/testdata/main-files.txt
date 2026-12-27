@@ -51,9 +51,7 @@ engine_class.go
 engine_comfy_guard.go
 engine_comfy_panel.go
 engine_complete.go
-engine_control.go
 engine_discover.go
-engine_ecs.go
 engine_family_guess.go
 engine_family_parts.go
 engine_file_move.go
@@ -76,12 +74,10 @@ engine_pending.go
 engine_plan.go
 engine_refusal.go
 engine_safetensors.go
-engine_shared.go
 engine_storage.go
 engine_storage_aws.go
 engine_table.go
 engine_table_reload.go
-engine_uptime.go
 engine_usage.go
 engine_vae.go
 engine_wiring.go

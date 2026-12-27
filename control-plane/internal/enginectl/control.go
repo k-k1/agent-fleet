@@ -1,22 +1,22 @@
-// engine_control.go — the on-demand controller for the VOICEVOX engine (ADR 0070 P1).
+// control.go — the on-demand controller for the VOICEVOX engine (ADR 0070 P1).
 //
 // The engine is an ECS service that costs about $0.12 an hour while it runs and nothing
 // while it does not, so it is started when somebody wants to be read to and stopped once
 // the room goes quiet. Three parts, deliberately separated:
 //
-//   - engineDemand records *intent*: the characters of every synthesis request that would
+//   - Demand records *intent*: the characters of every synthesis request that would
 //     have gone to the engine had it been up, never where the request actually went.
 //     Counting the outcome flaps by construction — while the VOICEVOX engine starts, every
 //     request is served by Polly, so demand would read as zero for exactly the two minutes
 //     that matter and the controller would stop what it just started. For an inference
 //     engine intent and request are the same thing (there is no Polly standing in), which
 //     is why the unit of demand is the caller's to define.
-//   - decideEngineAction is the whole judgement, as a pure function over one snapshot,
+//   - decide is the whole judgement, as a pure function over one snapshot,
 //     so the rules can be read and table-tested without AWS.
-//   - engineController is the shell around it: it polls the service, applies the decision,
+//   - Controller is the shell around it: it polls the service, applies the decision,
 //     warms a fresh engine before anyone is told it is ready, and audits every automatic
 //     start and stop — a bill nobody can explain is a bill nobody trusts.
-package main
+package enginectl
 
 import (
 	"context"
@@ -27,50 +27,42 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// The three values an engine's mode setting takes (ADR 0070 decision 7). The desired count
-// is no longer the admin's intent — under on-demand it moves by itself — so the intent
-// lives here and only here.
-const (
-	engineModeOff      = enginemode.Off      // routing stops; the engine is stopped and stays stopped
-	engineModeOn       = enginemode.On       // keep the engine running whatever the demand
-	engineModeOnDemand = enginemode.OnDemand // start on demand, stop after the idle window
-)
-
-// engineSettings names the three rows one engine keeps in the settings store. Values rather
+// Settings names the three rows one engine keeps in the settings store. Values rather
 // than constants because there is more than one engine now and each keeps its own; the
 // VOICEVOX names are frozen at what ADR 0070 shipped, so no deployment has to migrate a
 // setting to gain this.
 //
-//   - mode:     off | on | ondemand — the admin's intent (the desired count is not).
-//   - modeAt:   when mode was last written (unix seconds). The undo window of decision 5
+//   - Mode:     off | on | ondemand — the admin's intent (the desired count is not).
+//   - ModeAt:   when mode was last written (unix seconds). The undo window of decision 5
 //     debounces the stop that follows an explicit OFF, and the window has to survive the CP
 //     restart that would otherwise cancel it.
-//   - demandAt: the last demand timestamp (unix seconds). Held in memory only, a restarted
+//   - DemandAt: the last demand timestamp (unix seconds). Held in memory only, a restarted
 //     CP reads "no demand" and stops an engine out from under somebody who is using it.
 //
-// engineSettings names the settings rows one engine owns. `negative` is empty for VOICEVOX,
+// Settings names the settings rows one engine owns. `Negative` is empty for VOICEVOX,
 // which has nothing to exclude from a voice — a row name that is never read and never written.
-type engineSettings struct{ mode, modeAt, demandAt, negative, idle string }
+type Settings struct{ Mode, ModeAt, DemandAt, Negative, Idle string }
 
 // --- demand -------------------------------------------------------------------
 
-// engineDemandBucket is the resolution the rolling window is kept at. Per-request samples
+// demandBucket is the resolution the rolling window is kept at. Per-request samples
 // would be unbounded; 10-second buckets hold the 5-minute window in 30 entries.
-const engineDemandBucket = 10 * time.Second
+const demandBucket = 10 * time.Second
 
-// engineDemandWriteEvery throttles the persisted timestamp to one write a minute (decision 6).
+// demandWriteEvery throttles the persisted timestamp to one write a minute (decision 6).
 // The value is only ever compared against an idle window measured in minutes, so a minute
 // of staleness changes no decision, and a synthesis request must not pay a DB write.
-const engineDemandWriteEvery = time.Minute
+const demandWriteEvery = time.Minute
 
-// engineDemand is the intent counter: a rolling character window for the start trigger and a
+// Demand is the intent counter: a rolling character window for the start trigger and a
 // last-wanted timestamp for the idle window. Safe for concurrent use — every synthesis
 // request touches it.
-type engineDemand struct {
+type Demand struct {
 	mu        sync.Mutex
 	buckets   map[int64]int // unix second / bucket -> units of intent
 	last      time.Time     // most recent intent seen by this process
@@ -80,7 +72,7 @@ type engineDemand struct {
 	// two engines sharing one row would each read the other's activity as their own.
 	key      string
 	settings store.SettingsStore // nil = nothing to persist to (tests, unmanaged engines)
-	now      func() time.Time    // test seam
+	Now      func() time.Time    // test seam
 	// since is when THIS PROCESS started counting. The buckets are in memory and nothing
 	// else, so a CP that was replaced two minutes ago honestly reports "0 requests in the
 	// last 5 minutes" while somebody is mid-conversation with the engine. Only the mark is
@@ -90,32 +82,32 @@ type engineDemand struct {
 	since time.Time
 }
 
-func newEngineDemand(settings store.SettingsStore, key string, window time.Duration) *engineDemand {
-	return &engineDemand{
+func NewDemand(settings store.SettingsStore, key string, window time.Duration) *Demand {
+	return &Demand{
 		buckets: map[int64]int{}, window: window, key: key, settings: settings,
-		now: time.Now, since: time.Now(),
+		Now: time.Now, since: time.Now(),
 	}
 }
 
-// record adds one request's units of demand to the window and refreshes the last-wanted
+// Record adds one request's units of demand to the window and refreshes the last-wanted
 // mark. The unit is the caller's: characters for speech, one per request for inference.
 // The store write is throttled and detached from the request's cancellation: a client that
 // hangs up mid-sentence still wanted to be read to.
-func (d *engineDemand) record(ctx context.Context, units int) {
+func (d *Demand) Record(ctx context.Context, units int) {
 	if d == nil || units <= 0 {
 		return
 	}
-	now := d.now()
+	now := d.Now()
 	d.mu.Lock()
-	d.buckets[now.UnixNano()/int64(engineDemandBucket)] += units
+	d.buckets[now.UnixNano()/int64(demandBucket)] += units
 	d.last = now
-	cutoff := now.Add(-d.window).UnixNano() / int64(engineDemandBucket)
+	cutoff := now.Add(-d.window).UnixNano() / int64(demandBucket)
 	for k := range d.buckets {
 		if k < cutoff {
 			delete(d.buckets, k)
 		}
 	}
-	write := d.settings != nil && (d.persisted.IsZero() || now.Sub(d.persisted) >= engineDemandWriteEvery)
+	write := d.settings != nil && (d.persisted.IsZero() || now.Sub(d.persisted) >= demandWriteEvery)
 	if write {
 		d.persisted = now
 	}
@@ -127,14 +119,14 @@ func (d *engineDemand) record(ctx context.Context, units int) {
 	}
 }
 
-// countedFor is how much of the window this process can actually speak for: the whole window
+// CountedFor is how much of the window this process can actually speak for: the whole window
 // once it has been up that long, less than that right after a restart, and zero when there is
 // no counter at all. A caller rendering units() must render this too — see `since`.
-func (d *engineDemand) countedFor() time.Duration {
+func (d *Demand) CountedFor() time.Duration {
 	if d == nil || d.since.IsZero() {
 		return 0
 	}
-	if up := d.now().Sub(d.since); up < d.window {
+	if up := d.Now().Sub(d.since); up < d.window {
 		if up < 0 {
 			return 0
 		}
@@ -143,13 +135,13 @@ func (d *engineDemand) countedFor() time.Duration {
 	return d.window
 }
 
-// units is the demand inside the rolling window.
-func (d *engineDemand) units() int {
+// Units is the demand inside the rolling window.
+func (d *Demand) Units() int {
 	if d == nil {
 		return 0
 	}
-	now := d.now()
-	cutoff := now.Add(-d.window).UnixNano() / int64(engineDemandBucket)
+	now := d.Now()
+	cutoff := now.Add(-d.window).UnixNano() / int64(demandBucket)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	total := 0
@@ -161,11 +153,11 @@ func (d *engineDemand) units() int {
 	return total
 }
 
-// lastAt is the most recent intent this process has seen, merged with the stored value.
+// LastAt is the most recent intent this process has seen, merged with the stored value.
 // The merge is what makes two CP replicas safe during a deployment: neither can stop the
 // engine on the strength of its own short memory. A zero return means nobody has ever
 // stamped it, which the decision function treats as "stamp only, judge nothing".
-func (d *engineDemand) lastAt(ctx context.Context) time.Time {
+func (d *Demand) LastAt(ctx context.Context) time.Time {
 	if d == nil {
 		return time.Time{}
 	}
@@ -184,14 +176,14 @@ func (d *engineDemand) lastAt(ctx context.Context) time.Time {
 	return last
 }
 
-// stamp writes the current time as demand without counting characters. Used on the
+// Stamp writes the current time as demand without counting characters. Used on the
 // controller's first pass when nothing is stored yet: it must not judge on that pass, and
 // leaving the mark unset would make every later pass the first one.
-func (d *engineDemand) stamp(ctx context.Context) {
+func (d *Demand) Stamp(ctx context.Context) {
 	if d == nil {
 		return
 	}
-	now := d.now()
+	now := d.Now()
 	d.mu.Lock()
 	if now.After(d.last) {
 		d.last = now
@@ -212,42 +204,43 @@ func (d *engineDemand) stamp(ctx context.Context) {
 // it is what lands in the audit ledger next to a charge, and "deadline" is the one the
 // shell has to treat differently (it is a failure, and failures cool down).
 const (
-	engineActionNone  = "none"
-	engineActionStart = "start"
-	engineActionStop  = "stop"
+	actionNone  = "none"
+	actionStart = "start"
+	actionStop  = "stop"
 
-	engineReasonNoService  = "no_service"     // INACTIVE or missing: nothing to drive
-	engineReasonOff        = "off"            // mode off, engine already stopped
-	engineReasonOffGrace   = "off_grace"      // mode off inside the undo window
-	engineReasonAdminOff   = "admin_off"      // mode off, undo window expired
-	engineReasonAdminOn    = "admin_on"       // mode on, engine not running
-	engineReasonOn         = "on"             // mode on, engine already running
-	engineReasonCooldown   = "cooldown"       // a start failed recently
-	engineReasonDemand     = "demand"         // the rolling window crossed the threshold
-	engineReasonBelow      = "below_start"    // not enough intent to be worth the money
-	engineReasonIdle       = "idle"           // nobody has wanted it for the idle window
-	engineReasonInUse      = "in_use"         // somebody wanted it inside the idle window
-	engineReasonDeadline   = "start_deadline" // desired 1 but never became running
-	engineReasonNoIdleStop = "idle_disabled"  // the idle window is 0, so never stop
-	engineReasonFirstPass  = "first_pass"     // no demand mark yet: stamp, judge nothing
-	engineReasonDraining   = "draining"       // stopped, but the box has not gone yet
-	engineReasonNoModel    = "no_model"       // the catalogue is empty: nothing to serve at any price
-	engineReasonUnwarmed   = "unwarmed"       // RUNNING for longer than a start takes, and still not answering
+	ReasonNoService  = "no_service"     // INACTIVE or missing: nothing to drive
+	ReasonOff        = "off"            // mode off, engine already stopped
+	ReasonOffGrace   = "off_grace"      // mode off inside the undo window
+	ReasonAdminOff   = "admin_off"      // mode off, undo window expired
+	ReasonAdminOn    = "admin_on"       // mode on, engine not running
+	ReasonOn         = "on"             // mode on, engine already running
+	ReasonCooldown   = "cooldown"       // a start failed recently
+	ReasonDemand     = "demand"         // the rolling window crossed the threshold
+	ReasonBelow      = "below_start"    // not enough intent to be worth the money
+	ReasonIdle       = "idle"           // nobody has wanted it for the idle window
+	ReasonInUse      = "in_use"         // somebody wanted it inside the idle window
+	ReasonDeadline   = "start_deadline" // desired 1 but never became running
+	ReasonNoIdleStop = "idle_disabled"  // the idle window is 0, so never stop
+	ReasonFirstPass  = "first_pass"     // no demand mark yet: stamp, judge nothing
+	ReasonDraining   = "draining"       // stopped, but the box has not gone yet
+	ReasonNoModel    = "no_model"       // the catalogue is empty: nothing to serve at any price
+	ReasonNoOffer    = "no_offer"       // Controller.StartGate refused: no declared offer fits, and only an operator can change that
+	ReasonUnwarmed   = "unwarmed"       // RUNNING for longer than a start takes, and still not answering
 )
 
-// engineControlCfg is the controller's tuning, all of it from the environment.
-type engineControlCfg struct {
-	interval   time.Duration // how often the controller looks (0 = the controller does not run)
-	window     time.Duration // the rolling demand window (decision 4)
-	startUnits int           // units of intent inside the window that buy a start
-	idle       time.Duration // stop after this long without intent; 0 = never stop
-	deadline   time.Duration // a start that has not become running by now has failed
-	cooldown   time.Duration // base wait after a failed start, doubling per consecutive failure
-	offGrace   time.Duration // the undo window on an explicit OFF (decision 5)
+// Config is the controller's tuning, all of it from the environment.
+type Config struct {
+	Interval   time.Duration // how often the controller looks (0 = the controller does not run)
+	Window     time.Duration // the rolling demand window (decision 4)
+	StartUnits int           // units of intent inside the window that buy a start
+	Idle       time.Duration // stop after this long without intent; 0 = never stop
+	Deadline   time.Duration // a start that has not become running by now has failed
+	Cooldown   time.Duration // base wait after a failed start, doubling per consecutive failure
+	OffGrace   time.Duration // the undo window on an explicit OFF (decision 5)
 }
 
-// engineSnapshot is everything the decision is allowed to look at.
-type engineSnapshot struct {
+// snapshot is everything the decision is allowed to look at.
+type snapshot struct {
 	state       string    // running | starting | draining | stopped | none
 	desired     int32     // the service's desired count
 	lastStart   time.Time // when the running deployment was created (DescribeServices)
@@ -277,7 +270,7 @@ type engineSnapshot struct {
 	unwarmedSince time.Time
 }
 
-// decideEngineAction is the whole of the controller's judgement (decisions 5 and 9).
+// decide is the whole of the controller's judgement (decisions 5 and 9).
 //
 // Invariants worth keeping when this is edited:
 //   - the idle window is clamped to no less than the start deadline, or a window shorter
@@ -291,26 +284,26 @@ type engineSnapshot struct {
 //     the cheap one — the box, its image layers and its model file are all still there.
 //     Reading it as running instead would make the controller try to "stop" an engine that
 //     is already stopping, once per tick, for the seven minutes AWS takes.
-func decideEngineAction(now time.Time, s engineSnapshot, cfg engineControlCfg) (action, reason string) {
+func decide(now time.Time, s snapshot, cfg Config) (action, reason string) {
 	if s.state == "" || s.state == "none" {
-		return engineActionNone, engineReasonNoService
+		return actionNone, ReasonNoService
 	}
 	// The desired count, not the state: `draining` and `stopped` are both desired 0.
 	up := s.desired >= 1
 
-	if s.mode == engineModeOff {
+	if s.mode == enginemode.Off {
 		if !up {
-			return engineActionNone, engineReasonOff
+			return actionNone, ReasonOff
 		}
 		// The undo window is a debounce of the desired count, not a delay of the stop:
 		// return to ON inside it and the count never moved, so the restart costs nothing.
 		// It is a minute rather than the idle window's thirty because while the mode is
 		// off routing sends everything to Polly anyway — an engine kept alive during the
 		// grace is of no use to anybody, it is only cheaper to keep than to buy again.
-		if cfg.offGrace > 0 && !s.modeAt.IsZero() && now.Sub(s.modeAt) < cfg.offGrace {
-			return engineActionNone, engineReasonOffGrace
+		if cfg.OffGrace > 0 && !s.modeAt.IsZero() && now.Sub(s.modeAt) < cfg.OffGrace {
+			return actionNone, ReasonOffGrace
 		}
-		return engineActionStop, engineReasonAdminOff
+		return actionStop, ReasonAdminOff
 	}
 
 	// Nothing in the catalogue: there is no price at which this box is worth buying (ADR 0072
@@ -326,9 +319,9 @@ func decideEngineAction(now time.Time, s engineSnapshot, cfg engineControlCfg) (
 	// one who asked for this.
 	if s.noModels {
 		if up {
-			return engineActionStop, engineReasonNoModel
+			return actionStop, ReasonNoModel
 		}
-		return engineActionNone, engineReasonNoModel
+		return actionNone, ReasonNoModel
 	}
 
 	// RUNNING but never able to answer, for longer than a start is allowed to take. This is a
@@ -340,19 +333,19 @@ func decideEngineAction(now time.Time, s engineSnapshot, cfg engineControlCfg) (
 	// last time the engine was warm — never at "it is not warm right now". Judging on the
 	// instant would stop a healthy engine over one failed probe, and judging from the
 	// deployment alone would stop a healthy one on the first tick after a CP restart.
-	if up && s.state == "running" && !s.warm && cfg.deadline > 0 &&
-		!s.unwarmedSince.IsZero() && now.Sub(s.unwarmedSince) >= cfg.deadline {
-		return engineActionStop, engineReasonUnwarmed
+	if up && s.state == "running" && !s.warm && cfg.Deadline > 0 &&
+		!s.unwarmedSince.IsZero() && now.Sub(s.unwarmedSince) >= cfg.Deadline {
+		return actionStop, ReasonUnwarmed
 	}
 
-	if s.mode == engineModeOn {
+	if s.mode == enginemode.On {
 		if up {
-			return engineActionNone, engineReasonOn
+			return actionNone, ReasonOn
 		}
-		if engineCooldownLeft(now, s, cfg) > 0 {
-			return engineActionNone, engineReasonCooldown
+		if cooldownLeft(now, s, cfg) > 0 {
+			return actionNone, ReasonCooldown
 		}
-		return engineActionStart, engineReasonAdminOn
+		return actionStart, ReasonAdminOn
 	}
 
 	// ondemand
@@ -360,48 +353,48 @@ func decideEngineAction(now time.Time, s engineSnapshot, cfg engineControlCfg) (
 		// A service that cannot place its task sits at desired 1 forever and eventually
 		// starts an engine nobody is waiting for. Give up instead, and let the cooldown
 		// keep the next sentence from buying another 2 GB pull straight away.
-		if s.state == "starting" && !s.lastStart.IsZero() && cfg.deadline > 0 && now.Sub(s.lastStart) >= cfg.deadline {
-			return engineActionStop, engineReasonDeadline
+		if s.state == "starting" && !s.lastStart.IsZero() && cfg.Deadline > 0 && now.Sub(s.lastStart) >= cfg.Deadline {
+			return actionStop, ReasonDeadline
 		}
-		if cfg.idle <= 0 {
-			return engineActionNone, engineReasonNoIdleStop
+		if cfg.Idle <= 0 {
+			return actionNone, ReasonNoIdleStop
 		}
 		if s.lastDemand.IsZero() {
-			return engineActionNone, engineReasonFirstPass
+			return actionNone, ReasonFirstPass
 		}
-		// engineIdleWindow, not the raw cfg.idle: the admin panel counts down to the same
-		// moment and the two must not drift (engine_uptime.go).
-		if now.Sub(s.lastDemand) >= engineIdleWindow(cfg) {
-			return engineActionStop, engineReasonIdle
+		// IdleWindow, not the raw cfg.idle: the admin panel counts down to the same
+		// moment and the two must not drift (uptime.go).
+		if now.Sub(s.lastDemand) >= IdleWindow(cfg) {
+			return actionStop, ReasonIdle
 		}
-		return engineActionNone, engineReasonInUse
+		return actionNone, ReasonInUse
 	}
-	if engineCooldownLeft(now, s, cfg) > 0 {
-		return engineActionNone, engineReasonCooldown
+	if cooldownLeft(now, s, cfg) > 0 {
+		return actionNone, ReasonCooldown
 	}
-	if cfg.startUnits > 0 && s.windowUnits >= cfg.startUnits {
-		return engineActionStart, engineReasonDemand
+	if cfg.StartUnits > 0 && s.windowUnits >= cfg.StartUnits {
+		return actionStart, ReasonDemand
 	}
 	if s.state == "draining" {
 		// Not "below_start": the two look the same from the desired count and cost very
 		// differently, and an operator reading the log needs to know a box was sitting there
 		// unused when nobody asked for it.
-		return engineActionNone, engineReasonDraining
+		return actionNone, ReasonDraining
 	}
-	return engineActionNone, engineReasonBelow
+	return actionNone, ReasonBelow
 }
 
-// engineCooldownMaxDoublings caps the doubling at 16x the base (four hours at the default 15
+// cooldownMaxDoublings caps the doubling at 16x the base (four hours at the default 15
 // minutes). A failure that has repeated five times is not going to be fixed by waiting
 // longer, and an unbounded cooldown would hide a recovered service for a day.
-const engineCooldownMaxDoublings = 4
+const cooldownMaxDoublings = 4
 
-// engineCooldownLeft is how much of the post-failure cooldown is still to run.
-func engineCooldownLeft(now time.Time, s engineSnapshot, cfg engineControlCfg) time.Duration {
-	if s.failures <= 0 || s.lastFailure.IsZero() || cfg.cooldown <= 0 {
+// cooldownLeft is how much of the post-failure cooldown is still to run.
+func cooldownLeft(now time.Time, s snapshot, cfg Config) time.Duration {
+	if s.failures <= 0 || s.lastFailure.IsZero() || cfg.Cooldown <= 0 {
 		return 0
 	}
-	d := cfg.cooldown * time.Duration(int64(1)<<min(s.failures-1, engineCooldownMaxDoublings))
+	d := cfg.Cooldown * time.Duration(int64(1)<<min(s.failures-1, cooldownMaxDoublings))
 	if left := s.lastFailure.Add(d).Sub(now); left > 0 {
 		return left
 	}
@@ -410,17 +403,17 @@ func engineCooldownLeft(now time.Time, s engineSnapshot, cfg engineControlCfg) t
 
 // --- the shell ----------------------------------------------------------------
 
-// engineAuditor is the audit ledger, narrowed to the one method the controller needs so a
+// Auditor is the audit ledger, narrowed to the one method the controller needs so a
 // test can pass a recorder.
-type engineAuditor interface {
+type Auditor interface {
 	InsertAudit(context.Context, store.AuditLog) error
 }
 
-// engineController is the loop around decideEngineAction: read the service, decide, act,
+// Controller is the loop around decide: read the service, decide, act,
 // warm, audit. One per engine.
-type engineController struct {
-	eng  *engineECS
-	keys engineSettings
+type Controller struct {
+	eng  *ECS
+	keys Settings
 	// warmup answers "has this engine actually served something since it came up". It is
 	// separate from ECS RUNNING because RUNNING only says the container started: VOICEVOX
 	// answers /version before any voice model is loaded, and llama-server binds its port
@@ -431,45 +424,45 @@ type engineController struct {
 	// away — and is passed the current verdict so the expensive half (VOICEVOX's throwaway
 	// synthesis) runs only on the way up.
 	warmup func(ctx context.Context, alreadyWarm bool) bool
-	// hasModels answers "is there anything this engine could serve" (ADR 0072). nil = the
+	// HasModels answers "is there anything this engine could serve" (ADR 0072). nil = the
 	// engine has no catalogue — VOICEVOX, and any engine on a CP with no store — and is then
 	// treated as having something, so nothing about those engines changes.
-	hasModels func(ctx context.Context) bool
-	// startGate is asked immediately before a start and can refuse it, returning the reason
-	// (ADR 0074). It is not part of decideEngineAction because it is not a judgement over a
+	HasModels func(ctx context.Context) bool
+	// StartGate is asked immediately before a start and can refuse it, returning the reason
+	// (ADR 0074). It is not part of decide because it is not a judgement over a
 	// snapshot: it calls AWS — it re-applies the chosen instance class — and that function is
 	// deliberately pure. nil = no gate, which is every engine without a GPU ladder.
-	startGate func(ctx context.Context) (bool, string)
-	// startWith replaces the plain desired 0 → 1 for an engine that buys its own box: it walks
+	StartGate func(ctx context.Context) (bool, string)
+	// StartWith replaces the plain desired 0 → 1 for an engine that buys its own box: it walks
 	// the offer list, buys one instant fleet per offer, and writes the desired count only once
 	// the box has registered with the cluster (ADR 0077 decisions 1 and 2). nil = every engine
 	// without offers, which keeps exactly the start path it had.
-	startWith func(ctx context.Context) error
-	// startSettling reports whether a start is in flight — a box is bought and the desired count
+	StartWith func(ctx context.Context) error
+	// StartSettling reports whether a start is in flight — a box is bought and the desired count
 	// is waiting for it to register. It suppresses the start gate on the retries: the gate has
 	// already chosen the offer and the money is already spent, so re-running it every five
 	// seconds would begin the walk again and buy a second GPU. nil = no offers.
-	startSettling func() bool
-	// boxStep is ADR 0077 decision 5, asked on every tick: the box goes when the service does,
+	StartSettling func() bool
+	// BoxStep is ADR 0077 decision 5, asked on every tick: the box goes when the service does,
 	// and a ghost either side of that is repaired. It is the controller's because the idle window
 	// is — nothing else knows the engine has been asked for nothing for half an hour. nil = an
 	// engine that owns no box.
-	boxStep func(ctx context.Context, view engineServiceView)
-	// rebuildStep is ADR 0077 decision 4, asked on every tick while the service wants a task. It
+	BoxStep func(ctx context.Context, view ServiceView)
+	// RebuildStep is ADR 0077 decision 4, asked on every tick while the service wants a task. It
 	// is given whether THIS tick saw the replacement transition (see noteReplacement), because
 	// that is a fact about two consecutive observations and only the controller holds them. It
 	// answers with the rebuild walk's error: an interruption is not a failure, a rebuild that
 	// cannot get a box is. nil = an engine that owns no box.
-	rebuildStep func(ctx context.Context, view engineServiceView, replaced bool) error
-	demand      *engineDemand
+	RebuildStep func(ctx context.Context, view ServiceView, replaced bool) error
+	Demand      *Demand
 	settings    store.SettingsStore
-	audit       engineAuditor
-	// uptime is where each tick's observation is recorded (engine_uptime.go). nil = not
+	audit       Auditor
+	// Uptime is where each tick's observation is recorded (uptime.go). nil = not
 	// recorded, which is what the VOICEVOX engine does: its panel has no heatmap, and an
 	// INSERT every 30 seconds for a series nothing reads is a cost with no reader.
-	uptime engineUptimeStore
-	cfg    engineControlCfg
-	now    func() time.Time // test seam
+	Uptime UptimeStore
+	Cfg    Config
+	Now    func() time.Time // test seam
 
 	mu          sync.Mutex
 	warm        bool
@@ -479,14 +472,14 @@ type engineController struct {
 	lastSample  time.Time // when this process last recorded an observation; zero = never
 	// lastWarmAt is when this process last saw the engine answer, and watchSince is when it
 	// started looking. Together they are what stops the "running but never warm" rule from
-	// firing on a healthy engine right after a CP restart — see engineSnapshot.unwarmedSince.
+	// firing on a healthy engine right after a CP restart — see snapshot.unwarmedSince.
 	lastWarmAt time.Time
 	watchSince time.Time
 	// memberState/memberDesired are the RAW service view this tick just observed, cached for
 	// the member-facing row to read (ADR 0084 decision 3). A member request must not call
-	// c.eng.view itself: engineViewTTL is 3s and the events tick is 4s, so a fresh call per
+	// c.eng.View itself: viewTTL is 3s and the events tick is 4s, so a fresh call per
 	// subscriber per tick would turn one admin panel's DescribeServices rate into one per
-	// member with a tab open (engine_ecs.go's note on the TTS mistake this repeats otherwise).
+	// member with a tab open (ecs.go's note on the TTS mistake this repeats otherwise).
 	// memberAt is zero until the first tick lands, which the member row reads as "say nothing"
 	// rather than a guess.
 	memberState   string
@@ -494,18 +487,18 @@ type engineController struct {
 	memberAt      time.Time
 }
 
-// noteMemberSnapshot records what THIS tick observed, for memberSnapshot to read. Called only
+// NoteMemberSnapshot records what THIS tick observed, for MemberSnapshot to read. Called only
 // from tick, never from a member request.
-func (c *engineController) noteMemberSnapshot(state string, desired int32, at time.Time) {
+func (c *Controller) NoteMemberSnapshot(state string, desired int32, at time.Time) {
 	c.mu.Lock()
 	c.memberState, c.memberDesired, c.memberAt = state, desired, at
 	c.mu.Unlock()
 }
 
-// memberSnapshot is the controller's last observation, or ok=false before the first tick — see
+// MemberSnapshot is the controller's last observation, or ok=false before the first tick — see
 // the field comments above. nil-safe: an unmanaged row (external, remote) has no controller at
 // all, and its member row must omit state/stop_eta outright rather than call this.
-func (c *engineController) memberSnapshot() (state string, desired int32, ok bool) {
+func (c *Controller) MemberSnapshot() (state string, desired int32, ok bool) {
 	if c == nil {
 		return "", 0, false
 	}
@@ -514,17 +507,24 @@ func (c *engineController) memberSnapshot() (state string, desired int32, ok boo
 	return c.memberState, c.memberDesired, !c.memberAt.IsZero()
 }
 
-// newEngineController wires one engine's parts together. warmup may be nil.
-func newEngineController(eng *engineECS, keys engineSettings, warmup func(context.Context, bool) bool,
-	demand *engineDemand, settings store.SettingsStore, audit engineAuditor, cfg engineControlCfg) *engineController {
-	return &engineController{
-		eng: eng, keys: keys, warmup: warmup, demand: demand,
-		settings: settings, audit: audit, cfg: cfg, now: time.Now,
+// NewController wires one engine's parts together. warmup may be nil.
+func NewController(eng *ECS, keys Settings, warmup func(context.Context, bool) bool,
+	demand *Demand, settings store.SettingsStore, audit Auditor, cfg Config) *Controller {
+	return &Controller{
+		eng: eng, keys: keys, warmup: warmup, Demand: demand,
+		settings: settings, audit: audit, Cfg: cfg, Now: time.Now,
 		watchSince: time.Now(),
 	}
 }
 
-func engineControlCfgWithStoredIdle(ctx context.Context, cfg engineControlCfg, settings store.SettingsStore, key string) engineControlCfg {
+// The bounds an administrator's idle window is held to.
+const (
+	IdleMinSeconds = 60
+	IdleMaxSeconds = 24 * 60 * 60
+)
+
+// ConfigWithStoredIdle is cfg with the idle window an administrator stored, when there is a usable one.
+func ConfigWithStoredIdle(ctx context.Context, cfg Config, settings store.SettingsStore, key string) Config {
 	if settings == nil || key == "" {
 		return cfg
 	}
@@ -533,17 +533,17 @@ func engineControlCfgWithStoredIdle(ctx context.Context, cfg engineControlCfg, s
 		return cfg
 	}
 	seconds, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || seconds < engineIdleMinSeconds || seconds > engineIdleMaxSeconds {
+	if err != nil || seconds < IdleMinSeconds || seconds > IdleMaxSeconds {
 		return cfg
 	}
-	cfg.idle = time.Duration(seconds) * time.Second
+	cfg.Idle = time.Duration(seconds) * time.Second
 	return cfg
 }
 
-// warmed reports whether the engine has actually served something since it last came up.
+// Warmed reports whether the engine has actually served something since it last came up.
 // It is the gate behind ttssrv.Server.VoicevoxReady and behind the /engine/* gateway's "is it up
 // yet", so an engine that is RUNNING but has not loaded its model still reads as not ready.
-func (c *engineController) warmed() bool {
+func (c *Controller) Warmed() bool {
 	if c == nil {
 		return false
 	}
@@ -552,25 +552,40 @@ func (c *engineController) warmed() bool {
 	return c.warm
 }
 
-func (c *engineController) setWarm(v bool) {
+func (c *Controller) setWarm(v bool) {
 	c.mu.Lock()
 	if v {
 		// Stamped on every warm observation, not only on the transition: it is the moment the
 		// "has not answered for too long" clock restarts from.
-		c.lastWarmAt = c.now()
+		c.lastWarmAt = c.Now()
 	}
 	if c.warm != v {
 		c.warm = v
 		if v {
-			log.Printf("%s: warmed up (ready)", c.eng.logKey())
+			log.Printf("%s: warmed up (ready)", c.eng.LogKey())
 		}
 	}
 	c.mu.Unlock()
 }
 
-// noteAdminAction clears the failure streak when a person takes over. A cooldown is there
+// NoteFailedStart counts one more start in a row that did not work, which is what the cooldown
+// grows with.
+func (c *Controller) NoteFailedStart(at time.Time) {
+	c.mu.Lock()
+	c.failures, c.lastFailure = c.failures+1, at
+	c.mu.Unlock()
+}
+
+// FailureStreak is how many starts in a row have failed, and when the last one did.
+func (c *Controller) FailureStreak() (int, time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failures, c.lastFailure
+}
+
+// NoteAdminAction clears the failure streak when a person takes over. A cooldown is there
 // to stop an automatic retry loop, never to refuse an admin who pressed the button.
-func (c *engineController) noteAdminAction() {
+func (c *Controller) NoteAdminAction() {
 	if c == nil {
 		return
 	}
@@ -579,16 +594,16 @@ func (c *engineController) noteAdminAction() {
 	c.mu.Unlock()
 }
 
-// run drives one tick per interval until ctx ends. While the engine is starting, or running
+// Run drives one tick per interval until ctx ends. While the engine is starting, or running
 // but not yet warm, it looks more often: those are the seconds somebody spends waiting on a
 // worse answer (Polly reading, or a held-open request), and the interval is otherwise sized
 // for a quiet deployment.
-func (c *engineController) run(ctx context.Context) {
-	if c.cfg.interval <= 0 {
+func (c *Controller) Run(ctx context.Context) {
+	if c.Cfg.Interval <= 0 {
 		return
 	}
 	for {
-		next := c.tick(ctx)
+		next := c.Tick(ctx)
 		t := time.NewTimer(next)
 		select {
 		case <-ctx.Done():
@@ -599,113 +614,109 @@ func (c *engineController) run(ctx context.Context) {
 	}
 }
 
-const engineControlBusyInterval = 5 * time.Second
+const busyInterval = 5 * time.Second
 
-// tick performs one round and returns how long to wait before the next one.
-func (c *engineController) tick(ctx context.Context) time.Duration {
-	view, err := c.eng.view(ctx)
+// Tick performs one round and returns how long to wait before the next one.
+func (c *Controller) Tick(ctx context.Context) time.Duration {
+	view, err := c.eng.View(ctx)
 	if err != nil {
-		log.Printf("%s: describing the engine service failed: %v", c.eng.logKey(), err)
-		return c.cfg.interval
+		log.Printf("%s: describing the engine service failed: %v", c.eng.LogKey(), err)
+		return c.Cfg.Interval
 	}
-	now := c.now()
+	now := c.Now()
 	// The member row's whole source (ADR 0084 decision 3), stamped before any of the judgement
 	// below — even a first pass with nothing stamped yet observed the service just as well as
 	// any other tick.
-	c.noteMemberSnapshot(view.state, view.desired, now)
+	c.NoteMemberSnapshot(view.State, view.Desired, now)
 	replaced := c.noteReplacement(ctx, view)
 	// The RAW state, not engineDisplayState's: the heatmap records what the hardware did,
 	// and the display state is a statement about the button that was just pressed.
 	// Deliberately above the first-pass return below — that tick observed the engine just as
 	// well as any other, it merely has nothing to decide.
-	c.recordUptime(ctx, now, view.state)
+	c.recordUptime(ctx, now, view.State)
 	// The box's own lifecycle, before any decision is taken about the service: a box with no
 	// task on it is costing money whatever the mode says, and the ordinary departure is exactly
 	// this — the tick after the one that wrote desired 0 (ADR 0077 decision 5).
-	if c.boxStep != nil {
-		c.boxStep(ctx, view)
+	if c.BoxStep != nil {
+		c.BoxStep(ctx, view)
 	}
 	// The box was taken away, or a rebuild is already walking (ADR 0077 decision 4). Above the
 	// mode and the demand on purpose: what this answers is "the hardware under a task the service
 	// still wants has gone", which is true whatever the operator has since asked for — and a
 	// rebuild left un-walked is an engine `starting` for ever. Called at every desired count,
 	// because a rebuild the operator switched off mid-flight has a box to end.
-	if c.rebuildStep != nil {
-		if err := c.rebuildStep(ctx, view, replaced); err != nil && !errors.Is(err, errEngineBoxRegistering) {
+	if c.RebuildStep != nil {
+		if err := c.RebuildStep(ctx, view, replaced); err != nil && !errors.Is(err, engine.ErrBoxRegistering) {
 			// A rebuild that could not get a box IS a failed start (decision 4), so the cooldown
 			// governs when the next one may try. An interruption itself never reaches here.
-			log.Printf("%s: the rebuild after an interruption failed: %v", c.eng.logKey(), err)
-			c.mu.Lock()
-			c.failures, c.lastFailure = c.failures+1, now
-			c.mu.Unlock()
+			log.Printf("%s: the rebuild after an interruption failed: %v", c.eng.LogKey(), err)
+			c.NoteFailedStart(now)
 		}
 	}
-	mode := enginemode.Read(c.setting(ctx, c.keys.mode), true)
-	lastDemand := c.demand.lastAt(ctx)
+	mode := enginemode.Read(c.setting(ctx, c.keys.Mode), true)
+	lastDemand := c.Demand.LastAt(ctx)
 	if lastDemand.IsZero() {
 		// First pass with nothing stored: stamp and judge nothing. Anything else stops an
 		// engine somebody may be listening to, on the strength of a value that was never
 		// written down.
-		c.demand.stamp(ctx)
-		return c.cfg.interval
+		c.Demand.Stamp(ctx)
+		return c.Cfg.Interval
 	}
 	// Outside the lock: this reads the catalogue (a cached database query), and c.mu guards
 	// only the failure counters and the warm flag.
-	noModels := c.hasModels != nil && !c.hasModels(ctx)
+	noModels := c.HasModels != nil && !c.HasModels(ctx)
 	c.mu.Lock()
-	snap := engineSnapshot{
-		state: view.state, desired: view.desired, lastStart: view.lastStart,
-		mode: mode, modeAt: c.settingTime(ctx, c.keys.modeAt),
-		lastDemand: lastDemand, windowUnits: c.demand.units(),
+	snap := snapshot{
+		state: view.State, desired: view.Desired, lastStart: view.LastStart,
+		mode: mode, modeAt: c.settingTime(ctx, c.keys.ModeAt),
+		lastDemand: lastDemand, windowUnits: c.Demand.Units(),
 		failures: c.failures, lastFailure: c.lastFailure,
 		noModels: noModels,
 		warm:     c.warm,
 	}
-	snap.unwarmedSince = latestTime(view.lastStart, c.watchSince, c.lastWarmAt)
+	snap.unwarmedSince = latestTime(view.LastStart, c.watchSince, c.lastWarmAt)
 	c.mu.Unlock()
 
-	cfg := engineControlCfgWithStoredIdle(ctx, c.cfg, c.settings, c.keys.idle)
-	action, reason := decideEngineAction(now, snap, cfg)
+	cfg := ConfigWithStoredIdle(ctx, c.Cfg, c.settings, c.keys.Idle)
+	action, reason := decide(now, snap, cfg)
 	// The gate is consulted after the decision, never inside it: what it does — waiting for a
 	// box of the previous instance class to leave, and re-applying the class — is an act with
-	// AWS in it, and decideEngineAction is a pure function over one snapshot (ADR 0074).
-	if action == engineActionStart && c.startGate != nil && !c.isSettling() {
-		if ok, why := c.startGate(ctx); !ok {
-			log.Printf("%s: holding the start back (%s after %s)", c.eng.logKey(), why, reason)
-			if why == engineReasonNoOffer {
+	// AWS in it, and decide is a pure function over one snapshot (ADR 0074).
+	if action == actionStart && c.StartGate != nil && !c.isSettling() {
+		if ok, why := c.StartGate(ctx); !ok {
+			log.Printf("%s: holding the start back (%s after %s)", c.eng.LogKey(), why, reason)
+			if why == ReasonNoOffer {
 				// Nothing is on its way here. The refusal is a contradiction between two
 				// declarations (ADR 0075 decision 2) and only an operator can resolve it, so
 				// polling it every five seconds would be a busy loop against a fixed answer.
-				return c.cfg.interval
+				return c.Cfg.Interval
 			}
 			// Come back soon: the thing being waited for is a box going away, which takes
 			// minutes, and the person who pressed the button is watching.
-			return engineControlBusyInterval
+			return busyInterval
 		}
 	}
 	switch action {
-	case engineActionStart:
+	case actionStart:
 		// 🔴 Rule 2 lives inside this call now (ADR 0077 decision 1). Under ADR 0075 the start
 		// asked ECS for a box and a separate step read the service's events to find out what had
 		// happened; a `CreateFleet` answers in the same breath, so walking the offer list is what
 		// one start DOES rather than something the controller has to drive tick by tick.
-		if err := c.apply(ctx, true, reason, ""); errors.Is(err, errEngineBoxRegistering) {
+		if err := c.apply(ctx, true, reason, ""); errors.Is(err, engine.ErrBoxRegistering) {
 			// The box is bought and joining the cluster. Come back at the busy interval rather
 			// than at the quiet one: somebody is waiting for this engine, and the next attempt is
 			// one short call.
-			return engineControlBusyInterval
+			return busyInterval
 		}
-	case engineActionStop:
+	case actionStop:
 		detail := ""
 		// Both of these ARE failed starts, and both have to cool down: without a cooldown
 		// `mode=on` restarts the same wedged task on the next tick, for ever.
-		if reason == engineReasonDeadline || reason == engineReasonUnwarmed {
+		if reason == ReasonDeadline || reason == ReasonUnwarmed {
 			// The real reason a start failed ("no container instances met the placement
 			// constraints", a pull failure) is only ever written into the service events.
-			detail = strings.Join(view.eventMessages(), " | ")
-			c.mu.Lock()
-			c.failures, c.lastFailure = c.failures+1, now
-			c.mu.Unlock()
+			detail = strings.Join(view.EventMessages(), " | ")
+			c.NoteFailedStart(now)
 		}
 		_ = c.apply(ctx, false, reason, detail)
 	}
@@ -713,21 +724,21 @@ func (c *engineController) tick(ctx context.Context) time.Duration {
 	// Never re-warm what was just stopped: the view still says "running" for a moment
 	// after the desired count reaches 0, and a warm gate left open there routes a listener
 	// to a task that is draining — which surfaces as a 502 the client silently skips.
-	if action != engineActionStop {
-		c.maintainWarm(ctx, view.state)
+	if action != actionStop {
+		c.maintainWarm(ctx, view.State)
 	}
 	switch {
-	case reason == engineReasonOffGrace:
+	case reason == ReasonOffGrace:
 		// Come back when the undo window closes rather than at the next quiet tick, or an
 		// OFF that nobody undid keeps paying for up to a whole interval past its grace.
-		if left := snap.modeAt.Add(c.cfg.offGrace).Sub(now); left > 0 && left < c.cfg.interval {
+		if left := snap.modeAt.Add(c.Cfg.OffGrace).Sub(now); left > 0 && left < c.Cfg.Interval {
 			return left
 		}
-	case view.state == "starting", view.state == "running" && !c.warmed():
+	case view.State == "starting", view.State == "running" && !c.Warmed():
 		// The seconds somebody spends waiting for the engine they asked for: look often.
-		return engineControlBusyInterval
+		return busyInterval
 	}
-	return c.cfg.interval
+	return c.Cfg.Interval
 }
 
 // latestTime is the most recent of the times given, ignoring the zero ones.
@@ -755,16 +766,16 @@ func latestTime(ts ...time.Time) time.Time {
 // same two consecutive observations, and they exist nowhere else. Whether the box went with the
 // task — a Spot reclaim — or only the task did — an OOM kill, a health check — is the engine's
 // question and not this one's (stepRebuild).
-func (c *engineController) noteReplacement(ctx context.Context, view engineServiceView) bool {
+func (c *Controller) noteReplacement(ctx context.Context, view ServiceView) bool {
 	c.mu.Lock()
 	prev := c.prevState
-	c.prevState = view.state
+	c.prevState = view.State
 	c.mu.Unlock()
-	if prev != "running" || view.state != "starting" || view.desired < 1 {
+	if prev != "running" || view.State != "starting" || view.Desired < 1 {
 		return false
 	}
-	detail := strings.TrimSpace(view.rollout + " " + strings.Join(view.eventMessages(), " | "))
-	log.Printf("%s: the engine task was replaced without being asked: %s", c.eng.logKey(), detail)
+	detail := strings.TrimSpace(view.rollout + " " + strings.Join(view.EventMessages(), " | "))
+	log.Printf("%s: the engine task was replaced without being asked: %s", c.eng.LogKey(), detail)
 	if c.audit == nil {
 		return true
 	}
@@ -780,27 +791,25 @@ func (c *engineController) noteReplacement(ctx context.Context, view engineServi
 // It answers with the error the move came back with, so the caller can tell "not yet" from
 // "failed": a start whose strategy is settling (ADR 0075) is neither a success to audit nor a
 // failure to cool down, and the tick uses it to come back sooner.
-func (c *engineController) apply(ctx context.Context, on bool, reason, detail string) error {
+func (c *Controller) apply(ctx context.Context, on bool, reason, detail string) error {
 	target := "stop"
 	if on {
 		target = "start"
 	}
 	if err := c.setDesired(ctx, on); err != nil {
-		if errors.Is(err, errEngineBoxRegistering) {
+		if errors.Is(err, engine.ErrBoxRegistering) {
 			// Not a failed start: the box is bought and only the desired count is outstanding.
 			// The next tick takes the short path and writes it. Counting this would double a
 			// cooldown over a call that did the expensive half.
 			log.Printf("%s: %s (%s) waits for its box to register before the desired count",
-				c.eng.logKey(), target, reason)
+				c.eng.LogKey(), target, reason)
 			return err
 		}
-		log.Printf("%s: %s failed (%s): %v", c.eng.logKey(), target, reason, err)
+		log.Printf("%s: %s failed (%s): %v", c.eng.LogKey(), target, reason, err)
 		// Count an UpdateService failure as a failed start too: without a cooldown the
 		// next tick repeats it, and a permission or quota error repeats forever.
 		if on {
-			c.mu.Lock()
-			c.failures, c.lastFailure = c.failures+1, c.now()
-			c.mu.Unlock()
+			c.NoteFailedStart(c.Now())
 		}
 		return err
 	}
@@ -811,7 +820,7 @@ func (c *engineController) apply(ctx context.Context, on bool, reason, detail st
 	} else {
 		c.setWarm(false)
 	}
-	log.Printf("%s: %s (%s) %s", c.eng.logKey(), target, reason, detail)
+	log.Printf("%s: %s (%s) %s", c.eng.LogKey(), target, reason, detail)
 	if c.audit == nil {
 		return nil
 	}
@@ -825,39 +834,39 @@ func (c *engineController) apply(ctx context.Context, on bool, reason, detail st
 
 // isSettling reports whether a start is between its two halves. False for every engine without
 // offers, which has only one half.
-func (c *engineController) isSettling() bool {
-	return c.startSettling != nil && c.startSettling()
+func (c *Controller) isSettling() bool {
+	return c.StartSettling != nil && c.StartSettling()
 }
 
 // setDesired moves the desired count the way this engine starts. An engine with offers goes
-// through startWith, which buys the box and writes the count once it has registered (ADR 0077
+// through StartWith, which buys the box and writes the count once it has registered (ADR 0077
 // decisions 1 and 2); everything else moves the count alone, exactly as before.
 //
 // A STOP is always the plain call. What follows it — the task going, the container instance being
-// deregistered, the instance terminated — is boxStep's, on the next tick: the desired count is
+// deregistered, the instance terminated — is BoxStep's, on the next tick: the desired count is
 // what ECS is told, and the box is what the CP owns.
-func (c *engineController) setDesired(ctx context.Context, on bool) error {
-	if on && c.startWith != nil {
-		return c.startWith(ctx)
+func (c *Controller) setDesired(ctx context.Context, on bool) error {
+	if on && c.StartWith != nil {
+		return c.StartWith(ctx)
 	}
-	return c.eng.setEnabled(ctx, on)
+	return c.eng.SetEnabled(ctx, on)
 }
 
 // The ledger's names. VOICEVOX keeps the exact strings ADR 0070 shipped — an audit trail
 // whose action name changes under a reader is worse than an inconsistent one — and every
 // engine added since is `engine.<key>.<what>`.
-func (c *engineController) actorID() string {
-	if c.eng == nil || c.eng.key == "" || c.eng.key == "tts" {
+func (c *Controller) actorID() string {
+	if c.eng == nil || c.eng.Key == "" || c.eng.Key == "tts" {
 		return "tts-controller"
 	}
-	return "engine-" + c.eng.key + "-controller"
+	return "engine-" + c.eng.Key + "-controller"
 }
 
-func (c *engineController) auditAction(what string) string {
-	if c.eng == nil || c.eng.key == "" || c.eng.key == "tts" {
+func (c *Controller) auditAction(what string) string {
+	if c.eng == nil || c.eng.Key == "" || c.eng.Key == "tts" {
 		return "tts.engine." + what
 	}
-	return "engine." + c.eng.key + "." + what
+	return "engine." + c.eng.Key + "." + what
 }
 
 // maintainWarm keeps the readiness gate honest (ADR 0070 decision 16). ECS RUNNING says the
@@ -868,7 +877,7 @@ func (c *engineController) auditAction(what string) string {
 //
 // An engine with no warmup hook is warm as soon as it is running, which is the honest
 // answer for one whose readiness endpoint does not lie.
-func (c *engineController) maintainWarm(ctx context.Context, state string) {
+func (c *Controller) maintainWarm(ctx context.Context, state string) {
 	if state != "running" {
 		c.setWarm(false)
 		return
@@ -877,10 +886,10 @@ func (c *engineController) maintainWarm(ctx context.Context, state string) {
 		c.setWarm(true)
 		return
 	}
-	c.setWarm(c.warmup(ctx, c.warmed()))
+	c.setWarm(c.warmup(ctx, c.Warmed()))
 }
 
-func (c *engineController) setting(ctx context.Context, key string) string {
+func (c *Controller) setting(ctx context.Context, key string) string {
 	if c.settings == nil {
 		return ""
 	}
@@ -891,7 +900,7 @@ func (c *engineController) setting(ctx context.Context, key string) string {
 // settingTime reads a unix-second setting. Unreadable or unset is the zero time, which
 // every caller reads as "long ago" — the safe direction for the undo window, since a
 // missing mark means the stop is not held up.
-func (c *engineController) settingTime(ctx context.Context, key string) time.Time {
+func (c *Controller) settingTime(ctx context.Context, key string) time.Time {
 	secs, err := strconv.ParseInt(strings.TrimSpace(c.setting(ctx, key)), 10, 64)
 	if err != nil || secs <= 0 {
 		return time.Time{}

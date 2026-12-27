@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -28,10 +29,10 @@ func newMemberTestEngine(t *testing.T, api engineECSAPI, st store.SettingsStore)
 	t.Helper()
 	e := newTestImageEngine(t, "http://127.0.0.1:1", api)
 	e.settings = st
-	e.demand = newEngineDemand(st, engineSettingsFor("image").demandAt, 5*time.Minute)
+	e.demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	e.catalog = newEngineCatalog(nil, "image")
 	e.inflight = newEngineInFlight()
-	e.ctrl = newEngineController(e.ecs, engineSettingsFor("image"), nil, e.demand, st, nil, testControlCfg())
+	e.ctrl = enginectl.NewController(e.ecs, engineSettingsFor("image"), nil, e.demand, st, nil, testControlCfg())
 	return e
 }
 
@@ -45,8 +46,8 @@ func TestEngineMemberRowIsSubsetOfAdminRow(t *testing.T) {
 	e := newMemberTestEngine(t, f, st)
 	ctx := t.Context()
 
-	e.demand.record(ctx, 1) // stamps + counts, so stop_eta has an answer on both sides
-	e.ctrl.tick(ctx)        // populates the controller's own cached observation
+	e.demand.Record(ctx, 1) // stamps + counts, so stop_eta has an answer on both sides
+	e.ctrl.Tick(ctx)        // populates the controller's own cached observation
 	e.inflight.begin()      // a nonzero in-flight count, so queue is not vacuously {0,0}
 	t.Cleanup(e.inflight.end)
 
@@ -100,14 +101,14 @@ func jsonOf(t *testing.T, v any) string {
 	return string(b)
 }
 
-// TestEngineMemberRowStopETAParity is decision 3/4's four refusals (engineStopETA's doc),
+// TestEngineMemberRowStopETAParity is decision 3/4's four refusals (enginectl.StopETA's doc),
 // checked on BOTH rows: pinned on, pinned off (where the whole member row disappears — decision
 // 5-2), already stopped, and no demand mark yet. Each case also has the case above it in the
 // list as its positive control: the same engine, different knob, and the FIRST subtest of each
 // pair below establishes that the row-building path is alive at all.
 func TestEngineMemberRowStopETAParity(t *testing.T) {
 	ctx := context.Background()
-	modeKey := engineSettingsFor("image").mode
+	modeKey := engineSettingsFor("image").Mode
 
 	newCase := func(t *testing.T, desired, running int32) (*engineRuntimeState, engineAdminAPI, store.SettingsStore) {
 		st := testSettingsStore(t)
@@ -120,7 +121,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 	t.Run("pinned on: never counts down", func(t *testing.T) {
 		e, a, st := newCase(t, 1, 1)
 		_ = st.SetSetting(ctx, modeKey, engineModeOn)
-		e.ctrl.noteMemberSnapshot("running", 1, time.Now())
+		e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 
 		admin := a.row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
@@ -138,7 +139,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 	t.Run("pinned off: the whole row disappears", func(t *testing.T) {
 		e, a, st := newCase(t, 0, 0)
 		_ = st.SetSetting(ctx, modeKey, engineModeOff)
-		e.ctrl.noteMemberSnapshot("stopped", 0, time.Now())
+		e.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 
 		admin := a.row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
@@ -152,8 +153,8 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 	t.Run("already stopped: nothing to count down from", func(t *testing.T) {
 		e, a, st := newCase(t, 0, 0)
 		_ = st.SetSetting(ctx, modeKey, engineModeOnDemand)
-		e.demand.record(ctx, 1) // demand IS recorded — up=false is what must suppress it
-		e.ctrl.noteMemberSnapshot("stopped", 0, time.Now())
+		e.demand.Record(ctx, 1) // demand IS recorded — up=false is what must suppress it
+		e.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 
 		admin := a.row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
@@ -174,7 +175,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		// Deliberately no e.demand.record/stamp call, and the snapshot set directly rather than
 		// through tick() — tick's own first pass would stamp demand as a side effect, which is
 		// exactly the case this subtest must NOT exercise.
-		e.ctrl.noteMemberSnapshot("running", 1, time.Now())
+		e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 
 		admin := a.row(ctx, e)
 		if _, ok := admin["stop_eta"]; ok {
@@ -255,9 +256,9 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 	e.catalog.invalidate()
 
 	// The demand mark first: a tick with nothing stamped judges nothing and returns before it
-	// ever looks at warmth (engineController.tick's first-pass branch).
-	e.demand.record(ctx, 1)
-	e.ctrl.tick(ctx) // running, and no warmup hook, so the controller marks it warm
+	// ever looks at warmth (engineController.Tick's first-pass branch).
+	e.demand.Record(ctx, 1)
+	e.ctrl.Tick(ctx) // running, and no warmup hook, so the controller marks it warm
 	e.noteServed("sdxl-base-1.0", true)
 
 	full, ok := e.memberSourceRow(ctx)
@@ -280,8 +281,8 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 	// The box goes away. Both keys go with it, rather than naming a model nothing holds.
 	// invalidate, or the next tick reads the 3-second cached view and still sees it running.
 	f.desired, f.running = 0, 0
-	e.ecs.invalidate()
-	e.ctrl.tick(ctx)
+	e.ecs.Invalidate()
+	e.ctrl.Tick(ctx)
 	full, ok = e.memberSourceRow(ctx)
 	if !ok {
 		t.Fatal("a stopped engine still produces a row (decision 5)")
@@ -310,7 +311,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	e.catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
-	e.ctrl.noteMemberSnapshot("running", 1, time.Now())
+	e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 
 	if code, out := adminModel(t, a, "POST", "image", "",
 		`{"id":"sdxl-base-1.0","kind":"checkpoint","base_model":"sdxl",
@@ -344,7 +345,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	if _, ok := e.memberSourceRow(ctx); !ok {
 		t.Fatal("re-enabling the model must restore the row")
 	}
-	_ = st.SetSetting(ctx, engineSettingsFor("image").mode, engineModeOff)
+	_ = st.SetSetting(ctx, engineSettingsFor("image").Mode, engineModeOff)
 	if _, ok := e.memberSourceRow(ctx); ok {
 		t.Error("mode=off must produce no row (decision 5-2)")
 	}
@@ -358,13 +359,13 @@ func TestEnginesMemberPayloadKeepsRowsSeparate(t *testing.T) {
 	st := testSettingsStore(t)
 	a := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
 	a.def.Key = "image"
-	a.ctrl.noteMemberSnapshot("running", 1, time.Now())
+	a.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	a.inflight.begin()
 	t.Cleanup(a.inflight.end)
 
 	b := newMemberTestEngine(t, &engineTestECS{desired: 0, running: 0}, st)
 	b.def.Key = "comfy-lan"
-	b.ctrl.noteMemberSnapshot("stopped", 0, time.Now())
+	b.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": a, "comfy-lan": b}}
 	payload := enginesMemberPayload(ctx, reg, tenantLimits{})
@@ -510,8 +511,8 @@ func TestEventsStreamEnginesSnapshotThenSilence(t *testing.T) {
 	a, res := eventsTestEnv(t, stub)
 	st := testSettingsStore(t)
 	e := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
-	e.demand.record(context.Background(), 1) // gives stop_eta an actual value to hold stable
-	e.ctrl.noteMemberSnapshot("running", 1, time.Now())
+	e.demand.Record(context.Background(), 1) // gives stop_eta an actual value to hold stable
+	e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	a.engines = &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 
 	// Five ticks over real time with nothing about the engine changing.
@@ -542,7 +543,7 @@ func TestEventsStreamEnginesPushesChange(t *testing.T) {
 	a, res := eventsTestEnv(t, stub)
 	st := testSettingsStore(t)
 	e := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
-	e.ctrl.noteMemberSnapshot("running", 1, time.Now())
+	e.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	a.engines = &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 
 	rec := &syncRecorder{}
@@ -550,7 +551,7 @@ func TestEventsStreamEnginesPushesChange(t *testing.T) {
 		if !waitFramesCtx(ctx, rec, "engines", 1) {
 			return errors.New("no engines snapshot frame")
 		}
-		e.ctrl.noteMemberSnapshot("stopped", 0, time.Now())
+		e.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 		if !waitFramesCtx(ctx, rec, "engines", 2) {
 			return errors.New("the engines change frame never arrived")
 		}
@@ -582,10 +583,10 @@ func TestEnginesMemberPayloadDropsTheDeniedRole(t *testing.T) {
 	st := testSettingsStore(t)
 	llm := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
 	llm.def.Key, llm.def.API = "llm", engineAPIChat
-	llm.ctrl.noteMemberSnapshot("running", 1, time.Now())
+	llm.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	image := newMemberTestEngine(t, &engineTestECS{desired: 0, running: 0}, st)
 	image.def.Key, image.def.API = "image", engineAPIImages
-	image.ctrl.noteMemberSnapshot("stopped", 0, time.Now())
+	image.ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": llm, "image": image}}
 
 	// Positive control: nothing denied (the zero value, same as a tenant nobody has touched)
@@ -611,7 +612,7 @@ func limitsOf(l tenantLimits, _ store.EngineAccess) tenantLimits { return l }
 // TestTenantEngineLimitsForCachesAndInvalidates pins the shape the ADR review called out: the
 // events tick reads this once per SUBSCRIBER every 4 seconds, so a direct GetTenant here would
 // turn "how many tabs are open" into "how many tenant reads per 4 seconds" — the same
-// multiplication decision 3 forbade for e.ecs.view(). The cache has to actually hold (this test's
+// multiplication decision 3 forbade for e.ecs.View(). The cache has to actually hold (this test's
 // middle assertion) for that cost bound to be real, and invalidateTenantEngineLimits has to
 // actually bust it (the last assertion) or a save would stay invisible until the TTL or a
 // reconnect — the "read once per subscriber connection" shape the review rejected.
@@ -665,10 +666,10 @@ func TestEventsStreamEnginesHidesADeniedRoleForThisSubscriber(t *testing.T) {
 	st := testSettingsStore(t)
 	llm := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
 	llm.def.Key, llm.def.API = "llm", engineAPIChat
-	llm.ctrl.noteMemberSnapshot("running", 1, time.Now())
+	llm.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	image := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
 	image.def.Key, image.def.API = "image", engineAPIImages
-	image.ctrl.noteMemberSnapshot("running", 1, time.Now())
+	image.ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	a.engines = &engineRegistry{byKey: map[string]*engineRuntimeState{"llm": llm, "image": image}}
 
 	// 2 polls, not 1: the first tickAll runs concurrently with runStream's own poll-count wait,

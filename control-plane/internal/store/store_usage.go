@@ -60,6 +60,11 @@ type EngineHourRow struct {
 	EngineHourCounters
 }
 
+// HourFmt is the hourly bucket key (docs/log/83). UTC, like the day bucket —
+// the client shifts it to local time for display, because a 24-row heatmap drawn in
+// UTC tells a reader in Tokyo that they work at four in the morning.
+const HourFmt = "2006-01-02T15"
+
 // EngineHourCounters is what one hour accumulates. Split out from the row so the
 // controller's per-tick delta and the stored total are literally the same shape.
 //

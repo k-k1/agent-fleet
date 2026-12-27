@@ -41,7 +41,7 @@ func reloadFixture(t *testing.T, classes string) (*engineTableReloader, *engineR
 	e.ctrl = nil
 	e.classes = parseEngineClasses(ladderBefore)
 	e.def.LaunchTemplate = templateBefore
-	e.ecs.roleAttr = engineBoxRole(e.def)
+	e.ecs.RoleAttr = engineBoxRole(e.def)
 	e.cluster = "cluster"
 	e.offers = newEngineOfferRun(engineOfferBudgetDefault)
 	e.fleet = newEngineFleet(&fakeFleet{}, "image", "cluster", templateBefore, []string{"subnet-a"})
@@ -308,7 +308,7 @@ func TestEngineTableReloadStillAsksForARestartForTheOtherFields(t *testing.T) {
 // swap or an RWMutex" stops being a style question.
 func TestEngineTableReloadIsSafeWhileTheLadderIsBeingRead(t *testing.T) {
 	r, e, ssmc := reloadFixture(t, ladderAfter)
-	e.ecs.api = &engineTestECS{desired: 1, running: 1, instance: "engine-image", instanceType: "g6.xlarge"}
+	e.ecs.API = &engineTestECS{desired: 1, running: 1, instance: "engine-image", instanceType: "g6.xlarge"}
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -326,7 +326,7 @@ func TestEngineTableReloadIsSafeWhileTheLadderIsBeingRead(t *testing.T) {
 			// And the launch template, which moves under them for the same reason the ladder
 			// does — it is the destination of the next purchase.
 			_ = e.fleet.launchTemplate()
-			_, _ = e.ecs.box(t.Context())
+			_, _ = e.ecs.Box(t.Context())
 		}
 	}()
 	for i := 0; i < 50; i++ {

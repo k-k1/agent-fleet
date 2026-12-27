@@ -12,6 +12,7 @@ import (
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -20,7 +21,7 @@ import (
 
 // ttsEngineSettings is the VOICEVOX engine's row names.
 func ttsEngineSettings() engineSettings {
-	return engineSettings{mode: ttssrv.EngineSetting, modeAt: ttssrv.ModeAtSetting, demandAt: "tts_demand_at"}
+	return engineSettings{Mode: ttssrv.EngineSetting, ModeAt: ttssrv.ModeAtSetting, DemandAt: "tts_demand_at"}
 }
 
 // registerTTSRoutes registers the CP-native TTS routes (called from buildMux). They sit
@@ -45,12 +46,12 @@ func registerTTSRoutes(mux *http.ServeMux, cfg config) {
 		if st != nil {
 			settings, auditor = st, st
 		}
-		demand := newEngineDemand(settings, ttsEngineSettings().demandAt, ccfg.window)
+		demand := enginectl.NewDemand(settings, ttsEngineSettings().DemandAt, ccfg.Window)
 		ctrl := newTTSController(eng, tts, demand, settings, auditor, ccfg)
-		if ccfg.interval > 0 {
+		if ccfg.Interval > 0 {
 			log.Printf("tts: on-demand controller every %s (start %d chars / %s, idle %s, off grace %s)",
-				ccfg.interval, ccfg.startUnits, ccfg.window, ccfg.idle, ccfg.offGrace)
-			go ctrl.run(context.Background())
+				ccfg.Interval, ccfg.StartUnits, ccfg.Window, ccfg.Idle, ccfg.OffGrace)
+			go ctrl.Run(context.Background())
 		}
 	}
 
@@ -85,26 +86,26 @@ func newTTSServer(voicevoxURL string, eng *engineECS, st store.Store) *ttssrv.Se
 type ttsEngine struct{ eng *engineECS }
 
 func (e ttsEngine) View(ctx context.Context) (string, int32, error) {
-	v, err := e.eng.view(ctx)
-	return v.state, v.desired, err
+	v, err := e.eng.View(ctx)
+	return v.State, v.Desired, err
 }
 
-func (e ttsEngine) SetEnabled(ctx context.Context, on bool) error { return e.eng.setEnabled(ctx, on) }
+func (e ttsEngine) SetEnabled(ctx context.Context, on bool) error { return e.eng.SetEnabled(ctx, on) }
 
 type ttsController struct{ c *engineController }
 
-func (t ttsController) NoteAdminAction() { t.c.noteAdminAction() }
+func (t ttsController) NoteAdminAction() { t.c.NoteAdminAction() }
 
 type ttsDemand struct{ d *engineDemand }
 
-func (t ttsDemand) Record(ctx context.Context, units int) { t.d.record(ctx, units) }
-func (t ttsDemand) Stamp(ctx context.Context)             { t.d.stamp(ctx) }
+func (t ttsDemand) Record(ctx context.Context, units int) { t.d.Record(ctx, units) }
+func (t ttsDemand) Stamp(ctx context.Context)             { t.d.Stamp(ctx) }
 
-// newTTSController is newEngineController for the VOICEVOX engine, attached to the read-aloud
+// newTTSController is enginectl.NewController for the VOICEVOX engine, attached to the read-aloud
 // server whose readiness and catalogue follow the engine it starts and stops.
 func newTTSController(eng *engineECS, tts *ttssrv.Server, demand *engineDemand, settings store.SettingsStore, audit engineAuditor, cfg engineControlCfg) *engineController {
-	c := newEngineController(eng, ttsEngineSettings(), tts.WarmUp, demand, settings, audit, cfg)
-	tts.Control(ttsController{c}, ttsDemand{demand}, c.warmed)
+	c := enginectl.NewController(eng, ttsEngineSettings(), tts.WarmUp, demand, settings, audit, cfg)
+	tts.Control(ttsController{c}, ttsDemand{demand}, c.Warmed)
 	return c
 }
 
@@ -131,7 +132,7 @@ func newTTSEngineFromEnv() *engineECS {
 	}
 	cluster := envx.First("AF_TTS_ECS_CLUSTER", "AF_ECS_CLUSTER")
 	log.Printf("tts: voicevox engine managed via ecs (cluster=%s service=%s)", cluster, service)
-	return &engineECS{api: ecs.NewFromConfig(ac), key: "tts", cluster: cluster, service: service}
+	return &engineECS{API: ecs.NewFromConfig(ac), Key: "tts", Cluster: cluster, Service: service}
 }
 
 // ttsControlCfgFromEnv reads the tuning. The defaults are ADR 0070's: a 5-minute window,
@@ -140,12 +141,12 @@ func newTTSEngineFromEnv() *engineECS {
 // measured cold start of 70-77 seconds with room for a slow pull.
 func ttsControlCfgFromEnv() engineControlCfg {
 	return engineControlCfg{
-		interval:   time.Duration(runtime.EnvInt("AF_TTS_ECS_CONTROL_INTERVAL_SEC", 30)) * time.Second,
-		window:     time.Duration(runtime.EnvInt("AF_TTS_ECS_WINDOW_SEC", 300)) * time.Second,
-		startUnits: runtime.EnvInt("AF_TTS_ECS_START_CHARS", 2000),
-		idle:       time.Duration(runtime.EnvInt("AF_TTS_ECS_IDLE_SEC", 1800)) * time.Second,
-		deadline:   time.Duration(runtime.EnvInt("AF_TTS_ECS_START_DEADLINE_SEC", 300)) * time.Second,
-		cooldown:   time.Duration(runtime.EnvInt("AF_TTS_ECS_FAIL_COOLDOWN_SEC", 900)) * time.Second,
-		offGrace:   time.Duration(runtime.EnvInt("AF_TTS_ECS_OFF_GRACE_SEC", 60)) * time.Second,
+		Interval:   time.Duration(runtime.EnvInt("AF_TTS_ECS_CONTROL_INTERVAL_SEC", 30)) * time.Second,
+		Window:     time.Duration(runtime.EnvInt("AF_TTS_ECS_WINDOW_SEC", 300)) * time.Second,
+		StartUnits: runtime.EnvInt("AF_TTS_ECS_START_CHARS", 2000),
+		Idle:       time.Duration(runtime.EnvInt("AF_TTS_ECS_IDLE_SEC", 1800)) * time.Second,
+		Deadline:   time.Duration(runtime.EnvInt("AF_TTS_ECS_START_DEADLINE_SEC", 300)) * time.Second,
+		Cooldown:   time.Duration(runtime.EnvInt("AF_TTS_ECS_FAIL_COOLDOWN_SEC", 900)) * time.Second,
+		OffGrace:   time.Duration(runtime.EnvInt("AF_TTS_ECS_OFF_GRACE_SEC", 60)) * time.Second,
 	}
 }

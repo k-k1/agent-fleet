@@ -1,4 +1,4 @@
-// engine_ecs.go — the ECS side of an on-demand engine (ADR 0070 for VOICEVOX, ADR 0071 for
+// ecs.go — the ECS side of an on-demand engine (ADR 0070 for VOICEVOX, ADR 0071 for
 // the inference engines, which is what made this general).
 //
 // An engine is an ECS service whose desired count moves between 0 and 1, so a stopped
@@ -8,7 +8,7 @@
 // DescribeServices and UpdateService, plus — for an engine that runs on a box of its own
 // (ADR 0077) — the container-instance calls. A small adapter independent of the workspace ECS
 // adapter (runtime_ecs.go).
-package main
+package enginectl
 
 import (
 	"context"
@@ -23,11 +23,11 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
-// engineECSAPI is the narrow ECS port, so tests can pass a fake. The real *ecs.Client
+// ECSAPI is the narrow ECS port, so tests can pass a fake. The real *ecs.Client
 // satisfies it. The three container-instance calls are only ever made for an engine that runs on
 // a box of its own, i.e. one whose table row declares a launch template; a Fargate engine leaves
 // them unused.
-type engineECSAPI interface {
+type ECSAPI interface {
 	DescribeServices(context.Context, *ecs.DescribeServicesInput, ...func(*ecs.Options)) (*ecs.DescribeServicesOutput, error)
 	UpdateService(context.Context, *ecs.UpdateServiceInput, ...func(*ecs.Options)) (*ecs.UpdateServiceOutput, error)
 	ListContainerInstances(context.Context, *ecs.ListContainerInstancesInput, ...func(*ecs.Options)) (*ecs.ListContainerInstancesOutput, error)
@@ -40,16 +40,16 @@ type engineECSAPI interface {
 	DeregisterContainerInstance(context.Context, *ecs.DeregisterContainerInstanceInput, ...func(*ecs.Options)) (*ecs.DeregisterContainerInstanceOutput, error)
 }
 
-type engineECS struct {
-	api     engineECSAPI
-	key     string // "tts" / "llm" — what this engine is called in logs
-	cluster string
-	service string
+type ECS struct {
+	API     ECSAPI
+	Key     string // "tts" / "llm" — what this engine is called in logs
+	Cluster string
+	Service string
 	mu      sync.Mutex
-	cached  engineServiceView
+	cached  ServiceView
 	cachAt  time.Time
 	cachEr  error
-	// roleAttr is the `af-role` value this engine's boxes carry — "engine-image" — and it is
+	// RoleAttr is the `af-role` value this engine's boxes carry — "engine-image" — and it is
 	// what tells one of them from a workspace slot, from the other role's GPU and from a
 	// Managed Instances box left over from ADR 0071. Empty = this engine runs on Fargate (or on
 	// a table row written before ADR 0077), and then no container instance is ever this
@@ -60,26 +60,33 @@ type engineECS struct {
 	// never changes under a running process — it is derived from the row's key. It is here
 	// rather than computed at each call site so that "whose box is this" has exactly one
 	// answer.
-	roleAttr string
+	RoleAttr string
 	// boxLive answers `draining` — "is there still an instance behind this stopped service".
 	// It is a function rather than a field because the fact is EC2's now (ADR 0077 decision 5:
 	// draining runs from the CP's terminate until EC2 reports `terminated`), and this type has
 	// no EC2 client. nil = nothing to ask, which reads as "not draining" — the safe direction,
 	// since the other one would leave the controller refusing to start for ever.
 	boxLive   func(context.Context) bool
-	cachBoxes []engineBox
+	cachBoxes []Box
 	cachBoxAt time.Time
-	now       func() time.Time // test seam
+	Now       func() time.Time // test seam
+}
+
+// SetBoxLive installs boxLive once the fleet that can answer it is known.
+func (t *ECS) SetBoxLive(live func(context.Context) bool) {
+	t.mu.Lock()
+	t.boxLive = live
+	t.mu.Unlock()
 }
 
 // role is the `af-role` attribute value this engine's boxes carry, "" for Fargate.
-func (t *engineECS) role() string {
+func (t *ECS) role() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.roleAttr
+	return t.RoleAttr
 }
 
-// engineBox is the EC2 instance this engine is running on, as ECS sees it.
+// Box is the EC2 instance this engine is running on, as ECS sees it.
 //
 // It exists because the service's own timestamps answer a different question. `lastStart` is
 // when the primary deployment last changed state — a fact about the service — and after a
@@ -90,33 +97,33 @@ func (t *engineECS) role() string {
 // The EC2 side of the same box (which offer bought it, whether it was Spot) is `engineFleetBox`:
 // a box the CP bought with EC2 Fleet IS enumerable by `describe-instances`, which a Managed
 // Instances box was not (ADR 0071 P1 measurement 2, the limit ADR 0077 removes).
-type engineBox struct {
-	instanceID string    // i-08a9… — the id `describe-instances --instance-ids` will accept
-	arn        string    // the container instance ARN
-	status     string    // ACTIVE while it can take tasks, DRAINING once it is going away
-	since      time.Time // registeredAt: when the box joined the cluster
+type Box struct {
+	InstanceID string    // i-08a9… — the id `describe-instances --instance-ids` will accept
+	ARN        string    // the container instance ARN
+	Status     string    // ACTIVE while it can take tasks, DRAINING once it is going away
+	Since      time.Time // registeredAt: when the box joined the cluster
 	// connected is the agent's own connection. A box is not "registered" until ECS will place
 	// on it, and that is ACTIVE **and** agentConnected — the slot pool's waitSlotRegistered
 	// waits for exactly this pair, and the desired count must not go to 1 a moment early.
 	connected bool
-	// tasks is running + pending tasks on the box. Departure (decision 5) waits for it to
+	// Tasks is running + pending tasks on the box. Departure (decision 5) waits for it to
 	// reach 0 before the box is taken out of the cluster.
-	tasks int
-	// instanceType is the box's EC2 type, read from the container instance's own
+	Tasks int
+	// InstanceType is the box's EC2 type, read from the container instance's own
 	// `ecs.instance-type` attribute (ADR 0074). It is what a start's swap wait compares against
 	// the offer it is about to buy. Empty when ECS did not report the attribute, and empty must
-	// never be read as "it matches" — see startGate.
-	instanceType string
+	// never be read as "it matches" — see Controller.StartGate.
+	InstanceType string
 }
 
-// registered reports whether ECS will place this engine's task on the box.
-func (b engineBox) registered() bool { return b.status == "ACTIVE" && b.connected }
+// Registered reports whether ECS will place this engine's task on the box.
+func (b Box) Registered() bool { return b.Status == "ACTIVE" && b.connected }
 
-// engineBoxTypeAttr is the container-instance attribute holding the EC2 instance type. ECS
+// BoxTypeAttr is the container-instance attribute holding the EC2 instance type. ECS
 // registers it on every instance.
-const engineBoxTypeAttr = "ecs.instance-type"
+const BoxTypeAttr = "ecs.instance-type"
 
-// engineBoxRoleAttr is the container-instance attribute that says which role's box this is
+// BoxRoleAttr is the container-instance attribute that says which role's box this is
 // (ADR 0077 decision 3). The launch template's user data writes it into `/etc/ecs/ecs.config`
 // as `ECS_INSTANCE_ATTRIBUTES={"af-role":"engine-<role>"}`, where a slot's user data writes
 // `ECS_CLUSTER`.
@@ -124,23 +131,23 @@ const engineBoxTypeAttr = "ecs.instance-type"
 // 🔴 The same word as the EC2 tag (`runtime.EC2TagRole`), on purpose. The service's placement
 // constraint names this attribute, the slot pool's `isPoolContainerInstance` reads it to know
 // the box is not a slot, and the CP's own sweep reads the tag — one vocabulary, three readers.
-const engineBoxRoleAttr = "af-role"
+const BoxRoleAttr = "af-role"
 
-// engineBoxTTL is the cache in front of the two container-instance calls. Longer than
-// engineViewTTL because it answers a slower question: a box takes minutes to appear and 427-477
+// boxTTL is the cache in front of the two container-instance calls. Longer than
+// viewTTL because it answers a slower question: a box takes minutes to appear and 427-477
 // seconds to go away (measured), so nothing here changes inside three seconds, and the admin
 // panel polls every five while an engine is moving.
-const engineBoxTTL = 20 * time.Second
+const boxTTL = 20 * time.Second
 
-// engineServiceView is one DescribeServices answer, reduced to what the readiness gate and
+// ServiceView is one DescribeServices answer, reduced to what the readiness gate and
 // the on-demand controller look at.
-type engineServiceView struct {
-	state     string    // running | starting | draining | stopped | none
-	desired   int32     // the service's desired count
-	running   int32     // tasks actually running
+type ServiceView struct {
+	State     string    // running | starting | draining | stopped | none
+	Desired   int32     // the service's desired count
+	Running   int32     // tasks actually running
 	rollout   string    // the primary deployment's rolloutState (COMPLETED / IN_PROGRESS / FAILED)
-	lastStart time.Time // when the primary deployment last changed state — see describe()
-	// events holds the newest service events, which is the only place ECS writes down why
+	LastStart time.Time // when the primary deployment last changed state — see describe()
+	// Events holds the newest service events, which is the only place ECS writes down why
 	// a start failed ("no container instances met the placement constraints", a pull
 	// failure). Reading them needs no permission the CP role does not already have.
 	//
@@ -148,31 +155,31 @@ type engineServiceView struct {
 	// the capacity verdict out of them because ECS was the buyer; under ADR 0077 the verdict is
 	// `CreateFleet`'s own response, and one misread event can no longer throw away an offer list
 	// that had a working row left in it (ADR 0075 re-run 4).
-	events []engineServiceEvent
+	Events []ServiceEvent
 }
 
-// engineServiceEvent is one line ECS wrote about this service, with the moment it wrote it.
-type engineServiceEvent struct {
-	at      time.Time
-	message string
+// ServiceEvent is one line ECS wrote about this service, with the moment it wrote it.
+type ServiceEvent struct {
+	At      time.Time
+	Message string
 }
 
-// eventMessages is the events as text, for the places that only display or log them.
-func (v engineServiceView) eventMessages() []string {
-	out := make([]string, 0, len(v.events))
-	for _, e := range v.events {
-		out = append(out, e.message)
+// EventMessages is the events as text, for the places that only display or log them.
+func (v ServiceView) EventMessages() []string {
+	out := make([]string, 0, len(v.Events))
+	for _, e := range v.Events {
+		out = append(out, e.Message)
 	}
 	return out
 }
 
-// engineViewTTL is the short cache in front of DescribeServices (ADR 0070 decision 10).
+// viewTTL is the short cache in front of DescribeServices (ADR 0070 decision 10).
 // /api/tts/status called it once per request, which is harmless while only the admin panel
 // polls and is not once every client polls to render "starting". Same shape and roughly
 // the same length as the readiness cache next to it (vvReadyTTL).
-const engineViewTTL = 3 * time.Second
+const viewTTL = 3 * time.Second
 
-// view is the cached DescribeServices. An error is cached for the same TTL: a service that
+// View is the cached DescribeServices. An error is cached for the same TTL: a service that
 // answers with an error answers with it for every caller in that window, and hammering the
 // API is how one misconfiguration becomes a throttle.
 //
@@ -182,17 +189,17 @@ const engineViewTTL = 3 * time.Second
 // `curl -m 5 …/system_stats` gave up mid-DescribeServices, and the Agent's next /history poll
 // on a box that was busy but running was answered `could not read the engine service: …
 // context canceled` — a 503 engine_unavailable that ended a generation the engine then finished.
-func (t *engineECS) view(ctx context.Context) (engineServiceView, error) {
+func (t *ECS) View(ctx context.Context) (ServiceView, error) {
 	now := t.clock()
 	t.mu.Lock()
-	if !t.cachAt.IsZero() && now.Sub(t.cachAt) < engineViewTTL {
+	if !t.cachAt.IsZero() && now.Sub(t.cachAt) < viewTTL {
 		v, err := t.cached, t.cachEr
 		t.mu.Unlock()
 		return v, err
 	}
 	t.mu.Unlock()
 
-	v, err := t.describe(ctx)
+	v, err := t.Describe(ctx)
 	if err != nil && ctx.Err() != nil {
 		return v, err
 	}
@@ -202,54 +209,54 @@ func (t *engineECS) view(ctx context.Context) (engineServiceView, error) {
 	return v, err
 }
 
-// invalidate drops the cached view, so the answer right after a start or stop reflects the
+// Invalidate drops the cached view, so the answer right after a start or stop reflects the
 // desired count that was just written rather than the one from up to a TTL ago.
-func (t *engineECS) invalidate() {
+func (t *ECS) Invalidate() {
 	t.mu.Lock()
 	t.cachAt = time.Time{}
 	t.mu.Unlock()
 }
 
-// invalidateBox drops the container-instance cache. Its 20-second TTL answers a question that
+// InvalidateBox drops the container-instance cache. Its 20-second TTL answers a question that
 // normally moves in minutes; after a start or a stop the box is exactly what has changed, and
 // an admin panel reading a stale one reports the previous box's instance type as the current
 // one (ADR 0074).
-func (t *engineECS) invalidateBox() {
+func (t *ECS) InvalidateBox() {
 	t.mu.Lock()
 	t.cachBoxAt = time.Time{}
 	t.mu.Unlock()
 }
 
-func (t *engineECS) clock() time.Time {
-	if t.now != nil {
-		return t.now()
+func (t *ECS) clock() time.Time {
+	if t.Now != nil {
+		return t.Now()
 	}
 	return time.Now()
 }
 
-// describe is the uncached call.
-func (t *engineECS) describe(ctx context.Context) (engineServiceView, error) {
-	out, err := t.api.DescribeServices(ctx, &ecs.DescribeServicesInput{
-		Cluster:  aws.String(t.cluster),
-		Services: []string{t.service},
+// Describe is the uncached call.
+func (t *ECS) Describe(ctx context.Context) (ServiceView, error) {
+	out, err := t.API.DescribeServices(ctx, &ecs.DescribeServicesInput{
+		Cluster:  aws.String(t.Cluster),
+		Services: []string{t.Service},
 	})
 	if err != nil {
-		return engineServiceView{}, err
+		return ServiceView{}, err
 	}
 	for _, s := range out.Services {
-		v := engineServiceView{desired: s.DesiredCount, running: s.RunningCount}
+		v := ServiceView{Desired: s.DesiredCount, Running: s.RunningCount}
 		if aws.ToString(s.Status) == "INACTIVE" {
-			v.state = "none"
-			v.desired = 0
+			v.State = "none"
+			v.Desired = 0
 			return v, nil
 		}
 		switch {
 		case s.DesiredCount >= 1 && s.RunningCount >= 1:
-			v.state = "running"
+			v.State = "running"
 		case s.DesiredCount >= 1:
-			v.state = "starting"
+			v.State = "starting"
 		default:
-			v.state = "stopped"
+			v.State = "stopped"
 			// `draining` is stopped-but-still-billing. ECS reports the service as stopped the
 			// moment the task goes, while the instance behind it lives on — under ADR 0071 that
 			// was Managed Instances draining it out of our hands, and under ADR 0077 decision 5
@@ -259,7 +266,7 @@ func (t *engineECS) describe(ctx context.Context) (engineServiceView, error) {
 			// there is warm — the image layers and the model file are on its disk (ADR 0071
 			// decision 7).
 			if t.draining(ctx) {
-				v.state = "draining"
+				v.State = "draining"
 			}
 		}
 		// When the current transition began, read back from ECS rather than remembered: a CP
@@ -279,31 +286,31 @@ func (t *engineECS) describe(ctx context.Context) (engineServiceView, error) {
 			v.rollout = string(d.RolloutState)
 			switch {
 			case d.UpdatedAt != nil:
-				v.lastStart = *d.UpdatedAt
+				v.LastStart = *d.UpdatedAt
 			case d.CreatedAt != nil:
-				v.lastStart = *d.CreatedAt
+				v.LastStart = *d.CreatedAt
 			}
 		}
 		for i, e := range s.Events {
-			if i >= engineServiceEventsKept {
+			if i >= eventsKept {
 				break
 			}
 			if m := strings.TrimSpace(aws.ToString(e.Message)); m != "" {
-				ev := engineServiceEvent{message: m}
+				ev := ServiceEvent{Message: m}
 				if e.CreatedAt != nil {
-					ev.at = *e.CreatedAt
+					ev.At = *e.CreatedAt
 				}
-				v.events = append(v.events, ev)
+				v.Events = append(v.Events, ev)
 			}
 		}
 		return v, nil
 	}
-	return engineServiceView{state: "none"}, fmt.Errorf("ecs service %s not found in cluster %s", t.service, t.cluster)
+	return ServiceView{State: "none"}, fmt.Errorf("ecs service %s not found in cluster %s", t.Service, t.Cluster)
 }
 
-// engineServiceEventsKept bounds how much of the event list is carried around; ECS returns
+// eventsKept bounds how much of the event list is carried around; ECS returns
 // the newest first and only the last few say anything about the start that just failed.
-const engineServiceEventsKept = 3
+const eventsKept = 3
 
 // draining reports whether a box of this engine's is still in existence behind a stopped
 // service. Only asked when the service is at desired 0 and only for an engine that has boxes at
@@ -316,42 +323,42 @@ const engineServiceEventsKept = 3
 // A failure answers false. The alternative — treating an unreadable answer as "draining" — would
 // keep an engine in a state the controller reads as "do not start yet", i.e. one AccessDenied
 // would silently turn the whole feature off.
-func (t *engineECS) draining(ctx context.Context) bool {
+func (t *ECS) draining(ctx context.Context) bool {
 	t.mu.Lock()
 	live := t.boxLive
 	t.mu.Unlock()
 	return live != nil && live(ctx)
 }
 
-// box is the cached container-instance lookup: what the CLUSTER knows about this engine's box,
+// Box is the cached container-instance lookup: what the CLUSTER knows about this engine's box,
 // which is the registeredAt, the status and the instance type. The admin panel and the start
 // gate are its callers.
-func (t *engineECS) box(ctx context.Context) (engineBox, bool) {
-	return engineFirstBox(t.boxes(ctx))
+func (t *ECS) Box(ctx context.Context) (Box, bool) {
+	return firstBox(t.Boxes(ctx))
 }
 
-// boxFor is the same lookup narrowed to one EC2 instance id: "has the box we just bought joined
+// BoxFor is the same lookup narrowed to one EC2 instance id: "has the box we just bought joined
 // the cluster yet" (ADR 0077 decision 2). It is the one question the desired count waits on.
-func (t *engineECS) boxFor(ctx context.Context, instanceID string) (engineBox, bool) {
+func (t *ECS) BoxFor(ctx context.Context, instanceID string) (Box, bool) {
 	if strings.TrimSpace(instanceID) == "" {
-		return engineBox{}, false
+		return Box{}, false
 	}
-	for _, b := range t.boxes(ctx) {
-		if b.instanceID == instanceID {
+	for _, b := range t.Boxes(ctx) {
+		if b.InstanceID == instanceID {
 			return b, true
 		}
 	}
-	return engineBox{}, false
+	return Box{}, false
 }
 
-// engineFirstBox picks one box out of this engine's: the first ACTIVE one, and only then a
+// firstBox picks one box out of this engine's: the first ACTIVE one, and only then a
 // draining one. Preferring ACTIVE is what keeps the panel describing the box that is coming up
 // rather than the one going away.
-func engineFirstBox(list []engineBox) (engineBox, bool) {
-	var fallback engineBox
+func firstBox(list []Box) (Box, bool) {
+	var fallback Box
 	found := false
 	for _, b := range list {
-		if b.status == "ACTIVE" {
+		if b.Status == "ACTIVE" {
 			return b, true
 		}
 		if !found {
@@ -361,32 +368,32 @@ func engineFirstBox(list []engineBox) (engineBox, bool) {
 	return fallback, found
 }
 
-// deregisterBox takes one box out of the cluster, by ARN, forced (ADR 0077 decision 5).
+// DeregisterBox takes one box out of the cluster, by ARN, forced (ADR 0077 decision 5).
 //
 // 🔴 It deliberately does NOT go through the slot pool's deregisterSlot: that applies the pool
 // test, which an engine box fails by construction (decision 3), so it would refuse exactly the
 // box this is for. Force, because the point of the call is that nothing may be placed here again
 // — by the time it is made the box is about to stop existing.
-func (t *engineECS) deregisterBox(ctx context.Context, arn string) error {
+func (t *ECS) DeregisterBox(ctx context.Context, arn string) error {
 	if strings.TrimSpace(arn) == "" {
 		return nil
 	}
-	_, err := t.api.DeregisterContainerInstance(ctx, &ecs.DeregisterContainerInstanceInput{
-		Cluster: aws.String(t.cluster), ContainerInstance: aws.String(arn), Force: aws.Bool(true),
+	_, err := t.API.DeregisterContainerInstance(ctx, &ecs.DeregisterContainerInstanceInput{
+		Cluster: aws.String(t.Cluster), ContainerInstance: aws.String(arn), Force: aws.Bool(true),
 	})
-	t.invalidateBox()
+	t.InvalidateBox()
 	return err
 }
 
-// boxes is the cached container-instance lookup: every instance in the cluster carrying this
+// Boxes is the cached container-instance lookup: every instance in the cluster carrying this
 // role's `af-role` attribute.
-func (t *engineECS) boxes(ctx context.Context) []engineBox {
+func (t *ECS) Boxes(ctx context.Context) []Box {
 	if t.role() == "" {
 		return nil // Fargate: nothing to look up, and no call to pay for
 	}
 	now := t.clock()
 	t.mu.Lock()
-	if !t.cachBoxAt.IsZero() && now.Sub(t.cachBoxAt) < engineBoxTTL {
+	if !t.cachBoxAt.IsZero() && now.Sub(t.cachBoxAt) < boxTTL {
 		b := t.cachBoxes
 		t.mu.Unlock()
 		return b
@@ -401,16 +408,16 @@ func (t *engineECS) boxes(ctx context.Context) []engineBox {
 }
 
 // describeBoxes is the uncached walk of the cluster's container instances.
-func (t *engineECS) describeBoxes(ctx context.Context) []engineBox {
+func (t *ECS) describeBoxes(ctx context.Context) []Box {
 	want := t.role()
 	var arns []string
 	var next *string
 	for {
-		out, err := t.api.ListContainerInstances(ctx, &ecs.ListContainerInstancesInput{
-			Cluster: aws.String(t.cluster), NextToken: next,
+		out, err := t.API.ListContainerInstances(ctx, &ecs.ListContainerInstancesInput{
+			Cluster: aws.String(t.Cluster), NextToken: next,
 		})
 		if err != nil {
-			log.Printf("%s: listing container instances failed: %v", t.logKey(), err)
+			log.Printf("%s: listing container instances failed: %v", t.LogKey(), err)
 			return nil
 		}
 		arns = append(arns, out.ContainerInstanceArns...)
@@ -418,14 +425,14 @@ func (t *engineECS) describeBoxes(ctx context.Context) []engineBox {
 			break
 		}
 	}
-	var out []engineBox
+	var out []Box
 	for len(arns) > 0 {
 		n := min(len(arns), 100)
-		page, err := t.api.DescribeContainerInstances(ctx, &ecs.DescribeContainerInstancesInput{
-			Cluster: aws.String(t.cluster), ContainerInstances: arns[:n],
+		page, err := t.API.DescribeContainerInstances(ctx, &ecs.DescribeContainerInstancesInput{
+			Cluster: aws.String(t.Cluster), ContainerInstances: arns[:n],
 		})
 		if err != nil {
-			log.Printf("%s: describing container instances failed: %v", t.logKey(), err)
+			log.Printf("%s: describing container instances failed: %v", t.LogKey(), err)
 			// What was found so far is dropped with the error, exactly as the single-box walk
 			// dropped it: a partial answer would read as "no box on the other provider", which is
 			// the claim this must never make cheaply.
@@ -438,20 +445,20 @@ func (t *engineECS) describeBoxes(ctx context.Context) []engineBox {
 			// attribute at all). Matching on anything looser would report the pool's m8g as the
 			// card that is costing $1.26 an hour — the shape of the lie ADR 0074 decision 4 is
 			// about.
-			if engineInstanceAttr(ci, engineBoxRoleAttr) != want {
+			if instanceAttr(ci, BoxRoleAttr) != want {
 				continue
 			}
-			b := engineBox{
-				instanceID: aws.ToString(ci.Ec2InstanceId),
-				arn:        aws.ToString(ci.ContainerInstanceArn),
-				status:     aws.ToString(ci.Status),
+			b := Box{
+				InstanceID: aws.ToString(ci.Ec2InstanceId),
+				ARN:        aws.ToString(ci.ContainerInstanceArn),
+				Status:     aws.ToString(ci.Status),
 				connected:  ci.AgentConnected,
-				tasks:      int(ci.RunningTasksCount + ci.PendingTasksCount),
+				Tasks:      int(ci.RunningTasksCount + ci.PendingTasksCount),
 			}
 			if ci.RegisteredAt != nil {
-				b.since = *ci.RegisteredAt
+				b.Since = *ci.RegisteredAt
 			}
-			b.instanceType = engineInstanceAttr(ci, engineBoxTypeAttr)
+			b.InstanceType = instanceAttr(ci, BoxTypeAttr)
 			out = append(out, b)
 		}
 		arns = arns[n:]
@@ -459,9 +466,9 @@ func (t *engineECS) describeBoxes(ctx context.Context) []engineBox {
 	return out
 }
 
-// engineInstanceAttr reads one container-instance attribute, "" when it is not there. An absent
+// instanceAttr reads one container-instance attribute, "" when it is not there. An absent
 // attribute is a real answer — a slot has no `af-role` — and it must never be read as a match.
-func engineInstanceAttr(ci ecstypes.ContainerInstance, name string) string {
+func instanceAttr(ci ecstypes.ContainerInstance, name string) string {
 	for _, at := range ci.Attributes {
 		if aws.ToString(at.Name) == name {
 			return strings.TrimSpace(aws.ToString(at.Value))
@@ -470,31 +477,31 @@ func engineInstanceAttr(ci ecstypes.ContainerInstance, name string) string {
 	return ""
 }
 
-func (t *engineECS) logKey() string {
-	if t == nil || t.key == "" {
+func (t *ECS) LogKey() string {
+	if t == nil || t.Key == "" {
 		return "engine"
 	}
-	return "engine " + t.key
+	return "engine " + t.Key
 }
 
-// setEnabled flips the desired count between 0 and 1. The cold start (70-77 s measured on
+// SetEnabled flips the desired count between 0 and 1. The cold start (70-77 s measured on
 // a real deployment, image pull included) is absorbed by the readiness gate
 // (ttssrv.Server.VoicevoxReady, /api/tts/status), and auto routing sends Japanese synthesis to
 // Polly JP meanwhile.
-func (t *engineECS) setEnabled(ctx context.Context, on bool) error {
+func (t *ECS) SetEnabled(ctx context.Context, on bool) error {
 	desired := int32(0)
 	if on {
 		desired = 1
 	}
-	_, err := t.api.UpdateService(ctx, &ecs.UpdateServiceInput{
-		Cluster:      aws.String(t.cluster),
-		Service:      aws.String(t.service),
+	_, err := t.API.UpdateService(ctx, &ecs.UpdateServiceInput{
+		Cluster:      aws.String(t.Cluster),
+		Service:      aws.String(t.Service),
 		DesiredCount: aws.Int32(desired),
 	})
-	t.invalidate()
+	t.Invalidate()
 	// The box too: a stop is the beginning of one going away and a start may buy a different
 	// one, so the cached container instance is the reading most likely to be wrong from here.
-	t.invalidateBox()
+	t.InvalidateBox()
 	return err
 }
 

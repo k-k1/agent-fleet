@@ -22,6 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -74,10 +75,10 @@ func TestEngineAdminModes(t *testing.T) {
 		t.Errorf("after off: desired = %d, want the GPU stopped immediately", f.desired)
 	}
 	// The setting is the control. Everything else in the system reads THIS.
-	if v, _ := st.GetSetting(t.Context(), engineSettingsFor("image").mode); v != "off" {
+	if v, _ := st.GetSetting(t.Context(), engineSettingsFor("image").Mode); v != "off" {
 		t.Fatalf("stored mode = %q, want off — the toggle wrote nothing the rest of the CP can read", v)
 	}
-	if v, _ := st.GetSetting(t.Context(), engineSettingsFor("image").modeAt); v == "" {
+	if v, _ := st.GetSetting(t.Context(), engineSettingsFor("image").ModeAt); v == "" {
 		t.Error("the mode change time was not recorded")
 	}
 
@@ -116,10 +117,10 @@ func TestEngineAdminIdleWindow(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("put idle = %d: %s", rec.Code, rec.Body.String())
 	}
-	if got, _ := st.GetSetting(t.Context(), engineSettingsFor("image").idle); got != "1800" {
+	if got, _ := st.GetSetting(t.Context(), engineSettingsFor("image").Idle); got != "1800" {
 		t.Fatalf("stored idle = %q, want 1800", got)
 	}
-	if got := e.controlCfg(t.Context()).idle; got != 30*time.Minute {
+	if got := e.controlCfg(t.Context()).Idle; got != 30*time.Minute {
 		t.Fatalf("effective idle = %s, want 30m", got)
 	}
 	var row map[string]any
@@ -276,8 +277,8 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 	e := newTestImageEngine(t, "http://127.0.0.1:1", f)
 	e.settings = st
 	e.def.LaunchTemplate = "lt-image"
-	e.ecs.roleAttr = engineBoxRole(e.def)
-	e.demand = newEngineDemand(st, engineSettingsFor("image").demandAt, 5*time.Minute)
+	e.ecs.RoleAttr = engineBoxRole(e.def)
+	e.demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	ctx := t.Context()
@@ -305,7 +306,7 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 	}
 
 	// Now somebody asks for it. Under on-demand and up, the stop time appears.
-	e.demand.record(ctx, 1)
+	e.demand.Record(ctx, 1)
 	row = a.row(ctx, e)
 	if row["last_demand"] == nil {
 		t.Error("last_demand is missing after a request")

@@ -374,7 +374,7 @@ func TestComfyPanelDoesNotReplaceAManagedRow(t *testing.T) {
 	managed := &engineRuntimeState{
 		def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", Service: "af-image",
 			URL: "http://image.af.internal:8188"},
-		ecs: &engineECS{key: "image"},
+		ecs: &engineECS{Key: "image"},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": managed}}
 	reg.buildComfy = func(d engineDef) *engineRuntimeState { return &engineRuntimeState{def: d} }
@@ -613,7 +613,7 @@ func TestComfyPanelSaveLosesToAManagedRowAdoptedMidway(t *testing.T) {
 	managed := &engineRuntimeState{
 		def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", Service: "af-image",
 			URL: "http://image.af.internal:8188"},
-		ecs: &engineECS{key: "image"},
+		ecs: &engineECS{Key: "image"},
 	}
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}}
 	reg.build = func(engineDef) *engineRuntimeState { return managed }
