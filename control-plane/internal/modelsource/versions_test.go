@@ -1,14 +1,11 @@
-package main
+package modelsource
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
-
-	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 func TestHuggingFaceVersionsExposeTheCurrentMainRevision(t *testing.T) {
@@ -20,15 +17,15 @@ func TestHuggingFaceVersionsExposeTheCurrentMainRevision(t *testing.T) {
 			`"lastModified":"2026-01-30T09:00:00Z"}`))
 	}))
 	t.Cleanup(srv.Close)
-	old := engineIngestBase
-	engineIngestBase = srv.URL
-	t.Cleanup(func() { engineIngestBase = old })
+	old := HFBase
+	HFBase = srv.URL
+	t.Cleanup(func() { HFBase = old })
 
-	answer, aerr := engineHFVersions(t.Context(), engineVersionsReq{
+	answer, aerr := hfVersions(t.Context(), VersionsReq{
 		Source: "hf", Ref: "Qwen/Qwen3-GGUF", ModelRef: "Qwen/Qwen3-GGUF",
 	})
 	if aerr != nil {
-		t.Fatalf("versions: %v", aerr.message)
+		t.Fatalf("versions: %v", aerr.Message)
 	}
 	if path != "/api/models/Qwen/Qwen3-GGUF" {
 		t.Errorf("path = %q", path)
@@ -36,7 +33,7 @@ func TestHuggingFaceVersionsExposeTheCurrentMainRevision(t *testing.T) {
 	if strings.Join(query["expand[]"], ",") != "createdAt,lastModified" {
 		t.Errorf("expansions = %v", query["expand[]"])
 	}
-	if len(answer.Versions) != 1 || answer.Versions[0] != (engineVersion{
+	if len(answer.Versions) != 1 || answer.Versions[0] != (Version{
 		Ref: "main", Name: "main", PublishedAt: "2025-07-31T10:27:38Z", UpdatedAt: "2026-01-30T09:00:00Z",
 	}) {
 		t.Errorf("versions = %+v", answer.Versions)
@@ -47,11 +44,11 @@ func TestHuggingFaceVersionsExposeTheCurrentMainRevision(t *testing.T) {
 }
 
 func TestHuggingFaceVersionsRejectMixedOrInvalidRepositoryRefs(t *testing.T) {
-	for _, req := range []engineVersionsReq{
+	for _, req := range []VersionsReq{
 		{Source: "hf", Ref: "owner/a", ModelRef: "owner/b"},
 		{Source: "hf", Ref: "owner/repo/extra", ModelRef: "owner/repo/extra"},
 	} {
-		if _, aerr := engineHFVersions(t.Context(), req); aerr == nil || aerr.status != http.StatusBadRequest {
+		if _, aerr := hfVersions(t.Context(), req); aerr == nil || aerr.Status != http.StatusBadRequest {
 			t.Errorf("request %+v = %v, want 400", req, aerr)
 		}
 	}
@@ -68,15 +65,15 @@ func TestCivitaiVersionsExposeEveryPublishedVersion(t *testing.T) {
 		  {"id":0,"name":"draft"}]}`))
 	}))
 	t.Cleanup(srv.Close)
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	t.Cleanup(func() { engineCivitaiBase = old })
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	t.Cleanup(func() { CivitaiBase = old })
 
-	answer, aerr := engineCivitaiVersions(t.Context(), engineVersionsReq{
+	answer, aerr := civitaiVersions(t.Context(), VersionsReq{
 		Source: "civitai", Ref: "1759168", ModelRef: "133005",
 	})
 	if aerr != nil {
-		t.Fatalf("versions: %v", aerr.message)
+		t.Fatalf("versions: %v", aerr.Message)
 	}
 	if path != "/api/v1/models/133005" {
 		t.Errorf("path = %q", path)
@@ -88,9 +85,9 @@ func TestCivitaiVersionsExposeEveryPublishedVersion(t *testing.T) {
 	if answer.ModelRef != "133005" {
 		t.Errorf("model_ref = %q", answer.ModelRef)
 	}
-	if _, aerr := engineCivitaiVersions(t.Context(), engineVersionsReq{
+	if _, aerr := civitaiVersions(t.Context(), VersionsReq{
 		Source: "civitai", Ref: "999", ModelRef: "133005",
-	}); aerr == nil || aerr.status != http.StatusBadRequest {
+	}); aerr == nil || aerr.Status != http.StatusBadRequest {
 		t.Errorf("foreign version = %v, want 400", aerr)
 	}
 }
@@ -113,13 +110,13 @@ func TestCivitaiVersionsResolveTheModelFromAVersionAndCarrySizes(t *testing.T) {
 		  {"id":501240,"name":"Photo 2"}]}`))
 	}))
 	t.Cleanup(srv.Close)
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	t.Cleanup(func() { engineCivitaiBase = old })
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	t.Cleanup(func() { CivitaiBase = old })
 
-	answer, aerr := engineCivitaiVersions(t.Context(), engineVersionsReq{Source: "civitai", Ref: "1759168"})
+	answer, aerr := civitaiVersions(t.Context(), VersionsReq{Source: "civitai", Ref: "1759168"})
 	if aerr != nil {
-		t.Fatalf("versions: %v", aerr.message)
+		t.Fatalf("versions: %v", aerr.Message)
 	}
 	if len(paths) != 2 || paths[0] != "/api/v1/model-versions/1759168" || paths[1] != "/api/v1/models/133005" {
 		t.Fatalf("read %v", paths)
@@ -136,65 +133,9 @@ func TestCivitaiVersionsResolveTheModelFromAVersionAndCarrySizes(t *testing.T) {
 		t.Errorf("version without files = %+v, want no size rather than a guess", answer.Versions[1])
 	}
 	// Neither of the two: there is nothing to read a model off.
-	if _, aerr := engineCivitaiVersions(t.Context(), engineVersionsReq{Source: "civitai"}); aerr == nil ||
-		aerr.status != http.StatusBadRequest {
+	if _, aerr := civitaiVersions(t.Context(), VersionsReq{Source: "civitai"}); aerr == nil ||
+		aerr.Status != http.StatusBadRequest {
 		t.Errorf("no ref and no model_ref = %v, want 400", aerr)
-	}
-}
-
-func TestVersionsRouteUsesTheEngineRoleAndWireShape(t *testing.T) {
-	a, e, _ := engineModelAdminAPI(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"id":133005,"modelVersions":[{"id":1759168,"name":"Ragnarok"}]}`))
-	}))
-	t.Cleanup(srv.Close)
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	t.Cleanup(func() { engineCivitaiBase = old })
-
-	call := func(body string) (int, map[string]any) {
-		rec := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/versions", strings.NewReader(body))
-		r.SetPathValue("key", "image")
-		a.versionsIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
-		var out map[string]any
-		_ = json.Unmarshal(rec.Body.Bytes(), &out)
-		return rec.Code, out
-	}
-
-	code, out := call(`{"source":"civitai","ref":"1759168","model_ref":"133005"}`)
-	if code != http.StatusOK {
-		t.Fatalf("versions = %d %v", code, out)
-	}
-	rows, _ := out["versions"].([]any)
-	if len(rows) != 1 || rows[0].(map[string]any)["ref"] != "1759168" {
-		t.Errorf("wire answer = %v", out)
-	}
-
-	e.def.API = engineAPIChat
-	if code, _ := call(`{"source":"civitai","ref":"1759168","model_ref":"133005"}`); code != http.StatusBadRequest {
-		t.Errorf("Civitai versions on LLM engine = %d, want 400", code)
-	}
-}
-
-func TestLLMRejectsCivitaiAcrossMetadataReads(t *testing.T) {
-	a, e, _ := engineModelAdminAPI(t)
-	e.def.API = engineAPIChat
-	body := `{"source":{"civitai":{"versionId":1759168,"file":"model.safetensors"}}}`
-	for _, tc := range []struct {
-		path string
-		call func(http.ResponseWriter, *http.Request, engineIngestGrant)
-	}{
-		{"/api/admin/engines/image/ingest/files", a.listIngestFiles},
-		{"/api/admin/engines/image/ingest/resolve", a.resolveIngest},
-	} {
-		rec := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", tc.path, strings.NewReader(body))
-		r.SetPathValue("key", "image")
-		tc.call(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bad_source") {
-			t.Errorf("%s = %d %s, want bad_source 400", tc.path, rec.Code, rec.Body.String())
-		}
 	}
 }
 
@@ -218,24 +159,24 @@ func TestCivitaiFileSelectionResolvesTheChosenModelFile(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	t.Cleanup(func() { engineCivitaiBase = old })
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	t.Cleanup(func() { CivitaiBase = old })
 
-	source := engineIngestSource{Civitai: &engineIngestCivitai{VersionID: 77}}
-	files, aerr := engineIngestList(t.Context(), source, "checkpoint")
+	source := Source{Civitai: &Civitai{VersionID: 77}}
+	files, aerr := List(t.Context(), source, "checkpoint")
 	if aerr != nil {
-		t.Fatalf("files: %v", aerr.message)
+		t.Fatalf("files: %v", aerr.Message)
 	}
 	if len(files) != 2 || files[0].Name != "full.safetensors" || files[1].Name != "pruned.safetensors" {
 		t.Fatalf("files = %+v", files)
 	}
 
-	resolved, aerr := engineResolveCivitai(t.Context(), engineIngestCivitai{
+	resolved, aerr := resolveCivitai(t.Context(), Civitai{
 		VersionID: 77, File: "pruned.safetensors",
 	})
 	if aerr != nil {
-		t.Fatalf("resolve selected file: %v", aerr.message)
+		t.Fatalf("resolve selected file: %v", aerr.Message)
 	}
 	if resolved.SHA256 != secondHash || resolved.Bytes != 5*1024 || resolved.DownloadURL != srv.URL+"/pruned" {
 		t.Errorf("selected file = %+v", resolved)

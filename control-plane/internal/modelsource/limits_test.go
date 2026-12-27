@@ -1,4 +1,4 @@
-package main
+package modelsource
 
 // What a source forbids, as the search list has to show it.
 //
@@ -30,10 +30,10 @@ func hasCode(list []string, code string) bool {
 // restrictions nobody published. The resolve reads the model document best-effort, so the
 // unread case is not hypothetical: one 500 from Civitai and every row grows four tags.
 func TestRestrictionsNeedTheDocumentToHaveBeenRead(t *testing.T) {
-	unread := engineCivitaiRestrictions(engineCivitaiLicenceFacts{}, engineCivitaiVersionFacts{}, nil)
+	unread := civitaiRestrictions(civitaiLicenceFacts{}, civitaiVersionFacts{}, nil)
 	for _, code := range []string{
-		engineRestrictNonCommercial, engineRestrictCredit,
-		engineRestrictNoDerivatives, engineRestrictSameLicense,
+		restrictNonCommercial, restrictCredit,
+		restrictNoDerivatives, restrictSameLicense,
 	} {
 		if hasCode(unread, code) {
 			t.Errorf("%s claimed from a document that was never read: %v", code, unread)
@@ -41,10 +41,10 @@ func TestRestrictionsNeedTheDocumentToHaveBeenRead(t *testing.T) {
 	}
 	// The positive control. The same zero values, marked as actually read, ARE those four
 	// restrictions — without this the test above would pass on a function that returns nothing.
-	read := engineCivitaiRestrictions(engineCivitaiLicenceFacts{}.with(true), engineCivitaiVersionFacts{}, nil)
+	read := civitaiRestrictions(civitaiLicenceFacts{}.with(true), civitaiVersionFacts{}, nil)
 	for _, code := range []string{
-		engineRestrictNonCommercial, engineRestrictCredit,
-		engineRestrictNoDerivatives, engineRestrictSameLicense,
+		restrictNonCommercial, restrictCredit,
+		restrictNoDerivatives, restrictSameLicense,
 	} {
 		if !hasCode(read, code) {
 			t.Errorf("%s missing from a read document with every permission withheld: %v", code, read)
@@ -56,55 +56,55 @@ func TestRestrictionsReadTheFactsCivitaiPublishes(t *testing.T) {
 	// A permissive model: commercial use allowed in three ways, credit waived, derivatives and
 	// relicensing allowed. It must collect NO licence tag at all — a list where every row is
 	// tagged tells nobody anything.
-	free := engineCivitaiLicenceFacts{
+	free := civitaiLicenceFacts{
 		AllowCommercialUse:    []string{"Image", "Rent", "Sell"},
 		AllowNoCredit:         true,
 		AllowDerivatives:      true,
 		AllowDifferentLicense: true,
 		Availability:          "Public",
 	}.with(true)
-	if got := engineCivitaiRestrictions(free, engineCivitaiVersionFacts{Availability: "Public"}, nil); len(got) != 0 {
+	if got := civitaiRestrictions(free, civitaiVersionFacts{Availability: "Public"}, nil); len(got) != 0 {
 		t.Errorf("a fully permissive model collected %v", got)
 	}
 
 	// Paid, permanently — measured shape: `"paidAccess":{"permanent":true,"endsAt":null}`.
-	paid := engineCivitaiVersionFacts{Availability: "Public"}
+	paid := civitaiVersionFacts{Availability: "Public"}
 	paid.PaidAccess = &struct {
 		Permanent bool   `json:"permanent"`
 		EndsAt    string `json:"endsAt"`
 	}{Permanent: true}
-	if got := engineCivitaiRestrictions(free, paid, nil); !hasCode(got, engineRestrictPaid) {
-		t.Errorf("permanent paid access = %v, want %s", got, engineRestrictPaid)
+	if got := civitaiRestrictions(free, paid, nil); !hasCode(got, restrictPaid) {
+		t.Errorf("permanent paid access = %v, want %s", got, restrictPaid)
 	}
 	// And the other shape on the same field, which is a different fact: free once the date
 	// passes. Measured 2026-09-12: `{"permanent":false,"endsAt":"2026-09-25T…"}`.
-	early := engineCivitaiVersionFacts{Availability: "Public"}
+	early := civitaiVersionFacts{Availability: "Public"}
 	early.PaidAccess = &struct {
 		Permanent bool   `json:"permanent"`
 		EndsAt    string `json:"endsAt"`
 	}{Permanent: false, EndsAt: "2026-09-25T12:31:11.962Z"}
-	got := engineCivitaiRestrictions(free, early, nil)
-	if !hasCode(got, engineRestrictEarlyAccess) || hasCode(got, engineRestrictPaid) {
-		t.Errorf("early access = %v, want %s and not %s", got, engineRestrictEarlyAccess, engineRestrictPaid)
+	got := civitaiRestrictions(free, early, nil)
+	if !hasCode(got, restrictEarlyAccess) || hasCode(got, restrictPaid) {
+		t.Errorf("early access = %v, want %s and not %s", got, restrictEarlyAccess, restrictPaid)
 	}
 
 	// usageControl is the one that means "there is nothing here to take in", and it only ever
 	// arrives on the per-version document.
-	gen := engineCivitaiRestrictions(free, engineCivitaiVersionFacts{UsageControl: "Rent"}, nil)
-	if !hasCode(gen, engineRestrictGenerateOnly) {
-		t.Errorf("usageControl=Rent = %v, want %s", gen, engineRestrictGenerateOnly)
+	gen := civitaiRestrictions(free, civitaiVersionFacts{UsageControl: "Rent"}, nil)
+	if !hasCode(gen, restrictGenerateOnly) {
+		t.Errorf("usageControl=Rent = %v, want %s", gen, restrictGenerateOnly)
 	}
-	if ok := engineCivitaiRestrictions(free, engineCivitaiVersionFacts{UsageControl: "Download"}, nil); hasCode(ok, engineRestrictGenerateOnly) {
+	if ok := civitaiRestrictions(free, civitaiVersionFacts{UsageControl: "Download"}, nil); hasCode(ok, restrictGenerateOnly) {
 		t.Errorf("usageControl=Download must not be a restriction: %v", ok)
 	}
 
 	// The scanners. A `.ckpt` that failed the pickle scan is code that would run on the GPU box.
-	files := []engineCivitaiFileFacts{{PickleScanResult: "Danger", VirusScanResult: "Success"}}
-	if got := engineCivitaiRestrictions(free, engineCivitaiVersionFacts{}, files); !hasCode(got, engineRestrictPickle) {
-		t.Errorf("failed pickle scan = %v, want %s", got, engineRestrictPickle)
+	files := []civitaiFileFacts{{PickleScanResult: "Danger", VirusScanResult: "Success"}}
+	if got := civitaiRestrictions(free, civitaiVersionFacts{}, files); !hasCode(got, restrictPickle) {
+		t.Errorf("failed pickle scan = %v, want %s", got, restrictPickle)
 	}
-	clean := []engineCivitaiFileFacts{{PickleScanResult: "Success", VirusScanResult: "Success"}}
-	if got := engineCivitaiRestrictions(free, engineCivitaiVersionFacts{}, clean); len(got) != 0 {
+	clean := []civitaiFileFacts{{PickleScanResult: "Success", VirusScanResult: "Success"}}
+	if got := civitaiRestrictions(free, civitaiVersionFacts{}, clean); len(got) != 0 {
 		t.Errorf("a clean scan collected %v", got)
 	}
 }
@@ -120,18 +120,18 @@ func TestHFGateKeepsWhichKindOfGate(t *testing.T) {
 		gated bool
 	}{
 		{raw: false, kind: "", code: "", gated: false},
-		{raw: "auto", kind: "auto", code: engineRestrictGatedAuto, gated: true},
-		{raw: "manual", kind: "manual", code: engineRestrictGatedManual, gated: true},
+		{raw: "auto", kind: "auto", code: restrictGatedAuto, gated: true},
+		{raw: "manual", kind: "manual", code: restrictGatedManual, gated: true},
 		// A gate whose kind the API did not name is still a gate, and gets the weaker code.
-		{raw: "yes", kind: "", code: engineRestrictGatedAuto, gated: true},
+		{raw: "yes", kind: "", code: restrictGatedAuto, gated: true},
 	} {
-		if got := engineHFGated(tc.raw); got != tc.gated {
+		if got := hfGated(tc.raw); got != tc.gated {
 			t.Errorf("gated(%v) = %v, want %v", tc.raw, got, tc.gated)
 		}
-		if got := engineHFGatedKind(tc.raw); got != tc.kind {
+		if got := hfGatedKind(tc.raw); got != tc.kind {
 			t.Errorf("gatedKind(%v) = %q, want %q", tc.raw, got, tc.kind)
 		}
-		got := engineHFRestrictions(tc.raw)
+		got := hfRestrictions(tc.raw)
 		if tc.code == "" {
 			if len(got) != 0 {
 				t.Errorf("restrictions(%v) = %v, want none", tc.raw, got)
@@ -153,24 +153,24 @@ func TestLoginProbeReadsTheThreeAnswers(t *testing.T) {
 		status int
 		want   string
 	}{
-		{http.StatusUnauthorized, engineLoginYes},
-		{http.StatusForbidden, engineLoginYes},
-		{http.StatusTemporaryRedirect, engineLoginNo},
-		{http.StatusOK, engineLoginNo},
+		{http.StatusUnauthorized, loginYes},
+		{http.StatusForbidden, loginYes},
+		{http.StatusTemporaryRedirect, loginNo},
+		{http.StatusOK, loginNo},
 		{http.StatusTooManyRequests, ""},
 		{http.StatusInternalServerError, ""},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
 		}))
-		got := engineProbeLogin(t.Context(), srv.URL)
+		got := probeLogin(t.Context(), srv.URL)
 		srv.Close()
 		if got != tc.want {
 			t.Errorf("probe(%d) = %q, want %q", tc.status, got, tc.want)
 		}
 	}
 	// Nothing to probe is not an answer either.
-	if got := engineProbeLogin(t.Context(), ""); got != "" {
+	if got := probeLogin(t.Context(), ""); got != "" {
 		t.Errorf("probe(no url) = %q, want empty", got)
 	}
 }
@@ -194,15 +194,15 @@ func TestLoginProbesRunAcrossThePage(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	hits := make([]engineSearchHit, 8)
+	hits := make([]SearchHit, 8)
 	urls := make([]string, 8)
 	for i := range urls {
 		urls[i] = srv.URL
 	}
-	engineProbeCivitaiLogins(t.Context(), hits, urls)
+	probeCivitaiLogins(t.Context(), hits, urls)
 	for i, h := range hits {
-		if h.LoginRequired != engineLoginYes {
-			t.Errorf("hit %d = %q, want %q", i, h.LoginRequired, engineLoginYes)
+		if h.LoginRequired != loginYes {
+			t.Errorf("hit %d = %q, want %q", i, h.LoginRequired, loginYes)
 		}
 	}
 	if peak < 2 {
@@ -213,8 +213,8 @@ func TestLoginProbesRunAcrossThePage(t *testing.T) {
 // A row with no download URL is skipped rather than probed, and it must not be left claiming
 // anything: the panel draws "" as "nobody could tell".
 func TestLoginProbeSkipsRowsWithNoURL(t *testing.T) {
-	hits := make([]engineSearchHit, 2)
-	engineProbeCivitaiLogins(t.Context(), hits, []string{"", "   "})
+	hits := make([]SearchHit, 2)
+	probeCivitaiLogins(t.Context(), hits, []string{"", "   "})
 	for i, h := range hits {
 		if h.LoginRequired != "" {
 			t.Errorf("hit %d = %q, want empty", i, h.LoginRequired)
@@ -239,25 +239,25 @@ func TestCivitaiSearchCarriesRestrictionsAndTheLoginVerdict(t *testing.T) {
 		    "files":[{"type":"Model","primary":true,"pickleScanResult":"Success","virusScanResult":"Success"}]}]}]}`))
 	}))
 	defer api.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = api.URL
-	defer func() { engineCivitaiBase = old }()
+	old := CivitaiBase
+	CivitaiBase = api.URL
+	defer func() { CivitaiBase = old }()
 
-	hits, aerr := engineSearchCivitai(t.Context(), engineSearchReq{kind: "checkpoint", provider: "comfy"})
+	hits, aerr := searchCivitai(t.Context(), SearchReq{Kind: "checkpoint", Provider: "comfy"})
 	if aerr != nil || len(hits) != 1 {
 		t.Fatalf("search: %v %v", hits, aerr)
 	}
 	h := hits[0]
-	if h.LoginRequired != engineLoginYes {
-		t.Errorf("login_required = %q, want %q", h.LoginRequired, engineLoginYes)
+	if h.LoginRequired != loginYes {
+		t.Errorf("login_required = %q, want %q", h.LoginRequired, loginYes)
 	}
-	if !hasCode(h.Restrictions, engineRestrictNonCommercial) || !hasCode(h.Restrictions, engineRestrictCredit) {
+	if !hasCode(h.Restrictions, restrictNonCommercial) || !hasCode(h.Restrictions, restrictCredit) {
 		t.Errorf("restrictions = %v, want non-commercial and credit", h.Restrictions)
 	}
-	if !hasCode(h.Restrictions, engineRestrictNSFW) {
+	if !hasCode(h.Restrictions, restrictNSFW) {
 		t.Errorf("restrictions = %v, want nsfw", h.Restrictions)
 	}
-	if hasCode(h.Restrictions, engineRestrictNoDerivatives) {
+	if hasCode(h.Restrictions, restrictNoDerivatives) {
 		t.Errorf("restrictions = %v, and derivatives ARE allowed on this row", h.Restrictions)
 	}
 	// Illustrious is an SDXL fine-tune, and the suggestion is what saves the operator from
@@ -284,17 +284,17 @@ func TestLoraNarrowsBothUpstreams(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
 	defer api.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = api.URL
-	defer func() { engineCivitaiBase = old }()
-	if _, aerr := engineSearchCivitai(t.Context(), engineSearchReq{kind: "checkpoint", lora: true}); aerr != nil {
-		t.Fatalf("search: %v", aerr.message)
+	old := CivitaiBase
+	CivitaiBase = api.URL
+	defer func() { CivitaiBase = old }()
+	if _, aerr := searchCivitai(t.Context(), SearchReq{Kind: "checkpoint", Lora: true}); aerr != nil {
+		t.Fatalf("search: %v", aerr.Message)
 	}
 	if civQuery != "LORA" {
 		t.Errorf("civitai types = %q, want LORA", civQuery)
 	}
-	if _, aerr := engineSearchCivitai(t.Context(), engineSearchReq{kind: "checkpoint"}); aerr != nil {
-		t.Fatalf("search: %v", aerr.message)
+	if _, aerr := searchCivitai(t.Context(), SearchReq{Kind: "checkpoint"}); aerr != nil {
+		t.Fatalf("search: %v", aerr.Message)
 	}
 	if civQuery != "Checkpoint" {
 		t.Errorf("civitai types = %q, want Checkpoint", civQuery)
@@ -303,11 +303,11 @@ func TestLoraNarrowsBothUpstreams(t *testing.T) {
 	// 🔴 Hugging Face drops the connection on `filter=lora` with no pipeline tag — measured
 	// 2026-09-12, curl exit 56 and no status line, for both `filter=lora` and
 	// `filter=gguf&filter=lora`. So the pipeline tag is load-bearing and not extra precision.
-	// The invariant is per LANE, because the image kind asks twice (see engineSearchFilters): a
+	// The invariant is per LANE, because the image kind asks twice (see searchFilters): a
 	// lane whose only filter is `lora` is the request that drops the connection, whichever half
 	// of the union it is.
 	for _, kind := range []string{"checkpoint", "gguf"} {
-		lanes := engineSearchFilters(kind, true)
+		lanes := searchFilters(kind, true)
 		if len(lanes) == 0 {
 			t.Fatalf("%s has no search lanes at all", kind)
 		}
@@ -331,7 +331,7 @@ func TestLoraNarrowsBothUpstreams(t *testing.T) {
 	// Comfy-Org/Krea-2 or circlestone-labs/Anima at all — they carry no pipeline tag — and the
 	// rows it shows for "Krea 2" instead are the gated ones (measured 2026-09-15).
 	var singleFile bool
-	for _, v := range engineSearchFilters("checkpoint", false) {
+	for _, v := range searchFilters("checkpoint", false) {
 		for _, f := range v["filter"] {
 			if f == "diffusion-single-file" {
 				singleFile = true

@@ -52,16 +52,12 @@ engine_comfy_guard.go
 engine_comfy_panel.go
 engine_complete.go
 engine_discover.go
-engine_family_guess.go
 engine_family_parts.go
 engine_file_move.go
 engine_gateway.go
 engine_hf_token.go
 engine_ingest.go
-engine_ingest_limits.go
 engine_ingest_perm.go
-engine_ingest_search.go
-engine_ingest_versions.go
 engine_issue_token.go
 engine_member.go
 engine_model_meta.go

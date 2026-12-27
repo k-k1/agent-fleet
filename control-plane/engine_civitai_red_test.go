@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -77,9 +78,9 @@ func TestCivitaiRedSearchIsRefusedWhereItIsNotOffered(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
 	defer srv.Close()
-	oldRed := engineCivitaiRedBase
-	engineCivitaiRedBase = srv.URL
-	defer func() { engineCivitaiRedBase = oldRed }()
+	oldRed := modelsource.CivitaiRedBase
+	modelsource.CivitaiRedBase = srv.URL
+	defer func() { modelsource.CivitaiRedBase = oldRed }()
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/search?kind=checkpoint",
@@ -108,9 +109,9 @@ func TestCivitaiRedSearchRunsWhereItIsOffered(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
 	defer srv.Close()
-	oldRed := engineCivitaiRedBase
-	engineCivitaiRedBase = srv.URL
-	defer func() { engineCivitaiRedBase = oldRed }()
+	oldRed := modelsource.CivitaiRedBase
+	modelsource.CivitaiRedBase = srv.URL
+	defer func() { modelsource.CivitaiRedBase = oldRed }()
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/search?kind=checkpoint",

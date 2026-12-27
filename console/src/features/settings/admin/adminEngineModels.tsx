@@ -193,8 +193,8 @@ function EngineBrowse({ sources }: { sources: CatalogSource[] }) {
  *  "M/D HH:MM" of fmtDateTime would print a 2024 model as if it were this year. */
 const HIT_DATE: Intl.DateTimeFormatOptions = { year: "numeric", month: "numeric", day: "numeric" };
 
-/** The word for one restriction code. The codes are the CP's closed set (engineRestrict* in
- *  engine_ingest_limits.go) and the words live only here, because the two sources spell the same
+/** The word for one restriction code. The codes are the CP's closed set (restrict* in
+ *  internal/modelsource/limits.go) and the words live only here, because the two sources spell the same
  *  restriction differently and this is where the locale catalogue is.
  *
  *  An unknown code is printed VERBATIM rather than dropped: a Control Plane newer than this

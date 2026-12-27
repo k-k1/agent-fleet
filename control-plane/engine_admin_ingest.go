@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -292,12 +293,12 @@ func (a engineAdminAPI) listIngestFiles(w http.ResponseWriter, r *http.Request, 
 // one 1 MiB request per listing, which is what makes a thirty-file repository affordable to show
 // at all — thirty header reads would be thirty.
 func (a engineAdminAPI) engineListKV(ctx context.Context, src engineIngestSource,
-	files []engineCandidate, kind string) (per1k, fixed int, from string) {
+	files []modelsource.Candidate, kind string) (per1k, fixed int, from string) {
 	if !strings.EqualFold(strings.TrimSpace(kind), "gguf") {
 		return 0, 0, ""
 	}
 	for _, f := range files {
-		if f.Role != engineCandidateModel {
+		if f.Role != modelsource.CandidateModel {
 			continue
 		}
 		// Resolved rather than composed: the download URL is the source's own business, and
@@ -877,4 +878,138 @@ func engineBaseModelHint(upstream string) string {
 		return fmt.Sprintf(" (the repository calls it %q)", u)
 	}
 	return ""
+}
+
+// --- finding a model to take in (ADR 0072 decision 11) ---------------------------
+
+// searchIngest (POST …/{key}/ingest/search) is the repository picker behind one engine's
+// ingest form: the engine decides what kind of file is worth offering.
+//
+// It starts nothing and writes nothing: a bad search costs one metadata read, which is why it
+// is safe to call while somebody is typing.
+func (a engineAdminAPI) searchIngest(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
+	e := a.reg.get(strings.TrimSpace(r.PathValue("key")))
+	if e == nil {
+		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
+		return
+	}
+	// Deliberately NOT gated on the engine's mode. An engine switched off is a deployment
+	// deciding not to pay for a GPU right now, which has nothing to do with whether an
+	// administrator may look at what there is to stage for when it comes back.
+	//
+	// The engine's PROVIDER rides along because it decides the family vocabulary, and a
+	// suggestion outside that vocabulary is one the ingest would refuse (engineFamilyGuess).
+	a.answerSearch(w, r, engineIngestKindFor(e), e.def.Provider)
+}
+
+// browseSearch (POST /api/admin/engines/search) is the same read with no engine in the path.
+//
+// 🔴 It exists because the panel it lives on is EMPTY on a deployment that has not adopted
+// 60-engines, and "there is nothing here" is the worst possible answer to "what could I run?".
+// Nothing about asking Hugging Face what exists needs an engine: the CP holds no token, reads
+// no bucket and starts no task (decision 6). Staging one still needs a role to stage it INTO,
+// so this is browsing and the panel says so.
+func (a engineAdminAPI) browseSearch(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
+	// With no engine there is nothing to derive the kind from, so the caller states it. An
+	// unknown one is not defaulted: quietly answering GGUFs to somebody who asked for
+	// checkpoints is a list that looks like an answer.
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	switch kind {
+	case "", "gguf":
+		kind = "gguf"
+	case "checkpoint":
+	default:
+		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+			"unknown kind " + kind + " (gguf or checkpoint)"})
+		return
+	}
+	// No engine, so no provider, so no family vocabulary to translate into: the browse list
+	// says what the source says and suggests nothing. There is nothing to ingest into from
+	// here anyway.
+	a.answerSearch(w, r, kind, "")
+}
+
+// answerSearch is the body both routes share.
+func (a engineAdminAPI) answerSearch(w http.ResponseWriter, r *http.Request, kind, provider string) {
+	var b struct {
+		Q      string `json:"q"`
+		Source string `json:"source"`
+		Sort   string `json:"sort"`
+		Cursor string `json:"cursor"`
+		Lora   bool   `json:"lora"`
+		Family string `json:"family"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&b); err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		return
+	}
+	// An empty q is allowed on purpose: with no words it is a ranking of what this engine can
+	// load, which is the only way in for somebody who does not know what to type.
+	// 🔴 Refused here rather than translated to nothing downstream: a family this deployment
+	// does not dispatch on would narrow the list to models it could never load, and the two
+	// upstreams answer an unknown value with an empty page rather than an error.
+	family := strings.TrimSpace(b.Family)
+	if !modelsource.FamilyValidFor(provider, family) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
+			"family has to be one of " + strings.Join(engineComfyFamilies, ", ")})
+		return
+	}
+	req := modelsource.SearchReq{
+		Q:        strings.TrimSpace(b.Q),
+		Kind:     kind,
+		Sort:     strings.TrimSpace(b.Sort),
+		Cursor:   b.Cursor,
+		Lora:     b.Lora,
+		Provider: provider,
+		Family:   family,
+	}
+	var (
+		hits       []modelsource.SearchHit
+		nextCursor string
+		aerr       *apiError
+	)
+	switch strings.TrimSpace(b.Source) {
+	case "civitai":
+		hits, nextCursor, aerr = engineSearchCivitaiPage(r.Context(), req, false)
+	case "civitai-red":
+		// The deployment's own gate (engine_civitai_red.go). Here and not in the Console: this
+		// route admits a granted tenant_admin, so a tab that was never drawn is not a refusal.
+		if !a.civitaiRed().on(r.Context()) {
+			writeAPIErr(w, engineCivitaiRedOff())
+			return
+		}
+		hits, nextCursor, aerr = engineSearchCivitaiPage(r.Context(), req, true)
+	case "", "hf":
+		hits, nextCursor, aerr = engineSearchHFPage(r.Context(), req)
+	default:
+		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeIngestBadSource,
+			"source has to be hf, civitai or civitai-red"})
+		return
+	}
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	writeJSON(w, http.StatusOK, modelsource.SearchAnswer{Hits: hits, NextCursor: nextCursor})
+}
+
+// versionsIngest returns the selectable revisions before the files in one revision are listed.
+// It reads metadata only and uses the same ingest-admin authorization as search/files/resolve.
+func (a engineAdminAPI) versionsIngest(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
+	e := a.reg.get(strings.TrimSpace(r.PathValue("key")))
+	if e == nil {
+		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no such engine"})
+		return
+	}
+	var b modelsource.VersionsReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&b); err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		return
+	}
+	answer, aerr := engineIngestVersions(r.Context(), b, engineIngestKindFor(e))
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	writeJSON(w, http.StatusOK, answer)
 }

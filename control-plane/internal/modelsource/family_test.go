@@ -1,8 +1,10 @@
-package main
+package modelsource
 
 import (
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 )
 
 // The strings are the ones the two APIs actually answered on 2026-09-12 (Civitai's top 20
@@ -82,7 +84,7 @@ func TestFamilyGuessOnlyAnswersWhatTheProviderCanRun(t *testing.T) {
 		{"Qwen 2.5 VL 7B", ""},
 		{"", ""},
 	} {
-		if got := engineFamilyGuess("comfy", tc.upstream); got != tc.want {
+		if got := FamilyGuess("comfy", tc.upstream); got != tc.want {
 			t.Errorf("guess(%q) = %q, want %q", tc.upstream, got, tc.want)
 		}
 	}
@@ -91,10 +93,10 @@ func TestFamilyGuessOnlyAnswersWhatTheProviderCanRun(t *testing.T) {
 // A provider with no family vocabulary has nothing to dispatch on, so there is no such choice
 // to suggest — the same rule that makes the panel not draw the picker at all.
 func TestFamilyGuessIsSilentWithoutAVocabulary(t *testing.T) {
-	if got := engineFamilyGuess("sdcpp", "SDXL 1.0"); got != "" {
+	if got := FamilyGuess("sdcpp", "SDXL 1.0"); got != "" {
 		t.Errorf("guess for a provider with no families = %q, want empty", got)
 	}
-	if got := engineFamilyGuess("", "SDXL 1.0"); got != "" {
+	if got := FamilyGuess("", "SDXL 1.0"); got != "" {
 		t.Errorf("guess with no provider = %q, want empty", got)
 	}
 }
@@ -104,14 +106,14 @@ func TestFamilyGuessIsSilentWithoutAVocabulary(t *testing.T) {
 // it, and the ingest would refuse the row a moment later.
 func TestFamilyGuessNeverLeavesTheProvidersVocabulary(t *testing.T) {
 	vocab := map[string]bool{}
-	for _, f := range engineBaseModelsFor("comfy") {
+	for _, f := range engine.BaseModelsFor("comfy") {
 		vocab[f] = true
 	}
-	for _, r := range engineFamilyRules {
+	for _, r := range familyRules {
 		for _, needle := range r.any {
-			got := engineFamilyGuess("comfy", needle)
+			got := FamilyGuess("comfy", needle)
 			if got != "" && !vocab[got] {
-				t.Errorf("rule %q suggested %q, which is not in %v", needle, got, engineBaseModelsFor("comfy"))
+				t.Errorf("rule %q suggested %q, which is not in %v", needle, got, engine.BaseModelsFor("comfy"))
 			}
 		}
 	}
@@ -129,8 +131,8 @@ func TestFamilyGuessNeverLeavesTheProvidersVocabulary(t *testing.T) {
 // publishes no `baseModel` string for sd35 or zimage at all. It is the empty VALUE that the
 // search route turns into a refusal, rather than into an empty list that reads as an answer.
 func TestFamilyUpstreamsCoverTheVocabulary(t *testing.T) {
-	for _, family := range engineComfyFamilies {
-		up, ok := engineFamilyUpstreams[family]
+	for _, family := range engine.ComfyFamilies {
+		up, ok := familyUpstreams[family]
 		if !ok {
 			t.Errorf("family %q has no upstream names, so browsing cannot offer it", family)
 			continue
@@ -140,10 +142,10 @@ func TestFamilyUpstreamsCoverTheVocabulary(t *testing.T) {
 		}
 	}
 	vocab := map[string]bool{}
-	for _, f := range engineComfyFamilies {
+	for _, f := range engine.ComfyFamilies {
 		vocab[f] = true
 	}
-	for family := range engineFamilyUpstreams {
+	for family := range familyUpstreams {
 		if !vocab[family] {
 			t.Errorf("upstream names for %q, which the provider has no template for", family)
 		}
@@ -155,18 +157,18 @@ func TestFamilyUpstreamsCoverTheVocabulary(t *testing.T) {
 // both upstreams answer an unknown value with no results and no error — indistinguishable, on
 // screen, from "there are no models of this family".
 func TestFamilyUpstreamNamesAreUpstreamSpellings(t *testing.T) {
-	for family, up := range engineFamilyUpstreams {
+	for family, up := range familyUpstreams {
 		for _, name := range up.civitai {
 			if name == strings.ToLower(name) && name != strings.ToUpper(name) {
 				t.Errorf("%s declares Civitai name %q in lower case; the published strings are"+
 					" capitalised (\"SD 1.5\", \"Pony\", \"Krea 2\")", family, name)
 			}
-			if engineFamilyFromUpstream(name) != family && family != "sdxl" {
+			if familyFromUpstream(name) != family && family != "sdxl" {
 				// sdxl is the exception on purpose: its names are other products' (Illustrious,
 				// NoobAI) and the guess maps them to sdxl, which is the same answer read the
 				// other way. Every other family must round-trip.
 				t.Errorf("%s declares %q, which the guess reads as %q", family, name,
-					engineFamilyFromUpstream(name))
+					familyFromUpstream(name))
 			}
 		}
 		if up.hf != "" && !strings.Contains(up.hf, "/") {

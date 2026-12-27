@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -246,9 +247,9 @@ func TestGatedIngestFollowsTheRegisteredToken(t *testing.T) {
 		  {"rfilename":"flux1-dev.safetensors","lfs":{"sha256":"` + strings.Repeat("b", 64) + `","size":100}}]}`))
 	}))
 	defer gated.Close()
-	restore := engineIngestBase
-	engineIngestBase = gated.URL
-	defer func() { engineIngestBase = restore }()
+	restore := modelsource.HFBase
+	modelsource.HFBase = gated.URL
+	defer func() { modelsource.HFBase = restore }()
 
 	post := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()

@@ -397,7 +397,7 @@ describe("model catalogue pane", () => {
   // presses, and the CP re-plans into three — 409 `engine_plan_stale`, licence reset, press again.
   //
   // It is the qwen-image-edit families that made this reachable: they are the first with parts and
-  // deliberately no guess rule (a wrong family here is worse than none — engine_family_guess.go).
+  // deliberately no guess rule (a wrong family here is worse than none — internal/modelsource/family.go).
   it("re-plans when the operator picks the family, so the card shows the parts the press will fetch", async () => {
     mockEngines([{ ...imageRow, base_models: ["sdxl", "qwen-image-edit-2511"] }]);
     const resolveBodies: (Record<string, unknown> | undefined)[] = [];

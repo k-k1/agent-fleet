@@ -1,4 +1,4 @@
-package main
+package modelsource
 
 // Searching for something to take in (ADR 0072 decision 11).
 //
@@ -16,29 +16,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource/modelsourcetest"
 )
-
-// hfSearchStub answers /api/models the way Hugging Face does and records EVERY query it was
-// asked, so a test can assert the filters as well as the answer.
-//
-// 🔴 Every query, not the last one: the image kind asks twice (engineSearchFilters — the
-// pipeline tag cannot reach a ComfyUI-packaged repository and the library tag cannot reach
-// stock SDXL), and a recorder that keeps only the last would quietly test half of that.
-func hfSearchStub(t *testing.T, body string) (*httptest.Server, *[]url.Values) {
-	t.Helper()
-	var got []url.Values
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, r.URL.Query())
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(srv.Close)
-	old := engineIngestBase
-	engineIngestBase = srv.URL
-	t.Cleanup(func() { engineIngestBase = old })
-	return srv, &got
-}
 
 // hfLastQuery is for the assertions that do not care which lane asked — every lane carries the
 // sort, the expansions and the search word identically.
@@ -49,40 +28,14 @@ func hfLastQuery(qs *[]url.Values) url.Values {
 	return (*qs)[len(*qs)-1]
 }
 
-// hfAskedFor answers whether ANY lane sent this key=value, which is what "the search asked for
-// X" means once a kind can ask more than once.
-func hfAskedFor(qs *[]url.Values, key, value string) bool {
-	for _, q := range *qs {
-		for _, got := range q[key] {
-			if got == value {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-const hfSearchBody = `[
-  {"id":"Qwen/Qwen2.5-Coder-7B-Instruct-GGUF","downloads":256578,"likes":435,"trendingScore":22,
-   "gated":false,"lastModified":"2024-11-01T00:00:00.000Z","createdAt":"2024-09-18T09:12:03.000Z",
-   "cardData":{"license":"apache-2.0","thumbnail":"https://cdn-uploads.huggingface.co/model.png",
-               "extra_gated_prompt":"PROMPT-PADDING-PROMPT-PADDING"},
-   "gguf":{"total":7615616512,"context_length":131072,
-           "chat_template":"TEMPLATE-PADDING-TEMPLATE-PADDING"}},
-  {"id":"black-forest-labs/FLUX.1-dev","downloads":790579,"likes":14538,
-   "trendingScore":0.7000000000000001,
-   "gated":"auto","lastModified":"2025-06-27T16:22:19.000Z","createdAt":"2024-07-31T15:04:01.000Z",
-   "cardData":{"license":"other","license_name":"flux-1-dev-non-commercial-license"}}
-]`
-
 // 🔴 The upstream row is much bigger than the hit. `expand[]=cardData` also delivers the whole
 // gating prompt and `expand[]=gguf` the whole chat template — measured, each over a kilobyte —
 // and this list is drawn 20 rows at a time.
 func TestSearchCopiesOnlyTheFieldsThePanelDraws(t *testing.T) {
-	_, q := hfSearchStub(t, hfSearchBody)
-	hits, aerr := engineSearchHF(t.Context(), engineSearchReq{q: "qwen", kind: "gguf", sort: ""})
+	_, q := hfSearchStub(t, modelsourcetest.SearchBody)
+	hits, aerr := searchHF(t.Context(), SearchReq{Q: "qwen", Kind: "gguf", Sort: ""})
 	if aerr != nil {
-		t.Fatalf("search: %v", aerr.message)
+		t.Fatalf("search: %v", aerr.Message)
 	}
 	if len(hits) != 2 {
 		t.Fatalf("hits = %d, want 2", len(hits))
@@ -117,7 +70,7 @@ func TestSearchCopiesOnlyTheFieldsThePanelDraws(t *testing.T) {
 		t.Error("an ungated repository is reported as gated")
 	}
 	// `gated` is a bool on one row and the string "auto" on the next — the same field, two
-	// types, which is why the verdict goes through engineHFGated rather than a typed field.
+	// types, which is why the verdict goes through hfGated rather than a typed field.
 	if !hits[1].Gated {
 		t.Error(`gated:"auto" was not read as gated — the refusal would arrive nine minutes into a task instead`)
 	}
@@ -138,10 +91,10 @@ func TestSearchCopiesOnlyTheFieldsThePanelDraws(t *testing.T) {
 // Dates are also the explicit initial rankings: updated repositories on Hugging Face and new
 // model arrivals on Civitai remain separate meanings in the API.
 func TestSearchHitsCarryTheirPageAndPublicationDate(t *testing.T) {
-	_, q := hfSearchStub(t, hfSearchBody)
-	hits, aerr := engineSearchHF(t.Context(), engineSearchReq{q: "qwen", kind: "gguf", sort: ""})
+	_, q := hfSearchStub(t, modelsourcetest.SearchBody)
+	hits, aerr := searchHF(t.Context(), SearchReq{Q: "qwen", Kind: "gguf", Sort: ""})
 	if aerr != nil {
-		t.Fatalf("search: %v", aerr.message)
+		t.Fatalf("search: %v", aerr.Message)
 	}
 	// Asked for on the same read: without the expansion the field is simply absent, and the
 	// panel would show a repository with no age (measured live 2026-09-11 that this is the
@@ -157,7 +110,7 @@ func TestSearchHitsCarryTheirPageAndPublicationDate(t *testing.T) {
 	if hits[0].UpdatedAt != "2024-11-01T00:00:00.000Z" {
 		t.Errorf("updated_at = %q, want lastModified", hits[0].UpdatedAt)
 	}
-	if hits[0].URL != engineIngestBase+"/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF" {
+	if hits[0].URL != HFBase+"/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF" {
 		t.Errorf("url = %q", hits[0].URL)
 	}
 
@@ -173,11 +126,11 @@ func TestSearchHitsCarryTheirPageAndPublicationDate(t *testing.T) {
 							   {"url":"https://image.civitai.com/model.jpeg"}]}]}]}`))
 	}))
 	defer srv.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	defer func() { engineCivitaiBase = old }()
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	defer func() { CivitaiBase = old }()
 
-	civ, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "juggernaut", kind: "checkpoint", sort: ""})
+	civ, aerr := searchCivitai(t.Context(), SearchReq{Q: "juggernaut", Kind: "checkpoint", Sort: ""})
 	if aerr != nil || len(civ) != 1 {
 		t.Fatalf("civitai search: %v %v", civ, aerr)
 	}
@@ -200,11 +153,11 @@ func TestSearchHitsCarryTheirPageAndPublicationDate(t *testing.T) {
 	if civ[0].Name != "Juggernaut XL" {
 		t.Errorf("name = %q, want the model title without a version suffix", civ[0].Name)
 	}
-	if got := engineSafeCivitaiPreviewURL("https://metadata.example.invalid/private.jpeg"); got != "" {
+	if got := safeCivitaiPreviewURL("https://metadata.example.invalid/private.jpeg"); got != "" {
 		t.Errorf("a non-Civitai preview origin was exposed: %q", got)
 	}
 	for _, unsafe := range []string{"javascript:alert(1)", "https://user:password@example.com/x.png"} {
-		if got := engineSafeHTTPURL(unsafe); got != "" {
+		if got := safeHTTPURL(unsafe); got != "" {
 			t.Errorf("unsafe HTTP thumbnail %q was exposed as %q", unsafe, got)
 		}
 	}
@@ -224,11 +177,11 @@ func TestCivitaiPreviewsAreAskedForAtTheSizeTheyAreDrawn(t *testing.T) {
 		                     "images":[{"url":"https://image.civitai.com/xG1nkq/3e8b5992-14fa/original=true/142762236.mp4"}]}]}]}`))
 	}))
 	defer srv.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	defer func() { engineCivitaiBase = old }()
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	defer func() { CivitaiBase = old }()
 
-	civ, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "juggernaut", kind: "checkpoint", sort: ""})
+	civ, aerr := searchCivitai(t.Context(), SearchReq{Q: "juggernaut", Kind: "checkpoint", Sort: ""})
 	if aerr != nil || len(civ) != 1 {
 		t.Fatalf("civitai search: %v %v", civ, aerr)
 	}
@@ -241,11 +194,11 @@ func TestCivitaiPreviewsAreAskedForAtTheSizeTheyAreDrawn(t *testing.T) {
 
 	// A URL that carries no transform segment gets one inserted before the filename; a shape
 	// flatter than the CDN's own layout is left alone rather than guessed at.
-	if got, want := engineCivitaiImageVariant("https://image.civitai.com/xG1nkq/3e8b5992-14fa/1.jpeg", engineCivitaiThumbTransform),
+	if got, want := civitaiImageVariant("https://image.civitai.com/xG1nkq/3e8b5992-14fa/1.jpeg", civitaiThumbTransform),
 		"https://image.civitai.com/xG1nkq/3e8b5992-14fa/anim=false,width=256/1.jpeg"; got != want {
 		t.Errorf("variant of a transformless URL = %q, want %q", got, want)
 	}
-	if got := engineCivitaiImageVariant("https://image.civitai.com/model.jpeg", engineCivitaiThumbTransform); got != "https://image.civitai.com/model.jpeg" {
+	if got := civitaiImageVariant("https://image.civitai.com/model.jpeg", civitaiThumbTransform); got != "https://image.civitai.com/model.jpeg" {
 		t.Errorf("variant of an unrecognised shape = %q, want it untouched", got)
 	}
 }
@@ -254,10 +207,10 @@ func TestCivitaiPreviewsAreAskedForAtTheSizeTheyAreDrawn(t *testing.T) {
 // the licence link has always used. Nothing measured answers that, but the id is upstream's to
 // omit and a row whose link is `/models/0?…` is worse than one that is a little less precise.
 func TestCivitaiModelURLFallsBackToTheVersion(t *testing.T) {
-	if got := engineCivitaiModelURL("https://civitai.example", 0, 501240); got != "https://civitai.example/models/?modelVersionId=501240" {
+	if got := civitaiModelURL("https://civitai.example", 0, 501240); got != "https://civitai.example/models/?modelVersionId=501240" {
 		t.Errorf("url with no model id = %q", got)
 	}
-	if got := engineCivitaiModelURL("https://civitai.example", 4201, 501240); got != "https://civitai.example/models/4201?modelVersionId=501240" {
+	if got := civitaiModelURL("https://civitai.example", 4201, 501240); got != "https://civitai.example/models/4201?modelVersionId=501240" {
 		t.Errorf("url = %q", got)
 	}
 }
@@ -266,8 +219,8 @@ func TestCivitaiModelURLFallsBackToTheVersion(t *testing.T) {
 // cannot load is a dead end that `resolve` refuses a moment later.
 func TestSearchFiltersByWhatTheEngineCanLoad(t *testing.T) {
 	_, q := hfSearchStub(t, `[]`)
-	if _, aerr := engineSearchHF(t.Context(), engineSearchReq{q: "qwen", kind: "gguf", sort: ""}); aerr != nil {
-		t.Fatalf("gguf: %v", aerr.message)
+	if _, aerr := searchHF(t.Context(), SearchReq{Q: "qwen", Kind: "gguf", Sort: ""}); aerr != nil {
+		t.Fatalf("gguf: %v", aerr.Message)
 	}
 	// One lane for the llm role: `gguf` is a library tag every quantised repository carries, so
 	// there is no second shape to reach for here.
@@ -278,8 +231,8 @@ func TestSearchFiltersByWhatTheEngineCanLoad(t *testing.T) {
 		t.Errorf("initial Hugging Face browse is not ordered by updated descending: %v", *q)
 	}
 	*q = nil
-	if _, aerr := engineSearchHF(t.Context(), engineSearchReq{q: "sdxl", kind: "checkpoint", sort: ""}); aerr != nil {
-		t.Fatalf("checkpoint: %v", aerr.message)
+	if _, aerr := searchHF(t.Context(), SearchReq{Q: "sdxl", Kind: "checkpoint", Sort: ""}); aerr != nil {
+		t.Fatalf("checkpoint: %v", aerr.Message)
 	}
 	// 🔴 Two lanes, and NEITHER is optional. Hugging Face has no OR, `pipeline_tag=text-to-image`
 	// is a diffusers-era tag that a repository of loose safetensors does not carry, and
@@ -289,10 +242,10 @@ func TestSearchFiltersByWhatTheEngineCanLoad(t *testing.T) {
 	if len(*q) != 2 {
 		t.Fatalf("image search asked %d times, want both lanes: %v", len(*q), *q)
 	}
-	if !hfAskedFor(q, "pipeline_tag", "text-to-image") {
+	if !modelsourcetest.AskedFor(q, "pipeline_tag", "text-to-image") {
 		t.Errorf("no lane asked for the diffusers pipeline tag: %v", *q)
 	}
-	if !hfAskedFor(q, "filter", "diffusion-single-file") {
+	if !modelsourcetest.AskedFor(q, "filter", "diffusion-single-file") {
 		t.Errorf("no lane reaches ComfyUI-packaged repositories: %v", *q)
 	}
 	// The chat engine's search must not ask for `gguf` on the image role: the expansion exists
@@ -319,13 +272,13 @@ func TestCivitaiSearchCarriesTheVersionIdNotTheModelId(t *testing.T) {
 		  {"id":9,"name":"No published version","type":"Checkpoint","modelVersions":[]}]}`))
 	}))
 	defer srv.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	defer func() { engineCivitaiBase = old }()
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	defer func() { CivitaiBase = old }()
 
-	hits, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "juggernaut", kind: "checkpoint", sort: ""})
+	hits, aerr := searchCivitai(t.Context(), SearchReq{Q: "juggernaut", Kind: "checkpoint", Sort: ""})
 	if aerr != nil {
-		t.Fatalf("search: %v", aerr.message)
+		t.Fatalf("search: %v", aerr.Message)
 	}
 	// The second item has nothing behind it: a model page with no published version is a dead
 	// end, and this list exists to show none.
@@ -343,7 +296,7 @@ func TestCivitaiSearchCarriesTheVersionIdNotTheModelId(t *testing.T) {
 	}
 	// Civitai is not asked for GGUFs at all: it hosts image models, and llama.cpp can load none
 	// of them.
-	if _, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "juggernaut", kind: "gguf", sort: ""}); aerr == nil || aerr.status != http.StatusBadRequest {
+	if _, aerr := searchCivitai(t.Context(), SearchReq{Q: "juggernaut", Kind: "gguf", Sort: ""}); aerr == nil || aerr.Status != http.StatusBadRequest {
 		t.Errorf("civitai for the llm role = %v, want a 400 refusal", aerr)
 	}
 }
@@ -368,21 +321,21 @@ func serviceUnavailableThenOK(t *testing.T, fails int, body string) (*httptest.S
 
 // 🔴 Measured on af-sandbox (2026-09-14): Civitai's search endpoint answers 503 under load and
 // clears within a second, which used to fail the whole search on the FIRST bad tick — an
-// operator's only recourse was to press search again by hand. engineSearchGetJSON now retries a
+// operator's only recourse was to press search again by hand. searchGetJSON now retries a
 // 503 in place; this is the positive control that the retry actually fires and the eventual
-// success is still returned, not swallowed as an error. Deliberately NOT on engineIngestGetJSON
+// success is still returned, not swallowed as an error. Deliberately NOT on getJSON
 // (see its comment) — that one backs the VAE scan's own per-batch budget, and multiplying every
 // probe by three would blow it silently.
 func TestCivitaiSearchRetries503ThenSucceeds(t *testing.T) {
 	s, requests := serviceUnavailableThenOK(t, 2, `{"items":[]}`)
 	defer s.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = s.URL
-	defer func() { engineCivitaiBase = old }()
+	old := CivitaiBase
+	CivitaiBase = s.URL
+	defer func() { CivitaiBase = old }()
 
-	hits, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "juggernaut", kind: "checkpoint", sort: ""})
+	hits, aerr := searchCivitai(t.Context(), SearchReq{Q: "juggernaut", Kind: "checkpoint", Sort: ""})
 	if aerr != nil {
-		t.Fatalf("search: %v", aerr.message)
+		t.Fatalf("search: %v", aerr.Message)
 	}
 	if len(hits) != 0 {
 		t.Fatalf("hits = %+v, want none from an empty page", hits)
@@ -397,19 +350,19 @@ func TestCivitaiSearchRetries503ThenSucceeds(t *testing.T) {
 func TestCivitaiSearchGivesUpAfterExhaustingRetries(t *testing.T) {
 	s, requests := serviceUnavailableThenOK(t, 99, "")
 	defer s.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = s.URL
-	defer func() { engineCivitaiBase = old }()
+	old := CivitaiBase
+	CivitaiBase = s.URL
+	defer func() { CivitaiBase = old }()
 
-	_, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "juggernaut", kind: "checkpoint", sort: ""})
+	_, aerr := searchCivitai(t.Context(), SearchReq{Q: "juggernaut", Kind: "checkpoint", Sort: ""})
 	if aerr == nil {
 		t.Fatal("search of a permanently-503 host returned no error")
 	}
-	if aerr.status != http.StatusBadGateway || !strings.Contains(aerr.message, "503") {
+	if aerr.Status != http.StatusBadGateway || !strings.Contains(aerr.Message, "503") {
 		t.Errorf("error = %+v, want a 502 mentioning the upstream's 503", aerr)
 	}
-	if *requests != engineSearchGetJSONRetries {
-		t.Errorf("requests = %d, want exactly %d (bounded retry, not unbounded)", *requests, engineSearchGetJSONRetries)
+	if *requests != searchGetJSONRetries {
+		t.Errorf("requests = %d, want exactly %d (bounded retry, not unbounded)", *requests, searchGetJSONRetries)
 	}
 }
 
@@ -422,13 +375,13 @@ func TestCivitaiSearchDoesNotRetryAuthRefusals(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer s.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = s.URL
-	defer func() { engineCivitaiBase = old }()
+	old := CivitaiBase
+	CivitaiBase = s.URL
+	defer func() { CivitaiBase = old }()
 
-	_, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "juggernaut", kind: "checkpoint", sort: ""})
-	if aerr == nil || aerr.code != errCodeIngestSourceForbid {
-		t.Fatalf("error = %+v, want errCodeIngestSourceForbid", aerr)
+	_, aerr := searchCivitai(t.Context(), SearchReq{Q: "juggernaut", Kind: "checkpoint", Sort: ""})
+	if aerr == nil || aerr.Code != codeForbidden {
+		t.Fatalf("error = %+v, want codeForbidden", aerr)
 	}
 	if requests != 1 {
 		t.Errorf("requests = %d, want exactly 1 (a 401 is not retried)", requests)
@@ -436,7 +389,7 @@ func TestCivitaiSearchDoesNotRetryAuthRefusals(t *testing.T) {
 }
 
 // The civitai-red tab is the only place `nsfw=true` is ever sent, and the only place
-// engineCivitaiRedBase is ever the host — see engineSearchCivitaiPage. Measured 2026-09-14
+// CivitaiRedBase is ever the host — see SearchCivitaiPage. Measured 2026-09-14
 // against the live API: neither host returns an NSFW-flagged model without the parameter, so
 // this is load-bearing, not a nicety. nsfwLevel rides on every hit regardless of tab.
 func TestCivitaiRedSearchSetsNsfwAndUsesTheRedHost(t *testing.T) {
@@ -452,18 +405,18 @@ func TestCivitaiRedSearchSetsNsfwAndUsesTheRedHost(t *testing.T) {
 		                     "publishedAt":"2026-04-23T13:02:02.382Z"}]}]}`))
 	}))
 	defer srv.Close()
-	oldRed := engineCivitaiRedBase
-	engineCivitaiRedBase = srv.URL
-	defer func() { engineCivitaiRedBase = oldRed }()
+	oldRed := CivitaiRedBase
+	CivitaiRedBase = srv.URL
+	defer func() { CivitaiRedBase = oldRed }()
 	// The plain host must not be reachable from this path — a fallback to it would defeat the
 	// point of choosing the tab.
-	oldPlain := engineCivitaiBase
-	engineCivitaiBase = "https://civitai.example.invalid"
-	defer func() { engineCivitaiBase = oldPlain }()
+	oldPlain := CivitaiBase
+	CivitaiBase = "https://civitai.example.invalid"
+	defer func() { CivitaiBase = oldPlain }()
 
-	hits, aerr := engineSearchCivitaiRed(t.Context(), engineSearchReq{q: "wai", kind: "checkpoint", sort: ""})
+	hits, aerr := searchCivitaiRed(t.Context(), SearchReq{Q: "wai", Kind: "checkpoint", Sort: ""})
 	if aerr != nil {
-		t.Fatalf("civitai-red search: %v", aerr.message)
+		t.Fatalf("civitai-red search: %v", aerr.Message)
 	}
 	if got.Get("nsfw") != "true" {
 		t.Errorf("query = %v, want nsfw=true", got)
@@ -493,15 +446,15 @@ func TestCivitaiSearchMarksNonCommercial(t *testing.T) {
 		  "modelVersions":[{"id":5,"baseModel":"SDXL 1.0"}]}]}`))
 	}))
 	defer srv.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	defer func() { engineCivitaiBase = old }()
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	defer func() { CivitaiBase = old }()
 
-	hits, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "x", kind: "checkpoint", sort: ""})
+	hits, aerr := searchCivitai(t.Context(), SearchReq{Q: "x", Kind: "checkpoint", Sort: ""})
 	if aerr != nil || len(hits) != 1 {
 		t.Fatalf("search: %v %v", hits, aerr)
 	}
-	if !hasCode(hits[0].Restrictions, engineRestrictNonCommercial) {
+	if !hasCode(hits[0].Restrictions, restrictNonCommercial) {
 		t.Errorf("restrictions = %v, want the non-commercial mark", hits[0].Restrictions)
 	}
 	// And not twice: the licence name is left as the source gave it (nothing), because a
@@ -511,58 +464,19 @@ func TestCivitaiSearchMarksNonCommercial(t *testing.T) {
 	}
 }
 
-// The route: an engine's search reaches the right upstream and starts nothing.
-func TestSearchRouteAnswersHitsAndRefusesAnEmptyQuery(t *testing.T) {
-	a, _, _ := engineModelAdminAPI(t)
-	hfSearchStub(t, hfSearchBody)
-
-	call := func(body string) (int, map[string]any) {
-		rec := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/search", strings.NewReader(body))
-		r.SetPathValue("key", "image")
-		a.searchIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
-		var out map[string]any
-		_ = json.Unmarshal(rec.Body.Bytes(), &out)
-		return rec.Code, out
-	}
-
-	code, out := call(`{"q":"flux"}`)
-	if code != http.StatusOK {
-		t.Fatalf("search = %d %v", code, out)
-	}
-	hits, _ := out["hits"].([]any)
-	if len(hits) != 2 {
-		t.Fatalf("hits = %v", out["hits"])
-	}
-	// A blank query is the RANKING, not a mistake: it is the only way in for somebody who does
-	// not know what to type, and it was a 400 until decision 11 grew its second half.
-	if code, out := call(`{"q":"   ","sort":"trending"}`); code != http.StatusOK {
-		t.Errorf("ranking with no words = %d %v, want 200", code, out)
-	}
-	if code, out := call(`{"q":"flux","source":"elsewhere"}`); code != http.StatusBadRequest {
-		t.Errorf("unknown source = %d %v, want 400", code, out)
-	}
-	// An unknown ranking is refused rather than passed on: Civitai answers 400 to one it does
-	// not know (measured) and Hugging Face silently ignores it, which is worse — an unranked
-	// list that looks ranked.
-	if code, out := call(`{"q":"flux","sort":"newest"}`); code != http.StatusBadRequest {
-		t.Errorf("unknown sort = %d %v, want 400", code, out)
-	}
-}
-
 // The rankings are mapped per upstream, never passed through, and a query with no words in it
 // is the point of them.
 func TestSearchRanksWithoutAQuery(t *testing.T) {
 	_, q := hfSearchStub(t, `[]`)
 	for _, tc := range []struct{ sort, want string }{
 		{"", "lastModified"},
-		{engineSortUpdated, "lastModified"},
-		{engineSortDownloads, "downloads"},
-		{engineSortTrending, "trendingScore"},
-		{engineSortLikes, "likes"},
+		{sortUpdated, "lastModified"},
+		{sortDownloads, "downloads"},
+		{sortTrending, "trendingScore"},
+		{sortLikes, "likes"},
 	} {
-		if _, aerr := engineSearchHF(t.Context(), engineSearchReq{q: "", kind: "gguf", sort: tc.sort}); aerr != nil {
-			t.Fatalf("%q: %v", tc.sort, aerr.message)
+		if _, aerr := searchHF(t.Context(), SearchReq{Q: "", Kind: "gguf", Sort: tc.sort}); aerr != nil {
+			t.Fatalf("%q: %v", tc.sort, aerr.Message)
 		}
 		if hfLastQuery(q).Get("sort") != tc.want {
 			t.Errorf("sort %q asked for %q, want %q", tc.sort, hfLastQuery(q).Get("sort"), tc.want)
@@ -573,7 +487,7 @@ func TestSearchRanksWithoutAQuery(t *testing.T) {
 			t.Errorf("a wordless ranking still sent search=%q", hfLastQuery(q).Get("search"))
 		}
 	}
-	if _, aerr := engineSearchHF(t.Context(), engineSearchReq{q: "", kind: "gguf", sort: "newest"}); aerr == nil {
+	if _, aerr := searchHF(t.Context(), SearchReq{Q: "", Kind: "gguf", Sort: "newest"}); aerr == nil {
 		t.Error("an unknown ranking was passed to the upstream, which ignores it silently")
 	}
 }
@@ -587,30 +501,30 @@ func TestCivitaiRankingUsesThePeriodForTrending(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
 	defer srv.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	defer func() { engineCivitaiBase = old }()
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	defer func() { CivitaiBase = old }()
 
-	if _, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "", kind: "checkpoint", sort: engineSortTrending}); aerr != nil {
-		t.Fatalf("trending: %v", aerr.message)
+	if _, aerr := searchCivitai(t.Context(), SearchReq{Q: "", Kind: "checkpoint", Sort: sortTrending}); aerr != nil {
+		t.Fatalf("trending: %v", aerr.Message)
 	}
 	if got.Get("sort") != "Most Downloaded" || got.Get("period") != "Month" {
 		t.Errorf("trending asked %v, want sort=Most Downloaded&period=Month", got)
 	}
-	if _, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "", kind: "checkpoint", sort: engineSortLikes}); aerr != nil {
-		t.Fatalf("likes: %v", aerr.message)
+	if _, aerr := searchCivitai(t.Context(), SearchReq{Q: "", Kind: "checkpoint", Sort: sortLikes}); aerr != nil {
+		t.Fatalf("likes: %v", aerr.Message)
 	}
 	if got.Get("sort") != "Highest Rated" || got.Get("period") != "" {
 		t.Errorf("likes asked %v, want sort=Highest Rated with no period", got)
 	}
 	// 🔴 Not passed through: this API answers 400 to a sort it does not know (measured).
-	if _, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "", kind: "checkpoint", sort: engineSortNewest}); aerr != nil {
+	if _, aerr := searchCivitai(t.Context(), SearchReq{Q: "", Kind: "checkpoint", Sort: sortNewest}); aerr != nil {
 		t.Errorf("new arrivals: %v", aerr)
 	}
 	if got.Get("sort") != "Newest" || got.Get("period") != "" {
 		t.Errorf("new arrivals asked %v, want sort=Newest with no period", got)
 	}
-	if _, aerr := engineSearchCivitai(t.Context(), engineSearchReq{q: "", kind: "checkpoint", sort: engineSortUpdated}); aerr == nil {
+	if _, aerr := searchCivitai(t.Context(), SearchReq{Q: "", Kind: "checkpoint", Sort: sortUpdated}); aerr == nil {
 		t.Error("Hugging Face's updated ranking reached Civitai")
 	}
 }
@@ -629,32 +543,32 @@ func TestSearchPaginationUsesOpaqueBoundedCursors(t *testing.T) {
 		_, _ = w.Write([]byte(`[]`))
 	}))
 	t.Cleanup(srv.Close)
-	old := engineIngestBase
-	engineIngestBase = srv.URL
-	t.Cleanup(func() { engineIngestBase = old })
+	old := HFBase
+	HFBase = srv.URL
+	t.Cleanup(func() { HFBase = old })
 
 	// 🔴 One cursor per LANE, joined. The image kind asks twice and the two upstream cursors are
 	// unrelated tokens, so a single one could only ever page one half of the union — the other
 	// would restart from the top on every page and repeat rows the operator already scrolled
-	// past. Each lane also asks for its own share of the page (engineSearchLimit / lanes), which
+	// past. Each lane also asks for its own share of the page (searchLimit / lanes), which
 	// is what lets its own next-cursor point exactly past what was shown.
-	_, next, aerr := engineSearchHFPage(t.Context(), engineSearchReq{
-		q: "flux", kind: "checkpoint", sort: engineSortUpdated,
+	_, next, aerr := SearchHFPage(t.Context(), SearchReq{
+		Q: "flux", Kind: "checkpoint", Sort: sortUpdated,
 	})
 	if aerr != nil {
-		t.Fatalf("HF page: %v", aerr.message)
+		t.Fatalf("HF page: %v", aerr.Message)
 	}
 	if len(got) != 2 || next != "next==~next==" {
 		t.Errorf("first page asked %d times and answered cursor %q, want 2 and next==~next==", len(got), next)
 	}
-	if lim := got[0].Get("limit"); lim != strconv.Itoa(engineSearchLimit/2) {
+	if lim := got[0].Get("limit"); lim != strconv.Itoa(searchLimit/2) {
 		t.Errorf("lane limit = %q, want the page split between the lanes", lim)
 	}
 	got = nil
-	if _, _, aerr = engineSearchHFPage(t.Context(), engineSearchReq{
-		q: "flux", kind: "checkpoint", sort: engineSortUpdated, cursor: next,
+	if _, _, aerr = SearchHFPage(t.Context(), SearchReq{
+		Q: "flux", Kind: "checkpoint", Sort: sortUpdated, Cursor: next,
 	}); aerr != nil {
-		t.Fatalf("HF page 2: %v", aerr.message)
+		t.Fatalf("HF page 2: %v", aerr.Message)
 	}
 	if len(got) != 2 || got[0].Get("cursor") != "next==" || got[1].Get("cursor") != "next==" {
 		t.Errorf("page 2 asked %v, want each lane to carry its own token back", got)
@@ -663,44 +577,32 @@ func TestSearchPaginationUsesOpaqueBoundedCursors(t *testing.T) {
 	// the OTHER lane's token still lands in the right request. Asking it again from the top is
 	// what would repeat rows.
 	got = nil
-	if _, _, aerr = engineSearchHFPage(t.Context(), engineSearchReq{
-		q: "flux", kind: "checkpoint", sort: engineSortUpdated, cursor: "~still==",
+	if _, _, aerr = SearchHFPage(t.Context(), SearchReq{
+		Q: "flux", Kind: "checkpoint", Sort: sortUpdated, Cursor: "~still==",
 	}); aerr != nil {
-		t.Fatalf("HF page 3: %v", aerr.message)
+		t.Fatalf("HF page 3: %v", aerr.Message)
 	}
 	if len(got) != 1 || got[0].Get("cursor") != "still==" ||
 		got[0].Get("filter") != "diffusion-single-file" {
 		t.Errorf("an exhausted lane was asked again: %v", got)
 	}
 
-	a, _, _ := engineModelAdminAPI(t)
-	rec := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/search",
-		strings.NewReader(`{"source":"hf","sort":"updated","cursor":"current==~current=="}`))
-	r.SetPathValue("key", "image")
-	a.searchIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
-	var answer map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &answer)
-	if rec.Code != http.StatusOK || answer["next_cursor"] != "next==~next==" {
-		t.Errorf("wire pagination = %d %v", rec.Code, answer)
-	}
-
 	h := http.Header{}
 	h.Set("Link", `<https://metadata.example.invalid/api/models?cursor=secret>; rel="next"`)
-	if cursor := engineHFNextCursor(h); cursor != "" {
+	if cursor := hfNextCursor(h); cursor != "" {
 		t.Errorf("a different origin supplied next cursor %q", cursor)
 	}
 
 	before := requests
-	if _, _, aerr := engineSearchHFPage(t.Context(), engineSearchReq{
-		kind: "checkpoint", cursor: "bad\ncursor",
-	}); aerr == nil || aerr.status != http.StatusBadRequest {
+	if _, _, aerr := SearchHFPage(t.Context(), SearchReq{
+		Kind: "checkpoint", Cursor: "bad\ncursor",
+	}); aerr == nil || aerr.Status != http.StatusBadRequest {
 		t.Errorf("control-character cursor = %v, want 400", aerr)
 	}
 	if requests != before {
 		t.Error("an invalid cursor reached the upstream")
 	}
-	if engineCursorValid(strings.Repeat("x", engineCursorMax+1)) {
+	if cursorValid(strings.Repeat("x", cursorMax+1)) {
 		t.Error("an unbounded cursor was accepted")
 	}
 }
@@ -712,110 +614,18 @@ func TestCivitaiPaginationUsesMetadataCursor(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[],"metadata":{"nextCursor":"2026-09-13 14:37:43.239|2935601"}}`))
 	}))
 	t.Cleanup(srv.Close)
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	t.Cleanup(func() { engineCivitaiBase = old })
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	t.Cleanup(func() { CivitaiBase = old })
 
-	_, next, aerr := engineSearchCivitaiPage(t.Context(), engineSearchReq{
-		kind: "checkpoint", sort: engineSortNewest, cursor: "2026-09-12 10:00:00|10",
+	_, next, aerr := SearchCivitaiPage(t.Context(), SearchReq{
+		Kind: "checkpoint", Sort: sortNewest, Cursor: "2026-09-12 10:00:00|10",
 	}, false)
 	if aerr != nil {
-		t.Fatalf("Civitai page: %v", aerr.message)
+		t.Fatalf("Civitai page: %v", aerr.Message)
 	}
 	if got.Get("cursor") != "2026-09-12 10:00:00|10" || next != "2026-09-13 14:37:43.239|2935601" {
 		t.Errorf("cursor request/answer = %q/%q", got.Get("cursor"), next)
-	}
-}
-
-// 🔴 Looking at what exists must not depend on having an engine, or on its being switched on.
-//
-// The WIRING half of this is pinned by TestRouteTableConditionalRoutesAreKnown, whose all-off
-// table has no engine: these routes appear in it only because they are registered outside
-// registerEngineRoutes' `if reg == nil` guard. Re-nesting them drops them from that table,
-// which is what made the panel answer 404 on a deployment without 60-engines.
-//
-// Two different deployments hit this: one that has not adopted 60-engines at all (the panel is
-// empty, and "there is nothing here" is the worst answer to "what could I run?"), and one that
-// switched its GPU off to stop paying for it — a decision about this month's bill, not about
-// whether an administrator may look at the catalogue.
-func TestBrowsingNeedsNoEngineAndSurvivesOneBeingOff(t *testing.T) {
-	a, e, _ := engineModelAdminAPI(t)
-	hfSearchStub(t, hfSearchBody)
-
-	post := func(path string, h func(http.ResponseWriter, *http.Request, engineIngestGrant),
-		key, body string) (int, map[string]any) {
-		rec := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", path, strings.NewReader(body))
-		if key != "" {
-			r.SetPathValue("key", key)
-		}
-		h(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
-		var out map[string]any
-		_ = json.Unmarshal(rec.Body.Bytes(), &out)
-		return rec.Code, out
-	}
-
-	// (1) An engine that is OFF still answers. The mode is not consulted anywhere on this path,
-	// and this is what pins that: switching the engine off must not take the picker with it.
-	if err := a.settings.SetSetting(t.Context(), engineSettingsFor(e.def.Key).Mode, engineModeOff); err != nil {
-		t.Fatalf("off: %v", err)
-	}
-	if got := e.mode(t.Context()); got != engineModeOff {
-		t.Fatalf("the fixture engine is %q, not off — the case below would prove nothing", got)
-	}
-	code, out := post("/api/admin/engines/image/ingest/search", a.searchIngest, "image", `{"q":"flux"}`)
-	if code != http.StatusOK || len(out["hits"].([]any)) != 2 {
-		t.Errorf("search on a switched-off engine = %d %v", code, out)
-	}
-
-	// (2) No engine in the path at all, which is the deployment with no engine table.
-	code, out = post("/api/admin/engines/search?kind=gguf", a.browseSearch, "", `{"q":"qwen"}`)
-	if code != http.StatusOK || len(out["hits"].([]any)) != 2 {
-		t.Fatalf("browse = %d %v", code, out)
-	}
-	// The kind is asked for rather than guessed: quietly answering GGUFs to somebody who asked
-	// for checkpoints is a list that looks like an answer.
-	if code, out := post("/api/admin/engines/search?kind=lora", a.browseSearch, "", `{"q":"x"}`); code != http.StatusBadRequest {
-		t.Errorf("unknown kind = %d %v, want 400", code, out)
-	}
-}
-
-// The kind reaches the upstream filter on the keyless route too — otherwise "image" would
-// browse GGUF repositories and look like it worked.
-func TestBrowseKindPicksTheUpstreamFilter(t *testing.T) {
-	a, _, _ := engineModelAdminAPI(t)
-	_, q := hfSearchStub(t, `[]`)
-	// The image kind asks twice and the llm kind once, so what a browse has to get right is
-	// WHICH filters were sent between them — not what the last request happened to carry.
-	for _, tc := range []struct {
-		kind  string
-		lanes int
-		want  map[string]string // key -> value that some lane must have sent
-	}{
-		{"gguf", 1, map[string]string{"filter": "gguf"}},
-		{"checkpoint", 2, map[string]string{
-			"pipeline_tag": "text-to-image", "filter": "diffusion-single-file"}},
-	} {
-		*q = nil
-		rec := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", "/api/admin/engines/search?kind="+tc.kind, strings.NewReader(`{}`))
-		a.browseSearch(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", tc.kind, rec.Code, rec.Body.String())
-		}
-		if len(*q) != tc.lanes {
-			t.Errorf("kind %q asked %d times, want %d: %v", tc.kind, len(*q), tc.lanes, *q)
-		}
-		for key, value := range tc.want {
-			if !hfAskedFor(q, key, value) {
-				t.Errorf("kind %q never asked %s=%s: %v", tc.kind, key, value, *q)
-			}
-		}
-		// The llm browse must not reach for image repositories, and the reverse: a GGUF row in
-		// an image picker is a dead end that resolve refuses minutes later.
-		if (tc.kind == "gguf") != hfAskedFor(q, "filter", "gguf") {
-			t.Errorf("kind %q asked the wrong role's filter: %v", tc.kind, *q)
-		}
 	}
 }
 
@@ -833,16 +643,16 @@ func TestSearchSurvivesAFractionalTrendingScore(t *testing.T) {
 	  {"id":"martineux/waiIllustriousSDXL_v160","downloads":3134,"likes":5,"trendingScore":1,
 	   "gated":false,"cardData":null}]`)
 
-	hits, aerr := engineSearchHF(t.Context(), engineSearchReq{q: "WAI", kind: "checkpoint", sort: engineSortDownloads})
+	hits, aerr := searchHF(t.Context(), SearchReq{Q: "WAI", Kind: "checkpoint", Sort: sortDownloads})
 	if aerr != nil {
-		t.Fatalf("a fractional score lost the whole page: %s", aerr.message)
+		t.Fatalf("a fractional score lost the whole page: %s", aerr.Message)
 	}
 	if len(hits) != 3 {
 		t.Fatalf("hits = %d, want 3", len(hits))
 	}
 	// By ref rather than by position: the image kind's two lanes are merged into one ranking, so
 	// where a row lands is the ORDER's business and this test is about the decode.
-	byRef := map[string]engineSearchHit{}
+	byRef := map[string]SearchHit{}
 	for _, h := range hits {
 		byRef[h.Ref] = h
 	}
@@ -878,14 +688,14 @@ func TestUnreadableAnswerLogsWhichFieldItWas(t *testing.T) {
 	var logged bytes.Buffer
 	defer captureLog(&logged)()
 
-	hits, aerr := engineSearchHF(t.Context(), engineSearchReq{q: "qwen", kind: "gguf", sort: engineSortDownloads})
+	hits, aerr := searchHF(t.Context(), SearchReq{Q: "qwen", Kind: "gguf", Sort: sortDownloads})
 	if aerr == nil {
 		t.Fatalf("a string where a count belongs was accepted: %+v", hits)
 	}
 	// What reaches the administrator stays the host and nothing else: a decoder's complaint is
 	// not something anybody can act on from the panel.
-	if !strings.HasPrefix(aerr.message, "unreadable answer from ") || strings.Contains(aerr.message, "unmarshal") {
-		t.Errorf("panel message = %q, want the host-only sentence", aerr.message)
+	if !strings.HasPrefix(aerr.Message, "unreadable answer from ") || strings.Contains(aerr.Message, "unmarshal") {
+		t.Errorf("panel message = %q, want the host-only sentence", aerr.Message)
 	}
 	line := logged.String()
 	// Go 1.27 names the field by its path in the answer (".0.downloads"), no longer by the
@@ -906,19 +716,19 @@ func TestUnreadableAnswerLogsWhichFieldItWas(t *testing.T) {
 // "this family has no models", which reads as an answer.
 func TestSearchFiltersByFamilyInEachUpstreamsOwnWords(t *testing.T) {
 	_, q := hfSearchStub(t, `[]`)
-	if _, aerr := engineSearchHF(t.Context(), engineSearchReq{kind: "checkpoint", family: "anima"}); aerr != nil {
-		t.Fatalf("hf: %v", aerr.message)
+	if _, aerr := searchHF(t.Context(), SearchReq{Kind: "checkpoint", Family: "anima"}); aerr != nil {
+		t.Fatalf("hf: %v", aerr.Message)
 	}
 	// ONE lane, not the kind's two: `base_model:` already implies an image repository, and
 	// Hugging Face ANDs its filters so two bases would answer models derived from both.
-	if len(*q) != 1 || !hfAskedFor(q, "filter", "base_model:circlestone-labs/Anima") {
+	if len(*q) != 1 || !modelsourcetest.AskedFor(q, "filter", "base_model:circlestone-labs/Anima") {
 		t.Errorf("hf family filter asked %v, want one lane on the family's base repository", *q)
 	}
 	*q = nil
-	if _, aerr := engineSearchHF(t.Context(), engineSearchReq{kind: "checkpoint", family: "anima", lora: true}); aerr != nil {
-		t.Fatalf("hf lora: %v", aerr.message)
+	if _, aerr := searchHF(t.Context(), SearchReq{Kind: "checkpoint", Family: "anima", Lora: true}); aerr != nil {
+		t.Fatalf("hf lora: %v", aerr.Message)
 	}
-	if !hfAskedFor(q, "filter", "lora") || !hfAskedFor(q, "filter", "base_model:circlestone-labs/Anima") {
+	if !modelsourcetest.AskedFor(q, "filter", "lora") || !modelsourcetest.AskedFor(q, "filter", "base_model:circlestone-labs/Anima") {
 		t.Errorf("a family LoRA search asked %v, want both filters", *q)
 	}
 
@@ -928,12 +738,12 @@ func TestSearchFiltersByFamilyInEachUpstreamsOwnWords(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
 	t.Cleanup(srv.Close)
-	oldCiv := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	t.Cleanup(func() { engineCivitaiBase = oldCiv })
+	oldCiv := CivitaiBase
+	CivitaiBase = srv.URL
+	t.Cleanup(func() { CivitaiBase = oldCiv })
 
-	if _, aerr := engineSearchCivitai(t.Context(), engineSearchReq{kind: "checkpoint", family: "sdxl"}); aerr != nil {
-		t.Fatalf("civitai: %v", aerr.message)
+	if _, aerr := searchCivitai(t.Context(), SearchReq{Kind: "checkpoint", Family: "sdxl"}); aerr != nil {
+		t.Fatalf("civitai: %v", aerr.Message)
 	}
 	// Repeated, because one family is published under several names — Civitai answers the union
 	// (measured: `baseModels=Pony&baseModels=Illustrious` returns both).
@@ -959,36 +769,22 @@ func TestSearchRefusesAFamilyAnUpstreamCannotNarrow(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
 	t.Cleanup(srv.Close)
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	t.Cleanup(func() { engineCivitaiBase = old })
+	old := CivitaiBase
+	CivitaiBase = srv.URL
+	t.Cleanup(func() { CivitaiBase = old })
 
-	_, aerr := engineSearchCivitai(t.Context(), engineSearchReq{kind: "checkpoint", family: "zimage"})
-	if aerr == nil || aerr.status != http.StatusBadRequest {
+	_, aerr := searchCivitai(t.Context(), SearchReq{Kind: "checkpoint", Family: "zimage"})
+	if aerr == nil || aerr.Status != http.StatusBadRequest {
 		t.Fatalf("zimage on Civitai = %v, want 400", aerr)
 	}
-	if !strings.Contains(aerr.message, "zimage") || !strings.Contains(aerr.message, "name") {
-		t.Errorf("refusal = %q, want it to name the family and say what to do instead", aerr.message)
+	if !strings.Contains(aerr.Message, "zimage") || !strings.Contains(aerr.Message, "name") {
+		t.Errorf("refusal = %q, want it to name the family and say what to do instead", aerr.Message)
 	}
 	if asked != 0 {
 		t.Error("the upstream was asked anyway, which spends a request to learn nothing")
 	}
 	// The positive control: the same source, a family it does publish.
-	if _, aerr := engineSearchCivitai(t.Context(), engineSearchReq{kind: "checkpoint", family: "anima"}); aerr != nil {
-		t.Errorf("anima on Civitai = %v, want the filter to be applied", aerr.message)
-	}
-}
-
-// The wire refuses a family this deployment has no template for, rather than narrowing a browse
-// to models it could never load.
-func TestSearchRefusesAFamilyTheProviderDoesNotHave(t *testing.T) {
-	a, _, _ := engineModelAdminAPI(t)
-	rec := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest/search",
-		strings.NewReader(`{"source":"hf","family":"pixart"}`))
-	r.SetPathValue("key", "image")
-	a.searchIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("unknown family = %d %s, want 400", rec.Code, rec.Body.String())
+	if _, aerr := searchCivitai(t.Context(), SearchReq{Kind: "checkpoint", Family: "anima"}); aerr != nil {
+		t.Errorf("anima on Civitai = %v, want the filter to be applied", aerr.Message)
 	}
 }

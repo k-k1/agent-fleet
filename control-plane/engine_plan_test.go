@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -47,9 +48,9 @@ func engineHFRepoStub(t *testing.T, repos map[string][]string) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
-	old := engineIngestBase
-	engineIngestBase = srv.URL
-	t.Cleanup(func() { engineIngestBase = old })
+	old := modelsource.HFBase
+	modelsource.HFBase = srv.URL
+	t.Cleanup(func() { modelsource.HFBase = old })
 }
 
 // engineStubSHA is one file's hash, made of its own name so that two files never collide and the
@@ -217,7 +218,7 @@ func TestPlanReusesAPartTheDeploymentAlreadyHolds(t *testing.T) {
 		Files: []store.EngineModelFile{
 			{Flag: "--diffusion-model", S3Key: "image/diffusion_models/anima-aesthetic-v1.1.safetensors"},
 			{Flag: "--vae", S3Key: vaeKey, Source: "hf:circlestone-labs/Anima/split_files/vae/qwen_image_vae.safetensors",
-				ArtifactIdentity: engineHFArtifactIdentity("circlestone-labs/Anima",
+				ArtifactIdentity: modelsource.HFArtifactIdentity("circlestone-labs/Anima",
 					"split_files/vae/qwen_image_vae.safetensors", "commit-a",
 					engineStubSHA("qwen_image_vae.safetensors"))},
 		},
@@ -259,7 +260,7 @@ func TestPlanMovesBytesThatAreHereUnderAKeyNoLoaderLists(t *testing.T) {
 	// A finished job is all that is left of the row that fetched it — exactly the ledger entry
 	// decision 2 gives a route of its own.
 	wrong := "image/checkpoints/split_files/anima-aesthetic-v1.1.safetensors"
-	identity := engineHFArtifactIdentity("circlestone-labs/Anima",
+	identity := modelsource.HFArtifactIdentity("circlestone-labs/Anima",
 		"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors", "commit-a",
 		engineStubSHA("anima-aesthetic-v1.1.safetensors"))
 	spec, _ := json.Marshal(engineIngestRequest{Resolved: engineResolved{ArtifactIdentity: identity}})
@@ -400,7 +401,7 @@ func TestPlanTokenIsStableAndMovesWithTheBucket(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "anima", Kind: "checkpoint", BaseModel: "anima",
 		Files: []store.EngineModelFile{{Flag: "--vae", S3Key: vaeKey,
-			ArtifactIdentity: engineHFArtifactIdentity("circlestone-labs/Anima",
+			ArtifactIdentity: modelsource.HFArtifactIdentity("circlestone-labs/Anima",
 				"split_files/vae/qwen_image_vae.safetensors", "commit-a",
 				engineStubSHA("qwen_image_vae.safetensors"))}},
 	}); err != nil {
@@ -872,7 +873,7 @@ func TestPlanAllReusePartsSkipListEngineModels(t *testing.T) {
 			Files: []store.EngineModelFile{{
 				Flag: row.flag, S3Key: row.key,
 				Source:           "hf:circlestone-labs/Anima/" + row.file,
-				ArtifactIdentity: engineHFArtifactIdentity("circlestone-labs/Anima", row.file, "commit-a", engineStubSHA(engineBaseName(row.file))),
+				ArtifactIdentity: modelsource.HFArtifactIdentity("circlestone-labs/Anima", row.file, "commit-a", engineStubSHA(engineBaseName(row.file))),
 			}},
 		}); err != nil {
 			t.Fatal(err)

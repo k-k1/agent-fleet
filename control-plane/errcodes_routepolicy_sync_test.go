@@ -62,3 +62,27 @@ func TestRoutePolicyErrCodesMatchRootConstants(t *testing.T) {
 		}
 	}
 }
+
+// internal/modelsource declares its refusal codes the same way. Every one of them has to be a
+// code errcodes.go registers, or the catalogue test does not look for its Console entry.
+func TestModelSourceErrCodesMatchRootConstants(t *testing.T) {
+	root := stringConsts(t, "errcodes.go")
+	local := stringConsts(t, "internal/modelsource/errors.go")
+	pairs := map[string]string{
+		"codeBadBody":     "errCodeEngineBadBody",
+		"codeBadSource":   "errCodeIngestBadSource",
+		"codeFileUnknown": "errCodeIngestFileUnknown",
+		"codeNoChecksum":  "errCodeIngestNoChecksum",
+		"codeUnreachable": "errCodeIngestSourceUnreach",
+		"codeForbidden":   "errCodeIngestSourceForbid",
+		"codeSourceError": "errCodeIngestSourceError",
+	}
+	for name, code := range local {
+		if want, ok := root[pairs[name]]; !ok || code != want {
+			t.Errorf("%s = %q, want %s of errcodes.go (%q, found=%v)", name, code, pairs[name], want, ok)
+		}
+	}
+	if len(local) != len(pairs) {
+		t.Errorf("internal/modelsource declares %d codes, this test knows %d", len(local), len(pairs))
+	}
+}

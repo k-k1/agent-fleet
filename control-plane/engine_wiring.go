@@ -1,8 +1,9 @@
 package main
 
 // engine_wiring.go — aliases and forwarders for the engine packages: internal/engine (#3810),
-// internal/enginectl, internal/enginefleet and internal/enginetable. They carry exported names;
-// main keeps its historical unexported ones so the engine call sites and tests do not change.
+// internal/enginectl, internal/enginefleet, internal/enginetable and internal/modelsource. They
+// carry exported names; main keeps its historical unexported ones so the engine call sites and
+// tests do not change.
 
 import (
 	"context"
@@ -13,6 +14,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetable"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 )
 
 type (
@@ -211,3 +213,64 @@ func (h engineRemoteHost) NotifyCatalogChanged(ctx context.Context, key string) 
 	// the old call site: a test that swaps the stub afterwards must not race a late read.
 	go notifyEngineCatalogChanged(ctx, h.mgr, key)
 }
+
+// Which checkpoint families a provider dispatches on.
+var engineComfyFamilies = engine.ComfyFamilies
+
+func engineBaseModelsFor(provider string) []string { return engine.BaseModelsFor(provider) }
+
+// The two places a model is taken in from (internal/modelsource).
+type (
+	engineIngestSource  = modelsource.Source
+	engineIngestHF      = modelsource.HF
+	engineIngestCivitai = modelsource.Civitai
+	engineResolved      = modelsource.Resolved
+)
+
+// engineSourceErr turns a refusal of internal/modelsource into main's. Nil stays nil: every
+// caller asks `aerr != nil` first.
+func engineSourceErr(e *modelsource.APIError) *apiError {
+	if e == nil {
+		return nil
+	}
+	return &apiError{status: e.Status, code: e.Code, message: e.Message}
+}
+
+func engineIngestResolve(ctx context.Context, src engineIngestSource) (engineResolved, *apiError) {
+	res, err := modelsource.Resolve(ctx, src)
+	return res, engineSourceErr(err)
+}
+
+func engineIngestList(ctx context.Context, src engineIngestSource, kind string) ([]modelsource.Candidate, *apiError) {
+	files, err := modelsource.List(ctx, src, kind)
+	return files, engineSourceErr(err)
+}
+
+func engineSearchHFPage(ctx context.Context, req modelsource.SearchReq) ([]modelsource.SearchHit, string, *apiError) {
+	hits, next, err := modelsource.SearchHFPage(ctx, req)
+	return hits, next, engineSourceErr(err)
+}
+
+func engineSearchCivitaiPage(ctx context.Context, req modelsource.SearchReq, nsfw bool) ([]modelsource.SearchHit, string, *apiError) {
+	hits, next, err := modelsource.SearchCivitaiPage(ctx, req, nsfw)
+	return hits, next, engineSourceErr(err)
+}
+
+func engineIngestVersions(ctx context.Context, req modelsource.VersionsReq, kind string) (modelsource.VersionsAnswer, *apiError) {
+	answer, err := modelsource.Versions(ctx, req, kind)
+	return answer, engineSourceErr(err)
+}
+
+func engineSourceAllowedForKind(kind string, src engineIngestSource) *apiError {
+	return engineSourceErr(modelsource.SourceAllowedForKind(kind, src))
+}
+
+func engineFamilyGuess(provider, upstream string) string {
+	return modelsource.FamilyGuess(provider, upstream)
+}
+
+func engineCommercialUse(r engineResolved) string { return modelsource.CommercialUse(r) }
+
+func engineSourceURL(source string) string { return modelsource.SourceURL(source) }
+
+func engineBaseName(file string) string { return modelsource.BaseName(file) }

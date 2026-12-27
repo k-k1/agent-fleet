@@ -6,49 +6,24 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-)
 
-// A plain url must not reach the fetch task if it is not https, carries userinfo, or names an
-// internal destination; and it never carries a credential marker.
-func TestEngineResolvePlainURLRefusesUnsafeDestinations(t *testing.T) {
-	ctx := context.Background()
-	sha := strings.Repeat("a", 64)
-	for _, u := range []string{
-		"http://example.com/m.gguf",
-		"https://huggingface.co@evil.example/m.gguf",
-		"https://user:pw@example.com/m.gguf",
-		"https://169.254.169.254/latest/meta-data/",
-		"https://127.0.0.1/m.gguf",
-		"https://[::1]/m.gguf",
-		"https://0.0.0.0/m.gguf",
-	} {
-		if _, aerr := engineIngestResolve(ctx, engineIngestSource{URL: u, SHA256: sha}); aerr == nil {
-			t.Errorf("%q was accepted", u)
-		}
-	}
-	got, aerr := engineIngestResolve(ctx, engineIngestSource{URL: "https://huggingface.co.evil.example/m.gguf", SHA256: sha})
-	if aerr != nil {
-		t.Fatalf("a public https url was refused: %s", aerr.message)
-	}
-	if got.CredentialFor != "" {
-		t.Errorf("a plain url carries credential marker %q", got.CredentialFor)
-	}
-}
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
+)
 
 // Only the hf and civitai resolvers mark a fetch as credentialed, and the marker reaches the
 // fetch container as CREDENTIAL_FOR; a plain url sends it empty.
 func TestEngineIngestCredentialMarkerReachesTheFetchTask(t *testing.T) {
-	hf, aerr := engineResolveHF(context.Background(), engineIngestHF{}) // refused: no repo
+	hf, aerr := engineResolveHFFile(context.Background(), engineIngestHF{}) // refused: no repo
 	_ = hf
 	if aerr == nil {
 		t.Fatal("an empty hf source was accepted")
 	}
 
 	srv := hfStub(t)
-	old := engineIngestBase
-	engineIngestBase = srv.URL
-	t.Cleanup(func() { engineIngestBase = old })
-	got, aerr := engineResolveHF(context.Background(), engineIngestHF{Repo: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+	old := modelsource.HFBase
+	modelsource.HFBase = srv.URL
+	t.Cleanup(func() { modelsource.HFBase = old })
+	got, aerr := engineResolveHFFile(context.Background(), engineIngestHF{Repo: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
 		File: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"})
 	if aerr != nil {
 		t.Fatalf("resolve hf: %v", aerr.message)
@@ -58,7 +33,7 @@ func TestEngineIngestCredentialMarkerReachesTheFetchTask(t *testing.T) {
 	}
 
 	civitaiStub(t, 200)
-	cv, aerr := engineResolveCivitai(context.Background(), engineIngestCivitai{VersionID: 128713})
+	cv, aerr := engineResolveCivitaiVersion(context.Background(), engineIngestCivitai{VersionID: 128713})
 	if aerr != nil {
 		t.Fatalf("resolve civitai: %v", aerr.message)
 	}
