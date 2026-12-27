@@ -2,7 +2,7 @@
 // the left pane shows; Home above it and the group at the foot open a pane and leave the left
 // pane alone. Keeping those two apart is the point of the column: an icon either changes the
 // left pane or the main area, never both.
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as RKeyboardEvent, MouseEvent as RMouseEvent, PointerEvent as RPointerEvent, RefObject, TouchEvent as RTouchEvent } from "react";
 import { setSettings, useSettings, useUIPrefsUnsettled } from "../lib/settings.ts";
 import { useLeftRail } from "../core/store/leftRail.ts";
@@ -140,20 +140,32 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
 
   // The list is the one rendered above, so a toggled scheduler is never stale.
   const [announced, setAnnounced] = useState("");
+  // A scrub can step again before the store's change has come back as the view prop.
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const atEnd = useCallback(
+    (delta: number) => {
+      const at = views.findIndex((v) => v.id === viewRef.current);
+      return delta > 0 ? at === views.length - 1 : at <= 0;
+    },
+    [views],
+  );
   const step = useCallback(
-    (delta: 1 | -1) => {
+    (delta: number) => {
       const next = stepView(
         views.map((v) => v.id),
-        view,
+        viewRef.current,
         delta,
       );
-      if (next === null) return false;
-      showView(next);
-      const def = views.find((v) => v.id === next);
-      if (def) setAnnounced(tr(def.label));
-      return true;
+      if (next !== null) {
+        viewRef.current = next;
+        showView(next);
+        const def = views.find((v) => v.id === next);
+        if (def) setAnnounced(tr(def.label));
+      }
+      return atEnd(delta);
     },
-    [views, view, showView, tr],
+    [views, showView, tr, atEnd],
   );
   // The announcement is for the moment of the swipe only. Cleared afterwards, a repeat swipe
   // to the same view changes the text again (and is read again), and no stale name lingers
@@ -165,7 +177,24 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   }, [announced]);
   // The dot adds height without changing the icon count: it has to re-measure whether the column
   // still fits, or the bar keeps claiming touch-action that the swipe then refuses.
-  useBarSwipe(barRef, { enabled: !foldable && shown, step }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
+  useBarSwipe(barRef, { enabled: !foldable && shown, step, atEnd, onEngage: menu.cancelPress }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
+
+  // The phone's sliding selection mark (CSS shows it only while the scrub is live). Placed after
+  // every render, since icons come and go above the active one.
+  const markRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const mark = markRef.current;
+    if (!mark) return;
+    const on = barRef.current?.querySelector<HTMLElement>(".actbar-btn--active");
+    if (!on) {
+      mark.hidden = true;
+      return;
+    }
+    // Measured and moved before it is unhidden: a mark that was not on screen must appear in
+    // place, not slide from where it was last.
+    mark.style.transform = `translateY(${on.offsetTop}px)`;
+    mark.hidden = false;
+  });
 
   // A fold or a toggle elsewhere can take the focused icon out of the bar (the view on screen
   // keeps an icon only while it is on screen): keep focus on the bar rather than letting it drop
@@ -211,6 +240,7 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
         moveFocus(e);
       }}
     >
+      <span ref={markRef} className="actbar-indicator" aria-hidden="true" hidden />
       <LaunchButton id="home" icon="home" label={tr("wsbar.home_title") + hintSuffix("open.home")} name={tr("wsbar.home")} onClick={() => openHome()} />
       <span className="actbar-rule" />
       {views.map((v) => {
@@ -423,7 +453,7 @@ function useBarMenu(barRef: RefObject<HTMLElement | null>) {
       e.stopPropagation();
     },
   };
-  return { anchor, openAt, close, barProps };
+  return { anchor, openAt, close, barProps, cancelPress: press.cancel };
 }
 
 function LaunchButton({ id, icon, label, name, onClick }: { id: string; icon: string; label: string; name: string; onClick: () => void }) {

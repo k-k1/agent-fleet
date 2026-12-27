@@ -1,20 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { BAR_STEP_DIST, BAR_SWIPE_UP_IS_NEXT, barFits, barSwipeDelta, stepView } from "./barSwipe.ts";
+import { BAR_STEP_DIST, BAR_SWIPE_UP_IS_NEXT, barFits, barScrub, barScrubStarts, stepView } from "./barSwipe.ts";
 
-const up = BAR_SWIPE_UP_IS_NEXT ? 1 : -1;
+const down = BAR_SWIPE_UP_IS_NEXT ? -1 : 1;
 
-describe("barSwipeDelta", () => {
-  it("swipe up is next and down is previous (the flip constant decides)", () => {
-    expect(barSwipeDelta(0, -BAR_STEP_DIST - 1)).toBe(up);
-    expect(barSwipeDelta(0, BAR_STEP_DIST + 1)).toBe(-up);
-  });
+describe("barScrubStarts", () => {
   it("needs about one icon of travel", () => {
-    expect(barSwipeDelta(0, -(BAR_STEP_DIST - 1))).toBe(0);
-    expect(barSwipeDelta(0, -BAR_STEP_DIST)).toBe(up);
+    expect(barScrubStarts(0, -(BAR_STEP_DIST - 1))).toBe(false);
+    expect(barScrubStarts(0, -BAR_STEP_DIST)).toBe(true);
+    expect(barScrubStarts(0, BAR_STEP_DIST)).toBe(true);
   });
   it("ignores a drag that is not mostly vertical", () => {
-    expect(barSwipeDelta(60, -60)).toBe(0);
-    expect(barSwipeDelta(-80, 50)).toBe(0);
+    expect(barScrubStarts(60, -60)).toBe(false);
+    expect(barScrubStarts(-80, 50)).toBe(false);
+  });
+});
+
+describe("barScrub", () => {
+  it("counts one view for every step distance, and the px they used", () => {
+    expect(barScrub(BAR_STEP_DIST - 1)).toEqual({ delta: 0, used: 0 });
+    expect(barScrub(-(BAR_STEP_DIST - 1))).toEqual({ delta: 0, used: 0 });
+    expect(barScrub(BAR_STEP_DIST * 3 + 5)).toEqual({ delta: down * 3, used: BAR_STEP_DIST * 3 });
+    expect(barScrub(-BAR_STEP_DIST * 2 - 5)).toEqual({ delta: -down * 2, used: -BAR_STEP_DIST * 2 });
   });
 });
 
