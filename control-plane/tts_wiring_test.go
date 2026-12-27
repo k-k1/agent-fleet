@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/ttssrv"
 
@@ -91,9 +92,9 @@ func newWakeServer(t *testing.T, svc *ecstypes.Service, engineURL string) (*ttss
 	t.Helper()
 	st := testSettingsStore(t)
 	f := &fakeTTSECS{svc: svc}
-	eng := &engineECS{api: f, cluster: "c", service: "voicevox"}
+	eng := &engineECS{API: f, Cluster: "c", Service: "voicevox"}
 	tts := newTTSServer(engineURL, eng, st)
-	newTTSController(eng, tts, newEngineDemand(st, ttsEngineSettings().demandAt, 5*time.Minute), st, nil, testControlCfg())
+	newTTSController(eng, tts, enginectl.NewDemand(st, ttsEngineSettings().DemandAt, 5*time.Minute), st, nil, testControlCfg())
 	return tts, f, st
 }
 
@@ -126,7 +127,7 @@ func TestTTSWakeStarts(t *testing.T) {
 	}
 	// The press is what says "somebody is listening": without the stamp the controller's
 	// very next tick reads a stale demand mark and stops what was just started.
-	if v, _ := st.GetSetting(t.Context(), ttsEngineSettings().demandAt); v == "" {
+	if v, _ := st.GetSetting(t.Context(), ttsEngineSettings().DemandAt); v == "" {
 		t.Error("wake must refresh the demand clock")
 	}
 	// It spends money, so it is in the ledger.
@@ -199,9 +200,9 @@ func TestTTSAdminModes(t *testing.T) {
 	srv, _ := fakeVoicevox(t)
 	st := testSettingsStore(t)
 	f := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, RunningCount: 1}}
-	eng := &engineECS{api: f, cluster: "c", service: "voicevox"}
+	eng := &engineECS{API: f, Cluster: "c", Service: "voicevox"}
 	adm := newTTSServer(srv.URL, eng, st)
-	newTTSController(eng, adm, newEngineDemand(st, ttsEngineSettings().demandAt, time.Minute), st, nil, testControlCfg())
+	newTTSController(eng, adm, enginectl.NewDemand(st, ttsEngineSettings().DemandAt, time.Minute), st, nil, testControlCfg())
 
 	put := func(body string) map[string]any {
 		t.Helper()
@@ -228,7 +229,7 @@ func TestTTSAdminModes(t *testing.T) {
 	if len(f.desired) != 0 {
 		t.Errorf("after off: desired calls = %v, want none (the controller stops it later)", f.desired)
 	}
-	if v, _ := st.GetSetting(t.Context(), ttsEngineSettings().modeAt); v == "" {
+	if v, _ := st.GetSetting(t.Context(), ttsEngineSettings().ModeAt); v == "" {
 		t.Error("the mode change time must be stored: the undo window is measured from it")
 	}
 
@@ -263,7 +264,7 @@ func TestTTSAdminModes(t *testing.T) {
 
 	// With no controller there is nobody to stop it later, so OFF stops it here.
 	f2 := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, RunningCount: 1}}
-	adm2 := newTTSServer(srv.URL, &engineECS{api: f2, cluster: "c", service: "voicevox"}, st)
+	adm2 := newTTSServer(srv.URL, &engineECS{API: f2, Cluster: "c", Service: "voicevox"}, st)
 	rec = httptest.NewRecorder()
 	adm2.AdminPut(rec, httptest.NewRequest("PUT", "/api/admin/tts", strings.NewReader(`{"mode":"off"}`)), store.Identity{ID: "u1"})
 	if len(f2.desired) != 1 || f2.desired[0] != 0 {
@@ -327,20 +328,22 @@ func TestTTSAButtonEndsTheCooldown(t *testing.T) {
 	clearTTSEnv(t)
 	srv, _ := fakeVoicevox(t)
 	st := testSettingsStore(t)
-	eng := &engineECS{api: &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE")}}, cluster: "c", service: "voicevox"}
+	eng := &engineECS{API: &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE")}}, Cluster: "c", Service: "voicevox"}
 	tts := newTTSServer(srv.URL, eng, st)
-	c := newTTSController(eng, tts, newEngineDemand(st, ttsEngineSettings().demandAt, time.Minute), st, nil, testControlCfg())
+	c := newTTSController(eng, tts, enginectl.NewDemand(st, ttsEngineSettings().DemandAt, time.Minute), st, nil, testControlCfg())
 	for name, press := range map[string]func(){
 		"wake": func() { wakePost(t, tts, "u1") },
 		"panel": func() {
 			tts.AdminPut(httptest.NewRecorder(), httptest.NewRequest("PUT", "/api/admin/tts", strings.NewReader(`{"mode":"on"}`)), store.Identity{ID: "u1"})
 		},
 	} {
-		c.failures, c.lastFailure = 3, time.Now()
-		eng.invalidate()
+		for range 3 {
+			c.NoteFailedStart(time.Now())
+		}
+		eng.Invalidate()
 		press()
-		if c.failures != 0 || !c.lastFailure.IsZero() {
-			t.Errorf("%s: %d failures still count against a start", name, c.failures)
+		if n, last := c.FailureStreak(); n != 0 || !last.IsZero() {
+			t.Errorf("%s: %d failures still count against a start", name, n)
 		}
 	}
 }

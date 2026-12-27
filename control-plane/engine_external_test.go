@@ -537,7 +537,7 @@ func TestEngineAdminRefusesOnDemandForAnExternalEngine(t *testing.T) {
 	// And a value stored before this row was external — or by a client written against the
 	// three-valued toggle — reads as `on` rather than as a promise nothing can keep.
 	ctx := context.Background()
-	if err := st.SetSetting(ctx, engineSettingsFor("image").mode, engineModeOnDemand); err != nil {
+	if err := st.SetSetting(ctx, engineSettingsFor("image").Mode, engineModeOnDemand); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	if got := e.mode(ctx); got != engineModeOn {
@@ -552,7 +552,7 @@ func TestEngineAdminRefusesOnDemandForAnExternalEngine(t *testing.T) {
 // invisible from the tests of all the others.
 //
 // The review read each of these call sites and found only two that were not already nil-safe
-// (ensureStarted's `e.ecs.view` and the admin put's start/stop). This is what stops the next
+// (ensureStarted's `e.ecs.View` and the admin put's start/stop). This is what stops the next
 // change from adding a third.
 func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 	ctx := context.Background()

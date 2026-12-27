@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -112,12 +114,12 @@ func (f *offerECS) DescribeContainerInstances(_ context.Context, in *ecs.Describ
 		}
 		if b.role != "" {
 			ci.Attributes = append(ci.Attributes, ecstypes.Attribute{
-				Name: aws.String(engineBoxRoleAttr), Value: aws.String(b.role),
+				Name: aws.String(enginectl.BoxRoleAttr), Value: aws.String(b.role),
 			})
 		}
 		if b.instanceType != "" {
 			ci.Attributes = append(ci.Attributes, ecstypes.Attribute{
-				Name: aws.String(engineBoxTypeAttr), Value: aws.String(b.instanceType),
+				Name: aws.String(enginectl.BoxTypeAttr), Value: aws.String(b.instanceType),
 			})
 		}
 		out.ContainerInstances = append(out.ContainerInstances, ci)
@@ -356,7 +358,7 @@ func newOfferTestEngineWith(t *testing.T, api engineECSAPI, fleet engineFleetAPI
 	e := newTestImageEngine(t, "http://127.0.0.1:1", api)
 	e.def.LaunchTemplate = template
 	e.def.Offers = offers
-	e.ecs.roleAttr = engineBoxRole(e.def)
+	e.ecs.RoleAttr = engineBoxRole(e.def)
 	e.classes = parseEngineClasses(e.def.OffersSpec())
 	e.cluster = "cluster"
 	e.settings = st
@@ -364,8 +366,8 @@ func newOfferTestEngineWith(t *testing.T, api engineECSAPI, fleet engineFleetAPI
 	e.offers = newEngineOfferRun(engineOfferBudgetDefault)
 	e.audit = st
 	cfg := engineControlCfgFor(e.def)
-	e.demand = newEngineDemand(st, engineSettingsFor("image").demandAt, cfg.window)
-	e.ctrl = newEngineController(e.ecs, engineSettingsFor("image"), nil, e.demand, st, st, cfg)
+	e.demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, cfg.Window)
+	e.ctrl = enginectl.NewController(e.ecs, engineSettingsFor("image"), nil, e.demand, st, st, cfg)
 	e.wireOffers(newEngineFleet(fleet, "image", "cluster", template, []string{"subnet-a", "subnet-b"}))
 	return e
 }
@@ -374,11 +376,11 @@ func newOfferTestEngineWith(t *testing.T, api engineECSAPI, fleet engineFleetAPI
 // path to "the controller decided to start".
 func tickIntoAStart(t *testing.T, e *engineRuntimeState, st store.Store) {
 	t.Helper()
-	if err := st.SetSetting(t.Context(), engineSettingsFor("image").mode, engineModeOn); err != nil {
+	if err := st.SetSetting(t.Context(), engineSettingsFor("image").Mode, engineModeOn); err != nil {
 		t.Fatalf("mode: %v", err)
 	}
-	e.demand.stamp(t.Context())
-	e.ctrl.tick(t.Context())
+	e.demand.Stamp(t.Context())
+	e.ctrl.Tick(t.Context())
 }
 
 // acceptInterruption is the administrator ticking "this engine may be taken away" — without it a
@@ -489,15 +491,32 @@ func TestWireOffersAttachesNothingWithoutAnOfferOrATemplate(t *testing.T) {
 		{"no launch template", twoOffers, ""},
 	} {
 		e := newOfferTestEngineWith(t, &offerECS{}, &fakeFleet{}, tc.offers, tc.template, st)
-		if e.fleet != nil || e.ctrl.startGate != nil || e.ctrl.startWith != nil || e.ctrl.boxStep != nil {
+		if e.fleet != nil || e.ctrl.StartGate != nil || e.ctrl.StartWith != nil || e.ctrl.BoxStep != nil {
 			t.Fatalf("%s: hooks attached: fleet=%v gate=%v start=%v box=%v",
-				tc.name, e.fleet != nil, e.ctrl.startGate != nil, e.ctrl.startWith != nil, e.ctrl.boxStep != nil)
+				tc.name, e.fleet != nil, e.ctrl.StartGate != nil, e.ctrl.StartWith != nil, e.ctrl.BoxStep != nil)
 		}
 	}
 	// Positive control: one row and a template, and all of them are wired.
 	e := newOfferTestEngine(t, &offerECS{}, &fakeFleet{}, "l4|L4|21000|g6.xlarge|4-8|15000-65536", st)
-	if e.fleet == nil || e.ctrl.startGate == nil || e.ctrl.startWith == nil || e.ctrl.boxStep == nil {
+	if e.fleet == nil || e.ctrl.StartGate == nil || e.ctrl.StartWith == nil || e.ctrl.BoxStep == nil {
 		t.Fatal("a declared offer with a launch template left a hook unattached")
+	}
+}
+
+// The engine is `draining` for as long as EC2 has the box, whatever the cluster says: that is the
+// fleet's answer, and wireOffers is what hands it to the ECS side.
+func TestWireOffersLetsEC2SayTheEngineIsDraining(t *testing.T) {
+	t.Parallel()
+	fleet := &fakeFleet{}
+	e := newOfferTestEngine(t, &offerECS{}, fleet, "l4|L4|21000|g6.xlarge|4-8|15000-65536", testSettingsStore(t))
+	if v, err := e.ecs.View(t.Context()); err != nil || v.State != "stopped" {
+		t.Fatalf("no box: state = %q, %v, want stopped", v.State, err)
+	}
+	fleet.addForeignBox("i-1", engineBoxRole(e.def))
+	e.fleet.invalidate()
+	e.ecs.Invalidate()
+	if v, err := e.ecs.View(t.Context()); err != nil || v.State != "draining" {
+		t.Errorf("a box of ours still in EC2: state = %q, %v, want draining", v.State, err)
 	}
 }
 
@@ -982,9 +1001,7 @@ func TestTheWalkBranchesOnTheFailureCode(t *testing.T) {
 		}
 		// Still ONE failed start, so the cooldown holds the next demand off rather than a busy
 		// loop asking the same impossible question.
-		e.ctrl.mu.Lock()
-		failures := e.ctrl.failures
-		e.ctrl.mu.Unlock()
+		failures, _ := e.ctrl.FailureStreak()
 		if failures != 1 {
 			t.Fatalf("failures = %d after a refusal, want 1", failures)
 		}
@@ -1025,9 +1042,7 @@ func TestTheWalkBranchesOnTheFailureCode(t *testing.T) {
 		}
 		// One failure, not three: the cooldown doubles per consecutive failure, and counting per
 		// offer would take a three-row list to the four-hour cooldown three times as fast.
-		e.ctrl.mu.Lock()
-		failures := e.ctrl.failures
-		e.ctrl.mu.Unlock()
+		failures, _ := e.ctrl.FailureStreak()
 		if failures != 1 {
 			t.Fatalf("failures = %d after the list was spent, want exactly 1", failures)
 		}
@@ -1072,7 +1087,7 @@ func TestTheDesiredCountOnlyFollowsARegisteredBox(t *testing.T) {
 	// The box boots and joins the cluster. Positive control for everything above: the same tick
 	// now writes the count.
 	api.register("i-77", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	if got := api.desiredWrites(); len(got) != 1 || got[0] != 1 {
 		t.Fatalf("desired writes = %v once the box registered, want one write of 1", got)
@@ -1105,7 +1120,7 @@ func TestABoxIsNotReadyUntilItsAgentIsConnected(t *testing.T) {
 	}
 	// Positive control: the agent connects and the next tick writes the count.
 	api.register("i-77", "engine-image", "")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	if got := api.desiredWrites(); len(got) != 1 {
 		t.Fatalf("desired writes = %v once the agent connected", got)
@@ -1122,6 +1137,15 @@ func TestOnlyOneFileAsksForTheTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob: %v", err)
 	}
+	// SetEnabled is exported, so any package could make the call.
+	if err := filepath.WalkDir("internal", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".go") {
+			names = append(names, path)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("walk: %v", err)
+	}
 	hits := map[string]int{}
 	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {
@@ -1132,7 +1156,7 @@ func TestOnlyOneFileAsksForTheTask(t *testing.T) {
 			t.Fatalf("read %s: %v", name, err)
 		}
 		for _, line := range strings.Split(string(b), "\n") {
-			if strings.Contains(line, "setEnabled(ctx, true)") {
+			if strings.Contains(line, "SetEnabled(ctx, true)") {
 				hits[name]++
 			}
 		}
@@ -1198,16 +1222,16 @@ func TestTheBoxIsEndedOnceTheServiceIsStoppedAndEmpty(t *testing.T) {
 	// Start, register, and let the task come up.
 	tickIntoAStart(t, e, st)
 	api.register("i-77", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	api.mu.Lock()
 	api.running, api.boxes["i-77"] = 1, offerBox{role: "engine-image", tasks: 1}
 	api.mu.Unlock()
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	e.fleet.invalidate()
 
 	// A running engine's box is never swept, whatever the tick sees.
-	e.sweepBoxes(t.Context(), engineServiceView{state: "running", desired: 1, running: 1})
+	e.sweepBoxes(t.Context(), engineServiceView{State: "running", Desired: 1, Running: 1})
 	if len(fleet.terminated) != 0 {
 		t.Fatalf("the box of a RUNNING engine was terminated: %v", fleet.terminated)
 	}
@@ -1217,10 +1241,10 @@ func TestTheBoxIsEndedOnceTheServiceIsStoppedAndEmpty(t *testing.T) {
 	api.desired, api.running = 0, 0
 	api.boxes["i-77"] = offerBox{role: "engine-image"}
 	api.mu.Unlock()
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	e.offers.DropBox() // the start is over; this is what the desired-count write leaves behind
 
-	e.sweepBoxes(t.Context(), engineServiceView{state: "stopped"})
+	e.sweepBoxes(t.Context(), engineServiceView{State: "stopped"})
 
 	// 🔴 Out of the cluster FIRST, then out of EC2 (ADR 0045 decision 3-2): a terminated instance
 	// stays registered as ACTIVE with no agent, and a ghost that looks ACTIVE still satisfies
@@ -1244,7 +1268,7 @@ func TestAGhostContainerInstanceIsDeregistered(t *testing.T) {
 	api := &offerECS{boxes: map[string]offerBox{"i-gone": {role: "engine-image"}}}
 	e := newOfferTestEngine(t, api, fleet, twoOffers, st)
 
-	e.sweepBoxes(t.Context(), engineServiceView{state: "stopped"})
+	e.sweepBoxes(t.Context(), engineServiceView{State: "stopped"})
 	if len(api.deregistered) != 1 || api.deregistered[0] != "i-gone" {
 		t.Fatalf("deregistered = %v, want the ghost taken out of the cluster", api.deregistered)
 	}
@@ -1258,10 +1282,10 @@ func TestAGhostContainerInstanceIsDeregistered(t *testing.T) {
 	api.mu.Lock()
 	api.boxes["i-live"] = offerBox{role: "engine-image", tasks: 1}
 	api.mu.Unlock()
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	e.fleet.invalidate()
 	before := len(api.deregistered)
-	e.sweepBoxes(t.Context(), engineServiceView{state: "running", desired: 1, running: 1})
+	e.sweepBoxes(t.Context(), engineServiceView{State: "running", Desired: 1, Running: 1})
 	if len(api.deregistered) != before {
 		t.Fatalf("deregistered %v — a live box was read as a ghost", api.deregistered[before:])
 	}
@@ -1279,14 +1303,14 @@ func TestTheSweepLeavesSomebodyElsesBoxAlone(t *testing.T) {
 	api := &offerECS{}
 	e := newOfferTestEngine(t, api, fleet, twoOffers, st)
 
-	e.sweepBoxes(t.Context(), engineServiceView{state: "stopped"})
+	e.sweepBoxes(t.Context(), engineServiceView{State: "stopped"})
 	if len(fleet.terminated) != 0 {
 		t.Fatalf("terminated %v — a workspace slot and the other role's GPU are not this engine's", fleet.terminated)
 	}
 	// Positive control: the same sweep, with a box of THIS role in the same list.
 	fleet.addForeignBox("i-mine", "engine-image")
 	e.fleet.invalidate()
-	e.sweepBoxes(t.Context(), engineServiceView{state: "stopped"})
+	e.sweepBoxes(t.Context(), engineServiceView{State: "stopped"})
 	if len(fleet.terminated) != 1 || fleet.terminated[0] != "i-mine" {
 		t.Fatalf("terminated = %v, want this role's box and only it", fleet.terminated)
 	}
@@ -1314,7 +1338,7 @@ func TestTheAdminToggleAndTheControllerBuyOneBoxBetweenThem(t *testing.T) {
 	if len(fleet.creates) != 1 {
 		t.Fatalf("%d purchases from the toggle, want one", len(fleet.creates))
 	}
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 	if len(fleet.creates) != 1 {
 		t.Fatalf("%d purchases after the controller's own tick: %+v", len(fleet.creates), fleet.creates)
 	}
@@ -1464,7 +1488,7 @@ func TestASuccessfulStartEndsTheWalkSoTheBoxCanLeave(t *testing.T) {
 
 	tickIntoAStart(t, e, st)
 	api.register("i-77", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	if got := api.desiredWrites(); len(got) != 1 || got[0] != 1 {
 		t.Fatalf("desired writes = %v, want the start to have finished", got)
@@ -1479,10 +1503,10 @@ func TestASuccessfulStartEndsTheWalkSoTheBoxCanLeave(t *testing.T) {
 	api.desired, api.running = 0, 0
 	api.boxes["i-77"] = offerBox{role: "engine-image"}
 	api.mu.Unlock()
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	e.fleet.invalidate()
 
-	e.sweepBoxes(t.Context(), engineServiceView{state: "stopped"})
+	e.sweepBoxes(t.Context(), engineServiceView{State: "stopped"})
 	if len(fleet.terminated) != 1 || fleet.terminated[0] != "i-77" {
 		t.Fatalf("terminated = %v, want the box ended once the engine stopped", fleet.terminated)
 	}
@@ -1496,7 +1520,7 @@ func TestASuccessfulStartEndsTheWalkSoTheBoxCanLeave(t *testing.T) {
 	if !e2.offers.StartInFlight() {
 		t.Fatal("the control fixture has no box in flight")
 	}
-	e2.sweepBoxes(t.Context(), engineServiceView{state: "stopped"})
+	e2.sweepBoxes(t.Context(), engineServiceView{State: "stopped"})
 	if len(fleet2.terminated) != 0 {
 		t.Fatalf("terminated %v while a start was in flight — the sweep would end the box it just bought", fleet2.terminated)
 	}
@@ -1516,13 +1540,13 @@ func TestAStartOnAnEngineThatIsAlreadyUpBuysNothing(t *testing.T) {
 
 	tickIntoAStart(t, e, st)
 	api.register("i-77", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	api.mu.Lock()
 	api.running = 1
 	api.boxes["i-77"] = offerBox{role: "engine-image", tasks: 1}
 	api.mu.Unlock()
-	e.ecs.invalidate()
+	e.ecs.Invalidate()
 
 	if code, out := adminPut(t, a, "image", `{"mode":"on"}`); code != http.StatusOK {
 		t.Fatalf("on = %d (%v)", code, out)
@@ -1543,12 +1567,12 @@ func TestModeOffTakesTheDesiredCountDownWhoeverWroteIt(t *testing.T) {
 	// desired 1, nothing running, no box anywhere: exactly what CloudFormation leaves behind.
 	api := &offerECS{desired: 1}
 	e := newOfferTestEngine(t, api, fleet, twoOffers, st)
-	if err := st.SetSetting(t.Context(), engineSettingsFor("image").mode, engineModeOff); err != nil {
+	if err := st.SetSetting(t.Context(), engineSettingsFor("image").Mode, engineModeOff); err != nil {
 		t.Fatal(err)
 	}
-	e.demand.stamp(t.Context())
+	e.demand.Stamp(t.Context())
 
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 
 	if got := api.desiredWrites(); len(got) != 1 || got[0] != 0 {
 		t.Fatalf("desired writes = %v, want the count taken down to 0", got)
@@ -1562,12 +1586,12 @@ func TestModeOffTakesTheDesiredCountDownWhoeverWroteIt(t *testing.T) {
 	st2 := testSettingsStore(t)
 	api2 := &offerECS{desired: 1}
 	e2 := newOfferTestEngine(t, &offerECS{}, &fakeFleet{}, twoOffers, st2)
-	e2.ecs.api = api2
-	if err := st2.SetSetting(t.Context(), engineSettingsFor("image").mode, engineModeOn); err != nil {
+	e2.ecs.API = api2
+	if err := st2.SetSetting(t.Context(), engineSettingsFor("image").Mode, engineModeOn); err != nil {
 		t.Fatal(err)
 	}
-	e2.demand.stamp(t.Context())
-	e2.ctrl.tick(t.Context())
+	e2.demand.Stamp(t.Context())
+	e2.ctrl.Tick(t.Context())
 	if got := api2.desiredWrites(); len(got) != 0 {
 		t.Fatalf("desired writes = %v with the mode on, want none", got)
 	}
@@ -1593,13 +1617,13 @@ func TestModeOnWhileRunningKeepsTheTrail(t *testing.T) {
 	// A start that got its box and its task.
 	tickIntoAStart(t, e, st)
 	api.register("i-77", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	api.mu.Lock()
 	api.running = 1
 	api.boxes["i-77"] = offerBox{role: "engine-image", tasks: 1}
 	api.mu.Unlock()
-	e.ecs.invalidate()
+	e.ecs.Invalidate()
 	if got := offerTrailResults(e); got != "l4=active" {
 		t.Fatalf("trail = %q before the press", got)
 	}
@@ -1623,7 +1647,7 @@ func TestModeOnWhileRunningKeepsTheTrail(t *testing.T) {
 	api.mu.Lock()
 	api.desired, api.running = 0, 0
 	api.mu.Unlock()
-	e.ecs.invalidate()
+	e.ecs.Invalidate()
 	e.offers.DropBox()
 	if ok, why := e.startGate(t.Context()); !ok {
 		t.Fatalf("the gate refused a start on a stopped engine (%s)", why)
@@ -1644,17 +1668,17 @@ func interruptedEngine(t *testing.T, st store.Store, offers string) (*engineRunt
 	e := newOfferTestEngine(t, api, fleet, offers, st)
 	tickIntoAStart(t, e, st)
 	api.register("i-1", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	api.mu.Lock()
 	api.running = 1
 	api.boxes["i-1"] = offerBox{role: "engine-image", tasks: 1}
 	api.mu.Unlock()
-	e.ecs.invalidate()
-	e.ecs.invalidateBox()
+	e.ecs.Invalidate()
+	e.ecs.InvalidateBox()
 	// The controller's previous observation. `running` → `starting` is the transition decision 4
 	// is read from, and it exists nowhere but between two ticks.
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 	return e, api, fleet
 }
 
@@ -1671,8 +1695,8 @@ func interrupt(t *testing.T, e *engineRuntimeState, api *offerECS, fleet *fakeFl
 	api.running = 0
 	delete(api.boxes, id)
 	api.mu.Unlock()
-	e.ecs.invalidate()
-	e.ecs.invalidateBox()
+	e.ecs.Invalidate()
+	e.ecs.InvalidateBox()
 	e.fleet.invalidate()
 }
 
@@ -1703,7 +1727,7 @@ func TestAnInterruptionRebuildsFromTheTopWithoutWritingTheDesiredCount(t *testin
 	}
 
 	interrupt(t, e, api, fleet, "i-1")
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 
 	if len(fleet.creates) != 2 {
 		t.Fatalf("%d purchases, want a second one for the rebuild", len(fleet.creates))
@@ -1720,17 +1744,15 @@ func TestAnInterruptionRebuildsFromTheTopWithoutWritingTheDesiredCount(t *testin
 		t.Fatalf("trail = %q, want the interruption recorded and the rebuild in flight", got)
 	}
 	// Not a failure (rule 3: a Spot box dying suddenly is acceptable).
-	e.ctrl.mu.Lock()
-	failures := e.ctrl.failures
-	e.ctrl.mu.Unlock()
+	failures, _ := e.ctrl.FailureStreak()
 	if failures != 0 {
 		t.Errorf("failures = %d after an interruption, want 0", failures)
 	}
 	// And the new box finishes the walk without a desired write, so the departure sweep can
 	// collect it after the next idle window (the #584 shape).
 	api.register("i-2", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
-	e.ctrl.tick(t.Context())
+	e.ecs.InvalidateBox()
+	e.ctrl.Tick(t.Context())
 	if e.offers.StartInFlight() {
 		t.Error("the rebuild's walk never ended; the departure sweep would stand down for ever")
 	}
@@ -1753,11 +1775,11 @@ func TestATaskReplacedOnALiveBoxIsNotAnInterruption(t *testing.T) {
 	api.running = 0
 	api.boxes["i-1"] = offerBox{role: "engine-image"}
 	api.mu.Unlock()
-	e.ecs.invalidate()
-	e.ecs.invalidateBox()
+	e.ecs.Invalidate()
+	e.ecs.InvalidateBox()
 	e.fleet.invalidate()
 
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 
 	if n := len(fleet.creates); n != 1 {
 		t.Fatalf("%d purchases, want no rebuild while the box is still here", n)
@@ -1777,24 +1799,24 @@ func TestAnOfferInterruptedTwiceInARowIsSkipped(t *testing.T) {
 
 	// First interruption: rebuilt on the same (top) offer.
 	interrupt(t, e, api, fleet, "i-1")
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 	if got := offerBought(t, fleet, 1); got != "l4" {
 		t.Fatalf("the first rebuild bought %q", got)
 	}
 	api.register("i-2", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
-	e.ctrl.tick(t.Context())
+	e.ecs.InvalidateBox()
+	e.ctrl.Tick(t.Context())
 	// The task comes up on it, so the controller sees running → starting again.
 	api.mu.Lock()
 	api.running = 1
 	api.boxes["i-2"] = offerBox{role: "engine-image", tasks: 1}
 	api.mu.Unlock()
-	e.ecs.invalidate()
-	e.ctrl.tick(t.Context())
+	e.ecs.Invalidate()
+	e.ctrl.Tick(t.Context())
 
 	// Second interruption of the same offer.
 	interrupt(t, e, api, fleet, "i-2")
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 
 	if len(fleet.creates) != 3 {
 		t.Fatalf("%d purchases, want a third", len(fleet.creates))
@@ -1820,11 +1842,9 @@ func TestARebuildThatGetsNoBoxIsAFailedStart(t *testing.T) {
 	fleet.mu.Unlock()
 
 	interrupt(t, e, api, fleet, "i-1")
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 
-	e.ctrl.mu.Lock()
-	failures := e.ctrl.failures
-	e.ctrl.mu.Unlock()
+	failures, _ := e.ctrl.FailureStreak()
 	if failures != 1 {
 		t.Fatalf("failures = %d after a rebuild that got no box, want exactly 1", failures)
 	}
@@ -1841,8 +1861,8 @@ func TestARebuildThatGetsNoBoxIsAFailedStart(t *testing.T) {
 	// otherwise the detection would begin a walk every thirty seconds against a pool that has
 	// just said no three times, which is exactly what the cooldown exists to stop.
 	spent := len(fleet.creates)
-	e.ctrl.tick(t.Context())
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
+	e.ctrl.Tick(t.Context())
 	if len(fleet.creates) != spent {
 		t.Fatalf("%d purchases after two more ticks, want %d — the interruption was detected again",
 			len(fleet.creates), spent)
@@ -1858,21 +1878,21 @@ func TestARebuildAbandonedByAStopEndsItsBox(t *testing.T) {
 	e, api, fleet := interruptedEngine(t, st, twoOffers)
 
 	interrupt(t, e, api, fleet, "i-1")
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 	if len(fleet.creates) != 2 || !e.offers.Rebuilding() {
 		t.Fatalf("the rebuild did not start: %d purchase(s)", len(fleet.creates))
 	}
 
 	// The engine is switched off while the replacement box is still booting.
-	if err := st.SetSetting(t.Context(), engineSettingsFor("image").mode, engineModeOff); err != nil {
+	if err := st.SetSetting(t.Context(), engineSettingsFor("image").Mode, engineModeOff); err != nil {
 		t.Fatal(err)
 	}
 	api.mu.Lock()
 	api.desired, api.running = 0, 0
 	api.mu.Unlock()
-	e.ecs.invalidate()
+	e.ecs.Invalidate()
 
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 
 	if len(fleet.terminated) != 1 || fleet.terminated[0] != "i-2" {
 		t.Fatalf("terminated = %v, want the replacement box ended", fleet.terminated)
@@ -1903,7 +1923,7 @@ func TestASecondIdleBoxIsSweptWhileTheEngineRuns(t *testing.T) {
 	}
 	e := newOfferTestEngine(t, api, fleet, twoOffers, st)
 
-	e.sweepBoxes(t.Context(), engineServiceView{state: "running", desired: 1, running: 1})
+	e.sweepBoxes(t.Context(), engineServiceView{State: "running", Desired: 1, Running: 1})
 
 	if len(fleet.terminated) != 1 || fleet.terminated[0] != "i-idle" {
 		t.Fatalf("terminated = %v, want the idle second box and only it", fleet.terminated)
@@ -1915,7 +1935,7 @@ func TestASecondIdleBoxIsSweptWhileTheEngineRuns(t *testing.T) {
 	fleet2.addForeignBox("i-only", "engine-image")
 	api2 := &offerECS{desired: 1, boxes: map[string]offerBox{"i-only": {role: "engine-image"}}}
 	e2 := newOfferTestEngine(t, api2, fleet2, twoOffers, st)
-	e2.sweepBoxes(t.Context(), engineServiceView{state: "starting", desired: 1})
+	e2.sweepBoxes(t.Context(), engineServiceView{State: "starting", Desired: 1})
 	if len(fleet2.terminated) != 0 {
 		t.Fatalf("terminated %v — a task being re-placed is not a stray box", fleet2.terminated)
 	}
@@ -1940,19 +1960,19 @@ func TestABoxLostBeforeItsTaskRanIsStillAnInterruption(t *testing.T) {
 	// A start that got its box and asked for the task — and the task is still coming up.
 	tickIntoAStart(t, e, st)
 	api.register("i-1", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	if api.desiredCount() != 1 || len(fleet.creates) != 1 {
 		t.Fatalf("the fixture did not start: desired=%d purchases=%d", api.desiredCount(), len(fleet.creates))
 	}
 	// Two ticks of `starting`, so there is no `running` anywhere in this process's memory.
-	e.ctrl.tick(t.Context())
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
+	e.ctrl.Tick(t.Context())
 
 	// The box goes. The service is `starting` before and after.
 	interrupt(t, e, api, fleet, "i-1")
 	writes := len(api.desiredWrites())
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 
 	if len(fleet.creates) != 2 {
 		t.Fatalf("%d purchases, want the rebuild — nothing else would ever notice", len(fleet.creates))
@@ -1963,15 +1983,13 @@ func TestABoxLostBeforeItsTaskRanIsStillAnInterruption(t *testing.T) {
 	if got := api.desiredWrites(); len(got) != writes {
 		t.Errorf("the rebuild wrote the desired count (%v); the task is already asked for", got)
 	}
-	e.ctrl.mu.Lock()
-	failures := e.ctrl.failures
-	e.ctrl.mu.Unlock()
+	failures, _ := e.ctrl.FailureStreak()
 	if failures != 0 {
 		t.Errorf("failures = %d after an interruption, want 0", failures)
 	}
 	// Detected ONCE: the ledger is consumed, so the next tick walks the rebuild instead of
 	// beginning a second one.
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 	if len(fleet.creates) != 2 {
 		t.Fatalf("%d purchases after a second tick — the detection fired again", len(fleet.creates))
 	}
@@ -1992,15 +2010,15 @@ func TestASlowStartOnALiveBoxIsNotAnInterruption(t *testing.T) {
 
 	tickIntoAStart(t, e, st)
 	api.register("i-1", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	// The box is up and the task is pending on it, tick after tick.
 	api.mu.Lock()
 	api.boxes["i-1"] = offerBox{role: "engine-image", tasks: 1}
 	api.mu.Unlock()
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	for range 3 {
-		e.ctrl.tick(t.Context())
+		e.ctrl.Tick(t.Context())
 	}
 
 	if len(fleet.creates) != 1 {
@@ -2026,10 +2044,10 @@ func TestABoxGoneAtDesiredZeroIsNotAnInterruption(t *testing.T) {
 
 	tickIntoAStart(t, e, st)
 	api.register("i-1", "engine-image", "g6.xlarge")
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	tickIntoAStart(t, e, st)
 	// Switched off; the task and then the box go (the ordinary departure).
-	if err := st.SetSetting(t.Context(), engineSettingsFor("image").mode, engineModeOff); err != nil {
+	if err := st.SetSetting(t.Context(), engineSettingsFor("image").Mode, engineModeOff); err != nil {
 		t.Fatal(err)
 	}
 	api.mu.Lock()
@@ -2038,7 +2056,7 @@ func TestABoxGoneAtDesiredZeroIsNotAnInterruption(t *testing.T) {
 	interrupt(t, e, api, fleet, "i-1")
 
 	for range 3 {
-		e.ctrl.tick(t.Context())
+		e.ctrl.Tick(t.Context())
 	}
 
 	if len(fleet.creates) != 1 {
@@ -2046,10 +2064,10 @@ func TestABoxGoneAtDesiredZeroIsNotAnInterruption(t *testing.T) {
 	}
 	// Positive control that the fixture could have rebuilt: the same engine with the demand back
 	// and the desired count at 1 does buy again.
-	if err := st.SetSetting(t.Context(), engineSettingsFor("image").mode, engineModeOn); err != nil {
+	if err := st.SetSetting(t.Context(), engineSettingsFor("image").Mode, engineModeOn); err != nil {
 		t.Fatal(err)
 	}
-	e.ctrl.tick(t.Context())
+	e.ctrl.Tick(t.Context())
 	if len(fleet.creates) != 2 {
 		t.Fatalf("%d purchases after the engine was asked for again", len(fleet.creates))
 	}

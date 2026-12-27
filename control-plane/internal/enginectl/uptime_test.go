@@ -1,4 +1,4 @@
-package main
+package enginectl
 
 // The status panel's material (ADR 0071): the hourly occupancy sampler and the "when does this
 // stop by itself" prediction.
@@ -11,15 +11,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
-
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -67,7 +62,7 @@ func TestEngineUptimeSampleKeepsTheBillingStatesApart(t *testing.T) {
 		// rather than blank ("never watched").
 		{"none", 0, 0, 0, 30},
 	} {
-		got := engineUptimeSample(tc.state, 30)
+		got := uptimeSample(tc.state, 30)
 		if got.RunningSecs != tc.run || got.StartingSecs != tc.start || got.DrainingSecs != tc.drain {
 			t.Errorf("%s: running=%d starting=%d draining=%d, want %d/%d/%d",
 				tc.state, got.RunningSecs, got.StartingSecs, got.DrainingSecs, tc.run, tc.start, tc.drain)
@@ -88,10 +83,10 @@ func TestEngineUptimeSampleKeepsTheBillingStatesApart(t *testing.T) {
 // history.
 func TestEngineUptimeNeverClaimsTimeItDidNotWatch(t *testing.T) {
 	rec := newFakeEngineHours()
-	c := &engineController{
-		eng:    &engineECS{key: "llm"},
-		cfg:    engineControlCfg{interval: 30 * time.Second},
-		uptime: rec,
+	c := &Controller{
+		eng:    &ECS{Key: "llm"},
+		Cfg:    Config{Interval: 30 * time.Second},
+		Uptime: rec,
 	}
 	base := time.Date(2026, 9, 8, 4, 0, 0, 0, time.UTC)
 
@@ -107,7 +102,7 @@ func TestEngineUptimeNeverClaimsTimeItDidNotWatch(t *testing.T) {
 		t.Errorf("observed=%d, want 30", got)
 	}
 
-	// A busy tick (engineControlBusyInterval) claims only the 5 seconds it covers. Reconstructing
+	// A busy tick (busyInterval) claims only the 5 seconds it covers. Reconstructing
 	// this later as samples x nominal interval is what would push a busy hour past 100%.
 	c.recordUptime(t.Context(), base.Add(35*time.Second), "starting")
 	if got := rec.rows["2026-09-08T04"]; got.StartingSecs != 5 || got.ObservedSecs != 35 {
@@ -136,31 +131,31 @@ func TestEngineUptimeNeverClaimsTimeItDidNotWatch(t *testing.T) {
 func TestEngineStopETAOnlyWhenItWillActuallyStop(t *testing.T) {
 	now := time.Date(2026, 9, 8, 4, 0, 0, 0, time.UTC)
 	last := now.Add(-5 * time.Minute)
-	cfg := engineControlCfg{idle: 30 * time.Minute, deadline: 15 * time.Minute}
+	cfg := Config{Idle: 30 * time.Minute, Deadline: 15 * time.Minute}
 
-	if eta := engineStopETA(engineModeOnDemand, true, last, cfg); !eta.Equal(last.Add(30 * time.Minute)) {
+	if eta := StopETA(enginemode.OnDemand, true, last, cfg); !eta.Equal(last.Add(30 * time.Minute)) {
 		t.Errorf("ondemand and up: eta=%v, want %v", eta, last.Add(30*time.Minute))
 	}
 	// Pinned on: the controller never stops it, so a countdown is a promise of a saving that
 	// will not arrive.
-	if eta := engineStopETA(engineModeOn, true, last, cfg); !eta.IsZero() {
+	if eta := StopETA(enginemode.On, true, last, cfg); !eta.IsZero() {
 		t.Errorf("mode on: eta=%v, want none — an engine pinned on does not stop by itself", eta)
 	}
-	if eta := engineStopETA(engineModeOff, true, last, cfg); !eta.IsZero() {
+	if eta := StopETA(enginemode.Off, true, last, cfg); !eta.IsZero() {
 		t.Errorf("mode off: eta=%v, want none", eta)
 	}
 	// Nothing is running, so there is nothing to stop. "Would stop at" for a box that does not
 	// exist reads as a schedule for one that does.
-	if eta := engineStopETA(engineModeOnDemand, false, last, cfg); !eta.IsZero() {
+	if eta := StopETA(enginemode.OnDemand, false, last, cfg); !eta.IsZero() {
 		t.Errorf("stopped: eta=%v, want none", eta)
 	}
-	// No demand mark: decideEngineAction judges nothing on that pass either, so there is
+	// No demand mark: decide judges nothing on that pass either, so there is
 	// genuinely no answer yet.
-	if eta := engineStopETA(engineModeOnDemand, true, time.Time{}, cfg); !eta.IsZero() {
+	if eta := StopETA(enginemode.OnDemand, true, time.Time{}, cfg); !eta.IsZero() {
 		t.Errorf("no demand mark: eta=%v, want none", eta)
 	}
 	// idle 0 is configured to mean "never stop".
-	if eta := engineStopETA(engineModeOnDemand, true, last, engineControlCfg{idle: 0}); !eta.IsZero() {
+	if eta := StopETA(enginemode.OnDemand, true, last, Config{Idle: 0}); !eta.IsZero() {
 		t.Errorf("idle disabled: eta=%v, want none", eta)
 	}
 }
@@ -171,19 +166,19 @@ func TestEngineStopETAOnlyWhenItWillActuallyStop(t *testing.T) {
 func TestEngineStopETAAgreesWithTheController(t *testing.T) {
 	// An idle window SHORTER than the start deadline: the controller clamps it up, because a
 	// window shorter than a cold start stops the service while it is still starting.
-	cfg := engineControlCfg{idle: 5 * time.Minute, deadline: 15 * time.Minute}
+	cfg := Config{Idle: 5 * time.Minute, Deadline: 15 * time.Minute}
 	last := time.Date(2026, 9, 8, 4, 0, 0, 0, time.UTC)
-	eta := engineStopETA(engineModeOnDemand, true, last, cfg)
+	eta := StopETA(enginemode.OnDemand, true, last, cfg)
 
-	snap := engineSnapshot{
-		state: "running", desired: 1, mode: engineModeOnDemand, lastDemand: last, windowUnits: 0,
+	snap := snapshot{
+		state: "running", desired: 1, mode: enginemode.OnDemand, lastDemand: last, windowUnits: 0,
 	}
 	// One second before the predicted moment the controller must still be leaving it alone.
-	if action, reason := decideEngineAction(eta.Add(-time.Second), snap, cfg); action != engineActionNone {
+	if action, reason := decide(eta.Add(-time.Second), snap, cfg); action != actionNone {
 		t.Errorf("a second before the panel's ETA the controller already acts: %s/%s", action, reason)
 	}
 	// At it, it stops. If this fails the panel is counting down to the wrong second.
-	if action, reason := decideEngineAction(eta, snap, cfg); action != engineActionStop || reason != engineReasonIdle {
+	if action, reason := decide(eta, snap, cfg); action != actionStop || reason != ReasonIdle {
 		t.Errorf("at the panel's ETA the controller does %s/%s, want stop/idle", action, reason)
 	}
 }
@@ -193,20 +188,20 @@ func TestEngineStopETAAgreesWithTheController(t *testing.T) {
 // and the only defence is reporting how much of the window it can actually speak for.
 func TestEngineDemandSaysHowMuchOfTheWindowItHasCounted(t *testing.T) {
 	now := time.Date(2026, 9, 8, 4, 0, 0, 0, time.UTC)
-	d := newEngineDemand(nil, "k", 5*time.Minute)
+	d := NewDemand(nil, "k", 5*time.Minute)
 	d.since = now
-	d.now = func() time.Time { return now }
+	d.Now = func() time.Time { return now }
 
-	if got := d.countedFor(); got != 0 {
+	if got := d.CountedFor(); got != 0 {
 		t.Errorf("at start: countedFor=%v, want 0 — a fresh process has counted nothing", got)
 	}
 	now = now.Add(2 * time.Minute)
-	if got := d.countedFor(); got != 2*time.Minute {
+	if got := d.CountedFor(); got != 2*time.Minute {
 		t.Errorf("two minutes in: countedFor=%v, want 2m", got)
 	}
 	// Never more than the window: past that, "0 in the window" is a real zero.
 	now = now.Add(time.Hour)
-	if got := d.countedFor(); got != 5*time.Minute {
+	if got := d.CountedFor(); got != 5*time.Minute {
 		t.Errorf("well past the window: countedFor=%v, want the whole window (5m)", got)
 	}
 }
@@ -254,58 +249,7 @@ func TestEngineHourlyStoreAccumulatesPerEngine(t *testing.T) {
 	}
 }
 
-// The whole path, from the tick that observes to the JSON the panel reads. A sampler that writes
-// somewhere nothing reads, or an endpoint reading a table nothing fills, both look green in a
-// unit test of either half.
-func TestEngineHourlyRoundTripsFromTheControllerToTheAPI(t *testing.T) {
-	st := testSettingsStore(t)
-	f := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, RunningCount: 1}}
-	e := newTestImageEngine(t, "http://127.0.0.1:1", f)
-	e.settings = st
-	now := time.Now().UTC().Truncate(time.Hour).Add(4 * time.Minute)
-	c := newEngineController(e.ecs, engineSettingsFor("image"), nil, e.demand, st, nil,
-		engineControlCfg{interval: 30 * time.Second})
-	c.uptime = st
-	c.now = func() time.Time { return now }
-	e.ctrl = c
-
-	// Two ticks: the first has nothing to measure from, the second records 30 seconds of running.
-	_ = c.tick(t.Context())
-	now = now.Add(30 * time.Second)
-	_ = c.tick(t.Context())
-
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
-	rec := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/api/admin/engines/image/hourly", nil)
-	r.SetPathValue("key", "image")
-	a.uptime(rec, r, store.Identity{ID: "u1"})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("hourly = %d: %s", rec.Code, rec.Body.String())
-	}
-	var out engineHourlyResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	if len(out.Hours) != 1 {
-		t.Fatalf("hours = %+v, want the one hour the controller watched", out.Hours)
-	}
-	if out.Hours[0].RunningSecs != 30 || out.Hours[0].ObservedSecs != 30 {
-		t.Errorf("hour = %+v, want 30 s observed and 30 s running", out.Hours[0])
-	}
-
-	// An engine the deployment does not run is a 404, not an empty history: "no records" and
-	// "no such engine" are answers to different questions and only one of them is reassuring.
-	rec = httptest.NewRecorder()
-	r = httptest.NewRequest("GET", "/api/admin/engines/nosuch/hourly", nil)
-	r.SetPathValue("key", "nosuch")
-	a.uptime(rec, r, store.Identity{ID: "u1"})
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("unknown engine = %d, want 404", rec.Code)
-	}
-}
-
-// buildEngineHourly is the wire, and the property it must keep is what it does NOT do: an hour
+// BuildHourly is the wire, and the property it must keep is what it does NOT do: an hour
 // with no sample gets no row, so the client can tell "not watched" from "watched and idle".
 func TestBuildEngineHourlyLeavesUnwatchedHoursOut(t *testing.T) {
 	rows := []store.EngineHourRow{
@@ -315,8 +259,8 @@ func TestBuildEngineHourlyLeavesUnwatchedHoursOut(t *testing.T) {
 		{EngineKey: "llm", Hour: "2026-09-08T06",
 			EngineHourCounters: store.EngineHourCounters{Samples: 120, ObservedSecs: 3600}},
 	}
-	out := buildEngineHourly("llm", rows, "2026-09-08", "2026-09-08",
-		engineControlCfg{interval: 30 * time.Second})
+	out := BuildHourly("llm", rows, "2026-09-08", "2026-09-08",
+		Config{Interval: 30 * time.Second})
 
 	if len(out.Hours) != 2 {
 		t.Fatalf("hours=%d, want 2 — the gap must NOT be padded with a zero row (that renders as "+

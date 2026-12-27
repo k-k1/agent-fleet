@@ -28,6 +28,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -162,7 +163,7 @@ func (e *engineRuntimeState) noteServed(model string, ok bool) {
 func (e *engineRuntimeState) servedModel() (string, int) {
 	e.served.mu.Lock()
 	defer e.served.mu.Unlock()
-	if e.ctrl != nil && !e.ctrl.warmed() {
+	if e.ctrl != nil && !e.ctrl.Warmed() {
 		return "", e.served.swaps
 	}
 	return e.served.model, e.served.swaps
@@ -260,8 +261,8 @@ func (r *engineRegistry) adopt(d engineDef) bool {
 	// Registered FIRST, then driven: the controller reads the registry through the engine it was
 	// given, and a loop that started before the role was visible would be a box nothing on the
 	// admin side can see.
-	if st.ctrl != nil && st.ctrl.cfg.interval > 0 {
-		go st.ctrl.run(context.Background())
+	if st.ctrl != nil && st.ctrl.Cfg.Interval > 0 {
+		go st.ctrl.Run(context.Background())
 	}
 	return true
 }
@@ -300,11 +301,11 @@ func (r *engineRegistry) list() []*engineRuntimeState {
 // 0070 shipped (ttsEngineSettings); everything since is prefixed by its key.
 func engineSettingsFor(key string) engineSettings {
 	return engineSettings{
-		mode:     "engine_" + key + "_mode",
-		modeAt:   "engine_" + key + "_mode_at",
-		demandAt: "engine_" + key + "_demand_at",
-		negative: "engine_" + key + "_negative",
-		idle:     "engine_" + key + "_idle_sec",
+		Mode:     "engine_" + key + "_mode",
+		ModeAt:   "engine_" + key + "_mode_at",
+		DemandAt: "engine_" + key + "_demand_at",
+		Negative: "engine_" + key + "_negative",
+		Idle:     "engine_" + key + "_idle_sec",
 	}
 }
 
@@ -328,18 +329,18 @@ func engineControlCfgFor(d engineDef) engineControlCfg {
 	}
 	up := strings.ToUpper(d.Key)
 	return engineControlCfg{
-		interval:   time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_CONTROL_INTERVAL_SEC", 30)) * time.Second,
-		window:     time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_WINDOW_SEC", 300)) * time.Second,
-		startUnits: 1,
-		idle:       time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_IDLE_SEC", int(idle.Seconds()))) * time.Second,
-		deadline:   time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_START_DEADLINE_SEC", int(deadline.Seconds()))) * time.Second,
-		cooldown:   time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_FAIL_COOLDOWN_SEC", 900)) * time.Second,
+		Interval:   time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_CONTROL_INTERVAL_SEC", 30)) * time.Second,
+		Window:     time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_WINDOW_SEC", 300)) * time.Second,
+		StartUnits: 1,
+		Idle:       time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_IDLE_SEC", int(idle.Seconds()))) * time.Second,
+		Deadline:   time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_START_DEADLINE_SEC", int(deadline.Seconds()))) * time.Second,
+		Cooldown:   time.Duration(runtime.EnvInt("AF_ENGINE_"+up+"_FAIL_COOLDOWN_SEC", 900)) * time.Second,
 		// No undo window, even though there IS a toggle now (the admin panel of ADR 0071
 		// P1.5). The grace exists to make an accidental OFF→ON cheap, and for VOICEVOX it is:
 		// a 2 GB pull and 80 seconds. Here it would mean paying $1.26/hour for a box nobody
 		// may ask for again, so the engine's own cold start is the price of changing your
 		// mind (ADR 0070 decision 5, and why this one departs from it).
-		offGrace: 0,
+		OffGrace: 0,
 	}
 }
 
@@ -598,9 +599,9 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 		st := &engineRuntimeState{
 			def: d,
 			ecs: &engineECS{
-				api: ecsc, key: d.Key, cluster: cluster,
-				service:  d.Service,
-				roleAttr: engineBoxRole(d),
+				API: ecsc, Key: d.Key, Cluster: cluster,
+				Service:  d.Service,
+				RoleAttr: engineBoxRole(d),
 			},
 			apiKey:      readEngineAPIKey(ctx, ssmc, d),
 			settings:    settings,
@@ -621,26 +622,26 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			log.Printf("engines: %v", err)
 		}
 		cfg := engineControlCfgFor(d)
-		st.demand = newEngineDemand(settings, engineSettingsFor(d.Key).demandAt, cfg.window)
-		st.ctrl = newEngineController(st.ecs, engineSettingsFor(d.Key), st.warmProbe, st.demand, settings, auditor, cfg)
+		st.demand = enginectl.NewDemand(settings, engineSettingsFor(d.Key).DemandAt, cfg.Window)
+		st.ctrl = enginectl.NewController(st.ecs, engineSettingsFor(d.Key), st.warmProbe, st.demand, settings, auditor, cfg)
 		// The controller must not buy a $1.26/hour box for an engine that has nothing to load.
 		// Without this, `mode=on` with an empty catalogue starts the placeholder container
 		// (`sleep infinity`) and the controller then watches it for ever at 5-second intervals,
 		// because `running && !warmed` is not a failure state (ADR 0072 decision 1(c)).
-		st.ctrl.hasModels = st.catalog.hasModels
+		st.ctrl.HasModels = st.catalog.hasModels
 		// The purchasing side (ADR 0077). newEngineFleet answers nil for a row that declares no
 		// launch template, and wireOffers attaches nothing for a nil one — so a deployment that
 		// does not buy boxes has no path to EC2 at all.
 		st.wireOffers(newEngineFleet(ec2c, d.Key, cluster, d.LaunchTemplate, engineSubnets()))
-		// The controller doubles as the uptime sampler (engine_uptime.go). Attached here and
-		// not inside newEngineController because the VOICEVOX controller shares that
+		// The controller doubles as the uptime sampler (internal/enginectl/uptime.go). Attached here and
+		// not inside enginectl.NewController because the VOICEVOX controller shares that
 		// constructor and has no heatmap to feed: an INSERT every 30 seconds for a series
 		// nothing reads is a cost with no reader.
 		if mgr != nil && mgr.store != nil {
-			st.ctrl.uptime = mgr.store
+			st.ctrl.Uptime = mgr.store
 		}
 		log.Printf("engines: %s (%s) -> %s (service=%s idle=%s deadline=%s models=%s)",
-			d.Key, d.APIFamily(), d.URL, d.Service, cfg.idle, cfg.deadline,
+			d.Key, d.APIFamily(), d.URL, d.Service, cfg.Idle, cfg.Deadline,
 			strings.Join(st.modelIDs(ctx), ","))
 		return st
 	}
@@ -663,8 +664,8 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			st.apiKey = panelKey
 		}
 		reg.byKey[d.Key] = st
-		if st.ctrl != nil && st.ctrl.cfg.interval > 0 {
-			go st.ctrl.run(context.Background())
+		if st.ctrl != nil && st.ctrl.Cfg.Interval > 0 {
+			go st.ctrl.Run(context.Background())
 		}
 	}
 	// The table itself is re-read from here on (ADR 0074, the gap PR #520 measured): a rung
@@ -698,7 +699,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 func (e *engineRuntimeState) mode(ctx context.Context) string {
 	managed := e.ecs != nil
 	if e.settings != nil {
-		if v, _ := e.settings.GetSetting(ctx, engineSettingsFor(e.def.Key).mode); strings.TrimSpace(v) != "" {
+		if v, _ := e.settings.GetSetting(ctx, engineSettingsFor(e.def.Key).Mode); strings.TrimSpace(v) != "" {
 			return enginemode.Read(v, managed)
 		}
 	}
@@ -788,16 +789,16 @@ func (e *engineRuntimeState) negativeAlways(ctx context.Context) string {
 		return e.remote.NegativeAlways()
 	}
 	keys := engineSettingsFor(e.def.Key)
-	if e.settings == nil || keys.negative == "" {
+	if e.settings == nil || keys.Negative == "" {
 		return ""
 	}
-	v, _ := e.settings.GetSetting(ctx, keys.negative)
+	v, _ := e.settings.GetSetting(ctx, keys.Negative)
 	return strings.TrimSpace(v)
 }
 
 func (e *engineRuntimeState) warm(ctx context.Context) bool {
 	if e.ctrl != nil {
-		return e.ctrl.warmed()
+		return e.ctrl.Warmed()
 	}
 	// 🔴 A REMOTE row is neither of the other two answers, and this is the site ADR 0079's review
 	// found broken: probing it would be the health call decision 5 refuses — from the admin panel,
@@ -829,11 +830,11 @@ func (e *engineRuntimeState) warm(ctx context.Context) bool {
 func (e *engineRuntimeState) controlCfg(ctx context.Context) engineControlCfg {
 	var cfg engineControlCfg
 	if e.ctrl != nil {
-		cfg = e.ctrl.cfg
+		cfg = e.ctrl.Cfg
 	} else {
 		cfg = engineControlCfgFor(e.def)
 	}
-	return engineControlCfgWithStoredIdle(ctx, cfg, e.settings, engineSettingsFor(e.def.Key).idle)
+	return enginectl.ConfigWithStoredIdle(ctx, cfg, e.settings, engineSettingsFor(e.def.Key).Idle)
 }
 
 // modelIDs are the ids this engine's provider offers, as <provider>/<id>. Read from the

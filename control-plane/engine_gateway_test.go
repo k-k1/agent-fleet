@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -101,11 +102,11 @@ func (f *engineTestECS) DescribeContainerInstances(context.Context, *ecs.Describ
 	ci := ecstypes.ContainerInstance{
 		ContainerInstanceArn: aws.String("arn:ci/i-1"), Ec2InstanceId: aws.String("i-1"),
 		Status: aws.String("ACTIVE"), AgentConnected: true,
-		Attributes: []ecstypes.Attribute{{Name: aws.String(engineBoxRoleAttr), Value: aws.String(f.instance)}},
+		Attributes: []ecstypes.Attribute{{Name: aws.String(enginectl.BoxRoleAttr), Value: aws.String(f.instance)}},
 	}
 	if f.instanceType != "" {
 		ci.Attributes = append(ci.Attributes, ecstypes.Attribute{
-			Name: aws.String(engineBoxTypeAttr), Value: aws.String(f.instanceType),
+			Name: aws.String(enginectl.BoxTypeAttr), Value: aws.String(f.instanceType),
 		})
 	}
 	return &ecs.DescribeContainerInstancesOutput{ContainerInstances: []ecstypes.ContainerInstance{ci}}, nil
@@ -128,9 +129,9 @@ func newTestEngine(t *testing.T, url string, api engineECSAPI) *engineRuntimeSta
 	}
 	e := &engineRuntimeState{
 		def: def,
-		ecs: &engineECS{api: api, key: "llm", cluster: "c", service: "af-llm"},
+		ecs: &engineECS{API: api, Key: "llm", Cluster: "c", Service: "af-llm"},
 	}
-	e.demand = newEngineDemand(nil, engineSettingsFor("llm").demandAt, 5*time.Minute)
+	e.demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
 	return e
 }
 
@@ -731,40 +732,18 @@ func TestParseEngineTable(t *testing.T) {
 // cooldown away, so an engine that works perfectly can never come up.
 func TestEngineControlCfgTakesTheStackDeadline(t *testing.T) {
 	cfg := engineControlCfgFor(engineDef{Key: "llm", IdleSec: 1800, StartDeadlineSec: 900})
-	if cfg.deadline != 900*time.Second {
-		t.Fatalf("deadline = %s, want 900s", cfg.deadline)
+	if cfg.Deadline != 900*time.Second {
+		t.Fatalf("deadline = %s, want 900s", cfg.Deadline)
 	}
-	if cfg.idle != 1800*time.Second {
-		t.Fatalf("idle = %s, want 1800s", cfg.idle)
+	if cfg.Idle != 1800*time.Second {
+		t.Fatalf("idle = %s, want 1800s", cfg.Idle)
 	}
-	if cfg.startUnits != 1 {
-		t.Fatalf("startUnits = %d, want 1 — for inference the request IS the demand", cfg.startUnits)
+	if cfg.StartUnits != 1 {
+		t.Fatalf("startUnits = %d, want 1 — for inference the request IS the demand", cfg.StartUnits)
 	}
 	// A stack that says nothing still gets a deadline above the measured cold start.
-	if got := engineControlCfgFor(engineDef{Key: "llm"}).deadline; got < 527*time.Second {
+	if got := engineControlCfgFor(engineDef{Key: "llm"}).Deadline; got < 527*time.Second {
 		t.Fatalf("default deadline = %s, below the measured 527 s cold start", got)
-	}
-}
-
-// `draining` is a kind of stopped, not a kind of running: the desired count is already 0, so
-// there is nothing to stop, and the controller must not try once per tick for the seven
-// minutes AWS takes to take the box away.
-func TestDecideEngineActionTreatsDrainingAsStopped(t *testing.T) {
-	now := time.Now()
-	cfg := engineControlCfg{window: 5 * time.Minute, startUnits: 1, idle: 30 * time.Minute,
-		deadline: 15 * time.Minute, cooldown: 15 * time.Minute}
-	base := engineSnapshot{state: "draining", desired: 0, mode: engineModeOnDemand,
-		lastDemand: now.Add(-time.Hour)}
-
-	action, reason := decideEngineAction(now, base, cfg)
-	if action != engineActionNone || reason != engineReasonDraining {
-		t.Fatalf("idle draining = %s/%s, want none/draining", action, reason)
-	}
-	wanted := base
-	wanted.windowUnits = 1
-	wanted.lastDemand = now
-	if action, _ := decideEngineAction(now, wanted, cfg); action != engineActionStart {
-		t.Fatalf("a request during the drain = %s, want start — the box is still there, so this is the cheap start", action)
 	}
 }
 
@@ -795,9 +774,9 @@ func newTestImageEngine(t *testing.T, url string, api engineECSAPI) *engineRunti
 			Health: "/v1/models", Provider: "sdcpp",
 			IdleSec: 900, StartDeadlineSec: 900,
 		},
-		ecs: &engineECS{api: api, key: "image", cluster: "c", service: "af-image"},
+		ecs: &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"},
 	}
-	e.demand = newEngineDemand(nil, engineSettingsFor("image").demandAt, 5*time.Minute)
+	e.demand = enginectl.NewDemand(nil, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	return e
 }
 
@@ -811,9 +790,9 @@ func newTestComfyEngine(t *testing.T, url string, api engineECSAPI) *engineRunti
 			Health: "/system_stats", Provider: "comfy",
 			IdleSec: 900, StartDeadlineSec: 900,
 		},
-		ecs: &engineECS{api: api, key: "image", cluster: "c", service: "af-image"},
+		ecs: &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"},
 	}
-	e.demand = newEngineDemand(nil, engineSettingsFor("image").demandAt, 5*time.Minute)
+	e.demand = enginectl.NewDemand(nil, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	return e
 }
 
@@ -1291,19 +1270,19 @@ func (f *ctxHonouringECS) DescribeServices(ctx context.Context, in *ecs.Describe
 // cache for the next caller, whose context is fine.
 func TestEngineViewDoesNotCacheACallersOwnCancellation(t *testing.T) {
 	api := &ctxHonouringECS{engineTestECS: engineTestECS{desired: 1, running: 1}}
-	e := &engineECS{api: api, key: "image", cluster: "c", service: "af-image"}
+	e := &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"}
 
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := e.view(gone); err == nil {
+	if _, err := e.View(gone); err == nil {
 		t.Fatal("a cancelled caller got an answer; the stub is not exercising the case")
 	}
-	v, err := e.view(context.Background())
+	v, err := e.View(context.Background())
 	if err != nil {
 		t.Fatalf("view() = %v, want the service's own answer — the previous caller's hang-up was served from the cache", err)
 	}
-	if v.state != "running" {
-		t.Errorf("state = %q, want running", v.state)
+	if v.State != "running" {
+		t.Errorf("state = %q, want running", v.State)
 	}
 	if api.describes != 2 {
 		t.Errorf("describes = %d, want 2 (the second caller has to ask for itself)", api.describes)
@@ -1314,9 +1293,9 @@ func TestEngineViewDoesNotCacheACallersOwnCancellation(t *testing.T) {
 // become a throttle, and that has to survive the exception above.
 func TestEngineViewStillCachesAServiceError(t *testing.T) {
 	api := &failingDescribeECS{}
-	e := &engineECS{api: api, key: "image", cluster: "c", service: "af-image"}
+	e := &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"}
 	for range 3 {
-		if _, err := e.view(context.Background()); err == nil {
+		if _, err := e.View(context.Background()); err == nil {
 			t.Fatal("view() = nil error, want the service's")
 		}
 	}
@@ -1358,7 +1337,7 @@ func TestEngineReadyIsNotEndedByAnotherCallersCancellation(t *testing.T) {
 
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _ = eng.ecs.view(gone)
+	_, _ = eng.ecs.View(gone)
 
 	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()

@@ -266,7 +266,7 @@ func (g engineGateway) noteEngineMembershipHour(ctx context.Context, key string,
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	// UTC, like every other hourly bucket in this deployment: the client shifts to local time
-	// (usage.go's usageHourFmt, engine_uptime.go).
+	// (usage.go's usageHourFmt, enginectl/uptime.go).
 	hour := time.Now().UTC().Format(usageHourFmt)
 	if err := g.mgr.store.AddEngineMembershipHour(ctx, key, mv.MembershipID, mv.TenantID, hour, c); err != nil {
 		log.Printf("engine usage: attributing %s to membership %s: %v", key, mv.MembershipID, err)

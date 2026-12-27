@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -92,7 +93,7 @@ func newClassTestEngine(t *testing.T, api engineECSAPI, fleet engineFleetAPI, la
 	e := newTestImageEngine(t, "http://127.0.0.1:1", api)
 	e.def.LaunchTemplate = "lt-image"
 	e.def.Classes = ladder
-	e.ecs.roleAttr = engineBoxRole(e.def)
+	e.ecs.RoleAttr = engineBoxRole(e.def)
 	e.classes = parseEngineClasses(ladder)
 	e.cluster = "cluster"
 	e.settings = st
@@ -153,7 +154,7 @@ func TestStartGateWaitsForTheOldBoxToLeave(t *testing.T) {
 	}
 	// The box goes away; the same gate now lets the start through.
 	api.instance = ""
-	e.ecs.invalidateBox()
+	e.ecs.InvalidateBox()
 	if ok, why := e.startGate(t.Context()); !ok {
 		t.Fatalf("gate still refusing after the box left (%s)", why)
 	}
@@ -406,19 +407,19 @@ func putModelReq(t *testing.T, a engineAdminAPI, id, body string) (int, map[stri
 // log line and the box is bought anyway.
 func TestControllerHoldsTheStartBackWhenTheGateRefuses(t *testing.T) {
 	f := &engineTestECS{desired: 0}
-	eng := &engineECS{api: f, key: "image", cluster: "c", service: "s", now: time.Now}
-	c := newEngineController(eng, engineSettingsFor("image"), nil, nil, nil, nil, engineControlCfg{
-		interval: time.Minute, window: time.Minute, startUnits: 1, idle: time.Hour, deadline: time.Hour,
+	eng := &engineECS{API: f, Key: "image", Cluster: "c", Service: "s", Now: time.Now}
+	c := enginectl.NewController(eng, engineSettingsFor("image"), nil, nil, nil, nil, engineControlCfg{
+		Interval: time.Minute, Window: time.Minute, StartUnits: 1, Idle: time.Hour, Deadline: time.Hour,
 	})
-	c.demand = newEngineDemand(nil, "x", time.Minute)
-	c.demand.record(context.Background(), 5)
-	c.startGate = func(context.Context) (bool, string) { return false, engineReasonClassSwapWait }
-	c.tick(context.Background())
+	c.Demand = enginectl.NewDemand(nil, "x", time.Minute)
+	c.Demand.Record(context.Background(), 5)
+	c.StartGate = func(context.Context) (bool, string) { return false, engineReasonClassSwapWait }
+	c.Tick(context.Background())
 	if f.updates != 0 {
 		t.Fatalf("the controller started the engine %d time(s) while the gate said wait", f.updates)
 	}
-	c.startGate = func(context.Context) (bool, string) { return true, "" }
-	c.tick(context.Background())
+	c.StartGate = func(context.Context) (bool, string) { return true, "" }
+	c.Tick(context.Background())
 	if f.updates != 1 {
 		t.Fatalf("the controller made %d update(s) once the gate allowed it", f.updates)
 	}

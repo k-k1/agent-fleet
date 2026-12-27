@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -221,7 +222,7 @@ const (
 	// the model needs, so there is no box to buy. NOT the same as "it might not fit" (decision 6
 	// of ADR 0074, which warns and starts anyway) — this is an arithmetic contradiction between
 	// two declarations the operator made.
-	engineReasonNoOffer = "no_offer"
+	engineReasonNoOffer = enginectl.ReasonNoOffer
 )
 
 // startGate is what the controller asks before it buys a box (ADR 0074 decisions 4 and 5, as ADR
@@ -261,7 +262,7 @@ func (e *engineRuntimeState) startGate(ctx context.Context) (bool, string) {
 	// Already up, or on its way. Read from the service rather than from what this process
 	// remembers, for the same reason everything else here is: a CP replaced mid-demand knows
 	// nothing, and the desired count is the one fact that says whether a start is needed.
-	if v, err := e.ecs.view(ctx); err == nil && v.desired >= 1 {
+	if v, err := e.ecs.View(ctx); err == nil && v.Desired >= 1 {
 		return true, ""
 	}
 	// Which offers this start may buy from, in the order they will be tried (ADR 0075 decisions
@@ -275,10 +276,10 @@ func (e *engineRuntimeState) startGate(ctx context.Context) (bool, string) {
 		return false, engineReasonNoOffer
 	}
 	e.offers.Begin(cands)
-	if b, on := e.ecs.box(ctx); on && b.instanceType != "" && !engineClassHasType(cands[0], b.instanceType) {
+	if b, on := e.ecs.Box(ctx); on && b.InstanceType != "" && !engineClassHasType(cands[0], b.InstanceType) {
 		if e.swapWaitExpired() {
 			log.Printf("engines: %s: a %s box is still registered after %s; starting on the old class anyway",
-				e.def.Key, b.instanceType, engineClassSwapWaitMax)
+				e.def.Key, b.InstanceType, engineClassSwapWaitMax)
 		} else {
 			return false, engineReasonClassSwapWait
 		}

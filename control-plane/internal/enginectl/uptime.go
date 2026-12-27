@@ -1,6 +1,6 @@
-package main
+package enginectl
 
-// engine_uptime.go — what the admin panel needs in order to say something true about a GPU
+// uptime.go — what the admin panel needs in order to say something true about a GPU
 // that is asleep most of the time (ADR 0071).
 //
 // Two separate things live here, and they are separate because they answer to different
@@ -17,34 +17,35 @@ package main
 //
 // The honesty rule that shapes both: never turn "not watched" into "not running".
 // engine_hourly has no row for an hour the CP was down, and this file must not invent one;
-// engineStopETA returns nothing rather than a guess whenever the answer is not knowable.
+// StopETA returns nothing rather than a guess whenever the answer is not knowable.
 
 import (
 	"context"
 	"log"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// engineUptimeStore is the narrow port the controller writes through, so a test can record
+// UptimeStore is the narrow port the controller writes through, so a test can record
 // what was sampled without a database.
-type engineUptimeStore interface {
+type UptimeStore interface {
 	AddEngineHour(ctx context.Context, engineKey, hour string, d store.EngineHourCounters) error
 }
 
-// engineUptimeSample turns one observed service state into a tick's contribution.
+// uptimeSample turns one observed service state into a tick's contribution.
 //
 // `secs` is what the tick can vouch for, and it is stored as the denominator rather than
 // reconstructed later from samples x interval: the controller's interval is not constant
-// (30 seconds idle, engineControlBusyInterval while starting or warming), so the reconstruction
+// (30 seconds idle, busyInterval while starting or warming), so the reconstruction
 // is wrong in exactly the hours somebody opens the panel to look at.
 //
 // The three states that cost money are kept apart on purpose. `running` is the only one that
 // served anything; `starting` is the cold start (165-197 s measured on a GPU box) and
 // `draining` is the several minutes Managed Instances keeps the EC2 instance after the task
 // is gone (427-477 s measured, ADR 0071 decision 7). Both bill, neither answers a request.
-func engineUptimeSample(state string, secs int) store.EngineHourCounters {
+func uptimeSample(state string, secs int) store.EngineHourCounters {
 	c := store.EngineHourCounters{Samples: 1, ObservedSecs: secs}
 	switch state {
 	case "running":
@@ -57,21 +58,21 @@ func engineUptimeSample(state string, secs int) store.EngineHourCounters {
 	return c
 }
 
-// engineIdleWindow is the idle window the controller ACTUALLY applies: never shorter than the
+// IdleWindow is the idle window the controller ACTUALLY applies: never shorter than the
 // start deadline, or a window shorter than a cold start stops the service while it is still
 // starting and the next request starts it again.
 //
-// It exists as a function so decideEngineAction and the panel's countdown cannot drift apart.
+// It exists as a function so decide and the panel's countdown cannot drift apart.
 // They did not share it while the countdown did not exist, and a panel that counts down to a
 // moment the controller does not act on is worse than one that shows nothing.
-func engineIdleWindow(cfg engineControlCfg) time.Duration {
-	if cfg.idle > 0 && cfg.idle < cfg.deadline {
-		return cfg.deadline
+func IdleWindow(cfg Config) time.Duration {
+	if cfg.Idle > 0 && cfg.Idle < cfg.Deadline {
+		return cfg.Deadline
 	}
-	return cfg.idle
+	return cfg.Idle
 }
 
-// engineStopETA is when the controller will stop this engine by itself, or the zero time when
+// StopETA is when the controller will stop this engine by itself, or the zero time when
 // that question has no answer. It refuses in four cases, and each refusal is the point:
 //
 //   - the mode is `on` or `off`. Under `on` the controller never stops it — a countdown there
@@ -80,31 +81,31 @@ func engineIdleWindow(cfg engineControlCfg) time.Duration {
 //   - the engine is not up. There is nothing to stop, and "would stop at" for a box that does
 //     not exist reads as a schedule.
 //   - the idle window is 0, which is configured to mean "never stop".
-//   - nothing has ever stamped the demand mark. decideEngineAction judges nothing on that
-//     pass either (engineReasonFirstPass), so there is genuinely no answer yet.
+//   - nothing has ever stamped the demand mark. decide judges nothing on that
+//     pass either (ReasonFirstPass), so there is genuinely no answer yet.
 //
-// The mark it counts from is the PERSISTED one (engineDemand.lastAt merges the stored value),
+// The mark it counts from is the PERSISTED one (Demand.LastAt merges the stored value),
 // so a CP that restarted mid-window still counts down to the right moment rather than
 // restarting the clock.
-func engineStopETA(mode string, up bool, lastDemand time.Time, cfg engineControlCfg) time.Time {
-	if mode != engineModeOnDemand || !up || lastDemand.IsZero() {
+func StopETA(mode string, up bool, lastDemand time.Time, cfg Config) time.Time {
+	if mode != enginemode.OnDemand || !up || lastDemand.IsZero() {
 		return time.Time{}
 	}
-	idle := engineIdleWindow(cfg)
+	idle := IdleWindow(cfg)
 	if idle <= 0 {
 		return time.Time{}
 	}
 	return lastDemand.Add(idle)
 }
 
-// engineHourPoint is one hour of one engine. Zeroes are omitted by omitempty: a stopped hour
+// HourPoint is one hour of one engine. Zeroes are omitted by omitempty: a stopped hour
 // carries nothing but its samples, and a 14-day window is 336 buckets.
-type engineHourPoint struct {
+type HourPoint struct {
 	Hour string `json:"hour"` // YYYY-MM-DDTHH (UTC); the client shifts to local time
 	store.EngineHourCounters
 }
 
-// engineHourlyResponse is what GET /api/admin/engines/{key}/hourly returns.
+// HourlyResponse is what GET /api/admin/engines/{key}/hourly returns.
 //
 // ⚠️ There is no `observed` list beside `hours`, and that is not an omission. In
 // usageHourlyResponse the heartbeat is a SEPARATE series because the workspace sweep walks
@@ -115,24 +116,24 @@ type engineHourPoint struct {
 // IntervalSecs is the sampling resolution, for the footnote that tells a reader how coarse a
 // cell is. It is NOT the denominator: ObservedSecs is, because the controller's interval drops
 // to 5 seconds while an engine is starting and samples x interval would then exceed the hour.
-type engineHourlyResponse struct {
-	Engine       string            `json:"engine"`
-	From         string            `json:"from"`
-	To           string            `json:"to"`
-	IntervalSecs int               `json:"interval_secs"`
-	Hours        []engineHourPoint `json:"hours"`
+type HourlyResponse struct {
+	Engine       string      `json:"engine"`
+	From         string      `json:"from"`
+	To           string      `json:"to"`
+	IntervalSecs int         `json:"interval_secs"`
+	Hours        []HourPoint `json:"hours"`
 }
 
-// buildEngineHourly folds store rows into the response. Pure, so a test can aim at it without
+// BuildHourly folds store rows into the response. Pure, so a test can aim at it without
 // HTTP or a sampler — the same split as buildUsageHourly.
-func buildEngineHourly(key string, rows []store.EngineHourRow, from, to string, cfg engineControlCfg) engineHourlyResponse {
-	out := engineHourlyResponse{
+func BuildHourly(key string, rows []store.EngineHourRow, from, to string, cfg Config) HourlyResponse {
+	out := HourlyResponse{
 		Engine: key, From: from, To: to,
-		IntervalSecs: int(cfg.interval.Seconds()),
-		Hours:        []engineHourPoint{},
+		IntervalSecs: int(cfg.Interval.Seconds()),
+		Hours:        []HourPoint{},
 	}
 	for _, r := range rows {
-		out.Hours = append(out.Hours, engineHourPoint{Hour: r.Hour, EngineHourCounters: r.EngineHourCounters})
+		out.Hours = append(out.Hours, HourPoint{Hour: r.Hour, EngineHourCounters: r.EngineHourCounters})
 	}
 	return out
 }
@@ -148,8 +149,8 @@ func buildEngineHourly(key string, rows []store.EngineHourRow, from, to string, 
 // The bucket is the hour the tick lands in, so a sample that spans an hour boundary is
 // attributed wholly to the later hour. At a 30-second interval that is at most 30 seconds
 // misplaced per boundary, the same approximation usage.go makes.
-func (c *engineController) recordUptime(ctx context.Context, now time.Time, state string) {
-	if c.uptime == nil || c.eng == nil || c.eng.key == "" {
+func (c *Controller) recordUptime(ctx context.Context, now time.Time, state string) {
+	if c.Uptime == nil || c.eng == nil || c.eng.Key == "" {
 		return
 	}
 	c.mu.Lock()
@@ -159,7 +160,7 @@ func (c *engineController) recordUptime(ctx context.Context, now time.Time, stat
 	if prev.IsZero() {
 		return // nothing to vouch for yet
 	}
-	secs := int(c.cfg.interval.Seconds())
+	secs := int(c.Cfg.Interval.Seconds())
 	if elapsed := int(now.Sub(prev).Seconds()); elapsed < secs {
 		secs = elapsed
 	}
@@ -168,8 +169,8 @@ func (c *engineController) recordUptime(ctx context.Context, now time.Time, stat
 	}
 	// Detached from the request context for the same reason the demand mark is: a tick that
 	// is cancelled mid-write still observed what it observed.
-	if err := c.uptime.AddEngineHour(context.WithoutCancel(ctx), c.eng.key,
-		now.UTC().Format(usageHourFmt), engineUptimeSample(state, secs)); err != nil {
-		log.Printf("%s: recording the hourly occupancy failed: %v", c.eng.logKey(), err)
+	if err := c.Uptime.AddEngineHour(context.WithoutCancel(ctx), c.eng.Key,
+		now.UTC().Format(store.HourFmt), uptimeSample(state, secs)); err != nil {
+		log.Printf("%s: recording the hourly occupancy failed: %v", c.eng.LogKey(), err)
 	}
 }

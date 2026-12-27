@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -68,7 +69,7 @@ func (a engineAdminAPI) refuseBorrowedWrite(w http.ResponseWriter, e *engineRunt
 // in the same UTC hour buckets and over the same date window as /api/admin/usage/hourly.
 //
 // It reads engine_hourly, which the engine's own controller fills a tick at a time
-// (engine_uptime.go). Nothing is computed from the CURRENT state here: an engine running right
+// (internal/enginectl/uptime.go). Nothing is computed from the CURRENT state here: an engine running right
 // now says nothing about last Tuesday, and the whole reason for the table is that the CP used
 // to throw every observation away.
 func (a engineAdminAPI) uptime(w http.ResponseWriter, r *http.Request, _ store.Identity) {
@@ -92,7 +93,7 @@ func (a engineAdminAPI) uptime(w http.ResponseWriter, r *http.Request, _ store.I
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, buildEngineHourly(key, rows, fromDay, toDay, e.controlCfg(r.Context())))
+	writeJSON(w, http.StatusOK, enginectl.BuildHourly(key, rows, fromDay, toDay, e.controlCfg(r.Context())))
 }
 
 // putIdle changes how long an on-demand GPU may sit unused before it is stopped.
@@ -115,20 +116,20 @@ func (a engineAdminAPI) putIdle(w http.ResponseWriter, r *http.Request, ident st
 		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
-	minimum := engineIdleMinSeconds
-	if deadline := int(engineControlCfgFor(e.def).deadline.Seconds()); deadline > minimum {
+	minimum := enginectl.IdleMinSeconds
+	if deadline := int(engineControlCfgFor(e.def).Deadline.Seconds()); deadline > minimum {
 		minimum = deadline
 	}
-	if b.IdleSecs < minimum || b.IdleSecs > engineIdleMaxSeconds {
+	if b.IdleSecs < minimum || b.IdleSecs > enginectl.IdleMaxSeconds {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineBadBody,
-			fmt.Sprintf("idle_secs must be between %d and %d", minimum, engineIdleMaxSeconds)})
+			fmt.Sprintf("idle_secs must be between %d and %d", minimum, enginectl.IdleMaxSeconds)})
 		return
 	}
 	if a.settings == nil {
 		writeAPIErr(w, internalErr(errors.New("settings store is unavailable")))
 		return
 	}
-	if err := a.settings.SetSetting(r.Context(), engineSettingsFor(key).idle, strconv.Itoa(b.IdleSecs)); err != nil {
+	if err := a.settings.SetSetting(r.Context(), engineSettingsFor(key).Idle, strconv.Itoa(b.IdleSecs)); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -192,13 +193,13 @@ func (a engineAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.
 
 	keys := engineSettingsFor(key)
 	if a.settings != nil {
-		if err := a.settings.SetSetting(r.Context(), keys.mode, val); err != nil {
+		if err := a.settings.SetSetting(r.Context(), keys.Mode, val); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}
 		// When it changed, for the same reason internal/ttssrv records it: the controller's own clocks
 		// are measured from it and must survive a CP restart.
-		if err := a.settings.SetSetting(r.Context(), keys.modeAt, strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
+		if err := a.settings.SetSetting(r.Context(), keys.ModeAt, strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
 			log.Printf("engines: recording the mode change time for %s failed: %v", key, err)
 		}
 	}
@@ -210,7 +211,7 @@ func (a engineAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.
 	// class gate's early return: the mode is stored on that path too. (Measured on af-sandbox,
 	// ADR 0072 P2 実機検証: `mode=ondemand` did not reach a running session until the TTL.)
 	go notifyEngineCatalogChanged(context.WithoutCancel(r.Context()), a.mgr, key)
-	e.ctrl.noteAdminAction() // a cooldown must never refuse the person who pressed the button
+	e.ctrl.NoteAdminAction() // a cooldown must never refuse the person who pressed the button
 	// ON starts the box HERE, so the class gate has to be consulted HERE as well: without it
 	// this route is a way around the wait, and the box it buys is the previous rung's (ADR 0074
 	// decision 4). Refusing to start is not refusing the request — the mode is stored, and the
@@ -235,7 +236,7 @@ func (a engineAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.
 				err = nil
 			}
 		} else {
-			err = e.ecs.setEnabled(r.Context(), false)
+			err = e.ecs.SetEnabled(r.Context(), false)
 		}
 		if err != nil {
 			writeAPIErr(w, &apiError{http.StatusBadGateway, errCodeEngineECSError, "ecs update failed: " + err.Error()})
@@ -347,7 +348,7 @@ func (a engineAdminAPI) putClass(w http.ResponseWriter, r *http.Request, ident s
 	// against the rung's types, which is what keeps it correct after a later refresh merges a
 	// row that carries no flag. It rides for the client that only sees this answer, and it is
 	// computed from exactly the same two inputs so the two can never disagree.
-	if b, on := e.ecs.box(ctx); on && b.instanceType != "" && !engineClassHasType(c, b.instanceType) {
+	if b, on := e.ecs.Box(ctx); on && b.InstanceType != "" && !engineClassHasType(c, b.InstanceType) {
 		row["class_replace_pending"] = true
 	}
 	writeJSON(w, http.StatusOK, row)
@@ -467,7 +468,7 @@ func (a engineAdminAPI) putNegative(w http.ResponseWriter, r *http.Request, iden
 		return
 	}
 	keys := engineSettingsFor(key)
-	if keys.negative == "" {
+	if keys.Negative == "" {
 		writeAPIErr(w, &apiError{http.StatusConflict, errCodeEngineBadBody,
 			"engine " + key + " has nothing to exclude"})
 		return
@@ -490,7 +491,7 @@ func (a engineAdminAPI) putNegative(w http.ResponseWriter, r *http.Request, iden
 		return
 	}
 	ctx := r.Context()
-	if err := a.settings.SetSetting(ctx, keys.negative, want); err != nil {
+	if err := a.settings.SetSetting(ctx, keys.Negative, want); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -535,9 +536,9 @@ func (a engineAdminAPI) replaceBox(w http.ResponseWriter, r *http.Request, ident
 	// A cooldown must never refuse the person who pressed the button, exactly as the mode
 	// toggle does not.
 	if e.ctrl != nil {
-		e.ctrl.noteAdminAction()
+		e.ctrl.NoteAdminAction()
 	}
-	if err := e.ecs.setEnabled(ctx, false); err != nil {
+	if err := e.ecs.SetEnabled(ctx, false); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadGateway, errCodeEngineECSError, "ecs update failed: " + err.Error()})
 		return
 	}

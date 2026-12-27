@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 )
 
 // The path after /engine/<key>/v1/ must not leave the upstream's /v1/. Driven through a real
@@ -31,7 +33,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 
 	e := newTestExternalEngine(t, up.URL, st)
 	e.def.Provider, e.def.Health = "sdcpp", "/health"
-	e.demand = newEngineDemand(nil, "", 5*time.Minute)
+	e.demand = enginectl.NewDemand(nil, "", 5*time.Minute)
 	reg := &engineRegistry{
 		byKey:   map[string]*engineRuntimeState{"image": e},
 		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
@@ -89,7 +91,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			hits.Store(0)
-			before := e.demand.units()
+			before := e.demand.Units()
 			req, err := http.NewRequest("GET", front.URL+"/engine/image/v1/"+tc.path, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -104,7 +106,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 			resp.Body.Close()
 			// serve records demand before anything that can start an engine, so no new demand is
 			// what shows the refusal came before the wake.
-			demand := e.demand.units() - before
+			demand := e.demand.Units() - before
 			if tc.wantURI == "" {
 				if demand != 0 {
 					t.Errorf("a refused path recorded %d units of demand", demand)

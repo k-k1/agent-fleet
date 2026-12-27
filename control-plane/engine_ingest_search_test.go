@@ -757,7 +757,7 @@ func TestBrowsingNeedsNoEngineAndSurvivesOneBeingOff(t *testing.T) {
 
 	// (1) An engine that is OFF still answers. The mode is not consulted anywhere on this path,
 	// and this is what pins that: switching the engine off must not take the picker with it.
-	if err := a.settings.SetSetting(t.Context(), engineSettingsFor(e.def.Key).mode, engineModeOff); err != nil {
+	if err := a.settings.SetSetting(t.Context(), engineSettingsFor(e.def.Key).Mode, engineModeOff); err != nil {
 		t.Fatalf("off: %v", err)
 	}
 	if got := e.mode(t.Context()); got != engineModeOff {

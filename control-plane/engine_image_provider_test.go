@@ -10,6 +10,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 )
 
 func TestImageProviderServable(t *testing.T) {
@@ -38,7 +40,7 @@ func TestEngineAdminRowMarksAnUnservableImageProvider(t *testing.T) {
 	f := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 0, RunningCount: 0}}
 	e := newTestImageEngine(t, "http://127.0.0.1:1", f) // provider: "sdcpp" — retired by ADR 0083
 	e.settings = st
-	e.demand = newEngineDemand(st, engineSettingsFor("image").demandAt, 5*time.Minute)
+	e.demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
@@ -55,7 +57,7 @@ func TestEngineAdminRowLeavesAServableProviderUnmarked(t *testing.T) {
 	f := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 0, RunningCount: 0}}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", f)
 	e.settings = st
-	e.demand = newEngineDemand(st, engineSettingsFor("image").demandAt, 5*time.Minute)
+	e.demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 

@@ -5,10 +5,10 @@ package main
 // GET /api/engines/status, and the CP gateway's own in-flight counter (decision 6-A).
 //
 // The row is built WITHOUT a single ECS call of its own. engineController already calls
-// c.eng.view every tick to decide whether to start or stop the engine; this reads that same
-// observation back (engineController.memberSnapshot) rather than asking ECS again. Asking again
+// c.eng.View every tick to decide whether to start or stop the engine; this reads that same
+// observation back (engineController.MemberSnapshot) rather than asking ECS again. Asking again
 // here would multiply DescribeServices by the number of open tabs instead of by the number of
-// engines — engine_ecs.go's engineViewTTL note already recorded this mistake once, for TTS.
+// engines — internal/enginectl/ecs.go's viewTTL note already recorded this mistake once, for TTS.
 
 import (
 	"context"
@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -107,13 +108,13 @@ func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]an
 		return row, true
 	}
 	cfg := e.controlCfg(ctx)
-	row["idle_secs"] = int(engineIdleWindow(cfg).Seconds())
-	// The controller's OWN last tick, never a fresh e.ecs.view(ctx) here — see
-	// engineController.memberSnapshot for why a member request must not pay a second
+	row["idle_secs"] = int(enginectl.IdleWindow(cfg).Seconds())
+	// The controller's OWN last tick, never a fresh e.ecs.View(ctx) here — see
+	// engineController.MemberSnapshot for why a member request must not pay a second
 	// DescribeServices next to the controller's own.
-	if state, desired, ok := e.ctrl.memberSnapshot(); ok {
+	if state, desired, ok := e.ctrl.MemberSnapshot(); ok {
 		row["state"] = engineDisplayState(state, mode)
-		if eta := engineStopETA(mode, desired >= 1, e.demandAt(ctx), cfg); !eta.IsZero() {
+		if eta := enginectl.StopETA(mode, desired >= 1, e.demandAt(ctx), cfg); !eta.IsZero() {
 			row["stop_eta"] = eta.UTC().Format(time.RFC3339)
 		}
 	}
@@ -179,7 +180,7 @@ func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineR
 // authorize it. This is a different shape: the events stream calls its equivalent once per
 // SUBSCRIBER every 4 seconds for as long as a tab stays open, so reading GetTenant directly
 // here would turn "how many tabs are open" into "how many tenant reads per 4 seconds" — the
-// exact multiplication decision 3 forbade for e.ecs.view() (a per-subscriber, per-tick cache
+// exact multiplication decision 3 forbade for e.ecs.View() (a per-subscriber, per-tick cache
 // miss multiplying one DescribeServices into one per open tab).
 //
 // The cache is keyed by TENANT, not by subscriber: two tabs open on the same tenant share one
@@ -193,7 +194,7 @@ func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineR
 // future writer cannot regress to "stale until reconnect").
 var tenantEngineLimitsCache sync.Map // tenantID (string) -> *tenantEngineLimitsEntry
 
-// tenantEngineLimitsTTL matches engineViewTTL's order of magnitude (engine_ecs.go): short
+// tenantEngineLimitsTTL matches viewTTL's order of magnitude (internal/enginectl/ecs.go): short
 // enough that a missed invalidation still clears within about one events tick.
 const tenantEngineLimitsTTL = 3 * time.Second
 

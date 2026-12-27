@@ -586,7 +586,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	// The request IS the demand (decision 5). Recorded before anything can fail, so an
 	// engine that is mid-start does not read as unwanted and get stopped by the controller
 	// on the very tick somebody is waiting for it.
-	eng.demand.record(r.Context(), 1)
+	eng.demand.Record(r.Context(), 1)
 	// And the request is also what the box gets BOUGHT for, so this is where it is attributed
 	// (ADR 0079 decision 12).
 	//
@@ -634,7 +634,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 // --- the read-only window bounce (ADR 0093 decision 7, docs/log/99 §4.11) -----
 
 // enginePropsTimeout bounds ONE read of /props. This route never waits for a box to come up —
-// no demand.record, no ensureReady, no ensureStarted — so a stopped engine's Cloud Map name
+// no demand.Record, no ensureReady, no ensureStarted — so a stopped engine's Cloud Map name
 // (or, on a borrowed row, a far gateway that is itself refusing) fails fast rather than being
 // held the way a generation request is. The caller only wants to know the window that is
 // ALREADY attached; if nothing is attached, the target's own `context_tokens` from the catalogue
@@ -651,7 +651,7 @@ const enginePropsTimeout = 5 * time.Second
 // tenant gate and not before it, matching serve()'s own "who may even ask" before "what can be
 // asked" ordering.
 //
-// 🔴 What is deliberately missing, compared to serve(): eng.demand.record, g.ensureReady,
+// 🔴 What is deliberately missing, compared to serve(): eng.demand.Record, g.ensureReady,
 // g.pendingGuard, eng.inflight. This is a READ of whatever is already running — recording demand
 // or waiting for a start would buy a GPU box just to answer a question about one that either is
 // not there or already answers on its own.
@@ -876,7 +876,7 @@ func (g engineGateway) enginePropsAugmentRouterWindow(ctx context.Context, eng *
 }
 
 // enginePropsLiveModelWindows reads GET {base}/v1/models directly against the engine's own URL —
-// never through serve(), so never through demand.record or ensureReady, matching props()'s own
+// never through serve(), so never through demand.Record or ensureReady, matching props()'s own
 // rule — and returns the window of every model it actually lists, in the order it lists them. A
 // router's own max_instances: 1 means this is normally exactly one entry, the one model currently
 // loaded; nothing here picks which one that is, because the CATALOGUE'S guess at that is exactly
@@ -1579,7 +1579,7 @@ func (e *engineRuntimeState) logKey() string {
 		return "engine"
 	}
 	if e.ecs != nil {
-		return e.ecs.logKey()
+		return e.ecs.LogKey()
 	}
 	if k := strings.TrimSpace(e.def.Key); k != "" {
 		return "engine " + k
@@ -1658,14 +1658,14 @@ func engineReadyWaitError(ctx context.Context, eng *engineRuntimeState, waitedFr
 	}
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	view, err := eng.ecs.describe(readCtx)
+	view, err := eng.ecs.Describe(readCtx)
 	if err == nil {
 		var reasons []string
-		for _, event := range view.events {
-			if !view.lastStart.IsZero() && (event.at.IsZero() || event.at.Before(view.lastStart)) {
+		for _, event := range view.Events {
+			if !view.LastStart.IsZero() && (event.At.IsZero() || event.At.Before(view.LastStart)) {
 				continue
 			}
-			reasons = append(reasons, event.message)
+			reasons = append(reasons, event.Message)
 		}
 		if len(reasons) > 0 {
 			return fmt.Errorf("%s; ECS service reported: %s: %w", base, strings.Join(reasons, " | "), errEngineWaking)
@@ -1686,7 +1686,7 @@ func (e *engineRuntimeState) ensureStarted(ctx context.Context) error {
 	if e.ecs == nil {
 		return errors.New(engineExternalUnreachableMsg(e.def))
 	}
-	view, err := e.ecs.view(ctx)
+	view, err := e.ecs.View(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			// The caller's own wait ended mid-read: "not yet", so ensureReady's loop reports the
@@ -1696,10 +1696,10 @@ func (e *engineRuntimeState) ensureStarted(ctx context.Context) error {
 		}
 		return fmt.Errorf("could not read the engine service: %w", err)
 	}
-	if view.state == "none" {
+	if view.State == "none" {
 		return errors.New("the engine's ECS service does not exist")
 	}
-	if view.desired >= 1 {
+	if view.Desired >= 1 {
 		return nil
 	}
 	// The third start path, and it needs the same gate as the controller's and the admin
@@ -1717,7 +1717,7 @@ func (e *engineRuntimeState) ensureStarted(ctx context.Context) error {
 		return nil
 	}
 	if ok, why := e.startGate(ctx); !ok {
-		log.Printf("%s: a request is waiting, but the start is held back (%s)", e.ecs.logKey(), why)
+		log.Printf("%s: a request is waiting, but the start is held back (%s)", e.ecs.LogKey(), why)
 		return nil
 	}
 	// Through the engine's own start, like the other two: the gate above has just chosen an
@@ -1729,12 +1729,12 @@ func (e *engineRuntimeState) ensureStarted(ctx context.Context) error {
 			// Half done and not an error: the box is bought and the desired count follows on the
 			// controller's next tick. The caller is a wait loop, so "not yet" is an answer it
 			// already knows how to hold — the same shape as the start gate's refusal above.
-			log.Printf("%s: a request is waiting; its box is bought and registering", e.ecs.logKey())
+			log.Printf("%s: a request is waiting; its box is bought and registering", e.ecs.LogKey())
 			return nil
 		}
 		return fmt.Errorf("could not start the engine: %w", err)
 	}
-	log.Printf("%s: started on demand", e.ecs.logKey())
+	log.Printf("%s: started on demand", e.ecs.LogKey())
 	return nil
 }
 

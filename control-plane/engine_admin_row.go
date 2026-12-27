@@ -7,6 +7,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 )
 
 // get (GET /api/admin/engines) lists every engine with its mode and what ECS is doing — or, for
@@ -45,7 +47,7 @@ func (a engineAdminAPI) get(w http.ResponseWriter, r *http.Request, g engineInge
 // it running", and it costs a cached read.
 //
 // `warm` is a different matter and IS here: it is a bool the controller already maintains on
-// its own tick (engineController.warmed), so reading it costs nothing and dials nobody. It is
+// its own tick (engineController.Warmed), so reading it costs nothing and dials nobody. It is
 // worth the field because RUNNING and READY are genuinely different for these engines —
 // llama-server binds its port 267 seconds before the weights are in VRAM (measured) — and a
 // panel that showed only "running" would report an engine as up through the whole cold start.
@@ -114,7 +116,7 @@ func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[stri
 		// list filtered to the enabled ones would have no way to reach the others.
 		"model_rows": modelRows,
 		// Stated rather than left to be inferred from an empty list, because it is the reason
-		// the engine will refuse to start (decideEngineAction's `no_model`) and the panel has
+		// the engine will refuse to start (enginectl's `no_model`) and the panel has
 		// to say so instead of offering a toggle that does nothing.
 		"has_models": e.catalog.hasModels(ctx),
 		"mode":       mode,
@@ -140,9 +142,9 @@ func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[stri
 		// The demand window, always reported as the length it actually is. A client that
 		// hard-codes "last 5 minutes" is wrong the moment an operator sets
 		// AF_ENGINE_<KEY>_WINDOW_SEC, and it is the window the START decision is made on.
-		row["window_secs"] = int(cfg.window.Seconds())
-		row["idle_secs"] = int(engineIdleWindow(cfg).Seconds())
-		row["idle_min_secs"] = int(cfg.deadline.Seconds())
+		row["window_secs"] = int(cfg.Window.Seconds())
+		row["idle_secs"] = int(enginectl.IdleWindow(cfg).Seconds())
+		row["idle_min_secs"] = int(cfg.Deadline.Seconds())
 	}
 	// The families this provider dispatches on, so the panel can offer a CHOICE instead of a
 	// free-text box that lets an upstream display name through (ADR 0072 decision 2). Absent
@@ -243,13 +245,13 @@ func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[stri
 		}
 	}
 	if e.demand != nil {
-		row["window_units"] = e.demand.units()
+		row["window_units"] = e.demand.Units()
 		// ⚠️ How much of that window this process can actually speak for. The buckets are in
 		// memory and nothing else, so a CP replaced a minute ago reports zero requests while
 		// somebody is mid-conversation with the engine. Without this field the panel states a
 		// confident 0 it has no basis for; with it, the 0 can be drawn as "not counted yet".
-		row["window_counted_secs"] = int(e.demand.countedFor().Seconds())
-		if last := e.demand.lastAt(ctx); !last.IsZero() {
+		row["window_counted_secs"] = int(e.demand.CountedFor().Seconds())
+		if last := e.demand.LastAt(ctx); !last.IsZero() {
 			// Persisted (engine_<key>_demand_at), so this one DOES survive a restart, and it
 			// is what makes the paragraph above safe: the last-wanted time is still true when
 			// the count next to it has been reset to zero.
@@ -259,13 +261,13 @@ func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[stri
 	if e.ecs == nil {
 		return row
 	}
-	v, err := e.ecs.view(ctx)
+	v, err := e.ecs.View(ctx)
 	if err != nil {
 		row["error"] = err.Error()
 		return row
 	}
-	row["state"] = engineDisplayState(v.state, mode)
-	row["desired"] = v.desired
+	row["state"] = engineDisplayState(v.State, mode)
+	row["desired"] = v.Desired
 	// Which offer the engine is on, read off THE BOX'S OWN TAGS (ADR 0077 decision 8, replacing
 	// ADR 0075 decision 11's read of the service's strategy — there is no strategy now).
 	// Deliberately not "the offer this process chose": a CP replaced mid-start remembers nothing,
@@ -284,32 +286,32 @@ func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[stri
 	// instances met the placement constraints", a pull failure). An operator staring at an
 	// engine stuck in `starting` has nowhere else to read it, and the alternative is a trip to
 	// the AWS console for a string the CP already has in hand.
-	if len(v.events) > 0 {
-		row["events"] = v.eventMessages()
+	if len(v.Events) > 0 {
+		row["events"] = v.EventMessages()
 	}
-	if !v.lastStart.IsZero() {
-		row["service_since"] = v.lastStart.UTC().Format(time.RFC3339)
+	if !v.LastStart.IsZero() {
+		row["service_since"] = v.LastStart.UTC().Format(time.RFC3339)
 	}
 	// When the BOX started, which is a different fact from when the service last changed —
 	// see engineBox. Only a Managed Instances engine has one, and a Fargate engine pays no
 	// call to find that out.
-	if b, ok := e.ecs.box(ctx); ok {
-		box := map[string]any{"id": b.instanceID, "status": b.status}
-		if !b.since.IsZero() {
-			box["since"] = b.since.UTC().Format(time.RFC3339)
+	if b, ok := e.ecs.Box(ctx); ok {
+		box := map[string]any{"id": b.InstanceID, "status": b.Status}
+		if !b.Since.IsZero() {
+			box["since"] = b.Since.UTC().Format(time.RFC3339)
 		}
 		// What is running RIGHT NOW, which after a class change is not what the capacity
 		// provider says: the change reaches the next box only, so these two disagree for as
 		// long as the old one lives (ADR 0074 decision 4).
-		if b.instanceType != "" {
-			box["instance_type"] = b.instanceType
+		if b.InstanceType != "" {
+			box["instance_type"] = b.InstanceType
 		}
 		row["box"] = box
 	}
 	// When it will stop by itself. Absent — rather than "never" or a far-off date — whenever
 	// the question has no answer: pinned on, switched off, already stopped, or no demand mark
-	// yet. See engineStopETA for why each of those must not be answered.
-	if eta := engineStopETA(mode, v.desired >= 1, e.demandAt(ctx), cfg); !eta.IsZero() {
+	// yet. See enginectl.StopETA for why each of those must not be answered.
+	if eta := enginectl.StopETA(mode, v.Desired >= 1, e.demandAt(ctx), cfg); !eta.IsZero() {
 		row["stop_eta"] = eta.UTC().Format(time.RFC3339)
 	}
 	return row
@@ -320,5 +322,5 @@ func (e *engineRuntimeState) demandAt(ctx context.Context) time.Time {
 	if e.demand == nil {
 		return time.Time{}
 	}
-	return e.demand.lastAt(ctx)
+	return e.demand.LastAt(ctx)
 }

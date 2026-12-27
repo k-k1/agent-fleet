@@ -26,7 +26,10 @@ import (
 // bucket, and the admin API serves it back per tenant/member as JSON (dashboard)
 // or CSV (spreadsheet / optional chargeback). No external billing.
 
-const usageDayFmt = "2006-01-02"
+const (
+	usageDayFmt  = "2006-01-02"
+	usageHourFmt = store.HourFmt
+)
 
 // usageSessionTimeout bounds ONE workspace's session read inside a sweep. The shared
 // agent client allows two minutes, which is right for a user-facing call and wrong

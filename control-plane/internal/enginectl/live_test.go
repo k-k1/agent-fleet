@@ -1,4 +1,4 @@
-package main
+package enginectl
 
 // Live check of the on-demand engine adapter against a real ECS service (ADR 0070 P1).
 //
@@ -23,7 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 )
 
-func liveTTSEngine(t *testing.T) *engineECS {
+func liveTTSEngine(t *testing.T) *ECS {
 	t.Helper()
 	if os.Getenv("AF_TTS_LIVE") != "1" {
 		t.Skip("set AF_TTS_LIVE=1 AF_TTS_LIVE_CLUSTER=… AF_TTS_LIVE_SERVICE=… to run the live engine check")
@@ -36,35 +36,35 @@ func liveTTSEngine(t *testing.T) *engineECS {
 	if err != nil {
 		t.Fatalf("aws config: %v", err)
 	}
-	return &engineECS{api: ecs.NewFromConfig(ac), cluster: cluster, service: service}
+	return &ECS{API: ecs.NewFromConfig(ac), Cluster: cluster, Service: service}
 }
 
 // TestTTSEngineLiveView reads a real service: the state mapping, the primary deployment's
 // creation time and the service events all have to survive contact with the real payload.
 func TestTTSEngineLiveView(t *testing.T) {
 	eng := liveTTSEngine(t)
-	v, err := eng.view(t.Context())
+	v, err := eng.View(t.Context())
 	if err != nil {
 		t.Fatalf("view: %v", err)
 	}
 	t.Logf("state=%q desired=%d running=%d lastStart=%s events=%q",
-		v.state, v.desired, v.running, v.lastStart.Format(time.RFC3339), v.eventMessages())
-	switch v.state {
+		v.State, v.Desired, v.Running, v.LastStart.Format(time.RFC3339), v.EventMessages())
+	switch v.State {
 	case "running", "starting", "stopped":
 	default:
-		t.Fatalf("state = %q, want one of running/starting/stopped (none means the service is gone)", v.state)
+		t.Fatalf("state = %q, want one of running/starting/stopped (none means the service is gone)", v.State)
 	}
-	if v.lastStart.IsZero() {
+	if v.LastStart.IsZero() {
 		t.Error("lastStart is zero: DescribeServices returned no PRIMARY deployment, and the start deadline of decision 9 has nothing to measure against")
 	}
-	if len(v.events) == 0 {
+	if len(v.Events) == 0 {
 		t.Error("no service events: the only place ECS records why a start failed came back empty")
 	}
 
 	// The TTL cache is what keeps /api/tts/status off DescribeServices once every client
 	// polls; against the real API it must serve the second read without a second call.
 	before := time.Now()
-	if _, err := eng.view(t.Context()); err != nil {
+	if _, err := eng.View(t.Context()); err != nil {
 		t.Fatalf("cached view: %v", err)
 	}
 	if d := time.Since(before); d > 50*time.Millisecond {
@@ -80,29 +80,29 @@ func TestTTSEngineLiveRoundTrip(t *testing.T) {
 	if os.Getenv("AF_TTS_LIVE_MUTATE") != "1" {
 		t.Skip("set AF_TTS_LIVE_MUTATE=1 to start and stop the real engine (costs part of a cold start)")
 	}
-	before, err := eng.view(t.Context())
+	before, err := eng.View(t.Context())
 	if err != nil {
 		t.Fatalf("view: %v", err)
 	}
-	if before.desired != 0 {
-		t.Skipf("the engine is at desired %d; this test only runs from a stopped service", before.desired)
+	if before.Desired != 0 {
+		t.Skipf("the engine is at desired %d; this test only runs from a stopped service", before.Desired)
 	}
 	// Always hand it back stopped, whatever happens below.
 	defer func() {
-		if err := eng.setEnabled(context.WithoutCancel(t.Context()), false); err != nil {
+		if err := eng.SetEnabled(context.WithoutCancel(t.Context()), false); err != nil {
 			t.Errorf("returning the service to desired 0 failed — CHECK IT BY HAND: %v", err)
 		}
 	}()
 
-	if err := eng.setEnabled(t.Context(), true); err != nil {
+	if err := eng.SetEnabled(t.Context(), true); err != nil {
 		t.Fatalf("setEnabled(true): %v", err)
 	}
-	v, err := eng.view(t.Context())
+	v, err := eng.View(t.Context())
 	if err != nil {
 		t.Fatalf("view after start: %v", err)
 	}
-	if v.desired != 1 || v.state != "starting" {
-		t.Errorf("after start: state=%q desired=%d, want starting/1 (a stale cache would still say stopped/0)", v.state, v.desired)
+	if v.Desired != 1 || v.State != "starting" {
+		t.Errorf("after start: state=%q desired=%d, want starting/1 (a stale cache would still say stopped/0)", v.State, v.Desired)
 	}
-	t.Logf("started: state=%q desired=%d lastStart=%s", v.state, v.desired, v.lastStart.Format(time.RFC3339))
+	t.Logf("started: state=%q desired=%d lastStart=%s", v.State, v.Desired, v.LastStart.Format(time.RFC3339))
 }

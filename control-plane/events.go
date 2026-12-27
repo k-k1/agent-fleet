@@ -182,7 +182,7 @@ func (a eventsAPI) stream(w http.ResponseWriter, r *http.Request, res *resolved)
 		// memberEngineGateFor reads a short-TTL cache shared across every subscriber of this
 		// tenant, not a per-connection read of GetTenant — this tick function runs once per
 		// open tab every 4 seconds, and reading the tenant row that way would be the exact
-		// shape decision 3 forbade for e.ecs.view(). Read ONCE per tick here, not once per
+		// shape decision 3 forbade for e.ecs.View(). Read ONCE per tick here, not once per
 		// engine row inside enginesMemberPayload.
 		wrote = emit("engines", enginesMemberPayload(ctx, a.engines, memberEngineGateFor(ctx, a.mgr, res.mv))) || wrote
 		// ADR 0129 D3 gate 4: the subscriber's own tenant's provided-route revision, to its admins only.

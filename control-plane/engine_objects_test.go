@@ -15,6 +15,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -46,7 +47,7 @@ func newEngineLedgerChatHarness(t *testing.T) *engineLedgerHarness {
 		Key: "llm", API: engineAPIChat, Service: "af-llm", URL: "http://127.0.0.1:1",
 		Health: "/health", Provider: "llamacpp", IdleSec: 900, StartDeadlineSec: 900,
 	}}
-	e.demand = newEngineDemand(nil, engineSettingsFor("llm").demandAt, 5*time.Minute)
+	e.demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
 	return newEngineLedgerHarnessFor(t, e)
 }
 
