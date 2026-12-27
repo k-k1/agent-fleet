@@ -536,7 +536,7 @@ export type IngestJob = {
    *  none does.
    *
    *  🔴 It is NOT "the file is still in the bucket": the CP has no S3 permission at all (ADR
-   *  0072 review R3) and `deleteModel?purge=1` deletes bytes while leaving the job `done` for
+   *  0072 review R3) and `DeleteModel?purge=1` deletes bytes while leaving the job `done` for
    *  ever. What it answers is who would still be broken by losing the file — which is why a
    *  job with nothing pointing at it is the one that is HARDER to forget: that row is then the
    *  last written record of the key. */

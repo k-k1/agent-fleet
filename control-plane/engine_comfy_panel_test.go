@@ -85,11 +85,11 @@ func comfyPanelCall(t *testing.T, a engineAdminAPI, method, body string) (int, s
 	who := store.Identity{ID: "u-root"}
 	switch method {
 	case "GET":
-		writeJSON(rec, http.StatusOK, a.comfyLanStatus(r.Context()))
+		writeJSON(rec, http.StatusOK, a.ComfyLanStatus(r.Context()))
 	case "PUT":
-		a.putComfyLan(rec, r, who)
+		a.PutComfyLan(rec, r, who)
 	case "DELETE":
-		a.deleteComfyLan(rec, r, who)
+		a.DeleteComfyLan(rec, r, who)
 	}
 	return rec.Code, rec.Body.String()
 }
@@ -154,7 +154,7 @@ func TestComfyPanelWinsOverEnvAtBootAndNeverGetsTheEnvKey(t *testing.T) {
 	})
 	mgr, _ := comfyPanelManager(t)
 	ctx := context.Background()
-	p := newEngineComfyPanel(mgr)
+	p := engineComfyPanelOf(mgr)
 
 	for _, tc := range []struct{ key, wantAuth string }{
 		{"panel-secret", "Bearer panel-secret"},
@@ -163,11 +163,11 @@ func TestComfyPanelWinsOverEnvAtBootAndNeverGetsTheEnvKey(t *testing.T) {
 		rec := engineComfyRecord{URL: panelSrv.URL, By: "u-root"}
 		if tc.key != "" {
 			var aerr *apiError
-			if rec.KeyEnc, rec.KeyRef, aerr = p.seal(ctx, tc.key); aerr != nil {
+			if rec.KeyEnc, rec.KeyRef, aerr = p.Seal(ctx, tc.key); aerr != nil {
 				t.Fatalf("seal: %v", aerr)
 			}
 		}
-		if aerr := p.save(ctx, rec); aerr != nil {
+		if aerr := p.Save(ctx, rec); aerr != nil {
 			t.Fatalf("write: %v", aerr)
 		}
 		reg := newEngineRegistry(ctx, mgr)
@@ -443,8 +443,8 @@ func TestComfyPanelStateIsOnTheEngineListForTheOperatorOnly(t *testing.T) {
 	mustOK(t, a, "PUT", `{"url":"http://192.0.2.20:8188","key":"s3cr3t"}`)
 	list := func(super bool) map[string]any {
 		rec := httptest.NewRecorder()
-		a.get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
-			engineIngestGrant{ident: store.Identity{ID: "u1"}, super: super})
+		a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
+			engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: super})
 		if strings.Contains(rec.Body.String(), "s3cr3t") {
 			t.Fatalf("the engine list carries the key: %s", rec.Body.String())
 		}

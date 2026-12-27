@@ -222,13 +222,13 @@ func TestEngineModelPurgeRefusesWithoutAnAuditRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Catalog.Invalidate()
-	a.store = auditFailingStore{st, failEveryAudit}
+	a.Store = auditFailingStore{st, failEveryAudit}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("DELETE", "/api/admin/engines/image/models/tmp-model?purge=1", nil)
 	r.SetPathValue("key", "image")
 	r.SetPathValue("id", "tmp-model")
-	a.deleteModel(rec, r, store.Identity{ID: "u1"})
+	a.DeleteModel(rec, r, store.Identity{ID: "u1"})
 	wantAuditUnavailable(t, "purge", rec)
 	rows, err := st.ListEngineModels(t.Context(), "image")
 	if err != nil || len(rows) != 1 {
@@ -271,7 +271,7 @@ func TestEngineModelPurgeWritesOnePairWithTheAnsweredOutcome(t *testing.T) {
 			e.SSM, e.ActiveParam = failingSSMWriter{}, "/af/engines/image/active"
 		}, http.StatusBadGateway, "the active set was not published: "},
 		{"catalogue unreadable", func(a *engineAdminAPI, _ *engineRuntimeState) {
-			a.store = catalogUnreadableStore{a.store}
+			a.Store = catalogUnreadableStore{a.Store}
 		}, http.StatusOK, "whether it had files is unknown"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -287,7 +287,7 @@ func TestEngineModelPurgeWritesOnePairWithTheAnsweredOutcome(t *testing.T) {
 			r := httptest.NewRequest("DELETE", "/api/admin/engines/image/models/tmp-model?purge=1", nil)
 			r.SetPathValue("key", "image")
 			r.SetPathValue("id", "tmp-model")
-			a.deleteModel(rec, r, store.Identity{ID: "u1"})
+			a.DeleteModel(rec, r, store.Identity{ID: "u1"})
 			if rec.Code != c.wantStatus {
 				t.Fatalf("purge = %d %s, want %d", rec.Code, rec.Body.String(), c.wantStatus)
 			}

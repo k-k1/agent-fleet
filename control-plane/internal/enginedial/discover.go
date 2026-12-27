@@ -11,7 +11,7 @@ package enginedial
 //     `base_model_missing`, the row's only mark that it cannot generate (ADR 0082 decision 6,
 //     ADR 0072 decision 2). This fills in a filename and, for a checkpoint, a family SUGGESTION
 //     from modelsource.FamilyGuess — the same function the ingest form's upstream metadata already
-//     goes through — and stops there. Turning a candidate into a row is postModel, unchanged.
+//     goes through — and stops there. Turning a candidate into a row is PostModel, unchanged.
 //   - it never polls. It runs once, when a person presses the button (ADR 0082 decision 7): the
 //     machine on the other end is somebody's own PC, and its files change only when a person put
 //     one there.

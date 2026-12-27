@@ -108,18 +108,18 @@ func engineKnownArtifacts(models []store.EngineModel, jobs []store.EngineIngestJ
 }
 
 func (a engineAdminAPI) engineStorageRows(ctx context.Context, g engineIngestGrant, role string) ([]store.EngineModel, []store.EngineIngestJob, error) {
-	if a.store == nil {
+	if a.Store == nil {
 		return nil, nil, nil
 	}
-	models, err := a.store.ListEngineModels(ctx, role)
+	models, err := a.Store.ListEngineModels(ctx, role)
 	if err != nil {
 		return nil, nil, err
 	}
 	var jobs []store.EngineIngestJob
-	if g.super {
-		jobs, err = a.store.ListEngineIngestJobsForStorage(ctx, role)
+	if g.Super {
+		jobs, err = a.Store.ListEngineIngestJobsForStorage(ctx, role)
 	} else {
-		jobs, err = a.store.ListEngineIngestJobsForStorageByTenant(ctx, role, g.tenantID)
+		jobs, err = a.Store.ListEngineIngestJobsForStorageByTenant(ctx, role, g.TenantID)
 	}
 	return models, jobs, err
 }

@@ -466,7 +466,7 @@ var rewrapSealSites = map[string]string{
 	"internal/enginetoken/hf.go:Set":            engineHfTokenSetting,
 	"internal/enginetoken/civitai.go:Set":       engineCivitaiTokenSetting,
 	"engine_wiring.go:SealTenantSecret":         "",
-	"engine_comfy_panel.go:seal":                engineComfySetting,
+	"engine_comfy_panel.go:Seal":                engineComfySetting,
 	"rewrap_keys.go:rewrapOne":                  "",
 	"plaintext_sealed.go:sealPlaintextOne":      "",
 }

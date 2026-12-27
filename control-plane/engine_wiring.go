@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
@@ -353,7 +354,7 @@ type (
 func newEngineIngester(c engineIngesterConfig) *engineIngester {
 	c.DestinationUnused = func(ctx context.Context, storage *modelstore.Bucket, role, s3key string) *engineingest.APIError {
 		// The holder and the next act are dropped here and only here: the ingester answers a bare
-		// refusal, and the routes that can draw a button (postIngest) ask the same question
+		// refusal, and the routes that can draw a button (PostIngest) ask the same question
 		// themselves before calling it.
 		aerr := engineIngestDestinationUnused(ctx, c.Models, c.Store, storage, role, s3key).Plain()
 		if aerr == nil {
@@ -453,24 +454,47 @@ func engineLoadedModels(ctx context.Context, eng *engineRuntimeState) []string {
 }
 
 // engineAdminCP is the Control Plane as the admin panel sees it.
-type engineAdminCP struct{ *manager }
+type engineAdminCP struct {
+	enginetoken.Sealer
+	m *manager
+}
 
-func (c engineAdminCP) selectMembership(ms []store.MembershipView, tenantSel string) (store.MembershipView, *apiError) {
+func engineAdminCPOf(mgr *manager) engineAdminCP {
+	return engineAdminCP{engineTokenSealOf(mgr), mgr}
+}
+
+func (c engineAdminCP) IdentityFor(ctx context.Context, r *http.Request) (store.Identity, *apiError) {
+	return c.m.identityFor(ctx, r)
+}
+
+func (c engineAdminCP) SelectMembership(ms []store.MembershipView, tenantSel string) (store.MembershipView, *apiError) {
 	return selectMembership(ms, tenantSel)
 }
 
-func (c engineAdminCP) allowsEngineIngest(limits string) bool {
+func (c engineAdminCP) CheckTenantAdminAccess(ctx context.Context, ident store.Identity, tenantID, slug string) *apiError {
+	return c.m.checkTenantAdminAccess(ctx, ident, tenantID, slug)
+}
+
+func (c engineAdminCP) AllowsEngineIngest(limits string) bool {
 	return parseLimits(limits).AllowEngineIngest
 }
 
-func (c engineAdminCP) catalogChanged(ctx context.Context, role string) {
-	notifyEngineCatalogChanged(ctx, c.manager, role)
+func (c engineAdminCP) CatalogChanged(ctx context.Context, role string) {
+	notifyEngineCatalogChanged(ctx, c.m, role)
+}
+
+// engineComfyPanelOf is nil on a CP with no store.
+func engineComfyPanelOf(mgr *manager) *engineComfyPanel {
+	if mgr == nil || mgr.store == nil {
+		return nil
+	}
+	return newEngineComfyPanel(mgr.store, engineTokenSealOf(mgr))
 }
 
 func newEngineAdminAPI(mgr *manager, reg *engineRegistry, settings store.SettingsStore) engineAdminAPI {
-	a := engineAdminAPI{host: engineAdminCP{mgr}, reg: reg, settings: settings}
+	a := engineAdminAPI{Host: engineAdminCPOf(mgr), Reg: reg, Settings: settings}
 	if mgr != nil {
-		a.store = mgr.store
+		a.Store = mgr.store
 	}
 	return a
 }

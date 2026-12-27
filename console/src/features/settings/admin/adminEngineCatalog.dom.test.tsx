@@ -356,7 +356,7 @@ describe("model catalogue pane", () => {
 
   // 🔴 The other half of the family trigger, and the one that costs without buying anything: a
   // family the CP names ITSELF must not re-plan. The plan that carried it was already built from
-  // it (enginePlanFor falls back to its own guess when the body names none), so asking again
+  // it (EnginePlanFor falls back to its own guess when the body names none), so asking again
   // returns the identical plan — a second upstream read of the main file AND of every part, and a
   // card that blanks and redraws because the effect opens with setPlan(null)/setAccepted(false).
   // Measured before this was fixed: 2 on open for a family the CP can name, 1 for one it cannot.

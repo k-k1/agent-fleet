@@ -12,18 +12,18 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 )
 
-// get (GET /api/admin/engines) lists every engine with its mode and what ECS is doing — or, for
+// Get (GET /api/admin/engines) lists every engine with its mode and what ECS is doing — or, for
 // a granted tenant_admin, the subset of that row engineTenantAdminRow keeps.
 //
 // `super_admin` rides on the envelope rather than being left to the client to work out from
 // which fields arrived. The panel has to decide whether to draw controls, and inferring that
 // from "did `mode` turn up" is a rule that breaks silently the day a field is renamed — in the
 // direction that shows a tenant_admin buttons that 403.
-func (a engineAdminAPI) get(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
+func (a engineAdminAPI) Get(w http.ResponseWriter, r *http.Request, g engineIngestGrant) {
 	out := []map[string]any{}
-	for _, e := range a.reg.List() {
-		row := a.row(r.Context(), e)
-		if !g.super {
+	for _, e := range a.Reg.List() {
+		row := a.Row(r.Context(), e)
+		if !g.Super {
 			row = engineTenantAdminRow(row)
 		}
 		out = append(out, row)
@@ -32,17 +32,17 @@ func (a engineAdminAPI) get(w http.ResponseWriter, r *http.Request, g engineInge
 	// (engine_civitai_red.go). It rides here because every screen with a source tab strip already
 	// reads this route, and because the list has to be known before the first search rather than
 	// discovered by being refused one.
-	body := map[string]any{"engines": out, "super_admin": g.super,
-		"catalog_sources": a.civitaiRed().sources(r.Context())}
+	body := map[string]any{"engines": out, "super_admin": g.Super,
+		"catalog_sources": a.civitaiRed().Sources(r.Context())}
 	// The LAN ComfyUI panel's state rides here rather than on a read of its own, so opening the
 	// engines screen stays one request (engine_comfy_panel.go). Operator-only, like the panel.
-	if g.super {
-		body["comfy_lan"] = a.comfyLanStatus(r.Context())
+	if g.Super {
+		body["comfy_lan"] = a.ComfyLanStatus(r.Context())
 	}
 	writeJSON(w, http.StatusOK, body)
 }
 
-// row is one engine's status line. `ready` is deliberately NOT here: answering it means a health
+// Row is one engine's status line. `ready` is deliberately NOT here: answering it means a health
 // call, an engine at desired 0 is the normal state, and a panel that polls this list would
 // otherwise dial a sleeping box on every refresh. What ECS says is the honest answer to "is
 // it running", and it costs a cached read.
@@ -60,7 +60,7 @@ func (a engineAdminAPI) get(w http.ResponseWriter, r *http.Request, g engineInge
 //
 // `models` (the flat id list) and `model_rows` both ride: the first is what the panel showed
 // before the catalogue existed and what a client written against it still reads.
-func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[string]any {
+func (a engineAdminAPI) Row(ctx context.Context, e *engineRuntimeState) map[string]any {
 	mode := e.Mode(ctx)
 	cfg := e.ControlCfg(ctx)
 	catalogue := e.Catalog.List(ctx)

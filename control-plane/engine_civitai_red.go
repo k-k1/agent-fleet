@@ -63,28 +63,28 @@ var engineCatalogSourcesPlain = []string{"hf", "civitai"}
 // engineCivitaiRed is the gate: the deployment's permission and the administrator's choice
 // within it.
 type engineCivitaiRed struct {
-	settings store.SettingsStore // nil in tests and before the store exists
-	offered  bool
+	Settings store.SettingsStore // nil in tests and before the store exists
+	Offered  bool
 }
 
-// available reports whether this deployment may offer the source at all — the deployer's half,
+// Available reports whether this deployment may offer the source at all — the deployer's half,
 // and what decides whether the Console draws the switch.
-func (g engineCivitaiRed) available() bool { return g.offered }
+func (g engineCivitaiRed) Available() bool { return g.Offered }
 
-// on reports whether the source may be searched right now.
+// On reports whether the source may be searched right now.
 //
 // An unreadable store answers the boot value rather than "off": the row is an OVERRIDE, and a
 // store that cannot be read has not said anything to override it with. That is the same
 // tie-break brandResolver.resolve and engineCivitaiTokens.Configured already make — a read
 // failure never invents a value.
-func (g engineCivitaiRed) on(ctx context.Context) bool {
-	if !g.offered {
+func (g engineCivitaiRed) On(ctx context.Context) bool {
+	if !g.Offered {
 		return false
 	}
-	if g.settings == nil {
+	if g.Settings == nil {
 		return true
 	}
-	v, err := g.settings.GetSetting(ctx, engineCivitaiRedSetting)
+	v, err := g.Settings.GetSetting(ctx, engineCivitaiRedSetting)
 	if err != nil {
 		log.Printf("engines: civitai-red setting unreadable: %v", err)
 		return true
@@ -92,7 +92,7 @@ func (g engineCivitaiRed) on(ctx context.Context) bool {
 	return strings.TrimSpace(v) != "off"
 }
 
-// sources is the source list this deployment's catalogue search offers, for the Console to draw
+// Sources is the source list this deployment's catalogue search offers, for the Console to draw
 // its tab strips from. It exists so that "which sources are there" has ONE answer: the three
 // tab strips used to carry the list as a literal each, and a gate added to two of three is a
 // gate with a way around it.
@@ -100,9 +100,9 @@ func (g engineCivitaiRed) on(ctx context.Context) bool {
 // A fresh slice every time, never the package variable: an answer that shares its backing array
 // with the list every other request is about to read is one append away from a wire that changes
 // under a caller who did nothing.
-func (g engineCivitaiRed) sources(ctx context.Context) []string {
+func (g engineCivitaiRed) Sources(ctx context.Context) []string {
 	out := append([]string(nil), engineCatalogSourcesPlain...)
-	if g.on(ctx) {
+	if g.On(ctx) {
 		out = append(out, engineCivitaiRedSource)
 	}
 	return out
@@ -112,14 +112,14 @@ func (g engineCivitaiRed) sources(ctx context.Context) []string {
 // deleted one — so that the panel can say the choice was made rather than inferring it from an
 // absence it cannot tell from a fresh deployment.
 func (g engineCivitaiRed) set(ctx context.Context, enabled bool) error {
-	if g.settings == nil {
+	if g.Settings == nil {
 		return errors.New("no settings store")
 	}
 	v := "off"
 	if enabled {
 		v = "on"
 	}
-	return g.settings.SetSetting(ctx, engineCivitaiRedSetting, v)
+	return g.Settings.SetSetting(ctx, engineCivitaiRedSetting, v)
 }
 
 // engineCivitaiRedUnavailable is the refusal a write gets on a deployment that does not offer
@@ -146,24 +146,24 @@ type engineCivitaiRedStatus struct {
 }
 
 func (a engineAdminAPI) civitaiRed() engineCivitaiRed {
-	return engineCivitaiRed{settings: a.settings, offered: engineCivitaiRedOffered}
+	return engineCivitaiRed{Settings: a.Settings, Offered: engineCivitaiRedOffered}
 }
 
 func (a engineAdminAPI) civitaiRedNow(ctx context.Context) engineCivitaiRedStatus {
 	g := a.civitaiRed()
-	return engineCivitaiRedStatus{Available: g.available(), Enabled: g.on(ctx)}
+	return engineCivitaiRedStatus{Available: g.Available(), Enabled: g.On(ctx)}
 }
 
-// getCivitaiRed (GET /api/admin/engines/civitai-red) reads the switch.
-func (a engineAdminAPI) getCivitaiRed(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+// GetCivitaiRed (GET /api/admin/engines/civitai-red) reads the switch.
+func (a engineAdminAPI) GetCivitaiRed(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	writeJSON(w, http.StatusOK, a.civitaiRedNow(r.Context()))
 }
 
-// putCivitaiRed (PUT, body {enabled:bool}) moves it. super_admin only and audited, like every
+// PutCivitaiRed (PUT, body {enabled:bool}) moves it. super_admin only and audited, like every
 // other deployment-wide write.
-func (a engineAdminAPI) putCivitaiRed(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a engineAdminAPI) PutCivitaiRed(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	g := a.civitaiRed()
-	if !g.available() {
+	if !g.Available() {
 		writeAPIErr(w, engineCivitaiRedUnavailable())
 		return
 	}

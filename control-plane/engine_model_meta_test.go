@@ -59,7 +59,7 @@ func TestRefreshModelMetaWritesTheNameOntoAnExistingRow(t *testing.T) {
 		Source: "civitai:128713",
 		Files:  []store.EngineModelFile{{S3Key: "image/checkpoints/dreamshaper_8.safetensors"}}})
 
-	rec := h.call(t, h.a.refreshModelMeta, "POST", "/api/admin/engines/image/models/dreamshaper_8_128713/meta",
+	rec := h.call(t, h.a.RefreshModelMeta, "POST", "/api/admin/engines/image/models/dreamshaper_8_128713/meta",
 		"", map[string]string{"id": "dreamshaper_8_128713"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("meta = %d: %s", rec.Code, rec.Body.String())
@@ -97,7 +97,7 @@ func TestRefreshModelMetaRefusesARowWithNoPage(t *testing.T) {
 	h.row(t, store.EngineModel{ID: "by-url", Kind: "checkpoint", Source: "url:https://example.invalid/x.safetensors"})
 
 	for _, id := range []string{"seeded", "by-url"} {
-		rec := h.call(t, h.a.refreshModelMeta, "POST", "/api/admin/engines/image/models/"+id+"/meta",
+		rec := h.call(t, h.a.RefreshModelMeta, "POST", "/api/admin/engines/image/models/"+id+"/meta",
 			"", map[string]string{"id": id})
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: meta = %d: %s", id, rec.Code, rec.Body.String())

@@ -189,8 +189,8 @@ func engineFamilyPartsFor(family string) []engineFamilyPart {
 // 🔴 Neither substitutes for the other: a record without an object is a key whose bytes were
 // purged, and an object without a record is bytes nobody can say the provenance of.
 type enginePartsHeld struct {
-	known   map[string]*engineKnownArtifact
-	storage *modelstore.Bucket
+	Known   map[string]*engineKnownArtifact
+	Storage *modelstore.Bucket
 }
 
 // enginePartsHeld gathers the two records a plan reuses bytes from. It is on the admin API
@@ -205,9 +205,9 @@ func (a engineAdminAPI) enginePartsHeld(ctx context.Context, g engineIngestGrant
 		log.Printf("engines: parts plan could not read %s's storage rows (%v): reuse is skipped", role, err)
 		return held
 	}
-	held.known = engineKnownArtifacts(models, jobs)
-	if ing := a.reg.Ingester(); ing != nil {
-		held.storage = ing.Storage()
+	held.Known = engineKnownArtifacts(models, jobs)
+	if ing := a.Reg.Ingester(); ing != nil {
+		held.Storage = ing.Storage()
 	}
 	return held
 }

@@ -149,7 +149,7 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
   const plannedFamily = image && !isLora ? baseModel : "";
   // What re-planning is triggered BY, which is not the same as what is sent. `baseModel` also
   // holds the family the CP named itself, and asking again with that changes nothing: the plan
-  // that carried it was already built from it (enginePlanFor falls back to its own guess when the
+  // that carried it was already built from it (EnginePlanFor falls back to its own guess when the
   // body names none), so the second answer is identical. Measured on this screen: a row whose
   // family the CP can name resolved TWICE on open, blanking the plan card in between, and a
   // family it cannot name resolved once. Only an operator's pick belongs here.

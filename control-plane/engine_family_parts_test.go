@@ -83,7 +83,7 @@ func TestIngestIgnoresARoleTheRequestClaims(t *testing.T) {
 	  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the press = %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -135,7 +135,7 @@ func TestIngestStagesASplitFamilysWeightsWhereItsLoaderLooks(t *testing.T) {
 		  "source":{"hf":{"repo":"`+repo+`","file":"`+file+`"}}}`)
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 		return rec.Code, rec.Body.String()
 	}
 

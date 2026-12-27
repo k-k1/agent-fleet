@@ -212,7 +212,7 @@ func putClass(t *testing.T, a engineAdminAPI, body string) (int, map[string]any)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("PUT", "/api/admin/engines/image/class", strings.NewReader(body))
 	r.SetPathValue("key", "image")
-	a.putClass(rec, r, store.Identity{ID: "u1"})
+	a.PutClass(rec, r, store.Identity{ID: "u1"})
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
@@ -265,7 +265,7 @@ func putSpot(t *testing.T, a engineAdminAPI, body string) (int, map[string]any) 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("PUT", "/api/admin/engines/image/spot", strings.NewReader(body))
 	r.SetPathValue("key", "image")
-	a.putSpot(rec, r, store.Identity{ID: "u1"})
+	a.PutSpot(rec, r, store.Identity{ID: "u1"})
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
@@ -398,7 +398,7 @@ func putModelReq(t *testing.T, a engineAdminAPI, id, body string) (int, map[stri
 	r := httptest.NewRequest("PUT", "/api/admin/engines/image/models/"+id, strings.NewReader(body))
 	r.SetPathValue("key", "image")
 	r.SetPathValue("id", id)
-	a.putModel(rec, r, store.Identity{ID: "u1"})
+	a.PutModel(rec, r, store.Identity{ID: "u1"})
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out

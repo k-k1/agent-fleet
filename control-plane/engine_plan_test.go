@@ -108,7 +108,7 @@ func enginePlanOf(t *testing.T, a engineAdminAPI, e *engineRuntimeState, body st
 	if aerr != nil {
 		t.Fatalf("resolve: %s", aerr.message)
 	}
-	plan, _ := a.enginePlanFor(t.Context(), engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true}, e, b, res)
+	plan, _ := a.EnginePlanFor(t.Context(), engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true}, e, b, res)
 	return plan
 }
 
@@ -120,7 +120,7 @@ func enginePlanOf(t *testing.T, a engineAdminAPI, e *engineRuntimeState, body st
 // test would be a value nobody can recompute after the planner changes one field.
 func enginePressBody(t *testing.T, a engineAdminAPI, role, body string) string {
 	t.Helper()
-	e := a.reg.Get(role)
+	e := a.Reg.Get(role)
 	if e == nil {
 		t.Fatalf("no engine %q in the fixture registry", role)
 	}
@@ -276,7 +276,7 @@ func TestPlanMovesBytesThatAreHereUnderAKeyNoLoaderLists(t *testing.T) {
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
 	  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)
 
-	main, ok := plan.main()
+	main, ok := plan.Main()
 	if !ok || main.Action != enginePlanMove {
 		t.Fatalf("the main file = %+v, want a move", main)
 	}
@@ -428,7 +428,7 @@ func TestIngestRefusesAPlanTheBucketHasMovedUnder(t *testing.T) {
 		  "source":{"hf":{"repo":"circlestone-labs/Anima",
 		  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("a stale plan = %d, want 409 (%s)", rec.Code, rec.Body.String())
@@ -465,7 +465,7 @@ func TestIngestRefusesAPlanTheBucketHasMovedUnder(t *testing.T) {
 		  "source":{"hf":{"repo":"circlestone-labs/Anima",
 		  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`))
 	r2.SetPathValue("key", "image")
-	a.postIngest(ok, r2, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(ok, r2, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if ok.Code != http.StatusOK {
 		t.Fatalf("the fresh plan's own token = %d (%s)", ok.Code, ok.Body.String())
 	}
@@ -483,7 +483,7 @@ func TestIngestStartsExactlyWhatThePlanNamed(t *testing.T) {
 		  "source":{"hf":{"repo":"circlestone-labs/Anima",
 		  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the press = %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -607,10 +607,10 @@ func TestLedgerLookupNeedsBothProofs(t *testing.T) {
 	key, identity := "image/vae/x.safetensors", "hf:a/b@c/x.safetensors#sha256:dd"
 	head := &modelstoretest.Metadata{States: map[string]string{}, Bytes: map[string]int64{}}
 	held := enginePartsHeld{
-		known: map[string]*engineKnownArtifact{
+		Known: map[string]*engineKnownArtifact{
 			key: {S3Key: key, ArtifactIdentity: identity, Reusable: true, ModelIDs: map[string]struct{}{}},
 		},
-		storage: modelstore.New("image", head),
+		Storage: modelstore.New("image", head),
 	}
 	ctx := context.Background()
 	if _, _, ok := engineLedgerLookup(ctx, held, identity); ok {
@@ -624,7 +624,7 @@ func TestLedgerLookupNeedsBothProofs(t *testing.T) {
 		t.Error("a different upstream file matched the same key")
 	}
 	// An upload that may still replace those bytes is not something to reuse.
-	held.known[key].InFlight = true
+	held.Known[key].InFlight = true
 	if _, _, ok := engineLedgerLookup(ctx, held, identity); ok {
 		t.Error("a key with an ingest in flight was offered for reuse")
 	}
@@ -806,7 +806,7 @@ func TestIngestStoresConflictInPartFollowUpSpec(t *testing.T) {
 		  "source":{"hf":{"repo":"circlestone-labs/Anima",
 		  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the press = %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -883,7 +883,7 @@ func TestPlanAllReusePartsSkipListEngineModels(t *testing.T) {
 	e.Catalog.Invalidate()
 
 	cs := &listCountStore{Store: st}
-	a.store = cs
+	a.Store = cs
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",

@@ -122,7 +122,7 @@ func vaeComfyAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store
 func vaeModelRows(t *testing.T, a engineAdminAPI, e *engineRuntimeState) map[string]map[string]any {
 	t.Helper()
 	out := map[string]map[string]any{}
-	rows, _ := a.row(t.Context(), e)["model_rows"].([]map[string]any)
+	rows, _ := a.Row(t.Context(), e)["model_rows"].([]map[string]any)
 	for _, r := range rows {
 		id, _ := r["id"].(string)
 		out[id] = r
@@ -226,7 +226,7 @@ func TestCompleteSaysWhenTheVaeQuestionWasNeverAsked(t *testing.T) {
 
 	answer := func(t *testing.T) engineCompleteAnswer {
 		t.Helper()
-		rec := h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/seeded/complete",
+		rec := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/seeded/complete",
 			`{"check":true}`, map[string]string{"id": "seeded"})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("complete = %d %s", rec.Code, rec.Body.String())

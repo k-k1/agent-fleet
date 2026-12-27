@@ -197,7 +197,7 @@ func TestDiscoverModelsRouteRefusesABorrowedRow(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/discover", nil)
 	r.SetPathValue("key", "image")
-	a.discoverModelsGrant(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.DiscoverModelsGrant(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), errCodeEngineNotOurs) {
 		t.Fatalf("discover on a borrowed row = %d (%s), want 400 %s", rec.Code, rec.Body.String(), errCodeEngineNotOurs)
@@ -217,7 +217,7 @@ func TestDiscoverModelsRouteRefusesAManagedRow(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/discover", nil)
 	r.SetPathValue("key", "image")
-	a.discoverModelsGrant(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.DiscoverModelsGrant(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), errCodeEngineDiscoverUnsupported) {
 		t.Fatalf("discover on a managed row = %d (%s), want 400 %s", rec.Code, rec.Body.String(), errCodeEngineDiscoverUnsupported)
@@ -243,7 +243,7 @@ func TestDiscoverModelsRouteSucceedsOnAnExternalComfyRow(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/comfy-lan/discover", nil)
 	r.SetPathValue("key", "comfy-lan")
-	a.discoverModelsGrant(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.DiscoverModelsGrant(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("discover on an external row = %d (%s)", rec.Code, rec.Body.String())

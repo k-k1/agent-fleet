@@ -44,11 +44,11 @@ func TestGatedIngestFollowsTheRegisteredToken(t *testing.T) {
 	mgr := &manager{store: st}
 	mgr.master32 = master[:]
 	mgr.custodian = newLocalCustodian(mgr.master32)
-	a.store, a.host = mgr.store, engineAdminCP{mgr}
+	a.Store, a.Host = mgr.store, engineAdminCPOf(mgr)
 	sm := &enginetokentest.Secrets{}
 	def := engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"},
 		TokenSecret: "arn:aws:secretsmanager:ap-northeast-1:1:secret:af-x-hf"}
-	a.reg.Ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{Refuse: "not reached"},
+	a.Reg.Ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{Refuse: "not reached"},
 		Store: st, Models: st, HF: newEngineHfTokens(def, st, mgr, sm)})
 
 	gated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +67,7 @@ func TestGatedIngestFollowsTheRegisteredToken(t *testing.T) {
 		  "license_accepted":true,"source":{"hf":{"repo":"black-forest-labs/FLUX.1-dev","file":"flux1-dev.safetensors"}}}`)
 		r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(body))
 		r.SetPathValue("key", "image")
-		a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		a.PostIngest(rec, r, engineIngestGrant{Ident: store.Identity{ID: "u1"}})
 		return rec
 	}
 
@@ -80,7 +80,7 @@ func TestGatedIngestFollowsTheRegisteredToken(t *testing.T) {
 		t.Error("a refused ingest still wrote to the secret")
 	}
 
-	if aerr := a.reg.Ing.HFTokens().Set(context.Background(), "hf_secret_value", "admin1"); aerr != nil {
+	if aerr := a.Reg.Ing.HFTokens().Set(context.Background(), "hf_secret_value", "admin1"); aerr != nil {
 		t.Fatalf("set: %v", aerr.Message)
 	}
 	staged := sm.Count()
@@ -116,11 +116,11 @@ func TestHfTokenRoutesRegisterAndRemove(t *testing.T) {
 	mgr := &manager{store: st}
 	mgr.master32 = master[:]
 	mgr.custodian = newLocalCustodian(mgr.master32)
-	a.store, a.host = mgr.store, engineAdminCP{mgr}
+	a.Store, a.Host = mgr.store, engineAdminCPOf(mgr)
 	sm := &enginetokentest.Secrets{}
 	def := engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"},
 		TokenSecret: "arn:aws:secretsmanager:ap-northeast-1:1:secret:af-x-hf"}
-	a.reg.Ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+	a.Reg.Ing = newEngineIngester(engineIngesterConfig{Def: def, Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
 		HF: newEngineHfTokens(def, st, mgr, sm)})
 
 	call := func(method, body string) (int, map[string]any) {
@@ -128,11 +128,11 @@ func TestHfTokenRoutesRegisterAndRemove(t *testing.T) {
 		r := httptest.NewRequest(method, "/api/admin/engines/hf-token", strings.NewReader(body))
 		switch method {
 		case "GET":
-			a.getHfToken(rec, r, store.Identity{ID: "u1"})
+			a.GetHfToken(rec, r, store.Identity{ID: "u1"})
 		case "PUT":
-			a.putHfToken(rec, r, store.Identity{ID: "u1"})
+			a.PutHfToken(rec, r, store.Identity{ID: "u1"})
 		case "DELETE":
-			a.deleteHfToken(rec, r, store.Identity{ID: "u1"})
+			a.DeleteHfToken(rec, r, store.Identity{ID: "u1"})
 		}
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)

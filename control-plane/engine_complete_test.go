@@ -37,7 +37,7 @@ func planActions(t *testing.T, m store.EngineModel, l *engineLedger, b engineCom
 	}
 	out := map[string]engineCompleteFile{}
 	for _, s := range steps {
-		out[s.wire.Flag] = s.wire
+		out[s.Wire.Flag] = s.Wire
 	}
 	return out
 }
@@ -63,15 +63,15 @@ func TestCompletePlansOnlyTheMoveWhenThePartsAreAlreadyAttached(t *testing.T) {
 		t.Fatalf("plan = %+v, want the move alone", steps)
 	}
 	s := steps[0]
-	if s.wire.Action != engineCompleteActMove || s.wire.Flag != "--diffusion-model" ||
-		s.from != misplaced || s.to != "image/diffusion_models/anima_v1.safetensors" {
-		t.Fatalf("the step = %+v (%s -> %s)", s.wire, s.from, s.to)
+	if s.Wire.Action != engineCompleteActMove || s.Wire.Flag != "--diffusion-model" ||
+		s.From != misplaced || s.To != "image/diffusion_models/anima_v1.safetensors" {
+		t.Fatalf("the step = %+v (%s -> %s)", s.Wire, s.From, s.To)
 	}
 	// 🔴 The identity travels with the bytes. A move reaches no upstream, so an identity that
 	// could not be re-derived — a gated repository, a Civitai version taken down — must not be
 	// dropped from a file that still has one.
-	if s.file.ArtifactIdentity != "hf:circlestone-labs/Anima@main/x#sha256:ab" {
-		t.Errorf("the move lost the artifact identity: %+v", s.file)
+	if s.File.ArtifactIdentity != "hf:circlestone-labs/Anima@main/x#sha256:ab" {
+		t.Errorf("the move lost the artifact identity: %+v", s.File)
 	}
 	if answer := engineCompleteAnswerOf(steps); answer.Action != engineCompleteMoving ||
 		answer.BytesToDownload != 0 {
@@ -262,7 +262,7 @@ func TestCompleteRouteAttachesWhatIsAlreadyHereAndThenSaysNone(t *testing.T) {
 	h.row(t, store.EngineModel{ID: "anima_v1", Kind: "checkpoint", BaseModel: "anima",
 		Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/anima_v1.safetensors"}}})
 
-	rec := h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/anima_v1/complete",
+	rec := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/anima_v1/complete",
 		`{}`, map[string]string{"id": "anima_v1"})
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"action":"attached"`) {
 		t.Fatalf("complete = %d %s, want the parts declared and nothing downloaded", rec.Code, rec.Body.String())
@@ -274,7 +274,7 @@ func TestCompleteRouteAttachesWhatIsAlreadyHereAndThenSaysNone(t *testing.T) {
 	if len(engineMissingFileFlags("comfy", m)) != 0 {
 		t.Errorf("the row is still refused by the files guard: %+v", m.Files)
 	}
-	again := h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/anima_v1/complete",
+	again := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/anima_v1/complete",
 		`{}`, map[string]string{"id": "anima_v1"})
 	if !strings.Contains(again.Body.String(), `"action":"none"`) {
 		t.Errorf("a second press = %s, want nothing to do", again.Body.String())
@@ -290,7 +290,7 @@ func TestCompleteTakesFlux1PartsInWithOnePress(t *testing.T) {
 	h.row(t, store.EngineModel{ID: "flux1-dev-fp8", Kind: "checkpoint", BaseModel: "flux1",
 		Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/flux1-dev-fp8.safetensors"}}})
 
-	rec := h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/flux1-dev-fp8/complete",
+	rec := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/flux1-dev-fp8/complete",
 		`{"check":true}`, map[string]string{"id": "flux1-dev-fp8"})
 	var check engineCompleteAnswer
 	if err := json.Unmarshal(rec.Body.Bytes(), &check); err != nil || rec.Code != http.StatusOK {
@@ -314,7 +314,7 @@ func TestCompleteTakesFlux1PartsInWithOnePress(t *testing.T) {
 		t.Fatalf("a check started %d task(s)", len(h.ecs.Run))
 	}
 
-	rec = h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/flux1-dev-fp8/complete",
+	rec = h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/flux1-dev-fp8/complete",
 		`{"license_accepted":true}`, map[string]string{"id": "flux1-dev-fp8"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("press = %d %s", rec.Code, rec.Body.String())
@@ -348,7 +348,7 @@ func TestCompleteSecondFlux1RowReusesTheStagedParts(t *testing.T) {
 	// Every upstream lookup 404s, so the answer below comes from the bucket alone: a regression
 	// that fetched a part would surface as that part missing, never as a real network call.
 	engineHFRepoStub(t, nil)
-	rec := h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/flux1-schnell-fp8/complete",
+	rec := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/flux1-schnell-fp8/complete",
 		`{}`, map[string]string{"id": "flux1-schnell-fp8"})
 	var answer engineCompleteAnswer
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK {
@@ -372,7 +372,7 @@ func TestCompleteCheckActsOnNothing(t *testing.T) {
 			{Flag: "--diffusion-model", S3Key: "image/diffusion_models/krea2.safetensors"},
 			{Flag: "--clip_l", S3Key: "image/text_encoders/qwen3vl.safetensors"},
 		}})
-	rec := h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/krea2/complete",
+	rec := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/krea2/complete",
 		`{"check":true}`, map[string]string{"id": "krea2"})
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"action":"attached"`) {
 		t.Fatalf("check = %d %s", rec.Code, rec.Body.String())
@@ -399,7 +399,7 @@ func TestCompleteAnswersWhatTheConsoleDrawsButtonsFrom(t *testing.T) {
 	h.put(misplaced, 4_180_000_000)
 	h.put("image/text_encoders/qwen_3_06b_base.safetensors", 1_190_000_000)
 	h.put("image/vae/qwen_image_vae.safetensors", 253_800_000)
-	rec := h.call(t, h.a.postObjectRegister, "POST", "/api/admin/engines/image/objects/register",
+	rec := h.call(t, h.a.PostObjectRegister, "POST", "/api/admin/engines/image/objects/register",
 		`{"key":"`+misplaced+`","base_model":"anima"}`, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("register = %d %s", rec.Code, rec.Body.String())
@@ -422,7 +422,7 @@ func TestCompleteAnswersWhatTheConsoleDrawsButtonsFrom(t *testing.T) {
 		}
 	}
 	// And the ledger lends that same id to the object, which is what the dismiss button addresses.
-	led := h.call(t, h.a.getObjects, "GET", "/api/admin/engines/image/objects", "", nil)
+	led := h.call(t, h.a.GetObjects, "GET", "/api/admin/engines/image/objects", "", nil)
 	var ledger engineObjectsResponse
 	if err := json.Unmarshal(led.Body.Bytes(), &ledger); err != nil {
 		t.Fatal(err)
@@ -465,7 +465,7 @@ func TestCompleteRouteRecordsOnlyWhatItDid(t *testing.T) {
 	h.row(t, store.EngineModel{ID: "anima_v1", Kind: "checkpoint", BaseModel: "anima",
 		Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/anima_v1.safetensors"}}})
 	press := func(id, body string) *httptest.ResponseRecorder {
-		return h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/"+id+"/complete",
+		return h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/"+id+"/complete",
 			body, map[string]string{"id": id})
 	}
 	rows := func() []store.AuditLog { return auditRowsOf(t, h.st, "", "engine.image.model.complete") }
@@ -511,7 +511,7 @@ func TestCompleteMoveRecordsItsDeclarationAndItsStart(t *testing.T) {
 		return h
 	}
 	press := func(h *engineLedgerHarness) *httptest.ResponseRecorder {
-		return h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/krea2/complete",
+		return h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/krea2/complete",
 			`{}`, map[string]string{"id": "krea2"})
 	}
 	const from, to = "image/vae/split_files/vae/qwen_image_vae.safetensors", "image/vae/qwen_image_vae.safetensors"

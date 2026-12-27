@@ -17,7 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// putModel (PUT /api/admin/engines/{key}/models/{id}) is the catalogue's one mutation route
+// PutModel (PUT /api/admin/engines/{key}/models/{id}) is the catalogue's one mutation route
 // (ADR 0072 decision 7). The body carries whichever of the three it means:
 //
 //	{"enabled": true|false}   switch a model on or off — i.e. sync it onto the box, or stop
@@ -32,10 +32,10 @@ import (
 // the next start (decision 4): the box holds one checkpoint chosen by a startup flag, and
 // silently redeploying the service would kill whatever generation is in flight. The panel says
 // so; a deliberate restart is the mode toggle.
-func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a engineAdminAPI) PutModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	id := strings.TrimSpace(r.PathValue("id"))
-	e := a.reg.Get(key)
+	e := a.Reg.Get(key)
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
@@ -43,7 +43,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 	if a.refuseBorrowedWrite(w, e, "what this engine may load") {
 		return
 	}
-	if a.store == nil {
+	if a.Store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -120,7 +120,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 	// STORE is logged and not raised, because the edit the operator actually asked for must not
 	// fail over a cache fill.
 	if loading {
-		a.healGeometry(ctx, e, id)
+		a.HealGeometry(ctx, e, id)
 	}
 	if loading && !b.ConfirmVram {
 		if aerr := engineVramGuard(ctx, e, id); aerr != nil {
@@ -170,23 +170,23 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 				strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, want)})
 			return
 		}
-		found, err = a.store.SetEngineModelBaseModel(ctx, key, id, want)
+		found, err = a.Store.SetEngineModelBaseModel(ctx, key, id, want)
 		action = "base_model " + want
 	case b.NegativePrompt != nil:
-		found, err = a.store.SetEngineModelNegativePrompt(ctx, key, id, strings.TrimSpace(*b.NegativePrompt))
+		found, err = a.Store.SetEngineModelNegativePrompt(ctx, key, id, strings.TrimSpace(*b.NegativePrompt))
 		// The VALUE is deliberately not in the audit line: it is free text an administrator can
 		// make as long as they like, and an audit trail is not the place to carry a paragraph.
 		action = "negative_prompt"
 	case b.TrainedWords != nil:
 		// Blank entries are dropped rather than stored: a comma-separated box answers a trailing
 		// comma with an empty word, and an empty chip in the pane is a trigger nobody can remove.
-		found, err = a.store.SetEngineModelTrainedWords(ctx, key, id, modelsource.TrimStrings(*b.TrainedWords))
+		found, err = a.Store.SetEngineModelTrainedWords(ctx, key, id, modelsource.TrimStrings(*b.TrainedWords))
 		action = "trained_words"
 	case b.Params != nil:
 		// Cleaned, not refused: modelfile.ParamsClean drops what the provider could not run and
 		// keeps the rest, and a set that cleans down to nothing clears the row's declaration.
 		p := modelfile.ParamsClean(b.Params)
-		found, err = a.store.SetEngineModelParams(ctx, key, id, p)
+		found, err = a.Store.SetEngineModelParams(ctx, key, id, p)
 		action = "params"
 		if p == nil {
 			action = "params cleared"
@@ -218,7 +218,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 			writeAPIErr(w, aerr)
 			return
 		}
-		found, err = a.store.SetEngineModelWindow(ctx, key, id, next.ContextTokens, next.MaxOutputTokens)
+		found, err = a.Store.SetEngineModelWindow(ctx, key, id, next.ContextTokens, next.MaxOutputTokens)
 		action = fmt.Sprintf("window %d/%d", next.ContextTokens, next.MaxOutputTokens)
 	case b.VramMiB != nil:
 		cur, ok := engineCatalogModel(ctx, e, id)
@@ -236,16 +236,16 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 			writeAPIErr(w, aerr)
 			return
 		}
-		found, err = a.store.SetEngineModelVram(ctx, key, id, next.VramMiB)
+		found, err = a.Store.SetEngineModelVram(ctx, key, id, next.VramMiB)
 		action = fmt.Sprintf("vram_mib %d", next.VramMiB)
 	case b.Selected != nil && *b.Selected:
-		found, err = a.store.SetEngineModelSelected(ctx, key, id)
+		found, err = a.Store.SetEngineModelSelected(ctx, key, id)
 		action = "select"
 	case b.Default != nil && *b.Default:
-		found, err = a.store.SetEngineModelDefault(ctx, key, id)
+		found, err = a.Store.SetEngineModelDefault(ctx, key, id)
 		action = "default"
 	case b.Enabled != nil:
-		found, err = a.store.SetEngineModelEnabled(ctx, key, id, *b.Enabled)
+		found, err = a.Store.SetEngineModelEnabled(ctx, key, id, *b.Enabled)
 		action = "enable"
 		if !*b.Enabled {
 			action = "disable"
@@ -279,8 +279,8 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 	a.audit(ctx, ident, "engine."+key+".model", action+" "+id)
 	// Detached: the fan-out dials every running workspace, and nobody is waiting for it. A
 	// workspace that misses the push catches up on the catalogue's own 10-minute TTL.
-	go a.host.catalogChanged(context.WithoutCancel(ctx), key)
-	writeJSON(w, http.StatusOK, a.row(ctx, e))
+	go a.Host.CatalogChanged(context.WithoutCancel(ctx), key)
+	writeJSON(w, http.StatusOK, a.Row(ctx, e))
 }
 
 // engineVramGuard is the one place a model is compared with the card before it is switched on
@@ -336,7 +336,7 @@ func engineVramGuardRow(ctx context.Context, e *engineRuntimeState, m store.Engi
 	// need came back as 17093 MiB of weights, fitted the 22000 MiB rung, was enabled without a
 	// word — and llama.cpp then asked for 16384 MiB of KV cache on top and the L4 answered
 	// `cudaMalloc failed: out of memory`. Passing that silently is the bug. The number cannot be
-	// computed here (that is what "no geometry" means) — healGeometry has already TRIED, on this
+	// computed here (that is what "no geometry" means) — HealGeometry has already TRIED, on this
 	// same request, and the bucket would not say — so the answer is to say so and let the
 	// operator confirm or declare vram_mib.
 	//
@@ -459,7 +459,7 @@ func engineFilesFromBody(raw json.RawMessage, rows []engineModelFileBody) ([]eng
 	return rows, nil
 }
 
-// postModel (POST /api/admin/engines/{key}/models) registers a file that is already in the
+// PostModel (POST /api/admin/engines/{key}/models) registers a file that is already in the
 // models bucket. It is the manual half of what phase P4's ingest will do for itself.
 //
 // The row is created DISABLED whatever the body says. "The file is in the bucket" and "members
@@ -472,9 +472,9 @@ func engineFilesFromBody(raw json.RawMessage, rows []engineModelFileBody) ([]eng
 // separate preserves the manual route when AWS access is absent or denied. The header read below
 // does not change that: it can only ADD a verdict, and a key with nothing at it simply fails to
 // answer, exactly as a deployment with no bucket does.
-func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a engineAdminAPI) PostModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
-	e := a.reg.Get(key)
+	e := a.Reg.Get(key)
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
@@ -482,7 +482,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 	if a.refuseBorrowedWrite(w, e, "registering a model") {
 		return
 	}
-	if a.store == nil {
+	if a.Store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -615,7 +615,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 			strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, m.BaseModel)})
 		return
 	}
-	if err := a.store.PutEngineModel(r.Context(), m); err != nil {
+	if err := a.Store.PutEngineModel(r.Context(), m); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -624,17 +624,17 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 	// workspace's catalogue has changed yet. Enabling it is what moves those.
 	a.audit(r.Context(), ident, "engine."+key+".model", "register "+id)
 	log.Printf("engines: %s catalogue row registered: %s (%d file(s), disabled)", key, id, len(m.Files))
-	writeJSON(w, http.StatusOK, a.row(r.Context(), e))
+	writeJSON(w, http.StatusOK, a.Row(r.Context(), e))
 }
 
-// deleteModel forgets a catalogue row. The FILE stays in the bucket: the CP has no
+// DeleteModel forgets a catalogue row. The FILE stays in the bucket: the CP has no
 // s3:DeleteObject and is not getting one (ADR 0072 decision 7 — the delete belongs to the
 // ingest task, phase P4). Saying so is the point; a route that silently left 7 GB behind while
 // looking like a delete is worse than one that does not offer it.
-func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a engineAdminAPI) DeleteModel(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	id := strings.TrimSpace(r.PathValue("id"))
-	e := a.reg.Get(key)
+	e := a.Reg.Get(key)
 	if e == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
@@ -642,7 +642,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 	if a.refuseBorrowedWrite(w, e, "forgetting a model") {
 		return
 	}
-	if a.store == nil {
+	if a.Store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -651,7 +651,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 	//
 	// Every ROLE is read, not just this one, because what decides whether a key may be deleted
 	// is whether anything else points at it, and nothing says the two rows are in the same role.
-	rows, lerr := a.store.ListEngineModels(r.Context(), "")
+	rows, lerr := a.Store.ListEngineModels(r.Context(), "")
 	var keys []string
 	for _, m := range rows {
 		if m.ID != id || m.Role != key {
@@ -669,13 +669,13 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 	var purge *store.AuditIntent
 	if r.URL.Query().Get("purge") == "1" {
 		var ok bool
-		if purge, ok = beginIrreversible(w, r, a.store, store.AuditLog{
+		if purge, ok = beginIrreversible(w, r, a.Store, store.AuditLog{
 			ActorKind: "admin", ActorID: ident.ID, Action: "engine." + key + ".model", Target: "purge " + id,
 		}); !ok {
 			return
 		}
 	}
-	found, err := a.store.DeleteEngineModel(r.Context(), key, id)
+	found, err := a.Store.DeleteEngineModel(r.Context(), key, id)
 	if err != nil {
 		if purge != nil {
 			purge.Done(r.Context(), "error: "+err.Error(), http.StatusInternalServerError)
@@ -721,7 +721,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 					free = append(free, k)
 				}
 			}
-			switch ing := a.reg.Ingester(); {
+			switch ing := a.Reg.Ingester(); {
 			case len(free) == 0:
 				purged = "no file was deleted: " + engineKeptBecause(keys, keep)
 			case ing == nil:
@@ -756,8 +756,8 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 	} else {
 		a.audit(r.Context(), ident, "engine."+key+".model", "forget "+id)
 	}
-	go a.host.catalogChanged(context.WithoutCancel(r.Context()), key)
-	row := a.row(r.Context(), e)
+	go a.Host.CatalogChanged(context.WithoutCancel(r.Context()), key)
+	row := a.Row(r.Context(), e)
 	if purged != "" {
 		row["purge"] = purged
 	}
@@ -804,7 +804,7 @@ func engineKeptBecause(keys []string, keep map[string]string) string {
 	return strings.Join(out, ", ")
 }
 
-// healGeometry reads a row's GGUF header out of the bucket and stores it, when the row has none.
+// HealGeometry reads a row's GGUF header out of the bucket and stores it, when the row has none.
 //
 // The gap it closes: internal/modelfile/gguf.go reads a header at the RESOLVE, over the upstream URL, and a
 // row that never went down that road — registered from the bucket, rebuilt from a ledger key, or
@@ -816,7 +816,7 @@ func engineKeptBecause(keys []string, keep map[string]string) string {
 // for, and none of its outcomes are that operator's problem: an unconfigured bucket, a refused
 // read, a file that is not a GGUF, a header past the ceiling, a losing race with another writer.
 // The row simply stays where it was, which is where it already is when this is not called at all.
-func (a engineAdminAPI) healGeometry(ctx context.Context, e *engineRuntimeState, id string) {
+func (a engineAdminAPI) HealGeometry(ctx context.Context, e *engineRuntimeState, id string) {
 	cur, ok := engineCatalogModel(ctx, e, id)
 	// 🔴 The skip is on the CEILING and not on KVLayers, which is what a row read before these
 	// columns existed still has. Migration 0062 stored four numbers and multiplied by all of
@@ -850,7 +850,7 @@ func (a engineAdminAPI) healGeometry(ctx context.Context, e *engineRuntimeState,
 	// changed while the read was in flight.
 	// cur.Files is the declaration the header was read out of — compared on write, so a
 	// replacement that landed while the read was in flight leaves this write with nothing to do.
-	if _, err := a.store.SetEngineModelGeometry(ctx, e.Def.Key, id, cur.Files, modelfile.StoreKV(geom)); err != nil {
+	if _, err := a.Store.SetEngineModelGeometry(ctx, e.Def.Key, id, cur.Files, modelfile.StoreKV(geom)); err != nil {
 		log.Printf("engines: %s/%s: the geometry was read and could not be stored (%v)", e.Def.Key, id, err)
 		return
 	}

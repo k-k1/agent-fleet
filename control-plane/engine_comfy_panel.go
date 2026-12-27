@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -57,15 +58,15 @@ type engineComfyRecord struct {
 // engineComfyPanel is the stored panel value: the settings row and the seal around the key.
 type engineComfyPanel struct {
 	settings store.SettingsStore
-	sealer   engineTokenSealer
+	sealer   enginetoken.Sealer
 }
 
 // newEngineComfyPanel is nil on a CP with no store — nowhere to keep a value, so no panel.
-func newEngineComfyPanel(mgr *manager) *engineComfyPanel {
-	if mgr == nil || mgr.store == nil {
+func newEngineComfyPanel(settings store.SettingsStore, sealer enginetoken.Sealer) *engineComfyPanel {
+	if settings == nil {
 		return nil
 	}
-	return &engineComfyPanel{settings: mgr.store, sealer: mgr}
+	return &engineComfyPanel{settings: settings, sealer: sealer}
 }
 
 // load reads the stored value; the zero record when nothing is saved.
@@ -82,8 +83,8 @@ func (p *engineComfyPanel) load(ctx context.Context) (engineComfyRecord, error) 
 	return rec, nil
 }
 
-// save writes the whole value in one row; the zero record clears it.
-func (p *engineComfyPanel) save(ctx context.Context, rec engineComfyRecord) *apiError {
+// Save writes the whole value in one row; the zero record clears it.
+func (p *engineComfyPanel) Save(ctx context.Context, rec engineComfyRecord) *apiError {
 	raw := ""
 	if rec.URL != "" {
 		b, err := json.Marshal(rec)
@@ -98,11 +99,11 @@ func (p *engineComfyPanel) save(ctx context.Context, rec engineComfyRecord) *api
 	return nil
 }
 
-// boot reads the stored value for registry construction. A store that cannot answer is logged and
+// Boot reads the stored value for registry construction. A store that cannot answer is logged and
 // the panel not applied; a key that cannot be unsealed is logged and the panel's URL served
 // without a bearer (the upstream then answers 401, which names the problem) rather than quietly
 // falling back to a different host from the environment.
-func (p *engineComfyPanel) boot(ctx context.Context) (string, string) {
+func (p *engineComfyPanel) Boot(ctx context.Context) (string, string) {
 	if p == nil {
 		return "", ""
 	}
@@ -128,7 +129,7 @@ func (p *engineComfyPanel) key(ctx context.Context, rec engineComfyRecord) (stri
 	if strings.TrimSpace(rec.KeyEnc) == "" {
 		return "", nil
 	}
-	k, err := p.sealer.openTenantSecret(ctx, rec.KeyEnc, rec.KeyRef)
+	k, err := p.sealer.OpenTenantSecret(ctx, rec.KeyEnc, rec.KeyRef)
 	if err != nil {
 		return "", &apiError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed,
 			"the stored ComfyUI key could not be unsealed: " + err.Error()}
@@ -136,9 +137,9 @@ func (p *engineComfyPanel) key(ctx context.Context, rec engineComfyRecord) (stri
 	return strings.TrimSpace(k), nil
 }
 
-// seal seals a plaintext key for a record.
-func (p *engineComfyPanel) seal(ctx context.Context, key string) (string, string, *apiError) {
-	enc, ref, err := p.sealer.sealTenantSecret(ctx, engineComfyKeyRef, key)
+// Seal seals a plaintext key for a record.
+func (p *engineComfyPanel) Seal(ctx context.Context, key string) (string, string, *apiError) {
+	enc, ref, err := p.sealer.SealTenantSecret(ctx, engineComfyKeyRef, key)
 	if err != nil {
 		return "", "", &apiError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()}
 	}
@@ -201,19 +202,19 @@ type engineComfyLanStatus struct {
 }
 
 func (a engineAdminAPI) comfyPanel() *engineComfyPanel {
-	if a.store == nil {
+	if a.Store == nil {
 		return nil
 	}
-	return &engineComfyPanel{settings: a.store, sealer: a.host}
+	return newEngineComfyPanel(a.Store, a.Host)
 }
 
-func (a engineAdminAPI) comfyLanStatus(ctx context.Context) engineComfyLanStatus {
+func (a engineAdminAPI) ComfyLanStatus(ctx context.Context) engineComfyLanStatus {
 	out := engineComfyLanStatus{
 		EnvURL: strings.TrimSpace(envx.Or("AF_COMFY_URL", "")),
 		EnvKeySet: strings.TrimSpace(envx.Or("AF_COMFY_API_KEY", "")) != "" ||
 			strings.TrimSpace(envx.Or(engineAPIKeyEnvName("image"), "")) != "",
 	}
-	if e := a.reg.Get("image"); e != nil {
+	if e := a.Reg.Get("image"); e != nil {
 		out.URL = e.Def.URL
 		switch {
 		case !e.Def.NotManagedHere():
@@ -228,8 +229,8 @@ func (a engineAdminAPI) comfyLanStatus(ctx context.Context) engineComfyLanStatus
 			out.Source = "table"
 		}
 	}
-	if a.reg != nil && a.reg.ComfyFallback != nil {
-		fb := a.reg.ComfyFallback
+	if a.Reg != nil && a.Reg.ComfyFallback != nil {
+		fb := a.Reg.ComfyFallback
 		out.FallbackURL = fb.URL
 		switch {
 		case fb.Origin == engineOriginEnv:
@@ -242,7 +243,7 @@ func (a engineAdminAPI) comfyLanStatus(ctx context.Context) engineComfyLanStatus
 	}
 	out.RemoteConfigured = strings.TrimSpace(envx.Or("AF_REMOTE_ENGINE_URL", "")) != ""
 	p := a.comfyPanel()
-	out.Available = p != nil && a.reg != nil && a.reg.BuildComfy != nil && !a.reg.ComfyManaged()
+	out.Available = p != nil && a.Reg != nil && a.Reg.BuildComfy != nil && !a.Reg.ComfyManaged()
 	if p == nil {
 		return out
 	}
@@ -253,10 +254,10 @@ func (a engineAdminAPI) comfyLanStatus(ctx context.Context) engineComfyLanStatus
 	return out
 }
 
-// putComfyLan (PUT /api/admin/engines/comfy-lan) saves the URL and, optionally, the key:
+// PutComfyLan (PUT /api/admin/engines/comfy-lan) saves the URL and, optionally, the key:
 // `{"url": "...", "key": "..."}` replaces the key, an absent or empty `key` keeps the stored one,
 // and `"clear_key": true` removes it. The URL is validated before anything is sealed or written.
-func (a engineAdminAPI) putComfyLan(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a engineAdminAPI) PutComfyLan(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	var b struct {
 		URL      string `json:"url"`
 		Key      string `json:"key"`
@@ -284,8 +285,8 @@ func (a engineAdminAPI) putComfyLan(w http.ResponseWriter, r *http.Request, iden
 	ctx := r.Context()
 	// One save at a time, from reading the stored key to swapping the row: two saves interleaved
 	// could leave the store saying one URL and the registry serving the other.
-	a.reg.ComfyWriteMu.Lock()
-	defer a.reg.ComfyWriteMu.Unlock()
+	a.Reg.ComfyWriteMu.Lock()
+	defer a.Reg.ComfyWriteMu.Unlock()
 	prev, err := p.load(ctx)
 	if err != nil {
 		writeAPIErr(w, &apiError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()})
@@ -304,7 +305,7 @@ func (a engineAdminAPI) putComfyLan(w http.ResponseWriter, r *http.Request, iden
 		}
 		rec.KeyEnc, rec.KeyRef, keyAct = prev.KeyEnc, prev.KeyRef, "unchanged"
 	default:
-		if rec.KeyEnc, rec.KeyRef, aerr = p.seal(ctx, newKey); aerr != nil {
+		if rec.KeyEnc, rec.KeyRef, aerr = p.Seal(ctx, newKey); aerr != nil {
 			writeAPIErr(w, aerr)
 			return
 		}
@@ -316,37 +317,37 @@ func (a engineAdminAPI) putComfyLan(w http.ResponseWriter, r *http.Request, iden
 	// What changed, never the key: whether one was set, cleared or left alone.
 	a.audit(ctx, ident, "engine.comfy_lan", "url="+u+" was="+engineComfyOr(prev.URL, "(none)")+" key="+keyAct)
 	log.Printf("engines: image now comes from the admin panel (%s, key %s)", u, keyAct)
-	writeJSON(w, http.StatusOK, a.comfyLanStatus(ctx))
+	writeJSON(w, http.StatusOK, a.ComfyLanStatus(ctx))
 }
 
 // saveAndApply stores rec and swaps the registry's row to match. When the registry refuses —
 // a managed row arrived between comfyWritable and the swap — the previous record is put back,
 // so the store never holds a panel value the process is not serving, and the caller answers 409.
 func (a engineAdminAPI) saveAndApply(ctx context.Context, p *engineComfyPanel, prev, rec engineComfyRecord, key string) *apiError {
-	if aerr := p.save(ctx, rec); aerr != nil {
+	if aerr := p.Save(ctx, rec); aerr != nil {
 		return aerr
 	}
-	if !a.reg.ApplyComfyPanel(rec.URL, key) {
-		if aerr := p.save(context.WithoutCancel(ctx), prev); aerr != nil {
+	if !a.Reg.ApplyComfyPanel(rec.URL, key) {
+		if aerr := p.Save(context.WithoutCancel(ctx), prev); aerr != nil {
 			log.Printf("engines: a managed image row took the role during a panel save, and the previous panel value could not be restored: %s", aerr.message)
 		}
 		return engineComfyManagedErr()
 	}
-	go a.host.catalogChanged(context.WithoutCancel(ctx), "image")
+	go a.Host.CatalogChanged(context.WithoutCancel(ctx), "image")
 	return nil
 }
 
-// deleteComfyLan (DELETE /api/admin/engines/comfy-lan) forgets the panel's URL and key; the role
+// DeleteComfyLan (DELETE /api/admin/engines/comfy-lan) forgets the panel's URL and key; the role
 // falls back to AF_COMFY_URL, or goes away when there is none.
-func (a engineAdminAPI) deleteComfyLan(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a engineAdminAPI) DeleteComfyLan(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	p, aerr := a.comfyWritable()
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	ctx := r.Context()
-	a.reg.ComfyWriteMu.Lock()
-	defer a.reg.ComfyWriteMu.Unlock()
+	a.Reg.ComfyWriteMu.Lock()
+	defer a.Reg.ComfyWriteMu.Unlock()
 	prev, err := p.load(ctx)
 	if err != nil {
 		writeAPIErr(w, &apiError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()})
@@ -358,17 +359,17 @@ func (a engineAdminAPI) deleteComfyLan(w http.ResponseWriter, r *http.Request, i
 	}
 	a.audit(ctx, ident, "engine.comfy_lan", "url=(none) was="+engineComfyOr(prev.URL, "(none)")+" key=cleared")
 	log.Print("engines: the admin panel's ComfyUI URL was removed")
-	writeJSON(w, http.StatusOK, a.comfyLanStatus(ctx))
+	writeJSON(w, http.StatusOK, a.ComfyLanStatus(ctx))
 }
 
 // comfyWritable is the panel, or why it cannot be written.
 func (a engineAdminAPI) comfyWritable() (*engineComfyPanel, *apiError) {
 	p := a.comfyPanel()
-	if p == nil || a.reg == nil || a.reg.BuildComfy == nil {
+	if p == nil || a.Reg == nil || a.Reg.BuildComfy == nil {
 		return nil, &apiError{http.StatusConflict, errCodeEngineComfyUnsupported,
 			"this Control Plane has no store or no engine registry to keep a ComfyUI URL in"}
 	}
-	if a.reg.ComfyManaged() {
+	if a.Reg.ComfyManaged() {
 		return nil, engineComfyManagedErr()
 	}
 	return p, nil

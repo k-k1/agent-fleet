@@ -273,7 +273,7 @@ type Request struct {
 // succeeds and a CP that dies before recording it is a task nobody can see, which is the one
 // outcome with no way back.
 func (g *Ingester) Start(ctx context.Context, req Request) (store.EngineIngestJob, *APIError) {
-	// postIngest checks this before resolving the source so the normal request pays no download
+	// PostIngest checks this before resolving the source so the normal request pays no download
 	// for a recorded key. Keep the same fence here because follow-up VAEs start from the
 	// reconciler, not that route; otherwise two completed checkpoints could upload different
 	// bytes to the family's fixed VAE key before either attachment is registered.

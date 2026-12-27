@@ -1303,7 +1303,7 @@ func TestTheAdminRowCarriesTheOffersTheTrailAndTheOfferOnTheBox(t *testing.T) {
 	e := newOfferTestEngine(t, api, fleet, offers, st)
 	a := newEngineAdminAPI(&manager{store: st}, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}, st)
 
-	row := a.row(t.Context(), e)
+	row := a.Row(t.Context(), e)
 	offerRows, _ := row["offers"].([]map[string]any)
 	if len(offerRows) != 2 || offerRows[0]["buy"] != engineBuySpot || offerRows[1]["buy"] != engineBuyOnDemand {
 		t.Fatalf("offers = %v", row["offers"])
@@ -1329,13 +1329,13 @@ func TestTheAdminRowCarriesTheOffersTheTrailAndTheOfferOnTheBox(t *testing.T) {
 	}
 
 	acceptInterruption(t, st, "image")
-	if row := a.row(t.Context(), e); row["spot_allowed"] != true {
+	if row := a.Row(t.Context(), e); row["spot_allowed"] != true {
 		t.Errorf("spot_allowed = %v after accepting interruption", row["spot_allowed"])
 	}
 	tickIntoAStart(t, e, st)
 	e.Fleet.Invalidate()
 
-	row = a.row(t.Context(), e)
+	row = a.Row(t.Context(), e)
 	trail, _ := row["offer_trail"].([]map[string]any)
 	if len(trail) != 1 || trail[0]["id"] != "spotA" || trail[0]["result"] != engineOfferActive {
 		t.Fatalf("offer_trail = %v", row["offer_trail"])
@@ -1579,7 +1579,7 @@ func TestModeOnWhileRunningKeepsTheTrail(t *testing.T) {
 	if got := offerTrailResults(e); got != "l4=active" {
 		t.Fatalf("trail = %q after pressing ON on a running engine — the panel lost the walk it is serving", got)
 	}
-	if row := a.row(t.Context(), e); row["offer_trail"] == nil {
+	if row := a.Row(t.Context(), e); row["offer_trail"] == nil {
 		t.Errorf("offer_trail is absent from the panel row: %v", row)
 	}
 	if len(fleet.creates) != 1 {
