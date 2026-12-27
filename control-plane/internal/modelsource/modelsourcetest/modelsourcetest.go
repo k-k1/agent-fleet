@@ -3,6 +3,8 @@
 // it, so this package does not import internal/modelsource and that package's own tests can use it.
 package modelsourcetest
 
+// model-id-lint:allow-file canned Hugging Face answers for tests; no product code imports this package
+
 import (
 	"net/http"
 	"net/http/httptest"

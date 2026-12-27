@@ -254,7 +254,7 @@ func HFArtifactIdentity(repo, file, revision, sha256 string) string {
 	return "hf:" + repo + "@" + revision + "/" + file + "#sha256:" + strings.ToLower(sha256)
 }
 
-func CivitaiArtifactIdentity(versionID int, file, sha256 string) string {
+func civitaiArtifactIdentity(versionID int, file, sha256 string) string {
 	return "civitai:" + strconv.Itoa(versionID) + "/" + file + "#sha256:" + strings.ToLower(sha256)
 }
 
@@ -629,7 +629,7 @@ func resolveCivitai(ctx context.Context, c Civitai) (Resolved, *APIError) {
 			LicenseURL:       CivitaiBase + "/model-versions/" + id,
 			BaseModel:        strings.TrimSpace(doc.BaseModel),
 			Source:           "civitai:" + id,
-			ArtifactIdentity: CivitaiArtifactIdentity(c.VersionID, f.Name, hash),
+			ArtifactIdentity: civitaiArtifactIdentity(c.VersionID, f.Name, hash),
 			// What a person recognises this by (ADR 0088), off the same document.
 			DisplayName: strings.TrimSpace(doc.Model.Name),
 			VersionName: strings.TrimSpace(doc.Name),

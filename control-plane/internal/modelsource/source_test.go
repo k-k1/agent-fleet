@@ -96,7 +96,7 @@ func TestEngineResolveCivitai(t *testing.T) {
 	if got.CredentialFor != "civitai" {
 		t.Errorf("CredentialFor = %q", got.CredentialFor)
 	}
-	if got.ArtifactIdentity != CivitaiArtifactIdentity(128713, "dreamshaper_8.safetensors", got.SHA256) {
+	if got.ArtifactIdentity != civitaiArtifactIdentity(128713, "dreamshaper_8.safetensors", got.SHA256) {
 		t.Errorf("artifact identity = %q", got.ArtifactIdentity)
 	}
 	// 🔴 The positive control for the probe below: an asset anybody can download must not be
