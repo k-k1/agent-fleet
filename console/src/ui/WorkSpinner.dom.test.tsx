@@ -45,6 +45,27 @@ describe("WorkSpinner", () => {
     expect(plain()).not.toBeNull();
   });
 
+  // Strips are cached for the life of the module, so this case takes a size no other case draws.
+  it("shows the plain spinner while there is nothing to draw on, and the cat once there is", () => {
+    const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
+    getContext.mockReturnValue(null);
+    render(<WorkSpinner seed="s1" size="text" />);
+    expect(cat()).toBeNull();
+    expect(plain()).not.toBeNull();
+    act(() => root!.unmount());
+
+    getContext.mockReturnValue({ putImageData() {} } as never);
+    vi.stubGlobal("ImageData", undefined);
+    render(<WorkSpinner seed="s1" size="text" />);
+    expect(cat()).toBeNull();
+    expect(plain()).not.toBeNull();
+    act(() => root!.unmount());
+
+    vi.stubGlobal("ImageData", class {});
+    render(<WorkSpinner seed="s1" size="text" />);
+    expect(cat()).not.toBeNull();
+  });
+
   it("fits a state chip: the cropped cat is no taller than a line of chip text", () => {
     render(<WorkSpinner seed="s1" />);
     expect(parseInt(cat()!.style.height)).toBeLessThanOrEqual(14);

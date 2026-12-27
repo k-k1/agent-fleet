@@ -39,15 +39,14 @@ export function coatFor(seed: string): CoatId {
   return COAT_IDS[h % COAT_IDS.length];
 }
 
-const strips = new Map<string, Strip | null>();
+const strips = new Map<string, Strip>();
 
 function stripFor(coat: CoatId, gait: Gait, size: Size): Strip | null {
   const key = `${coat}/${gait}/${size}`;
-  let strip = strips.get(key);
-  if (strip === undefined) {
-    strip = drawStrip(coat, gait, size);
-    strips.set(key, strip);
-  }
+  const known = strips.get(key);
+  if (known) return known;
+  const strip = drawStrip(coat, gait, size);
+  if (strip) strips.set(key, strip);
   return strip;
 }
 
