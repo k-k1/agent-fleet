@@ -31,6 +31,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -481,8 +482,8 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			// inactive` until the Control Plane is replaced (af-sandbox, 2026-09-15).
 			if ing := reg.ingester(); ing != nil {
 				moved := ing.adopt(def, secrets)
-				if ing.setStorage(newEngineStorage(def.Bucket,
-					newEngineAWSStorageMetadata(def.Bucket, s3.NewFromConfig(ac)))) {
+				if ing.setStorage(modelstore.New(def.Bucket,
+					modelstore.NewS3Metadata(def.Bucket, s3.NewFromConfig(ac)))) {
 					moved = true
 				}
 				return moved
@@ -492,8 +493,8 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 				logs:   newEngineIngestLogs(ac),
 				store:  mgr.store,
 				models: mgr.store,
-				storage: newEngineStorage(def.Bucket,
-					newEngineAWSStorageMetadata(def.Bucket, s3.NewFromConfig(ac))),
+				storage: modelstore.New(def.Bucket,
+					modelstore.NewS3Metadata(def.Bucket, s3.NewFromConfig(ac))),
 				tokens:        newEngineHfTokens(def, mgr.store, mgr, secretsmanager.NewFromConfig(ac)),
 				civitaiTokens: newEngineCivitaiTokens(def, mgr.store, mgr, secretsmanager.NewFromConfig(ac)),
 				onDone: func(role string) {

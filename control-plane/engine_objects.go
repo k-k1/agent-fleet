@@ -34,6 +34,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -53,7 +55,7 @@ const (
 	engineObjectFailed    = "failed"
 	// engineObjectDeleting is the only one of the four that no database row is behind: the CP has
 	// no s3:DeleteObject, the ingest task does the deleting, and that task writes no job row. It
-	// is held in memory by the storage view (engineStorage.markDeleting) and bounded by a TTL,
+	// is held in memory by the storage view (modelstore.Bucket.MarkDeleting) and bounded by a TTL,
 	// because nothing ever comes back to say the task finished.
 	engineObjectDeleting = "deleting"
 )
@@ -202,7 +204,7 @@ func (l *engineLedger) at(key string) *engineObjectRow {
 // and the operator had no way to see why.
 func (l *engineLedger) present(key string) *engineObjectRow {
 	row := l.at(key)
-	if row == nil || row.State != engineStoragePresent || l.inFlight(row) {
+	if row == nil || row.State != modelstore.Present || l.inFlight(row) {
 		return nil
 	}
 	return row
@@ -223,7 +225,7 @@ func (l *engineLedger) inFlight(row *engineObjectRow) bool {
 func (l *engineLedger) inDir(dir string) []*engineObjectRow {
 	var out []*engineObjectRow
 	for i := range l.objects {
-		if l.objects[i].RoleDir == dir && l.objects[i].State == engineStoragePresent && !l.inFlight(&l.objects[i]) {
+		if l.objects[i].RoleDir == dir && l.objects[i].State == modelstore.Present && !l.inFlight(&l.objects[i]) {
 			out = append(out, &l.objects[i])
 		}
 	}
@@ -261,7 +263,7 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 			"this deployment declares no model bucket, so there is no ledger to read", nil, nil)
 	}
 	prefix := strings.TrimSpace(role) + "/"
-	objects, err := ing.storageChecker().list(ctx, prefix)
+	objects, err := ing.storageChecker().List(ctx, prefix)
 	if err != nil {
 		// 🔴 Never an empty ledger. "The bucket is empty" and "the listing was refused" send the
 		// reader to opposite acts, and the first of them is the one that deletes rows.
@@ -284,7 +286,7 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 	// And the deletions somebody pressed that the bucket has not caught up with yet. Applied
 	// AFTER the join rather than inside it: the join is what a golden pins (family × ledger
 	// state), and this is wall-clock state of one process.
-	ledger.applyDeleting(ing.storageChecker().deleting())
+	ledger.applyDeleting(ing.storageChecker().Deleting())
 	return ledger, nil
 }
 
@@ -298,7 +300,7 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 func (l *engineLedger) applyDeleting(started map[string]time.Time) {
 	for key, at := range started {
 		row := l.at(key)
-		if row == nil || row.State != engineStoragePresent {
+		if row == nil || row.State != modelstore.Present {
 			// Already gone, or never this engine's: the press has landed, and a line for it would
 			// be the very "it did not work" this answers.
 			continue
@@ -311,7 +313,7 @@ func (l *engineLedger) applyDeleting(started map[string]time.Time) {
 
 // engineLedgerJoin is the pure half, so the classification can be pinned as a golden without a
 // bucket, a store or a clock (engine_objects_test.go).
-func engineLedgerJoin(role string, objects []engineStorageObject, models []store.EngineModel,
+func engineLedgerJoin(role string, objects []modelstore.Object, models []store.EngineModel,
 	jobs []store.EngineIngestJob) *engineLedger {
 	prefix := strings.TrimSpace(role) + "/"
 	l := &engineLedger{role: role, byKey: map[string]*engineObjectRow{},
@@ -327,7 +329,7 @@ func engineLedgerJoin(role string, objects []engineStorageObject, models []store
 		dir := engineObjectRoleDir(role, key)
 		row := &engineObjectRow{
 			Key: key, RoleDir: dir, Placement: engineObjectPlacement(role, key, dir),
-			State: engineStorageMissing, DeclaredBy: []engineObjectDeclaredBy{},
+			State: modelstore.Missing, DeclaredBy: []engineObjectDeclaredBy{},
 			tenants: map[string]struct{}{},
 		}
 		l.byKey[key] = row
@@ -335,7 +337,7 @@ func engineLedgerJoin(role string, objects []engineStorageObject, models []store
 	}
 	for _, o := range objects {
 		row := add(o.Key)
-		row.State, row.Bytes = engineStoragePresent, o.Bytes
+		row.State, row.Bytes = modelstore.Present, o.Bytes
 		if !o.LastModified.IsZero() {
 			row.LastModified = o.LastModified.UTC().Format(time.RFC3339)
 		}
@@ -389,13 +391,13 @@ func engineLedgerJoin(role string, objects []engineStorageObject, models []store
 		case store.EngineIngestPending, store.EngineIngestRunning:
 			row.Job = &engineObjectJob{ID: j.ID, State: engineObjectUploading,
 				Message: j.Message, CreatedAt: j.CreatedAt}
-			if row.State != engineStoragePresent {
+			if row.State != modelstore.Present {
 				row.State = engineObjectUploading
 			}
 		case store.EngineIngestFailed:
 			row.Job = &engineObjectJob{ID: j.ID, State: engineObjectFailed,
 				Message: j.Message, CreatedAt: j.CreatedAt}
-			if row.State != engineStoragePresent {
+			if row.State != modelstore.Present {
 				row.State = engineObjectFailed
 			}
 		default:
@@ -431,7 +433,7 @@ func engineLedgerJoin(role string, objects []engineStorageObject, models []store
 		// `missing` stays for the case it was written for — a ROW pointing at nothing — because
 		// that is a fault somebody has to fix, and it has a button (揃える, or forget the row).
 		// A `failed` or `uploading` key is kept for the same reason: a task could still write it.
-		if row.State == engineStorageMissing && len(row.DeclaredBy) == 0 {
+		if row.State == modelstore.Missing && len(row.DeclaredBy) == 0 {
 			delete(l.byKey, key)
 			continue
 		}
@@ -527,7 +529,7 @@ func (a engineAdminAPI) getObjects(w http.ResponseWriter, r *http.Request, g eng
 			nil, nil))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), engineStorageListTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), modelstore.ListTimeout)
 	defer cancel()
 	ledger, aerr := a.engineLedgerFor(ctx, e.def.Key)
 	if aerr != nil {
@@ -644,7 +646,7 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 			// the download; this road has no upstream, so it reads the file that is already here —
 			// and without it a registered SD1.5/SDXL row carries no verdict, so the 揃える below
 			// would not offer the family's VAE and the row would be enabled straight into
-			// `VAE is invalid: None` (the fault engine_safetensors.go was written for).
+			// `VAE is invalid: None` (the fault internal/modelfile/safetensors.go was written for).
 			VaeBundled: engineVaeOfObject(ctx, e.def.Provider, kind, key, a.engineStorageBytes()),
 		}},
 	}
@@ -661,8 +663,8 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 	// memory is dominated by ComfyUI's compute buffers rather than by a KV cache (ADR 0074's first
 	// measurement) — so an attention geometry written there would be a number about nothing.
 	if kind == "gguf" {
-		if geom := engineGGUFGeometryOfObject(ctx, key, a.engineStorageBytes()); geom.complete() {
-			engineApplyGeometry(&m, geom)
+		if geom := modelfile.GGUFGeometryOfObject(ctx, key, a.engineStorageBytes()); geom.Complete() {
+			modelfile.ApplyGeometry(&m, geom)
 		}
 	}
 	created, err := a.mgr.store.CreateEngineModel(ctx, m)
@@ -721,7 +723,7 @@ func engineObjectKeyInRole(role, key string) *apiRefusal {
 // a question about a file this deployment already holds. Nil when this deployment has no ingester
 // or no bucket, which every caller treats as "the question went unanswered" — the same shape a
 // refused read has, and never a reason to refuse the write.
-func (a engineAdminAPI) engineStorageBytes() *engineStorage {
+func (a engineAdminAPI) engineStorageBytes() *modelstore.Bucket {
 	ing := a.reg.ingester()
 	if ing == nil {
 		return nil
@@ -738,10 +740,10 @@ func (a engineAdminAPI) engineObjectMustExist(ctx context.Context, key string) *
 		return refuse(http.StatusServiceUnavailable, errCodeIngestUnavailable,
 			"this deployment cannot check the bucket right now", nil, nil)
 	}
-	switch check := ing.storageChecker().verify(ctx, key); check.State {
-	case engineStoragePresent:
+	switch check := ing.storageChecker().Verify(ctx, key); check.State {
+	case modelstore.Present:
 		return nil
-	case engineStorageMissing:
+	case modelstore.Missing:
 		return refuse(http.StatusNotFound, errCodeEngineBadBody,
 			"there is nothing at "+key+" — this key is not in the bucket",
 			&apiHolder{Kind: "object", Key: key}, nil)
@@ -910,7 +912,7 @@ func (a engineAdminAPI) deleteObject(w http.ResponseWriter, r *http.Request, g e
 		return
 	}
 	object := ledger.at(key)
-	if !engineLedgerMayTouch(object, g) || object == nil || object.State == engineStorageMissing {
+	if !engineLedgerMayTouch(object, g) || object == nil || object.State == modelstore.Missing {
 		writeAPIRefusal(w, refuse(http.StatusNotFound, errCodeEngineBadBody,
 			"the ledger holds no object at "+key+" for this engine",
 			&apiHolder{Kind: "object", Key: key}, nil))
@@ -950,7 +952,7 @@ func (a engineAdminAPI) deleteObject(w http.ResponseWriter, r *http.Request, g e
 		return
 	}
 	// The press is recorded before the answer, so the very next ledger read draws it.
-	ing.storageChecker().markDeleting(key)
+	ing.storageChecker().MarkDeleting(key)
 	a.auditFor(r, g, "engine."+role+".object", "delete "+key)
 	writeJSON(w, http.StatusOK, engineObjectDeleteAnswer{Deleting: key})
 }

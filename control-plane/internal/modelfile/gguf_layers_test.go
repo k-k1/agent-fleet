@@ -1,4 +1,4 @@
-package main
+package modelfile
 
 import (
 	"errors"
@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
 )
 
 // --- per-layer attention: GPT-OSS, gemma-4, LFM2 ---------------------------------
@@ -27,10 +29,10 @@ func ggufFixture(t *testing.T, name string) []byte {
 
 // ggufFixtureGeometry reads a fixture through the same two-window ladder the ingest and the
 // bucket roads use.
-func ggufFixtureGeometry(t *testing.T, name string) engineKVGeometry {
+func ggufFixtureGeometry(t *testing.T, name string) Geometry {
 	t.Helper()
 	b := ggufFixture(t, name)
-	g, err := engineGGUFGeometryFrom(func(window int) ([]byte, error) {
+	g, err := ggufGeometryFrom(func(window int) ([]byte, error) {
 		return b[:min(window, len(b))], nil
 	})
 	if err != nil {
@@ -61,23 +63,23 @@ func TestEngineKVCacheMiBMatchesLlamaCppPerLayer(t *testing.T) {
 	}
 	for _, c := range cases {
 		g := ggufFixtureGeometry(t, c.file)
-		if !g.layered() {
+		if !g.Layered() {
 			t.Fatalf("%s: read without per-layer widths: %+v", c.file, g)
 		}
 		fullOnly, swaOnly := g, g
 		fullOnly.SWAWidth, swaOnly.FullWidth = 0, 0
-		if got := engineKVCacheMiB(fullOnly, 24576); got != c.full {
+		if got := KVCacheMiB(fullOnly, 24576); got != c.full {
 			t.Errorf("%s: full layers %d MiB, llama.cpp allocated %d", c.file, got, c.full)
 		}
 		if c.swa > 0 {
-			if got := engineKVCacheMiB(swaOnly, 24576); got != c.swa {
+			if got := KVCacheMiB(swaOnly, 24576); got != c.swa {
 				t.Errorf("%s: sliding layers %d MiB, llama.cpp allocated %d", c.file, got, c.swa)
 			}
 		}
-		if got := engineKVCacheMiB(g, 24576); got != c.full+c.swa {
+		if got := KVCacheMiB(g, 24576); got != c.full+c.swa {
 			t.Errorf("%s: KV %d MiB, llama.cpp allocated %d", c.file, got, c.full+c.swa)
 		}
-		per1k, fixed := engineKVPricing(g)
+		per1k, fixed := KVPricing(g)
 		if per1k != c.per1k || fixed != c.fixedMiB {
 			t.Errorf("%s: pricing %d/1k + %d, want %d/1k + %d", c.file, per1k, fixed, c.per1k, c.fixedMiB)
 		}
@@ -121,7 +123,7 @@ func TestGGUFLayerWidthsUnknownPatternCountsEveryLayerFull(t *testing.T) {
 		t.Errorf("unknown arch: full %d swa %d, want every layer full", full, swa)
 	}
 	oss.FullWidth, oss.SWAWidth = full, swa
-	if got := engineKVCacheMiB(oss, 24576); got != 1152 {
+	if got := KVCacheMiB(oss, 24576); got != 1152 {
 		t.Errorf("unknown arch: %d MiB, want the all-full 1152", got)
 	}
 	// And a declared scalar period stands in for the table.
@@ -135,21 +137,21 @@ func TestGGUFLayerWidthsUnknownPatternCountsEveryLayerFull(t *testing.T) {
 func TestEngineKVCacheMiBRowWithoutWidthsKeepsTheOldFormula(t *testing.T) {
 	oss := ggufFixtureGeometry(t, "gpt-oss-20b.gguf.head")
 	oss.FullWidth, oss.SWAWidth, oss.SlidingWindow = 0, 0, 0
-	if got := engineKVCacheMiB(oss, 24576); got != 1152 {
+	if got := KVCacheMiB(oss, 24576); got != 1152 {
 		t.Errorf("legacy row: %d MiB, want 1152", got)
 	}
-	if per1k, fixed := engineKVPricing(oss); per1k != 48 || fixed != 0 {
+	if per1k, fixed := KVPricing(oss); per1k != 48 || fixed != 0 {
 		t.Errorf("legacy row pricing: %d/1k + %d, want 48 + 0", per1k, fixed)
 	}
 }
 
 // The other rules llama.cpp's loader applies, on built headers since no fixture exercises them.
 func TestGGUFLayerWidthsRules(t *testing.T) {
-	base := engineKVGeometry{Layers: 6, HeadsKV: 2, KeyLen: 64, ValLen: 64, SlidingWindow: 512}
+	base := Geometry{Layers: 6, HeadsKV: 2, KeyLen: 64, ValLen: 64, SlidingWindow: 512}
 	per := 2 * 128
 	cases := []struct {
 		name      string
-		g         engineKVGeometry
+		g         Geometry
 		arch      string
 		k         ggufLayerKeys
 		full, swa int
@@ -157,15 +159,15 @@ func TestGGUFLayerWidthsRules(t *testing.T) {
 		// gemma-3n / small gemma-4: the last shared_kv_layers reuse an earlier cache.
 		{"shared kv", base, "", ggufLayerKeys{swaPattern: []int{1, 1, 0, 1, 1, 0}, sharedKV: 2}, 1 * per, 3 * per},
 		// Multi-token-prediction heads are never run.
-		{"nextn", engineKVGeometry{Layers: 6, HeadsKV: 2, KeyLen: 64, ValLen: 64, NextN: 2}, "", ggufLayerKeys{}, 4 * per, 0},
+		{"nextn", Geometry{Layers: 6, HeadsKV: 2, KeyLen: 64, ValLen: 64, NextN: 2}, "", ggufLayerKeys{}, 4 * per, 0},
 		// dense_first: layer 0 of every period is full (llama_hparams::set_swa_pattern).
 		{"dense first", base, "", ggufLayerKeys{swaEvery: 3}, 2 * per, 4 * per},
 		// A pattern without a window is not a sliding cache.
-		{"no window", engineKVGeometry{Layers: 6, HeadsKV: 2, KeyLen: 64, ValLen: 64}, "gemma3", ggufLayerKeys{}, 6 * per, 0},
+		{"no window", Geometry{Layers: 6, HeadsKV: 2, KeyLen: 64, ValLen: 64}, "gemma3", ggufLayerKeys{}, 6 * per, 0},
 		// Sliding layers take the _swa head widths where declared.
 		{"swa widths", base, "", ggufLayerKeys{swaPattern: []int{1, 0, 1, 0, 1, 0}, keyLenSWA: 32, valLenSWA: 32}, 3 * per, 3 * 2 * 64},
 		// Qwen3.5's hybrids through the same fold: every 3rd layer caches.
-		{"interval", engineKVGeometry{Layers: 6, HeadsKV: 2, KeyLen: 64, ValLen: 64, FullAttnInterval: 3}, "", ggufLayerKeys{}, 2 * per, 0},
+		{"interval", Geometry{Layers: 6, HeadsKV: 2, KeyLen: 64, ValLen: 64, FullAttnInterval: 3}, "", ggufLayerKeys{}, 2 * per, 0},
 	}
 	for _, c := range cases {
 		if c.name == "dense first" {
@@ -200,15 +202,15 @@ func TestParseGGUFGeometryRefusesAMisSizedLayerArray(t *testing.T) {
 	for i := range heads {
 		heads[i] = 8
 	}
-	buf := ggufBuild(t, 3, []ggufKV{
+	buf := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "gemma4"},
 		{"gemma4.block_count", ggufTypeUint32, 6},
-		{"gemma4.attention.head_count_kv", ggufTypeArray, ggufArr{ggufTypeUint32, heads}},
+		{"gemma4.attention.head_count_kv", ggufTypeArray, modelfiletest.Array{Elem: ggufTypeUint32, Values: heads}},
 		{"gemma4.attention.key_length", ggufTypeUint32, 64},
 		{"gemma4.attention.value_length", ggufTypeUint32, 64},
 		{"tokenizer.ggml.model", ggufTypeString, "x"},
 	})
-	_, err := engineGGUFGeometryFrom(func(int) ([]byte, error) { return buf, nil })
+	_, err := ggufGeometryFrom(func(int) ([]byte, error) { return buf, nil })
 	if err == nil || errors.Is(err, errGGUFShort) || !strings.Contains(err.Error(), "5 entries for 6 blocks") {
 		t.Errorf("mis-sized array: %v", err)
 	}
@@ -224,7 +226,7 @@ func TestEngineSWACells(t *testing.T) {
 		{1024, 0, 4608},     // the cap alone
 		{4096, 8192, 8192},  // the window is the ceiling
 	} {
-		if got := engineSWACells(c.window, c.ctx); got != c.want {
+		if got := swaCells(c.window, c.ctx); got != c.want {
 			t.Errorf("window %d ctx %d: %d cells, want %d", c.window, c.ctx, got, c.want)
 		}
 	}
@@ -237,17 +239,17 @@ func TestParseGGUFGeometryFoldErrorPastTheArchKeysIsNotShort(t *testing.T) {
 	for i := range heads {
 		heads[i] = 8
 	}
-	buf := ggufBuild(t, 3, []ggufKV{
+	buf := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "gemma4"},
 		{"gemma4.block_count", ggufTypeUint32, 6},
-		{"gemma4.attention.head_count_kv", ggufTypeArray, ggufArr{ggufTypeUint32, heads}},
+		{"gemma4.attention.head_count_kv", ggufTypeArray, modelfiletest.Array{Elem: ggufTypeUint32, Values: heads}},
 		{"gemma4.attention.key_length", ggufTypeUint32, 64},
 		{"gemma4.attention.value_length", ggufTypeUint32, 64},
-		{"tokenizer.ggml.tokens", ggufTypeArray, ggufArr{ggufTypeString, []any{"a", "bb", "ccc", "dddd"}}},
+		{"tokenizer.ggml.tokens", ggufTypeArray, modelfiletest.Array{Elem: ggufTypeString, Values: []any{"a", "bb", "ccc", "dddd"}}},
 	})
 	cut := buf[:len(buf)-6] // inside the token array
-	g, err := engineGGUFGeometryFrom(func(int) ([]byte, error) { return cut, nil })
-	if err == nil || errors.Is(err, errGGUFShort) || g.complete() {
+	g, err := ggufGeometryFrom(func(int) ([]byte, error) { return cut, nil })
+	if err == nil || errors.Is(err, errGGUFShort) || g.Complete() {
 		t.Errorf("fold error past the arch keys: %+v %v", g, err)
 	}
 }
@@ -255,18 +257,18 @@ func TestParseGGUFGeometryFoldErrorPastTheArchKeysIsNotShort(t *testing.T) {
 // The panel multiplies per1k by the window, so it is rounded UP: a width of 1,000 elements is
 // 1.95 MiB per 1k, and truncated to 1 it priced 262,144 tokens at half their cost.
 func TestEngineKVPricingRoundsUp(t *testing.T) {
-	g := engineKVGeometry{Layers: 1, HeadsKV: 1, KeyLen: 500, ValLen: 500, FullWidth: 1000}
-	per1k, _ := engineKVPricing(g)
+	g := Geometry{Layers: 1, HeadsKV: 1, KeyLen: 500, ValLen: 500, FullWidth: 1000}
+	per1k, _ := KVPricing(g)
 	if per1k != 2 {
 		t.Fatalf("per1k = %d, want 2 (1.95 rounded up)", per1k)
 	}
-	if exact := engineKVCacheMiB(g, 262144); per1k*256 < exact {
+	if exact := KVCacheMiB(g, 262144); per1k*256 < exact {
 		t.Errorf("per1k x 256 = %d under-states the %d MiB cache", per1k*256, exact)
 	}
 	// The row stored before the widths, through the old formula: rounded up the same way.
 	legacy := g
 	legacy.FullWidth = 0
-	if per1k, _ := engineKVPricing(legacy); per1k != 2 {
+	if per1k, _ := KVPricing(legacy); per1k != 2 {
 		t.Errorf("legacy per1k = %d, want 2", per1k)
 	}
 }

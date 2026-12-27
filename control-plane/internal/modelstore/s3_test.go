@@ -1,4 +1,4 @@
-package main
+package modelstore_test
 
 import (
 	"bytes"
@@ -10,9 +10,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 )
 
-type fakeEngineStorageS3 struct {
+type fakeS3 struct {
 	in  *s3.HeadObjectInput
 	out *s3.HeadObjectOutput
 	err error
@@ -27,7 +29,7 @@ type fakeEngineStorageS3 struct {
 	getBody io.ReadCloser
 }
 
-func (f *fakeEngineStorageS3) GetObject(_ context.Context, in *s3.GetObjectInput,
+func (f *fakeS3) GetObject(_ context.Context, in *s3.GetObjectInput,
 	_ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
 	f.getIn = in
 	if f.getErr != nil {
@@ -40,13 +42,13 @@ func (f *fakeEngineStorageS3) GetObject(_ context.Context, in *s3.GetObjectInput
 	return &s3.GetObjectOutput{Body: body}, nil
 }
 
-func (f *fakeEngineStorageS3) HeadObject(_ context.Context, in *s3.HeadObjectInput,
+func (f *fakeS3) HeadObject(_ context.Context, in *s3.HeadObjectInput,
 	_ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
 	f.in = in
 	return f.out, f.err
 }
 
-func (f *fakeEngineStorageS3) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input,
+func (f *fakeS3) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input,
 	_ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
 	f.listIn = append(f.listIn, in)
 	if f.listErr != nil {
@@ -65,7 +67,7 @@ func (f *fakeEngineStorageS3) ListObjectsV2(_ context.Context, in *s3.ListObject
 // that is not sent back means a ledger silently missing its tail — and the act the ledger offers
 // on an object nothing declares is deletion.
 func TestEngineAWSStorageListFollowsTheContinuationToken(t *testing.T) {
-	api := &fakeEngineStorageS3{pages: []*s3.ListObjectsV2Output{
+	api := &fakeS3{pages: []*s3.ListObjectsV2Output{
 		{
 			Contents: []s3types.Object{
 				{Key: aws.String("image/checkpoints/a.safetensors"), Size: aws.Int64(10)},
@@ -77,7 +79,7 @@ func TestEngineAWSStorageListFollowsTheContinuationToken(t *testing.T) {
 		},
 		{Contents: []s3types.Object{{Key: aws.String("image/vae/b.safetensors"), Size: aws.Int64(20)}}},
 	}}
-	got, err := newEngineAWSStorageMetadata("models", api).List(t.Context(), "image/")
+	got, err := modelstore.NewS3Metadata("models", api).List(t.Context(), "image/")
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -95,11 +97,11 @@ func TestEngineAWSStorageListFollowsTheContinuationToken(t *testing.T) {
 // A listing that was refused is an ERROR and never an empty bucket: the ledger's caller draws an
 // empty answer as "nothing is stored here", and the act on an object nothing declares is 消す.
 func TestEngineAWSStorageListReportsRefusalRatherThanEmptiness(t *testing.T) {
-	api := &fakeEngineStorageS3{listErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}}
-	if _, err := newEngineAWSStorageMetadata("models", api).List(t.Context(), "image/"); err == nil {
+	api := &fakeS3{listErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}}
+	if _, err := modelstore.NewS3Metadata("models", api).List(t.Context(), "image/"); err == nil {
 		t.Fatal("a refused listing answered no error")
 	}
-	if _, err := newEngineAWSStorageMetadata("", nil).List(t.Context(), "image/"); err == nil {
+	if _, err := modelstore.NewS3Metadata("", nil).List(t.Context(), "image/"); err == nil {
 		t.Fatal("an unconfigured bucket answered no error")
 	}
 }
@@ -111,13 +113,13 @@ func TestEngineAWSStorageMetadataClassifiesHeadObject(t *testing.T) {
 		err   error
 		state string
 	}{
-		{name: "present", out: &s3.HeadObjectOutput{ContentLength: aws.Int64(42), ChecksumSHA256: aws.String("sum"), VersionId: aws.String("v1")}, state: engineStoragePresent},
-		{name: "missing", err: &smithy.GenericAPIError{Code: "NotFound", Message: "not found"}, state: engineStorageMissing},
-		{name: "denied", err: &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}, state: engineStorageUnknown},
+		{name: "present", out: &s3.HeadObjectOutput{ContentLength: aws.Int64(42), ChecksumSHA256: aws.String("sum"), VersionId: aws.String("v1")}, state: modelstore.Present},
+		{name: "missing", err: &smithy.GenericAPIError{Code: "NotFound", Message: "not found"}, state: modelstore.Missing},
+		{name: "denied", err: &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}, state: modelstore.Unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			api := &fakeEngineStorageS3{out: tc.out, err: tc.err}
-			got := newEngineAWSStorageMetadata("models", api).Stat(t.Context(), "image/models/a.safetensors")
+			api := &fakeS3{out: tc.out, err: tc.err}
+			got := modelstore.NewS3Metadata("models", api).Stat(t.Context(), "image/models/a.safetensors")
 			if got.State != tc.state {
 				t.Fatalf("state = %q, want %q", got.State, tc.state)
 			}
@@ -136,8 +138,8 @@ func TestEngineAWSStorageMetadataClassifiesHeadObject(t *testing.T) {
 // object, and the objects this is pointed at are checkpoints of several gigabytes on the shared
 // CP task — the LimitReader is what stops it, but only after the transfer has started.
 func TestEngineAWSStoragePrefixAsksForARangeAndStopsAtTheWindow(t *testing.T) {
-	api := &fakeEngineStorageS3{body: []byte("0123456789")}
-	got, err := newEngineAWSStorageMetadata("models", api).Prefix(t.Context(), "image/checkpoints/a.safetensors", 4)
+	api := &fakeS3{body: []byte("0123456789")}
+	got, err := modelstore.NewS3Metadata("models", api).Prefix(t.Context(), "image/checkpoints/a.safetensors", 4)
 	if err != nil {
 		t.Fatalf("Prefix: %v", err)
 	}
@@ -153,8 +155,8 @@ func TestEngineAWSStoragePrefixAsksForARangeAndStopsAtTheWindow(t *testing.T) {
 
 // A server that ignored the Range must not turn a header read into a multi-gigabyte download.
 func TestEngineAWSStoragePrefixCapsAServerThatIgnoredTheRange(t *testing.T) {
-	api := &fakeEngineStorageS3{body: bytes.Repeat([]byte("x"), 4096)}
-	got, err := newEngineAWSStorageMetadata("models", api).Prefix(t.Context(), "image/checkpoints/a.safetensors", 16)
+	api := &fakeS3{body: bytes.Repeat([]byte("x"), 4096)}
+	got, err := modelstore.NewS3Metadata("models", api).Prefix(t.Context(), "image/checkpoints/a.safetensors", 16)
 	if err != nil || len(got) != 16 {
 		t.Fatalf("prefix = %d bytes, err = %v; want the window", len(got), err)
 	}
@@ -164,20 +166,20 @@ func TestEngineAWSStoragePrefixCapsAServerThatIgnoredTheRange(t *testing.T) {
 // safetensors file", which for a checkpoint that is merely unreadable would be a verdict invented
 // out of a permission failure.
 func TestEngineAWSStoragePrefixReportsRefusalRatherThanEmptiness(t *testing.T) {
-	api := &fakeEngineStorageS3{getErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}}
-	if _, err := newEngineAWSStorageMetadata("models", api).Prefix(t.Context(), "image/checkpoints/a.safetensors", 16); err == nil {
+	api := &fakeS3{getErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}}
+	if _, err := modelstore.NewS3Metadata("models", api).Prefix(t.Context(), "image/checkpoints/a.safetensors", 16); err == nil {
 		t.Fatal("a refused read answered no error")
 	}
-	if _, err := newEngineAWSStorageMetadata("", nil).Prefix(t.Context(), "image/checkpoints/a.safetensors", 16); err == nil {
+	if _, err := modelstore.NewS3Metadata("", nil).Prefix(t.Context(), "image/checkpoints/a.safetensors", 16); err == nil {
 		t.Fatal("an unconfigured bucket answered no error")
 	}
-	if _, err := newEngineAWSStorageMetadata("models", api).Prefix(t.Context(), "image/checkpoints/a.safetensors", 0); err == nil {
+	if _, err := modelstore.NewS3Metadata("models", api).Prefix(t.Context(), "image/checkpoints/a.safetensors", 0); err == nil {
 		t.Fatal("a zero-byte window answered no error")
 	}
 }
 
 func TestEngineAWSStorageMetadataWithoutConfigurationIsUnknown(t *testing.T) {
-	if got := newEngineAWSStorageMetadata("", nil).Stat(t.Context(), "image/models/a"); got.State != engineStorageUnknown {
+	if got := modelstore.NewS3Metadata("", nil).Stat(t.Context(), "image/models/a"); got.State != modelstore.Unknown {
 		t.Fatalf("unconfigured AWS metadata = %+v", got)
 	}
 }

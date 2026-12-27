@@ -1,92 +1,18 @@
-package main
+package modelfile
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
 )
-
-// --- a GGUF header, built byte by byte ----------------------------------------
-//
-// Built rather than checked in as a blob: the point of these tests is the LAYOUT (where the
-// next key starts after a value of each type), and a blob proves that one file parses while
-// hiding which rule made it parse.
-
-type ggufKV struct {
-	key   string
-	typ   uint32
-	value any // int for scalars, string for strings, ggufArr for arrays
-}
-
-type ggufArr struct {
-	elemType uint32
-	values   []any
-}
-
-func ggufStr(b *bytes.Buffer, s string) {
-	_ = binary.Write(b, binary.LittleEndian, uint64(len(s)))
-	b.WriteString(s)
-}
-
-func ggufBuild(t *testing.T, version uint32, kvs []ggufKV) []byte {
-	t.Helper()
-	var b bytes.Buffer
-	b.WriteString("GGUF")
-	_ = binary.Write(&b, binary.LittleEndian, version)
-	_ = binary.Write(&b, binary.LittleEndian, uint64(7)) // tensor count: skipped, any value
-	_ = binary.Write(&b, binary.LittleEndian, uint64(len(kvs)))
-	for _, kv := range kvs {
-		ggufStr(&b, kv.key)
-		_ = binary.Write(&b, binary.LittleEndian, kv.typ)
-		ggufValue(t, &b, kv.typ, kv.value)
-	}
-	return b.Bytes()
-}
-
-func ggufValue(t *testing.T, b *bytes.Buffer, typ uint32, v any) {
-	t.Helper()
-	switch typ {
-	case ggufTypeString:
-		ggufStr(b, v.(string))
-	case ggufTypeUint32:
-		_ = binary.Write(b, binary.LittleEndian, uint32(v.(int)))
-	case ggufTypeUint64:
-		_ = binary.Write(b, binary.LittleEndian, uint64(v.(int)))
-	case ggufTypeFloat32:
-		_ = binary.Write(b, binary.LittleEndian, float32(1.5))
-	case ggufTypeArray:
-		a := v.(ggufArr)
-		_ = binary.Write(b, binary.LittleEndian, a.elemType)
-		_ = binary.Write(b, binary.LittleEndian, uint64(len(a.values)))
-		for _, e := range a.values {
-			ggufValue(t, b, a.elemType, e)
-		}
-	default:
-		t.Fatalf("fixture does not know how to write type %d", typ)
-	}
-}
-
-// qwen2Header is the shape measured on qwen2.5-coder-1.5b-instruct-q4_k_m.gguf: no declared
-// key/value length, so the geometry has to be derived.
-func qwen2Header(t *testing.T) []byte {
-	return ggufBuild(t, 3, []ggufKV{
-		{"general.architecture", ggufTypeString, "qwen2"},
-		{"general.name", ggufTypeString, "Qwen2.5 Coder 1.5B Instruct"},
-		{"qwen2.context_length", ggufTypeUint32, 32768},
-		{"qwen2.embedding_length", ggufTypeUint32, 1536},
-		{"qwen2.block_count", ggufTypeUint32, 28},
-		{"qwen2.attention.head_count", ggufTypeUint32, 12},
-		{"qwen2.attention.head_count_kv", ggufTypeUint32, 2},
-		{"tokenizer.ggml.tokens", ggufTypeArray, ggufArr{ggufTypeString, []any{"a", "bb", "ccc"}}},
-	})
-}
 
 // qwen3moeHeader is the shape measured on Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf. 🔴 It
 // declares key/value length 128 while embedding_length / head_count is 2048 / 32 = 64 — the
 // case that makes the derivation a FALLBACK rather than the rule.
 func qwen3moeHeader(t *testing.T) []byte {
-	return ggufBuild(t, 3, []ggufKV{
+	return modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen3moe"},
 		{"qwen3moe.context_length", ggufTypeUint32, 262144},
 		{"qwen3moe.embedding_length", ggufTypeUint32, 2048},
@@ -99,16 +25,16 @@ func qwen3moeHeader(t *testing.T) []byte {
 }
 
 func TestParseGGUFGeometryReadsBothShapes(t *testing.T) {
-	got, err := parseGGUFGeometry(qwen2Header(t))
+	got, err := parseGGUFGeometry(modelfiletest.Qwen2Header(t))
 	if err != nil {
 		t.Fatalf("qwen2: %v", err)
 	}
 	// 1536 / 12 = 128, derived because the file declares neither length. The ceiling rides along
 	// on the same pass — it is not part of the cache arithmetic, but the bucket road has no other
-	// way to learn it (engineGGUFGeometryOfObject).
+	// way to learn it (GGUFGeometryOfObject).
 	// PastArch: the fixture writes a tokenizer key, so the scan knows no architecture key is
 	// still ahead — which is what makes a short read of this header trustworthy.
-	want := engineKVGeometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128, FullWidth: 28 * 2 * 256,
+	want := Geometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128, FullWidth: 28 * 2 * 256,
 		Ceiling: 32768, PastArch: true}
 	if got != want {
 		t.Errorf("qwen2 geometry = %+v, want %+v", got, want)
@@ -121,7 +47,7 @@ func TestParseGGUFGeometryReadsBothShapes(t *testing.T) {
 	// 🔴 128, NOT 2048/32 = 64. Getting this wrong halves a 30B's KV estimate.
 	// No PastArch: this fixture writes no tokenizer key, so the scan cannot know whether the
 	// header had more to say. The ladder treats that as unsettled and reads further.
-	want = engineKVGeometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128, FullWidth: 48 * 4 * 256,
+	want = Geometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128, FullWidth: 48 * 4 * 256,
 		Ceiling: 262144}
 	if got != want {
 		t.Errorf("qwen3moe geometry = %+v, want %+v", got, want)
@@ -158,7 +84,7 @@ func TestParseGGUFGeometryRefusesWhatIsNotOne(t *testing.T) {
 		t.Error("a file that does not start with GGUF was accepted")
 	}
 	// v1 counted with uint32 and would mis-parse under this reader rather than fail.
-	v1 := qwen2Header(t)
+	v1 := modelfiletest.Qwen2Header(t)
 	v1[4] = 1
 	if _, err := parseGGUFGeometry(v1); err == nil || errors.Is(err, errGGUFShort) {
 		t.Errorf("version 1 err = %v, want a plain refusal", err)
@@ -169,7 +95,7 @@ func TestParseGGUFGeometryRefusesWhatIsNotOne(t *testing.T) {
 // "unknown" rather than a partial product. ADR 0074 decision 6: an unknown demand is never
 // drawn as a fit.
 func TestParseGGUFGeometryIncompleteIsAnError(t *testing.T) {
-	buf := ggufBuild(t, 3, []ggufKV{
+	buf := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "llama"},
 		{"llama.block_count", ggufTypeUint32, 32},
 		// no head_count_kv, no lengths, nothing to derive from
@@ -183,10 +109,10 @@ func TestParseGGUFGeometryIncompleteIsAnError(t *testing.T) {
 // real tokenizer section runs to megabytes. If skipArray got the width wrong, the keys after it
 // would be garbage and this would fail.
 func TestParseGGUFGeometrySkipsPastArraysAndFloats(t *testing.T) {
-	buf := ggufBuild(t, 3, []ggufKV{
+	buf := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen2"},
-		{"tokenizer.ggml.tokens", ggufTypeArray, ggufArr{ggufTypeString, []any{"x", "yy"}}},
-		{"tokenizer.ggml.scores", ggufTypeArray, ggufArr{ggufTypeFloat32, []any{0, 0, 0}}},
+		{"tokenizer.ggml.tokens", ggufTypeArray, modelfiletest.Array{Elem: ggufTypeString, Values: []any{"x", "yy"}}},
+		{"tokenizer.ggml.scores", ggufTypeArray, modelfiletest.Array{Elem: ggufTypeFloat32, Values: []any{0, 0, 0}}},
 		{"qwen2.rope.freq_base", ggufTypeFloat32, 0},
 		{"qwen2.block_count", ggufTypeUint32, 28},
 		{"qwen2.embedding_length", ggufTypeUint32, 1536},
@@ -197,7 +123,7 @@ func TestParseGGUFGeometrySkipsPastArraysAndFloats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (engineKVGeometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128, FullWidth: 28 * 2 * 256,
+	if want := (Geometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128, FullWidth: 28 * 2 * 256,
 		PastArch: true}); got != want {
 		t.Errorf("geometry = %+v, want %+v", got, want)
 	}
@@ -212,15 +138,15 @@ func TestParseGGUFGeometrySkipsPastArraysAndFloats(t *testing.T) {
 func TestEngineKVCacheMiBMatchesTheMeasuredKVSelfSize(t *testing.T) {
 	cases := []struct {
 		name string
-		g    engineKVGeometry
+		g    Geometry
 		ctx  int
 		want int // MiB, as llama.cpp reported it
 	}{
-		{"qwen2.5-coder-1.5b at 16384", engineKVGeometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128}, 16384, 448},
-		{"qwen3-coder-30b-a3b at 32768", engineKVGeometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128}, 32768, 3072},
+		{"qwen2.5-coder-1.5b at 16384", Geometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128}, 16384, 448},
+		{"qwen3-coder-30b-a3b at 32768", Geometry{Layers: 48, HeadsKV: 4, KeyLen: 128, ValLen: 128}, 32768, 3072},
 	}
 	for _, c := range cases {
-		if got := engineKVCacheMiB(c.g, c.ctx); got != c.want {
+		if got := KVCacheMiB(c.g, c.ctx); got != c.want {
 			t.Errorf("%s: KV = %d MiB, want %d", c.name, got, c.want)
 		}
 	}
@@ -229,11 +155,11 @@ func TestEngineKVCacheMiBMatchesTheMeasuredKVSelfSize(t *testing.T) {
 // Undeclared context is not "zero KV", it is "no answer" — and the caller must keep the row at
 // its floor rather than adding 0 and calling the result complete.
 func TestEngineKVCacheMiBNeedsBothHalves(t *testing.T) {
-	full := engineKVGeometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128}
-	if got := engineKVCacheMiB(full, 0); got != 0 {
+	full := Geometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128}
+	if got := KVCacheMiB(full, 0); got != 0 {
 		t.Errorf("no context: %d, want 0", got)
 	}
-	if got := engineKVCacheMiB(engineKVGeometry{Layers: 28}, 16384); got != 0 {
+	if got := KVCacheMiB(Geometry{Layers: 28}, 16384); got != 0 {
 		t.Errorf("partial geometry: %d, want 0", got)
 	}
 }
@@ -248,7 +174,7 @@ func TestEngineKVCacheMiBNeedsBothHalves(t *testing.T) {
 // is what had the panel warn about windows that fit and the class ladder reach for a bigger
 // card than the model needs.
 func TestEngineKVCacheMiBCountsOnlyTheCachingLayers(t *testing.T) {
-	qwen35 := engineKVGeometry{
+	qwen35 := Geometry{
 		Layers: 65, HeadsKV: 4, KeyLen: 256, ValLen: 256,
 		NextN: 1, FullAttnInterval: 4,
 	}
@@ -261,13 +187,13 @@ func TestEngineKVCacheMiBCountsOnlyTheCachingLayers(t *testing.T) {
 		{65536, 4096},
 		{32768, 2048},
 	} {
-		if got := engineKVCacheMiB(qwen35, c.ctx); got != c.want {
+		if got := KVCacheMiB(qwen35, c.ctx); got != c.want {
 			t.Errorf("KV at %d = %d MiB, want %d", c.ctx, got, c.want)
 		}
 	}
 	// And the shape of the bug, stated as a number so a regression cannot pass quietly.
-	dense := engineKVGeometry{Layers: 65, HeadsKV: 4, KeyLen: 256, ValLen: 256}
-	if got := engineKVCacheMiB(dense, 262144); got != 66560 {
+	dense := Geometry{Layers: 65, HeadsKV: 4, KeyLen: 256, ValLen: 256}
+	if got := KVCacheMiB(dense, 262144); got != 66560 {
 		t.Errorf("without the modifiers KV = %d MiB, want the old 66560", got)
 	}
 }
@@ -275,7 +201,7 @@ func TestEngineKVCacheMiBCountsOnlyTheCachingLayers(t *testing.T) {
 // Both modifiers are optional, and a row that has neither — every dense model, and every row
 // written before these columns existed — must estimate exactly as it did before.
 func TestEngineKVCacheMiBModifiersAreOptionalAndGuarded(t *testing.T) {
-	base := engineKVGeometry{Layers: 32, HeadsKV: 8, KeyLen: 128, ValLen: 128}
+	base := Geometry{Layers: 32, HeadsKV: 8, KeyLen: 128, ValLen: 128}
 	if got, want := base.cacheLayers(), 32; got != want {
 		t.Errorf("no modifiers: cacheLayers = %d, want %d", got, want)
 	}
@@ -300,7 +226,7 @@ func TestEngineKVCacheMiBModifiersAreOptionalAndGuarded(t *testing.T) {
 // stopped as soon as the four required fields were in hand never saw them — which is exactly
 // how a hybrid model came out looking dense. Key order here is Qwen3.8-27B's own.
 func TestParseGGUFGeometryReadsPastTheRequiredFields(t *testing.T) {
-	buf := ggufBuild(t, 3, []ggufKV{
+	buf := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen35"},
 		{"qwen35.block_count", ggufTypeUint32, 65},
 		{"qwen35.attention.head_count_kv", ggufTypeUint32, 4},
@@ -313,7 +239,7 @@ func TestParseGGUFGeometryReadsPastTheRequiredFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := engineKVGeometry{Layers: 65, HeadsKV: 4, KeyLen: 256, ValLen: 256, NextN: 1, FullAttnInterval: 4,
+	want := Geometry{Layers: 65, HeadsKV: 4, KeyLen: 256, ValLen: 256, NextN: 1, FullAttnInterval: 4,
 		FullWidth: 16 * 4 * 512} // the same 16 caching layers as cacheLayers()
 	if got != want {
 		t.Errorf("geometry = %+v, want %+v", got, want)
@@ -325,19 +251,19 @@ func TestParseGGUFGeometryReadsPastTheRequiredFields(t *testing.T) {
 // to read, and the LADDER decides — because "the four required fields" is not the same as "the
 // whole header", and treating it as such is how a hybrid model comes back looking dense.
 func TestParseGGUFGeometryShortWindowKeepsWhatItRead(t *testing.T) {
-	buf := ggufBuild(t, 3, []ggufKV{
+	buf := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen2"},
 		{"qwen2.block_count", ggufTypeUint32, 28},
 		{"qwen2.attention.head_count_kv", ggufTypeUint32, 2},
 		{"qwen2.attention.key_length", ggufTypeUint32, 128},
 		{"qwen2.attention.value_length", ggufTypeUint32, 128},
-		{"tokenizer.ggml.tokens", ggufTypeArray, ggufArr{ggufTypeString, []any{"x", "yy"}}},
+		{"tokenizer.ggml.tokens", ggufTypeArray, modelfiletest.Array{Elem: ggufTypeString, Values: []any{"x", "yy"}}},
 	})
 	got, err := parseGGUFGeometry(buf[:len(buf)-6])
 	if !errors.Is(err, errGGUFShort) {
 		t.Fatalf("err = %v, want errGGUFShort", err)
 	}
-	if want := (engineKVGeometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128, FullWidth: 28 * 2 * 256,
+	if want := (Geometry{Layers: 28, HeadsKV: 2, KeyLen: 128, ValLen: 128, FullWidth: 28 * 2 * 256,
 		PastArch: true}); got != want {
 		t.Errorf("geometry = %+v, want %+v (what it read, alongside the error)", got, want)
 	}
@@ -349,7 +275,7 @@ func TestParseGGUFGeometryShortWindowKeepsWhatItRead(t *testing.T) {
 // geometry there prices the cache four times too high — the exact bug this pass fixes, reached
 // through the error path instead of the happy one.
 func TestEngineGGUFGeometryLadderTriesTheBiggerWindowForTheModifiers(t *testing.T) {
-	full := ggufBuild(t, 3, []ggufKV{
+	full := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen35"},
 		{"qwen35.block_count", ggufTypeUint32, 65},
 		{"qwen35.attention.head_count_kv", ggufTypeUint32, 4},
@@ -365,7 +291,7 @@ func TestEngineGGUFGeometryLadderTriesTheBiggerWindowForTheModifiers(t *testing.
 		t.Fatal("could not place the cut")
 	}
 	windows := []int{}
-	got, err := engineGGUFGeometryFrom(func(window int) ([]byte, error) {
+	got, err := ggufGeometryFrom(func(window int) ([]byte, error) {
 		windows = append(windows, window)
 		if window == ggufHeadWindow {
 			return full[:cut], nil
@@ -382,7 +308,7 @@ func TestEngineGGUFGeometryLadderTriesTheBiggerWindowForTheModifiers(t *testing.
 		t.Fatalf("geometry = %+v, want the modifiers the second window carries", got)
 	}
 	// And the number that rides on them: 16 caching layers, not 64.
-	if kv := engineKVCacheMiB(got, 262144); kv != 16384 {
+	if kv := KVCacheMiB(got, 262144); kv != 16384 {
 		t.Errorf("KV = %d MiB, want the measured 16384", kv)
 	}
 }
@@ -395,16 +321,16 @@ func TestEngineGGUFGeometryLadderTriesTheBiggerWindowForTheModifiers(t *testing.
 func TestEngineGGUFGeometryLadderTrustsOnlyASettledRead(t *testing.T) {
 	// Settled: a tokenizer key went by, so no architecture key is still ahead. Short here costs
 	// nothing, and it costs no SECOND read either.
-	settled := ggufBuild(t, 3, []ggufKV{
+	settled := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen2"},
 		{"qwen2.block_count", ggufTypeUint32, 28},
 		{"qwen2.attention.head_count_kv", ggufTypeUint32, 2},
 		{"qwen2.attention.key_length", ggufTypeUint32, 128},
 		{"qwen2.attention.value_length", ggufTypeUint32, 128},
-		{"tokenizer.ggml.tokens", ggufTypeArray, ggufArr{ggufTypeString, []any{"x", "yy"}}},
+		{"tokenizer.ggml.tokens", ggufTypeArray, modelfiletest.Array{Elem: ggufTypeString, Values: []any{"x", "yy"}}},
 	})
 	reads := 0
-	got, err := engineGGUFGeometryFrom(func(int) ([]byte, error) {
+	got, err := ggufGeometryFrom(func(int) ([]byte, error) {
 		reads++
 		return settled[:len(settled)-6], nil
 	})
@@ -421,7 +347,7 @@ func TestEngineGGUFGeometryLadderTrustsOnlyASettledRead(t *testing.T) {
 	// UNSETTLED: the four are in hand and the window ended inside the architecture block. There
 	// may be a modifier past it and there is no way to know, so both windows short is a refusal
 	// rather than a four-times-too-high answer stored as `weights_kv`.
-	unsettled := ggufBuild(t, 3, []ggufKV{
+	unsettled := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen35"},
 		{"qwen35.block_count", ggufTypeUint32, 65},
 		{"qwen35.attention.head_count_kv", ggufTypeUint32, 4},
@@ -434,7 +360,7 @@ func TestEngineGGUFGeometryLadderTrustsOnlyASettledRead(t *testing.T) {
 	if cut <= 0 {
 		t.Fatal("could not place the cut")
 	}
-	if _, err := engineGGUFGeometryFrom(func(int) ([]byte, error) { return unsettled[:cut], nil }); !errors.Is(err, errGGUFShort) {
+	if _, err := ggufGeometryFrom(func(int) ([]byte, error) { return unsettled[:cut], nil }); !errors.Is(err, errGGUFShort) {
 		t.Errorf("both windows unsettled: err = %v, want errGGUFShort", err)
 	}
 
@@ -442,7 +368,7 @@ func TestEngineGGUFGeometryLadderTrustsOnlyASettledRead(t *testing.T) {
 	// SECOND read fails outright — a timeout or an AccessDenied, which is an ordinary transient.
 	// Salvaging the first read there stores the unmodified shape as authoritative.
 	n := 0
-	if _, err := engineGGUFGeometryFrom(func(int) ([]byte, error) {
+	if _, err := ggufGeometryFrom(func(int) ([]byte, error) {
 		n++
 		if n == 1 {
 			return unsettled[:cut], nil
@@ -453,18 +379,18 @@ func TestEngineGGUFGeometryLadderTrustsOnlyASettledRead(t *testing.T) {
 	}
 
 	// Never complete at all stays a refusal, as before.
-	early := ggufBuild(t, 3, []ggufKV{
+	early := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen2"},
 		{"qwen2.block_count", ggufTypeUint32, 28},
 	})
-	if _, err := engineGGUFGeometryFrom(func(int) ([]byte, error) { return early[:len(early)-4], nil }); !errors.Is(err, errGGUFShort) {
+	if _, err := ggufGeometryFrom(func(int) ([]byte, error) { return early[:len(early)-4], nil }); !errors.Is(err, errGGUFShort) {
 		t.Errorf("never complete: err = %v, want errGGUFShort", err)
 	}
 
 	// A file that is not a GGUF at all is refused on the FIRST window: reading more of it cannot
 	// turn it into one, and a second range GET is a round trip spent on nothing.
 	reads = 0
-	if _, err := engineGGUFGeometryFrom(func(int) ([]byte, error) {
+	if _, err := ggufGeometryFrom(func(int) ([]byte, error) {
 		reads++
 		return []byte("not a gguf at all, really"), nil
 	}); err == nil || errors.Is(err, errGGUFShort) {
@@ -483,7 +409,7 @@ func TestEngineGGUFGeometryLadderRefusesAHeaderItCannotFinish(t *testing.T) {
 	// First window: the four are in hand and NOT settled — no tokenizer key went by, so the
 	// ladder goes on to the second. (A settled first read would return there and this test would
 	// never reach the corruption.)
-	unsettled := ggufBuild(t, 3, []ggufKV{
+	unsettled := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen2"},
 		{"qwen2.block_count", ggufTypeUint32, 28},
 		{"qwen2.attention.head_count_kv", ggufTypeUint32, 2},
@@ -493,7 +419,7 @@ func TestEngineGGUFGeometryLadderRefusesAHeaderItCannotFinish(t *testing.T) {
 	})
 	// Second: the same header with a value type this reader does not know sitting after the
 	// four, which is a file it cannot walk.
-	corrupt := ggufBuild(t, 3, []ggufKV{
+	corrupt := modelfiletest.GGUF(t, 3, []modelfiletest.KV{
 		{"general.architecture", ggufTypeString, "qwen2"},
 		{"qwen2.block_count", ggufTypeUint32, 28},
 		{"qwen2.attention.head_count_kv", ggufTypeUint32, 2},
@@ -511,7 +437,7 @@ func TestEngineGGUFGeometryLadderRefusesAHeaderItCannotFinish(t *testing.T) {
 	}
 	corrupt[at+len("qwen2.rope.freq_base")] = 99
 	n := 0
-	got, err := engineGGUFGeometryFrom(func(int) ([]byte, error) {
+	got, err := ggufGeometryFrom(func(int) ([]byte, error) {
 		n++
 		if n == 1 {
 			return unsettled[:len(unsettled)-4], nil
@@ -524,7 +450,7 @@ func TestEngineGGUFGeometryLadderRefusesAHeaderItCannotFinish(t *testing.T) {
 	if errors.Is(err, errGGUFShort) {
 		t.Errorf("err = %v, want a plain refusal rather than the retryable one", err)
 	}
-	if got.complete() {
+	if got.Complete() {
 		t.Errorf("geometry = %+v, want nothing stored from a file this reader gave up on", got)
 	}
 }

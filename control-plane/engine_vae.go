@@ -3,7 +3,7 @@ package main
 // engine_vae.go — the family VAE a checkpoint that carries none has to borrow (ADR 0072
 // follow-up, VAE detection).
 //
-// engine_safetensors.go answers "does this file bundle a VAE". This file is what the deployment
+// internal/modelfile/safetensors.go answers "does this file bundle a VAE". This file is what the deployment
 // then DOES about a "no": mark the row and refuse to switch it on. The remedy is 揃える
 // (engine_complete.go), which folds the family's own VAE into the gap it closes and attaches it
 // under `--vae` — the declaration comfyCheckpointVAE reads
@@ -30,6 +30,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -112,7 +114,7 @@ func engineVaeMissing(provider string, m store.EngineModel) bool {
 		return false
 	}
 	f, ok := engineVaeCheckpoint(m)
-	return ok && f.VaeBundled == engineVaeNo
+	return ok && f.VaeBundled == modelfile.VaeNo
 }
 
 // engineVaeGuard refuses to switch on a row whose checkpoint is known to carry no VAE.
@@ -151,13 +153,13 @@ func engineVaeGuard(ctx context.Context, e *engineRuntimeState, id string) *apiE
 func engineVaeOfIngest(ctx context.Context, provider, kind, key string,
 	res engineResolved, tokens *engineHfTokens) string {
 	if engineBaseModelsFor(provider) == nil {
-		return engineVaeUnknown
+		return modelfile.VaeUnknown
 	}
 	if strings.EqualFold(strings.TrimSpace(kind), engineModelKindLora) {
-		return engineVaeUnknown
+		return modelfile.VaeUnknown
 	}
-	if !engineSafetensorsName(key) || strings.TrimSpace(res.DownloadURL) == "" {
-		return engineVaeUnknown
+	if !modelfile.SafetensorsName(key) || strings.TrimSpace(res.DownloadURL) == "" {
+		return modelfile.VaeUnknown
 	}
 	token := ""
 	if res.Gated && tokens != nil {
@@ -165,12 +167,12 @@ func engineVaeOfIngest(ctx context.Context, provider, kind, key string,
 			token = t
 		}
 	}
-	verdict, err := engineSafetensorsVae(ctx, res.DownloadURL, token)
+	verdict, err := modelfile.SafetensorsVae(ctx, res.DownloadURL, token)
 	if err != nil {
 		// Best-effort, exactly like the GGUF geometry read next door: a header that could not be
 		// read leaves the answer unknown, and unknown never marks a row.
 		log.Printf("engines: %s: the VAE question went unanswered (%v)", res.Source, err)
-		return engineVaeUnknown
+		return modelfile.VaeUnknown
 	}
 	return verdict
 }
@@ -188,22 +190,22 @@ func engineVaeOfIngest(ctx context.Context, provider, kind, key string,
 // is not one either, and for the llm role the question is meaningless. The FAMILY is not a guard
 // here for the same reason it is not one there — sd15/sdxl is decided elsewhere (engineVaeAsked),
 // and the fact belongs to the bytes whichever family ends up claiming them.
-func engineVaeOfObject(ctx context.Context, provider, kind, key string, storage *engineStorage) string {
+func engineVaeOfObject(ctx context.Context, provider, kind, key string, storage *modelstore.Bucket) string {
 	if engineBaseModelsFor(provider) == nil {
-		return engineVaeUnknown
+		return modelfile.VaeUnknown
 	}
 	if strings.EqualFold(strings.TrimSpace(kind), engineModelKindLora) {
-		return engineVaeUnknown
+		return modelfile.VaeUnknown
 	}
-	if !engineSafetensorsName(key) || !storage.configured() {
-		return engineVaeUnknown
+	if !modelfile.SafetensorsName(key) || !storage.Configured() {
+		return modelfile.VaeUnknown
 	}
-	verdict, err := engineSafetensorsVaeOf(func(window int) ([]byte, error) {
-		return storage.prefix(ctx, key, window)
+	verdict, err := modelfile.SafetensorsVaeOf(func(window int) ([]byte, error) {
+		return storage.Prefix(ctx, key, window)
 	})
 	if err != nil {
 		log.Printf("engines: %s: the VAE question went unanswered (%v)", key, err)
-		return engineVaeUnknown
+		return modelfile.VaeUnknown
 	}
 	return verdict
 }
@@ -223,15 +225,15 @@ func engineVaeMainFile(flag string) bool {
 // engineVaeVerdict clamps what a caller CLAIMS the verdict is to the three the parser can produce.
 // A body is allowed to carry one forward (that is what makes reading a row and posting it back a
 // round trip), but an unrecognised word must land as "nobody read it" rather than being stored as
-// a fourth value that only `== engineVaeNo` would ever be compared against.
+// a fourth value that only `== modelfile.VaeNo` would ever be compared against.
 func engineVaeVerdict(v string) string {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case engineVaeYes:
-		return engineVaeYes
-	case engineVaeNo:
-		return engineVaeNo
+	case modelfile.VaeYes:
+		return modelfile.VaeYes
+	case modelfile.VaeNo:
+		return modelfile.VaeNo
 	}
-	return engineVaeUnknown
+	return modelfile.VaeUnknown
 }
 
 // engineVaeFollowUp is the second file an ingest promised to take in: the family's VAE, attached

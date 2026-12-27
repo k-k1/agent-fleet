@@ -28,6 +28,8 @@ import (
 	"context"
 	"log"
 	"strings"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 )
 
 // engineFamilyPart is one file a family's template reads, as the ingest would declare it.
@@ -188,7 +190,7 @@ func engineFamilyPartsFor(family string) []engineFamilyPart {
 // purged, and an object without a record is bytes nobody can say the provenance of.
 type enginePartsHeld struct {
 	known   map[string]*engineKnownArtifact
-	storage *engineStorage
+	storage *modelstore.Bucket
 }
 
 // enginePartsHeld gathers the two records a plan reuses bytes from. It is on the admin API

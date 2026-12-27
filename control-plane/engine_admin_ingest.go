@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -36,7 +38,7 @@ type engineIngestBody struct {
 	MaxOutputTokens int      `json:"max_output_tokens"`
 	Sizes           []string `json:"sizes"`
 	// Params is what the form says about how to run this model — the author's published
-	// settings as a person left them after reading them (engine_params_hint.go fills the form,
+	// settings as a person left them after reading them (internal/modelfile/params_hint.go fills the form,
 	// a human presses the button). Carried through the job and written onto the row the
 	// download creates.
 	Params *store.EngineParams `json:"params"`
@@ -78,7 +80,7 @@ func (a engineAdminAPI) resolveIngest(w http.ResponseWriter, r *http.Request, g 
 	// minutes and one purchased GPU after the button was pressed. The weights alone were never
 	// the question.
 	//
-	// Best-effort and silent, exactly as at ingest (engine_gguf.go): a header that cannot be
+	// Best-effort and silent, exactly as at ingest (internal/modelfile/gguf.go): a header that cannot be
 	// read leaves the field OFF the answer rather than putting a zero on the panel.
 	kind := strings.TrimSpace(b.Kind)
 	if kind == "" {
@@ -101,7 +103,7 @@ func (a engineAdminAPI) resolveIngest(w http.ResponseWriter, r *http.Request, g 
 	// fact has to be on screen BEFORE the press, because afterwards it costs a download, a
 	// checkpoint switch and a failed generation to learn. Read by the plan, which needs the same
 	// answer to decide whether the family's VAE is one of the files.
-	if v != engineVaeUnknown {
+	if v != modelfile.VaeUnknown {
 		row["vae_bundled"] = v
 	}
 	writeJSON(w, http.StatusOK, row)
@@ -119,7 +121,7 @@ type engineDeploymentTokens struct {
 	civitai bool
 }
 
-func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provider string, geom engineKVGeometry) map[string]any {
+func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provider string, geom modelfile.Geometry) map[string]any {
 	row := map[string]any{
 		"sha256":         res.SHA256,
 		"bytes":          res.Bytes,
@@ -190,7 +192,7 @@ func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provid
 	// What the author's own text says about running this, with the sentence it was read out of.
 	// Both halves or neither: the numbers are a guess made by a regular expression over somebody
 	// else's prose, and the quote is what lets the person at the form see that for themselves.
-	if !res.ParamsHint.empty() {
+	if !res.ParamsHint.Empty() {
 		row["params_hint"] = res.ParamsHint.Params
 		if res.ParamsHint.Quote != "" {
 			row["params_hint_quote"] = res.ParamsHint.Quote
@@ -205,7 +207,7 @@ func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provid
 	}
 	// What the KV cache costs per 1024 tokens of window. The panel MULTIPLIES this by the
 	// window in the form: the cache is linear in the context length, so one number answers
-	// every value somebody can type, and the formula itself (engineKVCacheMiB) stays in one
+	// every value somebody can type, and the formula itself (modelfile.KVCacheMiB) stays in one
 	// place — a second copy of `n_layer × n_head_kv × (k+v) × ctx × 2` in TypeScript is a
 	// second thing to keep in step with the day a model declares different key and value
 	// widths.
@@ -215,8 +217,8 @@ func engineResolvedRow(res engineResolved, tokens engineDeploymentTokens, provid
 	// be read as a model whose window costs nothing.
 	//
 	// kv_mib_fixed is the sliding-window layers' share, which the window does NOT multiply —
-	// see engineKVPricing.
-	if per1k, fixed := engineKVPricing(geom); per1k > 0 || fixed > 0 {
+	// see modelfile.KVPricing.
+	if per1k, fixed := modelfile.KVPricing(geom); per1k > 0 || fixed > 0 {
 		row["kv_mib_per_1k_tokens"] = per1k
 		if fixed > 0 {
 			row["kv_mib_fixed"] = fixed
@@ -318,7 +320,7 @@ func (a engineAdminAPI) engineListKV(ctx context.Context, src engineIngestSource
 			return 0, 0, ""
 		}
 		geom := engineIngestGeometry(ctx, kind, res, a.hfTokens())
-		if per1k, fixed := engineKVPricing(geom); per1k > 0 || fixed > 0 {
+		if per1k, fixed := modelfile.KVPricing(geom); per1k > 0 || fixed > 0 {
 			return per1k, fixed, f.Name
 		}
 		return 0, 0, ""
@@ -472,7 +474,7 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	if main.known != nil {
 		// Unless what was recorded predates the per-layer read and this one has it: that record
 		// sizes a sliding or convolutional model as if every layer were full.
-		if main.known.KVGeom != (engineKVGeometry{}) && (main.known.KVGeom.layered() || !geom.layered()) {
+		if main.known.KVGeom != (modelfile.Geometry{}) && (main.known.KVGeom.Layered() || !geom.Layered()) {
 			geom = main.known.KVGeom
 		}
 		if main.known.VaeBundled != "" {
@@ -486,7 +488,7 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 		Description:   strings.TrimSpace(b.Description),
 		BaseModel:     plan.BaseModel,
 		ContextTokens: b.ContextTokens, MaxOutput: b.MaxOutputTokens, Sizes: b.Sizes,
-		Params: engineParamsClean(b.Params),
+		Params: modelfile.ParamsClean(b.Params),
 		// The acceptance, as the tuple ADR 0072 open question 11 asks for. The licence is
 		// carried as a STRING rather than re-read from the row later: it is what was on
 		// screen when the box was ticked, and upstream relicensing must not rewrite what
@@ -781,7 +783,7 @@ func engineFirstNonEmpty(v ...string) string {
 // proof the bytes are gone, and the refusal then says which of the two it is (the direction that
 // costs a retry, rather than the one that overwrites a file somebody paid for).
 func engineIngestDestinationUnused(ctx context.Context, models store.EngineModelStore, jobs store.EngineIngestStore,
-	storage *engineStorage, role, s3key string) *apiRefusal {
+	storage *modelstore.Bucket, role, s3key string) *apiRefusal {
 	if models == nil || jobs == nil {
 		return &apiRefusal{apiError: internalErr(errors.New("no store"))}
 	}
@@ -799,7 +801,7 @@ func engineIngestDestinationUnused(ctx context.Context, models store.EngineModel
 // engineIngestDestinationUnused uses one: an old malformed row pointing across role prefixes must
 // still be protected.
 func enginePartDestinationCheck(ctx context.Context, rows []store.EngineModel, jobs store.EngineIngestStore,
-	storage *engineStorage, role, s3key string) *apiRefusal {
+	storage *modelstore.Bucket, role, s3key string) *apiRefusal {
 	for _, model := range rows {
 		for _, file := range model.Files {
 			if strings.TrimSpace(file.S3Key) == s3key {
@@ -819,13 +821,13 @@ func enginePartDestinationCheck(ctx context.Context, rows []store.EngineModel, j
 	if !recorded {
 		return nil
 	}
-	switch storage.verify(ctx, s3key).State {
-	case engineStorageMissing:
+	switch storage.Verify(ctx, s3key).State {
+	case modelstore.Missing:
 		// The job is a memory of bytes that are not there. Nothing can be overwritten, so nothing
 		// is refused — and the operator never learns this job exists, which is right: it is not a
 		// thing they did wrong.
 		return nil
-	case engineStoragePresent:
+	case modelstore.Present:
 		return ingestDestinationTaken(s3key, "an earlier ingest job recorded it",
 			&apiHolder{Kind: "job", ID: job.ID, Key: s3key},
 			&apiNext{Act: "dismiss_job", Target: job.ID})

@@ -149,6 +149,22 @@ export function cancelDirtyGuardRequest(id: number): void {
   if (active?.id === id) active.resolve(false);
 }
 
+/** Runs `fn` now, or once no confirmation is open. For a layout change that follows from a save the
+ *  confirmation itself started: made while the dialog still works on the next buffer, it would
+ *  turn the layout into another one than the pending change was planned for, and drop that change.
+ *  The timer lets the answered change go first. */
+export function afterDirtyGuard(fn: () => void): void {
+  if (!request) {
+    fn();
+    return;
+  }
+  const stop = subscribeDirtyRegistry(() => {
+    if (request) return;
+    stop();
+    setTimeout(() => afterDirtyGuard(fn), 0);
+  });
+}
+
 function panesById(layout: Layout): Map<string, string> {
   const out = new Map<string, string>();
   for (const pane of allViews(layout)) {

@@ -23,6 +23,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 )
 
 // engineSearchLimit is how many hits are asked for and returned. Twenty is a screen; the
@@ -828,7 +830,7 @@ func engineSearchGetJSON(ctx context.Context, target string, out any) (http.Head
 		if err != nil {
 			return nil, &apiError{http.StatusBadRequest, errCodeIngestBadSource, err.Error()}
 		}
-		resp, err := engineIngestHTTP.Do(req)
+		resp, err := modelfile.HTTP.Do(req)
 		if err != nil {
 			return nil, &apiError{http.StatusBadGateway, errCodeIngestSourceUnreach,
 				"could not reach " + engineIngestHost(target) + ": " + err.Error()}
