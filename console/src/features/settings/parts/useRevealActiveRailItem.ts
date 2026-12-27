@@ -23,6 +23,8 @@ export function useRevealActiveRailItem(): (rail: HTMLElement | null) => void {
   const [rail, setRail] = useState<HTMLElement | null>(null);
   const chosen = useRef<HTMLElement | null>(null);
   const following = useRef(true);
+  // Where this hook last put the rail, until the scroll event for that write has arrived.
+  const written = useRef<number | null>(null);
 
   const reveal = useCallback(() => {
     const item = rail?.querySelector<HTMLElement>(ACTIVE);
@@ -31,8 +33,10 @@ export function useRevealActiveRailItem(): (rail: HTMLElement | null) => void {
     // While the phone drill-down hides the rail every rect is empty, so nothing moves.
     const view = rail.getBoundingClientRect();
     const box = item.getBoundingClientRect();
+    const before = rail.scrollTop;
     if (box.top < view.top) rail.scrollTop -= view.top - box.top;
     else if (box.bottom > view.bottom) rail.scrollTop += box.bottom - view.bottom;
+    if (rail.scrollTop !== before) written.current = rail.scrollTop;
     chosen.current = item;
     following.current = true;
   }, [rail]);
@@ -40,21 +44,29 @@ export function useRevealActiveRailItem(): (rail: HTMLElement | null) => void {
   // No dependency list: the item can move in any commit without the choice changing.
   useEffect(reveal);
 
+  // It also moves without any commit: a window resize changes the rail's box, a label wrapping
+  // differently only the box of its group. Observed again after each commit, as groups come and go.
+  useEffect(() => {
+    if (!rail || typeof ResizeObserver === "undefined") return;
+    const resized = new ResizeObserver(() => reveal());
+    for (const el of [rail, ...rail.children]) resized.observe(el);
+    return () => resized.disconnect();
+  });
+
   useEffect(() => {
     if (!rail) return;
     const onScroll = () => {
+      // Scroll events arrive a frame late. The one for our own write says nothing about the
+      // member, and the rail may have shrunk since, which would read as "scrolled away".
+      const own = rail.scrollTop === written.current;
+      written.current = null;
+      if (own) return;
       const item = rail.querySelector<HTMLElement>(ACTIVE);
       if (item) following.current = inSight(rail, item);
     };
     rail.addEventListener("scroll", onScroll, { passive: true });
-    // A window resize moves the item without any commit.
-    const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => reveal());
-    resized?.observe(rail);
-    return () => {
-      rail.removeEventListener("scroll", onScroll);
-      resized?.disconnect();
-    };
-  }, [rail, reveal]);
+    return () => rail.removeEventListener("scroll", onScroll);
+  }, [rail]);
 
   return setRail;
 }

@@ -267,6 +267,13 @@ describe("a section that throws in Admin", () => {
 });
 
 describe("the chosen rail item", () => {
+  it("is in sight when personal settings open on it", async () => {
+    act(() => useSettingsUI.getState().openSettings("about"));
+    await render(<SettingsDialog />);
+    expect(chosenInSight()).toBe(true);
+    expect($(".settings-rail")!.scrollTop).toBeGreaterThan(0);
+  });
+
   it("is in sight when tenant settings open on it, and after another choice", async () => {
     act(() => useSettingsUI.getState().openTenantSettings("memo-queues"));
     await render(<TenantDialog />);

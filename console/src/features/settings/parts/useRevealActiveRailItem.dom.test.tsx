@@ -11,11 +11,13 @@ function Rail({ chosen, loading }: { chosen: number; loading?: boolean }) {
   if (loading) return <p>loading</p>;
   return (
     <nav className="settings-rail" ref={ref}>
-      {Array.from({ length: ITEMS }, (_, i) => (
-        <button key={i} type="button" className={"settings-rail-item" + (i === chosen ? " settings-rail-item--active" : "")}>
-          {i}
-        </button>
-      ))}
+      <div className="settings-rail-group">
+        {Array.from({ length: ITEMS }, (_, i) => (
+          <button key={i} type="button" className={"settings-rail-item" + (i === chosen ? " settings-rail-item--active" : "")}>
+            {i}
+          </button>
+        ))}
+      </div>
     </nav>
   );
 }
@@ -23,7 +25,9 @@ function Rail({ chosen, loading }: { chosen: number; loading?: boolean }) {
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 let restore = () => {};
-let resize = () => {};
+// Like the real one, a size change is delivered only to the observers watching that element.
+const observers = new Set<{ cb: () => void; targets: Set<Element> }>();
+const resize = (el: Element) => observers.forEach((o) => o.targets.has(el) && o.cb());
 const realObserver = globalThis.ResizeObserver;
 
 const render = (chosen: number, loading?: boolean) => act(async () => root!.render(<Rail chosen={chosen} loading={loading} />));
@@ -36,14 +40,22 @@ const memberScrolls = (to: number) =>
 
 beforeEach(() => {
   restore = fakeRailLayout();
-  resize = () => {};
+  observers.clear();
   globalThis.ResizeObserver = class {
+    private o;
     constructor(cb: () => void) {
-      resize = () => cb();
+      this.o = { cb, targets: new Set<Element>() };
+      observers.add(this.o);
     }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    observe(el: Element) {
+      this.o.targets.add(el);
+    }
+    unobserve(el: Element) {
+      this.o.targets.delete(el);
+    }
+    disconnect() {
+      observers.delete(this.o);
+    }
   } as unknown as typeof ResizeObserver;
   host = document.createElement("div");
   document.body.append(host);
@@ -79,7 +91,24 @@ describe("useRevealActiveRailItem", () => {
     await render(15);
     railLayout.height = 40;
     expect(chosenInSight()).toBe(false);
-    await act(async () => resize());
+    await act(async () => resize(rail()));
+    expect(chosenInSight()).toBe(true);
+  });
+
+  it("follows the item when only the rail's content changes size", async () => {
+    await render(15);
+    railLayout.pushed = 200;
+    await act(async () => resize(document.querySelector(".settings-rail-group")!));
+    expect(chosenInSight()).toBe(true);
+  });
+
+  it("is not stopped by the late scroll event of its own write", async () => {
+    await render(0);
+    await render(15);
+    // The rail shrinks before the event for the scroll above is delivered.
+    railLayout.height = 40;
+    await act(async () => rail().dispatchEvent(new Event("scroll")));
+    await act(async () => resize(rail()));
     expect(chosenInSight()).toBe(true);
   });
 
@@ -88,7 +117,7 @@ describe("useRevealActiveRailItem", () => {
     await memberScrolls(0);
     railLayout.pushed = 20;
     await render(15);
-    await act(async () => resize());
+    await act(async () => resize(rail()));
     expect(rail().scrollTop).toBe(0);
     // A new choice is scrolled to again.
     await render(19);
