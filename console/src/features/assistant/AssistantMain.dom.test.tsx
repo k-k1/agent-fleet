@@ -476,6 +476,19 @@ describe("the main conversation", () => {
     await act(async () => setUser(""));
   });
 
+  it("keeps the draft for its user when another came right after the chat opened", async () => {
+    await mount(view());
+    await type("Still of the first user");
+    opening = () => (setUser("someone-else"), true);
+    await press("Ask");
+    await settle();
+    expect(openChat).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("textarea")!.value).toBe("");
+    await act(async () => setUser(""));
+    await settle();
+    expect(host.querySelector("textarea")!.value).toBe("Still of the first user");
+  });
+
   it("opens nothing once the view is gone while an editor was being confirmed", async () => {
     await mount(view());
     await type("Of a closed pane");

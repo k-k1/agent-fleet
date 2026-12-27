@@ -409,7 +409,9 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
     }
     const opened = await openChatAsked(c.id, text, wanted);
     setBusy(false);
-    if (!opened) return;
+    // The chat takes the text only under the same user and tenant; otherwise the draft is all there is
+    // of it. Whether this view is still there does not matter: the chat may have replaced it.
+    if (!opened || getFoldScopeRev() !== rev) return;
     // What was typed meanwhile stays. The chat can have taken this view's place, and a view that is
     // gone no longer writes its draft.
     if (readDraft(draft) === text) clearDraft(draft);
