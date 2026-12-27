@@ -73,11 +73,11 @@ gitlab.com、セルフマネージドの GitLab、Gitea・Forgejo のサーバ�
 
 1. 「**GitLab / Gitea / Forgejo**」のカードで「**GitLab**」か「**Gitea / Forgejo**」を選びます。
 2. サーバーの URL を入力します。GitLab では `https://gitlab.com` が入力済みです。サーバーがパスの下で動いている場合は、`https://example.com/git` のようにパスを含めます。
-3. 個人アクセストークンを貼り付けて「**接続**」を押します。「**トークン発行ページを開く**」でサーバーのトークン発行ページが開きます。GitLab ではスコープが選択済みの状態で開きます。
+3. 個人アクセストークンを貼り付けて「**接続**」を押します。トークンは、カードのリンクからサーバーのトークン発行ページを開いて作ります。GitLab のカードには、スコープを選択済みで開くリンクが「**トークン発行ページを開く（コメントとマージあり）**」と「**トークン発行ページを開く（コメントとマージなし）**」の 2 つあります。Gitea / Forgejo では「**トークン発行ページを開く**」で開いたページで、権限を自分で選びます。
 
 | サーバー | トークンに必要な権限 |
 |---|---|
-| GitLab | `read_api`、`read_repository`、`write_repository` |
+| GitLab | `api`。[作業の報告のコメント](../sessions/from-issues.ja.md#作業を報告する)と[マージ](../sessions/from-issues.ja.md#マージする)を使わない場合は `read_api`、`read_repository`、`write_repository` |
 | Gitea / Forgejo | `read:user`、`write:repository` |
 
 Gitea / Forgejo では、「**課題管理**」ビューに Issue やプルリクエストを一覧表示する場合や、エージェントが Issue をセッションにリンクする場合は、トークンに `read:issue` も付けてください。付けないと、どちらも一覧に出せず、Issue の詳細も読めません（プルリクエストの詳細は読めます）。トークンのスコープは後から変えられないため、付けた新しいトークンを作って接続し直します。

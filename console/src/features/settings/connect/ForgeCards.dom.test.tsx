@@ -282,6 +282,34 @@ describe("GitLab / Gitea cards", () => {
     expect(apiJSONMock).toHaveBeenCalledTimes(1);
   });
 
+  const card = (kind: "gitlab" | "gitea") => host.querySelector(`[data-settings-target="${kind}"]`)!;
+  const tokenLinks = (kind: "gitlab" | "gitea") =>
+    [...card(kind).querySelectorAll<HTMLAnchorElement>("a.p-issue")].map((a) => [a.textContent, a.href]);
+
+  it("prefills `api` on the GitLab token page unless the member picks the narrow link", async () => {
+    await render();
+    await act(async () => button("GitLab")!.click());
+
+    const page = "https://gitlab.com/-/user_settings/personal_access_tokens?name=Agent+Fleet&scopes=";
+    expect(tokenLinks("gitlab")).toEqual([
+      [t("git.forge_gitlab_link_api"), `${page}api`],
+      [t("git.forge_gitlab_link_narrow"), `${page}read_api,read_repository,write_repository`],
+    ]);
+    const hint = card("gitlab").querySelector(".p-hint")!;
+    expect(hint.textContent).toContain(t("git.forge_gitlab_scopes_note"));
+    expect([...hint.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["api", "read_api", "read_repository", "write_repository"]);
+  });
+
+  it("names the issue scopes on the Gitea / Forgejo card", async () => {
+    await render();
+    await act(async () => button("Gitea / Forgejo")!.click());
+    await type(card("gitea").querySelector<HTMLInputElement>(".p-body .flow input")!, "https://git.example.test/forge");
+
+    expect(tokenLinks("gitea")).toEqual([[t("provider.issue_link"), "https://git.example.test/forge/user/settings/applications"]]);
+    const codes = [...card("gitea").querySelectorAll(".p-hint code")].map((c) => c.textContent);
+    expect(codes).toEqual(["read:user", "write:repository", "write:issue", "read:issue"]);
+  });
+
   it("shows a connected server with its pinned fingerprint and commit identity", async () => {
     forges = [
       {

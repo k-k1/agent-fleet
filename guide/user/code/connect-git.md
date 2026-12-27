@@ -73,11 +73,11 @@ gitlab.com, a self-managed GitLab, and Gitea or Forgejo servers connect with a p
 
 1. On the **GitLab / Gitea / Forgejo** card, choose **GitLab** or **Gitea / Forgejo**.
 2. Enter the server URL. GitLab comes with `https://gitlab.com` filled in. A URL can include a path when the server is served under one, such as `https://example.com/git`.
-3. Paste a personal access token and click **Connect**. **Open the token page** opens the server's token page; on GitLab the scopes are already selected.
+3. Paste a personal access token and click **Connect**. To create the token, follow the card's link to the server's token page. On GitLab the card has two links with the scopes already selected: **Open the token page: with comment and merge** and **Open the token page: without comment and merge**. On Gitea / Forgejo, **Open the token page** opens the page where you choose the permissions yourself.
 
 | Server | Required token permissions |
 |---|---|
-| GitLab | `read_api`, `read_repository`, `write_repository` |
+| GitLab | `api`; or `read_api`, `read_repository`, `write_repository` to do without [commenting work back](../sessions/from-issues.md#report-the-work-back) and [merging](../sessions/from-issues.md#merge) |
 | Gitea / Forgejo | `read:user`, `write:repository` |
 
 On Gitea / Forgejo, also give the token `read:issue` if you want to list issues or pull requests in the **Issue tracker** view, or if agents will link issues to sessions. Without it neither can be listed, and an issue's detail cannot be read (a pull request's can). A token's scopes cannot be changed later: create a new one with it and connect again.

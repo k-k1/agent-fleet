@@ -77,7 +77,12 @@ function useForgeWrite() {
 
 // The token page of the server the member typed, with GitLab's form prefilled. Only for an
 // https URL that parses: a half-typed one would link somewhere meaningless.
-function tokenPage(kind: ForgeKind, base: string): string | null {
+//
+// GitLab gets two links because a prefilled form reads as "everything the connection needs", and
+// a token without `api` connects without a warning and then cannot comment or merge. `api` alone
+// also covers git over HTTPS, so the first link needs no other scope; `narrow` is the choice to
+// do without comment and merge. Gitea / Forgejo cannot prefill.
+function tokenPage(kind: ForgeKind, base: string): { url: string; narrow?: string } | null {
   let u: URL;
   try {
     u = new URL(base.trim());
@@ -86,9 +91,9 @@ function tokenPage(kind: ForgeKind, base: string): string | null {
   }
   if (u.protocol !== "https:" || !u.hostname.includes(".")) return null;
   const root = u.origin + u.pathname.replace(/\/+$/, "");
-  return kind === "gitlab"
-    ? `${root}/-/user_settings/personal_access_tokens?name=Agent+Fleet&scopes=read_api,read_repository,write_repository`
-    : `${root}/user/settings/applications`;
+  if (kind !== "gitlab") return { url: `${root}/user/settings/applications` };
+  const page = `${root}/-/user_settings/personal_access_tokens?name=Agent+Fleet&scopes=`;
+  return { url: `${page}api`, narrow: `${page}read_api,read_repository,write_repository` };
 }
 
 export function ForgeSection({ conns, reload }: { conns: unknown; reload: () => void }) {
@@ -258,16 +263,32 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
               {tr("common.back")}
             </button>
           </div>
-          {link && <IssueLink url={link} />}
+          {link &&
+            (link.narrow ? (
+              <div className="forge-token-links">
+                <IssueLink url={link.url} label={tr("git.forge_gitlab_link_api")} />
+                <IssueLink url={link.narrow} label={tr("git.forge_gitlab_link_narrow")} />
+              </div>
+            ) : (
+              <IssueLink url={link.url} />
+            ))}
           <Hint>
             {kind === "gitlab" ? (
               <>
-                {tr("git.forge_gitlab_scopes")} <code>read_api</code> <code>read_repository</code>{" "}
+                {tr("git.forge_gitlab_scopes_note")}
+                <br />
+                {tr("git.forge_gitlab_scopes_api")} <code>api</code>
+                <br />
+                {tr("git.forge_gitlab_scopes_narrow")} <code>read_api</code> <code>read_repository</code>{" "}
                 <code>write_repository</code>
               </>
             ) : (
               <>
                 {tr("git.forge_gitea_scopes")} <code>read:user</code> <code>write:repository</code>
+                <br />
+                {tr("git.forge_gitea_comment_scope")} <code>write:issue</code>
+                <br />
+                {tr("git.forge_gitea_issue_scope")} <code>read:issue</code>
               </>
             )}
           </Hint>
