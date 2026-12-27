@@ -1,8 +1,8 @@
 # Non-test .go files allowed directly under this module directory (package main).
 # Checked by main_files_test.go. New code belongs in internal/<pkg>; adding a line here
 # is a deliberate exception whose reason goes in the PR description (ADR 0124 Phase 0).
-# The number of lines may not grow: an exception takes the place of a file moved out in the
-# same PR (mainFilesCeiling in main_files_test.go, ADR 0161).
+# The number of listed files may not grow: an exception takes the place of a file moved out in
+# an earlier PR (mainFilesCeiling in main_files_test.go, ADR 0161).
 # Delete the line of a file you remove or move out of main.
 admin_sessions.go
 admin_stats.go
