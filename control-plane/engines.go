@@ -30,6 +30,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/comfyguard"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
@@ -99,17 +100,17 @@ type engineRuntimeState struct {
 	appliedMu sync.Mutex
 	// extWarm is the cached health answer an externally managed engine's panel row reports as
 	// `warm` (ADR 0076 decision 8). Inert for every engine that has a controller.
-	extWarm engineWarmCache
+	extWarm enginedial.WarmCache
 	// extDown is the same idea for the GENERATION path: whether this external row was found not
 	// answering, so the next request refuses at once instead of paying the probe again (ADR 0082
 	// unresolved 1). Separate from extWarm because the two probes have different budgets — the
 	// panel's is 2 seconds, the gateway's is 5 — and a panel load must not settle what a
 	// generation is told, nor the other way round. Inert for every engine that has a controller.
-	extDown engineDownCache
+	extDown enginedial.DownCache
 	// discover is the cached answer to the last press of the discovery button (ADR 0082
-	// decisions 6 and 7, engine_discover.go). Inert for every row that is not an external comfy
+	// decisions 6 and 7, internal/enginedial). Inert for every row that is not an external comfy
 	// one — nothing else ever populates it.
-	discover engineDiscoverCache
+	discover enginedial.DiscoverCache
 	// remote is the far deployment this row borrows from (ADR 0079). Non-nil ONLY for a row whose
 	// lifecycle is `remote`; every method on it is nil-safe, so the branches that reach it do not
 	// each need a guard. It owns the three things that differ from an external row: the token
@@ -125,6 +126,11 @@ type engineRuntimeState struct {
 	// lifecycles), so all three can be waited on. Methods are nil-safe, like engineDemand's,
 	// for the test helpers that build a row by hand without wiring one.
 	inflight *engineInFlight
+}
+
+// dial is this engine as internal/enginedial asks it.
+func (e *engineRuntimeState) dial() enginedial.Target {
+	return enginedial.Target{Def: e.def, APIKey: e.apiKey}
 }
 
 // jobOwners is the engine's owner map, created on first use.
@@ -606,7 +612,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			}
 			// No `service=`: there is none, and printing an empty one reads as a truncated line.
 			log.Printf("engines: %s (%s) -> %s (%s, health=%s models=%s)",
-				d.Key, d.APIFamily(), d.URL, d.LifecycleKind(), engineHealthPath(d), strings.Join(st.modelIDs(ctx), ","))
+				d.Key, d.APIFamily(), d.URL, d.LifecycleKind(), enginedial.HealthPath(d), strings.Join(st.modelIDs(ctx), ","))
 			return st
 		}
 		st := &engineRuntimeState{
@@ -719,73 +725,11 @@ func (e *engineRuntimeState) mode(ctx context.Context) string {
 	return enginemode.Read(e.def.Mode, managed)
 }
 
-// engineExternalWarmTTL and engineExternalWarmTimeout bound the ONE health call an externally
-// managed engine's `warm` costs (ADR 0076 decision 8).
-//
-// 2 seconds rather than the gateway's 5: the admin list handler is synchronous and the Console
-// asks on every load, so a LAN box that is switched off would otherwise hold the whole panel
-// for 5 seconds per external row. The 10-second cache is what keeps a panel that polls from
-// turning into a dial loop.
-const (
-	engineExternalWarmTTL     = 10 * time.Second
-	engineExternalWarmTimeout = 2 * time.Second
-)
-
-// engineWarmCache is the health answer an external engine's panel row is built from.
-type engineWarmCache struct {
-	mu   sync.Mutex
-	at   time.Time
-	warm bool
-}
-
-// engineExternalDownTTL is how long the generation path trusts "that box is not answering"
-// before paying for the probe again (ADR 0082 unresolved 1). Deliberately the same window as
-// engineExternalWarmTTL: both answer "how stale may an observation of an external row be", and
-// two numbers would be two knobs for one question.
-//
-// Measured 2026-09-14, against an operator's LAN host that was switched off, from a container on
-// the same network: a connect attempt ended in `No route to host` after 3.05-3.11 s (four
-// samples). The two shapes the ADR expected bracket it — a refused connection came back in
-// 0.15 ms, and an address that drops the SYN silently held for the full 5.00 s cap — so a
-// switched-off machine on a LAN costs 3 seconds, not the 5 the cap suggests, because the kernel
-// gives up on ARP first. Without this cache ensureReady pays that on EVERY picture, in front of
-// the preferred route: the fallback to the next provider is supposed to be the cheap part.
-const engineExternalDownTTL = engineExternalWarmTTL
-
-// engineDownCache is the generation path's memory of an external row that was not answering.
-// Only a NEGATIVE is cached: a box that has come up must be usable on the next request, so a
-// healthy probe clears it rather than being remembered for the window.
-type engineDownCache struct {
-	mu   sync.Mutex
-	at   time.Time
-	down bool
-}
-
-// downRecently reports whether this row was found unreachable inside the window, which is the
-// one case where skipping the probe changes nothing: nothing here can start an external row
-// (ADR 0076 decision 4), so the probe's only outcome would be the same refusal.
-func (e *engineRuntimeState) downRecently() bool {
-	e.extDown.mu.Lock()
-	defer e.extDown.mu.Unlock()
-	return e.extDown.down && !e.extDown.at.IsZero() && time.Since(e.extDown.at) < engineExternalDownTTL
-}
-
-// noteProbe records what the generation path's health call found. Called for external rows only:
-// a managed row that answers nothing is being STARTED, and remembering "down" there would make
-// ensureReady refuse the box it is waiting for.
-func (e *engineRuntimeState) noteProbe(healthy bool) {
-	e.extDown.mu.Lock()
-	defer e.extDown.mu.Unlock()
-	e.extDown.down, e.extDown.at = !healthy, time.Now()
-}
-
 // warm is "does this engine have something loaded", answered the only way each kind of engine
 // can answer it: a managed one has a controller keeping the flag on its own tick, and an
 // external one has nothing but the health endpoint. False for an engine that has neither,
 // which is the honest answer — no observation was made.
 //
-// The lock is held ACROSS the call on purpose: two panels loading at once then cost one probe
-// rather than two, and the 2-second timeout is what makes that safe to wait behind.
 // negativeAlways is what this engine's administrator excludes from every image (ADR 0072
 // follow-up, negative prompts). "" when nothing was configured, when the settings store is
 // absent (tests), and for an engine whose settings have no such row.
@@ -824,15 +768,7 @@ func (e *engineRuntimeState) warm(ctx context.Context) bool {
 	if !e.def.External() {
 		return false
 	}
-	e.extWarm.mu.Lock()
-	defer e.extWarm.mu.Unlock()
-	if !e.extWarm.at.IsZero() && time.Since(e.extWarm.at) < engineExternalWarmTTL {
-		return e.extWarm.warm
-	}
-	c, cancel := context.WithTimeout(ctx, engineExternalWarmTimeout)
-	defer cancel()
-	e.extWarm.warm, e.extWarm.at = engineHealthy(c, e), time.Now()
-	return e.extWarm.warm
+	return e.extWarm.Get(ctx, e.dial())
 }
 
 // controlCfg is the tuning that governs this engine, whether or not a controller is running.

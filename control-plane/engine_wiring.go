@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
@@ -187,7 +188,7 @@ func verifyEngineSessionToken(signKey []byte, token string, now time.Time) (engi
 func engineSessionMembership(token string) (string, bool) { return engine.SessionMembership(token) }
 
 // newEngineRemotes reads the operator's borrowing declaration; nil when nothing is borrowed.
-func newEngineRemotes() *engineRemotes { return engine.NewRemotes(engineClient) }
+func newEngineRemotes() *engineRemotes { return engine.NewRemotes(enginedial.Client) }
 
 // engineRemoteHost is the registry side of borrowing (engine.RemoteHost): the four things the
 // remote cluster does to main's engineRegistry and to the workspaces.
@@ -457,4 +458,12 @@ func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
 
 func newEnginePending(api engineSSMAPI, base, key string) *enginePending {
 	return enginecatalog.NewPending(api, base, key)
+}
+
+func engineHealthy(ctx context.Context, eng *engineRuntimeState) bool {
+	return enginedial.Healthy(ctx, eng.dial())
+}
+
+func engineLoadedModels(ctx context.Context, eng *engineRuntimeState) []string {
+	return enginedial.LoadedModels(ctx, eng.dial())
 }

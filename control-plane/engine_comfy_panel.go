@@ -24,7 +24,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log"
 	"net/http"
 	"net/url"
@@ -438,48 +437,4 @@ func engineComfyOr(s, def string) string {
 		return def
 	}
 	return s
-}
-
-// engineOriginPinKey marks an upstream request whose redirects must stay on the URL's own origin.
-type engineOriginPinKey struct{}
-
-// errEngineRedirectOffOrigin is the refusal engineCheckRedirect answers for such a request.
-var errEngineRedirectOffOrigin = errors.New("the engine answered with a redirect to another origin, which is not followed for a URL set in the admin panel")
-
-// engineDo sends one upstream request for eng. For the admin panel's row it pins redirects to the
-// URL's origin: net/http copies Authorization onto a redirect to the same host name on another
-// port (and onto a subdomain), so a 302 from the saved URL would hand the panel's key to a
-// machine nobody saved. Other rows keep net/http's own redirect rules.
-func engineDo(eng *engineRuntimeState, req *http.Request) (*http.Response, error) {
-	if eng != nil && eng.def.Origin == engineOriginPanel {
-		req = req.WithContext(context.WithValue(req.Context(), engineOriginPinKey{}, true))
-	}
-	return engineClient.Do(req)
-}
-
-// engineCheckRedirect is engineClient's redirect policy: net/http's default (stop after 10), and
-// for a pinned request no hop off the first request's scheme, host and effective port.
-func engineCheckRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
-	}
-	if pinned, _ := req.Context().Value(engineOriginPinKey{}).(bool); pinned && !engineSameOrigin(req.URL, via[0].URL) {
-		return errEngineRedirectOffOrigin
-	}
-	return nil
-}
-
-func engineSameOrigin(a, b *url.URL) bool {
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) &&
-		engineEffectivePort(a) == engineEffectivePort(b)
-}
-
-func engineEffectivePort(u *url.URL) string {
-	if p := u.Port(); p != "" {
-		return p
-	}
-	if strings.EqualFold(u.Scheme, "https") {
-		return "443"
-	}
-	return "80"
 }

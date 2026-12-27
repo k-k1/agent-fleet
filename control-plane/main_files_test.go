@@ -19,7 +19,7 @@ const mainFilesAllowlist = "testdata/main-files.txt"
 // new file only needs a new line, and package main went from 198 files to 233 that way (ADR 0161).
 // Lower it when the list shrinks; never raise it. It is a ceiling and not an exact count because two PRs that each move a file
 // out would write the same number here, merge cleanly, and leave main red.
-const mainFilesCeiling = 194
+const mainFilesCeiling = 193
 
 // TestMainFilesAllowlist fails on a package-main file that is not listed and
 // on a listed file that no longer exists, so the list only ever shrinks.

@@ -1009,3 +1009,41 @@ func (a engineAdminAPI) versionsIngest(w http.ResponseWriter, r *http.Request, _
 	}
 	writeJSON(w, http.StatusOK, answer)
 }
+
+// discoverModelsGrant (POST /api/admin/engines/{key}/discover) is the route the button calls.
+// Under ingest authority like the rest of the ingest form (engine_ingest_perm.go) rather than
+// super_admin only: this is the other way a row's files get chosen instead of typed, and a
+// granted tenant_admin who may take a model in may read what one offers just as well.
+func (a engineAdminAPI) discoverModelsGrant(w http.ResponseWriter, r *http.Request, _ engineIngestGrant) {
+	key := strings.TrimSpace(r.PathValue("key"))
+	e := a.reg.get(key)
+	if e == nil {
+		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
+		return
+	}
+	// A borrowed row's catalogue is a read-only mirror of the far deployment's (ADR 0079
+	// decision 7), and there is nothing on THIS deployment's network behind it — the LAN it
+	// would dial is the far side's, not this one's (ADR 0082 decision 7).
+	if e.def.Remote() {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineNotOurs,
+			"engine " + key + " is borrowed from " + e.def.URL + ", and its catalogue is a read-only" +
+				" mirror — there is nothing on this deployment's own network to discover"})
+		return
+	}
+	// Scoped to what decision 6 is actually about: an external ComfyUI this CP can dial
+	// directly. A managed comfy row is asleep most of the time and starting it to answer this
+	// button would be exactly the GPU purchase decision 7 forbids; a non-comfy provider (an LLM
+	// role, or the retired sdcpp vocabulary) has no /object_info at all.
+	if !e.def.External() || e.def.Provider != "comfy" {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, errCodeEngineDiscoverUnsupported,
+			"engine " + key + " is not an external ComfyUI row — discovery only reads a LAN machine" +
+				" this deployment does not manage and never starts"})
+		return
+	}
+	res, err := e.discover.Get(r.Context(), e.dial())
+	if err != nil {
+		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeEngineDiscoverUnreachable, err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
