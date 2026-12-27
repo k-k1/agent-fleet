@@ -16,7 +16,7 @@ import {
 } from "./cloudRunsModel.ts";
 import "./cloudRuns.css";
 
-export { foldedRuns, parseCloudRuns, placeRuns, toolKey, type CloudRun } from "./cloudRunsModel.ts";
+export { codexLaunchTimes, foldedRuns, parseCloudRuns, placeRuns, toolKey, type CloudRun } from "./cloudRunsModel.ts";
 
 /** The provider's brand icon, the same one the WS bar's badge uses, named for screen readers. */
 function ProviderIcon({ provider }: { provider: string }) {

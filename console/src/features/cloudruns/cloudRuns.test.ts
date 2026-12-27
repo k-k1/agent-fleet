@@ -4,6 +4,7 @@ import {
   providerLabel,
   cloudRunParts,
   cloudRunSummary,
+  codexLaunchTimes,
   foldedRuns,
   hideUnlinkedCodexCommands,
   parseCloudRuns,
@@ -363,6 +364,24 @@ describe("placeRuns for a background command's run", () => {
   ])("stops at %s in a turn between", (_, between, extra) => {
     const g = [prompt(0, 0), launcher, prompt(2, 5), between, prompt(4, 10), reply(5, [{ kind: "text", text: "ok" }], [11])];
     expect(where(g, at(15, extra))).toEqual({ onTool: [], inWork: [], loose: 1 });
+  });
+  it("stops at a nested Codex command whose row the mirror hides", () => {
+    const ls = { kind: "tool", tool: "exec_command", info: "ls" };
+    const turns: Turn[] = [
+      { role: "user", idx: 0, ts: T(0), text: "list" },
+      { role: "assistant", idx: 1, ts: T(2), parts: [ls] },
+      { role: "assistant", idx: 2, ts: T(3), parts: [{ ...ls, info: "./start.sh", codexExecId: "nested" }] },
+      { role: "user", idx: 3, ts: T(5), text: "next" },
+      { role: "assistant", idx: 4, ts: T(6), parts: [{ kind: "text", text: "ok" }] },
+    ];
+    const run = at(15, { provider: "gcp" });
+    const place = (all: Turn[]) =>
+      placeRuns(groupTurns(hideUnlinkedCodexCommands(all, [run])), [run], false, codexLaunchTimes(all));
+    expect(place(turns).loose).toHaveLength(1);
+    // The window can begin inside the cell, with the hidden row ahead of every visible one.
+    expect(place([turns[2], turns[1], ...turns.slice(3)].map((t, i) => (i < 2 ? { ...t, ts: T(i + 1) } : t))).loose).toHaveLength(1);
+    // Without the command, the same turns give the run to the earlier call.
+    expect(place(turns.filter((t) => t.idx !== 2)).onTool.size).toBe(1);
   });
   it("waits, mid-turn, until a row newer than the run shows its call is not still on the way", () => {
     const running = (g: Group[]) => placeRuns(g, [at(15)], true);
