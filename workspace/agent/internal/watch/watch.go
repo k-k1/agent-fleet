@@ -42,6 +42,14 @@ type Event struct {
 	// Count is the number of unresolved review threads on a pr.review.threads_unresolved, so a
 	// watch that told two threads stands in for a built-in's two and not for its three.
 	Count int `json:"count,omitempty"`
+
+	// Ref, Result and Named are for the member's card (Card) alone; the notice text never uses
+	// them. Ref is the subject's short name, as Summary gives it (o/r#7). Result is what Summary
+	// says of the outcome, as a word the Console knows (one of the source's own, never provider
+	// text). Named are the things Summary names and Data does not hold, such as a new tag.
+	Ref    string     `json:"ref,omitempty"`
+	Result string     `json:"result,omitempty"`
+	Named  []DataItem `json:"named,omitempty"`
 }
 
 // DataItem is one piece of provider text: a check name and its link, a reviewer's login.
@@ -50,7 +58,35 @@ type DataItem struct {
 	URL  string `json:"url,omitempty"`
 	// Key is the source's own name for the item. No notice shows it.
 	Key string `json:"key,omitempty"`
+	// Role, Name, State and At are the same item in parts, for the member's card, which words them
+	// in the member's language: what the item is to the event (one of the Role* constants), its
+	// name without the words Text puts around it, its state and its time. An item with a Role and
+	// no Name is left out of the card. One without a Role is shown there as its Text.
+	Role  string    `json:"role,omitempty"`
+	Name  string    `json:"name,omitempty"`
+	State string    `json:"state,omitempty"`
+	At    time.Time `json:"at,omitzero"`
 }
+
+// The roles of a DataItem. The Console labels each one and shows the text of a notice with a role
+// it does not know.
+const (
+	RoleRun        = "run"        // the finished CI run
+	RoleJob        = "job"        // a failed job of it
+	RoleStep       = "step"       // a failed step of it
+	RoleCloser     = "closer"     // what closed the issue
+	RoleLinked     = "linked"     // a merged pull request linked to the issue
+	RoleLabel      = "label"      // the label added
+	RoleLabels     = "labels"     // every label now
+	RoleStatus     = "status"     // the ticket's status
+	RoleResolution = "resolution" // the ticket's resolution
+	RoleTag        = "tag"        // a new tag, or a release's
+	RoleRelease    = "release"    // the release's name
+	RoleNotes      = "notes"      // the release's notes: never named, so never in the card
+	RoleComponent  = "component"  // a component that is not operational
+	RoleIncident   = "incident"   // an incident of the status page
+	RoleMention    = "mention"    // who mentioned the member
+)
 
 // Hint is the source's advice on when the subject is worth asking about again.
 type Hint struct {

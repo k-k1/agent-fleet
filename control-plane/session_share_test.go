@@ -129,7 +129,9 @@ func TestSharedTranscriptDTOPassesNoticeByAllowlist(t *testing.T) {
 		map[string]any{"role": "user", "text": "CI failed", "source": "notice", "notice": map[string]any{
 			"kind": "pr-feedback", "path": "/secret/a", "events": []any{map[string]any{
 				"source": "github", "type": "pr.checks.failed", "ref": "o/r#1", "url": "https://github.com/o/r/pull/1", "count": float64(2),
-				"path": "/secret/b", "items": []any{map[string]any{"text": "build", "url": "https://github.com/o/r/runs/1", "path": "/secret/c"}},
+				"result": "failed", "at": "2026-01-01T00:00:00Z", "more": float64(3), "name": "Private team > Channel",
+				"path": "/secret/b", "items": []any{map[string]any{"role": "job", "text": "build", "url": "https://github.com/o/r/runs/1",
+					"state": "down", "at": "2026-01-01T00:01:00Z", "path": "/secret/c"}},
 			}},
 		}},
 		map[string]any{"role": "user", "text": "idle", "source": "notice", "notice": map[string]any{
@@ -138,8 +140,8 @@ func TestSharedTranscriptDTOPassesNoticeByAllowlist(t *testing.T) {
 		map[string]any{"role": "user", "text": "typed"},
 	}}
 	got, _ := json.Marshal(sharedTranscriptDTO(v)["messages"])
-	want := `[{"notice":{"events":[{"count":2,"items":[{"text":"build","url":"https://github.com/o/r/runs/1"}],` +
-		`"ref":"o/r#1","source":"github","type":"pr.checks.failed","url":"https://github.com/o/r/pull/1"}],"kind":"pr-feedback"},` +
+	want := `[{"notice":{"events":[{"at":"2026-01-01T00:00:00Z","count":2,"items":[{"at":"2026-01-01T00:01:00Z","role":"job","state":"down","text":"build","url":"https://github.com/o/r/runs/1"}],` +
+		`"more":3,"ref":"o/r#1","result":"failed","source":"github","type":"pr.checks.failed","url":"https://github.com/o/r/pull/1"}],"kind":"pr-feedback"},` +
 		`"parts":[],"role":"user","source":"notice","text":"CI failed"},` +
 		`{"notice":{"detail":"why","kind":"stalled-tree","minutes":15,"sessions":["child1"]},"parts":[],"role":"user","source":"notice","text":"idle"},` +
 		`{"parts":[],"role":"user","text":"typed"}]`

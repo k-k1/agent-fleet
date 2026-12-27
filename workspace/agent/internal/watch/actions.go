@@ -581,7 +581,7 @@ func (a *GitHubActions) runEvents(ctx context.Context, subject SubjectID, repo, 
 	attempt := max(run.RunAttempt, 1)
 	version := fmt.Sprintf("%d:%d", run.ID, attempt)
 	summary := fmt.Sprintf("%s attempt %d completed: %s.", label, attempt, conclusionWord(run.Conclusion))
-	data := []DataItem{{Text: "Workflow: " + run.Name, URL: SafeURL(run.HTMLURL)}}
+	data := []DataItem{{Text: "Workflow: " + run.Name, URL: SafeURL(run.HTMLURL), Role: RoleRun, Name: strings.TrimSpace(fmt.Sprintf("%s #%d", run.Name, run.RunNumber))}}
 	failed := failedConclusions[run.Conclusion] && run.Conclusion != conclusionHeld
 	if failed {
 		jobs := fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=100", repo, run.ID, attempt)
@@ -590,13 +590,14 @@ func (a *GitHubActions) runEvents(ctx context.Context, subject SubjectID, repo, 
 		}
 		for _, j := range cur.Jobs.Val.Jobs {
 			if failedConclusions[j.Conclusion] {
-				data = append(data, DataItem{Text: "Failed job: " + j.Name, URL: SafeURL(j.HTMLURL)})
+				data = append(data, DataItem{Text: "Failed job: " + j.Name, URL: SafeURL(j.HTMLURL), Role: RoleJob, Name: j.Name})
 			}
 		}
 	}
 	at := a.GH.clock().UTC()
 	mk := func(typ string) Event {
-		return Event{Source: ActionsKind, Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at}
+		return Event{Source: ActionsKind, Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at,
+			Ref: repo, Result: conclusionWord(run.Conclusion)}
 	}
 	evs := []Event{mk(EventRunCompleted)}
 	if failed {

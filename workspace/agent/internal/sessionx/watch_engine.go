@@ -398,7 +398,7 @@ func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
 		return errors.New("session " + name + " is retired")
 	}
 	var text string
-	var said *transcript.Notice // nil: the mirror shows the text
+	var said *transcript.Notice
 	if sub.Builtin != "" {
 		render, ok := builtinNoticeText[sub.Builtin]
 		if !ok {
@@ -407,8 +407,13 @@ func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
 		text, said = render(sub, evs)
 	} else {
 		parts := make([]string, 0, len(evs))
+		said = &transcript.Notice{Kind: transcript.NoticeWatch}
+		if sub.Requester != "" {
+			said.Sessions = []string{sub.Requester}
+		}
 		for _, ev := range evs {
 			parts = append(parts, watch.Notice(sub, ev))
+			said.Events = append(said.Events, watch.Card(sub, ev))
 		}
 		text = strings.Join(parts, "\n\n")
 	}

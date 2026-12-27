@@ -160,7 +160,7 @@ func (f *FleetSource) Poll(_ context.Context, subject SubjectID, raw json.RawMes
 	}
 	var evs []Event
 	add := func(typ, version, summary string) {
-		evs = append(evs, Event{Source: FleetKind, Subject: subject, Type: typ, Version: version, Summary: summary, At: time.Now().UTC()})
+		evs = append(evs, Event{Source: FleetKind, Subject: subject, Type: typ, Version: version, Summary: summary, At: time.Now().UTC(), Ref: name})
 	}
 	if obs.Alive {
 		cur.Stopped = false

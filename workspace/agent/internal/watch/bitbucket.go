@@ -169,7 +169,7 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 		// above, never nil, so it never ends a watch.
 		return nil, raw, Hint{}, &ErrGone{goneBBPull}
 	}
-	events, out, hint := cachedPRPoll("bitbucket", subject, fmt.Sprintf("PR %s#%d", repo, n), "was declined or superseded", raw, pr)
+	events, out, hint := cachedPRPoll("bitbucket", subject, "PR", fmt.Sprintf("%s#%d", repo, n), "was declined or superseded", raw, pr)
 	return events, out, hint, nil
 }
 
@@ -177,15 +177,16 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 // Gitea / Forgejo) into the source's events, its cursor and the poll hint. These caches answer
 // with branchpr.PR and carry no id for a change request or a conflict, so the cursor counts the
 // times each condition came back. closed completes "<ref> …" for a PR closed without a merge.
-func cachedPRPoll(source string, subject SubjectID, ref, closed string, raw json.RawMessage, pr *branchpr.PR) ([]Event, json.RawMessage, Hint) {
+func cachedPRPoll(source string, subject SubjectID, noun, num, closed string, raw json.RawMessage, pr *branchpr.PR) ([]Event, json.RawMessage, Hint) {
 	var cur bbCursor
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &cur)
 	}
 	at := time.Now().UTC()
 	ev := func(typ, version, summary string, data []DataItem) Event {
-		return Event{Source: source, Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at}
+		return Event{Source: source, Subject: subject, Type: typ, Version: version, Summary: summary, Data: data, At: at, Ref: num}
 	}
+	ref := noun + " " + num
 	isClosed := pr.State == "closed"
 	if isClosed && !cur.ClosedWas {
 		cur.CloseEpisode++ // declined, reopened and declined again is a second close
@@ -231,6 +232,7 @@ func cachedPRPoll(source string, subject SubjectID, ref, closed string, raw json
 		sum := fmt.Sprintf("Checks on %s finished on %s: %s.", ref, short(head), result)
 		completed := ev("pr.checks.completed", version, sum, data)
 		completed.Failed = pr.Checks == "failure"
+		completed.Result = checksResult(completed.Failed)
 		events = append(events, completed)
 		if pr.Checks == "failure" {
 			events = append(events, ev("pr.checks.failed", version, sum, data))

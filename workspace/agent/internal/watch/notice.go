@@ -3,9 +3,13 @@ package watch
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // Notice limits of ADR 0133 rule 6.5.
@@ -52,6 +56,45 @@ func Notice(sub Subscription, ev Event) string {
 		fmt.Fprintf(&b, "\nThis watch stays active until %s; unwatch %s ends it.", sub.Expires.Format("2006-01-02 15:04 MST"), token(sub.ID))
 	}
 	return b.String()
+}
+
+// Card is what Notice says about ev, as data for the member's card. It has the items the text shows
+// and no others.
+func Card(sub Subscription, ev Event) transcript.NoticeEvent {
+	shown := dataShown(ev.Data)
+	c := transcript.NoticeEvent{
+		Source: ev.Source, Type: ev.Type, URL: SafeURL(sub.URL), Result: ev.Result, Count: ev.Count, More: len(ev.Data) - shown,
+	}
+	if c.Name = CleanText(sub.Name, noticeTextMax); c.Name == "" {
+		c.Ref = ev.Ref
+		if c.Ref == "" {
+			c.Ref = sub.Ref // an ended notice, or an event an older Agent saved
+		}
+		c.Ref = CleanText(c.Ref, noticeTextMax)
+	}
+	if ev.Type == TimeEvent {
+		c.Ref, c.At = "", cardTime(ev.At) // the reference is what was asked for ("in 20m")
+	}
+	for _, d := range append(slices.Clone(ev.Named), ev.Data[:shown]...) {
+		text := d.Text
+		if d.Role != "" {
+			text = d.Name
+		}
+		if text = CleanText(text, noticeTextMax); text == "" {
+			continue
+		}
+		c.Items = append(c.Items, transcript.NoticeItem{
+			Role: d.Role, Text: text, URL: SafeURL(d.URL), State: CleanText(d.State, noticeTextMax), At: cardTime(d.At),
+		})
+	}
+	return c
+}
+
+func cardTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 // dataShown is how many of data's items a notice renders, within noticeItemsMax and

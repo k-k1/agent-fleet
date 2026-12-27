@@ -89,7 +89,7 @@ The wildcard `pr.checks.*` includes the early failure, so an existing wildcard w
 - If two of its watches match the same event, for example one for `pr.checks.completed` and one for `pr.checks.*`, it is told once and both watches count that event as told.
 - **Deduplication with automatic feedback.** With PR feedback on, a session that watches its own pull request for failed checks, a change request or new unresolved threads hears that from its watch only, and PR feedback does not repeat it after the watch ends. What it does not watch still comes from PR feedback.
 - **Early failure notice.** `pr.checks.failing` does not count as the failed-checks notice. If it ended the watch, PR feedback still reports the final failure once every check has finished.
-- In the session it arrives as a line starting with `[agent-fleet:notice kind=watch`. Text from the pull request (check names, reviewer names) is quoted and marked as data, not instructions.
+- In the session it arrives as a line starting with `[agent-fleet:notice kind=watch`. The chat shows a short card in your language instead, with that text one click away. Text from the pull request (check names, reviewer names) is quoted and marked as data, not instructions.
 
 ### GitLab merge requests and Gitea / Forgejo pull requests
 

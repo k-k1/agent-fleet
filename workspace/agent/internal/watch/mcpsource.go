@@ -527,6 +527,7 @@ func (s *mcpSource) compose(w mcpWireEvent, at time.Time) (Event, bool) {
 	ev := Event{
 		Source: s.Kind(), Subject: SubjectID(w.Subject), Type: w.Type, Version: w.Version, At: at,
 		Summary: fmt.Sprintf("%s reported %s for %s", s.Kind(), w.Type, w.Subject),
+		Ref:     strings.TrimPrefix(w.Subject, s.subjectPrefix()),
 	}
 	if t := CleanText(w.Summary, mcpDataTextMax); t != "" {
 		ev.Data = append(ev.Data, DataItem{Text: t})

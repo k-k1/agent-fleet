@@ -306,7 +306,8 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 	}
 
 	at := a.GH.clock().UTC()
-	ref := fmt.Sprintf("Issue %s#%d", repo, n)
+	num := fmt.Sprintf("%s#%d", repo, n)
+	ref := "Issue " + num
 	var events []Event
 	if closed && (closeOK || cur.DetailFails >= issueDetailFailLimit) {
 		reason := "unspecified"
@@ -320,11 +321,11 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 			sum += "; what closed it could not be read"
 		case cur.Detail.Closer != nil:
 			sum += " by " + cur.Detail.Closer.name()
-			data = append(data, DataItem{Text: "closed by " + cur.Detail.Closer.name(), URL: cur.Detail.Closer.URL})
+			data = append(data, DataItem{Text: "closed by " + cur.Detail.Closer.name(), URL: cur.Detail.Closer.URL, Role: RoleCloser, Name: cur.Detail.Closer.short()})
 		}
 		if closeOK {
 			for _, l := range cur.Detail.Linked {
-				data = append(data, DataItem{Text: "linked merged " + l.name(), URL: l.URL})
+				data = append(data, DataItem{Text: "linked merged " + l.name(), URL: l.URL, Role: RoleLinked, Name: l.short()})
 			}
 		}
 		// The close time names the episode: closed, reopened and closed again is a new close.
@@ -333,13 +334,13 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 			version = "closed"
 		}
 		events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueClosed, Version: version,
-			Summary: sum + ".", Data: data, At: at})
+			Summary: sum + ".", Data: data, At: at, Ref: num, Result: reason})
 	}
 	if detailOK && cur.Detail.ReopenedAt != "" {
 		if t, ok := eventSecond(cur.Detail.ReopenedAt); ok {
 			// A reopen from before the watch was made is history (Occurred).
 			events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueReopened,
-				Version: orDefault(cur.Detail.ReopenID, cur.Detail.ReopenedAt), Summary: ref + " was reopened.", At: at, Occurred: t})
+				Version: orDefault(cur.Detail.ReopenID, cur.Detail.ReopenedAt), Summary: ref + " was reopened.", At: at, Occurred: t, Ref: num})
 		}
 	}
 	if detailOK {
@@ -351,9 +352,10 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 					names = append(names, x.Name)
 				}
 				sort.Strings(names)
-				data := []DataItem{{Text: "added: " + l.Name}, {Text: "labels now: " + strings.Join(names, ", ")}}
+				all := strings.Join(names, ", ")
+				data := []DataItem{{Text: "added: " + l.Name, Role: RoleLabel, Name: l.Name}, {Text: "labels now: " + all, Role: RoleLabels, Name: all}}
 				events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueLabeled,
-					Version: orDefault(l.ID, l.At+":"+l.Name), Summary: ref + " was labelled.", Data: data, At: at, Occurred: t})
+					Version: orDefault(l.ID, l.At+":"+l.Name), Summary: ref + " was labelled.", Data: data, At: at, Occurred: t, Ref: num})
 			}
 		}
 	}
@@ -480,6 +482,14 @@ func (c issueCloser) name() string {
 		s += " (merged)"
 	}
 	return s
+}
+
+// short is what name names, without its words.
+func (c issueCloser) short() string {
+	if c.Commit != "" {
+		return c.Commit
+	}
+	return fmt.Sprintf("%s#%d", c.Repo, c.Number)
 }
 
 // issueDetailQuery reads the newest close and reopen, the newest label additions and the pull

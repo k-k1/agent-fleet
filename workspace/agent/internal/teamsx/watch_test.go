@@ -191,6 +191,10 @@ func TestWatchMentionsTogether(t *testing.T) {
 	if !strings.HasPrefix(ev.Data[0].Text, "thread 1: bob") || !strings.HasPrefix(ev.Data[1].Text, "thread 1: carol") || !strings.HasPrefix(ev.Data[2].Text, "thread 2: bob") {
 		t.Errorf("not by thread: %+v", ev.Data)
 	}
+	if c := watch.Card(f.sub, ev); len(c.Items) != 3 || c.Result != "" || c.Items[1].Role != watch.RoleMention || c.Items[1].Text != "carol" ||
+		c.Items[1].URL != ev.Data[1].URL || c.Items[1].At == "" || !strings.HasSuffix(ev.Data[1].Text, strings.NewReplacer("T", " ").Replace(c.Items[1].At[:16])+" UTC") {
+		t.Errorf("card %+v", c)
+	}
 	if strings.Contains(fmt.Sprint(ev), "own") {
 		t.Error("the notice carries text")
 	}

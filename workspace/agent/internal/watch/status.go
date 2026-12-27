@@ -663,14 +663,15 @@ func statusLevelEvents(service string, subject SubjectID, watched []spComponent,
 				if len(d) >= statusMaxDataItem {
 					break
 				}
-				d = append(d, DataItem{Text: CleanText(fmt.Sprintf("Component: %s — %s", c.Name, c.Status), statusDataMax)})
+				d = append(d, DataItem{Text: CleanText(fmt.Sprintf("Component: %s — %s", c.Name, c.Status), statusDataMax),
+					Role: RoleComponent, Name: CleanText(c.Name, statusDataMax), State: c.Status})
 			}
 		}
 		for _, inc := range counted {
 			if len(d) >= statusMaxDataItem {
 				break
 			}
-			d = append(d, DataItem{Text: CleanText(fmt.Sprintf("Incident: %s (status: %s)", inc.Name, inc.Status), statusDataMax), URL: SafeURL(inc.Shortlink)})
+			d = append(d, incidentItem(inc))
 		}
 		return d
 	}
@@ -690,6 +691,7 @@ func statusLevelEvents(service string, subject SubjectID, watched []spComponent,
 				Source: StatusKind, Subject: subject, Type: EventStatusDegraded, Version: fmt.Sprintf("d%d", cur.DegGen), At: at,
 				Summary: fmt.Sprintf("%s status: %d of %d %s not operational.", service, len(bad), len(watched), scope),
 				Data:    data(true),
+				Ref:     service,
 			})
 		}
 	}
@@ -703,10 +705,16 @@ func statusLevelEvents(service string, subject SubjectID, watched []spComponent,
 			evs = append(evs, Event{
 				Source: StatusKind, Subject: subject, Type: EventStatusRecovered, Version: fmt.Sprintf("r%d", cur.RecGen), At: at,
 				Summary: fmt.Sprintf("%s status: all %d %s operational and no open incident.", service, len(watched), scope),
+				Ref:     service,
 			})
 		}
 	}
 	return evs
+}
+
+func incidentItem(inc spIncident) DataItem {
+	return DataItem{Text: CleanText(fmt.Sprintf("Incident: %s (status: %s)", inc.Name, inc.Status), statusDataMax), URL: SafeURL(inc.Shortlink),
+		Role: RoleIncident, Name: CleanText(inc.Name, statusDataMax), State: inc.Status}
 }
 
 // resolvedIncidentEvent reports the newest incident resolved after the high-water mark (first the
@@ -765,7 +773,8 @@ func resolvedIncidentEvent(service string, subject SubjectID, list []spIncident,
 		Source: StatusKind, Subject: subject, Type: EventStatusIncidentResolved, Version: best.ID, At: at,
 		Occurred: time.UnixMilli(bestMs).UTC(),
 		Summary:  fmt.Sprintf("%s status: an incident was resolved.", service),
-		Data:     []DataItem{{Text: CleanText(fmt.Sprintf("Incident: %s (status: %s)", best.Name, best.Status), statusDataMax), URL: SafeURL(best.Shortlink)}},
+		Data:     []DataItem{incidentItem(*best)},
+		Ref:      service,
 	}
 }
 
