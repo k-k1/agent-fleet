@@ -16,9 +16,11 @@ vi.mock("../../core/api/client.ts", async (importActual) => ({
 // The editor is CodeMirror; a textarea stands in so a test can type into the body.
 // Every path it is given is kept: the real editor is rebuilt (undo lost) whenever its path changes.
 const editorPaths: string[] = [];
+let reportEdit: (body: string) => void = () => {};
 vi.mock("../editor/CodeEditor.tsx", () => ({
   CodeEditor: ({ path, content, onChange }: { path: string; content: string; onChange(v: string): void }) => {
     if (editorPaths.at(-1) !== path) editorPaths.push(path);
+    reportEdit = onChange;
     return <textarea data-testid="editor" value={content} onChange={(e) => onChange(e.target.value)} />;
   },
 }));
@@ -154,6 +156,23 @@ describe("MemoryEntryView", () => {
     }, undefined, { signal: expect.any(AbortSignal) });
     expect(host!.querySelector(".mentry-form")).toBeNull();
     expect(useMemoryStore.getState().version).toBeGreaterThan(before);
+  });
+
+  it("keeps body text typed just before a metadata change, not yet rendered", async () => {
+    apiJSON.mockResolvedValue({ name: "build-cmd", revision: 5 });
+    await open();
+    await act(async () => button(t("mem.br_edit"))!.click());
+    const type = host!.querySelector<HTMLSelectElement>(".mentry-form select")!;
+    const other = Array.from(type.options).find((o) => o.value !== memory.type)!.value;
+    await act(async () => {
+      reportEdit("typed body");
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(type, other);
+      type.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="editor"]')!.value).toBe("typed body");
+    await act(async () => button(t("mem.br_save"))!.click());
+    await flush();
+    expect(apiJSON.mock.calls.at(-1)![2]).toMatchObject({ body: "typed body", type: other });
   });
 
   it("shows a secret refusal in place and keeps the draft", async () => {

@@ -375,9 +375,13 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
   }, [runConflictRecovery, runUnknownRecovery, setModelOn]);
   const save = useCallback((): Promise<boolean> => saveOn(slotRef.current, ioRef.current), [saveOn]);
 
-  const edit = useCallback((content: string) => {
+  // An edit of one part of the buffer passes a function: it gets the buffer as it is now, which a
+  // render's `model` lags while an earlier edit is waiting to be rendered.
+  const edit = useCallback((change: string | ((current: string) => string)) => {
     const current = modelRef.current;
-    if (!current || current.content === content) return;
+    if (!current) return;
+    const content = typeof change === "function" ? change(current.content) : change;
+    if (current.content === content) return;
     setModel(editBuffer(current, content));
   }, [setModel]);
 

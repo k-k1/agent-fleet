@@ -414,7 +414,7 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
   const decoded = model ? decodeEntry(model.content) : null;
   const fields = isNew ? decoded && { ...decoded, name: decoded.name ?? "" } : !gone && ((editing && !baseLag) || model?.dirty) && decoded ? { ...decoded, name } : null;
   const setField = (patch: Partial<Pick<EntryFields, "name" | "description" | "type" | "body">>) => {
-    if (model && !locked) editor.edit(encodeEntry({ ...decodeEntry(model.content), ...patch }));
+    if (model && !locked) editor.edit((current) => encodeEntry({ ...decodeEntry(current), ...patch }));
   };
 
   const save = async () => {
