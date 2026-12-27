@@ -1,4 +1,4 @@
-// tts_speakers.go — the character catalogue that outlives the engine (ADR 0070
+// speakers.go — the character catalogue that outlives the engine (ADR 0070
 // decision 12).
 //
 // GET /api/tts/speakers used to be a plain proxy of the engine's /speakers, which was
@@ -12,7 +12,7 @@
 // refreshed on every live read and, more importantly, by the controller the moment a
 // fresh engine is warmed: without that, a deployment where nobody opens the settings
 // screen during the engine's half hour of life would never capture one at all.
-package main
+package ttssrv
 
 import (
 	"context"
@@ -35,7 +35,7 @@ type ttsSpeakerCache struct {
 	settings store.SettingsStore // nil = nothing to persist to (tests, no store)
 
 	mu    sync.Mutex
-	list  []ttsSpeaker
+	list  []Speaker
 	live  bool      // the cached copy came from the engine, not from the store
 	at    time.Time // when the cached copy was taken
 	saved string    // the JSON last written, so an unchanged catalogue costs no write
@@ -53,7 +53,7 @@ func (c *ttsSpeakerCache) clock() time.Time {
 // caller's readiness probe, passed in rather than taken here so a stopped engine costs no
 // HTTP attempt at all: the point of this cache is the deployment where that is the normal
 // case.
-func (c *ttsSpeakerCache) get(ctx context.Context, base string, engineUp bool) ([]ttsSpeaker, bool, *apiError) {
+func (c *ttsSpeakerCache) get(ctx context.Context, base string, engineUp bool) ([]Speaker, bool, *APIError) {
 	c.mu.Lock()
 	cached, live, at := c.list, c.live, c.at
 	c.mu.Unlock()
@@ -76,19 +76,19 @@ func (c *ttsSpeakerCache) get(ctx context.Context, base string, engineUp bool) (
 		c.mu.Unlock()
 		return list, false, nil
 	}
-	return nil, false, &apiError{http.StatusBadGateway, "tts_engine_unreachable",
+	return nil, false, &APIError{http.StatusBadGateway, "tts_engine_unreachable",
 		"voicevox unreachable and no character catalogue has ever been stored"}
 }
 
 // refresh reads the live engine and records what it said. Called from the handler and,
 // once per start, by the controller when a fresh engine has been warmed up.
-func (c *ttsSpeakerCache) refresh(ctx context.Context, base string) ([]ttsSpeaker, *apiError) {
+func (c *ttsSpeakerCache) refresh(ctx context.Context, base string) ([]Speaker, *APIError) {
 	list, aerr := voicevoxSpeakers(ctx, base)
 	if aerr != nil {
 		return nil, aerr
 	}
 	if len(list) == 0 {
-		return nil, &apiError{http.StatusBadGateway, "tts_engine_error", "voicevox returned no speakers"}
+		return nil, &APIError{http.StatusBadGateway, "tts_engine_error", "voicevox returned no speakers"}
 	}
 	c.mu.Lock()
 	c.list, c.live, c.at = list, true, c.clock()
@@ -115,7 +115,7 @@ func (c *ttsSpeakerCache) refresh(ctx context.Context, base string) ([]ttsSpeake
 
 // stored reads the durable copy. Anything unparseable is treated as absent: the catalogue
 // is a cache, and a cache that cannot be read is simply a miss.
-func (c *ttsSpeakerCache) stored(ctx context.Context) []ttsSpeaker {
+func (c *ttsSpeakerCache) stored(ctx context.Context) []Speaker {
 	if c.settings == nil {
 		return nil
 	}
@@ -123,7 +123,7 @@ func (c *ttsSpeakerCache) stored(ctx context.Context) []ttsSpeaker {
 	if err != nil || v == "" {
 		return nil
 	}
-	var list []ttsSpeaker
+	var list []Speaker
 	if json.Unmarshal([]byte(v), &list) != nil {
 		return nil
 	}

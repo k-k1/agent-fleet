@@ -1,7 +1,7 @@
 package main
 
 // engine_admin.go — the super-admin toggle for the self-hosted inference engines
-// (ADR 0071). The same shape as the VOICEVOX one in tts.go, and deliberately so: the two
+// (ADR 0071). The same shape as the VOICEVOX one in internal/ttssrv, and deliberately so: the two
 // answer the same question about the same kind of thing, and an operator who has learned one
 // panel should not have to learn a second.
 //
@@ -35,7 +35,7 @@ import (
 
 // engineAdminAPI is the handler set behind the toggle. The stored setting is the only source
 // of truth for the mode; the desired count is what the deployment is doing about it, and the
-// two are reported separately — the distinction tts.go had to learn (a panel that derives the
+// two are reported separately — the distinction internal/ttssrv had to learn (a panel that derives the
 // toggle from ECS appears to move on its own the moment the engine stops itself).
 type engineAdminAPI struct {
 	memberAuth
@@ -152,7 +152,7 @@ func engineDisplayState(raw, mode string) string {
 //
 //   - "on" starts the box now: somebody pressed a button and is waiting for it.
 //   - "ondemand" touches nothing; the controller takes it from here.
-//   - "off" stops it HERE, at once. This is where it differs from tts.go, which debounces the
+//   - "off" stops it HERE, at once. This is where it differs from internal/ttssrv, which debounces the
 //     stop behind an undo window because an accidental OFF→ON there costs a 2 GB pull and
 //     80 seconds. A GPU box is $1.26/hour and holding it through an undo window costs real
 //     money for a button nobody may press again; the engine's own cold start (measured 165-197
@@ -196,7 +196,7 @@ func (a engineAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.
 			writeAPIErr(w, internalErr(err))
 			return
 		}
-		// When it changed, for the same reason tts.go records it: the controller's own clocks
+		// When it changed, for the same reason internal/ttssrv records it: the controller's own clocks
 		// are measured from it and must survive a CP restart.
 		if err := a.settings.SetSetting(r.Context(), keys.modeAt, strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
 			log.Printf("engines: recording the mode change time for %s failed: %v", key, err)

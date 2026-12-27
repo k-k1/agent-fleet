@@ -444,7 +444,7 @@ rebuilt stack produces new values. Background: ADR 0070.
 Setting it is what puts the engine under the CP's control: the admin toggle then flips the
 service's desired count between 0 and 1, and `GET /api/tts/status` reports
 `running`/`starting`/`stopped` from ECS rather than from a stored setting. Cluster and
-region are deliberately not passed alongside it — `tts_ecs.go` falls back to
+region are deliberately not passed alongside it — `tts_wiring.go` falls back to
 `AF_ECS_CLUSTER` and `AF_ECS_REGION`, and the engine lives in the same cluster.
 
 ### `VoicevoxUrl`
@@ -1742,7 +1742,7 @@ per-tenant rows (docs/log/71). AF_RUNTIME and AF_ECS_*: PARAMETERS.md.
 ### `AF_TTS_ECS_SERVICE`
 
 --- Speech: the VOICEVOX engine of 50-tts (ADR 0070). Unset = Polly only. ---
-AF_TTS_ECS_CLUSTER / _REGION are deliberately absent: tts_ecs.go falls back to
+AF_TTS_ECS_CLUSTER / _REGION are deliberately absent: tts_wiring.go falls back to
 AF_ECS_CLUSTER and AF_ECS_REGION above, and the engine is in the same cluster.
 
 ### `AF_ENGINES_SSM_PARAM`

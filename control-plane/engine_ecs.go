@@ -479,7 +479,7 @@ func (t *engineECS) logKey() string {
 
 // setEnabled flips the desired count between 0 and 1. The cold start (70-77 s measured on
 // a real deployment, image pull included) is absorbed by the readiness gate
-// (voicevoxProvider.Ready, /api/tts/status), and auto routing sends Japanese synthesis to
+// (ttssrv.Server.VoicevoxReady, /api/tts/status), and auto routing sends Japanese synthesis to
 // Polly JP meanwhile.
 func (t *engineECS) setEnabled(ctx context.Context, on bool) error {
 	desired := int32(0)
