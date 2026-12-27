@@ -450,8 +450,8 @@ func (a *GitHubDiscussions) Poll(ctx context.Context, subject SubjectID, raw jso
 }
 
 // readComments reads the comments of the listed discussions that moved since they were last read,
-// the least recently moved first and those that failed before last, so one GitHub cannot answer for
-// does not keep the others waiting. more says some are left for the next poll; err is a rate limit,
+// the least recently moved first and those that failed before last but for one, so one GitHub cannot
+// answer for does not keep the others waiting. more says some are left for the next poll; err is a rate limit,
 // or the failure of a discussion that could not be read discussionFailLimit times in a row.
 func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list []ghDiscussion, cur *discCursor) (more bool, err error) {
 	since := cur.Since
@@ -480,10 +480,11 @@ func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list 
 		}
 		return cmp.Or(next[x.Number].Failed-next[y.Number].Failed, x.UpdatedAt.Compare(y.UpdatedAt))
 	})
-	// One read is for those that failed, however many others are waiting.
-	if i := slices.IndexFunc(due, func(d ghDiscussion) bool { return next[d.Number].Failed > 0 }); i >= discussionReads {
+	// The second read is for one that failed, however many others are waiting: further back, the time
+	// of a poll could end before its turn.
+	if i := slices.IndexFunc(due, func(d ghDiscussion) bool { return next[d.Number].Failed > 0 }); i > 1 {
 		d := due[i]
-		due = slices.Insert(slices.Delete(due, i, i+1), discussionReads-1, d)
+		due = slices.Insert(slices.Delete(due, i, i+1), 1, d)
 	}
 	for i, d := range due {
 		if i == discussionReads || ctx.Err() != nil {

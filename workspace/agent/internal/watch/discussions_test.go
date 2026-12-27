@@ -86,6 +86,17 @@ func (d *fakeDisc) body() map[string]any {
 	return m
 }
 
+// RoundTrip answers in the caller's goroutine: a server's handler would outlive a request that ran
+// out of time, and read the model while the test changes it.
+func (f *discFake) RoundTrip(req *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	f.ServeHTTP(rec, req)
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	return rec.Result(), nil
+}
+
 func (f *discFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Query     string
@@ -149,7 +160,11 @@ func (f *discFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-r.Context().Done()
 			return
 		}
-		time.Sleep(f.delay)
+		select {
+		case <-time.After(f.delay):
+		case <-r.Context().Done():
+			return
+		}
 		mark := "c"
 		if f.oldCursors {
 			mark = "d"
@@ -193,10 +208,8 @@ type discRig struct {
 
 func newDiscRig(t *testing.T) *discRig {
 	r := &discRig{t: t, f: &discFake{reads: map[string]int{}}, sink: &fakeSink{answer: Ready}}
-	srv := httptest.NewServer(r.f)
-	t.Cleanup(srv.Close)
 	r.gh = NewGitHub(func() (string, error) { return "tok", nil }, nil)
-	r.gh.API = srv.URL
+	r.gh.Client = &http.Client{Transport: r.f}
 	r.e, _, r.c = newTestEngine(NewGitHubDiscussions(r.gh), r.sink)
 	one := NewGitHubDiscussion(r.gh)
 	r.e.sources[one.Kind()] = one
@@ -653,7 +666,8 @@ func TestDiscussionPagesAreBounded(t *testing.T) {
 	}
 }
 
-// Those that failed get a read in every poll, however many others keep moving.
+// One that failed gets a read in every poll, however many others keep moving and even when the poll
+// has no time for eight.
 func TestFailedDiscussionIsReadWhileOthersKeepMoving(t *testing.T) {
 	r := newDiscRig(t)
 	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
@@ -665,6 +679,7 @@ func TestFailedDiscussionIsReadWhileOthersKeepMoving(t *testing.T) {
 	for n := 100; n < 100+2*discussionReads; n++ {
 		r.open(n, discMe, "Busy")
 	}
+	r.e.pollTimeout, r.f.delay = time.Second, 200*time.Millisecond
 	r.tick(1)
 	r.told("comment by eve on #1")
 }
