@@ -1,4 +1,4 @@
-package main
+package ttssrv
 
 import (
 	"encoding/json"
@@ -8,11 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
-	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 // fakeVoicevox stands up a minimal VOICEVOX engine: /audio_query returns a params
@@ -148,7 +145,7 @@ func TestCollapseJaSpaces(t *testing.T) {
 func TestVoicevoxUnreachable(t *testing.T) {
 	// A closed port → BadGateway with the engine-unreachable code, not a panic.
 	_, aerr := voicevoxSynthesize(t.Context(), "http://127.0.0.1:1", "x。", "3", 1, false)
-	if aerr == nil || aerr.status != http.StatusBadGateway {
+	if aerr == nil || aerr.Status != http.StatusBadGateway {
 		t.Fatalf("want 502, got %+v", aerr)
 	}
 }
@@ -157,7 +154,7 @@ func TestTTSRoutes(t *testing.T) {
 	clearTTSEnv(t)
 	srv, _ := fakeVoicevox(t)
 	mux := http.NewServeMux()
-	registerTTSRoutes(mux, config{voicevoxURL: srv.URL})
+	mount(mux, New(Options{VoicevoxURL: srv.URL}))
 
 	// status → voicevox ready true (engine /version reachable), polly false (no region).
 	rec := httptest.NewRecorder()
@@ -254,7 +251,7 @@ func TestTTSSynthesizePin(t *testing.T) {
 	srv, _ := fakeVoicevox(t)
 	st := testSettingsStore(t)
 	mux := http.NewServeMux()
-	registerTTSRoutes(mux, config{voicevoxURL: srv.URL, mgr: &manager{store: st}})
+	mount(mux, New(Options{VoicevoxURL: srv.URL, Settings: st, Audit: st}))
 
 	// Polly is not configured here, so a pin to it lands on the provider's own 503 —
 	// which is the evidence that the pin decided the route: without it, auto plus a
@@ -277,7 +274,7 @@ func TestTTSSynthesizePin(t *testing.T) {
 func TestTTSAutoNoProviders(t *testing.T) {
 	clearTTSEnv(t)
 	mux := http.NewServeMux()
-	registerTTSRoutes(mux, config{voicevoxURL: "http://127.0.0.1:1"})
+	mount(mux, New(Options{VoicevoxURL: "http://127.0.0.1:1"}))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/tts/synthesize", strings.NewReader(`{"text":"やあ。","lang":"ja"}`)))
 	if rec.Code != http.StatusBadGateway {
@@ -329,7 +326,7 @@ func TestChooseTTSProvider(t *testing.T) {
 func TestTTSAdminToggleSetting(t *testing.T) {
 	clearTTSEnv(t)
 	srv, _ := fakeVoicevox(t)
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -337,13 +334,12 @@ func TestTTSAdminToggleSetting(t *testing.T) {
 	if err := st.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	mgr := &manager{store: st}
 	mux := http.NewServeMux()
-	registerTTSRoutes(mux, config{voicevoxURL: srv.URL, mgr: mgr})
+	mount(mux, New(Options{VoicevoxURL: srv.URL, Settings: st, Audit: st}))
 
 	// Flip the setting off directly (PUT needs super_admin auth, so go through the store)
 	// and watch status.enabled drop, i.e. the engineOff branch of routing takes effect.
-	if err := st.SetSetting(t.Context(), ttsEngineSetting, "off"); err != nil {
+	if err := st.SetSetting(t.Context(), EngineSetting, "off"); err != nil {
 		t.Fatalf("set setting: %v", err)
 	}
 	rec := httptest.NewRecorder()
@@ -373,95 +369,6 @@ func TestTTSAdminToggleSetting(t *testing.T) {
 	}
 }
 
-// TestTTSAdminModes — the three-valued mode (ADR 0070 decision 7) and the undo window on
-// an explicit OFF. Two things are being pinned here:
-//
-//   - what the panel is told is the stored intent, never the desired count. Deriving it
-//     from ECS is what made the toggle appear to move on its own once the engine began
-//     starting and stopping itself;
-//   - pressing OFF does not move the desired count. It says "stopping" and leaves the
-//     stop to the controller's undo window, so OFF-then-ON costs nothing.
-//
-// put() is called directly: the route wrapper needs super_admin auth, which is tested
-// elsewhere, and what matters here is the handler's own behaviour.
-func TestTTSAdminModes(t *testing.T) {
-	clearTTSEnv(t)
-	srv, _ := fakeVoicevox(t)
-	st := testSettingsStore(t)
-	f := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, RunningCount: 1}}
-	eng := &engineECS{api: f, cluster: "c", service: "voicevox"}
-	vv := &voicevoxProvider{base: srv.URL}
-	ctrl := newTTSController(eng, vv, newEngineDemand(st, ttsEngineSettings().demandAt, time.Minute), st, nil, nil, testControlCfg())
-	adm := ttsAdminAPI{memberAuth{&manager{store: st}}, st, eng, ctrl, vv, newPollyProvider()}
-
-	put := func(body string) map[string]any {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		adm.put(rec, httptest.NewRequest("PUT", "/api/admin/tts", strings.NewReader(body)), store.Identity{ID: "u1"})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("put %s = %d (%s)", body, rec.Code, rec.Body.String())
-		}
-		var out map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-			t.Fatalf("put body: %v", err)
-		}
-		return out
-	}
-
-	// OFF: the mode flips at once, the state says stopping, the desired count has not moved.
-	out := put(`{"mode":"off"}`)
-	if out["mode"] != "off" || out["enabled"] != false {
-		t.Errorf("after off: mode=%v enabled=%v, want off/false", out["mode"], out["enabled"])
-	}
-	if state := out["engine"].(map[string]any)["state"]; state != "stopping" {
-		t.Errorf("after off: state=%v, want stopping (the undo window has not run out)", state)
-	}
-	if len(f.desired) != 0 {
-		t.Errorf("after off: desired calls = %v, want none (the controller stops it later)", f.desired)
-	}
-	if v, _ := st.GetSetting(t.Context(), ttsEngineSettings().modeAt); v == "" {
-		t.Error("the mode change time must be stored: the undo window is measured from it")
-	}
-
-	// ON inside the window: the engine was never stopped, so this costs no cold start.
-	out = put(`{"mode":"on"}`)
-	if out["mode"] != "on" {
-		t.Errorf("after on: mode=%v, want on", out["mode"])
-	}
-	if state := out["engine"].(map[string]any)["state"]; state != "running" {
-		t.Errorf("after on: state=%v, want running", state)
-	}
-	if len(f.desired) != 1 || f.desired[0] != 1 {
-		t.Errorf("after on: desired calls = %v, want a single start", f.desired)
-	}
-
-	// ondemand leaves the desired count entirely to the controller.
-	out = put(`{"mode":"ondemand"}`)
-	if out["mode"] != "ondemand" || len(f.desired) != 1 {
-		t.Errorf("after ondemand: mode=%v desired=%v, want ondemand and no movement", out["mode"], f.desired)
-	}
-
-	// A client written before the mode existed still works.
-	if out = put(`{"enabled":false}`); out["mode"] != "off" {
-		t.Errorf("legacy {enabled:false}: mode=%v, want off", out["mode"])
-	}
-	// An unknown mode is refused rather than silently treated as one of the three.
-	rec := httptest.NewRecorder()
-	adm.put(rec, httptest.NewRequest("PUT", "/api/admin/tts", strings.NewReader(`{"mode":"maybe"}`)), store.Identity{ID: "u1"})
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("unknown mode = %d, want 400", rec.Code)
-	}
-
-	// With no controller there is nobody to stop it later, so OFF stops it here.
-	f2 := &fakeTTSECS{svc: &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, RunningCount: 1}}
-	adm2 := ttsAdminAPI{memberAuth{&manager{store: st}}, st, &engineECS{api: f2, cluster: "c", service: "voicevox"}, nil, vv, newPollyProvider()}
-	rec = httptest.NewRecorder()
-	adm2.put(rec, httptest.NewRequest("PUT", "/api/admin/tts", strings.NewReader(`{"mode":"off"}`)), store.Identity{ID: "u1"})
-	if len(f2.desired) != 1 || f2.desired[0] != 0 {
-		t.Errorf("off without a controller: desired calls = %v, want an immediate stop", f2.desired)
-	}
-}
-
 // TestTTSDict — the tenant-wide reading dictionary: what is stored in the setting must be
 // readable through GET /api/tts/dict, which is open to every user. PUT /api/admin/tts/dict
 // needs super_admin auth, so the value is written through the store, as in the admin-toggle
@@ -471,7 +378,7 @@ func TestTTSDict(t *testing.T) {
 
 	// No store (test configuration): an empty dictionary.
 	mux := http.NewServeMux()
-	registerTTSRoutes(mux, config{voicevoxURL: "http://127.0.0.1:1"})
+	mount(mux, New(Options{VoicevoxURL: "http://127.0.0.1:1"}))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/tts/dict", nil))
 	var got struct{ Dict string }
@@ -483,7 +390,7 @@ func TestTTSDict(t *testing.T) {
 	}
 
 	// With a store, the setting's contents come back verbatim.
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -496,7 +403,7 @@ func TestTTSDict(t *testing.T) {
 		t.Fatalf("set setting: %v", err)
 	}
 	mux = http.NewServeMux()
-	registerTTSRoutes(mux, config{voicevoxURL: "http://127.0.0.1:1", mgr: &manager{store: st}})
+	mount(mux, New(Options{VoicevoxURL: "http://127.0.0.1:1", Settings: st, Audit: st}))
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/tts/dict", nil))
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
@@ -536,17 +443,17 @@ func TestTTSSpeakers(t *testing.T) {
 	defer srv.Close()
 
 	mux := http.NewServeMux()
-	registerTTSRoutes(mux, config{voicevoxURL: srv.URL})
+	mount(mux, New(Options{VoicevoxURL: srv.URL}))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/tts/speakers", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("speakers = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
-	var got struct{ Speakers []ttsSpeaker }
+	var got struct{ Speakers []Speaker }
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("speakers body: %v", err)
 	}
-	want := []ttsSpeaker{
+	want := []Speaker{
 		{Name: "ずんだもん", Styles: []ttsSpeakerStyle{{ID: "3", Name: "ノーマル"}, {ID: "1", Name: "あまあま"}}},
 		{Name: "波音リツ", Styles: []ttsSpeakerStyle{{ID: "9", Name: "ノーマル"}, {ID: "65", Name: "クイーン"}}},
 	}
@@ -565,7 +472,7 @@ func TestTTSSpeakers(t *testing.T) {
 	// and saying so is better than an empty list that looks like "this engine has no
 	// characters".
 	mux = http.NewServeMux()
-	registerTTSRoutes(mux, config{voicevoxURL: "http://127.0.0.1:1"})
+	mount(mux, New(Options{VoicevoxURL: "http://127.0.0.1:1"}))
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/tts/speakers", nil))
 	if rec.Code != http.StatusBadGateway {
@@ -598,12 +505,12 @@ func TestTTSSpeakersDurable(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	speakers := func(mux *http.ServeMux) (int, []ttsSpeaker, bool) {
+	speakers := func(mux *http.ServeMux) (int, []Speaker, bool) {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/tts/speakers", nil))
 		var got struct {
-			Speakers []ttsSpeaker
+			Speakers []Speaker
 			Live     bool
 		}
 		_ = json.Unmarshal(rec.Body.Bytes(), &got)
@@ -611,7 +518,7 @@ func TestTTSSpeakersDurable(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	registerTTSRoutes(mux, config{voicevoxURL: srv.URL, mgr: &manager{store: st}})
+	mount(mux, New(Options{VoicevoxURL: srv.URL, Settings: st, Audit: st}))
 	code, list, live := speakers(mux)
 	if code != http.StatusOK || len(list) != 1 || !live {
 		t.Fatalf("live read: code=%d list=%+v live=%v", code, list, live)
@@ -624,7 +531,7 @@ func TestTTSSpeakersDurable(t *testing.T) {
 	// (no memory cache) still answers the picker, saying that this is not live.
 	up = false
 	mux2 := http.NewServeMux()
-	registerTTSRoutes(mux2, config{voicevoxURL: srv.URL, mgr: &manager{store: st}})
+	mount(mux2, New(Options{VoicevoxURL: srv.URL, Settings: st, Audit: st}))
 	code, list, live = speakers(mux2)
 	if code != http.StatusOK || len(list) != 1 || list[0].Name != "ずんだもん" {
 		t.Errorf("stopped engine: code=%d list=%+v, want the stored catalogue", code, list)

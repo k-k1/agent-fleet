@@ -1,4 +1,4 @@
-// tts_wake.go — "call Zundamon": the explicit start trigger (ADR 0070 decision 4).
+// wake.go — "call Zundamon": the explicit start trigger (ADR 0070 decision 4).
 //
 // The automatic trigger only fires once 2,000 characters of intent have piled up inside
 // five minutes, which is the right rule for "this deployment is being read to" and the
@@ -14,7 +14,7 @@
 //     the demand clock. Pressing it four times must not queue four starts;
 //   - it is rate limited per member, because the button is in front of somebody watching
 //     a 70-second cold start and there is nothing else to do while waiting.
-package main
+package ttssrv
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -36,12 +37,12 @@ const (
 	ttsWakeKeysMax = 10_000
 )
 
-type ttsWakeAPI struct {
-	memberAuth
-	status ttsStatusView
-	eng    *engineECS        // nil = nothing here can start an engine
-	ctrl   *engineController // nil = no controller (then nothing stops it either)
-	demand *engineDemand     // nil where there is no engine to want
+type wakeAPI struct {
+	ledger Auditor // may be nil (tests)
+	status statusView
+	eng    Engine     // nil = nothing here can start an engine
+	ctrl   Controller // nil = no controller (then nothing stops it either)
+	demand Demand     // nil where there is no engine to want
 
 	mu   sync.Mutex
 	seen map[string]ttsWakeCount
@@ -53,7 +54,7 @@ type ttsWakeCount struct {
 	n  int
 }
 
-func (a *ttsWakeAPI) clock() time.Time {
+func (a *wakeAPI) clock() time.Time {
 	if a.now != nil {
 		return a.now()
 	}
@@ -61,7 +62,7 @@ func (a *ttsWakeAPI) clock() time.Time {
 }
 
 // allow is a fixed window per member, in the shape session_share.go's read limiter uses.
-func (a *ttsWakeAPI) allow(key string) bool {
+func (a *wakeAPI) allow(key string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.clock()
@@ -91,50 +92,52 @@ func (a *ttsWakeAPI) allow(key string) bool {
 // post (POST /api/tts/wake) starts the engine, or refreshes the demand clock when it is
 // already coming. It answers with the same body as GET /api/tts/status plus "started",
 // so the screen that pressed it shows the new state without a second round trip.
-func (a *ttsWakeAPI) post(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a *wakeAPI) post(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	if a.eng == nil {
 		// Not a failure of this request: the engine's lifecycle belongs to whoever runs it
 		// (a standing dev docker), or there is no engine at all.
-		writeAPIErr(w, &apiError{http.StatusNotImplemented, "tts_engine_unmanaged",
+		writeAPIErr(w, &APIError{http.StatusNotImplemented, "tts_engine_unmanaged",
 			"the VOICEVOX engine is not managed by this deployment; nothing here can start it"})
 		return
 	}
 	mode := a.status.mode(r.Context())
-	if mode == engineModeOff {
+	if mode == enginemode.Off {
 		// An administrator turned speech off. A member asking for the voice cannot
 		// overrule that, and starting an engine whose output routing is off would buy a
 		// task nobody can hear.
-		writeAPIErr(w, &apiError{http.StatusConflict, "tts_engine_off",
+		writeAPIErr(w, &APIError{http.StatusConflict, "tts_engine_off",
 			"speech is switched off for this deployment"})
 		return
 	}
 	if !a.allow(ident.ID) {
-		writeAPIErr(w, &apiError{http.StatusTooManyRequests, "tts_wake_rate_limited",
+		writeAPIErr(w, &APIError{http.StatusTooManyRequests, "tts_wake_rate_limited",
 			"the engine has already been called; it takes about 70 seconds to arrive"})
 		return
 	}
-	view, err := a.eng.view(r.Context())
+	state, desired, err := a.eng.View(r.Context())
 	if err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "tts_engine_error", "ecs describe failed: " + err.Error()})
+		writeAPIErr(w, &APIError{http.StatusBadGateway, "tts_engine_error", "ecs describe failed: " + err.Error()})
 		return
 	}
 	// Stamped whatever the state, and before the start rather than after: pressing the
 	// button is somebody saying they are listening, and that is exactly what has to keep
 	// the idle window from closing under them while the engine is still on its way.
-	a.demand.stamp(r.Context())
+	if a.demand != nil {
+		a.demand.Stamp(r.Context())
+	}
 
 	started := false
-	if view.state != "none" && view.desired < 1 {
+	if state != "none" && desired < 1 {
 		// A cooldown is there to stop an automatic retry loop, never to refuse a person
 		// who pressed a button — the same rule the admin toggle follows.
-		a.ctrl.noteAdminAction()
-		if err := a.eng.setEnabled(r.Context(), true); err != nil {
-			writeAPIErr(w, &apiError{http.StatusBadGateway, "tts_engine_error", "ecs update failed: " + err.Error()})
+		noteAdminAction(a.ctrl)
+		if err := a.eng.SetEnabled(r.Context(), true); err != nil {
+			writeAPIErr(w, &APIError{http.StatusBadGateway, "tts_engine_error", "ecs update failed: " + err.Error()})
 			return
 		}
 		started = true
 	}
-	a.audit(r.Context(), ident, started, view.state)
+	a.audit(r.Context(), ident, started, state)
 
 	body := a.status.body(r.Context())
 	body["started"] = started
@@ -144,15 +147,15 @@ func (a *ttsWakeAPI) post(w http.ResponseWriter, r *http.Request, ident store.Id
 // audit records the press. Target distinguishes the press that spent money from the one
 // that only said "still listening", because that is the question anyone reading the
 // ledger next to a Fargate charge is actually asking.
-func (a *ttsWakeAPI) audit(ctx context.Context, ident store.Identity, started bool, state string) {
-	if a.mgr == nil || a.mgr.store == nil {
+func (a *wakeAPI) audit(ctx context.Context, ident store.Identity, started bool, state string) {
+	if a.ledger == nil {
 		return
 	}
 	target := "demand"
 	if started {
 		target = "start"
 	}
-	_ = a.mgr.store.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
+	_ = a.ledger.InsertAudit(context.WithoutCancel(ctx), store.AuditLog{
 		ID: store.NewID(), TenantID: "", ActorKind: "user", ActorID: ident.ID,
 		Action: "tts.engine.wake", Target: target, Detail: "engine " + state, At: store.NowTS(),
 	})

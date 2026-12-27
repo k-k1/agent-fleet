@@ -12,7 +12,7 @@
 # anything we build ourselves — for our own output the answer is to fix the
 # source, not to look away.
 #
-# The CMU Pronouncing Dictionary (control-plane/assets/cmudict.dict.gz, BSD-2,
+# The CMU Pronouncing Dictionary (control-plane/internal/ttssrv/assets/cmudict.dict.gz, BSD-2,
 # upstream cmusphinx/cmudict, used by enkana.go for English→katakana) is a word
 # list, and one ledger term is an ordinary English verb in it. Verified by
 # reading the line it matches.

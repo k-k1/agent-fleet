@@ -1,6 +1,6 @@
 ---
 audience: "AWS の ECS デプロイメントに、VOICEVOX の読み上げエンジン（`50-tts`）を足すデプロイメント管理者"
-source_of_truth: "`deploy/aws/ecs/cfn/50-tts.yaml` と `cfn/PARAMETERS.md`、`deploy/aws/ecs/standup.sh`、Control Plane の読み上げの制御（`control-plane/tts_engine_control.go`）"
+source_of_truth: "`deploy/aws/ecs/cfn/50-tts.yaml` と `cfn/PARAMETERS.md`、`deploy/aws/ecs/standup.sh`、Control Plane の読み上げの制御（`control-plane/tts_wiring.go`）"
 ---
 
 # 日本語の読み上げを足す

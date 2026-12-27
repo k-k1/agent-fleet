@@ -28,6 +28,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -698,10 +699,10 @@ func (e *engineRuntimeState) mode(ctx context.Context) string {
 	managed := e.ecs != nil
 	if e.settings != nil {
 		if v, _ := e.settings.GetSetting(ctx, engineSettingsFor(e.def.Key).mode); strings.TrimSpace(v) != "" {
-			return engineMode(v, managed)
+			return enginemode.Read(v, managed)
 		}
 	}
-	return engineMode(e.def.Mode, managed)
+	return enginemode.Read(e.def.Mode, managed)
 }
 
 // engineExternalWarmTTL and engineExternalWarmTimeout bound the ONE health call an externally

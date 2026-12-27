@@ -765,7 +765,7 @@ Resources:
               # permissions, hence "*".
               #
               # !! Do not remove this "because nobody uses TTS": the provider reports
-              # itself READY on the presence of a region alone (tts_polly.go Ready()),
+              # itself READY on the presence of a region alone (ttssrv/polly.go Ready()),
               # and AF_ECS_REGION is always set by 30-ingress. Without the grant the
               # Console still offers voice playback and every attempt fails with a 502
               # at synthesize time - a silent-looking capability, not a disabled one.

@@ -1,4 +1,4 @@
-package main
+package ttssrv
 
 import (
 	"context"
@@ -83,7 +83,7 @@ func TestPollyNotConfigured(t *testing.T) {
 		t.Error("Ready should be false without a region")
 	}
 	_, _, aerr := p.Synthesize(t.Context(), "hi", voiceOpts{})
-	if aerr == nil || aerr.status != 503 {
+	if aerr == nil || aerr.Status != 503 {
 		t.Fatalf("want 503, got %+v", aerr)
 	}
 }

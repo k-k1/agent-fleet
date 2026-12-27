@@ -76,6 +76,13 @@ internal/tenantsrv/tenants.go Admin.SetUserLimit x1 {cpu_effective,cpu_limit,dis
 internal/tenantsrv/tenants.go Admin.StopWorkspace x1 {stopped,tenant}
 internal/tenantsrv/tenants.go Admin.TerminatePoolSlot x1 {instance_id,quarantine_reason,terminated}
 internal/tenantsrv/tenants.go Tenants.List x2 {identity,super_admin,tenants}
+internal/ttssrv/api.go Server.Dict x1 {dict}
+internal/ttssrv/api.go Server.Speakers x1 {live,speakers}
+internal/ttssrv/api.go Server.Status x1 {providers}
+internal/ttssrv/api.go adminAPI.get x1 {dict,enabled,engine,managed,mode,polly}
+internal/ttssrv/api.go adminAPI.put x1 {dict,enabled,engine,managed,mode,polly}
+internal/ttssrv/api.go adminAPI.putDict x1 {dict,enabled,engine,managed,mode,polly}
+internal/ttssrv/wake.go wakeAPI.post x1 {providers,started}
 internal_git.go gitServerAPI.branches x1 {branches,default_branch}
 internal_git.go gitServerAPI.repoDelete x1 {deleted}
 internal_git.go gitServerAPI.reposList x1 {repos}
@@ -133,13 +140,6 @@ tenant_idp_api.go tenantIdPAPI.queue x1 {providers}
 tenant_idp_api.go tenantIdPAPI.remove x1 {deleted}
 tenant_idp_api.go tenantIdPAPI.setStatus x1 {error,members}
 tenant_idp_api.go tenantIdPAPI.setStatus x1 {id,status}
-tts.go registerTTSRoutes x1 {dict}
-tts.go registerTTSRoutes x1 {live,speakers}
-tts.go registerTTSRoutes x1 {providers}
-tts.go ttsAdminAPI.get x1 {dict,enabled,engine,managed,mode,polly}
-tts.go ttsAdminAPI.put x1 {dict,enabled,engine,managed,mode,polly}
-tts.go ttsAdminAPI.putDict x1 {dict,enabled,engine,managed,mode,polly}
-tts_wake.go ttsWakeAPI.post x1 {providers,started}
 update.go updateApply x2 {error}
 update.go updateApply x2 {mode,ok,to}
 usage.go adminAPI.usage x1 {days,from,monthly,monthly_members,monthly_members_total,to,totals} cond{monthly,monthly_members,monthly_members_total}

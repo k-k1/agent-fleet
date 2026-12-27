@@ -9,7 +9,7 @@
 // (c) 1993-2015 CMU; full license in assets/cmudict.LICENSE). alkana and bep-eng.dic are
 // GPL and incompatible with this Apache-2.0 repository, so they are not used
 // (docs/log/24). The dictionary is loaded lazily on first use.
-package main
+package ttssrv
 
 import (
 	"bufio"

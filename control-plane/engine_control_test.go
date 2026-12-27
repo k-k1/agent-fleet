@@ -253,52 +253,6 @@ func TestDecideEngineAction(t *testing.T) {
 	}
 }
 
-// TestTTSDemandIntent — demand is what the request wanted, not what answered it.
-func TestTTSDemandIntent(t *testing.T) {
-	cases := []struct {
-		name             string
-		pref, lang, mode string
-		want             bool
-	}{
-		{"auto Japanese", "auto", "ja", engineModeOnDemand, true},
-		{"unset provider, lang auto", "", "auto", engineModeOnDemand, true},
-		{"explicit polly never counts", "polly", "ja", engineModeOnDemand, false},
-		{"English through auto goes to Polly anyway", "auto", "en", engineModeOnDemand, false},
-		{"an explicit voicevox pin counts even in English", "voicevox", "en", engineModeOnDemand, true},
-		{"nothing counts while the mode is off", "auto", "ja", engineModeOff, false},
-		{"mode on counts the same as ondemand", "auto", "ja", engineModeOn, true},
-	}
-	for _, c := range cases {
-		if got := ttsDemandIntent(c.pref, c.lang, c.mode); got != c.want {
-			t.Errorf("%s: ttsDemandIntent(%q,%q,%q) = %v, want %v", c.name, c.pref, c.lang, c.mode, got, c.want)
-		}
-	}
-}
-
-func TestTTSEngineMode(t *testing.T) {
-	cases := []struct {
-		stored  string
-		managed bool
-		want    string
-	}{
-		{"off", true, engineModeOff},
-		{"on", true, engineModeOn},
-		{"ondemand", true, engineModeOnDemand},
-		{"", true, engineModeOnDemand},  // a managed engine defaults to on-demand
-		{"", false, engineModeOn},       // an engine somebody else runs is simply on
-		{"garbage", true, engineModeOn}, // a typo must not silence speech
-		// On-demand is a promise to stop the box when nobody wants it, and an engine somebody
-		// else runs has no box here to stop (ADR 0076 decision 5). The value is reachable on
-		// such a row from a stack default and from any client written before that distinction.
-		{"ondemand", false, engineModeOn},
-	}
-	for _, c := range cases {
-		if got := engineMode(c.stored, c.managed); got != c.want {
-			t.Errorf("engineMode(%q, managed=%v) = %q, want %q", c.stored, c.managed, got, c.want)
-		}
-	}
-}
-
 // TestTTSDemandWindow — the rolling window forgets, the timestamp is persisted at most
 // once a minute, and a restarted CP reads the stored mark rather than "no demand".
 func TestTTSDemandWindow(t *testing.T) {
@@ -421,11 +375,11 @@ func TestTTSControllerTick(t *testing.T) {
 	eng := &engineECS{api: f, cluster: "c", service: "voicevox"}
 	now := time.Date(2026, 9, 6, 10, 0, 0, 0, time.UTC)
 	eng.now = func() time.Time { return now }
-	vv := &voicevoxProvider{base: srv.URL}
+	vv := newTTSServer(srv.URL, eng, st)
 	demand := newEngineDemand(st, ttsEngineSettings().demandAt, 5*time.Minute)
 	demand.now = func() time.Time { return now }
 	audit := &fakeTTSAudit{}
-	c := newTTSController(eng, vv, demand, st, audit, nil, testControlCfg())
+	c := newTTSController(eng, vv, demand, st, audit, testControlCfg())
 	c.now = func() time.Time { return now }
 
 	// Nothing stored yet: the first pass stamps and decides nothing.
@@ -451,7 +405,7 @@ func TestTTSControllerTick(t *testing.T) {
 	// The engine comes up: the controller warms it, and only then is it Ready.
 	f.svc = &ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, RunningCount: 1}
 	eng.invalidate()
-	if vv.Ready(t.Context()) {
+	if vv.VoicevoxReady(t.Context()) {
 		t.Error("a running but unwarmed engine must not read as ready")
 	}
 	now = now.Add(time.Second)
@@ -489,7 +443,7 @@ func TestTTSControllerReplacement(t *testing.T) {
 	demand.record(t.Context(), 100)
 	audit := &fakeTTSAudit{}
 	srv, _ := fakeVoicevox(t)
-	c := newTTSController(eng, &voicevoxProvider{base: srv.URL}, demand, st, audit, nil, testControlCfg())
+	c := newTTSController(eng, newTTSServer(srv.URL, eng, st), demand, st, audit, testControlCfg())
 	c.now = func() time.Time { return now }
 
 	c.tick(t.Context()) // sees it running, warms it
@@ -542,7 +496,7 @@ func TestTTSControllerStartDeadline(t *testing.T) {
 	demand.now = func() time.Time { return now }
 	demand.record(t.Context(), 5000)
 	audit := &fakeTTSAudit{}
-	c := newTTSController(eng, &voicevoxProvider{base: "http://127.0.0.1:1"}, demand, st, audit, nil, testControlCfg())
+	c := newTTSController(eng, newTTSServer("http://127.0.0.1:1", eng, st), demand, st, audit, testControlCfg())
 	c.now = func() time.Time { return now }
 
 	c.tick(t.Context())

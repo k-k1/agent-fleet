@@ -1,11 +1,11 @@
-// tts_polly.go — the AWS Polly TTS provider (docs/log/24 Phase 2).
+// polly.go — the AWS Polly TTS provider (docs/log/24 Phase 2).
 //
 // Authentication uses the SDK's default chain (the ECS/EC2 IAM role); no key is stored
 // (ADR0013). Output is MP3, which the front end's AudioContext.decodeAudioData decodes
 // directly. Speed is expressed as SSML <prosody rate>, since Polly has no equivalent of
 // voicevox's speedScale. A deployment with no resolvable region (a dev host, say) counts
 // as not-ready, and auto routing falls back to voicevox.
-package main
+package ttssrv
 
 import (
 	"context"
@@ -73,13 +73,13 @@ func (p *pollyProvider) api(ctx context.Context) (pollyAPI, error) {
 	return p.client, nil
 }
 
-func (p *pollyProvider) Synthesize(ctx context.Context, text string, o voiceOpts) ([]byte, string, *apiError) {
+func (p *pollyProvider) Synthesize(ctx context.Context, text string, o voiceOpts) ([]byte, string, *APIError) {
 	if p.region == "" {
-		return nil, "", &apiError{http.StatusServiceUnavailable, "tts_provider_unavailable", "polly not configured (set AF_POLLY_REGION)"}
+		return nil, "", &APIError{http.StatusServiceUnavailable, "tts_provider_unavailable", "polly not configured (set AF_POLLY_REGION)"}
 	}
 	api, err := p.api(ctx)
 	if err != nil {
-		return nil, "", &apiError{http.StatusBadGateway, "tts_engine_error", "polly config: " + err.Error()}
+		return nil, "", &APIError{http.StatusBadGateway, "tts_engine_error", "polly config: " + err.Error()}
 	}
 	out, err := api.SynthesizeSpeech(ctx, &polly.SynthesizeSpeechInput{
 		Engine:       pollytypes.Engine(p.engine),
@@ -89,12 +89,12 @@ func (p *pollyProvider) Synthesize(ctx context.Context, text string, o voiceOpts
 		VoiceId:      pollytypes.VoiceId(pollyVoiceFor(o)),
 	})
 	if err != nil {
-		return nil, "", &apiError{http.StatusBadGateway, "tts_engine_error", "polly synthesize failed: " + err.Error()}
+		return nil, "", &APIError{http.StatusBadGateway, "tts_engine_error", "polly synthesize failed: " + err.Error()}
 	}
 	defer out.AudioStream.Close()
 	audio, err := io.ReadAll(io.LimitReader(out.AudioStream, 16<<20))
 	if err != nil {
-		return nil, "", &apiError{http.StatusBadGateway, "tts_engine_error", "polly stream: " + err.Error()}
+		return nil, "", &APIError{http.StatusBadGateway, "tts_engine_error", "polly stream: " + err.Error()}
 	}
 	return audio, "audio/mpeg", nil
 }

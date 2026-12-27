@@ -5,7 +5,7 @@
 // calls the external services (VOICEVOX HTTP / Polly SDK) itself. CP's outbound traffic is
 // outside the egress restriction (as in oauth_google.go), so no allowlist change is needed.
 // The response is raw octet-stream like git_lfs.go — never base64.
-package main
+package ttssrv
 
 import (
 	"bytes"
@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -54,7 +55,7 @@ type ttsSynthReq struct {
 // outside the provider (handler / client); a provider only turns text into audio.
 type ttsProvider interface {
 	// Synthesize turns text into audio bytes plus their MIME type.
-	Synthesize(ctx context.Context, text string, o voiceOpts) (audio []byte, mime string, aerr *apiError)
+	Synthesize(ctx context.Context, text string, o voiceOpts) (audio []byte, mime string, aerr *APIError)
 	// Ready reports engine reachability (voicevox /version); Polly answers from config alone.
 	Ready(ctx context.Context) bool
 }
@@ -110,11 +111,14 @@ func chooseTTSProvider(pref, lang string, engineOff, vvReady, plReady bool) stri
 	return "voicevox" // neither is available: surface voicevox's own 502
 }
 
-// ttsEngineSetting is the setting key behind the admin toggle, and the only record of what
+// EngineSetting is the setting key behind the admin toggle, and the only record of what
 // the administrator wants: "off" | "on" | "ondemand" (ADR 0070 decision 7), read through
 // engineMode, which is also where "" is resolved. Under ECS the desired count moves by
 // itself, so it is not the intent and must never be reported as one.
-const ttsEngineSetting = "tts_engine"
+const EngineSetting = "tts_engine"
+
+// ModeAtSetting is when the mode was last written (unix seconds).
+const ModeAtSetting = "tts_engine_at"
 
 // ttsDictSetting holds the tenant-wide reading dictionary (one "spelling=reading" per line,
 // the same format as the client's user dictionary). An admin edits it through
@@ -122,168 +126,115 @@ const ttsEngineSetting = "tts_engine"
 // user dictionary, where an entry for the same spelling wins. Applied client-side.
 const ttsDictSetting = "tts_dict"
 
-// registerTTSRoutes registers the CP-native TTS routes (called from buildMux). They sit
-// under the default authGate — never exempt, so login is required — and are not
-// workspace-scoped, hence no withResolved. Synthesis still works when cfg.mgr is nil (tests).
-func registerTTSRoutes(mux *http.ServeMux, cfg config) {
-	vv := &voicevoxProvider{base: cfg.voicevoxURL}
-	pl := newPollyProvider()
-	providers := map[string]ttsProvider{"voicevox": vv, "polly": pl}
-	eng := newTTSEngine()
-	var settings store.SettingsStore
-	if cfg.mgr != nil && cfg.mgr.store != nil {
-		settings = cfg.mgr.store
+// Synthesize (POST /api/tts/synthesize) reads one sentence aloud.
+func (s *Server) Synthesize(w http.ResponseWriter, r *http.Request) {
+	var req ttsSynthReq
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid body"})
+		return
 	}
-	status := ttsStatusView{vv: vv, pl: pl, eng: eng, settings: settings}
-	// The character catalogue outlives the engine (ADR 0070 decision 12): under on-demand
-	// the engine is stopped most of the time, and a picker that can only be filled by a
-	// running engine is a picker nobody can use.
-	speakers := &ttsSpeakerCache{settings: settings}
-
-	// The on-demand controller and the demand counter exist only where there is a service
-	// to start: elsewhere the engine's lifecycle is somebody else's (a standing dev
-	// docker), and counting demand for it would be bookkeeping nobody reads. This is also
-	// what keeps every test that registers these routes free of a background goroutine.
-	var ctrl *engineController
-	var demand *engineDemand
-	if eng != nil {
-		ccfg := ttsControlCfgFromEnv()
-		demand = newEngineDemand(settings, ttsEngineSettings().demandAt, ccfg.window)
-		var auditor engineAuditor
-		if cfg.mgr != nil && cfg.mgr.store != nil {
-			auditor = cfg.mgr.store
-		}
-		// Constructing it also puts the warm-up gate in front of vv.Ready: /version answers
-		// 200 before a voice model is loaded (ADR 0070 decision 16).
-		ctrl = newTTSController(eng, vv, demand, settings, auditor, speakers, ccfg)
-		if ccfg.interval > 0 {
-			log.Printf("tts: on-demand controller every %s (start %d chars / %s, idle %s, off grace %s)",
-				ccfg.interval, ccfg.startUnits, ccfg.window, ccfg.idle, ccfg.offGrace)
-			go ctrl.run(context.Background())
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "empty text"})
+		return
+	}
+	switch req.Provider {
+	case "", "auto", "voicevox", "polly":
+		// ok
+	default:
+		writeAPIErr(w, &APIError{http.StatusNotImplemented, "tts_provider_unavailable", "unknown provider: " + req.Provider})
+		return
+	}
+	switch req.Pin {
+	case "", "auto", "voicevox", "polly":
+		// ok
+	default:
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "unknown pin: " + req.Pin})
+		return
+	}
+	// One request, one sentence: the client cuts at sentence ends and splits anything
+	// longer than 60 characters before it gets here. The cap is for everything that is
+	// not that client — measured, a single request of about 2,000 characters OOM-kills
+	// a 4 GiB engine while its health check stays HEALTHY throughout, and one over
+	// roughly 300 characters outlives ttsHTTP's own 30 s timeout anyway (ADR 0070
+	// decision 17).
+	if max := ttsMaxSynthChars(); max > 0 && len([]rune(text)) > max {
+		writeAPIErr(w, &APIError{http.StatusRequestEntityTooLarge, "tts_text_too_long",
+			fmt.Sprintf("one synthesis request is limited to %d characters; split the text into sentences", max)})
+		return
+	}
+	mode := s.status.mode(r.Context())
+	// Demand is intent, not outcome (ADR 0070 decision 3): count what this request
+	// wanted before anything is routed, because while the engine starts every request
+	// is served by Polly and an outcome counter would read zero for exactly the two
+	// minutes that matter.
+	//
+	// ⚠️ It is req.Provider — the member's configured preference — and never the pin
+	// below. A pinned remainder of an answer that stopped counting would starve the
+	// automatic trigger and let the idle window close on somebody who is listening.
+	if ttsDemandIntent(req.Provider, req.Lang, mode) {
+		if s.demand != nil {
+			s.demand.Record(r.Context(), len([]rune(text)))
 		}
 	}
+	pref := req.Provider
+	if req.Pin == "voicevox" || req.Pin == "polly" {
+		pref = req.Pin
+	}
+	name := chooseTTSProvider(pref, req.Lang, mode == enginemode.Off, s.vv.Ready(r.Context()), s.pl.Ready(r.Context()))
+	o := voiceOpts{voice: req.Voice, speed: req.Speed, lang: req.Lang, particlePause: req.ParticlePause}
+	if name == "voicevox" {
+		// VOICEVOX cannot read English spelling, so transliterate it first. Polly
+		// reads English as-is, hence only on the voicevox branch (docs/log/24).
+		if req.EnKana {
+			text = englishToKana(text)
+		}
+	} else {
+		o.voice = req.PollyVoice
+	}
+	audio, mime, aerr := s.providers[name].Synthesize(r.Context(), text, o)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	// The provider actually used, so the UI can show that auto fell back.
+	w.Header().Set("X-TTS-Provider", name)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(audio)
+}
 
-	mux.HandleFunc("POST /api/tts/synthesize", func(w http.ResponseWriter, r *http.Request) {
-		var req ttsSynthReq
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid body"})
-			return
-		}
-		text := strings.TrimSpace(req.Text)
-		if text == "" {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "empty text"})
-			return
-		}
-		switch req.Provider {
-		case "", "auto", "voicevox", "polly":
-			// ok
-		default:
-			writeAPIErr(w, &apiError{http.StatusNotImplemented, "tts_provider_unavailable", "unknown provider: " + req.Provider})
-			return
-		}
-		switch req.Pin {
-		case "", "auto", "voicevox", "polly":
-			// ok
-		default:
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "unknown pin: " + req.Pin})
-			return
-		}
-		// One request, one sentence: the client cuts at sentence ends and splits anything
-		// longer than 60 characters before it gets here. The cap is for everything that is
-		// not that client — measured, a single request of about 2,000 characters OOM-kills
-		// a 4 GiB engine while its health check stays HEALTHY throughout, and one over
-		// roughly 300 characters outlives ttsHTTP's own 30 s timeout anyway (ADR 0070
-		// decision 17).
-		if max := ttsMaxSynthChars(); max > 0 && len([]rune(text)) > max {
-			writeAPIErr(w, &apiError{http.StatusRequestEntityTooLarge, "tts_text_too_long",
-				fmt.Sprintf("one synthesis request is limited to %d characters; split the text into sentences", max)})
-			return
-		}
-		mode := status.mode(r.Context())
-		// Demand is intent, not outcome (ADR 0070 decision 3): count what this request
-		// wanted before anything is routed, because while the engine starts every request
-		// is served by Polly and an outcome counter would read zero for exactly the two
-		// minutes that matter.
-		//
-		// ⚠️ It is req.Provider — the member's configured preference — and never the pin
-		// below. A pinned remainder of an answer that stopped counting would starve the
-		// automatic trigger and let the idle window close on somebody who is listening.
-		if ttsDemandIntent(req.Provider, req.Lang, mode) {
-			demand.record(r.Context(), len([]rune(text)))
-		}
-		pref := req.Provider
-		if req.Pin == "voicevox" || req.Pin == "polly" {
-			pref = req.Pin
-		}
-		name := chooseTTSProvider(pref, req.Lang, mode == engineModeOff, vv.Ready(r.Context()), pl.Ready(r.Context()))
-		o := voiceOpts{voice: req.Voice, speed: req.Speed, lang: req.Lang, particlePause: req.ParticlePause}
-		if name == "voicevox" {
-			// VOICEVOX cannot read English spelling, so transliterate it first. Polly
-			// reads English as-is, hence only on the voicevox branch (docs/log/24).
-			if req.EnKana {
-				text = englishToKana(text)
-			}
-		} else {
-			o.voice = req.PollyVoice
-		}
-		audio, mime, aerr := providers[name].Synthesize(r.Context(), text, o)
-		if aerr != nil {
-			writeAPIErr(w, aerr)
-			return
-		}
-		w.Header().Set("Content-Type", mime)
-		// The provider actually used, so the UI can show that auto fell back.
-		w.Header().Set("X-TTS-Provider", name)
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(audio)
-	})
+// Status (GET /api/tts/status) is engine reachability; the front end drives the toggle's
+// enabled/"starting" state from it. When the engine is ECS-managed the service state
+// (running/starting/stopped) is added so the readiness gate is visible.
+func (s *Server) Status(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.status.body(r.Context()))
+}
 
-	// Engine reachability; the front end drives the toggle's enabled/"starting" state from
-	// it. When the engine is ECS-managed the service state (running/starting/stopped) is
-	// added so the readiness gate is visible.
-	mux.HandleFunc("GET /api/tts/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, status.body(r.Context()))
-	})
+// Speakers (GET /api/tts/speakers) is the character list, from VOICEVOX /speakers, so the
+// character picker in settings offers names, styles and speaker numbers from the real engine
+// — a static table of speaker numbers drifts away from it (docs/log/24). Under on-demand the
+// engine is stopped most of the time, so the catalogue is also kept durably and answered from
+// there while it is down (decision 12); "live" says which of the two this is.
+func (s *Server) Speakers(w http.ResponseWriter, r *http.Request) {
+	list, live, aerr := s.speakers.get(r.Context(), s.vv.base, s.vv.reachable(r.Context()))
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"speakers": list, "live": live})
+}
 
-	// "Call Zundamon" — the explicit start trigger of ADR 0070 decision 4, for any logged
-	// in member. Somebody who wants the voice for their own notifications must not have to
-	// earn it by volume.
-	wake := &ttsWakeAPI{memberAuth: memberAuth{cfg.mgr}, status: status, eng: eng, ctrl: ctrl, demand: demand}
-	mux.HandleFunc("POST /api/tts/wake", wake.withIdentity(wake.post))
-
-	// Character list, from VOICEVOX /speakers, so the character picker in settings offers
-	// names, styles and speaker numbers from the real engine — a static table of speaker
-	// numbers drifts away from it (docs/log/24). Under on-demand the engine is stopped
-	// most of the time, so the catalogue is also kept durably and answered from there
-	// while it is down (decision 12); "live" says which of the two this is.
-	mux.HandleFunc("GET /api/tts/speakers", func(w http.ResponseWriter, r *http.Request) {
-		list, live, aerr := speakers.get(r.Context(), cfg.voicevoxURL, vv.reachable(r.Context()))
-		if aerr != nil {
-			writeAPIErr(w, aerr)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"speakers": list, "live": live})
-	})
-
-	// The tenant-wide reading dictionary, readable by every logged-in user. The client
-	// fetches it at startup and merges it with the user dictionary; because it is applied
-	// client-side, the synthesis handler never looks at it.
-	mux.HandleFunc("GET /api/tts/dict", func(w http.ResponseWriter, r *http.Request) {
-		dict := ""
-		if settings != nil {
-			dict, _ = settings.GetSetting(r.Context(), ttsDictSetting)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"dict": dict})
-	})
-
-	// super_admin toggle for the VOICEVOX engine. Under ECS it flips the desired count
-	// between 0 and 1 (on-demand start, zero cost while stopped); the intent is always
-	// recorded in the setting as well, the same way egress does with SettingsStore.
-	adm := ttsAdminAPI{memberAuth{cfg.mgr}, settings, eng, ctrl, vv, pl}
-	mux.HandleFunc("GET /api/admin/tts", adm.withSuperAdmin(adm.get))
-	mux.HandleFunc("PUT /api/admin/tts", adm.withSuperAdmin(adm.put))
-	mux.HandleFunc("PUT /api/admin/tts/dict", adm.withSuperAdmin(adm.putDict))
+// Dict (GET /api/tts/dict) is the tenant-wide reading dictionary, readable by every logged-in
+// user. The client fetches it at startup and merges it with the user dictionary; because it
+// is applied client-side, the synthesis handler never looks at it.
+func (s *Server) Dict(w http.ResponseWriter, r *http.Request) {
+	dict := ""
+	if s.settings != nil {
+		dict, _ = s.settings.GetSetting(r.Context(), ttsDictSetting)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dict": dict})
 }
 
 // ttsMaxSynthChars is the ceiling on ONE synthesis request, in characters
@@ -299,39 +250,39 @@ func ttsMaxSynthChars() int { return runtime.EnvInt("AF_TTS_MAX_CHARS", 300) }
 
 // --- status ---------------------------------------------------------------------
 
-// ttsStatusView builds what a member is told about the engines. GET /api/tts/status
+// statusView builds what a member is told about the engines. GET /api/tts/status
 // answers with it and POST /api/tts/wake echoes it back, so pressing the button shows
 // the new state without a second round trip.
 //
 // Mode (the stored intent) and state (what the deployment is doing about it) are
 // separate fields on purpose — ADR 0070 decision 7, and the same defect class as a
 // screen that reports a setting as though it were reality.
-type ttsStatusView struct {
+type statusView struct {
 	vv       *voicevoxProvider
 	pl       *pollyProvider
-	eng      *engineECS          // nil = not ECS-managed
+	eng      Engine              // nil = not ECS-managed
 	settings store.SettingsStore // may be nil (tests)
 }
 
-func (s ttsStatusView) mode(ctx context.Context) string {
+func (s statusView) mode(ctx context.Context) string {
 	v := ""
 	if s.settings != nil {
-		v, _ = s.settings.GetSetting(ctx, ttsEngineSetting)
+		v, _ = s.settings.GetSetting(ctx, EngineSetting)
 	}
-	return engineMode(v, s.eng != nil)
+	return enginemode.Read(v, s.eng != nil)
 }
 
-func (s ttsStatusView) body(ctx context.Context) map[string]any {
+func (s statusView) body(ctx context.Context) map[string]any {
 	mode := s.mode(ctx)
 	vvSt := map[string]any{
 		"ready":   s.vv.Ready(ctx),
-		"enabled": mode != engineModeOff,
+		"enabled": mode != enginemode.Off,
 		"mode":    mode,
 	}
 	if s.eng != nil {
 		vvSt["managed"] = true
-		if v, err := s.eng.view(ctx); err == nil {
-			vvSt["state"] = ttsDisplayState(v.state, mode)
+		if state, _, err := s.eng.View(ctx); err == nil {
+			vvSt["state"] = ttsDisplayState(state, mode)
 		}
 	}
 	return map[string]any{
@@ -386,7 +337,7 @@ func (v *voicevoxProvider) reachable(ctx context.Context) bool {
 	return ok
 }
 
-func (v *voicevoxProvider) Synthesize(ctx context.Context, text string, o voiceOpts) ([]byte, string, *apiError) {
+func (v *voicevoxProvider) Synthesize(ctx context.Context, text string, o voiceOpts) ([]byte, string, *APIError) {
 	wav, aerr := voicevoxSynthesize(ctx, v.base, text, o.voice, o.speed, o.particlePause)
 	if aerr != nil {
 		return nil, "", aerr
@@ -468,7 +419,7 @@ func scalePauseMoras(m map[string]any, scale float64) {
 
 // voicevoxSynthesize gets a WAV through VOICEVOX's two-step API (audio_query, then
 // synthesis). speed overrides the speedScale audio_query returned.
-func voicevoxSynthesize(ctx context.Context, base, text, voice string, speed float64, particlePause bool) ([]byte, *apiError) {
+func voicevoxSynthesize(ctx context.Context, base, text, voice string, speed float64, particlePause bool) ([]byte, *APIError) {
 	base = strings.TrimRight(base, "/")
 	text = collapseJaSpaces(text)
 	speaker := strings.TrimSpace(voice)
@@ -483,12 +434,12 @@ func voicevoxSynthesize(ctx context.Context, base, text, voice string, speed flo
 	aqReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/audio_query?"+q.Encode(), nil)
 	aqResp, err := ttsHTTP.Do(aqReq)
 	if err != nil {
-		return nil, &apiError{http.StatusBadGateway, "tts_engine_unreachable", "voicevox unreachable: " + err.Error()}
+		return nil, &APIError{http.StatusBadGateway, "tts_engine_unreachable", "voicevox unreachable: " + err.Error()}
 	}
 	defer aqResp.Body.Close()
 	aqBody, _ := io.ReadAll(io.LimitReader(aqResp.Body, 1<<20))
 	if aqResp.StatusCode != http.StatusOK {
-		return nil, &apiError{http.StatusBadGateway, "tts_engine_error", "voicevox audio_query failed: " + strings.TrimSpace(string(aqBody))}
+		return nil, &APIError{http.StatusBadGateway, "tts_engine_error", "voicevox audio_query failed: " + strings.TrimSpace(string(aqBody))}
 	}
 
 	// 2) Override the synthesis parameters. The leading and trailing silence (0.1s each by
@@ -517,29 +468,29 @@ func voicevoxSynthesize(ctx context.Context, base, text, voice string, speed flo
 	sReq.Header.Set("Accept", "audio/wav")
 	sResp, err := ttsHTTP.Do(sReq)
 	if err != nil {
-		return nil, &apiError{http.StatusBadGateway, "tts_engine_unreachable", "voicevox unreachable: " + err.Error()}
+		return nil, &APIError{http.StatusBadGateway, "tts_engine_unreachable", "voicevox unreachable: " + err.Error()}
 	}
 	defer sResp.Body.Close()
 	// Bounded read (a wedged engine must not balloon CP memory), and a read error
 	// must not return a truncated WAV as a 200.
 	wav, rerr := io.ReadAll(io.LimitReader(sResp.Body, 64<<20))
 	if sResp.StatusCode != http.StatusOK {
-		return nil, &apiError{http.StatusBadGateway, "tts_engine_error", "voicevox synthesis failed: " + strings.TrimSpace(string(wav))}
+		return nil, &APIError{http.StatusBadGateway, "tts_engine_error", "voicevox synthesis failed: " + strings.TrimSpace(string(wav))}
 	}
 	if rerr != nil {
-		return nil, &apiError{http.StatusBadGateway, "tts_engine_error", "voicevox synthesis read: " + rerr.Error()}
+		return nil, &APIError{http.StatusBadGateway, "tts_engine_error", "voicevox synthesis read: " + rerr.Error()}
 	}
 	return wav, nil
 }
 
-// ttsSpeakerStyle and ttsSpeaker make up one character of /api/tts/speakers. A style's id is
+// ttsSpeakerStyle and Speaker make up one character of /api/tts/speakers. A style's id is
 // the speaker number, returned as a string because that is the form the client puts into a
 // synthesis request.
 type ttsSpeakerStyle struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
-type ttsSpeaker struct {
+type Speaker struct {
 	Name   string            `json:"name"`
 	Styles []ttsSpeakerStyle `json:"styles"`
 }
@@ -547,16 +498,16 @@ type ttsSpeaker struct {
 // voicevoxSpeakers turns the engine's GET /speakers into character names plus their talk
 // styles. Singing styles (any type other than "talk", e.g. song/humming) cannot read text
 // aloud, so they are dropped along with any character left without a talk style.
-func voicevoxSpeakers(ctx context.Context, base string) ([]ttsSpeaker, *apiError) {
+func voicevoxSpeakers(ctx context.Context, base string) ([]Speaker, *APIError) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/speakers", nil)
 	resp, err := ttsHTTP.Do(req)
 	if err != nil {
-		return nil, &apiError{http.StatusBadGateway, "tts_engine_unreachable", "voicevox unreachable: " + err.Error()}
+		return nil, &APIError{http.StatusBadGateway, "tts_engine_unreachable", "voicevox unreachable: " + err.Error()}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return nil, &apiError{http.StatusBadGateway, "tts_engine_error", "voicevox speakers failed: " + strings.TrimSpace(string(body))}
+		return nil, &APIError{http.StatusBadGateway, "tts_engine_error", "voicevox speakers failed: " + strings.TrimSpace(string(body))}
 	}
 	var raw []struct {
 		Name   string `json:"name"`
@@ -567,11 +518,11 @@ func voicevoxSpeakers(ctx context.Context, base string) ([]ttsSpeaker, *apiError
 		} `json:"styles"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, &apiError{http.StatusBadGateway, "tts_engine_error", "voicevox speakers: invalid JSON"}
+		return nil, &APIError{http.StatusBadGateway, "tts_engine_error", "voicevox speakers: invalid JSON"}
 	}
-	out := make([]ttsSpeaker, 0, len(raw))
+	out := make([]Speaker, 0, len(raw))
 	for _, sp := range raw {
-		s := ttsSpeaker{Name: sp.Name}
+		s := Speaker{Name: sp.Name}
 		for _, st := range sp.Styles {
 			if st.Type != "" && st.Type != "talk" {
 				continue
@@ -611,14 +562,14 @@ func clampSpeed(s float64) float64 {
 
 // --- admin toggle (/api/admin/tts) ---------------------------------------------
 
-// ttsAdminAPI is the handler set behind the admin toggle for the VOICEVOX engine. The
+// adminAPI is the handler set behind the admin toggle for the VOICEVOX engine. The
 // stored setting is the only source of truth for the mode; the desired count is what the
 // deployment is doing about it, and the two are reported as separate things.
-type ttsAdminAPI struct {
-	memberAuth
+type adminAPI struct {
+	audit    Auditor             // may be nil (tests)
 	settings store.SettingsStore // may be nil (tests)
-	eng      *engineECS          // nil = not ECS-managed
-	ctrl     *engineController   // nil = nothing runs the engine on its own
+	eng      Engine              // nil = not ECS-managed
+	ctrl     Controller          // nil = nothing runs the engine on its own
 	vv       *voicevoxProvider
 	pl       *pollyProvider
 }
@@ -629,29 +580,29 @@ type ttsAdminAPI struct {
 // and a panel that answered "running" there would be reporting the opposite of the
 // administrator's intent — the same class of defect as reporting a setting as reality.
 func ttsDisplayState(raw, mode string) string {
-	if mode == engineModeOff && (raw == "running" || raw == "starting") {
+	if mode == enginemode.Off && (raw == "running" || raw == "starting") {
 		return "stopping"
 	}
 	return raw
 }
 
 // get (GET /api/admin/tts) reports the toggle state plus engine reachability and ECS state.
-func (a ttsAdminAPI) get(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+func (a adminAPI) get(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	writeJSON(w, http.StatusOK, a.status(r.Context()))
 }
 
-func (a ttsAdminAPI) status(ctx context.Context) map[string]any {
+func (a adminAPI) status(ctx context.Context) map[string]any {
 	managed := a.eng != nil
 	stored := ""
 	if a.settings != nil {
-		stored, _ = a.settings.GetSetting(ctx, ttsEngineSetting)
+		stored, _ = a.settings.GetSetting(ctx, EngineSetting)
 	}
-	mode := engineMode(stored, managed)
+	mode := enginemode.Read(stored, managed)
 	engine := map[string]any{"ready": a.vv.Ready(ctx)}
 	if managed {
-		if v, err := a.eng.view(ctx); err == nil {
-			engine["state"] = ttsDisplayState(v.state, mode)
-			engine["desired"] = v.desired
+		if state, desired, err := a.eng.View(ctx); err == nil {
+			engine["state"] = ttsDisplayState(state, mode)
+			engine["desired"] = desired
 		} else {
 			engine["error"] = err.Error()
 		}
@@ -666,7 +617,7 @@ func (a ttsAdminAPI) status(ctx context.Context) map[string]any {
 		// enabled is kept for clients written against the two-valued toggle, and it is the
 		// intent — never the desired count. Deriving it from ECS is what made the toggle
 		// appear to move on its own the moment the engine started stopping itself.
-		"enabled": mode != engineModeOff,
+		"enabled": mode != enginemode.Off,
 		"engine":  engine,
 		"polly":   map[string]any{"ready": a.pl.Ready(ctx)},
 		"dict":    dict,
@@ -687,51 +638,51 @@ func (a ttsAdminAPI) status(ctx context.Context) map[string]any {
 //     stop happens here.
 //
 // Audited.
-func (a ttsAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a adminAPI) put(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	var b struct {
 		Mode    string `json:"mode"`
 		Enabled *bool  `json:"enabled"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_body", "invalid JSON"})
 		return
 	}
 	val := b.Mode
 	switch val {
-	case engineModeOff, engineModeOn, engineModeOnDemand:
+	case enginemode.Off, enginemode.On, enginemode.OnDemand:
 	case "":
 		if b.Enabled == nil {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", "mode is required"})
+			writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_body", "mode is required"})
 			return
 		}
-		val = engineModeOn
+		val = enginemode.On
 		if !*b.Enabled {
-			val = engineModeOff
+			val = enginemode.Off
 		}
 	default:
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", "unknown mode: " + val})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_body", "unknown mode: " + val})
 		return
 	}
 	if a.settings != nil {
-		if err := a.settings.SetSetting(r.Context(), ttsEngineSetting, val); err != nil {
+		if err := a.settings.SetSetting(r.Context(), EngineSetting, val); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}
 		// When the mode changed is not decoration: the undo window is measured from it,
 		// and it has to survive the CP restart that would otherwise cancel the window.
-		if err := a.settings.SetSetting(r.Context(), ttsEngineSettings().modeAt, strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
+		if err := a.settings.SetSetting(r.Context(), ModeAtSetting, strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
 			log.Printf("tts: recording the mode change time failed: %v", err)
 		}
 	}
-	a.ctrl.noteAdminAction() // a cooldown must never refuse the person who pressed the button
-	if a.eng != nil && (val == engineModeOn || (val == engineModeOff && a.ctrl == nil)) {
-		if err := a.eng.setEnabled(r.Context(), val == engineModeOn); err != nil {
-			writeAPIErr(w, &apiError{http.StatusBadGateway, "tts_engine_error", "ecs update failed: " + err.Error()})
+	noteAdminAction(a.ctrl) // a cooldown must never refuse the person who pressed the button
+	if a.eng != nil && (val == enginemode.On || (val == enginemode.Off && a.ctrl == nil)) {
+		if err := a.eng.SetEnabled(r.Context(), val == enginemode.On); err != nil {
+			writeAPIErr(w, &APIError{http.StatusBadGateway, "tts_engine_error", "ecs update failed: " + err.Error()})
 			return
 		}
 	}
-	if a.mgr != nil && a.mgr.store != nil {
-		_ = a.mgr.store.InsertAudit(r.Context(), store.AuditLog{
+	if a.audit != nil {
+		_ = a.audit.InsertAudit(r.Context(), store.AuditLog{
 			ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
 			Action: "tts.engine", Target: val, At: store.NowTS(),
 		})
@@ -742,22 +693,22 @@ func (a ttsAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.Ide
 // putDict (PUT /api/admin/tts/dict) takes body {dict:string} and replaces the whole
 // tenant-wide reading dictionary (one "spelling=reading" per line, parsed by the same rules
 // as the client's parseUserDict). Audited with the size only, not the content.
-func (a ttsAdminAPI) putDict(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a adminAPI) putDict(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	var b struct{ Dict string }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", "invalid JSON (dict は 256KB まで)"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_body", "invalid JSON (dict は 256KB まで)"})
 		return
 	}
 	if a.settings == nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "store_unavailable", "settings store unavailable"})
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, "store_unavailable", "settings store unavailable"})
 		return
 	}
 	if err := a.settings.SetSetting(r.Context(), ttsDictSetting, b.Dict); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	if a.mgr != nil && a.mgr.store != nil {
-		_ = a.mgr.store.InsertAudit(r.Context(), store.AuditLog{
+	if a.audit != nil {
+		_ = a.audit.InsertAudit(r.Context(), store.AuditLog{
 			ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
 			Action: "tts.dict", Target: fmt.Sprintf("%d bytes", len(b.Dict)), At: store.NowTS(),
 		})

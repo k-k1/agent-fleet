@@ -1,4 +1,4 @@
-// tts_control.go — the on-demand controller for the VOICEVOX engine (ADR 0070 P1).
+// engine_control.go — the on-demand controller for the VOICEVOX engine (ADR 0070 P1).
 //
 // The engine is an ECS service that costs about $0.12 an hour while it runs and nothing
 // while it does not, so it is started when somebody wants to be read to and stopped once
@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -34,9 +35,9 @@ import (
 // is no longer the admin's intent — under on-demand it moves by itself — so the intent
 // lives here and only here.
 const (
-	engineModeOff      = "off"      // routing stops; the engine is stopped and stays stopped
-	engineModeOn       = "on"       // keep the engine running whatever the demand
-	engineModeOnDemand = "ondemand" // start on demand, stop after the idle window
+	engineModeOff      = enginemode.Off      // routing stops; the engine is stopped and stays stopped
+	engineModeOn       = enginemode.On       // keep the engine running whatever the demand
+	engineModeOnDemand = enginemode.OnDemand // start on demand, stop after the idle window
 )
 
 // engineSettings names the three rows one engine keeps in the settings store. Values rather
@@ -54,34 +55,6 @@ const (
 // engineSettings names the settings rows one engine owns. `negative` is empty for VOICEVOX,
 // which has nothing to exclude from a voice — a row name that is never read and never written.
 type engineSettings struct{ mode, modeAt, demandAt, negative, idle string }
-
-// engineMode reads a stored setting as a mode. "" is the deployment that has never touched
-// the toggle: a managed engine defaults to on-demand (deploying the engine's stack is the
-// opt-in, and leaving a $90/month — or $918/month — engine running because nobody picked a
-// value is the outcome these ADRs exist to avoid), an unmanaged one to on: its lifecycle
-// belongs to whoever runs it, and all "on" means there is that routing is not switched off.
-// Anything unrecognised is treated as on rather than off — a typo must not silence a
-// feature.
-//
-// `ondemand` on an UNMANAGED engine is read as `on` for the same reason (ADR 0076 decision 5):
-// on-demand is a promise to stop the box when nobody wants it, and there is no box here to
-// stop. The value is reachable on such a row from a stack default, from a setting stored while
-// the role was still managed, and from any client written before the distinction existed.
-func engineMode(v string, managed bool) string {
-	switch v {
-	case engineModeOff, engineModeOn:
-		return v
-	case engineModeOnDemand:
-		if managed {
-			return v
-		}
-	case "":
-		if managed {
-			return engineModeOnDemand
-		}
-	}
-	return engineModeOn
-}
 
 // --- demand -------------------------------------------------------------------
 
@@ -568,7 +541,7 @@ func engineControlCfgWithStoredIdle(ctx context.Context, cfg engineControlCfg, s
 }
 
 // warmed reports whether the engine has actually served something since it last came up.
-// It is the gate behind voicevoxProvider.Ready and behind the /engine/* gateway's "is it up
+// It is the gate behind ttssrv.Server.VoicevoxReady and behind the /engine/* gateway's "is it up
 // yet", so an engine that is RUNNING but has not loaded its model still reads as not ready.
 func (c *engineController) warmed() bool {
 	if c == nil {
@@ -667,7 +640,7 @@ func (c *engineController) tick(ctx context.Context) time.Duration {
 			c.mu.Unlock()
 		}
 	}
-	mode := engineMode(c.setting(ctx, c.keys.mode), true)
+	mode := enginemode.Read(c.setting(ctx, c.keys.mode), true)
 	lastDemand := c.demand.lastAt(ctx)
 	if lastDemand.IsZero() {
 		// First pass with nothing stored: stamp and judge nothing. Anything else stops an

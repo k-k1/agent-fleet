@@ -128,7 +128,7 @@ type engineHfTokenStatus struct {
 }
 
 // view is what the panel shows. Not `status`: the map goldens resolve a call by method name
-// alone, and ttsAdminAPI.status would lend this site its key set.
+// alone, and another type's status would lend this site its key set.
 func (t *engineHfTokens) view(ctx context.Context) engineHfTokenStatus {
 	if t == nil {
 		return engineHfTokenStatus{}

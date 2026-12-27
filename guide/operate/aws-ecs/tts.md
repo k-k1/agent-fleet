@@ -1,6 +1,6 @@
 ---
 audience: "a deployment administrator who adds the VOICEVOX read-aloud engine (`50-tts`) to an AWS ECS deployment"
-source_of_truth: "`deploy/aws/ecs/cfn/50-tts.yaml` and `cfn/PARAMETERS.md`, `deploy/aws/ecs/standup.sh`, and the Control Plane's read-aloud controller (`control-plane/tts_engine_control.go`)"
+source_of_truth: "`deploy/aws/ecs/cfn/50-tts.yaml` and `cfn/PARAMETERS.md`, `deploy/aws/ecs/standup.sh`, and the Control Plane's read-aloud controller (`control-plane/tts_wiring.go`)"
 ---
 
 # Add Japanese read-aloud

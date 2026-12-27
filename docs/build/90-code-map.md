@@ -81,7 +81,7 @@ as its context (the root `.dockerignore`).
 | What the renewed Assistant speaks from, the Control Plane's half | `internal/assistfacts` ([05](05-api.md)) |
 | MCP | `internal/mcpsrv` (the tool server at `/mcp` and the tenant's server distribution) and `mcp_wiring.go` ([03 §3.5](03-control-plane.md#35-the-mcp-server)) |
 | Self-hosted engines | `engines.go` and `engine_*.go`; the gateway a workspace calls is `engine_gateway.go` ([03 §3.9](03-control-plane.md#39-self-hosted-engines)) |
-| Text-to-speech | `tts*.go`, `enkana*.go` |
+| Text-to-speech | `internal/ttssrv` (seam: `tts_wiring.go`) |
 | Sharing and handoff | `session_share*.go`, `session_handoff.go` |
 | Work items | `workitems*.go` |
 | The guide in containers | `workspace_docs.go` (staging) and `docs_bridge.go` (the pull path) |

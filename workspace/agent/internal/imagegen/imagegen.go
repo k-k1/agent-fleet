@@ -839,7 +839,7 @@ var Providers = func() []Provider {
 }
 
 // chooseImageProviders decides what "auto" (the default) routes to, in order — the same shape
-// as chooseTTSProvider in control-plane/tts.go, widened to a LIST because readiness is checked
+// as chooseTTSProvider in control-plane/internal/ttssrv/api.go, widened to a LIST because readiness is checked
 // before the call while exhaustion only shows up during it. A provider that says it is ready
 // and then fails is exactly the case a single choice cannot survive.
 //

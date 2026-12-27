@@ -8,7 +8,7 @@
 // Coverage is deliberately partial — a few hundred hand-curated words. Abbreviation+digit
 // forms such as EC2/S3 are handled automatically by the rules in enkana.go, so this table
 // holds word-shaped entries.
-package main
+package ttssrv
 
 var techKana = map[string]string{
 	// --- Developer jargon / general ---

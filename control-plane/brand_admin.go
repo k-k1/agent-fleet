@@ -47,7 +47,7 @@ type brandStatus struct {
 }
 
 // brandNow, not "status": TestWireMapGolden resolves the argument of writeJSON by METHOD
-// NAME alone, so a second `status` in this package would be reported with ttsAdminAPI's key
+// NAME alone, so a second `status` in this package would be reported with another type's key
 // set — a diff nobody wrote, frozen the moment the golden is retaken.
 func (a brandAdminAPI) brandNow(r *http.Request) brandStatus {
 	b := a.brand.get(r.Context())

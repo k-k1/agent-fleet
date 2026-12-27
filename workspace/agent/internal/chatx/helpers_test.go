@@ -181,7 +181,7 @@ func abortHoldsForTest(name string, _ claude.Abort, _ time.Time) bool {
 //
 // The original is main's `prompt_lang_test.go`. Why they were not unified into one: both are
 // test-only, and while production does detect Japanese it does so with DIFFERENT range tables
-// (`session_title.go`'s subject formatting, the CP's `tts.go`), so there is no shared home to put
+// (`session_title.go`'s subject formatting, the CP's `internal/ttssrv`), so there is no shared home to put
 // this in. Adding a production package for a test-only table would create production code with
 // zero callers. The copy is allowed; in exchange, a divergence goes red.
 //

@@ -118,7 +118,7 @@ func (a engineAdminAPI) row(ctx context.Context, e *engineRuntimeState) map[stri
 		// to say so instead of offering a toggle that does nothing.
 		"has_models": e.catalog.hasModels(ctx),
 		"mode":       mode,
-		// The INTENT, never the desired count — see the note in tts.go's status.
+		// The INTENT, never the desired count — see the note in internal/ttssrv's status.
 		"enabled": mode != engineModeOff,
 		"managed": e.ecs != nil,
 		"warm":    e.warm(ctx),
