@@ -338,7 +338,7 @@ export const repos = {
   "rp.branch_start_work": "{name} で作業を始める（専用のワークツリー）",
   "rp.branch_switch_worktree_note":
     "このワークツリーは 1 つのタスク用です。別ブランチは ▶ で専用のワークツリーを作る方が安全です（切替は現在の作業を巻き込みます）。",
-  "rp.source_help_picker": "接続済みの GitHub / Bitbucket からリポジトリとブランチを選んでクローンします。",
+  "rp.source_help_picker": "下の Git サービスを選び、クローンするリポジトリとブランチを指定します。",
   "rp.source_help_url": "クローン URL を手入力します（接続していないリポジトリ向け）。",
   "rp.source": "取得元",
   "rp.source_connected": "接続から選ぶ",
