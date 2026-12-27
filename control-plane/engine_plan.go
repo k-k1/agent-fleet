@@ -259,7 +259,7 @@ func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, 
 
 // enginePlanFamily is the CP's reading of which family this is — "the upstream's metadata AND its
 // name" (ADR 0085 decision 4), through the one translator that only ever answers a member of the
-// provider's own vocabulary (engine_family_guess.go).
+// provider's own vocabulary (internal/modelsource/family.go).
 //
 // 🔴 The name is consulted because the metadata often says nothing. Measured on the two families
 // this ADR was written for: `circlestone-labs/Anima` and `Comfy-Org/Krea-2` publish no
@@ -371,17 +371,6 @@ func engineIngestKeyFor(role string, images bool, flag, file string, lora bool) 
 		return strings.TrimSpace(role) + "/loras/" + name
 	}
 	return strings.TrimSpace(role) + "/" + name
-}
-
-// engineBaseName is the file's own name with every directory above it dropped. The layout is flat
-// on purpose: each ComfyUI loader enumerates ONE directory and the Agent names a file by its base
-// name, so a key that kept the upstream's `split_files/…` is a name no loader can ever offer.
-func engineBaseName(file string) string {
-	name := strings.TrimSpace(file)
-	if i := strings.LastIndex(name, "/"); i >= 0 {
-		name = name[i+1:]
-	}
-	return name
 }
 
 // engineUpstreamFileName is what the file is CALLED upstream, which is what the destination key

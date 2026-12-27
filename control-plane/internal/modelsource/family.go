@@ -1,4 +1,4 @@
-package main
+package modelsource
 
 // Guessing which workflow family an upstream model belongs to (ADR 0072 decision 2).
 //
@@ -21,17 +21,21 @@ package main
 // `SD 1.5 Hyper`) have since been answered by giving the provider a template, not by loosening a
 // needle. `LTXV 2.5` is still "" and stays that way until one exists.
 
-import "strings"
+import (
+	"strings"
 
-// engineFamilyGuess maps an upstream base-model string onto one of the families `provider`
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+)
+
+// FamilyGuess maps an upstream base-model string onto one of the families `provider`
 // dispatches on. "" when the provider has no family vocabulary, when the string is empty, or
 // when nothing here recognises it.
-func engineFamilyGuess(provider, upstream string) string {
-	vocab := engineBaseModelsFor(provider)
+func FamilyGuess(provider, upstream string) string {
+	vocab := engine.BaseModelsFor(provider)
 	if len(vocab) == 0 {
 		return ""
 	}
-	fam := engineFamilyFromUpstream(upstream)
+	fam := familyFromUpstream(upstream)
 	if fam == "" {
 		return ""
 	}
@@ -45,14 +49,14 @@ func engineFamilyGuess(provider, upstream string) string {
 	return ""
 }
 
-// engineFamilyRule is one recognised architecture: the substrings an upstream name is matched
+// familyRule is one recognised architecture: the substrings an upstream name is matched
 // against, and the family they mean.
 //
 // Matched on a normalised name (lower case, no spaces, dots or dashes) because the same
 // architecture is written four ways across the two sources — "SDXL 1.0", "sdxl-turbo",
 // "Flux.1 D", "FLUX.1-dev" all appear. The needles are written normalised too, so the table
 // reads as what it is compared against.
-type engineFamilyRule struct {
+type familyRule struct {
 	family string
 	any    []string
 	// equal is for a name that must match WHOLE. A substring needle is the right tool while the
@@ -81,7 +85,7 @@ type engineFamilyRule struct {
 // SDXL-architecture fine-tunes: they load through the SDXL graph, and they are what Civitai's
 // image rankings are mostly made of, so without them the suggestion would be empty exactly
 // where it is most wanted.
-var engineFamilyRules = []engineFamilyRule{
+var familyRules = []familyRule{
 	// Order matters where one name contains another: "flux2" and "flux.2" must be read before
 	// the bare "flux1"/"flux" prefixes below them.
 	{family: "flux2-klein", any: []string{"flux2", "klein"}},
@@ -139,7 +143,7 @@ var engineFamilyRules = []engineFamilyRule{
 	// family for a plain text-to-image row, which is worse than suggesting nothing (this file's
 	// own opening rule: a wrong family silences `base_model_missing` on a row that cannot
 	// generate). It would also have to pick BETWEEN 2509 and 2511 from a string that names
-	// neither. engineFamilyUpstreams below carries hf only for the same reason.
+	// neither. familyUpstreams below carries hf only for the same reason.
 	//
 	// 🔴 Re-measured 2026-09-21 while the rule above was written, and the string is looser than
 	// 2026-09-20 recorded: `baseModels=Qwen&types=Checkpoint` answers Qwen-Image, Qwen-Image-2512,
@@ -148,24 +152,24 @@ var engineFamilyRules = []engineFamilyRule{
 	// about most of what carries the string.
 }
 
-// engineFamilyFromUpstream is the table above applied to one string, before the vocabulary is
+// familyFromUpstream is the table above applied to one string, before the vocabulary is
 // consulted.
-func engineFamilyFromUpstream(upstream string) string {
-	n := engineFamilyNormalise(upstream)
+func familyFromUpstream(upstream string) string {
+	n := familyNormalise(upstream)
 	if n == "" {
 		return ""
 	}
-	for _, r := range engineFamilyRules {
-		if engineFamilyExcluded(n, r.not) {
+	for _, r := range familyRules {
+		if familyExcluded(n, r.not) {
 			continue
 		}
 		for _, needle := range r.any {
-			if strings.Contains(n, engineFamilyNormalise(needle)) {
+			if strings.Contains(n, familyNormalise(needle)) {
 				return r.family
 			}
 		}
 		for _, whole := range r.equal {
-			if n == engineFamilyNormalise(whole) {
+			if n == familyNormalise(whole) {
 				return r.family
 			}
 		}
@@ -173,10 +177,10 @@ func engineFamilyFromUpstream(upstream string) string {
 	return ""
 }
 
-// engineFamilyExcluded answers whether a normalised name carries one of a rule's deny needles.
-func engineFamilyExcluded(normalised string, not []string) bool {
+// familyExcluded answers whether a normalised name carries one of a rule's deny needles.
+func familyExcluded(normalised string, not []string) bool {
 	for _, needle := range not {
-		if strings.Contains(normalised, engineFamilyNormalise(needle)) {
+		if strings.Contains(normalised, familyNormalise(needle)) {
 			return true
 		}
 	}
@@ -194,7 +198,7 @@ func engineFamilyExcluded(normalised string, not []string) bool {
 // is indistinguishable, on screen, from "there are no Anima models" — which is why the spellings
 // are not derived from the needles above (`pony` is a needle; `Pony` is the string) and why a
 // family with nothing measured is left EMPTY rather than guessed at.
-type engineFamilyUpstream struct {
+type familyUpstream struct {
 	// civitai is the exact `baseModel` strings, for `baseModels=` (repeatable, measured: two
 	// values answer the union). A family is usually several — SDXL's fine-tunes each publish
 	// their own name, and Klein publishes one per size.
@@ -209,7 +213,7 @@ type engineFamilyUpstream struct {
 	hf string
 }
 
-var engineFamilyUpstreams = map[string]engineFamilyUpstream{
+var familyUpstreams = map[string]familyUpstream{
 	// The distilled 1.5 variants are their own strings upstream and load through the same graph.
 	"sd15": {civitai: []string{"SD 1.5", "SD 1.4", "SD 1.5 LCM", "SD 1.5 Hyper"},
 		hf: "stable-diffusion-v1-5/stable-diffusion-v1-5"},
@@ -256,16 +260,16 @@ var engineFamilyUpstreams = map[string]engineFamilyUpstream{
 	"qwen-image-2.1": {civitai: []string{"Qwen 2"}, hf: "Qwen/Qwen-Image-2.1"},
 }
 
-// engineFamilyValidFor answers whether `family` is a member of the vocabulary this request could
+// FamilyValidFor answers whether `family` is a member of the vocabulary this request could
 // filter by at all: the provider's when there is one, and the comfy vocabulary for the
 // engine-less browse, which is the only kind of engine that has families.
-func engineFamilyValidFor(provider, family string) bool {
+func FamilyValidFor(provider, family string) bool {
 	if strings.TrimSpace(family) == "" {
 		return true
 	}
-	vocab := engineBaseModelsFor(provider)
+	vocab := engine.BaseModelsFor(provider)
 	if len(vocab) == 0 {
-		vocab = engineComfyFamilies
+		vocab = engine.ComfyFamilies
 	}
 	for _, f := range vocab {
 		if f == strings.TrimSpace(family) {
@@ -275,9 +279,9 @@ func engineFamilyValidFor(provider, family string) bool {
 	return false
 }
 
-// engineFamilyNormalise strips what the two sources vary freely: case, spaces, dots, dashes and
+// familyNormalise strips what the two sources vary freely: case, spaces, dots, dashes and
 // underscores. 🔴 Not digits — "sd35" and "sd15" differ by nothing else.
-func engineFamilyNormalise(s string) string {
+func familyNormalise(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
 		switch r {

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -179,7 +180,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 	case b.TrainedWords != nil:
 		// Blank entries are dropped rather than stored: a comma-separated box answers a trailing
 		// comma with an empty word, and an empty chip in the pane is a trigger nobody can remove.
-		found, err = a.mgr.store.SetEngineModelTrainedWords(ctx, key, id, engineTrimStrings(*b.TrainedWords))
+		found, err = a.mgr.store.SetEngineModelTrainedWords(ctx, key, id, modelsource.TrimStrings(*b.TrainedWords))
 		action = "trained_words"
 	case b.Params != nil:
 		// Cleaned, not refused: modelfile.ParamsClean drops what the provider could not run and
@@ -543,7 +544,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 		LicenseURL: strings.TrimSpace(b.LicenseURL),
 		Precision:  strings.TrimSpace(b.Precision), BaseModel: strings.TrimSpace(b.BaseModel),
 		Source:       strings.TrimSpace(b.Source),
-		TrainedWords: engineTrimStrings(b.TrainedWords),
+		TrainedWords: modelsource.TrimStrings(b.TrainedWords),
 		Params:       modelfile.ParamsClean(b.Params),
 	}
 	// 🔴 What is NOT copied across with it: the licence ACCEPTANCE. `license_accepted_by` and

@@ -9,61 +9,10 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// 🔴 Measured live 2026-09-18 against civitai.com: `/api/v1/model-versions/<id>` answers
-// `model.name` ("MeinaMix"), the version's own `name` ("Meina V11") and ten `images[]` in the ONE
-// document the resolve already decodes for the sha256 and the licence. So the name and the
-// picture cost no upstream read of their own, and the fixture is shaped like that answer.
-func TestResolveCivitaiCarriesTheNameAndTheExampleImage(t *testing.T) {
-	civitaiStub(t, http.StatusOK)
-
-	got, aerr := engineResolveCivitai(t.Context(), engineIngestCivitai{VersionID: 128713})
-	if aerr != nil {
-		t.Fatalf("resolve: %v", aerr.message)
-	}
-	if got.DisplayName != "DreamShaper" || got.VersionName != "v8" {
-		t.Errorf("name = %q / %q, want the model's name and the version's own", got.DisplayName, got.VersionName)
-	}
-	// The card and the lightbox, in Civitai's own path vocabulary — the same rewrite the search
-	// list makes, because the two draw the same picture and must not disagree about its size.
-	if want := "https://image.civitai.com/xG1nkq/3e8b/anim=false,width=256/1.jpeg"; got.ThumbURL != want {
-		t.Errorf("thumb_url = %q, want the card size %q", got.ThumbURL, want)
-	}
-	if want := "https://image.civitai.com/xG1nkq/3e8b/anim=false,width=1024/1.jpeg"; got.PreviewURL != want {
-		t.Errorf("preview_url = %q, want the lightbox size %q", got.PreviewURL, want)
-	}
-}
-
-// An example hosted anywhere but Civitai's own CDN is not drawn. The transform means nothing
-// there, and a model page may point an example at any host at all.
-func TestResolveCivitaiRefusesAnExampleFromAnotherOrigin(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"baseModel":"SD 1.5","name":"v1","model":{"name":"Elsewhere"},
-		  "images":[{"url":"https://metadata.example.invalid/private.jpeg"}],
-		  "files":[{"name":"m.safetensors","sizeKB":1,"type":"Model","downloadUrl":"x",
-		   "hashes":{"SHA256":"879db523c30d3b9017143d56705015e15a2cb5628762c11d086fed9538abd7fd"}}]}`))
-	}))
-	defer srv.Close()
-	old := engineCivitaiBase
-	engineCivitaiBase = srv.URL
-	defer func() { engineCivitaiBase = old }()
-
-	got, aerr := engineResolveCivitai(t.Context(), engineIngestCivitai{VersionID: 1})
-	if aerr != nil {
-		t.Fatalf("resolve: %v", aerr.message)
-	}
-	if got.PreviewURL != "" || got.ThumbURL != "" {
-		t.Errorf("a non-Civitai example was exposed: %q / %q", got.PreviewURL, got.ThumbURL)
-	}
-	if got.DisplayName != "Elsewhere" {
-		t.Errorf("display_name = %q — the name is a separate fact from the picture", got.DisplayName)
-	}
-}
 
 // The inverse of what the ingest wrote, and of nothing else. A `url:` source and a row with none
 // both answer false, for different reasons the refusal has to keep apart.

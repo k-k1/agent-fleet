@@ -162,7 +162,7 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
   //
   // Reachable because a family the CP cannot guess is now a real case: the qwen-image-edit
   // families deliberately have no guess rule (a wrong family here silences the row's only mark —
-  // engine_family_guess.go), so the selector is the ONLY place their family ever comes from.
+  // internal/modelsource/family.go), so the selector is the ONLY place their family ever comes from.
   useEffect(() => {
     if (!file) return;
     let live = true;
