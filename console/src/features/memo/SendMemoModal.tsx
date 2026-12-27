@@ -24,7 +24,7 @@ import { useLaunchSeed } from "../repos/store.ts";
 import { chatCreate, assistantList } from "../chat/api.ts";
 import { assistantName } from "../chat/assistantI18n.ts";
 import { openNewChat } from "../chat/openNew.ts";
-import { useLeft } from "../chat/useLeft.ts";
+import { useLeft, watchLeft } from "../chat/useLeft.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { displayName, stateInfo } from "../../lib/sessionview.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -214,6 +214,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
   const send = async () => {
     if (!target || busy) return;
     setBusy(true);
+    const gone = watchLeft();
     // Attach the images' absolute paths (kept out of the editable text) so the target
     // agent opens them; a no-op when the selection has no image attachments.
     const outText = appendImagePaths(text, memos);
@@ -272,6 +273,9 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
             batches[i] = cur;
           }
           const r = await flushBatch(run.target, cur, keep);
+          // The rest would be requested as whoever is here now, with the text of the one who left,
+          // and a toast would name their session: stop without a word, useLeft closes the dialog.
+          if (gone()) return;
           if ("sent" in r) {
             went.set(b.key, r.sent);
             unsure.delete(b.key);

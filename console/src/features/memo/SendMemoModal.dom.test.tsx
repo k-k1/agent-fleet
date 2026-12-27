@@ -13,6 +13,8 @@ vi.mock("../chat/api.ts", () => ({ assistantList: async () => ({ assistants: [] 
 
 import { SendMemoModal } from "./SendMemoModal.tsx";
 import { useSessionsStore } from "../sessions/store.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
+import { setFoldScope } from "../../lib/foldStore.ts";
 import type { Memo } from "../../types/memo.ts";
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 
@@ -614,5 +616,92 @@ describe("SendMemoModal retry when the selection changed after a lost answer", (
     await rerender([]);
     expect(document.body.textContent).toContain("送るものが残っていません");
     expect(document.body.textContent).not.toMatch(/2 件中 1 件は s1\b/);
+  });
+});
+
+describe("SendMemoModal when the user or tenant changes during a send", () => {
+  const sendBtn = () => [...document.querySelectorAll("footer button")].at(-1) as HTMLButtonElement;
+  const mixed = () => [
+    memo({ id: "own", body: "my note" }),
+    memo({ id: "t1", origin: { itemId: "i1", sender: "a" } }),
+    memo({ id: "t2", origin: { itemId: "i2", sender: "b" } }),
+  ];
+  const sentIds = () => memoFlush.mock.calls.map((c) => c[1]);
+  // Runs `change` while the batch holding `id` is in flight, then answers it.
+  const during = (id: string, change: () => void, answer: (ids: string[]) => unknown = went) =>
+    memoFlush.mockImplementation(async (_s: string, ids: string[]) => {
+      if (!ids.includes(id)) return went(ids);
+      change();
+      return answer(ids);
+    });
+  const signedIn = (known = true) => {
+    setFoldScope({ user: "a@example.com", tenant: "one" });
+    useTenantStore.setState({ resolved: known });
+  };
+
+  afterEach(() => {
+    useTenantStore.setState({ resolved: false });
+    setFoldScope({ user: "", tenant: "" });
+  });
+
+  for (const [what, scope] of [
+    ["user", { user: "b@example.com" }],
+    ["tenant", { tenant: "two" }],
+  ] as const) {
+    it(`does not send the rest after a change of ${what}`, async () => {
+      signedIn();
+      const onSent = vi.fn();
+      const onProgress = vi.fn();
+      await render(mixed(), { onSent, onProgress });
+      during("own", () => setFoldScope(scope));
+      await act(async () => sendBtn().click());
+      expect(sentIds()).toEqual([["own"]]);
+      expect(onSent).not.toHaveBeenCalled();
+      expect(onProgress).not.toHaveBeenCalled();
+      expect(document.body.textContent).toBe("");
+    });
+  }
+
+  it("says nothing of a batch that failed after the change", async () => {
+    signedIn();
+    const onProgress = vi.fn();
+    await render(mixed(), { onProgress });
+    during("t1", () => setFoldScope({ user: "b@example.com" }), () => ({ error: { code: "flush_failed", message: "x" } }));
+    await act(async () => sendBtn().click());
+    expect(sentIds()).toEqual([["own"], ["t1"]]);
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(document.body.textContent).toBe("");
+  });
+
+  it("does not report a send that finished after the change", async () => {
+    signedIn();
+    const onSent = vi.fn();
+    await render(mixed(), { onSent });
+    during("t2", () => setFoldScope({ user: "b@example.com" }));
+    await act(async () => sendBtn().click());
+    expect(sentIds()).toEqual([["own"], ["t1"], ["t2"]]);
+    expect(onSent).not.toHaveBeenCalled();
+    expect(document.body.textContent).toBe("");
+  });
+
+  // Until the Console knows who is signed in, the scope changes under the same person.
+  it("sends on when the scope changes by the member becoming known", async () => {
+    const onSent = vi.fn();
+    await render(mixed(), { onSent });
+    during("own", () => signedIn());
+    await act(async () => sendBtn().click());
+    expect(sentIds()).toEqual([["own"], ["t1"], ["t2"]]);
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops at a change that follows the member becoming known", async () => {
+    await render(mixed());
+    memoFlush.mockImplementation(async (_s: string, ids: string[]) => {
+      if (ids.includes("own")) signedIn();
+      if (ids.includes("t1")) setFoldScope({ user: "b@example.com" });
+      return went(ids);
+    });
+    await act(async () => sendBtn().click());
+    expect(sentIds()).toEqual([["own"], ["t1"]]);
   });
 });

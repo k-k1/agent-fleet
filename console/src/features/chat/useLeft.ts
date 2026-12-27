@@ -18,3 +18,15 @@ export function useLeft(onLeft: () => void): boolean {
   }, [left]);
   return left;
 }
+
+/** The same test for an action already running, which cannot wait for a render: made when the
+ *  action begins and asked after each await, it answers true once another user or tenant came. */
+export function watchLeft(): () => boolean {
+  let mine: number | null = null;
+  const left = () => {
+    if (mine === null && useTenantStore.getState().resolved) mine = getFoldScopeRev();
+    return mine !== null && mine !== getFoldScopeRev();
+  };
+  left(); // the scope the action began under
+  return left;
+}
