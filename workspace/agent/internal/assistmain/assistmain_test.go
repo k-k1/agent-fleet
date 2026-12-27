@@ -1,0 +1,214 @@
+package assistmain
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+)
+
+type fixture struct {
+	*testing.T
+	k    *Keeper
+	now  time.Time
+	own  assistfacts.Snapshot
+	fail error
+}
+
+func setup(t *testing.T) *fixture {
+	f := &fixture{T: t, now: time.Date(2026, 12, 27, 23, 30, 0, 0, time.FixedZone("JST", 9*3600))}
+	f.k = f.keeper(filepath.Join(t.TempDir(), "assistant-main", "main.json"))
+	return f
+}
+
+func (f *fixture) keeper(path string) *Keeper {
+	return &Keeper{Path: func() string { return path }, Now: func() time.Time { return f.now },
+		Collect: func(context.Context) (assistfacts.Snapshot, error) { return f.own, f.fail }}
+}
+
+func (f *fixture) open(handed ...Fact) View {
+	f.Helper()
+	v, err := f.k.Open(context.Background(), Handed{Facts: handed})
+	if err != nil {
+		f.Fatal(err)
+	}
+	return v
+}
+
+func fact(kind, reason string) assistfacts.Fact {
+	return assistfacts.Fact{Key: kind + ":" + reason, Version: "v", Kind: kind, Reasons: []string{reason}}
+}
+
+func keys(facts []Fact) string {
+	var out []string
+	for _, f := range facts {
+		out = append(out, f.Key)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestTheSummaryNamesTheMostPressingOfBothSides(t *testing.T) {
+	f := setup(t)
+	f.own.Facts = []assistfacts.Fact{fact("working_copy", "unpushed"), fact("pull_request", "ready"), fact("session", "question")}
+	v := f.open(Fact{Fact: fact("work_item", "open"), Repo: "acme/web", Started: []Started{{Session: "s1"}}}, Fact{Fact: fact("schedule", "failed")}, Fact{Fact: fact("later", "x")})
+	if got := keys(v.Facts); got != "session:question schedule:failed pull_request:ready working_copy:unpushed work_item:open later:x" {
+		t.Errorf("order = %s", got)
+	}
+	if len(v.Messages) != 1 || v.Messages[0].Day != "2026-12-27" || v.Messages[0].More != 3 {
+		t.Fatalf("messages = %+v", v.Messages)
+	}
+	if got := keys(v.Messages[0].Facts); got != "session:question schedule:failed pull_request:ready" {
+		t.Errorf("proposed = %s", got)
+	}
+	if last := v.Facts[4]; last.Repo != "acme/web" || len(last.Started) != 1 {
+		t.Errorf("the Control Plane's fields were lost: %+v", last)
+	}
+}
+
+func TestARankKnowsItsPlace(t *testing.T) {
+	for _, c := range []struct {
+		first, second Fact
+	}{
+		{Fact{Fact: fact("queue", "held")}, Fact{Fact: fact("queue", "paused")}},
+		{Fact{Fact: fact("work_item", "in_progress")}, Fact{Fact: fact("work_item", "open")}},
+		{Fact{Fact: assistfacts.Fact{Kind: "schedule", Reasons: []string{"approval", "failed"}}}, Fact{Fact: fact("schedule", "failed")}},
+		{Fact{Fact: assistfacts.Fact{Kind: "schedule", Reasons: []string{"failed", "approval"}}}, Fact{Fact: fact("schedule", "failed")}},
+	} {
+		if rank(c.first) >= rank(c.second) {
+			t.Errorf("%v (%d) does not come before %v (%d)", c.first.Reasons, rank(c.first), c.second.Reasons, rank(c.second))
+		}
+	}
+}
+
+func TestOneSummaryADay(t *testing.T) {
+	f := setup(t)
+	first := f.open()
+	f.own.Facts = []assistfacts.Fact{fact("session", "question")}
+	f.now = f.now.Add(10 * time.Minute)
+	f.k = f.keeper(f.k.Path()) // a restarted Agent
+	v := f.open()
+	if len(v.Messages) != 1 || v.Messages[0].ID != first.Messages[0].ID || len(v.Messages[0].Facts) != 0 || len(v.Facts) != 1 {
+		t.Fatalf("the same day: %+v", v)
+	}
+	f.now = f.now.Add(30 * time.Minute) // past the local midnight, the same day in UTC
+	if v = f.open(); len(v.Messages) != 2 || v.Messages[1].Day != "2026-12-28" {
+		t.Fatalf("the next day: %+v", v.Messages)
+	}
+	f.now = f.now.Add(-time.Hour)
+	if v = f.open(); len(v.Messages) != 2 {
+		t.Errorf("a clock set back wrote the day again: %+v", v.Messages)
+	}
+}
+
+func TestTheSummarySaysWhatCouldNotBeRead(t *testing.T) {
+	f := setup(t)
+	f.own.Sources = []assistfacts.Source{{Name: "sessions", Read: true}, {Name: "pull_requests", Read: false},
+		{Name: "working_copies", Read: true, Gaps: []assistfacts.Gap{{Reason: assistfacts.GapBusy}, {Reason: assistfacts.GapUnreadable}}},
+		{Name: "mcp_sign_ins", Read: true, Gaps: []assistfacts.Gap{{Reason: assistfacts.GapUnmeasured}}}}
+	v, err := f.k.Open(context.Background(), Handed{Sources: []assistfacts.Source{{Name: "queues"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(v.Messages[0].Unread, " "); got != "pull_requests working_copies queues" {
+		t.Errorf("unread = %s", got)
+	}
+	if len(v.Sources) != 5 {
+		t.Errorf("sources = %+v", v.Sources)
+	}
+}
+
+func TestReadOnlyGoesForward(t *testing.T) {
+	f := setup(t)
+	a := f.open().Messages[0].ID
+	f.now = f.now.Add(24 * time.Hour)
+	b := f.open().Messages[1].ID
+	for _, id := range []string{b, a} {
+		if err := f.k.Read(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.open().ReadTo; got != b {
+		t.Errorf("read to %s, want %s", got, b)
+	}
+	if err := f.k.Read("none"); !errors.Is(err, ErrUnknownMessage) {
+		t.Errorf("an unknown message: %v", err)
+	}
+}
+
+func TestTheRecordIsLimited(t *testing.T) {
+	f := setup(t)
+	var v View
+	for range maxMessages + 2 {
+		v = f.open()
+		f.now = f.now.Add(24 * time.Hour)
+	}
+	if len(v.Messages) != maxMessages || v.Messages[0].Day != "2026-12-29" {
+		t.Errorf("%d messages from %s", len(v.Messages), v.Messages[0].Day)
+	}
+}
+
+func TestAFailedCollectionSaysNothing(t *testing.T) {
+	f := setup(t)
+	f.fail = errors.New("no ledger")
+	if _, err := f.k.Open(context.Background(), Handed{}); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a summary was recorded: %v", err)
+	}
+}
+
+func TestADamagedRecordStartsOverAndAnUnreadableOneDoesNot(t *testing.T) {
+	f := setup(t)
+	f.open()
+	if err := os.WriteFile(f.k.Path(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := f.open(); len(v.Messages) != 1 {
+		t.Errorf("messages = %+v", v.Messages)
+	}
+	if err := os.Remove(f.k.Path()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(f.k.Path(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.k.Open(context.Background(), Handed{}); err == nil || !strings.Contains(err.Error(), "could not be read") {
+		t.Errorf("a record that could not be read was taken for an empty one: %v", err)
+	}
+}
+
+func TestHandlers(t *testing.T) {
+	f := setup(t)
+	post := func(h func(http.ResponseWriter, *http.Request, *Keeper), body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), f.k)
+		return rec
+	}
+	rec := post(handleOpen, `{"facts":[{"key":"work_item:github:a#1","version":"1","kind":"work_item","reasons":["open"],"itemKind":"issue"}],"sources":[]}`)
+	var v View
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || rec.Code != 200 || len(v.Facts) != 1 || v.Facts[0].ItemKind != "issue" {
+		t.Fatalf("open: %d %s %v", rec.Code, rec.Body, err)
+	}
+	for body, code := range map[string]int{`{"id":` + strconv.Quote(v.Messages[0].ID) + `}`: 204, `{"id":"x"}`: 404, `{}`: 400, `{`: 400} {
+		if rec := post(handleRead, body); rec.Code != code {
+			t.Errorf("read %s: %d, want %d", body, rec.Code, code)
+		}
+	}
+	if rec := post(handleOpen, `{`); rec.Code != 400 {
+		t.Errorf("a broken body: %d", rec.Code)
+	}
+	f.fail = errors.New("secret detail")
+	if rec := post(handleOpen, `{}`); rec.Code != 500 || strings.Contains(rec.Body.String(), "secret") {
+		t.Errorf("a failure: %d %s", rec.Code, rec.Body)
+	}
+}

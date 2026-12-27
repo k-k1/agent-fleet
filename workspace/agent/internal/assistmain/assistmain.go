@@ -1,0 +1,244 @@
+// Package assistmain keeps the renewed Assistant's main conversation (ADR 0159 decision 2): what
+// the Assistant said, for display. No model reads it. It joins the facts the Control Plane hands
+// down with the Agent's own (assistfacts), and records one summary a day of what waits.
+//
+// A summary holds its facts and no sentence: the Console words them, in the language the member
+// reads now. It is not rewritten when a fact changes; the Console compares it with the present facts.
+package assistmain
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+)
+
+const (
+	// maxProposals is how many facts a summary names. The rest is in "To do".
+	maxProposals = 3
+	// maxMessages caps the record; the oldest go first.
+	maxMessages = 200
+)
+
+// KindSummary is the daily summary.
+const KindSummary = "summary"
+
+// Fact is a fact of either side. The fields beside the Agent's own are the Control Plane's
+// (control-plane/internal/assistfacts), which only pass through here.
+type Fact struct {
+	assistfacts.Fact
+	ItemKind string    `json:"itemKind,omitempty"`
+	Repo     string    `json:"repo,omitempty"`
+	Started  []Started `json:"started,omitempty"`
+	Detail   string    `json:"detail,omitempty"`
+	Messages int       `json:"messages,omitempty"`
+}
+
+// Started is a session once started for a work item.
+type Started struct {
+	Session string `json:"session"`
+	At      string `json:"at"`
+}
+
+// Message is one thing the Assistant said.
+type Message struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	At   string `json:"at"`
+	// Day is the local date a summary is of. There is one summary a day.
+	Day string `json:"day"`
+	// Facts are what it proposes, as they were then, most pressing first.
+	Facts []Fact `json:"facts"`
+	// More counts the facts it left to "To do".
+	More int `json:"more,omitempty"`
+	// Unread names the sources that could not be read, so that a short summary is not taken for a
+	// quiet day.
+	Unread []string `json:"unread,omitempty"`
+}
+
+// Handed is what the Control Plane sends: its half of the facts.
+type Handed struct {
+	Facts   []Fact               `json:"facts"`
+	Sources []assistfacts.Source `json:"sources"`
+}
+
+// View is the answer: the conversation, and everything that waits now.
+type View struct {
+	CollectedAt string               `json:"collectedAt"`
+	Messages    []Message            `json:"messages"`
+	ReadTo      string               `json:"readTo"`
+	Facts       []Fact               `json:"facts"`
+	Sources     []assistfacts.Source `json:"sources"`
+}
+
+// record is the file. ReadTo is the newest message the member has seen.
+type record struct {
+	Messages []Message `json:"messages"`
+	ReadTo   string    `json:"readTo,omitempty"`
+}
+
+// Keeper owns the record.
+type Keeper struct {
+	Path    func() string
+	Now     func() time.Time
+	Collect func(ctx context.Context) (assistfacts.Snapshot, error)
+
+	mu sync.Mutex
+}
+
+func recordPath() string { return filepath.Join(paths.AgentStateDir(), "assistant-main", "main.json") }
+
+// ErrUnknownMessage: the message to mark as read is not in the record.
+var ErrUnknownMessage = errors.New("no such message")
+
+// Open collects the facts and answers the conversation, with today's summary written if there is
+// none yet. The day is the workspace's local one.
+func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
+	own, err := k.Collect(ctx)
+	if err != nil {
+		return View{}, err
+	}
+	facts := make([]Fact, 0, len(own.Facts)+len(handed.Facts))
+	for _, f := range own.Facts {
+		facts = append(facts, Fact{Fact: f})
+	}
+	facts = append(facts, handed.Facts...)
+	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
+	v := View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...)}
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	rec, err := k.load()
+	if err != nil {
+		return View{}, err
+	}
+	now := k.Now()
+	day := now.Format(time.DateOnly)
+	if !slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Kind == KindSummary && m.Day == day }) {
+		n := min(len(facts), maxProposals)
+		rec.Messages = append(rec.Messages, Message{ID: newID(), Kind: KindSummary, At: now.UTC().Format(time.RFC3339), Day: day,
+			Facts: facts[:n:n], More: len(facts) - n, Unread: unread(v.Sources)})
+		if over := len(rec.Messages) - maxMessages; over > 0 {
+			rec.Messages = rec.Messages[over:]
+		}
+		if err := k.save(rec); err != nil {
+			return View{}, err
+		}
+	}
+	v.Messages, v.ReadTo = rec.Messages, rec.ReadTo
+	return v, nil
+}
+
+// Read records that the member has seen the conversation up to id. It never goes back, because two
+// tabs can show different parts of it.
+func (k *Keeper) Read(id string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	rec, err := k.load()
+	if err != nil {
+		return err
+	}
+	at := func(id string) int { return slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == id }) }
+	to := at(id)
+	if to < 0 {
+		return ErrUnknownMessage
+	}
+	if to <= at(rec.ReadTo) {
+		return nil
+	}
+	rec.ReadTo = id
+	return k.save(rec)
+}
+
+func (k *Keeper) load() (record, error) {
+	b, err := os.ReadFile(k.Path())
+	if errors.Is(err, fs.ErrNotExist) {
+		return record{}, nil
+	}
+	if err != nil {
+		return record{}, fmt.Errorf("the main conversation could not be read: %w", err)
+	}
+	var rec record
+	if err := json.Unmarshal(b, &rec); err != nil {
+		// It does not mend by itself, and refusing would leave the member without the Assistant.
+		log.Printf("assistant: the main conversation is damaged and starts over: %v", err)
+		return record{}, nil
+	}
+	return rec, nil
+}
+
+func (k *Keeper) save(rec record) error {
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	if err := fstore.WriteFileAtomicChecked(k.Path(), b, 0o600, nil); err != nil {
+		return fmt.Errorf("the main conversation could not be written: %w", err)
+	}
+	return nil
+}
+
+// unread names the sources a read of which failed, whole or in part. Something never measured, too
+// old or under way is told in "To do" and is no failure.
+func unread(sources []assistfacts.Source) (names []string) {
+	for _, s := range sources {
+		if !s.Read || slices.ContainsFunc(s.Gaps, func(g assistfacts.Gap) bool { return g.Reason == assistfacts.GapUnreadable }) {
+			names = append(names, s.Name)
+		}
+	}
+	return names
+}
+
+// ranks is the fixed order: who waits for an answer, then what is broken, then what is finished and
+// needs a last step, then work to take up. An unknown reason of a newer Control Plane comes last.
+var ranks = [][]string{
+	{"session:question", "session:plan", "session:permission"},
+	{"session:blocked", "session:spend_limit", "session:turn_failed"},
+	{"sign_in:"},
+	{"schedule:approval", "queue:unconfirmed", "queue:held"},
+	{"schedule:failed", "schedule:skipped", "queue:"},
+	{"pull_request:checks_failed", "pull_request:conflict", "pull_request:changes_requested"},
+	{"pull_request:ready"},
+	{"working_copy:"},
+	{"work_item:in_progress"},
+	{"work_item:"},
+}
+
+// rank is the place of f's most pressing reason in ranks. An entry that ends in ":" takes every
+// reason of its kind that has no place of its own.
+func rank(f Fact) int {
+	best := len(ranks)
+	for _, r := range f.Reasons {
+		place := len(ranks)
+		for i, names := range ranks {
+			if slices.Contains(names, f.Kind+":"+r) {
+				place = i
+				break
+			}
+			if slices.Contains(names, f.Kind+":") {
+				place = i
+			}
+		}
+		best = min(best, place)
+	}
+	return best
+}
+
+func newID() string {
+	var b [9]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

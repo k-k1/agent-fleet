@@ -11,6 +11,8 @@ import { getSettings, setSetting } from "../../lib/settings.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { ToastProvider } from "../../ui/ToastProvider.tsx";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
+import { useLayoutStore } from "../../layout/store.ts";
+import { allPanes } from "../../layout/ops.ts";
 import type { Cell, PaneView } from "../../layout/types.ts";
 import type { ConversationMeta } from "../../types/chat.ts";
 
@@ -103,7 +105,7 @@ describe("assistant conversation menu — rail row and chat tab", () => {
       disabled: (b as HTMLButtonElement).disabled,
       icon: b.querySelector("i,span.codicon")?.className ?? "",
     }));
-  const rowButton = () => host!.querySelector<HTMLElement>(".chat-row .chat-open")!;
+  const rowButton = () => host!.querySelector<HTMLElement>(".chat-row:not(.chat-row--main) .chat-open")!;
   const tab = (i: number) => host!.querySelectorAll<HTMLElement>(".pane-tab")[i];
   const dismiss = async () => {
     await act(async () => {
@@ -131,6 +133,17 @@ describe("assistant conversation menu — rail row and chat tab", () => {
     host = null;
     document.body.innerHTML = "";
     useChatStore.setState({ convs: null, titles: {} });
+  });
+
+  it("opens the Assistant's main conversation from the row above the conversations", async () => {
+    await show();
+    const row = host!.querySelector<HTMLElement>(".chat-row--main .chat-open")!;
+    await ctx(row);
+    expect(items()).toHaveLength(0); // it is no conversation: nothing to rename or delete
+    await act(async () => row.click());
+    expect(allPanes(useLayoutStore.getState().layout).filter((p) => p.content.kind === "assistant")).toHaveLength(1);
+    await act(async () => row.click());
+    expect(allPanes(useLayoutStore.getState().layout).filter((p) => p.content.kind === "assistant")).toHaveLength(1);
   });
 
   it("shows the same items from the tab as from the rail row", async () => {

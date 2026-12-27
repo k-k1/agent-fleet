@@ -852,7 +852,8 @@ The same approach as cmux.
 
 `GET /assistant/facts` (`internal/assistfacts`, [ADR 0159](../decisions/0159-assistant-renewal.md)
 decision 3) answers what waits for the member: sessions, working copies with unsaved work,
-pull requests and ended sign-ins. No model runs, and nothing calls the route yet.
+pull requests and ended sign-ins. No model runs. The main conversation (below) reads the same
+collection; nothing calls the route itself.
 
 - **What could not be read is said, never left out.** Each of the six `sources` tells
   whether it was read and names its gaps (`unreadable`, `never_measured`, `stale`, `busy`). An empty list
@@ -870,6 +871,23 @@ pull requests and ended sign-ins. No model runs, and nothing calls the route yet
   sessions are stamped, a turn end seen first here is told, and pull requests are
   refreshed in the background. When tmux or the session records cannot be listed it stops
   before any of that.
+
+### The main conversation
+
+`internal/assistmain` keeps what the renewed Assistant said
+([ADR 0159](../decisions/0159-assistant-renewal.md) decision 2). `POST /assistant/main` takes the
+Control Plane's facts, joins them with the Agent's own, and answers the messages, everything that
+waits in one fixed order, and the sources of both sides. `POST /assistant/read` records how far
+the member has read; it never goes back.
+
+- **One summary a day, by the workspace's local date, written when the member first opens the
+  view.** It names at most three facts and counts the rest. No model runs.
+- **A message holds facts, not sentences.** The Console words them (`features/assistant/facts.ts`)
+  in the display language, and compares each with the present one by `key` and `version`.
+- **What could not be read is named in the summary too**, so a quiet day is not claimed for a source
+  that was not read.
+- **The record is `assistant-main/main.json` under `AgentStateDir`**, limited to the newest 200
+  messages. A damaged file starts over; a file that cannot be read is an error, not an empty record.
 
 ### Which language a prompt is written in
 

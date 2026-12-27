@@ -240,6 +240,7 @@ export const common = {
   "pane.kind.imagegen": "画像生成",
   "pane.kind.fleetgraph": "フリート俯瞰図",
   "pane.kind.home": "ホーム",
+  "pane.kind.assistant": "アシスタント",
   "pane.kind.memory": "メモリ",
   "pane.kind.memory_new": "新しいメモリ",
   "pane.open_home": "ホームを開く",

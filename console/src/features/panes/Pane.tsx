@@ -52,6 +52,7 @@ import { ImagegenView } from "../imagegen/ImagegenView.tsx";
 import { cachedStudioSummary, ensureStudioList, useStudioCache } from "../imagegen/studioCache.ts";
 import { studioName as studioNameOf } from "../imagegen/studios.ts";
 import { StudioRedirect } from "../imagegen/parts/StudioRedirect.tsx";
+import { AssistantMain } from "../assistant/AssistantMain.tsx";
 import { FleetGraphView } from "../fleetgraph/FleetGraphView.tsx";
 import { MemoryView } from "../memory/MemoryView.tsx";
 import { MemoryEntryView } from "../memory/MemoryEntryView.tsx";
@@ -894,6 +895,7 @@ function PopulatedPane({
         />
       )}
       {pane.content.kind === "home" && <HomeView headerActions={tabHeaderActions} />}
+      {pane.content.kind === "assistant" && <AssistantMain headerActions={tabHeaderActions} />}
       {pane.content.kind === "memoryEntry" && <MemoryEntryView paneId={pane.id} content={pane.content} headerActions={tabHeaderActions} />}
       {pane.content.kind === "memory" && (
         <MemoryView paneId={pane.id} view={pane.content.memoryView} proposalId={pane.content.proposalId} headerActions={tabHeaderActions} />

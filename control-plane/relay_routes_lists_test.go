@@ -69,6 +69,8 @@ var mutatingRelayAuditExempt = routeReasons(
 		"POST /api/mcp-servers/{id}/enabled",
 	}},
 	routeGroup{"assistant chat, image generation, memos and the browser pane: outside the fs/git/session scope", []string{
+		"POST /api/assistant/main",
+		"POST /api/assistant/read",
 		"POST /api/assistants",
 		"DELETE /api/assistants/{id}",
 		"PUT /api/assistants/{id}",

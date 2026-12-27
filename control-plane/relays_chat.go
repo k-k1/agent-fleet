@@ -27,4 +27,5 @@ var assistantRelays = []agentRelay{
 	{route: "GET /api/assistants/{id}"},
 	{route: "PUT /api/assistants/{id}"},
 	{route: "DELETE /api/assistants/{id}"},
+	{route: "POST /api/assistant/read"}, // the newest message of the main conversation the member has seen (ADR 0159)
 }
