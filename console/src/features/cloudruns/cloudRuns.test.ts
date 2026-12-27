@@ -342,6 +342,24 @@ describe("placeRuns for a background command's run", () => {
     const later = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }, part], [11, 20])];
     expect(where(later, at(15, extra)).onTool).toEqual([toolKey(1, 0)]);
   });
+  it("for Google Cloud too, takes a named call of an earlier turn only when it came after the cell", () => {
+    const gcp = { provider: "gcp" };
+    const named = bash("af-gcloud-exec --profile prod-admin -- gcloud projects list");
+    const cell = call("exec", "// @exec:");
+    const turns = (parts: Part[]) => [prompt(0, 0), reply(1, parts, [1, 2]), prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }], [11])];
+    expect(where(turns([named, cell]), at(15, gcp))).toEqual({ onTool: [], inWork: [], loose: 1 });
+    expect(where(turns([cell, named]), at(15, gcp)).onTool).toEqual([toolKey(1, 1)]);
+  });
+  it.each(["aws", "gcp"])("skips an earlier print-only cell that names the wrapper (%s)", (provider) => {
+    const wrapper = provider === "gcp" ? "af-gcloud-exec" : "af-aws-exec";
+    const print: Part = { kind: "tool", tool: "exec", info: 'text("' + wrapper + ' --profile prod-admin -- true")', noShell: true };
+    const g = [prompt(0, 0), launcher, prompt(2, 5), reply(3, [print], [6]), prompt(4, 10), reply(5, [{ kind: "text", text: "ok" }], [11])];
+    expect(where(g, at(15, { provider })).onTool).toEqual([toolKey(1, 0)]);
+    // Nor is its naming the wrapper a reason to guess in a turn that ran a subagent.
+    const delegated = reply(1, [{ kind: "delegation", tool: "Agent", info: "check" }, bash("ls"), print], [1, 2, 3]);
+    const blocked = [prompt(0, 0), delegated, prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }], [11])];
+    expect(where(blocked, at(15, { provider })).loose).toBe(1);
+  });
   it("leaves a run right after the member's own ! command loose", () => {
     const own = prompt(2, 10, { bash: true });
     expect(where([prompt(0, 0), launcher, own], at(15))).toEqual({ onTool: [], inWork: [], loose: 1 });

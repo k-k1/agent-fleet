@@ -209,7 +209,22 @@ interface Candidates {
   opaque: number;
 }
 
-function candidates(g: Group, r: CloudRun, at: number): Candidates {
+/** A Codex cell that may have run a command the transcript does not show. */
+const isCell = (p: Part) => p.kind === "tool" && p.tool === "exec" && !p.noShell;
+
+/** The position of the block's latest such cell by the run's start, or -1. */
+function lastCell(g: Group, at: number): number {
+  let last = -1;
+  g.parts.forEach((p, i) => {
+    const ts = g.partTs?.[i];
+    if (isCell(p) && ts && Date.parse(ts) <= at) last = i;
+  });
+  return last;
+}
+
+/** `earlier` marks a block of an earlier turn, where a print-only cell takes no run of either
+ *  provider: it ran nothing, and no prompt-to-run order speaks for it. */
+function candidates(g: Group, r: CloudRun, at: number, earlier: boolean): Candidates {
   const c: Candidates = { named: -1, shell: -1, opaque: -1 };
   g.parts.forEach((p, i) => {
     if (p.kind !== "tool" || p.codexExecId) return;
@@ -217,8 +232,8 @@ function candidates(g: Group, r: CloudRun, at: number): Candidates {
     const ms = ts ? Date.parse(ts) : NaN;
     if (!Number.isFinite(ms) || ms > at) return;
     const cmd = commandOf(p);
+    if (p.noShell && (earlier || r.provider === "aws")) return;
     if (r.provider === "aws") {
-      if (p.noShell) return;
       if (p.tool === "exec") {
         c.opaque = i;
         return;
@@ -234,9 +249,9 @@ function candidates(g: Group, r: CloudRun, at: number): Candidates {
 
 /** takeRun puts a run on one of the block's calls, or in its work trace after an opaque launch.
  *  False: nothing in the block can take it. */
-function takeRun(placement: RunPlacement, g: Group, r: CloudRun, at: number): boolean {
+function takeRun(placement: RunPlacement, g: Group, r: CloudRun, at: number, earlier = false): boolean {
   const idx = g.idx as number;
-  const c = candidates(g, r, at);
+  const c = candidates(g, r, at, earlier);
   if (c.opaque >= 0 && c.named <= c.opaque) {
     appendRun(placement.inWork, idx, r);
     return true;
@@ -253,7 +268,7 @@ function mayHaveLaunched(g: Group, at: number): boolean {
   return g.parts.some((p, i) => {
     const ts = g.partTs?.[i];
     if (!ts || !(Date.parse(ts) <= at)) return false;
-    return p.kind === "delegation" || (p.kind === "tool" && (!!p.codexExecId || (p.tool === "exec" && !p.noShell)));
+    return p.kind === "delegation" || (p.kind === "tool" && !!p.codexExecId) || isCell(p);
   });
 }
 
@@ -261,7 +276,7 @@ function mayHaveLaunched(g: Group, at: number): boolean {
  *  turn's background command. It stops at anything that may have launched the run without being
  *  a candidate (a subagent, a Codex cell or command, the member's own `!` command): that turn's
  *  other calls, and older ones, are a worse guess than no call. Only a call there that names the
- *  wrapper outweighs it. */
+ *  wrapper, made after any cell, outweighs it. */
 function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number, r: CloudRun, at: number): boolean {
   for (let i = b; i >= 0; i--) {
     const g = blocks[i].g;
@@ -270,8 +285,8 @@ function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number,
     if (g.role !== "assistant") continue;
     const blocked = mayHaveLaunched(g, at);
     if (i < b && typeof g.idx === "number" && g.partTs) {
-      const c = candidates(g, r, at);
-      if ((!blocked || c.named > c.opaque) && takeRun(placement, g, r, at)) return true;
+      const { named } = candidates(g, r, at, true);
+      if ((!blocked || named > lastCell(g, at)) && takeRun(placement, g, r, at, true)) return true;
     }
     if (blocked) return false;
   }
