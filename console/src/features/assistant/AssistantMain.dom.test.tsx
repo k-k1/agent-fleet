@@ -624,8 +624,15 @@ describe("the main conversation", () => {
     expect(host.querySelector("textarea")!.value).toBe("Written there since");
     expect(localStorage.getItem(key)).toBe("Written there since");
     localStorage.removeItem(key);
+    // The other tab writes right after this one looked at what is stored.
+    const read = vi.spyOn(Storage.prototype, "getItem").mockImplementationOnce(() => {
+      localStorage.setItem(key, "Right after the look");
+      return null;
+    });
     await gone("Written there since");
+    read.mockRestore();
     expect(host.querySelector("textarea")!.value).toBe("");
+    expect(localStorage.getItem(key)).toBe("Right after the look");
   });
 
   it("does not ask what another tab handed over meanwhile", async () => {
@@ -634,7 +641,7 @@ describe("the main conversation", () => {
     const key = Object.keys(localStorage).find((k) => k.startsWith("af.assistant-main-draft."))!;
     confirming = () => {
       localStorage.removeItem(key);
-      window.dispatchEvent(new StorageEvent("storage", { key, oldValue: "Once only", newValue: null }));
+      for (const oldValue of ["Once only", "Another draft emptied there"]) window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue: null }));
     };
     await press("Ask");
     await settle();
@@ -648,9 +655,14 @@ describe("the main conversation", () => {
     await mount(view());
     await type("Not yet");
     opening = () => false;
-    left = () => json({ id: "c1", messages: [{ role: "user", content: "x" }] });
+    create = () => json({ id: "c1", updated_at: 1 });
+    left = () => json({ id: "c1", updated_at: 1, messages: [{ role: "user", content: "x" }] });
     await press("Ask");
     await settle();
+    left = () => json({ id: "c1", updated_at: 2, messages: [], plan: "A plan" });
+    await press("Ask");
+    await settle();
+    expect(calls.filter((c) => c.url.includes("conversations/c1"))).toHaveLength(2);
     expect(calls.some((c) => c.url.includes("conversations/c1"))).toBe(true);
     expect(calls.some((c) => c.method === "DELETE")).toBe(false);
   });

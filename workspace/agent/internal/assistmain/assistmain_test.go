@@ -244,6 +244,21 @@ func TestADamagedMessageIsLeftOutAndTheRestStays(t *testing.T) {
 	}
 }
 
+func TestADamagedReadMarkLeavesTheMessages(t *testing.T) {
+	f := setup(t)
+	id := f.open().Messages[0].ID
+	b, err := os.ReadFile(f.k.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.k.Path(), []byte(strings.TrimSuffix(string(b), "}")+`,"readTo":7}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := f.open(); len(v.Messages) != 1 || v.Messages[0].ID != id || v.ReadTo != "" {
+		t.Errorf("read to %q of %+v", v.ReadTo, v.Messages)
+	}
+}
+
 func TestADamagedRecordStartsOverAndAnUnreadableOneDoesNot(t *testing.T) {
 	f := setup(t)
 	f.open()

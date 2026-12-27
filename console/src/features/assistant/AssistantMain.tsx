@@ -13,7 +13,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { tCount, useT } from "../../lib/i18n/index.ts";
 import { fmtDateTime, relTime } from "../../lib/intl.ts";
 import { useSettings } from "../../lib/settings.ts";
-import { clearDraft, readDraft, useDraft } from "../../lib/draft.ts";
+import { clearDraft, readDraft, saveDraft } from "../../lib/draft.ts";
 import { getTenant, getUser } from "../../core/api/client.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
@@ -422,7 +422,9 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
   // The Console can start before it learns who is signed in. What was typed by then would be nobody's,
   // and gone once the name is there.
   const known = useTenantStore((s) => s.resolved);
-  const [text, setText] = useDraft(draft);
+  // Stored only as the member types and cleared only where it is handed over. An effect that writes
+  // what is shown, as useDraft has, could put an old state over what another tab wrote meanwhile.
+  const [text, setText] = useState(() => readDraft(draft));
   const [busy, setBusy] = useState(false);
   const here = useRef(false);
   useEffect(() => {
@@ -433,33 +435,33 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
   }, []);
   // Another tab shows the same draft, and one of them handed it to a chat (or emptied it). The news
   // can come late, when something else is stored by then: that is taken over and not wiped.
-  const away = useRef<string | null>(null);
+  const asking = useRef<{ text: string; given: boolean } | null>(null);
   useEffect(() => {
     const gone = (e: StorageEvent) => {
       if (!draft || e.key !== draft || e.newValue !== null) return;
-      away.current = e.oldValue;
+      if (asking.current && asking.current.text === e.oldValue) asking.current.given = true;
       setText((now) => (now === e.oldValue ? readDraft(draft) : now));
     };
     window.addEventListener("storage", gone);
     return () => window.removeEventListener("storage", gone);
-  }, [draft, setText]);
+  }, [draft]);
   const ready = known && running && !busy && !!text.trim();
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!ready) return;
     setBusy(true);
-    away.current = null;
+    const mine = (asking.current = { text, given: false });
     // The conversation and the draft stay with whom they are of, and a closed pane opens nothing.
     // Nor is a text asked twice that another tab handed over meanwhile.
-    const wanted = () => getFoldScopeRev() === rev && here.current && away.current !== text;
+    const wanted = () => getFoldScopeRev() === rev && here.current && !mine.given;
     const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
     // A conversation that is not opened would stay behind, empty and in no list. Another client can
-    // have used it while an editor was being confirmed, so it is asked for again first.
+    // have used it while an editor was being confirmed (a message, a plan), so it is looked at first.
     const drop = async () => {
       setBusy(false);
       if (!c?.id || getFoldScopeRev() !== rev) return;
       const left = await chatGet(c.id).catch(() => null);
-      if (left?.id && left.messages?.length === 0 && getFoldScopeRev() === rev) await chatDelete(c.id).catch(() => {});
+      if (left?.id && left.messages?.length === 0 && left.updated_at === c.updated_at && getFoldScopeRev() === rev) await chatDelete(c.id).catch(() => {});
     };
     if (!wanted()) return drop();
     if (!c?.id) {
@@ -489,7 +491,10 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
         value={text}
         aria-label={tr("asst.main.ask_label")}
         placeholder={tr(running ? "asst.main.ask_placeholder" : "asst.main.ask_stopped")}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          saveDraft(draft, e.target.value);
+        }}
         onKeyDown={onKey}
       />
       <Button type="submit" icon="comment" disabled={!ready} title={tr("asst.main.ask_hint")}>

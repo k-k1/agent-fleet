@@ -183,14 +183,19 @@ func (k *Keeper) load() (record, error) {
 	}
 	var file struct {
 		Messages []json.RawMessage `json:"messages"`
-		ReadTo   string            `json:"readTo"`
+		ReadTo   json.RawMessage   `json:"readTo"`
 	}
 	if err := json.Unmarshal(b, &file); err != nil {
 		// It does not mend by itself, and refusing would leave the member without the Assistant.
 		log.Printf("assistant: the main conversation is damaged and starts over: %v", err)
 		return record{}, nil
 	}
-	return mended(file.Messages, file.ReadTo), nil
+	var readTo string
+	if err := json.Unmarshal(file.ReadTo, &readTo); err != nil && len(file.ReadTo) > 0 {
+		log.Printf("assistant: the read mark of the main conversation is damaged and starts over: %v", err)
+		readTo = ""
+	}
+	return mended(file.Messages, readTo), nil
 }
 
 // mended is the record without its damaged messages. The Control Plane refuses an answer with one of
