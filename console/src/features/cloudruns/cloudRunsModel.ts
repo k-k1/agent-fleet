@@ -209,21 +209,8 @@ interface Candidates {
   opaque: number;
 }
 
-/** A Codex cell that may have run a command the transcript does not show. */
-const isCell = (p: Part) => p.kind === "tool" && p.tool === "exec" && !p.noShell;
-
-/** The position of the block's latest such cell by the run's start, or -1. */
-function lastCell(g: Group, at: number): number {
-  let last = -1;
-  g.parts.forEach((p, i) => {
-    const ts = g.partTs?.[i];
-    if (isCell(p) && ts && Date.parse(ts) <= at) last = i;
-  });
-  return last;
-}
-
-/** `earlier` marks a block of an earlier turn, where a print-only cell takes no run of either
- *  provider: it ran nothing, and no prompt-to-run order speaks for it. */
+/** `earlier` marks a block of an earlier turn, where only a tool that runs commands takes a
+ *  run: a search for the wrapper's name, or a print-only cell, started nothing. */
 function candidates(g: Group, r: CloudRun, at: number, earlier: boolean): Candidates {
   const c: Candidates = { named: -1, shell: -1, opaque: -1 };
   g.parts.forEach((p, i) => {
@@ -232,8 +219,9 @@ function candidates(g: Group, r: CloudRun, at: number, earlier: boolean): Candid
     const ms = ts ? Date.parse(ts) : NaN;
     if (!Number.isFinite(ms) || ms > at) return;
     const cmd = commandOf(p);
-    if (p.noShell && (earlier || r.provider === "aws")) return;
+    if (earlier && !SHELL_TOOL.test(p.tool || "") && p.tool !== "Monitor") return;
     if (r.provider === "aws") {
+      if (p.noShell) return;
       if (p.tool === "exec") {
         c.opaque = i;
         return;
@@ -268,27 +256,23 @@ function mayHaveLaunched(g: Group, at: number): boolean {
   return g.parts.some((p, i) => {
     const ts = g.partTs?.[i];
     if (!ts || !(Date.parse(ts) <= at)) return false;
-    return p.kind === "delegation" || (p.kind === "tool" && !!p.codexExecId) || isCell(p);
+    return p.kind === "delegation" || (p.kind === "tool" && (!!p.codexExecId || (p.tool === "exec" && !p.noShell)));
   });
 }
 
 /** takeEarlier looks back from block `b`, which had no candidate, for the call of an earlier
- *  turn's background command. It stops at anything that may have launched the run without being
- *  a candidate (a subagent, a Codex cell or command, the member's own `!` command): that turn's
- *  other calls, and older ones, are a worse guess than no call. Only a call there that names the
- *  wrapper, made after any cell, outweighs it. */
+ *  turn's background command. It stops at anything that may have launched the run another way
+ *  (a subagent, a Codex cell or command, the member's own `!` command): that turn's calls, and
+ *  older ones, are then a worse guess than no call. No command text overrides this, because a
+ *  label that mentions the wrapper is not proof that the call ran it. */
 function takeEarlier(placement: RunPlacement, blocks: { g: Group }[], b: number, r: CloudRun, at: number): boolean {
   for (let i = b; i >= 0; i--) {
     const g = blocks[i].g;
     // The member's own `!` command: from here on the run may well be its.
     if (g.bash) return false;
     if (g.role !== "assistant") continue;
-    const blocked = mayHaveLaunched(g, at);
-    if (i < b && typeof g.idx === "number" && g.partTs) {
-      const { named } = candidates(g, r, at, true);
-      if ((!blocked || named > lastCell(g, at)) && takeRun(placement, g, r, at, true)) return true;
-    }
-    if (blocked) return false;
+    if (mayHaveLaunched(g, at)) return false;
+    if (i < b && typeof g.idx === "number" && g.partTs && takeRun(placement, g, r, at, true)) return true;
   }
   return false;
 }

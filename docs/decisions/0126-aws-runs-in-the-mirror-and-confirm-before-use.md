@@ -74,8 +74,7 @@ What exists, and what does not (measured by reading the code):
 > the providers, the run count and the failures on its summary line. A run that no call of its own block can
 > take is assumed to come from an earlier turn's background command and goes to the nearest earlier block with a
 > candidate, instead of standing under the latest reply. This is a guess, so it stops at a turn that may have
-> started the run another way (a subagent, a Codex command, the member's `!`) unless a call there names the
-> wrapper, and waits for a reply row newer than the run while a turn is running or a prompt has no reply.
+> started the run another way (a subagent, a Codex command, the member's `!`), and waits for a reply row newer than the run while a turn is running or a prompt has no reply.
 
 - `GET /sessions/{name}/messages` gains `cloudRuns`, the session's rows. The mirror draws each one as a one-line
   row between the turns, by time: "AWS · `prod-admin` · 123456789012 / AdministratorAccess · ap-northeast-1 ·

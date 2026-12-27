@@ -322,43 +322,26 @@ describe("placeRuns for a background command's run", () => {
     expect(where([prompt(0, 0), both, prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }], [11])], at(15)).onTool).toEqual([toolKey(1, 0)]);
   });
   it.each([
-    ["a subagent", { kind: "delegation", tool: "Agent", info: "check" } as Part],
-    ["an opaque Codex cell", call("exec", "// @exec:")],
-  ])("takes no guess from an earlier turn that also ran %s, only a call naming the wrapper", (_, other) => {
-    const later = reply(3, [{ kind: "text", text: "ok" }], [11]);
-    const guess = reply(1, [bash("ls"), other], [1, 2]);
-    expect(where([prompt(0, 0), guess, prompt(2, 10), later], at(15))).toEqual({ onTool: [], inWork: [], loose: 1 });
-    const named = reply(1, [other, bash("af-aws-exec --profile prod-admin -- true")], [1, 2]);
-    expect(where([prompt(0, 0), named, prompt(2, 10), later], at(15)).onTool).toEqual([toolKey(1, 1)]);
-  });
-  it.each([
-    ["a subagent", { kind: "delegation", tool: "Agent", info: "check" } as Part, {}],
-    ["a Codex cell, for Google Cloud", call("exec", "// @exec:"), { provider: "gcp" }],
-    ["a Codex nested command", { ...bash("./x.sh"), codexExecId: "other" } as Part, {}],
-  ])("does not reach back over %s in the latest block", (_, part, extra) => {
-    const g = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [part], [11])];
-    expect(where(g, at(15, extra))).toEqual({ onTool: [], inWork: [], loose: 1 });
-    // The same launcher only after the run cannot have started it.
-    const later = [prompt(0, 0), launcher, prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }, part], [11, 20])];
-    expect(where(later, at(15, extra)).onTool).toEqual([toolKey(1, 0)]);
-  });
-  it("for Google Cloud too, takes a named call of an earlier turn only when it came after the cell", () => {
-    const gcp = { provider: "gcp" };
-    const named = bash("af-gcloud-exec --profile prod-admin -- gcloud projects list");
-    const cell = call("exec", "// @exec:");
-    const turns = (parts: Part[]) => [prompt(0, 0), reply(1, parts, [1, 2]), prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }], [11])];
-    expect(where(turns([named, cell]), at(15, gcp))).toEqual({ onTool: [], inWork: [], loose: 1 });
-    expect(where(turns([cell, named]), at(15, gcp)).onTool).toEqual([toolKey(1, 1)]);
-  });
-  it.each(["aws", "gcp"])("skips an earlier print-only cell that names the wrapper (%s)", (provider) => {
+    ["a subagent", { kind: "delegation", tool: "Agent", info: "check" } as Part, "aws"],
+    ["an opaque Codex cell", call("exec", "// @exec:"), "aws"],
+    ["an opaque Codex cell", call("exec", "// @exec:"), "gcp"],
+  ])("takes nothing from an earlier turn that also ran %s, even a call naming the wrapper (%s, %s)", (_, other, provider) => {
     const wrapper = provider === "gcp" ? "af-gcloud-exec" : "af-aws-exec";
-    const print: Part = { kind: "tool", tool: "exec", info: 'text("' + wrapper + ' --profile prod-admin -- true")', noShell: true };
-    const g = [prompt(0, 0), launcher, prompt(2, 5), reply(3, [print], [6]), prompt(4, 10), reply(5, [{ kind: "text", text: "ok" }], [11])];
+    const named = bash(wrapper + " --profile prod-admin -- true");
+    const later = reply(3, [{ kind: "text", text: "ok" }], [11]);
+    for (const parts of [[named, other], [other, named]]) {
+      const g = [prompt(0, 0), launcher, prompt(2, 5), reply(3, parts, [6, 7]), prompt(4, 10), { ...later, idx: 5 }];
+      expect(where(g, at(15, { provider }))).toEqual({ onTool: [], inWork: [], loose: 1 });
+    }
+  });
+  it.each(["aws", "gcp"])("gives an earlier turn's run only to a tool that runs commands (%s)", (provider) => {
+    const wrapper = provider === "gcp" ? "af-gcloud-exec" : "af-aws-exec";
+    const search = call("Grep", wrapper + " --profile prod-admin");
+    const print: Part = { kind: "tool", tool: "exec", info: 'text("' + wrapper + ' --profile prod-admin")', noShell: true };
+    const later = reply(5, [{ kind: "text", text: "ok" }], [11]);
+    const g = [prompt(0, 0), launcher, prompt(2, 5), reply(3, [search, print], [6, 7]), prompt(4, 10), later];
     expect(where(g, at(15, { provider })).onTool).toEqual([toolKey(1, 0)]);
-    // Nor is its naming the wrapper a reason to guess in a turn that ran a subagent.
-    const delegated = reply(1, [{ kind: "delegation", tool: "Agent", info: "check" }, bash("ls"), print], [1, 2, 3]);
-    const blocked = [prompt(0, 0), delegated, prompt(2, 10), reply(3, [{ kind: "text", text: "ok" }], [11])];
-    expect(where(blocked, at(15, { provider })).loose).toBe(1);
+    expect(where([prompt(0, 0), reply(1, [search], [1]), prompt(4, 10), later], at(15, { provider })).loose).toBe(1);
   });
   it("leaves a run right after the member's own ! command loose", () => {
     const own = prompt(2, 10, { bash: true });
