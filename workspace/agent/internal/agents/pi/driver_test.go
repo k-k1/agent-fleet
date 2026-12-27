@@ -146,11 +146,14 @@ func TestManagedPiReportsContextThroughCompactionAndResume(t *testing.T) {
 		}
 	}
 	dropHandle(m.Name)
+	// Contend the registry once so the wait takes its retry path in an ordinary run.
+	handlesMu.Lock()
+	time.AfterFunc(20*time.Millisecond, handlesMu.Unlock)
+	waitForPiContextGone(t, m.Name)
 	// A retired handle that stays registered also reports no context, so ask the registry.
 	if _, ok := lifecycle.Get(m.Name); ok {
 		t.Fatal("dropHandle left the handle registered")
 	}
-	waitForPiContextGone(ctx, t, m.Name)
 	if _, err := d.Resume(m); err != nil {
 		t.Fatal(err)
 	}
@@ -160,8 +163,10 @@ func TestManagedPiReportsContextThroughCompactionAndResume(t *testing.T) {
 // waitForPiContextGone waits until a stopped Pi has no live context. TryLiveContext never
 // blocks, so contention can make it answer unknown for a moment; a sample with known values
 // fails at once.
-func waitForPiContextGone(ctx context.Context, t *testing.T, name string) {
+func waitForPiContextGone(t *testing.T, name string) {
 	t.Helper()
+	timeout := time.NewTimer(6 * time.Second)
+	defer timeout.Stop()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -174,8 +179,8 @@ func waitForPiContextGone(ctx context.Context, t *testing.T, name string) {
 		}
 		select {
 		case <-tick.C:
-		case <-ctx.Done():
-			t.Fatalf("stopped Pi still has live context: %+v", c)
+		case <-timeout.C:
+			t.Fatalf("stopped Pi context stayed unknown: %+v", c)
 		}
 	}
 }
@@ -236,9 +241,7 @@ func TestManagedPiStoredContextWaitsForStoppingChild(t *testing.T) {
 		t.Fatalf("Pi resumed with an unreaped previous writer: %v", err)
 	}
 	close(exited)
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
-	defer cancel()
-	waitForPiContextGone(ctx, t, m.Name)
+	waitForPiContextGone(t, m.Name)
 	if _, err := d.Resume(m); err != nil {
 		t.Fatalf("Pi could not resume after its previous writer exited: %v", err)
 	}
