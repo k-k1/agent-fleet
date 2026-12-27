@@ -3,7 +3,7 @@
 //
 // Opening the view collects the facts again. It never starts the workspace: while that is stopped,
 // only what the Control Plane holds is shown, and the view says so.
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -16,8 +16,10 @@ import { useSettings } from "../../lib/settings.ts";
 import { useDraft } from "../../lib/draft.ts";
 import { getTenant, getUser } from "../../core/api/client.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
-import { useTenantStore } from "../../core/store/tenant.ts";
+import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
+import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useReposStore } from "../repos/store.ts";
+import { useSchedulesOffered } from "../schedules/offered.ts";
 import { ViewNav } from "../settings/parts/viewNav.tsx";
 import { chatCreate } from "../chat/api.ts";
 import { openChat } from "../chat/open.ts";
@@ -31,10 +33,17 @@ import "./assistant.css";
 // here itself (ADR 0159 step 3), what the member writes goes to a conversation with it.
 const AF_ASSISTANT_ID = "af";
 
+/** Each stay under one user and tenant is a view of its own. Comparing names is not enough: after a
+ *  switch away and back, or a sign-in as somebody else in the same tenant, a late answer is still
+ *  the earlier stay's. */
 export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) {
+  const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
+  return <MainOf key={rev} rev={rev} headerActions={headerActions} />;
+}
+
+function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode }) {
   const tr = useT();
   const wsState = useWorkspaceStore((s) => s.state);
-  const tenant = useTenantStore((s) => s.tenant);
   const [view, setView] = useState<MainView | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -45,15 +54,16 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
   const newest = useRef("");
   // The message the Agent was last told of. It is ahead of the view's readTo until the next load.
   const told = useRef("");
+  // The messages whose end has been on screen.
+  const ends = useRef(new Set<string>());
   const prefix = useId();
   const panel = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
-    const asked = getTenant();
     setLoading(true);
     const r = await assistantMain().catch(() => null);
-    if (mine !== seq.current || asked !== getTenant()) return;
+    if (mine !== seq.current || rev !== getFoldScopeRev()) return;
     setLoading(false);
     if (!r || "error" in r || !Array.isArray(r.facts)) {
       setFailed(true); // what is on screen stays, with its time
@@ -66,15 +76,8 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
       newest.current = last;
       setNewFrom(r.messages[readUpTo(r.messages, r.readTo, told.current) + 1]?.id ?? null);
     }
-  }, []);
+  }, [rev]);
 
-  // Another tenant's conversation must not stay on screen while its own loads.
-  useEffect(() => {
-    setView(null);
-    setNewFrom(null);
-    newest.current = "";
-    told.current = "";
-  }, [tenant]);
   useEffect(() => {
     void load();
     const seen = () => {
@@ -85,20 +88,27 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
       seq.current++;
       document.removeEventListener("visibilitychange", seen);
     };
-  }, [load, wsState, tenant]);
+  }, [load, wsState]);
 
-  // Everything up to `id` has been on screen.
+  // The ends of these messages are on screen. The record keeps one place, so it moves only over
+  // messages that were all seen: one the member jumped over stays unread, and so do those after it.
   const seen = useCallback(
-    (id: string) => {
+    (ids: string[]) => {
+      if (rev !== getFoldScopeRev()) return;
+      for (const id of ids) ends.current.add(id);
       const messages = view?.messages ?? [];
-      if (messages.findIndex((m) => m.id === id) <= readUpTo(messages, view?.readTo, told.current)) return;
+      const from = readUpTo(messages, view?.readTo, told.current);
+      let to = from;
+      while (to + 1 < messages.length && ends.current.has(messages[to + 1].id)) to++;
+      if (to === from) return;
+      const id = messages[to].id;
       told.current = id;
       const failed = () => {
         if (told.current === id) told.current = ""; // told again at the next look
       };
       assistantRead(id).then((r) => r && typeof r === "object" && "error" in r && failed(), failed);
     },
-    [view],
+    [view, rev],
   );
 
   const toTodo = () => {
@@ -147,8 +157,7 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
         {view && tab === "talk" && <Talk view={view} newFrom={newFrom} onTodo={toTodo} onSeen={seen} />}
         {view && tab === "todo" && <Todo view={view} />}
-        {/* One draft for each tenant and user: what was written for one is not for another. */}
-        {tab === "talk" && <Ask key={JSON.stringify([getUser(), tenant])} running={wsState === "running"} />}
+        {tab === "talk" && <Ask rev={rev} running={wsState === "running"} />}
       </div>
     </div>
   );
@@ -159,7 +168,7 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
 const readUpTo = (messages: Message[], ...ids: (string | undefined)[]): number =>
   Math.max(...ids.map((id) => messages.findIndex((m) => m.id === id)));
 
-function Talk({ view, newFrom, onTodo, onSeen }: { view: MainView; newFrom: string | null; onTodo(): void; onSeen(id: string): void }) {
+function Talk({ view, newFrom, onTodo, onSeen }: { view: MainView; newFrom: string | null; onTodo(): void; onSeen(ids: string[]): void }) {
   const tr = useT();
   const messages = view.messages ?? [];
   const body = useRef<HTMLDivElement>(null);
@@ -182,9 +191,12 @@ function Talk({ view, newFrom, onTodo, onSeen }: { view: MainView; newFrom: stri
     const look = () => {
       if (document.hidden || el.clientHeight === 0) return;
       atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
-      const bottom = el.getBoundingClientRect().bottom + 1;
-      const shown = [...el.querySelectorAll<HTMLElement>("[data-msg]")].filter((m) => m.getBoundingClientRect().bottom <= bottom).at(-1);
-      if (shown?.dataset.msg) onSeen(shown.dataset.msg);
+      const { top, bottom } = el.getBoundingClientRect();
+      const shown = [...el.querySelectorAll<HTMLElement>("[data-msg]")].filter((m) => {
+        const end = m.getBoundingClientRect().bottom;
+        return end > top && end <= bottom + 1;
+      });
+      onSeen(shown.map((m) => m.dataset.msg!));
     };
     look();
     el.addEventListener("scroll", look, { passive: true });
@@ -257,9 +269,9 @@ function Proposal({ f, view }: { f: Fact; view: MainView }) {
     <div className={"asstmain-card" + (state.is === "gone" ? " asstmain-gone" : "")}>
       <FactText f={f} />
       {state.is === "changed" && (
-        <p className="asstmain-faint">{tr(state.now ? "asst.main.changed" : "asst.main.changed_last", { why: factWhy(state.fact) })}</p>
+        <p className="asstmain-faint">{tr(!state.now ? "asst.main.changed_last" : state.gaps.length ? "asst.main.changed_partly" : "asst.main.changed", { why: factWhy(state.fact) })}</p>
       )}
-      {"fact" in state && !state.now && <p className="asstmain-faint">{tr("asst.main.last_seen", { time: relTime(state.fact.observedAt) })}</p>}
+      {"fact" in state && (!state.now || state.gaps.length > 0) && <p className="asstmain-faint">{tr("asst.main.last_seen", { time: relTime(state.fact.observedAt) })}</p>}
       {"fact" in state && state.gaps.length > 0 && (
         <p className="asstmain-faint">{tr("asst.main.partly", { why: gapWhy(state.gaps.map((g) => g.reason)) })}</p>
       )}
@@ -285,21 +297,30 @@ function FactText({ f }: { f: Fact }) {
 function Actions({ f, main }: { f: Fact; main?: boolean }) {
   const tr = useT();
   const repos = useReposStore((s) => s.repos);
+  // A popped-out pane has no left pane to show a schedule or a queue in.
+  const alone = usePopoutMode() === "popout";
+  const schedules = useSchedulesOffered();
   const title = factTitle(f);
   return (
     <div className="asstmain-actions">
-      {factActions(f, repos).map((a, i) => (
-        <Button
-          key={a.label}
-          small
-          icon={a.icon}
-          variant={main && i === 0 ? "primary" : "default"}
-          aria-label={`${tr(a.label)}: ${title}`}
-          onClick={a.run}
-        >
-          {tr(a.label)}
-        </Button>
-      ))}
+      {factActions(f, repos).map((a, i) =>
+        a.rail && (alone || (a.rail === "schedules" && !schedules)) ? (
+          <span key={a.label} className="asstmain-faint">
+            {tr(alone ? "asst.main.needs_full" : "asst.main.schedules_off")}
+          </span>
+        ) : (
+          <Button
+            key={a.label}
+            small
+            icon={a.icon}
+            variant={main && i === 0 ? "primary" : "default"}
+            aria-label={`${tr(a.label)}: ${title}`}
+            onClick={a.run}
+          >
+            {tr(a.label)}
+          </Button>
+        ),
+      )}
     </div>
   );
 }
@@ -356,10 +377,11 @@ function Gaps({ sources }: { sources: Source[] }) {
 
 /** The input field opens a conversation of its own with what was typed as its draft, and the member
  *  sends it there. Nothing of the messages above goes with it. */
-function Ask({ running }: { running: boolean }) {
+function Ask({ rev, running }: { rev: number; running: boolean }) {
   const tr = useT();
   const toast = useToast();
   const modSend = useSettings().mirrorSend !== "enter";
+  // One draft for each user and tenant: what was written for one is not for another.
   const [text, setText] = useDraft("af.assistant-main-draft." + JSON.stringify([getUser(), getTenant()]));
   const [busy, setBusy] = useState(false);
   const ready = running && !busy && !!text.trim();
@@ -367,9 +389,8 @@ function Ask({ running }: { running: boolean }) {
     e?.preventDefault();
     if (!ready) return;
     setBusy(true);
-    const tenant = getTenant();
     const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
-    if (getTenant() !== tenant) return; // the conversation and the draft stay with the tenant they are of
+    if (getFoldScopeRev() !== rev) return; // the conversation and the draft stay with whom they are of
     setBusy(false);
     if (!c?.id) {
       toast(tr("asst.main.ask_failed"));

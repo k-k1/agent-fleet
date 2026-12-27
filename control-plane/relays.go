@@ -67,7 +67,7 @@ type agentRelay struct {
 	auditAnswerBudget time.Duration
 	sign              relaySigning // the method and path must be literal: signing looks the request path up
 	// passive: sent by the Console on its own and not by a press, so it is no activity that keeps the
-	// workspace running, like a background GET.
+	// workspace running, like a background GET, and it creates no workspace.
 	passive bool
 	wrapped bool // registered by hand in routes.go; the row only declares audit and signing
 }
@@ -81,10 +81,12 @@ var relayTables = [][]agentRelay{
 // registerAgentRelays registers every row that is not wrapped on the plain relay.
 func registerAgentRelays(mux *http.ServeMux, cfg config) {
 	proxy := newAgentProxyAPI(cfg.mgr)
-	rest := proxy.withResolved(proxy.rest)
+	rest, passive := proxy.withResolved(proxy.rest), proxy.withExisting(proxy.rest)
 	for _, table := range relayTables {
 		for _, rl := range table {
-			if !rl.wrapped {
+			if rl.passive {
+				mux.HandleFunc(rl.route, passive)
+			} else if !rl.wrapped {
 				mux.HandleFunc(rl.route, rest)
 			}
 		}

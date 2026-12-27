@@ -5,7 +5,7 @@ import { openWorkItemRef } from "../workitems/openUrl.ts";
 import { openChanges } from "../scm/open.ts";
 import type { Repo } from "../repos/store.ts";
 import { workItemPageURL } from "../workitems/pageUrl.ts";
-import { getTenant } from "../../core/api/client.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { useSchedulesStore } from "../schedules/store.ts";
 import { useMemoStore } from "../memo/store.ts";
 import { useSettingsUI } from "../settings/store.ts";
@@ -17,13 +17,15 @@ import type { Fact } from "./api.ts";
 export interface FactAction {
   label: MsgKey;
   icon: string;
+  /** The view of the left pane it opens. Without that view it would lead nowhere. */
+  rail?: "schedules" | "memo";
   run(): void;
 }
 
 /** The actions of a fact, the main one first. `repos` are the working copies the Console can open. */
 export function factActions(f: Fact, repos: Repo[]): FactAction[] {
   const out: FactAction[] = [];
-  const add = (label: MsgKey, icon: string, run: () => void) => out.push({ label, icon, run });
+  const add = (label: MsgKey, icon: string, run: () => void, rail?: FactAction["rail"]) => out.push({ label, icon, run, rail });
   const session = f.sessions?.[0]?.name;
   const item = f.item ?? "";
   switch (f.kind) {
@@ -48,10 +50,10 @@ export function factActions(f: Fact, repos: Repo[]): FactAction[] {
       break;
     }
     case "schedule":
-      if (item) add("asst.main.do.open_schedule", "calendar", () => useSchedulesStore.getState().revealSchedule(item));
+      if (item) add("asst.main.do.open_schedule", "calendar", () => useSchedulesStore.getState().revealSchedule(item), "schedules");
       return out;
     case "queue":
-      if (item) add("asst.main.do.open_queue", "list-ordered", () => useMemoStore.getState().revealCategory(item, false));
+      if (item) add("asst.main.do.open_queue", "list-ordered", () => useMemoStore.getState().revealCategory(item, false), "memo");
       return out;
   }
   if (session) add("asst.main.do.open_session", "comment-discussion", () => openSessionByName(session));
@@ -61,10 +63,10 @@ export function factActions(f: Fact, repos: Repo[]): FactAction[] {
 /** The sign-in a run waits for, as its own notice opens it. When it is no longer asked for, the
  *  profiles in Settings. */
 async function openCloudSignIn(provider: "aws" | "gcp", profile: string): Promise<void> {
-  const tenant = getTenant();
+  const rev = getFoldScopeRev();
   const store = provider === "aws" ? useAwsLoginStore : useGcpLoginStore;
   await store.getState().refresh();
-  if (getTenant() !== tenant) return; // the profile was the other tenant's
+  if (getFoldScopeRev() !== rev) return; // the profile was another user's or tenant's
   const { requests, open } = store.getState();
   const req = (requests as { id: string; profile: string }[]).find((r) => r.profile === profile);
   if (req) open(req.id);

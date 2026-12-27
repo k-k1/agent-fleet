@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"reflect"
 	"slices"
 	"time"
 
@@ -109,26 +110,48 @@ func askAgent(ctx context.Context, rt runtime.Runtime, client *http.Client, hand
 	return out, nil
 }
 
-// checkAnswer refuses an answer the Console could not draw, or one that lost what was handed down:
-// passed on, either would read as "nothing waits".
+// agentSources are the sources of its own that an Agent names, read or not
+// (workspace/agent/internal/assistfacts). An Agent that does not know one yet gives no whole answer.
+var agentSources = []string{"sessions", "working_copies", "pull_requests", "agent_sign_ins", "mcp_sign_ins", "cloud_sign_ins"}
+
+// What the Console draws or calls a method on. A part of another type fails to decode.
+type answerFact struct {
+	Key, Version, Kind, Seen, Since, ObservedAt string
+	Title, Folder, Branch, Provider, Item, URL  string
+	Reasons                                     []string
+	Sessions                                    []struct{ Name, Display string }
+	Messages                                    int
+}
+
+type answerSource struct {
+	Name, ObservedAt string
+	Read             *bool
+	Gaps             []Gap
+}
+
+type answerMessage struct {
+	ID, Kind, At string
+	Facts        []answerFact
+	More         int
+	Unsure       []struct {
+		Source  string
+		Reasons []string
+	}
+}
+
+func (f answerFact) whole() bool {
+	return f.Key != "" && f.Version != "" && f.Kind != "" && f.Seen != "" && f.Since != "" && f.ObservedAt != "" && len(f.Reasons) > 0
+}
+
+// checkAnswer refuses an answer the Console could not draw, or one that lost what was handed down or
+// a source of the Agent's: passed on, either would read as "nothing waits".
 func checkAnswer(out mainAnswer, handed []byte) error {
-	type fact struct {
-		Key, Version, Kind, Seen string
-		Reasons                  []string
-	}
-	type source struct {
-		Name string
-		Read *bool
-	}
-	var facts []fact
-	var sources []source
-	var messages []struct {
-		ID, Kind, At string
-		Facts        []fact
-	}
+	var facts []answerFact
+	var sources []answerSource
+	var messages []answerMessage
 	var own struct {
-		Facts   []fact
-		Sources []source
+		Facts   []answerFact
+		Sources []answerSource
 	}
 	for _, x := range []struct {
 		part string
@@ -139,40 +162,46 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 			return fmt.Errorf("%s of the answer: %w", x.part, err)
 		}
 	}
-	whole := func(f fact) bool {
-		return f.Key != "" && f.Version != "" && f.Kind != "" && len(f.Reasons) > 0 && f.Seen != ""
+	if facts == nil || len(messages) == 0 { // null decodes too
+		return fmt.Errorf("an answer without facts or messages")
 	}
-	told, named := map[string]bool{}, map[string]bool{}
+	told, named := map[string]answerFact{}, map[string]answerSource{}
 	for _, f := range facts {
-		if !whole(f) {
+		if !f.whole() {
 			return fmt.Errorf("a fact without its fields")
 		}
-		told[f.Key] = true
+		told[f.Key] = f
 	}
 	for _, s := range sources {
-		if s.Name == "" || s.Read == nil {
+		if s.Name == "" || s.Read == nil || slices.ContainsFunc(s.Gaps, func(g Gap) bool { return g.Reason == "" }) {
 			return fmt.Errorf("a source without its fields")
 		}
-		named[s.Name] = true
+		named[s.Name] = s
 	}
 	for _, m := range messages {
-		if m.ID == "" || m.Kind == "" || m.At == "" || slices.ContainsFunc(m.Facts, func(f fact) bool { return !whole(f) }) {
+		if m.ID == "" || m.Kind == "" || m.At == "" || slices.ContainsFunc(m.Facts, func(f answerFact) bool { return !f.whole() }) {
 			return fmt.Errorf("a message without its fields")
+		}
+		for _, u := range m.Unsure {
+			if u.Source == "" || len(u.Reasons) == 0 {
+				return fmt.Errorf("a message that does not say what it is unsure of")
+			}
 		}
 	}
 	for _, f := range own.Facts {
-		if !told[f.Key] {
-			return fmt.Errorf("an answer without the fact %q", f.Key)
+		if !reflect.DeepEqual(told[f.Key], f) {
+			return fmt.Errorf("an answer that lost or changed the fact %q", f.Key)
 		}
 	}
 	for _, s := range own.Sources {
-		if !named[s.Name] {
-			return fmt.Errorf("an answer without the source %q", s.Name)
+		if !reflect.DeepEqual(named[s.Name], s) {
+			return fmt.Errorf("an answer that lost or changed the source %q", s.Name)
 		}
 	}
-	// The Agent has sources of its own, and names each whether it could be read or not.
-	if len(named) <= len(own.Sources) || len(messages) == 0 {
-		return fmt.Errorf("an answer without the Agent's parts")
+	for _, name := range agentSources {
+		if _, ok := named[name]; !ok {
+			return fmt.Errorf("an answer without the source %q", name)
+		}
 	}
 	return nil
 }

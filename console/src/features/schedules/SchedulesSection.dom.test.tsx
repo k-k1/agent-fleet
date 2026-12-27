@@ -283,6 +283,30 @@ describe("SchedulesSection reveal", () => {
   });
 });
 
+it("owes no scroll once another working set is chosen", async () => {
+  const { setSetting } = await import("../../lib/settings.ts");
+  const { useSchedulesStore } = await import("./store.ts");
+  useSchedulesStore.setState({ reveal: { id: null, n: 0 } });
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.getAttribute("data-sched-id") ?? "");
+  };
+  const set = (id: string) => ({ id, name: id, repos: [], convs: [], sessions: [], schedules: ["sch_1"] });
+  setSetting("workingSets", [set("w1"), set("w2")]);
+  setSetting("workingSetActive", "w1");
+  let list!: (v: (typeof sched)[]) => void;
+  scheduleList.mockReturnValue(new Promise<(typeof sched)[]>((r) => (list = r)));
+  await render();
+  await act(async () => useSchedulesStore.getState().revealSchedule("sch_1"));
+  await act(async () => setSetting("workingSetActive", "w2"));
+  await act(async () => list([sched]));
+  await act(async () => await new Promise((r) => setTimeout(r, 40)));
+  expect(host.querySelector('[data-sched-id="sch_1"]')).not.toBeNull();
+  expect(scrolled).toEqual([]);
+  setSetting("workingSets", []);
+  setSetting("workingSetActive", "");
+});
+
 // Sessions a schedule started are not in the repository tree; this view lists them.
 describe("SchedulesSection scheduled sessions", () => {
   it("lists live scheduled runs with their spawned sessions, folds finished ones, and leaves others out", async () => {

@@ -1,12 +1,16 @@
 package assistfacts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,16 +48,24 @@ func TestHandleMainWithoutAWorkspace(t *testing.T) {
 }
 
 func TestHandleMain(t *testing.T) {
+	// OWNFACT and OWNSOURCES stand for what the Control Plane handed down, echoed as the Agent does.
 	const (
-		fact     = `{"key":"%s","version":"1","kind":"schedule","reasons":["approval"],"since":"t","observedAt":"t","seen":"now"}`
-		messages = `[{"id":"m1","kind":"summary","at":"t","facts":[]}]`
-		sources  = `[{"name":"sessions","read":true},{"name":"schedules","read":true},{"name":"queues","read":true},{"name":"work_items","read":true}]`
+		joined   = `{"key":"joined","version":"1","kind":"session","reasons":["question"],"since":"t","observedAt":"t","seen":"now"}`
+		messages = `[{"id":"m1","kind":"summary","at":"t","facts":[` + joined + `],"unsure":[{"source":"sessions","reasons":["stale"]}]}]`
+		sessions = `{"name":"sessions","read":true,"gaps":[{"reason":"stale"}]}`
+		sources  = `[` + sessions + `,{"name":"working_copies","read":true},{"name":"pull_requests","read":true},{"name":"agent_sign_ins","read":true},{"name":"mcp_sign_ins","read":false},{"name":"cloud_sign_ins","read":true},OWNSOURCES]`
+		own      = "OWNFACT"
 	)
-	own, joined := strings.Replace(fact, "%s", "schedule:s1", 1), strings.Replace(fact, "%s", "joined", 1)
 	answer := func(messages, facts, sources string) string {
 		return `{"collectedAt":"2026-12-27T00:00:00Z","readTo":"m0","messages":` + messages + `,"facts":` + facts + `,"sources":` + sources + `}`
 	}
 	good := answer(messages, "["+joined+","+own+"]", sources)
+	with := func(old, new string) string {
+		if !strings.Contains(good, old) {
+			t.Fatalf("the answer has no %s", old)
+		}
+		return strings.Replace(good, old, new, 1)
+	}
 	for _, c := range []struct {
 		name, state string
 		status      int
@@ -72,11 +84,19 @@ func TestHandleMain(t *testing.T) {
 		{"null sources", "running", 200, answer(messages, "["+own+"]", "null"), WorkspaceFailed, true},
 		{"sources of another type", "running", 200, answer(messages, "["+own+"]", "{}"), WorkspaceFailed, true},
 		{"a fact lost", "running", 200, answer(messages, "["+joined+"]", sources), WorkspaceFailed, true},
-		{"a source lost", "running", 200, answer(messages, "["+own+"]", `[{"name":"sessions","read":true},{"name":"copies","read":true},{"name":"x","read":true},{"name":"queues","read":true}]`), WorkspaceFailed, true},
-		{"only what was handed", "running", 200, answer(messages, "["+own+"]", `[{"name":"schedules","read":true},{"name":"queues","read":true},{"name":"work_items","read":true}]`), WorkspaceFailed, true},
-		{"a fact without its fields", "running", 200, answer(messages, `[{"key":"joined"},`+own+`]`, sources), WorkspaceFailed, true},
-		{"a source that does not say", "running", 200, answer(messages, "["+own+"]", strings.Replace(sources, `"sessions","read":true`, `"sessions"`, 1)), WorkspaceFailed, true},
+		{"another version of a fact", "running", 200, with(own, strings.Replace(joined, "joined", "schedule:s1", 1)), WorkspaceFailed, true},
+		{"a source of its own lost", "running", 200, with(`{"name":"pull_requests","read":true},`, ""), WorkspaceFailed, true},
+		{"the handed sources lost", "running", 200, with(",OWNSOURCES", ""), WorkspaceFailed, true},
+		{"a handed source changed", "running", 200, with("OWNSOURCES", `OWNSOURCES,{"name":"queues","read":true,"observedAt":"other"}`), WorkspaceFailed, true},
+		{"a fact without its fields", "running", 200, with(joined+","+own, `{"key":"joined"},`+own), WorkspaceFailed, true},
+		{"a fact without its times", "running", 200, with(joined+","+own, strings.Replace(joined, `"since":"t",`, "", 1)+","+own), WorkspaceFailed, true},
+		{"sessions of another type", "running", 200, with(joined+","+own, strings.Replace(joined, `"seen"`, `"sessions":{},"seen"`, 1)+","+own), WorkspaceFailed, true},
+		{"a source that does not say", "running", 200, with(`"working_copies","read":true`, `"working_copies"`), WorkspaceFailed, true},
+		{"gaps of another type", "running", 200, with(`"gaps":[{"reason":"stale"}]`, `"gaps":{}`), WorkspaceFailed, true},
+		{"a gap without a reason", "running", 200, with(`"gaps":[{"reason":"stale"}]`, `"gaps":[{}]`), WorkspaceFailed, true},
 		{"a message without its fields", "running", 200, answer(`[{"id":"m1"}]`, "["+own+"]", sources), WorkspaceFailed, true},
+		{"unsure of another type", "running", 200, with(`"unsure":[{"source":"sessions","reasons":["stale"]}]`, `"unsure":{}`), WorkspaceFailed, true},
+		{"unsure without reasons", "running", 200, with(`"reasons":["stale"]}]}`, `"reasons":[]}]}`), WorkspaceFailed, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := setup(t)
@@ -86,7 +106,12 @@ func TestHandleMain(t *testing.T) {
 				b, _ := io.ReadAll(r.Body)
 				got = r.Method + " " + r.URL.Path + " " + r.Header.Get("Authorization") + " " + string(b)
 				w.WriteHeader(c.status)
-				_, _ = io.WriteString(w, c.answer)
+				var in struct{ Facts, Sources []json.RawMessage }
+				if err := json.Unmarshal(b, &in); err != nil {
+					t.Error(err)
+				}
+				list := func(raws []json.RawMessage) string { return string(bytes.Join(asBytes(raws), []byte(","))) }
+				_, _ = io.WriteString(w, strings.NewReplacer("OWNFACT", list(in.Facts), "OWNSOURCES", list(in.Sources)).Replace(c.answer))
 			}))
 			defer agent.Close()
 			rec := httptest.NewRecorder()
@@ -132,5 +157,42 @@ func TestHandleMainWithoutItsOwnFacts(t *testing.T) {
 		if s.Read {
 			t.Errorf("%s reads as read", s.Name)
 		}
+	}
+}
+
+func asBytes(raws []json.RawMessage) (out [][]byte) {
+	for _, r := range raws {
+		out = append(out, r)
+	}
+	return out
+}
+
+// null decodes into an empty list, which would read as "nothing waits".
+func TestAnAnswerWithNullFactsIsRefused(t *testing.T) {
+	out := mainAnswer{Messages: json.RawMessage(`[{"id":"m","kind":"summary","at":"t"}]`), Sources: json.RawMessage(`[]`)}
+	for _, name := range agentSources {
+		out.Sources = append(out.Sources[:len(out.Sources)-1], `,{"name":"`+name+`","read":true}]`...)
+	}
+	out.Sources = json.RawMessage(strings.Replace(string(out.Sources), "[,", "[", 1))
+	for facts, ok := range map[string]bool{"[]": true, "null": false} {
+		out.Facts = json.RawMessage(facts)
+		if err := checkAnswer(out, []byte(`{"facts":[],"sources":[]}`)); (err == nil) != ok {
+			t.Errorf("%s: %v", facts, err)
+		}
+	}
+}
+
+// The Agent's sources are listed on both sides of the wire.
+func TestAgentSourcesAreTheAgents(t *testing.T) {
+	src, err := os.ReadFile("../../../workspace/agent/internal/assistfacts/assistfacts.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, m := range regexp.MustCompile(`\bSource\w+\s*= "(\w+)"`).FindAllStringSubmatch(string(src), -1) {
+		names = append(names, m[1])
+	}
+	if !slices.Equal(names, agentSources) {
+		t.Errorf("the Agent names %q, the check knows %q", names, agentSources)
 	}
 }

@@ -566,13 +566,15 @@ export const SchedulesSection = memo(function SchedulesSection() {
 
   const sorted = useMemo(() => sortSchedules(items), [items]);
   // A row asked for by name (a notification, the Assistant) is listed even outside the active working
-  // set, or the request would lead nowhere. Choosing a set again ends that.
+  // set, or the request would lead nowhere. Choosing a set again ends that,
+  // and so does another tenant: the scroll it still owes would come at an unrelated moment.
   const [asked, setAsked] = useState<string | null>(null);
   const askedScroll = useRef<string | null>(null);
-  const wsetId = wset?.id;
-  const askedIn = useRef(wsetId);
-  if (askedIn.current !== wsetId) {
-    askedIn.current = wsetId;
+  const askedScope = JSON.stringify([tenant, wset?.id]);
+  const askedIn = useRef(askedScope);
+  if (askedIn.current !== askedScope) {
+    askedIn.current = askedScope;
+    askedScroll.current = null;
     if (asked) setAsked(null);
   }
   const scoped = useMemo(
@@ -890,10 +892,11 @@ export const SchedulesSection = memo(function SchedulesSection() {
   useEffect(() => {
     const id = askedScroll.current;
     if (!id || !sectionOpen || !scoped.some((s) => s.id === id)) return;
-    askedScroll.current = null;
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
+      askedScroll.current = null;
       document.querySelector(`[data-sched-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
     });
+    return () => cancelAnimationFrame(frame); // this effect asks again if the scroll is still owed
   }, [reveal.n, sectionOpen, scoped]);
 
   return (

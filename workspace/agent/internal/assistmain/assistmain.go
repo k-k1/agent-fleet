@@ -133,9 +133,6 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return View{}, err // nobody is there to be told, and the wait for the lock can be long
-	}
 	day, today := asked.Format(time.DateOnly), k.Now().Format(time.DateOnly)
 	// Today's counts too: yesterday's summary has no place after it.
 	if !slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
@@ -145,7 +142,9 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		if over := len(rec.Messages) - maxMessages; over > 0 {
 			rec.Messages = rec.Messages[over:]
 		}
-		if err := k.save(rec); err != nil {
+		// Checked last thing before the record is replaced: a summary nobody was shown would stand
+		// for the whole day, and the waits before it (the collection, the lock, the disk) are long.
+		if err := k.save(rec, ctx.Err); err != nil {
 			return View{}, err
 		}
 	}
@@ -171,7 +170,7 @@ func (k *Keeper) Read(id string) error {
 		return nil
 	}
 	rec.ReadTo = id
-	return k.save(rec)
+	return k.save(rec, nil)
 }
 
 func (k *Keeper) load() (record, error) {
@@ -191,12 +190,12 @@ func (k *Keeper) load() (record, error) {
 	return rec, nil
 }
 
-func (k *Keeper) save(rec record) error {
+func (k *Keeper) save(rec record, check func() error) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
-	if err := fstore.WriteFileAtomicChecked(k.Path(), b, 0o600, nil); err != nil {
+	if err := fstore.WriteFileAtomicChecked(k.Path(), b, 0o600, check); err != nil {
 		return fmt.Errorf("the main conversation could not be written: %w", err)
 	}
 	return nil

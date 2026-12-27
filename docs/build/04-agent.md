@@ -887,8 +887,9 @@ the member has read; it never goes back.
   in the display language, and compares each with the present one by `key` and `version`.
 - **A source that did not tell everything is named in the summary too**, with the reasons of its
   gaps, so that a quiet day is not claimed for it.
-- **A message is read once its end has been on screen.** The Console tells the Agent by itself, so
-  that call is no activity that keeps the workspace running (`passive` in the relay table).
+- **A message is read once its end has been on screen.** One the member jumped over stays unread,
+  with those after it, until they go back. The Console tells the Agent by itself, so that call is no
+  activity that keeps the workspace running, and creates none (`passive` in the relay table).
 - **The record is `assistant-main/main.json` under `AgentStateDir`**, limited to the newest 200
   messages. A damaged file starts over; a file that cannot be read is an error, not an empty record.
 

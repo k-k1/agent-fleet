@@ -30,7 +30,7 @@ Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: tru
 Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => rows().length * 100 });
 HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
   const bottom = this === body() ? 100 : (place(this) + 1) * 100 - (body()?.scrollTop ?? 0);
-  return { bottom } as DOMRect;
+  return { top: bottom - 100, bottom } as DOMRect;
 };
 Element.prototype.scrollIntoView = function (this: Element) {
   body().scrollTop = place(this) * 100;
@@ -51,7 +51,8 @@ const { AssistantMain } = await import("./AssistantMain.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
-const { setTenant } = await import("../../core/api/client.ts");
+const { setPopoutMode } = await import("../../lib/popoutMode.ts");
+const { setTenant, setUser } = await import("../../core/api/client.ts");
 const { useReposStore } = await import("../repos/store.ts");
 const { useWorkItemModal } = await import("../workitems/modal.ts");
 const { useSettingsUI } = await import("../settings/store.ts");
@@ -149,6 +150,17 @@ describe("the main conversation", () => {
     expect(reads()).toEqual(["m2", "m3"]);
   });
 
+  it("leaves what was jumped over unread, with what is after it, until it is read", async () => {
+    await mount(many("m1", 5));
+    expect(reads()).toEqual(["m2"]);
+    await scrollTo(400); // the End key
+    expect(reads()).toEqual(["m2"]);
+    await scrollTo(200);
+    expect(reads()).toEqual(["m2", "m3"]);
+    await scrollTo(300);
+    expect(reads()).toEqual(["m2", "m3", "m5"]);
+  });
+
   it("takes every message for unread when the read one has left the record", async () => {
     await mount(many("gone"));
     expect(reads()).toEqual(["m1"]);
@@ -194,6 +206,30 @@ describe("the main conversation", () => {
     expect(host.textContent).not.toContain("Now:");
     expect(host.textContent).toContain("Last seen");
     expect(host.textContent).toContain("not fully known: last checked too long ago");
+  });
+
+  it("says what holds only as far as it could be checked", async () => {
+    const f = fact({ version: "2", reasons: ["turn_failed"] });
+    await mount(view({ facts: [f], sources: [{ ...sources[0], gaps: [{ key: f.key, reason: "stale" }] }] }));
+    expect(host.textContent).toContain("As far as could be checked: Its last turn failed");
+    expect(host.textContent).toContain("Last seen");
+    expect(host.textContent).not.toContain("Now:");
+  });
+
+  it("offers a schedule or a queue only where the left pane can show it", async () => {
+    const f = [fact({ key: "s", kind: "schedule", reasons: ["failed"], item: "s1" }), fact({ key: "q", kind: "queue", reasons: ["held"], item: "q1" })];
+    await mount(view({ facts: f, messages: [{ id: "m1", kind: "summary", at, day: "d", facts: f }] }));
+    expect([!!button("Open schedule"), !!button("Open queue")]).toEqual([true, true]);
+    await act(async () => useTenantStore.setState({ whoami: { scheduler_enabled: false } as never }));
+    expect([!!button("Open schedule"), !!button("Open queue")]).toEqual([false, true]);
+    expect(host.textContent).toContain("Schedules do not run on this deployment");
+    await act(async () => setPopoutMode("popout"));
+    expect([!!button("Open schedule"), !!button("Open queue")]).toEqual([false, false]);
+    expect(host.textContent).toContain("Expand this tab to open it");
+    await act(async () => {
+      setPopoutMode(null);
+      useTenantStore.setState({ whoami: null });
+    });
   });
 
   it("moves between the tabs with the arrow keys, and into the panel with the button", async () => {
@@ -325,6 +361,11 @@ describe("the main conversation", () => {
     await settle();
   };
 
+  const signIn = async (user: string) => {
+    await act(async () => setUser(user));
+    await settle();
+  };
+
   it("keeps a draft, and a conversation asked for, with their tenant", async () => {
     await goTo("a");
     await mount(view());
@@ -342,6 +383,40 @@ describe("the main conversation", () => {
     expect(button("Ask").disabled).toBe(false);
     await goTo("");
   });
+
+  // The names of the user and tenant are the same again when the answer comes, or never changed.
+  for (const [name, leave] of [
+    ["a sign-in as somebody else in the same tenant", async () => signIn("other@example.com")],
+    ["a switch to another tenant and back", async () => goTo("b").then(() => goTo("a"))],
+  ] as const) {
+    it("drops what an earlier stay asked for after " + name, async () => {
+      await goTo("a");
+      await signIn("me@example.com");
+      await mount(view());
+      await type("Mine");
+      let made!: (r: Response) => void;
+      create = () => new Promise((r) => (made = r));
+      await press("Ask");
+      let loaded!: (r: Response) => void;
+      const old = new Promise<Response>((r) => (loaded = r));
+      const stale = view({ messages: [], facts: [fact({ title: "Of the earlier stay" })] });
+      answer = () => old;
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Collect the present state again"]')!.click());
+      answer = () => json(view({ messages: [], facts: [] }));
+      await leave();
+      await act(async () => {
+        made(json({ id: "c-old" }));
+        loaded(json(stale));
+      });
+      await settle();
+      expect(openChat).not.toHaveBeenCalled();
+      expect(host.textContent).not.toContain("Of the earlier stay");
+      expect(host.querySelector(".asstmain-count")).toBeNull();
+      expect(host.querySelector("textarea")!.value).toBe(name.startsWith("a switch") ? "Mine" : "");
+      await signIn("");
+      await goTo("");
+    });
+  }
 
   it("keeps what was typed while the conversation was made", async () => {
     await mount(view());

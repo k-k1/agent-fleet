@@ -12,8 +12,9 @@
   flex-direction: column;
   min-height: 0;
 }
-.asstmain-panel:focus {
-  outline: none;
+/* It fills the pane, so a ring outside it would be cut off. */
+.asstmain-panel:focus-visible {
+  outline-offset: -2px;
 }
 /* The view head has its own line below. */
 .asstmain-tabs [role="tablist"] {

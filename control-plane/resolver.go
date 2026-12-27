@@ -322,6 +322,21 @@ func (m *manager) checkTenantAdminAccess(ctx context.Context, ident store.Identi
 // records, creating the workspace on first use. tenantSel is the X-AF-Tenant
 // value (slug or tenant id); empty means "default selection".
 func (m *manager) resolveFull(ctx context.Context, key, email, tenantSel string) (*resolved, *apiError) {
+	return m.resolveWith(ctx, key, email, tenantSel, m.buildResolved)
+}
+
+// resolveExisting is resolveFull without creating a workspace: a member who has none gets an error.
+func (m *manager) resolveExisting(ctx context.Context, key, email, tenantSel string) (*resolved, *apiError) {
+	res, aerr := m.resolveWith(ctx, key, email, tenantSel, m.buildExisting)
+	if aerr == nil && res == nil {
+		return nil, &apiError{http.StatusNotFound, "workspace_not_found", "no workspace"}
+	}
+	return res, aerr
+}
+
+type resolveBuild func(context.Context, store.Identity, store.MembershipView) (*resolved, *apiError)
+
+func (m *manager) resolveWith(ctx context.Context, key, email, tenantSel string, build resolveBuild) (*resolved, *apiError) {
 	ident, err := m.upsertIdentity(ctx, email, key, m.roleHintFor(email))
 	if err != nil {
 		return nil, identityErr(err)
@@ -340,7 +355,7 @@ func (m *manager) resolveFull(ctx context.Context, key, email, tenantSel string)
 	if aerr := m.checkTenantIP(ctx, ident, mv); aerr != nil {
 		return nil, aerr
 	}
-	return m.buildResolved(ctx, ident, mv)
+	return build(ctx, ident, mv)
 }
 
 // resolveMembership maps a request's identity + selected tenant to its identity and
@@ -406,6 +421,12 @@ func (m *manager) buildResolved(ctx context.Context, ident store.Identity, mv st
 // buildResolvedWait is buildResolved; with wait false it answers 503 at once when another caller
 // holds the membership's build lock, instead of queueing behind a build that ignores ctx.
 func (m *manager) buildResolvedWait(ctx context.Context, ident store.Identity, mv store.MembershipView, wait bool) (*resolved, *apiError) {
+	return m.buildResolvedAs(ctx, ident, mv, wait, true)
+}
+
+// buildResolvedAs is buildResolvedWait; with create false a membership without a workspace is a nil
+// result instead of a new workspace.
+func (m *manager) buildResolvedAs(ctx context.Context, ident store.Identity, mv store.MembershipView, wait, create bool) (*resolved, *apiError) {
 	if c, ok := m.cachedRTFor(mv.MembershipID); ok {
 		return &resolved{rt: c.rt, ws: c.ws, ident: ident, mv: mv, gitEpoch: c.gitEpoch}, nil
 	}
@@ -422,6 +443,9 @@ func (m *manager) buildResolvedWait(ctx context.Context, ident store.Identity, m
 	ws, ok, err := m.store.GetWorkspaceByMembership(ctx, mv.MembershipID)
 	if err != nil {
 		return nil, internalErr(err)
+	}
+	if !ok && !create {
+		return nil, nil
 	}
 	if !ok {
 		ws, err = m.createWorkspace(ctx, mv, ident.UserKey)
@@ -445,15 +469,26 @@ func (m *manager) buildResolvedWait(ctx context.Context, ident store.Identity, m
 	return &resolved{rt: rt, ws: ws, ident: ident, mv: mv, gitEpoch: gitEpoch}, nil
 }
 
-// existingRuntime is the runtime of the membership's workspace, or nil when it has none yet: unlike
-// buildResolved it creates no workspace, for a caller that only looks.
-func (m *manager) existingRuntime(ctx context.Context, ident store.Identity, mv store.MembershipView) (runtime.Runtime, error) {
-	if _, ok, err := m.store.GetWorkspaceByMembership(ctx, mv.MembershipID); err != nil || !ok {
-		return nil, err
+// buildExisting is buildResolved for a caller that only looks: nil when the membership has no
+// workspace. The row is read first because the cache can outlive it, and again under the build lock
+// because it can be deleted in between.
+func (m *manager) buildExisting(ctx context.Context, ident store.Identity, mv store.MembershipView) (*resolved, *apiError) {
+	if _, ok, err := m.store.GetWorkspaceByMembership(ctx, mv.MembershipID); err != nil {
+		return nil, internalErr(err)
+	} else if !ok {
+		return nil, nil
 	}
-	res, aerr := m.buildResolved(ctx, ident, mv)
+	return m.buildResolvedAs(ctx, ident, mv, true, false)
+}
+
+// existingRuntime is the runtime of the membership's workspace, or nil when it has none.
+func (m *manager) existingRuntime(ctx context.Context, ident store.Identity, mv store.MembershipView) (runtime.Runtime, error) {
+	res, aerr := m.buildExisting(ctx, ident, mv)
 	if aerr != nil {
 		return nil, fmt.Errorf("%s: %s", aerr.code, aerr.message)
+	}
+	if res == nil {
+		return nil, nil
 	}
 	return res.rt, nil
 }
