@@ -70,3 +70,34 @@ func TestLockLedgerBehindABrokenLinkKeepsCopiesLocked(t *testing.T) {
 		})
 	}
 }
+
+// The storage comes back right after the ledger read as missing.
+func TestLockLedgerThatComesBackIsReadAgain(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	locked, other := t.TempDir(), t.TempDir()
+	if err := SetRepoLock(locked, true); err != nil {
+		t.Fatal(err)
+	}
+	conf, away := filepath.Join(home, ".config"), filepath.Join(home, "away")
+	if err := os.Rename(conf, away); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(home, "shared")
+	if err := os.Symlink(target, conf); err != nil {
+		t.Fatal(err)
+	}
+	afterLedgerMissing = func() {
+		if err := os.Rename(away, target); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterLedgerMissing = nil })
+	if !RepoLocked(locked) {
+		t.Error("a ledger that came back during the read lost its lock")
+	}
+	afterLedgerMissing = nil
+	if RepoLocked(other) {
+		t.Error("a copy that was never locked reads as locked")
+	}
+}

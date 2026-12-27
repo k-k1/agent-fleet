@@ -61,8 +61,14 @@ func readLockLedger() (lockLedger, error) {
 	var l lockLedger
 	b, err := os.ReadFile(lockLedgerPath())
 	if errors.Is(err, fs.ErrNotExist) {
+		if afterLedgerMissing != nil {
+			afterLedgerMissing()
+		}
 		if !behindBrokenLink(lockLedgerPath()) {
-			return lockLedger{Worktrees: map[string]bool{}}, nil
+			// Read again: the storage may have come back since the first read.
+			if b, err = os.ReadFile(lockLedgerPath()); errors.Is(err, fs.ErrNotExist) {
+				return lockLedger{Worktrees: map[string]bool{}}, nil
+			}
 		}
 	}
 	if err == nil {
@@ -84,6 +90,9 @@ func readLockLedger() (lockLedger, error) {
 	}
 	return l, nil
 }
+
+// afterLedgerMissing is a test seam: it runs after a read found no ledger.
+var afterLedgerMissing func()
 
 // behindBrokenLink reports whether the missing file p, or the nearest directory above it that has
 // a name on disk, is a link whose target is away. ~/.config can be a link to shared storage, and
