@@ -12,6 +12,7 @@ import { useCallback } from "react";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useT } from "../../lib/i18n/index.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { REFUSALS } from "./ProfileLoginModal.tsx";
 import { useAwsLoginStore, type AwsLoginTarget } from "./store.ts";
 
@@ -27,11 +28,15 @@ export function useProfileLogout(): (p: Pick<AwsLoginTarget, "name" | "label">, 
   const refreshExpiry = useAwsLoginStore((s) => s.refreshExpiry);
   return useCallback(
     async (p, others = []) => {
+      // Everything below is about the workspace of the user and tenant pressed under; once either
+      // changes, nothing more is sent and nothing is said about it on the other one's screen.
+      const scope = getFoldScopeRev();
       // The list the confirmation names must be the Agent's answer to this very ask, not the
       // store's: without it the confirmation could leave out a chain the logout signs out.
       // A failed ask returns null and leaves the previous list in the store, which must not be
       // mistaken for this answer (an empty array is a real answer, null is not).
       const fresh = await refreshExpiry();
+      if (getFoldScopeRev() !== scope) return false;
       const list = fresh === null ? null : useAwsLoginStore.getState().profiles;
       if (!list) {
         toast(tr("awslogin.logout_unreadable"));
@@ -75,16 +80,17 @@ export function useProfileLogout(): (p: Pick<AwsLoginTarget, "name" | "label">, 
         danger: true,
       });
       if (!ok) return false;
-      let r = await logoutProfile(target.name);
+      let r = await logoutProfile(target.name, scope);
       // Only a profile the fresh list still shows in this sign-in shares the login the member
       // confirmed: one moved to another sign-in meanwhile would sign that one out.
       const sameLogin = (n: string) => list.some((x) => x.name === n && !x.source && x.signIn === signIn);
       for (const name of signIn ? others.filter(sameLogin) : []) {
         if (r.ok || r.code !== "not_exported") break;
-        r = await logoutProfile(name);
+        r = await logoutProfile(name, scope);
       }
-      // Another press of the same profile is already running; its toast will say how it went.
-      if (!r.ok && r.code === "busy") return false;
+      // Another press of the same profile is already running, and its toast will say how it went;
+      // or the member moved to another workspace, whose screen this is not about.
+      if (!r.ok && (r.code === "busy" || r.code === "scope_changed")) return false;
       if (!r.ok) {
         const key = REFUSALS[r.code];
         toast(key ? tr(key) : tr("awslogin.logout_failed", { msg: r.message || r.code }), { kind: "error" });
