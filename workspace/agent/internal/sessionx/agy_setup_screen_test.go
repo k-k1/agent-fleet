@@ -7,6 +7,7 @@ package sessionx
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,22 @@ func TestAgySetupScreenRefusesASend(t *testing.T) {
 		t.Errorf("injectSessionPrompt = %v, want errInjectDecisionPending", err)
 	}
 	p.noneTypedInBoot()
+	// A peer message is refused back to its sender, not held for later.
+	if queueableBlocker(agy.SetupScreenState) {
+		t.Error("a peer message would be queued on the setup screen")
+	}
+}
+
+// Answering the screen is key input, which the refusal must leave open.
+func TestAgySetupScreenTakesKeys(t *testing.T) {
+	p := newAgySetupPane(t, "agytermskeys")
+	req := httptest.NewRequest("POST", "/sessions/"+p.name+"/input", strings.NewReader(`{"keys":["Down"]}`))
+	req.SetPathValue("name", p.name)
+	w := httptest.NewRecorder()
+	HandleSessionInput(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("keys = %d %s, want 200", w.Code, w.Body.String())
+	}
 }
 
 // The launch prompt has its own path, which asks no blocker.
