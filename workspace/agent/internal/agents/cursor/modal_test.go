@@ -32,6 +32,9 @@ func TestPaneModalReadsMeasuredCaptures(t *testing.T) {
 		"pane-plan.txt":            "plan",
 		"pane-plan-narrow.txt":     "plan",
 		"pane-composer-narrow.txt": "",
+		// 2026.12.23 in a git repository: a live menu takes the directory row's place too.
+		"pane-approval-git.txt": "permission",
+		"pane-plan-git.txt":     "plan",
 	} {
 		if got := paneModal(readPane(t, file), fixtureCwd); got != want {
 			t.Errorf("%s: paneModal = %q, want %q", file, got, want)
@@ -72,6 +75,11 @@ func TestPaneModalIgnoresTheWordsAboveTheComposer(t *testing.T) {
 	long := "/home/dev/repos/a-very-long-directory-name-for-wrapping/another-long-segment-here/proj"
 	wrapped := strings.Replace(composer, "  "+fixtureCwd+"\n",
 		"  /home/dev/repos/a-very-long-directory-name-for-\n  wrapping/another-long-segment-here/proj\n", 1)
+	// In a git repository the branch follows the directory, and a narrow pane breaks the row at
+	// the spaces around the dot and mid-word (measured).
+	row := func(lines ...string) string {
+		return strings.Replace(draft, "  "+fixtureCwd+"\n", "  "+strings.Join(lines, "\n  ")+"\n", 1)
+	}
 	for name, quote := range quotes {
 		for frame, c := range map[string]struct{ pane, cwd string }{
 			"placeholder":  {composer, fixtureCwd},
@@ -79,6 +87,15 @@ func TestPaneModalIgnoresTheWordsAboveTheComposer(t *testing.T) {
 			"wrapped path": {wrapped, long},
 			"~ path":       {strings.Replace(draft, fixtureCwd, "~/repos/proj", 1), "~/repos/proj"},
 			"deep path":    {deepDraft, deep},
+
+			"branch":                  {row(fixtureCwd + " · main"), fixtureCwd},
+			"detached HEAD":           {row(fixtureCwd + " · 35400e1"), fixtureCwd},
+			"wrapped before a branch": {row(fixtureCwd+" ·", "main"), fixtureCwd},
+			"wrapped before the dot":  {row(fixtureCwd, "· main"), fixtureCwd},
+			"wrapped branch": {row(fixtureCwd+" ·", "feature/a-very-long-branch-name-t",
+				"hat-has-to-wrap-on-a-narrow-pane-", "0123456789"), fixtureCwd},
+			"wrapped path and branch": {row("/home/dev/repos/a-very-long-directory-name-for-",
+				"wrapping/another-long-segment-here/proj ·", "main"), long},
 		} {
 			i := strings.Index(c.pane, "  → ")
 			if got := paneModal(c.pane[:i]+quote+c.pane[i:], c.cwd); got != "" {
@@ -92,6 +109,25 @@ func TestPaneModalIgnoresTheWordsAboveTheComposer(t *testing.T) {
 	} {
 		if got := paneModal(pane, fixtureCwd); got != "" {
 			t.Errorf("%s: paneModal = %q, want none", name, got)
+		}
+	}
+}
+
+// The transcript can quote a directory row, branch and all, above a live menu. Taking the menu's
+// rows for the rest of that branch would hide the menu, and the next send would confirm it.
+func TestPaneModalSeesTheMenuUnderAQuotedDirectoryRow(t *testing.T) {
+	for file, c := range map[string]struct{ menu, want string }{
+		"pane-approval-git.txt": {" Run this command?", "permission"},
+		"pane-plan-git.txt":     {" │ Ready to build?", "plan"},
+	} {
+		pane := readPane(t, file)
+		i := strings.Index(pane, c.menu)
+		if i < 0 {
+			t.Fatalf("%s lost its title", file)
+		}
+		quoted := pane[:i] + "  ~/proj · main\n" + pane[i:]
+		if got := paneModal(quoted, "~/proj"); got != c.want {
+			t.Errorf("%s: paneModal = %q, want %q", file, got, c.want)
 		}
 	}
 }
