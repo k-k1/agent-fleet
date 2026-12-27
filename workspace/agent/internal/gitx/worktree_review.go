@@ -2,8 +2,6 @@ package gitx
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -48,31 +46,52 @@ func FetchReviewHead(dir, ref string, still func() error) (string, error) {
 	return tip, err
 }
 
-// fetchFromOrigin fetches the commit a full ref of origin is at now. It goes through a ref of this
-// call's own: FETCH_HEAD is one file that every fetch in the repository writes, and the empty
-// --refmap keeps git from also moving origin's tracking refs, where two fetches at once fail on each
-// other's lock. still is asked once the commit is here, before anything is made of it: its error
-// means origin is no longer the repository the caller checked.
+// fetchFromOrigin fetches the commit a full ref of origin is at now, and writes no ref for it: every
+// fetch walks all the refs of the repository, and git dies with "bad object" on one that is deleted
+// between its listing and its read (measured on git 2.47: one fetch in five beside a loop that makes
+// and deletes refs), so a temporary ref here would fail the other fetches. FETCH_HEAD is no way out:
+// it is one file that every fetch in the repository writes. --dry-run --porcelain prints the commit
+// instead, and still brings its objects in; the rev-parse at the end fails if a git ever stops doing
+// so. The empty --refmap keeps git from moving origin's tracking refs, and fetch.writeCommitGraph=false
+// from writing the commit graph a member's configuration may ask for: two fetches at once fail on each
+// other's lock in both. --no-recurse-submodules overrides a configuration that would fetch the clone's
+// submodules too; the new worktree updates its own. still is asked once the commit is here, before
+// anything is made of it: its error means origin is no longer the repository the caller checked.
 func fetchFromOrigin(dir, ref string, still func() error) (string, error) {
-	id := make([]byte, 8)
-	_, _ = rand.Read(id)
-	tmp := "refs/agent-fleet/review/" + hex.EncodeToString(id)
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeSyncTimeout)
 	defer cancel()
-	cmd := CmdContext(ctx, dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", "+"+ref+":"+tmp)
+	cmd := CmdContext(ctx, dir, "-c", "fetch.writeCommitGraph=false",
+		"fetch", "--dry-run", "--porcelain", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin", "+"+ref)
 	cmd.Env = append(cmd.Env, "LC_ALL=C") // the message below is read
-	out, err := cmd.CombinedOutput()
-	defer func() { _, _ = Run(dir, "update-ref", "-d", tmp) }()
-	if err != nil && strings.Contains(string(out), "couldn't find remote ref") {
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil && strings.Contains(stderr.String(), "couldn't find remote ref") {
 		return "", fmt.Errorf("cannot fetch %s from origin: %w", ref, errNoRemoteRef)
 	}
 	if err != nil {
-		return "", fmt.Errorf("cannot fetch %s from origin: %v: %s", ref, err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("cannot fetch %s from origin: %v: %s", ref, err, strings.TrimSpace(stderr.String()))
+	}
+	tip := fetchedCommit(string(out))
+	if tip == "" {
+		// A ref git turns down, such as one of a shallow origin, is only a warning to it.
+		return "", fmt.Errorf("cannot fetch %s from origin: git named no commit: %s", ref, strings.TrimSpace(stderr.String()))
 	}
 	if err := still(); err != nil {
 		return "", err
 	}
-	return Run(dir, "rev-parse", "--verify", tmp+"^{commit}")
+	return Run(dir, "rev-parse", "--verify", tip+"^{commit}")
+}
+
+// fetchedCommit is the new object id in the output of `git fetch --porcelain` for a ref fetched into
+// none of the repository's: "* <old id> <new id> FETCH_HEAD". "" when no line is one.
+func fetchedCommit(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) == 4 && f[0] == "*" && f[3] == "FETCH_HEAD" {
+			return f[2]
+		}
+	}
+	return ""
 }
 
 // ErrBranchDiverged is a local branch that holds commits origin's branch of the same name does not,
