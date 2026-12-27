@@ -1,4 +1,4 @@
-// The Admin Egress allowlist (control-plane/egress.go allowlistList). The CP's own hosts arrive
+// The Admin Egress allowlist (control-plane/internal/egresssrv/api.go AllowlistList). The CP's own hosts arrive
 // as `builtin`: always admitted by the served policy, so they are listed without a Retire button.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";

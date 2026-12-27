@@ -18,7 +18,7 @@ import (
 var ErrEgressRefused = errors.New("egress policy refused the connection")
 
 // egressDeniedBody is what the Fleet proxy writes with its 403 when the allowlist refuses a
-// host (control-plane/egress_proxy.go, pinned by TestEgressProxyDenialBodyIsTheAgentsMarker).
+// host (control-plane/internal/egresssrv/proxy.go, pinned by TestEgressProxyDenialBodyIsTheAgentsMarker).
 // It is matched whole, so another proxy whose own reason merely starts with these words is not
 // taken for the Fleet's.
 // The status alone is not enough: the same proxy answers 403 for a destination that resolves

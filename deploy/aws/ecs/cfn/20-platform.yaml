@@ -783,7 +783,7 @@ Resources:
 
   # The CP's grant for the egress event archive, on the stack-owned bucket only. Managed, not
   # inline: the CP role's inline policies share IAM's 10,240-character total (#1576). Calls
-  # are the ones control-plane/egress_archive_sink.go makes: PutObject; HeadObject (needs
+  # are the ones control-plane/internal/egresssrv/archive_sink.go makes: PutObject; HeadObject (needs
   # s3:GetObject) and GetObject; no delete, no list. ListBucket carries no s3:prefix
   # condition on purpose: the check that turns HeadObject on an absent key into 404 instead
   # of 403 has no prefix to match, and Exists treats a 403 as an error. The bucket holds only

@@ -743,7 +743,7 @@ Implemented:
   deployment-wide mode (`egress_mode`). **An AI may only propose; a human approves** —
   nothing is applied automatically. The served policy (`GET /internal/egress/policy`) also
   always carries the CP's own hosts, those of `PUBLIC_BASE_URL` and `AF_CP_INTERNAL_URL`
-  (`cpEgressHosts`), as exact hosts outside that table: a workspace reaches the public base
+  (`egresssrv.CPHosts`), as exact hosts outside that table: a workspace reaches the public base
   through the egress path (on the AWS gateway its 443 is intercepted whatever `NO_PROXY` says),
   so no allowlist edit may cut it off from its CP (#2742). The Admin list shows them as built-in.
   The entry is a whole host (any port or path), it lifts none of the gateway's port and

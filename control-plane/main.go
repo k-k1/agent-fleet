@@ -29,6 +29,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/gitfsck"
 	"github.com/k-k1/agent-fleet/control-plane/internal/identitycheck"
@@ -76,7 +77,7 @@ type config struct {
 	// forward proxy's POST /internal/egress; egressDedup collapses would-block audit
 	// rows to one per (day, host). Both empty/nil unless egress is configured.
 	egressToken string
-	egressDedup *egressAuditDedup
+	egressDedup *egresssrv.AuditDedup
 	// egressProxyAddr mirrors AF_EGRESS_PROXY_ADDR: set = workspace containers are
 	// actually routed through the forward proxy. The member-facing check reports it as
 	// `configured` so the Console only warns about unreachable MCP hosts on deployments
@@ -86,7 +87,7 @@ type config struct {
 	// attribution reports as infrastructure (ADR 0122, addendum 2026-10-24).
 	egressInfra []netip.Prefix
 	// egressEventRetention mirrors AF_EGRESS_EVENT_RETENTION_DAYS: how long raw egress events
-	// and the address intervals that attribute them are kept (egress_purge.go). 0 = forever.
+	// and the address intervals that attribute them are kept (internal/egresssrv/purge.go). 0 = forever.
 	egressEventRetention time.Duration
 	// TTS read-aloud (docs/log/24 + ADR0013): base URL of the VOICEVOX engine the CP calls
 	// directly. In dev the CP runs on the host and reaches docker's published
@@ -119,20 +120,20 @@ func main() {
 	// Subcommand: `control-plane egress-proxy` runs the log-only forward proxy
 	// (docs/log/20 M2) instead of the CP server, reusing this same image/binary.
 	if len(os.Args) > 1 && os.Args[1] == "egress-proxy" {
-		runEgressProxy()
+		egresssrv.RunProxy()
 		return
 	}
 	// Subcommand: `control-plane egress-agent` runs the agent on the egress gateway (ADR
 	// 0122 decision 4, internal/egressagent): Squid's policy files from the CP, and Squid's
 	// log shipped to the CP from a file offset.
 	if len(os.Args) > 1 && os.Args[1] == "egress-agent" {
-		runEgressAgent()
+		egresssrv.RunAgent()
 		return
 	}
 	// Subcommand: `control-plane egress-relay` hands the gateway's intercepted port 443 to
 	// Squid as explicit CONNECTs (internal/egressagent.Relay).
 	if len(os.Args) > 1 && os.Args[1] == "egress-relay" {
-		runEgressRelay()
+		egresssrv.RunRelay()
 		return
 	}
 	// Subcommand: `control-plane drawio-preseed` fills the stencil cache ahead of
@@ -395,7 +396,7 @@ func main() {
 	mgr.publicBaseURL = strings.TrimRight(publicBaseURL, "/")
 	// Whether SSH is served is settled here, ahead of every reconciler and request.
 	mgr.ssh().InitServed(mgr.publicBaseURL)
-	if _, refused := cpEgressHostsOf(mgr.publicBaseURL, mgr.internalBaseURL); len(refused) > 0 && egressProxyAddr != "" {
+	if _, refused := egresssrv.CPHosts(mgr.workspaceFacingURLs()...); len(refused) > 0 && egressProxyAddr != "" {
 		log.Printf("WARNING: egress: %v not admitted as the CP's own host (not http(s), not one exact host, or an IPv6 literal): in enforce, workspaces cannot reach the CP there", refused)
 	}
 	// docs/log/81: the parent of the preview subdomains (e.g. pv.example.com). A leading
@@ -426,11 +427,11 @@ func main() {
 		autostart: envBool("AF_AUTOSTART", true),
 		// docs/log/20 M2 egress ingestion auth + audit dedup (empty token => endpoint 401s).
 		egressToken: os.Getenv("AF_EGRESS_TOKEN"),
-		egressDedup: &egressAuditDedup{},
+		egressDedup: &egresssrv.AuditDedup{},
 		// Whether containers are actually routed through the proxy (docs/log/48 §9).
 		egressProxyAddr:      egressProxyAddr,
-		egressInfra:          parseEgressInfraCIDRs(os.Getenv("AF_EGRESS_INFRA_CIDRS")),
-		egressEventRetention: parseEgressRetention(os.Getenv("AF_EGRESS_EVENT_RETENTION_DAYS")),
+		egressInfra:          egresssrv.ParseInfraCIDRs(os.Getenv("AF_EGRESS_INFRA_CIDRS")),
+		egressEventRetention: egresssrv.ParseRetention(os.Getenv("AF_EGRESS_EVENT_RETENTION_DAYS")),
 		// docs/log/24 TTS: the default is dev's docker-published endpoint (host loopback).
 		voicevoxURL: envx.Or("AF_VOICEVOX_URL", "http://127.0.0.1:50021"),
 		// docs/log/81: the parent of the preview subdomains. Empty = host-mode preview is
@@ -517,23 +518,23 @@ func main() {
 	// egress events has anything to attribute, and the recorder costs orchestrator reads.
 	if os.Getenv("AF_EGRESS_TOKEN") != "" {
 		iv := envx.DurationOr(os.Getenv("AF_EGRESS_ADDRESS_INTERVAL"), time.Minute)
-		go newAddressRecorder(mgr, iv).run(context.Background())
+		go egresssrv.NewAddressRecorder(mgr.store, egressWorkspaces{mgr}, iv).Run(context.Background())
 	}
 	// Raw events are deleted whether or not this deployment still ingests: retention must not
 	// depend on AF_EGRESS_TOKEN staying set.
 	if cfg.egressEventRetention > 0 {
-		purger := newEgressPurger(mgr, cfg.egressEventRetention)
+		purger := egresssrv.NewPurger(mgr.store, cfg.egressEventRetention)
 		if raw := os.Getenv("AF_EGRESS_ARCHIVE_URL"); raw != "" {
 			// A misconfigured archive stops the CP rather than falling back to deleting
 			// events the operator asked to keep.
-			sink, err := newEgressArchiveSink(context.Background(), raw)
+			sink, err := egresssrv.NewArchiveSink(context.Background(), raw)
 			if err != nil {
 				log.Fatalf("egress archive: %v", err)
 			}
-			purger.archive = newEgressArchiver(mgr.store, sink)
+			purger.Archive = egresssrv.NewArchiver(mgr.store, sink)
 			log.Printf("egress archive: raw events are archived per UTC day before the purge")
 		}
-		go purger.run(context.Background())
+		go purger.Run(context.Background())
 	} else if os.Getenv("AF_EGRESS_ARCHIVE_URL") != "" {
 		log.Printf("egress archive: ignored, AF_EGRESS_EVENT_RETENTION_DAYS=0 keeps raw events and nothing is purged")
 	}

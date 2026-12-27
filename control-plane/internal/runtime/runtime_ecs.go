@@ -220,7 +220,7 @@ func (f *ecsFactory) New(ws Workspace, keys SecretKeys, extraEnv []string) Runti
 // ecsLinkLocalNoProxy are the hosts an ECS task reaches over link-local addresses: the
 // task metadata and credentials endpoint (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI,
 // ECS_CONTAINER_METADATA_URI_V4) and the instance metadata service on ecs-ec2. The egress
-// proxy refuses link-local destinations (internalEgressDest), so an SDK that honours
+// proxy refuses link-local destinations (egresssrv.InternalDest), so an SDK that honours
 // http_proxy and finds them absent from NO_PROXY loses its task-role credentials.
 var ecsLinkLocalNoProxy = []string{"169.254.170.2", "169.254.169.254"}
 

@@ -79,3 +79,14 @@ func Ceiling(name string, def int) int {
 	}
 	return n
 }
+
+// First returns the first environment variable that has a value; whitespace-only counts
+// as unset.
+func First(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}

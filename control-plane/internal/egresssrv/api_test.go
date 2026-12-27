@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/storetest"
 )
 
 func TestEgressPolicy(t *testing.T) {
@@ -79,7 +80,7 @@ func TestEgressBatcher(t *testing.T) {
 func TestEgressStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -117,12 +118,12 @@ func TestEgressStore(t *testing.T) {
 	}
 }
 
-// egressAPI.ingest end-to-end: auth gate, aggregation, and a single deduped
+// API.ingest end-to-end: auth gate, aggregation, and a single deduped
 // would-block audit row per host.
 func TestEgressIngestHandler(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -130,12 +131,12 @@ func TestEgressIngestHandler(t *testing.T) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", &egressAuditDedup{}, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128", Dedup: &AuditDedup{}})
 	body := `{"events":[{"host":"api.anthropic.com","allowed":true,"count":3},` +
 		`{"host":"paste.ee","allowed":false,"count":2},{"host":"paste.ee","allowed":false,"count":1}]}`
 
 	w0 := httptest.NewRecorder()
-	eg.ingest(w0, httptest.NewRequest("POST", "/internal/egress", strings.NewReader(body)))
+	eg.Ingest(w0, httptest.NewRequest("POST", "/internal/egress", strings.NewReader(body)))
 	if w0.Code != 401 {
 		t.Fatalf("unauthorized: want 401 got %d", w0.Code)
 	}
@@ -143,7 +144,7 @@ func TestEgressIngestHandler(t *testing.T) {
 	r := httptest.NewRequest("POST", "/internal/egress", strings.NewReader(body))
 	r.Header.Set("Authorization", "Bearer tok")
 	w := httptest.NewRecorder()
-	eg.ingest(w, r)
+	eg.Ingest(w, r)
 	if w.Code != 204 {
 		t.Fatalf("authorized: want 204 got %d", w.Code)
 	}
@@ -173,7 +174,7 @@ func TestEgressIngestHandler(t *testing.T) {
 func TestAllowlistStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -233,7 +234,7 @@ func TestAllowlistStore(t *testing.T) {
 func TestEffectivePolicyEndpoint(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -243,7 +244,7 @@ func TestEffectivePolicyEndpoint(t *testing.T) {
 	}
 	_ = st.AddAllowlist(ctx, store.AllowlistEntry{ID: store.NewID(), Entry: "extra.internal", State: "active", AddedAt: store.NowTS()})
 	_ = st.SetSetting(ctx, "egress_mode", "enforce")
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 
 	entries, enforce := eg.effectivePolicy(ctx)
 	if !enforce {
@@ -264,14 +265,14 @@ func TestEffectivePolicyEndpoint(t *testing.T) {
 
 	// The proxy-facing endpoint requires the token.
 	w0 := httptest.NewRecorder()
-	eg.policy(w0, httptest.NewRequest("GET", "/internal/egress/policy", nil))
+	eg.Policy(w0, httptest.NewRequest("GET", "/internal/egress/policy", nil))
 	if w0.Code != 401 {
 		t.Fatalf("no token: want 401 got %d", w0.Code)
 	}
 	r := httptest.NewRequest("GET", "/internal/egress/policy", nil)
 	r.Header.Set("Authorization", "Bearer tok")
 	w := httptest.NewRecorder()
-	eg.policy(w, r)
+	eg.Policy(w, r)
 	if w.Code != 200 {
 		t.Fatalf("with token: want 200 got %d", w.Code)
 	}
@@ -286,7 +287,7 @@ func TestEffectivePolicyEndpoint(t *testing.T) {
 func TestEgressPolicyAlwaysAdmitsCPHosts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -295,17 +296,15 @@ func TestEgressPolicyAlwaysAdmitsCPHosts(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	_ = st.SetSetting(ctx, "egress_mode", "enforce")
-	m := &manager{store: st,
-		publicBaseURL:   "https://Console.Example.test",
-		internalBaseURL: "http://af-cp.af.svc.cluster.local:8081"}
-	eg := newEgressAPI(m, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128",
+		CPURLs: []string{"https://Console.Example.test", "http://af-cp.af.svc.cluster.local:8081"}})
 
 	served := func() (allow []string, enforce bool) {
 		t.Helper()
 		r := httptest.NewRequest("GET", "/internal/egress/policy", nil)
 		r.Header.Set("Authorization", "Bearer tok")
 		w := httptest.NewRecorder()
-		eg.policy(w, r)
+		eg.Policy(w, r)
 		var b struct {
 			Allowlist []string `json:"allowlist"`
 			Enforce   bool     `json:"enforce"`
@@ -347,7 +346,7 @@ func TestEgressPolicyAlwaysAdmitsCPHosts(t *testing.T) {
 
 	// The admin list shows them as built-in, apart from the product defaults.
 	w := httptest.NewRecorder()
-	eg.allowlistList(w, httptest.NewRequest("GET", "/api/admin/egress/allowlist", nil), store.Identity{})
+	eg.AllowlistList(w, httptest.NewRequest("GET", "/api/admin/egress/allowlist", nil), store.Identity{})
 	var lb struct {
 		Builtin []string `json:"builtin"`
 	}
@@ -359,9 +358,9 @@ func TestEgressPolicyAlwaysAdmitsCPHosts(t *testing.T) {
 	}
 
 	// No public base and no internal URL: nothing extra, and no empty entry.
-	bare := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
-	if hosts := bare.mgr.cpEgressHosts(); len(hosts) != 0 {
-		t.Fatalf("cpEgressHosts without URLs = %v, want none", hosts)
+	bare := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
+	if hosts := bare.cpHosts(); len(hosts) != 0 {
+		t.Fatalf("cpHosts without URLs = %v, want none", hosts)
 	}
 }
 
@@ -397,9 +396,9 @@ func TestCPEgressHostsOnlyExactHosts(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, refused := cpEgressHostsOf(c.public, c.internal)
+			got, refused := CPHosts(c.public, c.internal)
 			if !slices.Equal(got, c.want) || !slices.Equal(refused, c.refused) {
-				t.Fatalf("cpEgressHostsOf(%q, %q) = %v, refused %v; want %v, refused %v",
+				t.Fatalf("CPHosts(%q, %q) = %v, refused %v; want %v, refused %v",
 					c.public, c.internal, got, refused, c.want, c.refused)
 			}
 			p := newEgressPolicy(got)
@@ -436,13 +435,13 @@ func TestNormalizeEgressHostCanonicalisesIPv6(t *testing.T) {
 // out of the HTTP allowlist the agent writes for Squid, and served in their own field.
 func TestNormalizeEgressEntryTCP(t *testing.T) {
 	t.Parallel()
-	got, aerr := normalizeEgressEntry(" TCP:Git.Example.com.:22 ")
+	got, aerr := NormalizeEntry(" TCP:Git.Example.com.:22 ")
 	if aerr != nil || got != "tcp:git.example.com:22" {
 		t.Fatalf("got %q, %v", got, aerr)
 	}
 	for _, bad := range []string{"tcp:git.example.com:443", "tcp:git.example.com:3128", "tcp:.example.com:22",
 		"tcp:git.example.com", "tcp:db.example.com:1000-3100", "tcp:169.254.169.254:80"} {
-		if _, aerr := normalizeEgressEntry(bad); aerr == nil || aerr.status != 400 {
+		if _, aerr := NormalizeEntry(bad); aerr == nil || aerr.Status != 400 {
 			t.Errorf("%q accepted: %v", bad, aerr)
 		}
 	}
@@ -451,7 +450,7 @@ func TestNormalizeEgressEntryTCP(t *testing.T) {
 func TestPolicyEndpointServesTCPEntriesSeparately(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,11 +461,11 @@ func TestPolicyEndpointServesTCPEntriesSeparately(t *testing.T) {
 	for _, e := range []string{"extra.internal", "tcp:git.example.com:22", "tcp:db.example.com:11000-11999"} {
 		_ = st.AddAllowlist(ctx, store.AllowlistEntry{ID: store.NewID(), Entry: e, State: "active", AddedAt: store.NowTS()})
 	}
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 	r := httptest.NewRequest("GET", "/internal/egress/policy", nil)
 	r.Header.Set("Authorization", "Bearer tok")
 	w := httptest.NewRecorder()
-	eg.policy(w, r)
+	eg.Policy(w, r)
 	var body struct {
 		Allowlist []string `json:"allowlist"`
 		TCP       []struct {
@@ -491,11 +490,11 @@ func TestPolicyEndpointServesTCPEntriesSeparately(t *testing.T) {
 	}
 
 	// With none, the body has no tcp key: the bytes an older agent was served.
-	st2, _ := openMigratedSQLite(filepath.Join(t.TempDir(), "cp2.db"))
+	st2, _ := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp2.db"))
 	defer st2.Close()
 	_ = st2.Migrate(ctx)
 	w2 := httptest.NewRecorder()
-	newEgressAPI(&manager{store: st2}, "tok", "proxy:3128", nil, nil).policy(w2, r)
+	New(Options{Store: st2, Token: "tok", Proxy: "proxy:3128"}).Policy(w2, r)
 	if strings.Contains(w2.Body.String(), `"tcp"`) {
 		t.Errorf("tcp key without entries: %s", w2.Body.String())
 	}
@@ -506,7 +505,7 @@ func TestPolicyEndpointServesTCPEntriesSeparately(t *testing.T) {
 func TestStoredPrivateTCPEntryIsFlaggedAndNotShipped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	st, err := storetest.OpenMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,18 +522,18 @@ func TestStoredPrivateTCPEntryIsFlaggedAndNotShipped(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	eg := newEgressAPI(&manager{store: st}, "tok", "proxy:3128", nil, nil)
+	eg := New(Options{Store: st, Token: "tok", Proxy: "proxy:3128"})
 
 	pr := httptest.NewRequest("GET", "/internal/egress/policy", nil)
 	pr.Header.Set("Authorization", "Bearer tok")
 	pw := httptest.NewRecorder()
-	eg.policy(pw, pr)
+	eg.Policy(pw, pr)
 	if strings.Contains(pw.Body.String(), "10.0.0.5") || !strings.Contains(pw.Body.String(), "203.0.113.7") {
 		t.Errorf("policy body: %s", pw.Body.String())
 	}
 
 	lw := httptest.NewRecorder()
-	eg.allowlistList(lw, httptest.NewRequest("GET", "/api/admin/egress/allowlist", nil), store.Identity{})
+	eg.AllowlistList(lw, httptest.NewRequest("GET", "/api/admin/egress/allowlist", nil), store.Identity{})
 	var list struct {
 		Allowlist []map[string]any `json:"allowlist"`
 	}
@@ -550,11 +549,11 @@ func TestStoredPrivateTCPEntryIsFlaggedAndNotShipped(t *testing.T) {
 		t.Errorf("invalid_reason flags: %v", flagged)
 	}
 
-	activate := func(api egressAPI, id string) int {
+	activate := func(api API, id string) int {
 		req := httptest.NewRequest("POST", "/api/admin/egress/allowlist/"+id+"/state", strings.NewReader(`{"state":"active"}`))
 		req.SetPathValue("id", id)
 		w := httptest.NewRecorder()
-		api.allowlistState(w, req, store.Identity{})
+		api.AllowlistState(w, req, store.Identity{})
 		return w.Code
 	}
 	if err := st.SetAllowlistState(ctx, oldID, "retired"); err != nil {
@@ -579,7 +578,7 @@ func TestStoredPrivateTCPEntryIsFlaggedAndNotShipped(t *testing.T) {
 	}
 
 	// A lookup failure fails the request instead of letting the transition through.
-	failing := newEgressAPI(&manager{store: getFailsStore{st}}, "tok", "proxy:3128", nil, nil)
+	failing := New(Options{Store: getFailsStore{st}, Token: "tok", Proxy: "proxy:3128"})
 	if code := activate(failing, oldID); code != 500 {
 		t.Errorf("lookup failure: status %d, want 500", code)
 	}

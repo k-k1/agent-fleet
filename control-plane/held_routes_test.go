@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -151,7 +152,7 @@ func heldTestCP(t *testing.T, agentURL string) *httptest.Server {
 	// auth exemptions behind for later tests.
 	setRouteSwitches(t)
 	restoreAuthExemptions(t)
-	cp := httptest.NewServer(buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{}}))
+	cp := httptest.NewServer(buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egresssrv.AuditDedup{}}))
 	t.Cleanup(cp.Close)
 	return cp
 }

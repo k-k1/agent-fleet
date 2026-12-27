@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// installerEgressHostsPath is shared with control-plane's egress_installer_hosts_test.go,
+// installerEgressHostsPath is shared with control-plane's internal/egresssrv/installer_hosts_test.go,
 // which checks the same list against the default egress allowlist.
 const installerEgressHostsPath = "testdata/installer-egress-hosts.txt"
 

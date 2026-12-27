@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/wiretest"
 )
 
@@ -75,31 +76,31 @@ func wiremapConvertedWireTypes(t *testing.T, root string) []string {
 	return out
 }
 
-// --- (1) egressAPI.checkHosts (Console: EgressCheck) ---
+// --- (1) egresssrv.API.CheckHosts (Console: EgressCheck) ---
 
 type egressCheckIn struct {
 	Configured bool
 	Mode       string
 	Enforce    bool
-	Hosts      map[string]egressHostVerdict
+	Hosts      map[string]egresssrv.HostVerdict
 }
 
 func TestWireEquivEgressCheck(t *testing.T) {
 	inputs := []egressCheckIn{
 		{Configured: true, Mode: "enforce", Enforce: true,
-			Hosts: map[string]egressHostVerdict{"a.example": {Host: "a.example", Allowed: true, Proposed: false}}},
+			Hosts: map[string]egresssrv.HostVerdict{"a.example": {Host: "a.example", Allowed: true, Proposed: false}}},
 		// The caller has already make()d it, so it is never nil there; but an empty map
 		// and a nil map are `{}` and `null` on the wire, so measure both.
-		{Configured: false, Mode: "log-only", Enforce: false, Hosts: map[string]egressHostVerdict{}},
+		{Configured: false, Mode: "log-only", Enforce: false, Hosts: map[string]egresssrv.HostVerdict{}},
 	}
-	got := wiretest.AssertEquiv(t, "egressAPI.checkHosts", inputs,
-		func(in egressCheckIn) any { // old (copy of the map literal in egress_member.go)
+	got := wiretest.AssertEquiv(t, "egresssrv.API.CheckHosts", inputs,
+		func(in egressCheckIn) any { // old (copy of the map literal in internal/egresssrv/member.go)
 			return map[string]any{
 				"configured": in.Configured, "mode": in.Mode, "enforce": in.Enforce, "hosts": in.Hosts,
 			}
 		},
 		func(in egressCheckIn) any {
-			return egressCheckWire{
+			return egresssrv.CheckWire{
 				Configured: in.Configured, Mode: in.Mode, Enforce: in.Enforce, Hosts: in.Hosts,
 			}
 		})
@@ -454,7 +455,7 @@ func TestWireHandoffKeyCountsAreIndependentlyFixed(t *testing.T) {
 func TestWireEquivConvertedSitesAreAllCovered(t *testing.T) {
 	// converted wire type -> name of its equivalence test. Add a type, add it here too.
 	covered := map[string]string{
-		"egressCheckWire":       "TestWireEquivEgressCheck",
+		"CheckWire":             "TestWireEquivEgressCheck",
 		"hostStatsWire":         "TestWireEquivHostStats",
 		"hostUpdateStatusWire":  "TestWireEquivUpdateStatus",
 		"workItemsPayloadWire":  "TestWireEquivWorkItemsPayload",

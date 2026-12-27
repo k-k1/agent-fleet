@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/egressallow"
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -54,7 +55,7 @@ func (d cpDeps) ServerIdentity(ctx context.Context) mcpsrv.ServerIdentity {
 		PublicBaseURL: d.m.publicBaseURL,
 	}
 }
-func (d cpDeps) EgressDefaults() []string { return d.m.egressBuiltin() }
+func (d cpDeps) EgressDefaults() []string { return egresssrv.Builtin(d.m.workspaceFacingURLs()...) }
 func (d cpDeps) StopWorkspaceByMembership(ctx context.Context, mid string) error {
 	return d.m.stopWorkspaceByMembership(ctx, mid)
 }
@@ -503,14 +504,14 @@ func catalogEgressHost(host string) (string, bool) {
 	if h == "" || strings.HasPrefix(h, ".") || strings.HasPrefix(h, "*") || egressallow.IsTCPEntry(h) {
 		return "", false
 	}
-	entry, aerr := normalizeEgressEntry(h)
+	entry, aerr := egresssrv.NormalizeEntry(h)
 	if aerr != nil {
 		return "", false
 	}
 	return entry, true
 }
 
-// ProposeEgress is proposeEgressEntry for one host the catalog add's server dials. A host that is
+// ProposeEgress is egresssrv.ProposeEntry for one host the catalog add's server dials. A host that is
 // not an allowlist entry, or a full queue of requests, is reported, not an error: the add itself
 // stands, and the member can still ask for it from the egress note.
 func (c cpMCPCatalog) ProposeEgress(ctx context.Context, ident store.Identity, mv store.MembershipView, host, reason string) (mcpcatalogsrv.EgressProposal, error) {
@@ -518,13 +519,13 @@ func (c cpMCPCatalog) ProposeEgress(ctx context.Context, ident store.Identity, m
 	if !ok {
 		return mcpcatalogsrv.EgressProposal{Host: host, State: "invalid"}, nil
 	}
-	p, aerr := proposeEgressEntry(ctx, c.mgr.store, ident, mv, entry, reason)
+	p, aerr := egresssrv.ProposeEntry(ctx, c.mgr.store, ident, mv, entry, reason)
 	switch {
 	case aerr == nil:
-		return mcpcatalogsrv.EgressProposal{Host: entry, State: p.state, ID: p.id}, nil
-	case aerr.code == codeEgressTooMany:
+		return mcpcatalogsrv.EgressProposal{Host: entry, State: p.State, ID: p.ID}, nil
+	case aerr.Code == egresssrv.CodeTooMany:
 		return mcpcatalogsrv.EgressProposal{Host: entry, State: "capped"}, nil
 	default:
-		return mcpcatalogsrv.EgressProposal{}, errors.New(aerr.code + ": " + aerr.message)
+		return mcpcatalogsrv.EgressProposal{}, errors.New(aerr.Code + ": " + aerr.Message)
 	}
 }

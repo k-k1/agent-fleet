@@ -127,7 +127,6 @@ func TestCredentialClientsRefuseRedirectedPost(t *testing.T) {
 	clients := map[string]*http.Client{
 		"bbHTTPClient":       bbHTTPClient,
 		"ghDeviceHTTPClient": ghDeviceHTTPClient,
-		"egress batcher":     newEgressBatcher("http://unused.invalid", "tok").client,
 	}
 	for name, c := range clients {
 		for _, code := range redirectCodes {

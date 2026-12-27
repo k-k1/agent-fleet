@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"bytes"
@@ -477,10 +477,10 @@ func TestEgressArchiveGCSSinkTruncatedRead(t *testing.T) {
 
 func TestNewEgressArchiveSinkGCS(t *testing.T) {
 	newFakeGCS(t) // STORAGE_EMULATOR_HOST: the client needs no credentials
-	if _, err := newEgressArchiveSink(context.Background(), "gs:///p"); err == nil {
+	if _, err := NewArchiveSink(context.Background(), "gs:///p"); err == nil {
 		t.Error("gs:// without a bucket must be rejected")
 	}
-	s, err := newEgressArchiveSink(context.Background(), "gs://bkt/some/prefix/")
+	s, err := NewArchiveSink(context.Background(), "gs://bkt/some/prefix/")
 	if err != nil {
 		t.Fatal(err)
 	}

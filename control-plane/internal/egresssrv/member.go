@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 // Member-facing egress allowlist face — the safety valve that ties the MCP registry to
 // egress control (docs/log/48 §9 / P5, docs/log/20 M3).
@@ -41,7 +41,7 @@ import (
 const (
 	codeEgressEntryInvalid = "egress_entry_invalid"
 	codeEgressEntryBroad   = "egress_entry_too_broad"
-	codeEgressTooMany      = "egress_too_many_proposals"
+	CodeTooMany            = "egress_too_many_proposals"
 	// codeEgressPolicyUnavailable: the check could not read the policy it answers from.
 	codeEgressPolicyUnavailable = "egress_policy_unavailable"
 )
@@ -51,11 +51,11 @@ const (
 // turning one request into an unbounded loop.
 const maxEgressCheckHosts = 50
 
-// maxOpenEgressProposals caps the outstanding queue. Duplicate entries are collapsed
+// MaxOpenProposals caps the outstanding queue. Duplicate entries are collapsed
 // below, so this only bites on a client inventing distinct hosts — at which point the
 // approval queue is the thing being damaged, and refusing is kinder than burying the
 // real requests.
-const maxOpenEgressProposals = 200
+const MaxOpenProposals = 200
 
 // maxEgressReasonLen keeps a free-text reason to something an admin can read in a list.
 const maxEgressReasonLen = 500
@@ -66,15 +66,15 @@ const maxEgressReasonLen = 500
 // never-match is exactly the failure this whole feature exists to prevent.
 var egressEntryRe = regexp.MustCompile(`^\.?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
 
-// normalizeEgressEntry validates a proposed entry and returns it in the policy's own
+// NormalizeEntry validates a proposed entry and returns it in the policy's own
 // normal form (lowercase, "*.x" as ".x", no trailing dot).
-func normalizeEgressEntry(raw string) (string, *apiError) {
+func NormalizeEntry(raw string) (string, *APIError) {
 	if egressallow.IsTCPEntry(raw) {
 		// A TCP passthrough (ADR 0122, addendum 2026-11-05) opens non-HTTP access to one
 		// host, so it is validated by its own grammar and stored in its canonical spelling.
 		t, err := egressallow.ParseTCPEntry(raw)
 		if err != nil {
-			return "", &apiError{http.StatusBadRequest, codeEgressEntryInvalid, err.Error() + ": " + raw}
+			return "", &APIError{http.StatusBadRequest, codeEgressEntryInvalid, err.Error() + ": " + raw}
 		}
 		return t.String(), nil
 	}
@@ -82,14 +82,14 @@ func normalizeEgressEntry(raw string) (string, *apiError) {
 	e = strings.TrimPrefix(e, "*") // "*.x" -> ".x", the form newEgressPolicy stores
 	e = strings.TrimSuffix(e, ".") // a trailing FQDN dot never appears in an entry
 	if e == "" || strings.Contains(e, "..") || !egressEntryRe.MatchString(e) {
-		return "", &apiError{http.StatusBadRequest, codeEgressEntryInvalid,
+		return "", &APIError{http.StatusBadRequest, codeEgressEntryInvalid,
 			"entry must be a host or a .suffix, with no scheme / port / path: " + raw}
 	}
 	// ".com" would open an entire TLD to every workspace in the deployment. A member
 	// asking for a destination never needs that, and an admin approving a queue of
 	// requests should not have to spot it.
 	if strings.HasPrefix(e, ".") && strings.Count(e, ".") < 2 {
-		return "", &apiError{http.StatusBadRequest, codeEgressEntryBroad,
+		return "", &APIError{http.StatusBadRequest, codeEgressEntryBroad,
 			"a suffix entry must cover a domain, not a whole TLD: " + raw}
 	}
 	return e, nil
@@ -118,12 +118,12 @@ func normalizeEgressHost(raw string) string {
 
 // egressPolicyUnavailable is the 503 for a check that could not read the policy. The cause
 // goes to the log, not the wire.
-func egressPolicyUnavailable(err error) *apiError {
-	return &apiError{http.StatusServiceUnavailable, codeEgressPolicyUnavailable, errref.Message(errref.Log(err))}
+func egressPolicyUnavailable(err error) *APIError {
+	return &APIError{http.StatusServiceUnavailable, codeEgressPolicyUnavailable, errref.Message(errref.Log(err))}
 }
 
-// egressHostVerdict is one destination's answer.
-type egressHostVerdict struct {
+// HostVerdict is one destination's answer.
+type HostVerdict struct {
 	Host    string `json:"host"`    // the normalized host the verdict is about
 	Allowed bool   `json:"allowed"` // the effective allowlist covers it
 	// Proposed reports that a pending request already covers this host — so the Console
@@ -131,13 +131,13 @@ type egressHostVerdict struct {
 	Proposed bool `json:"proposed"`
 }
 
-// checkHosts (GET /api/egress/check?host=a&host=b) answers, per destination, whether the
+// CheckHosts (GET /api/egress/check?host=a&host=b) answers, per destination, whether the
 // deployment's egress policy lets a workspace reach it.
 //
 // `configured` is the honest gate: with no forward proxy wired (the default — docs/log/20 M2
 // ships the container wiring OFF), nothing is constrained and the Console must stay quiet
 // rather than warn about a restriction that does not exist in this deployment.
-func (a egressAPI) checkHosts(w http.ResponseWriter, r *http.Request, _ store.Identity, _ store.MembershipView) {
+func (a API) CheckHosts(w http.ResponseWriter, r *http.Request, _ store.Identity, _ store.MembershipView) {
 	// A failed read is an error, not a verdict: the fallback policy (defaults only) would
 	// answer allowed=false for a host an active entry admits, and the Console would offer to
 	// request it again. The Console treats a failed check as "nothing to say".
@@ -170,24 +170,24 @@ func (a egressAPI) checkHosts(w http.ResponseWriter, r *http.Request, _ store.Id
 	// Keyed by the string the caller sent, not by the normalized host: the Console looks
 	// the answer up by exactly what it asked about, so the two sides cannot drift apart
 	// over a normalisation detail.
-	out := make(map[string]egressHostVerdict, len(hosts))
+	out := make(map[string]HostVerdict, len(hosts))
 	for _, raw := range hosts {
 		h := normalizeEgressHost(raw)
 		if h == "" {
 			continue
 		}
-		out[raw] = egressHostVerdict{Host: h, Allowed: pol.Allows(h), Proposed: pendingPol.Allows(h)}
+		out[raw] = HostVerdict{Host: h, Allowed: pol.Allows(h), Proposed: pendingPol.Allows(h)}
 	}
 	mode := "log-only"
 	if enforce {
 		mode = "enforce"
 	}
-	writeJSON(w, http.StatusOK, egressCheckWire{
+	writeJSON(w, http.StatusOK, CheckWire{
 		Configured: a.proxy != "", Mode: mode, Enforce: enforce, Hosts: out,
 	})
 }
 
-// egressCheckWire is the response of GET /api/egress/check (the Console's `EgressCheck`,
+// CheckWire is the response of GET /api/egress/check (the Console's `EgressCheck`,
 // console/src/features/settings/mcp/egressCheck.ts).
 //
 // was: map[string]any{"configured":…, "mode":…, "enforce":…, "hosts":…}
@@ -195,14 +195,14 @@ func (a egressAPI) checkHosts(w http.ResponseWriter, r *http.Request, _ store.Id
 // or mode="" would drop the key and change the wire. Hosts is always make'd and never
 // nil, so `{}` is emitted. TestWireEquivEgressCheck (wiremap_equiv_test.go) shows the
 // equivalence against the old map.
-type egressCheckWire struct {
-	Configured bool                         `json:"configured"`
-	Mode       string                       `json:"mode"`
-	Enforce    bool                         `json:"enforce"`
-	Hosts      map[string]egressHostVerdict `json:"hosts"`
+type CheckWire struct {
+	Configured bool                   `json:"configured"`
+	Mode       string                 `json:"mode"`
+	Enforce    bool                   `json:"enforce"`
+	Hosts      map[string]HostVerdict `json:"hosts"`
 }
 
-// propose (POST /api/egress/propose) files a request to allow one destination. Body:
+// Propose (POST /api/egress/propose) files a request to allow one destination. Body:
 // {entry, reason}. It creates a PROPOSED entry only — never an active one — which is what
 // makes this safe to expose to an ordinary member.
 //
@@ -210,53 +210,53 @@ type egressCheckWire struct {
 // EffectiveAllowlist ignores scope, so recording the requester's tenant on the row would
 // promise a per-tenant rule the proxy does not implement. The tenant is carried on the
 // audit entry instead, where it is context rather than a claim about effect.
-func (a egressAPI) propose(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+func (a API) Propose(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
 	var b struct{ Entry, Reason string }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_body", "invalid JSON"})
 		return
 	}
-	entry, aerr := normalizeEgressEntry(b.Entry)
+	entry, aerr := NormalizeEntry(b.Entry)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	p, aerr := proposeEgressEntry(r.Context(), a.store, ident, mv, entry, b.Reason)
+	p, aerr := ProposeEntry(r.Context(), a.store, ident, mv, entry, b.Reason)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	// Answering an existing row with its state (rather than filing a duplicate) lets the Console
 	// just re-check and drop its warning.
-	out := map[string]any{"entry": entry, "state": p.state}
-	if p.id != "" {
-		out["id"] = p.id
+	out := map[string]any{"entry": entry, "state": p.State}
+	if p.ID != "" {
+		out["id"] = p.ID
 	}
-	if p.already {
+	if p.Already {
 		out["already"] = true
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// egressProposed is what proposeEgressEntry did: state active (already allowed; nothing filed)
+// Proposed is what ProposeEntry did: state active (already allowed; nothing filed)
 // or proposed (filed now, or already, with already set).
-type egressProposed struct {
-	state, id string
-	already   bool
+type Proposed struct {
+	State, ID string
+	Already   bool
 }
 
-// egressProposeStore is what proposeEgressEntry needs of the store.
+// egressProposeStore is what ProposeEntry needs of the store.
 type egressProposeStore interface {
 	ProposeAllowlist(ctx context.Context, e store.AllowlistEntry, maxOpen int, audit store.AuditLog) (store.AllowlistEntry, bool, error)
 }
 
-// proposeEgressEntry files a request to allow the normalised entry, for POST /api/egress/propose
+// ProposeEntry files a request to allow the normalised entry, for POST /api/egress/propose
 // and the MCP catalog's add alike: a proposed row at most, never an active one, deduplicated
 // against what is already active or asked for anywhere in the table, within
-// maxOpenEgressProposals (429 egress_too_many_proposals past it). The store does the check, the
+// MaxOpenProposals (429 egress_too_many_proposals past it). The store does the check, the
 // count and the insert serialised, so concurrent requests file one row per entry and never pass
 // the cap. A filed row is audited as egress.propose in the same transaction.
-func proposeEgressEntry(ctx context.Context, st egressProposeStore, ident store.Identity, mv store.MembershipView, entry, reason string) (egressProposed, *apiError) {
+func ProposeEntry(ctx context.Context, st egressProposeStore, ident store.Identity, mv store.MembershipView, entry, reason string) (Proposed, *APIError) {
 	reason = strings.TrimSpace(reason)
 	if len(reason) > maxEgressReasonLen {
 		reason = reason[:maxEgressReasonLen]
@@ -271,19 +271,19 @@ func proposeEgressEntry(ctx context.Context, st egressProposeStore, ident store.
 		ID: store.NewID(), TenantID: mv.TenantID, ActorKind: "user", ActorID: ident.ID,
 		Action: "egress.propose", Target: entry, Detail: "reason=" + reason, At: store.NowTS(),
 	}
-	got, found, err := st.ProposeAllowlist(ctx, e, maxOpenEgressProposals, audit)
+	got, found, err := st.ProposeAllowlist(ctx, e, MaxOpenProposals, audit)
 	switch {
 	case errors.Is(err, store.ErrAllowlistProposalsFull):
-		return egressProposed{}, &apiError{http.StatusTooManyRequests, codeEgressTooMany,
+		return Proposed{}, &APIError{http.StatusTooManyRequests, CodeTooMany,
 			"too many pending allowlist requests — ask an administrator to work through the queue"}
 	case err != nil:
-		return egressProposed{}, internalErr(err)
+		return Proposed{}, internalErr(err)
 	case found && got.State == "active":
-		return egressProposed{state: "active", already: true}, nil
+		return Proposed{State: "active", Already: true}, nil
 	case found:
 		// A retired row is not found: a previously rejected entry may legitimately be asked for
 		// again, with a new reason.
-		return egressProposed{state: "proposed", id: got.ID, already: true}, nil
+		return Proposed{State: "proposed", ID: got.ID, Already: true}, nil
 	}
-	return egressProposed{state: "proposed", id: e.ID}, nil
+	return Proposed{State: "proposed", ID: e.ID}, nil
 }

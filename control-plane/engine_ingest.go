@@ -40,6 +40,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -254,7 +255,7 @@ func engineIngestResolve(ctx context.Context, src engineIngestSource) (engineRes
 
 // engineIngestCheckDirectURL refuses a plain url the fetch task must never be pointed at: not
 // https, carrying userinfo, or naming a destination that resolves to loopback / link-local
-// (cloud metadata) / unspecified — the same rule the egress proxy applies (internalEgressDest).
+// (cloud metadata) / unspecified — the same rule the egress proxy applies (egresssrv.InternalDest).
 // The resolve step itself fetches nothing from a plain url; this is the one place the
 // destination is judged before a task is launched.
 func engineIngestCheckDirectURL(raw string) *apiError {
@@ -271,7 +272,7 @@ func engineIngestCheckDirectURL(raw string) *apiError {
 	if u.User != nil {
 		return bad("the url must not carry a user name or password")
 	}
-	if internalEgressDest(u.Hostname()) {
+	if egresssrv.InternalDest(u.Hostname()) {
 		return bad("the url points at an internal address")
 	}
 	return nil

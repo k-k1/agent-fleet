@@ -37,16 +37,7 @@ docs_bridge.go
 drawio_preseed.go
 drawio_stencils.go
 efs_home_op.go
-egress.go
-egress_address_recorder.go
-egress_agent.go
-egress_archive.go
-egress_archive_sink.go
-egress_attribution.go
-egress_member.go
-egress_policy.go
-egress_proxy.go
-egress_purge.go
+egress_wiring.go
 engine_access.go
 engine_admin.go
 engine_admin_ingest.go

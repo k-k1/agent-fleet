@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcalls"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -518,7 +519,7 @@ func TestMyMCPCallsThroughTheRoute(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mux := buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{}})
+	mux := buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egresssrv.AuditDedup{}})
 	get := func(email, tenant string) (int, mcpcalls.Response) {
 		r := httptest.NewRequest(http.MethodGet, "/api/usage/me/mcp-calls", nil)
 		if email != "" {

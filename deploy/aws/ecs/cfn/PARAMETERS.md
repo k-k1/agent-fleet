@@ -1560,7 +1560,7 @@ recovery window, so a name that repeated on gateway → nat-gateway → gateway 
 create; the interface id makes it new each time the gateway is created.
 
 The CP only holds the token once 30-ingress has been updated (`update.sh`) and a new CP task has
-started. Until then `egressAPI.tokenOK` answers 401, the gateway agent never gets a first policy,
+started. Until then `egresssrv.API.tokenOK` answers 401, the gateway agent never gets a first policy,
 and its bootstrap mode stays closed (ADR 0122), which cuts every workspace off that is routed
 through the gateway. So the route must not move first: `GatewayRouteEnabled=false` builds the
 gateway (interface, token, instance, address) while `WorkspaceDefaultRoute` stays on the NAT

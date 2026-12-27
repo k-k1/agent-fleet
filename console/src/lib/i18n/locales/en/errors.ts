@@ -326,7 +326,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_kind_unknown": "Unknown agent kind.",
   "err.mcp_timeout_range": "The timeout must be between 1000 and 120000 ms.",
   "err.mcp_headers_unreadable": "The stored headers cannot be decrypted. Re-enter every header value.",
-  // Egress allowlist requests (docs/log/48 §9 / control-plane/egress_member.go)
+  // Egress allowlist requests (docs/log/48 §9 / control-plane/internal/egresssrv/member.go)
   "err.egress_entry_invalid":
     "An allowlist entry must be a host or a .suffix.example.com, with no scheme, port or path.",
   "err.egress_entry_too_broad": "A whole TLD (.com and the like) cannot be requested. Name a domain.",

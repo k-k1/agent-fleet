@@ -38,7 +38,7 @@ const ModeEnforce = generatedHeader + "# mode: enforce\n" +
 	"http_access deny !CONNECT !af_allowed\n"
 
 // squidEntryRe is a dstdomain entry Squid reads as one token: a host or a ".suffix". The
-// CP validates entries on the way in (normalizeEgressEntry); this guards the file against
+// CP validates entries on the way in (egresssrv.NormalizeEntry); this guards the file against
 // anything that slipped past, since one bad line can make Squid refuse the whole file.
 // An IPv6 literal is not matched here: renderAllow takes it through
 // egressallow.CanonicalIPv6 and writes it twice, bare and bracketed. Squid keeps a

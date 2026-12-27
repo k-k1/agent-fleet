@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"os"
@@ -8,7 +8,7 @@ import (
 
 // installerEgressHostsPath is the Workspace Agent's list of installer download hosts;
 // workspace/agent's installer_egress_hosts_test.go keeps it in step with the installers.
-const installerEgressHostsPath = "../workspace/agent/testdata/installer-egress-hosts.txt"
+const installerEgressHostsPath = "../../../workspace/agent/testdata/installer-egress-hosts.txt"
 
 // TestDefaultEgressAllowlistAdmitsInstallers is what stops a Console install button from
 // failing on the first deployment that enforces egress: every installer host is admitted

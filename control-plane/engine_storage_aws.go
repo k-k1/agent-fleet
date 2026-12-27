@@ -4,17 +4,15 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/objstore"
 )
 
 type engineStorageS3API interface {
@@ -52,7 +50,7 @@ func (a *engineAWSStorageMetadata) Stat(ctx context.Context, key string) engineS
 			ChecksumSHA256: aws.ToString(out.ChecksumSHA256), VersionID: aws.ToString(out.VersionId),
 		}
 	}
-	if engineStorageNotFound(err) {
+	if objstore.NotFound(err) {
 		return engineStorageObjectMetadata{State: engineStorageMissing}
 	}
 	// AccessDenied, missing credentials, timeouts and every unclassified failure are unknown.
@@ -125,16 +123,4 @@ func (a *engineAWSStorageMetadata) Prefix(ctx context.Context, key string, n int
 	}
 	defer out.Body.Close()
 	return io.ReadAll(io.LimitReader(out.Body, int64(n)))
-}
-
-func engineStorageNotFound(err error) bool {
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case "NotFound", "NoSuchKey", "NoSuchObject":
-			return true
-		}
-	}
-	var responseErr *smithyhttp.ResponseError
-	return errors.As(err, &responseErr) && responseErr.HTTPStatusCode() == http.StatusNotFound
 }

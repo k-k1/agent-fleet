@@ -277,8 +277,7 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	exemptPrefix("/internal/")
 	tn := newTenantAPI(cfg.mgr)
 	adm := newAdminAPI(cfg.mgr)
-	eg := newEgressAPI(cfg.mgr, cfg.egressToken, cfg.egressProxyAddr, cfg.egressDedup, cfg.egressInfra)
-	eg.retention = cfg.egressEventRetention
+	eg := newEgressAPI(cfg)
 	mux.HandleFunc("GET /api/tenants", tn.withIdentity(tn.list))
 	mux.HandleFunc("GET /api/admin/tenants", adm.withIdentity(adm.listTenants))
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/members", adm.listMembers)
@@ -423,25 +422,25 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	// Cloud cost — the AWS invoice (docs/log/67 + ADR 0048). Deliberately NOT folded into
 	// /api/admin/usage: that one is occupancy in seconds and exists everywhere, this one
 	// is money and exists only on AWS. Same reason the Console gives them different names.
-	mux.HandleFunc("GET /api/cost/profile", adm.withIdentity(adm.costProfileHandler))                   // is there a bill here at all
-	mux.HandleFunc("GET /api/cost/me", adm.withMembership(adm.myCloudCost))                             // the caller's OWN attributed spend
-	mux.HandleFunc("GET /api/admin/cloud-cost", adm.cloudCost)                                          // per-member totals (+ shared, super_admin only)
-	mux.HandleFunc("GET /api/admin/sessions", adm.allSessions)                                          // deployment-wide session overview (super_admin / tenant_admin)
-	mux.HandleFunc("GET /api/admin/audit", adm.audit)                                                   // audit log ledger (super_admin / tenant_admin, docs/log/20 M1)
-	mux.HandleFunc("GET /api/admin/egress", eg.withSuperAdmin(eg.stats))                                // egress observation stats (super_admin, docs/log/20 M2)
-	mux.HandleFunc("GET /api/admin/egress/events", eg.withSuperAdmin(eg.events))                        // raw events with attribution (super_admin, ADR 0122)
-	mux.HandleFunc("POST /internal/egress", eg.ingest)                                                  // egress proxy -> CP ingestion (AF_EGRESS_TOKEN, docs/log/20 M2)
-	mux.HandleFunc("GET /internal/egress/policy", eg.policy)                                            // effective allowlist+mode -> proxy (docs/log/20 M3)
-	mux.HandleFunc("GET /api/admin/egress/allowlist", eg.withSuperAdmin(eg.allowlistList))              // allowlist entries (super_admin, docs/log/20 M3)
-	mux.HandleFunc("POST /api/admin/egress/allowlist", eg.withSuperAdmin(eg.allowlistAdd))              // add allowlist entry (super_admin)
-	mux.HandleFunc("POST /api/admin/egress/allowlist/{id}/state", eg.withSuperAdmin(eg.allowlistState)) // approve/retire (super_admin)
-	mux.HandleFunc("GET /api/admin/egress/mode", eg.withSuperAdmin(eg.mode))                            // read egress mode (super_admin)
-	mux.HandleFunc("PUT /api/admin/egress/mode", eg.withSuperAdmin(eg.mode))                            // set log-only/enforce (super_admin)
+	mux.HandleFunc("GET /api/cost/profile", adm.withIdentity(adm.costProfileHandler))                    // is there a bill here at all
+	mux.HandleFunc("GET /api/cost/me", adm.withMembership(adm.myCloudCost))                              // the caller's OWN attributed spend
+	mux.HandleFunc("GET /api/admin/cloud-cost", adm.cloudCost)                                           // per-member totals (+ shared, super_admin only)
+	mux.HandleFunc("GET /api/admin/sessions", adm.allSessions)                                           // deployment-wide session overview (super_admin / tenant_admin)
+	mux.HandleFunc("GET /api/admin/audit", adm.audit)                                                    // audit log ledger (super_admin / tenant_admin, docs/log/20 M1)
+	mux.HandleFunc("GET /api/admin/egress", adm.withSuperAdmin(eg.Stats))                                // egress observation stats (super_admin, docs/log/20 M2)
+	mux.HandleFunc("GET /api/admin/egress/events", adm.withSuperAdmin(eg.Events))                        // raw events with attribution (super_admin, ADR 0122)
+	mux.HandleFunc("POST /internal/egress", eg.Ingest)                                                   // egress proxy -> CP ingestion (AF_EGRESS_TOKEN, docs/log/20 M2)
+	mux.HandleFunc("GET /internal/egress/policy", eg.Policy)                                             // effective allowlist+mode -> proxy (docs/log/20 M3)
+	mux.HandleFunc("GET /api/admin/egress/allowlist", adm.withSuperAdmin(eg.AllowlistList))              // allowlist entries (super_admin, docs/log/20 M3)
+	mux.HandleFunc("POST /api/admin/egress/allowlist", adm.withSuperAdmin(eg.AllowlistAdd))              // add allowlist entry (super_admin)
+	mux.HandleFunc("POST /api/admin/egress/allowlist/{id}/state", adm.withSuperAdmin(eg.AllowlistState)) // approve/retire (super_admin)
+	mux.HandleFunc("GET /api/admin/egress/mode", adm.withSuperAdmin(eg.Mode))                            // read egress mode (super_admin)
+	mux.HandleFunc("PUT /api/admin/egress/mode", adm.withSuperAdmin(eg.Mode))                            // set log-only/enforce (super_admin)
 	// Member face (docs/log/48 §9): "can a workspace reach this MCP server's host, and if not,
 	// let me ask". The write produces a PROPOSED entry only — approval stays super_admin
-	// on the routes above, so this cannot widen egress (egress_member.go).
-	mux.HandleFunc("GET /api/egress/check", eg.withMembership(eg.checkHosts)) // per-host verdict + deployment mode
-	mux.HandleFunc("POST /api/egress/propose", eg.withMembership(eg.propose)) // request an allowlist entry (proposed)
+	// on the routes above, so this cannot widen egress (internal/egresssrv/member.go).
+	mux.HandleFunc("GET /api/egress/check", adm.withMembership(eg.CheckHosts)) // per-host verdict + deployment mode
+	mux.HandleFunc("POST /api/egress/propose", adm.withMembership(eg.Propose)) // request an allowlist entry (proposed)
 }
 
 // Personal Access Tokens (Console-issued) for the MCP endpoint (docs/0006).

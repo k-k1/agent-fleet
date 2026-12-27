@@ -27,7 +27,7 @@ func (noLedgerStore) SetScheduleReuse(context.Context, store.Schedule, string, s
 // next fire goes to the new target (#5492). The fire either sends to the old target or, when that is
 // gone, creates a replacement for it. On both dialects.
 func TestRetargetDuringAFireWins(t *testing.T) {
-	archiveDialects(t, func(t *testing.T, st *store.SQL) {
+	eachStoreDialect(t, func(t *testing.T, st *store.SQL) {
 		ctx := context.Background()
 		mid := realMembership(t, st, ctx)
 		mv := store.MembershipView{MembershipID: mid, TenantID: "default"}

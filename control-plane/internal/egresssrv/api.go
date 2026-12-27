@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"context"
@@ -19,7 +19,7 @@ import (
 
 // Egress observation ingestion + read (docs/log/20 M2, log-only forward proxy).
 //
-// The proxy (egress_proxy.go) batches destination observations and POSTs them to
+// The proxy (proxy.go) batches destination observations and POSTs them to
 // /internal/egress; the CP aggregates them into egress_daily and mirrors the FIRST
 // would-block sighting of each host per day into the audit ledger (action=
 // egress.observe) so operators see exfil-shaped attempts without the log flooding.
@@ -53,15 +53,15 @@ type egressEvent struct {
 	Port int `json:"port,omitempty"`
 }
 
-// egressAuditDedup collapses would-block audit rows to one per (day, host) so a
+// AuditDedup collapses would-block audit rows to one per (day, host) so a
 // chatty blocked host doesn't flood the ledger. Reset when the day rolls over.
-type egressAuditDedup struct {
+type AuditDedup struct {
 	mu   sync.Mutex
 	day  string
 	seen map[string]bool
 }
 
-func (d *egressAuditDedup) firstToday(day, host string) bool {
+func (d *AuditDedup) firstToday(day, host string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.day != day {
@@ -81,7 +81,7 @@ func bearerToken(r *http.Request) string {
 
 // tokenOK checks the shared AF_EGRESS_TOKEN bearer in constant time, so the token cannot
 // be guessed by timing.
-func (a egressAPI) tokenOK(r *http.Request) bool {
+func (a API) tokenOK(r *http.Request) bool {
 	return a.token != "" &&
 		subtle.ConstantTimeCompare([]byte(bearerToken(r)), []byte(a.token)) == 1
 }
@@ -97,38 +97,52 @@ type egressStore interface {
 	store.SettingsStore
 }
 
-// egressAPI is the egress observation/allowlist handler set.
+// API is the egress observation/allowlist handler set.
 // The /internal/* routes (ingest, policy) are authenticated by the shared
 // AF_EGRESS_TOKEN bearer — NOT a user session — so they register directly;
-// the /api/admin/egress* routes register through withSuperAdmin.
-type egressAPI struct {
-	memberAuth
+// main registers the /api/admin/egress* routes through withSuperAdmin and the member ones through
+// withMembership.
+type API struct {
 	token string // AF_EGRESS_TOKEN ("" = ingestion/policy disabled)
 	// proxy is AF_EGRESS_PROXY_ADDR — the ONLY thing that actually constrains a
 	// workspace (main.go injects http(s)_proxy into every container when it is set).
 	// Empty means this deployment has no egress control at all, which the member-facing
 	// check reports as configured=false so the Console does not warn about a restriction
-	// that is not there (egress_member.go).
+	// that is not there (member.go).
 	proxy string
-	dedup *egressAuditDedup
+	dedup *AuditDedup
 	store egressStore
 	// infra is AF_EGRESS_INFRA_CIDRS: source ranges attributed to the stack itself rather
-	// than reported as unattributed (egress_attribution.go).
+	// than reported as unattributed (attribution.go).
 	infra []netip.Prefix
 	// retention is AF_EGRESS_EVENT_RETENTION_DAYS as a duration: an id-carrying event older
-	// than this is refused (egress_purge.go). Zero keeps every event and refuses none.
+	// than this is refused (purge.go). Zero keeps every event and refuses none.
 	retention time.Duration
 	// now is the clock the retention bound is read against; nil is time.Now.
 	now func() time.Time
+	// cpURLs are the URLs workspaces reach this Control Plane by.
+	cpURLs []string
 }
 
-func newEgressAPI(m *manager, token, proxy string, dedup *egressAuditDedup, infra []netip.Prefix) egressAPI {
-	return egressAPI{memberAuth: memberAuth{m}, token: token, proxy: proxy, dedup: dedup, store: m.store, infra: infra}
+// Options is what New needs of the deployment; the fields of API say what each is for.
+type Options struct {
+	Store     store.Store
+	Token     string
+	Proxy     string
+	Dedup     *AuditDedup
+	Infra     []netip.Prefix
+	Retention time.Duration
+	// CPURLs are the URLs workspaces reach this Control Plane by (CPHosts).
+	CPURLs []string
+}
+
+func New(o Options) API {
+	return API{token: o.Token, proxy: o.Proxy, dedup: o.Dedup, store: o.Store, infra: o.Infra, retention: o.Retention, cpURLs: o.CPURLs}
 }
 
 // auditAdmin records a deployment-wide admin action (docs/log/20 M3: allowlist/mode edits
 // are themselves audited). Best-effort.
-func (a egressAPI) auditAdmin(ctx context.Context, ident store.Identity, action, target, detail string) {
+func (a API) auditAdmin(ctx context.Context, ident store.Identity, action, target, detail string) {
 	_ = a.store.InsertAudit(ctx, store.AuditLog{
 		ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
 		Action: action, Target: target, Detail: detail, At: store.NowTS(),
@@ -142,7 +156,7 @@ func (a egressAPI) auditAdmin(ctx context.Context, ident store.Identity, action,
 // When the active entries cannot be read it still answers, with the defaults alone, so the
 // proxy keeps a working policy; a caller that reports a verdict to a person must use
 // readEffectivePolicy instead, because a verdict built on that fallback is a guess.
-func (a egressAPI) effectivePolicy(ctx context.Context) (entries []string, enforce bool) {
+func (a API) effectivePolicy(ctx context.Context) (entries []string, enforce bool) {
 	entries, enforce, _ = a.readEffectivePolicy(ctx)
 	return entries, enforce
 }
@@ -150,8 +164,8 @@ func (a egressAPI) effectivePolicy(ctx context.Context) (entries []string, enfor
 // readEffectivePolicy is effectivePolicy plus the read errors, joined. With err non-nil the
 // result is the fallback for whatever could not be read (no active entries, log-only), not
 // the deployment's policy.
-func (a egressAPI) readEffectivePolicy(ctx context.Context) (entries []string, enforce bool, err error) {
-	entries = a.mgr.egressBuiltin()
+func (a API) readEffectivePolicy(ctx context.Context) (entries []string, enforce bool, err error) {
+	entries = Builtin(a.cpURLs...)
 	extra, listErr := a.store.EffectiveAllowlist(ctx)
 	// The store can return the rows read so far together with the error; a partial list is
 	// no policy, so it is dropped.
@@ -162,10 +176,10 @@ func (a egressAPI) readEffectivePolicy(ctx context.Context) (entries []string, e
 	return entries, mode == "enforce", errors.Join(listErr, modeErr)
 }
 
-// policy (GET /internal/egress/policy) serves the effective allowlist +
+// Policy (GET /internal/egress/policy) serves the effective allowlist +
 // mode to the forward proxy, which polls it so admin edits take effect without a proxy
 // restart. AF_EGRESS_TOKEN bearer (authGate-exempt), same as ingestion.
-func (a egressAPI) policy(w http.ResponseWriter, r *http.Request) {
+func (a API) Policy(w http.ResponseWriter, r *http.Request) {
 	if !a.tokenOK(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -181,13 +195,13 @@ func (a egressAPI) policy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
-// ingest (POST /internal/egress) receives a batch of observations from the
+// Ingest (POST /internal/egress) receives a batch of observations from the
 // egress proxy. Deployment-internal: authenticated by the shared AF_EGRESS_TOKEN bearer
 // (not a user session — it is authGate-exempt). A malformed row is skipped and the audit
 // insert is best-effort, but a store failure answers 500 so the proxy keeps the batch and
 // retries. A row with an ID is stored once however often it is resent; a row without one,
 // recorded before the failure, is counted again on that retry (at-least-once).
-func (a egressAPI) ingest(w http.ResponseWriter, r *http.Request) {
+func (a API) Ingest(w http.ResponseWriter, r *http.Request) {
 	if !a.tokenOK(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -279,7 +293,7 @@ func (a egressAPI) ingest(w http.ResponseWriter, r *http.Request) {
 }
 
 // auditWouldBlock records the first would-block observation of a host per day.
-func (a egressAPI) auditWouldBlock(ctx context.Context, day, host string, allowed bool) {
+func (a API) auditWouldBlock(ctx context.Context, day, host string, allowed bool) {
 	if allowed || a.dedup == nil || !a.dedup.firstToday(day, host) {
 		return
 	}
@@ -312,10 +326,10 @@ func rawEgressEvent(e egressEvent, host string) (store.EgressEvent, bool) {
 	}, true
 }
 
-// stats (GET /api/admin/egress?days=N) serves aggregated egress stats
+// Stats (GET /api/admin/egress?days=N) serves aggregated egress stats
 // (busiest destination hosts with would-allow / would-block split). Attribution is
 // deployment-wide in M2, so this is super_admin only.
-func (a egressAPI) stats(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+func (a API) Stats(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	days := 7
 	if v := r.URL.Query().Get("days"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 90 {
@@ -350,9 +364,9 @@ func invalidTCPReason(entry string) string {
 	return ""
 }
 
-// allowlistList (GET /api/admin/egress/allowlist?state=) lists allowlist
+// AllowlistList (GET /api/admin/egress/allowlist?state=) lists allowlist
 // entries, optionally filtered by state (active | proposed | retired). super_admin only.
-func (a egressAPI) allowlistList(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+func (a API) AllowlistList(w http.ResponseWriter, r *http.Request, _ store.Identity) {
 	rows, err := a.store.ListAllowlist(r.Context(), r.URL.Query().Get("state"), 500)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
@@ -371,20 +385,20 @@ func (a egressAPI) allowlistList(w http.ResponseWriter, r *http.Request, _ store
 		}
 		out = append(out, row)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"allowlist": out, "defaults": defaultEgressAllowlist, "builtin": a.mgr.cpEgressHosts()})
+	writeJSON(w, http.StatusOK, map[string]any{"allowlist": out, "defaults": defaultEgressAllowlist, "builtin": a.cpHosts()})
 }
 
-// allowlistAdd (POST /api/admin/egress/allowlist) adds an ACTIVE entry.
+// AllowlistAdd (POST /api/admin/egress/allowlist) adds an ACTIVE entry.
 // Body: {entry, reason?, tenant?}. super_admin only; the change is audited.
-func (a egressAPI) allowlistAdd(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a API) AllowlistAdd(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	var b struct{ Entry, Reason, Tenant string }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_body", "invalid JSON"})
 		return
 	}
 	// Same normalisation and validation as the member request path, so dead entries and
 	// whole-TLD openings like ".com" cannot get in through the admin route either.
-	entry, aerr := normalizeEgressEntry(b.Entry)
+	entry, aerr := NormalizeEntry(b.Entry)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -401,16 +415,16 @@ func (a egressAPI) allowlistAdd(w http.ResponseWriter, r *http.Request, ident st
 	writeJSON(w, http.StatusOK, map[string]any{"id": e.ID, "entry": e.Entry, "state": e.State})
 }
 
-// allowlistState (POST /api/admin/egress/allowlist/{id}/state) transitions
+// AllowlistState (POST /api/admin/egress/allowlist/{id}/state) transitions
 // an entry: approve a proposed one (active), or retire one. Body: {state}. super_admin.
-func (a egressAPI) allowlistState(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a API) AllowlistState(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	var b struct{ State string }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_body", "invalid JSON"})
 		return
 	}
 	if b.State != "active" && b.State != "retired" && b.State != "proposed" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_state", "state must be active|retired|proposed"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_state", "state must be active|retired|proposed"})
 		return
 	}
 	id := r.PathValue("id")
@@ -424,7 +438,7 @@ func (a egressAPI) allowlistState(w http.ResponseWriter, r *http.Request, ident 
 		}
 		if ok {
 			if reason := invalidTCPReason(e.Entry); reason != "" {
-				writeAPIErr(w, &apiError{http.StatusBadRequest, codeEgressEntryInvalid, reason + ": " + e.Entry})
+				writeAPIErr(w, &APIError{http.StatusBadRequest, codeEgressEntryInvalid, reason + ": " + e.Entry})
 				return
 			}
 		}
@@ -437,9 +451,9 @@ func (a egressAPI) allowlistState(w http.ResponseWriter, r *http.Request, ident 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// mode (GET|PUT /api/admin/egress/mode) reads or sets the deployment
+// Mode (GET|PUT /api/admin/egress/mode) reads or sets the deployment
 // egress mode. PUT body: {enforce:bool}. super_admin only; a change is audited.
-func (a egressAPI) mode(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a API) Mode(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	if r.Method == http.MethodGet {
 		mode, _ := a.store.GetSetting(r.Context(), "egress_mode")
 		if mode == "" {
@@ -450,7 +464,7 @@ func (a egressAPI) mode(w http.ResponseWriter, r *http.Request, ident store.Iden
 	}
 	var b struct{ Enforce bool }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", "invalid JSON"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_body", "invalid JSON"})
 		return
 	}
 	mode := "log-only"

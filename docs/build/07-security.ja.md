@@ -613,7 +613,7 @@ agent は `secrets.enc` を読み、`secrets.json` を移行しないので、�
 - **allowlist は版管理**（`egress_allowlist`: active / proposed / retired）+ デプロイ全体のモード
   （`egress_mode`）。**AI は提案のみ・人間が承認**（自動適用しない）。配る policy
   （`GET /internal/egress/policy`）には、この表と別に CP 自身のホスト（`PUBLIC_BASE_URL` と
-  `AF_CP_INTERNAL_URL` のもの、`cpEgressHosts`）が完全一致のホストとして必ず入る。Workspace は
+  `AF_CP_INTERNAL_URL` のもの、`egresssrv.CPHosts`）が完全一致のホストとして必ず入る。Workspace は
   公開 base に egress の経路を通って届く（AWS の gateway では `NO_PROXY` に関係なく 443 が横取り
   される）ので、allowlist の編集で CP から切り離されてはならない（#2742）。Admin の一覧では組み込みと表示する。
   エントリはホスト全体（どのポート・パスも）で、gateway のポートと内部アドレスの拒否は解除しない。ホストが完全一致の

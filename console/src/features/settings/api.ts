@@ -324,7 +324,7 @@ export type MemberStats = {
 /** GET /api/admin/workspace-sizing: deployment-wide and immutable while the Console runs. */
 export const getWorkspaceSizing = (): Promise<Reply<WsSizing>> => api("api/admin/workspace-sizing");
 
-// --- Egress allowlist (control-plane egress.go, super admin) -------------------------------
+// --- Egress allowlist (control-plane/internal/egresssrv/api.go, super admin) -------------------------------
 /** One host of GET /api/admin/egress: what the proxy let through and what it refused. */
 export type EgressStat = { host: string; allowed: number; blocked: number };
 export type EgressStats = { egress: EgressStat[]; days: number; mode: string; enforce: boolean };

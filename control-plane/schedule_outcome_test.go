@@ -221,7 +221,7 @@ func TestScheduleOutcomeSameSecondRearmAndPause(t *testing.T) {
 // the scheduler's record of a run (or of a hold for a removed owner) clears it.
 // On both dialects (archiveDialects).
 func TestScheduleRearmedAfterRunWrites(t *testing.T) {
-	archiveDialects(t, testScheduleRearmedAfterRunWrites)
+	eachStoreDialect(t, testScheduleRearmedAfterRunWrites)
 }
 
 func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {

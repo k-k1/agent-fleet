@@ -15,12 +15,6 @@ audit.go adminAPI.audit x1 {audit,limit,truncated}
 cloudcost.go adminAPI.cloudCost x1 {attributed_micro,from,members,meta,monthly,monthly_members,monthly_members_total,shared_groups,shared_micro,shared_roles,shared_services,to} cond{monthly,monthly_members,monthly_members_total,shared_groups,shared_micro,shared_roles,shared_services}
 cloudcost.go adminAPI.oneMemberCloudCost x1 {days,from,meta,monthly,services,to,total_micro} cond{monthly}
 drawio_stencils.go drawioStencils.index x1 {cached,sets,version}
-egress.go egressAPI.allowlistAdd x1 {entry,id,state}
-egress.go egressAPI.allowlistList x1 {allowlist,builtin,defaults}
-egress.go egressAPI.mode x2 {enforce,mode}
-egress.go egressAPI.policy x1 {allowlist,enforce,tcp} cond{tcp}
-egress.go egressAPI.stats x1 {days,egress,enforce,mode}
-egress_member.go egressAPI.propose x1 {already,entry,id,state} cond{already,id}
 engine_admin.go engineAdminAPI.put x2 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
 engine_admin.go engineAdminAPI.putClass x1 {api,base_models,box,class,class_default,class_is_default,class_replace_pending,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,class_replace_pending,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
 engine_admin.go engineAdminAPI.putIdle x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
@@ -48,6 +42,12 @@ git_lfs_locks.go gitServerAPI.lfsLockCreate x2 {lock,message}
 git_lfs_locks.go gitServerAPI.lfsLocksList x1 {locks,next_cursor}
 git_lfs_locks.go gitServerAPI.lfsLocksVerify x1 {next_cursor,ours,theirs}
 git_lfs_locks.go gitServerAPI.lfsUnlock x1 {lock}
+internal/egresssrv/api.go API.AllowlistAdd x1 {entry,id,state}
+internal/egresssrv/api.go API.AllowlistList x1 {allowlist,builtin,defaults}
+internal/egresssrv/api.go API.Mode x2 {enforce,mode}
+internal/egresssrv/api.go API.Policy x1 {allowlist,enforce,tcp} cond{tcp}
+internal/egresssrv/api.go API.Stats x1 {days,egress,enforce,mode}
+internal/egresssrv/member.go API.Propose x1 {already,entry,id,state} cond{already,id}
 internal/mcpsrv/mcp_server.go ServerAPI.AdminDelete x1 {deleted,name}
 internal/mcpsrv/mcp_server.go ServerAPI.AdminList x1 {google_workspace,servers,tenant}
 internal/mcpsrv/mcp_server.go ServerAPI.Distribute x1 {servers,unreadable,watchSources}

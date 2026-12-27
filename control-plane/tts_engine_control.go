@@ -12,6 +12,7 @@ import (
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -85,17 +86,17 @@ var newTTSEngine = newTTSEngineFromEnv
 // belongs to someone else. Cluster and region fall back to the workspace's AF_ECS_* when
 // the dedicated AF_TTS_ECS_* are absent.
 func newTTSEngineFromEnv() *engineECS {
-	service := firstEnv("AF_TTS_ECS_SERVICE")
+	service := envx.First("AF_TTS_ECS_SERVICE")
 	if service == "" {
 		return nil
 	}
-	region := firstEnv("AF_TTS_ECS_REGION", "AF_ECS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION")
+	region := envx.First("AF_TTS_ECS_REGION", "AF_ECS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION")
 	ac, err := awscfg.LoadDefaultConfig(context.Background(), awscfg.WithRegion(region))
 	if err != nil {
 		log.Printf("tts: ecs engine control disabled (aws config: %v)", err)
 		return nil
 	}
-	cluster := firstEnv("AF_TTS_ECS_CLUSTER", "AF_ECS_CLUSTER")
+	cluster := envx.First("AF_TTS_ECS_CLUSTER", "AF_ECS_CLUSTER")
 	log.Printf("tts: voicevox engine managed via ecs (cluster=%s service=%s)", cluster, service)
 	return &engineECS{api: ecs.NewFromConfig(ac), key: "tts", cluster: cluster, service: service}
 }

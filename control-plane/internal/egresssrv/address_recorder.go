@@ -1,4 +1,4 @@
-package main
+package egresssrv
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 
 // addressRecorder keeps workspace_address current: which workspace held which address and
 // when (ADR 0122, addendum 2026-10-24). Egress events are attributed against it at read
-// time (egress_attribution.go).
+// time (attribution.go).
 //
 // It polls the orchestrator rather than recording at Start, because the address changes
 // without the CP: the ECS service scheduler replaces a failed task with a new ENI, and a
@@ -23,7 +23,8 @@ import (
 // would also double the orchestrator reads, which share ECS's per-account throttle with
 // every other task call the CP makes.
 type addressRecorder struct {
-	mgr      *manager
+	st       store.Store
+	runtimes Workspaces
 	interval time.Duration
 	holder   string
 	now      func() time.Time
@@ -55,19 +56,28 @@ const addressUnresolvedGrace = 15 * time.Minute
 // moved to the back of the next sweep instead of holding the sweep until its deadline.
 const addressReadTimeout = 20 * time.Second
 
-func newAddressRecorder(mgr *manager, interval time.Duration) *addressRecorder {
-	return &addressRecorder{mgr: mgr, interval: interval, holder: store.NewID(), now: time.Now}
+// Workspaces is the runtimes the recorder asks.
+type Workspaces interface {
+	Runtime(ws store.Workspace) runtime.Runtime
+	// AddressSnapshot is one read for a whole sweep, nil where the runtime family has none.
+	AddressSnapshot(ctx context.Context) runtime.AddressSnapshot
 }
 
-// addressReleaseHook is Config.OnAddressesReleasing: what a docker or Kubernetes workspace
+func NewAddressRecorder(st store.Store, runtimes Workspaces, interval time.Duration) *addressRecorder {
+	return &addressRecorder{st: st, runtimes: runtimes, interval: interval, holder: store.NewID(), now: time.Now}
+}
+
+// AddressReleaseHook is Config.OnAddressesReleasing: what a docker or Kubernetes workspace
 // holds just before a Stop takes it away, so one started and stopped between two sweeps is
-// still on record. Rows only: the next sweep closes them once the holder is gone.
-func addressReleaseHook(m *manager) runtime.AddressReleaseHook {
+// still on record. Rows only: the next sweep closes them once the holder is gone. st is asked at each
+// call, because a runtime can be configured before the store is there; nil records nothing.
+func AddressReleaseHook(st func() store.Store) runtime.AddressReleaseHook {
 	return func(ctx context.Context, membershipID, workspaceID string, held []runtime.HeldAddress) {
-		if m.store == nil {
+		st := st()
+		if st == nil {
 			return
 		}
-		if err := m.store.UpsertWorkspaceAddresses(ctx, membershipID, toWorkspaceAddresses(membershipID, workspaceID, held)); err != nil {
+		if err := st.UpsertWorkspaceAddresses(ctx, membershipID, toWorkspaceAddresses(membershipID, workspaceID, held)); err != nil {
 			log.Printf("egress address recorder: record released addresses of %s: %v", workspaceID, err)
 		}
 	}
@@ -88,7 +98,7 @@ func toWorkspaceAddresses(membershipID, workspaceID string, held []runtime.HeldA
 	return out
 }
 
-func (ar *addressRecorder) run(ctx context.Context) {
+func (ar *addressRecorder) Run(ctx context.Context) {
 	log.Printf("egress address recorder: interval=%s", ar.interval)
 	t := time.NewTicker(ar.interval)
 	defer t.Stop()
@@ -108,7 +118,7 @@ func (ar *addressRecorder) run(ctx context.Context) {
 func (ar *addressRecorder) tick(ctx context.Context) {
 	ttl := 3 * ar.interval
 	sent := time.Now()
-	ok, err := ar.mgr.store.AcquireCPLease(ctx, addressRecorderLease, ar.holder, ttl)
+	ok, err := ar.st.AcquireCPLease(ctx, addressRecorderLease, ar.holder, ttl)
 	if err != nil {
 		log.Printf("egress address recorder: lease: %v", err)
 		return
@@ -130,7 +140,7 @@ func (ar *addressRecorder) sweep(ctx context.Context) {
 	if ar.unresolvedSince == nil {
 		ar.unresolvedSince = map[string]time.Time{}
 	}
-	tenants, err := ar.mgr.store.ListTenants(ctx)
+	tenants, err := ar.st.ListTenants(ctx)
 	if err != nil {
 		log.Printf("egress address recorder: list tenants: %v", err)
 		return
@@ -138,7 +148,7 @@ func (ar *addressRecorder) sweep(ctx context.Context) {
 	var all []store.Workspace
 	live := map[string]bool{}
 	for _, t := range tenants {
-		wss, err := ar.mgr.store.ListWorkspaces(ctx, t.ID)
+		wss, err := ar.st.ListWorkspaces(ctx, t.ID)
 		if err != nil {
 			// Without the full list an orphan cannot be told from a workspace not read.
 			log.Printf("egress address recorder: list workspaces (%s): %v", t.Slug, err)
@@ -156,10 +166,7 @@ func (ar *addressRecorder) sweep(ctx context.Context) {
 	unresolved := map[string]bool{}
 	// A runtime family that can answer many workspaces from one read does so for the whole
 	// sweep (ECS: one listing per cluster instead of three requests per workspace).
-	var snap runtime.AddressSnapshot
-	if s, ok := ar.mgr.rtFactory.(runtime.AddressSnapshotter); ok {
-		snap = s.AddressSnapshot(ctx)
-	}
+	snap := ar.runtimes.AddressSnapshot(ctx)
 	for _, ws := range all {
 		if ctx.Err() != nil {
 			return
@@ -184,7 +191,7 @@ func (ar *addressRecorder) sweep(ctx context.Context) {
 // time ECS reports, where it does), and while it was active recently, so a task that came
 // and went between two sweeps is still recorded.
 func (ar *addressRecorder) recordWorkspace(ctx context.Context, ws store.Workspace, unresolved map[string]bool, snap runtime.AddressSnapshot) {
-	open, err := ar.mgr.store.OpenWorkspaceAddressRefs(ctx, ws.MembershipID)
+	open, err := ar.st.OpenWorkspaceAddressRefs(ctx, ws.MembershipID)
 	if err != nil {
 		log.Printf("egress address recorder: open rows of %s: %v", ws.ContainerName, err)
 		return
@@ -192,7 +199,7 @@ func (ar *addressRecorder) recordWorkspace(ctx context.Context, ws store.Workspa
 	if ws.State != "running" && len(open) == 0 && !ar.recentlyActive(ws) {
 		return
 	}
-	rt := ar.mgr.runtimeFor(ws, noSecretKeys)
+	rt := ar.runtimes.Runtime(ws)
 	var rep runtime.AddressReporter
 	if snap != nil {
 		rep, _ = snap.ReporterFor(rt)
@@ -236,7 +243,7 @@ func (ar *addressRecorder) recordWorkspace(ctx context.Context, ws store.Workspa
 	for _, h := range report.Held {
 		delete(ar.unresolvedSince, h.Ref)
 	}
-	if err := ar.mgr.store.ObserveWorkspaceAddresses(ctx, ws.MembershipID,
+	if err := ar.st.ObserveWorkspaceAddresses(ctx, ws.MembershipID,
 		toWorkspaceAddresses(ws.MembershipID, ws.ID, report.Held), keep, now.UnixMilli()); err != nil {
 		log.Printf("egress address recorder: record %s: %v", ws.ContainerName, err)
 	}
@@ -252,7 +259,7 @@ func (ar *addressRecorder) recentlyActive(ws store.Workspace) bool {
 // and claim the address for good. They close at now, later than the address was released;
 // an overlap with its next holder shows as ambiguous rather than as the wrong workspace.
 func (ar *addressRecorder) closeOrphans(ctx context.Context, live map[string]bool) {
-	ms, err := ar.mgr.store.OpenAddressMemberships(ctx)
+	ms, err := ar.st.OpenAddressMemberships(ctx)
 	if err != nil {
 		log.Printf("egress address recorder: open memberships: %v", err)
 		return
@@ -261,7 +268,7 @@ func (ar *addressRecorder) closeOrphans(ctx context.Context, live map[string]boo
 		if live[m] {
 			continue
 		}
-		if err := ar.mgr.store.ObserveWorkspaceAddresses(ctx, m, nil, nil, ar.now().UnixMilli()); err != nil {
+		if err := ar.st.ObserveWorkspaceAddresses(ctx, m, nil, nil, ar.now().UnixMilli()); err != nil {
 			log.Printf("egress address recorder: close orphan %s: %v", m, err)
 		}
 	}

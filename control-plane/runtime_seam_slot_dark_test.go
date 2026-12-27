@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +12,7 @@ import (
 // Each slot-dark event reaches the audit log under its own action; the Console has a label for
 // each of the three.
 func TestAuditSlotDarkWritesOneActionPerEvent(t *testing.T) {
-	st, ctx := newEgressMemberFixture(t)
+	st, ctx := openLimitStore(t), context.Background()
 	m := &manager{store: st}
 	for action, want := range map[string]string{
 		"":        "pool.slot_dark_detected",
@@ -39,7 +40,7 @@ func TestAuditSlotDarkWritesOneActionPerEvent(t *testing.T) {
 // Each wedged-slot event reaches the audit log under its own action, and a blocked one or a
 // failed re-mount carries its reason.
 func TestAuditSlotWedgedWritesOneActionPerEvent(t *testing.T) {
-	st, ctx := newEgressMemberFixture(t)
+	st, ctx := openLimitStore(t), context.Background()
 	m := &manager{store: st}
 	for action, want := range map[string]string{
 		"":               "pool.slot_wedged_detected",

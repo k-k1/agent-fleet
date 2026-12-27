@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 )
 
 // smokeEnv wires the real route table (buildMux) to a real SQLite store in dev
@@ -51,7 +53,7 @@ func smokeEnvWith(t *testing.T, on ...string) (config, *http.ServeMux) {
 		defaultTenantID: dt.ID,
 		conns:           newConnRegistry(),
 	}
-	cfg := config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{}}
+	cfg := config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egresssrv.AuditDedup{}}
 	ownProvidedRouteRegistration(t)
 	return cfg, buildMux(cfg)
 }

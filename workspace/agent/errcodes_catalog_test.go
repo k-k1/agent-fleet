@@ -2,7 +2,7 @@ package main
 
 // Cross-checks errcodes.go's values against the Console's `err.<code>` catalogue.
 //
-// Nothing in the repository did this check. Both errcodes.go's header and egress_member.go say
+// Nothing in the repository did this check. Both errcodes.go's header and control-plane/internal/egresssrv/member.go say
 // "change both sides together", but only the note said so. Change one letter of a spelling on
 // the Go side and the Console cannot look the key up and silently falls back to the
 // developer-facing English message, with HTTP still 200/4xx and both the Go and the Console
