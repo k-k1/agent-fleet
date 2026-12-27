@@ -83,7 +83,8 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 	// (manager.memberOriginMarkBuffered, which signs by relay row), are the CP handlers that sign
 	// for themselves. Each listed route must name its function, that function must be the one
 	// signing, and its body must carry the route's path literals; moving or deleting the signing
-	// call fails here whatever strings remain elsewhere.
+	// call fails here whatever strings remain elsewhere. A handler set in a package of its own
+	// signs through its seam's SignMember and is named with its package (workitemsrv.API.Merge).
 	signers := directSigners(t)
 	listed := map[string]bool{}
 	for _, d := range direct {
@@ -113,14 +114,20 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 	}
 }
 
-// directSigners maps every non-test function that calls memberOriginSign (other than the relay
-// path's own) to the string literals in its body.
+// directSigners maps every non-test function that signs (other than the relay path's own and the
+// seam that signs for a package) to the string literals in its body: memberOriginSign in package
+// main, SignMember in the packages under internal/.
 func directSigners(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
+	inner, err := filepath.Glob("internal/*/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, inner...)
 	out := map[string]map[string]bool{}
 	fset := token.NewFileSet()
 	for _, f := range files {
@@ -136,7 +143,7 @@ func directSigners(t *testing.T) map[string]map[string]bool {
 			if !ok || fd.Body == nil {
 				continue
 			}
-			name := fd.Name.Name
+			name, signer := fd.Name.Name, "memberOriginSign"
 			if fd.Recv != nil && len(fd.Recv.List) == 1 {
 				rt := fd.Recv.List[0].Type
 				if st, ok := rt.(*ast.StarExpr); ok {
@@ -146,12 +153,15 @@ func directSigners(t *testing.T) map[string]map[string]bool {
 					name = id.Name + "." + name
 				}
 			}
+			if dir := filepath.Dir(f); dir != "." {
+				name, signer = filepath.Base(dir)+"."+name, "SignMember"
+			}
 			signs := false
 			lits := map[string]bool{}
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.CallExpr:
-					if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "memberOriginSign" {
+					if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == signer {
 						signs = true
 					}
 				case *ast.BasicLit:
@@ -163,7 +173,7 @@ func directSigners(t *testing.T) map[string]map[string]bool {
 				}
 				return true
 			})
-			if signs && name != "manager.memberOriginMarkBuffered" {
+			if signs && name != "manager.memberOriginMarkBuffered" && name != "workItemsCP.SignMember" {
 				out[name] = lits
 			}
 		}

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
 // eventsStub holds the knobs that drive the stub Agent from outside, plus how many polls
@@ -155,7 +156,7 @@ func eventsTestEnv(t *testing.T, stub *eventsStub) (eventsAPI, *resolved) {
 	// would swallow all but the first. Sharing across subscribers is covered in agent_sessions_share_test.go.
 	mgr.sessionsShare.ttl = time.Nanosecond
 	a := eventsAPI{memberAuth{mgr}, newWorkspaceAPI(mgr, false), notificationAPI{memberAuth: memberAuth{mgr}, store: st},
-		workItemsAPI{memberAuth{mgr}, st},
+		newWorkItemsAPI(mgr),
 		5 * time.Millisecond, time.Hour, /* ping effectively off; only the ping test overrides it */
 		nil /* no engines on this deployment; see the engine_member_test.go tests for that stream */}
 	res := &resolved{rt: stubRuntime{endpoint: srv.URL, token: "tok"}, ws: ws,
@@ -168,7 +169,7 @@ func eventsTestEnv(t *testing.T, stub *eventsStub) (eventsAPI, *resolved) {
 //
 // When state=="running", tickAll fires refreshAsync through workItemsPayload. That
 // goroutine queries the DB on a context.Background() deliberately detached from the
-// request ctx (refreshAsync in workitems.go), so it is still touching sqlite after
+// request ctx (refreshAsync in internal/workitemsrv/api.go), so it is still touching sqlite after
 // a.stream returns and the test function has returned. sqlite is in WAL mode, so that
 // one SELECT recreates -wal/-shm in the middle of RemoveAll and the run fails with
 // "TempDir RemoveAll cleanup: … directory not empty" even though the test itself
@@ -181,7 +182,7 @@ func waitWorkItemFetchIdle(t *testing.T, membershipID string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if _, busy := workItemFetchInFlight.Load(membershipID); !busy {
+		if !workitemsrv.FetchInFlight(membershipID) {
 			return
 		}
 		if time.Now().After(deadline) {

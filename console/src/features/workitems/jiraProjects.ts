@@ -1,6 +1,6 @@
 // The project keys of the member's Jira connection, so the mirror can link PROJ-12 for a project
 // no saved query reaches (docs/log/80 §80.25, ADR 0061 decision 28). Metadata only; the CP bounds
-// and caches the list (workitems_jira_projects.go) and an empty answer is today's behaviour: a key
+// and caches the list (workitemsrv/jira_projects.go) and an empty answer is today's behaviour: a key
 // whose project is not cached stays plain text.
 import { create } from "zustand";
 import { api } from "../../core/api/client.ts";

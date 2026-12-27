@@ -1,4 +1,4 @@
-package main
+package workitemsrv
 
 import (
 	"bytes"
@@ -45,17 +45,17 @@ const (
 // workItemFetchInFlight guards against stacking refreshes: every open tab's SSE tick
 // asks whether a refresh is due, and without this each of them would spawn one.
 // Package level (not a field) because the REST face and the events face construct
-// separate workItemsAPI values but share the same memberships.
+// separate API values but share the same memberships.
 var workItemFetchInFlight sync.Map // membershipID -> struct{}
 
-// resetWorkItemCommentCapability withdraws every cached row's posting capability for a membership
+// ResetCommentCapability withdraws every cached row's posting capability for a membership
 // whose Bitbucket connection just changed or went away, and starts a new generation so a fetch that
 // began under the old connection cannot write its flags back (ReplaceWorkItemsAt). The generation
 // lives in the database, so it holds across Control Plane processes. The rows stay (the rail keeps
 // listing them); the next successful fetch under the new connection says what it may post.
 //
 // Not tied to the request: a client that hangs up must not leave the old capability in place.
-func resetWorkItemCommentCapability(ctx context.Context, st store.WorkItemStore, mid string) {
+func ResetCommentCapability(ctx context.Context, st store.WorkItemStore, mid string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := st.BumpWorkItemCommentGen(ctx, mid); err != nil {
@@ -63,16 +63,9 @@ func resetWorkItemCommentCapability(ctx context.Context, st store.WorkItemStore,
 	}
 }
 
-type workItemsAPI struct {
-	memberAuth
-	store store.WorkItemStore
-}
-
-func newWorkItemsAPI(m *manager) workItemsAPI { return workItemsAPI{memberAuth{m}, m.store} }
-
-// workItemDTO is the wire shape of one cached row. Note what is absent: body, comments,
+// ItemDTO is the wire shape of one cached row. Note what is absent: body, comments,
 // attachments. Those are read inside the session with `gh` / the `jira` CLI.
-type workItemDTO struct {
+type ItemDTO struct {
 	ID       string   `json:"id"`
 	QueryID  string   `json:"queryId"`
 	Provider string   `json:"provider"`
@@ -126,7 +119,7 @@ type workItemChecksDTO struct {
 	AwaitingApproval int `json:"awaitingApproval,omitempty"`
 }
 
-type workItemQueryDTO struct {
+type QueryDTO struct {
 	ID        string `json:"id"`
 	Provider  string `json:"provider"`
 	Label     string `json:"label"`
@@ -141,7 +134,7 @@ type workItemQueryDTO struct {
 	MatchTotal int `json:"matchTotal"`
 }
 
-type workItemSessionDTO struct {
+type SessionDTO struct {
 	ID          string `json:"id"`
 	Provider    string `json:"provider"`
 	ItemKey     string `json:"itemKey"`
@@ -169,8 +162,8 @@ func commentCountIn(p *int) int {
 	return *p
 }
 
-func workItemToDTO(w store.WorkItem) workItemDTO {
-	return workItemDTO{ID: w.ID, QueryID: w.QueryID, Provider: w.Provider, Kind: w.Kind,
+func workItemToDTO(w store.WorkItem) ItemDTO {
+	return ItemDTO{ID: w.ID, QueryID: w.QueryID, Provider: w.Provider, Kind: w.Kind,
 		Key: w.Key, Title: w.Title, State: w.State, URL: w.URL, Assignee: w.Assignee,
 		Labels: splitLabels(w.Labels), LabelColors: decodeLabelColors(w.LabelColors),
 		Repo: w.Repo, UpdatedAt: w.UpdatedAt, CommentCount: commentCountOut(w.Comments),
@@ -178,14 +171,14 @@ func workItemToDTO(w store.WorkItem) workItemDTO {
 		FetchedAt: w.FetchedAt, ObservedAt: w.ObservedAt, ChecksAt: w.ChecksAt, MergeableAt: w.MergeableAt}
 }
 
-func workItemQueryToDTO(q store.WorkItemQuery) workItemQueryDTO {
-	return workItemQueryDTO{ID: q.ID, Provider: q.Provider, Label: q.Label, Query: q.Query,
+func workItemQueryToDTO(q store.WorkItemQuery) QueryDTO {
+	return QueryDTO{ID: q.ID, Provider: q.Provider, Label: q.Label, Query: q.Query,
 		RepoHint: q.RepoHint, Enabled: q.Enabled, Position: q.Position,
 		FetchedAt: q.FetchedAt, LastError: q.LastError, MatchTotal: q.MatchTotal}
 }
 
-func workItemSessionToDTO(s store.WorkItemSession) workItemSessionDTO {
-	return workItemSessionDTO{ID: s.ID, Provider: s.Provider, ItemKey: s.ItemKey,
+func workItemSessionToDTO(s store.WorkItemSession) SessionDTO {
+	return SessionDTO{ID: s.ID, Provider: s.Provider, ItemKey: s.ItemKey,
 		SessionName: s.SessionName, Repo: s.Repo, Branch: s.Branch, CreatedAt: s.CreatedAt, ItemURL: s.ItemURL}
 }
 
@@ -272,7 +265,7 @@ func splitLabels(s string) []string {
 	return out
 }
 
-// workItemsPayloadWire is the response of GET /api/workitems and of the Refresh button's
+// PayloadWire is the response of GET /api/workitems and of the Refresh button's
 // POST (the Console's `WorkItemPayload`, console/src/features/workitems/read.ts).
 //
 // was: map[string]any{"items":…, "queries":…, "sessions":…, "fetchedAt":…, "running":…}
@@ -281,22 +274,22 @@ func splitLabels(s string) []string {
 // built with make(…, 0, n) by the caller and are therefore never nil, so they marshal to
 // `[]` — a nil slice would be `null`, which is a different thing to the Console. Three
 // call sites (list once, refresh twice) share this shape.
-type workItemsPayloadWire struct {
-	Items     []workItemDTO        `json:"items"`
-	Queries   []workItemQueryDTO   `json:"queries"`
-	Sessions  []workItemSessionDTO `json:"sessions"`
-	FetchedAt string               `json:"fetchedAt"`
-	Running   bool                 `json:"running"`
+type PayloadWire struct {
+	Items     []ItemDTO    `json:"items"`
+	Queries   []QueryDTO   `json:"queries"`
+	Sessions  []SessionDTO `json:"sessions"`
+	FetchedAt string       `json:"fetchedAt"`
+	Running   bool         `json:"running"`
 }
 
-// workItemsPayload composes the GET /api/work-items body, shared by the REST handler and
+// Payload composes the GET /api/work-items body, shared by the REST handler and
 // the /api/events push channel so both emit the identical shape.
 //
 // state is passed in because the events tick already resolved it — on ecs-ec2 State() is
 // live AWS calls, and pulling it twice per tick doubles them (same reasoning as
 // statsPayload).
-func (a workItemsAPI) workItemsPayload(ctx context.Context, res *resolved, state string) (workItemsPayloadWire, *apiError) {
-	mid := res.mv.MembershipID
+func (a API) Payload(ctx context.Context, res *Resolved, state string) (PayloadWire, *APIError) {
+	mid := res.MV.MembershipID
 	if state == "running" {
 		// Fire-and-forget: the tick must never block on a provider round trip. The
 		// result lands in the DB and the next tick emits it as a diff.
@@ -304,17 +297,17 @@ func (a workItemsAPI) workItemsPayload(ctx context.Context, res *resolved, state
 	}
 	queries, err := a.store.ListWorkItemQueries(ctx, mid)
 	if err != nil {
-		return workItemsPayloadWire{}, internalErr(err)
+		return PayloadWire{}, internalErr(err)
 	}
 	items, err := a.store.ListWorkItems(ctx, mid)
 	if err != nil {
-		return workItemsPayloadWire{}, internalErr(err)
+		return PayloadWire{}, internalErr(err)
 	}
 	sessions, err := a.store.ListWorkItemSessions(ctx, mid)
 	if err != nil {
-		return workItemsPayloadWire{}, internalErr(err)
+		return PayloadWire{}, internalErr(err)
 	}
-	qOut := make([]workItemQueryDTO, 0, len(queries))
+	qOut := make([]QueryDTO, 0, len(queries))
 	fetchedAt := ""
 	for _, q := range queries {
 		qOut = append(qOut, workItemQueryToDTO(q))
@@ -325,22 +318,22 @@ func (a workItemsAPI) workItemsPayload(ctx context.Context, res *resolved, state
 			fetchedAt = q.FetchedAt
 		}
 	}
-	iOut := make([]workItemDTO, 0, len(items))
+	iOut := make([]ItemDTO, 0, len(items))
 	for _, w := range items {
 		iOut = append(iOut, workItemToDTO(w))
 	}
-	sOut := make([]workItemSessionDTO, 0, len(sessions))
+	sOut := make([]SessionDTO, 0, len(sessions))
 	for _, s := range sessions {
 		sOut = append(sOut, workItemSessionToDTO(s))
 	}
-	return workItemsPayloadWire{
+	return PayloadWire{
 		Items: iOut, Queries: qOut, Sessions: sOut,
 		FetchedAt: fetchedAt, Running: state == "running",
 	}, nil
 }
 
-func (a workItemsAPI) list(w http.ResponseWriter, r *http.Request, res *resolved) {
-	out, aerr := a.workItemsPayload(r.Context(), res, res.rt.State(r.Context()))
+func (a API) List(w http.ResponseWriter, r *http.Request, res *Resolved) {
+	out, aerr := a.Payload(r.Context(), res, res.RT.State(r.Context()))
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -350,13 +343,13 @@ func (a workItemsAPI) list(w http.ResponseWriter, r *http.Request, res *resolved
 
 // refresh is the Refresh button: forced (ignores the interval) and SYNCHRONOUS, because a
 // button that returns the same stale list reads as broken. The list face stays async.
-func (a workItemsAPI) refresh(w http.ResponseWriter, r *http.Request, res *resolved) {
+func (a API) Refresh(w http.ResponseWriter, r *http.Request, res *Resolved) {
 	ctx := r.Context()
-	state := res.rt.State(ctx)
+	state := res.RT.State(ctx)
 	if state != "running" {
 		// Never wake a Workspace just to render (ADR 0061 decision 1). When it is
 		// stopped, return the cache as-is and let running=false explain why it is old.
-		out, aerr := a.workItemsPayload(ctx, res, state)
+		out, aerr := a.Payload(ctx, res, state)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return
@@ -365,7 +358,7 @@ func (a workItemsAPI) refresh(w http.ResponseWriter, r *http.Request, res *resol
 		return
 	}
 	a.refreshNow(ctx, res, true)
-	out, aerr := a.workItemsPayload(ctx, res, state)
+	out, aerr := a.Payload(ctx, res, state)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -374,8 +367,8 @@ func (a workItemsAPI) refresh(w http.ResponseWriter, r *http.Request, res *resol
 }
 
 // refreshAsync runs refreshNow in the background, at most one per membership.
-func (a workItemsAPI) refreshAsync(res *resolved, force bool) {
-	mid := res.mv.MembershipID
+func (a API) refreshAsync(res *Resolved, force bool) {
+	mid := res.MV.MembershipID
 	if _, busy := workItemFetchInFlight.LoadOrStore(mid, struct{}{}); busy {
 		return
 	}
@@ -391,8 +384,8 @@ func (a workItemsAPI) refreshAsync(res *resolved, force bool) {
 // refreshNow fetches the due queries through the Agent and swaps their cached rows.
 // Best effort: every failure is recorded on the query row (last_error) and shown in the
 // rail rather than failing the request — a broken query must not hide the working ones.
-func (a workItemsAPI) refreshNow(ctx context.Context, res *resolved, force bool) {
-	mid := res.mv.MembershipID
+func (a API) refreshNow(ctx context.Context, res *Resolved, force bool) {
+	mid := res.MV.MembershipID
 	queries, err := a.store.ListWorkItemQueries(ctx, mid)
 	if err != nil {
 		return
@@ -420,7 +413,7 @@ func (a workItemsAPI) refreshNow(ctx context.Context, res *resolved, force bool)
 	// when a later query saw a newer state. Erring that way costs one refresh interval at most; the
 	// next refresh began after the panel read and replaces it.
 	readAt := time.Now()
-	rows, errs, truncs, err := fetchWorkItemsFromAgent(ctx, res.rt, due)
+	rows, errs, truncs, err := Fetch(ctx, a.client, res.RT, due)
 	now := store.NowTS()
 	if err != nil {
 		// The Agent was unreachable (just stopped, or restarting). Do not advance
@@ -525,11 +518,11 @@ type agentWorkItemsResp struct {
 	} `json:"truncated"`
 }
 
-// fetchWorkItemsFromAgent asks the running Agent to resolve the queries. Returns the rows
+// Fetch asks the running Agent to resolve the queries. Returns the rows
 // per query id, the per-query error messages and the per-query match totals (in
 // WorkItemQuery.MatchTotal's encoding, absent = 0); a transport-level failure comes back as
 // the error (the caller then keeps the previous fetched_at, see refreshNow).
-func fetchWorkItemsFromAgent(ctx context.Context, rt runtime.Runtime, queries []store.WorkItemQuery) (map[string][]store.WorkItem, map[string]string, map[string]int, error) {
+func Fetch(ctx context.Context, client *http.Client, rt runtime.Runtime, queries []store.WorkItemQuery) (map[string][]store.WorkItem, map[string]string, map[string]int, error) {
 	in := agentWorkItemsReq{Queries: make([]agentWorkItemQuery, 0, len(queries))}
 	for _, q := range queries {
 		in.Queries = append(in.Queries, agentWorkItemQuery{ID: q.ID, Provider: q.Provider, Query: q.Query})
@@ -543,7 +536,7 @@ func fetchWorkItemsFromAgent(ctx context.Context, rt runtime.Runtime, queries []
 	if tok := rt.Token(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -552,9 +545,9 @@ func fetchWorkItemsFromAgent(ctx context.Context, rt runtime.Runtime, queries []
 		// A 404 means an Agent from before the fleet was rebuilt; say "unsupported"
 		// rather than letting it read as a failure.
 		if resp.StatusCode == http.StatusNotFound {
-			return nil, nil, nil, &httpStatusError{resp.StatusCode, "this workspace agent does not support work items yet"}
+			return nil, nil, nil, &StatusError{resp.StatusCode, "this workspace agent does not support work items yet"}
 		}
-		return nil, nil, nil, &httpStatusError{resp.StatusCode, "agent refused the work item fetch"}
+		return nil, nil, nil, &StatusError{resp.StatusCode, "agent refused the work item fetch"}
 	}
 	var out agentWorkItemsResp
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -585,12 +578,14 @@ func fetchWorkItemsFromAgent(ctx context.Context, rt runtime.Runtime, queries []
 	return rows, errs, truncs, nil
 }
 
-type httpStatusError struct {
-	code int
-	msg  string
+// StatusError is an answer of the Agent that is not the rows: an older Agent without the route,
+// a refusal.
+type StatusError struct {
+	Code int
+	Msg  string
 }
 
-func (e *httpStatusError) Error() string { return e.msg }
+func (e *StatusError) Error() string { return e.Msg }
 
 // --- comment back to the ticket ----------------------------------------------
 
@@ -598,7 +593,7 @@ func (e *httpStatusError) Error() string { return e.msg }
 // worst-case escaped growth of this (6 bytes per byte), so a body read here always fits there.
 const workItemCommentMaxIn = 256 << 10
 
-// comment relays a human-approved draft to the Agent, which holds the tokens.
+// Comment relays a human-approved draft to the Agent, which holds the tokens.
 //
 // Requires a running Workspace and does NOT start one. Everywhere else in this file
 // that rule protects the idle clock; here it also keeps the meaning of the button
@@ -610,8 +605,8 @@ const workItemCommentMaxIn = 256 << 10
 // JSON request (the session cookie is SameSite=Lax, so a same-site page could otherwise send a
 // text/plain no-cors POST), and the Agent is told it is a member's press by a member-origin mark
 // signed over the exact body, because every session holds AGENT_TOKEN.
-func (a workItemsAPI) comment(w http.ResponseWriter, r *http.Request, res *resolved) {
-	if aerr := memberOriginRequestCheck(r); aerr != nil {
+func (a API) Comment(w http.ResponseWriter, r *http.Request, res *Resolved) {
+	if aerr := a.cp.MemberRequestCheck(r); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -625,21 +620,21 @@ func (a workItemsAPI) comment(w http.ResponseWriter, r *http.Request, res *resol
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, workItemCommentMaxIn)
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
 	if strings.TrimSpace(in.Key) == "" || strings.TrimSpace(in.Body) == "" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "key and body are required"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "key and body are required"})
 		return
 	}
 	// The mark speaks for the workspace's own member.
-	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
-		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can post from it"})
+	if res.WS.MembershipID == "" || res.WS.MembershipID != res.MV.MembershipID {
+		writeAPIErr(w, &APIError{http.StatusForbidden, "forbidden", "only the workspace's own member can post from it"})
 		return
 	}
 	ctx := r.Context()
-	if res.rt.State(ctx) != "running" {
-		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_stopped",
+	if res.RT.State(ctx) != "running" {
+		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_stopped",
 			"start the workspace to post the comment (the tracker credentials live in it)"})
 		return
 	}
@@ -652,26 +647,26 @@ func (a workItemsAPI) comment(w http.ResponseWriter, r *http.Request, res *resol
 	_ = enc.Encode(in)
 	payload := bytes.TrimRight(pb.Bytes(), "\n")
 	const agentPath = "/work-items/comment"
-	mark, aerr := a.mgr.memberOriginSign(res, http.MethodPost, agentPath, "", payload, time.Now())
+	header, mark, aerr := a.cp.SignMember(res, http.MethodPost, agentPath, payload)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.rt.Endpoint()+agentPath, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.RT.Endpoint()+agentPath, bytes.NewReader(payload))
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if mark != "" {
-		req.Header.Set(memberOriginHeader, mark)
+		req.Header.Set(header, mark)
 	}
-	if tok := res.rt.Token(); tok != "" {
+	if tok := res.RT.Token(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := a.client.Do(req)
 	if err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", err.Error()})
+		writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", err.Error()})
 		return
 	}
 	defer resp.Body.Close()
@@ -681,9 +676,9 @@ func (a workItemsAPI) comment(w http.ResponseWriter, r *http.Request, res *resol
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	// A comment is a write against someone else's tracker: record who pressed Post, where, and how
 	// it came out. The detail names the provider only: no token, no comment text.
-	if a.mgr != nil && a.mgr.store != nil {
-		_ = a.mgr.store.InsertAudit(context.Background(), store.AuditLog{ID: store.NewID(), TenantID: res.mv.TenantID,
-			ActorKind: "user", ActorID: res.ident.ID, Action: "work_item.comment", Target: in.Key,
+	if a.audit != nil {
+		_ = a.audit.InsertAudit(context.Background(), store.AuditLog{ID: store.NewID(), TenantID: res.MV.TenantID,
+			ActorKind: "user", ActorID: res.Ident.ID, Action: "work_item.comment", Target: in.Key,
 			Detail: "provider=" + in.Provider, HTTPStatus: resp.StatusCode, At: store.NowTS()})
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -691,7 +686,7 @@ func (a workItemsAPI) comment(w http.ResponseWriter, r *http.Request, res *resol
 	_, _ = w.Write(body)
 }
 
-// detail relays "read this pull request again, right now" to the Agent (docs/log/80 §80.24).
+// Detail relays "read this pull request again, right now" to the Agent (docs/log/80 §80.24).
 //
 //   - A stopped Workspace answers 409 and is NOT started. Waking a workspace to render a panel is
 //     the same hole as waking one to render the list (decision 1), and the Console falls back to
@@ -699,7 +694,7 @@ func (a workItemsAPI) comment(w http.ResponseWriter, r *http.Request, res *resol
 //   - The Agent's response passes through verbatim. A pull request's answer is also written into
 //     its cached rows (recordLiveDetail, ADR 0061 decision 24 as amended for #5501), so the rail
 //     on every tab shows what the panel just read instead of a read up to five minutes older.
-func (a workItemsAPI) detail(w http.ResponseWriter, r *http.Request, res *resolved) {
+func (a API) Detail(w http.ResponseWriter, r *http.Request, res *Resolved) {
 	var in struct {
 		Provider string `json:"provider"`
 		Key      string `json:"key"`
@@ -709,11 +704,11 @@ func (a workItemsAPI) detail(w http.ResponseWriter, r *http.Request, res *resolv
 		Kind string `json:"kind"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
 	if strings.TrimSpace(in.Key) == "" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "key is required"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "key is required"})
 		return
 	}
 	// The wire contract: empty, "pr" or "issue". The Agent applies the same check; a typo must not
@@ -721,42 +716,42 @@ func (a workItemsAPI) detail(w http.ResponseWriter, r *http.Request, res *resolv
 	switch in.Kind {
 	case "", "pr", "issue":
 	default:
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "kind must be empty, pr or issue"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "kind must be empty, pr or issue"})
 		return
 	}
 	ctx := r.Context()
-	if res.rt.State(ctx) != "running" {
-		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_stopped",
+	if res.RT.State(ctx) != "running" {
+		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_stopped",
 			"start the workspace to read the pull request (the tracker credentials live in it)"})
 		return
 	}
 	payload, _ := json.Marshal(in)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.rt.Endpoint()+"/work-items/detail", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.RT.Endpoint()+"/work-items/detail", bytes.NewReader(payload))
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if tok := res.rt.Token(); tok != "" {
+	if tok := res.RT.Token(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	readAt := time.Now()
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := a.client.Do(req)
 	if err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", err.Error()})
+		writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", err.Error()})
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		// An Agent from before this feature. Say so, rather than letting a 404 read as a
 		// deleted pull request (same treatment as the fetch route).
-		writeAPIErr(w, &apiError{http.StatusConflict, "agent_outdated",
+		writeAPIErr(w, &APIError{http.StatusConflict, "agent_outdated",
 			"this workspace agent cannot read pull request details yet — restart the workspace"})
 		return
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusOK {
-		a.recordLiveDetail(ctx, res.mv.MembershipID, in.Provider, in.Key, body, readAt)
+		a.recordLiveDetail(ctx, res.MV.MembershipID, in.Provider, in.Key, body, readAt)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
@@ -799,7 +794,7 @@ const liveDetailWriteTimeout = 2 * time.Second
 // Only an answer that is the item asked for, from the provider asked, is written, and of it only
 // what the Agent says it read; a body it cannot read, a GitHub issue, a reference with no cached
 // row, or a store error writes nothing and never fails the panel.
-func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key string, body []byte, readAt time.Time) {
+func (a API) recordLiveDetail(ctx context.Context, mid, provider, key string, body []byte, readAt time.Time) {
 	provider = strings.TrimSpace(provider)
 	if provider == "" {
 		provider = "github"
@@ -847,7 +842,7 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 	}
 }
 
-// merge relays "merge this pull request" (a merge request on GitLab) to the Agent (ADR 0061,
+// Merge relays "merge this pull request" (a merge request on GitLab) to the Agent (ADR 0061,
 // 2026-10-25 note on #2632, its Bitbucket note and the 2026-12-15 one on #6297).
 //
 // The second human-gated write, and it is held to a stricter standard than the report comment:
@@ -865,8 +860,8 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 // A Jira key (or anything else with nothing to merge) is refused here rather than at the Agent, so an
 // old and a new Agent behave the same. `sha` is mandatory: it is the head commit the panel
 // displayed, and without it the Agent would merge whatever the head is by now.
-func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolved) {
-	if aerr := memberOriginRequestCheck(r); aerr != nil {
+func (a API) Merge(w http.ResponseWriter, r *http.Request, res *Resolved) {
+	if aerr := a.cp.MemberRequestCheck(r); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -886,7 +881,7 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 		Base string `json:"base,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
 	switch in.Provider {
@@ -894,11 +889,11 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 		in.Provider = "github"
 	case "github", "bitbucket", "gitlab", "gitea":
 	default:
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_provider", "merging is available for GitHub, Bitbucket, GitLab and Gitea / Forgejo only"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_provider", "merging is available for GitHub, Bitbucket, GitLab and Gitea / Forgejo only"})
 		return
 	}
 	if strings.TrimSpace(in.Key) == "" || strings.TrimSpace(in.SHA) == "" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "key and sha are required"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "key and sha are required"})
 		return
 	}
 	if in.Provider != "gitlab" && in.Provider != "gitea" {
@@ -909,7 +904,7 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 		switch in.Method {
 		case "merge_commit", "squash", "fast_forward", "squash_fast_forward", "rebase_fast_forward", "rebase_merge":
 		default:
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "method is not a Bitbucket merge strategy"})
+			writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "method is not a Bitbucket merge strategy"})
 			return
 		}
 	case "gitlab", "gitea":
@@ -917,11 +912,11 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 		switch in.Method {
 		case "merge", "squash", "rebase", "rebase_merge", "fast_forward", "squash_fast_forward":
 		default:
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "method is not a GitLab or Gitea / Forgejo merge method"})
+			writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "method is not a GitLab or Gitea / Forgejo merge method"})
 			return
 		}
 		if strings.TrimSpace(in.URL) == "" || in.Base == "" {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "url and base are required"})
+			writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "url and base are required"})
 			return
 		}
 	default:
@@ -929,60 +924,60 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 		switch in.Method {
 		case "merge", "squash", "rebase":
 		default:
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "method must be merge, squash or rebase"})
+			writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "method must be merge, squash or rebase"})
 			return
 		}
 	}
 	// The mark speaks for the workspace's own member.
-	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
-		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can merge from it"})
+	if res.WS.MembershipID == "" || res.WS.MembershipID != res.MV.MembershipID {
+		writeAPIErr(w, &APIError{http.StatusForbidden, "forbidden", "only the workspace's own member can merge from it"})
 		return
 	}
 	ctx := r.Context()
-	if res.rt.State(ctx) != "running" {
-		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_stopped",
+	if res.RT.State(ctx) != "running" {
+		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_stopped",
 			"start the workspace to merge the pull request (the " + in.Provider + " credentials live in it)"})
 		return
 	}
 	// What is signed is what is sent: the normalised body, not the browser's bytes.
 	payload, _ := json.Marshal(in)
 	const agentPath = "/work-items/merge"
-	mark, aerr := a.mgr.memberOriginSign(res, http.MethodPost, agentPath, "", payload, time.Now())
+	header, mark, aerr := a.cp.SignMember(res, http.MethodPost, agentPath, payload)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.rt.Endpoint()+agentPath, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.RT.Endpoint()+agentPath, bytes.NewReader(payload))
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if mark != "" {
-		req.Header.Set(memberOriginHeader, mark)
+		req.Header.Set(header, mark)
 	}
-	if tok := res.rt.Token(); tok != "" {
+	if tok := res.RT.Token(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := a.client.Do(req)
 	if err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", err.Error()})
+		writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", err.Error()})
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		// An Agent from before this feature has no such route. Say so instead of letting a bare
 		// 404 read as a deleted pull request.
-		writeAPIErr(w, &apiError{http.StatusConflict, "agent_outdated",
+		writeAPIErr(w, &APIError{http.StatusConflict, "agent_outdated",
 			"this workspace agent cannot merge pull requests yet — restart the workspace"})
 		return
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	// A merge is a write against someone else's repository: leave a record of who pressed it,
 	// on what, and how it came out. The detail names no token and no message text.
-	if a.mgr != nil && a.mgr.store != nil {
-		_ = a.mgr.store.InsertAudit(context.Background(), store.AuditLog{ID: store.NewID(), TenantID: res.mv.TenantID,
-			ActorKind: "user", ActorID: res.ident.ID, Action: "work_item.merge", Target: in.Key,
+	if a.audit != nil {
+		_ = a.audit.InsertAudit(context.Background(), store.AuditLog{ID: store.NewID(), TenantID: res.MV.TenantID,
+			ActorKind: "user", ActorID: res.Ident.ID, Action: "work_item.merge", Target: in.Key,
 			Detail: "provider=" + in.Provider + " method=" + in.Method + " sha=" + in.SHA, HTTPStatus: resp.StatusCode, At: store.NowTS()})
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -992,13 +987,13 @@ func (a workItemsAPI) merge(w http.ResponseWriter, r *http.Request, res *resolve
 
 // --- saved queries -----------------------------------------------------------
 
-func (a workItemsAPI) listQueries(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+func (a API) ListQueries(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
 	rows, err := a.store.ListWorkItemQueries(r.Context(), mv.MembershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	out := make([]workItemQueryDTO, 0, len(rows))
+	out := make([]QueryDTO, 0, len(rows))
 	for _, q := range rows {
 		out = append(out, workItemQueryToDTO(q))
 	}
@@ -1012,7 +1007,7 @@ func (a workItemsAPI) listQueries(w http.ResponseWriter, r *http.Request, _ stor
 // else here is pass-through — the query text, the rows and the per-query error message
 // all belong to the Agent, which is the only side holding a token (ADR 0061 decision 6.5).
 // So adding Bitbucket cost one line here and nothing else in the CP.
-func validateWorkItemQuery(mv store.MembershipView, in workItemQueryDTO) (store.WorkItemQuery, *apiError) {
+func validateWorkItemQuery(mv store.MembershipView, in QueryDTO) (store.WorkItemQuery, *APIError) {
 	q := store.WorkItemQuery{
 		MembershipID: mv.MembershipID,
 		Provider:     strings.TrimSpace(in.Provider),
@@ -1026,13 +1021,13 @@ func validateWorkItemQuery(mv store.MembershipView, in workItemQueryDTO) (store.
 		q.Provider = "github"
 	}
 	if !memoref.Providers[q.Provider] {
-		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_provider", "provider must be github, jira, bitbucket, gitlab or gitea"}
+		return store.WorkItemQuery{}, &APIError{http.StatusBadRequest, "bad_provider", "provider must be github, jira, bitbucket, gitlab or gitea"}
 	}
 	if q.Query == "" {
-		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_query", "query is required"}
+		return store.WorkItemQuery{}, &APIError{http.StatusBadRequest, "bad_query", "query is required"}
 	}
 	if len(q.Query) > 400 {
-		return store.WorkItemQuery{}, &apiError{http.StatusBadRequest, "bad_query", "query is too long"}
+		return store.WorkItemQuery{}, &APIError{http.StatusBadRequest, "bad_query", "query is too long"}
 	}
 	if q.Label == "" {
 		q.Label = q.Query
@@ -1040,10 +1035,10 @@ func validateWorkItemQuery(mv store.MembershipView, in workItemQueryDTO) (store.
 	return q, nil
 }
 
-func (a workItemsAPI) createQuery(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
-	var in workItemQueryDTO
+func (a API) CreateQuery(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+	var in QueryDTO
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
 	q, aerr := validateWorkItemQuery(mv, in)
@@ -1057,7 +1052,7 @@ func (a workItemsAPI) createQuery(w http.ResponseWriter, r *http.Request, _ stor
 		return
 	}
 	if len(rows) >= workItemsMaxQueries {
-		writeAPIErr(w, &apiError{http.StatusConflict, "too_many_queries", "the saved query limit is reached"})
+		writeAPIErr(w, &APIError{http.StatusConflict, "too_many_queries", "the saved query limit is reached"})
 		return
 	}
 	for _, row := range rows {
@@ -1074,19 +1069,19 @@ func (a workItemsAPI) createQuery(w http.ResponseWriter, r *http.Request, _ stor
 	writeJSON(w, http.StatusOK, workItemQueryToDTO(q))
 }
 
-func (a workItemsAPI) updateQuery(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+func (a API) UpdateQuery(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
 	cur, ok, err := a.store.GetWorkItemQuery(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	if !ok || cur.MembershipID != mv.MembershipID {
-		writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "no such query"})
+		writeAPIErr(w, &APIError{http.StatusNotFound, "not_found", "no such query"})
 		return
 	}
 	in := workItemQueryToDTO(cur)
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
 	q, aerr := validateWorkItemQuery(mv, in)
@@ -1103,7 +1098,7 @@ func (a workItemsAPI) updateQuery(w http.ResponseWriter, r *http.Request, _ stor
 	writeJSON(w, http.StatusOK, workItemQueryToDTO(q))
 }
 
-func (a workItemsAPI) deleteQuery(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+func (a API) DeleteQuery(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
 	if err := a.store.DeleteWorkItemQuery(r.Context(), r.PathValue("id"), mv.MembershipID); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -1113,12 +1108,12 @@ func (a workItemsAPI) deleteQuery(w http.ResponseWriter, r *http.Request, _ stor
 
 // --- ledger ------------------------------------------------------------------
 
-// createSession records "this ticket was started as that session". Idempotent per
+// CreateSession records "this ticket was started as that session". Idempotent per
 // (item, session) so a retried launch does not double the row.
-func (a workItemsAPI) createSession(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
-	var in workItemSessionDTO
+func (a API) CreateSession(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+	var in SessionDTO
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
 	rec := store.WorkItemSession{
@@ -1130,7 +1125,7 @@ func (a workItemsAPI) createSession(w http.ResponseWriter, r *http.Request, _ st
 		Branch:       strings.TrimSpace(in.Branch),
 	}
 	if rec.ItemKey == "" || rec.SessionName == "" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "itemKey and sessionName are required"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "itemKey and sessionName are required"})
 		return
 	}
 	if rec.Provider == "" {
@@ -1157,7 +1152,7 @@ func (a workItemsAPI) createSession(w http.ResponseWriter, r *http.Request, _ st
 	writeJSON(w, http.StatusOK, workItemSessionToDTO(rec))
 }
 
-func (a workItemsAPI) deleteSession(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+func (a API) DeleteSession(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
 	if err := a.store.DeleteWorkItemSession(r.Context(), r.PathValue("id"), mv.MembershipID); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -1225,10 +1220,10 @@ func liveOfWatchRead(r watchingress.PRRead) store.WorkItemLive {
 	return live
 }
 
-// recordWatchPRRead writes one watched pull request's read into the member's cached rows of it.
+// RecordWatchPRRead writes one watched pull request's read into the member's cached rows of it.
 // It reports how many rows changed: none for a key with no cached row, or when every row holds
 // something newer (UpdateWorkItemsLive).
-func recordWatchPRRead(ctx context.Context, st store.WorkItemStore, membershipID, key string, r watchingress.PRRead, readAt time.Time) (int64, error) {
+func RecordWatchPRRead(ctx context.Context, st store.WorkItemStore, membershipID, key string, r watchingress.PRRead, readAt time.Time) (int64, error) {
 	wctx, cancel := context.WithTimeout(ctx, liveDetailWriteTimeout)
 	defer cancel()
 	return st.UpdateWorkItemsLive(wctx, membershipID, "github", key, liveOfWatchRead(r), readAt)

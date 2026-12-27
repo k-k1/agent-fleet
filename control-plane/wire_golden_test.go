@@ -34,6 +34,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
 var updateWireGolden = flag.Bool("update-wire-golden", false,
@@ -71,9 +72,9 @@ func wireGoldenTypes() []struct {
 		// Notification centre.
 		{"notificationDTO", reflect.TypeOf(notificationDTO{})},
 		// Work-item inbox.
-		{"workItemDTO", reflect.TypeOf(workItemDTO{})},
-		{"workItemQueryDTO", reflect.TypeOf(workItemQueryDTO{})},
-		{"workItemSessionDTO", reflect.TypeOf(workItemSessionDTO{})},
+		{"workItemDTO", reflect.TypeOf(workitemsrv.ItemDTO{})},
+		{"workItemQueryDTO", reflect.TypeOf(workitemsrv.QueryDTO{})},
+		{"workItemSessionDTO", reflect.TypeOf(workitemsrv.SessionDTO{})},
 		// Memo queue / scheduled execution.
 		{"memoDTO", reflect.TypeOf(memosrv.DTO{})},
 		// The auto-run settings and why nothing starts (#4257): the Console reads `waiting` in one place.

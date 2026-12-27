@@ -258,6 +258,14 @@ func jiraExchangeCode(ctx context.Context, key, secret, code, redirect string) (
 	return out, nil
 }
 
+// httpStatusError is a refusal by the token endpoint.
+type httpStatusError struct {
+	code int
+	msg  string
+}
+
+func (e *httpStatusError) Error() string { return e.msg }
+
 // jiraCodeConsumed reports a permanent refusal of the code itself. The only remedy is a
 // fresh authorization, so the page says that instead of echoing the raw body.
 func jiraCodeConsumed(err error) bool {

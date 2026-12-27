@@ -24,6 +24,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
 // buildMux returns a mux with every CP route registered, spread over per-feature
@@ -646,23 +647,23 @@ func registerGCPRoutes(mux *http.ServeMux, cfg config) {
 // the allowlist stays out of the picture.
 func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 	wi := newWorkItemsAPI(cfg.mgr)
-	mux.HandleFunc("GET /api/work-items", wi.withResolved(wi.list))
-	mux.HandleFunc("POST /api/work-items/refresh", wi.withResolved(wi.refresh))
+	mux.HandleFunc("GET /api/work-items", wi.onWorkspace(wi.List))
+	mux.HandleFunc("POST /api/work-items/refresh", wi.onWorkspace(wi.Refresh))
 	// Write-back (docs/log/80 §80.10): only once a human has approved the draft. The CP
 	// relays it to the Agent.
-	mux.HandleFunc("POST /api/work-items/comment", wi.withResolved(wi.comment))
-	mux.HandleFunc("POST /api/work-items/detail", wi.withResolved(wi.detail))
+	mux.HandleFunc("POST /api/work-items/comment", wi.onWorkspace(wi.Comment))
+	mux.HandleFunc("POST /api/work-items/detail", wi.onWorkspace(wi.Detail))
 	// The second write-back (ADR 0061, 2026-10-25 note on #2632): a confirmed merge of a GitHub
 	// pull request. Console only; there is deliberately no MCP tool for it.
-	mux.HandleFunc("POST /api/work-items/merge", wi.withResolved(wi.merge))
-	mux.HandleFunc("GET /api/work-items/jira-projects", wi.withResolved(wi.jiraProjectsList))
-	mux.HandleFunc("POST /api/work-items/search", wi.withResolved(wi.search))
-	mux.HandleFunc("GET /api/work-item-queries", wi.withMembership(wi.listQueries))
-	mux.HandleFunc("POST /api/work-item-queries", wi.withMembership(wi.createQuery))
-	mux.HandleFunc("PATCH /api/work-item-queries/{id}", wi.withMembership(wi.updateQuery))
-	mux.HandleFunc("DELETE /api/work-item-queries/{id}", wi.withMembership(wi.deleteQuery))
-	mux.HandleFunc("POST /api/work-item-sessions", wi.withMembership(wi.createSession))
-	mux.HandleFunc("DELETE /api/work-item-sessions/{id}", wi.withMembership(wi.deleteSession))
+	mux.HandleFunc("POST /api/work-items/merge", wi.onWorkspace(wi.Merge))
+	mux.HandleFunc("GET /api/work-items/jira-projects", wi.onWorkspace(wi.JiraProjects))
+	mux.HandleFunc("POST /api/work-items/search", wi.onWorkspace(wi.Search))
+	mux.HandleFunc("GET /api/work-item-queries", wi.withMembership(wi.ListQueries))
+	mux.HandleFunc("POST /api/work-item-queries", wi.withMembership(wi.CreateQuery))
+	mux.HandleFunc("PATCH /api/work-item-queries/{id}", wi.withMembership(wi.UpdateQuery))
+	mux.HandleFunc("DELETE /api/work-item-queries/{id}", wi.withMembership(wi.DeleteQuery))
+	mux.HandleFunc("POST /api/work-item-sessions", wi.withMembership(wi.CreateSession))
+	mux.HandleFunc("DELETE /api/work-item-sessions/{id}", wi.withMembership(wi.DeleteSession))
 }
 
 // The renewed Assistant (ADR 0159). The Control Plane's facts come from its database alone; the main
@@ -852,9 +853,9 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 			rest(w, r)
 			return
 		}
-		resetWorkItemCommentCapability(r.Context(), cfg.mgr.store, res.mv.MembershipID)
+		workitemsrv.ResetCommentCapability(r.Context(), cfg.mgr.store, res.mv.MembershipID)
 		rest(w, r)
-		resetWorkItemCommentCapability(r.Context(), cfg.mgr.store, res.mv.MembershipID)
+		workitemsrv.ResetCommentCapability(r.Context(), cfg.mgr.store, res.mv.MembershipID)
 	})
 	// A member may mark an MCP server as a watch source only while the tenant allows it (ADR 0133
 	// §8); the Agent enforces the switch too.
@@ -1161,7 +1162,7 @@ func (d watchDeps) TeamsClientID(ctx context.Context, tenantID string) (string, 
 }
 func (d watchDeps) AgentClient() *http.Client { return agentHTTPClient }
 func (d watchDeps) RecordPRRead(ctx context.Context, membershipID, key string, r watchingress.PRRead, readAt time.Time) (int64, error) {
-	return recordWatchPRRead(ctx, d.m.store, membershipID, key, r, readAt)
+	return workitemsrv.RecordWatchPRRead(ctx, d.m.store, membershipID, key, r, readAt)
 }
 func (d watchDeps) AgentEndpoint(ws store.Workspace) (string, string) {
 	rt := d.m.runtimeFor(ws, noSecretKeys)

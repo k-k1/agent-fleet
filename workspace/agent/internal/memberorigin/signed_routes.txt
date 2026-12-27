@@ -12,7 +12,8 @@
 # Columns: METHOD PATH CP-SIDE [conditional]
 #   CP-SIDE      relay   a relay row with `sign` in control-plane/relays*.go (CP path = /api + PATH)
 #                direct  a CP handler that signs itself; a fourth column names the Go function
-#                        (Type.method) whose body calls memberOriginSign for this route
+#                        (Type.method) whose body calls memberOriginSign for this route, or, with
+#                        its package in front, SignMember in a package under control-plane/internal
 #                planned a route whose CP caller is not built yet: the Agent already requires the
 #                        mark (so every call is refused until the CP signs it), and a fourth column
 #                        names the issue that builds the caller, which turns the line into relay or
@@ -48,6 +49,6 @@ POST /mcp-servers/catalog direct cpMCPCatalog.agentCatalogCall
 POST /mcp-servers/catalog-issuer relay
 POST /mcp-servers/catalog/probe direct cpMCPCatalog.agentCatalogCall
 POST /sessions/{name}/handoff-push direct sessionHandoffAPI.pushThenRecheck
-POST /work-items/comment direct workItemsAPI.comment
-POST /work-items/merge direct workItemsAPI.merge
+POST /work-items/comment direct workitemsrv.API.Comment
+POST /work-items/merge direct workitemsrv.API.Merge
 PUT /env/ui-prefs relay conditional

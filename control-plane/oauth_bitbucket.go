@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 	"html"
 	"io"
 	"log"
@@ -260,8 +261,8 @@ func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Requ
 	})
 	rt := res.rt
 	// Withdraw the cached posting capability before and after the Agent stores the new token (#2709).
-	resetWorkItemCommentCapability(r.Context(), c.mgr.store, res.mv.MembershipID)
-	defer resetWorkItemCommentCapability(r.Context(), c.mgr.store, res.mv.MembershipID)
+	workitemsrv.ResetCommentCapability(r.Context(), c.mgr.store, res.mv.MembershipID)
+	defer workitemsrv.ResetCommentCapability(r.Context(), c.mgr.store, res.mv.MembershipID)
 	areq, _ := http.NewRequest("PUT", rt.Endpoint()+"/connections/git/bitbucket/oauth", strings.NewReader(string(payload)))
 	areq.Header.Set("Content-Type", "application/json")
 	if rt.Token() != "" {

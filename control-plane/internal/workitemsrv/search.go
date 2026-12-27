@@ -1,4 +1,4 @@
-package main
+package workitemsrv
 
 import (
 	"encoding/json"
@@ -25,7 +25,7 @@ import (
 const workItemSearchMaxNeedle = 200
 
 type workItemSearchWire struct {
-	Items []workItemDTO `json:"items"`
+	Items []ItemDTO `json:"items"`
 	// Errors carries per-query failures ({queryId, message}); Skipped the queries that cannot be
 	// narrowed from here (narrowWorkItemQuery).
 	Errors  []workItemSearchErr `json:"errors"`
@@ -40,31 +40,31 @@ type workItemSearchErr struct {
 	Message string `json:"message"`
 }
 
-func (a workItemsAPI) search(w http.ResponseWriter, r *http.Request, res *resolved) {
+func (a API) Search(w http.ResponseWriter, r *http.Request, res *Resolved) {
 	var in struct {
 		Q string `json:"q"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
 	needle := strings.TrimSpace(in.Q)
 	if needle == "" || len(needle) > workItemSearchMaxNeedle {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "q is required (at most 200 bytes)"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "q is required (at most 200 bytes)"})
 		return
 	}
 	ctx := r.Context()
-	if res.rt.State(ctx) != "running" {
-		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_stopped",
+	if res.RT.State(ctx) != "running" {
+		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_stopped",
 			"start the workspace to search the tracker (the tracker credentials live in it)"})
 		return
 	}
-	queries, err := a.store.ListWorkItemQueries(ctx, res.mv.MembershipID)
+	queries, err := a.store.ListWorkItemQueries(ctx, res.MV.MembershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	out := workItemSearchWire{Items: []workItemDTO{}, Errors: []workItemSearchErr{}, Skipped: []string{}}
+	out := workItemSearchWire{Items: []ItemDTO{}, Errors: []workItemSearchErr{}, Skipped: []string{}}
 	narrowed := make([]store.WorkItemQuery, 0, len(queries))
 	for _, q := range queries {
 		if !q.Enabled {
@@ -85,9 +85,9 @@ func (a workItemsAPI) search(w http.ResponseWriter, r *http.Request, res *resolv
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	rows, errs, _, err := fetchWorkItemsFromAgent(ctx, res.rt, narrowed)
+	rows, errs, _, err := Fetch(ctx, a.client, res.RT, narrowed)
 	if err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", err.Error()})
+		writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unreachable", err.Error()})
 		return
 	}
 	out.Searched = len(narrowed)

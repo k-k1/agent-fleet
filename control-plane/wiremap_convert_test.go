@@ -24,6 +24,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/wiretest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
 // wiremapConvertedMarker is the mark that has to appear in the doc comment of every type
@@ -172,14 +173,14 @@ func TestWireEquivUpdateStatus(t *testing.T) {
 	t.Logf("comparison mode: %s", got)
 }
 
-// --- (4) workItemsAPI.workItemsPayload (Console: WorkItemPayload) ---
+// --- (4) workitemsrv.API.Payload (Console: WorkItemPayload) ---
 //
 // A shape function, so this one conversion types three sites (list x1 / refresh x2).
 
 type workItemsPayloadIn struct {
-	Items     []workItemDTO
-	Queries   []workItemQueryDTO
-	Sessions  []workItemSessionDTO
+	Items     []workitemsrv.ItemDTO
+	Queries   []workitemsrv.QueryDTO
+	Sessions  []workitemsrv.SessionDTO
 	FetchedAt string
 	Running   bool
 }
@@ -187,29 +188,29 @@ type workItemsPayloadIn struct {
 func TestWireEquivWorkItemsPayload(t *testing.T) {
 	inputs := []workItemsPayloadIn{
 		{
-			Items:     []workItemDTO{{ID: "i1", Labels: []string{"bug"}}},
-			Queries:   []workItemQueryDTO{{ID: "q1", Enabled: true}},
-			Sessions:  []workItemSessionDTO{{ID: "s1"}},
+			Items:     []workitemsrv.ItemDTO{{ID: "i1", Labels: []string{"bug"}}},
+			Queries:   []workitemsrv.QueryDTO{{ID: "q1", Enabled: true}},
+			Sessions:  []workitemsrv.SessionDTO{{ID: "s1"}},
 			FetchedAt: "2026-09-03T00:00:00Z", Running: true,
 		},
 		// Production has already done make(…, 0, n), so an empty slice goes out. A nil
 		// slice is `null` and an empty slice is `[]` — different, so measure both (the
 		// zero-value case, everything nil, is added by the harness itself).
 		{
-			Items:    []workItemDTO{},
-			Queries:  []workItemQueryDTO{},
-			Sessions: []workItemSessionDTO{},
+			Items:    []workitemsrv.ItemDTO{},
+			Queries:  []workitemsrv.QueryDTO{},
+			Sessions: []workitemsrv.SessionDTO{},
 		},
 	}
-	got := wiretest.AssertEquiv(t, "workItemsAPI.workItemsPayload", inputs,
-		func(in workItemsPayloadIn) any { // old (copy of the map literal in workitems.go)
+	got := wiretest.AssertEquiv(t, "workitemsrv.API.Payload", inputs,
+		func(in workItemsPayloadIn) any { // old (copy of the map literal in internal/workitemsrv/api.go)
 			return map[string]any{
 				"items": in.Items, "queries": in.Queries, "sessions": in.Sessions,
 				"fetchedAt": in.FetchedAt, "running": in.Running,
 			}
 		},
 		func(in workItemsPayloadIn) any {
-			return workItemsPayloadWire{
+			return workitemsrv.PayloadWire{
 				Items: in.Items, Queries: in.Queries, Sessions: in.Sessions,
 				FetchedAt: in.FetchedAt, Running: in.Running,
 			}
@@ -458,7 +459,7 @@ func TestWireEquivConvertedSitesAreAllCovered(t *testing.T) {
 		"CheckWire":             "TestWireEquivEgressCheck",
 		"hostStatsWire":         "TestWireEquivHostStats",
 		"hostUpdateStatusWire":  "TestWireEquivUpdateStatus",
-		"workItemsPayloadWire":  "TestWireEquivWorkItemsPayload",
+		"PayloadWire":           "TestWireEquivWorkItemsPayload",
 		"gitBlobWire":           "TestWireEquivGitBlob",
 		"internalRepoWire":      "TestWireEquivInternalRepo",
 		"handoffOfferWire":      "TestWireEquivHandoffOfferCreate",
