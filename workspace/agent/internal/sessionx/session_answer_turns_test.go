@@ -491,3 +491,38 @@ func TestStatusCarriesTheLatestTurnStart(t *testing.T) {
 		t.Fatalf("lastTurnStartAt = %v, want %q", r["lastTurnStartAt"], want)
 	}
 }
+
+// An agy run that waited on a background task is read by what it wrote after the wake, not by
+// the line it wrote before the wait (#7247).
+func TestAnswerTurnsReadsTheAgyAnswerAfterAWake(t *testing.T) {
+	home := withTempHome(t)
+	dir := t.TempDir()
+	const name, conv = "answer-turns-agy-wake", "conv-wake"
+	session.WriteMeta(session.Meta{Name: name, Dir: dir, Kind: session.KindAgy})
+	agents.NewSidStore("agy-sid").Write(session.UUID(dir, name), conv)
+	writeFile(t, filepath.Join(home, ".gemini", "antigravity-cli", "brain", conv, ".system_generated", "logs", "transcript_full.jsonl"),
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nsleep, then report\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"","tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 75"}}]}
+{"step_index":2,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","content":"Tool is running as a background task"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for sleep 75 to complete."}
+{"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"background task finished"}
+{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Done: slept."}
+`)
+
+	code, body := getAnswerTurns(t, name, "limit=50")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, body = %.200s", code, body)
+	}
+	var reply answerTurnsReply
+	if err := json.Unmarshal(body, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Messages) == 0 {
+		t.Fatalf("no turns: %s", body)
+	}
+	last := reply.Messages[len(reply.Messages)-1]
+	want := []answerPart{{Kind: "text", Text: "Done: slept."}}
+	if last.Role != "assistant" || !slices.Equal(last.Parts, want) {
+		t.Fatalf("last turn = %+v, want the assistant's %+v (reply: %s)", last, want, body)
+	}
+}

@@ -14,7 +14,10 @@ package agy
 // MODEL/PLANNER_RESPONSE yields assistant text. Other MODEL rows become tool
 // parts, named by their type or a recognizable GENERIC result. An ERROR_MESSAGE
 // becomes an error part when matched to the DB. Other errors remain tool parts.
-// System bookkeeping such as checkpoints is model-facing.
+// A SYSTEM_MESSAGE (a background task finished and woke the model) shows nothing but ends
+// the open assistant turn, as in lastAnswerOf: joined to it, the text written before the
+// wait would be read as the answer (/answer-turns keeps the head of a trailing text run).
+// Other system bookkeeping such as checkpoints is model-facing.
 
 import (
 	"encoding/json"
@@ -146,6 +149,7 @@ func stripCommandIndent(s string) string { return commandIndentRe.ReplaceAllStri
 type mirrorStep struct {
 	index    int
 	user     bool
+	wake     bool // a SYSTEM_MESSAGE: the model's next part starts a new turn
 	from, to string
 	part     transcript.Part
 	real     bool // the index came from the row's step_index, not from the running counter
@@ -213,6 +217,8 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 				continue
 			}
 			step.part = transcript.Part{Kind: "text", Text: text}
+		case s.Type == "SYSTEM_MESSAGE":
+			step.wake = true
 		case s.Type == "ERROR_MESSAGE" && s.Index != nil && knownErrors[step.index]:
 			continue // The DB supplies the sanitized error at this step, even if this line arrived late.
 		case s.Source == "MODEL", s.Type == "ERROR_MESSAGE":
@@ -305,11 +311,14 @@ func parseTranscript(log io.Reader, users []int, failures []executorErrorStep, c
 		}
 	}
 	userIndex := -1
+	// wokeIndex is the step of the wake-up that closed an assistant turn since the last prompt.
+	// The turn after it takes its Idx from there: the prompt's would repeat the closed turn's.
+	wokeIndex := -1
 	model := "" // the model named by the latest switch note
 	startTurn := func(index int) {
 		if userIndex != index {
 			flush()
-			userIndex = index
+			userIndex, wokeIndex = index, -1
 		}
 	}
 	addPart := func(index int, part transcript.Part) {
@@ -319,6 +328,9 @@ func parseTranscript(log io.Reader, users []int, failures []executorErrorStep, c
 			anchor := index
 			if userIndex >= 0 {
 				anchor = userIndex
+			}
+			if wokeIndex >= 0 {
+				anchor = wokeIndex
 			}
 			cur = &transcript.Turn{Role: "assistant", Idx: 2*anchor + 1, Model: model}
 		}
@@ -364,6 +376,13 @@ func parseTranscript(log io.Reader, users []int, failures []executorErrorStep, c
 					Role: "user", Text: step.part.Text, Idx: 2 * step.index,
 					Parts: []transcript.Part{step.part},
 				})
+			}
+		} else if step.wake {
+			// With no turn open (the wake-up came before the model wrote anything) there is
+			// nothing to close, and the Idx the next turn would get stays as it was.
+			if cur != nil {
+				flush()
+				wokeIndex = step.index
 			}
 		} else if !step.gone {
 			addPart(step.index, step.part)
