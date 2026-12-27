@@ -16,6 +16,7 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -1436,6 +1437,51 @@ func TestCommercialUseReadsNamedNonCommercialLicences(t *testing.T) {
 		got := engineCommercialUse(engineResolved{License: tc.license, LicenseName: tc.name})
 		if got != tc.want {
 			t.Errorf("commercialUse(%q / %q) = %q, want %q", tc.license, tc.name, got, tc.want)
+		}
+	}
+}
+
+// The ingest reads a GGUF's geometry at the source. The registered token goes along only for a
+// gated repository, whose file is refused without it: any other source must not be shown it.
+func TestIngestGeometryReadsTheSourceAndSendsTheTokenOnlyWhenGated(t *testing.T) {
+	header := modelfiletest.Qwen35Header(t)
+	var auth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		if strings.HasPrefix(r.URL.Path, "/gated") && r.Header.Get("Authorization") != "Bearer hf_abc" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(header)
+	}))
+	defer srv.Close()
+	tokens, _, _ := hfTokenFixture(t)
+	if aerr := tokens.set(t.Context(), "hf_abc", "admin1"); aerr != nil {
+		t.Fatalf("set: %v", aerr.message)
+	}
+	for _, tc := range []struct {
+		name, kind, path string
+		gated            bool
+		tokens           *engineHfTokens
+		layers           int
+		auth             []string
+	}{
+		{"open repository", "gguf", "/open.gguf", false, tokens, 65, []string{""}},
+		{"gated with a token", "GGUF", "/gated.gguf", true, tokens, 65, []string{"Bearer hf_abc"}},
+		{"gated without one", "gguf", "/gated.gguf", true, nil, 0, []string{""}},
+		{"not a GGUF", "checkpoint", "/open.gguf", false, tokens, 0, nil},
+	} {
+		auth = nil
+		got := engineIngestGeometry(t.Context(), tc.kind, engineResolved{DownloadURL: srv.URL + tc.path, Gated: tc.gated}, tc.tokens)
+		if got.Layers != tc.layers {
+			t.Errorf("%s: layers = %d, want %d", tc.name, got.Layers, tc.layers)
+		}
+		if len(auth) == 0 && len(tc.auth) == 0 {
+			continue
+		}
+		if len(auth) == 0 || auth[0] != append(tc.auth, "no request")[0] {
+			t.Errorf("%s: Authorization = %q, want %q first", tc.name, auth, tc.auth)
 		}
 	}
 }

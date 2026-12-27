@@ -900,6 +900,6 @@ func StoreKV(g Geometry) store.EngineModelKV {
 	}
 }
 
-// layered is whether this geometry was read layer by layer. A row stored before that carries
+// Layered is whether this geometry was read layer by layer. A row stored before that carries
 // only the per-model numbers, which mis-size any model whose layers differ.
 func (g Geometry) Layered() bool { return g.FullWidth > 0 || g.SWAWidth > 0 }

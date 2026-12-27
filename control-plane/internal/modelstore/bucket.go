@@ -4,9 +4,9 @@
 // keys this deployment knows and which models use them (ADR 0072 decision 2). What is here is the
 // port — HeadObject for one key, ListObjectsV2 for one role's prefix, and a Range
 // GetObject of one file's first bytes. The database half every reuse decision is made against is
-// `engineKnownArtifacts` in package main. Nothing here checks a key a caller sends: the ledger
-// (engine_objects.go) and the plan (engine_plan.go) decide which keys are asked about, each
-// inside the grant its caller holds.
+// `engineKnownArtifacts` in package main. No key here comes straight from a
+// request: the callers are the ledger (engine_objects.go) and the plan (engine_plan.go), which
+// decide which keys are asked about, each inside the grant its caller holds.
 package modelstore
 
 import (
@@ -29,10 +29,11 @@ const (
 	headTimeout = 8 * time.Second
 	// ListTimeout bounds one listing of a prefix.
 	ListTimeout = 20 * time.Second
-	// Concurrency is how many HeadObject calls and prefix reads run at once, whoever asks.
-	Concurrency = 4
+	// concurrency is how many HeadObject calls and prefix reads run at once, whoever asks.
+	concurrency = 4
 	// A prefix read is a transfer and not a metadata call: up to 16 MiB
-	// (modelfile.SafetensorsHeadMax) of a file whose body is gigabytes, so it gets the listing's budget rather than HeadObject's.
+	// (safetensorsHeadMax in internal/modelfile) of a file whose body is gigabytes, so it gets the
+	// listing's budget rather than HeadObject's.
 	prefixTimeout = 20 * time.Second
 )
 
@@ -88,8 +89,8 @@ type Check struct {
 // Bucket is deployment-neutral: the route and reuse logic depend on the narrow port,
 // while AWS wiring supplies an s3.Client only when the engine table declares its bucket.
 type Bucket struct {
-	Scope     string
-	Metadata  MetadataPort
+	scope     string
+	metadata  MetadataPort
 	headSlots chan struct{}
 
 	mu sync.Mutex
@@ -98,15 +99,24 @@ type Bucket struct {
 	deletes map[string]time.Time
 }
 
+// New is the only way to make a Bucket: the slots every read waits for are made here.
 func New(scope string, metadata MetadataPort) *Bucket {
 	return &Bucket{
-		Scope: strings.TrimSpace(scope), Metadata: metadata,
-		headSlots: make(chan struct{}, Concurrency),
+		scope: strings.TrimSpace(scope), metadata: metadata,
+		headSlots: make(chan struct{}, concurrency),
 	}
 }
 
+// Scope is the name of the bucket this looks into, empty when there is none.
+func (s *Bucket) Scope() string {
+	if s == nil {
+		return ""
+	}
+	return s.scope
+}
+
 func (s *Bucket) Configured() bool {
-	return s != nil && s.Metadata != nil && strings.TrimSpace(s.Scope) != ""
+	return s != nil && s.metadata != nil && strings.TrimSpace(s.scope) != ""
 }
 
 // deleteTTL is how long a key started deleting is still drawn as deleting.
@@ -118,7 +128,7 @@ func (s *Bucket) Configured() bool {
 // never press 消す again. The measured task takes seconds; fifteen minutes is generous.
 const deleteTTL = 15 * time.Minute
 
-// markDeleting records that a MODE=delete task was started for these keys, so the ledger can show
+// MarkDeleting records that a MODE=delete task was started for these keys, so the ledger can show
 // the press doing something. In memory on purpose: it is progress, not truth — the bucket is the
 // truth, and a Control Plane that restarts simply re-reads it.
 func (s *Bucket) MarkDeleting(keys ...string) {
@@ -136,7 +146,7 @@ func (s *Bucket) MarkDeleting(keys ...string) {
 	}
 }
 
-// deleting is the keys whose deletion was started and has not aged out, with when it was pressed.
+// Deleting is the keys whose deletion was started and has not aged out, with when it was pressed.
 func (s *Bucket) Deleting() map[string]time.Time {
 	if s == nil {
 		return nil
@@ -163,7 +173,7 @@ func (s *Bucket) List(ctx context.Context, prefix string) ([]Object, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, ListTimeout)
 	defer cancel()
-	objects, err := s.Metadata.List(ctx, prefix)
+	objects, err := s.metadata.List(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +205,7 @@ func (s *Bucket) Prefix(ctx context.Context, key string, n int) ([]byte, error) 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	return s.Metadata.Prefix(ctx, key, n)
+	return s.metadata.Prefix(ctx, key, n)
 }
 
 // verify is uncached on purpose. Reuse is a write to the catalogue and must prove the object
@@ -216,7 +226,7 @@ func (s *Bucket) head(ctx context.Context, key string) Check {
 	case <-c.Done():
 		return Check{State: Unknown}
 	}
-	meta := s.Metadata.Stat(c, key)
+	meta := s.metadata.Stat(c, key)
 	if c.Err() != nil {
 		meta = ObjectMetadata{State: Unknown}
 	}

@@ -47,14 +47,14 @@ const (
 	VaeNo      = "no"
 )
 
-// SafetensorsHeadWindow is the first read. A single-file SDXL checkpoint's header is a few
+// safetensorsHeadWindow is the first read. A single-file SDXL checkpoint's header is a few
 // hundred kilobytes (one JSON object per tensor, ~2,500 of them), so this covers the case in one
 // request against a file whose body is gigabytes.
-const SafetensorsHeadWindow = 1 << 20
+const safetensorsHeadWindow = 1 << 20
 
-// SafetensorsHeadMax is the second and last. A header longer than this is not a checkpoint this
+// safetensorsHeadMax is the second and last. A header longer than this is not a checkpoint this
 // deployment can run, and reading further would be downloading the weights one window at a time.
-const SafetensorsHeadMax = 16 << 20
+const safetensorsHeadMax = 16 << 20
 
 // errSafetensorsShort is the one error worth retrying with a bigger window: the file declared a
 // header longer than what was fetched, so the answer is not "no" but "not yet read".
@@ -84,7 +84,7 @@ func safetensorsHasVae(buf []byte) (bool, error) {
 	n := binary.LittleEndian.Uint64(buf[:8])
 	// A pickle `.ckpt` and a truncated download both land here, and both read as an absurd
 	// length. Refusing them by shape is what keeps "unknown" out of the "no" bucket.
-	if n < 2 || n > SafetensorsHeadMax {
+	if n < 2 || n > safetensorsHeadMax {
 		return false, fmt.Errorf("safetensors: header length %d is not a header", n)
 	}
 	if uint64(len(buf)-8) < n {
@@ -133,9 +133,9 @@ func safetensorsHasVae(buf []byte) (bool, error) {
 // that are already here (engineVaeOfObject). The verdict is written into a catalogue row once and
 // read from there forever, so two roads that disagreed would be two rows that disagree.
 func SafetensorsVaeOf(read func(window int) ([]byte, error)) (string, error) {
-	has, err := safetensorsTry(read, SafetensorsHeadWindow)
+	has, err := safetensorsTry(read, safetensorsHeadWindow)
 	if errors.Is(err, errSafetensorsShort) {
-		has, err = safetensorsTry(read, SafetensorsHeadMax)
+		has, err = safetensorsTry(read, safetensorsHeadMax)
 	}
 	if err != nil {
 		return VaeUnknown, err

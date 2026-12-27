@@ -38,7 +38,7 @@ type ParamsHint struct {
 	Quote string
 }
 
-// empty says nothing was recognised, which is the normal outcome for most model pages.
+// Empty says nothing was recognised, which is the normal outcome for most model pages.
 func (h ParamsHint) Empty() bool { return h.Params == (store.EngineParams{}) }
 
 var (

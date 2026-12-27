@@ -20,7 +20,7 @@ import (
 // to answer "nobody read it" rather than "no VAE in it".
 func vaeOversizedHeader() []byte {
 	out := make([]byte, 8, 64)
-	binary.LittleEndian.PutUint64(out, uint64(modelfile.SafetensorsHeadMax)+1)
+	binary.LittleEndian.PutUint64(out, 17<<20)
 	return append(out, []byte(`{"first_stage_model.decoder.conv_in.weight":{}}`)...)
 }
 
@@ -60,8 +60,8 @@ func TestEngineVaeOfObjectReadsTheStoredFile(t *testing.T) {
 			if len(bucket.PrefixCalls[key]) == 0 {
 				t.Fatal("the bucket was never read")
 			}
-			if w := bucket.PrefixCalls[key][0]; w != modelfile.SafetensorsHeadWindow {
-				t.Errorf("the first window was %d, want the cheap one (%d)", w, modelfile.SafetensorsHeadWindow)
+			if w := bucket.PrefixCalls[key][0]; w != 1<<20 {
+				t.Errorf("the first window was %d, want the cheap one (%d)", w, 1<<20)
 			}
 		})
 	}

@@ -103,7 +103,7 @@ func TestEngineTableReloadAddsStorageToAnExistingIngester(t *testing.T) {
 	if !reloader.tick(t.Context()) {
 		t.Fatal("adding the bucket to an existing ingest runner reported no live change")
 	}
-	if got := ing.storageChecker(); got == nil || got.Scope != "models" || got.Metadata == nil {
+	if got := ing.storageChecker(); got == nil || got.Scope() != "models" || !got.Configured() {
 		t.Fatalf("storage checker = %+v", got)
 	}
 }

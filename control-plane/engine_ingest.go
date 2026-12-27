@@ -908,12 +908,12 @@ func (g *engineIngester) storageChecker() *modelstore.Bucket {
 }
 
 func (g *engineIngester) setStorage(storage *modelstore.Bucket) bool {
-	if g == nil || storage == nil || strings.TrimSpace(storage.Scope) == "" {
+	if g == nil || storage == nil || strings.TrimSpace(storage.Scope()) == "" {
 		return false
 	}
 	g.storageMu.Lock()
 	defer g.storageMu.Unlock()
-	if g.storage != nil && g.storage.Scope == storage.Scope && g.storage.Metadata != nil {
+	if g.storage != nil && g.storage.Scope() == storage.Scope() && g.storage.Configured() {
 		return false
 	}
 	g.storage = storage
