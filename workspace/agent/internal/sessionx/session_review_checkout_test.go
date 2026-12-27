@@ -163,6 +163,57 @@ func TestReviewsOfOneBranchAtOnce(t *testing.T) {
 	}
 }
 
+// The fetch of a review writes no ref, not even for a moment: git dies with "bad object" in every other
+// fetch of the repository that lists such a ref and reads it once it is deleted. The callback runs while
+// the fetched commit is in use, when a temporary ref would still be there.
+func TestReviewFetchWritesNoRef(t *testing.T) {
+	p, originTip, _, headTip := reviewProbe(t)
+	refs := func() string {
+		t.Helper()
+		out, err := gitx.Run(p.repo, "for-each-ref", "--format=%(refname) %(objectname)")
+		if err != nil || !strings.Contains(out, "refs/remotes/fork/topic ") {
+			t.Fatalf("for-each-ref: %v: %q", err, out)
+		}
+		return out
+	}
+	fetchHead := filepath.Join(p.repo, ".git", "FETCH_HEAD")
+	if err := os.WriteFile(fetchHead, []byte("another fetch's\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := refs()
+	asked := 0
+	still := func() error {
+		asked++
+		if now := refs(); now != before {
+			t.Errorf("refs during the fetch:\n%s\nwant\n%s", now, before)
+		}
+		return nil
+	}
+	for _, c := range []struct {
+		name, want string
+		fetch      func() (string, error)
+	}{
+		{"request head", headTip, func() (string, error) { return gitx.FetchReviewHead(p.repo, "refs/merge-requests/12/head", still) }},
+		{"branch", originTip, func() (string, error) { return gitx.FetchOriginBranch(p.repo, "topic", still) }},
+	} {
+		if gitx.OK(p.repo, "cat-file", "-e", c.want) {
+			t.Fatalf("%s: the commit is here before the fetch", c.name)
+		}
+		if tip, err := c.fetch(); err != nil || tip != c.want {
+			t.Errorf("%s: %q, %v, want %s", c.name, tip, err, c.want)
+		}
+	}
+	if asked != 2 {
+		t.Errorf("still was asked %d times, want 2", asked)
+	}
+	if now := refs(); now != before {
+		t.Errorf("refs after the fetch:\n%s\nwant\n%s", now, before)
+	}
+	if b, _ := os.ReadFile(fetchHead); string(b) != "another fetch's\n" {
+		t.Errorf("FETCH_HEAD holds %q", b)
+	}
+}
+
 // A commit made on the local branch while the review is being prepared stays: the branch is moved only
 // in the worktree that has it checked out.
 func TestReviewKeepsACommitMadeMeanwhile(t *testing.T) {
