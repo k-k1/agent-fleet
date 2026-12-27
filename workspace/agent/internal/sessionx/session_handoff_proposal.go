@@ -15,8 +15,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -133,6 +135,10 @@ func handoffPendingChecked(name string) (bool, error) {
 	return newest != nil && newest.LaunchedAt == 0, nil
 }
 
+// handoffMu covers every read-modify-write of a proposals file and its removal, for the same
+// reason as marksMu.
+var handoffMu sync.Mutex
+
 // writeHandoffProposals persists list as-is, oldest first. An empty list removes the
 // file rather than leaving an empty array behind.
 func writeHandoffProposals(name string, list []*sessionHandoffProposal) error {
@@ -149,7 +155,7 @@ func writeHandoffProposals(name string, list []*sessionHandoffProposal) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(HandoffProposalPath(name), append(b, '\n'), 0o600)
+	return fstore.WriteFileAtomic(HandoffProposalPath(name), append(b, '\n'), 0o600)
 }
 
 // AddHandoffProposal always creates a NEW outstanding proposal, so a session can fan a
@@ -157,6 +163,8 @@ func writeHandoffProposals(name string, list []*sessionHandoffProposal) error {
 // used to collapse into one silently, because the pre-fan-out format kept a single slot
 // per session and each call overwrote the last (the sbm2uo3 incident).
 func AddHandoffProposal(name, prompt, title string) (*sessionHandoffProposal, error) {
+	handoffMu.Lock()
+	defer handoffMu.Unlock()
 	list, err := ReadHandoffProposals(name)
 	if err != nil {
 		return nil, err
@@ -175,6 +183,8 @@ func AddHandoffProposal(name, prompt, title string) (*sessionHandoffProposal, er
 // editHandoffProposal updates the proposal identified by id in place, keeping its
 // ORIGINAL CreatedAt (and LaunchedAt) — see the field comments: an edit changes neither.
 func editHandoffProposal(name, id, prompt, title string) (*sessionHandoffProposal, error) {
+	handoffMu.Lock()
+	defer handoffMu.Unlock()
 	list, err := ReadHandoffProposals(name)
 	if err != nil {
 		return nil, err
@@ -193,6 +203,8 @@ func editHandoffProposal(name, id, prompt, title string) (*sessionHandoffProposa
 
 // markHandoffProposalLaunched badges the proposal identified by id once, idempotently.
 func markHandoffProposalLaunched(name, id string) (*sessionHandoffProposal, error) {
+	handoffMu.Lock()
+	defer handoffMu.Unlock()
 	list, err := ReadHandoffProposals(name)
 	if err != nil {
 		return nil, err
@@ -215,12 +227,16 @@ func markHandoffProposalLaunched(name, id string) (*sessionHandoffProposal, erro
 // reused. Left behind, the previous session's proposal cards show up in the conversation of
 // whatever session takes that slot next.
 func RemoveHandoffProposals(name string) {
+	handoffMu.Lock()
+	defer handoffMu.Unlock()
 	_ = os.Remove(HandoffProposalPath(name))
 }
 
 // discardHandoffProposal removes the single proposal identified by id, leaving any
 // other outstanding proposals for the session untouched.
 func discardHandoffProposal(name, id string) error {
+	handoffMu.Lock()
+	defer handoffMu.Unlock()
 	list, err := ReadHandoffProposals(name)
 	if err != nil {
 		return err

@@ -21,9 +21,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -83,6 +85,10 @@ func SessionMarksPath(name string) string {
 	return filepath.Join(paths.AgentStateDir(), "session-marks", name+".json")
 }
 
+// marksMu covers every read-modify-write of a marks file and its removal. Without it two adds lose
+// one, and a save that is still staging when the session is deleted renames the file back.
+var marksMu sync.Mutex
+
 func readSessionMarks(name string) ([]*sessionMark, error) {
 	b, err := os.ReadFile(SessionMarksPath(name))
 	if os.IsNotExist(err) {
@@ -122,12 +128,14 @@ func writeSessionMarks(name string, list []*sessionMark) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o600)
+	return fstore.WriteFileAtomic(path, append(b, '\n'), 0o600)
 }
 
 // RemoveSessionMarks cleans up after a session is gone, i.e. once the slot name can be
 // reused. Left behind, the previous session's marks show up in the next session in that slot.
 func RemoveSessionMarks(name string) {
+	marksMu.Lock()
+	defer marksMu.Unlock()
 	_ = os.Remove(SessionMarksPath(name))
 }
 
@@ -137,6 +145,8 @@ var errMarkExists = errors.New("mark already exists")
 // as long as the caller allocates the id, a retry does not add the mark twice - idempotent
 // without an Operation-ID ledger.
 func addSessionMark(name string, m *sessionMark) (*sessionMark, error) {
+	marksMu.Lock()
+	defer marksMu.Unlock()
 	list, err := readSessionMarks(name)
 	if err != nil {
 		return nil, err
@@ -169,6 +179,8 @@ func addSessionMark(name string, m *sessionMark) (*sessionMark, error) {
 // (the CP passes their login id). Deletion by the owner passes no author and may remove
 // anyone's.
 func deleteSessionMark(name, id, author string) error {
+	marksMu.Lock()
+	defer marksMu.Unlock()
 	list, err := readSessionMarks(name)
 	if err != nil {
 		return err

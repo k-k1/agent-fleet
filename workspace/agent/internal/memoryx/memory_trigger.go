@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -80,7 +81,7 @@ func memorySetAuto(on bool) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(memoryPrefsPath(), b, 0o600)
+	return fstore.WriteFileAtomic(memoryPrefsPath(), b, 0o600)
 }
 
 // memoryAutoEnabled reports whether automatic snapshots run; they are ON by default
