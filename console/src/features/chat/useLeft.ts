@@ -22,11 +22,15 @@ export function useLeft(onLeft: () => void): boolean {
 /** The same test for an action already running, which cannot wait for a render: made when the
  *  action begins and asked after each await, it answers true once another user or tenant came. */
 export function watchLeft(): () => boolean {
-  let mine: number | null = null;
-  const left = () => {
-    if (mine === null && useTenantStore.getState().resolved) mine = getFoldScopeRev();
-    return mine !== null && mine !== getFoldScopeRev();
-  };
-  left(); // the scope the action began under
-  return left;
+  let mine = useTenantStore.getState().resolved ? getFoldScopeRev() : null;
+  if (mine === null) {
+    // Taken while the store is being set, before any render: read at the next ask instead, a
+    // change in between would pass for the member's own scope.
+    const stop = useTenantStore.subscribe((s) => {
+      if (!s.resolved) return;
+      mine = getFoldScopeRev();
+      stop();
+    });
+  }
+  return () => mine !== null && mine !== getFoldScopeRev();
 }

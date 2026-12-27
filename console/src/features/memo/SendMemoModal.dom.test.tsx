@@ -634,9 +634,9 @@ describe("SendMemoModal when the user or tenant changes during a send", () => {
       change();
       return answer(ids);
     });
-  const signedIn = (known = true) => {
+  const signedIn = () => {
     setFoldScope({ user: "a@example.com", tenant: "one" });
-    useTenantStore.setState({ resolved: known });
+    useTenantStore.setState({ resolved: true });
   };
 
   afterEach(() => {
@@ -692,6 +692,19 @@ describe("SendMemoModal when the user or tenant changes during a send", () => {
     await act(async () => sendBtn().click());
     expect(sentIds()).toEqual([["own"], ["t1"], ["t2"]]);
     expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops at a change that came before the batch that saw the member known was answered", async () => {
+    await render(mixed());
+    memoFlush.mockImplementation(async (_s: string, ids: string[]) => {
+      // The dialog draws the known member before the other one comes, as in a slow request.
+      await act(async () => signedIn());
+      setFoldScope({ user: "b@example.com" });
+      return went(ids);
+    });
+    await act(async () => sendBtn().click());
+    expect(sentIds()).toEqual([["own"]]);
+    expect(document.body.textContent).toBe("");
   });
 
   it("stops at a change that follows the member becoming known", async () => {
