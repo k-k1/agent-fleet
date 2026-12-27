@@ -6,22 +6,18 @@
   min-height: 0;
   container: paneview / inline-size;
 }
-.asstmain-tabs {
+.asstmain-panel {
   display: flex;
-  gap: 4px;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
 }
-.asstmain-tab {
-  padding: 3px 10px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--muted);
-  font: inherit;
-  cursor: pointer;
+.asstmain-panel:focus {
+  outline: none;
 }
-.asstmain-tab[aria-selected="true"] {
-  border-bottom-color: var(--accent);
-  color: var(--fg);
+/* The view head has its own line below. */
+.asstmain-tabs [role="tablist"] {
+  border-bottom: 0;
 }
 .asstmain-count {
   margin-left: 4px;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -112,17 +113,61 @@ func TestOneSummaryADay(t *testing.T) {
 func TestTheSummarySaysWhatCouldNotBeRead(t *testing.T) {
 	f := setup(t)
 	f.own.Sources = []assistfacts.Source{{Name: "sessions", Read: true}, {Name: "pull_requests", Read: false},
-		{Name: "working_copies", Read: true, Gaps: []assistfacts.Gap{{Reason: assistfacts.GapBusy}, {Reason: assistfacts.GapUnreadable}}},
+		{Name: "working_copies", Read: true, Gaps: []assistfacts.Gap{{Reason: assistfacts.GapBusy}, {Reason: assistfacts.GapBusy}, {Reason: assistfacts.GapUnreadable}}},
 		{Name: "mcp_sign_ins", Read: true, Gaps: []assistfacts.Gap{{Reason: assistfacts.GapUnmeasured}}}}
 	v, err := f.k.Open(context.Background(), Handed{Sources: []assistfacts.Source{{Name: "queues"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(v.Messages[0].Unread, " "); got != "pull_requests working_copies queues" {
-		t.Errorf("unread = %s", got)
+	if got := fmt.Sprint(v.Messages[0].Unsure); got != "[{pull_requests [unreadable]} {working_copies [busy unreadable]} {mcp_sign_ins [never_measured]} {queues [unreadable]}]" {
+		t.Errorf("unsure = %s", got)
 	}
 	if len(v.Sources) != 5 {
 		t.Errorf("sources = %+v", v.Sources)
+	}
+}
+
+// Two collections that overlap midnight: each speaks of the day it was asked on, in either order.
+func TestACollectionPastMidnightKeepsItsDay(t *testing.T) {
+	f := setup(t)
+	f.now = time.Date(2026, 12, 27, 23, 59, 0, 0, f.now.Location())
+	collect := f.k.Collect
+	past := func(ctx context.Context) (assistfacts.Snapshot, error) {
+		f.now = f.now.Add(2 * time.Minute)
+		return collect(ctx)
+	}
+	f.k.Collect = past
+	if m := f.open().Messages; len(m) != 1 || m[0].Day != "2026-12-27" || m[0].At != "2026-12-27T14:59:00Z" {
+		t.Fatalf("asked before midnight: %+v", m)
+	}
+	f.k.Collect = collect
+	if m := f.open().Messages; len(m) != 2 || m[1].Day != "2026-12-28" {
+		t.Fatalf("asked after midnight: %+v", m)
+	}
+
+	g := setup(t)
+	g.now = time.Date(2026, 12, 27, 23, 59, 0, 0, g.now.Location())
+	collect = g.k.Collect
+	g.k.Collect = func(ctx context.Context) (assistfacts.Snapshot, error) {
+		g.k.Collect = collect
+		g.now = g.now.Add(2 * time.Minute)
+		g.open() // the later request is the first to be done
+		return collect(ctx)
+	}
+	if m := g.open().Messages; len(m) != 1 || m[0].Day != "2026-12-28" {
+		t.Errorf("yesterday's summary was put after today's: %+v", m)
+	}
+}
+
+func TestARequestThatWasGivenUpWritesNothing(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.k.Collect = func(context.Context) (assistfacts.Snapshot, error) { cancel(); return f.own, nil }
+	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a summary was recorded: %v", err)
 	}
 }
 

@@ -64,9 +64,15 @@ type Message struct {
 	Facts []Fact `json:"facts"`
 	// More counts the facts it left to "To do".
 	More int `json:"more,omitempty"`
-	// Unread names the sources that could not be read, so that a short summary is not taken for a
-	// quiet day.
-	Unread []string `json:"unread,omitempty"`
+	// Unsure names the sources that did not tell everything, so that a short summary is not taken
+	// for a quiet day.
+	Unsure []Unsure `json:"unsure,omitempty"`
+}
+
+// Unsure is a source that did not tell everything, and the reasons its gaps gave.
+type Unsure struct {
+	Source  string   `json:"source"`
+	Reasons []string `json:"reasons"`
 }
 
 // Handed is what the Control Plane sends: its half of the facts.
@@ -105,8 +111,10 @@ func recordPath() string { return filepath.Join(paths.AgentStateDir(), "assistan
 var ErrUnknownMessage = errors.New("no such message")
 
 // Open collects the facts and answers the conversation, with today's summary written if there is
-// none yet. The day is the workspace's local one.
+// none yet. The day is the workspace's local one at the time of asking: a collection that runs past
+// midnight speaks of the day before, and must not take the place of the new day's summary.
 func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
+	asked := k.Now()
 	own, err := k.Collect(ctx)
 	if err != nil {
 		return View{}, err
@@ -125,12 +133,15 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	now := k.Now()
-	day := now.Format(time.DateOnly)
-	if !slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Kind == KindSummary && m.Day == day }) {
+	if err := ctx.Err(); err != nil {
+		return View{}, err // nobody is there to be told, and the wait for the lock can be long
+	}
+	day, today := asked.Format(time.DateOnly), k.Now().Format(time.DateOnly)
+	// Today's counts too: yesterday's summary has no place after it.
+	if !slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
 		n := min(len(facts), maxProposals)
-		rec.Messages = append(rec.Messages, Message{ID: newID(), Kind: KindSummary, At: now.UTC().Format(time.RFC3339), Day: day,
-			Facts: facts[:n:n], More: len(facts) - n, Unread: unread(v.Sources)})
+		rec.Messages = append(rec.Messages, Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day,
+			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)})
 		if over := len(rec.Messages) - maxMessages; over > 0 {
 			rec.Messages = rec.Messages[over:]
 		}
@@ -191,15 +202,22 @@ func (k *Keeper) save(rec record) error {
 	return nil
 }
 
-// unread names the sources a read of which failed, whole or in part. Something never measured, too
-// old or under way is told in "To do" and is no failure.
-func unread(sources []assistfacts.Source) (names []string) {
+func unsure(sources []assistfacts.Source) (out []Unsure) {
 	for _, s := range sources {
-		if !s.Read || slices.ContainsFunc(s.Gaps, func(g assistfacts.Gap) bool { return g.Reason == assistfacts.GapUnreadable }) {
-			names = append(names, s.Name)
+		var why []string
+		if !s.Read {
+			why = append(why, assistfacts.GapUnreadable)
+		}
+		for _, g := range s.Gaps {
+			if !slices.Contains(why, g.Reason) {
+				why = append(why, g.Reason)
+			}
+		}
+		if len(why) > 0 {
+			out = append(out, Unsure{Source: s.Name, Reasons: why})
 		}
 	}
-	return names
+	return out
 }
 
 // ranks is the fixed order: who waits for an answer, then what is broken, then what is finished and

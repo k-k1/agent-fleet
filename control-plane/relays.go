@@ -66,7 +66,10 @@ type agentRelay struct {
 	// auditAnswerBudget can extend a detached answer for a longer Agent operation.
 	auditAnswerBudget time.Duration
 	sign              relaySigning // the method and path must be literal: signing looks the request path up
-	wrapped           bool         // registered by hand in routes.go; the row only declares audit and signing
+	// passive: sent by the Console on its own and not by a press, so it is no activity that keeps the
+	// workspace running, like a background GET.
+	passive bool
+	wrapped bool // registered by hand in routes.go; the row only declares audit and signing
 }
 
 // relayTables is every relay table. A table missing here is neither registered nor consulted.

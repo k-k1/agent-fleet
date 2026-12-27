@@ -257,6 +257,30 @@ describe("SchedulesSection reveal", () => {
     expect(host.querySelector('[data-sched-id="sch_1"]')).not.toBeNull();
     localStorage.removeItem("af-section-schedules");
   });
+
+  it("lists a row outside the active working set when it is asked for, and scrolls to it once it is there", async () => {
+    const { setSetting } = await import("../../lib/settings.ts");
+    const { useSchedulesStore } = await import("./store.ts");
+    useSchedulesStore.setState({ reveal: { id: null, n: 0 } });
+    const scrolled: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.getAttribute("data-sched-id") ?? "");
+    };
+    setSetting("workingSets", [{ id: "w1", name: "w1", repos: ["elsewhere"], convs: [], sessions: [], schedules: [] }]);
+    setSetting("workingSetActive", "w1");
+    scheduleList.mockResolvedValue([sched]);
+    await render();
+    expect(host.querySelector('[data-sched-id="sch_1"]')).toBeNull();
+    await act(async () => useSchedulesStore.getState().revealSchedule("sch_1"));
+    await act(async () => await new Promise((r) => setTimeout(r, 40)));
+    expect(host.querySelector('[data-sched-id="sch_1"]')).not.toBeNull();
+    expect(scrolled).toContain("sch_1");
+    await act(async () => setSetting("workingSetActive", ""));
+    await act(async () => setSetting("workingSetActive", "w1"));
+    expect(host.querySelector('[data-sched-id="sch_1"]')).toBeNull();
+    setSetting("workingSets", []);
+    setSetting("workingSetActive", "");
+  });
 });
 
 // Sessions a schedule started are not in the repository tree; this view lists them.

@@ -118,7 +118,8 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 	// count as activity. Background GET polling (session list, workspace state)
 	// must NOT keep a workspace warm, or a left-open tab would defeat idle-stop —
 	// real presence is instead signalled by an attached terminal or a busy session.
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	relay, _ := relayFor(r)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !relay.passive {
 		if err := a.mgr.touchWorkspace(r.Context(), res.ws.ID); err != nil {
 			writeAPIErr(w, workspaceActivityAPIError(err))
 			return
@@ -143,7 +144,6 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 		defer u.Close() // the transport closes it too; this covers a request that never goes out
 	}
 	storedGate := auditGated(r)
-	relay, _ := relayFor(r)
 	answerAudit := relay.auditAnswer
 	reqCtx := r.Context()
 	if budget := relay.detachedBudget(); budget > 0 {

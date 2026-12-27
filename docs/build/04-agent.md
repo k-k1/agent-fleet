@@ -881,11 +881,14 @@ waits in one fixed order, and the sources of both sides. `POST /assistant/read` 
 the member has read; it never goes back.
 
 - **One summary a day, by the workspace's local date, written when the member first opens the
-  view.** It names at most three facts and counts the rest. No model runs.
+  view.** It names at most three facts and counts the rest. No model runs. The day is the one the
+  request came in on, so a collection that runs past midnight does not take the new day's place.
 - **A message holds facts, not sentences.** The Console words them (`features/assistant/facts.ts`)
   in the display language, and compares each with the present one by `key` and `version`.
-- **What could not be read is named in the summary too**, so a quiet day is not claimed for a source
-  that was not read.
+- **A source that did not tell everything is named in the summary too**, with the reasons of its
+  gaps, so that a quiet day is not claimed for it.
+- **A message is read once its end has been on screen.** The Console tells the Agent by itself, so
+  that call is no activity that keeps the workspace running (`passive` in the relay table).
 - **The record is `assistant-main/main.json` under `AgentStateDir`**, limited to the newest 200
   messages. A damaged file starts over; a file that cannot be read is an error, not an empty record.
 

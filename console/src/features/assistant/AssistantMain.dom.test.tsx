@@ -7,6 +7,8 @@ import type { Fact, MainView } from "./api.ts";
 
 const calls: { url: string; body: unknown }[] = [];
 let answer: () => Response | Promise<Response>;
+let readAnswer: () => Response | Promise<Response>;
+let create: () => Response | Promise<Response>;
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
 vi.stubGlobal(
   "fetch",
@@ -14,11 +16,31 @@ vi.stubGlobal(
     const url = String(input);
     calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (url.includes("api/assistant/main")) return answer();
-    if (url.includes("api/chat/conversations")) return json({ id: "c1" });
+    if (url.includes("api/assistant/read")) return readAnswer();
+    if (url.includes("api/chat/conversations")) return create();
     return json({});
   }),
 );
-Element.prototype.scrollIntoView = vi.fn();
+// A screen of 100 px that shows one message, each 100 px high.
+const body = () => document.querySelector<HTMLElement>(".asstmain-body") as HTMLElement;
+const rows = () => [...(body()?.querySelectorAll("[data-msg]") ?? [])];
+const place = (el: Element) => rows().indexOf(el);
+let screen = 100;
+Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => screen });
+Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => rows().length * 100 });
+HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+  const bottom = this === body() ? 100 : (place(this) + 1) * 100 - (body()?.scrollTop ?? 0);
+  return { bottom } as DOMRect;
+};
+Element.prototype.scrollIntoView = function (this: Element) {
+  body().scrollTop = place(this) * 100;
+};
+const scrollTo = async (top: number) => {
+  body().scrollTop = top;
+  await act(async () => body().dispatchEvent(new Event("scroll")));
+  await settle();
+};
+const reads = () => calls.filter((c) => c.url.includes("assistant/read")).map((c) => (c.body as { id: string }).id);
 
 const openChat = vi.fn();
 vi.mock("../chat/open.ts", () => ({ openChat: (...a: unknown[]) => openChat(...a) }));
@@ -28,6 +50,11 @@ vi.mock("../sessions/open.ts", () => ({ openSessionByName: (n: string) => openSe
 const { AssistantMain } = await import("./AssistantMain.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
+const { setTenant } = await import("../../core/api/client.ts");
+const { useReposStore } = await import("../repos/store.ts");
+const { useWorkItemModal } = await import("../workitems/modal.ts");
+const { useSettingsUI } = await import("../settings/store.ts");
 const { setLocale } = await import("../../lib/i18n/index.ts");
 
 const at = "2026-12-27T00:00:00Z";
@@ -63,6 +90,10 @@ beforeEach(() => {
   calls.length = 0;
   openChat.mockClear();
   openSessionByName.mockClear();
+  screen = 100;
+  readAnswer = () => new Response(null, { status: 204 });
+  create = () => json({ id: "c1" });
+  useReposStore.setState({ repos: [] });
   useWorkspaceStore.setState({ state: "running" });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -103,6 +134,111 @@ describe("the main conversation", () => {
     expect(mark.textContent).toContain("New messages");
   });
 
+  const many = (readTo: string, n = 4) => {
+    const m = view().messages![0];
+    return view({ messages: Array.from({ length: n }, (_, i) => ({ ...m, id: "m" + (i + 1) })), readTo });
+  };
+
+  it("marks as read only what has been on screen", async () => {
+    await mount(many("m1"));
+    expect(reads()).toEqual(["m2"]);
+    await scrollTo(150); // half of m3
+    expect(reads()).toEqual(["m2"]);
+    await scrollTo(200);
+    await scrollTo(0);
+    expect(reads()).toEqual(["m2", "m3"]);
+  });
+
+  it("takes every message for unread when the read one has left the record", async () => {
+    await mount(many("gone"));
+    expect(reads()).toEqual(["m1"]);
+  });
+
+  it("marks nothing in a pane that is not shown", async () => {
+    screen = 0;
+    await mount(view());
+    expect(reads()).toEqual([]);
+  });
+
+  it("tells a read that failed again, and one that went through only once", async () => {
+    readAnswer = () => json({ error: { code: "x", message: "x" } }, 500);
+    await mount(view());
+    readAnswer = () => new Response(null, { status: 204 });
+    await scrollTo(0);
+    await scrollTo(0);
+    expect(reads()).toEqual(["m1", "m1"]);
+  });
+
+  const reload = async (v: MainView) => {
+    answer = () => json(v);
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Collect the present state again"]')!.click());
+    await settle();
+  };
+
+  it("shows a message that arrives while the view is open, and does not pull a reader away", async () => {
+    await mount(many("m1", 2));
+    await reload(many("m2", 3));
+    expect(body().scrollTop).toBe(200);
+    expect(reads()).toEqual(["m2", "m3"]);
+    await scrollTo(0);
+    await reload(many("m3", 4));
+    expect(body().scrollTop).toBe(0);
+    expect(reads()).toEqual(["m2", "m3"]);
+    expect(host.querySelector("[data-new]")?.getAttribute("data-msg")).toBe("m4");
+  });
+
+  it("says when the present state is only the last one seen", async () => {
+    const f = fact({ version: "2", reasons: ["turn_failed"], seen: "last" });
+    await mount(view({ facts: [f], sources: [{ ...sources[0], gaps: [{ key: f.key, reason: "stale" }] }] }));
+    expect(host.textContent).toContain("Last known state: Its last turn failed");
+    expect(host.textContent).not.toContain("Now:");
+    expect(host.textContent).toContain("Last seen");
+    expect(host.textContent).toContain("not fully known: last checked too long ago");
+  });
+
+  it("moves between the tabs with the arrow keys, and into the panel with the button", async () => {
+    await mount(view({ messages: undefined, workspace: "stopped" }));
+    const tabs = () => [...host.querySelectorAll<HTMLElement>("[role=tab]")];
+    const panel = host.querySelector<HTMLElement>("[role=tabpanel]")!;
+    expect(tabs()[0].getAttribute("aria-controls")).toBe(panel.id);
+    expect(panel.getAttribute("aria-labelledby")).toBe(tabs()[0].id);
+    await press("See To do");
+    expect(document.activeElement).toBe(panel);
+    expect(panel.getAttribute("aria-labelledby")).toBe(tabs()[1].id);
+    await act(async () => tabs()[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
+    expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tabs()[0]);
+  });
+
+  it("offers the changes of a working copy only when it is the same folder, also once the list arrives", async () => {
+    const f = fact({ key: "copy:/home/dev/repos/web", kind: "working_copy", reasons: ["unpushed"], folder: "web" });
+    await mount(view({ facts: [f], messages: [{ id: "m1", kind: "summary", at, day: "d", facts: [f] }] }));
+    await act(async () => useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/other/web" }] }));
+    expect(button("See changes")).toBeUndefined();
+    expect(button("Open session")).toBeTruthy();
+    await act(async () => useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/repos/web" }] }));
+    expect(button("See changes")).toBeTruthy();
+  });
+
+  it("hands on the page of a pull request only when it is that pull request's", async () => {
+    const pr = (url: string) => fact({ key: "pr", kind: "pull_request", reasons: ["ready"], provider: "github", item: "acme/web#7", url });
+    const opened = async (url: string) => {
+      await mount(view({ facts: [pr(url)], messages: [{ id: "m1", kind: "summary", at, day: "d", facts: [pr(url)] }] }));
+      await reload(view({ facts: [pr(url)], messages: [{ id: "m1", kind: "summary", at, day: "d", facts: [pr(url)] }] }));
+      await press("Open pull request");
+      return useWorkItemModal.getState().detail?.item.url;
+    };
+    expect(await opened("https://github.com/acme/web/pull/7?x=1")).toBe("https://github.com/acme/web/pull/7");
+    expect(await opened("https://evil.example/acme/web/pull/7")).not.toContain("evil");
+  });
+
+  it("goes to the MCP server that asks for a sign-in", async () => {
+    const f = fact({ key: "s", kind: "sign_in", reasons: ["sign_in_again"], provider: "mcp", item: "srv1", title: "Docs" });
+    await mount(view({ facts: [f], messages: [{ id: "m1", kind: "summary", at, day: "d", facts: [f] }] }));
+    await press("Reconnect");
+    expect(useSettingsUI.getState()).toMatchObject({ settingsSection: "mcp", settingsTarget: "mcp:srv1" });
+  });
+
   it("follows the present state of what a message named", async () => {
     await mount(view({ facts: [fact({ version: "2", reasons: ["turn_failed"], sessions: [{ name: "s2", display: "" }] })] }));
     expect(host.textContent).toContain("This has changed since. Now: Its last turn failed");
@@ -121,11 +257,11 @@ describe("the main conversation", () => {
   });
 
   it("names what could not be read instead of a quiet day", async () => {
-    await mount(view({ facts: [], sources: [{ ...sources[0], read: false }], messages: [{ id: "m1", kind: "summary", at, day: "d", facts: [], unread: ["sessions"] }] }));
-    expect(host.textContent).toContain("In what could be read, nothing is waiting for you.");
-    expect(host.textContent).toContain("Could not be read: sessions");
+    await mount(view({ facts: [], sources: [{ ...sources[0], read: false }], messages: [{ id: "m1", kind: "summary", at, day: "d", facts: [], unsure: [{ source: "sessions", reasons: ["unreadable", "stale"] }] }] }));
+    expect(host.textContent).toContain("In what could be checked, nothing is waiting for you.");
+    expect(host.textContent).toContain("Not fully known: sessions (could not be read, last checked too long ago)");
     await press("To do");
-    expect(host.textContent).toContain("In what could be read, nothing is waiting.");
+    expect(host.textContent).toContain("In what could be checked, nothing is waiting.");
     expect(host.textContent).toContain("Not fully known: sessions");
   });
 
@@ -171,6 +307,52 @@ describe("the main conversation", () => {
     await mount(view({ facts: [fact({ key: "w", kind: "working_copy", reasons: ["unpushed"], folder: "web", seen: "last" }), fact()] }));
     await press("To do");
     expect([...host.querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Sessions 1", "Working copies 1"]);
-    expect(host.textContent).toContain("last seen");
+    expect(host.textContent).toContain("Last seen");
+  });
+
+  const type = async (text: string) => {
+    const box = host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const goTo = async (tenant: string) => {
+    await act(async () => {
+      setTenant(tenant);
+      useTenantStore.setState({ tenant });
+    });
+    await settle();
+  };
+
+  it("keeps a draft, and a conversation asked for, with their tenant", async () => {
+    await goTo("a");
+    await mount(view());
+    await type("Only for A");
+    let done!: (r: Response) => void;
+    create = () => new Promise((r) => (done = r));
+    await press("Ask");
+    await goTo("b");
+    expect(host.querySelector("textarea")!.value).toBe("");
+    await act(async () => done(json({ id: "c-of-a" })));
+    await settle();
+    expect(openChat).not.toHaveBeenCalled();
+    await goTo("a");
+    expect(host.querySelector("textarea")!.value).toBe("Only for A");
+    expect(button("Ask").disabled).toBe(false);
+    await goTo("");
+  });
+
+  it("keeps what was typed while the conversation was made", async () => {
+    await mount(view());
+    await type("First");
+    let done!: (r: Response) => void;
+    create = () => new Promise((r) => (done = r));
+    await press("Ask");
+    await type("First and more");
+    await act(async () => done(json({ id: "c1" })));
+    await settle();
+    expect(openChat).toHaveBeenCalledWith("c1", "First");
+    expect(host.querySelector("textarea")!.value).toBe("First and more");
   });
 });

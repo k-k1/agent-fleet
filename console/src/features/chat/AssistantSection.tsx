@@ -18,10 +18,9 @@ import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { activeChatId, chatPanes, ordClass, paneCount } from "../../layout/badges.ts";
-import { activePane, allPanes } from "../../layout/ops.ts";
 import { convsOf, useChatStore } from "./store.ts";
 import { openChat, openAssistantDraft, convTarget, draftTarget } from "./open.ts";
-import { assistantTarget, openAssistantMain } from "../assistant/open.ts";
+import { AssistantRow } from "../assistant/AssistantRow.tsx";
 import { AssistantModal } from "./AssistantModal.tsx";
 import { ConversationMenu, refreshConversations } from "./ConversationMenu.tsx";
 import { assistantName, assistantDesc, assistantSaveError } from "./assistantI18n.ts";
@@ -51,8 +50,6 @@ export const AssistantSection = memo(function AssistantSection() {
   // — that's the case where nothing else in the rail said which chat you were talking to.
   const cPanes = chatPanes(layout);
   const currentChat = activeChatId(layout);
-  const mainOpen = allPanes(layout).some((p) => p.content.kind === "assistant");
-  const mainActive = activePane(layout)?.content.kind === "assistant";
   const toast = useToast();
   const askConfirm = useConfirm();
   const tr = useT(); // docs/log/28 P3: re-render builtin assistant names/descriptions on locale switch
@@ -297,24 +294,7 @@ export const AssistantSection = memo(function AssistantSection() {
   return (
     <>
       <Section id="assistant" icon="comment-discussion" title={tr("asst.section_title")} count={startedConvs.length} actions={actions}>
-        <ul className="sess-list">
-          <li className={"chat-row chat-row--main" + (mainOpen ? " is-open" : "") + (mainActive ? " chat-row--active" : "")}>
-            <button
-              type="button"
-              className="chat-open"
-              aria-current={mainActive ? "true" : undefined}
-              title={tr("asst.main.rail_hint")}
-              onClick={(e) => (e.ctrlKey || e.metaKey ? openTargetInNew(assistantTarget) : openAssistantMain())}
-              onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-              onAuxClick={(e) => e.button === 1 && openTargetInNew(assistantTarget)}
-            >
-              <span className="sess-kic chat-kic">
-                <Icon name="sparkle" />
-              </span>
-              <span className="chat-open-title">{tr("pane.kind.assistant")}</span>
-            </button>
-          </li>
-        </ul>
+        <AssistantRow />
         {startedConvs.length === 0 ? (
           <div className="section-empty">{tr("asst.empty")}</div>
         ) : (

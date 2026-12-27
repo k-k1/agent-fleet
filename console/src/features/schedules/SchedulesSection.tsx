@@ -565,7 +565,20 @@ export const SchedulesSection = memo(function SchedulesSection() {
   };
 
   const sorted = useMemo(() => sortSchedules(items), [items]);
-  const scoped = useMemo(() => (wset ? sorted.filter((s) => scheduleInSet(wset, s, wctx)) : sorted), [sorted, wset, wctx]);
+  // A row asked for by name (a notification, the Assistant) is listed even outside the active working
+  // set, or the request would lead nowhere. Choosing a set again ends that.
+  const [asked, setAsked] = useState<string | null>(null);
+  const askedScroll = useRef<string | null>(null);
+  const wsetId = wset?.id;
+  const askedIn = useRef(wsetId);
+  if (askedIn.current !== wsetId) {
+    askedIn.current = wsetId;
+    if (asked) setAsked(null);
+  }
+  const scoped = useMemo(
+    () => (wset ? sorted.filter((s) => s.id === asked || scheduleInSet(wset, s, wctx)) : sorted),
+    [sorted, wset, wctx, asked],
+  );
   const scheduledRuns = useScheduledRuns();
   // Runs go under the row of the schedule that started them; the rows listed are the ones shown.
   // Until this tenant's first read has settled the list of schedules is unknown, so a run that
@@ -868,13 +881,20 @@ export const SchedulesSection = memo(function SchedulesSection() {
     const id = reveal.id;
     if (!id) return;
     setSectionOpen(true);
+    setAsked(id);
+    askedScroll.current = id;
     void loadRuns(id);
-    // The row only exists once the section is open, so wait a frame for the render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal.n]);
+  // The row exists once the section is open and the list has loaded, which can be some renders later.
+  useEffect(() => {
+    const id = askedScroll.current;
+    if (!id || !sectionOpen || !scoped.some((s) => s.id === id)) return;
+    askedScroll.current = null;
     requestAnimationFrame(() => {
       document.querySelector(`[data-sched-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reveal.n]);
+  }, [reveal.n, sectionOpen, scoped]);
 
   return (
     <Section

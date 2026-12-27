@@ -59,13 +59,17 @@ const SOURCES: Record<string, string> = {
   work_item: "work_items",
 };
 
-/** What became of a fact of an earlier message.
+/** What became of a fact of an earlier message. `now` false: the present fact is itself the newest
+ *  observation there is and not the present state; `gaps` are what is not known about it.
  *  "gone" only where its source was read and names no gap for it: silence is not an end. */
-export type FactState = { is: "same" | "changed"; fact: Fact } | { is: "gone" | "unknown" };
+export type FactState = { is: "same" | "changed"; fact: Fact; now: boolean; gaps: Gap[] } | { is: "gone" | "unknown" };
 
 export function factState(f: Fact, view: Pick<MainView, "facts" | "sources">): FactState {
-  const now = view.facts.find((x) => x.key === f.key);
-  if (now) return { is: now.version === f.version ? "same" : "changed", fact: now };
+  const fact = view.facts.find((x) => x.key === f.key);
+  if (fact) {
+    const gaps = view.sources.flatMap((s) => s.gaps ?? []).filter((g) => g.key === f.key);
+    return { is: fact.version === f.version ? "same" : "changed", fact, now: fact.seen !== "last", gaps };
+  }
   const name = f.kind === "sign_in" ? SIGN_IN_SOURCES[f.provider ?? ""] : SOURCES[f.kind];
   const src = view.sources.find((s) => s.name === name);
   if (!src?.read || src.gaps?.some((g) => g.key === f.key || openQueryGap(f, g))) return { is: "unknown" };
@@ -78,4 +82,5 @@ const openQueryGap = (f: Fact, g: Gap): boolean => f.kind === "work_item" && !!g
 /** The sources that did not tell everything. */
 export const gapSources = (sources: Source[]): Source[] => sources.filter((s) => !s.read || !!s.gaps?.length);
 
-export const gapWhy = (g: Gap): string => tMaybe(`asst.main.gap.${g.reason}`) ?? g.reason;
+export const gapWhy = (reasons: string[]): string =>
+  [...new Set(reasons)].map((r) => tMaybe(`asst.main.gap.${r}`) ?? r).join(t("asst.main.join"));

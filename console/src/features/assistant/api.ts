@@ -50,7 +50,8 @@ export interface Message {
   day: string;
   facts: Fact[] | null;
   more?: number;
-  unread?: string[];
+  /** The sources that did not tell everything then, with the reasons of their gaps. */
+  unsure?: { source: string; reasons: string[] }[];
 }
 
 export interface MainView {

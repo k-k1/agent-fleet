@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
@@ -670,8 +671,11 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 func registerAssistantFactRoutes(mux *http.ServeMux, cfg config) {
 	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: scheduleNotifyStatus, Hidden: isWakeSchedule})
 	mux.HandleFunc("GET /api/assistant/facts", memberAuth{cfg.mgr}.withMembership(c.Handle))
-	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withResolved(func(w http.ResponseWriter, r *http.Request, res *resolved) {
-		c.HandleMain(w, r, res.mv, res.rt, agentHTTPClient)
+	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+		ctx, untrack := cfg.mgr.memberConns.track(r.Context(), mv.MembershipID)
+		defer untrack()
+		find := func(ctx context.Context) (runtime.Runtime, error) { return cfg.mgr.existingRuntime(ctx, ident, mv) }
+		c.HandleMain(w, r.WithContext(ctx), mv, find, agentHTTPClient)
 	}))
 }
 

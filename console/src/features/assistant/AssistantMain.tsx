@@ -3,7 +3,7 @@
 //
 // Opening the view collects the facts again. It never starts the workspace: while that is stopped,
 // only what the Control Plane holds is shown, and the view says so.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -14,9 +14,11 @@ import { tCount, useT } from "../../lib/i18n/index.ts";
 import { fmtDateTime, relTime } from "../../lib/intl.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { useDraft } from "../../lib/draft.ts";
-import { getTenant } from "../../core/api/client.ts";
+import { getTenant, getUser } from "../../core/api/client.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
+import { useReposStore } from "../repos/store.ts";
+import { ViewNav } from "../settings/parts/viewNav.tsx";
 import { chatCreate } from "../chat/api.ts";
 import { openChat } from "../chat/open.ts";
 import { assistantMain, assistantRead } from "./api.ts";
@@ -40,7 +42,11 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
   // Where "new" began when this view opened. It stays put while the member reads.
   const [newFrom, setNewFrom] = useState<string | null>(null);
   const seq = useRef(0);
-  const opened = useRef(false);
+  const newest = useRef("");
+  // The message the Agent was last told of. It is ahead of the view's readTo until the next load.
+  const told = useRef("");
+  const prefix = useId();
+  const panel = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
@@ -55,9 +61,10 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
     }
     setFailed(false);
     setView(r);
-    if (!opened.current && r.messages?.length) {
-      opened.current = true;
-      setNewFrom(firstUnread(r.messages, r.readTo));
+    const last = r.messages?.at(-1)?.id;
+    if (r.messages && last && last !== newest.current) {
+      newest.current = last;
+      setNewFrom(r.messages[readUpTo(r.messages, r.readTo, told.current) + 1]?.id ?? null);
     }
   }, []);
 
@@ -65,7 +72,8 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
   useEffect(() => {
     setView(null);
     setNewFrom(null);
-    opened.current = false;
+    newest.current = "";
+    told.current = "";
   }, [tenant]);
   useEffect(() => {
     void load();
@@ -79,12 +87,24 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
     };
   }, [load, wsState, tenant]);
 
-  // On every new view, not only on a new message: one that loaded in a hidden tab is read when the
-  // tab is looked at, and that is a reload with the same messages.
-  useEffect(() => {
-    const last = view?.messages?.at(-1)?.id;
-    if (tab === "talk" && last && last !== view?.readTo && !document.hidden) void assistantRead(last).catch(() => {});
-  }, [tab, view]);
+  // Everything up to `id` has been on screen.
+  const seen = useCallback(
+    (id: string) => {
+      const messages = view?.messages ?? [];
+      if (messages.findIndex((m) => m.id === id) <= readUpTo(messages, view?.readTo, told.current)) return;
+      told.current = id;
+      const failed = () => {
+        if (told.current === id) told.current = ""; // told again at the next look
+      };
+      assistantRead(id).then((r) => r && typeof r === "object" && "error" in r && failed(), failed);
+    },
+    [view],
+  );
+
+  const toTodo = () => {
+    setTab("todo");
+    panel.current?.focus(); // the button that was pressed goes away with its panel
+  };
 
   const count = view?.facts.length ?? 0;
   return (
@@ -100,14 +120,18 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
         <span className="view-title">
           <Icon name="sparkle" /> {tr("pane.kind.assistant")}
         </span>
-        <span className="asstmain-tabs" role="tablist">
-          {(["talk", "todo"] as const).map((id) => (
-            <button key={id} type="button" role="tab" aria-selected={tab === id} className="asstmain-tab" onClick={() => setTab(id)}>
-              {tr(id === "talk" ? "asst.main.tab_talk" : "asst.main.tab_todo")}
-              {id === "todo" && view && <span className="asstmain-count">{count}</span>}
-            </button>
-          ))}
-        </span>
+        <div className="asstmain-tabs">
+          <ViewNav
+            label={tr("pane.kind.assistant")}
+            views={[
+              { key: "talk", label: tr("asst.main.tab_talk") },
+              { key: "todo", label: tr("asst.main.tab_todo"), count, ariaLabel: `${tr("asst.main.tab_todo")} ${count}` },
+            ]}
+            value={tab}
+            onChange={(v) => setTab(v as "talk" | "todo")}
+            prefix={prefix}
+          />
+        </div>
       </ViewHead>
       {failed && (
         <p className="asstmain-note asstmain-note--warn" role="alert">
@@ -120,33 +144,61 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
         </p>
       )}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
-      {view && tab === "talk" && <Talk view={view} newFrom={newFrom} onTodo={() => setTab("todo")} />}
-      {view && tab === "todo" && <Todo view={view} />}
-      {tab === "talk" && <Ask running={wsState === "running"} />}
+      <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
+        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} onTodo={toTodo} onSeen={seen} />}
+        {view && tab === "todo" && <Todo view={view} />}
+        {/* One draft for each tenant and user: what was written for one is not for another. */}
+        {tab === "talk" && <Ask key={JSON.stringify([getUser(), tenant])} running={wsState === "running"} />}
+      </div>
     </div>
   );
 }
 
-function firstUnread(messages: Message[], readTo?: string): string | null {
-  const at = messages.findIndex((m) => m.id === readTo);
-  return messages[at + 1]?.id ?? null;
-}
+/** The index of the newest message known to be read, -1 for none. A readTo that has left the record
+ *  leaves every message that is still there unread. */
+const readUpTo = (messages: Message[], ...ids: (string | undefined)[]): number =>
+  Math.max(...ids.map((id) => messages.findIndex((m) => m.id === id)));
 
-function Talk({ view, newFrom, onTodo }: { view: MainView; newFrom: string | null; onTodo(): void }) {
+function Talk({ view, newFrom, onTodo, onSeen }: { view: MainView; newFrom: string | null; onTodo(): void; onSeen(id: string): void }) {
   const tr = useT();
   const messages = view.messages ?? [];
   const body = useRef<HTMLDivElement>(null);
   const has = messages.length > 0;
-  // At the first unread message, or at the end when there is none.
+  const atEnd = useRef(true);
+  // At the first unread message, or at the end when there is none. A message that arrives later moves
+  // only a reader who was at the end.
   useEffect(() => {
     const el = body.current;
-    if (!el || !has) return;
+    if (!el || !has || !atEnd.current) return;
     const mark = el.querySelector("[data-new]");
     if (mark) mark.scrollIntoView({ block: "start" });
     else el.scrollTop = el.scrollHeight;
   }, [has, newFrom]);
+  // A message is read once its end has been on screen: opening shows only the first unread ones. A
+  // hidden tab or a pane behind another shows nothing (the latter has no height).
+  useEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    const look = () => {
+      if (document.hidden || el.clientHeight === 0) return;
+      atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+      const bottom = el.getBoundingClientRect().bottom + 1;
+      const shown = [...el.querySelectorAll<HTMLElement>("[data-msg]")].filter((m) => m.getBoundingClientRect().bottom <= bottom).at(-1);
+      if (shown?.dataset.msg) onSeen(shown.dataset.msg);
+    };
+    look();
+    el.addEventListener("scroll", look, { passive: true });
+    document.addEventListener("visibilitychange", look);
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(look);
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", look);
+      document.removeEventListener("visibilitychange", look);
+      ro?.disconnect();
+    };
+  }, [onSeen, newFrom]);
   return (
-    <div className="asstmain-body" ref={body} role="tabpanel">
+    <div className="asstmain-body" ref={body}>
       {!has && (
         <div className="asstmain-msg">
           <p>{tr(view.facts.length ? "asst.main.no_talk_some" : "asst.main.no_talk")}</p>
@@ -154,7 +206,7 @@ function Talk({ view, newFrom, onTodo }: { view: MainView; newFrom: string | nul
         </div>
       )}
       {messages.map((m, i) => (
-        <div key={m.id} data-new={m.id === newFrom ? "" : undefined}>
+        <div key={m.id} data-msg={m.id} data-new={m.id === newFrom ? "" : undefined}>
           {m.id === newFrom && i > 0 && <div className="asstmain-new">{tr("asst.main.new")}</div>}
           <Summary m={m} view={view} onTodo={onTodo} />
         </div>
@@ -167,7 +219,7 @@ function Summary({ m, view, onTodo }: { m: Message; view: MainView; onTodo(): vo
   const tr = useT();
   const facts = m.facts ?? [];
   const more = m.more ?? 0;
-  const unread = m.unread ?? [];
+  const unsure = m.unsure ?? [];
   return (
     <article className="asstmain-msg">
       <time className="asstmain-time" dateTime={m.at}>
@@ -176,12 +228,18 @@ function Summary({ m, view, onTodo }: { m: Message; view: MainView; onTodo(): vo
       <p>
         {facts.length
           ? tCount("asst.main.opening", facts.length + more)
-          : tr(unread.length ? "asst.main.opening_unsure" : "asst.main.opening_none")}
+          : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none")}
       </p>
       {facts.map((f) => (
         <Proposal key={f.key} f={f} view={view} />
       ))}
-      {unread.length > 0 && <p className="asstmain-faint">{tr("asst.main.unread", { names: unread.map(sourceName).join(tr("asst.main.join")) })}</p>}
+      {unsure.length > 0 && (
+        <p className="asstmain-faint">
+          {tr("asst.main.gaps", {
+            names: unsure.map((u) => tr("asst.main.gap_item", { name: sourceName(u.source), why: gapWhy(u.reasons) })).join(tr("asst.main.join")),
+          })}
+        </p>
+      )}
       {more > 0 && (
         <button type="button" className="linklike" onClick={onTodo}>
           {tCount("asst.main.more", more)}
@@ -198,7 +256,13 @@ function Proposal({ f, view }: { f: Fact; view: MainView }) {
   return (
     <div className={"asstmain-card" + (state.is === "gone" ? " asstmain-gone" : "")}>
       <FactText f={f} />
-      {state.is === "changed" && <p className="asstmain-faint">{tr("asst.main.changed", { why: factWhy(state.fact) })}</p>}
+      {state.is === "changed" && (
+        <p className="asstmain-faint">{tr(state.now ? "asst.main.changed" : "asst.main.changed_last", { why: factWhy(state.fact) })}</p>
+      )}
+      {"fact" in state && !state.now && <p className="asstmain-faint">{tr("asst.main.last_seen", { time: relTime(state.fact.observedAt) })}</p>}
+      {"fact" in state && state.gaps.length > 0 && (
+        <p className="asstmain-faint">{tr("asst.main.partly", { why: gapWhy(state.gaps.map((g) => g.reason)) })}</p>
+      )}
       {state.is === "gone" && <p className="asstmain-faint">{tr("asst.main.gone")}</p>}
       {state.is === "unknown" && <p className="asstmain-faint">{tr("asst.main.unknown")}</p>}
       {"fact" in state && <Actions f={state.fact} main />}
@@ -220,10 +284,11 @@ function FactText({ f }: { f: Fact }) {
 
 function Actions({ f, main }: { f: Fact; main?: boolean }) {
   const tr = useT();
+  const repos = useReposStore((s) => s.repos);
   const title = factTitle(f);
   return (
     <div className="asstmain-actions">
-      {factActions(f).map((a, i) => (
+      {factActions(f, repos).map((a, i) => (
         <Button
           key={a.label}
           small
@@ -244,7 +309,7 @@ function Todo({ view }: { view: MainView }) {
   const gaps = gapSources(view.sources);
   const whole = view.workspace === "read" && gaps.length === 0;
   return (
-    <div className="asstmain-body" role="tabpanel">
+    <div className="asstmain-body">
       <p className="asstmain-faint">{tr("asst.main.as_of", { time: fmtDateTime(view.collectedAt) })}</p>
       {view.facts.length === 0 && <p>{tr(whole ? "asst.main.todo_none" : "asst.main.todo_unsure")}</p>}
       {groupFacts(view.facts).map((g) => (
@@ -280,7 +345,7 @@ function Gaps({ sources }: { sources: Source[] }) {
         {sources.flatMap((s) =>
           (s.gaps?.length ? s.gaps : [{ reason: "unreadable" }]).map((g, i) => (
             <li key={s.name + i}>
-              {[sourceName(s.name), "subject" in g ? g.subject : ""].filter(Boolean).join(" · ")}: {gapWhy(g)}
+              {[sourceName(s.name), "subject" in g ? g.subject : ""].filter(Boolean).join(" · ")}: {gapWhy([g.reason])}
             </li>
           )),
         )}
@@ -295,20 +360,22 @@ function Ask({ running }: { running: boolean }) {
   const tr = useT();
   const toast = useToast();
   const modSend = useSettings().mirrorSend !== "enter";
-  const [text, setText] = useDraft("af.assistant-main-draft");
+  const [text, setText] = useDraft("af.assistant-main-draft." + JSON.stringify([getUser(), getTenant()]));
   const [busy, setBusy] = useState(false);
   const ready = running && !busy && !!text.trim();
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!ready) return;
     setBusy(true);
+    const tenant = getTenant();
     const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
+    if (getTenant() !== tenant) return; // the conversation and the draft stay with the tenant they are of
     setBusy(false);
     if (!c?.id) {
       toast(tr("asst.main.ask_failed"));
       return;
     }
-    setText("");
+    setText((now) => (now === text ? "" : now)); // what was typed meanwhile stays
     openChat(c.id, text);
   };
   const onKey = (e: KeyboardEvent) => {

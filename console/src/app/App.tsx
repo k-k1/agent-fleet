@@ -55,7 +55,9 @@ import { getTenant, getUser } from "../core/api/client.ts";
 import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
 import { ActivityBar } from "./ActivityBar.tsx";
+import { SoloSection } from "../ui/Section.tsx";
 import { RailView } from "./RailView.tsx";
+import { StoppedAssistantSection, StoppedRailSection } from "./StoppedRailSection.tsx";
 import { ActiveSection } from "../features/active/ActiveSection.tsx";
 import { MemoryRailSection } from "../features/memory/MemoryRailSection.tsx";
 import { wireRailReveals } from "./activity/reveals.ts";
@@ -73,7 +75,6 @@ import { StoppedSessionsSection } from "../features/project/StoppedSessionsSecti
 import { AutoRunSection } from "../features/autorun/AutoRunSection.tsx";
 import { SharedSessionsSection } from "../features/sharing/SharedSessionsSection.tsx";
 import { FilesSection } from "../features/project/FilesSection.tsx";
-import { Section, SoloSection } from "../ui/Section.tsx";
 import { WsBar } from "./WsBar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { useSettingsUI } from "../features/settings/store.ts";
@@ -652,7 +653,7 @@ export function App() {
                 {workspaceRunning ? (
                   <AssistantSection />
                 ) : (
-                  <StoppedRailSection id="assistant" title={tr("ui.assistant")} icon="comment-discussion" />
+                  <StoppedAssistantSection />
                 )}
               </SoloSection>
             </RailView>
@@ -742,24 +743,5 @@ export function App() {
       <CommandPalette />
       <CheatSheet />
     </div>
-  );
-}
-
-function StoppedRailSection({
-  id,
-  title,
-  icon,
-  defaultOpen = true,
-}: {
-  id: string;
-  title: string;
-  icon: string;
-  defaultOpen?: boolean;
-}) {
-  const tr = useT();
-  return (
-    <Section id={id} title={title} icon={icon} defaultOpen={defaultOpen}>
-      <div className="section-empty">{tr("ui.starts_when_workspace_running")}</div>
-    </Section>
   );
 }

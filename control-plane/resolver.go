@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"regexp"
@@ -442,6 +443,19 @@ func (m *manager) buildResolvedWait(ctx context.Context, ident store.Identity, m
 	m.rts[mv.MembershipID] = cachedRT{rt: rt, ws: ws, gitEpoch: gitEpoch, sizeUntil: m.sizeUntil(ctx, ws)}
 	m.mu.Unlock()
 	return &resolved{rt: rt, ws: ws, ident: ident, mv: mv, gitEpoch: gitEpoch}, nil
+}
+
+// existingRuntime is the runtime of the membership's workspace, or nil when it has none yet: unlike
+// buildResolved it creates no workspace, for a caller that only looks.
+func (m *manager) existingRuntime(ctx context.Context, ident store.Identity, mv store.MembershipView) (runtime.Runtime, error) {
+	if _, ok, err := m.store.GetWorkspaceByMembership(ctx, mv.MembershipID); err != nil || !ok {
+		return nil, err
+	}
+	res, aerr := m.buildResolved(ctx, ident, mv)
+	if aerr != nil {
+		return nil, fmt.Errorf("%s: %s", aerr.code, aerr.message)
+	}
+	return res.rt, nil
 }
 
 // cachedRTFor reads the runtime cache under the (now cache-only) manager lock.

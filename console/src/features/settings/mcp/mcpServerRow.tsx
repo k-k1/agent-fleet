@@ -77,7 +77,7 @@ export function ServerRow({
   const kinds = s.kinds && s.kinds.length > 0 ? s.kinds.map((k) => agentOf(k).label).join(" / ") : tr("mcp.kinds_all");
 
   return (
-    <li className={"ssm-item mcp-item" + (s.enabled ? "" : " mcp-item--off") + (grouped ? " mcp-item--grouped" : "")}>
+    <li data-settings-target={"mcp:" + s.id} className={"ssm-item mcp-item" + (s.enabled ? "" : " mcp-item--off") + (grouped ? " mcp-item--grouped" : "")}>
       <div className="ssm-item-head">
         <span className={"ssm-alias mcp-title" + (s.label ? "" : " mcp-name")} title={s.label ? s.name : undefined}>
           {s.label || s.name}
