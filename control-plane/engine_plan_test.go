@@ -90,11 +90,11 @@ func enginePlanAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Sto
 	e.catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	head := &modelstoretest.Metadata{States: map[string]string{}, Bytes: map[string]int64{}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: modelstore.New("image", head),
-	}
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+		Storage: modelstore.New("image", head),
+	})
 	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st, head
 }
 

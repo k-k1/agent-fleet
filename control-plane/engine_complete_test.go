@@ -267,8 +267,8 @@ func TestCompleteRouteAttachesWhatIsAlreadyHereAndThenSaysNone(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"action":"attached"`) {
 		t.Fatalf("complete = %d %s, want the parts declared and nothing downloaded", rec.Code, rec.Body.String())
 	}
-	if len(h.ecs.run) != 0 {
-		t.Errorf("%d tasks were started for bytes this deployment already holds", len(h.ecs.run))
+	if len(h.ecs.Run) != 0 {
+		t.Errorf("%d tasks were started for bytes this deployment already holds", len(h.ecs.Run))
 	}
 	m, _ := engineCatalogModel(t.Context(), h.e, "anima_v1")
 	if len(engineMissingFileFlags("comfy", m)) != 0 {
@@ -310,8 +310,8 @@ func TestCompleteTakesFlux1PartsInWithOnePress(t *testing.T) {
 			t.Errorf("%s = %+v, want a priced download of %s/%s to %s", f.Flag, f, p.Repo, p.File, p.S3Key)
 		}
 	}
-	if len(h.ecs.run) != 0 {
-		t.Fatalf("a check started %d task(s)", len(h.ecs.run))
+	if len(h.ecs.Run) != 0 {
+		t.Fatalf("a check started %d task(s)", len(h.ecs.Run))
 	}
 
 	rec = h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/flux1-dev-fp8/complete",
@@ -319,8 +319,8 @@ func TestCompleteTakesFlux1PartsInWithOnePress(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("press = %d %s", rec.Code, rec.Body.String())
 	}
-	if len(h.ecs.run) != 3 {
-		t.Errorf("the press started %d download(s), want the three parts", len(h.ecs.run))
+	if len(h.ecs.Run) != 3 {
+		t.Errorf("the press started %d download(s), want the three parts", len(h.ecs.Run))
 	}
 	jobs := engineJobsOf(t, h.st, "image")
 	got := map[string]bool{}
@@ -354,8 +354,8 @@ func TestCompleteSecondFlux1RowReusesTheStagedParts(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("complete = %d %s (%v)", rec.Code, rec.Body.String(), err)
 	}
-	if answer.BytesToDownload != 0 || len(h.ecs.run) != 0 {
-		t.Errorf("%d byte(s) and %d task(s) for parts this deployment holds", answer.BytesToDownload, len(h.ecs.run))
+	if answer.BytesToDownload != 0 || len(h.ecs.Run) != 0 {
+		t.Errorf("%d byte(s) and %d task(s) for parts this deployment holds", answer.BytesToDownload, len(h.ecs.Run))
 	}
 	m, _ := engineCatalogModel(t.Context(), h.e, "flux1-schnell-fp8")
 	if missing := engineMissingFileFlags("comfy", m); len(missing) != 0 {
@@ -517,8 +517,8 @@ func TestCompleteMoveRecordsItsDeclarationAndItsStart(t *testing.T) {
 	const from, to = "image/vae/split_files/vae/qwen_image_vae.safetensors", "image/vae/qwen_image_vae.safetensors"
 
 	h := setup()
-	if rec := press(h); rec.Code != http.StatusOK || len(h.ecs.run) != 1 {
-		t.Fatalf("complete = %d %s with %d tasks, want one started move", rec.Code, rec.Body.String(), len(h.ecs.run))
+	if rec := press(h); rec.Code != http.StatusOK || len(h.ecs.Run) != 1 {
+		t.Fatalf("complete = %d %s with %d tasks, want one started move", rec.Code, rec.Body.String(), len(h.ecs.Run))
 	}
 	var moved, declared bool
 	for _, l := range auditRowsOf(t, h.st, "", "engine.image.model.complete") {
@@ -533,7 +533,7 @@ func TestCompleteMoveRecordsItsDeclarationAndItsStart(t *testing.T) {
 	}
 
 	h = setup()
-	h.ecs.fail = "capacity" // RunTask refuses after the declaration was written
+	h.ecs.Refuse = "capacity" // RunTask refuses after the declaration was written
 	if rec := press(h); rec.Code < 400 {
 		t.Fatalf("complete = %d, want the start refused", rec.Code)
 	}

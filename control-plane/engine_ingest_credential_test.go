@@ -42,8 +42,16 @@ func TestEngineIngestCredentialMarkerReachesTheFetchTask(t *testing.T) {
 	}
 
 	fetchEnv := func(r engineResolved) map[string]string {
+		t.Helper()
+		api := &fakeIngestECS{}
+		ing, _ := testIngester(t, api, nil)
+		req := ingestReq()
+		req.Resolved = r
+		if _, aerr := ing.Start(t.Context(), req); aerr != nil {
+			t.Fatalf("start: %v", aerr.Message)
+		}
 		env := map[string]string{}
-		for _, c := range engineIngestOverrides(engineIngestRequest{Resolved: r}) {
+		for _, c := range api.Run[0].Overrides.ContainerOverrides {
 			if aws.ToString(c.Name) != "fetch" {
 				continue
 			}

@@ -66,12 +66,12 @@ func newEngineLedgerHarnessFor(t *testing.T, e *engineRuntimeState) *engineLedge
 		e: e, st: st, role: role, ecs: &fakeIngestECS{},
 		bucket: &modelstoretest.Metadata{States: map[string]string{}, Bytes: map[string]int64{}},
 	}
-	reg.ing = &engineIngester{
-		def: engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"},
+	reg.ing = newEngineIngester(engineIngesterConfig{
+		Def: engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"},
 			SecurityGroups: []string{"sg-1"}, Bucket: "models"},
-		cluster: "c", ecs: h.ecs, store: st, models: st,
-		storage: modelstore.New("models", h.bucket),
-	}
+		Cluster: "c", ECS: h.ecs, Store: st, Models: st,
+		Storage: modelstore.New("models", h.bucket),
+	})
 	h.a = engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	return h
 }
@@ -344,10 +344,10 @@ func TestRegisterRebuildsARowAndMovesItsWeights(t *testing.T) {
 		}
 	}
 	// One task, and it is a MOVE: nothing crossed the internet.
-	if len(h.ecs.run) != 1 {
-		t.Fatalf("%d tasks were started, want the one move", len(h.ecs.run))
+	if len(h.ecs.Run) != 1 {
+		t.Fatalf("%d tasks were started, want the one move", len(h.ecs.Run))
 	}
-	env := engineTaskEnv(h.ecs.run[0])
+	env := engineTaskEnv(h.ecs.Run[0])
 	if env["upload"]["MODE"] != "move" || env["upload"]["FROM"] != misplaced ||
 		env["upload"]["KEY"] != "image/diffusion_models/anima_v1.safetensors" {
 		t.Errorf("the upload container = %v, want one `aws s3 mv` inside the bucket", env["upload"])
@@ -481,8 +481,8 @@ func TestRegisterRebuildsAChatRowFromFlatBytes(t *testing.T) {
 		t.Errorf("context_ceiling = %d, want the window the model was trained for", m.ContextCeiling)
 	}
 	// And nothing crossed the internet or the bucket: no move, no download.
-	if len(h.ecs.run) != 0 {
-		t.Errorf("%d tasks were started for bytes that are already in the right place", len(h.ecs.run))
+	if len(h.ecs.Run) != 0 {
+		t.Errorf("%d tasks were started for bytes that are already in the right place", len(h.ecs.Run))
 	}
 }
 
@@ -622,8 +622,8 @@ func TestDeleteObjectRefusesWhileARowDeclaresIt(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleting"`) {
 		t.Fatalf("deleting the orphan = %d %s", rec.Code, rec.Body.String())
 	}
-	if len(h.ecs.run) != 1 {
-		t.Fatalf("%d tasks started, want the one delete", len(h.ecs.run))
+	if len(h.ecs.Run) != 1 {
+		t.Fatalf("%d tasks started, want the one delete", len(h.ecs.Run))
 	}
 }
 
@@ -710,8 +710,8 @@ func TestDeleteObjectShowsTheDeletionInTheLedger(t *testing.T) {
 	// Pressing again is the same act, not a second task and not an error.
 	again := h.call(t, h.a.deleteObject, "DELETE", "/api/admin/engines/image/objects",
 		`{"key":"image/checkpoints/orphan.safetensors"}`, nil)
-	if again.Code != http.StatusOK || len(h.ecs.run) != 1 {
-		t.Fatalf("a second press = %d, %d tasks; want 200 and still one task", again.Code, len(h.ecs.run))
+	if again.Code != http.StatusOK || len(h.ecs.Run) != 1 {
+		t.Fatalf("a second press = %d, %d tasks; want 200 and still one task", again.Code, len(h.ecs.Run))
 	}
 	// And once the bytes are gone the line goes with them, rather than turning into `missing`.
 	delete(h.bucket.States, "image/checkpoints/orphan.safetensors")

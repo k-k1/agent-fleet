@@ -315,9 +315,9 @@ INVENTORY = [
         pass_role(tf.EXEC_ROLE_ARN, "ecs-tasks.amazonaws.com"),
         ecs_task_tag(POOL, {"af-membership": "m-1", "af-role": "workspace", "af-tenant": "acme"}),
         ecs_task_tag(POOL, {"af-membership": "m-1", "af-role": "workspace"})]),
-    ("engine_ingest.go", "runTask", "ecs:RunTask", 1, [
+    ("internal/engineingest/ingest.go", "runTask", "ecs:RunTask", 1, [
         run_task("af-%s-ingest" % tf.STACK)]),
-    ("engine_ingest.go", "deleteObjects", "ecs:RunTask", 1, [
+    ("internal/engineingest/ingest.go", "DeleteObjects", "ecs:RunTask", 1, [
         run_task("af-%s-ingest" % tf.STACK)]),
     # --- ECS / EFS tag writes ---
     ("internal/runtime/runtime_ecs.go", "upsertService", "ecs:CreateService+Tags", 1, [

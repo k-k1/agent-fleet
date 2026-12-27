@@ -418,9 +418,9 @@ func TestIngestJobRecordsTheGrantingTenant(t *testing.T) {
 	ing, st := testIngester(t, api, nil)
 	req := ingestReq()
 	req.AcceptedTenant = "t-acme"
-	job, aerr := ing.start(t.Context(), req)
+	job, aerr := ing.Start(t.Context(), req)
 	if aerr != nil {
-		t.Fatalf("start: %v", aerr.message)
+		t.Fatalf("start: %v", aerr.Message)
 	}
 	got, ok, err := st.GetEngineIngestJob(t.Context(), job.ID)
 	if err != nil || !ok {
@@ -434,9 +434,9 @@ func TestIngestJobRecordsTheGrantingTenant(t *testing.T) {
 	operator := ingestReq()
 	operator.AcceptedTenant = "" // a super_admin acts for the deployment, not for a tenant
 	operator.S3Key = "llm/qwen2.5-coder-1.5b-instruct-q4_k_m-operator.gguf"
-	plain, aerr := ing.start(t.Context(), operator)
+	plain, aerr := ing.Start(t.Context(), operator)
 	if aerr != nil {
-		t.Fatalf("start (operator): %v", aerr.message)
+		t.Fatalf("start (operator): %v", aerr.Message)
 	}
 	if got, _, _ := st.GetEngineIngestJob(t.Context(), plain.ID); got.TenantID != "" {
 		t.Errorf("a super_admin's job was stamped with tenant %q", got.TenantID)

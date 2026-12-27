@@ -136,7 +136,7 @@ func (a engineAdminAPI) engineMainFileMovable(ctx context.Context, held enginePa
 }
 
 // engineStartMainFileMove relocates the bytes and hands the catalogue change to the job, which
-// applies it when the task lands (engineIngester.install). No licence is asked for: these bytes
+// applies it when the task lands (internal/engineingest). No licence is asked for: these bytes
 // were accepted when they were taken in, and this press moves them one directory.
 func (a engineAdminAPI) engineStartMainFileMove(ctx context.Context, g engineIngestGrant,
 	role, id string, fix engineMainFileFix) (store.EngineIngestJob, *apiError) {
@@ -146,7 +146,7 @@ func (a engineAdminAPI) engineStartMainFileMove(ctx context.Context, g engineIng
 			"this deployment's engine stack declares no ingest task, and the Control Plane may not write to the " +
 				"bucket itself — move " + fix.From + " to " + fix.To + " by hand and re-register the row"}
 	}
-	return ing.start(ctx, engineIngestRequest{
+	return engineIngestStarted(ing.Start(ctx, engineIngestRequest{
 		Role: role, ModelID: id, S3Key: fix.To, MoveFrom: fix.From, FileFlag: fix.Flag,
 		AcceptedBy: g.ident.ID, AcceptedTenant: g.tenantID,
 		VaeBundled: fix.File.VaeBundled,
@@ -157,5 +157,5 @@ func (a engineAdminAPI) engineStartMainFileMove(ctx context.Context, g engineIng
 			Bytes: fix.File.Bytes, Source: fix.File.Source,
 			ArtifactIdentity: fix.File.ArtifactIdentity,
 		},
-	})
+	}))
 }
