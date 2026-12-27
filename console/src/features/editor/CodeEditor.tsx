@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { basicSetup } from "codemirror";
 import {
   Compartment,
@@ -135,6 +135,30 @@ export function followDocument(
     selection: { anchor: cursor },
     effects: [...reconfigure, EditorView.scrollIntoView(top, { y: "start" })],
   });
+}
+
+/** The one ranged change that turns `current` into `next`, or null when they are equal. The
+ *  shared head and tail stay out of it: replacing the whole document maps every position in
+ *  it, the cursor included, to offset 0. */
+export function replacementChange(
+  current: string,
+  next: string,
+): { from: number; to: number; insert: string } | null {
+  if (current === next) return null;
+  const shared = Math.min(current.length, next.length);
+  let from = 0;
+  while (from < shared && current.charCodeAt(from) === next.charCodeAt(from)) from++;
+  let tail = 0;
+  while (
+    tail < shared - from &&
+    current.charCodeAt(current.length - 1 - tail) === next.charCodeAt(next.length - 1 - tail)
+  ) tail++;
+  // Never cut a surrogate pair: two emoji can share one half and differ in the other.
+  const isHigh = (unit: number) => unit >= 0xd800 && unit <= 0xdbff;
+  const isLow = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff;
+  if (from > 0 && isHigh(current.charCodeAt(from - 1))) from--;
+  if (tail > 0 && isLow(current.charCodeAt(current.length - tail))) tail--;
+  return { from, to: current.length - tail, insert: next.slice(from, next.length - tail) };
 }
 
 /** editorTheme keeps the editor on the same configurable surface as FileView.
@@ -295,7 +319,13 @@ export function CodeEditor({
   const callbacks = useRef({ onChange, onSave, onValidationError, onReady, onHandle, onSelectionChange, externalEpoch });
   callbacks.current = { onChange, onSave, onValidationError, onReady, onHandle, onSelectionChange, externalEpoch };
 
-  useEffect(() => {
+  // Every effect here is a layout effect, so the document and `content` are compared in the
+  // same task as the commit. A passive effect can run a task later when the edit was reported
+  // outside React's discrete events (Firefox's `text` during IME input, EditContext's
+  // `textupdate` on Android Chrome). The next input then lands first, and the sync below takes
+  // its own late echo for a replacement and writes it over the newer text. Keep all of them the
+  // same kind: they rely on running in the order they are declared.
+  useLayoutEffect(() => {
     if (!hostRef.current) return;
     const language = languageRef.current!;
     const wrapping = wrappingRef.current!;
@@ -398,7 +428,7 @@ export function CodeEditor({
   // Declared before the content-sync effect below so an auto-follow captures
   // the cursor/scroll lines from the OLD document; the sync effect then finds
   // the document already replaced and does nothing.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const epoch = externalEpoch ?? 0;
     if (appliedEpochRef.current === epoch) return;
     appliedEpochRef.current = epoch;
@@ -413,13 +443,14 @@ export function CodeEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalEpoch]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view || view.state.doc.toString() === content) return;
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
+    if (!view) return;
+    const changes = replacementChange(view.state.doc.toString(), content);
+    if (changes) view.dispatch({ changes });
   }, [content]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
@@ -430,7 +461,7 @@ export function CodeEditor({
   // Reveal the cited line. `path` is a dependency so a citation that opens a
   // different file still jumps: the view above is rebuilt for the new path and
   // this effect, declared after it, runs against the fresh instance.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || !targetLine) return;
     revealLine(view, targetLine);

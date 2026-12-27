@@ -1,0 +1,120 @@
+// The `content` prop echoes the editor's own edits back. An echo that arrives late must not
+// be written over newer text (it loses input and sends the cursor to offset 0), while a real
+// replacement (discard, take remote) must still land.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, useLayoutEffect, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { EditorView } from "@codemirror/view";
+
+vi.mock("../../core/api/client.ts", () => ({
+  apiJSON: async () => ({}),
+  rel: (p: string) => p,
+}));
+
+const { CodeEditor, replacementChange } = await import("./CodeEditor.tsx");
+
+const actEnv = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+let root: Root | null = null;
+
+afterEach(async () => {
+  actEnv.IS_REACT_ACT_ENVIRONMENT = true;
+  await act(async () => root?.unmount());
+  root = null;
+  delete actEnv.IS_REACT_ACT_ENVIRONMENT;
+  document.body.innerHTML = "";
+});
+
+describe("CodeEditor content sync", () => {
+  const seen: string[] = [];
+  let onCommit: ((content: string) => void) | null = null;
+  let setContent: (content: string) => void = () => {};
+
+  function Host({ initial }: { initial: string }) {
+    const [content, set] = useState(initial);
+    setContent = set;
+    useLayoutEffect(() => onCommit?.(content), [content]);
+    return (
+      <CodeEditor
+        path="repos/a.txt"
+        content={content}
+        wrap={false}
+        onChange={(next) => {
+          seen.push(next);
+          set(next);
+        }}
+        onSave={() => {}}
+        onValidationError={() => {}}
+      />
+    );
+  }
+
+  const mount = async (initial: string): Promise<EditorView> => {
+    seen.length = 0;
+    onCommit = null;
+    actEnv.IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root!.render(<Host initial={initial} />));
+    return EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
+  };
+
+  const type = (view: EditorView, text: string) => {
+    const at = view.state.selection.main.head;
+    view.dispatch({
+      changes: { from: at, insert: text },
+      selection: { anchor: at + text.length },
+      userEvent: "input.type",
+    });
+  };
+
+  it("keeps text typed between the commit of an earlier edit and that commit's passive effects", async () => {
+    const view = await mount("one\ntwo\n");
+    view.dispatch({ selection: { anchor: 7 } });
+    // act() flushes passive effects together with the commit and hides the gap, so this runs on
+    // the real scheduler. Outside any event the update has default priority, as it has for
+    // Firefox's `text` event.
+    actEnv.IS_REACT_ACT_ENVIRONMENT = false;
+    onCommit = (content) => {
+      if (content !== "one\ntwoa\n") return;
+      // A microtask of the commit: after its layout effects, before the scheduler's next task.
+      queueMicrotask(() => type(view, "b"));
+    };
+    type(view, "a");
+    await vi.waitFor(() => expect(seen.length).toBeGreaterThan(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(view.state.doc.toString()).toBe("one\ntwoab\n");
+    expect(view.state.selection.main.head).toBe(9);
+    expect(seen).toEqual(["one\ntwoa\n", "one\ntwoab\n"]);
+  });
+
+  it("applies a real replacement, back to an earlier text too, and keeps the cursor in place", async () => {
+    const view = await mount("one\ntwo\nthree\n");
+    view.dispatch({ selection: { anchor: 3 } });
+    await act(async () => type(view, "x"));
+    view.dispatch({ selection: { anchor: 12 } });
+
+    await act(async () => setContent("one\ntwo\nthree\n"));
+
+    expect(view.state.doc.toString()).toBe("one\ntwo\nthree\n");
+    expect(view.state.selection.main.head).toBe(11);
+  });
+});
+
+describe("replacementChange", () => {
+  it.each([
+    ["insert", "ac", "abc", { from: 1, to: 1, insert: "b" }],
+    ["delete", "abc", "ac", { from: 1, to: 2, insert: "" }],
+    ["repeated text is not counted twice", "aa", "aaa", { from: 2, to: 2, insert: "a" }],
+    ["emoji that share the high half", "x😀y", "x😁y", { from: 1, to: 3, insert: "😁" }],
+    ["emoji that share the low half", "x😀y", "x\u{1FA00}y", { from: 1, to: 3, insert: "\u{1FA00}" }],
+    ["everything", "abc", "", { from: 0, to: 3, insert: "" }],
+  ])("%s", (_name, current, next, expected) => {
+    expect(replacementChange(current, next)).toEqual(expected);
+    expect(current.slice(0, expected.from) + expected.insert + current.slice(expected.to)).toBe(next);
+  });
+
+  it("is null for equal texts", () => {
+    expect(replacementChange("same", "same")).toBeNull();
+  });
+});
