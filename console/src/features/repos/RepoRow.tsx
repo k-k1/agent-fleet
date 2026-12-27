@@ -17,6 +17,7 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { workingSetList, toggleWorkingSetMember, repoBaseName } from "../../lib/workingSetsStore.ts";
@@ -224,6 +225,12 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
   // Close the launch dropdown on outside click (containment check, so opening
   // another menu closes this one).
   useDismiss([wrapRef, launchMenuRef], showLaunch, () => setShowLaunch(false));
+  useCloseOnAnchorScroll(wrapRef, showLaunch, () => {
+    // A focused item is about to unmount: hand the focus back to the caret, without scrolling.
+    if (launchMenuRef.current?.contains(document.activeElement))
+      wrapRef.current?.querySelector<HTMLElement>(".launch-caret")?.focus({ preventScroll: true });
+    setShowLaunch(false);
+  });
   useDismiss([wrapRef, menuRef], !!menu, () => setMenu(null));
   useMenuRoving(menuRef, !!menu);
   // Closing the menu unmounts the item that had focus, and focus would fall to <body>: after a

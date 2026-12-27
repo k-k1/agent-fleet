@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../lib/i18n/index.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { useViewShown } from "../../lib/viewShown.ts";
@@ -33,6 +34,8 @@ export function ActiveSpaceLaunch({ label, ...options }: ActiveSpaceLaunchProps)
     if (wanted && !open) setWanted(false);
   }, [wanted, open]);
   useDismiss([split, menu], open, close);
+  // Focus goes back to the caret through the cleanup below.
+  useCloseOnAnchorScroll(split, open, () => setWanted(false));
   useLayoutEffect(() => {
     const el = menu.current;
     if (!open || !split.current || !el) return;
