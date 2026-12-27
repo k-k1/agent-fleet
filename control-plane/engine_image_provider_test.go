@@ -42,7 +42,7 @@ func TestEngineAdminRowMarksAnUnservableImageProvider(t *testing.T) {
 	e.Settings = st
 	e.Demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	row := a.row(t.Context(), e)
 	if v, _ := row["provider_unserved"].(bool); !v {
@@ -59,7 +59,7 @@ func TestEngineAdminRowLeavesAServableProviderUnmarked(t *testing.T) {
 	e.Settings = st
 	e.Demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	row := a.row(t.Context(), e)
 	if _, ok := row["provider_unserved"]; ok {

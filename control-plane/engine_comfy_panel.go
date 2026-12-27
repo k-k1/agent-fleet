@@ -201,10 +201,10 @@ type engineComfyLanStatus struct {
 }
 
 func (a engineAdminAPI) comfyPanel() *engineComfyPanel {
-	if a.mgr == nil {
+	if a.store == nil {
 		return nil
 	}
-	return newEngineComfyPanel(a.mgr)
+	return &engineComfyPanel{settings: a.store, sealer: a.host}
 }
 
 func (a engineAdminAPI) comfyLanStatus(ctx context.Context) engineComfyLanStatus {
@@ -332,7 +332,7 @@ func (a engineAdminAPI) saveAndApply(ctx context.Context, p *engineComfyPanel, p
 		}
 		return engineComfyManagedErr()
 	}
-	go notifyEngineCatalogChanged(context.WithoutCancel(ctx), a.mgr, "image")
+	go a.host.catalogChanged(context.WithoutCancel(ctx), "image")
 	return nil
 }
 

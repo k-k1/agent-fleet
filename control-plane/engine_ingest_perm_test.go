@@ -71,7 +71,7 @@ func engineIngestPermFixture(t *testing.T) (engineAdminAPI, map[string]string) {
 	person("minoru@example.com", acme.ID, "member")
 
 	reg, _ := newAdminTestRegistry(t, &engineTestECS{}, testSettingsStore(t))
-	return engineAdminAPI{memberAuth{mgr}, reg, st}, map[string]string{"acme": acme.ID, "beta": beta.ID}
+	return newEngineAdminAPI(mgr, reg, st), map[string]string{"acme": acme.ID, "beta": beta.ID}
 }
 
 // gateFor runs the gate for one caller and reports (status, granting tenant id).
@@ -137,7 +137,7 @@ func TestEngineIngestGateFollowsTheGrantBeingWithdrawn(t *testing.T) {
 	if code, _ := gateFor(t, a, "akira@example.com"); code != http.StatusOK {
 		t.Fatalf("before the withdrawal: code=%d, want 200", code)
 	}
-	if err := a.mgr.store.SetTenantLimits(t.Context(), tenants["acme"], `{"max_sessions":4}`); err != nil {
+	if err := a.store.SetTenantLimits(t.Context(), tenants["acme"], `{"max_sessions":4}`); err != nil {
 		t.Fatalf("withdraw: %v", err)
 	}
 	if code, _ := gateFor(t, a, "akira@example.com"); code != http.StatusForbidden {
@@ -192,7 +192,7 @@ func engineReducedAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st
+	return newEngineAdminAPI(&manager{store: st}, reg, st), e, st
 }
 
 // engineOperatorOnlyFields is what a granted tenant_admin must NOT be handed. Each one is either

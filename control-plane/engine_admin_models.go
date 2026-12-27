@@ -43,7 +43,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 	if a.refuseBorrowedWrite(w, e, "what this engine may load") {
 		return
 	}
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -170,23 +170,23 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 				strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, want)})
 			return
 		}
-		found, err = a.mgr.store.SetEngineModelBaseModel(ctx, key, id, want)
+		found, err = a.store.SetEngineModelBaseModel(ctx, key, id, want)
 		action = "base_model " + want
 	case b.NegativePrompt != nil:
-		found, err = a.mgr.store.SetEngineModelNegativePrompt(ctx, key, id, strings.TrimSpace(*b.NegativePrompt))
+		found, err = a.store.SetEngineModelNegativePrompt(ctx, key, id, strings.TrimSpace(*b.NegativePrompt))
 		// The VALUE is deliberately not in the audit line: it is free text an administrator can
 		// make as long as they like, and an audit trail is not the place to carry a paragraph.
 		action = "negative_prompt"
 	case b.TrainedWords != nil:
 		// Blank entries are dropped rather than stored: a comma-separated box answers a trailing
 		// comma with an empty word, and an empty chip in the pane is a trigger nobody can remove.
-		found, err = a.mgr.store.SetEngineModelTrainedWords(ctx, key, id, modelsource.TrimStrings(*b.TrainedWords))
+		found, err = a.store.SetEngineModelTrainedWords(ctx, key, id, modelsource.TrimStrings(*b.TrainedWords))
 		action = "trained_words"
 	case b.Params != nil:
 		// Cleaned, not refused: modelfile.ParamsClean drops what the provider could not run and
 		// keeps the rest, and a set that cleans down to nothing clears the row's declaration.
 		p := modelfile.ParamsClean(b.Params)
-		found, err = a.mgr.store.SetEngineModelParams(ctx, key, id, p)
+		found, err = a.store.SetEngineModelParams(ctx, key, id, p)
 		action = "params"
 		if p == nil {
 			action = "params cleared"
@@ -218,7 +218,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 			writeAPIErr(w, aerr)
 			return
 		}
-		found, err = a.mgr.store.SetEngineModelWindow(ctx, key, id, next.ContextTokens, next.MaxOutputTokens)
+		found, err = a.store.SetEngineModelWindow(ctx, key, id, next.ContextTokens, next.MaxOutputTokens)
 		action = fmt.Sprintf("window %d/%d", next.ContextTokens, next.MaxOutputTokens)
 	case b.VramMiB != nil:
 		cur, ok := engineCatalogModel(ctx, e, id)
@@ -236,16 +236,16 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 			writeAPIErr(w, aerr)
 			return
 		}
-		found, err = a.mgr.store.SetEngineModelVram(ctx, key, id, next.VramMiB)
+		found, err = a.store.SetEngineModelVram(ctx, key, id, next.VramMiB)
 		action = fmt.Sprintf("vram_mib %d", next.VramMiB)
 	case b.Selected != nil && *b.Selected:
-		found, err = a.mgr.store.SetEngineModelSelected(ctx, key, id)
+		found, err = a.store.SetEngineModelSelected(ctx, key, id)
 		action = "select"
 	case b.Default != nil && *b.Default:
-		found, err = a.mgr.store.SetEngineModelDefault(ctx, key, id)
+		found, err = a.store.SetEngineModelDefault(ctx, key, id)
 		action = "default"
 	case b.Enabled != nil:
-		found, err = a.mgr.store.SetEngineModelEnabled(ctx, key, id, *b.Enabled)
+		found, err = a.store.SetEngineModelEnabled(ctx, key, id, *b.Enabled)
 		action = "enable"
 		if !*b.Enabled {
 			action = "disable"
@@ -279,7 +279,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 	a.audit(ctx, ident, "engine."+key+".model", action+" "+id)
 	// Detached: the fan-out dials every running workspace, and nobody is waiting for it. A
 	// workspace that misses the push catches up on the catalogue's own 10-minute TTL.
-	go notifyEngineCatalogChanged(context.WithoutCancel(ctx), a.mgr, key)
+	go a.host.catalogChanged(context.WithoutCancel(ctx), key)
 	writeJSON(w, http.StatusOK, a.row(ctx, e))
 }
 
@@ -482,7 +482,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 	if a.refuseBorrowedWrite(w, e, "registering a model") {
 		return
 	}
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -615,7 +615,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 			strings.Join(engineBaseModelsFor(e.Def.Provider), ", "), e.Def.Provider, m.BaseModel)})
 		return
 	}
-	if err := a.mgr.store.PutEngineModel(r.Context(), m); err != nil {
+	if err := a.store.PutEngineModel(r.Context(), m); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -642,7 +642,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 	if a.refuseBorrowedWrite(w, e, "forgetting a model") {
 		return
 	}
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -651,7 +651,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 	//
 	// Every ROLE is read, not just this one, because what decides whether a key may be deleted
 	// is whether anything else points at it, and nothing says the two rows are in the same role.
-	rows, lerr := a.mgr.store.ListEngineModels(r.Context(), "")
+	rows, lerr := a.store.ListEngineModels(r.Context(), "")
 	var keys []string
 	for _, m := range rows {
 		if m.ID != id || m.Role != key {
@@ -669,13 +669,13 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 	var purge *store.AuditIntent
 	if r.URL.Query().Get("purge") == "1" {
 		var ok bool
-		if purge, ok = beginIrreversible(w, r, a.mgr.store, store.AuditLog{
+		if purge, ok = beginIrreversible(w, r, a.store, store.AuditLog{
 			ActorKind: "admin", ActorID: ident.ID, Action: "engine." + key + ".model", Target: "purge " + id,
 		}); !ok {
 			return
 		}
 	}
-	found, err := a.mgr.store.DeleteEngineModel(r.Context(), key, id)
+	found, err := a.store.DeleteEngineModel(r.Context(), key, id)
 	if err != nil {
 		if purge != nil {
 			purge.Done(r.Context(), "error: "+err.Error(), http.StatusInternalServerError)
@@ -756,7 +756,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 	} else {
 		a.audit(r.Context(), ident, "engine."+key+".model", "forget "+id)
 	}
-	go notifyEngineCatalogChanged(context.WithoutCancel(r.Context()), a.mgr, key)
+	go a.host.catalogChanged(context.WithoutCancel(r.Context()), key)
 	row := a.row(r.Context(), e)
 	if purged != "" {
 		row["purge"] = purged
@@ -850,7 +850,7 @@ func (a engineAdminAPI) healGeometry(ctx context.Context, e *engineRuntimeState,
 	// changed while the read was in flight.
 	// cur.Files is the declaration the header was read out of — compared on write, so a
 	// replacement that landed while the read was in flight leaves this write with nothing to do.
-	if _, err := a.mgr.store.SetEngineModelGeometry(ctx, e.Def.Key, id, cur.Files, modelfile.StoreKV(geom)); err != nil {
+	if _, err := a.store.SetEngineModelGeometry(ctx, e.Def.Key, id, cur.Files, modelfile.StoreKV(geom)); err != nil {
 		log.Printf("engines: %s/%s: the geometry was read and could not be stored (%v)", e.Def.Key, id, err)
 		return
 	}

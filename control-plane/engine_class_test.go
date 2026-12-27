@@ -204,7 +204,7 @@ func TestStartGateDoesNotReopenAWalkThatHasAlreadyBought(t *testing.T) {
 func classAdminAPI(t *testing.T, e *engineRuntimeState, st store.Store) engineAdminAPI {
 	t.Helper()
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	return newEngineAdminAPI(&manager{store: st}, reg, st)
 }
 
 func putClass(t *testing.T, a engineAdminAPI, body string) (int, map[string]any) {

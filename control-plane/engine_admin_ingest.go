@@ -455,11 +455,11 @@ func (a engineAdminAPI) postIngest(w http.ResponseWriter, r *http.Request, g eng
 	// filename. Not asked of a reuse: there the destination IS where the bytes are, and whatever
 	// record vouched for them is exactly what would answer "taken".
 	if main.Action != enginePlanReuse {
-		if a.mgr == nil || a.mgr.store == nil {
+		if a.store == nil {
 			writeAPIErr(w, internalErr(errors.New("no store")))
 			return
 		}
-		if ref := engineIngestDestinationUnused(r.Context(), a.mgr.store, a.mgr.store,
+		if ref := engineIngestDestinationUnused(r.Context(), a.store, a.store,
 			a.engineStorageBytes(), key, main.Key); ref != nil {
 			writeAPIRefusal(w, ref)
 			return
@@ -611,11 +611,11 @@ func (a engineAdminAPI) deleteIngest(w http.ResponseWriter, r *http.Request, g e
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
-	j, ok, err := a.mgr.store.GetEngineIngestJob(r.Context(), id)
+	j, ok, err := a.store.GetEngineIngestJob(r.Context(), id)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -633,7 +633,7 @@ func (a engineAdminAPI) deleteIngest(w http.ResponseWriter, r *http.Request, g e
 			&apiHolder{Kind: "task", ID: id, Key: j.S3Key}, &apiNext{Act: "wait", Target: id}))
 		return
 	}
-	if _, err := a.mgr.store.DeleteEngineIngestJob(r.Context(), id); err != nil {
+	if _, err := a.store.DeleteEngineIngestJob(r.Context(), id); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -665,7 +665,7 @@ func (a engineAdminAPI) ingestListBody(r *http.Request, g engineIngestGrant, key
 	// anywhere. A read that FAILS is not fatal to the list — the jobs are what this route is
 	// for — and leaves every row saying nothing points at it, which is the cautious half: the
 	// panel warns harder before forgetting.
-	rows, rerr := a.mgr.store.ListEngineModels(r.Context(), "")
+	rows, rerr := a.store.ListEngineModels(r.Context(), "")
 	if rerr != nil {
 		log.Printf("engines: ingest list could not read the catalogue (%v) — job rows will not say what still uses their files", rerr)
 		rows = nil

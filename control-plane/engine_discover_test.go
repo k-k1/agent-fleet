@@ -192,7 +192,7 @@ func TestDiscoverModelsRouteRefusesABorrowedRow(t *testing.T) {
 	st := testSettingsStore(t)
 	e.Catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/discover", nil)
@@ -212,7 +212,7 @@ func TestDiscoverModelsRouteRefusesAManagedRow(t *testing.T) {
 	st := testSettingsStore(t)
 	e.Settings, e.Catalog = st, newEngineCatalog(st, "image")
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/discover", nil)
@@ -238,7 +238,7 @@ func TestDiscoverModelsRouteSucceedsOnAnExternalComfyRow(t *testing.T) {
 	st := testSettingsStore(t)
 	e.Catalog = newEngineCatalog(st, "comfy-lan")
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"comfy-lan": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/comfy-lan/discover", nil)

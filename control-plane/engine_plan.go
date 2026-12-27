@@ -191,11 +191,11 @@ func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, 
 		pname := engineBaseName(p.File)
 		pkey := engineIngestKeyFor(role, images, p.Flag, pname, false)
 		pf := enginePlanLine(ctx, held, p.Flag, pname, pkey, pres)
-		if pf.Action == enginePlanDownload && a.mgr != nil && a.mgr.store != nil {
+		if pf.Action == enginePlanDownload && a.store != nil {
 			if !rowsFetched {
 				rowsFetched = true
 				var err error
-				allRows, err = a.mgr.store.ListEngineModels(ctx, "")
+				allRows, err = a.store.ListEngineModels(ctx, "")
 				if err != nil {
 					plan.Warnings = append(plan.Warnings,
 						"part destination check could not list the catalogue; existing rows were not verified")
@@ -204,7 +204,7 @@ func (a engineAdminAPI) enginePlanFor(ctx context.Context, g engineIngestGrant, 
 				}
 			}
 			if rowsFetchOK {
-				if ref := enginePartDestinationCheck(ctx, allRows, a.mgr.store,
+				if ref := enginePartDestinationCheck(ctx, allRows, a.store,
 					a.engineStorageBytes(), role, pkey); ref != nil {
 					pf.conflict = ref.message
 					plan.Warnings = append(plan.Warnings, partDestinationWarning(p.Flag, pkey, ref))

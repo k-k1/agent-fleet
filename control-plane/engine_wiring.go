@@ -451,3 +451,26 @@ func engineHealthy(ctx context.Context, eng *engineRuntimeState) bool {
 func engineLoadedModels(ctx context.Context, eng *engineRuntimeState) []string {
 	return enginedial.LoadedModels(ctx, eng.Dial())
 }
+
+// engineAdminCP is the Control Plane as the admin panel sees it.
+type engineAdminCP struct{ *manager }
+
+func (c engineAdminCP) selectMembership(ms []store.MembershipView, tenantSel string) (store.MembershipView, *apiError) {
+	return selectMembership(ms, tenantSel)
+}
+
+func (c engineAdminCP) allowsEngineIngest(limits string) bool {
+	return parseLimits(limits).AllowEngineIngest
+}
+
+func (c engineAdminCP) catalogChanged(ctx context.Context, role string) {
+	notifyEngineCatalogChanged(ctx, c.manager, role)
+}
+
+func newEngineAdminAPI(mgr *manager, reg *engineRegistry, settings store.SettingsStore) engineAdminAPI {
+	a := engineAdminAPI{host: engineAdminCP{mgr}, reg: reg, settings: settings}
+	if mgr != nil {
+		a.store = mgr.store
+	}
+	return a
+}

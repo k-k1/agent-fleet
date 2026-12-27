@@ -39,9 +39,24 @@ import (
 // two are reported separately — the distinction internal/ttssrv had to learn (a panel that derives the
 // toggle from ECS appears to move on its own the moment the engine stops itself).
 type engineAdminAPI struct {
-	memberAuth
+	store    store.Store // nil on a CP with no store
+	host     engineAdminHost
 	reg      *engineRegistry
 	settings store.SettingsStore // may be nil (tests)
+}
+
+// engineAdminHost is what the panel needs of the Control Plane besides its store: who is asking,
+// what their tenant was granted, the seal around a stored key, and telling open Consoles that a
+// catalogue changed.
+type engineAdminHost interface {
+	engineTokenSealer
+	identityFor(ctx context.Context, r *http.Request) (store.Identity, *apiError)
+	selectMembership(ms []store.MembershipView, tenantSel string) (store.MembershipView, *apiError)
+	checkTenantAdminAccess(ctx context.Context, ident store.Identity, tenantID, slug string) *apiError
+	// allowsEngineIngest reads the operator's grant out of a tenant's stored limits.
+	allowsEngineIngest(limits string) bool
+	// catalogChanged may block; callers start it in a goroutine.
+	catalogChanged(ctx context.Context, role string)
 }
 
 // refuseBorrowedWrite answers 400 and reports true when this engine's catalogue is somebody
@@ -50,7 +65,7 @@ type engineAdminAPI struct {
 // 🔴 This is where the refusal HAS to live, and ADR 0079's review is why the draft had it in the
 // wrong place. The plan was to hand a borrowed row an implementation of store.EngineModelStore
 // whose writes refuse — which would refuse nothing, because no write travels through a row's
-// catalogue at all: every one of them addresses `a.mgr.store` directly, keyed by the role in the
+// catalogue at all: every one of them addresses `a.store` directly, keyed by the role in the
 // request path. The read is redirected (engineCatalog.Source); the write is stopped here.
 //
 // The message names the far deployment rather than saying "not allowed": the operator's next act
@@ -79,7 +94,7 @@ func (a engineAdminAPI) uptime(w http.ResponseWriter, r *http.Request, _ store.I
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineUnknown, "no engine " + key})
 		return
 	}
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -88,7 +103,7 @@ func (a engineAdminAPI) uptime(w http.ResponseWriter, r *http.Request, _ store.I
 		writeAPIErr(w, aerr)
 		return
 	}
-	rows, err := a.mgr.store.ListEngineHourly(r.Context(), key, fromHour, toHour)
+	rows, err := a.store.ListEngineHourly(r.Context(), key, fromHour, toHour)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -210,7 +225,7 @@ func (a engineAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.
 	// generate_image hiding an engine that is ready, for up to that whole TTL. Placed BEFORE the
 	// class gate's early return: the mode is stored on that path too. (Measured on af-sandbox,
 	// ADR 0072 P2 実機検証: `mode=ondemand` did not reach a running session until the TTL.)
-	go notifyEngineCatalogChanged(context.WithoutCancel(r.Context()), a.mgr, key)
+	go a.host.catalogChanged(context.WithoutCancel(r.Context()), key)
 	e.Ctrl.NoteAdminAction() // a cooldown must never refuse the person who pressed the button
 	// ON starts the box HERE, so the class gate has to be consulted HERE as well: without it
 	// this route is a way around the wait, and the box it buys is the previous rung's (ADR 0074
@@ -243,8 +258,8 @@ func (a engineAdminAPI) put(w http.ResponseWriter, r *http.Request, ident store.
 			return
 		}
 	}
-	if a.mgr != nil && a.mgr.store != nil {
-		_ = a.mgr.store.InsertAudit(r.Context(), store.AuditLog{
+	if a.store != nil {
+		_ = a.store.InsertAudit(r.Context(), store.AuditLog{
 			ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
 			Action: "engine." + key, Target: val, At: store.NowTS(),
 		})
@@ -505,7 +520,7 @@ func (a engineAdminAPI) putNegative(w http.ResponseWriter, r *http.Request, iden
 	log.Printf("engines: %s excluded keywords %s by %s", key, state, ident.ID)
 	// The Agent caches the catalogue this rides on, so a change that nobody is told about takes
 	// up to 10 minutes to reach a running session. The same detached fan-out a model change uses.
-	go notifyEngineCatalogChanged(context.WithoutCancel(ctx), a.mgr, key)
+	go a.host.catalogChanged(context.WithoutCancel(ctx), key)
 	writeJSON(w, http.StatusOK, a.row(ctx, e))
 }
 
@@ -550,10 +565,10 @@ func (a engineAdminAPI) replaceBox(w http.ResponseWriter, r *http.Request, ident
 // audit records one super-admin action against the catalogue. Same ledger, same shape as the
 // mode toggle next door.
 func (a engineAdminAPI) audit(ctx context.Context, ident store.Identity, action, target string) {
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		return
 	}
-	_ = a.mgr.store.InsertAudit(ctx, store.AuditLog{
+	_ = a.store.InsertAudit(ctx, store.AuditLog{
 		ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
 		Action: action, Target: target, At: store.NowTS(),
 	})

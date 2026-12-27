@@ -19,14 +19,14 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func issueTokenFixture(t *testing.T) (*store.SQL, *manager, *engineRegistry, engineAdminAPI) {
+func issueTokenFixture(t *testing.T) (*store.SQL, *manager, *engineRegistry, engineLendingAPI) {
 	t.Helper()
 	st := p3Store(t)
 	mgr := p3Manager(t, st)
 	// The same wiring engines.go does at boot (`reg.SignKey = engineSignKey(mgr.tokenSignMaster())`),
 	// so "the token verifies" below means "the gateway on this deployment accepts it".
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}, SignKey: engineSignKey(mgr.tokenSignMaster())}
-	return st, mgr, reg, engineAdminAPI{memberAuth{mgr}, reg, st}
+	return st, mgr, reg, engineLendingAPI{memberAuth{mgr}, reg}
 }
 
 // issueTokenMember creates the purpose-made membership decision 3 describes: an invite naming a
@@ -49,7 +49,7 @@ func issueTokenMember(t *testing.T, st *store.SQL, slug, key, role string) store
 	return mem
 }
 
-func callIssueToken(a engineAdminAPI, body string) (*httptest.ResponseRecorder, map[string]any) {
+func callIssueToken(a engineLendingAPI, body string) (*httptest.ResponseRecorder, map[string]any) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/admin/engines/issue-token", strings.NewReader(body))
 	a.postIssueToken(rec, r, store.Identity{ID: "boss"})

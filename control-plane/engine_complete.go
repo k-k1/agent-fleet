@@ -511,7 +511,7 @@ func (a engineAdminAPI) completeModel(w http.ResponseWriter, r *http.Request, g 
 	if !ok {
 		return
 	}
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -643,7 +643,7 @@ func (a engineAdminAPI) engineCompleteMove(ctx context.Context, r *http.Request,
 	if s.object != nil && !engineCompleteRowDeclares(ctx, a, role, id, s.from) {
 		file := fix.File
 		file.S3Key = s.from
-		found, err := a.mgr.store.AppendEngineModelFile(ctx, role, id, file)
+		found, err := a.store.AppendEngineModelFile(ctx, role, id, file)
 		if err != nil {
 			return store.EngineIngestJob{}, &apiRefusal{apiError: internalErr(err)}
 		}
@@ -725,9 +725,9 @@ func (a engineAdminAPI) engineCompleteDeclare(ctx context.Context, r *http.Reque
 		err   error
 	)
 	if s.replaceSlot {
-		found, err = a.mgr.store.ReplaceEngineModelFile(ctx, e.Def.Key, id, file, nil)
+		found, err = a.store.ReplaceEngineModelFile(ctx, e.Def.Key, id, file, nil)
 	} else {
-		found, err = a.mgr.store.AppendEngineModelFile(ctx, e.Def.Key, id, file)
+		found, err = a.store.AppendEngineModelFile(ctx, e.Def.Key, id, file)
 	}
 	if err != nil {
 		return &apiRefusal{apiError: internalErr(err)}

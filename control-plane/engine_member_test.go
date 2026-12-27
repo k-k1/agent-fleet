@@ -53,7 +53,7 @@ func TestEngineMemberRowIsSubsetOfAdminRow(t *testing.T) {
 	t.Cleanup(e.Inflight.End)
 
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	admin := a.row(ctx, e)
 
 	full, ok := engineMemberSourceRow(ctx, e)
@@ -116,7 +116,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 		f := &engineTestECS{desired: desired, running: running}
 		e := newMemberTestEngine(t, f, st)
 		reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-		return e, engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, st
+		return e, newEngineAdminAPI(&manager{store: st}, reg, st), st
 	}
 
 	t.Run("pinned on: never counts down", func(t *testing.T) {
@@ -311,7 +311,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	// HasModels answers.
 	e.Catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 
 	if code, out := adminModel(t, a, "POST", "image", "",
@@ -410,7 +410,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	e.Inflight = enginerun.NewInFlight()
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}, SignKey: engineSignKey([]byte(strings.Repeat("k", 32)))}
 	mgr := &manager{store: st}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	g := engineGateway{mgr: mgr, reg: reg}
 
 	if code, out := adminModel(t, a, "POST", "image", "",

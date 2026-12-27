@@ -74,7 +74,7 @@ func newEngineLedgerHarnessFor(t *testing.T, e *engineRuntimeState) *engineLedge
 		Cluster: "c", ECS: h.ecs, Store: st, Models: st,
 		Storage: modelstore.New("models", h.bucket),
 	})
-	h.a = engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	h.a = newEngineAdminAPI(&manager{store: st}, reg, st)
 	return h
 }
 

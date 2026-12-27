@@ -254,7 +254,7 @@ func (l *engineLedger) sameBaseName(name, dir string) []*engineObjectRow {
 // whose prefix the key sits under, and a ledger that missed one would offer to delete bytes a
 // model still loads.
 func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engineLedger, *apiRefusal) {
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		return nil, &apiRefusal{apiError: internalErr(errors.New("no store"))}
 	}
 	ing := a.reg.Ingester()
@@ -271,11 +271,11 @@ func (a engineAdminAPI) engineLedgerFor(ctx context.Context, role string) (*engi
 			"the bucket could not be listed under "+prefix+" ("+err.Error()+"), so this deployment"+
 				" cannot say what it is storing — the answer is not that there is nothing", nil, nil)
 	}
-	models, err := a.mgr.store.ListEngineModels(ctx, "")
+	models, err := a.store.ListEngineModels(ctx, "")
 	if err != nil {
 		return nil, &apiRefusal{apiError: internalErr(err)}
 	}
-	jobs, err := a.mgr.store.ListEngineIngestJobsForStorage(ctx, role)
+	jobs, err := a.store.ListEngineIngestJobsForStorage(ctx, role)
 	if err != nil {
 		// Not fatal: the bucket and the catalogue are the ledger's two halves, and a job only
 		// adds progress and provenance to a line that already exists.
@@ -579,7 +579,7 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if a.mgr == nil || a.mgr.store == nil {
+	if a.store == nil {
 		writeAPIErr(w, internalErr(errors.New("no store")))
 		return
 	}
@@ -667,7 +667,7 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 			modelfile.ApplyGeometry(&m, geom)
 		}
 	}
-	created, err := a.mgr.store.CreateEngineModel(ctx, m)
+	created, err := a.store.CreateEngineModel(ctx, m)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
