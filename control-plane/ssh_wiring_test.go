@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 )
@@ -98,5 +102,59 @@ func TestSSHAdapterSignsOnlyWithAKeyVersion(t *testing.T) {
 	t.Setenv(memberOriginKeyVersionEnv, "0")
 	if _, _, ok := cp.StreamKey(); ok {
 		t.Error("a stream is signed with the member-origin keys switched off")
+	}
+}
+
+// The member's routes answer for the tenant the request names, and touch nothing of the member's
+// other one.
+func TestSSHDeviceRoutesFollowTheSelectedTenant(t *testing.T) {
+	r := newRelayEnv(t)
+	other := r.inAnotherTenant("other")
+	call := func(e *relayEnv, method, path string) *httptest.ResponseRecorder {
+		return r.requestAt("", method, path, "", map[string]string{"X-AF-Tenant": e.tenant.Slug})
+	}
+	for _, e := range []*relayEnv{r, other} {
+		rec := call(e, http.MethodGet, "/api/ssh/devices")
+		var got sshsrv.DevicesWire
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil {
+			t.Fatalf("%s: %d %s", e.tenant.Slug, rec.Code, rec.Body)
+		}
+		if len(got.Devices) != 1 || got.Devices[0].ID != e.device {
+			t.Errorf("%s: devices = %+v, want only %s", e.tenant.Slug, got.Devices, e.device)
+		}
+	}
+	revoked := func(e *relayEnv) bool {
+		d, ok, err := r.base.GetSSHDevice(context.Background(), e.device)
+		if err != nil || !ok {
+			t.Fatalf("device: %v %v", ok, err)
+		}
+		return d.RevokedAt != 0
+	}
+	if rec := call(r, http.MethodDelete, "/api/ssh/devices/"+other.device); rec.Code != http.StatusNotFound || revoked(other) {
+		t.Errorf("revoking through the wrong tenant: %d, revoked %v", rec.Code, revoked(other))
+	}
+	if rec := call(other, http.MethodDelete, "/api/ssh/devices/"+other.device); rec.Code >= 300 || !revoked(other) || revoked(r) {
+		t.Errorf("revoking: %d, revoked %v and the other tenant's %v", rec.Code, revoked(other), revoked(r))
+	}
+}
+
+// A refusal by the Agent reaches the device as the Agent gave it, with the server's time.
+func TestSSHStreamPassesOnTheAgentsRefusal(t *testing.T) {
+	r := newRelayEnv(t)
+	r.agent.RefuseWS = http.StatusForbidden
+	edge := httptest.NewServer(r.mux)
+	t.Cleanup(edge.Close)
+	c, resp, err := websocket.DefaultDialer.Dial(streamURL(edge), r.streamHeader())
+	if err == nil {
+		c.Close()
+		t.Fatal("a refused stream was upgraded")
+	}
+	if resp == nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusForbidden || string(body) != "no\n" || resp.Header.Get("X-AF-Server-Time") == "" ||
+		resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Errorf("the Agent's refusal arrived as %d %q %v", resp.StatusCode, body, resp.Header)
 	}
 }

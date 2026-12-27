@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv/sshtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -117,9 +119,12 @@ func (e *sshEnv) audits(action string) (out []store.AuditLog) {
 }
 
 // approve opens the page and presses Allow, returning the redirect's code.
-func (e *sshEnv) approve(k sshtest.Key) string {
+func (e *sshEnv) approve(k sshtest.Key) string { return e.approveIn(k, e.tenant) }
+
+// approveIn is approve for the tenant tn, which the helper names in its request.
+func (e *sshEnv) approveIn(k sshtest.Key, tn store.Tenant) string {
 	e.t.Helper()
-	page := e.requestAt("", http.MethodGet, sshtest.LoginQuery(k, nil), "", nil)
+	page := e.requestAt("", http.MethodGet, sshtest.LoginQuery(k, func(q url.Values) { q.Set("tenant_slug", tn.Slug) }), "", nil)
 	form := sshtest.AllowForm(page.Body.String())
 	if form == "" {
 		e.t.Fatalf("no ticket on the page: %d %s", page.Code, page.Body)
@@ -143,28 +148,75 @@ type relayEnv struct {
 
 func newRelayEnv(t *testing.T) *relayEnv {
 	t.Helper()
-	r := &relayEnv{sshEnv: newSSHEnv(t, true, true), key: sshtest.NewKey(t)}
-	ex := r.requestAt("", http.MethodPost, "/ssh/login/exchange", sshtest.ExchangeBody(r.key, r.approve(r.key), testBase),
+	e := newSSHEnv(t, true, true)
+	e.mgr.rtFactory = agentFactory{}
+	return e.signIn(e.tenant, e.mem)
+}
+
+// inAnotherTenant is the same person signed in from a second device, in another tenant that allows
+// SSH and with a Workspace there. It shares r's manager and routes.
+func (r *relayEnv) inAnotherTenant(slug string) *relayEnv {
+	r.t.Helper()
+	ctx := context.Background()
+	tn, err := r.base.CreateTenant(ctx, slug, slug)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	mem, err := r.base.EnsureMembership(ctx, r.ident.ID, tn.ID, "member")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.base.SetTenantSSH(ctx, tn.ID, true, r.ident.ID, 1); err != nil {
+		r.t.Fatal(err)
+	}
+	return r.signIn(tn, mem)
+}
+
+// signIn makes a device of mem, and its Workspace with an Agent that answers.
+func (e *sshEnv) signIn(tn store.Tenant, mem store.Membership) *relayEnv {
+	e.t.Helper()
+	own := *e
+	own.tenant, own.mem = tn, mem
+	r := &relayEnv{sshEnv: &own, key: sshtest.NewKey(e.t)}
+	ex := r.requestAt("", http.MethodPost, "/ssh/login/exchange", sshtest.ExchangeBody(r.key, r.approveIn(r.key, tn), testBase),
 		map[string]string{"Content-Type": "application/json"})
 	var resp struct {
 		DeviceID string `json:"device_id"`
 	}
 	if ex.Code != http.StatusOK || json.Unmarshal(ex.Body.Bytes(), &resp) != nil || resp.DeviceID == "" {
-		t.Fatalf("exchange: %d %s", ex.Code, ex.Body)
+		e.t.Fatalf("exchange: %d %s", ex.Code, ex.Body)
 	}
 	r.device = resp.DeviceID
 	r.ws = r.workspace()
 	_, inc := r.mgr.ssh().OpenIncarnation(context.Background(), r.ws)
 	if inc == "" {
-		t.Fatal("no incarnation was opened")
+		e.t.Fatal("no incarnation was opened")
 	}
-	r.agent = sshtest.NewAgent(t, inc, sshtest.NewKey(t).Line)
-	r.mgr.rtFactory = stubFactory{rt: stubRuntime{endpoint: r.agent.Srv.URL, token: sshtest.AgentToken}}
+	r.agent = sshtest.NewAgent(e.t, inc, sshtest.NewKey(e.t).Line)
+	r.mgr.rtFactory.(agentFactory)[mem.ID] = stubRuntime{endpoint: r.agent.Srv.URL, token: sshtest.AgentToken}
 	return r
+}
+
+// agentFactory is the runtime of each Workspace by its membership.
+type agentFactory map[string]runtime.Runtime
+
+func (f agentFactory) New(ws runtime.Workspace, _ runtime.SecretKeys, _ []string) runtime.Runtime {
+	return f[ws.MembershipID]
 }
 
 func (r *relayEnv) streamHeader() http.Header {
 	return sshtest.StreamHeader(r.key, testBase, r.device)
+}
+
+// openStream connects r's device to edge.
+func (r *relayEnv) openStream(edge *httptest.Server) *websocket.Conn {
+	r.t.Helper()
+	c, resp, err := websocket.DefaultDialer.Dial(streamURL(edge), r.streamHeader())
+	if err != nil {
+		r.t.Fatalf("dial: %v %v", err, resp)
+	}
+	r.t.Cleanup(func() { c.Close() })
+	return c
 }
 
 func streamURL(srv *httptest.Server) string {

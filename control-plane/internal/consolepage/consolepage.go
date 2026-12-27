@@ -28,10 +28,13 @@ func SetHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 }
 
-// Shell holds the parts the pages are made of. The page is inline CSS only (the CSP
+// Shell returns a copy of the parts the pages are made of, for the caller to add its own page to.
+func Shell() *template.Template { return template.Must(shell.Clone()) }
+
+// shell is never executed: a template that has been can no longer be cloned. The page is inline CSS only (the CSP
 // allows no script, font or remote style). Dark is the Console's default; the light tokens apply
 // under prefers-color-scheme. --accent is the deployment's brand colour.
-var Shell = template.Must(template.New("shell").Parse(`{{define "devidp-shell-css"}}:root{--bg:#1e1e1e;--panel:#181818;--panel2:#141414;--border:#333;--fg:#ddd;--muted:#888;--accent-fg:#fff;--warn:#e0a23a;--sel:#ffffff12}
+var shell = template.Must(template.New("shell").Parse(`{{define "devidp-shell-css"}}:root{--bg:#1e1e1e;--panel:#181818;--panel2:#141414;--border:#333;--fg:#ddd;--muted:#888;--accent-fg:#fff;--warn:#e0a23a;--sel:#ffffff12}
 @media (prefers-color-scheme: light){:root{--bg:#f4f5f7;--panel:#fff;--panel2:#eaecef;--border:#d2d6dc;--fg:#1c2024;--muted:#4b5563;--sel:#00000009;--warn:#a15c00}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif;padding:24px}

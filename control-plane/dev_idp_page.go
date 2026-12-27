@@ -123,7 +123,7 @@ var devIdPErrCatalogue = map[string]devIdPErrStrings{
 }
 
 // devIdPErrTmpl: nothing on the page posts, links or redirects.
-var devIdPErrTmpl = template.Must(template.Must(consolepage.Shell.Clone()).New("error").Parse(`<!doctype html>
+var devIdPErrTmpl = template.Must(consolepage.Shell().New("error").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}} · Agent Fleet</title>
 <style>

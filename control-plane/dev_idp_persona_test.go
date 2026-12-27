@@ -685,7 +685,7 @@ func TestDevIdPConsentPageIsBrandedAndEscaped(t *testing.T) {
 // hid the test addresses' domain behind an ellipsis on phones.
 func TestDevIdPConsentPageStaysReadableOnNarrowScreens(t *testing.T) {
 	t.Parallel()
-	css := devIdPConsentTmpl.Tree.Root.String() + consolepage.Shell.Lookup("devidp-shell-css").Tree.Root.String()
+	css := devIdPConsentTmpl.Tree.Root.String() + consolepage.Shell().Lookup("devidp-shell-css").Tree.Root.String()
 	if !strings.Contains(css, ".top{display:flex;flex-wrap:wrap;") {
 		t.Error("the header must wrap so the badge stays inside the card")
 	}

@@ -504,7 +504,7 @@ var mcpErrCatalogue = map[string]mcpErrStrings{
 
 const mcpTopTmpl = `{{define "mcp-top"}}<div class="top"><img src="{{.Icon}}" alt=""><span class="brand">Agent Fleet</span>{{if .BrandLabel}}<span class="dep">· {{.BrandLabel}}</span>{{end}}</div>{{end}}`
 
-var mcpErrTmpl = template.Must(template.Must(template.Must(consolepage.Shell.Clone()).Parse(mcpTopTmpl)).New("error").Parse(`<!doctype html>
+var mcpErrTmpl = template.Must(template.Must(consolepage.Shell().Parse(mcpTopTmpl)).New("error").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}} · Agent Fleet</title>
 <style>
@@ -592,7 +592,7 @@ var mcpConsentText = map[string]mcpConsentStrings{
 	},
 }
 
-var mcpConsentTmpl = template.Must(template.Must(template.Must(consolepage.Shell.Clone()).Parse(mcpTopTmpl)).New("consent").Parse(`<!doctype html>
+var mcpConsentTmpl = template.Must(template.Must(consolepage.Shell().Parse(mcpTopTmpl)).New("consent").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.T.Title}}</title>
 <style>

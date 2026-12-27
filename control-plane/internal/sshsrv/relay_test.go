@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -590,6 +591,9 @@ func TestSSHRegistryClosesByDeviceAndTenant(t *testing.T) {
 	}
 	if n := reg.closeTenant("t1"); n != 2 {
 		t.Errorf("closeTenant: %d, want both of t1 (a is still filed)", n)
+	}
+	if got := closed[1:]; slices.Contains(got, "c") || !slices.Contains(got, "a") || !slices.Contains(got, "b") {
+		t.Errorf("closeTenant ended %v, want a and b", got)
 	}
 }
 

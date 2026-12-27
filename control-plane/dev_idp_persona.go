@@ -375,7 +375,7 @@ var devIdPConsentText = map[string]devIdPConsentStrings{
 }
 
 // The shell (header, tokens, card) is shared with the error pages: dev_idp_page.go.
-var devIdPConsentTmpl = template.Must(template.Must(consolepage.Shell.Clone()).New("consent").Parse(`<!doctype html>
+var devIdPConsentTmpl = template.Must(consolepage.Shell().New("consent").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.T.Title}}</title>
 <style>

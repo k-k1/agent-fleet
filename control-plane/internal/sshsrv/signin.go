@@ -873,7 +873,7 @@ var sshErrTexts = map[string]map[string]sshErrText{
 
 const sshTopTmpl = `{{define "ssh-top"}}<div class="top"><img src="{{.Icon}}" alt=""><span class="brand">Agent Fleet</span>{{if .BrandLabel}}<span class="dep">· {{.BrandLabel}}</span>{{end}}</div>{{end}}`
 
-var sshErrTmpl = template.Must(template.Must(template.Must(consolepage.Shell.Clone()).Parse(sshTopTmpl)).New("error").Parse(`<!doctype html>
+var sshErrTmpl = template.Must(template.Must(consolepage.Shell().Parse(sshTopTmpl)).New("error").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.T.Title}} · Agent Fleet</title>
 <style>
@@ -889,7 +889,7 @@ var sshErrTmpl = template.Must(template.Must(template.Must(consolepage.Shell.Clo
 </main>
 </body></html>`))
 
-var sshPageTmpl = template.Must(template.Must(template.Must(consolepage.Shell.Clone()).Parse(sshTopTmpl)).New("page").Parse(`<!doctype html>
+var sshPageTmpl = template.Must(template.Must(consolepage.Shell().Parse(sshTopTmpl)).New("page").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.T.Title}}</title>
 <style>
@@ -923,7 +923,7 @@ button.cancel{background:none;color:var(--muted);font-weight:400;font-size:14px;
 </main>
 </body></html>`))
 
-var sshChooseTmpl = template.Must(template.Must(template.Must(consolepage.Shell.Clone()).Parse(sshTopTmpl)).New("choose").Parse(`<!doctype html>
+var sshChooseTmpl = template.Must(template.Must(consolepage.Shell().Parse(sshTopTmpl)).New("choose").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.T.Title}}</title>
 <style>

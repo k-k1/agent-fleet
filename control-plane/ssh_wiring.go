@@ -15,8 +15,9 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// sshCPAdapter answers sshsrv.CP from the manager. It reads every value at the call, because a test
-// or a reload may change the manager after the adapter was made.
+// sshCPAdapter answers sshsrv.CP from the manager. It reads the manager's values at each call,
+// because a test may change them after the adapter was made. brand is the resolver it was made with
+// (for the routes, the one in config); the resolver looks its settings up at each get.
 type sshCPAdapter struct {
 	m     *manager
 	brand *brandResolver

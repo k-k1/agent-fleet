@@ -110,10 +110,13 @@ type State struct {
 // wherever it is needed; what lasts is in State.
 type Service struct {
 	cp CP
-	*State
+	*state
 }
 
-func New(cp CP, st *State) *Service { return &Service{cp: cp, State: st} }
+// state names State for the embedding, so that the pointer stays out of callers' reach.
+type state = State
+
+func New(cp CP, st *State) *Service { return &Service{cp: cp, state: st} }
 
 // CloseTenantStreams ends this replica's streams of a tenant and reports how many. It is for the
 // opt-out, called after the change has committed.
