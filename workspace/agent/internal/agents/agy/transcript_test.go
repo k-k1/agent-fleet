@@ -2,6 +2,7 @@ package agy
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -407,5 +408,58 @@ func TestTranscriptNamingFollowsTheFinalCopyOfEachIndex(t *testing.T) {
 		if got := toolNames(parseTranscript(strings.NewReader(c.log), nil, nil, nil)); !slices.Equal(got, c.want) {
 			t.Errorf("%s: tools = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// wakeJSONL is the shape of a run that waited on a background task (#7247): the model says it
+// waits, the finished task wakes it with a SYSTEM_MESSAGE and it writes its answer.
+const wakeJSONL = `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nsleep, then report\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"","tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 75"}}]}
+{"step_index":2,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","content":"Tool is running as a background task"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for sleep 75 to complete."}
+{"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"background task finished"}
+{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Done: slept."}
+`
+
+func TestTranscriptStartsANewTurnAtAWake(t *testing.T) {
+	const (
+		prompt = `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\ngo\n</USER_REQUEST>"}` + "\n"
+		text   = `{"step_index":%d,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":%q}` + "\n"
+		wake   = `{"step_index":%d,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"background task finished"}` + "\n"
+	)
+	type turn struct {
+		idx  int
+		text string
+	}
+	for _, tc := range []struct {
+		name string
+		log  string
+		want []turn // after the prompt's turn
+	}{
+		{"answer after the wake", wakeJSONL, []turn{{1, "Waiting for sleep 75 to complete."}, {9, "Done: slept."}}},
+		{"notice the model never answered", prompt + fmt.Sprintf(text, 1, "Waiting.") + fmt.Sprintf(wake, 2), []turn{{1, "Waiting."}}},
+		{"wake before the model wrote", prompt + fmt.Sprintf(wake, 1) + fmt.Sprintf(text, 2, "Done: x"), []turn{{1, "Done: x"}}},
+		{"two wakes", prompt + fmt.Sprintf(text, 1, "a") + fmt.Sprintf(wake, 2) + fmt.Sprintf(wake, 3) + fmt.Sprintf(text, 4, "b") + fmt.Sprintf(wake, 5) + fmt.Sprintf(text, 6, "c"),
+			[]turn{{1, "a"}, {5, "b"}, {11, "c"}}},
+		{"next prompt anchors by itself again", prompt + fmt.Sprintf(text, 1, "a") + fmt.Sprintf(wake, 2) + fmt.Sprintf(text, 3, "b") +
+			strings.Replace(prompt, `"step_index":0`, `"step_index":4`, 1) + fmt.Sprintf(text, 5, "c"),
+			[]turn{{1, "a"}, {5, "b"}, {8, ""}, {9, "c"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []turn
+			for i, tr := range parseTranscript(strings.NewReader(tc.log), nil, nil, nil) {
+				if i == 0 {
+					continue
+				}
+				text := tr.Text
+				if tr.Role == "user" {
+					text = ""
+				}
+				got = append(got, turn{tr.Idx, text})
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("turns = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
