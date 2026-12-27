@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../lib/i18n/index.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { LaunchKindItems, LaunchSplit } from "../repos/LaunchSplit.tsx";
@@ -62,6 +63,8 @@ export function ActiveRepoLaunch({ label, copies, running, kinds, hasAgents, use
     if (step && !open) setStep(null);
   }, [step, open]);
   useDismiss([split, cloneMenu, kindMenu], open, close);
+  // Focus goes back to the opener through the cleanup below.
+  useCloseOnAnchorScroll(split, open, () => setStep(null));
   useLayoutEffect(() => {
     const menu = cloneMenu.current ?? kindMenu.current;
     if (!open || !split.current || !menu) return;

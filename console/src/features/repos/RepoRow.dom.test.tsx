@@ -192,6 +192,17 @@ describe("RepoRow ▼ quick-launch menu", () => {
     useWorkspaceStore.setState({ state: "…" });
   });
 
+  it("closes when a scroll moves the row, and hands focus back to ▼", async () => {
+    useWorkspaceStore.setState({ state: "running" });
+    await openCaret();
+    const caret = host.querySelector<HTMLButtonElement>(".launch-caret")!;
+    items()[0].focus();
+    vi.spyOn(host.querySelector<HTMLElement>(".launch-wrap")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+    await act(async () => { host.dispatchEvent(new Event("scroll")); });
+    expect(document.querySelector(".launch-menu")).toBeNull();
+    expect(document.activeElement).toBe(caret);
+  });
+
   it("lists the kinds and no studio entry or separator while there is no image engine", async () => {
     useWorkspaceStore.setState({ state: "running" });
     await openCaret();

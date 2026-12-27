@@ -326,6 +326,55 @@ describe("Spaces section", () => {
     expect(openTerminal).toHaveBeenCalledWith("created-session");
   });
 
+  describe("▼ menu focus", () => {
+    // jsdom lays nothing out, so the menu's roving focus would find no visible item.
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(function (this: HTMLElement) {
+        return this.parentElement;
+      });
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("keeps the ▼ focused and operable by keyboard while the picked launch is pending", async () => {
+      let answer!: (v: unknown) => void;
+      launchAnswer = new Promise((r) => { answer = r; });
+      useSessionsStore.setState({ sessions: [{ ...inSpace("s1", "q3-abcdef"), alive: false }] });
+      await render();
+      const caret = () => row().querySelector<HTMLButtonElement>(".launch-caret")!;
+      await openQuick();
+      await act(async () => item("Claude").click());
+      expect(caret().disabled).toBe(false);
+      expect(caret().getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(caret());
+      await openQuick();
+      expect(document.querySelector(".ui-menu")).toBeNull();
+      expect(caret().getAttribute("aria-expanded")).toBe("false");
+      // Nor does it take away a row menu that is open.
+      await openActions();
+      await openQuick();
+      expect(document.querySelector(".ui-menu")).not.toBeNull();
+      await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      caret().focus();
+      await act(async () => answer({ name: "created-session" }));
+      await flush();
+      expect(caret().hasAttribute("aria-disabled")).toBe(false);
+      expect(document.activeElement).toBe(caret());
+    });
+
+    it("closes the quick menu when a scroll moves the row, and hands focus back to ▼", async () => {
+      useSessionsStore.setState({ sessions: [{ ...inSpace("s1", "q3-abcdef"), alive: false }] });
+      await render();
+      const caret = row().querySelector<HTMLButtonElement>(".launch-caret")!;
+      await openQuick();
+      expect(document.querySelector(".ui-menu")).not.toBeNull();
+      vi.spyOn(caret, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+      await act(async () => { host.dispatchEvent(new Event("scroll")); });
+      expect(document.querySelector(".ui-menu")).toBeNull();
+      expect(caret.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(caret);
+    });
+  });
+
   it("keeps a quick-launched space session in the active working set", async () => {
     setSetting("workingSets", [{ id: "report", name: "Report", repos: [], convs: [], sessions: ["s1"], schedules: [] }]);
     setActiveWorkingSet("report");

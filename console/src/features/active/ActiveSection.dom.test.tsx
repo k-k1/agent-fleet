@@ -453,6 +453,17 @@ describe("ActiveSection", () => {
       expect(document.activeElement).toBe(mainButton());
     });
 
+    it("closes the ▼ menu when a scroll moves the heading, and hands focus back to ▼", async () => {
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      expect(kindItems()).not.toHaveLength(0);
+      vi.spyOn(heading().querySelector<HTMLElement>(".launch-split")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+      await act(async () => { host.dispatchEvent(new Event("scroll")); });
+      expect(kindItems()).toHaveLength(0);
+      expect(caretButton().getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(caretButton());
+    });
+
     it("quick-launches a kind into the space, in a split pane on Ctrl-click, leaving the fold alone", async () => {
       rail.launchKinds = ["claude", "shell", "ssm"];
       await render(inSpace);
@@ -613,6 +624,34 @@ describe("ActiveSection", () => {
       expect(document.activeElement).toBe(cloneItems()[0]);
       return button;
     }
+
+    it.each(["main", "caret"] as const)("closes the clone menu of %s when a scroll moves the heading", async (part) => {
+      const button = await openCloneMenu(part);
+      vi.spyOn(host.querySelector<HTMLElement>(".launch-split")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+      await act(async () => { host.dispatchEvent(new Event("scroll")); });
+      expect(anyMenu()).toBe(0);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(button);
+    });
+
+    it("closes the kind menu when a scroll moves the heading, and hands focus back to ▼", async () => {
+      useReposStore.setState({ repos: [worktree, base] });
+      await render([sess("wt", { repo: worktree.name, worktree: true })]);
+      await act(async () => caretButton().click());
+      expect(kindItems()).not.toHaveLength(0);
+      vi.spyOn(host.querySelector<HTMLElement>(".launch-split")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+      await act(async () => { host.dispatchEvent(new Event("scroll")); });
+      expect(anyMenu()).toBe(0);
+      expect(document.activeElement).toBe(caretButton());
+    });
+
+    it("marks the headings with a launch button, which wrap their counts, and no other", async () => {
+      useReposStore.setState({ repos: [worktree, base] });
+      await render([sess("wt", { repo: worktree.name, worktree: true }), sess("sp", { space: "q3-abcdef" }), sess("home")]);
+      const titles = [...host.querySelectorAll(".act-gtitle")];
+      expect(titles).toHaveLength(3);
+      for (const title of titles) expect(title.classList.contains("act-gtitle--launch")).toBe(!!title.querySelector(".launch-split"));
+    });
 
     it("is the Repositories row's split button: same classes, play icon, Launch label and a caret", async () => {
       useReposStore.setState({ repos: [worktree, base] });

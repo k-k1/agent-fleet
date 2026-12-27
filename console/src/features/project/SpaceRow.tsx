@@ -4,6 +4,7 @@ import { copyText } from "../../lib/clipboard.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { shellPlaceKey } from "../../lib/project.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useLongPressMenu } from "../../lib/useLongPressMenu.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
@@ -54,6 +55,7 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
     setMenu(null);
   };
   useDismiss([rowRef, menuRef], open, close);
+  useCloseOnAnchorScroll(caretRef, quickOpen, close);
   useMenuRoving(menuRef, quickOpen);
   useMenuRoving(menuRef, actionsOpen);
   useLayoutEffect(() => {
@@ -129,15 +131,23 @@ export function SpaceRow({ folder, label, space, owner, level, owns, ctx, quickL
               ...(canChange && !launching && hasAgents ? { title: launchLabel } : null),
             }}
             caretRef={caretRef}
-            caretDisabled={!canQuick}
-            caretProps={{ "aria-label": tr("repo.quick_launch"), "aria-haspopup": "menu", "aria-expanded": quickOpen }}
+            // Stays focusable while a launch is pending: a focused button that turns disabled
+            // drops the keyboard to <body>. The menu cannot open then (canQuick).
+            caretDisabled={!canQuick && !launching}
+            caretProps={{
+              "aria-label": tr("repo.quick_launch"),
+              "aria-description": unavailable,
+              "aria-haspopup": "menu",
+              "aria-expanded": quickOpen,
+              "aria-disabled": launching || undefined,
+            }}
             onMain={() => {
               close();
               openLaunch();
             }}
             onCaret={() => {
               if (quickOpen) close();
-              else if (caretRef.current) setMenu({ kind: "quick", opener: caretRef.current });
+              else if (canQuick && caretRef.current) setMenu({ kind: "quick", opener: caretRef.current });
             }}
           />
         </div>
