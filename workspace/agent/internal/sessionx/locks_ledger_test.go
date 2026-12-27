@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -23,7 +24,7 @@ func TestUnreadableLockLedgerKeepsCopiesLocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, cut := range map[string][]byte{"half": whole[:len(whole)/2], "empty": {}} {
+	for name, cut := range map[string][]byte{"half": whole[:len(whole)/2], "empty": {}, "null": []byte("null\n")} {
 		t.Run(name, func(t *testing.T) {
 			if err := os.WriteFile(lockLedgerPath(), cut, 0o600); err != nil {
 				t.Fatal(err)
@@ -40,5 +41,22 @@ func TestUnreadableLockLedgerKeepsCopiesLocked(t *testing.T) {
 				t.Errorf("the unreadable ledger was rewritten: %q", got)
 			}
 		})
+	}
+}
+
+// A ledger that is a link to a file that is away is not a missing ledger.
+func TestLockLedgerLinkToAMissingFileKeepsCopiesLocked(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(lockLedgerPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "away.json"), lockLedgerPath()); err != nil {
+		t.Fatal(err)
+	}
+	if !RepoLocked(t.TempDir()) {
+		t.Error("a ledger whose link target is away let a copy read as unlocked")
+	}
+	if err := SetRepoLock(t.TempDir(), true); err == nil {
+		t.Error("a toggle replaced the link")
 	}
 }

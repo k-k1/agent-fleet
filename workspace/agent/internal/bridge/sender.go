@@ -139,13 +139,17 @@ func targetReady(s *secrets.Data, name string) bool {
 }
 
 // rewriteQueued persists the bumped attempt count; if the rewrite fails the
-// entry just retries with a stale count — harmless.
+// entry just retries with a stale count — harmless. An entry another process pruned during the
+// send stays gone.
 func rewriteQueued(path string, q queued) {
 	b, err := json.Marshal(q)
 	if err != nil {
 		return
 	}
-	_ = fstore.WriteFileAtomic(path, b, 0o600)
+	_ = fstore.WriteFileAtomicChecked(path, b, 0o600, func() error {
+		_, err := os.Lstat(path)
+		return err
+	})
 }
 
 // cacheDiscordDM writes a freshly resolved DM channel id back to the store

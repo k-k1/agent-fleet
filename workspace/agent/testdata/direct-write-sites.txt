@@ -57,7 +57,7 @@
 2 internal/memoryx/agent_memory.go
 1 internal/memoryx/agent_memory_autosync.go
 1 internal/memoryx/agent_memory_promote_propose.go
-3 internal/memoryx/agent_memory_purge.go
+2 internal/memoryx/agent_memory_purge.go
 1 internal/msp/schemagen/schemagen.go
 1 internal/notice/notice.go
 1 internal/projcfg/ignore.go

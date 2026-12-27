@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistants"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
@@ -190,6 +191,10 @@ func handleAssistantCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, a)
 }
 
+// assistantStoreMu keeps an update and a delete apart: a save that is still staging would rename a
+// deleted assistant back.
+var assistantStoreMu sync.Mutex
+
 func handleAssistantUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if assistants.IsBuiltinID(id, assistantDeps()) {
@@ -203,6 +208,12 @@ func handleAssistantUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	var in assistantInput
 	if !httpx.DecodeJSON(w, r, &in) {
+		return
+	}
+	assistantStoreMu.Lock()
+	defer assistantStoreMu.Unlock()
+	if a, err = assistants.LoadUser(id); err != nil { // deleted while the body was read
+		httpx.WriteErr(w, http.StatusNotFound, errCodeAssistantNotFound, "assistant not found")
 		return
 	}
 	if ierr := applyInput(a, in); ierr != nil {
@@ -227,6 +238,8 @@ func handleAssistantDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid id")
 		return
 	}
+	assistantStoreMu.Lock()
+	defer assistantStoreMu.Unlock()
 	if err := os.Remove(assistants.PathFor(id)); err != nil && !os.IsNotExist(err) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "delete", err.Error())
 		return

@@ -186,7 +186,8 @@ func sessionTranslationsPath(name string) string {
 // translateStoreMu serialises the store's read-modify-write. Two panes (or one reader on a
 // phone and one at the desk) can press the button at the same moment, and without this the
 // second write drops the first entry — the failure is silent and looks like "the translation
-// did not stick". The Agent is the only writer, so one in-process lock is enough.
+// did not stick". Removal takes it too, or a save under way renames the file back. The Agent is
+// the only writer, so one in-process lock is enough.
 var translateStoreMu sync.Mutex
 
 func readSessionTranslations(name string) []*sessionTranslation {
@@ -375,6 +376,8 @@ func putTranslation(name string, e *sessionTranslation) {
 
 // removeSessionTranslations cleans up once the slot name can be reused (see the file header).
 func removeSessionTranslations(name string) {
+	translateStoreMu.Lock()
+	defer translateStoreMu.Unlock()
 	_ = os.Remove(sessionTranslationsPath(name))
 }
 

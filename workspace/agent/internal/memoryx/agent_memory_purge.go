@@ -43,6 +43,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 )
 
 // agentMemPurgedTrailer marks the first kept change of a memory whose earlier revisions were
@@ -778,7 +780,7 @@ func agentMemPurge(req agentMemPurgeReq) (agentMemPurgeResult, error) {
 	}
 	tx.WriteString("prepare\ncommit\n")
 	marker, _ := json.Marshal(agentMemPurgePending{Path: s.path, Blobs: s.purged, Refs: moves})
-	if err := os.WriteFile(agentMemPurgePendingPath(), marker, 0o600); err != nil {
+	if err := fstore.WriteFileAtomic(agentMemPurgePendingPath(), marker, 0o600); err != nil {
 		return res, err
 	}
 	if err := agentMemPurgeStage("marker"); err != nil {

@@ -120,12 +120,16 @@ func PutOnce(key string, e Event) error {
 		return err
 	}
 	pruneMarkers(markerDir)
+	marker := filepath.Join(markerDir, hex.EncodeToString(sum[:])+".seen")
+	// A poll repeats a delivered key; it must not wait for another key's sync to disk.
+	if _, err := os.Stat(marker); err == nil {
+		return nil
+	}
 	unlock, err := lockMarkers(markerDir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	marker := filepath.Join(markerDir, hex.EncodeToString(sum[:])+".seen")
 	if _, err := os.Stat(marker); err == nil {
 		return nil
 	}

@@ -13,6 +13,7 @@ package sessionx
 // itself, but a re-clone reviving the same path must not inherit a ghost lock.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,10 +61,16 @@ func readLockLedger() (lockLedger, error) {
 	var l lockLedger
 	b, err := os.ReadFile(lockLedgerPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return lockLedger{Worktrees: map[string]bool{}}, nil
+		// A link whose target is away (an unmounted disk) reads the same as no file.
+		if _, lerr := os.Lstat(lockLedgerPath()); errors.Is(lerr, fs.ErrNotExist) {
+			return lockLedger{Worktrees: map[string]bool{}}, nil
+		}
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &l)
+	}
+	if err == nil && string(bytes.TrimSpace(b)) == "null" {
+		err = errors.New("the file holds no ledger")
 	}
 	if err != nil {
 		return lockLedger{}, fmt.Errorf("the deletion locks in %s cannot be read, so every working copy counts as locked; repair the file, or remove it to clear all locks: %w", lockLedgerPath(), err)
