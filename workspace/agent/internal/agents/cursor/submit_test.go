@@ -198,7 +198,17 @@ func TestTypedDraft(t *testing.T) {
 	t.Setenv("HOME", home)
 	m := session.Meta{Name: "cursor-draft", Dir: filepath.Join(home, "proj"), Kind: session.KindCursor}
 	typed := readPane(t, "pane-composer-styled-typed-placeholder.txt")
+	// The captures from a git repository print "~/proj · main" under the box.
+	inGit := readPane(t, "pane-composer-styled-halfblock-typed.txt")
+	longBranch := strings.Replace(inGit, "~/proj · main",
+		"~/proj ·\n  feature/a-very-long-branch-name-t\n  hat-has-to-wrap-on-a-narrow-pane-\n  0123456789", 1)
 	for name, c := range map[string]struct{ frame, want string }{
+		"typed, git repository":             {inGit, "say hello in one word"},
+		"typed, the directory row wrapped":  {readPane(t, "pane-composer-styled-wrapped-typed.txt"), "a long draft that must wrap over"},
+		"typed, a long branch":              {longBranch, "say hello in one word"},
+		"empty, git repository":             {readPane(t, "pane-composer-styled-halfblock-empty.txt"), ""},
+		"empty after a turn":                {readPane(t, "pane-composer-styled-after-turn.txt"), ""},
+		"empty while a turn runs":           {readPane(t, "pane-composer-styled-working.txt"), ""},
 		"typed":                             {strings.Replace(typed, "Add a follow-up", "fix the", 1), "fix the"},
 		"a placeholder":                     {readPane(t, "pane-composer-styled-empty.txt"), ""},
 		"a draft that starts blank":         {readPane(t, "pane-composer-styled-blank-rows.txt"), "after blank lines"},

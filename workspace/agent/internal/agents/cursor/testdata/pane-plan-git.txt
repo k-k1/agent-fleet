@@ -1,0 +1,30 @@
+
+  Cursor Agent
+  v2026.12.23-045d656
+  Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+  Make a one-line plan to create a file hello.txt containing hi. Do not
+  ask questions.
+
+
+ ┌────────────────────────────────────────────────────────────────────────────┐
+ │ Suggested Plan                                                             │
+ │                                                                            │
+ │ Create hello.txt                                                           │
+ │                                                                            │
+ │ Write hi into hello.txt (hello.txt) at the workspace root.                 │
+ │                                                                            │
+ │  Saved to home/dev/.cursor/plans/Create hellotxt-1d6bd0d9.plan.md          │
+ │ ────────────────────────────────────────────────────────────────────────── │
+ │                                                                            │
+ │ Ready to build?                                                            │
+ │                                                                            │
+ │  → 1. Yes, build locally (b)                                               │
+ │    2. Yes, build in cloud (c)                                              │
+ │    3. No, propose changes (p or Esc)                                       │
+ │                                                                            │
+ └────────────────────────────────────────────────────────────────────────────┘
+
+
+

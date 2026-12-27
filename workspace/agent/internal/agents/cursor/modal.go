@@ -86,9 +86,12 @@ func paneModal(s string, cwds ...string) string {
 	return state
 }
 
-// composerAtBottom reports whether the frame ends with one of cwds, the working directory
-// cursor prints under its composer. A long path wraps mid-word on a narrow pane (measured), so
-// the last lines are joined back, as many as it takes to reach the longest form.
+// maxBranchRow bounds what the directory row may carry after the path: " · " and a branch name.
+const maxBranchRow = 1024
+
+// composerAtBottom reports whether the frame ends with the directory row cursor prints under its
+// composer, for one of cwds. A long row wraps on a narrow pane, mid-word and at the spaces
+// around the dot (measured), so the last lines are joined back, as many as it takes.
 func composerAtBottom(s string, cwds []string) bool {
 	longest := 0
 	for _, c := range cwds {
@@ -101,15 +104,29 @@ func composerAtBottom(s string, cwds []string) bool {
 		}
 	}
 	joined := ""
-	for i := len(lines) - 1; i >= 0 && len(joined) < longest; i-- {
+	for i := len(lines) - 1; i >= 0 && len(joined) < longest+maxBranchRow; i-- {
 		joined = lines[i] + joined
 		for _, c := range cwds {
-			if c != "" && joined == c {
+			if c != "" && directoryRow(joined, c) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// directoryRow reports whether row is cwd as cursor prints it under its composer: alone, or in a
+// git repository followed by " · " and the branch (a short hash on a detached HEAD; measured on
+// 2026.12.23). The branch may hold no space: a line of the transcript that quotes such a row
+// above a live menu would otherwise take the menu's rows for its branch and hide the menu.
+func directoryRow(row, cwd string) bool {
+	rest, ok := strings.CutPrefix(row, cwd)
+	if !ok || rest == "" {
+		return ok
+	}
+	branch, ok := strings.CutPrefix(strings.TrimLeft(rest, " "), "·")
+	branch = strings.TrimLeft(branch, " ")
+	return ok && branch != "" && !strings.Contains(branch, " ")
 }
 
 // cwdForms are the ways cursor may print the session's working directory under its composer:
