@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,10 @@ type discFake struct {
 	trail   int
 	slow    int  // the comments read of that discussion never answers
 	limited bool // comments reads answer a rate limit
-	reads   map[string]int
+	delay   time.Duration
+	// oldCursors refuses the page cursors given out so far.
+	oldCursors bool
+	reads      map[string]int
 }
 
 type fakeDisc struct {
@@ -33,7 +37,8 @@ type fakeDisc struct {
 	answerable   bool
 	answerAt     string
 	comments     []*fakeComment
-	commentPages int // answered so many times as an older, empty page before the comments
+	commentPages int  // so many newer pages without comments come before the one that has them
+	split        bool // the newest comment is on the newest of those pages
 }
 
 type fakeComment struct {
@@ -144,7 +149,12 @@ func (f *discFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-r.Context().Done()
 			return
 		}
-		if f.fail[d.n] {
+		time.Sleep(f.delay)
+		mark := "c"
+		if f.oldCursors {
+			mark = "d"
+		}
+		if f.fail[d.n] || strings.Trim(req.Variables.Before, mark) != "" {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
@@ -155,13 +165,16 @@ func (f *discFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Page p of d.commentPages newer, empty ones comes before the page with the comments.
 		page := len(req.Variables.Before)
 		nodes := []any{}
+		if d.split && page == 0 {
+			nodes = append(nodes, cs[len(cs)-1].body())
+		}
 		if page == d.commentPages {
 			for _, c := range cs {
 				nodes = append(nodes, c.body())
 			}
 		}
 		answer(map[string]any{"discussion": map[string]any{"updatedAt": updated, "comments": map[string]any{
-			"pageInfo": map[string]any{"hasPreviousPage": page < d.commentPages, "startCursor": strings.Repeat("c", page+1)}, "nodes": nodes}}})
+			"pageInfo": map[string]any{"hasPreviousPage": page < d.commentPages, "startCursor": strings.Repeat(mark, page+1)}, "nodes": nodes}}})
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 	}
@@ -575,6 +588,87 @@ func TestSlowDiscussionDoesNotStopTheOthers(t *testing.T) {
 	r.told("comment by bob on #1")
 }
 
+// Pages that all answer, but together take longer than one poll gives a discussion, are read over the
+// next polls, and what the first ones have is told meanwhile.
+func TestDiscussionPagesAreReadOverSeveralPolls(t *testing.T) {
+	r := newDiscRig(t)
+	r.e.sources[DiscussionKind].(*GitHubDiscussions).readMax = 500 * time.Millisecond
+	d := r.f.list[0]
+	d.commentPages, d.split = discussionPages-1, true
+	r.watch("a", "o/r#1", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.f.delay = 200 * time.Millisecond
+	r.reply(d, d.comments[0], "r1", "ann")
+	r.comment(d, "c2", "eve")
+	r.tick(1)
+	r.told("comment by eve")
+	var cur discCursor
+	if err := json.Unmarshal(r.e.state.Subjects["github:o/r/discussions/1"].Cursor, &cur); err != nil || cur.Read[1].Next == "" || cur.Read[1].Failed != 0 {
+		t.Fatalf("after a part of the pages: %+v (%v)", cur.Read[1], err)
+	}
+	reads := r.f.reads["comments"]
+	for i := 0; i < 8 && len(r.sink.notices) == 0; i++ {
+		r.tick(1)
+	}
+	r.told("reply by ann")
+	if n := r.f.reads["comments"] - reads; n > 2*discussionPages {
+		t.Errorf("%d more reads: the pages are read from the start again", n)
+	}
+	if e := r.e.List("a")[0].LastErr; e != "" {
+		t.Errorf("shown as an error: %s", e)
+	}
+}
+
+// A page cursor GitHub no longer takes does not leave the discussion unread for good.
+func TestDiscussionPagesStartAgainWhenTheCursorFails(t *testing.T) {
+	r := newDiscRig(t)
+	src := r.e.sources[DiscussionKind].(*GitHubDiscussions)
+	src.readMax = 500 * time.Millisecond
+	d := r.f.list[0]
+	d.commentPages, d.split = 3, true
+	r.watch("a", "o/r#1", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.f.delay = 200 * time.Millisecond
+	r.reply(d, d.comments[0], "r1", "ann")
+	r.comment(d, "c2", "eve")
+	r.tick(1)
+	r.told("comment by eve")
+	r.f.delay, src.readMax, r.f.oldCursors = 0, 0, true
+	r.tick(12)
+	r.told("reply by ann")
+}
+
+// No more than discussionPages pages of a discussion are read.
+func TestDiscussionPagesAreBounded(t *testing.T) {
+	r := newDiscRig(t)
+	d := r.f.list[0]
+	d.commentPages = discussionPages + 2
+	r.watch("a", "o/r#1", UntilDeadline, EventDiscussionCommented)
+	r.tick(3)
+	reads := r.f.reads["comments"]
+	r.comment(d, "c2", "eve")
+	r.tick(4)
+	if n := r.f.reads["comments"] - reads; n != 2*discussionPages {
+		t.Errorf("%d reads, want two of %d pages", n, discussionPages)
+	}
+}
+
+// Those that failed get a read in every poll, however many others keep moving.
+func TestFailedDiscussionIsReadWhileOthersKeepMoving(t *testing.T) {
+	r := newDiscRig(t)
+	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.f.fail = map[int]bool{1: true}
+	r.comment(r.f.list[0], "c2", "eve")
+	r.tick(1)
+	r.f.fail = nil
+	for n := 100; n < 100+2*discussionReads; n++ {
+		r.open(n, discMe, "Busy")
+	}
+	r.tick(1)
+	r.told("comment by eve on #1")
+}
+
 // The whole poll running out of time still keeps which discussion used it up.
 func TestDiscussionThatUsesUpThePollIsReadLast(t *testing.T) {
 	r := newDiscRig(t)
@@ -745,6 +839,73 @@ func TestDiscussionPostsFoundTooLateAreSaidToBeMissing(t *testing.T) {
 	r.told("There were new comments and replies in the discussions of o/r. Some may be missing here")
 	r.tick(3)
 	r.told()
+}
+
+// The posts kept can all be deleted; one that is found too late after that is still said to be missing.
+func TestDiscussionMissingIsSaidWithNoPostKept(t *testing.T) {
+	r := newDiscRig(t)
+	busy := r.open(2, discMe, "Busy")
+	r.c.add(time.Minute)
+	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.f.fail = map[int]bool{1: true}
+	r.comment(r.f.list[0], "late", "ann")
+	for i := range discussionPosts + 1 {
+		r.c.add(time.Second)
+		r.comment(busy, fmt.Sprint("n", i), "bob")
+	}
+	r.tick(2)
+	r.told("Some may be missing here")
+	for _, c := range busy.comments {
+		c.deleted = true
+	}
+	busy.updated = r.c.t
+	r.tick(2)
+	r.told()
+	r.f.fail = nil
+	r.tick(1)
+	r.told("There were new comments and replies")
+}
+
+// A post found too late is missing only from the watches made before it was written.
+func TestDiscussionMissingIsNotSaidOfHistory(t *testing.T) {
+	r := newDiscRig(t)
+	busy := r.open(2, discMe, "Busy")
+	r.c.add(time.Minute)
+	r.watch("before", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.f.fail = map[int]bool{1: true}
+	r.comment(r.f.list[0], "late", "ann")
+	r.c.add(time.Minute)
+	r.watch("after", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
+	for i := range discussionPosts + 1 {
+		r.c.add(time.Second)
+		r.comment(busy, fmt.Sprint("n", i), "bob")
+	}
+	r.tick(3)
+	r.told("100 new comments", "100 new comments")
+	before := r.e.List("before")[0].ID
+	r.f.fail = nil
+	r.tick(2)
+	r.told("watch=" + before)
+}
+
+func TestDiscCutMiss(t *testing.T) {
+	at := func(s int) time.Time { return time.Unix(int64(s), 0) }
+	var c discCut
+	for _, m := range []discMiss{{5, at(50)}, {4, at(40)}, {6, at(60)}, {7, at(10)}, {8, at(20)}, {7, at(5)}} {
+		c = c.miss(m)
+	}
+	if want := []discMiss{{6, at(60)}, {8, at(20)}}; !slices.Equal(c.Missed, want) {
+		t.Errorf("kept %v, want %v", c.Missed, want)
+	}
+	c = discCut{}
+	for i := range discussionMisses + 5 {
+		c = c.miss(discMiss{i, at(1000 - i)})
+	}
+	if n := len(c.Missed); n != discussionMisses || c.Missed[n-1].N != discussionMisses+4 || !c.Missed[0].At.Equal(at(1000)) {
+		t.Errorf("bounded to %v", c.Missed)
+	}
 }
 
 // Two watches of one session made at different times hold different posts of one read. The notice

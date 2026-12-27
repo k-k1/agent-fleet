@@ -237,12 +237,38 @@ type discCursor struct {
 	Cuts map[string]discCut `json:"cuts,omitempty"`
 }
 
-// discCut is when the newest post that was not kept was written, and the highest number among those
-// posts. One as old as At is not taken any more: telling a post twice is worse than missing one that
-// turns up behind a hundred newer ones, which the notice then says.
+// discCut is when the newest post that was not kept was written, and what there is to say about
+// those posts. One as old as At is not taken any more: telling a post twice is worse than missing one
+// that turns up behind a hundred newer ones, which the notice then says.
 type discCut struct {
-	At time.Time `json:"at"`
+	At     time.Time  `json:"at"`
+	Missed []discMiss `json:"missed,omitempty"`
+}
+
+// discMiss is the number and the time of a post that was not kept: a watch misses it when it was not
+// told that number and was made before that time.
+type discMiss struct {
 	N  int       `json:"n"`
+	At time.Time `json:"at"`
+}
+
+// discussionMisses bounds discCut.Missed.
+const discussionMisses = 20
+
+// miss records a post, leaving out every record another one makes unnecessary: whoever misses a post
+// also misses one with a higher number and a later time.
+func (c discCut) miss(m discMiss) discCut {
+	covers := func(a, b discMiss) bool { return a.N >= b.N && !a.At.Before(b.At) }
+	if slices.ContainsFunc(c.Missed, func(k discMiss) bool { return covers(k, m) }) {
+		return c
+	}
+	c.Missed = append(slices.DeleteFunc(slices.Clone(c.Missed), func(k discMiss) bool { return covers(m, k) }), m)
+	slices.SortFunc(c.Missed, func(a, b discMiss) int { return a.N - b.N }) // and so newest first
+	if n := len(c.Missed); n > discussionMisses {
+		// One warning too many is better than none.
+		c.Missed = append(c.Missed[:n-2], discMiss{N: c.Missed[n-1].N, At: c.Missed[n-2].At})
+	}
+	return c
 }
 
 // discRead is when a discussion had last moved when its comments were read. GitHub's times have whole seconds
@@ -253,6 +279,11 @@ type discRead struct {
 	Settled bool      `json:"settled,omitempty"`
 	// Failed counts the reads since that failed.
 	Failed int `json:"failed,omitempty"`
+	// Next, Pages and Of are a read that ran out of time: the page to go on with, how many were read,
+	// and when the discussion had last moved as it began. At moves only once the last page is read.
+	Next  string    `json:"next,omitempty"`
+	Pages int       `json:"pages,omitempty"`
+	Of    time.Time `json:"of,omitzero"`
 }
 
 // discPost is a discussion, a comment or a reply (Role). Title, Author and URL are provider text.
@@ -298,7 +329,7 @@ func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, se
 		if cut := c.Cuts[typ]; !p.CreatedAt.After(cut.At) {
 			if p.CreatedAt.After(seen) {
 				c.N++
-				c.Cuts[typ] = discCut{At: cut.At, N: c.N}
+				c.Cuts[typ] = cut.miss(discMiss{N: c.N, At: p.CreatedAt})
 			}
 			continue
 		}
@@ -327,7 +358,9 @@ func (c *discCursor) trim() {
 			if c.Cuts == nil {
 				c.Cuts = map[string]discCut{}
 			}
-			c.Cuts[typ] = discCut{At: p.At, N: max(c.Cuts[typ].N, p.N)}
+			cut := c.Cuts[typ].miss(discMiss{N: p.N, At: p.At})
+			cut.At = p.At
+			c.Cuts[typ] = cut
 			return true
 		})
 	}
@@ -398,7 +431,7 @@ func (a *GitHubDiscussions) Poll(ctx context.Context, subject SubjectID, raw jso
 		return Event{Source: a.Kind(), Subject: subject, Type: typ, Version: strconv.Itoa(cur.N), At: at, Ref: ref}
 	}
 	for _, typ := range []string{EventDiscussionCreated, EventDiscussionCommented} {
-		if slices.ContainsFunc(cur.Posts, func(p discPost) bool { return p.typ() == typ }) {
+		if len(cur.Cuts[typ].Missed) > 0 || slices.ContainsFunc(cur.Posts, func(p discPost) bool { return p.typ() == typ }) {
 			evs = append(evs, event(typ)) // Narrow words it for each watch
 		}
 	}
@@ -445,17 +478,25 @@ func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list 
 			}
 			return -1
 		}
-		return x.UpdatedAt.Compare(y.UpdatedAt)
+		return cmp.Or(next[x.Number].Failed-next[y.Number].Failed, x.UpdatedAt.Compare(y.UpdatedAt))
 	})
+	// One read is for those that failed, however many others are waiting.
+	if i := slices.IndexFunc(due, func(d ghDiscussion) bool { return next[d.Number].Failed > 0 }); i >= discussionReads {
+		d := due[i]
+		due = slices.Insert(slices.Delete(due, i, i+1), discussionReads-1, d)
+	}
 	for i, d := range due {
 		if i == discussionReads || ctx.Err() != nil {
 			more = true
 			break
 		}
 		dctx, cancel := context.WithTimeout(ctx, cmp.Or(a.readMax, discussionReadMax))
-		updated, comments, replies, rerr := a.GH.discussionPosts(dctx, repo, d.Number)
+		r, pages, rerr := a.readPages(dctx, repo, d, next[d.Number], since, cur)
+		late := errors.Is(dctx.Err(), context.DeadlineExceeded)
 		cancel()
-		r := next[d.Number]
+		if pages > 0 {
+			next[d.Number] = r
+		}
 		var rl *ErrRateLimited
 		switch {
 		case errors.As(rerr, &rl):
@@ -464,17 +505,17 @@ func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list 
 			return true, nil // the Agent is stopping
 		case notFoundAt(rerr, "discussion"):
 			// Deleted since the list was read; the next list says so.
+		case rerr != nil && late && pages > 0:
+			more = true // the next poll goes on from there
+			continue
 		case rerr != nil:
 			if r.Failed == 0 {
 				log.Printf("watch: comments of discussion %s#%d: %v", repo, d.Number, rerr)
 			}
-			r.Failed++
+			if r.Failed++; r.Failed%discussionFailLimit == 0 {
+				r.Next, r.Pages = "", 0 // in case it is the page's cursor that does not work
+			}
 			next[d.Number] = r
-		default:
-			cur.take(d, RoleComment, comments, since, r.At)
-			cur.take(d, RoleReply, replies, since, r.At)
-			// An answer that trails the list leaves At behind it, so the discussion stays due.
-			next[d.Number] = discRead{At: updated, Settled: r.At.Equal(updated)}
 		}
 		if rerr != nil {
 			failed[d.Number] = rerr
@@ -490,6 +531,28 @@ func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list 
 		}
 	}
 	return more, err
+}
+
+// readPages reads the comments of d from where r left off and takes them, and returns r as it stands
+// after the pages it read.
+func (a *GitHubDiscussions) readPages(ctx context.Context, repo string, d ghDiscussion, r discRead, since time.Time, cur *discCursor) (_ discRead, pages int, err error) {
+	for {
+		p, err := a.GH.discussionPage(ctx, repo, d.Number, r.Next)
+		if err != nil {
+			return r, pages, err
+		}
+		cur.take(d, RoleComment, p.comments, since, r.At)
+		cur.take(d, RoleReply, p.replies, since, r.At)
+		if r.Pages == 0 {
+			r.Of = p.moved
+		}
+		pages++
+		r.Pages++
+		if r.Next = p.before; r.Next == "" || r.Pages >= discussionPages {
+			// An answer that trails the list leaves At behind it, so the discussion stays due.
+			return discRead{At: r.Of, Settled: r.At.Equal(r.Of)}, pages, nil
+		}
+	}
 }
 
 // typ is the event type a post belongs to.
@@ -522,10 +585,11 @@ func (a *GitHubDiscussions) Narrow(ev Event, cursor json.RawMessage, sub Subscri
 			upTo = max(upTo, p.N)
 		}
 	}
-	cut := cur.Cuts[ev.Type]
-	missing := cut.N > last && after(cut.At)
-	if missing {
-		upTo = max(upTo, cut.N)
+	missing := false
+	for _, m := range cur.Cuts[ev.Type].Missed {
+		if m.N > last && after(m.At) {
+			missing, upTo = true, max(upTo, m.N)
+		}
 	}
 	if len(news) == 0 && !missing {
 		return ev, false
@@ -699,51 +763,58 @@ func last(posts []ghPost) *ghPost {
 	return &posts[len(posts)-1]
 }
 
-// discussionPosts reads the comments and replies of discussion n, newest comments first, up to
-// discussionPages pages. updated is when the discussion last moved, by the first answer.
-func (g *GitHub) discussionPosts(ctx context.Context, repo string, n int) (updated time.Time, comments, replies []ghPost, err error) {
+// discPage is one page of a discussion's comments with their replies. moved is when the discussion
+// last moved, of use on the newest page only, and before the cursor of the page before it, "" for none.
+type discPage struct {
+	moved             time.Time
+	comments, replies []ghPost
+	before            string
+}
+
+// discussionPage reads the page of discussion n's comments that ends before a cursor, the newest one
+// for "".
+func (g *GitHub) discussionPage(ctx context.Context, repo string, n int, before string) (discPage, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	vars := map[string]any{"owner": owner, "name": name, "number": n}
-	for page := range discussionPages {
-		var ans struct {
-			Repository *struct {
-				Discussion *struct {
-					UpdatedAt time.Time `json:"updatedAt"`
-					Comments  struct {
-						PageInfo struct {
-							HasPreviousPage bool   `json:"hasPreviousPage"`
-							StartCursor     string `json:"startCursor"`
-						} `json:"pageInfo"`
-						Nodes []struct {
-							ghPost
-							Replies struct {
-								Nodes []ghPost `json:"nodes"`
-							} `json:"replies"`
-						} `json:"nodes"`
-					} `json:"comments"`
-				} `json:"discussion"`
-			} `json:"repository"`
-		}
-		if err := g.graphQL(ctx, discCommentsQuery, vars, &ans); err != nil {
-			return time.Time{}, nil, nil, err
-		}
-		if ans.Repository == nil || ans.Repository.Discussion == nil {
-			return time.Time{}, nil, nil, fmt.Errorf("GitHub's GraphQL answer has no discussion %s#%d", repo, n)
-		}
-		d := ans.Repository.Discussion
-		for _, c := range d.Comments.Nodes {
-			comments = append(comments, c.ghPost)
-			replies = append(replies, c.Replies.Nodes...)
-		}
-		if page == 0 {
-			updated = moved(d.UpdatedAt, last(comments))
-		}
-		if !d.Comments.PageInfo.HasPreviousPage || d.Comments.PageInfo.StartCursor == "" {
-			break
-		}
-		vars["before"] = d.Comments.PageInfo.StartCursor
+	if before != "" {
+		vars["before"] = before
 	}
-	return updated, comments, replies, nil
+	var ans struct {
+		Repository *struct {
+			Discussion *struct {
+				UpdatedAt time.Time `json:"updatedAt"`
+				Comments  struct {
+					PageInfo struct {
+						HasPreviousPage bool   `json:"hasPreviousPage"`
+						StartCursor     string `json:"startCursor"`
+					} `json:"pageInfo"`
+					Nodes []struct {
+						ghPost
+						Replies struct {
+							Nodes []ghPost `json:"nodes"`
+						} `json:"replies"`
+					} `json:"nodes"`
+				} `json:"comments"`
+			} `json:"discussion"`
+		} `json:"repository"`
+	}
+	if err := g.graphQL(ctx, discCommentsQuery, vars, &ans); err != nil {
+		return discPage{}, err
+	}
+	if ans.Repository == nil || ans.Repository.Discussion == nil {
+		return discPage{}, fmt.Errorf("GitHub's GraphQL answer has no discussion %s#%d", repo, n)
+	}
+	d := ans.Repository.Discussion
+	var p discPage
+	for _, c := range d.Comments.Nodes {
+		p.comments = append(p.comments, c.ghPost)
+		p.replies = append(p.replies, c.Replies.Nodes...)
+	}
+	p.moved = moved(d.UpdatedAt, last(p.comments))
+	if d.Comments.PageInfo.HasPreviousPage {
+		p.before = d.Comments.PageInfo.StartCursor
+	}
+	return p, nil
 }
 
 // notFoundAt reports whether err is GraphQL's answer that the field at the end of its path (the
