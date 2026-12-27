@@ -7,7 +7,7 @@
 // traverses layout states.
 import { useEffect, useRef, useState } from "react";
 import { useRetryLoad } from "../lib/retryLoad.ts";
-import { reloadCloudProfiles } from "./cloudProfilesReload.ts";
+import { reloadCloudLogins, reloadCloudProfiles } from "./cloudProfilesReload.ts";
 import { useTenantStore } from "../core/store/tenant.ts";
 import { useT } from "../lib/i18n/index.ts";
 import { startPushChannel, restartPush } from "../core/push/events.ts";
@@ -29,11 +29,9 @@ import { useSessionsStore, startSessionsPolling } from "../features/sessions/sto
 import { wireSessionPaneReconcile } from "../features/sessions/paneReconcile.ts";
 import { SessionModals } from "../features/sessions/SessionModals.tsx";
 import { AwsLoginHost } from "../features/awslogin/AwsLoginHost.tsx";
-import { useAwsLoginStore } from "../features/awslogin/store.ts";
 import { useAwsConfirmStore } from "../features/awsconfirm/store.ts";
 import { AwsConfirmHost } from "../features/awsconfirm/AwsConfirmHost.tsx";
 import { McpElicitHost } from "../features/mcpelicit/McpElicitHost.tsx";
-import { useGcpLoginStore } from "../features/gcplogin/store.ts";
 import { clearCachedConns } from "../features/repos/connsCache.ts";
 import { loadKindCatalogAfter, resetKindCatalog, syncKindCatalogTenant } from "../agents/kindCatalogLoad.ts";
 import { GcpLoginHost } from "../features/gcplogin/GcpLoginHost.tsx";
@@ -297,7 +295,10 @@ export function App() {
     window.addEventListener("focus", refreshPrefs);
     const unHistory = wireLayoutHistory();
     const unKeys = wireKeys();
-    const unRailReveals = wireRailReveals();
+    // On a phone the pane is a drawer of its own, which showing a view does not open.
+    const unRailReveals = wireRailReveals(() => {
+      if (window.matchMedia(MOBILE_QUERY).matches) setNavOpen(true);
+    });
     const unReconcile = wireTerminalReconcile();
     // Attention beacon (docs/log/75 P3): report real interaction while visible, at most
     // once every 60s, so someone who is only reading does not look absent and get their
@@ -410,12 +411,7 @@ export function App() {
       useRepoJobsStore.getState().reset();
       void useRepoJobsStore.getState().refresh();
       useChatStore.getState().resetConvs();
-      const aws = useAwsLoginStore.getState();
-      aws.reset();
-      void aws.refresh();
-      const gcp = useGcpLoginStore.getState();
-      gcp.reset();
-      void gcp.refresh();
+      reloadCloudLogins();
       const confirm = useAwsConfirmStore.getState();
       confirm.reset();
       void confirm.refresh();
@@ -457,7 +453,16 @@ export function App() {
     void useSessionsStore.getState().refresh();
   }, [booted, tenant]);
 
-  // The cloud-login profiles after a tenant switch (cloudProfilesReload.ts).
+  // Another user in the same tenant: the logins held are the previous one's. Before the load below,
+  // which reads the ref in the same commit.
+  const loginsRevRef = useRef(identityRev);
+  useEffect(() => {
+    if (identityRev === loginsRevRef.current) return;
+    loginsRevRef.current = identityRev;
+    reloadCloudLogins();
+    profilesReloadRef.current = true;
+  }, [identityRev]);
+  // The cloud-login profiles after a tenant or user switch (cloudProfilesReload.ts).
   useRetryLoad(
     async (signal) => {
       if (!profilesReloadRef.current) return true;
@@ -466,7 +471,7 @@ export function App() {
       if (done) profilesReloadRef.current = false;
       return done;
     },
-    [tenant],
+    [tenant, identityRev],
   );
 
   usePaneLayoutSync(booted, tenant, paneLayout, popout);

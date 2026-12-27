@@ -307,6 +307,31 @@ it("owes no scroll once another working set is chosen", async () => {
   setSetting("workingSetActive", "");
 });
 
+it("drops a scroll that was already booked when the tenant changes", async () => {
+  const { useSchedulesStore } = await import("./store.ts");
+  const { useTenantStore } = await import("../../core/store/tenant.ts");
+  useSchedulesStore.setState({ reveal: { id: null, n: 0 } });
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.getAttribute("data-sched-id") ?? "");
+  };
+  const frames = new Map<number, FrameRequestCallback>();
+  let n = 0;
+  vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => (frames.set(++n, f), n));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const before = useTenantStore.getState().tenant;
+  scheduleList.mockResolvedValue([sched]);
+  await render();
+  await act(async () => useSchedulesStore.getState().revealSchedule("sch_1"));
+  expect(frames.size).toBeGreaterThan(0);
+  scheduleList.mockReturnValue(new Promise(() => {}));
+  await act(async () => useTenantStore.setState({ tenant: "other" }));
+  await act(async () => frames.forEach((f) => f(0)));
+  expect(scrolled).toEqual([]);
+  vi.unstubAllGlobals();
+  await act(async () => useTenantStore.setState({ tenant: before }));
+});
+
 // Sessions a schedule started are not in the repository tree; this view lists them.
 describe("SchedulesSection scheduled sessions", () => {
   it("lists live scheduled runs with their spawned sessions, folds finished ones, and leaves others out", async () => {

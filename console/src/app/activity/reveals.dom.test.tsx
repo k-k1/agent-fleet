@@ -53,6 +53,18 @@ describe("wireRailReveals", () => {
     expect(rail()).toEqual({ open: true, view: "terminals" });
   });
 
+  it("tells of a reveal of a schedule or a queue, for the drawer of a phone", () => {
+    unwire();
+    let opened = 0;
+    unwire = wireRailReveals(() => opened++);
+    useSchedulesStore.getState().revealSchedule("s1");
+    useMemoStore.getState().revealCategory("c1", false);
+    expect(opened).toBe(2);
+    useMemoStore.getState().requestCompose();
+    useRepoReveal.getState().reveal("webshop");
+    expect(opened).toBe(2);
+  });
+
   it("stops following once unwired", () => {
     unwire();
     useRepoReveal.getState().reveal("webshop");

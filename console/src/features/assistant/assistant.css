@@ -119,6 +119,9 @@
   padding: 10px 16px;
   border-top: 1px solid var(--border);
 }
+.asstmain-ask[hidden] {
+  display: none;
+}
 .asstmain-ask textarea {
   flex: 1;
   min-width: 0;

@@ -893,11 +893,12 @@ export const SchedulesSection = memo(function SchedulesSection() {
     const id = askedScroll.current;
     if (!id || !sectionOpen || !scoped.some((s) => s.id === id)) return;
     const frame = requestAnimationFrame(() => {
+      if (askedScroll.current !== id) return; // the scope changed, and its cleanup is still to come
       askedScroll.current = null;
       document.querySelector(`[data-sched-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
     });
     return () => cancelAnimationFrame(frame); // this effect asks again if the scroll is still owed
-  }, [reveal.n, sectionOpen, scoped]);
+  }, [reveal.n, sectionOpen, scoped, askedScope]);
 
   return (
     <Section

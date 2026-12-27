@@ -144,7 +144,8 @@ func (f answerFact) whole() bool {
 }
 
 // checkAnswer refuses an answer the Console could not draw, or one that lost what was handed down or
-// a source of the Agent's: passed on, either would read as "nothing waits".
+// a source of the Agent's: passed on, either would read as "nothing waits". Nothing may be told twice,
+// because the Console takes the first of a name and the check would have to take the same one.
 func checkAnswer(out mainAnswer, handed []byte) error {
 	var facts []answerFact
 	var sources []answerSource
@@ -170,15 +171,26 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		if !f.whole() {
 			return fmt.Errorf("a fact without its fields")
 		}
+		if _, dup := told[f.Key]; dup {
+			return fmt.Errorf("two facts %q", f.Key)
+		}
 		told[f.Key] = f
 	}
 	for _, s := range sources {
 		if s.Name == "" || s.Read == nil || slices.ContainsFunc(s.Gaps, func(g Gap) bool { return g.Reason == "" }) {
 			return fmt.Errorf("a source without its fields")
 		}
+		if _, dup := named[s.Name]; dup {
+			return fmt.Errorf("two sources %q", s.Name)
+		}
 		named[s.Name] = s
 	}
+	ids := map[string]bool{}
 	for _, m := range messages {
+		if ids[m.ID] {
+			return fmt.Errorf("two messages %q", m.ID)
+		}
+		ids[m.ID] = true
 		if m.ID == "" || m.Kind == "" || m.At == "" || slices.ContainsFunc(m.Facts, func(f answerFact) bool { return !f.whole() }) {
 			return fmt.Errorf("a message without its fields")
 		}

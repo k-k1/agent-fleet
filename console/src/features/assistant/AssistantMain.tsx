@@ -157,7 +157,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
         {view && tab === "talk" && <Talk view={view} newFrom={newFrom} onTodo={toTodo} onSeen={seen} />}
         {view && tab === "todo" && <Todo view={view} />}
-        {tab === "talk" && <Ask rev={rev} running={wsState === "running"} />}
+        {/* Mounted under both tabs: a press goes on while the member looks at the other one. */}
+        <Ask hidden={tab !== "talk"} rev={rev} running={wsState === "running"} />
       </div>
     </div>
   );
@@ -297,14 +298,14 @@ function FactText({ f }: { f: Fact }) {
 function Actions({ f, main }: { f: Fact; main?: boolean }) {
   const tr = useT();
   const repos = useReposStore((s) => s.repos);
-  // A popped-out pane has no left pane to show a schedule or a queue in.
+  // A popped-out tab has no left pane and no sign-in dialogs.
   const alone = usePopoutMode() === "popout";
   const schedules = useSchedulesOffered();
   const title = factTitle(f);
   return (
     <div className="asstmain-actions">
       {factActions(f, repos).map((a, i) =>
-        a.rail && (alone || (a.rail === "schedules" && !schedules)) ? (
+        a.needs && (alone || (a.needs === "schedules" && !schedules)) ? (
           <span key={a.label} className="asstmain-faint">
             {tr(alone ? "asst.main.needs_full" : "asst.main.schedules_off")}
           </span>
@@ -377,20 +378,28 @@ function Gaps({ sources }: { sources: Source[] }) {
 
 /** The input field opens a conversation of its own with what was typed as its draft, and the member
  *  sends it there. Nothing of the messages above goes with it. */
-function Ask({ rev, running }: { rev: number; running: boolean }) {
+function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: boolean }) {
   const tr = useT();
   const toast = useToast();
   const modSend = useSettings().mirrorSend !== "enter";
   // One draft for each user and tenant: what was written for one is not for another.
   const [text, setText] = useDraft("af.assistant-main-draft." + JSON.stringify([getUser(), getTenant()]));
   const [busy, setBusy] = useState(false);
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   const ready = running && !busy && !!text.trim();
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!ready) return;
     setBusy(true);
     const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
-    if (getFoldScopeRev() !== rev) return; // the conversation and the draft stay with whom they are of
+    // The conversation and the draft stay with whom they are of, and a closed pane opens nothing.
+    if (getFoldScopeRev() !== rev || !here.current) return;
     setBusy(false);
     if (!c?.id) {
       toast(tr("asst.main.ask_failed"));
@@ -404,7 +413,7 @@ function Ask({ rev, running }: { rev: number; running: boolean }) {
     if (modSend ? e.ctrlKey || e.metaKey : !e.shiftKey) void submit(e as unknown as FormEvent);
   };
   return (
-    <form className="asstmain-ask" onSubmit={(e) => void submit(e)}>
+    <form className="asstmain-ask" hidden={hidden} onSubmit={(e) => void submit(e)}>
       <textarea
         {...NO_AUTOFILL}
         rows={2}

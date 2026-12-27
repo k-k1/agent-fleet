@@ -17,22 +17,23 @@ import type { Fact } from "./api.ts";
 export interface FactAction {
   label: MsgKey;
   icon: string;
-  /** The view of the left pane it opens. Without that view it would lead nowhere. */
-  rail?: "schedules" | "memo";
+  /** The part of the full Console that shows what it opens: a view of the left pane, or the
+   *  dialogs of the cloud sign-ins. Without that part it would lead nowhere. */
+  needs?: "schedules" | "memo" | "logins";
   run(): void;
 }
 
 /** The actions of a fact, the main one first. `repos` are the working copies the Console can open. */
 export function factActions(f: Fact, repos: Repo[]): FactAction[] {
   const out: FactAction[] = [];
-  const add = (label: MsgKey, icon: string, run: () => void, rail?: FactAction["rail"]) => out.push({ label, icon, run, rail });
+  const add = (label: MsgKey, icon: string, run: () => void, needs?: FactAction["needs"]) => out.push({ label, icon, run, needs });
   const session = f.sessions?.[0]?.name;
   const item = f.item ?? "";
   switch (f.kind) {
     case "sign_in":
       if (f.provider === "mcp") add("asst.main.do.reconnect", "key", () => useSettingsUI.getState().openSettings("mcp", { target: "mcp:" + item }));
       if (f.provider === "agent") add("asst.main.do.sign_in", "key", () => useSettingsUI.getState().openSettings("credentials", { target: item }));
-      if (f.provider === "aws" || f.provider === "gcp") add("asst.main.do.sign_in", "key", () => void openCloudSignIn(f.provider as "aws" | "gcp", item));
+      if (f.provider === "aws" || f.provider === "gcp") add("asst.main.do.sign_in", "key", () => void openCloudSignIn(f.provider as "aws" | "gcp", item), "logins");
       return out;
     case "pull_request":
     case "work_item":

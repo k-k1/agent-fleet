@@ -108,3 +108,28 @@ func TestMarkingTheAssistantAsReadCreatesNoWorkspace(t *testing.T) {
 		t.Errorf("the relay is not one that only looks: %+v", rl)
 	}
 }
+
+// While a deployment rolls, two Agent processes share the record.
+func TestMarkingTheAssistantAsReadAsksOnlyARunningAgent(t *testing.T) {
+	asked := 0
+	proxy, res, _, cleanup := newFSProxyTest(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked++; w.WriteHeader(http.StatusNoContent) }))
+	defer cleanup()
+	mux := http.NewServeMux()
+	registerAgentRelays(mux, config{mgr: proxy.mgr})
+	proxy.mgr.devUser = "fs"
+	stub := res.rt.(stubRuntime)
+	for _, c := range []struct {
+		state string
+		code  int
+		asked int
+	}{{"starting", http.StatusConflict, 0}, {"stopped", http.StatusConflict, 0}, {"running", http.StatusNoContent, 1}} {
+		stub.state, asked = c.state, 0
+		proxy.mgr.rts = map[string]cachedRT{res.mv.MembershipID: {rt: stub, ws: res.ws}}
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/assistant/read", strings.NewReader(`{"id":"m1"}`))
+		mux.ServeHTTP(rec, r)
+		if rec.Code != c.code || asked != c.asked {
+			t.Errorf("%s: %d %s, asked %d times", c.state, rec.Code, rec.Body, asked)
+		}
+	}
+}

@@ -217,14 +217,15 @@ describe("the main conversation", () => {
   });
 
   it("offers a schedule or a queue only where the left pane can show it", async () => {
-    const f = [fact({ key: "s", kind: "schedule", reasons: ["failed"], item: "s1" }), fact({ key: "q", kind: "queue", reasons: ["held"], item: "q1" })];
+    const f = [fact({ key: "s", kind: "schedule", reasons: ["failed"], item: "s1" }), fact({ key: "q", kind: "queue", reasons: ["held"], item: "q1" }), fact({ key: "a", kind: "sign_in", reasons: ["sign_in_again"], provider: "aws", item: "dev" })];
     await mount(view({ facts: f, messages: [{ id: "m1", kind: "summary", at, day: "d", facts: f }] }));
-    expect([!!button("Open schedule"), !!button("Open queue")]).toEqual([true, true]);
+    const signIn = () => !!host.querySelector('button[aria-label^="Sign in"]');
+    expect([!!button("Open schedule"), !!button("Open queue"), signIn()]).toEqual([true, true, true]);
     await act(async () => useTenantStore.setState({ whoami: { scheduler_enabled: false } as never }));
     expect([!!button("Open schedule"), !!button("Open queue")]).toEqual([false, true]);
     expect(host.textContent).toContain("Schedules do not run on this deployment");
     await act(async () => setPopoutMode("popout"));
-    expect([!!button("Open schedule"), !!button("Open queue")]).toEqual([false, false]);
+    expect([!!button("Open schedule"), !!button("Open queue"), signIn()]).toEqual([false, false, false]);
     expect(host.textContent).toContain("Expand this tab to open it");
     await act(async () => {
       setPopoutMode(null);
@@ -417,6 +418,38 @@ describe("the main conversation", () => {
       await goTo("");
     });
   }
+
+  it("finishes a press under the other tab, and only once", async () => {
+    await mount(view());
+    await type("Once");
+    let made!: (r: Response) => void;
+    create = () => new Promise((r) => (made = r));
+    await press("Ask");
+    await act(async () => host.querySelectorAll<HTMLElement>("[role=tab]")[1].click());
+    expect(host.querySelector<HTMLElement>("form")!.hidden).toBe(true);
+    await act(async () => host.querySelectorAll<HTMLElement>("[role=tab]")[0].click());
+    expect(button("Ask").disabled).toBe(true);
+    await act(async () => made(json({ id: "c1" })));
+    await settle();
+    expect(openChat).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("textarea")!.value).toBe("");
+  });
+
+  it("opens nothing for a pane that was closed meanwhile", async () => {
+    await mount(view());
+    await type("Closed");
+    let made!: (r: Response) => void;
+    create = () => new Promise((r) => (made = r));
+    await press("Ask");
+    await act(async () => root.render(null));
+    await act(async () => made(json({ id: "c1" })));
+    await settle();
+    expect(openChat).not.toHaveBeenCalled();
+    await act(async () => root.render(<ToastProvider><AssistantMain /></ToastProvider>));
+    await settle();
+    expect(host.querySelector("textarea")!.value).toBe("Closed");
+    await type("");
+  });
 
   it("keeps what was typed while the conversation was made", async () => {
     await mount(view());

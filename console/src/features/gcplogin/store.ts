@@ -5,6 +5,7 @@
 // ever holds an attempt id: only the modal's own press does (useGcpLoginAttempt).
 import { create } from "zustand";
 import { api, getTenant } from "../../core/api/client.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { deadlineFrom } from "../cloudlogin/countdown.ts";
 
 export interface GcpLoginWaiter {
@@ -123,7 +124,7 @@ export const useGcpLoginStore = create<GcpLoginState>((set, get) => ({
   hidden: {},
   modal: null,
   async refresh() {
-    const tenant = getTenant();
+    const scope = getFoldScopeRev();
     let d: { requests?: unknown[]; error?: unknown } | null = null;
     try {
       d = await api("api/gcp-login");
@@ -131,7 +132,7 @@ export const useGcpLoginStore = create<GcpLoginState>((set, get) => ({
       return; // a dropped connection proves nothing; the next poll asks again
     }
     if (!d || d.error || !Array.isArray(d.requests)) return;
-    if (getTenant() !== tenant) return; // asked under the previous tenant
+    if (getFoldScopeRev() !== scope) return; // asked as another user, or under another tenant
     const now = Date.now();
     set({ requests: d.requests.map((r) => asRequest(r, now)).filter((r): r is GcpLoginRequest => r !== null) });
   },
@@ -153,7 +154,7 @@ export const useGcpLoginStore = create<GcpLoginState>((set, get) => ({
     return (await get().loadProfiles()) !== null;
   },
   async loadProfiles() {
-    const tenant = getTenant();
+    const scope = getFoldScopeRev();
     const seq = ++profilesSeq;
     let d: { profiles?: unknown[]; error?: unknown } | null = null;
     try {
@@ -162,7 +163,7 @@ export const useGcpLoginStore = create<GcpLoginState>((set, get) => ({
       return null;
     }
     if (!d || d.error || !Array.isArray(d.profiles)) return null;
-    if (getTenant() !== tenant) return null; // asked under the previous tenant
+    if (getFoldScopeRev() !== scope) return null; // asked as another user, or under another tenant
     const profiles: GcpProfileState[] = [];
     for (const raw of d.profiles) {
       const p = raw as Record<string, unknown>;

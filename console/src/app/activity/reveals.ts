@@ -11,7 +11,9 @@ import { useSharedReveal } from "../../features/sharing/store.ts";
 import { useSchedulesStore } from "../../features/schedules/store.ts";
 import { useTerminalReveal } from "../../features/terminals/store.ts";
 
-export function wireRailReveals(): () => void {
+/** `opened` is told of a reveal of a schedule or a queue: a press on another screen that has nothing
+ *  to show unless the pane is really on screen. */
+export function wireRailReveals(opened?: () => void): () => void {
   const show = (view: RailView) => useLeftRail.getState().showView(view);
   const unsubs = [
     useRepoReveal.subscribe((s, prev) => {
@@ -24,10 +26,13 @@ export function wireRailReveals(): () => void {
       if (s.n !== prev.n) show("shared");
     }),
     useSchedulesStore.subscribe((s, prev) => {
-      if (s.reveal.n !== prev.reveal.n) show("schedules");
+      if (s.reveal.n === prev.reveal.n) return;
+      show("schedules");
+      opened?.();
     }),
     useMemoStore.subscribe((s, prev) => {
       if (s.reveal.n !== prev.reveal.n || s.composeReq !== prev.composeReq) show("memo");
+      if (s.reveal.n !== prev.reveal.n) opened?.();
     }),
     // Only a reveal that takes focus is the member asking to see the row. The other kind is a
     // side effect of something finishing (a clone landing) and must not pull the pane away
