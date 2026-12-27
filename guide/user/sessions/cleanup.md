@@ -88,6 +88,7 @@ Each candidate carries a safety rating and reason:
 - When every pull request of a stopped session is finished and at least one is merged, the reason displays **"PRs merged"** (based on the last fetch).
 - To clear a **Keep** item, stop the session, commit and push changes, or unlock it depending on the reason ([A "Keep" row cannot be cleared](#a-keep-row-cannot-be-cleared)).
 - Archived sessions are excluded from cleanup candidates.
+- A local branch already contained in the checked-out commit of a repository's main working copy is offered as **Safe**. Never offered: `main`, `master`, `develop`, the default branch of `origin`, a branch checked out in any working copy, and a branch with commits its upstream does not have.
 
 > [!WARNING]
 > **Deleting the cache of deleted sessions bypasses the trash and cannot be undone.**
