@@ -67,6 +67,32 @@ body {
   }
 }
 
+/* The working cat (ui/WorkSpinner): a strip of frames, one step per frame. With reduced motion
+   it stands still on the first one. */
+.nyan-spin {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+  animation: nyan-spin 1s steps(8) infinite;
+}
+@keyframes nyan-spin {
+  to {
+    background-position-x: var(--nyan-end);
+  }
+}
+/* The cat is the motion: the pulse of the state chip around it (sessions.css) would fade it to a
+   dark smudge. [class] is there to outrank the chip's own two-class rule. */
+span[class]:has(> .nyan-spin) {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nyan-spin {
+    animation: none;
+  }
+}
+
 /* Native checkboxes / radios follow the theme accent instead of the browser
    default blue, matching the segmented controls everywhere (the settings Operations
    tab and the rest). */

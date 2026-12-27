@@ -11,6 +11,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { errText, rel } from "../../../core/api/client.ts";
 import { getAdminAudit, getAdminSessions, getAdminUsage, isOk, type AdminSessionRow, type AdminUsage, type AuditRow, type UsageTotal } from "../api.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { StateIcon } from "../../../ui/WorkSpinner.tsx";
 import { RangePresets } from "../../../ui/RangePresets.tsx";
 import { MonthlyTrend, usageMonthRows } from "../../../ui/MonthlyTrend.tsx";
 import { MemberMonthlyTable, usageMemberRows } from "../../../ui/MemberMonthly.tsx";
@@ -146,7 +147,7 @@ export function AllSessionsView({ tenants, isSuper }: { tenants: Tenant[]; isSup
                           <span className="as-name mono" title={s.dir || ""}>{s.label ? stripLabelTag(s.label) : s.name}</span>
                           <span className="as-repo muted">{s.repo || ""}</span>
                           <span className={stateClass("session-state", st.cls)}>
-                            <Icon name={st.icon} spin={st.spin} /> {st.text}
+                            <StateIcon state={st} seed={s.name} /> {st.text}
                           </span>
                           <span className="as-time muted">{s.started || ""}</span>
                         </div>

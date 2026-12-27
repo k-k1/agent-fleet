@@ -12,6 +12,7 @@ import type { StateInfo } from "../../agents/registry.ts";
 import { kindClasses, kindIcon, kindLabel, kindShort } from "../../lib/sessionkind.ts";
 import { displayName, stateClass } from "../../lib/sessionview.ts";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 
 interface PaneSessionChipProps {
   session: Session;
@@ -32,7 +33,7 @@ export function PaneSessionChip({ session, state }: PaneSessionChipProps) {
       <span className="pane-session-name">{displayName(session)}</span>
       {state && (
         <span className={stateClass("session-state", state.cls)}>
-          <Icon name={state.icon} spin={state.spin} /> {state.text}
+          <StateIcon state={state} seed={session.name} /> {state.text}
         </span>
       )}
     </span>

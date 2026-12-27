@@ -19,6 +19,7 @@ import type {
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { cx } from "../../ui/cx.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
@@ -858,7 +859,7 @@ function LaneLabel({
       <HiddenCount lane={lane} />
       {st ? (
         <span className={stateClass("session-state", st.cls)} title={st.text}>
-          <Icon name={st.icon} spin={st.spin} />
+          <StateIcon state={st} seed={session?.name ?? lane.label} />
           {" "}
           <span className="fgraph-lbl">{st.short || st.text}</span>
         </span>

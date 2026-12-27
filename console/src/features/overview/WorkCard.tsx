@@ -7,6 +7,7 @@
 import { useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -214,7 +215,7 @@ function BoardSession({ s, beside, running, actions }: Opening & { s: Session; a
         </span>
         <span className="ovw-wsess-name">{name}</span>
         <span className={stateClass("session-state", st.cls)}>
-          <Icon name={st.icon} spin={st.spin} /> {st.text}
+          <StateIcon state={st} seed={s.name} /> {st.text}
         </span>
       </button>
       <button

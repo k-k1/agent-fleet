@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { CSSProperties, KeyboardEvent, ClipboardEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../ui/Icon.tsx";
+import { WorkSpinner } from "../../ui/WorkSpinner.tsx";
 import { ImageLightbox } from "../viewer/ImageLightbox.tsx";
 import { useBackClose } from "../../lib/backClose.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -1203,7 +1204,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
           <div className="chat-msg role-assistant">
             <div className="chat-role">{agent?.assistantName || tr("chat.assistant_fallback")}</div>
             {/* Working steps stream in above the answer, open so progress is visible. */}
-            {liveSteps.length > 0 && <ChatSteps steps={liveSteps} defaultOpen live />}
+            {liveSteps.length > 0 && <ChatSteps steps={liveSteps} defaultOpen live seed={conversationId ?? ""} />}
             {streamBody ? (
               <div className="chat-body">
                 <StreamingMarkdown text={streamBody} highlight={karaokeText} />
@@ -1212,13 +1213,13 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
               // A step just committed; the next answer hasn't started streaming yet.
               <div className="chat-body">
                 <span className="chat-thinking">
-                  <Icon name="loading" spin /> {tr("chat.working")}
+                  <WorkSpinner seed={conversationId ?? ""} size="text" /> {tr("chat.working")}
                 </span>
               </div>
             ) : (
               <div className="chat-body">
                 <span className="chat-thinking">
-                  <Icon name="loading" spin /> {tr("chat.thinking")}
+                  <WorkSpinner seed={conversationId ?? ""} size="text" /> {tr("chat.thinking")}
                 </span>
               </div>
             )}

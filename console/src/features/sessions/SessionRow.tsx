@@ -9,6 +9,7 @@
 import { useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { usePaneHover } from "../../lib/panehover.tsx";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
@@ -226,7 +227,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
         )}
         {isShared && <Icon name="broadcast" className="sess-shared" title={tr("srow.shared_badge")} />}
         <span className={stateClass("session-state", st.cls) + (loud ? "" : " mini")} title={st.text}>
-          <Icon name={st.icon} spin={st.spin} />
+          <StateIcon state={st} seed={s.name} />
           {/* The rail is narrow, so a chip whose wording names both the run state and what is
               waiting shows its short form here and keeps the full one in the tooltip. */}
           {loud && <> {st.short ?? st.text}</>}

@@ -26,6 +26,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent } from "react";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { usePaneHover } from "../../lib/panehover.tsx";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
@@ -266,7 +267,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
             own element so a narrow card can fold the CALM states back to their icon and give
             the width to the title — the states that need a person keep their words (CSS). */}
         <span className={stateClass("session-state", st.cls)} title={st.text}>
-          <Icon name={st.icon} spin={st.spin} />
+          <StateIcon state={st} seed={s.name} />
           {" "}
           <span className="ovw-lbl">{st.text}</span>
         </span>

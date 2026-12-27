@@ -36,6 +36,7 @@ import { useT } from "../../lib/i18n/index.ts";
 import { hintSuffix } from "../keys/keyHint.ts";
 import { Button, IconButton } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { cx } from "../../ui/cx.ts";
 import { isManagedSession } from "../../types/session.ts";
 import type { Session } from "../../types/session.ts";
@@ -641,7 +642,7 @@ function PopulatedPane({
                   )}
                   {state && (
                     <span className={stateClass("pane-tab-state", state.cls)} title={state.text}>
-                      <Icon name={state.icon} spin={state.spin} />
+                      <StateIcon state={state} seed={view.session ?? view.id} />
                     </span>
                   )}
                   {kic && (

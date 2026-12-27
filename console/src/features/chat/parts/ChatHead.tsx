@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import type { ReactNode, RefObject } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
+import { StateIcon } from "../../../ui/WorkSpinner.tsx";
 import { ViewHead } from "../../../ui/ViewHead.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { kindClass, kindClasses } from "../../../lib/sessionkind.ts";
@@ -134,7 +135,7 @@ export function ChatHead({
             )}
           {(conv || showStreaming || !wsRunning) && (
             <span className={stateClass("session-state", stateChip.cls)}>
-              <Icon name={stateChip.icon} spin={stateChip.spin} /> {stateChip.text}
+              <StateIcon state={stateChip} seed={conversationId ?? ""} /> {stateChip.text}
             </span>
           )}
           {/* Work plan (docs/log/33 stage 5): opens and closes the box that is carried verbatim

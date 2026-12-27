@@ -32,6 +32,9 @@ vi.mock("../../../core/api/client.ts", () => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 import { TenantLimits } from "./tenantScope.tsx";
+import { setLocale } from "../../../lib/i18n/index.ts";
+
+setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
 
 const TENANT = { slug: "acme", name: "Acme", max_workspaces: 4 } as never;
 

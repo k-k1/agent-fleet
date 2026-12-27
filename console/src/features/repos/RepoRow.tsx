@@ -12,6 +12,7 @@ import { kindClasses } from "../../lib/sessionkind.ts";
 import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
 import type { Session } from "../../types/session.ts";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
@@ -146,7 +147,7 @@ function RepoPeek({ s }: { s: Session }) {
       </span>
       <span className="repo-peek-title">{displayName(s)}</span>
       <span className={stateClass("session-state", st.cls) + " mini"} title={st.text}>
-        <Icon name={st.icon} spin={st.spin} />
+        <StateIcon state={st} seed={s.name} />
       </span>
     </span>
   );

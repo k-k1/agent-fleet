@@ -22,6 +22,9 @@ vi.mock("../../../core/store/tenant.ts", () => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 import { MemberView } from "./tenantMemberDetail.tsx";
+import { setLocale } from "../../../lib/i18n/index.ts";
+
+setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
 
 const MEMBER = { user_key: "a-x-com", email: "a@x.com", role: "member", max_sessions: 2, status: "active", state: "starting" };
 

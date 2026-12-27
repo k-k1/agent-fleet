@@ -209,6 +209,14 @@ export function DisplayTab() {
       </section>
 
       <section className="ds-group">
+        <h4 className="ds-title">{tr("display.progress")}</h4>
+        <Row label={tr("display.nyan_spinner")}>
+          <OnOff value={s.nyanSpinner} onChange={(v) => setSetting("nyanSpinner", v)} />
+        </Row>
+        <p className="muted ds-note">{tr("display.nyan_spinner_note")}</p>
+      </section>
+
+      <section className="ds-group">
         <h4 className="ds-title">{tr("display.reader_view")}</h4>
         <Row label={tr("display.font")}>
           <FontSelect value={s.readerFont} onChange={(v) => setSetting("readerFont", v)} fonts={READER_FONTS} stack={readerFontStack} />

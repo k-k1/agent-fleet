@@ -30,6 +30,9 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 import { TenantDialog } from "./TenantDialog.tsx";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { useSettingsUI } from "./store.ts";
+import { setLocale } from "../../lib/i18n/index.ts";
+
+setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
 
 const TENANT = {
   slug: "acme",

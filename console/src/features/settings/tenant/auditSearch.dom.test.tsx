@@ -19,6 +19,9 @@ vi.mock("../../../core/api/client.ts", async () => {
 });
 
 import { AuditView } from "./tenantOps.tsx";
+import { setLocale } from "../../../lib/i18n/index.ts";
+
+setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
