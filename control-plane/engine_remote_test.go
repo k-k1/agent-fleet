@@ -152,14 +152,14 @@ func TestEngineRegistryFromBorrowingAloneWiresNoAWS(t *testing.T) {
 		}
 	}
 	// The catalogue is there, and it reads through the mirror rather than the database.
-	if e.catalog == nil || e.catalog.source == nil {
+	if e.catalog == nil || e.catalog.Source == nil {
 		t.Error("a borrowed row's catalogue does not read through the mirror")
 	}
 }
 
 // --- decision 7: the mirror is a SOURCE, and never nil ------------------------
 
-// 🔴 hasModels answers TRUE for a catalogue it cannot read at all — deliberately, since the false
+// 🔴 HasModels answers TRUE for a catalogue it cannot read at all — deliberately, since the false
 // direction stops a GPU and refuses every request. So a borrowed row whose mirror were merely
 // absent would pass serve's no-models gate and then 404 every named model. An empty list is the
 // honest "nothing enabled", which serve refuses with a sentence that says so.
@@ -167,33 +167,33 @@ func TestEngineCatalogReadsThroughItsSource(t *testing.T) {
 	rows := []store.EngineModel{{Role: "llm", ID: "m1", Enabled: true}}
 	calls := 0
 	c := newEngineCatalog(nil, "llm")
-	c.source = func(context.Context) ([]store.EngineModel, error) {
+	c.Source = func(context.Context) ([]store.EngineModel, error) {
 		calls++
 		return rows, nil
 	}
-	got := c.list(t.Context())
+	got := c.List(t.Context())
 	if len(got) != 1 || got[0].ID != "m1" {
 		t.Fatalf("list() = %+v, want the mirrored row", got)
 	}
-	if !c.hasModels(t.Context()) {
-		t.Error("hasModels() = false for a mirror that holds an enabled model")
+	if !c.HasModels(t.Context()) {
+		t.Error("HasModels() = false for a mirror that holds an enabled model")
 	}
 	// Cached like the database read is: the gateway consults this on every request.
-	c.list(t.Context())
+	c.List(t.Context())
 	if calls != 1 {
 		t.Errorf("source calls = %d, want 1 (the TTL did not hold)", calls)
 	}
 
 	// An EMPTY mirror is a definite answer and must read as one.
 	empty := newEngineCatalog(nil, "llm")
-	empty.source = func(context.Context) ([]store.EngineModel, error) { return []store.EngineModel{}, nil }
-	if empty.hasModels(t.Context()) {
-		t.Error("hasModels() = true for an empty mirror — serve would wake an engine that holds nothing")
+	empty.Source = func(context.Context) ([]store.EngineModel, error) { return []store.EngineModel{}, nil }
+	if empty.HasModels(t.Context()) {
+		t.Error("HasModels() = true for an empty mirror — serve would wake an engine that holds nothing")
 	}
 	// And a row with NEITHER a store nor a source is the "cannot read at all" case, which stays
 	// true. This is the shape a nil source would produce, and why the source must never be nil.
-	if !newEngineCatalog(nil, "llm").hasModels(t.Context()) {
-		t.Error("hasModels() = false with no source at all — the false direction stops a GPU")
+	if !newEngineCatalog(nil, "llm").HasModels(t.Context()) {
+		t.Error("HasModels() = false with no source at all — the false direction stops a GPU")
 	}
 }
 
@@ -203,16 +203,16 @@ func TestEngineCatalogSourceFailureKeepsThePreviousAnswer(t *testing.T) {
 	rows := []store.EngineModel{{Role: "llm", ID: "m1", Enabled: true}}
 	fail := false
 	c := newEngineCatalog(nil, "llm")
-	c.source = func(context.Context) ([]store.EngineModel, error) {
+	c.Source = func(context.Context) ([]store.EngineModel, error) {
 		if fail {
 			return nil, context.DeadlineExceeded
 		}
 		return rows, nil
 	}
-	c.list(t.Context())
+	c.List(t.Context())
 	fail = true
-	c.invalidate()
-	if got := c.list(t.Context()); len(got) != 1 {
+	c.Invalidate()
+	if got := c.List(t.Context()); len(got) != 1 {
 		t.Fatalf("after a failed refresh list() = %+v, want the previous answer kept", got)
 	}
 }
@@ -260,7 +260,7 @@ func TestBorrowedAdminRowStatesItsOwnLifecycle(t *testing.T) {
 		catalog:  newEngineCatalog(nil, "image"),
 		remote:   testRemote("image"),
 	}
-	e.catalog.source = e.remote.CatalogSource()
+	e.catalog.Source = e.remote.CatalogSource()
 	reg.byKey["image"] = e
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 
@@ -297,7 +297,7 @@ func TestBorrowedCatalogueWritesAreRefused(t *testing.T) {
 		catalog:  newEngineCatalog(nil, "image"),
 		remote:   rem,
 	}
-	e.catalog.source = rem.CatalogSource()
+	e.catalog.Source = rem.CatalogSource()
 	reg.byKey["image"] = e
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
 	ident := store.Identity{ID: "u1"}
@@ -356,7 +356,7 @@ func TestBorrowedCatalogueWritesAreRefused(t *testing.T) {
 
 // 🔴 A `lifecycle:"remote"` row with no borrowing declaration is the quiet version of the failure
 // decision 7 exists to prevent, and it was found by the session that wrote the mirror: with no
-// handle there is no catalogue source, and a catalogue that cannot be read at all answers hasModels
+// handle there is no catalogue source, and a catalogue that cannot be read at all answers HasModels
 // TRUE — so the row passes serve's no-models gate and then 404s `model_unknown` on every request
 // that names a model. Refusing the row is louder and correct.
 func TestARemoteRowWithNothingToBorrowFromIsNotServed(t *testing.T) {
@@ -382,7 +382,7 @@ func TestARemoteRowWithNothingToBorrowFromIsNotServed(t *testing.T) {
 }
 
 // The second lock on the same failure: even handed a nil handle, the source answers an empty list
-// rather than nil, so hasModels reports a definite "nothing enabled" instead of "cannot read".
+// rather than nil, so HasModels reports a definite "nothing enabled" instead of "cannot read".
 func TestABorrowedCatalogSourceIsNeverNil(t *testing.T) {
 	var none *engineRemote
 	src := none.CatalogSource()
@@ -394,9 +394,9 @@ func TestABorrowedCatalogSourceIsNeverNil(t *testing.T) {
 		t.Fatalf("source() = (%v, %v), want an empty non-nil list", rows, err)
 	}
 	c := newEngineCatalog(nil, "llm")
-	c.source = src
-	if c.hasModels(t.Context()) {
-		t.Error("hasModels() = true through a nil handle — serve's no-models gate would be passed")
+	c.Source = src
+	if c.HasModels(t.Context()) {
+		t.Error("HasModels() = true through a nil handle — serve's no-models gate would be passed")
 	}
 }
 

@@ -155,7 +155,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 	case b.BaseModel != nil:
 		want := strings.TrimSpace(*b.BaseModel)
 		isLora := false
-		for _, m := range e.catalog.list(ctx) {
+		for _, m := range e.catalog.List(ctx) {
 			if m.ID == id {
 				isLora = engineModelIsLora(m)
 			}
@@ -266,7 +266,7 @@ func (a engineAdminAPI) putModel(w http.ResponseWriter, r *http.Request, ident s
 		writeAPIErr(w, &apiError{http.StatusNotFound, errCodeEngineModelUnknown, "no model " + id + " for engine " + key})
 		return
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	// The box is told next, and a failure here is REPORTED rather than logged: the row was
 	// written, so the panel would otherwise show the new selection while the engine keeps
@@ -378,7 +378,7 @@ func engineVramGuardRow(ctx context.Context, e *engineRuntimeState, m store.Engi
 
 // engineCatalogModel finds one row of an engine's catalogue by id.
 func engineCatalogModel(ctx context.Context, e *engineRuntimeState, id string) (store.EngineModel, bool) {
-	for _, m := range e.catalog.list(ctx) {
+	for _, m := range e.catalog.List(ctx) {
 		if m.ID == id {
 			return m, true
 		}
@@ -395,7 +395,7 @@ func engineCatalogModel(ctx context.Context, e *engineRuntimeState, id string) (
 // disappear the moment a family was chosen, which is how `flux1-dev` came to look healthier
 // after being told what it was.
 func engineFilesGuard(ctx context.Context, e *engineRuntimeState, id string) *apiError {
-	for _, m := range e.catalog.list(ctx) {
+	for _, m := range e.catalog.List(ctx) {
 		if m.ID != id {
 			continue
 		}
@@ -619,7 +619,7 @@ func (a engineAdminAPI) postModel(w http.ResponseWriter, r *http.Request, ident 
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	// No publish and no push: the row is disabled, so nothing about the active set or any
 	// workspace's catalogue has changed yet. Enabling it is what moves those.
 	a.audit(r.Context(), ident, "engine."+key+".model", "register "+id)
@@ -740,7 +740,7 @@ func (a engineAdminAPI) deleteModel(w http.ResponseWriter, r *http.Request, iden
 			}
 		}
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	// A deleted row may have been enabled, so the box's active set really has changed.
 	if perr := e.publishActiveSet(r.Context()); perr != nil {
 		if purge != nil {
@@ -854,7 +854,7 @@ func (a engineAdminAPI) healGeometry(ctx context.Context, e *engineRuntimeState,
 		log.Printf("engines: %s/%s: the geometry was read and could not be stored (%v)", e.def.Key, id, err)
 		return
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	log.Printf("engines: %s/%s: attention geometry read from the bucket (%d layers, per-token width %d full + %d sliding over %d, ceiling %d)",
 		e.def.Key, id, geom.Layers, geom.FullWidth, geom.SWAWidth, geom.SlidingWindow, geom.Ceiling)
 }

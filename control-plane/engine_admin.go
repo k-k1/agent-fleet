@@ -51,7 +51,7 @@ type engineAdminAPI struct {
 // wrong place. The plan was to hand a borrowed row an implementation of store.EngineModelStore
 // whose writes refuse — which would refuse nothing, because no write travels through a row's
 // catalogue at all: every one of them addresses `a.mgr.store` directly, keyed by the role in the
-// request path. The read is redirected (engineCatalog.source); the write is stopped here.
+// request path. The read is redirected (engineCatalog.Source); the write is stopped here.
 //
 // The message names the far deployment rather than saying "not allowed": the operator's next act
 // is to go and do it over there, and a refusal that does not say where is a dead end.

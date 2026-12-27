@@ -122,7 +122,7 @@ func (a engineAdminAPI) refreshModelMeta(w http.ResponseWriter, r *http.Request,
 	// The catalogue cache, and nothing else. The active set the box reads does not carry a name
 	// or a picture, so there is no publish to make and no workspace to tell — which is also why
 	// this route cannot break a running engine.
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	a.auditFor(r, g, "engine."+e.def.Key+".model", "meta "+id)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": id, "display_name": d.DisplayName, "version_name": d.VersionName,

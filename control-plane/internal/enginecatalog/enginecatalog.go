@@ -1,6 +1,4 @@
-package main
-
-// engine_catalog.go — the engine model catalogue (ADR 0072 P0).
+// Package enginecatalog is the engine model catalogue (ADR 0072 P0).
 //
 // ADR 0071 made a model a CloudFormation parameter: `LlmModelS3Key`, `ImageModelFile` and ten
 // siblings flowed into the task definition's command line, the fetch sidecar and the SSM engine
@@ -24,6 +22,7 @@ package main
 //
 // Nothing here ever asks an ENGINE what it holds (ADR 0053). The engine is asleep exactly when
 // somebody opens the panel.
+package enginecatalog
 
 import (
 	"context"
@@ -31,6 +30,7 @@ import (
 	"fmt"
 	"log"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,27 +40,29 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// engineCatalogCacheTTL is how long one engine's rows are reused. The gateway consults the
+// CacheTTL is how long one engine's rows are reused. The gateway consults the
 // catalogue on every request (ADR 0072 decision 7), and a database round trip in front of every
 // token is the same mistake reading the engine table per request would have been. Ten seconds
 // is short enough that an administrator's toggle appears to take effect at once and long enough
 // that a busy engine is not one SELECT per completion.
-const engineCatalogCacheTTL = 10 * time.Second
+const CacheTTL = 10 * time.Second
 
-// engineCatalog is one role's slice of engine_models, cached.
+// Catalog is one role's slice of engine_models, cached.
 //
 // A read failure keeps the previous answer rather than reporting an empty catalogue, and that
 // is load-bearing rather than tidy: an empty catalogue means "do not start this engine, and
 // stop it if it is up" (decision 1), so a transient database error would otherwise take a
 // running GPU down and answer 503 to everyone using it.
-type engineCatalog struct {
+type Catalog struct {
 	store store.EngineModelStore
 	role  string
-	// source replaces `store` as where this role's rows come from, for a row whose catalogue is
+	// Source replaces `store` as where this role's rows come from, for a row whose catalogue is
 	// somebody else's (ADR 0079 decision 7 — a borrowed engine's declaration belongs to the far
 	// administrator). nil for every ordinary row, which then reads the database as before.
 	//
@@ -68,7 +70,7 @@ type engineCatalog struct {
 	// store.EngineModelStore whose writes refuse would refuse nothing at all, because no write ever
 	// travels through here — every one of them addresses mgr.store directly, keyed by the role in
 	// the request path. Refusing a write is engine_admin.go's job; this is only the read.
-	source func(context.Context) ([]store.EngineModel, error)
+	Source func(context.Context) ([]store.EngineModel, error)
 
 	mu     sync.Mutex
 	rows   []store.EngineModel
@@ -76,21 +78,21 @@ type engineCatalog struct {
 	loaded bool
 }
 
-func newEngineCatalog(st store.EngineModelStore, role string) *engineCatalog {
-	return &engineCatalog{store: st, role: role}
+func New(st store.EngineModelStore, role string) *Catalog {
+	return &Catalog{store: st, role: role}
 }
 
-// list returns this role's rows, refreshing at most once per TTL.
-func (c *engineCatalog) list(ctx context.Context) []store.EngineModel {
-	if c == nil || (c.store == nil && c.source == nil) {
+// List returns this role's rows, refreshing at most once per TTL.
+func (c *Catalog) List(ctx context.Context) []store.EngineModel {
+	if c == nil || (c.store == nil && c.Source == nil) {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.loaded && time.Since(c.at) < engineCatalogCacheTTL {
+	if c.loaded && time.Since(c.at) < CacheTTL {
 		return c.rows
 	}
-	read := c.source
+	read := c.Source
 	if read == nil {
 		read = func(ctx context.Context) ([]store.EngineModel, error) {
 			return c.store.ListEngineModels(ctx, c.role)
@@ -105,9 +107,9 @@ func (c *engineCatalog) list(ctx context.Context) []store.EngineModel {
 	return c.rows
 }
 
-// invalidate drops the cache after a write, so the panel's own re-read shows what it just did
+// Invalidate drops the cache after a write, so the panel's own re-read shows what it just did
 // rather than the previous ten seconds' answer.
-func (c *engineCatalog) invalidate() {
+func (c *Catalog) Invalidate() {
 	if c == nil {
 		return
 	}
@@ -116,11 +118,11 @@ func (c *engineCatalog) invalidate() {
 	c.mu.Unlock()
 }
 
-// enabled is what an administrator has switched on, which is what the box syncs and what the
+// Enabled is what an administrator has switched on, which is what the box syncs and what the
 // gateway will route to. LoRAs are included — they are enabled the same way — so callers that
 // mean "models" filter on kind themselves.
-func (c *engineCatalog) enabled(ctx context.Context) []store.EngineModel {
-	rows := c.list(ctx)
+func (c *Catalog) Enabled(ctx context.Context) []store.EngineModel {
+	rows := c.List(ctx)
 	out := make([]store.EngineModel, 0, len(rows))
 	for _, m := range rows {
 		if m.Enabled {
@@ -130,17 +132,17 @@ func (c *engineCatalog) enabled(ctx context.Context) []store.EngineModel {
 	return out
 }
 
-// hasModels answers the controller's "is there anything to serve" (decision 1(c)).
+// HasModels answers the controller's "is there anything to serve" (decision 1(c)).
 //
 // TRUE when the catalogue cannot be read at all — a CP with no store, or a deployment older
 // than this table. The false direction stops a GPU and refuses every request, so it is only
 // ever returned on a definite empty answer.
-func (c *engineCatalog) hasModels(ctx context.Context) bool {
-	if c == nil || (c.store == nil && c.source == nil) {
+func (c *Catalog) HasModels(ctx context.Context) bool {
+	if c == nil || (c.store == nil && c.Source == nil) {
 		return true
 	}
-	for _, m := range c.enabled(ctx) {
-		if engineModelIsLora(m) {
+	for _, m := range c.Enabled(ctx) {
+		if IsLora(m) {
 			continue // a LoRA on its own is not something an engine can be started with
 		}
 		return true
@@ -148,26 +150,25 @@ func (c *engineCatalog) hasModels(ctx context.Context) bool {
 	return false
 }
 
-// engineModelKindLora (an alias, engine_wiring.go) is the one kind that is an accessory rather
-// than a model. It is checked by name in several places, so the string is here once.
-
-func engineModelIsLora(m store.EngineModel) bool {
-	return strings.EqualFold(strings.TrimSpace(m.Kind), engineModelKindLora)
+// IsLora answers for the one kind that is an accessory rather than a model. It is
+// asked in several places, so the comparison is here once.
+func IsLora(m store.EngineModel) bool {
+	return strings.EqualFold(strings.TrimSpace(m.Kind), engine.ModelKindLora)
 }
 
-// engineComfyFileFlags is the per-file Flag vocabulary a comfy row may declare: "" for a
+// ComfyFileFlags is the per-file Flag vocabulary a comfy row may declare: "" for a
 // single-file checkpoint, and one flag per part of a split model. Without these a catalogue row
 // cannot describe FLUX.2 klein or Z-Image at all — they are a diffusion model, a text encoder
 // and a VAE, three files that must each be labelled — which is why a panel offering only an S3
-// key could register neither. Same duplication and same drift test as engineComfyFamilies.
+// key could register neither. Same duplication and same drift test as engine.ComfyFamilies.
 //
 // `--clip_g` was added after SD3.5 was first run on real hardware (ADR 0072 P2 残作業 5): with no
 // way to name that file, SD3.5's TripleCLIPLoader had nothing to point at and the family could
 // not generate at all. A missing flag is a family that silently does not work, which is why this
-// list is served to the Console rather than hard-coded there.
-var engineComfyFileFlags = []string{"", "--diffusion-model", "--clip_l", "--clip_g", "--t5xxl", "--vae"}
+// List is served to the Console rather than hard-coded there.
+var ComfyFileFlags = []string{"", "--diffusion-model", "--clip_l", "--clip_g", "--t5xxl", "--vae"}
 
-// engineComfyRequiredFlags is which files each family's TEMPLATE actually needs, and it is the
+// ComfyRequiredFlags is which files each family's TEMPLATE actually needs, and it is the
 // difference between a row that has a family and a row that can generate.
 //
 // 🔴 Declaring the family clears `base_model_missing`, and until this existed nothing looked at
@@ -179,7 +180,7 @@ var engineComfyFileFlags = []string{"", "--diffusion-model", "--clip_l", "--clip
 // Same duplication and same drift test as the two vocabularies above: the AUTHORITY is
 // comfy_workflows.go's per-family guards, and engine_catalog_test.go reads them out of that
 // file. Adding a family here without adding it there (or the reverse) fails that test.
-var engineComfyRequiredFlags = map[string][]string{
+var ComfyRequiredFlags = map[string][]string{
 	"sd15":        {""},
 	"sdxl":        {""},
 	"sd35":        {"", "--clip_l", "--clip_g", "--t5xxl"},
@@ -215,16 +216,16 @@ var engineComfyRequiredFlags = map[string][]string{
 	"qwen-image-2.1": {"--diffusion-model", "--clip_l", "--vae"},
 }
 
-// engineMissingFileFlags answers "what would this row still be refused for", as the list of
+// MissingFileFlags answers "what would this row still be refused for", as the list of
 // file roles its declared family needs and the row does not have. Empty for everything the
 // question cannot be asked about: a provider that does not dispatch on a family, a LoRA, and a
 // row whose family is not one of the vocabulary (`base_model_missing` is that row's answer, and
 // two marks saying the same thing is one too many).
-func engineMissingFileFlags(provider string, m store.EngineModel) []string {
-	if engineBaseModelsFor(provider) == nil || engineModelIsLora(m) {
+func MissingFileFlags(provider string, m store.EngineModel) []string {
+	if engine.BaseModelsFor(provider) == nil || IsLora(m) {
 		return nil
 	}
-	want, ok := engineComfyRequiredFlags[strings.TrimSpace(m.BaseModel)]
+	want, ok := ComfyRequiredFlags[strings.TrimSpace(m.BaseModel)]
 	if !ok {
 		return nil
 	}
@@ -243,23 +244,23 @@ func engineMissingFileFlags(provider string, m store.EngineModel) []string {
 	return missing
 }
 
-// engineFamilyMainFlag is the role a family's OWN weights play, for the families that are
+// FamilyMainFlag is the role a family's OWN weights play, for the families that are
 // published in parts. Empty for a family whose template reads a whole checkpoint (sd15, sdxl,
 // sd35) and for one this provider has no list for — in both cases there is nothing to be wrong
 // about, because `""` is a role those templates do read.
 //
-// It is the first required flag rather than a second table: engineComfyRequiredFlags is written
+// It is the first required flag rather than a second table: ComfyRequiredFlags is written
 // weights-first for every split family, and a second list would be one more thing to keep in
 // step with comfy_workflows.go.
-func engineFamilyMainFlag(family string) string {
-	want, ok := engineComfyRequiredFlags[strings.TrimSpace(family)]
+func FamilyMainFlag(family string) string {
+	want, ok := ComfyRequiredFlags[strings.TrimSpace(family)]
 	if !ok || len(want) == 0 || slices.Contains(want, "") {
 		return ""
 	}
 	return want[0]
 }
 
-// engineComfyRoleDir is the directory inside the bucket a file of this ROLE has to be staged in,
+// ComfyRoleDir is the directory inside the bucket a file of this ROLE has to be staged in,
 // relative to the engine's own key (`image/`).
 //
 // 🔴 This is not a convention and a wrong answer is never reported anywhere: the box mirrors the
@@ -272,7 +273,7 @@ func engineFamilyMainFlag(family string) string {
 //
 // The Console composes the destination key from the same table (`engineIngestPrefix`,
 // adminEngineModels.tsx) and contract_engine_keys_test.go pins the two together.
-func engineComfyRoleDir(flag string, lora bool) string {
+func ComfyRoleDir(flag string, lora bool) string {
 	if lora {
 		return "loras/"
 	}
@@ -289,31 +290,31 @@ func engineComfyRoleDir(flag string, lora bool) string {
 	}
 }
 
-// engineComfyKeyFor is where a file of this role belongs, in full: the engine's own key, the
-// role's directory and the file's BASE NAME. Flat on purpose — see engineComfyRoleDir.
-func engineComfyKeyFor(role, flag, file string, lora bool) string {
+// ComfyKeyFor is where a file of this role belongs, in full: the engine's own key, the
+// role's directory and the file's BASE NAME. Flat on purpose — see ComfyRoleDir.
+func ComfyKeyFor(role, flag, file string, lora bool) string {
 	name := strings.TrimSpace(file)
 	if i := strings.LastIndex(name, "/"); i >= 0 {
 		name = name[i+1:]
 	}
-	return strings.TrimSpace(role) + "/" + engineComfyRoleDir(flag, lora) + name
+	return strings.TrimSpace(role) + "/" + ComfyRoleDir(flag, lora) + name
 }
 
-// engineFileFlagsFor is the file vocabulary an engine's provider understands, or nil when a row
+// FileFlagsFor is the file vocabulary an engine's provider understands, or nil when a row
 // is always one unlabelled file (sdcpp loads a single checkpoint with -m).
-func engineFileFlagsFor(provider string) []string {
+func FileFlagsFor(provider string) []string {
 	if strings.TrimSpace(provider) == "comfy" {
-		return engineComfyFileFlags
+		return ComfyFileFlags
 	}
 	return nil
 }
 
-// engineBaseModelValid answers whether a row may be written for this provider. An empty family
+// BaseModelValid answers whether a row may be written for this provider. An empty family
 // is refused for a provider that HAS a vocabulary, because the row would be registered,
 // enabled, offered in generate_image's `model` enum — and then fail at generation with a
 // message about a workflow template, minutes and a cold start later.
-func engineBaseModelValid(provider, baseModel string) bool {
-	vocab := engineBaseModelsFor(provider)
+func BaseModelValid(provider, baseModel string) bool {
+	vocab := engine.BaseModelsFor(provider)
 	if vocab == nil {
 		return true
 	}
@@ -327,7 +328,7 @@ func engineBaseModelValid(provider, baseModel string) bool {
 
 // --- the active set the box reads ------------------------------------------------
 
-// engineActiveSet is what one engine's box is told to load. Every field name is short and
+// activeSet is what one engine's box is told to load. Every field name is short and
 // every optional one is omitted, because the whole document has to fit in an SSM Standard-tier
 // parameter: 4,096 CHARACTERS, measured (a 4,200-character PutParameter is refused with
 // `ValidationException`). Advanced tier is 8 KB at $0.05/month and is a decision to take when
@@ -336,7 +337,7 @@ func engineBaseModelValid(provider, baseModel string) bool {
 // There is no description, licence or vram figure here on purpose. Those belong to the panel
 // and to the Agent's catalogue, and putting them in this document is how it would quietly stop
 // fitting.
-type engineActiveSet struct {
+type activeSet struct {
 	// V is the shape's version. The sidecar is baked into a CloudFormation template and a box
 	// can be running a template older than the CP that writes this.
 	V int `json:"v"`
@@ -345,8 +346,8 @@ type engineActiveSet struct {
 	// Start names the model the engine is STARTED with: the image role's selected checkpoint,
 	// or the llm role's default. One field for both because the sidecar has no role-specific
 	// branch — that is what "one sidecar, not one per role" means (decision 1(a)).
-	Start  string              `json:"start,omitempty"`
-	Models []engineActiveModel `json:"models,omitempty"`
+	Start  string        `json:"start,omitempty"`
+	Models []activeModel `json:"models,omitempty"`
 	// Loras are BARE S3 KEYS, not entries. A LoRA is never started with, carries no flags and
 	// has no window, and the engines find them by scanning a directory (`--lora-model-dir`,
 	// ComfyUI's `models/loras`) — so the box needs the files and nothing else. The name, the
@@ -356,7 +357,7 @@ type engineActiveSet struct {
 	Loras []string `json:"loras,omitempty"`
 }
 
-type engineActiveModel struct {
+type activeModel struct {
 	ID string `json:"id"`
 	// Files is a mixed list on purpose: a plain STRING is a key whose file goes to the
 	// engine's own `-m`, and the object form is one part of a split model with the literal
@@ -381,29 +382,29 @@ type engineActiveModel struct {
 	Lo []string `json:"lo,omitempty"`
 }
 
-// engineActiveFile is one part of a SPLIT model. There is no local path: the box mirrors the
+// activeFile is one part of a SPLIT model. There is no local path: the box mirrors the
 // bucket, so `image/checkpoints/x.safetensors` lands at
 // `/models/image/checkpoints/x.safetensors`. That halves the document AND leaves a tree
 // ComfyUI reads unchanged (ADR 0071 decision 6).
-type engineActiveFile struct {
+type activeFile struct {
 	// Flag is the literal engine flag this file is passed to (`--vae`, `--t5xxl`).
 	Flag string `json:"g"`
 	Key  string `json:"k"`
 }
 
-// engineActiveSetMaxChars is SSM's Standard-tier limit. Measured against the real API on
+// activeSetMaxChars is SSM's Standard-tier limit. Measured against the real API on
 // 2026-09-08: 4,200 characters came back `ValidationException: Standard tier parameters
 // support a maximum parameter value of 4096 characters`.
-const engineActiveSetMaxChars = 4096
+const activeSetMaxChars = 4096
 
-// buildEngineActiveSet turns one role's enabled rows into the document the box reads.
-func buildEngineActiveSet(key string, rows []store.EngineModel) engineActiveSet {
-	set := engineActiveSet{V: 1, Key: key}
+// buildActiveSet turns one role's enabled rows into the document the box reads.
+func buildActiveSet(key string, rows []store.EngineModel) activeSet {
+	set := activeSet{V: 1, Key: key}
 	for _, m := range rows {
 		if !m.Enabled {
 			continue
 		}
-		if engineModelIsLora(m) {
+		if IsLora(m) {
 			for _, f := range m.Files {
 				if k := strings.TrimSpace(f.S3Key); k != "" {
 					set.Loras = append(set.Loras, k)
@@ -411,7 +412,7 @@ func buildEngineActiveSet(key string, rows []store.EngineModel) engineActiveSet 
 			}
 			continue
 		}
-		e := engineActiveModel{ID: m.ID, Args: m.Args, Ctx: m.ContextTokens, Lo: engineLorasPinnedTo(m.ID, rows)}
+		e := activeModel{ID: m.ID, Args: m.Args, Ctx: m.ContextTokens, Lo: lorasPinnedTo(m.ID, rows)}
 		for _, f := range m.Files {
 			k := strings.TrimSpace(f.S3Key)
 			if k == "" {
@@ -421,7 +422,7 @@ func buildEngineActiveSet(key string, rows []store.EngineModel) engineActiveSet 
 				e.Files = append(e.Files, k)
 				continue
 			}
-			e.Files = append(e.Files, engineActiveFile{Flag: f.Flag, Key: k})
+			e.Files = append(e.Files, activeFile{Flag: f.Flag, Key: k})
 		}
 		set.Models = append(set.Models, e)
 		// Selected (image) and Default (llm) are the same question asked of two roles, and the
@@ -441,32 +442,32 @@ func buildEngineActiveSet(key string, rows []store.EngineModel) engineActiveSet 
 	return set
 }
 
-// engineLoraScaleArg is how a LoRA row declares the strength it is pinned at. It rides in the
+// loraScaleArg is how a LoRA row declares the strength it is pinned at. It rides in the
 // row's `args` rather than in a column of its own because a weight is meaningful for exactly one
 // kind of row, and `args` is already the place a row says something only its engine understands.
 // Absent, unreadable or out of range means 1 — the strength llama.cpp's own `--lora` applies.
-const engineLoraScaleArg = "--scale"
+const loraScaleArg = "--scale"
 
-// engineLorasPinnedTo is the adapters a model carries, as `<key>:<scale>` entries.
+// lorasPinnedTo is the adapters a model carries, as `<key>:<scale>` entries.
 //
 // A LoRA names its base by ID in `base_model` — the llm role's vocabulary for that column, where
 // the image role puts a ComfyUI family (decision 2). Both are "what this adapter belongs to", and
 // neither is ever guessed from a name.
 //
 // A LoRA whose base is disabled or absent is pinned to NOTHING rather than to something else.
-// That case is not silent: engineAdminAPI.row marks the row `lora_base_missing`, because an
+// That case is not silent: package main's engineAdminAPI.row marks the row `lora_base_missing`, because an
 // adapter that quietly does nothing looks exactly like one that is working.
-func engineLorasPinnedTo(base string, rows []store.EngineModel) []string {
+func lorasPinnedTo(base string, rows []store.EngineModel) []string {
 	base = strings.TrimSpace(base)
 	if base == "" {
 		return nil
 	}
 	var out []string
 	for _, l := range rows {
-		if !l.Enabled || !engineModelIsLora(l) || strings.TrimSpace(l.BaseModel) != base {
+		if !l.Enabled || !IsLora(l) || strings.TrimSpace(l.BaseModel) != base {
 			continue
 		}
-		scale := engineLoraScale(l)
+		scale := loraScale(l)
 		for _, f := range l.Files {
 			if k := strings.TrimSpace(f.S3Key); k != "" {
 				out = append(out, k+":"+scale)
@@ -476,28 +477,28 @@ func engineLorasPinnedTo(base string, rows []store.EngineModel) []string {
 	return out
 }
 
-// engineLoraBasePresent answers whether this adapter has something to be pinned to: an ENABLED
+// LoraBasePresent answers whether this adapter has something to be pinned to: an ENABLED
 // model row (not another LoRA) whose id is its `base_model`.
-func engineLoraBasePresent(lora store.EngineModel, rows []store.EngineModel) bool {
+func LoraBasePresent(lora store.EngineModel, rows []store.EngineModel) bool {
 	base := strings.TrimSpace(lora.BaseModel)
 	if base == "" {
 		return false
 	}
 	for _, m := range rows {
-		if m.Enabled && !engineModelIsLora(m) && strings.TrimSpace(m.ID) == base {
+		if m.Enabled && !IsLora(m) && strings.TrimSpace(m.ID) == base {
 			return true
 		}
 	}
 	return false
 }
 
-// engineLoraScale reads `--scale <v>` out of a row's args, as the string the preset carries.
+// loraScale reads `--scale <v>` out of a row's args, as the string the preset carries.
 // Rendered from the parsed float rather than echoed, so nothing an operator typed reaches a
 // command line unchecked — `--lora-scaled` splits on `:` and `,`, and a value holding either
 // would silently move the boundary between two adapters.
-func engineLoraScale(m store.EngineModel) string {
+func loraScale(m store.EngineModel) string {
 	for i, a := range m.Args {
-		if strings.TrimSpace(a) != engineLoraScaleArg || i+1 >= len(m.Args) {
+		if strings.TrimSpace(a) != loraScaleArg || i+1 >= len(m.Args) {
 			continue
 		}
 		v, err := strconv.ParseFloat(strings.TrimSpace(m.Args[i+1]), 64)
@@ -509,12 +510,12 @@ func engineLoraScale(m store.EngineModel) string {
 	return "1"
 }
 
-// engineActiveSetJSON renders the document and refuses one that cannot be read back.
+// activeSetJSON renders the document and refuses one that cannot be read back.
 //
 // The size check is here rather than at the call site because EVERY writer has to make it: an
 // active set that is one character too long is rejected by SSM, and the failure surfaces as an
 // engine that keeps loading yesterday's model — the parameter simply does not change.
-func engineActiveSetJSON(set engineActiveSet) (string, error) {
+func activeSetJSON(set activeSet) (string, error) {
 	// The box builds a shell command line out of these keys and relies on word splitting to
 	// turn `/models/cmdline` into arguments, so a key with whitespace in it becomes two
 	// arguments and the engine starts with a file name it cannot open. S3 permits the
@@ -522,13 +523,13 @@ func engineActiveSetJSON(set engineActiveSet) (string, error) {
 	// a start failure nobody can read.
 	for _, m := range set.Models {
 		for _, f := range m.Files {
-			if err := engineActiveKeyOK(engineActiveFileKey(f)); err != nil {
+			if err := activeKeyOK(activeFileKey(f)); err != nil {
 				return "", fmt.Errorf("model %s: %w", m.ID, err)
 			}
 		}
 	}
 	for _, k := range set.Loras {
-		if err := engineActiveKeyOK(k); err != nil {
+		if err := activeKeyOK(k); err != nil {
 			return "", err
 		}
 	}
@@ -536,26 +537,26 @@ func engineActiveSetJSON(set engineActiveSet) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(b) > engineActiveSetMaxChars {
+	if len(b) > activeSetMaxChars {
 		return "", fmt.Errorf("the active set for %s is %d characters, over SSM's Standard-tier limit of %d: "+
 			"disable some models, or move the parameter to Advanced tier",
-			set.Key, len(b), engineActiveSetMaxChars)
+			set.Key, len(b), activeSetMaxChars)
 	}
 	return string(b), nil
 }
 
-// engineActiveFileKey reads the key out of either form of a file entry.
-func engineActiveFileKey(f any) string {
+// activeFileKey reads the key out of either form of a file entry.
+func activeFileKey(f any) string {
 	switch v := f.(type) {
 	case string:
 		return v
-	case engineActiveFile:
+	case activeFile:
 		return v.Key
 	}
 	return ""
 }
 
-func engineActiveKeyOK(key string) error {
+func activeKeyOK(key string) error {
 	if key == "" || strings.ContainsAny(key, " \t\n\r") {
 		return fmt.Errorf("the S3 key %q has whitespace in it, which the engine's command line cannot carry", key)
 	}
@@ -570,10 +571,10 @@ func engineActiveKeyOK(key string) error {
 	return nil
 }
 
-// engineActiveParamName is where one engine's active set lives, derived from the engine table's
+// ActiveParamName is where one engine's active set lives, derived from the engine table's
 // own parameter name so a deployment that moved that prefix moves both together. The CP task
 // role's SSM write is scoped to /af-ws/*, which is the whole reason the base has to stay there.
-func engineActiveParamName(base, key string) string {
+func ActiveParamName(base, key string) string {
 	base = strings.TrimSpace(base)
 	if base == "" {
 		return ""
@@ -581,26 +582,23 @@ func engineActiveParamName(base, key string) string {
 	return strings.TrimRight(base, "/") + "/" + key + "/active"
 }
 
-// engineSSMWriteAPI is the narrow write port, so a test can capture what was published.
-type engineSSMWriteAPI interface {
+// SSMWriteAPI is the narrow write port, so a test can capture what was published.
+type SSMWriteAPI interface {
 	PutParameter(context.Context, *ssm.PutParameterInput, ...func(*ssm.Options)) (*ssm.PutParameterOutput, error)
 }
 
-// publishActiveSet writes one engine's active set to SSM.
+// PublishActiveSet writes one engine's active set to SSM.
 //
 // It is called at CP start and after every catalogue change, and it is deliberately NOT called
 // from the request path: the box reads this once, when it starts, and republishing it per
 // request would be an SSM write in front of every completion.
-func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
-	if e.ssm == nil || e.activeParam == "" {
-		return nil // an inline dev table, or a CP with no AWS: nothing reads it
-	}
-	value, err := engineActiveSetJSON(buildEngineActiveSet(e.def.Key, e.catalog.list(ctx)))
+func PublishActiveSet(ctx context.Context, w SSMWriteAPI, param, key string, rows []store.EngineModel) error {
+	value, err := activeSetJSON(buildActiveSet(key, rows))
 	if err != nil {
 		return err
 	}
-	_, err = e.ssm.PutParameter(ctx, &ssm.PutParameterInput{
-		Name:      aws.String(e.activeParam),
+	_, err = w.PutParameter(ctx, &ssm.PutParameterInput{
+		Name:      aws.String(param),
 		Type:      "String",
 		Value:     aws.String(value),
 		Overwrite: aws.Bool(true),
@@ -608,15 +606,15 @@ func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
 		// charging $0.05/month per engine for a document that fits.
 	})
 	if err != nil {
-		return fmt.Errorf("publishing the active set to %s: %w", e.activeParam, err)
+		return fmt.Errorf("publishing the active set to %s: %w", param, err)
 	}
-	log.Printf("engines: %s active set published to %s (%d bytes)", e.def.Key, e.activeParam, len(value))
+	log.Printf("engines: %s active set published to %s (%d bytes)", key, param, len(value))
 	return nil
 }
 
 // --- the shapes the Agent and the panel read --------------------------------------
 
-// engineCatalogModelRow is one model as /internal/engine/catalog reports it. The Agent turns
+// AgentRow is one model as /internal/engine/catalog reports it. The Agent turns
 // these into opencode's per-model `limit` and into generate_image's own model list, so the
 // window is per MODEL here — the correction ADR 0071 had to make after P1 ("two models with
 // different windows are two engines") is exactly what the catalogue removes.
@@ -626,7 +624,7 @@ func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
 // warm is the id of the model the Control Plane last saw THIS engine actually answer with
 // (ADR 0072 decision 7's warm_model) — "" when nothing is known warm, in which case no row ever
 // gets the flag. It rides on this function rather than being read off m itself because warmth is
-// an in-memory, per-CP-process fact (engineServed), never a stored column: a served model column
+// an in-memory, per-CP-process fact (engineServed, package main), never a stored column: a served model column
 // would say something is warm when it might not even be the CP process that watched it happen.
 //
 // 🔴 This is the ONLY projection of a catalogue row the Agent ever sees, and therefore the only
@@ -635,7 +633,7 @@ func (e *engineRuntimeState) publishActiveSet(ctx context.Context) error {
 // emit is a field that does not exist downstream, and nothing goes red: the same way agentsession.Session
 // silently dropped fields. `trained_words`, `license_name`, `license_url` and `source_url` were
 // exactly that until ADR 0081 — the store had them, the row never carried them.
-func engineCatalogModelRow(m store.EngineModel, warm string) map[string]any {
+func AgentRow(m store.EngineModel, warm string) map[string]any {
 	row := map[string]any{"id": m.ID}
 	if m.ContextTokens > 0 {
 		row["context_tokens"] = m.ContextTokens
@@ -652,7 +650,7 @@ func engineCatalogModelRow(m store.EngineModel, warm string) map[string]any {
 	//
 	// Absent for a row nobody has read a model page for, and every reader falls back to the id —
 	// which is the behaviour before this existed, and therefore a safe absence.
-	if label := engineModelLabel(m); label != "" {
+	if label := Label(m); label != "" {
 		row["label"] = label
 	}
 	if len(m.Sizes) > 0 {
@@ -693,11 +691,11 @@ func engineCatalogModelRow(m store.EngineModel, warm string) map[string]any {
 	}
 	// The page a person can open, composed here for the reason the admin row composes it: the
 	// stored `Source` is `civitai:<version>` or `hf:<repo>/<file>`, and turning either into a
-	// URL is knowledge only this side has (engineSourceURL, including that a Civitai source is a
+	// URL is knowledge only this side has (modelsource.SourceURL, including that a Civitai source is a
 	// VERSION id). Relaying the raw token under a name ending in `_url` would make every reader
-	// reimplement it — and a `url:` source, which engineSourceURL refuses to link because the
+	// reimplement it — and a `url:` source, which modelsource.SourceURL refuses to link because the
 	// click is the weights themselves, would become a 22 GB download in a member's browser.
-	if u := engineSourceURL(m.Source); u != "" {
+	if u := modelsource.SourceURL(m.Source); u != "" {
 		row["source_url"] = u
 	}
 	if m.Selected {
@@ -722,17 +720,17 @@ func engineCatalogModelRow(m store.EngineModel, warm string) map[string]any {
 	return row
 }
 
-// engineSyncMBps is what S3 to the box's EBS volume actually ran at, the slow end of the
+// syncMBps is what S3 to the box's EBS volume actually ran at, the slow end of the
 // measured band (104-147 MB/s over four cold starts, ADR 0071 measurement 8 and ADR 0072 P0
 // measurement 5). It turns a declared file size into the seconds enabling a model adds to the
 // next cold start — an ESTIMATE, and the panel says so: the fast end is 40% quicker and a box
 // that already holds the file pays nothing.
-const engineSyncMBps = 104
+const syncMBps = 104
 
-// engineSyncSecs is how long this model's files take to reach the box, or 0 when nobody
+// syncSecs is how long this model's files take to reach the box, or 0 when nobody
 // declared their size. Rounded UP: the number exists to set an expectation about a wait, and a
 // 40-second sync reported as "+0 s" is worse than saying nothing.
-func engineSyncSecs(m store.EngineModel) int {
+func syncSecs(m store.EngineModel) int {
 	var total int64
 	for _, f := range m.Files {
 		total += f.Bytes
@@ -740,14 +738,14 @@ func engineSyncSecs(m store.EngineModel) int {
 	if total <= 0 {
 		return 0
 	}
-	per := int64(engineSyncMBps) * 1000 * 1000
+	per := int64(syncMBps) * 1000 * 1000
 	return int((total + per - 1) / per)
 }
 
-// engineAdminModelRow is one model as the admin panel reads it: everything the catalogue holds
+// AdminRow is one model as the admin panel reads it: everything the catalogue holds
 // except the S3 keys' bulk, plus the licence fields, which are the whole point of keeping two
 // of them (Hugging Face reports `other` for both non-commercial models in ADR 0072's table).
-func engineAdminModelRow(m store.EngineModel) map[string]any {
+func AdminRow(m store.EngineModel) map[string]any {
 	row := map[string]any{
 		"id":       m.ID,
 		"kind":     m.Kind,
@@ -769,11 +767,11 @@ func engineAdminModelRow(m store.EngineModel) map[string]any {
 	// Computed here rather than in the panel because the file sizes it is derived from are not
 	// on the wire — and because "unknown" has to be a value the client receives, not the absence
 	// of one, which is what would let it be drawn as a comfortable 0.
-	if need, source := engineModelVramNeed(m); source != engineVramUnknown {
+	if need, source := VramNeed(m); source != engine.VramUnknown {
 		row["vram_need_mib"] = need
 		row["vram_need_source"] = source
 	} else {
-		row["vram_need_source"] = engineVramUnknown
+		row["vram_need_source"] = engine.VramUnknown
 	}
 	// What the KV cache costs per 1024 tokens of window, the same figure the ingest form is
 	// given (engineResolvedRow). The panel MULTIPLIES it, so one number answers every window
@@ -858,9 +856,9 @@ func engineAdminModelRow(m store.EngineModel) map[string]any {
 		row["source"] = m.Source
 		// And the page it names, composed here because the panel cannot: `civitai:<id>` is a
 		// model VERSION id and the URL that opens the right model is not `/models/<id>` (see
-		// engineSourceURL). ABSENT when it could not be composed — the panel then prints the
+		// modelsource.SourceURL). ABSENT when it could not be composed — the panel then prints the
 		// source as text, which is what a `url:` source and an unrecognised prefix get.
-		if u := engineSourceURL(m.Source); u != "" {
+		if u := modelsource.SourceURL(m.Source); u != "" {
 			row["source_url"] = u
 		}
 	}
@@ -870,7 +868,7 @@ func engineAdminModelRow(m store.EngineModel) map[string]any {
 	if len(m.Sizes) > 0 {
 		row["sizes"] = m.Sizes
 	}
-	if files := engineModelFileNames(m); len(files) > 0 {
+	if files := fileNames(m); len(files) > 0 {
 		row["files"] = files
 	}
 	// 🔴 And the row as it was DECLARED — the S3 keys, the flags and the sizes, in the shape
@@ -881,9 +879,9 @@ func engineAdminModelRow(m store.EngineModel) map[string]any {
 	// FLUX.1 row is four keys and four flags and could not.
 	//
 	// Super-admin only, which is what this whole map is (GET /api/admin/engines is
-	// withSuperAdmin) — the Agent's catalogue is built by engineCatalogModelRow and carries
+	// withSuperAdmin) — the Agent's catalogue is built by AgentRow and carries
 	// none of this.
-	if rows := engineModelFileRows(m); len(rows) > 0 {
+	if rows := FileRows(m); len(rows) > 0 {
 		row["file_rows"] = rows
 	}
 	// The per-model flags, for the same reason: they are part of the declaration and nothing
@@ -891,7 +889,7 @@ func engineAdminModelRow(m store.EngineModel) map[string]any {
 	if len(m.Args) > 0 {
 		row["args"] = m.Args
 	}
-	if s := engineSyncSecs(m); s > 0 {
+	if s := syncSecs(m); s > 0 {
 		row["sync_secs"] = s
 	}
 	// Who accepted the licence, and whether this deployment may charge for what the model
@@ -917,14 +915,14 @@ func engineAdminModelRow(m store.EngineModel) map[string]any {
 	return row
 }
 
-// engineModelFileRows is the file list a MACHINE reads: the whole declaration, keyed exactly
+// FileRows is the file list a MACHINE reads: the whole declaration, keyed exactly
 // as `POST …/models` takes it, so the answer to "what was this row" can be posted straight
 // back. `s3Key` rather than `s3_key` for that reason alone — it is the spelling the register
 // route already reads, and a round trip that needed a rename would not be one.
 //
 // Empty fields are omitted: a flagless file is the whole checkpoint, and a size nobody
 // declared must stay undeclared rather than come back as a measured 0.
-func engineModelFileRows(m store.EngineModel) []map[string]any {
+func FileRows(m store.EngineModel) []map[string]any {
 	out := make([]map[string]any, 0, len(m.Files))
 	for _, f := range m.Files {
 		k := strings.TrimSpace(f.S3Key)
@@ -945,7 +943,7 @@ func engineModelFileRows(m store.EngineModel) []map[string]any {
 		// rather than being drawn as unknown.
 		if s := strings.TrimSpace(f.Source); s != "" {
 			row["source"] = s
-			if u := engineSourceURL(s); u != "" {
+			if u := modelsource.SourceURL(s); u != "" {
 				row["source_url"] = u
 			}
 		}
@@ -960,10 +958,10 @@ func engineModelFileRows(m store.EngineModel) []map[string]any {
 	return out
 }
 
-// engineModelFileNames is the file list a person reads — base names, not keys. The full key is
+// fileNames is the file list a person reads — base names, not keys. The full key is
 // in the bucket, in the active set and in file_rows above; a row's meta line is not where
 // somebody reconstructs a path.
-func engineModelFileNames(m store.EngineModel) []string {
+func fileNames(m store.EngineModel) []string {
 	out := make([]string, 0, len(m.Files))
 	for _, f := range m.Files {
 		if k := strings.TrimSpace(f.S3Key); k != "" {
@@ -973,41 +971,41 @@ func engineModelFileNames(m store.EngineModel) []string {
 	return out
 }
 
-// engineNegativeMaxRunes bounds the administrator's exclusion list. It is not a storage limit —
+// NegativeMaxRunes bounds the administrator's exclusion list. It is not a storage limit —
 // the settings row would take a novel — but a wire one: this string rides on every catalogue
 // answer to every workspace, and the tool description it eventually shapes is a fixed cost every
 // session pays on every tools/list. A keyword list, not a policy document.
-const engineNegativeMaxRunes = 500
+const NegativeMaxRunes = 500
 
-// engineModelLabel is what a MEMBER is shown instead of the row id (ADR 0090).
+// Label is what a MEMBER is shown instead of the row id (ADR 0090).
 //
 // The id is a key: derived from a file name, unique within one role, and what every request, S3
 // path and active set is written in. A member never sees an S3 path, so for them the id buys
 // nothing and costs everything — `qwen3.8-27b-ud-iq2_s` beside `qwen3.8-27b-ud-iq4_xs` in a
 // picker is two strings differing by four characters with nothing to choose between them.
 //
-// Composed HERE, for the reason engineSourceURL is: this is the only side that holds all three
+// Composed HERE, for the reason modelsource.SourceURL is: this is the only side that holds all three
 // parts, and a second composition in the Agent and a third in the browser would be three
 // spellings of one name. Empty for a row nobody has read a model page for, and every reader then
 // falls back to the id — which is today's behaviour and therefore a safe absence.
-func engineModelLabel(m store.EngineModel) string {
+func Label(m store.EngineModel) string {
 	name := strings.TrimSpace(m.DisplayName)
 	if name == "" {
 		return ""
 	}
-	if suffix := engineModelVariant(m); suffix != "" {
+	if suffix := variant(m); suffix != "" {
 		return name + " " + suffix
 	}
 	return name
 }
 
-// engineModelVariant is the part that tells two rows of the SAME model apart: the version a
+// variant is the part that tells two rows of the SAME model apart: the version a
 // Civitai row names, or the quantisation a Hugging Face file is called.
 //
 // 🔴 Read off `source` and never off the id. The id is the file name lower-cased, and a row
 // registered by hand or seeded has an id that was never a file name at all — un-mangling it would
 // be re-deriving a transformation `source` already records exactly.
-func engineModelVariant(m store.EngineModel) string {
+func variant(m store.EngineModel) string {
 	if v := strings.TrimSpace(m.VersionName); v != "" && !strings.EqualFold(v, strings.TrimSpace(m.DisplayName)) {
 		return v
 	}
@@ -1017,8 +1015,8 @@ func engineModelVariant(m store.EngineModel) string {
 	if repo == "" || !strings.HasPrefix(source, prefix) {
 		return ""
 	}
-	file := engineBaseName(strings.TrimPrefix(source, prefix))
-	stem := engineIDExtRe.ReplaceAllString(file, "")
+	file := modelsource.BaseName(strings.TrimPrefix(source, prefix))
+	stem := TrimFileExt(file)
 	// A repository repeats the model's name on every one of its files
 	// (`Qwen3.8-27B-UD-IQ2_S.gguf` in `unsloth/Qwen3.8-27B-GGUF`), so the repository's own last
 	// segment is the part worth dropping. Nothing else is: a file named some other way keeps its
@@ -1030,4 +1028,34 @@ func engineModelVariant(m store.EngineModel) string {
 		}
 	}
 	return stem
+}
+
+// fileExtRe is the container format a model file's name ends in.
+var fileExtRe = regexp.MustCompile(`(?i)\.(safetensors|gguf|ckpt|pt|sft|bin)$`)
+
+// TrimFileExt is a model file's name without its container format.
+func TrimFileExt(file string) string { return fileExtRe.ReplaceAllString(file, "") }
+
+// VramNeed is what one model wants in VRAM, and how well that is known.
+func VramNeed(m store.EngineModel) (int, string) {
+	if m.VramMiB > 0 {
+		return m.VramMiB, engine.VramDeclared
+	}
+	var total int64
+	for _, f := range m.Files {
+		total += f.Bytes
+	}
+	if total == 0 {
+		return 0, engine.VramUnknown
+	}
+	weights := int(total / (1024 * 1024))
+	// The KV cache, when the row knows enough to say. Both halves are required and neither is
+	// guessed: the geometry comes from the GGUF header (internal/modelfile/gguf.go) and the window is the
+	// operator's declared `context_tokens`, because llama.cpp allocates for the context it is
+	// GIVEN, not the one the model was trained at — measured, a 1.5B whose header says 32768
+	// allocated 448 MiB for the 16384 it was started with.
+	if kv := modelfile.KVCacheMiB(modelfile.RowGeometry(m), m.ContextTokens); kv > 0 {
+		return weights + kv, engine.VramWeightsKV
+	}
+	return weights, engine.VramFloor
 }

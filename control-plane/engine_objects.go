@@ -615,7 +615,7 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 		writeAPIRefusal(w, aerr)
 		return
 	}
-	rows := e.catalog.list(ctx)
+	rows := e.catalog.List(ctx)
 	id, aerr := engineObjectProposedID(strings.TrimSpace(b.ID), key, rows)
 	if aerr != nil {
 		writeAPIRefusal(w, aerr)
@@ -678,7 +678,7 @@ func (a engineAdminAPI) postObjectRegister(w http.ResponseWriter, r *http.Reques
 			&apiHolder{Kind: "row", ID: id}, &apiNext{Act: "complete", Target: id}))
 		return
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	a.auditFor(r, g, "engine."+role+".model", "register "+id+" from the bucket ("+key+")")
 	log.Printf("engines: %s catalogue row registered from the ledger: %s (%s, disabled)", role, id, key)
 	// And the second half of the press: the misplaced weights are moved and everything the ledger

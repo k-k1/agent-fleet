@@ -23,7 +23,7 @@ import (
 
 // newMemberTestEngine wires a managed `image` row with everything memberSourceRow and a.row
 // both read: settings (so mode is a real stored value, not the stack default), a catalogue with
-// no store behind it (hasModels answers true, same as a CP with no database), a controller, and
+// no store behind it (HasModels answers true, same as a CP with no database), a controller, and
 // an in-flight counter.
 func newMemberTestEngine(t *testing.T, api engineECSAPI, st store.SettingsStore) *engineRuntimeState {
 	t.Helper()
@@ -204,7 +204,7 @@ func TestEngineMemberRowExternalOmitsState(t *testing.T) {
 	srv := httptest.NewServer(comfyStub())
 	t.Cleanup(srv.Close)
 	// No settings store: this is decision 4 in isolation, and a nil-backed catalogue answers
-	// hasModels true (the same "no database, no false negative" default engine_catalog.go
+	// HasModels true (the same "no database, no false negative" default internal/enginecatalog
 	// documents) so decision 5-3's refusal never enters into it.
 	e := newTestExternalEngine(t, srv.URL, nil)
 	e.inflight = newEngineInFlight()
@@ -253,7 +253,7 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 	if ok, err := st.SetEngineModelEnabled(ctx, "image", "sdxl-base-1.0", true); err != nil || !ok {
 		t.Fatalf("enable the seeded model: ok=%v err=%v", ok, err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	// The demand mark first: a tick with nothing stamped judges nothing and returns before it
 	// ever looks at warmth (engineController.Tick's first-pass branch).
@@ -307,7 +307,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	e := newMemberTestEngine(t, f, st)
 	// Wired to the REAL store rather than newMemberTestEngine's nil-backed default, so
 	// enabling/disabling the model through the admin API below actually changes what
-	// hasModels answers.
+	// HasModels answers.
 	e.catalog = newEngineCatalog(st, "image")
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
 	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
@@ -321,7 +321,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	// Positive control: on, with a model enabled, the row is there.
 	if _, ok := e.memberSourceRow(ctx); !ok {
@@ -332,7 +332,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":false}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if _, ok := e.memberSourceRow(ctx); ok {
 		t.Error("an engine with nothing enabled must produce no row (decision 5-3)")
 	}
@@ -341,7 +341,7 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	if _, ok := e.memberSourceRow(ctx); !ok {
 		t.Fatal("re-enabling the model must restore the row")
 	}
@@ -441,7 +441,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
 	if err != nil {

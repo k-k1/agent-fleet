@@ -225,7 +225,7 @@ func TestPlanReusesAPartTheDeploymentAlreadyHolds(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	head.States[vaeKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
@@ -407,7 +407,7 @@ func TestPlanTokenIsStableAndMovesWithTheBucket(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	head.States[vaeKey] = modelstore.Present
 
 	if moved := enginePlanOf(t, a, e, body); moved.PlanToken == first.PlanToken {
@@ -735,7 +735,7 @@ func TestPlanWarnsWhenPartDestinationIsHeldByAJob(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	head.States[clipKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
@@ -771,7 +771,7 @@ func TestPlanNoWarningWhenPartDestinationIsOrphanedRecord(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	// Explicitly mark the key as missing (bytes purged). Without this, the fake storage returns
 	// modelstore.Unknown (the default for an absent map entry), which engineIngestDestinationUnused
 	// treats as "cannot verify → refuse conservatively" — that is correct behaviour, not a test bug.
@@ -880,7 +880,7 @@ func TestPlanAllReusePartsSkipListEngineModels(t *testing.T) {
 		}
 		head.States[row.key] = modelstore.Present
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	cs := &listCountStore{Store: st}
 	a.mgr.store = cs

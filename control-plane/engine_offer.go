@@ -135,7 +135,7 @@ func (e *engineRuntimeState) candidateOffers(ctx context.Context) []engineClass 
 			log.Printf("engines: %s: the pinned offer %q is not in the list; choosing automatically", e.def.Key, id)
 		}
 	}
-	need, _, _ := engineVramDemand(e.catalog.list(ctx))
+	need, _, _ := engineVramDemand(e.catalog.List(ctx))
 	out := make([]engineClass, 0, len(list))
 	for _, c := range list {
 		if !engineClassFits(c, need) {
@@ -596,7 +596,7 @@ func (e *engineRuntimeState) noteNoOffer(ctx context.Context) {
 	if !e.offers.NoteNoOfferOnce() {
 		return
 	}
-	need, source, id := engineVramDemand(e.catalog.list(ctx))
+	need, source, id := engineVramDemand(e.catalog.List(ctx))
 	log.Printf("engines: %s: not starting — no declared offer holds %d MiB (%s, %s); the largest is %s",
 		e.def.Key, need, source, id, engineLargestOfferLabel(e.offerList()))
 	if e.audit == nil {

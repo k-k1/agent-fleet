@@ -28,33 +28,8 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
-	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// engineModelVramNeed is what one model wants in VRAM, and how well that is known.
-func engineModelVramNeed(m store.EngineModel) (int, string) {
-	if m.VramMiB > 0 {
-		return m.VramMiB, engineVramDeclared
-	}
-	var total int64
-	for _, f := range m.Files {
-		total += f.Bytes
-	}
-	if total == 0 {
-		return 0, engineVramUnknown
-	}
-	weights := int(total / (1024 * 1024))
-	// The KV cache, when the row knows enough to say. Both halves are required and neither is
-	// guessed: the geometry comes from the GGUF header (internal/modelfile/gguf.go) and the window is the
-	// operator's declared `context_tokens`, because llama.cpp allocates for the context it is
-	// GIVEN, not the one the model was trained at — measured, a 1.5B whose header says 32768
-	// allocated 448 MiB for the 16384 it was started with.
-	if kv := modelfile.KVCacheMiB(modelfile.RowGeometry(m), m.ContextTokens); kv > 0 {
-		return weights + kv, engineVramWeightsKV
-	}
-	return weights, engineVramFloor
-}
 
 // engineVramDemand is the largest demand among the models an engine would load, the id it
 // belongs to, and how it was answered.
@@ -315,7 +290,7 @@ func (e *engineRuntimeState) clearSwapWait() {
 // only)" and "23,000 MiB (measured)" are different claims, and an operator reading this after a
 // failed start needs to know which one was being relied on.
 func (e *engineRuntimeState) logVramFit(ctx context.Context, c engineClass) {
-	need, source, id := engineVramDemand(e.catalog.list(ctx))
+	need, source, id := engineVramDemand(e.catalog.List(ctx))
 	switch {
 	case source == engineVramUnknown:
 		log.Printf("engines: %s: starting on %s (%d MiB VRAM declared); no model declares what it needs",

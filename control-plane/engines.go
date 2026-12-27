@@ -500,7 +500,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 				Civitai: newEngineCivitaiTokens(def, mgr.store, mgr, secretsmanager.NewFromConfig(ac)),
 				OnDone: func(role string) {
 					if e := reg.get(role); e != nil {
-						e.catalog.invalidate()
+						e.catalog.Invalidate()
 						if err := e.publishActiveSet(context.Background()); err != nil {
 							log.Printf("engines: %v", err)
 						}
@@ -541,7 +541,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 		// 🔴 A remote row with nothing to borrow FROM is refused rather than served. The shape that
 		// reaches here is a hand-written `lifecycle:"remote"` table row on a deployment where
 		// AF_REMOTE_ENGINE_URL / _TOKEN are unset: without the handle there is no catalogue source,
-		// and a catalogue that cannot be read at all answers hasModels TRUE (engine_catalog.go) — so
+		// and a catalogue that cannot be read at all answers HasModels TRUE (internal/enginecatalog) — so
 		// the row would pass serve's no-models gate and then 404 `model_unknown` on every request
 		// that names a model. That is precisely the failure ADR 0079 decision 7 exists to prevent,
 		// and it is quieter than the row simply not being there.
@@ -591,7 +591,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			// process has to know which flavour of "somebody else's" a row is.
 			if d.Remote() {
 				st.remote = rem.ForKey(d.Key)
-				st.catalog.source = st.remote.CatalogSource()
+				st.catalog.Source = st.remote.CatalogSource()
 			}
 			// No `service=`: there is none, and printing an empty one reads as a truncated line.
 			log.Printf("engines: %s (%s) -> %s (%s, health=%s models=%s)",
@@ -630,7 +630,7 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 		// Without this, `mode=on` with an empty catalogue starts the placeholder container
 		// (`sleep infinity`) and the controller then watches it for ever at 5-second intervals,
 		// because `running && !warmed` is not a failure state (ADR 0072 decision 1(c)).
-		st.ctrl.HasModels = st.catalog.hasModels
+		st.ctrl.HasModels = st.catalog.HasModels
 		// The purchasing side (ADR 0077). newEngineFleet answers nil for a row that declares no
 		// launch template, and wireOffers attaches nothing for a nil one — so a deployment that
 		// does not buy boxes has no path to EC2 at all.
@@ -848,7 +848,7 @@ func (e *engineRuntimeState) modelIDs(ctx context.Context) []string {
 	if provider == "" {
 		provider = e.def.Key
 	}
-	rows := e.catalog.enabled(ctx)
+	rows := e.catalog.Enabled(ctx)
 	out := make([]string, 0, len(rows))
 	for _, m := range rows {
 		if engineModelIsLora(m) {
@@ -872,7 +872,7 @@ func (e *engineRuntimeState) modelLabel(ctx context.Context, id string) string {
 	if id == "" {
 		return ""
 	}
-	for _, m := range e.catalog.enabled(ctx) {
+	for _, m := range e.catalog.Enabled(ctx) {
 		if m.ID == id {
 			return engineModelLabel(m)
 		}

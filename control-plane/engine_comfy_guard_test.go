@@ -141,7 +141,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true,"selected":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
 	if err != nil {

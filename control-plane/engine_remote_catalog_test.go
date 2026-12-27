@@ -8,7 +8,7 @@ package main
 // because of WHICH ARRAY it arrived in), `enabled` is absent (only enabled rows are published),
 // the file key is spelled `s3_key` there and `s3Key` in the store, and a role the far side
 // switched off is absent from the answer rather than reported empty. Each of them is silent when
-// it is wrong: a LoRA read as a model makes `hasModels` answer true, which starts a GPU to run
+// it is wrong: a LoRA read as a model makes `HasModels` answer true, which starts a GPU to run
 // nothing.
 
 import (
@@ -165,7 +165,7 @@ func newTestRemoteRegistry(rem *engineRemotes) *engineRegistry {
 		st := &engineRuntimeState{def: d, catalog: newEngineCatalog(nil, d.Key)}
 		if d.Remote() {
 			st.remote = rem.ForKey(d.Key)
-			st.catalog.source = st.remote.CatalogSource()
+			st.catalog.Source = st.remote.CatalogSource()
 		}
 		return st
 	}
@@ -179,7 +179,7 @@ func mirrorOf(t *testing.T, e *engineRuntimeState) []store.EngineModel {
 	t.Helper()
 	src := e.remote.CatalogSource()
 	if src == nil {
-		t.Fatal("a borrowed row has no catalogue source: hasModels then answers true for a " +
+		t.Fatal("a borrowed row has no catalogue source: HasModels then answers true for a " +
 			"catalogue nothing can read, and serve 404s every named model")
 	}
 	rows, err := src(context.Background())
@@ -241,7 +241,7 @@ func TestRemoteMirrorReadsTheFarCatalogue(t *testing.T) {
 	}
 
 	// The rows themselves, read through the row's own catalogue — the reader every request uses.
-	rows := img.catalog.list(ctx)
+	rows := img.catalog.List(ctx)
 	if len(rows) != 2 {
 		t.Fatalf("image rows = %+v, want the checkpoint and the LoRA", rows)
 	}
@@ -300,7 +300,7 @@ func TestRemoteMirrorReadsTheFarCatalogue(t *testing.T) {
 
 	// The window rides per model on the llm role, and it is absent rather than zero when the far
 	// side never declared one.
-	llmRows := llm.catalog.list(ctx)
+	llmRows := llm.catalog.List(ctx)
 	if len(llmRows) != 1 || llmRows[0].ContextTokens != 32768 || llmRows[0].MaxOutputTokens != 4096 {
 		t.Errorf("llm rows = %+v, want one row with the declared window", llmRows)
 	}
@@ -331,7 +331,7 @@ func TestRemoteMirrorReadsTheFarCatalogue(t *testing.T) {
 }
 
 // A catalogue with nothing but LoRAs starts nothing. This is the trap in its pure form: read the
-// `loras` array as models and hasModels answers true, which is a $1.26/hour box woken up to serve
+// `loras` array as models and HasModels answers true, which is a $1.26/hour box woken up to serve
 // an accessory no request can name.
 func TestRemoteMirrorLorasAreNotModels(t *testing.T) {
 	ctx := context.Background()
@@ -354,8 +354,8 @@ func TestRemoteMirrorLorasAreNotModels(t *testing.T) {
 	if rows[0].Files[0].S3Key != "image/loras/detail_slider.safetensors" {
 		t.Errorf("file = %+v, want the wire's own `s3_key` spelling read", rows[0].Files[0])
 	}
-	if e.catalog.hasModels(ctx) {
-		t.Error("hasModels = true for a catalogue of LoRAs alone — the far engine would be woken to run nothing")
+	if e.catalog.HasModels(ctx) {
+		t.Error("HasModels = true for a catalogue of LoRAs alone — the far engine would be woken to run nothing")
 	}
 	if ids := e.modelIDs(ctx); len(ids) != 0 {
 		t.Errorf("model ids = %v, want none: a LoRA is not something a launch menu can offer", ids)
@@ -392,11 +392,11 @@ func TestRemoteRowIsAdoptedOnceTheFarFleetAnswers(t *testing.T) {
 	if e == nil {
 		t.Fatalf("the row did not arrive on the fetch that succeeded: %v", reg.byKey)
 	}
-	if e.catalog.source == nil {
+	if e.catalog.Source == nil {
 		t.Fatal("the adopted row reads the database rather than the mirror")
 	}
-	if len(e.catalog.list(ctx)) != 2 {
-		t.Errorf("rows = %+v", e.catalog.list(ctx))
+	if len(e.catalog.List(ctx)) != 2 {
+		t.Errorf("rows = %+v", e.catalog.List(ctx))
 	}
 	// Adopted rows are built by the registry's own builder — an engine assembled anywhere else
 	// would be missing whatever the rest of this process assumes a row has.
@@ -430,7 +430,7 @@ func TestBorrowingOnlyCPAdoptsThroughTheRealBuilder(t *testing.T) {
 	if !e.def.Remote() || e.def.Provider != "comfy" {
 		t.Errorf("def = %+v, want the far declaration", e.def)
 	}
-	if e.remote == nil || e.catalog.source == nil {
+	if e.remote == nil || e.catalog.Source == nil {
 		t.Fatal("the real builder gave the remote row no mirror to read")
 	}
 	awaitRemotePollExit(t, reg)
@@ -536,8 +536,8 @@ func TestRemoteMirrorEmptiesWhenTheFarRoleIsSwitchedOff(t *testing.T) {
 	}
 	// A request arrives while the role is still offered, which leaves the row's ten-second cache
 	// warm — the state the switch-off has to get past rather than wait out.
-	if len(e.catalog.list(ctx)) != 2 {
-		t.Fatalf("the row's catalogue answers %+v", e.catalog.list(ctx))
+	if len(e.catalog.List(ctx)) != 2 {
+		t.Fatalf("the row's catalogue answers %+v", e.catalog.List(ctx))
 	}
 
 	far.answers(http.StatusOK, `{"engines":[]}`)
@@ -552,11 +552,11 @@ func TestRemoteMirrorEmptiesWhenTheFarRoleIsSwitchedOff(t *testing.T) {
 		t.Errorf("mirror = %+v, want no models", rows)
 	}
 	// Through the reader a request uses, which means the ten-second cache was dropped as well.
-	if rows := e.catalog.list(ctx); rows == nil || len(rows) != 0 {
+	if rows := e.catalog.List(ctx); rows == nil || len(rows) != 0 {
 		t.Errorf("the row's catalogue answers %+v, want an empty list within the same second", rows)
 	}
-	if e.catalog.hasModels(ctx) {
-		t.Error("hasModels = true for a role the far fleet switched off")
+	if e.catalog.HasModels(ctx) {
+		t.Error("HasModels = true for a role the far fleet switched off")
 	}
 	if e.warm(ctx) {
 		t.Error("the row is still warm although the far fleet no longer offers it")
@@ -621,7 +621,7 @@ func TestRemoteCatalogueDoesNotReplaceALocalRow(t *testing.T) {
 	if local.def.Remote() || local.def.Service != "af-image" || local.def.Provider != "sdcpp" {
 		t.Errorf("the local row was rewritten: %+v", local.def)
 	}
-	if local.catalog.source != nil {
+	if local.catalog.Source != nil {
 		t.Error("the local row's catalogue was pointed at the far fleet's mirror")
 	}
 	// Not even mirrored: nothing reads it, and a mirror kept for a role somebody else serves is

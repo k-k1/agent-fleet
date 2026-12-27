@@ -45,7 +45,6 @@ engine_admin_models.go
 engine_admin_routes.go
 engine_admin_row.go
 engine_admin_tokens.go
-engine_catalog.go
 engine_civitai_red.go
 engine_class.go
 engine_comfy_guard.go

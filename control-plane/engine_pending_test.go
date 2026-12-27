@@ -63,7 +63,7 @@ func pendingEngine(t *testing.T, ssmc engineSSMAPI) (engineGateway, *engineRunti
 			t.Fatal(err)
 		}
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	return engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}}, e, st
 }
 

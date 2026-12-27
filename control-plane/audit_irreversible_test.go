@@ -221,7 +221,7 @@ func TestEngineModelPurgeRefusesWithoutAnAuditRecord(t *testing.T) {
 		BaseModel: "flux1", Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/tmp.safetensors"}}}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.catalog.Invalidate()
 	a.mgr.store = auditFailingStore{st, failEveryAudit}
 
 	rec := httptest.NewRecorder()
@@ -280,7 +280,7 @@ func TestEngineModelPurgeWritesOnePairWithTheAnsweredOutcome(t *testing.T) {
 				BaseModel: "flux1", Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/tmp.safetensors"}}}); err != nil {
 				t.Fatal(err)
 			}
-			e.catalog.invalidate()
+			e.catalog.Invalidate()
 			c.setup(&a, e)
 
 			rec := httptest.NewRecorder()

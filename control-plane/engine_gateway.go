@@ -299,7 +299,7 @@ func (g engineGateway) catalog(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		served, _ := e.servedModel()
-		row := engineCatalogRowFor(e.def, e.catalog.enabled(r.Context()), served, e.negativeAlways(r.Context()))
+		row := engineCatalogRowFor(e.def, e.catalog.Enabled(r.Context()), served, e.negativeAlways(r.Context()))
 		if row == nil {
 			continue // nothing enabled: the same as switched off, from a Workspace's point of view
 		}
@@ -557,7 +557,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	// GPU box to run `sleep infinity` (ADR 0072 decision 1). `engine_unavailable` rather than
 	// `engine_waking`: the sdcpp provider retries the second for a quarter of an hour, and no
 	// amount of waiting adds a model.
-	if !eng.catalog.hasModels(r.Context()) {
+	if !eng.catalog.HasModels(r.Context()) {
 		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_unavailable",
 			"this engine has no enabled model — an administrator has to select one"})
 		return
@@ -577,7 +577,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	// Only when a model is actually named, and only for chat: the image route deliberately
 	// sends no `model` (sd-server holds one, chosen at startup), and a GET has no body.
 	if eng.def.APIFamily() == engineAPIChat {
-		if m := engineRequestModel(body); m != "" && !engineCatalogHolds(eng.catalog.enabled(r.Context()), m) {
+		if m := engineRequestModel(body); m != "" && !engineCatalogHolds(eng.catalog.Enabled(r.Context()), m) {
 			writeAPIErr(w, &apiError{http.StatusNotFound, "model_unknown",
 				"no model " + m + " in this engine's catalogue"})
 			return
@@ -1012,7 +1012,7 @@ func (g engineGateway) pendingGuard(ctx context.Context, eng *engineRuntimeState
 	if id == "" {
 		return nil
 	}
-	for _, m := range eng.catalog.enabled(ctx) {
+	for _, m := range eng.catalog.Enabled(ctx) {
 		if m.ID != id || engineModelIsLora(m) {
 			continue
 		}

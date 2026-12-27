@@ -178,11 +178,11 @@ func (r *Remotes) ForKey(key string) *Remote {
 // (ADR 0079 decision 7).
 //
 // 🔴 It answers an EMPTY LIST and never a nil source, before the first fetch as much as after a
-// failed one. engineCatalog.hasModels answers true when it has no source at all — deliberately,
+// failed one. enginecatalog.Catalog.HasModels answers true when it has no source at all — deliberately,
 // since the false direction stops a GPU — so a row whose mirror were merely absent would pass
 // serve's no-models gate and then 404 every named model.
 // It is also never nil ITSELF, for the same reason one level up: a nil handle here would leave the
-// row reading the local database — or nothing — and `hasModels` would answer true for a catalogue
+// row reading the local database — or nothing — and `HasModels` would answer true for a catalogue
 // that holds nothing. newEngineRegistry refuses such a row outright; this is the second lock, so
 // that a future call site cannot reintroduce the failure by forgetting.
 func (e *Remote) CatalogSource() func(context.Context) ([]store.EngineModel, error) {

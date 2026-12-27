@@ -72,7 +72,7 @@ func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]an
 	if mode == engineModeOff {
 		return nil, false
 	}
-	if !e.catalog.hasModels(ctx) {
+	if !e.catalog.HasModels(ctx) {
 		return nil, false
 	}
 	warm := e.warm(ctx)
