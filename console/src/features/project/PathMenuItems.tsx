@@ -13,7 +13,7 @@ import { autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { imageFormat } from "../../lib/filemeta.ts";
 import { downloadFolderZip } from "../files/folderZip.ts";
 import { chatCreate } from "../chat/api.ts";
-import { openChat } from "../chat/open.ts";
+import { openNewChat } from "../chat/openNew.ts";
 import { useFilesStore } from "../files/store.ts";
 import { openGallery } from "../gallery/open.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -44,25 +44,26 @@ export function usePathCopy() {
 }
 
 // Translate / summarize: a new assistant chat that attaches the file (and, server-side, its
-// dir as knowledge) and returns a seed prompt; openChat prefills the composer, never sends —
+// dir as knowledge) and returns a seed prompt; openNewChat prefills the composer, never sends —
 // the user reviews and hits Enter.
 export function useVerbChat() {
   const toast = useToast();
   return useCallback(
     async (filePath: string, verb: "translate" | "summarize") => {
-      try {
-        const title =
-          verb === "translate"
-            ? t("proj.verb_title.translate", { name: baseName(filePath) })
-            : t("proj.verb_title.summarize", { name: baseName(filePath) });
-        const c = await chatCreate("", title, { attachPath: filePath, seedVerb: verb });
-        if (c && c.id) {
-          autoAddToActiveWorkingSet("convs", c.id); // docs/log/52 §1
-          openChat(c.id, c.seed);
-        } else toast(t("send.chat_create_failed"));
-      } catch {
-        toast(t("send.chat_create_failed"));
-      }
+      const title =
+        verb === "translate"
+          ? t("proj.verb_title.translate", { name: baseName(filePath) })
+          : t("proj.verb_title.summarize", { name: baseName(filePath) });
+      let id = "";
+      const r = await openNewChat(
+        () => chatCreate("", title, { attachPath: filePath, seedVerb: verb }),
+        (c) => {
+          id = c.id;
+          return c.seed;
+        },
+      );
+      if (r === "opened") autoAddToActiveWorkingSet("convs", id); // docs/log/52 §1
+      else if (r === "failed") toast(t("send.chat_create_failed"));
     },
     [toast],
   );

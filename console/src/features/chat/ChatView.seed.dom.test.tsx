@@ -1,4 +1,4 @@
-// openChat's seed carries text from elsewhere in the Console (a memo, a selection, a file path)
+// A chat's seed carries text from elsewhere in the Console (a memo, a selection, a file path)
 // into a conversation. It must only prefill the composer: the turn is streamed once the member
 // presses Send, so consent is bound to a UI action and not to the text of the seed.
 import { describe, it, expect, vi } from "vitest";
@@ -43,18 +43,19 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
 
 import { ChatView } from "./ChatView.tsx";
-import { takeChatSeed } from "./chatSeed.ts";
-import { openChat } from "./open.ts";
+import { setChatSeed, takeChatSeed } from "./chatSeed.ts";
 import { setFoldScope } from "../../lib/foldStore.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 
 describe("chat seed", () => {
   it("prefills the composer, sends nothing, and streams only after Send", async () => {
     useWorkspaceStore.setState({ state: "running" });
+    useTenantStore.setState({ resolved: true });
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
-    openChat("c9", "look at src-session");
+    setChatSeed("c9", "look at src-session");
     await act(async () => {
       root.render(<ChatView conversationId="c9" paneId="p0" active />);
     });
@@ -77,11 +78,12 @@ describe("chat seed", () => {
 
   it("is not shown to, nor kept for, another user who came before the chat took it", async () => {
     useWorkspaceStore.setState({ state: "running" });
+    useTenantStore.setState({ resolved: true });
     localStorage.clear();
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     setFoldScope({ user: "first" });
-    openChat("c9", "of the first user");
+    setChatSeed("c9", "of the first user");
     setFoldScope({ user: "second" });
     await act(async () => {
       root.render(<ChatView conversationId="c9" paneId="p0" active />);

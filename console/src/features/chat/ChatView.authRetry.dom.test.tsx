@@ -45,6 +45,7 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
 
 import { ChatView } from "./ChatView.tsx";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 80)); });
@@ -58,6 +59,7 @@ function typeInto(ta: HTMLTextAreaElement, v: string) {
 describe("ChatView expired-login Retry", () => {
   it("re-runs the failed prompt once, keeps the new draft, and shows one user row", async () => {
     useWorkspaceStore.setState({ state: "running" });
+    useTenantStore.setState({ resolved: true });
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);

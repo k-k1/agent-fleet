@@ -19,7 +19,8 @@ import { t, useT } from "../../lib/i18n/index.ts";
 import { apiJSON, errText } from "../../core/api/client.ts";
 import { chatCreate, assistantList } from "../chat/api.ts";
 import { assistantName } from "../chat/assistantI18n.ts";
-import { openChat } from "../chat/open.ts";
+import { openNewChat } from "../chat/openNew.ts";
+import { useLeft } from "../chat/useLeft.ts";
 import { memoCreate, memoList } from "./api.ts";
 import { useMemoStore } from "./store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -61,6 +62,7 @@ export function SendSelectionModal({
   const bumpMemos = useMemoStore((s) => s.bump);
   const toast = useToast();
   const tr = useT();
+  const left = useLeft(onClose);
   const [assistants, setAssistants] = useState<Assistant[]>([]);
   const [comment, setComment] = useState("");
   const [target, setTarget] = useState(""); // "session:<name>" | "assistant:<id>"
@@ -167,11 +169,9 @@ export function SendSelectionModal({
         // Open a chat with the file attached (context) and the quote prefilled — the user
         // reviews and sends (consistent with the other assistant-open flows).
         const title = fileMode ? baseName(filePath) : t("send.quote_title", { name: baseName(filePath) });
-        const c = await chatCreate(id, title, { attachPath: filePath });
-        if (c && c.id) {
-          openChat(c.id, composed);
-          onClose();
-        } else toast(t("send.chat_create_failed"));
+        const r = await openNewChat(() => chatCreate(id, title, { attachPath: filePath }), () => composed);
+        if (r === "opened") onClose();
+        else if (r === "failed") toast(t("send.chat_create_failed"));
       } else {
         const name = target.slice("session:".length);
         // apiJSON resolves (doesn't throw) on a non-2xx error body, so check res.error.
@@ -230,6 +230,8 @@ export function SendSelectionModal({
       setBusy(false);
     }
   };
+
+  if (left) return null;
 
   const noTarget = sortedSessions.length === 0 && (!offerAssistants || assistants.length === 0);
 

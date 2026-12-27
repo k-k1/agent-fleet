@@ -40,6 +40,7 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
 
 import { ChatView } from "./ChatView.tsx";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 
 let root: Root | null = null;
@@ -69,6 +70,7 @@ beforeEach(() => {
   chatGet.mockReset();
   chatStream.mockClear();
   useWorkspaceStore.setState({ state: "running" });
+  useTenantStore.setState({ resolved: true });
   vi.useFakeTimers();
 });
 afterEach(() => {

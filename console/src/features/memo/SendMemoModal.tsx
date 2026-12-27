@@ -23,7 +23,8 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { useLaunchSeed } from "../repos/store.ts";
 import { chatCreate, assistantList } from "../chat/api.ts";
 import { assistantName } from "../chat/assistantI18n.ts";
-import { openChat } from "../chat/open.ts";
+import { openNewChat } from "../chat/openNew.ts";
+import { useLeft } from "../chat/useLeft.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { displayName, stateInfo } from "../../lib/sessionview.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -123,6 +124,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
   const setSeed = useLaunchSeed((s) => s.set);
   const toast = useToast();
   const tr = useT();
+  const left = useLeft(onClose);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [assistants, setAssistants] = useState<Assistant[]>([]);
   // Memos taken in from the inbox are sent on their own (ADR 0111 decision 3). With other
@@ -320,13 +322,9 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
         toast(t("memo.new_session_started"), { kind: "success" });
         onClose();
       } else {
-        const c = await chatCreate(target.id, t("memo.assistant_title"));
-        if (c && c.id) {
-          openChat(c.id, outText);
-          onClose();
-        } else {
-          toast(t("send.chat_create_failed"));
-        }
+        const r = await openNewChat(() => chatCreate(target.id, t("memo.assistant_title")), () => outText);
+        if (r === "opened") onClose();
+        else if (r === "failed") toast(t("send.chat_create_failed"));
       }
     } catch {
       toast(t("common.send_failed"));
@@ -334,6 +332,8 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
       setBusy(false);
     }
   };
+
+  if (left) return null;
 
   const on = (tg: Target) =>
     target?.type === tg.type &&

@@ -9,9 +9,11 @@ import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useChatStore } from "./store.ts";
 import { composerHistory } from "./composerHistory.ts";
 import { chatGet, chatStream, chatStop, chatCreate, chatCompact, chatSetAgent, assistantGet, chatPasteImage } from "./api.ts";
-import { errText, isTransientErr } from "../../core/api/client.ts";
+import { errText, getTenant, isTransientErr } from "../../core/api/client.ts";
+import { memberName, useTenantStore } from "../../core/store/tenant.ts";
+import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { takeChatSeed } from "./chatSeed.ts";
-import { useDraft, moveDraft, clearDraft } from "../../lib/draft.ts";
+import { useDraft, moveDraft, clearDraft, readDraft, saveDraft } from "../../lib/draft.ts";
 import { autoGrowTextarea } from "../../lib/autoGrow.ts";
 import { useReadGuard } from "../../lib/readGuard.ts";
 import { useInterval } from "../../lib/useInterval.ts";
@@ -78,7 +80,17 @@ interface ChatViewProps {
   headerActions?: ReactNode;
 }
 
-const chatDraftKey = (conversationId: string) => "af.chat-draft." + conversationId;
+// A draft is of one user in one tenant: a conversation's pane can stay on screen across a change of
+// either. null (not stored) while nobody is named, since the next one without a name can be someone
+// else.
+const chatDraftKey = (of: "conv" | "asst", id: string): string | null => {
+  const user = memberName();
+  return user ? "af.chat-draft." + JSON.stringify([user, getTenant(), of, id]) : null;
+};
+// The key without an owner that drafts had before. It is read only once the server gave this member
+// the conversation or the assistant, which is then of their own workspace. A built-in assistant is in
+// every workspace, so what is stored for it stays unread.
+const oldDraftKey = (of: "conv" | "asst", id: string) => "af.chat-draft." + (of === "asst" ? "asst." : "") + id;
 
 // A turn that failed, kept exactly as sent so Retry can re-run it (see send).
 type FailedTurn = { convId: string; prompt: string };
@@ -86,18 +98,27 @@ type FailedTurn = { convId: string; prompt: string };
 export function ChatView(props: ChatViewProps) {
   // Session slugs in the conversation open the session context menu (SessionLinkMenu.tsx), file
   // and folder links the path menu (PathLinkMenu.tsx).
+  //
+  // Each stay under one user and tenant is a view of its own: the text, the attachments and the
+  // conversation on screen are the member's, and the pane can outlive them (App reloads the layout
+  // only after unsaved editors are confirmed). Before the member is known nothing can be typed, so
+  // the change to known loses nothing.
+  const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
+  const known = useTenantStore((s) => s.resolved);
   return (
     <SessionLinkMenuHost>
       <PathLinkMenuHost>
         <PortLinkMenuHost>
-          <ChatViewBody {...props} />
+          <ChatViewBody key={`${rev}:${known}`} {...props} rev={rev} known={known} />
         </PortLinkMenuHost>
       </PathLinkMenuHost>
     </SessionLinkMenuHost>
   );
 }
 
-function ChatViewBody({ conversationId, draftAssistantId, paneId, active, headerActions }: ChatViewProps) {
+function ChatViewBody({ conversationId, draftAssistantId, paneId, active, headerActions, rev, known }: ChatViewProps & { rev: number; known: boolean }) {
+  // Asked after every wait that leads to a write or a request: a view that is gone goes on running.
+  const left = () => getFoldScopeRev() !== rev;
   // Store bridge (old context values): promote a draft pane to its real
   // conversation id; bump the rail list; publish the busy chip.
   const setPaneTarget = useLayoutStore((s) => s.setPaneTarget);
@@ -140,12 +161,20 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   paneKeyRef.current = paneKey;
   // Composer draft, persisted per conversation (draft panes key by assistant) so a
   // reload — or the browser dying — keeps what you were typing (mirrors MirrorView).
-  const draftKey = conversationId
-    ? chatDraftKey(conversationId)
-    : draftAssistantId
-      ? "af.chat-draft.asst." + draftAssistantId
-      : null;
+  const draftKey = conversationId ? chatDraftKey("conv", conversationId) : draftAssistantId ? chatDraftKey("asst", draftAssistantId) : null;
   const [input, setInput] = useDraft(draftKey);
+  // Takes over a draft stored under the old key. One stored under the new key, or a text already in
+  // the composer (a seed), wins, and the old one goes either way: it must not come back later.
+  const adoptOldDraft = (of: "conv" | "asst", id: string) => {
+    const key = chatDraftKey(of, id);
+    if (!key || left()) return;
+    const old = oldDraftKey(of, id);
+    const text = readDraft(old);
+    clearDraft(old);
+    if (!text || readDraft(key)) return;
+    saveDraft(key, text);
+    setInput((now) => now || text);
+  };
   const [attachments, setAttachments] = useState<{ path: string; name: string; url: string }[]>([]);
   const [pasting, setPasting] = useState(false); // an image upload is in flight
   // The enlarged pasted image (a blob URL), shared by the composer's pre-send chips and
@@ -290,6 +319,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       // useDraft reloads on the key change) is left standing.
       const seed = takeChatSeed(conversationId);
       if (seed) setInput(seed);
+      else if (!draftKey) setInput(""); // nothing stored to load over the previous chat's text
       // Load the conversation, retrying transient failures. When the workspace agent is
       // still booting (WS just started), the CP answers with an empty/gateway response
       // that api() resolves as { error } (NOT a throw) — reading that as "no id" would
@@ -312,6 +342,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
             if (c && c.id) {
               setLoadingConv(false);
               applyConv(c);
+              adoptOldDraft("conv", conversationId);
               return;
             }
             // A transient gateway failure (agent still booting) is retried; a genuine
@@ -348,9 +379,12 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       clearAttachments(); // a fresh draft starts clean — no stale error / pasted images (see above)
       applyConv(null);
       setDraftAsst(null);
+      if (!draftKey) setInput(""); // as above
       assistantGet(draftAssistantId)
         .then((a) => {
-          if (!cancelled && a && a.id) setDraftAsst(a);
+          if (cancelled || !a?.id) return;
+          setDraftAsst(a);
+          if (!a.builtin) adoptOldDraft("asst", draftAssistantId);
         })
         .catch(() => {});
     } else {
@@ -511,14 +545,14 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
         try {
           const title = input.trim().slice(0, 40) || t("chat.new_title");
           const created = await chatCreate(draftAssistantId, title);
-          if (!created || !created.id) return null;
+          if (!created || !created.id || left()) return null;
           // A conversation started while a working group is selected joins it automatically
           // (docs/log/52 §1).
           autoAddToActiveWorkingSet("convs", created.id);
           // Re-key the persisted composer draft to the real conversation, so the promotion's
           // key flip (useDraft reloads from storage) doesn't wipe the text mid-composition
           // (paste path: the user is still typing when this runs).
-          moveDraft(draftKey, chatDraftKey(created.id));
+          moveDraft(draftKey, chatDraftKey("conv", created.id));
           applyConv(created);
           promoteDraft(paneId, created.id);
           // The pane now shows the created conversation — move the key with it before any
@@ -573,12 +607,14 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
         target = null;
       }
     }
+    if (left()) return;
     if (!target) {
       setPasting(false);
       toast(t("chat.create_failed"));
       return;
     }
     for (const f of files) {
+      if (left()) return; // the image is not the next user's to upload
       try {
         const res = await chatPasteImage(target.id, f);
         if (res.status < 300 && res.path && res.name) {
@@ -664,7 +700,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   const send = async (override?: string, retry?: FailedTurn) => {
     // Block a second turn on this conversation, whether it was started here or by another
     // pane whose turn is still running in the background (store busy).
-    if (!paneKey || sending || compacting || (conversationId && storeBusy)) return;
+    if (!known || !paneKey || sending || compacting || (conversationId && storeBusy)) return;
     // `override` sends text that isn't in the composer (e.g. a reply suggestion).
     const text = retry ? retry.prompt : (override ?? input).trim();
     const paths = retry ? [] : attachments.map((a) => a.path);
@@ -691,6 +727,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       } catch {
         target = null;
       }
+      if (left()) return; // the text is not the next user's to send
       if (!target) {
         setErrorFor(startKey, t("chat.create_failed"));
         markSending(startKey, false);
@@ -716,7 +753,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
     // Drop the stored draft synchronously: on a just-promoted first turn the key flip
     // makes useDraft reload from storage, which would resurrect the moved (now sent) text.
     if (!retry) {
-      clearDraft(chatDraftKey(target.id));
+      clearDraft(chatDraftKey("conv", target.id));
       clearAttachments();
     }
     // On touch devices, drop focus so the soft keyboard (GBoard) retracts once the
@@ -1221,7 +1258,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
         ) : (
         <>
         <ChatSuggestRow
-          show={(!!conv || isDraft) && !showStreaming && (suggestChips.length > 0 || (!!settings.assistantReplySuggestEnabled && !!conversationId))}
+          show={known && (!!conv || isDraft) && !showStreaming && (suggestChips.length > 0 || (!!settings.assistantReplySuggestEnabled && !!conversationId))}
           showAiButton={!!settings.assistantReplySuggestEnabled && !!conversationId}
           attachSuggestRow={attachSuggestRow}
           suggesting={suggesting}
@@ -1239,11 +1276,11 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
         <ChatComposerRow
           input={input}
           inputRef={inputRef}
-          disabled={(!conv && !isDraft) || showStreaming}
+          disabled={!known || (!conv && !isDraft) || showStreaming}
           canSend={!!input.trim() || attachments.length > 0}
           canAttach={canAttach}
           modSend={modSend}
-          hasTarget={!!conv || isDraft}
+          hasTarget={known && (!!conv || isDraft)}
           history={history}
           histIdx={histIdx}
           onRecallPrev={recallPrev}

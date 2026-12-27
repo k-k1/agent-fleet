@@ -24,7 +24,8 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { sessionOpenable } from "../sessions/sessionOpenable.ts";
 import { useSchedulesOffered } from "../schedules/offered.ts";
 import { ViewNav } from "../settings/parts/viewNav.tsx";
-import { chatCreate, chatDelete, chatGet } from "../chat/api.ts";
+import { chatCreate } from "../chat/api.ts";
+import { dropUnopened } from "../chat/dropUnopened.ts";
 import { openChatAsked } from "../chat/open.ts";
 import { assistantMain, assistantRead } from "./api.ts";
 import type { Fact, MainView, Message, Source } from "./api.ts";
@@ -455,13 +456,9 @@ function Ask({ hidden, rev, running }: { hidden: boolean; rev: number; running: 
     // Nor is a text asked twice that another tab handed over meanwhile.
     const wanted = () => getFoldScopeRev() === rev && here.current && !mine.given;
     const c = await chatCreate(AF_ASSISTANT_ID).catch(() => null);
-    // A conversation that is not opened would stay behind, empty and in no list. Another client can
-    // have used it while an editor was being confirmed (a message, a plan), so it is looked at first.
     const drop = async () => {
       setBusy(false);
-      if (!c?.id || getFoldScopeRev() !== rev) return;
-      const left = await chatGet(c.id).catch(() => null);
-      if (left?.id && left.messages?.length === 0 && left.updated_at === c.updated_at && getFoldScopeRev() === rev) await chatDelete(c.id).catch(() => {});
+      if (c?.id) await dropUnopened(c, rev);
     };
     if (!wanted()) return drop();
     if (!c?.id) {
