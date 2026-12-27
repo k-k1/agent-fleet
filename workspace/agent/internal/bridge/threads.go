@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
@@ -78,7 +79,7 @@ func (ts *threadStore) writeLocked(m threadMap) {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(ts.path()), 0o700)
-	_ = os.WriteFile(ts.path(), b, 0o600)
+	_ = fstore.WriteFileAtomic(ts.path(), b, 0o600)
 }
 
 // update applies fn to the freshly-loaded map and writes it back under the lock.

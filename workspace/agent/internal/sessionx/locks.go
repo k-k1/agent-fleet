@@ -14,6 +14,10 @@ package sessionx
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,6 +25,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -48,14 +53,20 @@ func lockLedgerPath() string {
 	return filepath.Join(homeDir(), ".config", "agent-fleet", "locks.json")
 }
 
-// readLockLedger loads the ledger, dropping entries whose directory is gone. A
-// missing/corrupt file reads as an empty ledger — a lost ledger must never make
-// the Agent fail, it just means nothing is locked.
-func readLockLedger() lockLedger {
+// readLockLedger loads the ledger, dropping entries whose directory is gone. A missing file is
+// an empty ledger. One that exists but cannot be read is an error, never "nothing is locked":
+// a deletion would go through, and the next toggle would save the loss.
+func readLockLedger() (lockLedger, error) {
 	var l lockLedger
 	b, err := os.ReadFile(lockLedgerPath())
-	if err != nil || json.Unmarshal(b, &l) != nil {
-		return lockLedger{Worktrees: map[string]bool{}}
+	if errors.Is(err, fs.ErrNotExist) {
+		return lockLedger{Worktrees: map[string]bool{}}, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &l)
+	}
+	if err != nil {
+		return lockLedger{}, fmt.Errorf("the deletion locks in %s cannot be read, so every working copy counts as locked; repair the file, or remove it to clear all locks: %w", lockLedgerPath(), err)
 	}
 	if l.Worktrees == nil {
 		l.Worktrees = map[string]bool{}
@@ -65,36 +76,43 @@ func readLockLedger() lockLedger {
 			delete(l.Worktrees, dir)
 		}
 	}
-	return l
+	return l, nil
 }
 
 func writeLockLedger(l lockLedger) error {
-	if err := os.MkdirAll(filepath.Dir(lockLedgerPath()), 0o700); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(l, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(lockLedgerPath(), append(b, '\n'), 0o600)
+	return fstore.WriteFileAtomic(lockLedgerPath(), append(b, '\n'), 0o600)
 }
 
-// RepoLocked reports whether the working copy at dir is pinned against deletion.
+// RepoLocked reports whether the working copy at dir is pinned against deletion. With an
+// unreadable ledger every copy is.
 func RepoLocked(dir string) bool {
 	if dir == "" {
 		return false
 	}
 	lockMu.Lock()
 	defer lockMu.Unlock()
-	return readLockLedger().Worktrees[AbsPath(dir)]
+	l, err := readLockLedger()
+	if err != nil {
+		log.Printf("locks: %v", err)
+		return true
+	}
+	return l.Worktrees[AbsPath(dir)]
 }
 
 // SetRepoLock pins/unpins a working copy. Unlocking removes the entry rather than
-// storing false, so the ledger stays a plain set of locked paths.
+// storing false, so the ledger stays a plain set of locked paths. An unreadable ledger is left
+// as it is and the toggle fails.
 func SetRepoLock(dir string, locked bool) error {
 	lockMu.Lock()
 	defer lockMu.Unlock()
-	l := readLockLedger()
+	l, err := readLockLedger()
+	if err != nil {
+		return err
+	}
 	p := AbsPath(dir)
 	if locked {
 		l.Worktrees[p] = true
@@ -105,12 +123,17 @@ func SetRepoLock(dir string, locked bool) error {
 }
 
 // LockedRepoDirs returns the locked working copies as a set, for callers that
-// annotate a whole list (GET /repos) without one ledger read per row.
+// annotate a whole list (GET /repos) without one ledger read per row. It is display only: an
+// unreadable ledger names no copy here, while RepoLocked refuses their deletion.
 func LockedRepoDirs() map[string]bool {
 	lockMu.Lock()
 	defer lockMu.Unlock()
 	out := map[string]bool{}
-	for dir := range readLockLedger().Worktrees {
+	l, err := readLockLedger()
+	if err != nil {
+		log.Printf("locks: %v", err)
+	}
+	for dir := range l.Worktrees {
 		out[dir] = true
 	}
 	return out

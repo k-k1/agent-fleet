@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
@@ -76,7 +77,7 @@ func (o *operatorStore) saveLocked(ref OperatorRef) {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(o.path()), 0o700)
-	_ = os.WriteFile(o.path(), b, 0o600)
+	_ = fstore.WriteFileAtomic(o.path(), b, 0o600)
 }
 
 func (o *operatorStore) save(channel, thread, conv string) {

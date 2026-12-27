@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -222,7 +223,7 @@ func writeSessionTranslations(name string, list []*sessionTranslation) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o600)
+	return fstore.WriteFileAtomic(path, append(b, '\n'), 0o600)
 }
 
 // trimTranslations evicts oldest-first until both caps hold. Entries are appended in press

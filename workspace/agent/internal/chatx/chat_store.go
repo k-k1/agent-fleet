@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"os"
 	"path/filepath"
@@ -105,7 +106,7 @@ func SaveConv(c *ChatConversation) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(convPath(c.ID), append(b, '\n'), 0o600)
+	return fstore.WriteFileAtomic(convPath(c.ID), append(b, '\n'), 0o600)
 }
 
 func ListConvs() ([]chatMeta, error) {

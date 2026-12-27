@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -149,7 +150,7 @@ func writeHandoffProposals(name string, list []*sessionHandoffProposal) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(HandoffProposalPath(name), append(b, '\n'), 0o600)
+	return fstore.WriteFileAtomic(HandoffProposalPath(name), append(b, '\n'), 0o600)
 }
 
 // AddHandoffProposal always creates a NEW outstanding proposal, so a session can fan a

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
@@ -144,7 +145,7 @@ func rewriteQueued(path string, q queued) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(path, b, 0o600)
+	_ = fstore.WriteFileAtomic(path, b, 0o600)
 }
 
 // cacheDiscordDM writes a freshly resolved DM channel id back to the store

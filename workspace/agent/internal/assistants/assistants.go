@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
@@ -355,7 +356,7 @@ func SaveUser(a *Assistant) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(PathFor(a.ID), append(b, '\n'), 0o600)
+	return fstore.WriteFileAtomic(PathFor(a.ID), append(b, '\n'), 0o600)
 }
 
 func ListUser(d Deps) []Assistant {

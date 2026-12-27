@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
@@ -120,7 +121,7 @@ func enqueueErr(m Message) error {
 	suf := make([]byte, 4)
 	_, _ = rand.Read(suf)
 	name := fmt.Sprintf("%020d-%s.json", time.Now().UnixNano(), hex.EncodeToString(suf))
-	if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+	if err := fstore.WriteFileAtomic(filepath.Join(dir, name), b, 0o600); err != nil {
 		return err
 	}
 	pruneQueue(dir)

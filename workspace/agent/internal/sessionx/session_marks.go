@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -122,7 +123,7 @@ func writeSessionMarks(name string, list []*sessionMark) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o600)
+	return fstore.WriteFileAtomic(path, append(b, '\n'), 0o600)
 }
 
 // RemoveSessionMarks cleans up after a session is gone, i.e. once the slot name can be
