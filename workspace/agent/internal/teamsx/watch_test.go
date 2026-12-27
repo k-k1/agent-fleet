@@ -159,6 +159,21 @@ func by(m map[string]any, user string, mentions ...string) map[string]any {
 	return m
 }
 
+// The card counts its items, so an author without a readable name still takes one.
+func TestCardKeepsAMentionWithABlankName(t *testing.T) {
+	f := newWatchFixture(t)
+	f.start()
+	f.json(testMessages+"/100", by(msg("100", 1, "", "a"), "  ", "o"))
+	f.now = f.now.Add(2 * time.Minute)
+	f.news(1, 2, "", "100")
+	f.poll() // reads the message; it is told once the channel was quiet
+	f.now = f.now.Add(2 * time.Minute)
+	ev, ok := f.poll()
+	if c := watch.Card(f.sub, ev); !ok || len(c.Items) != 1 || c.Items[0].Text != "?" {
+		t.Errorf("told %v, card %+v", ok, c)
+	}
+}
+
 func TestWatchMentionsTogether(t *testing.T) {
 	f := newWatchFixture(t)
 	f.start()

@@ -266,7 +266,53 @@ func TestCardNamesTheSubject(t *testing.T) {
 	if c.Name != "Team > Channel" || c.Ref != "" {
 		t.Errorf("a named subject: %+v", c)
 	}
-	if c = Card(Subscription{Ref: "#7"}, Event{Source: "github", Type: "pr.merged"}); c.Ref != "#7" {
-		t.Errorf("an event without a reference: %+v", c)
+}
+
+// An ended notice, which the engine words itself, is named from its subject. What the session typed as
+// the reference is in no notice text, so it must not reach a card: a shared view passes Ref on.
+func TestCardOfAnEndedWatchIsNamedFromItsSubject(t *testing.T) {
+	forge := func(kind string) SubjectID {
+		return (&Forge{ForgeKind: kind}).subject(forgeRef{host: "git.example:8443", repo: "g/sub/p", n: 7, baseID: ForgeBaseID("https://git.example:8443")})
+	}
+	for _, tc := range []struct {
+		source  string
+		subject SubjectID
+		want    string
+	}{
+		{"github", "github:o/r#7", "o/r#7"},
+		{"bitbucket", "bitbucket:w/r#4", "w/r#4"},
+		{"gitlab", forge("gitlab"), "g/sub/p!7"},
+		{"gitea", forge("gitea"), "g/sub/p#7"},
+		{IssuesKind, issueSubject("o/r", 3), "o/r#3"},
+		{ActionsKind, "github:o/r/actions/runs/55", "o/r"},
+		{PipelinesKind, "bitbucket:w/r/pipelines/runs/55", "w/r"},
+		{ReleasesKind, "github:o/r/releases/after/1-0", "o/r"},
+		{TagsKind, "github:o/r/tags/after/1", "o/r"},
+		{JiraKind, "jira:acme.atlassian.net/PROJ-7/status/10042", "PROJ-7"},
+		{StatusKind, "status:github/c/aaa1-bbb2", "github"},
+		{FleetKind, "fleet:session/kid", "kid"},
+		{"ext.pager", "ext:pager:svc-1", "svc-1"},
+		{"teams", "teams:guid/19:id/thread.tacv2", ""},
+		{"gitlab", "gitlab:broken", ""},
+		{IssuesKind, "github:o/r", ""},
+	} {
+		c := Card(Subscription{Ref: "https://typed.example/?secret=1"}, Event{Source: tc.source, Subject: tc.subject, Type: EventEnded})
+		if c.Ref != tc.want {
+			t.Errorf("%s %s: ref %q, want %q", tc.source, tc.subject, c.Ref, tc.want)
+		}
+	}
+}
+
+// Twin watches compare their items, and one side may have been saved and loaded.
+func TestTwinItemsCompareTimesAsInstants(t *testing.T) {
+	at := time.Now()
+	mk := func(at time.Time, name string) Event {
+		return Event{Subject: "s", Type: "teams.mention", Version: "1", Data: []DataItem{{Text: "x", Name: name, At: at}}}
+	}
+	if !toldBy(mk(at, "a"), mk(at.Round(0).In(time.FixedZone("x", 3600)), "a")) {
+		t.Error("the same instant is another item")
+	}
+	if toldBy(mk(at, "a"), mk(at.Add(time.Second), "a")) || toldBy(mk(at, "a"), mk(at, "b")) {
+		t.Error("another time or name is the same item")
 	}
 }

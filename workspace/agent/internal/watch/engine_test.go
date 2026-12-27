@@ -656,7 +656,7 @@ func TestAGoneSubjectEndsItsWatchWithAReasonAfterConfirmation(t *testing.T) {
 	if !strings.Contains(sink.notices[0], "This watch has ended: the run was deleted") || !strings.Contains(sink.notices[0], "This watch has ended; call watch again") {
 		t.Fatalf("notice = %s", sink.notices[0])
 	}
-	wantCardJSON(t, sink.cards, `{"source":"fake","type":"watch.ended","ref":"o/r#1"}`)
+	wantCardJSON(t, sink.cards, `{"source":"fake","type":"watch.ended"}`)
 	if len(e.List("a")) != 0 {
 		t.Fatal("the watch is still listed after its ending was told, even though it was a deadline watch")
 	}

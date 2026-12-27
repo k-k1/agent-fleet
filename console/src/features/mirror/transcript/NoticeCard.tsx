@@ -43,8 +43,6 @@ function eventText(e: NoticeEvent): string | null {
 /** runText words how a CI run ended, in GitHub's and Bitbucket's words for it. */
 function runText(result: string | undefined): string | null {
   switch (result) {
-    case undefined:
-      return null;
     case "success":
     case "successful":
       return tr("mirror.notice_run_passed");
@@ -61,8 +59,13 @@ function runText(result: string | undefined): string | null {
       return tr("mirror.notice_run_cancelled");
     case "action_required":
       return tr("mirror.notice_run_held");
-    default:
+    case "skipped":
+    case "neutral":
+    case "stale":
+    case "unknown":
       return tr("mirror.notice_run_finished");
+    default:
+      return null;
   }
 }
 
@@ -94,7 +97,7 @@ function watchText(e: NoticeEvent): string | null {
       if (e.result === "completed") return tr("mirror.notice_issue_completed");
       if (e.result === "not_planned") return tr("mirror.notice_issue_not_planned");
       if (e.result === "duplicate") return tr("mirror.notice_issue_duplicate");
-      return tr("mirror.notice_issue_closed");
+      return e.result === "unspecified" ? tr("mirror.notice_issue_closed") : null;
     case "issue.reopened":
       return tr("mirror.notice_issue_reopened");
     case "issue.labeled":
@@ -105,7 +108,8 @@ function watchText(e: NoticeEvent): string | null {
     case "jira.resolved":
       return tr("mirror.notice_jira_resolved");
     case "github.release.published":
-      return tr(e.result === "pre-release" ? "mirror.notice_prerelease" : "mirror.notice_release");
+      if (e.result === "release") return tr("mirror.notice_release");
+      return e.result === "pre-release" ? tr("mirror.notice_prerelease") : null;
     case "github.tag.created":
       return tr("mirror.notice_tag");
     case "status.degraded":
@@ -164,7 +168,13 @@ const own = <T extends object>(map: T, key: string): T[keyof T] | undefined =>
 
 const timeText = (at: string | undefined) => (at && Number.isFinite(Date.parse(at)) ? fmtDateTime(at) : undefined);
 
+// The sources whose items need no role: the names of checks and reviewers, and a member's own source.
+const plainItems = (source: string) => ["github", "bitbucket", "gitlab", "gitea"].includes(source) || source.startsWith("ext.");
+
+/** watchItem is one item in words, or null for one this Console cannot word. An event an older Agent
+ *  saved before an update has no roles, only English text with the role in it. */
 function watchItem(i: NoticeItem, source: string): LineItem | null {
+  if (!i.role && !plainItems(source)) return null;
   const href = safeWatchUrl(i.url, source === "teams" ? source : undefined);
   if (i.role === "mention") return { text: i.text, note: timeText(i.at), open: href };
   const label = i.role ? own(ROLE_KEYS, i.role) : undefined;
@@ -177,6 +187,8 @@ const SERVICES: Record<string, string> = { github: "GitHub", bitbucket: "Bitbuck
 
 /** watchLines words one event of a watch, or returns none for one this Console does not know. */
 function watchLines(e: NoticeEvent): NoticeLine[] {
+  // Without the tag's name the card would say less than the text does.
+  if ((e.type === "github.tag.created" || e.type === "github.release.published") && !e.items?.some((i) => i.role === "tag")) return [];
   const icon = e.source === "fleet" ? "comment-discussion" : sourceIcon(e.source);
   const items: LineItem[] = [];
   for (const i of e.items ?? []) {
@@ -193,6 +205,7 @@ function watchLines(e: NoticeEvent): NoticeLine[] {
       ? { session: name }
       : { text: name, href: safeWatchUrl(e.url, e.source) };
   if (e.type === "teams.mention") {
+    if (e.result && e.result !== "incomplete") return [];
     const lines: NoticeLine[] = [];
     if (items.length > 0) lines.push({ icon, text: tCount("mirror.notice_mentions", (e.items ?? []).length + more), ref, items });
     if (e.result === "incomplete")

@@ -68,6 +68,16 @@ type DataItem struct {
 	At    time.Time `json:"at,omitzero"`
 }
 
+// same reports whether d and o are the same item. Times are compared as instants: one that was saved
+// and loaded is not == to the one it was.
+func (d DataItem) same(o DataItem) bool {
+	if !d.At.Equal(o.At) {
+		return false
+	}
+	d.At = o.At
+	return d == o
+}
+
 // The roles of a DataItem. The Console labels each one and shows the text of a notice with a role
 // it does not know.
 const (

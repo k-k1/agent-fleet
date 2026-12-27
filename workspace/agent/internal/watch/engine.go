@@ -1249,7 +1249,7 @@ func toldBy(p, ev Event) bool {
 	if !sameResult(p, ev) {
 		return false
 	}
-	return p.Type != ev.Type || p.Summary == ev.Summary && slices.Equal(p.Data, ev.Data)
+	return p.Type != ev.Type || p.Summary == ev.Summary && slices.EqualFunc(p.Data, ev.Data, DataItem.same)
 }
 
 var ciPair = map[string]string{

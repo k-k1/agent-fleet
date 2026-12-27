@@ -211,9 +211,6 @@ describe("watch notice card", () => {
     ["jira", "jira.status.changed", "changed", "notice_jira_changed"],
     ["jira", "jira.status.changed", "reached", "notice_jira_reached"],
     ["jira", "jira.resolved", undefined, "notice_jira_resolved"],
-    ["github_releases", "github.release.published", "release", "notice_release"],
-    ["github_releases", "github.release.published", "pre-release", "notice_prerelease"],
-    ["github_tags", "github.tag.created", undefined, "notice_tag"],
     ["status", "status.degraded", undefined, "notice_status_degraded"],
     ["status", "status.recovered", undefined, "notice_status_recovered"],
     ["status", "status.incident.resolved", undefined, "notice_status_incident"],
@@ -224,6 +221,21 @@ describe("watch notice card", () => {
   ])("words %s %s (%s)", (source, type, result, key) => {
     const el = render(watch({ source, type, result, ref: "the ref" }));
     expect(lines(el)).toEqual([t(`mirror.${key}` as Key) + "the ref"]);
+  });
+
+  it.each<[string, string, string | undefined, string]>([
+    ["github_releases", "github.release.published", "release", "notice_release"],
+    ["github_releases", "github.release.published", "pre-release", "notice_prerelease"],
+    ["github_tags", "github.tag.created", undefined, "notice_tag"],
+  ])("names the tag of %s %s (%s)", (source, type, result, key) => {
+    const el = render(watch({ source, type, result, ref: "o/r", items: [{ role: "tag", text: "v2" }] }));
+    expect(lines(el)[0]).toContain(t(`mirror.${key}` as Key) + "o/r");
+    expect(items(el)).toEqual([t("mirror.notice_role_tag") + "v2"]);
+  });
+
+  it("counts unresolved review threads", () => {
+    const el = render(watch({ source: "github", type: "pr.review.threads_unresolved", ref: "o/r#7", count: 2 }));
+    expect(lines(el)).toEqual([tCount("mirror.notice_threads", 2) + "o/r#7"]);
   });
 
   it("names a run and its failed jobs, and says how many are left out", () => {
@@ -320,6 +332,17 @@ describe("watch notice card", () => {
     ["an unknown source", [{ source: "ext.pager", type: "ext.other.fired" }]],
     ["an unknown role", [{ source: "github", type: "pr.merged", items: [{ role: "toString", text: "x" }] }]],
     ["checks without their result", [{ source: "github", type: "pr.checks.completed" }]],
+    ["unresolved threads without their number", [{ source: "github", type: "pr.review.threads_unresolved" }]],
+    ["a run with an unknown result", [{ source: "github_actions", type: "ci.run.completed", result: "aborted" }]],
+    ["a close without its reason", [{ source: "github_issues", type: "issue.closed" }]],
+    ["a close with an unknown reason", [{ source: "github_issues", type: "issue.closed", result: "moved" }]],
+    ["a release without its kind", [{ source: "github_releases", type: "github.release.published", items: [{ role: "tag", text: "v2" }] }]],
+    ["a release without its tag", [{ source: "github_releases", type: "github.release.published", result: "release" }]],
+    ["a tag without its name", [{ source: "github_tags", type: "github.tag.created" }]],
+    ["mentions with an unknown result", [{ source: "teams", type: "teams.mention", result: "x", items: [{ role: "mention", text: "A" }] }]],
+    ["a mention without its role", [{ source: "teams", type: "teams.mention", items: [{ text: "thread 1: A at 2026-01-01" }] }]],
+    ["a label without its role", [{ source: "github_issues", type: "issue.labeled", items: [{ text: "added: a" }] }]],
+    ["a component without its role", [{ source: "status", type: "status.degraded", items: [{ text: "Component: A" }] }]],
     ["a run without its result", [{ source: "github_actions", type: "ci.run.completed" }]],
     ["a status change without its kind", [{ source: "jira", type: "jira.status.changed" }]],
     ["a mention with nobody", [{ source: "teams", type: "teams.mention" }]],

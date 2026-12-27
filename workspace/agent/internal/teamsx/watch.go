@@ -551,7 +551,7 @@ func byThread(ms []mention) (out []watch.DataItem, threads int) {
 				who = "someone"
 			}
 			out = append(out, watch.DataItem{Text: fmt.Sprintf("thread %d: %s at %s", i+1, who, m.Sent.Format("2006-01-02 15:04 MST")), URL: m.Link, Key: m.Root + "/" + m.ID,
-				Role: watch.RoleMention, Name: cmp.Or(m.From, "?"), At: m.Sent.UTC()})
+				Role: watch.RoleMention, Name: cmp.Or(strings.TrimSpace(m.From), "?"), At: m.Sent.UTC()})
 		}
 	}
 	return out, len(order)
