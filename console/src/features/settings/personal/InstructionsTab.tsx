@@ -195,18 +195,20 @@ export function InstructionsTab() {
 
       <h4 className="ds-title">{tr("instr.targets_head")}</h4>
       <p className="ds-hint">{tr("instr.new_sessions_only")}</p>
-      <table className="instr-targets">
-        <tbody>
+      {/* Explicit roles: the narrow layout restyles the rows with display: block / flex, which
+          drops the native table semantics in some browsers. */}
+      <table className="instr-targets" role="table">
+        <tbody role="rowgroup">
           {(data?.targets ?? []).map((t) => (
-            <tr key={t.kind} className={t.supported ? "" : "instr-unsupported"}>
-              <td className="instr-kind">
+            <tr role="row" key={t.kind} className={t.supported ? "" : "instr-unsupported"}>
+              <td role="cell" className="instr-kind">
                 <span
                   className={`codicon codicon-${agentOf(t.kind).icon}`}
                   aria-hidden="true"
                 />
                 {agentOf(t.kind).label}
               </td>
-              <td>
+              <td role="cell">
                 {t.supported ? (
                   <OnOff
                     value={t.on}
@@ -218,7 +220,7 @@ export function InstructionsTab() {
                   </span>
                 )}
               </td>
-              <td className="instr-where">
+              <td role="cell" className="instr-where">
                 {t.supported && (
                   <>
                     <span className="instr-delivery">
@@ -228,7 +230,7 @@ export function InstructionsTab() {
                   </>
                 )}
               </td>
-              <td className="instr-state">
+              <td role="cell" className="instr-state">
                 {t.supported &&
                   (t.error ? (
                     <span className="instr-fail">
@@ -242,7 +244,7 @@ export function InstructionsTab() {
                     </span>
                   ))}
               </td>
-              <td>
+              <td role="cell">
                 {t.supported && (
                   <Button variant="ghost" onClick={() => void openPeek(t.kind)}>
                     {t.path ? tr("instr.peek") : tr("instr.peek_prompt")}

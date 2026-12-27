@@ -255,8 +255,7 @@ export function SettingsDialog() {
     rememberSettingsSection(section);
   }, [section]);
 
-  const railRef = useRef<HTMLElement>(null);
-  useRevealActiveRailItem(railRef);
+  const railRef = useRevealActiveRailItem();
 
   const pick = (key: string) => {
     // Mirror the rail choice into the store: the follow-effect above only fires when the

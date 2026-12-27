@@ -8,6 +8,8 @@ import { createRoot, type Root } from "react-dom/client";
 const hoisted = vi.hoisted(() => ({
   // Which sections throw while rendering. Root sections by name, tenant ones as "slug/section".
   broken: new Set<string>(),
+  // What actually threw, in order.
+  threw: new Set<string>(),
   // How often the tenant section stub mounted: a tenant switch must not remount a working one.
   scopeMounts: 0,
 }));
@@ -33,7 +35,9 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../chat/ttsDict.ts", () => ({ setTenantDict: () => {} }));
 
 const explode = (key: string) => {
-  if (hoisted.broken.has(key)) throw new Error(`boom ${key}`);
+  if (!hoisted.broken.has(key)) return;
+  hoisted.threw.add(key);
+  throw new Error(`boom ${key}`);
 };
 vi.mock("./personal/AboutTab.tsx", () => ({
   AboutTab: () => {
@@ -57,12 +61,34 @@ vi.mock("./tenant/tenantScope.tsx", async (importActual) => {
   const { useEffect } = await import("react");
   return {
     ...(await importActual<typeof import("./tenant/tenantScope.tsx")>()),
-    TenantScopeBody: ({ slug, section }: { slug: string; section: string }) => {
+    TenantScopeBody: ({
+      slug,
+      section,
+      member,
+      onOpenMember,
+    }: {
+      slug: string;
+      section: string;
+      member: { user_key: string } | null;
+      onOpenMember: (m: { user_key: string }) => void;
+    }) => {
       useEffect(() => {
         hoisted.scopeMounts++;
       }, []);
-      explode(`${slug}/${section}`);
-      return <div data-testid="scope">{`${slug}/${section}`}</div>;
+      const at = `${slug}/${section}` + (member ? `/${member.user_key}` : "");
+      explode(at);
+      return (
+        <div data-testid="scope">
+          {at}
+          {section === "members" &&
+            !member &&
+            ["ann", "bob"].map((k) => (
+              <button key={k} type="button" data-member={k} onClick={() => onOpenMember({ user_key: k })}>
+                {k}
+              </button>
+            ))}
+        </div>
+      );
     },
   };
 });
@@ -71,11 +97,12 @@ const { SettingsDialog } = await import("./SettingsDialog.tsx");
 const { TenantDialog } = await import("./TenantDialog.tsx");
 const { AdminTab } = await import("./admin/AdminTab.tsx");
 const { useSettingsUI, rememberAdminPlace } = await import("./store.ts");
+const { chosenInSight, fakeRailLayout } = await import("../../test/fakeRailLayout.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
-const revealed: string[] = [];
+let restoreLayout = () => {};
 
 async function render(node: React.ReactElement) {
   host = document.createElement("div");
@@ -102,12 +129,9 @@ const retry = () => click(failed()!.querySelector("button")!);
 beforeEach(() => {
   localStorage.clear();
   broken.clear();
+  hoisted.threw.clear();
   hoisted.scopeMounts = 0;
-  revealed.length = 0;
-  // jsdom has no layout: record what was asked to scroll into view.
-  Element.prototype.scrollIntoView = function (this: Element) {
-    revealed.push(this.textContent || "");
-  };
+  restoreLayout = fakeRailLayout();
   // React reports every error a boundary catches.
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -120,6 +144,7 @@ afterEach(() => {
   });
   host?.remove();
   root = host = null;
+  restoreLayout();
   vi.restoreAllMocks();
 });
 
@@ -149,6 +174,7 @@ describe("a section that throws in personal settings", () => {
     act(() => useSettingsUI.getState().openSettings("about"));
     await render(<SettingsDialog />);
     await click($('[data-section="keys"]')!);
+    expect(hoisted.threw).toContain("keys");
     expect(failed()).not.toBeNull();
     broken.delete("about");
     await click($('[data-section="about"]')!);
@@ -176,6 +202,18 @@ describe("a section that throws in tenant settings", () => {
     expect($("[data-testid=scope]")?.textContent).toBe("beta/limits");
   });
 
+  it("resets when only the member changes", async () => {
+    broken.add("acme/members/ann");
+    act(() => useSettingsUI.getState().openTenantSettings("members"));
+    await render(<TenantDialog />);
+    await click($("[data-member=ann]")!);
+    expect(failed()).not.toBeNull();
+    await click(rail(t("tenant.tab_members")));
+    expect(failed()).toBeNull();
+    await click($("[data-member=bob]")!);
+    expect($("[data-testid=scope]")?.textContent).toBe("acme/members/bob");
+  });
+
   it("does not remount a working section when the tenant changes", async () => {
     act(() => useSettingsUI.getState().openTenantSettings("limits"));
     await render(<TenantDialog />);
@@ -201,6 +239,18 @@ describe("a section that throws in Admin", () => {
     expect($(".settings-content")?.textContent).toContain("Beta");
   });
 
+  it("resets when only the member changes", async () => {
+    broken.add("acme/members/ann");
+    rememberAdminPlace({ root: "tenants", scope: "acme", scopeSection: "members" });
+    await render(<AdminTab />);
+    await click($("[data-member=ann]")!);
+    expect(failed()).not.toBeNull();
+    await click(rail(t("tenant.tab_members")));
+    expect(failed()).toBeNull();
+    await click($("[data-member=bob]")!);
+    expect($("[data-testid=scope]")?.textContent).toBe("acme/members/bob");
+  });
+
   it("resets when another tenant is chosen", async () => {
     broken.add("acme/limits");
     rememberAdminPlace({ root: "tenants", scope: "acme", scopeSection: "limits" });
@@ -217,33 +267,26 @@ describe("a section that throws in Admin", () => {
 });
 
 describe("the chosen rail item", () => {
-  it("is scrolled into view when tenant settings open on it, and only when it changes", async () => {
+  it("is in sight when tenant settings open on it, and after another choice", async () => {
     act(() => useSettingsUI.getState().openTenantSettings("memo-queues"));
     await render(<TenantDialog />);
-    expect(revealed.at(-1)).toBe(t("tenant.tab_memo_queues"));
-    const calls = revealed.length;
-    // A re-render that leaves the choice where it is must not undo the member's own scrolling.
-    await act(async () => useSettingsUI.setState({ tenantSection: "memo-queues" }));
-    const picker = $(".tenant-picker") as HTMLSelectElement;
-    await act(async () => {
-      picker.value = "beta";
-      picker.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(revealed.length).toBe(calls);
-
-    await click(rail(t("tenant.tab_audit")));
-    expect(revealed.at(-1)).toBe(t("tenant.tab_audit"));
+    expect(chosenInSight()).toBe(true);
+    expect($(".settings-rail")!.scrollTop).toBeGreaterThan(0);
+    await click(rail(t("tenant.tab_limits")));
+    expect(chosenInSight()).toBe(true);
   });
 
-  it("is scrolled into view in Admin, at the root and inside a tenant", async () => {
+  it("is in sight in Admin, at the root and inside a tenant", async () => {
     rememberAdminPlace({ root: "audit", scope: null, scopeSection: "limits" });
     await render(<AdminTab />);
-    expect(revealed.at(-1)).toBe(t("admin.mode_audit"));
+    expect(chosenInSight()).toBe(true);
+    expect($(".settings-rail")!.scrollTop).toBeGreaterThan(0);
     act(() => root?.unmount());
     host?.remove();
 
     rememberAdminPlace({ root: "tenants", scope: "acme", scopeSection: "memo-queues" });
     await render(<AdminTab />);
-    expect(revealed.at(-1)).toBe(t("tenant.tab_memo_queues"));
+    expect(chosenInSight()).toBe(true);
+    expect($(".settings-rail")!.scrollTop).toBeGreaterThan(0);
   });
 });

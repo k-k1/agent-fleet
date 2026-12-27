@@ -98,8 +98,7 @@ export function TenantDialog() {
     setEntered(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to a new target only
   }, [slugTarget]);
-  const railRef = useRef<HTMLElement>(null);
-  useRevealActiveRailItem(railRef);
+  const railRef = useRevealActiveRailItem();
   // Device back closes the detail first rather than the whole modal: this layer is pushed after
   // the rail's, so it is popped first.
   useBackClose(() => setMember(null), !!member);

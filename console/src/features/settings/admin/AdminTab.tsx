@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { isOk } from "../api.ts";
 import { getAdminTenants, getEc2Pool, getEngines } from "./adminApi.ts";
 import { mobileMatches } from "../../../lib/device.ts";
@@ -153,8 +153,7 @@ export function AdminTab() {
   // Phones use the same drill-down as personal settings: rail → body, back returns to the rail.
   const [entered, setEntered] = useState(false);
 
-  const railRef = useRef<HTMLElement>(null);
-  useRevealActiveRailItem(railRef);
+  const railRef = useRevealActiveRailItem();
 
   // Back layers pop in the order they were pushed (useBackClose's shared stack). Declaration
   // order is rail ↓ tenant ↓ member, so device back steps back one level at a time: member →
