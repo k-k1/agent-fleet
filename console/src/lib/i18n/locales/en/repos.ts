@@ -340,7 +340,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "rp.branch_start_work": "Start work on {name} (its own working copy)",
   "rp.branch_switch_worktree_note":
     "This working copy stands for one task. For another branch, ▶ gives it a dedicated working copy; switching here drags the current work along.",
-  "rp.source_help_picker": "Choose a repository and branch from your connected GitHub / Bitbucket and clone it.",
+  "rp.source_help_picker": "Choose a Git service below, then pick the repository and branch to clone.",
   "rp.source_help_url": "Enter a clone URL manually (for repositories that aren't connected).",
   "rp.source": "Source",
   "rp.source_connected": "Pick from connections",
