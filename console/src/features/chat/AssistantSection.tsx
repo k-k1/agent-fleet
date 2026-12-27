@@ -11,7 +11,8 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useRetryLoad } from "../../lib/retryLoad.ts";
-import { getTenant, isTransientErr, type ApiError } from "../../core/api/client.ts";
+import { isTransientErr, type ApiError } from "../../core/api/client.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
@@ -44,6 +45,7 @@ export const AssistantSection = memo(function AssistantSection() {
   const chatBusy = useChatStore((s) => s.busy);
   const running = useWorkspaceStore((s) => s.state) === "running";
   const tenant = useTenantStore((s) => s.tenant);
+  const identityRev = useTenantStore((s) => s.identityRev);
   const multiPane = paneCount(layout) > 1;
   // Which chats are on screen, and which one the focused pane is showing. Ordinal badges
   // stay a split-only affordance, but the open/current marks apply with a single pane too
@@ -71,12 +73,12 @@ export const AssistantSection = memo(function AssistantSection() {
   const [convMenu, setConvMenu] = useState<{ x: number; y: number; c: ConversationMeta; anchor?: DOMRect; open: boolean } | null>(null);
 
   const refresh = useCallback(() => {
-    // An answer asked under the previous tenant must not repopulate what the switch emptied.
-    const started = getTenant();
+    // An answer asked under the previous user or tenant must not repopulate what the change emptied.
+    const started = getFoldScopeRev();
     refreshConversations();
     assistantList()
       .then((r) => {
-        if (getTenant() === started) setAssistants(r.assistants || []);
+        if (getFoldScopeRev() === started) setAssistants(r.assistants || []);
       })
       .catch(() => {});
   }, []);
@@ -88,8 +90,10 @@ export const AssistantSection = memo(function AssistantSection() {
   // empty result is final. The chatListTick dep re-fetches when a draft becomes a real thread.
   useRetryLoad(
     async (signal) => {
+      const started = getFoldScopeRev();
       const [c, a] = await Promise.all([chatList().catch(() => null), assistantList().catch(() => null)]);
-      if (signal.aborted) return true;
+      // The scope changes before the effect that aborts this load has run.
+      if (signal.aborted || getFoldScopeRev() !== started) return true;
       const stalled = (r: unknown) => r === null || isTransientErr(r); // a throw (network drop) is transient too
       if (running && (stalled(c) || stalled(a))) return false; // agent still booting — retry
       // An answer that is not a good list (an error body, an empty 200) is not "no conversations".
@@ -102,12 +106,12 @@ export const AssistantSection = memo(function AssistantSection() {
       return true;
     },
     // tenant: the chat list and the assistants are the workspace's, and a switch between two
-    // running workspaces bumps neither of the other deps.
-    [chatListTick, running, tenant],
+    // running workspaces bumps neither of the first two. identityRev: the same for another user.
+    [chatListTick, running, tenant, identityRev],
   );
-  // The assistants are local state: drop the previous tenant's until the load above answers.
-  // (The conversation list is the store's, which App resets.)
-  useEffect(() => setAssistants([]), [tenant]);
+  // The assistants are local state: drop the previous owner's until the load above answers.
+  // (The conversation list is the store's, which empties itself.)
+  useEffect(() => setAssistants([]), [tenant, identityRev]);
 
   useDismiss([pickerRef, pickerMenuRef], pickerOpen, () => setPickerOpen(false));
   // Anchor the popover below the new-chat button, viewport-clamped.

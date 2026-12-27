@@ -9,10 +9,15 @@
 // delivered to an unmounted component and dropped. Publishing here lets a pane that is
 // re-opened on the same conversation re-attach to the live turn and pick up the final
 // answer instead of a stale pre-turn snapshot (docs/log/19: "close pane mid-stream" fix).
+//
+// Everything kept here is one user's in one tenant, and the tab outlives both: a change of either
+// empties it (bottom of this file). That turn goes on streaming afterwards, so what a turn writes
+// names the scope it began under (getFoldScopeRev()), and under any other scope it is dropped.
 import { useMemo } from "react";
 import { create } from "zustand";
 import { chatList } from "./api.ts";
-import { getTenant, isTransientErr } from "../../core/api/client.ts";
+import { isTransientErr } from "../../core/api/client.ts";
+import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import type { Conversation, ConversationMeta, ChatStep } from "../../types/chat.ts";
 import type { SessionKind } from "../../types/session.ts";
 
@@ -35,8 +40,8 @@ interface ChatStore {
   // mounted, ensureConvs() covers surfaces that render before/without it.
   convs: ConversationMeta[] | null;
   setConvs(convs: ConversationMeta[]): void;
-  /** Forgets the list and the titles learned from it: they belong to the previous tenant. */
-  resetConvs(): void;
+  /** Forgets all that belongs to a user and tenant. Runs by itself on a change of either. */
+  reset(): void;
   // Conversation id → title, published by whichever ChatView has that conversation
   // loaded. `convs` alone can't label a chat pane: it is only refreshed by the rail's
   // 15s poll (so a title the backend just auto-generated for a brand-new conversation
@@ -44,16 +49,16 @@ interface ChatStore {
   titles: Record<string, string>;
   setConvTitle(id: string, title: string): void;
   busy: Record<string, boolean>;
-  markBusy(id: string, busy: boolean): void;
+  markBusy(id: string, busy: boolean, scope: number): void;
   // Accumulating assistant reply + working steps of an in-flight turn, so a re-opened pane
   // can show the live answer/process rather than an empty spinner.
   live: Record<string, LiveTurn>;
-  setLive(id: string, turn: LiveTurn): void;
-  clearLive(id: string): void;
+  setLive(id: string, turn: LiveTurn, scope: number): void;
+  clearLive(id: string, scope: number): void;
   // Latest conversation after a turn completes. Published even when the ChatView that ran
   // the turn is gone, so any pane still showing this conversation picks up the final answer.
   snapshots: Record<string, Conversation>;
-  publishSnapshot(c: Conversation): void;
+  publishSnapshot(c: Conversation, scope: number): void;
 }
 
 export const useChatStore = create<ChatStore>((set) => ({
@@ -61,16 +66,17 @@ export const useChatStore = create<ChatStore>((set) => ({
   bumpList: () => set((s) => ({ listTick: s.listTick + 1 })),
   convs: null,
   setConvs: (convs) => set({ convs }),
-  resetConvs: () => {
+  reset: () => {
     convsLoading = null;
-    set({ convs: null, titles: {} });
+    set({ convs: null, titles: {}, busy: {}, live: {}, snapshots: {} });
   },
   titles: {},
   setConvTitle: (id, title) =>
     set((s) => (s.titles[id] === title ? s : { titles: { ...s.titles, [id]: title } })),
   busy: {},
-  markBusy: (id, b) =>
+  markBusy: (id, b, scope) =>
     set((s) => {
+      if (scope !== getFoldScopeRev()) return s;
       if (b) return s.busy[id] ? s : { busy: { ...s.busy, [id]: true } };
       if (!s.busy[id]) return s;
       const n = { ...s.busy };
@@ -78,16 +84,18 @@ export const useChatStore = create<ChatStore>((set) => ({
       return { busy: n };
     }),
   live: {},
-  setLive: (id, turn) => set((s) => ({ live: { ...s.live, [id]: turn } })),
-  clearLive: (id) =>
+  setLive: (id, turn, scope) =>
+    set((s) => (scope === getFoldScopeRev() ? { live: { ...s.live, [id]: turn } } : s)),
+  clearLive: (id, scope) =>
     set((s) => {
-      if (!(id in s.live)) return s;
+      if (scope !== getFoldScopeRev() || !(id in s.live)) return s;
       const n = { ...s.live };
       delete n[id];
       return { live: n };
     }),
   snapshots: {},
-  publishSnapshot: (c) => set((s) => ({ snapshots: { ...s.snapshots, [c.id]: c } })),
+  publishSnapshot: (c, scope) =>
+    set((s) => (scope === getFoldScopeRev() ? { snapshots: { ...s.snapshots, [c.id]: c } } : s)),
 }));
 
 // ensureConvs loads the conversation list into the store once, for surfaces that
@@ -112,12 +120,12 @@ export function convsOf(r: unknown): ConversationMeta[] | null {
 export function ensureConvs(): Promise<void> {
   if (useChatStore.getState().convs !== null) return Promise.resolve();
   if (!convsLoading) {
-    const tenant = getTenant();
+    const scope = getFoldScopeRev();
     const p: Promise<void> = chatList()
       .then((r) => {
-        // An answer for the tenant that was active when it was asked must not land after a switch.
+        // An answer for the user and tenant it was asked under must not land after a change.
         const list = convsOf(r);
-        if (list && getTenant() === tenant) useChatStore.getState().setConvs(list);
+        if (list && getFoldScopeRev() === scope) useChatStore.getState().setConvs(list);
       })
       .catch(() => {})
       .finally(() => {
@@ -160,3 +168,6 @@ export function startChatPolling(): () => void {
   }, 15000);
   return () => clearInterval(t);
 }
+
+// In the same call as the change, so nothing is drawn or read in between.
+subscribeFoldScope(() => useChatStore.getState().reset());

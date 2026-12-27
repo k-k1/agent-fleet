@@ -650,12 +650,12 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
     const key = conversationId;
     setErrorFor(key, "");
     setCompactKey(key);
-    markChatBusy(key, true);
+    markChatBusy(key, true, rev);
     try {
       const c2 = await chatCompact(key);
       if (c2 && c2.id) {
         applyConvIfCurrent(c2);
-        publishSnapshot(c2); // deliver the new conversation state to other panes and the list
+        publishSnapshot(c2, rev); // deliver the new conversation state to other panes and the list
         bumpChatList();
       } else {
         setErrorFor(key, c2?.error ? errText(c2.error) : tr("chat.compact_failed"));
@@ -663,7 +663,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
     } catch {
       setErrorFor(key, tr("chat.compact_failed"));
     } finally {
-      markChatBusy(key, false);
+      markChatBusy(key, false, rev);
       setCompactKey((k) => (k === key ? null : k));
     }
   };
@@ -682,7 +682,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       const c2 = await chatSetAgent(key, kind);
       if (c2 && c2.id) {
         applyConvIfCurrent(c2);
-        publishSnapshot(c2); // deliver the new conversation state to other panes and the list
+        publishSnapshot(c2, rev); // deliver the new conversation state to other panes and the list
         bumpChatList();
       } else {
         setErrorFor(key, c2?.error ? errText(c2.error) : tr("chat.switch_agent_failed"));
@@ -770,8 +770,9 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       paneId,
     };
     const workMode = settings.ttsWorkRead;
+    // The turn can end after another user came: its answer is not read out to them.
     const makeTts = (work = false, onEnd?: (reason: TtsEndReason) => void) =>
-      settings.ttsEnabled
+      settings.ttsEnabled && !left()
         ? startTts(
             {
               ...ttsOptsFromSettings(settings),
@@ -801,7 +802,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       setPaneTts: (ctl) => setPaneTts(convId, ctl),
     });
     let streamDone = false;
-    markChatBusy(convId, true); // publish "in progress" to the rail
+    markChatBusy(convId, true, rev); // publish "in progress" to the rail
     // The live reply + working steps + final conversation live in the store, keyed by
     // conversation, and the bubble renders from there — so the turn survives this pane
     // being closed OR pointed at another chat, and can only ever be painted into the
@@ -815,8 +816,8 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
     // slips in where BOTH show — the completed reply plus the slightly-behind (throttled)
     // streaming copy — which reads as the answer being erased and rewritten.
     const teardown = () => {
-      clearLive(convId);
-      markChatBusy(convId, false);
+      clearLive(convId, rev);
+      markChatBusy(convId, false, rev);
       clearKaraokeFor(convId);
       markSending(convId, false);
       abortsRef.current.delete(convId);
@@ -827,11 +828,11 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       {
         onAgent: (actual) => {
           liveAgent = actual;
-          setLive(convId, { text: acc, steps: [...steps], agent: actual });
+          setLive(convId, { text: acc, steps: [...steps], agent: actual }, rev);
         },
         onDelta: (t) => {
           acc += t;
-          setLive(convId, { text: acc, steps, agent: liveAgent }); // steps only change in onStep
+          setLive(convId, { text: acc, steps, agent: liveAgent }, rev); // steps only change in onStep
           if (workMode === "off") paneTts(convId)?.push(t);
         },
         onStep: (step) => {
@@ -840,7 +841,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
           steps.push(step);
           acc = "";
           clearKaraokeFor(convId);
-          setLive(convId, { text: "", steps: [...steps], agent: liveAgent });
+          setLive(convId, { text: "", steps: [...steps], agent: liveAgent }, rev);
           if (workMode === "off") {
             stopTtsForReplacement(paneTts(convId));
             setPaneTts(convId, makeTts()); // legacy behaviour: play the next tentative message live
@@ -856,7 +857,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
           streamDone = true;
           if (updated) {
             applyConvIfCurrent(updated);
-            publishSnapshot(updated); // reaches any live pane, even after this one unmounts
+            publishSnapshot(updated, rev); // reaches any live pane, even after this one unmounts
           }
           teardown(); // same synchronous batch as applyConv → no duplicate-bubble frame
           if (workMode === "off") {
@@ -1033,8 +1034,8 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   // backend just generated for a fresh conversation shows up there without waiting for the
   // rail's 15s list poll — which in a pop-out window never runs, there being no rail.
   useEffect(() => {
-    if (conv?.id && conv.title) setConvTitle(conv.id, conv.title);
-  }, [conv?.id, conv?.title, setConvTitle]);
+    if (conv?.id && conv.title && getFoldScopeRev() === rev) setConvTitle(conv.id, conv.title);
+  }, [conv?.id, conv?.title, setConvTitle, rev]);
   const isDraft = !conversationId && !!draftAssistantId;
   // A turn may be in flight because THIS pane is sending, because a background turn on this
   // conversation (started before the pane was closed + re-opened) is still running, or
@@ -1115,7 +1116,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
           disabled={compacting || switching || showStreaming || storeBusy || !wsRunning}
           onUpdated={(c2) => {
             applyConvIfCurrent(c2);
-            publishSnapshot(c2); // deliver the new state to other panes and the list, as compaction does
+            publishSnapshot(c2, rev); // deliver the new state to other panes and the list, as compaction does
           }}
           onClose={() => setPlanOpen(false)}
         />

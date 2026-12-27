@@ -1,4 +1,4 @@
-// What is in a chat's composer belongs to one user in one tenant. The pane can stay on screen across
+// What is in a chat's composer, and what a turn said, belongs to one user in one tenant. The pane can stay on screen across
 // a change of either (App reloads the layout only once unsaved editors are confirmed), so these
 // change the user and nothing else.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,15 +10,27 @@ const api = vi.hoisted(() => ({
   chatCreate: vi.fn(),
   chatStream: vi.fn(),
   chatPasteImage: vi.fn(),
+  chatCompact: vi.fn(),
+  chatSetAgent: vi.fn(),
+  chatRefreshPlan: vi.fn(),
   assistantGet: vi.fn(),
 }));
 vi.mock("./api.ts", async (orig) => ({ ...((await orig()) as object), ...api }));
+const startTts = vi.hoisted(() => vi.fn());
+vi.mock("./tts.ts", async (orig) => ({ ...((await orig()) as object), startTts }));
+vi.mock("../settings/personal/offeredChatKinds.ts", () => {
+  const kinds = new Set(["claude", "codex"]);
+  return { useOfferedChatKinds: () => kinds };
+});
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
 
 const { ChatView } = await import("./ChatView.tsx");
+const { useChatStore } = await import("./store.ts");
+const { setSetting } = await import("../../lib/settings.ts");
 const { setChatSeed } = await import("./chatSeed.ts");
 const { setTenant, setUser } = await import("../../core/api/client.ts");
+const { getFoldScopeRev } = await import("../../lib/foldStore.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
@@ -276,4 +288,109 @@ it("stores the draft of the fixed user of a deployment without a login", async (
   expect(box().value).toBe("");
   await show({ conversationId: "c1" });
   expect(box().value).toBe("Kept");
+});
+
+type Turn = import("./api.ts").ChatStreamHandlers;
+const REFUSED = { error: { code: "chat_conversation_not_found", status: 404 } };
+const answered = (text: string) => ({ ...conv("c1"), updated_at: 2, messages: [{ role: "user" as const, content: "Asked by the first", ts: 1 }, { role: "assistant" as const, content: text, ts: 2 }] });
+/** Sends a message in c1 and hands over the stream, which stays open until end(). */
+const startTurn = async () => {
+  let turn!: Turn;
+  let end!: () => void;
+  api.chatStream.mockImplementation((_id: string, _text: string, h: Turn) => {
+    turn = h;
+    return new Promise<void>((r) => (end = r));
+  });
+  await show({ conversationId: "c1" });
+  await type("Asked by the first");
+  await send();
+  expect(api.chatStream).toHaveBeenCalledTimes(1);
+  return { turn, end: () => act(async () => end()) };
+};
+
+it("does not show a turn that finished in this tab to the next user", async () => {
+  const { turn, end } = await startTurn();
+  await act(async () => turn.onDone!(answered("Told to the first") as never));
+  await end();
+  expect(host.textContent).toContain("Told to the first");
+  api.chatGet.mockResolvedValue(REFUSED);
+  await signIn("second");
+  expect(host.textContent).not.toContain("by the first");
+  expect(host.textContent).not.toContain("to the first");
+});
+
+it.each([
+  ["user", () => setUser("second")],
+  ["tenant", () => setTenant("u")],
+])("shows nothing of a turn that goes on after the %s changed, and reads none of it out", async (_what, change) => {
+  setSetting("ttsEnabled", true);
+  startTts.mockReturnValue({ push: () => {}, flush: () => {}, stop: () => {} });
+  try {
+    const { turn, end } = await startTurn();
+    await act(async () => turn.onDelta!("Half of it"));
+    expect(host.textContent).toContain("Half of it");
+    api.chatGet.mockResolvedValue(REFUSED);
+    await act(async () => change());
+    await settle();
+    expect(host.textContent).not.toContain("Half of it");
+    startTts.mockClear();
+    await act(async () => {
+      turn.onDelta!(", and more");
+      turn.onStep!({ text: "Looked at a file" } as never);
+      turn.onDelta!("The rest");
+    });
+    expect(host.textContent).not.toMatch(/Half of it|and more|Looked at|The rest/);
+    await act(async () => turn.onDone!(answered("Told to the first") as never));
+    await end();
+    await settle();
+    expect(host.textContent).not.toContain("to the first");
+    expect(host.textContent).not.toContain("by the first");
+    const { busy, live, snapshots } = useChatStore.getState();
+    expect([busy, live, snapshots]).toEqual([{}, {}, {}]);
+    expect(startTts).not.toHaveBeenCalled();
+  } finally {
+    setSetting("ttsEnabled", false);
+  }
+});
+
+it("still hands a turn to the pane that is opened again by the same user", async () => {
+  const { turn, end } = await startTurn();
+  await show({ conversationId: "c2" });
+  await act(async () => turn.onDelta!("Half of it"));
+  await show({ conversationId: "c1" });
+  expect(host.textContent).toContain("Half of it");
+  await act(async () => turn.onDone!(answered("Told to the first") as never));
+  await end();
+  expect(host.textContent).toContain("Told to the first");
+});
+
+const press = async (find: () => Element | null | undefined) => {
+  await act(async () => (find() as HTMLElement).click());
+  await settle();
+};
+it.each([
+  ["a compaction", api.chatCompact, () => press(() => host.querySelector(".cb-action"))],
+  ["a switch of the agent", api.chatSetAgent, async () => {
+    await press(() => host.querySelector(".chat-agent-caret")!.closest("button"));
+    await press(() => document.querySelector('.chat-agent-menu [aria-checked="false"]'));
+  }],
+  ["a new plan", api.chatRefreshPlan, async () => {
+    await press(() => host.querySelector(".codicon-checklist")!.closest("button"));
+    await press(() => host.querySelector(".chat-plan .cp-btn"));
+  }],
+])("keeps the result of %s from the next user, whose own turn goes on", async (_what, call, start) => {
+  let answer!: (c: unknown) => void;
+  call.mockImplementation(() => new Promise((r) => (answer = r)));
+  api.chatGet.mockResolvedValue({ ...conv("c1"), context: { tokens: 10, read: 10 } });
+  await show({ conversationId: "c1" });
+  await start();
+  expect(call).toHaveBeenCalledTimes(1);
+  api.chatGet.mockResolvedValue(REFUSED);
+  await signIn("second");
+  // The second user's own turn in a conversation of the same id.
+  await act(async () => useChatStore.getState().markBusy("c1", true, getFoldScopeRev()));
+  await act(async () => answer(answered("Told to the first")));
+  await settle();
+  expect(host.textContent).not.toContain("to the first");
+  expect([useChatStore.getState().busy, useChatStore.getState().snapshots]).toEqual([{ c1: true }, {}]);
 });
