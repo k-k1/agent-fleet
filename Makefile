@@ -418,7 +418,7 @@ docs-code-tests: console-deps ## The Go and Console tests that read docs/ and gu
 	    echo "$$out"; echo "docs-code-tests: nothing ran, or a test skipped, in $$1 $$2" >&2; exit 1
 	  fi
 	}
-	run control-plane .
+	run control-plane ./internal/guidestage/
 	run control-plane ./internal/runtime/
 	run workspace/agent .
 	cd $(CONSOLE) && npx vitest run --project=node $(DOCS_CONSOLE_TESTS)
