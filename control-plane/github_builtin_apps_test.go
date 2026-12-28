@@ -187,7 +187,7 @@ func TestAfterGithubGrantCorrectsTheTypeAndReportsWhatTheMemberMustDo(t *testing
 	app, _, _ := mgr.githubOAuthApp(ctx, tn.ID)
 	flow := &ghDeviceFlow{tenantID: tn.ID, clientID: "Iv23guess", app: app}
 
-	out := mgr.afterGithubGrant(ctx, flow, "gho_abc", false)
+	out := config{mgr: mgr}.connections().afterGithubGrant(ctx, flow, "gho_abc", false)
 	row, _, _ := st.GetTenantGitOAuth(ctx, tn.ID, gitOAuthGitHub)
 	if row.AppType != githubapp.TypeOAuthApp || row.AppTypeBy != githubapp.TypeByToken {
 		t.Fatalf("the token's prefix must correct the guess: %+v", row)
@@ -202,7 +202,7 @@ func TestAfterGithubGrantCorrectsTheTypeAndReportsWhatTheMemberMustDo(t *testing
 	t.Cleanup(func() { githubapp.HasInstallation = prev })
 	flow.app = githubapp.App{Source: githubapp.SourceCustom, ClientID: "Iv23guess", Type: githubapp.TypeGitHubApp,
 		TypeBy: githubapp.TypeByToken, InstallURL: "https://github.com/apps/acme/installations/new"}
-	out = mgr.afterGithubGrant(ctx, flow, "ghu_abc", true)
+	out = config{mgr: mgr}.connections().afterGithubGrant(ctx, flow, "ghu_abc", true)
 	if out["not_installed"] != true || out["token_expires"] != true ||
 		out["install_url"] != "https://github.com/apps/acme/installations/new" {
 		t.Fatalf("got %v", out)
@@ -284,7 +284,7 @@ func TestAfterGithubGrantAuditsEvenWhenTheRequestIsGone(t *testing.T) {
 	cancel() // the browser went away
 	flow := &ghDeviceFlow{tenantID: tn.ID, clientID: "Iv23app",
 		app: githubapp.App{Source: githubapp.SourceBuiltinApp, ClientID: "Iv23app", Type: githubapp.TypeGitHubApp}}
-	out := mgr.afterGithubGrant(ctx, flow, "ghu_abc", false)
+	out := config{mgr: mgr}.connections().afterGithubGrant(ctx, flow, "ghu_abc", false)
 	if out["not_installed"] != nil {
 		t.Fatalf("an unanswered installation check must say nothing: %v", out)
 	}

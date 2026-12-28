@@ -1,14 +1,12 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
-	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
-	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 	"html"
 	"io"
 	"net/http"
@@ -16,6 +14,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
 // Bitbucket OAuth (Authorization Code Grant). The Control Plane owns the public
@@ -28,6 +33,42 @@ import (
 // authGate lets it through like any other authenticated request.
 
 const bbAuthorizeURL = "https://bitbucket.org/site/oauth2/authorize"
+
+// connectCP is all the connections of Bitbucket, Jira and GitHub may ask of the Control Plane. A new
+// need is a new method here, so that what ties them to the rest stays in one list.
+type connectCP interface {
+	Store() store.Store
+	// AgentClient reaches an Agent. Never use another client: only this one finds a Workspace made
+	// after this process started.
+	AgentClient() *http.Client
+	// TenantSel is the tenant the request names; empty when it names none.
+	TenantSel(r *http.Request) string
+	// Member is the signed-in member and their membership in the tenant the request names. The user
+	// key is the one stored for the person: since docs/log/61 §61.5 an identity keeps its key when the
+	// IdP changes the email, so a key made from the email could name another workspace.
+	Member(r *http.Request) (store.Identity, store.MembershipView, *apiError)
+	// Caller is the signed-in person alone.
+	Caller(r *http.Request) (store.Identity, *apiError)
+	// CallbackCaller names the browser that reached a callback. ok is false without a session that is
+	// allowed now.
+	CallbackCaller(r *http.Request) (ident store.Identity, ok bool)
+	// BrowserWorkspace is the workspace of an active membership, with its tenant's sign-in and network
+	// rules applied to the browser of ctx.
+	BrowserWorkspace(ctx context.Context, identityID, membershipID string) (*resolved, *apiError)
+	// WorkspaceOf is the workspace of a stored user key in the tenant tenantSel names.
+	WorkspaceOf(ctx context.Context, userKey, tenantSel string) (runtime.Runtime, *apiError)
+	// App is the OAuth app the tenant registered for provider; ok is false when there is none.
+	App(ctx context.Context, tenantID, provider string) (clientID, secret string, ok bool, err error)
+	ScopeGroups(ctx context.Context, tenantID, provider string) ([]string, error)
+	// GitHubApp is the app of the tenant's GitHub button, a built-in one included.
+	GitHubApp(ctx context.Context, tenantID string) (app githubapp.App, ok bool, err error)
+	// RedirectURI is the callback the tenant registers with provider; empty without a public base URL.
+	RedirectURI(provider string) string
+}
+
+// connectAPI serves the connections. It holds nothing of its own, so it is made anew wherever it is
+// needed.
+type connectAPI struct{ cp connectCP }
 
 type bbState struct {
 	user   string // identity user key
@@ -83,35 +124,24 @@ var bbFlows = &bbFlowRegistry{states: map[string]bbState{}}
 // and nothing may have been exchanged or stored by then. An absent, expired or other member's
 // session fails closed; so does a membership that is no longer active, or one whose tenant
 // rules (sign-in method, network) the current session and address do not meet.
-func (c config) bbCallbackBind(r *http.Request, st bbState, t bbStrings) (*resolved, string) {
-	ident, ok := c.callbackCaller(r)
+func (c connectAPI) bbCallbackBind(r *http.Request, st bbState, t bbStrings) (*resolved, string) {
+	ident, ok := c.cp.CallbackCaller(r)
 	if !ok || st.identityID == "" || ident.ID != st.identityID {
 		return nil, t.sessionMismatch
 	}
-	res, aerr := c.mgr.resolveByMembershipBrowser(r.Context(), st.identityID, st.membershipID)
+	res, aerr := c.cp.BrowserWorkspace(r.Context(), st.identityID, st.membershipID)
 	if aerr != nil {
 		return nil, t.workspaceResolveFailed + aerr.message
 	}
 	return res, ""
 }
 
-func (c config) bbRedirectURI() string {
-	return c.mgr.gitOAuthRedirectURI(gitOAuthBitbucket)
+func (c connectAPI) bbRedirectURI() string {
+	return c.cp.RedirectURI(gitOAuthBitbucket)
 }
 
-func (c config) handleBitbucketOAuthStart(w http.ResponseWriter, r *http.Request) {
-	// The flow is keyed by the person's real user_key, not by sanitizeUser(email):
-	// since docs/log/61 §61.5 an identity keeps its key when the IdP changes the email,
-	// so the two can differ, and the callback would otherwise resolve a DIFFERENT
-	// workspace and install the token there. The membership comes from the same
-	// resolution so the tenant carried into the callback is the one the Console is
-	// actually showing.
-	id := c.mgr.resolveIdentity(r)
-	if id.key == "" {
-		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"})
-		return
-	}
-	ident, mv, aerr := c.mgr.resolveMembership(r.Context(), id.key, id.email, tenantSel(r))
+func (c connectAPI) handleBitbucketOAuthStart(w http.ResponseWriter, r *http.Request) {
+	ident, mv, aerr := c.cp.Member(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -121,7 +151,7 @@ func (c config) handleBitbucketOAuthStart(w http.ResponseWriter, r *http.Request
 	// says so pointing at the tenant admin rather than at the operator. Only the key is
 	// read: the callback re-reads the row for the secret, so the client secret never
 	// has to survive in the flow state.
-	key, _, ok, err := c.mgr.gitOAuthApp(r.Context(), mv.TenantID, gitOAuthBitbucket)
+	key, _, ok, err := c.cp.App(r.Context(), mv.TenantID, gitOAuthBitbucket)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -143,7 +173,7 @@ func (c config) handleBitbucketOAuthStart(w http.ResponseWriter, r *http.Request
 	}
 	state := randHex(16)
 	bbFlows.put(state, bbState{
-		user: ident.UserKey, tenant: tenantSel(r), tenantID: mv.TenantID,
+		user: ident.UserKey, tenant: c.cp.TenantSel(r), tenantID: mv.TenantID,
 		identityID: ident.ID, membershipID: mv.MembershipID, created: time.Now(),
 	})
 
@@ -153,7 +183,7 @@ func (c config) handleBitbucketOAuthStart(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"authorize_url": au})
 }
 
-func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Request) {
+func (c connectAPI) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
 	t := oauthCallbackText(auth.PreferredUILang(r), "Bitbucket") // ja/en by Accept-Language
@@ -177,7 +207,7 @@ func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Requ
 
 	// The app is the one the tenant registered, resolved through the tenant carried in
 	// the state (see bbState.tenantID).
-	key, secret, ok, err := c.mgr.gitOAuthApp(r.Context(), st.tenantID, gitOAuthBitbucket)
+	key, secret, ok, err := c.cp.App(r.Context(), st.tenantID, gitOAuthBitbucket)
 	if err != nil || !ok {
 		bbCallbackPage(w, t.notConfigured)
 		return
@@ -231,14 +261,14 @@ func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Requ
 	})
 	rt := res.rt
 	// Withdraw the cached posting capability before and after the Agent stores the new token (#2709).
-	workitemsrv.ResetCommentCapability(r.Context(), c.mgr.store, res.mv.MembershipID)
-	defer workitemsrv.ResetCommentCapability(r.Context(), c.mgr.store, res.mv.MembershipID)
+	workitemsrv.ResetCommentCapability(r.Context(), c.cp.Store(), res.mv.MembershipID)
+	defer workitemsrv.ResetCommentCapability(r.Context(), c.cp.Store(), res.mv.MembershipID)
 	areq, _ := http.NewRequest("PUT", rt.Endpoint()+"/connections/git/bitbucket/oauth", strings.NewReader(string(payload)))
 	areq.Header.Set("Content-Type", "application/json")
 	if rt.Token() != "" {
 		areq.Header.Set("Authorization", "Bearer "+rt.Token()) // CP↔Agent auth
 	}
-	aresp, err := agentHTTPClient.Do(areq)
+	aresp, err := c.cp.AgentClient().Do(areq)
 	if err != nil {
 		bbCallbackPage(w, t.saveUnreachable+err.Error())
 		return

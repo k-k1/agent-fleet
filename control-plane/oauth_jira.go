@@ -89,21 +89,16 @@ func jiraScopesFor(groups []string) string {
 
 var jiraFlows = &bbFlowRegistry{states: map[string]bbState{}}
 
-func (c config) jiraRedirectURI() string { return c.mgr.gitOAuthRedirectURI(gitOAuthJira) }
+func (c connectAPI) jiraRedirectURI() string { return c.cp.RedirectURI(gitOAuthJira) }
 
 // handleJiraOAuthStart (POST /api/connections/jira/oauth/start) returns the authorize URL.
-func (c config) handleJiraOAuthStart(w http.ResponseWriter, r *http.Request) {
-	id := c.mgr.resolveIdentity(r)
-	if id.key == "" {
-		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"})
-		return
-	}
-	ident, mv, aerr := c.mgr.resolveMembership(r.Context(), id.key, id.email, tenantSel(r))
+func (c connectAPI) handleJiraOAuthStart(w http.ResponseWriter, r *http.Request) {
+	ident, mv, aerr := c.cp.Member(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	key, _, ok, err := c.mgr.gitOAuthApp(r.Context(), mv.TenantID, gitOAuthJira)
+	key, _, ok, err := c.cp.App(r.Context(), mv.TenantID, gitOAuthJira)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -113,7 +108,7 @@ func (c config) handleJiraOAuthStart(w http.ResponseWriter, r *http.Request) {
 			"this tenant has no Jira OAuth app (a tenant administrator registers it in tenant settings)"})
 		return
 	}
-	groups, err := c.mgr.gitOAuthScopeGroups(r.Context(), mv.TenantID, gitOAuthJira)
+	groups, err := c.cp.ScopeGroups(r.Context(), mv.TenantID, gitOAuthJira)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -126,7 +121,7 @@ func (c config) handleJiraOAuthStart(w http.ResponseWriter, r *http.Request) {
 	}
 	state := randHex(16)
 	jiraFlows.put(state, bbState{
-		user: ident.UserKey, tenant: tenantSel(r), tenantID: mv.TenantID,
+		user: ident.UserKey, tenant: c.cp.TenantSel(r), tenantID: mv.TenantID,
 		identityID: ident.ID, membershipID: mv.MembershipID, created: time.Now(),
 	})
 	au := jiraAuthorizeURL +
@@ -143,7 +138,7 @@ func (c config) handleJiraOAuthStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"authorize_url": au})
 }
 
-func (c config) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Request) {
+func (c connectAPI) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
 	t := oauthCallbackText(auth.PreferredUILang(r), "Jira")
@@ -163,7 +158,7 @@ func (c config) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		bbCallbackPage(w, t.noCode)
 		return
 	}
-	key, secret, ok, err := c.mgr.gitOAuthApp(r.Context(), st.tenantID, gitOAuthJira)
+	key, secret, ok, err := c.cp.App(r.Context(), st.tenantID, gitOAuthJira)
 	if err != nil || !ok {
 		bbCallbackPage(w, t.notConfigured)
 		return
@@ -202,7 +197,7 @@ func (c config) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Request) 
 	if rt.Token() != "" {
 		areq.Header.Set("Authorization", "Bearer "+rt.Token())
 	}
-	aresp, err := agentHTTPClient.Do(areq)
+	aresp, err := c.cp.AgentClient().Do(areq)
 	if err != nil {
 		bbCallbackPage(w, t.saveUnreachable+err.Error())
 		return

@@ -96,18 +96,13 @@ func (g *ghDeviceRegistry) forget(id string) {
 var ghDeviceFlows = &ghDeviceRegistry{flows: map[string]*ghDeviceFlow{}}
 
 // handleGithubDeviceStart (POST /api/connections/git/github/oauth/start).
-func (c config) handleGithubDeviceStart(w http.ResponseWriter, r *http.Request) {
-	id := c.mgr.resolveIdentity(r)
-	if id.key == "" {
-		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"})
-		return
-	}
-	ident, mv, aerr := c.mgr.resolveMembership(r.Context(), id.key, id.email, tenantSel(r))
+func (c connectAPI) handleGithubDeviceStart(w http.ResponseWriter, r *http.Request) {
+	ident, mv, aerr := c.cp.Member(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	app, ok, err := c.mgr.githubOAuthApp(r.Context(), mv.TenantID)
+	app, ok, err := c.cp.GitHubApp(r.Context(), mv.TenantID)
 	clientID := app.ClientID
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
@@ -150,7 +145,7 @@ func (c config) handleGithubDeviceStart(w http.ResponseWriter, r *http.Request) 
 	ghDeviceFlows.put(flowID, &ghDeviceFlow{
 		deviceCode: resp.DeviceCode, interval: interval,
 		deadline: time.Now().Add(time.Duration(expires) * time.Second),
-		user:     ident.UserKey, tenant: tenantSel(r), tenantID: mv.TenantID, clientID: clientID,
+		user:     ident.UserKey, tenant: c.cp.TenantSel(r), tenantID: mv.TenantID, clientID: clientID,
 		actorID: ident.ID, app: app,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -160,7 +155,7 @@ func (c config) handleGithubDeviceStart(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleGithubDevicePoll (POST /api/connections/git/github/oauth/poll).
-func (c config) handleGithubDevicePoll(w http.ResponseWriter, r *http.Request) {
+func (c connectAPI) handleGithubDevicePoll(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		FlowID string `json:"flow_id"`
 	}
@@ -178,7 +173,7 @@ func (c config) handleGithubDevicePoll(w http.ResponseWriter, r *http.Request) {
 	// different caller polling it would put the token in the first person's workspace
 	// and be told "connected". Answered as no_flow rather than forbidden — a stranger
 	// learns nothing about whether the id exists.
-	ident, aerr := c.mgr.identityFor(r.Context(), r)
+	ident, aerr := c.cp.Caller(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -218,7 +213,7 @@ func (c config) handleGithubDevicePoll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ghDeviceFlows.forget(req.FlowID)
-		writeJSON(w, http.StatusOK, c.mgr.afterGithubGrant(r.Context(), f, resp.AccessToken, resp.RefreshToken != "" && !renewable))
+		writeJSON(w, http.StatusOK, c.afterGithubGrant(r.Context(), f, resp.AccessToken, resp.RefreshToken != "" && !renewable))
 	case resp.Error == "authorization_pending":
 		writeJSON(w, http.StatusOK, map[string]any{"pending": true})
 	case resp.Error == "slow_down":
@@ -251,7 +246,7 @@ func (c config) handleGithubDevicePoll(w http.ResponseWriter, r *http.Request) {
 // closed tab) by the time GitHub answers. The row writes therefore run on a context of
 // their own and come first; the installation check, which only adds to the answer, runs
 // last and stops with the request.
-func (m *manager) afterGithubGrant(ctx context.Context, f *ghDeviceFlow, token string, expires bool) map[string]any {
+func (c connectAPI) afterGithubGrant(ctx context.Context, f *ghDeviceFlow, token string, expires bool) map[string]any {
 	out := map[string]any{"connected": true}
 	appType := githubapp.TypeFromToken(token)
 	if appType == "" {
@@ -260,13 +255,13 @@ func (m *manager) afterGithubGrant(ctx context.Context, f *ghDeviceFlow, token s
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if f.app.Source == githubapp.SourceCustom && appType != "" {
-		if err := m.store.SetTenantGitOAuthAppType(wctx, f.tenantID, gitOAuthGitHub, f.clientID, appType, githubapp.TypeByToken); err != nil {
+		if err := c.cp.Store().SetTenantGitOAuthAppType(wctx, f.tenantID, gitOAuthGitHub, f.clientID, appType, githubapp.TypeByToken); err != nil {
 			log.Printf("github oauth: record app type for tenant %s: %v", f.tenantID, err)
 		}
 	}
 	// Which app a member's token came from is the question an audit of a misbehaving
 	// app starts from, and the connection itself does not record it.
-	if err := m.store.InsertAudit(wctx, store.AuditLog{
+	if err := c.cp.Store().InsertAudit(wctx, store.AuditLog{
 		ID: store.NewID(), TenantID: f.tenantID, ActorKind: "user", ActorID: f.actorID,
 		Action: "git_oauth.github_connect", Target: gitOAuthGitHub,
 		Detail: "source=" + f.app.Source + " client_id=" + f.clientID + " app_type=" + appType, At: store.NowTS(),
@@ -302,17 +297,17 @@ type ghTokenPair struct {
 // secret, and none is sent. The pair goes to the member's own Agent and nowhere else;
 // it is never logged or put in an error. renewable is the Agent's own answer that it
 // stored the pair for renewal.
-func (c config) storeGithubToken(r *http.Request, f *ghDeviceFlow, tp ghTokenPair) (renewable bool, _ *apiError) {
-	rt, aerr := c.mgr.resolve(r.Context(), f.user, "", f.tenant)
+func (c connectAPI) storeGithubToken(r *http.Request, f *ghDeviceFlow, tp ghTokenPair) (renewable bool, _ *apiError) {
+	rt, aerr := c.cp.WorkspaceOf(r.Context(), f.user, f.tenant)
 	if aerr != nil {
 		return false, aerr
 	}
-	return putGithubToken(rt.Endpoint(), rt.Token(), f.clientID, tp)
+	return putGithubToken(c.cp.AgentClient(), rt.Endpoint(), rt.Token(), f.clientID, tp)
 }
 
 // putGithubToken is the CP→Agent leg of storeGithubToken: PUT the pair to the Agent at
-// endpoint, authenticated with the CP↔Agent bearer agentToken.
-func putGithubToken(endpoint, agentToken, clientID string, tp ghTokenPair) (bool, *apiError) {
+// endpoint, authenticated with the CP↔Agent bearer agentToken. client has to be the CP's Agent client.
+func putGithubToken(client *http.Client, endpoint, agentToken, clientID string, tp ghTokenPair) (bool, *apiError) {
 	body := map[string]any{"token": tp.Access}
 	if tp.Refresh != "" {
 		body["refresh_token"] = tp.Refresh
@@ -326,7 +321,7 @@ func putGithubToken(endpoint, agentToken, clientID string, tp ghTokenPair) (bool
 	if agentToken != "" {
 		areq.Header.Set("Authorization", "Bearer "+agentToken) // CP↔Agent auth
 	}
-	aresp, err := agentHTTPClient.Do(areq)
+	aresp, err := client.Do(areq)
 	if err != nil {
 		return false, &apiError{http.StatusBadGateway, "store_unreachable",
 			"authorized, but the workspace agent could not be reached to save the token (is the workspace running?): " + err.Error()}
