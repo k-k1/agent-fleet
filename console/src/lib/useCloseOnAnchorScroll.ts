@@ -26,3 +26,18 @@ export function useCloseOnAnchorScroll(anchorRef: RefObject<HTMLElement | null>,
     return () => window.removeEventListener("scroll", onScroll, { capture: true });
   }, [anchorRef, open]);
 }
+
+// useRowAnchor: the anchorRef for a list-owned menu, whose row can be remounted while the menu is
+// open (moved to another group by a poll). The row is looked up again after every render, so call
+// this before useCloseOnAnchorScroll: its layout effect has to run first. `attr` is a data-*
+// attribute and `value` undefined means no menu; a null `rootRef` searches the document. No
+// selector is built from `value`.
+export function useRowAnchor(rootRef: RefObject<HTMLElement | null> | null, attr: string, value: string | undefined): RefObject<HTMLElement | null> {
+  const anchorRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const root = rootRef ? rootRef.current : document;
+    const rows = value === undefined ? undefined : root?.querySelectorAll<HTMLElement>(`[${attr}]`);
+    anchorRef.current = Array.from(rows ?? []).find((el) => el.getAttribute(attr) === value) ?? null;
+  });
+  return anchorRef;
+}

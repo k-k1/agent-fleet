@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { scrollRail } from "../../test/scrollRail.ts";
 import type { Memo, MemoCategory, MemoInput } from "../../types/memo.ts";
 
 let servedMemos: Memo[] = [];
@@ -574,5 +575,41 @@ describe("repository group + button", () => {
     expect(must(composer()?.querySelector<HTMLTextAreaElement>(".memo-add-text"), "textarea").value).toBe("keep me");
     await click(top);
     expect(composer()).toBe(null);
+  });
+});
+
+describe("memo queue menus under a scroll", () => {
+  const q = (sel: string) => must(document.querySelector<HTMLElement>(sel), sel);
+  beforeEach(() => {
+    servedCats = [aCat({})];
+    servedMemos = [aMemo({ id: "m1", category: "cat" })];
+  });
+
+  it("closes a memo's menu when a scroll moves the memo", async () => {
+    await render();
+    const menu = () => document.querySelector("body > ul.ui-menu");
+    await click(q(".memo-menu-btn"));
+    expect(menu()).not.toBeNull();
+    await scrollRail(host, q(".memo-row"), false);
+    expect(menu()).not.toBeNull();
+    await scrollRail(host, q(".memo-row"));
+    expect(menu()).toBeNull();
+  });
+
+  // The head pins while its memos scroll under it, so the whole category moving is not enough.
+  it("closes a category's menu when a scroll moves its head, not merely the category", async () => {
+    await render();
+    const menu = () => document.querySelector(".memo-cat-menu");
+    const more = q(".memo-cat-more");
+    more.focus();
+    await click(more);
+    expect(menu()).not.toBeNull();
+    await scrollRail(host, q(".memo-cat"));
+    expect(menu()).not.toBeNull();
+    q(".memo-cat-menu .ui-menu-item").focus();
+    const focus = vi.spyOn(more, "focus");
+    await scrollRail(host, q(".memo-cat-head"));
+    expect(menu()).toBeNull();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 });

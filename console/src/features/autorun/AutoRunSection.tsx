@@ -23,6 +23,7 @@ import { displayName, resumeClock, usageLimitState } from "../../lib/sessionview
 import { useViewShown } from "../../lib/viewShown.ts";
 import { raw, errText, sessionDelete } from "../../core/api/client.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
+import { useCloseOnAnchorScroll, useRowAnchor } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { askConfirm } from "../../ui/confirmBridge.ts";
@@ -110,6 +111,7 @@ function RunMenu({ run, onDialog }: { run: RunRow; onDialog: (d: RunDialog) => v
   const wt = runWorktreeNode(run, repos, sessions);
   useDismiss([btnRef, menuRef], !!at, () => setAt(null));
   useCloseOnOtherMenu("run:" + run.root.name, () => setAt(null));
+  useCloseOnAnchorScroll(btnRef, !!at, () => setAt(null));
   useMenuRoving(menuRef, !!at);
   useLayoutEffect(() => {
     if (at && menuRef.current) placeFixed(menuRef.current, at.x, at.y);
@@ -183,6 +185,7 @@ function RunItem({ run, now, onDialog, openMenu, activeName }: { run: RunRow; no
         className={"autorun-run-main" + (root.name === activeName ? " autorun-run-main--active" : "")}
         aria-current={root.name === activeName ? "true" : undefined}
         data-rail-row=""
+        data-autorun-session={root.name}
         onClick={() => openSessionChat(root.name)}
         {...menuHandlers(root, openMenu)}
         title={tr("autorun.open", { name: root.name })}
@@ -210,7 +213,7 @@ function RunItem({ run, now, onDialog, openMenu, activeName }: { run: RunRow; no
         <ul className="autorun-kids">
           {children.map((c) => (
             <li key={c.name}>
-              <button type="button" className={"autorun-kid" + (c.name === activeName ? " autorun-kid--active" : "")} aria-current={c.name === activeName ? "true" : undefined} data-rail-row="" onClick={() => openSessionChat(c.name)} {...menuHandlers(c, openMenu)} title={tr("autorun.open", { name: c.name })}>
+              <button type="button" className={"autorun-kid" + (c.name === activeName ? " autorun-kid--active" : "")} aria-current={c.name === activeName ? "true" : undefined} data-rail-row="" data-autorun-session={c.name} onClick={() => openSessionChat(c.name)} {...menuHandlers(c, openMenu)} title={tr("autorun.open", { name: c.name })}>
                 <span className={"autorun-dot is-" + (waitsForMember(c) ? "waiting" : c.alive ? "running" : "ended")} aria-hidden="true" />
                 <span className="autorun-title">{displayName(c)}</span>
               </button>
@@ -232,6 +235,7 @@ function CategoryMenu({ categoryId, queue }: { categoryId: string; queue: MemoQu
   const menuRef = useRef<HTMLUListElement>(null);
   useDismiss([btnRef, menuRef], !!at, () => setAt(null));
   useMenuRoving(menuRef, !!at);
+  useCloseOnAnchorScroll(btnRef, !!at, () => setAt(null));
   useLayoutEffect(() => {
     if (at && menuRef.current) placeFixed(menuRef.current, at.x, at.y);
   });
@@ -658,6 +662,8 @@ export const AutoRunSection = memo(function AutoRunSection() {
   useLedgerWhile(terms.some((term) => !!refQuery(term.text)));
   const filterBarRef = usePublishedHeight<HTMLDivElement>("--autorun-filter-h");
   const viewRef = useRef<HTMLDivElement>(null);
+  const menuRowRef = useRowAnchor(viewRef, "data-autorun-session", menu?.open ? menu.s.name : undefined);
+  useCloseOnAnchorScroll(menuRowRef, !!menu?.open, () => setMenu((m) => (m ? { ...m, open: false } : m)));
   const shownRuns = terms.length ? runs.filter((r) => runMatches(r, labelOf(keyOf(r.categoryId)), terms, refs)) : runs;
   const ids = [...new Set(shownRuns.map((r) => keyOf(r.categoryId)))];
   const active = runCapacity ? `${runCapacity.open} / ${runCapacity.limit}` : allRuns.filter((r) => r.state !== "ended").length;

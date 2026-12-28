@@ -40,6 +40,7 @@ vi.mock("../sharing/ShareCreateModal.tsx", () => ({
   ShareCreateModal: (p: { initialTarget?: string }) => <div data-testid="share-modal" data-target={p.initialTarget} />,
 }));
 
+const { scrollRail } = await import("../../test/scrollRail.ts");
 const { AutoRunSection } = await import("./AutoRunSection.tsx");
 const { SessionModals } = await import("../sessions/SessionModals.tsx");
 const { useSessionUI } = await import("../sessions/ui.ts");
@@ -920,5 +921,27 @@ describe("AutoRunSection", () => {
       await type("run-old");
       expect(runs()).toEqual(["run-old"]);
     });
+  });
+});
+
+describe("AutoRunSection menus under a scroll", () => {
+  const q = (sel: string) => host.querySelector<HTMLElement>(sel)!;
+  const cases: Array<[string, string, string]> = [
+    ["run row's session menu", '[data-autorun-run="run-a"] .autorun-run-main', ".sess-menu"],
+    ["child row's session menu", '[data-autorun-run="run-a"] .autorun-kid', ".sess-menu"],
+    ["run's ... menu", '[data-autorun-run="run-a"] .autorun-run-menu', "body > ul.ui-menu"],
+    ["category's ... menu", ".autorun-cat-act[aria-haspopup='menu']", "body > ul.ui-menu"],
+  ];
+  it.each(cases)("closes the %s when a scroll moves what opened it", async (_, anchor, menu) => {
+    await mount();
+    await act(async () => {
+      const type = menu === ".sess-menu" ? "contextmenu" : "click";
+      q(anchor).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector(menu)).not.toBeNull();
+    await scrollRail(host, q(anchor), false);
+    expect(document.querySelector(menu)).not.toBeNull();
+    await scrollRail(host, q(anchor));
+    expect(document.querySelector(menu)).toBeNull();
   });
 });
