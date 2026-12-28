@@ -35,7 +35,7 @@ var engineWakeRetryBudget = 10 * time.Minute
 
 // engineWakeRetryInterval is the pause between attempts. Short: the gateway's own plain-path hold
 // (45s) or its streamed heartbeat already does the real waiting inside ONE call — this only keeps
-// a run of IMMEDIATE refusals (e.g. serve()'s pendingGuard, answered before either path's own wait
+// a run of IMMEDIATE refusals (e.g. Serve()'s PendingGuard, answered before either path's own wait
 // even begins) from spinning. A var for the same reason as the budget above.
 var engineWakeRetryInterval = 3 * time.Second
 

@@ -307,14 +307,14 @@ func TestEngineSessionTokenDiesWithTheEpoch(t *testing.T) {
 	memID := membershipIDOf(t, st, victim, tn)
 	g := newEngineGateway(mgr, &engineRegistry{SignKey: engineSignKey(mgr.tokenSigningRoot())})
 	epoch, _ := mgr.bridgeEpoch(ctx, memID)
-	tok := mintEngineSessionToken(bridgeKeyAt(g.reg.SignKey, epoch), memID, "s1", "llm", timeNowPlus())
-	if c, ok := g.verifyEngineSession(ctx, tok, timeNow()); !ok || c.MembershipID != memID {
+	tok := mintEngineSessionToken(bridgeKeyAt(g.Reg.SignKey, epoch), memID, "s1", "llm", timeNowPlus())
+	if c, ok := g.VerifySession(ctx, tok, timeNow()); !ok || c.MembershipID != memID {
 		t.Fatal("a session token of the current epoch must verify")
 	}
 	if _, _, err := mgr.rotateBridgeTokens(ctx, memID); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := g.verifyEngineSession(ctx, tok, timeNow()); ok {
+	if _, ok := g.VerifySession(ctx, tok, timeNow()); ok {
 		t.Fatal("a session token of the earlier epoch still verifies after a rotation")
 	}
 }
@@ -341,13 +341,13 @@ func TestAdminIssuedEngineTokenWorksAfterRotationAndReactivation(t *testing.T) {
 	accepted := func(tok string) bool {
 		req := httptest.NewRequest("POST", "/internal/engine/token", nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
-		mv, key, aerr := g.issuerMembership(req)
+		mv, key, aerr := g.IssuerMembership(req)
 		if aerr != nil {
 			return false
 		}
 		// What an accepted token buys has to verify too: the key handed back is of its epoch.
 		sess := mintEngineSessionToken(key, mv.MembershipID, "s1", "llm", timeNowPlus())
-		if _, ok := g.verifyEngineSession(ctx, sess, timeNow()); !ok {
+		if _, ok := g.VerifySession(ctx, sess, timeNow()); !ok {
 			t.Error("the session token bought with an accepted token does not verify")
 		}
 		return true
@@ -381,7 +381,7 @@ func TestAdminIssuedEngineTokenWorksAfterRotationAndReactivation(t *testing.T) {
 }
 
 // rotatingBody advances the epoch on the first Read, i.e. after the issuing token authenticated
-// and while issueSessionToken reads its request body.
+// and while IssueSessionToken reads its request body.
 type rotatingBody struct {
 	io.Reader
 	before func()
@@ -398,25 +398,25 @@ func (b *rotatingBody) Read(p []byte) (int, error) {
 
 func (b *rotatingBody) Close() error { return nil }
 
-// issueSessionToken signs the session token under the epoch the issuing token verified under. A
+// IssueSessionToken signs the session token under the epoch the issuing token verified under. A
 // rotation while the body is read must leave the token dead (or the request refused), never
 // buy a token that verifies under the new epoch with a credential that was just revoked.
 func TestEngineSessionMintAcrossARotationIsDead(t *testing.T) {
 	g, mids := engineTenantGateFixture(t)
 	mid := mids["allowed"]
-	issuing := mintEngineIssueToken(g.reg.SignKey, mid)
+	issuing := mintEngineIssueToken(g.Reg.SignKey, mid)
 	req := httptest.NewRequest(http.MethodPost, "/internal/engine/token", nil)
 	req.Header.Set("Authorization", "Bearer "+issuing)
 	req.Body = &rotatingBody{
 		Reader: strings.NewReader(`{"session":"s1","key":"llm"}`),
 		before: func() {
-			if _, _, err := g.host.(engineGatewayCP).m.rotateBridgeTokens(context.Background(), mid); err != nil {
+			if _, _, err := g.Host.(engineGatewayCP).m.rotateBridgeTokens(context.Background(), mid); err != nil {
 				t.Fatal(err)
 			}
 		},
 	}
 	rec := httptest.NewRecorder()
-	g.issueSessionToken(rec, req)
+	g.IssueSessionToken(rec, req)
 	if rec.Code == http.StatusUnauthorized {
 		return
 	}
@@ -428,7 +428,7 @@ func TestEngineSessionMintAcrossARotationIsDead(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok, _ := out["token"].(string)
-	if _, ok := g.verifyEngineSession(context.Background(), tok, time.Now()); ok {
+	if _, ok := g.VerifySession(context.Background(), tok, time.Now()); ok {
 		t.Fatal("a revoked issuing token bought a session token that verifies under the new epoch")
 	}
 }

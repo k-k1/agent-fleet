@@ -335,7 +335,7 @@ func (e *State) EnsureStarted(ctx context.Context) error {
 	view, err := e.ECS.View(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
-			// The caller's own wait ended mid-read: "not yet", so ensureReady's loop reports the
+			// The caller's own wait ended mid-read: "not yet", so EnsureReady's loop reports the
 			// wait running out (errEngineWaking, which a client retries) rather than a service
 			// that could not be read (engine_unavailable, which it does not).
 			return nil

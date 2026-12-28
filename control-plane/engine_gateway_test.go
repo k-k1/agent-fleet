@@ -154,7 +154,7 @@ func TestEngineGatewayHoldsTheFirstRequestWithHeartbeats(t *testing.T) {
 
 	api := &engineTestECS{desired: 0}
 	st := newTestEngine(t, up.URL, api)
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	// A heartbeat every 20 ms rather than every 10 s, so the test measures the mechanism
 	// rather than the wall clock. Everything else is production's.
@@ -203,7 +203,7 @@ func TestEngineGatewayReportsAFailedWakeInsideTheStream(t *testing.T) {
 	up := httptest.NewServer((&slowEngine{readyAt: time.Now().Add(time.Hour)}).handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 0})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	restore := setEngineHeartbeat(t, 20*time.Millisecond)
 	defer restore()
@@ -283,7 +283,7 @@ func TestEngineStreamHoldsThroughTheFarSidesEngineWaking(t *testing.T) {
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	defer setEngineHeartbeat(t, 20*time.Millisecond)()
 	defer setEngineStreamWakingBounds(t, 10*time.Millisecond)()
@@ -316,7 +316,7 @@ func TestEngineStreamCarriesTheFarRefusalWhenTheBudgetRunsOut(t *testing.T) {
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	defer setEngineHeartbeat(t, 20*time.Millisecond)()
 	defer setEngineStreamWakingBounds(t, 10*time.Millisecond)()
@@ -370,7 +370,7 @@ func TestEngineStreamRelaysTheEnginesOwnRefusal(t *testing.T) {
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	defer setEngineHeartbeat(t, 20*time.Millisecond)()
 
@@ -417,13 +417,13 @@ func TestEngineGatewayNonStreamingSaysRetryAfter(t *testing.T) {
 	up := httptest.NewServer((&slowEngine{readyAt: time.Now().Add(time.Hour)}).handler())
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 0})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 	t.Setenv("AF_ENGINE_WAKE_TIMEOUT", "0")
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
 	r.SetPathValue("path", "chat/completions")
-	g.plain(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{"messages":[]}`))
+	g.Plain(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{"messages":[]}`))
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
@@ -594,7 +594,7 @@ func TestEngineUsageUnreportedIsNotZero(t *testing.T) {
 		t.Fatalf("usage = %+v, want empty", s.usage)
 	}
 	g := engineGateway{}
-	// recordUsage with no manager posts nothing, so what is being pinned here is the
+	// RecordUsage with no manager posts nothing, so what is being pinned here is the
 	// classification the row would carry.
 	row := engineUsageRow{Measured: "exact"}
 	if s.usage.empty() {
@@ -603,7 +603,7 @@ func TestEngineUsageUnreportedIsNotZero(t *testing.T) {
 	if row.Measured != "none" {
 		t.Error(`an unreported call must be measured="none", never a zero-token "exact" row`)
 	}
-	g.recordUsage(t.Context(), newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{}),
+	g.RecordUsage(t.Context(), newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{}),
 		engineSessionClaims{}, testMembership(), s.usage, time.Second, true, "")
 }
 
@@ -760,12 +760,12 @@ func TestEngineGatewayDoesNotPrependV1ForComfy(t *testing.T) {
 	defer up.Close()
 
 	st := newTestComfyEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 	r.SetPathValue("path", "prompt")
-	g.plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -786,12 +786,12 @@ func TestEngineGatewayStillPrependsV1ForSdcpp(t *testing.T) {
 	defer up.Close()
 
 	st := newTestImageEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/images/generations", strings.NewReader(`{}`))
 	r.SetPathValue("path", "images/generations")
-	g.plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
 
 	if gotPath != "/v1/images/generations" {
 		t.Errorf("upstream path = %q, want /v1/images/generations", gotPath)
@@ -808,13 +808,13 @@ func TestEngineGatewayTracksServedModelFromTheHeaderOnImageRequests(t *testing.T
 	defer up.Close()
 
 	st := newTestComfyEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 	r.Header.Set("X-AF-Model", "klein-4b")
 	r.SetPathValue("path", "prompt")
-	g.plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
 
 	if served, _ := st.ServedModel(); served != "klein-4b" {
 		t.Errorf("servedModel() = %q, want klein-4b (read off X-AF-Model)", served)
@@ -840,7 +840,7 @@ func TestEngineGatewayForwardsTheCallersContentType(t *testing.T) {
 	defer up.Close()
 
 	st := newTestImageEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
 
 	const ctype = "multipart/form-data; boundary=abc123"
 	body := "--abc123\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\na cat\r\n--abc123--\r\n"
@@ -848,7 +848,7 @@ func TestEngineGatewayForwardsTheCallersContentType(t *testing.T) {
 	r := httptest.NewRequest("POST", "/engine/image/v1/images/edits", strings.NewReader(body))
 	r.Header.Set("Content-Type", ctype)
 	r.SetPathValue("path", "images/edits")
-	g.plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(body))
+	g.Plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(body))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -874,13 +874,13 @@ func TestEngineGatewayDefaultsToJSONContentType(t *testing.T) {
 	}))
 	defer up.Close()
 	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
 	r.Header.Del("Content-Type")
 	r.SetPathValue("path", "chat/completions")
-	g.plain(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte("{}"))
+	g.Plain(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte("{}"))
 
 	if gotCType != "application/json" {
 		t.Errorf("upstream Content-Type = %q, want application/json", gotCType)
@@ -1293,8 +1293,8 @@ func TestEngineReadyIsNotEndedByAnotherCallersCancellation(t *testing.T) {
 
 	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
-	if err := (engineGateway{}).ensureReady(ctx, eng); err != nil {
-		t.Fatalf("ensureReady() = %v, want the running box to be used once it answers", err)
+	if err := (engineGateway{}).EnsureReady(ctx, eng); err != nil {
+		t.Fatalf("EnsureReady() = %v, want the running box to be used once it answers", err)
 	}
 }
 
@@ -1313,9 +1313,9 @@ func TestEngineReadyOwnDeadlineMidReadIsWaking(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := (engineGateway{}).ensureReady(ctx, eng)
+	err := (engineGateway{}).EnsureReady(ctx, eng)
 	if !errors.Is(err, errEngineWaking) {
-		t.Fatalf("ensureReady() = %v, want errEngineWaking", err)
+		t.Fatalf("EnsureReady() = %v, want errEngineWaking", err)
 	}
 }
 
@@ -1328,12 +1328,12 @@ func TestEngineReadyDeadlineReportsFreshServiceReason(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 
-	err := (engineGateway{}).ensureReady(ctx, eng)
+	err := (engineGateway{}).EnsureReady(ctx, eng)
 	if !errors.Is(err, errEngineWaking) {
-		t.Fatalf("ensureReady() = %v, want retryable errEngineWaking", err)
+		t.Fatalf("EnsureReady() = %v, want retryable errEngineWaking", err)
 	}
 	if !strings.Contains(err.Error(), "no container instances met the placement constraints") {
-		t.Fatalf("ensureReady() = %v, want the ECS service's reason", err)
+		t.Fatalf("EnsureReady() = %v, want the ECS service's reason", err)
 	}
 	if api.describes != 2 {
 		t.Errorf("DescribeServices called %d times, want a final read with a live context", api.describes)
@@ -1349,7 +1349,7 @@ func TestEnginePlainDeadlineReportsServiceReasonToCaller(t *testing.T) {
 	eng := newTestEngine(t, "http://127.0.0.1:1", api)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
-	(engineGateway{}).plain(rec, r, eng, engineSessionClaims{}, store.MembershipView{}, nil)
+	(engineGateway{}).Plain(rec, r, eng, engineSessionClaims{}, store.MembershipView{}, nil)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
@@ -1377,9 +1377,9 @@ func TestEngineReadyDeadlineWithoutServiceReasonStillWakes(t *testing.T) {
 			eng := newTestEngine(t, "http://127.0.0.1:1", tc.api)
 			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 			defer cancel()
-			err := (engineGateway{}).ensureReady(ctx, eng)
+			err := (engineGateway{}).EnsureReady(ctx, eng)
 			if !errors.Is(err, errEngineWaking) || strings.Contains(err.Error(), "ECS service reported") {
-				t.Fatalf("ensureReady() = %v, want the original retryable wait error", err)
+				t.Fatalf("EnsureReady() = %v, want the original retryable wait error", err)
 			}
 		})
 	}

@@ -63,7 +63,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 		t.Fatalf("membership: %v", err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/engine/{key}/v1/{path...}", newEngineGateway(mgr, reg).serve)
+	mux.HandleFunc("/engine/{key}/v1/{path...}", newEngineGateway(mgr, reg).Serve)
 	front := httptest.NewServer(mux)
 	defer front.Close()
 	tok := mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))

@@ -15,7 +15,7 @@ package enginedial
 //   - it never polls. It runs once, when a person presses the button (ADR 0082 decision 7): the
 //     machine on the other end is somebody's own PC, and its files change only when a person put
 //     one there.
-//   - it never calls ensureReady / EnsureStarted. Those exist to buy a GPU box, and an external
+//   - it never calls EnsureReady / EnsureStarted. Those exist to buy a GPU box, and an external
 //     row has no box here to buy (ADR 0076 decision 4) — this dials the row's URL directly, the
 //     same way Healthy does, and answers "not reachable" rather than waiting on a start
 //     that would never come.

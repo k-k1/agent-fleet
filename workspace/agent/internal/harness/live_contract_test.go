@@ -152,7 +152,7 @@ func rawPost(ctx context.Context, url, token string, payload any) (int, []byte, 
 }
 
 // propsResponse is the subset of GET /props this file asserts on. Every other field
-// (total_slots, router_models, ...) is deliberately left unread — props()'s own doc
+// (total_slots, router_models, ...) is deliberately left unread — Props()'s own doc
 // comment (control-plane/engine_gateway.go) promises to relay the body, not parse and
 // rebuild it, and this test only needs to pin the fields decision 7/10 actually depend on.
 type propsResponse struct {
@@ -370,7 +370,7 @@ func TestManualLiveEngineContract(t *testing.T) {
 	})
 
 	t.Run("props_build_info_and_router_window_asymmetry", func(t *testing.T) {
-		// Never waits for a wake (props() never records demand — control-plane/
+		// Never waits for a wake (Props() never records demand — control-plane/
 		// engine_gateway.go's own doc comment) so this is a single attempt, not
 		// pollEngine: a failure here means the deployment itself is unreachable, not
 		// that a GPU box is asleep.

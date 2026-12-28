@@ -853,23 +853,23 @@ func TestRemovedMembersEngineStreamEnds(t *testing.T) {
 	defer close(release)
 	g, mids := engineTenantGateFixture(t)
 	mid := mids["allowed"]
-	g.reg.ByKey["llm"].Def.URL = up.URL
+	g.Reg.ByKey["llm"].Def.URL = up.URL
 	req := httptest.NewRequest(http.MethodPost, "/engine/llm/v1/chat/completions", strings.NewReader(`{"stream":true}`))
 	req.SetPathValue("key", "llm")
 	req.SetPathValue("path", "chat/completions")
-	req.Header.Set("Authorization", "Bearer "+mintEngineSessionToken(g.reg.SignKey, mid, "s1", "llm", time.Now().Add(time.Hour)))
+	req.Header.Set("Authorization", "Bearer "+mintEngineSessionToken(g.Reg.SignKey, mid, "s1", "llm", time.Now().Add(time.Hour)))
 	rec := httptest.NewRecorder()
 	done := make(chan struct{})
-	go func() { g.serve(rec, req); close(done) }()
+	go func() { g.Serve(rec, req); close(done) }()
 	select {
 	case <-opened:
 	case <-time.After(5 * time.Second):
 		t.Fatal("control: the stream never reached the engine")
 	}
-	if err := g.host.(engineGatewayCP).m.store.SetMembershipStatus(context.Background(), mid, "inactive"); err != nil {
+	if err := g.Host.(engineGatewayCP).m.store.SetMembershipStatus(context.Background(), mid, "inactive"); err != nil {
 		t.Fatal(err)
 	}
-	g.host.(engineGatewayCP).m.sweepRemovedMemberConns(context.Background())
+	g.Host.(engineGatewayCP).m.sweepRemovedMemberConns(context.Background())
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

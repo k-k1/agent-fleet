@@ -500,11 +500,11 @@ func TestComfyPanelKeyDoesNotFollowARedirectOffOrigin(t *testing.T) {
 		e.Def.Health = "/system_stats"
 
 		// The gateway's generation path.
-		g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
+		g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 		r.SetPathValue("path", "prompt")
-		g.plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
+		g.Plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
 
 		sent := 0
 		other.mu.Lock()

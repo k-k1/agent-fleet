@@ -170,7 +170,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 		}
 		r.SetPathValue("key", "image")
 		r.SetPathValue("path", path)
-		g.serve(rec, r)
+		g.Serve(rec, r)
 		return rec.Code, rec.Body.String()
 	}
 	call := func(tok, method, path, rawQuery, body string) (int, string) {

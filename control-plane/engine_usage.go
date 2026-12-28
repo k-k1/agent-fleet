@@ -208,7 +208,7 @@ func engineUsageRowFor(def engineDef, claims engineSessionClaims, u engineUsage,
 // changes nothing for the ledger row below (engineUsageRowFor still only counts chat engines) —
 // it exists purely so warm-model tracking (ADR 0072 decision 7) is not blind to every image
 // request the way it always has been.
-func (g engineGateway) recordUsage(ctx context.Context, eng *engineRuntimeState,
+func (g engineGateway) RecordUsage(ctx context.Context, eng *engineRuntimeState,
 	claims engineSessionClaims, mv store.MembershipView, u engineUsage, took time.Duration, ok bool, headerModel string) {
 
 	if strings.TrimSpace(u.Model) == "" {
@@ -220,7 +220,7 @@ func (g engineGateway) recordUsage(ctx context.Context, eng *engineRuntimeState,
 	// is the visible price of --models-max 1 (ADR 0072 decision 3) — or, for comfy, simply which
 	// checkpoint is now loaded (ADR 0072 decision 7's warm_model).
 	eng.NoteServed(u.Model, ok)
-	if g.store == nil {
+	if g.Store == nil {
 		return
 	}
 	// Detached from the request: the client's context is done the moment the answer is
@@ -233,7 +233,7 @@ func (g engineGateway) recordUsage(ctx context.Context, eng *engineRuntimeState,
 		// to read two tables and add them up, so the counted roles land here too.
 		g.noteEngineMembershipHour(bg, eng.Def.Key, mv, u, took, ok)
 		if count {
-			g.postUsage(bg, mv, row, eng.Def.Key)
+			g.PostUsage(bg, mv, row, eng.Def.Key)
 		}
 	}()
 }
@@ -248,7 +248,7 @@ func (g engineGateway) recordUsage(ctx context.Context, eng *engineRuntimeState,
 func (g engineGateway) noteEngineMembershipHour(ctx context.Context, key string, mv store.MembershipView,
 	u engineUsage, took time.Duration, ok bool) {
 
-	if g.store == nil || strings.TrimSpace(mv.MembershipID) == "" {
+	if g.Store == nil || strings.TrimSpace(mv.MembershipID) == "" {
 		return
 	}
 	// No Requests here: the gateway already counted the request where it was ADMITTED, which is
@@ -268,7 +268,7 @@ func (g engineGateway) noteEngineMembershipHour(ctx context.Context, key string,
 	// UTC, like every other hourly bucket in this deployment: the client shifts to local time
 	// (usage.go's usageHourFmt, enginectl/uptime.go).
 	hour := time.Now().UTC().Format(usageHourFmt)
-	if err := g.store.AddEngineMembershipHour(ctx, key, mv.MembershipID, mv.TenantID, hour, c); err != nil {
+	if err := g.Store.AddEngineMembershipHour(ctx, key, mv.MembershipID, mv.TenantID, hour, c); err != nil {
 		log.Printf("engine usage: attributing %s to membership %s: %v", key, mv.MembershipID, err)
 	}
 }
@@ -280,14 +280,14 @@ func (g engineGateway) noteEngineMembershipHour(ctx context.Context, key string,
 // engine never came up, the upstream answered 5xx — still bought a GPU box for this membership,
 // and that is precisely the spend a lending operator cannot otherwise attribute.
 func (g engineGateway) noteEngineMembershipRequest(ctx context.Context, key string, mv store.MembershipView) {
-	if g.store == nil || strings.TrimSpace(mv.MembershipID) == "" {
+	if g.Store == nil || strings.TrimSpace(mv.MembershipID) == "" {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		hour := time.Now().UTC().Format(usageHourFmt)
-		if err := g.store.AddEngineMembershipHour(ctx, key, mv.MembershipID, mv.TenantID, hour,
+		if err := g.Store.AddEngineMembershipHour(ctx, key, mv.MembershipID, mv.TenantID, hour,
 			store.EngineMembershipHourCounters{Requests: 1}); err != nil {
 			log.Printf("engine usage: attributing a %s request to membership %s: %v", key, mv.MembershipID, err)
 		}
@@ -304,10 +304,10 @@ func (g engineGateway) noteEngineMembershipRequest(ctx context.Context, key stri
 func (g engineGateway) keepUndelivered(ctx context.Context, mv store.MembershipView, row engineUsageRow,
 	engineKey, reason string) {
 
-	if g.store == nil || strings.TrimSpace(mv.MembershipID) == "" {
+	if g.Store == nil || strings.TrimSpace(mv.MembershipID) == "" {
 		return
 	}
-	err := g.store.AddEngineUsageUndelivered(ctx, store.EngineUsageRow{
+	err := g.Store.AddEngineUsageUndelivered(ctx, store.EngineUsageRow{
 		TS:           time.Now().UTC().Format(time.RFC3339),
 		MembershipID: mv.MembershipID,
 		TenantID:     mv.TenantID,
@@ -328,10 +328,10 @@ func (g engineGateway) keepUndelivered(ctx context.Context, mv store.MembershipV
 	}
 }
 
-func (g engineGateway) postUsage(ctx context.Context, mv store.MembershipView, row engineUsageRow, engineKey string) {
+func (g engineGateway) PostUsage(ctx context.Context, mv store.MembershipView, row engineUsageRow, engineKey string) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	identityID, ok, err := g.store.IdentityIDForMembership(ctx, mv.MembershipID)
+	identityID, ok, err := g.Store.IdentityIDForMembership(ctx, mv.MembershipID)
 	if err != nil || !ok {
 		log.Printf("engine usage: no identity for membership %s (%v)", mv.MembershipID, err)
 		g.keepUndelivered(ctx, mv, row, engineKey, "no_identity")
@@ -344,11 +344,11 @@ func (g engineGateway) postUsage(ctx context.Context, mv store.MembershipView, r
 	// then flip `has_workspace` on the issue-token screen, which exists to warn the operator that
 	// a membership with a workspace looks like a PERSON's and must not be lent (decision 3). The
 	// screen would be warning about a workspace this file had just created.
-	if _, ok, err := g.store.GetWorkspaceByMembership(ctx, mv.MembershipID); err != nil || !ok {
+	if _, ok, err := g.Store.GetWorkspaceByMembership(ctx, mv.MembershipID); err != nil || !ok {
 		g.keepUndelivered(ctx, mv, row, engineKey, "no_workspace")
 		return
 	}
-	endpoint, token, ok := g.host.AgentOf(ctx, identityID, mv.MembershipID)
+	endpoint, token, ok := g.Host.AgentOf(ctx, identityID, mv.MembershipID)
 	if !ok {
 		// The workspace is stopped. That is not an error: the only caller that can produce
 		// engine usage is a session inside a running workspace, so this means it went away
@@ -395,7 +395,7 @@ const engineCatalogPushConcurrency = 8
 
 // notifyEngineCatalogChanged tells every RUNNING workspace to re-read /internal/engine/catalog.
 //
-// The reverse direction already exists (postUsage above) and this uses the same transport for
+// The reverse direction already exists (PostUsage above) and this uses the same transport for
 // the same reason: a Service Connect alias is written into /etc/hosts once, at CP task start,
 // so a plain client cannot resolve a workspace created afterwards — newAgentTransport's Cloud
 // Map fallback is what finds it, and getting this wrong is silent.

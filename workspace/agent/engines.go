@@ -452,7 +452,7 @@ func engineModelWindows(e engineCatalogRow) map[string]opencode.EngineModelWindo
 // engineCatalogRows' own 15 s: this runs once per CHAT engine on every sync, and a box that is
 // not answering must not turn a catalogue refresh into a multi-engine deployment's worth of
 // waiting — the route behind it never waits for a start either (control-plane/engine_gateway.go's
-// props(), ADR 0093 decision 7).
+// Props(), ADR 0093 decision 7).
 const enginePropsTimeout = 10 * time.Second
 
 // engineMeasuredWindows remembers the last window ACTUALLY read from /props, per (engine key,
@@ -485,7 +485,7 @@ type engineWindowKey struct{ key, id string }
 //
 // nctx is 0 only when there is NOTHING to correct: a provider other than llamacpp (the only one
 // with a /props to read — comfy and sdcpp have none), or an engine that has never once answered
-// this process. Neither waits for anything: the CP's props() never runs ensureReady behind this
+// this process. Neither waits for anything: the CP's Props() never runs EnsureReady behind this
 // call, so a box that is asleep answers in milliseconds, not minutes.
 //
 // Deliberately its own budget rather than the caller's ctx: syncEngineProviders' ctx is one 30 s
@@ -554,7 +554,7 @@ type enginePropsProbe struct {
 //
 // Not routed through engineCPCall: that helper's bearer is the workspace's ISSUING token, and
 // `/engine/{key}/props` is session-token gated like every other `/engine/{key}/...` route
-// (control-plane/engine_gateway.go's props(), same claims.Key check serve() makes). The token is
+// (control-plane/engine_gateway.go's Props(), same claims.Key check Serve() makes). The token is
 // WORKSPACE-scoped (the same trade engineImageConn makes, and for the same reason): this runs
 // once at boot and again on every catalogue push, never per session.
 func enginePropsWindow(ctx context.Context, key string) enginePropsProbe {

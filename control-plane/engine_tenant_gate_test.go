@@ -1,7 +1,7 @@
 package main
 
 // engine_tenant_gate_test.go — ADR 0084 decision 7/8: a tenant denied a role must be refused
-// at all three gates (catalog, issueSessionToken, serve), and a tenant nobody has said
+// at all three gates (catalog, IssueSessionToken, serve), and a tenant nobody has said
 // anything about (nil, the stored default) must be let through exactly as before.
 //
 // Real SQLite store throughout, like engine_ingest_perm_test.go: the gate's whole job is
@@ -97,15 +97,15 @@ func engineTenantGateFixture(t *testing.T) (g engineGateway, membershipID map[st
 }
 
 // serveLLM drives POST /engine/llm/v1/chat/completions through the real mux handler (not
-// g.plain directly), so gate 3's placement in serve() is what is under test.
+// g.Plain directly), so gate 3's placement in Serve() is what is under test.
 func serveLLM(g engineGateway, membershipID string) (code int, body string) {
-	tok := mintEngineSessionToken(g.reg.SignKey, membershipID, "sess-1", "llm", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(g.Reg.SignKey, membershipID, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/engine/llm/v1/chat/completions", strings.NewReader(`{}`))
 	r.SetPathValue("key", "llm")
 	r.SetPathValue("path", "chat/completions")
 	r.Header.Set("Authorization", "Bearer "+tok)
-	g.serve(rec, r)
+	g.Serve(rec, r)
 	return rec.Code, rec.Body.String()
 }
 
@@ -134,11 +134,11 @@ func TestEngineGatewayServeGateRefusesTheDeniedTenant(t *testing.T) {
 
 // issueTokenFor drives POST /internal/engine/token as the given membership.
 func issueTokenFor(g engineGateway, membershipID string) (code int, body string) {
-	issueTok := mintEngineIssueToken(g.reg.SignKey, membershipID)
+	issueTok := mintEngineIssueToken(g.Reg.SignKey, membershipID)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/internal/engine/token", strings.NewReader(`{"key":"llm"}`))
 	r.Header.Set("Authorization", "Bearer "+issueTok)
-	g.issueSessionToken(rec, r)
+	g.IssueSessionToken(rec, r)
 	return rec.Code, rec.Body.String()
 }
 
@@ -166,11 +166,11 @@ func TestEngineGatewayIssueTokenGateRefusesTheDeniedTenant(t *testing.T) {
 // engine keys it lists.
 func catalogFor(t *testing.T, g engineGateway, membershipID string) []string {
 	t.Helper()
-	issueTok := mintEngineIssueToken(g.reg.SignKey, membershipID)
+	issueTok := mintEngineIssueToken(g.Reg.SignKey, membershipID)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/internal/engine/catalog", nil)
 	r.Header.Set("Authorization", "Bearer "+issueTok)
-	g.catalog(rec, r)
+	g.Catalog(rec, r)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("catalog: %d: %s", rec.Code, rec.Body.String())
 	}

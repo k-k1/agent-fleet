@@ -65,7 +65,7 @@ func pendingEngine(t *testing.T, ssmc engineSSMAPI) (engineGateway, *engineRunti
 		}
 	}
 	e.Catalog.Invalidate()
-	return engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}, e, st
+	return engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}, e, st
 }
 
 func pendingAsk(t *testing.T, g engineGateway, e *engineRuntimeState, model string) *apiError {
@@ -74,7 +74,7 @@ func pendingAsk(t *testing.T, g engineGateway, e *engineRuntimeState, model stri
 	// An image request names no model — ComfyUI's API has no such field — so the Agent states
 	// it in the header the usage accounting already reads.
 	r.Header.Set("X-AF-Model", model)
-	return g.pendingGuard(t.Context(), e, []byte(`{}`), r)
+	return g.PendingGuard(t.Context(), e, []byte(`{}`), r)
 }
 
 // 🔴 The window this exists for. The sidecar releases the engine as soon as the START model is
@@ -133,8 +133,8 @@ func TestEngineServeAnswersWakingWhileTheModelIsStillSyncing(t *testing.T) {
 		t.Fatalf("the test store is %T", st)
 	}
 	mgr := &manager{store: sql}
-	g = newEngineGateway(mgr, g.reg)
-	g.reg.SignKey = []byte("0123456789abcdef0123456789abcdef")
+	g = newEngineGateway(mgr, g.Reg)
+	g.Reg.SignKey = []byte("0123456789abcdef0123456789abcdef")
 	// A real membership: the gateway resolves it from the store on every request rather than
 	// trusting the token, so a stub would not get past the door.
 	tn := seedGitOAuthTenant(t, sql, "pending", "admin@pending.co.jp")
@@ -146,7 +146,7 @@ func TestEngineServeAnswersWakingWhileTheModelIsStillSyncing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok := mintEngineSessionToken(g.reg.SignKey, mem.ID, "sess-a", "image", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(g.Reg.SignKey, mem.ID, "sess-a", "image", time.Now().Add(time.Hour))
 
 	ask := func(model string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -156,7 +156,7 @@ func TestEngineServeAnswersWakingWhileTheModelIsStillSyncing(t *testing.T) {
 		r.SetPathValue("path", "prompt")
 		r.Header.Set("Authorization", "Bearer "+tok)
 		r.Header.Set("X-AF-Model", model)
-		g.serve(rec, r)
+		g.Serve(rec, r)
 		return rec
 	}
 
@@ -241,7 +241,7 @@ func pendingRefusalLines(captured, model string) []string {
 }
 
 // 🔴 The refusal has to leave a trace on the SERVER, not only in a response body nobody
-// keeps. Until this line existed, pendingGuard's 503 went out through writeAPIErr and
+// keeps. Until this line existed, PendingGuard's 503 went out through writeAPIErr and
 // nowhere else — and the caller that hits it in practice, `generate_image`, retries on every
 // Retry-After for up to a quarter of an hour and returns only the eventual success. The
 // window was therefore observable nowhere: PR #535 could only reproduce it by driving raw
@@ -357,7 +357,7 @@ func TestEngineGatewayHoldsOnlyTheModelThatIsMissing(t *testing.T) {
 	// A request naming no model at all is not this check's business: an image request that
 	// carries no header, and every chat request that names nothing, go to the engine as before.
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
-	if aerr := g.pendingGuard(t.Context(), e, []byte(`{}`), r); aerr != nil {
+	if aerr := g.PendingGuard(t.Context(), e, []byte(`{}`), r); aerr != nil {
 		t.Errorf("a request naming no model was held: %v", aerr.message)
 	}
 	// Nor is an id the catalogue does not hold — that request's answer is the 404 above.

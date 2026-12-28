@@ -231,7 +231,7 @@ func TestSendMidStreamLlamaServerOwnErrorIsNotMisreadAsWaking(t *testing.T) {
 
 // TestSendPreStreamErrorsAreClassified pins the three named kinds on the OTHER path a
 // refusal can take: an ordinary (non-streamed) writeAPIErr JSON body, answered BEFORE any
-// 200 — e.g. pendingGuard's engine_waking, an engine switched off, or an empty catalogue's
+// 200 — e.g. PendingGuard's engine_waking, an engine switched off, or an empty catalogue's
 // engine_unavailable (control-plane/engine_gateway.go:511-519, :646-649, :831-834).
 func TestSendPreStreamErrorsAreClassified(t *testing.T) {
 	cases := []struct {
