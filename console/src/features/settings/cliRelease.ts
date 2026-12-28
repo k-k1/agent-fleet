@@ -7,7 +7,7 @@
 // exactly what a quiet upstream looks like. Nobody could tell the difference until the
 // contract was run by hand the next morning.
 //
-// So the rule here is the restart badge's rule (control-plane/workspace_stale.go): never
+// So the rule here is the restart badge's rule (control-plane/internal/runtime/stale.go): never
 // draw "all fine" from an answer we do not have, and do not warn about one either. A
 // deployment with no route out never learns anything about the watcher, and shows no row
 // at all rather than a broken one.

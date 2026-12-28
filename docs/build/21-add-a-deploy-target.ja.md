@@ -81,7 +81,7 @@ CP は形態ごとの振る舞いの多くを型アサーション（Runtime な
 | `CostProfile()`: 請求があるか、何を含むか | `cost_profile.go`（`costProfiler`）| コストの画面が無く、バージョン情報はランタイムを `local` と報告する |
 | `WorkspaceImage()` | `main.go` と `version_info.go` のインラインのインタフェース | 起動時のバナーは docker のテンプレートのイメージを出し、バージョン情報は Workspace イメージを載せない |
 | `DocsMounter`: ガイドを bind mount する | `internal/runtime/runtime.go` | コンテナが `GET /internal/docs` から取得する（[04 §4.9](04-agent.ja.md)）。コンテナから見えるホストのパスが無いのに名乗ると、ガイドが空になる |
-| `Stale()`: 停止して起動し直すと別のコードが動くか | `workspace_stale.go` | 古いと報告されることがない |
+| `Stale()`: 停止して起動し直すと別のコードが動くか | `internal/runtime/stale.go` | 古いと報告されることがない |
 | `BootPhase()` | `workspace_handlers.go` のインラインのインタフェース | 起動ダイアログにフェーズが出ない |
 | `AcquireOperationFence` / `StartFencer` | `internal/runtime/runtime.go` | DB のリースだけになる。ライフサイクルの資源が CP のホスト上にあるアダプタは、OS レベルの柵も要る |
 | `MachineProfile()`、`ResizeHome()` | `workspace_machine.go`、`workspace_home_resize.go` | 名指す箱も、広げるディスクも無い |

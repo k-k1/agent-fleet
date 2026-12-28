@@ -199,6 +199,13 @@ type WorkspaceMachine struct {
 	Dedicated bool `json:"dedicated"`
 }
 
+// MachineProfiler is the optional Runtime capability, probed the way BootPhase() is. Only
+// the EC2 slot pool implements it; a runtime with no box to name declares nothing rather
+// than describing itself as if it had one.
+type MachineProfiler interface {
+	MachineProfile() WorkspaceMachine
+}
+
 // MachineProfile — the EC2 slot pool: the rung this workspace's memory request lands on
 // within its class.
 func (e *ecsEC2Runtime) MachineProfile() WorkspaceMachine {

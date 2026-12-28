@@ -1149,9 +1149,9 @@ the split ([09](09-deploy.md)).
 - **The user guide is mounted, or fetched**
   ([decisions/0064](../decisions/0064-docs-three-audiences.md)).
   - Every member gets the same tree: the `guide/` shelves and the root READMEs
-    (`guideRoots` in `control-plane/workspace_docs.go`). The developer documentation
+    (`roots` in `control-plane/internal/guidestage`). The developer documentation
     never ships.
-  - On docker and native the CP stages that tree (`stageWorkspaceDocs`) and mounts it
+  - On docker and native the CP stages that tree (`guidestage.Stage`) and mounts it
     read-only at `/usr/local/share/agent-fleet/docs`.
   - The ECS tasks have no host path the CP can write, so the agent fetches the same
     tree at start instead. It calls `GET /internal/docs` (`control-plane/docs_bridge.go`)

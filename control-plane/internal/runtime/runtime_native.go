@@ -40,7 +40,7 @@ import (
 // The layout under dataDir mirrors the docker adapter exactly — home/ is the
 // process HOME (the docker bind-mount source), claude-config/ is CLAUDE_CONFIG_DIR
 // — so a workspace's data is portable between the two local runtimes, and
-// wipeLocalHome / stageWorkspaceDocs / dirDiskUsage work unchanged.
+// wipeLocalHome / guidestage.Stage / dirDiskUsage work unchanged.
 //
 // Two launch modes (docs/log/35 §35.7.2):
 //   - traditional (AF_NATIVE_AGENT_BIN): the host-built agent runs directly with
@@ -312,7 +312,7 @@ func (n *nativeRuntime) DocsRoot() string {
 }
 
 // setDocsEnv is the CP's own AGENT_DOCS_DIR, before the deployment overlay: the staged
-// guide (stageWorkspaceDocs); the agent's fixed container path is overridden via
+// guide (guidestage.Stage); the agent's fixed container path is overridden via
 // AGENT_DOCS_DIR (agent internal/fsx/fs.go — NOT the CP-side AF_DOCS_DIR, which names the staging source).
 func (n *nativeRuntime) setDocsEnv(env map[string]string) {
 	if docs := filepath.Join(n.dataDir, "docs"); isDirPath(docs) {
@@ -484,7 +484,7 @@ func (n *nativeRuntime) abortSpawn(spawn nativeSpawn) {
 }
 
 // binStampPath / spawnStamp — what the agent was actually launched FROM, recorded
-// at Start so Stale() can notice the deployment moved on (workspace_stale.go).
+// at Start so Stale() can notice the deployment moved on (stale.go).
 //
 // The identity differs by mode, and picking the wrong one is the whole trap:
 //   - rootfs mode (the packaged native deployment): the agent binary lives INSIDE

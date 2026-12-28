@@ -28,7 +28,7 @@ source_of_truth: "コード + CI 定義"
 何もしない。docker ランタイムの Start はコンテナを消してから run し直すので、確実に入れ替わる。
 ホーム（ログイン・接続・repos）はそこでは bind mount で、イメージ更新の影響を受けない。
 Start が使うイメージと Workspace が走らせているイメージが違うと、Console に **要再起動** の
-バッジが出る（`control-plane/workspace_stale.go`）。
+バッジが出る（`control-plane/internal/runtime/stale.go`）。
 
 | 変更したもの | 反映に必要な操作 |
 |--------------|------------------|

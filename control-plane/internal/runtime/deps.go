@@ -189,7 +189,7 @@ func SetAgentResolverInit(f func(context.Context, aws.Config, string)) {
 
 // --- small helpers -----------------------------------------------------------------
 //
-// The CP has its own copies of these four in main.go / mem.go / workspace_docs.go.
+// The CP has its own copies of these four in main.go / mem.go / internal/guidestage.
 // They are three-line, side-effect-free utilities, and duplicating them is cheaper —
 // and far less coupling — than exporting a seam for each. Collapsing them into one
 // shared package is a job for the alias-collection pass.

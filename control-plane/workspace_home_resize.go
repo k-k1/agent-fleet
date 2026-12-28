@@ -19,7 +19,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 )
 
-// homeResizer is the optional Runtime capability, probed the way machineProfiler and
+// homeResizer is the optional Runtime capability, probed the way runtime.MachineProfiler and
 // sizingProfiler are. Only the EC2 slot pool implements it — it is the only runtime whose
 // disk axis is a volume that outlives the container. Everywhere else the number is a
 // Fargate task's ephemeral storage or a display-only quota, and there is nothing to grow.

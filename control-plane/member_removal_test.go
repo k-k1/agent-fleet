@@ -22,15 +22,16 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/tenantsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslistener"
 )
 
 // What a removed member's still-running workspace can reach (issue #1087). The workspace
-// holds one bearer token per Agent → CP route family, and workspaceRoutes is the list of
+// holds one bearer token per Agent → CP route family, and wslistener.Routes is the list of
 // every route it calls. Each one must refuse the token of a membership that was removed —
 // on the very next request, with no restart and no token rotation — and accept it again
 // once the person is re-invited.
 //
-// The table is driven by workspaceRoutes itself, so a route added there without a sample
+// The table is driven by wslistener.Routes itself, so a route added there without a sample
 // here fails the test rather than going unchecked.
 func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 	setRouteSwitches(t, allRouteSwitches(t)...)
@@ -124,7 +125,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 				Route: providedroutes.RouteDeployment, Binding: prSrc.Binding(), Expires: time.Now().Add(time.Hour)})
 		})},
 	}
-	// One request per workspaceRoutes pattern, as the Agent sends it.
+	// One request per wslistener.Routes pattern, as the Agent sends it.
 	samples := []struct{ method, path string }{
 		{"GET", "/internal/docs"},
 		{"GET", "/internal/branch-rules"},
@@ -247,9 +248,9 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 	ep = 2 // removal and re-activation: two advances
 	phase("restored member, tokens minted after the re-activation", false)
 
-	for p := range workspaceRoutes {
+	for p := range wslistener.Routes {
 		if !covered[p] {
-			t.Errorf("workspaceRoutes pattern %q has no sample here: add the Agent's request for it", p)
+			t.Errorf("wslistener.Routes pattern %q has no sample here: add the Agent's request for it", p)
 		}
 	}
 }

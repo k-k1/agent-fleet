@@ -1,4 +1,4 @@
-// workspace_stale.go — would a stop→start right now run different code?
+// stale.go — would a stop→start right now run different code?
 //
 // The Console only ever sees its own bundle version, so it has no way to notice that the
 // backend (workspace image / rootfs / workspace-agent binary) moved. After a deploy a
@@ -35,12 +35,9 @@
 //	native : spawn target stamped at launch ≠ the spawn target now (runtime_native.go)
 //	ecs    : fingerprint baked into the task definition Start registered ≠ the tag's now
 //	ecs-ec2: the same, delegated to the same implementation. Both in runtime_ecs_stale.go
-package main
+package runtime
 
-import (
-	"context"
-	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
-)
+import "context"
 
 // staleRuntime is the optional half of Runtime: true when a stop→start would run different
 // code. Contract: return false when the question cannot be answered (the image cannot be
@@ -49,19 +46,10 @@ type staleRuntime interface {
 	Stale(ctx context.Context) bool
 }
 
-// workspaceStale answers the question for a running workspace. Callers must only ask when
+// Stale answers the question for a running workspace. Callers must only ask when
 // state=="running": a stopped workspace picks up the new code on its next Start anyway, so
 // the answer would be meaningless.
-func workspaceStale(ctx context.Context, rt runtime.Runtime) bool {
+func Stale(ctx context.Context, rt Runtime) bool {
 	sr, ok := rt.(staleRuntime)
 	return ok && sr.Stale(ctx)
 }
-
-// --- small TTL cache ---------------------------------------------------------
-//
-// freshness / ttlCache / ttlEntry used to live here. They moved to the adapters'
-// package (internal/runtime/freshness.go) with the probes that are their only
-// writers and readers — a Go alias cannot carry ttlCache's methods, and nothing on
-// this side of the seam touches the cache, so no alias is left behind either. A var
-// that could still be reassigned here while the adapters read another one would be a
-// trap, not compatibility.

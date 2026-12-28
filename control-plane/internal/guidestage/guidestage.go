@@ -1,4 +1,4 @@
-// workspace_docs.go — provisioning of the agent-fleet user guide into each Workspace
+// Package guidestage is the provisioning of the agent-fleet user guide into each Workspace
 // container.
 //
 // Goal: the in-container agents (claude/codex/opencode) should answer questions about
@@ -21,7 +21,7 @@
 // which is how the guide accumulated links that were live in the repository and dead in
 // the reader's hands. Everyone now receives the same tree, so a link either reaches
 // everybody or nobody — and `check_closure` in scripts/docs-check.py can decide which.
-package main
+package guidestage
 
 import (
 	"archive/tar"
@@ -33,27 +33,30 @@ import (
 	"path/filepath"
 )
 
-// bakedDocsDefault is where control-plane/Dockerfile bakes the staged guide.
-const bakedDocsDefault = "/usr/local/share/agent-fleet/docs"
+// bakedDefault is where control-plane/Dockerfile bakes the staged guide.
+const bakedDefault = "/usr/local/share/agent-fleet/docs"
 
-// isDirPath reports whether p exists and is a directory.
-func isDirPath(p string) bool {
+// Available reports whether this Control Plane has a guide to hand out.
+func Available() bool { return isDir(srcDir()) }
+
+// isDir reports whether p exists and is a directory.
+func isDir(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.IsDir()
 }
 
-// docsSrcDir is the CP-side docs source. Defaults to the baked path; AF_DOCS_DIR
+// srcDir is the CP-side docs source. Defaults to the baked path; AF_DOCS_DIR
 // overrides it for local dev where the CP runs outside its image (point it at a tree
 // deploy/release/stage-docs.sh built, as deploy/local/restart-cp.sh does). An
 // absent/empty source disables the feature (best-effort).
-func docsSrcDir() string {
+func srcDir() string {
 	if v := os.Getenv("AF_DOCS_DIR"); v != "" {
 		return v
 	}
-	return bakedDocsDefault
+	return bakedDefault
 }
 
-// guideShelves are the subtrees of the baked source that are staged into a container.
+// shelves are the subtrees of the baked source that are staged into a container.
 //
 // The baked tree is already exactly the guide (stage-docs.sh applies the allowlist when
 // the image is built), so this list is defence in depth rather than the primary gate —
@@ -64,33 +67,33 @@ func docsSrcDir() string {
 // A shelf missing here is dead in every container while it looks fine in the repository
 // and in the baked image, so TestRepoDocsGuideShelvesCoverTheGuide fails when a top-level
 // directory of guide/ is neither listed here nor excluded with a reason.
-var guideShelves = []string{"user", "admin", "operate", "ref", "assets"}
+var shelves = []string{"user", "admin", "operate", "ref", "assets"}
 
-// guideRootFiles are the files at the TOP of the guide tree that ship next to the
+// rootFiles are the files at the TOP of the guide tree that ship next to the
 // shelves. The tree's own README is the entry point — the page that branches by reader
 // — and it is what the Console's user-guide button opens (console/src/app/TopBar.tsx).
 // Ship only the shelves and that button opens nothing at all, with the pane's
 // "(target is not an existing regular file)" as the only explanation on screen.
 //
-// Enumerated one by one for the same reason guideShelves is: with AF_DOCS_DIR pointed
+// Enumerated one by one for the same reason shelves is: with AF_DOCS_DIR pointed
 // at a wider tree by a local dev CP, "every file at the root" would sweep up whatever
 // else happens to sit there.
-var guideRootFiles = []string{"README.md", "README.ja.md"}
+var rootFiles = []string{"README.md", "README.ja.md"}
 
-// isFilePath reports whether p exists and is a regular file.
-func isFilePath(p string) bool {
+// isFile reports whether p exists and is a regular file.
+func isFile(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// guideRootFilePaths resolves the root files that are actually present in src, paired
+// rootFilePaths resolves the root files that are actually present in src, paired
 // with their path relative to the docs root (absent ones are skipped: best-effort, same
-// as guideRoots).
-func guideRootFilePaths(src string) []struct{ Path, Rel string } {
+// as roots).
+func rootFilePaths(src string) []struct{ Path, Rel string } {
 	var out []struct{ Path, Rel string }
-	for _, f := range guideRootFiles {
+	for _, f := range rootFiles {
 		p := filepath.Join(src, f)
-		if !isFilePath(p) {
+		if !isFile(p) {
 			continue
 		}
 		out = append(out, struct{ Path, Rel string }{p, f})
@@ -98,15 +101,15 @@ func guideRootFilePaths(src string) []struct{ Path, Rel string } {
 	return out
 }
 
-// guideRoots resolves the absolute source subtrees to ship, paired with their path
+// roots resolves the absolute source subtrees to ship, paired with their path
 // relative to the docs root. Both provisioning paths (the bind-mount staging below and
 // the tar stream in docs_bridge.go) go through this one function, so "what does a
 // container receive" has exactly one implementation.
-func guideRoots(src string) []struct{ Dir, Rel string } {
+func roots(src string) []struct{ Dir, Rel string } {
 	var out []struct{ Dir, Rel string }
-	for _, p := range guideShelves {
+	for _, p := range shelves {
 		s := filepath.Join(src, p)
-		if !isDirPath(s) {
+		if !isDir(s) {
 			continue // source subtree absent → skip (best-effort)
 		}
 		out = append(out, struct{ Dir, Rel string }{s, p})
@@ -114,18 +117,18 @@ func guideRoots(src string) []struct{ Dir, Rel string } {
 	return out
 }
 
-// writeGuideTarGz streams the guide as a gzipped tar whose paths are relative to the
+// WriteTarGz streams the guide as a gzipped tar whose paths are relative to the
 // docs root ("user/README.md", …). It is the PULL half of the same provisioning
-// decision stageWorkspaceDocs implements for docker/native: on ECS there is no host
+// decision Stage implements for docker/native: on ECS there is no host
 // path to bind-mount into a Fargate/EC2 task, so the container asks for the identical
 // set over the internal bridge instead (docs_bridge.go).
 //
 // Regular files only. A symlink in the source tree could point outside it, and the
 // extractor in the workspace refuses non-regular entries anyway — dropping them here
 // means the archive never even describes something the other side must defend against.
-func writeGuideTarGz(w io.Writer) (files int, err error) {
-	src := docsSrcDir()
-	if !isDirPath(src) {
+func WriteTarGz(w io.Writer) (files int, err error) {
+	src := srcDir()
+	if !isDir(src) {
 		return 0, nil // no baked docs → a valid, empty archive
 	}
 	gz := gzip.NewWriter(w)
@@ -152,7 +155,7 @@ func writeGuideTarGz(w io.Writer) (files int, err error) {
 		files++
 		return nil
 	}
-	for _, rf := range guideRootFilePaths(src) {
+	for _, rf := range rootFilePaths(src) {
 		fi, err := os.Stat(rf.Path)
 		if err != nil {
 			return files, err
@@ -161,7 +164,7 @@ func writeGuideTarGz(w io.Writer) (files int, err error) {
 			return files, err
 		}
 	}
-	for _, root := range guideRoots(src) {
+	for _, root := range roots(src) {
 		walkErr := filepath.WalkDir(root.Dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -189,20 +192,20 @@ func writeGuideTarGz(w io.Writer) (files int, err error) {
 	return files, gz.Close()
 }
 
-// stageWorkspaceDocs (re)builds <dataDir>/docs from the CP-baked source. Rebuilt on
+// Stage (re)builds <dataDir>/docs from the CP-baked source. Rebuilt on
 // every start so the copy tracks the image version. Best-effort: the caller ignores
 // errors so a failure just means the container starts without a docs mount, never a
 // failed start.
-func stageWorkspaceDocs(dataDir string) error {
-	src := docsSrcDir()
-	if !isDirPath(src) {
+func Stage(dataDir string) error {
+	src := srcDir()
+	if !isDir(src) {
 		return nil // no baked docs (e.g. local dev without AF_DOCS_DIR) → skip silently
 	}
 	dest := filepath.Join(dataDir, "docs")
 	if err := os.RemoveAll(dest); err != nil {
 		return fmt.Errorf("clear docs stage: %w", err)
 	}
-	for _, root := range guideRoots(src) {
+	for _, root := range roots(src) {
 		d := filepath.Join(dest, root.Rel)
 		if err := os.MkdirAll(filepath.Dir(d), 0o755); err != nil {
 			return err
@@ -211,7 +214,7 @@ func stageWorkspaceDocs(dataDir string) error {
 			return err
 		}
 	}
-	for _, rf := range guideRootFilePaths(src) {
+	for _, rf := range rootFilePaths(src) {
 		if err := os.MkdirAll(dest, 0o755); err != nil {
 			return err
 		}

@@ -703,7 +703,7 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	tp := newTeamsPermissionAPI(cfg.mgr)
 	mux.HandleFunc("GET /internal/schedules", s.WithToken(s.List))
 	mux.HandleFunc("POST /internal/schedules", s.WithToken(s.Create))
-	// The one token write that is not held: the CP builds the whole row (schedule_limit_resume.go).
+	// The one token write that is not held: the CP builds the whole row (internal/schedsrv/schedule.go).
 	mux.HandleFunc("POST /internal/schedules/limit-resume", s.WithToken(s.CreateLimitResume))
 	// The booking of a request whose answer the Agent lost (#6941).
 	mux.HandleFunc("GET /internal/schedules/limit-resume", s.WithToken(s.LimitResumeByOp))

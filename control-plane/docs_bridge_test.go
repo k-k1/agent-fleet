@@ -9,11 +9,44 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
+
+// docsShipped and docsNeverShipped are the files of the docs source the tests lay out: what every
+// container receives, and what none may, however wide AF_DOCS_DIR is.
+var docsShipped = []string{
+	// The entry page the Console's user-guide button opens, plus one file per shelf.
+	"README.md", "README.ja.md",
+	"user/start/without-terminal.md", "user/integrations/github-cli.md",
+	"ref/agents.md", "admin/resources/overview.md", "operate/install.md",
+}
+
+var docsNeverShipped = []string{
+	"build/04-workspace-agent.md", "decisions/0011-console.md", "log/p3-10.md",
+	"dev/04-workspace-agent.md",
+	// Only the README is taken from the top of the tree — a wider AF_DOCS_DIR must
+	// not turn every stray root file into shipped documentation.
+	"CONVENTIONS.md",
+}
+
+func docsTree(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, f := range append(append([]string{}, docsShipped...), docsNeverShipped...) {
+		p := filepath.Join(root, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
 
 // docsTestEnv wires an in-memory store plus the docs bridge over a miniature docs tree.
 type docsTestEnv struct {
@@ -34,7 +67,7 @@ func newDocsTestEnv(t *testing.T) *docsTestEnv {
 		t.Fatalf("migrate: %v", err)
 	}
 	master := []byte("master-key-for-docs-bridge-tests0")
-	t.Setenv("AF_DOCS_DIR", buildDocsSrc(t))
+	t.Setenv("AF_DOCS_DIR", docsTree(t))
 	return &docsTestEnv{
 		a:       newDocsAPI(&manager{store: st, master32: master, dataRoot: t.TempDir()}),
 		st:      st,
@@ -105,19 +138,6 @@ func tarNames(t *testing.T, body []byte) map[string]bool {
 // journals — which no role and no shape of request can reach.
 func TestDocsBridgeServesTheGuideToEveryRole(t *testing.T) {
 	e := newDocsTestEnv(t)
-	want := []string{
-		// The entry page the Console's user-guide button opens, plus one file per shelf.
-		"README.md", "README.ja.md",
-		"user/start/without-terminal.md", "user/integrations/github-cli.md",
-		"ref/agents.md", "admin/resources/overview.md", "operate/install.md",
-	}
-	absent := []string{
-		"build/04-workspace-agent.md", "decisions/0011-console.md", "log/p3-10.md",
-		"dev/04-workspace-agent.md",
-		// Only the README is taken from the top of the tree — a wider AF_DOCS_DIR must
-		// not turn every stray root file into shipped documentation.
-		"CONVENTIONS.md",
-	}
 	for _, role := range []string{"member", "tenant_admin", "super_admin"} {
 		t.Run(role, func(t *testing.T) {
 			mid := e.addMembership(t, "t-"+role, role)
@@ -126,12 +146,12 @@ func TestDocsBridgeServesTheGuideToEveryRole(t *testing.T) {
 				t.Fatalf("want 200 got %d (%s)", w.Code, w.Body.String())
 			}
 			names := tarNames(t, w.Body.Bytes())
-			for _, f := range want {
+			for _, f := range docsShipped {
 				if !names[f] {
 					t.Errorf("role %s: expected %s present, got %v", role, f, names)
 				}
 			}
-			for _, f := range absent {
+			for _, f := range docsNeverShipped {
 				if names[f] {
 					t.Errorf("role %s: LEAK — %s must not be served, got %v", role, f, names)
 				}

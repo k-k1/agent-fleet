@@ -153,7 +153,7 @@ func (d *dockerRuntime) startingMarker() agentStartingMarker {
 }
 
 // imageStampPath / recordImageStamp — what this container was actually launched
-// FROM, recorded at Start so Stale() can notice the tag moved (workspace_stale.go).
+// FROM, recorded at Start so Stale() can notice the tag moved (stale.go).
 // Same shape as the native runtime's spawnStamp. Two traps decide both the stamp
 // and WHAT is stamped; both were paid for on the dev fleet.
 //
@@ -238,7 +238,7 @@ func (d *dockerRuntime) imageFingerprint(ctx context.Context) string {
 // left the legacy ID stamp; image not present locally — e.g. a registry-only tag)
 // → false: never nag on a guess.
 //
-// The probe is cached (workspace_stale.go) because /api/workspace is polled every 4s
+// The probe is cached (freshness.go) because /api/workspace is polled every 4s
 // per open Console; the fingerprint only moves on a build/pull.
 func (d *dockerRuntime) Stale(ctx context.Context) bool {
 	b, err := os.ReadFile(d.imageStampPath())
@@ -356,7 +356,7 @@ func (d *dockerRuntime) Start(ctx context.Context) error {
 		args = append(args, "-v", jvm+":/usr/lib/jvm:ro")
 	}
 	// The agent-fleet user guide, staged per-start by the CP into <dataDir>/docs
-	// (stageWorkspaceDocs) — mounted read-only at the shared path the entrypoint
+	// (guidestage.Stage) — mounted read-only at the shared path the entrypoint
 	// already uses for baked assets. Absent when nothing was staged (a deployment
 	// built without bundled docs), so the mount is conditional.
 	if docs := filepath.Join(d.dataDir, "docs"); isDirPath(docs) {

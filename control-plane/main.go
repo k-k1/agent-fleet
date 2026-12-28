@@ -41,6 +41,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/writegate"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslistener"
 )
 
 // buildVersion is stamped by the release pipeline via
@@ -807,7 +808,7 @@ func main() {
 	// behaviour.
 	wsAddr := strings.TrimSpace(os.Getenv("AF_CP_INTERNAL_LISTEN"))
 	if wsAddr != "" {
-		if workspaceListenerOnEveryInterface(rtProfile, wsAddr) {
+		if wslistener.OnEveryInterface(rtProfile, wsAddr) {
 			log.Printf("WARNING: AF_CP_INTERNAL_LISTEN=%s binds every interface of this docker host, so the workspace listener is reachable from the LAN as well as from workspaces — bind the docker0 gateway address instead (09 §9.3)", wsAddr)
 		}
 	} else if mgr.internalBaseURL != "" {
@@ -1146,4 +1147,30 @@ func multipartUploadRoute(r *http.Request) bool {
 		}
 	}
 	return memberOriginHashedRoute(r)
+}
+
+// workspaceListenerHandler checks for public dev traffic before Edge
+// strips the evidence. Every allowed route carries its own bearer token.
+func workspaceListenerHandler(full *http.ServeMux, mgr *manager) http.Handler {
+	handler := logRequests(gzipMiddleware(etagJSON(mgr.invalidatesSessionsOnWrite(wslistener.Only(full)))))
+	return mgr.refusePublicDevAuth(wslistener.Edge(handler, mgr.emailHeader, withPeerIP))
+}
+
+// serveWorkspaceListener serves the workspace listener on ln, bound by recordThenServe. One that
+// cannot bind or stops serving is fatal, like the main one: workspaces configured to call it would
+// otherwise fail one feature at a time with nothing in the log saying why.
+func serveWorkspaceListener(ln net.Listener, full *http.ServeMux, mgr *manager) {
+	addr := ln.Addr().String()
+	srv := &http.Server{Addr: addr, Handler: workspaceListenerHandler(full, mgr), ReadHeaderTimeout: 10 * time.Second}
+	log.Printf("workspace listener on %s (%d routes, ADR 0106 decision 8)", addr, len(wslistener.Routes))
+	go func() {
+		if err := srv.Serve(ln); err != nil {
+			log.Fatalf("workspace listener (AF_CP_INTERNAL_LISTEN=%s): %v", addr, err)
+		}
+	}()
+}
+
+// withPeerIP records the connection's own address as the client, whatever the hop count says.
+func withPeerIP(r *http.Request) context.Context {
+	return context.WithValue(r.Context(), clientIPKey{}, resolveClientIP(r, 0))
 }

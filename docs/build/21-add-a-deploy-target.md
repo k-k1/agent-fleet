@@ -90,7 +90,7 @@ worth reading. Which target supports what, as a user sees it, is
 | `CostProfile()`: is there a bill, and what it covers | `cost_profile.go` (`costProfiler`) | no cost view, and version info reports the runtime as `local` |
 | `WorkspaceImage()` | an inline interface in `main.go` and `version_info.go` | the startup banner names the docker template's image, and version info leaves the workspace image out |
 | `DocsMounter`: the guide is bind-mounted | `internal/runtime/runtime.go` | the container pulls it from `GET /internal/docs` ([04 §4.9](04-agent.md)). Claiming it without a host path the container can see leaves the guide empty |
-| `Stale()`: would a stop and start run different code | `workspace_stale.go` | never reported stale |
+| `Stale()`: would a stop and start run different code | `internal/runtime/stale.go` | never reported stale |
 | `BootPhase()` | an inline interface in `workspace_handlers.go` | the start dialog shows no phase |
 | `AcquireOperationFence` / `StartFencer` | `internal/runtime/runtime.go` | the database lease alone. An adapter whose lifecycle resource lives on the CP's host needs an OS-level fence as well |
 | `MachineProfile()`, `ResizeHome()` | `workspace_machine.go`, `workspace_home_resize.go` | no machine to name, no disk to grow |

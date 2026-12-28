@@ -19,6 +19,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/guidestage"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -227,13 +228,13 @@ func (a workspaceAPI) workspacePayload(ctx context.Context, res *resolved, state
 		}
 	}
 	// Backend drift: the container is running older code than a fresh start would
-	// use (workspace_stale.go). The Console turns this into the WS-bar "restart required"
+	// use (internal/runtime/stale.go). The Console turns this into the WS-bar "restart required"
 	// badge and into the extra line of the update toast. Bridge tokens rotated since the
 	// container started (bridge_epoch.go) count as drift too: the running container holds dead
 	// tokens until it is restarted. Only meaningful while running —
 	// a stopped workspace picks up the new image on its next start anyway — and only
 	// emitted when true, so the payload keeps its usual shape.
-	if m["state"] == "running" && (workspaceStale(ctx, rt) || a.mgr.bridgeTokensStale(ctx, res.ws.MembershipID)) {
+	if m["state"] == "running" && (runtime.Stale(ctx, rt) || a.mgr.bridgeTokensStale(ctx, res.ws.MembershipID)) {
 		m["stale"] = true
 	}
 	// The runtime says running but the Agent has not answered for minutes and a probe
@@ -661,7 +662,7 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	// just copy megabytes onto the CP's disk for nobody; that container pulls the same
 	// tree over /internal/docs instead (docs_bridge.go).
 	if _, mounts := rt.(runtime.DocsMounter); mounts {
-		if err := stageWorkspaceDocs(a.mgr.rootedDataDir(res.ws)); err != nil {
+		if err := guidestage.Stage(a.mgr.rootedDataDir(res.ws)); err != nil {
 			log.Printf("stage workspace docs (ws=%s): %v", res.ws.ID, err)
 		}
 	}

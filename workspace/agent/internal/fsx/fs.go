@@ -52,7 +52,7 @@ func scratchRoot() string {
 // duplicating its Markdown in the frontend bundle. AGENT_DOCS_DIR overrides the
 // fixed container path for runtimes without a mount seam (AF_RUNTIME=native,
 // docs/log/34, where the CP stages docs under the workspace dataDir instead). NOTE:
-// distinct from the CP-side AF_DOCS_DIR (the staging SOURCE, workspace_docs.go).
+// distinct from the CP-side AF_DOCS_DIR (the staging SOURCE, control-plane/internal/guidestage).
 func AgentFleetDocsRoot() string {
 	if d := os.Getenv("AGENT_DOCS_DIR"); d != "" {
 		return d

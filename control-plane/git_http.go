@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/datadurable"
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslistener"
 )
 
 // Internal git provider — smart-HTTP face (docs/reference/internal-git-provider,
@@ -53,7 +54,7 @@ type gitServerAPI struct {
 // workspace listener (where the public base may be unreachable), else the public one.
 // The listener's context marker decides, never a Host or forwarding header a caller sets.
 func (a gitServerAPI) baseURLFor(r *http.Request) string {
-	if a.publicBaseURL != "" && a.internalBaseURL != "" && viaWorkspaceListener(r.Context()) {
+	if a.publicBaseURL != "" && a.internalBaseURL != "" && wslistener.Via(r.Context()) {
 		return a.internalBaseURL
 	}
 	return a.publicBaseURL

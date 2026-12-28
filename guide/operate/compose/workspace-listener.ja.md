@@ -1,6 +1,6 @@
 ---
 audience: "Docker Compose のデプロイメントで、ワークスペースから Control Plane に届かなくなった人"
-source_of_truth: "Control Plane の `AF_CP_INTERNAL_LISTEN`・`AF_CP_INTERNAL_URL` の扱い（`control-plane/main.go`・`workspace_listener.go`）と `deploy/compose/.env.example`"
+source_of_truth: "Control Plane の `AF_CP_INTERNAL_LISTEN`・`AF_CP_INTERNAL_URL` の扱い（`control-plane/main.go`・`internal/wslistener`）と `deploy/compose/.env.example`"
 ---
 
 # ワークスペースから Control Plane への接続を復旧する
