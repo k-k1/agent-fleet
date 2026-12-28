@@ -823,6 +823,37 @@ describe("unconfirmed chat delivery", () => {
     expect(resend()).toBeTruthy();
   });
 
+  it("keeps a withdrawn input out of the composer of another session", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("removed elsewhere");
+    await click($(".mirror-send"));
+    let finish!: () => void;
+    turn = () => new Promise((resolve) => { finish = () => resolve(withdrawn); });
+    await click(resend());
+    const show = (name: string) =>
+      act(async () => {
+        root!.render(
+          <ToastProvider>
+            <ConfirmProvider>
+              <MirrorView paneId="p1" session={name} sessionMeta={{ ...meta("managed"), name } as Session} active mirror onToggleMirror={() => {}} />
+            </ConfirmProvider>
+          </ToastProvider>,
+        );
+      });
+    await show("other-session");
+    await settle();
+    await act(async () => finish());
+    await settle();
+    expect(composer()!.value).toBe("");
+    await show(SESSION);
+    await settle();
+    expect($(".mirror-turn.user")?.textContent).toContain("removed elsewhere");
+    expect(composer()!.value).toBe("");
+    expect(resend()).toBeTruthy();
+  });
+
   it("restores the draft on a definite refusal", async () => {
     turn = async () => ({ status: 502, body: { error: { code: "runtime_failed" } } });
     await mount();

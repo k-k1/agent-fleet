@@ -657,6 +657,7 @@ func (q *TurnQueue) Requeue(t *Taken) bool {
 	}
 	q.head = nil
 	if q.stopPending {
+		q.noteDropped(t.In)
 		q.stopPending, q.pendingFirst = false, false
 		q.maybeEndEpisode()
 		return false
@@ -878,7 +879,7 @@ func (q *TurnQueue) DropAll() {
 	q.episode = false
 }
 
-// noteDropped records a teardown's loss of in. An input with a file waits for the next start.
+// noteDropped records in as lost without running. An input with a file waits for the next start.
 func (q *TurnQueue) noteDropped(in TurnInput) {
 	if !in.onDisk {
 		Withdrawn.Add(q.name, in.ClientMessageID)

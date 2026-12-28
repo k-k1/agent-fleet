@@ -129,3 +129,24 @@ func TestTurnRetryOfAWithdrawnInputIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// Another tab removes the input while the resend is still resuming the runtime or sending.
+func TestTurnWithdrawnWhileBeingSentIsRefused(t *testing.T) {
+	const name = "withdrawn_midway"
+	h, m := useOriginFake(t, name)
+	t.Cleanup(func() {
+		acceptedTurns.Forget(name)
+		agents.Withdrawn.Forget(name)
+	})
+	sid := session.UUID(m.Dir, name)
+	status.Persist(sid, "idle")
+	h.onSend = func() { agents.Withdrawn.Add(name, "msg_console_1") }
+	rec := postTurn(t, name, `{"op":"start","prompt":"go","clientMessageID":"msg_console_1"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"input_withdrawn"`) {
+		t.Fatalf("status = %d, body = %s, want 409 input_withdrawn", rec.Code, rec.Body.String())
+	}
+	h.next(t)
+	if st, _ := status.Read(sid); st.State != "idle" {
+		t.Fatalf("a withdrawn input left the session %q", st.State)
+	}
+}

@@ -79,6 +79,24 @@ func TestWithdrawnInputs(t *testing.T) {
 		q.Interrupt(InterruptOpts{DiscardQueue: true}, false)
 		check(t, q, map[string]bool{"a": true, "b": true})
 	})
+	t.Run("stop of an input the runtime never got", func(t *testing.T) {
+		q := queue(t, "wd-requeue", LedgerAtTake, "a", "b")
+		head := q.Take()
+		q.Commit(head)
+		q.Interrupt(InterruptOpts{}, false)
+		check(t, q, map[string]bool{"a": false}) // the runtime may still get it
+		if q.Requeue(head) {
+			t.Fatal("a stopped input was put back")
+		}
+		check(t, q, map[string]bool{"a": true, "b": false})
+	})
+	t.Run("requeue without a stop", func(t *testing.T) {
+		q := queue(t, "wd-requeue-plain", LedgerAtTake, "a")
+		head := q.Take()
+		q.Commit(head)
+		q.Requeue(head)
+		check(t, q, map[string]bool{"a": false})
+	})
 	t.Run("teardown", func(t *testing.T) {
 		q := queue(t, "wd-teardown", LedgerAtTake, "a", "b", "c")
 		q.Take()
