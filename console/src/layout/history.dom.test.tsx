@@ -4,8 +4,11 @@
 // (the back-to-close guard in lib/backClose), so the bug always surfaces as "opening and closing
 // a modal switches the tab on its own".
 import { describe, expect, it, beforeEach } from "vitest";
-import { useLayoutStore, wireLayoutHistory } from "./store.ts";
-import type { Layout } from "./types.ts";
+import { setTenant, setUser } from "../core/api/client.ts";
+import { LKEY_NEW } from "./migrate.ts";
+import { allPanes } from "./ops.ts";
+import { layoutEntry, restorableLayout, useLayoutStore, wireLayoutHistory } from "./store.ts";
+import type { Layout, OpenTarget } from "./types.ts";
 
 const tabbedLayout = (selected: string): Layout => ({
   version: 3,
@@ -93,5 +96,103 @@ describe("layout history", () => {
 
     expect(useLayoutStore.getState().layout.cols).toHaveLength(1);
     expect(selectedTab()).toBe("p1");
+  });
+});
+
+describe("whose history entry is restored", () => {
+  const store = () => useLayoutStore.getState();
+  const open = (filePath: string) => store().openTarget({ content: { kind: "file", filePath } } as OpenTarget);
+  const filesOf = (l: Layout) => allPanes(l).flatMap((p) => (p.content.kind === "file" ? [p.content.filePath] : []));
+  const files = () => filesOf(store().layout);
+  const stored = (user: string, tenant: string) => {
+    window.dispatchEvent(new Event("pagehide")); // writes a pending change now
+    const raw = localStorage.getItem(LKEY_NEW(user, tenant, "split"));
+    return raw ? filesOf(JSON.parse(raw) as Layout) : null;
+  };
+  const forward = (): Promise<void> =>
+    new Promise((resolve) => {
+      window.addEventListener("popstate", () => setTimeout(resolve, 0), { once: true });
+      history.forward();
+    });
+  let unwire: () => void;
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    setTenant("acme");
+    setUser("first");
+    store().loadMode("acme", "split");
+    unwire = wireLayoutHistory();
+    return () => {
+      unwire();
+      setUser("");
+      setTenant("");
+      useLayoutStore.setState({ owner: null });
+    };
+  });
+
+  for (const [who, user, tenant] of [
+    ["user", "second", "acme"],
+    ["tenant", "first", "other"],
+  ] as const) {
+    it(`keeps the layout, and what is stored, on Back to an entry of the previous ${who}`, async () => {
+      open("a.txt");
+      open("b.txt");
+      setUser(user);
+      setTenant(tenant);
+      store().loadMode(tenant, "split");
+      open("mine.txt");
+      await back(); // the entry the load took over
+      expect(files()).toEqual([]);
+      await back(); // a.txt, the previous owner's
+      expect(files()).toEqual([]);
+      expect(stored(user, tenant)).toEqual([]);
+      expect(stored("first", "acme")).toEqual(["b.txt"]);
+    });
+  }
+
+  it("takes the other owner's entry over, so a later Back undoes what was opened from there", async () => {
+    open("a.txt");
+    open("b.txt");
+    setUser("second");
+    store().loadMode("acme", "split");
+    await back();
+    openModal(); // its guard entry stands when the pick below is pushed, so nothing restamps the one under it
+    open("one.txt");
+    await back();
+    await back();
+    expect(files()).toEqual([]);
+  });
+
+  it("restores nothing while the layout on screen is still the previous user's", async () => {
+    open("a.txt");
+    open("b.txt");
+    setUser("second"); // the load waits for an unsaved editor
+    await back();
+    expect(files()).toEqual(["b.txt"]);
+    // Nor an entry of the newcomer's own: it would go on screen as the previous user's.
+    expect(restorableLayout({ ...layoutEntry(), owner: { user: "second", tenant: "acme" } })).toBeNull();
+  });
+
+  it("restores the user's own entry, one pushed with the drawer flag included", async () => {
+    open("a.txt");
+    history.pushState({ ...layoutEntry(), drawer: true }, ""); // as App does when the drawer opens
+    open("b.txt");
+    await back();
+    expect(files()).toEqual(["a.txt"]);
+    expect((history.state as { drawer?: boolean }).drawer).toBe(true);
+    await forward();
+    expect(files()).toEqual(["b.txt"]);
+  });
+
+  it("does not restore an entry that does not say whose it is", async () => {
+    open("older.txt");
+    const { owner: _owner, ...older } = layoutEntry();
+    open("a.txt");
+    history.replaceState(older, "");
+    history.pushState(layoutEntry(), "");
+    await back();
+    expect(files()).toEqual(["a.txt"]);
+    expect((history.state as { owner?: unknown }).owner).toEqual({ user: "first", tenant: "acme" });
   });
 });

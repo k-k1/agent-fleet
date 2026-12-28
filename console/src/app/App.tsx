@@ -15,7 +15,7 @@ import { forgetProvidedRev } from "../features/settings/tenant/providedRevision.
 import { wirePushApply } from "../core/push/wire.ts";
 import { PushPausedNote } from "./PushPausedNote.tsx";
 import { useWorkspaceStore, startWorkspacePolling } from "../core/store/workspace.ts";
-import { useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
+import { layoutEntry, restorableLayout, useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
 import { wireKeys } from "../features/keys/dispatcher.ts";
 import { useLeftRail } from "../core/store/leftRail.ts";
 import { wireTerminalReconcile } from "../terminal/service.ts";
@@ -225,7 +225,7 @@ export function App() {
     const onMobile = window.matchMedia(MOBILE_QUERY).matches;
     if (navOpen && onMobile && !onDrawerEntry) {
       try {
-        history.pushState({ __af: true, layout: useLayoutStore.getState().layout, drawer: true }, "");
+        history.pushState({ ...layoutEntry(), drawer: true }, "");
       } catch {}
     } else if (!navOpen && onDrawerEntry) {
       try {
@@ -235,11 +235,13 @@ export function App() {
   }, [navOpen]);
 
   // popstate restores navOpen from the entry's drawer flag; popNavRef tells the
-  // "close on layout change" effect above to skip (so back can REOPEN the drawer).
+  // "close on layout change" effect above to skip (so back can REOPEN the drawer). An entry that
+  // restores no layout changes none: told to skip then, the effect would skip the next navigation
+  // and leave the drawer open over it.
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
       const open = !!(e.state && e.state.drawer);
-      popNavRef.current = open;
+      popNavRef.current = restorableLayout(e.state) ? open : null;
       setNavOpen(open);
     };
     window.addEventListener("popstate", onPop);
