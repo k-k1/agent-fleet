@@ -1,6 +1,5 @@
-package main
-
-// Sign-in for registered MCP servers that require OAuth (ADR 0119 decisions 3, 4 and 10).
+// Package mcpsignin is the sign-in for registered MCP servers that require OAuth (ADR 0119 decisions
+// 3, 4 and 10).
 // Agent Fleet is the OAuth client here; this is the opposite direction from internal/mcpoauth,
 // where the Control Plane is the authorization server of its own /mcp.
 //
@@ -34,10 +33,13 @@ package main
 //	       as for the start; without grantGroup there is no check
 //	PUT    /api/mcp-servers/{id}/oauth/client  body {issuer, clientId, clientSecret?}, proxied
 //	GET    /oauth2/mcp/callback                → 302 /?mcp_oauth=ok|failed&server=<id>[&reason=<code>][&registration=<path>]
+package mcpsignin
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
@@ -52,31 +54,35 @@ import (
 )
 
 const (
-	mcpClientOAuthCallbackPath = "/oauth2/mcp/callback"
-	mcpClientOAuthCIMDPath     = "/oauth/mcp-client.json"
-	mcpClientOAuthAudit        = "mcp.client_oauth"
-	// mcpClientGrantGroupMax bounds the digest the Console echoes (the Agent's is 32 hex characters).
-	mcpClientGrantGroupMax = 128
-	mcpClientStartBodyMax  = 4 << 10
+	// CallbackPath is where an authorization server sends the browser back; its session gate is
+	// Callback's own.
+	CallbackPath = "/oauth2/mcp/callback"
+	// CIMDPath is the client ID metadata document, which an authorization server reads without a login.
+	CIMDPath    = "/oauth/mcp-client.json"
+	auditAction = "mcp.client_oauth"
+	// grantGroupMax bounds the digest the Console echoes (the Agent's is 32 hex characters).
+	grantGroupMax = 128
+	startBodyMax  = 4 << 10
 )
 
-var mcpServerIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+// ServerIDRe is the shape of a registered MCP server's id.
+var ServerIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// mcpClientOAuthReasons is the closed set of failure reasons the callback redirect may carry.
+// reasons is the closed set of failure reasons the callback redirect may carry.
 // The Agent's code is mapped through it, so nothing the Agent or the authorization server said
 // reaches the address bar except one of these words.
-var mcpClientOAuthReasons = map[string]bool{
+var reasons = map[string]bool{
 	"state_unknown": true, "state_expired": true, "state_mismatch": true, "session": true,
 	"authorization_denied": true, "iss_mismatch": true, "iss_missing": true, "no_code": true,
 	"token_exchange_failed": true, "workspace_unreachable": true, "internal": true, "failed": true,
 	"grant_group_changed": true,
 }
 
-var mcpClientOAuthRegistrations = map[string]bool{"preregistered": true, "cimd": true, "dcr": true}
+var registrations = map[string]bool{"preregistered": true, "cimd": true, "dcr": true}
 
-// mcpSignInCP is all the sign-in may ask of the Control Plane. It never holds a *manager: a new need
+// CP is all the sign-in may ask of the Control Plane. It never holds a *manager: a new need
 // is a new method here, so that what ties it to package main stays in one list.
-type mcpSignInCP interface {
+type CP interface {
 	Store() store.Store
 	PublicBaseURL() string
 	// ClientName is what this deployment calls itself to an authorization server.
@@ -91,13 +97,16 @@ type mcpSignInCP interface {
 	Workspace(ctx context.Context, identityID, membershipID string) (ws agentsignin.Workspace, ok bool)
 }
 
-// mcpSignIn holds nothing of its own, so it is made anew wherever it is needed.
-type mcpSignIn struct{ cp mcpSignInCP }
+// API holds nothing of its own, so it is made anew wherever it is needed.
+type API struct{ cp CP }
 
-func (c mcpSignIn) base() string { return strings.TrimRight(c.cp.PublicBaseURL(), "/") }
+// New is the sign-in over cp.
+func New(cp CP) API { return API{cp} }
+
+func (c API) base() string { return strings.TrimRight(c.cp.PublicBaseURL(), "/") }
 
 // callAgent sends one request to the member's Agent and returns the status and the (bounded) body.
-func (c mcpSignIn) callAgent(ctx context.Context, ws agentsignin.Workspace, method, path string, body any) (int, []byte, error) {
+func (c API) callAgent(ctx context.Context, ws agentsignin.Workspace, method, path string, body any) (int, []byte, error) {
 	var raw []byte
 	if body != nil {
 		raw, _ = json.Marshal(body)
@@ -105,10 +114,10 @@ func (c mcpSignIn) callAgent(ctx context.Context, ws agentsignin.Workspace, meth
 	return agentsignin.Call(ctx, c.cp.AgentClient(), ws.RT, method, path, raw, nil)
 }
 
-// handleMCPClientOAuthCIMD serves the deployment's client ID metadata document: one per
+// CIMD serves the deployment's client ID metadata document: one per
 // deployment, whose client_id is its own URL. CIMD needs an https URL the authorization server
 // can fetch, so anything else answers 404 and the Agent never offers it.
-func (c mcpSignIn) handleMCPClientOAuthCIMD(w http.ResponseWriter, r *http.Request) {
+func (c API) CIMD(w http.ResponseWriter, r *http.Request) {
 	base := c.base()
 	if !strings.HasPrefix(base, "https://") {
 		http.NotFound(w, r)
@@ -116,18 +125,18 @@ func (c mcpSignIn) handleMCPClientOAuthCIMD(w http.ResponseWriter, r *http.Reque
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=300")
-	_ = json.NewEncoder(w).Encode(mcpClientCIMDWire{
-		ClientID:                base + mcpClientOAuthCIMDPath,
+	_ = json.NewEncoder(w).Encode(cimdWire{
+		ClientID:                base + CIMDPath,
 		ClientName:              c.cp.ClientName(r.Context()),
-		RedirectURIs:            []string{base + mcpClientOAuthCallbackPath},
+		RedirectURIs:            []string{base + CallbackPath},
 		TokenEndpointAuthMethod: "none",
 		GrantTypes:              []string{"authorization_code", "refresh_token"},
 		ResponseTypes:           []string{"code"},
 	})
 }
 
-// mcpClientCIMDWire is the client ID metadata document (draft-ietf-oauth-client-id-metadata-document).
-type mcpClientCIMDWire struct {
+// cimdWire is the client ID metadata document (draft-ietf-oauth-client-id-metadata-document).
+type cimdWire struct {
 	ClientID                string   `json:"client_id"`
 	ClientName              string   `json:"client_name"`
 	RedirectURIs            []string `json:"redirect_uris"`
@@ -136,7 +145,14 @@ type mcpClientCIMDWire struct {
 	ResponseTypes           []string `json:"response_types"`
 }
 
-func (c mcpSignIn) auditMCPClientOAuth(ctx context.Context, st store.MCPClientOAuthState, event, reason string) {
+// newState is an unguessable sign-in state.
+func newState() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (c API) audit(ctx context.Context, st store.MCPClientOAuthState, event, reason string) {
 	target := st.ServerName
 	if target == "" {
 		target = st.ServerID
@@ -152,18 +168,18 @@ func (c mcpSignIn) auditMCPClientOAuth(ctx context.Context, st store.MCPClientOA
 	}
 	if err := c.cp.Store().InsertAudit(ctx, store.AuditLog{
 		ID: store.NewID(), TenantID: st.TenantID, ActorKind: "user", ActorID: st.IdentityID,
-		Action: mcpClientOAuthAudit, Target: target, Detail: detail,
+		Action: auditAction, Target: target, Detail: detail,
 		HTTPStatus: http.StatusOK, At: store.NowTS(),
 	}); err != nil {
 		log.Printf("mcp client oauth: audit %s: %v", event, err)
 	}
 }
 
-// handleMCPClientOAuthStart (POST /api/mcp-servers/{id}/oauth/start) prepares the sign-in and
+// Start (POST /api/mcp-servers/{id}/oauth/start) prepares the sign-in and
 // returns the URL to open.
-func (c mcpSignIn) handleMCPClientOAuthStart(w http.ResponseWriter, r *http.Request, ws agentsignin.Workspace) {
+func (c API) Start(w http.ResponseWriter, r *http.Request, ws agentsignin.Workspace) {
 	serverID := r.PathValue("id")
-	if !mcpServerIDRe.MatchString(serverID) {
+	if !ServerIDRe.MatchString(serverID) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid server id"})
 		return
 	}
@@ -182,8 +198,8 @@ func (c mcpSignIn) handleMCPClientOAuthStart(w http.ResponseWriter, r *http.Requ
 		// Alone is the member's confirmed answer to shared_signin_unavailable; it needs GrantGroup.
 		Alone bool `json:"alone"`
 	}
-	b, rerr := io.ReadAll(io.LimitReader(r.Body, mcpClientStartBodyMax+1))
-	if rerr != nil || len(b) > mcpClientStartBodyMax {
+	b, rerr := io.ReadAll(io.LimitReader(r.Body, startBodyMax+1))
+	if rerr != nil || len(b) > startBodyMax {
 		// Cut off or unreadable: a valid prefix of it must not be taken for the whole request.
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "unreadable or oversized body"})
 		return
@@ -194,21 +210,21 @@ func (c mcpSignIn) handleMCPClientOAuthStart(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	if len(in.GrantGroup) > mcpClientGrantGroupMax || (in.Alone && in.GrantGroup == "") {
+	if len(in.GrantGroup) > grantGroupMax || (in.Alone && in.GrantGroup == "") {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid grant group"})
 		return
 	}
-	if in.Registration != "" && !mcpClientOAuthRegistrations[in.Registration] {
+	if in.Registration != "" && !registrations[in.Registration] {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "unknown registration path"})
 		return
 	}
 	cimd := ""
 	if strings.HasPrefix(base, "https://") {
-		cimd = base + mcpClientOAuthCIMDPath
+		cimd = base + CIMDPath
 	}
-	state := randHex(32)
+	state := newState()
 	startBody := map[string]any{
-		"state": state, "redirectUri": base + mcpClientOAuthCallbackPath, "cimdUrl": cimd,
+		"state": state, "redirectUri": base + CallbackPath, "cimdUrl": cimd,
 		"clientName":   c.cp.ClientName(r.Context()),
 		"registration": in.Registration, "scope": in.Scope, "grantGroup": in.GrantGroup,
 	}
@@ -246,14 +262,14 @@ func (c mcpSignIn) handleMCPClientOAuthStart(w http.ResponseWriter, r *http.Requ
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	c.auditMCPClientOAuth(r.Context(), st, "started", "")
-	writeJSON(w, http.StatusOK, mcpClientStartWire{
+	c.audit(r.Context(), st, "started", "")
+	writeJSON(w, http.StatusOK, startWire{
 		AuthorizeURL: out.AuthorizeURL, Issuer: out.Issuer, Registration: out.Registration, Scope: out.Scope,
 	})
 }
 
-// mcpClientStartWire is the answer to the Console's sign-in start.
-type mcpClientStartWire struct {
+// startWire is the answer to the Console's sign-in start.
+type startWire struct {
 	AuthorizeURL string `json:"authorize_url"`
 	Issuer       string `json:"issuer"`
 	Registration string `json:"registration"`
@@ -270,15 +286,15 @@ func consoleRedirect(w http.ResponseWriter, r *http.Request, ok bool, serverID, 
 		q.Set("mcp_oauth", "ok")
 	} else {
 		q.Set("mcp_oauth", "failed")
-		if !mcpClientOAuthReasons[reason] {
+		if !reasons[reason] {
 			reason = "failed"
 		}
 		q.Set("reason", reason)
 	}
-	if mcpServerIDRe.MatchString(serverID) {
+	if ServerIDRe.MatchString(serverID) {
 		q.Set("server", serverID)
 	}
-	if mcpClientOAuthRegistrations[registration] {
+	if registrations[registration] {
 		q.Set("registration", registration)
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -286,8 +302,8 @@ func consoleRedirect(w http.ResponseWriter, r *http.Request, ok bool, serverID, 
 	http.Redirect(w, r, "/?"+q.Encode(), http.StatusFound)
 }
 
-// handleMCPClientOAuthCallback (GET /oauth2/mcp/callback) finishes a sign-in.
-func (c mcpSignIn) handleMCPClientOAuthCallback(w http.ResponseWriter, r *http.Request) {
+// Callback (GET /oauth2/mcp/callback) finishes a sign-in.
+func (c API) Callback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	state := q.Get("state")
 	if state == "" || len(state) > agentsignin.MaxCallbackParam {
@@ -308,8 +324,8 @@ func (c mcpSignIn) handleMCPClientOAuthCallback(w http.ResponseWriter, r *http.R
 	}
 	if !ok {
 		if expired {
-			c.auditMCPClientOAuth(r.Context(), st, "failed", "state_expired")
-			c.abandonMCPClientOAuth(r.Context(), st, state)
+			c.audit(r.Context(), st, "failed", "state_expired")
+			c.abandon(r.Context(), st, state)
 			consoleRedirect(w, r, false, st.ServerID, "state_expired", st.Registration)
 			return
 		}
@@ -320,9 +336,9 @@ func (c mcpSignIn) handleMCPClientOAuthCallback(w http.ResponseWriter, r *http.R
 	// then, so there is nothing to abandon.
 	forwarded := false
 	fail := func(reason string) {
-		c.auditMCPClientOAuth(r.Context(), st, "failed", reason)
+		c.audit(r.Context(), st, "failed", reason)
 		if !forwarded {
-			c.abandonMCPClientOAuth(r.Context(), st, state)
+			c.abandon(r.Context(), st, state)
 		}
 		consoleRedirect(w, r, false, st.ServerID, reason, st.Registration)
 	}
@@ -365,13 +381,13 @@ func (c mcpSignIn) handleMCPClientOAuthCallback(w http.ResponseWriter, r *http.R
 	if status != http.StatusOK {
 		var e agentsignin.Error
 		reason := "failed"
-		if json.Unmarshal(raw, &e) == nil && mcpClientOAuthReasons[e.Error.Code] {
+		if json.Unmarshal(raw, &e) == nil && reasons[e.Error.Code] {
 			reason = e.Error.Code
 		}
 		if e.Error.Issuer != "" {
 			st.Issuer = e.Error.Issuer
 		}
-		if mcpClientOAuthRegistrations[e.Error.Registration] {
+		if registrations[e.Error.Registration] {
 			st.Registration = e.Error.Registration
 		}
 		fail(reason)
@@ -385,16 +401,16 @@ func (c mcpSignIn) handleMCPClientOAuthCallback(w http.ResponseWriter, r *http.R
 	if done.Issuer != "" {
 		st.Issuer = done.Issuer
 	}
-	if mcpClientOAuthRegistrations[done.Registration] {
+	if registrations[done.Registration] {
 		st.Registration = done.Registration
 	}
-	c.auditMCPClientOAuth(r.Context(), st, "completed", "")
+	c.audit(r.Context(), st, "completed", "")
 	consoleRedirect(w, r, true, st.ServerID, "", st.Registration)
 }
 
-// abandonMCPClientOAuth tells the Agent to drop the verifier it holds for a state that failed
+// abandon tells the Agent to drop the verifier it holds for a state that failed
 // here. The Agent expires it on its own; this only shortens the window. Best effort.
-func (c mcpSignIn) abandonMCPClientOAuth(ctx context.Context, st store.MCPClientOAuthState, state string) {
+func (c API) abandon(ctx context.Context, st store.MCPClientOAuthState, state string) {
 	ws, ok := c.cp.Workspace(ctx, st.IdentityID, st.MembershipID)
 	if !ok || ws.ID != st.WorkspaceID {
 		return
@@ -406,12 +422,12 @@ func (c mcpSignIn) abandonMCPClientOAuth(ctx context.Context, st store.MCPClient
 		map[string]string{"state": state, "error": "abandoned"})
 }
 
-// handleMCPClientOAuthDisconnect (DELETE /api/mcp-servers/{id}/oauth) revokes at the
+// Disconnect (DELETE /api/mcp-servers/{id}/oauth) revokes at the
 // authorization server when it offers revocation and deletes the grant either way. It is a CP
 // handler rather than a plain proxy so the disconnect is audited.
-func (c mcpSignIn) handleMCPClientOAuthDisconnect(w http.ResponseWriter, r *http.Request, ws agentsignin.Workspace) {
+func (c API) Disconnect(w http.ResponseWriter, r *http.Request, ws agentsignin.Workspace) {
 	serverID := r.PathValue("id")
-	if !mcpServerIDRe.MatchString(serverID) {
+	if !ServerIDRe.MatchString(serverID) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid server id"})
 		return
 	}
@@ -419,7 +435,7 @@ func (c mcpSignIn) handleMCPClientOAuthDisconnect(w http.ResponseWriter, r *http
 	// An unparsable, repeated or empty guard is refused, never read as "no guard": that would turn
 	// a damaged one into the unconditional disconnect.
 	q, qerr := url.ParseQuery(r.URL.RawQuery)
-	if vals, present := q["grantGroup"]; qerr != nil || (present && (len(vals) != 1 || vals[0] == "" || len(vals[0]) > mcpClientGrantGroupMax)) {
+	if vals, present := q["grantGroup"]; qerr != nil || (present && (len(vals) != 1 || vals[0] == "" || len(vals[0]) > grantGroupMax)) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid grant group"})
 		return
 	} else if present {
@@ -458,7 +474,7 @@ func (c mcpSignIn) handleMCPClientOAuthDisconnect(w http.ResponseWriter, r *http
 		if !out.Revoked {
 			reason = "not_revoked_at_as"
 		}
-		c.auditMCPClientOAuth(r.Context(), store.MCPClientOAuthState{
+		c.audit(r.Context(), store.MCPClientOAuthState{
 			IdentityID: ws.Ident.ID, TenantID: ws.MV.TenantID, ServerID: serverID, Issuer: out.Issuer,
 		}, "disconnected", reason)
 	}

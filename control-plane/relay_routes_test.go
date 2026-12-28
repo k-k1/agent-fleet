@@ -199,7 +199,7 @@ func (f countingRuntimeFactory) New(runtime.Workspace, runtime.SecretKeys, []str
 // agentProbeAnswers is what the fake Agent answers for a route instead of 200 {}, where the CP
 // audits only an answer that reports a change.
 var agentProbeAnswers = map[string]string{
-	// oauth_mcp_client.go audits the disconnect only when the Agent says a grant was dropped.
+	// internal/mcpsignin audits the disconnect only when the Agent says a grant was dropped.
 	"DELETE /mcp-servers/x1/oauth": `{"serverId":"x1","issuer":"https://issuer.invalid","hadGrant":true,"revoked":true}`,
 	// A worktree-output call is audited only when the answer lists a removed directory.
 	"POST /cleanup/worktree-output": `{"status":"candidate","removed":[{"rel":"node_modules","bytes":1}]}`,

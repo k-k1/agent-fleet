@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
@@ -835,17 +836,17 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	// only in the Agent process's memory, so a wake-triggered task swap mid-flow
 	// silently drops it otherwise.
 	restLogin := proxy.withResolved(proxy.restLoginFlow)
-	// OAuth sign-in for MCP servers that require it (ADR 0119 P2, oauth_mcp_client.go). start
+	// OAuth sign-in for MCP servers that require it (ADR 0119 P2, internal/mcpsignin). start
 	// and disconnect are CP handlers (state, session binding, audit); status and the member's
 	// client id are plain proxies. The Agent's /oauth/callback is never proxied from the Console.
 	withRes, signIn := proxy.withResolved, newMCPSignIn(cfg)
-	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/start", withRes(onSignInWorkspace(signIn.handleMCPClientOAuthStart)))
-	mux.HandleFunc("DELETE /api/mcp-servers/{id}/oauth", withRes(onSignInWorkspace(signIn.handleMCPClientOAuthDisconnect)))
+	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/start", withRes(onSignInWorkspace(signIn.Start)))
+	mux.HandleFunc("DELETE /api/mcp-servers/{id}/oauth", withRes(onSignInWorkspace(signIn.Disconnect)))
 	// The callback sits under the auth-exempt /oauth2/ prefix and gates on the session itself.
 	// The CIMD document is exempted by its exact path: nothing else under /oauth/ is public.
-	mux.HandleFunc("GET "+mcpClientOAuthCallbackPath, signIn.handleMCPClientOAuthCallback)
-	exemptExact(mcpClientOAuthCIMDPath)
-	mux.HandleFunc("GET "+mcpClientOAuthCIMDPath, signIn.handleMCPClientOAuthCIMD)
+	mux.HandleFunc("GET "+mcpsignin.CallbackPath, signIn.Callback)
+	exemptExact(mcpsignin.CIMDPath)
+	mux.HandleFunc("GET "+mcpsignin.CIMDPath, signIn.CIMD)
 	// A Bitbucket connect or disconnect changes what the member may post, so the cached
 	// posting capability is withdrawn on both sides of the Agent's answer (#2709).
 	bbReset := proxy.withResolved(func(w http.ResponseWriter, r *http.Request, res *resolved) {
