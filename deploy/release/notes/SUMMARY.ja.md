@@ -45,6 +45,7 @@
 - **[プルリクエスト]** GitLab、Gitea、Bitbucket で閉じられたリクエストの通知が、まれに重複または欠落する問題を修正 ([#7010](https://github.com/k-k1/agent-fleet/issues/7010), [#7174](https://github.com/k-k1/agent-fleet/issues/7174))
 - **[設定]** エラーの影響をその項目だけに限定 ([#7192](https://github.com/k-k1/agent-fleet/issues/7192))
 - **[Console]** 左ペインのメニューを対象の行が動いたときに閉じ、狭い「稼働中」ビューにもリポジトリ名を表示 ([#7214](https://github.com/k-k1/agent-fleet/issues/7214), [#7182](https://github.com/k-k1/agent-fleet/issues/7182))
+- **[Claude Code]** 停止後、ターミナルに次のプロンプトの候補が表示されていると送信できない問題を修正 ([#7307](https://github.com/k-k1/agent-fleet/issues/7307))
 - **[ミラー]** 入力欄に代わってターミナルの画面が表示されている間、質問とプランのカードを無効化 ([#7262](https://github.com/k-k1/agent-fleet/issues/7262))
 - **[管理]** 完了を確認できないメンバー操作を完了と表示する問題を修正 ([#7095](https://github.com/k-k1/agent-fleet/issues/7095))
 - **[サインイン]** 同じアカウントを登録するリクエストが同時に届いたときのエラーを修正 ([#7290](https://github.com/k-k1/agent-fleet/issues/7290))

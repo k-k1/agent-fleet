@@ -46,6 +46,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 - **[pull requests]** Rare duplicate or missing notices for closed GitLab, Gitea and Bitbucket requests ([#7010](https://github.com/k-k1/agent-fleet/issues/7010), [#7174](https://github.com/k-k1/agent-fleet/issues/7174))
 - **[settings]** Contain an error to its own section ([#7192](https://github.com/k-k1/agent-fleet/issues/7192))
 - **[console]** Close left-pane menus when scrolling moves their row, and keep repository names visible in a narrow Active view ([#7214](https://github.com/k-k1/agent-fleet/issues/7214), [#7182](https://github.com/k-k1/agent-fleet/issues/7182))
+- **[claude]** Sends refused after a stop while the terminal shows a suggested prompt ([#7307](https://github.com/k-k1/agent-fleet/issues/7307))
 - **[mirror]** Disable question and plan cards while a terminal screen replaces the message box ([#7262](https://github.com/k-k1/agent-fleet/issues/7262))
 - **[admin]** Do not show an unconfirmed member action as finished ([#7095](https://github.com/k-k1/agent-fleet/issues/7095))
 - **[sign-in]** An error when simultaneous requests register the same account ([#7290](https://github.com/k-k1/agent-fleet/issues/7290))
