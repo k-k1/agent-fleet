@@ -158,6 +158,16 @@ func TestCivitaiRedSwitchIsAuditedAndRefusedWhereUnavailable(t *testing.T) {
 	if code, out := put(`{"enabled":true}`); code != http.StatusOK || !out.Enabled {
 		t.Fatalf("switch on = %d %+v", code, out)
 	}
+	// false switches it off, so a body without the field must be refused rather than read as false.
+	stored, _ := st.GetSetting(t.Context(), engineadmin.CivitaiRedSetting)
+	for _, body := range []string{`{}`, `{"enabled":null}`} {
+		if code, _ := put(body); code != http.StatusBadRequest {
+			t.Errorf("PUT %s = %d, want 400", body, code)
+		}
+		if v, _ := st.GetSetting(t.Context(), engineadmin.CivitaiRedSetting); v != stored {
+			t.Fatalf("PUT %s changed the stored switch from %q to %q", body, stored, v)
+		}
+	}
 
 	logs, err := st.ListAuditByTenant(t.Context(), "", 100)
 	if err != nil {

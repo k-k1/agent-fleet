@@ -281,7 +281,7 @@ func TestCompactTerminalHistoryKeepsBracketedPaste(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 3 {
-			f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+			f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0o600)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,7 +305,7 @@ func TestCompactTerminalHistoryKeepsAnOffAtTheCut(t *testing.T) {
 		if err := os.WriteFile(path, []byte("\x1b[?2004h"+strings.Repeat("a", 50)+"\x1b[?2004l"+strings.Repeat("x", fill)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0o600)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -473,15 +472,9 @@ const finalHistoryWait = time.Second
 // finalHistory returns the recorded output of a session that has just ended. The recorder is a
 // process of its own and holds a lock on its file until it has written everything.
 func finalHistory(name string) []byte {
-	f, err := os.Open(terminalHistoryPath(name))
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	for end := time.Now().Add(finalHistoryWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == nil {
-			break
-		}
+	path := terminalHistoryPath(name)
+	for end := time.Now().Add(finalHistoryWait); time.Now().Before(end) && !terminalHistoryReleased(path); {
+		time.Sleep(10 * time.Millisecond)
 	}
 	history, _ := readTerminalHistory(name)
 	return history

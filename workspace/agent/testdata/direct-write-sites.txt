@@ -74,5 +74,4 @@
 1 internal/userinstr/userinstr.go
 1 node_install.go
 1 repo_jobs.go
-1 terminal_history.go
 1 ui_prefs.go

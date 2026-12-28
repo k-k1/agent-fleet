@@ -65,8 +65,9 @@ func (a Admin) SetTenantEngineAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Role        string `json:"role"`
-		MembersOnly bool   `json:"members_only"`
+		Role string `json:"role"`
+		// A pointer because false opens the role to every member: a body without the field must not do that.
+		MembersOnly *bool `json:"members_only"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid json"})
@@ -76,7 +77,12 @@ func (a Admin) SetTenantEngineAccess(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_role", "role must be llm or image"})
 		return
 	}
-	if err := a.cp.Store().SetEngineMembersOnly(r.Context(), t.ID, body.Role, body.MembersOnly); err != nil {
+	if body.MembersOnly == nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "members_only is required"})
+		return
+	}
+	membersOnly := *body.MembersOnly
+	if err := a.cp.Store().SetEngineMembersOnly(r.Context(), t.ID, body.Role, membersOnly); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -87,9 +93,9 @@ func (a Admin) SetTenantEngineAccess(w http.ResponseWriter, r *http.Request) {
 	_ = a.cp.Store().InsertAudit(r.Context(), store.AuditLog{
 		ID: store.NewID(), TenantID: t.ID, ActorKind: "user", ActorID: ident.ID,
 		Action: "tenant.engine_access", Target: t.Slug,
-		Detail: body.Role + " members_only=" + strconv.FormatBool(body.MembersOnly), At: store.NowTS(),
+		Detail: body.Role + " members_only=" + strconv.FormatBool(membersOnly), At: store.NowTS(),
 	})
-	writeJSON(w, http.StatusOK, engineAccessRoleSavedWire{Tenant: t.Slug, Role: body.Role, MembersOnly: body.MembersOnly})
+	writeJSON(w, http.StatusOK, engineAccessRoleSavedWire{Tenant: t.Slug, Role: body.Role, MembersOnly: membersOnly})
 }
 
 // SetMemberEngineAccess (PUT /api/admin/tenants/{slug}/engine-access/members
@@ -102,7 +108,8 @@ func (a Admin) SetMemberEngineAccess(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		MembershipID string `json:"membership_id"`
 		Role         string `json:"role"`
-		Granted      bool   `json:"granted"`
+		// A pointer because false revokes the grant: a body without the field must not do that.
+		Granted *bool `json:"granted"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid json"})
@@ -112,6 +119,11 @@ func (a Admin) SetMemberEngineAccess(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_role", "role must be llm or image"})
 		return
 	}
+	if body.Granted == nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "granted is required"})
+		return
+	}
+	granted := *body.Granted
 	// The membership id comes from the client, so it is checked against THIS tenant's
 	// roster: a tenant_admin must not be able to write a grant row onto another tenant's seat.
 	members, err := a.cp.Store().ListMembersByTenant(r.Context(), t.ID)
@@ -130,7 +142,7 @@ func (a Admin) SetMemberEngineAccess(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &APIError{http.StatusNotFound, "no_member", "no such member in this tenant"})
 		return
 	}
-	if err := a.cp.Store().SetEngineGrant(r.Context(), t.ID, target.MembershipID, body.Role, body.Granted); err != nil {
+	if err := a.cp.Store().SetEngineGrant(r.Context(), t.ID, target.MembershipID, body.Role, granted); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
@@ -143,9 +155,9 @@ func (a Admin) SetMemberEngineAccess(w http.ResponseWriter, r *http.Request) {
 	_ = a.cp.Store().InsertAudit(r.Context(), store.AuditLog{
 		ID: store.NewID(), TenantID: t.ID, ActorKind: "user", ActorID: ident.ID,
 		Action: "member.engine_access", Target: target.UserKey,
-		Detail: body.Role + " granted=" + strconv.FormatBool(body.Granted), At: store.NowTS(),
+		Detail: body.Role + " granted=" + strconv.FormatBool(granted), At: store.NowTS(),
 	})
-	writeJSON(w, http.StatusOK, engineAccessGrantSavedWire{MembershipID: target.MembershipID, Role: body.Role, Granted: body.Granted})
+	writeJSON(w, http.StatusOK, engineAccessGrantSavedWire{MembershipID: target.MembershipID, Role: body.Role, Granted: granted})
 }
 
 // tenantEngineAccessWire is the GET /api/admin/tenants/{slug}/engine-access response, read by
