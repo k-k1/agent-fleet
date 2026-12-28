@@ -9,53 +9,16 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
-	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// comfyAuthStub is a ComfyUI that records the Authorization header of every health probe.
-type comfyAuthStub struct {
-	*httptest.Server
-	mu    sync.Mutex
-	auths []string
-}
-
-func newComfyAuthStub(t *testing.T) *comfyAuthStub {
-	t.Helper()
-	s := &comfyAuthStub{}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.auths = append(s.auths, r.Header.Get("Authorization"))
-		s.mu.Unlock()
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	t.Cleanup(s.Close)
-	return s
-}
-
-func (s *comfyAuthStub) lastAuth(t *testing.T) string {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.auths) == 0 {
-		t.Fatalf("%s was never asked anything", s.URL)
-	}
-	return s.auths[len(s.auths)-1]
-}
-
-func (s *comfyAuthStub) calls() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.auths)
-}
 
 // comfyPanelManager is a manager with a store and a master key, so the key is really sealed.
 func comfyPanelManager(t *testing.T) (*manager, store.Store) {
@@ -180,12 +143,12 @@ func TestComfyPanelWinsOverEnvAtBootAndNeverGetsTheEnvKey(t *testing.T) {
 		if !engineHealthy(ctx, e) {
 			t.Fatal("the panel's ComfyUI was not reached")
 		}
-		if got := panelSrv.lastAuth(t); got != tc.wantAuth {
+		if got := panelSrv.LastAuth(t); got != tc.wantAuth {
 			t.Errorf("panel key %q: the panel's host was sent Authorization %q, want %q", tc.key, got, tc.wantAuth)
 		}
 	}
-	if envSrv.calls() != 0 {
-		t.Errorf("the environment's host was asked %d time(s) while the panel holds the role", envSrv.calls())
+	if envSrv.Calls() != 0 {
+		t.Errorf("the environment's host was asked %d time(s) while the panel holds the role", envSrv.Calls())
 	}
 }
 
@@ -256,7 +219,7 @@ func TestComfyPanelSaveSwapsTheRowLiveAndClearFallsBackToEnv(t *testing.T) {
 	}
 
 	mustOK(t, a, "PUT", `{"url":"`+panelSrv.URL+`","key":"panel-secret"}`)
-	if !engineHealthy(ctx, reg.Get("image")) || panelSrv.lastAuth(t) != "Bearer panel-secret" {
+	if !engineHealthy(ctx, reg.Get("image")) || panelSrv.LastAuth(t) != "Bearer panel-secret" {
 		t.Fatalf("the panel's host was not asked with the panel's key")
 	}
 	// Key kept when the form sends none, cleared on request.
@@ -463,74 +426,6 @@ func TestComfyPanelStateIsOnTheEngineListForTheOperatorOnly(t *testing.T) {
 	}
 }
 
-// redirectStub answers every path with a 302 to target, except the health path, which is up.
-func redirectStub(t *testing.T, target string) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/system_stats" && !strings.Contains(r.URL.RawQuery, "hop") {
-			_, _ = w.Write([]byte(`{}`))
-			return
-		}
-		http.Redirect(w, r, target+r.URL.Path, http.StatusFound)
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-// A 302 from the panel's URL to the same host on another port must not carry the panel key
-// there: net/http copies Authorization onto such a hop, so the panel row's requests refuse it —
-// on the health probe and on the gateway's generation path alike. An environment row keeps
-// net/http's own rules (the hop is followed, as before).
-func TestComfyPanelKeyDoesNotFollowARedirectOffOrigin(t *testing.T) {
-	ctx := context.Background()
-	for _, tc := range []struct {
-		origin   string
-		wantSent bool
-	}{
-		{engineOriginPanel, false},
-		{engineOriginEnv, true},
-	} {
-		other := newComfyAuthStub(t)
-		up := redirectStub(t, other.URL)
-		e := &engineRuntimeState{Def: engineComfyRow(up.URL, tc.origin), APIKey: "panel-probe-secret",
-			Catalog: newEngineCatalog(nil, "image")}
-
-		// The health probe, sent to a path that redirects.
-		e.Def.Health = "/system_stats?hop=1"
-		healthy := engineHealthy(ctx, e)
-		e.Def.Health = "/system_stats"
-
-		// The gateway's generation path.
-		g := enginegw.Gateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
-		rec := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
-		r.SetPathValue("path", "prompt")
-		g.Plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
-
-		sent := 0
-		other.mu.Lock()
-		for _, a := range other.auths {
-			if a == "Bearer panel-probe-secret" {
-				sent++
-			}
-		}
-		other.mu.Unlock()
-		if tc.wantSent {
-			if sent != 2 || !healthy || rec.Code != http.StatusOK {
-				t.Errorf("env row: key reached the redirect target %d time(s), healthy=%v, gateway=%d; want the hop followed as before",
-					sent, healthy, rec.Code)
-			}
-			continue
-		}
-		if sent != 0 || other.calls() != 0 {
-			t.Errorf("panel row: the redirect target was asked %d time(s), %d with the panel key", other.calls(), sent)
-		}
-		if healthy || rec.Code == http.StatusOK {
-			t.Errorf("panel row: an off-origin redirect counted as success (healthy=%v, gateway=%d)", healthy, rec.Code)
-		}
-	}
-}
-
 // failingSettings fails every write of the panel's row while fail is set.
 type failingSettings struct {
 	store.Store
@@ -574,14 +469,14 @@ func TestComfyPanelFailedWriteKeepsThePreviousPair(t *testing.T) {
 	}
 	rebooted := newEngineRegistry(ctx, mgr)
 	e := rebooted.Get("image")
-	if e == nil || !engineHealthy(ctx, e) {
+	if e == nil || !enginedial.Healthy(ctx, e.Dial()) {
 		t.Fatal("after a reboot the previous panel URL is not served")
 	}
-	if got := oldSrv.lastAuth(t); got != "Bearer key-a" {
+	if got := oldSrv.LastAuth(t); got != "Bearer key-a" {
 		t.Errorf("the previous URL was sent %q after a reboot, want its own key", got)
 	}
-	if newSrv.calls() != 0 {
-		t.Errorf("the URL of a failed save was asked %d time(s)", newSrv.calls())
+	if newSrv.Calls() != 0 {
+		t.Errorf("the URL of a failed save was asked %d time(s)", newSrv.Calls())
 	}
 }
 

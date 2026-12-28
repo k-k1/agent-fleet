@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -83,19 +82,6 @@ type fakeTTSAudit struct{ logs []store.AuditLog }
 func (f *fakeTTSAudit) InsertAudit(_ context.Context, l store.AuditLog) error {
 	f.logs = append(f.logs, l)
 	return nil
-}
-
-func testSettingsStore(t *testing.T) store.Store {
-	t.Helper()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	if err := st.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	return st
 }
 
 // TestTTSControllerTick drives the shell end to end against the ECS fake and a fake

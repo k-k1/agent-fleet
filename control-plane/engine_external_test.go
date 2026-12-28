@@ -21,40 +21,8 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
-	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// comfyStub is a ComfyUI as far as the gateway is concerned: /system_stats is the health path
-// the synthesised row declares, and the native API lives at the root (no /v1).
-func comfyStub() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/system_stats" {
-			_, _ = w.Write([]byte(`{"system":{"comfyui_version":"0.3.0"}}`))
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"prompt_id": "p1", "seen": r.URL.Path})
-	})
-}
-
-// newTestExternalEngine is the row AF_COMFY_URL synthesises, wired the way newEngineRegistry
-// wires it: a catalogue, a settings store, and nothing else at all.
-//
-// It goes through engineComfyEnvRow rather than writing the fields out, so a change to what the
-// environment synthesises reaches every test below instead of passing against a hand-built row.
-func newTestExternalEngine(t *testing.T, url string, settings store.Store) *engineRuntimeState {
-	t.Helper()
-	t.Setenv("AF_COMFY_URL", url)
-	def, _, ok := engineComfyEnvRow()
-	if !ok {
-		t.Fatalf("engineComfyEnvRow() synthesised no row for %s", url)
-	}
-	e := &engineRuntimeState{Def: def, Catalog: newEngineCatalog(nil, def.Key)}
-	if settings != nil {
-		e.Settings, e.Catalog = settings, newEngineCatalog(settings, def.Key)
-	}
-	return e
-}
 
 // --- decision 2: AF_COMFY_URL, and who wins ------------------------------------
 
@@ -229,105 +197,6 @@ func TestEngineRegistryLlmURLIgnoredAgainstAManagedRow(t *testing.T) {
 	}
 	if got := buf.String(); !strings.Contains(got, "AF_LLM_URL") || !strings.Contains(got, "is ignored") {
 		t.Errorf("log = %q, want a line naming AF_LLM_URL as ignored", got)
-	}
-}
-
-// --- decision 2: the reloader has nothing to say about an external row ---------
-
-// The synthesised row is not in the SSM table at all, so EVERY branch of apply would fire on
-// it whenever any other row changed: a "restart the Control Plane" line about a service the
-// table never mentioned, ten seconds after the last one, for ever.
-func TestEngineTableReloaderLeavesExternalRowsAlone(t *testing.T) {
-	e := newTestExternalEngine(t, "http://192.0.2.20:8188", nil)
-	r := enginerun.NewTableReloader(&fakePendingSSM{}, "/af-ws/engines", &engineRegistry{
-		ByKey: map[string]*engineRuntimeState{"image": e},
-	}, "")
-	var buf bytes.Buffer
-	defer captureLog(&buf)()
-
-	// A row that differs in service, url, health and provider — four of the fields
-	// the reloader compares one by one.
-	if r.Apply(engineTable{Engines: []engineDef{{
-		Key: "image", Service: "af-image", URL: "http://image.af.internal:8080",
-		Health: "/health", Provider: "sdcpp",
-	}}}) {
-		t.Error("apply reported a change against an externally managed row")
-	}
-	// And a table that does not mention it, which is the ordinary case.
-	if r.Apply(engineTable{}) {
-		t.Error("apply reported a change for a row the table never held")
-	}
-	if buf.Len() != 0 {
-		t.Errorf("the reloader wrote %q about an engine it does not own", buf.String())
-	}
-	if e.Def.URL != "http://192.0.2.20:8188" {
-		t.Errorf("the row moved to %q", e.Def.URL)
-	}
-}
-
-// --- decision 4: nothing here can start it -------------------------------------
-
-// The forwarding half is unchanged, and this says so: health passes, the request goes upstream
-// with no /v1 prefix, and the answer comes back.
-func TestEngineGatewayForwardsToAnExternalEngine(t *testing.T) {
-	up := httptest.NewServer(comfyStub())
-	defer up.Close()
-	e := newTestExternalEngine(t, up.URL, nil)
-	g := enginegw.Gateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
-
-	rec := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
-	r.SetPathValue("path", "prompt")
-	g.Plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), `"seen":"/prompt"`) {
-		t.Errorf("body = %s, want the request forwarded to /prompt", rec.Body.String())
-	}
-}
-
-// And the half decision 4 changes. A LAN box that is not answering does not come up because
-// the fleet waited, so the refusal is immediate, is `engine_unavailable` rather than the
-// `engine_waking` the provider retries for sixteen minutes, and names the URL an operator can
-// go and look at.
-func TestEngineGatewayFailsAtOnceWhenAnExternalEngineIsDown(t *testing.T) {
-	up := httptest.NewServer(comfyStub())
-	url := up.URL
-	up.Close() // nothing is listening on it any more
-	e := newTestExternalEngine(t, url, nil)
-	g := enginegw.Gateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
-
-	rec := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
-	r.SetPathValue("path", "prompt")
-	started := time.Now()
-	g.Plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
-	waited := time.Since(started)
-
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var out struct {
-		Error struct{ Code, Message string } `json:"error"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("body %s: %v", rec.Body.String(), err)
-	}
-	if out.Error.Code != "engine_unavailable" {
-		t.Errorf("code = %q, want engine_unavailable (engine_waking buys 16 minutes of retries "+
-			"for a box nothing here can start)", out.Error.Code)
-	}
-	if !strings.Contains(out.Error.Message, url+"/system_stats") {
-		t.Errorf("message = %q, want the health URL the operator has to go and look at", out.Error.Message)
-	}
-	if !strings.Contains(out.Error.Message, "externally managed") {
-		t.Errorf("message = %q, want it to say who owns the engine", out.Error.Message)
-	}
-	// One health probe and out. The plain path would otherwise hold for 45 seconds.
-	if waited > 10*time.Second {
-		t.Errorf("the refusal took %s — something waited for a start that cannot happen", waited)
 	}
 }
 

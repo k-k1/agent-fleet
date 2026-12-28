@@ -18,7 +18,6 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
-	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -220,35 +219,6 @@ func TestEngineCatalogSourceFailureKeepsThePreviousAnswer(t *testing.T) {
 }
 
 // --- decision 10: warm is read, never probed ---------------------------------
-
-// 🔴 The site ADR 0079's review found broken. Probing here would be the health call decision 5
-// refuses — fired from the admin panel on every load, and on a row whose URL contains the engine
-// path it buys a GPU box — and answering false would report every borrowed engine cold for ever.
-func TestBorrowedWarmComesFromTheMirror(t *testing.T) {
-	remotes := engine.NewRemotesFor("https://af.example.invalid", "afei_borrower", nil, catalogOverlay{
-		Catalog: `{"engines":[{"key":"image","negative_always":"  watermark  ","model_rows":[{"id":"sdxl","warm":true}]}]}`,
-		Next:    enginedial.Client,
-	})
-	rem := remotes.ForKey("image")
-	e := &engineRuntimeState{
-		Def:    engineDef{Key: "image", URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
-		Remote: rem,
-	}
-	// Nothing observed yet: false, and no request made. The URL is unroutable, so a probe would
-	// show up as a multi-second test rather than a wrong answer.
-	if e.Warm(t.Context()) {
-		t.Error("warm() = true before the far side reported anything")
-	}
-	remotes.RefreshAll(t.Context(), nopRemoteHost{})
-	if !e.Warm(t.Context()) {
-		t.Error("warm() = false while the far catalogue reports a warm model")
-	}
-	// And the far administrator's exclusion list is read from the same place rather than from a
-	// local setting nobody over there can see.
-	if got := e.NegativeAlways(t.Context()); got != "watermark" {
-		t.Errorf("negativeAlways() = %q, want the far side's list", got)
-	}
-}
 
 // The admin row says whose engine this is, and it says it from the ROW rather than from the
 // constant this branch used to write. A remote row that announced itself as `external` would

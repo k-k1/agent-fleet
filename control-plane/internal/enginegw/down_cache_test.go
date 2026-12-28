@@ -1,4 +1,4 @@
-package main
+package enginegw_test
 
 // The negative cache in front of the generation path's health probe (ADR 0082 unresolved 1).
 //
@@ -17,11 +17,13 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun/enginetest"
 )
 
 // countingEngine is an external row pointing at a server that counts health probes and can be
 // switched between answering and refusing.
-func countingEngine(t *testing.T, healthy *atomic.Bool, probes *atomic.Int32) (*engineRuntimeState, enginegw.Gateway) {
+func countingEngine(t *testing.T, healthy *atomic.Bool, probes *atomic.Int32) (*enginerun.State, enginegw.Gateway) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		probes.Add(1)
@@ -32,8 +34,8 @@ func countingEngine(t *testing.T, healthy *atomic.Bool, probes *atomic.Int32) (*
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
-	e := newTestExternalEngine(t, srv.URL, nil)
-	return e, enginegw.Gateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
+	e := enginetest.NewExternalEngine(t, srv.URL, nil)
+	return e, enginegw.Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{e.Def.Key: e}}}
 }
 
 // The whole point: the SECOND request does not dial at all. Nothing here can start an external
