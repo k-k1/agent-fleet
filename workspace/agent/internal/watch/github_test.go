@@ -340,6 +340,42 @@ func TestGitHubReadyNeedsEveryCheckGreen(t *testing.T) {
 	}
 }
 
+func TestGitHubRepostedStatusIsNoNewVersion(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[pullPath] = openPull(boolp(true), "clean")
+	f.bodies[runsPath] = map[string]any{"total_count": 0, "check_runs": []any{}}
+	f.bodies[reviewsPath] = []any{}
+	status := func(updated, url string) map[string]any {
+		return map[string]any{"total_count": 1, "statuses": []any{map[string]any{
+			"context": "ci", "state": "success", "updated_at": updated, "target_url": url}}}
+	}
+	g := newTestGitHub(t, f)
+	var cur json.RawMessage
+	completed := func(body map[string]any) string {
+		t.Helper()
+		f.bodies[statusPath] = body
+		evs, next, _, err := g.Poll(context.Background(), "github:o/r#7", cur, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur = next
+		for _, ev := range evs {
+			if ev.Type == "pr.checks.completed" {
+				return ev.Version
+			}
+		}
+		t.Fatalf("no pr.checks.completed in %s", types(evs))
+		return ""
+	}
+	first := completed(status("2026-12-28T08:14:34Z", "https://ci/1"))
+	if got := completed(status("2026-12-28T08:26:18Z", "https://ci/1")); got != first {
+		t.Fatalf("a re-post of the same status is a new version: %s -> %s", first, got)
+	}
+	if got := completed(status("2026-12-28T08:30:00Z", "https://ci/2")); got == first {
+		t.Fatalf("a status with a new target URL kept the version %s", got)
+	}
+}
+
 func TestGitHubDismissedReviewLiftsARequest(t *testing.T) {
 	id, who := changesRequested([]ghReview{
 		{ID: 1, State: "CHANGES_REQUESTED", User: struct {

@@ -291,7 +291,6 @@ func (c *ghStatus) UnmarshalJSON(b []byte) error {
 type ghStatusItem struct {
 	Context   string `json:"context"`
 	State     string `json:"state"`
-	UpdatedAt string `json:"updated_at"`
 	TargetURL string `json:"target_url"`
 }
 
@@ -535,8 +534,10 @@ type checkSummary struct {
 // the row is internal/cifold's, shared with the work-item panel and the rail. The panel's extra
 // lookups (queued workflow runs, unreported required contexts) are not made here: a poll spends
 // a rate budget the panel does not (ADR 0133 rule 6.2), so this can read lower than the panel
-// only when such a run or context exists. The fingerprint covers every check's identity, state
-// and completion time, so a re-run on the same commit is a new version.
+// only when such a run or context exists. The fingerprint covers every check run's identity,
+// state and completion time, and every commit status's context, state and target URL, so a re-run
+// on the same commit is a new version. A status's updated_at stays out: a workflow that re-posts
+// one (migration-version.yml, on every push to the base) would repeat the notice each time.
 func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 	var cs checkSummary
 	var parts []string
@@ -565,7 +566,7 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 		case "failure", "error":
 			cs.failed = append(cs.failed, DataItem{Text: s.Context, URL: s.TargetURL})
 		}
-		parts = append(parts, fmt.Sprintf("s%s|%s|%s", s.Context, s.State, s.UpdatedAt))
+		parts = append(parts, fmt.Sprintf("s%s|%s|%s", s.Context, s.State, s.TargetURL))
 	}
 	sort.Strings(parts)
 	h := sha256.Sum256([]byte(strings.Join(parts, "\n")))
