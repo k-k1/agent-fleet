@@ -105,8 +105,8 @@ func TestFireRefusesRouteSelection(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"new", "reuse"} {
 		for _, kind := range []string{"", "claude", "codex"} {
-			// A zero wakeFirer would panic on the first store call: the refusal has to come first.
-			_, _, err := (&wakeFirer{}).fire(t.Context(), store.Schedule{ID: "s", SessionMode: mode, AgentKind: kind,
+			// Without a store the first store call would panic: the refusal has to come first.
+			_, _, err := (&wakeFirer{cp: scheduleCPOn(nil)}).fire(t.Context(), store.Schedule{ID: "s", SessionMode: mode, AgentKind: kind,
 				Route: "vertex", RouteConnection: "c1"}, time.Now())
 			if err == nil || !strings.Contains(err.Error(), "route_unsupported") {
 				t.Errorf("fire %s/%q = %v, want a route_unsupported refusal", mode, kind, err)
@@ -228,8 +228,8 @@ func TestCreatePathsRefuseAnUnservedProvidedRoute(t *testing.T) {
 		t.Fatalf("the refused create reached the Agent: %v", rc.bodies)
 	}
 	for _, mode := range []string{"new", "reuse"} {
-		// A zero wakeFirer would panic on the first store call: the refusal has to come first.
-		_, _, err := (&wakeFirer{}).fire(t.Context(), store.Schedule{ID: "s", SessionMode: mode, AgentKind: "claude",
+		// Without a store the first store call would panic: the refusal has to come first.
+		_, _, err := (&wakeFirer{cp: scheduleCPOn(nil)}).fire(t.Context(), store.Schedule{ID: "s", SessionMode: mode, AgentKind: "claude",
 			Route: "bedrock-deployment"}, time.Now())
 		if err == nil || !strings.Contains(err.Error(), "route_connection_unavailable") {
 			t.Errorf("fire %s = %v", mode, err)
