@@ -60,7 +60,8 @@ type Host interface {
 	CheckTenantAdminAccess(ctx context.Context, ident store.Identity, tenantID, slug string) *APIError
 	// AllowsEngineIngest reads the operator's grant out of a tenant's stored limits.
 	AllowsEngineIngest(limits string) bool
-	// CatalogChanged may block; callers start it in a goroutine.
+	// CatalogChanged must start the push in the background and return: handlers call it directly,
+	// some with ComfyWriteMu held.
 	CatalogChanged(ctx context.Context, role string)
 	// UsageHourWindow reads ?from= and ?to= as the hour buckets every usage screen shares.
 	UsageHourWindow(r *http.Request, now time.Time) (fromDay, toDay, fromHour, toHour string, aerr *APIError)
@@ -232,7 +233,7 @@ func (a Panel) Put(w http.ResponseWriter, r *http.Request, ident store.Identity)
 	// generate_image hiding an engine that is ready, for up to that whole TTL. Placed BEFORE the
 	// class gate's early return: the mode is stored on that path too. (Measured on af-sandbox,
 	// ADR 0072 P2 実機検証: `mode=ondemand` did not reach a running session until the TTL.)
-	go a.Host.CatalogChanged(context.WithoutCancel(r.Context()), key)
+	a.Host.CatalogChanged(context.WithoutCancel(r.Context()), key)
 	e.Ctrl.NoteAdminAction() // a cooldown must never refuse the person who pressed the button
 	// ON starts the box HERE, so the class gate has to be consulted HERE as well: without it
 	// this route is a way around the wait, and the box it buys is the previous rung's (ADR 0074
@@ -527,7 +528,7 @@ func (a Panel) PutNegative(w http.ResponseWriter, r *http.Request, ident store.I
 	log.Printf("engines: %s excluded keywords %s by %s", key, state, ident.ID)
 	// The Agent caches the catalogue this rides on, so a change that nobody is told about takes
 	// up to 10 minutes to reach a running session. The same detached fan-out a model change uses.
-	go a.Host.CatalogChanged(context.WithoutCancel(ctx), key)
+	a.Host.CatalogChanged(context.WithoutCancel(ctx), key)
 	writeJSON(w, http.StatusOK, a.Row(ctx, e))
 }
 
