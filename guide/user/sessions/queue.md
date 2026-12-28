@@ -103,6 +103,8 @@ Input already received by the agent cannot be recalled by stopping. Whether a mi
 
 If a send shows **"Delivery unconfirmed"**, check the conversation for the prompt before pressing **"Send again"**. In a Managed Muse session, a recovered prompt may appear in a discard notice with a similar warning. Check the conversation before using **"Put back"** to prepare a resend.
 
+In a Managed session, if the input was removed from the queue or discarded in the meantime (in another tab, for example), **"Send again"** does not send it. The text and its files return to the input box. If the box already holds something, clear it and press **"Send again"** once more.
+
 ### Terminal (CLI) sessions
 
 Terminal sessions follow the CLI's native behavior.

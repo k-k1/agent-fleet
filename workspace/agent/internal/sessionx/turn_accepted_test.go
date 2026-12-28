@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,7 +22,7 @@ func TestTurnRetryOfAnAcceptedInputIsAnsweredOnly(t *testing.T) {
 		t.Run(op, func(t *testing.T) {
 			name := "retry_" + op
 			h, m := useOriginFake(t, name)
-			t.Cleanup(func() { delete(acceptedTurns.byName, name) })
+			t.Cleanup(func() { acceptedTurns.Forget(name) })
 			body := `{"op":"` + op + `","prompt":"go","clientMessageID":"msg_console_1"}`
 			if rec := postTurn(t, name, body); rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
@@ -91,13 +92,40 @@ func TestFirstInstructionTurnCarriesAttachments(t *testing.T) {
 	}
 }
 
-func TestAcceptedTurnIDsAreBounded(t *testing.T) {
-	const name = "bounded"
-	t.Cleanup(func() { delete(acceptedTurns.byName, name) })
-	for i := range acceptedTurnIDs + 1 {
-		acceptedTurns.add(name, string(rune('A'+i)))
-	}
-	if acceptedTurns.has(name, "A") || !acceptedTurns.has(name, "B") || acceptedTurns.has(name, "") {
-		t.Fatal("the oldest id should be the only one dropped")
+// A resend of an input that was taken out of the queue must not be answered as accepted: nothing
+// will run it, and the sender would wait for good.
+func TestTurnRetryOfAWithdrawnInputIsRefused(t *testing.T) {
+	for _, accepted := range []bool{true, false} {
+		for _, op := range []string{"start", "steer"} {
+			t.Run(fmt.Sprintf("%s accepted=%t", op, accepted), func(t *testing.T) {
+				name := fmt.Sprintf("withdrawn_%s_%t", op, accepted)
+				h, m := useOriginFake(t, name)
+				t.Cleanup(func() {
+					acceptedTurns.Forget(name)
+					agents.Withdrawn.Forget(name)
+				})
+				body := `{"op":"` + op + `","prompt":"go","clientMessageID":"msg_console_1"}`
+				if accepted {
+					postTurn(t, name, body)
+					h.next(t)
+				}
+				sid := session.UUID(m.Dir, name)
+				status.Persist(sid, "idle")
+				agents.Withdrawn.Add(name, "msg_console_1")
+				rec := postTurn(t, name, body)
+				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"input_withdrawn"`) {
+					t.Fatalf("status = %d, body = %s, want 409 input_withdrawn", rec.Code, rec.Body.String())
+				}
+				if len(h.got) != 0 {
+					t.Fatalf("the retry reached the driver: %+v", <-h.got)
+				}
+				if st, _ := status.Read(sid); st.State != "idle" {
+					t.Fatalf("the retry left the session %q", st.State)
+				}
+				// What the member sends again goes out under a new id.
+				postTurn(t, name, `{"op":"`+op+`","prompt":"go","clientMessageID":"msg_console_2"}`)
+				h.next(t)
+			})
+		}
 	}
 }

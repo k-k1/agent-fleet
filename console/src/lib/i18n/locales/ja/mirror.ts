@@ -432,6 +432,9 @@ export const mirror = {
   "mirror.delivery_unconfirmed": "送信を確認できませんでした",
   "mirror.delivery_unconfirmed_hint": "このメッセージはすでに届いている可能性があります。再送する前に会話を確認してください。",
   "mirror.resend_prompt": "もう一度送る",
+  "mirror.resend_withdrawn": "このメッセージは取り消されたか破棄されていたため、再送していません。入力欄に戻しました。",
+  "mirror.resend_withdrawn_busy":
+    "このメッセージは取り消されたか破棄されていたため、再送していません。入力欄を空にしてから「もう一度送る」を押すと戻せます。",
   "mirror.mark.pill": "マーカーを引く",
   "mirror.mark.strip_title": "マーカー",
   "mirror.mark.strip_authors": "{n} 人",

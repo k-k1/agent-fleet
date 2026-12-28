@@ -96,6 +96,7 @@ export const errors = {
   "err.queued_steer_unavailable": "実行中のターンにこのレポートを届けられませんでした。",
   "err.already_started": "すでに始まっているため、取り戻せません。",
   "err.not_queued": "もうキューにありません。",
+  "err.input_withdrawn": "このメッセージは取り消されたか破棄されていたため、再送していません。",
   "err.not_managed": "この操作はマネージドのセッションでだけ使えます。",
   "err.missing_id": "ID が指定されていません。",
   "err.question_pending":

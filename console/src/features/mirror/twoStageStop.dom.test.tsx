@@ -750,6 +750,79 @@ describe("unconfirmed chat delivery", () => {
     expect(turnBodies).toEqual([first, first]);
   });
 
+  const withdrawn = { status: 409, body: { error: { code: "input_withdrawn", message: "withdrawn" } } };
+
+  it("drops a withdrawn input's bubble and puts it back into the composer", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("removed elsewhere");
+    await click($(".mirror-send"));
+    turn = async () => withdrawn;
+    await click(resend());
+    expect($(".mirror-turn.user")).toBeNull();
+    expect(composer()!.value).toBe("removed elsewhere");
+    expect(toasts().join("\n")).toMatch(/入力欄に戻しました|back in the input box/);
+    expect(turnBodies).toHaveLength(2);
+    // Sending it again is a new input, under a new id.
+    turn = async () => accepted;
+    await click($(".mirror-send"));
+    const ids = turnBodies.map((b) => (b as { clientMessageID: string }).clientMessageID);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("keeps a withdrawn input's bubble while the composer holds another draft", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("removed elsewhere");
+    await click($(".mirror-send"));
+    await typeDraft("another draft");
+    turn = async () => withdrawn;
+    await click(resend());
+    expect(composer()!.value).toBe("another draft");
+    expect($(".mirror-turn.user")?.textContent).toContain("removed elsewhere");
+    expect(resend()?.disabled).toBe(false);
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0]).toMatch(/入力欄を空にして|Clear the input box/);
+    await typeDraft("");
+    await click(resend());
+    expect(composer()!.value).toBe("removed elsewhere");
+    expect($(".mirror-turn.user")).toBeNull();
+  });
+
+  it("gives a withdrawn attachment-only input back as its file", async () => {
+    const path = "/workspace/agent-fleet/pasted/session/paste-1.png";
+    useSendQueueStore.getState().add(SESSION, "", [path]);
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    turn = async () => withdrawn;
+    await click(resend());
+    expect($(".mirror-turn.user")).toBeNull();
+    turn = async () => accepted;
+    await click($(".mirror-send"));
+    expect(turnBodies.at(-1)).toMatchObject({ prompt: "", attachments: [path] });
+  });
+
+  it("keeps a withdrawn input of a chat that was closed before the answer", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("removed elsewhere");
+    await click($(".mirror-send"));
+    let finish!: () => void;
+    turn = () => new Promise((resolve) => { finish = () => resolve(withdrawn); });
+    await click(resend());
+    await act(async () => root!.unmount());
+    host?.remove();
+    finish();
+    await settle();
+    await mount();
+    expect($(".mirror-turn.user")?.textContent).toContain("removed elsewhere");
+    expect(resend()).toBeTruthy();
+  });
+
   it("restores the draft on a definite refusal", async () => {
     turn = async () => ({ status: 502, body: { error: { code: "runtime_failed" } } });
     await mount();
