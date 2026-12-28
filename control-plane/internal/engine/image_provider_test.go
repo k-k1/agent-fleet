@@ -21,7 +21,7 @@ func TestImageProviderServable(t *testing.T) {
 	} {
 		got := engine.ImageProviderServable(engine.Def{API: tc.api, Provider: tc.provider})
 		if got != tc.want {
-			t.Errorf("imageProviderServable(api=%q, provider=%q) = %v, want %v", tc.api, tc.provider, got, tc.want)
+			t.Errorf("engine.ImageProviderServable(api=%q, provider=%q) = %v, want %v", tc.api, tc.provider, got, tc.want)
 		}
 	}
 }

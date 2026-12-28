@@ -26,7 +26,7 @@ func TestEngineDisplayStateDoesNotContradictTheButton(t *testing.T) {
 		{"running", enginemode.OnDemand, "running"},
 	} {
 		if got := engineadmin.DisplayState(tc.raw, tc.mode); got != tc.want {
-			t.Errorf("engineDisplayState(%q, %q) = %q, want %q", tc.raw, tc.mode, got, tc.want)
+			t.Errorf("engineadmin.DisplayState(%q, %q) = %q, want %q", tc.raw, tc.mode, got, tc.want)
 		}
 	}
 }

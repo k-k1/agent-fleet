@@ -193,7 +193,7 @@ func TestObjectIDFromKeyDropsTheQuantisationTag(t *testing.T) {
 		"image/checkpoints/Model-BF16.safetensors":                            "model",
 	} {
 		if got := engineadmin.ObjectIDFromKey(key); got != want {
-			t.Errorf("engineObjectIDFromKey(%q) = %q, want %q", key, got, want)
+			t.Errorf("engineadmin.ObjectIDFromKey(%q) = %q, want %q", key, got, want)
 		}
 	}
 	// A proposal that collides is suffixed; an id the operator SUPPLIED is refused instead, because

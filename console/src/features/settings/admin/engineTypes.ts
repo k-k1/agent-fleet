@@ -143,7 +143,7 @@ export type EngineModel = {
    *  is the convention the 探す tab already draws hits with. */
   preview_url?: string;
   thumb_url?: string;
-  /** The page `source` names, composed by the CP (engineSourceURL). Absent when it could not be
+  /** The page `source` names, composed by the CP (modelsource.SourceURL). Absent when it could not be
    *  composed, and the panel branches on THAT rather than parsing the string a second time:
    *  `civitai:<id>` is a model VERSION id and `/models/<id>` opens a different model, and a
    *  `url:` source is the direct download of the weights rather than a page. */
