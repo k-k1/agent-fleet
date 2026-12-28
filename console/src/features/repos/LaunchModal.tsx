@@ -1761,7 +1761,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           onToggle={() => toggleSection("place", placeOpen, setPlaceOpen)}
         >
             <div className="ui-field">
-            <div className="ui-seg">
+            <div className="ui-seg launch-place-seg">
               <button type="button" className={"seg-btn" + (worktree ? " seg-btn--active" : "")} onClick={() => setWorktree(true)}>
                 <Icon name="repo-forked" /> {tr("launch.new_worktree")}
                 <span className="seg-sub">{tr("launch.new_worktree_sub")}</span>
@@ -1783,7 +1783,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                 {/* Branch: create a new one, or use an existing branch as it is. */}
                 <div className="ui-field">
                   <span className="ui-field-label">{tr("launch.field.branch")}</span>
-                  <div className="ui-seg">
+                  <div className="ui-seg launch-place-seg">
                     <button
                       type="button"
                       className={"seg-btn" + (branchMode === "new" ? " seg-btn--active" : "")}

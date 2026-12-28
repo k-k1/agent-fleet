@@ -26,7 +26,7 @@ const { setSettings, cancelPrefsTimersForTest } = await import("../../lib/settin
 const { resumePrefsTimersForTest } = await import("../../lib/settings/sync.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
-import { setLocale } from "../../lib/i18n/index.ts";
+import { setLocale, t } from "../../lib/i18n/index.ts";
 import type { LaunchAccess, LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 
 type Launch = (o: LaunchOpts) => Promise<LaunchResult>;
@@ -345,5 +345,22 @@ describe("launch dialog footer at narrow widths", () => {
     expect(foot.classList.contains("launch-foot")).toBe(true);
     const btns = [...foot.querySelectorAll("button")];
     expect(btns[btns.length - 1].classList.contains("launch-go")).toBe(true);
+  });
+});
+
+// Same limit of jsdom: both Location toggles carry the class, and the class lets their words
+// wrap instead of being clipped by .ui-seg (#7366).
+describe("Location toggles", () => {
+  it("wrap their labels instead of being clipped", async () => {
+    await renderDialog(["claude"]);
+    const head = [...document.querySelectorAll<HTMLButtonElement>(".launch-sec-head")].find((h) => h.textContent?.includes(t("launch.field.location")))!;
+    if (head.getAttribute("aria-expanded") !== "true") await act(async () => head.click());
+    const segs = [...head.closest(".launch-sec")!.querySelectorAll(".ui-seg")];
+    expect(segs).toHaveLength(2);
+    for (const seg of segs) expect(seg.classList.contains("launch-place-seg")).toBe(true);
+    const css = readFileSync("src/features/repos/repos.css", "utf8");
+    const rule = /\n\.ui-seg\.launch-place-seg \.seg-btn \{([^}]*)\}/.exec(css)![1];
+    expect(rule).toMatch(/white-space:\s*normal;/);
+    expect(rule).toMatch(/overflow-wrap:\s*anywhere;/);
   });
 });
