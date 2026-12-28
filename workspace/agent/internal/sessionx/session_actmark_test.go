@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -202,14 +203,19 @@ func TestPaneTypingWaitsForTheRetireAndRecordsOnTheMarkedSession(t *testing.T) {
 	writeMeta(t, session.Meta{Name: "a", RetiredAt: time.Now().UTC().Format(time.RFC3339), RetireID: "r"})
 	g := retireGate("a")
 	g.Lock() // the retire is still stopping it
+	release := sync.OnceFunc(g.Unlock)
+	var keys sync.WaitGroup
+	// The gates are global: one left held by a failure would stop every later retire of an "a".
+	t.Cleanup(func() { release(); keys.Wait() })
 	done := make(chan bool, 1)
-	go func() { done <- NotePersonActPane("a") }()
+	keys.Add(1)
+	go func() { defer keys.Done(); done <- NotePersonActPane("a") }()
 	select {
 	case <-done:
 		t.Fatal("the key went on before the retire was done")
 	case <-time.After(2500 * time.Millisecond): // past the 2 s the unrecorded bypass used to wait
 	}
-	g.Unlock()
+	release()
 	if ok := <-done; !ok {
 		t.Fatal("the key was dropped")
 	}
@@ -377,8 +383,13 @@ func TestPaneTypingIsNotSentOnAFailedTryOrAnOldMark(t *testing.T) {
 	listed := listActMark(t)
 	g := retireGate("a")
 	g.RLock() // a person's /start, mid-launch, under the old mark
+	release := sync.OnceFunc(g.RUnlock)
+	var held sync.WaitGroup
+	// The gates are global: one left held by a failure would stop every later retire of an "a".
+	t.Cleanup(func() { release(); held.Wait() })
 	retired := make(chan retireResp, 1)
-	go func() { _, out := postRetireIf(t, "a", listed); retired <- out }()
+	held.Add(1)
+	go func() { defer held.Done(); _, out := postRetireIf(t, "a", listed); retired <- out }()
 	for i := 0; i < 200; i++ { // the retire is queued on the write side
 		if g.TryRLock() {
 			g.RUnlock()
@@ -388,13 +399,14 @@ func TestPaneTypingIsNotSentOnAFailedTryOrAnOldMark(t *testing.T) {
 		break
 	}
 	done := make(chan bool, 1)
-	go func() { done <- NotePersonActPane("a") }()
+	held.Add(1)
+	go func() { defer held.Done(); done <- NotePersonActPane("a") }()
 	select {
 	case <-done:
 		t.Fatal("the key went through unrecorded behind a pending retire and an old mark")
 	case <-time.After(2500 * time.Millisecond): // past the 2 s the unrecorded bypass used to wait
 	}
-	g.RUnlock()
+	release()
 	<-retired
 	if ok := <-done; !ok {
 		t.Fatal("the key was dropped")
@@ -656,15 +668,18 @@ func TestActBeforeTheRetireChecksIsSeenByTheCheck(t *testing.T) {
 	if err := recordPersonAct("s"); err != nil {
 		t.Fatal(err)
 	}
+	release := sync.OnceFunc(g.RUnlock)
 	var out retireResp
 	done := make(chan struct{})
-	go func() { _, out = postRetireIf(t, "s", listed); close(done) }()
+	// The gates are global: one left held by a failure would stop every later retire of an "s".
+	t.Cleanup(func() { release(); <-done })
+	go func() { defer close(done); _, out = postRetireIf(t, "s", listed) }()
 	select {
 	case <-done:
 		t.Fatal("the retire went past an act holding the read side")
 	case <-time.After(200 * time.Millisecond):
 	}
-	g.RUnlock()
+	release()
 	<-done
 	if rep := reportOf(out, "s"); !rep.Released || rep.Stopped {
 		t.Fatalf("the retire did not see the act: %+v", rep)
@@ -678,18 +693,25 @@ func TestActDuringTheRetireLandsOnARetiredSession(t *testing.T) {
 	writeMeta(t, session.Meta{Name: "s"})
 	r.hold(t, "s")
 	listed := listActMark(t)
-	inRetire, release := make(chan struct{}), make(chan struct{})
+	inRetire, hold := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	var held sync.WaitGroup
+	// The retire holds the gate of "s" until released, and the gates are global.
+	t.Cleanup(func() { release(); held.Wait() })
 	r.w.cancel = nil
-	hook := &cancelHook{retireWaker: r.w, fn: func() { close(inRetire); <-release }}
+	hook := &cancelHook{retireWaker: r.w, fn: func() { close(inRetire); <-hold }}
 	r.e.SetWaker(hook)
 
 	var out retireResp
 	retired := make(chan struct{})
-	go func() { _, out = postRetireIf(t, "s", listed); close(retired) }()
+	held.Add(1)
+	go func() { defer held.Done(); _, out = postRetireIf(t, "s", listed); close(retired) }()
 	<-inRetire // inside the gate, marked and stopping
 
 	acted := make(chan struct{})
+	held.Add(1)
 	go func() {
+		defer held.Done()
 		postTo(t, HandleSessionInput, "s", "input", `{"keys":["Down"]}`)
 		close(acted)
 	}()
@@ -701,7 +723,7 @@ func TestActDuringTheRetireLandsOnARetiredSession(t *testing.T) {
 	if m, _ := session.ReadMeta("s"); m.PersonActMark != 0 {
 		t.Fatal("the act was recorded under the write side")
 	}
-	close(release)
+	release()
 	<-retired
 	<-acted
 	m, _ := session.ReadMeta("s")
