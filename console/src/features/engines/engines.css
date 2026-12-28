@@ -192,3 +192,10 @@
     max-width: calc(100vw - 16px);
   }
 }
+
+/* Narrow phones: the whole bar has to fit 360px on one row (topbar.css). */
+@media (max-width: 480px) {
+  .engine-pill-wrap .engine-pill {
+    padding-inline: 4px;
+  }
+}
