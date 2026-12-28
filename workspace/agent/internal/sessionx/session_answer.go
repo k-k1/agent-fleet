@@ -671,6 +671,9 @@ func boundedLookup(elsewhere func(context.Context) bool) func(context.Context) b
 	}
 }
 
+// findLaunchPane is a var so a test can hold the lookup open.
+var findLaunchPane = tmuxx.FindLaunchPane
+
 // paneElsewhere returns a lookup, under the caller's deadline, of whether pane is known to be another
 // than the one the session was launched in. A launched pane that cannot be found in time is not
 // "elsewhere": the keys then count for the plan, which only ever stops a chat key. Only an answer is
@@ -682,7 +685,7 @@ func paneElsewhere(name, pane string) func(context.Context) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		if !known {
-			launched, ok := tmuxx.FindLaunchPane(ctx, name)
+			launched, ok := findLaunchPane(ctx, name)
 			if !ok {
 				return false
 			}

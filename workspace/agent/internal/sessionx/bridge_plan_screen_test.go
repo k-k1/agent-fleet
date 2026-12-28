@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 const (
@@ -1167,17 +1168,40 @@ func TestStopNoteSharesOneDeadline(t *testing.T) {
 	}
 }
 
-// What a stop waits for of its pane lookup ends with the deadline, also when tmux's child keeps the
-// output pipe open after the client is killed.
+// What a stop waits for of its pane lookup ends with the deadline, also when the lookup does not come
+// back then: tmux's child can keep the output pipe open after the client is killed.
 func TestStopDoesNotWaitForAPaneLookupPastTheDeadline(t *testing.T) {
 	_, _, _ = overwrittenPlan(t, "permission")
-	sent := tmuxScreen{screen: livePlanDialog(t), panes: "sleep 20 & exec sleep 20"}.install(t)
-	start := time.Now()
-	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
-		t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	// The lookup is held until the test ends, so a stop that answers did not wait for it. Timing
+	// the stop instead would time its disk writes too, which a busy host stretches without bound.
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	prev := findLaunchPane
+	findLaunchPane = func(context.Context, string) (tmuxx.LaunchPane, bool) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return tmuxx.LaunchPane{}, false
 	}
-	if took := time.Since(start); took > planNoteWait/4+500*time.Millisecond {
-		t.Errorf("the stop took %v", took)
+	var stop sync.WaitGroup
+	t.Cleanup(func() { close(release); stop.Wait(); findLaunchPane = prev })
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	stop.Add(1)
+	go func() { defer stop.Done(); answer <- postTurn(t, "planner", `{"op":"interrupt"}`) }()
+	select {
+	case rec := <-answer:
+		if rec.Code != 200 || len(sent()) != 1 {
+			t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the stop waits for its pane lookup")
+	}
+	select {
+	case <-entered:
+	case <-time.After(time.Minute):
+		t.Fatal("the stop did not look for the launched pane")
 	}
 }
 
