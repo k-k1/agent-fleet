@@ -66,7 +66,7 @@ func TestRemovingTheOtherMembershipClearsTheLinkRefusal(t *testing.T) {
 			ctx := context.Background()
 			st.CreateTenant(ctx, "sales", "Sales")
 			legal, _ := st.CreateTenant(ctx, "legal", "Legal")
-			ph, _ := st.InviteIdentity(ctx, "", "newbie-sales-example", legal.ID)
+			ph, _ := st.UpsertIdentity(ctx, "", "newbie-sales-example", "")
 			inv, err := st.InviteMember(ctx, ph.ID, legal.ID, "member")
 			if err != nil {
 				t.Fatal(err)
@@ -98,7 +98,7 @@ func TestLinkAndInviteNeverBothSucceed(t *testing.T) {
 			st.CreateTenant(ctx, "sales", "Sales")
 			legal, _ := st.CreateTenant(ctx, "legal", "Legal")
 			dummy, _ := st.UpsertIdentity(ctx, "dummy@x.example", "dummy-x-example", "")
-			ph, _ := st.InviteIdentity(ctx, "", "victim-example-com", legal.ID)
+			ph, _ := st.UpsertIdentity(ctx, "", "victim-example-com", "")
 			var park func()
 			if st.dialect == "postgres" {
 				tx, err := st.db.DB.BeginTx(ctx, nil)
@@ -142,7 +142,7 @@ func TestSuspectsListsEveryMultiTenantIdentity(t *testing.T) {
 			ctx := context.Background()
 			sales, _ := st.CreateTenant(ctx, "sales", "Sales")
 			legal, _ := st.CreateTenant(ctx, "legal", "Legal")
-			ph, _ := st.InviteIdentity(ctx, "", "victim-example-com", legal.ID)
+			ph, _ := st.UpsertIdentity(ctx, "", "victim-example-com", "")
 			st.InviteMember(ctx, ph.ID, legal.ID, "tenant_admin")
 			st.InviteMember(ctx, ph.ID, sales.ID, "member")
 			// Address written without an audit row (before the audit existed), then used.
@@ -177,7 +177,7 @@ func TestTenantIdPFirstLoginCreatesTheRowAndWritesTheAddressAfterTheGuard(t *tes
 				t.Fatalf("invite after link = %v", err)
 			}
 			// A placeholder legal holds by the time the link starts: refused, address untouched.
-			ph, _ := st.InviteIdentity(ctx, "", "b-example-com", legal.ID)
+			ph, _ := st.UpsertIdentity(ctx, "", "b-example-com", "")
 			if _, err := st.InviteMember(ctx, ph.ID, legal.ID, "tenant_admin"); err != nil {
 				t.Fatal(err)
 			}

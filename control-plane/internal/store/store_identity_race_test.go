@@ -26,6 +26,184 @@ func identityRaceStore(t *testing.T) *SQL {
 	return st
 }
 
+// invited invites the person to one fixed tenant and returns the identity.
+func invited(st *SQL, email, key string) (Identity, error) {
+	ctx := context.Background()
+	tn, ok, err := st.GetTenantBySlug(ctx, "inviting")
+	if err == nil && !ok {
+		_, _ = st.CreateTenant(ctx, "inviting", "Inviting") // a concurrent caller may win this
+		tn, _, err = st.GetTenantBySlug(ctx, "inviting")
+	}
+	if err != nil {
+		return Identity{}, err
+	}
+	ident, _, err := st.Invite(ctx, email, key, tn.ID, "member")
+	return ident, err
+}
+
+// lockWaiters counts this database's sessions that wait for another transaction to end.
+func lockWaiters(t *testing.T, st *SQL) int {
+	t.Helper()
+	var n int
+	if err := st.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_locks l
+		JOIN pg_stat_activity a ON a.pid=l.pid
+		WHERE NOT l.granted AND l.locktype='transactionid' AND a.datname=current_database()`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+type inviteResult struct {
+	ident Identity
+	err   error
+}
+
+// startInvite runs one invite in the background and returns once it either waits for a lock
+// (as the want-th waiter) or has finished.
+func startInvite(t *testing.T, st *SQL, want int, email, key, tenantID string) <-chan inviteResult {
+	t.Helper()
+	done := make(chan inviteResult, 1)
+	go func() {
+		ident, _, err := st.Invite(context.Background(), email, key, tenantID, "member")
+		done <- inviteResult{ident, err}
+	}()
+	for deadline := time.Now().Add(30 * time.Second); len(done) == 0 && lockWaiters(t, st) < want; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the invite neither finished nor waited for a lock")
+		}
+	}
+	return done
+}
+
+// Two tenants invite one new user key at once, the first by key only and the second with an
+// address. The second must not slip in between the first one's identity and its membership: it
+// would be accepted and its address dropped. A lock on the first tenant's row, which the
+// foreign key of its membership needs, parks the first invite exactly there.
+func TestInviteByAnotherTenantBetweenIdentityAndMembership(t *testing.T) {
+	st := identityRaceStore(t)
+	ctx := context.Background()
+	const key, email = "newbie-key", "newbie@example.com"
+	byKey, err := st.CreateTenant(ctx, "by-key", "By key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withEmail, err := st.CreateTenant(ctx, "with-email", "With email")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM tenant WHERE id=? FOR UPDATE`, byKey.ID); err != nil {
+		t.Fatal(err)
+	}
+	first := startInvite(t, st, 1, "", key, byKey.ID)
+	if len(first) != 0 {
+		t.Fatalf("the first invite was not parked: %+v", <-first)
+	}
+	// Visible now, the identity would look unheld to an invite that finishes before the first
+	// one takes the row lock.
+	if row, ok, err := st.GetIdentityByUserKey(ctx, key); err != nil || ok {
+		t.Errorf("identity %+v is visible before its membership (%v)", row, err)
+	}
+	second := startInvite(t, st, 2, email, key, withEmail.ID)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	a, b := <-first, <-second
+	if a.err != nil || a.ident.UserKey != key {
+		t.Errorf("invite by key = %+v, %v, want it to succeed", a.ident, a.err)
+	}
+	if !errors.Is(b.err, ErrIdentityInOtherTenant) {
+		t.Errorf("invite with an address = %+v, %v, want ErrIdentityInOtherTenant", b.ident, b.err)
+	}
+	if _, ok, err := st.GetMembership(ctx, a.ident.ID, withEmail.ID); err != nil || ok {
+		t.Errorf("the refused invite left a membership: %v %v", ok, err)
+	}
+}
+
+// The other order: the address arrives first, so the invite by key joins an identity that has
+// it, and both succeed with nothing dropped.
+func TestInviteByKeyWaitsForTheInviteWithAnAddress(t *testing.T) {
+	st := identityRaceStore(t)
+	ctx := context.Background()
+	const key, email = "newbie-key", "newbie@example.com"
+	byKey, _ := st.CreateTenant(ctx, "by-key", "By key")
+	withEmail, err := st.CreateTenant(ctx, "with-email", "With email")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM tenant WHERE id=? FOR UPDATE`, withEmail.ID); err != nil {
+		t.Fatal(err)
+	}
+	first := startInvite(t, st, 1, email, key, withEmail.ID)
+	second := startInvite(t, st, 2, "", key, byKey.ID)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	a, b := <-first, <-second
+	if a.err != nil || b.err != nil || a.ident.ID != b.ident.ID || a.ident.Email != email || b.ident.Email != email {
+		t.Errorf("invites = %+v and %+v, want one identity with the address", a, b)
+	}
+}
+
+// Another person's login puts an address on the placeholder an invite has just chosen. The
+// invite must not add that person to the roster; it starts over and gets a key of its own.
+func TestInviteLosesThePlaceholderToAnotherPerson(t *testing.T) {
+	st := identityRaceStore(t)
+	ctx := context.Background()
+	placeholder, err := st.UpsertIdentity(ctx, "", "a-b-x", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn, err := st.CreateTenant(ctx, "sales", "Sales")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE identity SET email='a.b@x' WHERE user_key='a-b-x'`); err != nil {
+		t.Fatal(err)
+	}
+	done := startInvite(t, st, 1, "a-b@x", "a-b-x", tn.ID)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil || got.ident.ID == placeholder.ID || got.ident.Email != "a-b@x" {
+		t.Errorf("invite = %+v, %v, want an identity of its own", got.ident, got.err)
+	}
+	if _, ok, err := st.GetMembership(ctx, placeholder.ID, tn.ID); err != nil || ok {
+		t.Errorf("the other person is on the roster: %v %v", ok, err)
+	}
+}
+
+// A refused invite leaves no identity behind: a placeholder without a membership would look
+// free to any later invite.
+func TestRefusedInviteLeavesNoIdentity(t *testing.T) {
+	for name, st := range guardStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			if _, _, err := st.Invite(ctx, "", "newbie-key", "no-such-tenant", "member"); err == nil {
+				t.Fatal("an invite to a missing tenant succeeded")
+			}
+			if row, ok, err := st.GetIdentityByUserKey(ctx, "newbie-key"); err != nil || ok {
+				t.Errorf("the refused invite left %+v, %v", row, err)
+			}
+		})
+	}
+}
+
 // identityRace runs call n times at once for one new person per round and requires every
 // call to succeed with the same identity, carrying the address.
 func identityRace(t *testing.T, st *SQL, call func(i int, email, key string) (Identity, error)) {
@@ -69,7 +247,7 @@ func TestUpsertIdentityConcurrentSamePerson(t *testing.T) {
 func TestInviteIdentityConcurrentSamePerson(t *testing.T) {
 	st := identityRaceStore(t)
 	identityRace(t, st, func(_ int, email, key string) (Identity, error) {
-		return st.InviteIdentity(context.Background(), email, key, "default")
+		return invited(st, email, key)
 	})
 }
 
@@ -80,7 +258,7 @@ func TestIdentityConcurrentKeyCollision(t *testing.T) {
 	ctx := context.Background()
 	calls := map[string]func(email, key string) (Identity, error){
 		"upsert": func(email, key string) (Identity, error) { return st.UpsertIdentity(ctx, email, key, "") },
-		"invite": func(email, key string) (Identity, error) { return st.InviteIdentity(ctx, email, key, "default") },
+		"invite": func(email, key string) (Identity, error) { return invited(st, email, key) },
 	}
 	// Both people also race for the address-less row an invite by key leaves behind.
 	calls["claim"] = calls["upsert"]
@@ -89,7 +267,7 @@ func TestIdentityConcurrentKeyCollision(t *testing.T) {
 			for round := range 100 {
 				key := fmt.Sprintf("%s-%d-x", name, round)
 				if name == "claim" {
-					if _, err := st.InviteIdentity(ctx, "", key, "default"); err != nil {
+					if _, err := st.UpsertIdentity(ctx, "", key, ""); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -128,7 +306,7 @@ func TestLoginLosesTheInviteRowToAnotherPerson(t *testing.T) {
 	st := identityRaceStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	placeholder, err := st.InviteIdentity(ctx, "", "a-b-x", "default")
+	placeholder, err := st.UpsertIdentity(ctx, "", "a-b-x", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +349,7 @@ func TestLoginLosesTheInviteRowToAnotherPerson(t *testing.T) {
 		t.Errorf("invite row = %+v, %v, want it to stay with a.b@x", row, err)
 	}
 	// Without a rival, claiming an invite row is not a new account.
-	if _, err := st.InviteIdentity(ctx, "", "c-x", "default"); err != nil {
+	if _, err := st.UpsertIdentity(ctx, "", "c-x", ""); err != nil {
 		t.Fatal(err)
 	}
 	if ident, isNew, err := st.createIdentityForLogin(ctx, "c@x", "c-x", ""); err != nil || isNew || ident.UserKey != "c-x" {
@@ -188,7 +366,7 @@ func TestIdentityRowAppearsDuringTheInsert(t *testing.T) {
 			return st.UpsertIdentity(context.Background(), email, key, "")
 		},
 		"invite": func(st *SQL) (Identity, error) {
-			return st.InviteIdentity(context.Background(), email, key, "default")
+			return invited(st, email, key)
 		},
 	}
 	for name, call := range calls {
@@ -245,7 +423,7 @@ func TestIdentityHeldAddressStaysRefusedWhenARowAppears(t *testing.T) {
 	ctx := context.Background()
 	calls := map[string]func(*SQL) (Identity, error){
 		"upsert": func(st *SQL) (Identity, error) { return st.UpsertIdentity(ctx, email, key, "") },
-		"invite": func(st *SQL) (Identity, error) { return st.InviteIdentity(ctx, email, key, "default") },
+		"invite": func(st *SQL) (Identity, error) { return invited(st, email, key) },
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
@@ -265,6 +443,9 @@ func TestIdentityHeldAddressStaysRefusedWhenARowAppears(t *testing.T) {
 			}
 			if got, err := call(st); !errors.Is(err, ErrIdentityHeld) {
 				t.Errorf("got %+v, %v, want ErrIdentityHeld", got, err)
+			}
+			if name == "invite" {
+				return // the trigger's row is part of the refused invite's transaction
 			}
 			if row, _, err := st.GetIdentityByUserKey(ctx, key); err != nil || row.ID != "winner" || row.Email != "" {
 				t.Errorf("row that appeared = %+v, %v, want it untouched", row, err)
@@ -292,7 +473,7 @@ func TestInviteCandidate(t *testing.T) {
 				{"owner", "taken@example.com", false, true}, // its own address is not held by another
 				{"missing", "taken@example.com", false, false},
 			} {
-				ident, held, found, err := st.inviteCandidate(ctx, tc.email, tc.key)
+				ident, held, found, err := st.inviteCandidate(ctx, st.db, tc.email, tc.key)
 				if err != nil || held != tc.held || found != tc.found || (found && ident.UserKey != tc.key) {
 					t.Errorf("%s for %q = %+v held=%v found=%v err=%v, want held=%v found=%v",
 						tc.key, tc.email, ident, held, found, err, tc.held, tc.found)
@@ -321,12 +502,12 @@ func TestIdentityEmailHeldByAnotherKeyIsRefused(t *testing.T) {
 					t.Errorf("upsert %s with a held address = %+v, %v, want ErrIdentityHeld", key, got, err)
 				}
 			}
-			if got, err := st.InviteIdentity(ctx, email, "newcomer", "default"); !errors.Is(err, ErrIdentityHeld) {
+			if got, err := invited(st, email, "newcomer"); !errors.Is(err, ErrIdentityHeld) {
 				t.Errorf("invite with a held address = %+v, %v, want ErrIdentityHeld", got, err)
 			}
 			// An invite never writes the address of a row that was there before, so it has
 			// nothing to refuse.
-			if got, err := st.InviteIdentity(ctx, email, "placeholder", "default"); err != nil || got.UserKey != "placeholder" {
+			if got, err := invited(st, email, "placeholder"); err != nil || got.UserKey != "placeholder" {
 				t.Errorf("invite of an existing row = %+v, %v, want the row", got, err)
 			}
 			if _, ok, err := st.GetIdentityByUserKey(ctx, "newcomer"); err != nil || ok {

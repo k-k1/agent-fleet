@@ -28,7 +28,8 @@ import (
 type fakeModelCheck struct {
 	mu    sync.Mutex
 	asked []string // "kind model route"
-	// hang makes it answer only once the caller has given up.
+	// hang makes it answer only once the caller has given up. Set it with setHang: a request
+	// whose caller gave up may still be reading it.
 	hang bool
 	// onAsk runs before each answer, outside the lock.
 	onAsk func()
@@ -58,6 +59,12 @@ func (a *fakeQueueAgent) serveModelCheck(w http.ResponseWriter, r *http.Request)
 		out = map[string]any{"refused": true, "code": "bad_model", "message": "no model " + model}
 	}
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (c *fakeModelCheck) setHang(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hang = on
 }
 
 // takeAsked returns what was asked since the last call.
@@ -332,13 +339,13 @@ func TestMemoModelCheckIsSilentWithoutAnAnswer(t *testing.T) {
 		}
 		e.setRuntime(a, "")
 		if e.virtual { // in real time this would wait memoModelAskWait out
-			a.models.hang = true
+			a.models.setHang(true)
 			start := time.Now()
 			create("no answer in time")
 			if took := time.Since(start); took != memoModelAskWait {
 				t.Errorf("waited %v, want %v", took, memoModelAskWait)
 			}
-			a.models.hang = false
+			a.models.setHang(false)
 		}
 		e.wantModelRefused("control", e.recipeMemo("app", "codexq", "x", map[string]any{"model": "opus"}))
 	})

@@ -14,7 +14,7 @@ func TestSplitDisambiguatedUserKeyMatchesDisambiguateUserKey(t *testing.T) {
 	if _, err := s.UpsertIdentity(ctx, long+"1@example.com", long, ""); err != nil {
 		t.Fatal(err)
 	}
-	minted, err := s.disambiguateUserKey(ctx, long+"2@example.com", long)
+	minted, err := s.disambiguateUserKey(ctx, s.db, long+"2@example.com", long)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -364,7 +364,9 @@ func (c engineAdminCP) AllowsEngineIngest(limits string) bool {
 }
 
 func (c engineAdminCP) CatalogChanged(ctx context.Context, role string) {
-	notifyEngineCatalogChanged(ctx, c.m, role)
+	// As in NotifyCatalogChanged above: the hook is read on the caller's goroutine, so a test that
+	// restores its stub does not race the push.
+	go notifyEngineCatalogChanged(ctx, c.m, role)
 }
 
 func (c engineAdminCP) UsageHourWindow(r *http.Request, now time.Time) (string, string, string, string, *engineadmin.APIError) {
