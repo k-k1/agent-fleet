@@ -1143,31 +1143,39 @@ func TestPlanButtonAfterAStopForAnotherPaneBeforeTheRecordIsPublished(t *testing
 }
 
 // The disk reads and the pane lookup of a stop's note share one deadline, so that a stop holds the
-// terminal for no more than planNoteWait for them.
+// terminal for no more than planNoteWait for them. The session's file slot is held, so that every
+// read waits out its context, and the clock is synctest's: a second deadline anywhere in the note
+// makes it longer, and the host's load does not.
 func TestStopNoteSharesOneDeadline(t *testing.T) {
 	sid, _, _ := overwrittenPlan(t, "permission")
-	path := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
-	_ = os.Remove(path)
-	if err := syscall.Mkfifo(path, 0o600); err != nil { // the record read hangs
-		t.Fatal(err)
-	}
-	release := sync.OnceFunc(func() {
-		for i := 0; i < 20; i++ {
-			if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
-				f.Close()
-			}
-			time.Sleep(10 * time.Millisecond)
+	meta, _ := session.ReadMeta("planner")
+	synctest.Test(t, func(t *testing.T) {
+		slot := make(chan struct{}, 1) // made in the bubble, or a wait for it does not move the clock
+		slot <- struct{}{}             // an access that hangs
+		planIOSlots.Store(sid, slot)
+		defer planIOSlots.Delete(sid)
+		looked := make(chan struct{}, 1)
+		lookup := boundedLookup(func(ctx context.Context) bool { // hangs for all the time it is given
+			looked <- struct{}{}
+			<-ctx.Done()
+			return false
+		})
+		start := time.Now()
+		noteWaitingPlanKey(meta, lookup, true, true, false) // as the stop calls it
+		if took := time.Since(start); took != planNoteWait {
+			t.Errorf("the note took %v, want one deadline of %v", took, planNoteWait)
+		}
+		synctest.Wait()
+		if len(looked) != 1 {
+			t.Error("the note did not look for the launched pane")
+		}
+		planKeysMu.Lock()
+		kept := planKeys[sid].Console
+		planKeysMu.Unlock()
+		if kept != unknownPlan {
+			t.Errorf("noted the key for %q, want any plan", kept)
 		}
 	})
-	defer release()
-	sent := tmuxScreen{screen: livePlanDialog(t), panes: "exec sleep 20"}.install(t)
-	start := time.Now()
-	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
-		t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
-	}
-	if took := time.Since(start); took > planNoteWait+300*time.Millisecond {
-		t.Errorf("the stop took %v, more than one deadline of %v", took, planNoteWait)
-	}
 }
 
 // What a stop waits for of its pane lookup ends with the deadline, also when the lookup does not come
