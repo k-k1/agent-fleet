@@ -18,6 +18,22 @@ Use the "**Assistants**" view in the left pane to chat with an AI without attach
 
 An assistant chat has no working directory and does not create or edit files. For tasks that produce files, such as saving a translation to a new file, start a session instead ([Start a session](../sessions/start.md)).
 
+## See what waits for you
+
+Click "**Assistant**" at the top of the "**Assistants**" view. The pane has two tabs.
+
+| Tab | What it shows |
+|---|---|
+| **Conversation** | A summary written the first time you open the pane each day: up to three things that wait for you, and how many more there are. Earlier summaries stay, and each entry says when its state has changed since. |
+| **To do** | Everything that waits, by kind: sessions that need an answer or whose last turn failed, pull requests, working copies with uncommitted or unpushed work, sign-ins that ended, work items, schedules, and message queues. |
+
+- No AI model writes these messages, so they use no tokens.
+- Nothing is started, answered or changed for you. The buttons open the session, pull request, schedule or setting concerned.
+- What could not be checked is listed under "**Not fully known**".
+- The reload button collects the present state again.
+- While the workspace is stopped, only work items, schedules and message queues are shown. Opening the pane does not start the workspace.
+- To ask something, type at the bottom of **Conversation** and press "**Ask**". A chat with the Agent Fleet Assistant opens with your text as a draft; send it there.
+
 ## Start a chat
 
 1. Click **+** ("**New chat**") in the header of the "**Assistants**" view.

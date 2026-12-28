@@ -56,7 +56,7 @@ The upper group of icons selects which view appears in the left pane. Hover over
 | Active | Lists running sessions and sessions needing attention as cards grouped by repository or space. Child sessions collapse under their parent, all headings collapse, and the **Auto-run** and **Schedules** groups at the bottom list active unattended runs ([Active view in the left pane](../fleet/overview.md#active-view-in-the-left-pane)). |
 | Shared sessions | Lists conversations shared by other members and handoffs waiting for a decision (count shown on the icon). |
 | Terminals | Lists all shells under their opening location (home, repository, or space) and all SSM sessions under their target host. Use the header to start a shell or SSM session and tidy stopped entries ([Find your shells and SSM sessions](../sessions/terminals.md)). |
-| Assistants | Lists chats that do not use a repository, along with **+**. |
+| Assistants | Opens the [Assistant's summary of what waits for you](../chat/assistant.md#see-what-waits-for-you) from the first row, and lists chats that do not use a repository, along with **+**. |
 | Issue tracker | Lists issues from connected Jira or GitHub accounts ([Connect an issue tracker](../integrations/issue-tracker.md)). |
 | Memo queue | Lists recorded instructions. |
 | Auto-run | Lists one entry per run for each memo auto-run category, showing state, work item, pull request, and elapsed time. Click an entry to open its session ([See the runs](../chat/memo-auto-run.md#see-the-runs)). |

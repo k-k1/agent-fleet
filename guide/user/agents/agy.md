@@ -43,7 +43,7 @@ The options under "**Behavior**" on the **Antigravity** card in **⚙Settings �
 
 agy can end a turn while a background command is still running. The session shows "**Ready · running in background**" and is not treated as idle during this period.
 
-When background work finishes, agy usually starts the next turn. If agy has not started it within one minute, Agent Fleet sends a single prompt to read the output and continue. The turn has a **Notice** badge. Agent Fleet skips the prompt while the session is waiting for a user response or a message is being delivered. Each session can receive up to three prompts per hour.
+When background work finishes, agy usually starts the next turn. If agy has not started it within one minute, Agent Fleet sends a single prompt to read the output and continue. The turn has a **Background work** badge. Agent Fleet skips the prompt while the session is waiting for a user response or a message is being delivered. Each session can receive up to three prompts per hour.
 
 Parent sessions, `fleet.session.idle` watches and queue runs receive completion only after agy processes the result and the follow-up turn ends. Long-running commands, such as development servers, can defer this notification for up to two hours.
 
