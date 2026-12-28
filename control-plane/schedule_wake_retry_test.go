@@ -13,6 +13,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/inmemagent"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -103,7 +104,7 @@ func newWakeRetryFixture(t *testing.T, agent http.HandlerFunc) *wakeRetryFixture
 	slot := time.Now().UTC().Truncate(time.Second)
 	wake := store.Schedule{ID: "sch_wake_retry", MembershipID: ws.MembershipID, TenantID: ws.TenantID,
 		SpecKind: "once", Spec: slot.Format(time.RFC3339), NextRun: slot.Format(time.RFC3339),
-		SessionMode: scheduleModeWake, WakePolicy: "wake", Enabled: true,
+		SessionMode: "wake", WakePolicy: "wake", Enabled: true,
 		CreatedAt: store.NowTS(), UpdatedAt: store.NowTS()}
 	if err := st.CreateSchedule(ctx, wake); err != nil {
 		t.Fatal(err)
@@ -111,13 +112,17 @@ func newWakeRetryFixture(t *testing.T, agent http.HandlerFunc) *wakeRetryFixture
 	return &wakeRetryFixture{t: t, st: st, mgr: mgr, rt: rt, blocker: blocker, ws: ws, slot: slot, wake: wake}
 }
 
-func (e *wakeRetryFixture) scheduler(mgr *manager) *Scheduler {
-	f := NewWakeFirer(newScheduleCP(mgr), time.Nanosecond, time.Second)
-	e.t.Cleanup(f.WaitReleases)
-	return New(e.st, f, time.Minute)
+func (e *wakeRetryFixture) scheduler(mgr *manager) *schedsrv.Scheduler {
+	return e.schedulerOn(e.st, mgr)
 }
 
-func (e *wakeRetryFixture) restart() *Scheduler {
+func (e *wakeRetryFixture) schedulerOn(st schedsrv.Store, mgr *manager) *schedsrv.Scheduler {
+	f := schedsrv.NewWakeFirer(newScheduleCP(mgr), time.Nanosecond, time.Second)
+	e.t.Cleanup(f.WaitReleases)
+	return schedsrv.New(st, f, time.Minute)
+}
+
+func (e *wakeRetryFixture) restart() *schedsrv.Scheduler {
 	mgr := &manager{store: e.st, rtFactory: e.mgr.rtFactory, conns: newConnRegistry(), rts: map[string]cachedRT{}}
 	return e.scheduler(mgr)
 }
@@ -231,7 +236,7 @@ func TestWakeCatchesUpOnFirstAttemptAfterRetryWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newWakeRetryFixture(t, nil)
 		e.blocker.running.Store(false)
-		e.scheduler(e.mgr).TickAt(t.Context(), e.slot.Add(RetryWindow))
+		e.scheduler(e.mgr).TickAt(t.Context(), e.slot.Add(schedsrv.RetryWindow))
 		e.wantSpent()
 		assertWakeNotifications(t, e.st, e.wake)
 		if e.rt.starts.Load() != 1 {
@@ -254,7 +259,7 @@ func TestWakeRetryExhausts(t *testing.T) {
 	}
 	e.wantSpent()
 	e.blocker.running.Store(false)
-	e.restart().TickAt(t.Context(), e.slot.Add(RetryWindow))
+	e.restart().TickAt(t.Context(), e.slot.Add(schedsrv.RetryWindow))
 	assertWakeNotifications(t, e.st, e.wake, "quota")
 	if e.rt.starts.Load() != 0 {
 		t.Fatalf("starts = %d after exhausting the quota retries", e.rt.starts.Load())
@@ -266,7 +271,7 @@ func TestWakeRetryExpiresWhileControlPlaneIsDown(t *testing.T) {
 	e.scheduler(e.mgr).TickAt(t.Context(), e.slot)
 	e.pending(time.Minute, "skipped_quota")
 	e.blocker.running.Store(false)
-	e.restart().TickAt(t.Context(), e.slot.Add(RetryWindow))
+	e.restart().TickAt(t.Context(), e.slot.Add(schedsrv.RetryWindow))
 	e.wantSpent()
 	assertWakeNotifications(t, e.st, e.wake, "quota")
 	if e.rt.starts.Load() != 0 {
@@ -295,8 +300,9 @@ func TestExplicitStopCancelsPendingWakeRetry(t *testing.T) {
 	sc := e.restart()
 	sc.TickAt(t.Context(), e.slot.Add(time.Minute))
 	// A scheduler may already have listed this attempt before Stop acquired the fence.
-	sc.fireOne(t.Context(), stale, e.slot.Add(time.Minute))
-	sc.fireOne(t.Context(), stale, e.slot.Add(RetryWindow))
+	sc = e.schedulerOn(listedStore{e.st, stale}, e.mgr)
+	sc.TickAt(t.Context(), e.slot.Add(time.Minute))
+	sc.TickAt(t.Context(), e.slot.Add(schedsrv.RetryWindow))
 	e.wantSpent()
 	assertWakeNotifications(t, e.st, e.wake)
 	if e.rt.starts.Load() != 0 {

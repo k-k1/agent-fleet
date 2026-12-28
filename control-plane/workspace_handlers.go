@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/usagehistory"
 )
@@ -194,7 +195,7 @@ func (a workspaceAPI) whoami(w http.ResponseWriter, r *http.Request) {
 		// Deployment capability flag: whether the CP scheduler goroutine is running
 		// (AF_SCHEDULER_INTERVAL > 0). The Console hides the schedules rail section when
 		// it is off, since no schedule can ever fire on this deployment (docs/log/38).
-		"scheduler_enabled": Running,
+		"scheduler_enabled": schedsrv.Running,
 		// Deployment capability flags for the operations that remove part of a home
 		// (internal/runtime/home_wipe.go). The Console offers a member's Recreate and
 		// Clean home, an administrator's Clean home, and the backup deletion only where

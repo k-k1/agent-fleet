@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -45,7 +46,7 @@ func TestScheduleOutcomeOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok := MintToken(bridgeKeyAt(SignKey(mgr.tokenSigningRoot()), 0), mem.ID)
+	tok := schedsrv.MintToken(bridgeKeyAt(schedsrv.SignKey(mgr.tokenSigningRoot()), 0), mem.ID)
 	now := store.NowTS()
 	if err := st.CreateSchedule(ctx, store.Schedule{ID: "sch_live", MembershipID: mem.ID, TenantID: dt.ID, SpecKind: "once",
 		Spec: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), SessionMode: "reuse", ReuseTarget: "s1", Prompt: "p",
@@ -68,8 +69,10 @@ func TestScheduleOutcomeOverHTTP(t *testing.T) {
 			return w
 		}
 		w := get("/internal/schedules/sch_live/outcome")
-		var o scheduleOutcomeDTO
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &o) != nil || o.Outcome != scheduleOutcomePending {
+		var o struct {
+			Outcome string `json:"outcome"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &o) != nil || o.Outcome != "pending" {
 			t.Fatalf("%s: live booking = %d %s", name, w.Code, w.Body.String())
 		}
 		w = get("/internal/schedules/sch_missing/outcome")

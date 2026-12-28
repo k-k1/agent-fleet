@@ -1,5 +1,5 @@
 // Pure readers for the Teams permission of a schedule and the posting result of its runs. The wire
-// shapes are teamsPermissionOut (control-plane/teams_permission.go), teamsRunResultDTO (schedule.go) and
+// shapes are teamsPermissionOut (control-plane/teams_permission.go), teamsRunResultDTO (internal/schedsrv/schedule.go) and
 // destination (workspace/agent/internal/teamsx/run.go).
 import type { MsgKey } from "../../lib/i18n/index.ts";
 

@@ -3,9 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +12,12 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routegateway"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 )
 
 // bridgeFamilies is every per-membership bridge token the CP injects, with the env name it
@@ -32,7 +33,7 @@ func bridgeFamilies() []struct {
 		verify func([]byte, string) (string, bool)
 	}{
 		{"AF_MEMO_TOKEN", memosrv.SignKey, memosrv.VerifyToken},
-		{"AF_SCHEDULE_TOKEN", SignKey, VerifyToken},
+		{"AF_SCHEDULE_TOKEN", schedsrv.SignKey, schedsrv.VerifyToken},
 		{"AF_MCP_TOKEN", mcpsrv.MCPSignKey, mcpsrv.VerifyMCPToken},
 		{"AF_DOCS_TOKEN", docsSignKey, verifyDocsToken},
 		{"AF_ENGINE_ISSUE_TOKEN", engineSignKey, verifyEngineIssueToken},

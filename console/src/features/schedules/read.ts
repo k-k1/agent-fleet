@@ -6,7 +6,7 @@ import type { TeamsRunResult } from "./teams.ts";
 import { t, type MsgKey } from "../../lib/i18n/index.ts";
 import { fmtDateTime, hasExplicitFormat, zonedDayKey } from "../../lib/intl.ts";
 
-// Wire shape returned by GET /api/schedules — mirrors the CP schedule DTO (schedule.go).
+// Wire shape returned by GET /api/schedules — mirrors the CP schedule DTO (internal/schedsrv/schedule.go).
 // The list response already carries every field below; the detail/edit modal (P5.2) reads
 // the reuse/rotation/target fields for its read-only section and patches the editable ones.
 export interface ScheduleDTO {
@@ -74,7 +74,7 @@ export function isScheduleChanged(res: unknown): boolean {
   return !!err && typeof err === "object" && err.code === "schedule_changed";
 }
 
-// Mirrors the CP scheduleGateDTO (control-plane/scheduler_gate.go). `kind` is the only required
+// Mirrors the CP scheduleGateDTO (control-plane/internal/schedsrv/gate.go). `kind` is the only required
 // member; an unknown kind or verdict is carried as a plain string, never assumed to be known.
 export interface ScheduleGate {
   kind: "work_items" | "none" | string;
@@ -208,7 +208,7 @@ export function statusIcon(status?: string): string {
 export function runStatusLabelKey(status?: string): MsgKey {
   // A run that answered with the silent sentinel succeeded and delivered nothing (#1560).
   if ((status || "").trim() === "fired_silent") return "sched.status_silent";
-  // The gate could not be checked (control plane: scheduler_gate.go). Nothing ran, and the cause
+  // The gate could not be checked (control plane: internal/schedsrv/gate.go). Nothing ran, and the cause
   // is the gate's, not the session's, so it does not read as a plain "Failed".
   if ((status || "").trim().startsWith("error:gate:")) return "sched.status_gate_fail";
   // Skipped because the pinned target is on the archive shelf, not deleted: the history says so.
@@ -325,7 +325,7 @@ export function nextRunDetail(s: Pick<ScheduleDTO, "next_run" | "next_run_local"
 }
 
 // --- The gate's last evaluation -------------------------------------------------------
-// gate.last_verdict values the CP writes (scheduler_gate.go). Anything else, including a verdict
+// gate.last_verdict values the CP writes (internal/schedsrv/gate.go). Anything else, including a verdict
 // a newer CP adds, falls through to its raw text rather than to a wrong sentence.
 const GATE_VERDICT_KEYS: Record<string, MsgKey> = {
   clear: "sched.gate_v_clear",
@@ -366,7 +366,7 @@ export function gateVerdictLine(g: Pick<ScheduleGate, "last_eval_at" | "last_ver
 }
 
 // --- The gate form ---------------------------------------------------------------------
-// The CP bounds (scheduler_gate.go). Checked here only to keep Save from sending a request the CP
+// The CP bounds (internal/schedsrv/gate.go). Checked here only to keep Save from sending a request the CP
 // would refuse; the CP stays the judge.
 export const GATE_MAX_FIRES_RANGE = [1, 24] as const;
 export const GATE_MIN_GAP_RANGE = [60, 86400] as const;

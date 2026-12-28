@@ -28,6 +28,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/cidrlist"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/tenantsrv"
 )
@@ -280,7 +281,7 @@ func (d cpTenant) StopRemovedMemberWorkspace(ctx context.Context, mid string) (b
 func (d cpTenant) CloseMembershipConnections(mid string) int { return d.m.memberConns.cancel(mid) }
 
 func (d cpTenant) ResumeSchedulesHeldByRemoval(ctx context.Context, mid string) (int, error) {
-	return ResumeHeldByRemoval(ctx, d.m.store, mid)
+	return schedsrv.ResumeHeldByRemoval(ctx, d.m.store, mid)
 }
 
 func (d cpTenant) RotateGitToken(ctx context.Context, mid string) (int64, string, bool, error) {
