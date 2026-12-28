@@ -169,18 +169,23 @@ func (a Panel) PutCivitaiRed(w http.ResponseWriter, r *http.Request, ident store
 		return
 	}
 	var b struct {
-		Enabled bool `json:"enabled"`
+		// A pointer because false switches the source off: a body without the field must not do that.
+		Enabled *bool `json:"enabled"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&b); err != nil {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
-	if err := g.set(r.Context(), b.Enabled); err != nil {
+	if b.Enabled == nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "enabled is required"})
+		return
+	}
+	if err := g.set(r.Context(), *b.Enabled); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	state := "off"
-	if b.Enabled {
+	if *b.Enabled {
 		state = "on"
 	}
 	a.audit(r.Context(), ident, "engine.civitai_red", state)

@@ -1291,6 +1291,24 @@ func TestEngineAdminSetsTheEngineExclusionList(t *testing.T) {
 	if got := e.NegativeAlways(t.Context()); got != "explicit, gore" {
 		t.Errorf("a refused write changed the stored value to %q", got)
 	}
+	// "" is what clears, so a body that does not carry the field has to be refused, not read as "".
+	for _, body := range []string{`{}`, `{"negative":null}`, `{"negativ":"x"}`} {
+		if code, out := put(body); code != http.StatusBadRequest {
+			t.Errorf("PUT %s = %d, want 400 (%s)", body, code, out)
+		}
+		if got := e.NegativeAlways(t.Context()); got != "explicit, gore" {
+			t.Fatalf("PUT %s changed the stored value to %q", body, got)
+		}
+	}
+	if code, body := put(`{"negative":""}`); code != http.StatusOK {
+		t.Fatalf("an explicit empty string = %d, want 200 (%s)", code, body)
+	}
+	if got := e.NegativeAlways(t.Context()); got != "" {
+		t.Errorf("negativeAlways = %q, want it cleared by an explicit empty string", got)
+	}
+	if code, body := put(`{"negative":"explicit, gore"}`); code != http.StatusOK {
+		t.Fatalf("PUT negative = %d (%s)", code, body)
+	}
 	// Cleared, and then the wire says nothing at all rather than an empty string.
 	if code, _ := put(`{"negative":"  "}`); code != http.StatusOK {
 		t.Fatal("clearing the list was refused")

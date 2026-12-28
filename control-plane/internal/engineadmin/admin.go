@@ -321,13 +321,19 @@ func (a Panel) PutClass(w http.ResponseWriter, r *http.Request, ident store.Iden
 		return
 	}
 	var b struct {
-		Class string `json:"class"`
+		// A pointer because "" unpins: a body without the field must not do that.
+		Class *string `json:"class"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
-	id := strings.TrimSpace(b.Class)
+	if b.Class == nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
+			`class is required ("" unpins)`})
+		return
+	}
+	id := strings.TrimSpace(*b.Class)
 	list := e.ClassList()
 	if len(list) == 0 {
 		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineClassUnknown,
@@ -420,26 +426,32 @@ func (a Panel) PutSpot(w http.ResponseWriter, r *http.Request, ident store.Ident
 		return
 	}
 	var b struct {
-		Spot bool `json:"spot"`
+		// A pointer because false withdraws the consent: a body without the field must not do that.
+		Spot *bool `json:"spot"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
+	if b.Spot == nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "spot is required"})
+		return
+	}
+	spot := *b.Spot
 	list := e.ClassList()
 	if len(list) == 0 {
 		writeAPIErr(w, &APIError{http.StatusNotFound, errCodeEngineClassUnknown,
 			"engine " + key + " declares no instance classes"})
 		return
 	}
-	if b.Spot && !engine.ClassesHaveSpot(list) {
+	if spot && !engine.ClassesHaveSpot(list) {
 		writeAPIErr(w, &APIError{http.StatusConflict, errCodeEngineBadBody,
 			"engine " + key + " declares no spot offer to accept interruption for"})
 		return
 	}
 	ctx := r.Context()
 	val := ""
-	if b.Spot {
+	if spot {
 		val = "true"
 	}
 	if a.Settings != nil {
@@ -449,7 +461,7 @@ func (a Panel) PutSpot(w http.ResponseWriter, r *http.Request, ident store.Ident
 		}
 	}
 	state := "off"
-	if b.Spot {
+	if spot {
 		state = "on"
 	}
 	a.audit(ctx, ident, "engine."+key+".spot", state)
@@ -497,16 +509,22 @@ func (a Panel) PutNegative(w http.ResponseWriter, r *http.Request, ident store.I
 		return
 	}
 	var b struct {
-		Negative string `json:"negative"`
+		// A pointer because "" clears: a body without the field must not do that.
+		Negative *string `json:"negative"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b); err != nil {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
 		return
 	}
+	if b.Negative == nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody,
+			`negative is required ("" clears the excluded keywords)`})
+		return
+	}
 	// Bounded because it rides on every catalogue answer to every workspace, and a paragraph
 	// pasted in here would be paid for by every session on every refresh. Long enough for the
 	// list anyone actually writes, short enough that it cannot become a document.
-	want := strings.TrimSpace(b.Negative)
+	want := strings.TrimSpace(*b.Negative)
 	if len([]rune(want)) > enginecatalog.NegativeMaxRunes {
 		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, fmt.Sprintf(
 			"the excluded keywords are %d characters, and the limit is %d — this is a keyword list, not a policy document",
