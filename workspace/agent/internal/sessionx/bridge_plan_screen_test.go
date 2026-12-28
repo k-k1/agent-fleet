@@ -1142,40 +1142,51 @@ func TestPlanButtonAfterAStopForAnotherPaneBeforeTheRecordIsPublished(t *testing
 	}
 }
 
-// The disk reads and the pane lookup of a stop's note share one deadline, so that a stop holds the
-// terminal for no more than planNoteWait for them. The session's file slot is held, so that every
-// read waits out its context, and the clock is synctest's: a second deadline anywhere in the note
-// makes it longer, and the host's load does not.
+// The disk accesses and the pane lookup of a stop's note share one deadline, so that a stop holds
+// the terminal for no more than planNoteWait for them. The session's file slot is held, so that
+// every access waits out its context, and the clock is synctest's: a wait with a deadline of its own
+// that starts later makes the note longer, and the host's load does not. The record of the session's
+// keys is read while it is not yet in memory and written once it is, so both cases run.
 func TestStopNoteSharesOneDeadline(t *testing.T) {
-	sid, _, _ := overwrittenPlan(t, "permission")
-	meta, _ := session.ReadMeta("planner")
-	synctest.Test(t, func(t *testing.T) {
-		slot := make(chan struct{}, 1) // made in the bubble, or a wait for it does not move the clock
-		slot <- struct{}{}             // an access that hangs
-		planIOSlots.Store(sid, slot)
-		defer planIOSlots.Delete(sid)
-		looked := make(chan struct{}, 1)
-		lookup := boundedLookup(func(ctx context.Context) bool { // hangs for all the time it is given
-			looked <- struct{}{}
-			<-ctx.Done()
-			return false
+	for name, loaded := range map[string]bool{"keys to read": false, "keys to write": true} {
+		t.Run(name, func(t *testing.T) {
+			sid, _, _ := overwrittenPlan(t, "permission")
+			meta, ok := session.ReadMeta("planner")
+			if !ok {
+				t.Fatal("no meta")
+			}
+			planKeysMu.Lock()
+			planKeys[sid] = planKeyState{loaded: loaded}
+			planKeysMu.Unlock()
+			synctest.Test(t, func(t *testing.T) {
+				slot := make(chan struct{}, 1) // made in the bubble, or a wait for it does not move the clock
+				slot <- struct{}{}             // an access that hangs
+				planIOSlots.Store(sid, slot)
+				defer planIOSlots.Delete(sid)
+				looked := make(chan struct{}, 1)
+				lookup := boundedLookup(func(ctx context.Context) bool { // hangs for all the time it is given
+					looked <- struct{}{}
+					<-ctx.Done()
+					return false
+				})
+				start := time.Now()
+				noteWaitingPlanKey(meta, lookup, true, true, false) // as the stop calls it
+				if took := time.Since(start); took != planNoteWait {
+					t.Errorf("the note took %v, want one deadline of %v", took, planNoteWait)
+				}
+				synctest.Wait()
+				if len(looked) != 1 {
+					t.Error("the note did not look for the launched pane")
+				}
+				planKeysMu.Lock()
+				kept := planKeys[sid].Console
+				planKeysMu.Unlock()
+				if kept != unknownPlan {
+					t.Errorf("noted the key for %q, want any plan", kept)
+				}
+			})
 		})
-		start := time.Now()
-		noteWaitingPlanKey(meta, lookup, true, true, false) // as the stop calls it
-		if took := time.Since(start); took != planNoteWait {
-			t.Errorf("the note took %v, want one deadline of %v", took, planNoteWait)
-		}
-		synctest.Wait()
-		if len(looked) != 1 {
-			t.Error("the note did not look for the launched pane")
-		}
-		planKeysMu.Lock()
-		kept := planKeys[sid].Console
-		planKeysMu.Unlock()
-		if kept != unknownPlan {
-			t.Errorf("noted the key for %q, want any plan", kept)
-		}
-	})
+	}
 }
 
 // What a stop waits for of its pane lookup ends with the deadline, also when the lookup does not come
