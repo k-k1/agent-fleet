@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -264,7 +265,7 @@ func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *ht
 		}
 		var d teamsDestination
 		if status != http.StatusOK {
-			writeAgentOAuthError(w, status, raw)
+			agentsignin.WriteError(w, status, raw)
 			return
 		}
 		if json.Unmarshal(raw, &d) != nil || d.TeamID != in.TeamID || d.ChannelID != in.ChannelID || d.RootID != in.RootID {

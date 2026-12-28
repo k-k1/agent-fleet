@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"io"
 	"log"
@@ -588,3 +589,40 @@ func (d mcpOAuthAdapter) MembershipUsable(ctx context.Context, ident store.Ident
 }
 
 func (d mcpOAuthAdapter) RequestSource(r *http.Request) string { return registerSource(r) }
+
+// --- Sign-in to registered MCP servers ----------------------------------------------------
+
+// mcpSignInAdapter answers mcpSignInCP. It needs config beside the manager: the session of a
+// callback's browser is checked there.
+type mcpSignInAdapter struct{ c config }
+
+func newMCPSignIn(c config) mcpSignIn { return mcpSignIn{mcpSignInAdapter{c}} }
+
+func (d mcpSignInAdapter) Store() store.Store        { return d.c.mgr.store }
+func (d mcpSignInAdapter) PublicBaseURL() string     { return d.c.mgr.publicBaseURL }
+func (d mcpSignInAdapter) AgentClient() *http.Client { return agentHTTPClient }
+
+func (d mcpSignInAdapter) ClientName(ctx context.Context) string {
+	return d.c.brand.get(ctx).name("Agent Fleet")
+}
+
+func (d mcpSignInAdapter) CallbackCaller(r *http.Request) (store.Identity, bool) {
+	return d.c.callbackCaller(r)
+}
+
+func (d mcpSignInAdapter) Workspace(ctx context.Context, identityID, membershipID string) (agentsignin.Workspace, bool) {
+	res, aerr := d.c.mgr.resolveByMembership(ctx, identityID, membershipID)
+	if aerr != nil {
+		return agentsignin.Workspace{}, false
+	}
+	return signInWorkspace(res), true
+}
+
+func signInWorkspace(res *resolved) agentsignin.Workspace {
+	return agentsignin.Workspace{RT: res.rt, ID: res.ws.ID, Ident: res.ident, MV: res.mv}
+}
+
+// onSignInWorkspace is a sign-in handler for memberAuth.withResolved.
+func onSignInWorkspace(h func(http.ResponseWriter, *http.Request, agentsignin.Workspace)) func(http.ResponseWriter, *http.Request, *resolved) {
+	return func(w http.ResponseWriter, r *http.Request, res *resolved) { h(w, r, signInWorkspace(res)) }
+}
