@@ -506,7 +506,7 @@ func (a adminAPI) tenantMCPOAuth(w http.ResponseWriter, r *http.Request) {
 func (a adminAPI) setTenantMCPOAuth(w http.ResponseWriter, r *http.Request) {
 	a.srv().SetTenantMCPOAuth(w, r)
 }
-func (d cpTenant) MCPOAuthServed() bool { return d.m.mcpOAuthServed.Load() }
+func (d cpTenant) MCPOAuthServed() bool { return d.m.mcpOAuth.Served() }
 
 func (a adminAPI) tenantSSH(w http.ResponseWriter, r *http.Request)    { a.srv().TenantSSH(w, r) }
 func (a adminAPI) setTenantSSH(w http.ResponseWriter, r *http.Request) { a.srv().SetTenantSSH(w, r) }

@@ -393,14 +393,14 @@ func TestMCPOAuthSwitchesIgnoreTheProcessEnvironment(t *testing.T) {
 	t.Setenv("AF_MCP_OAUTH", "1")
 	t.Setenv("AF_MCP_OAUTH_TRUSTED_HOSTS", "env.example")
 	m := &manager{publicBaseURL: testBase}
-	api := newMCPOAuthAPIWith(config{mgr: m}, mcpOAuthSwitches{trustedHosts: "arg.example"})
+	api := newTestMCPOAuth(m, mcpOAuthSwitches{trustedHosts: "arg.example"})
 	if api.issuer != "" {
 		t.Errorf("issuer = %q, want none: the switches were off", api.issuer)
 	}
 	if api.fallbackSource != trustSourceEnv || !api.fallback.hostTrusted("arg.example") || api.fallback.hostTrusted("env.example") {
 		t.Errorf("fallback = %v (%s), want only arg.example", api.fallback.sorted(), api.fallbackSource)
 	}
-	if env := newMCPOAuthAPI(config{mgr: m}); env.issuer == "" || !env.fallback.hostTrusted("env.example") {
-		t.Error("newMCPOAuthAPI no longer reads the environment")
+	if env := newTestMCPOAuth(m, mcpOAuthSwitchesFromEnv()); env.issuer == "" || !env.fallback.hostTrusted("env.example") {
+		t.Error("mcpOAuthSwitchesFromEnv no longer reads the environment")
 	}
 }

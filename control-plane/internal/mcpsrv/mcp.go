@@ -104,7 +104,7 @@ func (a API) challenge(presented bool) string {
 // control-plane/mcp_wiring.go.
 //
 // It refuses to build on a stale scope copy. scopeRead / scopeWrite below are the
-// VALUES of pat.go's ladder written out a second time, and nothing but this check ties
+// VALUES of patscope's ladder written out a second time, and nothing but this check ties
 // the two together: rename a tier over there and ScopeRank returns 0 for the copy, which
 // makes toolsFor's `rank(prin.scope) >= rank(t.minScope)` true for every read tool
 // regardless of the caller's scope. That is not a display bug — mcpToolCall picks the
@@ -113,13 +113,13 @@ func (a API) challenge(presented bool) string {
 func New(cp CP) API {
 	if cp.ScopeRank(scopeRead) == 0 || cp.ScopeRank(scopeWrite) <= cp.ScopeRank(scopeRead) {
 		panic("mcpsrv: the CP's scope ladder does not rank " + scopeRead + " below " + scopeWrite +
-			" — pat.go's scope names changed and this package's copy did not follow")
+			" — patscope's scope names changed and this package's copy did not follow")
 	}
 	return API{cp: cp}
 }
 
 // The two scope tiers the tool table declares as a minimum. They are the PAT wire
-// values (pat.go), kept as literals here because the tool table has to name them;
+// values (internal/patscope), kept as literals here because the tool table has to name them;
 // the ORDER between them — the thing a new tier could change — is not duplicated,
 // it comes from the CP through ScopeRank. New (above) is what keeps the values honest.
 const (

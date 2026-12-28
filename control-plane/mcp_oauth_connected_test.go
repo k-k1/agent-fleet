@@ -38,7 +38,7 @@ func TestMCPOAuthConnectedOwnershipAndWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apps := mcpConnectedAPI{memberAuth{e.mgr}}
+	apps := newMCPConnected(e.mgr)
 	revoke := func(id string, who store.Identity) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("DELETE", "/api/mcp-oauth/grants/"+id, nil)
 		r.SetPathValue("id", id)
@@ -62,7 +62,7 @@ func TestMCPOAuthConnectedOwnershipAndWire(t *testing.T) {
 	if w := e.refresh(client, tk.Refresh); jsonField(t, w, "error") != "invalid_grant" {
 		t.Fatalf("revoked refresh: %s", w.Body)
 	}
-	e.mgr.mcpOAuthServed.Store(false)
+	e.mgr.mcpOAuth.served.Store(false)
 	w := e.do("GET", "/api/mcp-oauth/grants", "", nil)
 	if !strings.Contains(w.Body.String(), `"enabled":false`) || !strings.Contains(w.Body.String(), `"grants":[]`) {
 		t.Fatalf("deployment flag: %s", w.Body)

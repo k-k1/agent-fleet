@@ -11,7 +11,10 @@ import (
 )
 
 // mcpConnectedAPI exposes display-only connection metadata and owner-scoped revocation.
-type mcpConnectedAPI struct{ memberAuth }
+type mcpConnectedAPI struct {
+	cp mcpOAuthCP
+	st *mcpOAuthState
+}
 
 // Only display fields cross the API boundary; store grants also carry code hashes.
 type mcpConnectedGrant struct {
@@ -34,18 +37,18 @@ type mcpConnectedList struct {
 
 func (a mcpConnectedAPI) list(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	oauthwire.NoStore(w)
-	out := mcpConnectedList{Enabled: a.mgr.mcpOAuthServed.Load(), Grants: []mcpConnectedGrant{}}
+	out := mcpConnectedList{Enabled: a.st.Served(), Grants: []mcpConnectedGrant{}}
 	if !out.Enabled {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	grants, err := a.mgr.store.ListMCPOAuthGrantsByIdentity(r.Context(), ident.ID, time.Now().Unix())
+	grants, err := a.cp.Store().ListMCPOAuthGrantsByIdentity(r.Context(), ident.ID, time.Now().Unix())
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	for _, g := range grants {
-		tenant, err := a.mgr.store.GetTenant(r.Context(), g.TenantID)
+		tenant, err := a.cp.Store().GetTenant(r.Context(), g.TenantID)
 		if err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
@@ -63,14 +66,14 @@ func (a mcpConnectedAPI) list(w http.ResponseWriter, r *http.Request, ident stor
 func (a mcpConnectedAPI) calls(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	oauthwire.NoStore(w)
 	id := r.PathValue("id")
-	grants, err := a.mgr.store.ListMCPOAuthGrantsByIdentity(r.Context(), ident.ID, time.Now().Unix())
+	grants, err := a.cp.Store().ListMCPOAuthGrantsByIdentity(r.Context(), ident.ID, time.Now().Unix())
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	for _, g := range grants {
 		if g.ID == id {
-			writeJSON(w, http.StatusOK, mcpCallsOut{Calls: a.mgr.mcpCalls.Recent(mcpsrv.CallKey(true, id))})
+			writeJSON(w, http.StatusOK, mcpsrv.CallsOut{Calls: a.cp.CallLog().Recent(mcpsrv.CallKey(true, id))})
 			return
 		}
 	}
@@ -86,15 +89,10 @@ func grantResourceKind(resource string) string {
 	return store.PATResourceMCP
 }
 
-// mcpCallsOut is the body of the two "recent calls" endpoints.
-type mcpCallsOut struct {
-	Calls []mcpsrv.CallRecord `json:"calls"`
-}
-
 func (a mcpConnectedAPI) revoke(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	oauthwire.NoStore(w)
 	id := r.PathValue("id")
-	revoked, err := a.mgr.store.RevokeMCPOAuthGrantOf(r.Context(), id, ident.ID, "revoked by member", time.Now().Unix())
+	revoked, err := a.cp.Store().RevokeMCPOAuthGrantOf(r.Context(), id, ident.ID, "revoked by member", time.Now().Unix())
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -103,6 +101,6 @@ func (a mcpConnectedAPI) revoke(w http.ResponseWriter, r *http.Request, ident st
 		writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "unknown connection"})
 		return
 	}
-	a.mgr.mcpCalls.Forget(mcpsrv.CallKey(true, id))
+	a.cp.CallLog().Forget(mcpsrv.CallKey(true, id))
 	w.WriteHeader(http.StatusNoContent)
 }

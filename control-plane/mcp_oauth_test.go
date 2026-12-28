@@ -52,6 +52,11 @@ type mcpOAuthEnv struct {
 	docs    map[string]string
 }
 
+// newTestMCPOAuth is the authorization server on mgr with no brand set.
+func newTestMCPOAuth(mgr *manager, sw mcpOAuthSwitches) *mcpOAuthAPI {
+	return newMCPOAuthAPI(mcpOAuthAdapter{mgr, newBrandResolver(brandConfig{}, nil)}, &mgr.mcpOAuth, sw)
+}
+
 func newMCPOAuthEnv(t *testing.T) *mcpOAuthEnv {
 	t.Helper()
 	ctx := context.Background()
@@ -80,7 +85,7 @@ func newMCPOAuthEnv(t *testing.T) *mcpOAuthEnv {
 		publicBaseURL: testBase,
 	}
 	e := &mcpOAuthEnv{t: t, mgr: mgr, ident: ident, tenA: dflt, clock: time.Now(), docs: map[string]string{}}
-	e.api = newMCPOAuthAPIWith(config{mgr: mgr, publicBaseURL: testBase, brand: newBrandResolver(brandConfig{}, nil)}, oauthServed)
+	e.api = newTestMCPOAuth(mgr, oauthServed)
 	e.api.now = e.now
 	e.api.fetch = func(_ context.Context, u string) ([]byte, time.Duration, error) {
 		e.fetches.Add(1)
@@ -277,7 +282,7 @@ func TestMCPOAuthOffEverythingIs404AndMCPKeepsBare401(t *testing.T) {
 			} else {
 				e.mgr.publicBaseURL = "http://af.example.com"
 			}
-			e.api = newMCPOAuthAPIWith(config{mgr: e.mgr, brand: newBrandResolver(brandConfig{}, nil)}, sw)
+			e.api = newTestMCPOAuth(e.mgr, sw)
 			mux := http.NewServeMux()
 			e.api.mount(mux)
 			mux.HandleFunc("/mcp", e.api.withOAuth(mcpsrv.New(cpDeps{e.mgr})).HandleMCP)
@@ -407,7 +412,7 @@ func TestMCPOAuthRedirectRule(t *testing.T) {
 		}
 	}
 	// The operator list is honoured, in both directions.
-	api := newMCPOAuthAPIWith(config{mgr: e.mgr}, mcpOAuthSwitches{trustedHosts: "claude.ai, mcp.corp.example"})
+	api := newTestMCPOAuth(e.mgr, mcpOAuthSwitches{trustedHosts: "claude.ai, mcp.corp.example"})
 	if api.classifyRedirect(api.fallback, "https://chatgpt.com/cb") != redirectRefused || api.classifyRedirect(api.fallback, "https://mcp.corp.example/cb") != redirectHosted {
 		t.Error("the configured trusted-host list was not applied")
 	}
@@ -793,6 +798,28 @@ func TestMCPOAuthAuthorizeAppliesTheTenantNetworkRestriction(t *testing.T) {
 		}
 	}
 	e.ticketFrom(get(&clientIPInfo{IP: netip.MustParseAddr("203.0.113.7"), OK: true}))
+}
+
+func TestMCPOAuthAuthorizeAppliesTheTenantSignInMethod(t *testing.T) {
+	t.Parallel()
+	e := newMCPOAuthEnv(t)
+	id := e.registerClient(loopbackCB)
+	_, challenge := pkcePair()
+	if err := e.mgr.store.SetTenantLogin(context.Background(), e.tenA.ID, "entra", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.mgr.tenantLogin.invalidate()
+	get := func(provider string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", testBase+mcpOAuthAuthorize+"?"+e.authQuery(id, loopbackCB, challenge).Encode(), nil)
+		req = req.WithContext(withLoginRef(req.Context(), loginRef{provider: provider}))
+		rec := httptest.NewRecorder()
+		e.mux.ServeHTTP(rec, req)
+		return rec
+	}
+	if lq := locationQuery(t, get("github")); lq.Get("error") != "access_denied" || lq.Get("iss") != testIssuer {
+		t.Errorf("a sign-in the tenant does not accept: %v, want access_denied", lq)
+	}
+	e.ticketFrom(get("entra"))
 }
 
 func TestMCPOAuthConsentPageContent(t *testing.T) {
@@ -1470,7 +1497,7 @@ func TestMCPOAuthDisabledAuthorizeIs404BehindTheAuthGateToo(t *testing.T) {
 		cfg.mgr.store = brandTestStore(t)
 		sw := mcpOAuthSwitches{mcpEnabled: on, oauthOn: on}
 		mux := http.NewServeMux()
-		newMCPOAuthAPIWith(cfg, sw).mount(mux)
+		newTestMCPOAuth(cfg.mgr, sw).mount(mux)
 		gate := cfg.authGate(mux)
 		for _, path := range []string{mcpOAuthAuthorize, mcpOAuthConsent} {
 			req := httptest.NewRequest("GET", testBase+path, nil)

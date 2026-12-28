@@ -24,6 +24,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/patscope"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -46,7 +47,7 @@ func (d cpDeps) BridgeKeyFor(ctx context.Context, signKey []byte, token string) 
 }
 func (d cpDeps) EvictMembershipCache(mid string)  { d.m.evictMembershipCache(mid) }
 func (d cpDeps) TenantSel(r *http.Request) string { return tenantSel(r) }
-func (d cpDeps) ScopeRank(scope string) int       { return scopeRank(scope) }
+func (d cpDeps) ScopeRank(scope string) int       { return patscope.Rank(scope) }
 func (d cpDeps) HashPAT(token string) string      { return hashPAT(token) }
 func (d cpDeps) ServerIdentity(ctx context.Context) mcpsrv.ServerIdentity {
 	return mcpsrv.ServerIdentity{
@@ -529,3 +530,53 @@ func (c cpMCPCatalog) ProposeEgress(ctx context.Context, ident store.Identity, m
 		return mcpcatalogsrv.EgressProposal{}, errors.New(aerr.Code + ": " + aerr.Message)
 	}
 }
+
+// --- The authorization server of /mcp ---------------------------------------------------
+
+// mcpOAuthAdapter answers mcpOAuthCP from the manager. It reads the manager's values at each call,
+// because a test may change them after the adapter was made. brand is the resolver it was made with
+// (for the routes, the one in config); the resolver looks its settings up at each get.
+type mcpOAuthAdapter struct {
+	m     *manager
+	brand *brandResolver
+}
+
+func registerMCPOAuthRoutes(mux *http.ServeMux, cfg config) *mcpOAuthAPI {
+	a := newMCPOAuthAPI(mcpOAuthAdapter{cfg.mgr, cfg.brand}, &cfg.mgr.mcpOAuth, mcpOAuthSwitchesFromEnv())
+	a.mount(mux)
+	return a
+}
+
+func newMCPConnected(m *manager) mcpConnectedAPI {
+	return mcpConnectedAPI{mcpOAuthAdapter{m, m.brand}, &m.mcpOAuth}
+}
+
+func (d mcpOAuthAdapter) Store() store.Store       { return d.m.store }
+func (d mcpOAuthAdapter) PublicBaseURL() string    { return d.m.publicBaseURL }
+func (d mcpOAuthAdapter) CallLog() *mcpsrv.CallLog { return &d.m.mcpCalls }
+
+func (d mcpOAuthAdapter) Brand(ctx context.Context) (hex, label string) {
+	b := d.brand.get(ctx)
+	return b.hex, b.label
+}
+
+func (d mcpOAuthAdapter) ExemptFromAuth(paths ...string) { exemptExact(paths...) }
+
+func (d mcpOAuthAdapter) Member(r *http.Request) (store.Identity, []store.MembershipView, *apiError) {
+	id := d.m.resolveIdentity(r)
+	if id.key == "" {
+		return store.Identity{}, nil, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"}
+	}
+	ident, err := d.m.upsertIdentity(r.Context(), id.email, id.key, d.m.roleHintFor(id.email))
+	if err != nil {
+		return store.Identity{}, nil, identityErr(err)
+	}
+	ms, aerr := d.m.membershipsFor(r.Context(), ident)
+	return ident, ms, aerr
+}
+
+func (d mcpOAuthAdapter) MembershipUsable(ctx context.Context, ident store.Identity, mv store.MembershipView) bool {
+	return d.m.checkTenantProvider(ctx, mv) == nil && d.m.checkTenantIP(ctx, ident, mv) == nil
+}
+
+func (d mcpOAuthAdapter) RequestSource(r *http.Request) string { return registerSource(r) }

@@ -136,7 +136,7 @@ type CP interface {
 	MemoDelete(ctx context.Context, membershipID, id string) error
 
 	// --- Policy and primary sources (a copy becomes a second source of truth) ---
-	// ScopeRank is the PAT scope ladder (pat.go). Taken from the CP because a tier
+	// ScopeRank is the PAT scope ladder (internal/patscope). Taken from the CP because a tier
 	// inserted there must move this package's tool visibility with it.
 	ScopeRank(scope string) int
 	// HashPAT is the PAT storage hash. Taken from the CP for the same reason a

@@ -228,7 +228,7 @@ var errTrustedCorrupt = errors.New("saved trusted-host list is not valid")
 // savedTrustedHosts reads the super admin's value. ok is false when nothing is saved. A store
 // failure is returned as is; an unparsable value wraps errTrustedCorrupt.
 func (a *mcpOAuthAPI) savedTrustedHosts(ctx context.Context) (hosts []string, ok bool, err error) {
-	raw, err := a.mgr.store.GetSetting(ctx, mcpOAuthTrustedSetting)
+	raw, err := a.cp.Store().GetSetting(ctx, mcpOAuthTrustedSetting)
 	if err != nil || raw == "" {
 		return nil, false, err
 	}
@@ -335,13 +335,13 @@ func (a *mcpOAuthAPI) trustedAdmin(w http.ResponseWriter, r *http.Request, ident
 			return
 		}
 		enc, _ := json.Marshal(hosts)
-		if err := a.mgr.store.SetSetting(ctx, mcpOAuthTrustedSetting, string(enc)); err != nil {
+		if err := a.cp.Store().SetSetting(ctx, mcpOAuthTrustedSetting, string(enc)); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}
 		action = "mcp_oauth.trusted_hosts.set"
 	default:
-		if err := a.mgr.store.DeleteSetting(ctx, mcpOAuthTrustedSetting); err != nil {
+		if err := a.cp.Store().DeleteSetting(ctx, mcpOAuthTrustedSetting); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}
@@ -359,7 +359,7 @@ func (a *mcpOAuthAPI) trustedAdmin(w http.ResponseWriter, r *http.Request, ident
 	detail, _ := json.Marshal(map[string]any{
 		"old": before.Hosts, "old_source": before.Source, "old_unreadable": before.Unreadable, "new": after.Hosts, "new_source": after.Source,
 	})
-	if err := a.mgr.store.InsertAudit(ctx, store.AuditLog{
+	if err := a.cp.Store().InsertAudit(ctx, store.AuditLog{
 		ID: store.NewID(), ActorKind: "admin", ActorID: ident.ID,
 		Action: action, Target: mcpOAuthTrustedSetting, Detail: string(detail), At: store.NowTS(),
 	}); err != nil {

@@ -97,6 +97,11 @@ type callRing struct {
 	last time.Time
 }
 
+// CallsOut is the body of the two "recent calls" endpoints (a PAT's and an OAuth grant's).
+type CallsOut struct {
+	Calls []CallRecord `json:"calls"`
+}
+
 // Key names the ring of a PAT or an OAuth grant. The two id spaces are separate, hence the prefix.
 func CallKey(oauth bool, id string) string {
 	if oauth {

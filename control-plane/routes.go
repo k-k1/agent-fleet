@@ -447,10 +447,10 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 // Personal Access Tokens (Console-issued) for the MCP endpoint (docs/0006).
 func registerPATRoutes(mux *http.ServeMux, cfg config) {
 	pat := newPATAPI(cfg.mgr)
-	apps := mcpConnectedAPI{memberAuth{cfg.mgr}}
-	mux.HandleFunc("GET /api/mcp-oauth/grants", apps.withIdentity(apps.list))
-	mux.HandleFunc("GET /api/mcp-oauth/grants/{id}/calls", apps.withIdentity(apps.calls))
-	mux.HandleFunc("DELETE /api/mcp-oauth/grants/{id}", apps.withIdentity(apps.revoke))
+	auth, apps := memberAuth{cfg.mgr}, newMCPConnected(cfg.mgr)
+	mux.HandleFunc("GET /api/mcp-oauth/grants", auth.withIdentity(apps.list))
+	mux.HandleFunc("GET /api/mcp-oauth/grants/{id}/calls", auth.withIdentity(apps.calls))
+	mux.HandleFunc("DELETE /api/mcp-oauth/grants/{id}", auth.withIdentity(apps.revoke))
 	mux.HandleFunc("GET /api/pat", pat.withIdentity(pat.list))
 	mux.HandleFunc("POST /api/pat", pat.withIdentity(pat.create))
 	mux.HandleFunc("GET /api/pat/{id}/calls", pat.withIdentity(pat.calls))
