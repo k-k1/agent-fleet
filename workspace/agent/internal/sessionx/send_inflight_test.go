@@ -544,6 +544,9 @@ func TestASlashCommandBehindADraftIsAPrompt(t *testing.T) {
 				}
 				return before
 			})
+			// The held frames read the same until the pane has read the Enter, which a busy host
+			// delays past newHeldPane's short bound. The watch answers as soon as it has.
+			enterObserve = time.Minute
 			m, _ := session.ReadMeta(p.name)
 			sid := session.UUID(m.Dir, m.Name)
 			status.Persist(sid, "idle")

@@ -206,6 +206,11 @@ func watchSubmitFrom(g agents.SubmitGate, name, pane, text string, look submitLo
 			case g.SubmitHeld(s):
 				if held == "" {
 					if !look.emptyBox || !g.OwnDraft(text, now) {
+						// Before the Enter can have been drawn this may be the screen from
+						// ahead of it: a draft under a standing refusal reads as held already.
+						if !observed {
+							break
+						}
 						return submitLeft, ""
 					}
 					held = now
