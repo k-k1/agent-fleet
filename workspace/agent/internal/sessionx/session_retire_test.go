@@ -1119,7 +1119,11 @@ func TestTwoRetiresOfOneRootAreSerialised(t *testing.T) {
 	})
 	retire()
 	waitOnDisk(t, "the second retire to wait for the first", func() bool {
-		if now, _ := retireIntents.Read("p"); now.ID != first.ID {
+		now, ok := retireIntents.Read("p")
+		if !ok { // not an answer about the second retire: look again
+			return false
+		}
+		if now.ID != first.ID {
 			t.Fatal("a second retire of the root began while the first was still running")
 		}
 		return blockedInSelect("sessionx.lockRetireRoot(")

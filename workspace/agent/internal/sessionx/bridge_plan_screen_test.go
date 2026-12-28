@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
@@ -1175,11 +1177,15 @@ func TestStopDoesNotWaitForAPaneLookupPastTheDeadline(t *testing.T) {
 	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
 	// The lookup is held until the test ends, so a stop that answers did not wait for it. Timing
 	// the stop instead would time its disk writes too, which a busy host stretches without bound.
-	entered, release := make(chan struct{}, 1), make(chan struct{})
+	entered, release := make(chan time.Duration, 1), make(chan struct{}) // what was left of its deadline
 	prev := findLaunchPane
-	findLaunchPane = func(context.Context, string) (tmuxx.LaunchPane, bool) {
+	findLaunchPane = func(ctx context.Context, _ string) (tmuxx.LaunchPane, bool) {
+		left := time.Duration(math.MaxInt64) // no deadline
+		if deadline, ok := ctx.Deadline(); ok {
+			left = time.Until(deadline)
+		}
 		select {
-		case entered <- struct{}{}:
+		case entered <- left:
 		default:
 		}
 		<-release
@@ -1199,10 +1205,28 @@ func TestStopDoesNotWaitForAPaneLookupPastTheDeadline(t *testing.T) {
 		t.Fatal("the stop waits for its pane lookup")
 	}
 	select {
-	case <-entered:
+	case left := <-entered:
+		if left > planNoteWait/4 {
+			t.Errorf("the stop gave its pane lookup %v, more than %v", left, planNoteWait/4)
+		}
 	case <-time.After(time.Minute):
 		t.Fatal("the stop did not look for the launched pane")
 	}
+}
+
+// boundedLookup stops waiting when its share of the deadline is over, on a clock no load moves.
+func TestBoundedLookupStopsWaitingAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		start := time.Now()
+		if boundedLookup(func(context.Context) bool { <-release; return true })(context.Background()) {
+			t.Error("a lookup that did not answer counted as an answer")
+		}
+		if took := time.Since(start); took != planNoteWait/4 {
+			t.Errorf("waited %v, want %v", took, planNoteWait/4)
+		}
+	})
 }
 
 // The context a note gives its lookup ends within planNoteWait, and the stop's lookup is bounded
