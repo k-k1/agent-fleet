@@ -117,8 +117,8 @@ func (f *mcpClientFixture) connCallbackFrom(p connProvider, session *http.Cookie
 
 func saves(m *mcpClientMember, path string) int {
 	n := 0
-	for _, c := range m.agent.snapshot() {
-		if c.method == http.MethodPut && c.path == path {
+	for _, c := range m.agent.Snapshot() {
+		if c.Method == http.MethodPut && c.Path == path {
 			n++
 		}
 	}
@@ -241,7 +241,7 @@ func TestConnectionCallbackAuthDev(t *testing.T) {
 			if err := f.st.CreateWorkspace(context.Background(), ws); err != nil {
 				t.Fatal(err)
 			}
-			f.cfg.mgr.rts[mem.ID] = cachedRT{rt: stubRuntime{endpoint: f.alice.agent.srv.URL, token: "tok"}, ws: ws}
+			f.cfg.mgr.rts[mem.ID] = cachedRT{rt: stubRuntime{endpoint: f.alice.agent.Server.URL, token: "tok"}, ws: ws}
 			state := f.connStart(t, p, nil, "")
 			w := f.connCallback(p, nil, "", state)
 			if !strings.Contains(w.Body.String(), "connection complete") || saves(f.alice, p.savePath) != 1 {

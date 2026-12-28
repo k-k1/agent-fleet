@@ -109,7 +109,7 @@ func putTeamsApp(t *testing.T, f *mcpClientFixture, clientID, groups string) {
 
 func (f *mcpClientFixture) teamsStart(t *testing.T, m *mcpClientMember) (*httptest.ResponseRecorder, url.Values) {
 	t.Helper()
-	m.agent.startBody = `{"codeChallenge":"synthetic-challenge"}`
+	m.agent.StartBody = `{"codeChallenge":"synthetic-challenge"}`
 	r := f.asMember(httptest.NewRequest(http.MethodPost, "/api/connections/teams/oauth/start", nil), m)
 	w := httptest.NewRecorder()
 	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleTeamsOAuthStart)(w, r)
@@ -213,8 +213,8 @@ func TestTeamsOAuthCallback(t *testing.T) {
 	}
 	delivered := func(m *mcpClientMember) int {
 		n := 0
-		for _, c := range m.agent.callsTo("/connections/teams/oauth/callback") {
-			if c.body["code"] != "" {
+		for _, c := range m.agent.CallsTo("/connections/teams/oauth/callback") {
+			if c.Body["code"] != "" {
 				n++
 			}
 		}
@@ -232,7 +232,7 @@ func TestTeamsOAuthCallback(t *testing.T) {
 		}
 	}
 	// An MCP sign-in's state does not finish a Teams one.
-	f.alice.agent.startBody = `{"authorizeUrl":"https://as.example.com/a","serverName":"hosted","issuer":"https://as.example.com","registration":"cimd"}`
+	f.alice.agent.StartBody = `{"authorizeUrl":"https://as.example.com/a","serverName":"hosted","issuer":"https://as.example.com","registration":"cimd"}`
 	_, mcpState := f.start(t, f.alice, "")
 	if got := reason(f.teamsCallback(f.alice.session, "code=synthetic-code&state="+mcpState)); got != "state_unknown" {
 		t.Errorf("mcp state: %q", got)
@@ -245,13 +245,13 @@ func TestTeamsOAuthCallback(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "/oauth2/mcp/callback?code=synthetic-code&state="+url.QueryEscape(spell(begin())), nil)
 		r.AddCookie(f.alice.session)
 		w := httptest.NewRecorder()
-		newMCPSignIn(f.cfg).handleMCPClientOAuthCallback(w, r)
+		newMCPSignIn(f.cfg).Callback(w, r)
 		if got := mcpClientLocation(t, w).Query().Get("reason"); got != "state_unknown" {
 			t.Errorf("teams state at the MCP callback: %q", got)
 		}
 	}
-	for _, c := range f.alice.agent.callsTo("/oauth/callback") {
-		if c.body["code"] != "" {
+	for _, c := range f.alice.agent.CallsTo("/oauth/callback") {
+		if c.Body["code"] != "" {
 			t.Error("a Teams code reached the Agent's MCP callback")
 		}
 	}
@@ -267,8 +267,8 @@ func TestTeamsOAuthCallback(t *testing.T) {
 	if delivered(f.alice)+delivered(f.bob) != 0 {
 		t.Fatal("a refused callback delivered the code")
 	}
-	last := f.alice.agent.callsTo("/connections/teams/oauth/callback")
-	if n := len(last); n == 0 || last[n-1].body["state"] != st || last[n-1].body["error"] != "abandoned" {
+	last := f.alice.agent.CallsTo("/connections/teams/oauth/callback")
+	if n := len(last); n == 0 || last[n-1].Body["state"] != st || last[n-1].Body["error"] != "abandoned" {
 		t.Error("the Agent was not told to drop the refused sign-in")
 	}
 	// A disconnect ends the sign-in still open in a tab.
@@ -280,7 +280,7 @@ func TestTeamsOAuthCallback(t *testing.T) {
 	if got := reason(f.teamsCallback(f.alice.session, "code=synthetic-code&state="+st)); got != "state_unknown" || !relayed {
 		t.Errorf("after a disconnect: %q, relayed %v", got, relayed)
 	}
-	f.alice.agent.callbackBody = `{"connected":false,"pending":{"signInId":"in-1","ready":true}}`
+	f.alice.agent.CallbackBody = `{"connected":false,"pending":{"signInId":"in-1","ready":true}}`
 	if got := reason(f.teamsCallback(f.alice.session, "code=synthetic-code&state="+begin())); got != "ok" {
 		t.Errorf("own browser: %q", got)
 	}
@@ -312,27 +312,27 @@ func TestTeamsSignInConnects(t *testing.T) {
 		{"refused by the Agent", `{"pending":{"signInId":"in-1","ready":true}}`, teamsAskAccount, http.StatusForbidden, 1},
 	} {
 		_, q := f.teamsStart(t, f.alice)
-		agent.callbackBody, agent.confirmStatus = c.answer, c.status
-		before := len(agent.callsTo("/connections/teams/confirm"))
+		agent.CallbackBody, agent.ConfirmStatus = c.answer, c.status
+		before := len(agent.CallsTo("/connections/teams/confirm"))
 		w := f.teamsCallback(f.alice.session, "code=synthetic-code&state="+q.Get("state"))
 		if got := mcpClientLocation(t, w).Query(); got.Get("teams_oauth") != c.want || got.Has("reason") {
 			t.Errorf("%s: %v", c.name, got)
 		}
-		calls := agent.callsTo("/connections/teams/confirm")[before:]
+		calls := agent.CallsTo("/connections/teams/confirm")[before:]
 		if len(calls) != c.asked {
 			t.Errorf("%s: %d confirmations", c.name, len(calls))
 		}
 		for _, call := range calls {
-			if call.raw != `{"signInId":"in-1"}` || call.mark == "" {
-				t.Errorf("%s: confirmation %s, signed %v", c.name, call.raw, call.mark != "")
+			if call.Raw != `{"signInId":"in-1"}` || call.Header.Get(memberOriginHeader) == "" {
+				t.Errorf("%s: confirmation %s, signed %v", c.name, call.Raw, call.Header.Get(memberOriginHeader) != "")
 			}
 		}
 	}
 	// A browser that is not the member's connects nothing.
 	_, q := f.teamsStart(t, f.alice)
-	before := len(agent.callsTo("/connections/teams/confirm"))
+	before := len(agent.CallsTo("/connections/teams/confirm"))
 	f.teamsCallback(f.bob.session, "code=synthetic-code&state="+q.Get("state"))
-	if len(agent.callsTo("/connections/teams/confirm")) != before {
+	if len(agent.CallsTo("/connections/teams/confirm")) != before {
 		t.Error("a foreign browser's callback connected the account")
 	}
 }

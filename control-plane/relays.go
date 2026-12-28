@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 )
 
@@ -260,7 +261,7 @@ func pathShaped(key string, re *regexp.Regexp) func(*http.Request) string {
 // auditMCPServer records a change to an MCP server registered under the id in the URL (the
 // body carries env and header values, which are never read).
 func auditMCPServer(verb string) relayAudit {
-	return auditAs("mcp.server."+verb, pathShaped("id", mcpServerIDRe))
+	return auditAs("mcp.server."+verb, pathShaped("id", mcpsignin.ServerIDRe))
 }
 
 var (
@@ -284,7 +285,7 @@ func catalogIssuerConfirmed(body []byte) (target, detail string) {
 	if json.Unmarshal(body, &out) != nil {
 		return "", "unknown"
 	}
-	if mcpServerIDRe.MatchString(out.ID) {
+	if mcpsignin.ServerIDRe.MatchString(out.ID) {
 		target = out.ID
 	}
 	detail = "issuer=unknown"
@@ -320,7 +321,7 @@ func elicitationAnswered(body []byte) (target, detail string) {
 		return "", "unknown"
 	}
 	server, tool := "", ""
-	if mcpServerIDRe.MatchString(out.ServerID) {
+	if mcpsignin.ServerIDRe.MatchString(out.ServerID) {
 		server = out.ServerID
 	}
 	if mcpToolNameRe.MatchString(out.Tool) {

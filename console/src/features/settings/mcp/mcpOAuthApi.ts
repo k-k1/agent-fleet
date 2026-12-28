@@ -1,4 +1,4 @@
-// The calls of the sign-in flow (control-plane/oauth_mcp_client.go). The pure parts live in
+// The calls of the sign-in flow (control-plane/internal/mcpsignin). The pure parts live in
 // mcpOAuth.ts so they can be unit-tested without the API client.
 import { apiJSON, api, type ApiError } from "../../../core/api/client.ts";
 import { asRegistration, normalizeStatus, safeAuthorizeUrl } from "./mcpOAuth.ts";

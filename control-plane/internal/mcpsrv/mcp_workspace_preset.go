@@ -15,7 +15,7 @@ const googleWorkspaceIssuer = "https://accounts.google.com"
 const googleWorkspaceGroupLabel = "Google Workspace"
 
 // codeNoPublicBaseURL is the code the sign-in start answers with when PUBLIC_BASE_URL is unset
-// (control-plane/oauth_mcp_client.go); the Console already translates it.
+// (control-plane/internal/mcpsignin); the Console already translates it.
 const codeNoPublicBaseURL = "no_public_base_url"
 
 type workspaceMCPService struct {
@@ -166,7 +166,7 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 		return
 	}
 	ctx := r.Context()
-	// Sign-in builds its redirect URI from the same PUBLIC_BASE_URL (oauth_mcp_client.go), so
+	// Sign-in builds its redirect URI from the same PUBLIC_BASE_URL (internal/mcpsignin), so
 	// without it every member's sign-in fails with this code. Refuse before anything is written.
 	publicBase := a.cp.ServerIdentity(ctx).PublicBaseURL
 	if strings.TrimRight(publicBase, "/") == "" {

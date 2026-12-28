@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"io"
 	"log"
@@ -592,11 +593,11 @@ func (d mcpOAuthAdapter) RequestSource(r *http.Request) string { return register
 
 // --- Sign-in to registered MCP servers ----------------------------------------------------
 
-// mcpSignInAdapter answers mcpSignInCP. It needs config beside the manager: the session of a
+// mcpSignInAdapter answers mcpsignin.CP. It needs config beside the manager: the session of a
 // callback's browser is checked there.
 type mcpSignInAdapter struct{ c config }
 
-func newMCPSignIn(c config) mcpSignIn { return mcpSignIn{mcpSignInAdapter{c}} }
+func newMCPSignIn(c config) mcpsignin.API { return mcpsignin.New(mcpSignInAdapter{c}) }
 
 func (d mcpSignInAdapter) Store() store.Store        { return d.c.mgr.store }
 func (d mcpSignInAdapter) PublicBaseURL() string     { return d.c.mgr.publicBaseURL }

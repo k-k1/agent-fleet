@@ -10,7 +10,7 @@ package main
 //	Agent ──POST /internal/teams/oauth/token──► CP: add the app's secret, exchange, check the ID
 //	                                            token, answer with the tokens and the account
 //
-// It is the MCP sign-in's split (oauth_mcp_client.go) with a bridge of its own: Entra needs scopes
+// It is the MCP sign-in's split (internal/mcpsignin) with a bridge of its own: Entra needs scopes
 // instead of a resource URL, and the account has to come from a checked ID token. The verifier and
 // the grant stay in the workspace; the code and the tokens pass through here and are neither
 // stored nor logged.

@@ -1,5 +1,5 @@
 // Sign-in for registered MCP servers that require OAuth (ADR 0119 P2): the pure parts. The wire is the
-// Control Plane's (control-plane/oauth_mcp_client.go): start / disconnect / client id go through
+// Control Plane's (control-plane/internal/mcpsignin): start / disconnect / client id go through
 // POST|DELETE|PUT api/mcp-servers/{id}/oauth…, the status is the Agent's (GET …/oauth), and the
 // browser comes back to `/?mcp_oauth=ok|failed&server=&reason=&registration=`. Everything in
 // that query is untrusted text: it is read against closed sets and shown only as our own words.
@@ -160,7 +160,7 @@ export function safeAuthorizeUrl(raw: unknown): string | null {
 
 // --- the return from the authorization server ---------------------------------------------
 
-// The reasons the callback's redirect may carry (control-plane/oauth_mcp_client.go
+// The reasons the callback's redirect may carry (control-plane/internal/mcpsignin
 // mcpClientOAuthReasons). Each has a text under mcp.oauth_return_reason_<reason> (except "failed", which
 // shows mcp.oauth_return_failed_generic); anything else reads as "failed".
 export const RETURN_REASONS = [
