@@ -89,6 +89,14 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
 .mt-perm-tool {
   font-size: var(--fs-11);
 }
+/* Wraps the pending cards to disable them all at once; takes no part in the layout. */
+.mirror-held {
+  display: contents;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
 /* "Claude is typing" indicator, shown while the session is working. */
 .mirror-typing {
   display: flex;

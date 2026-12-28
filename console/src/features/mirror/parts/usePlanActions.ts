@@ -12,6 +12,7 @@ import { openSpaceLaunch, settleSpace } from "../spaceLaunch.ts";
 import { discardCarriedAfterReview } from "../carriedPlanReview.ts";
 import { deliverPlanComments, planKey } from "../planComments.ts";
 import { sendRejects } from "../planDecision.ts";
+import { terminalScreenUp } from "../terminalScreen.ts";
 import {
   AUTO_REVIEW_DEFAULT_ROUNDS, liveReviewer, rememberReviewer, reviewerLabel, runRereview, setReviewAuto, useHasRememberedReviewer, useReviewAuto, useReviewer,
 } from "../reviewAgain.ts";
@@ -56,7 +57,7 @@ export function usePlanActions({
 }) {
   const {
     applyEchoes, setFinalizing, finalizingRef, wasWorkingRef, alive, pendingPlan, pendingPlanToken, markRejected, sending, carried,
-    setCarried, setSending, tickRef, statusRef, setStatus,
+    setCarried, setSending, tickRef, statusRef, setStatus, termState,
   } = st;
   const { wsDown, sendPrompt, newestIdx } = actions;
 
@@ -68,8 +69,16 @@ export function usePlanActions({
   // "rejected" badge back. A second press while one is in flight sends nothing: the Agent would refuse
   // it as answered and the refusal would read as a failure of the first.
   const deciding = useRef(false);
+  // Read at send time: "review elsewhere" and "review again" await before they reject, and a
+  // screen can come up in between (terminalScreen.ts).
+  const screenUp = useRef(false);
+  screenUp.current = terminalScreenUp(termState);
   const decidePlan = async (plan: string, decision: "approve" | "reject"): Promise<boolean> => {
     if (sending || deciding.current || wsDown()) return false;
+    if (screenUp.current) {
+      toast(tr("plan.send_terminal_screen"), { kind: "error" });
+      return false;
+    }
     deciding.current = true;
     const reject = decision === "reject";
     // A rejected plan may be refined and re-presented with identical Markdown. The optimistic
@@ -375,7 +384,9 @@ export function usePlanActions({
     ? tr("mirror.ws_stopped")
     : !alive || readOnly
       ? tr("plan.send_needs_running")
-      : "";
+      : terminalScreenUp(termState)
+        ? tr("plan.send_terminal_screen")
+        : "";
 
   // When reject → revise → re-present replaces the plan text, follow it in the open review
   // pane too. Without this the reader comments against the old text and only discovers after

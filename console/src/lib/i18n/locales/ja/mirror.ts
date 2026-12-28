@@ -87,6 +87,7 @@ export const mirror = {
   "plan.comments_count": "コメント {count} 件",
   "plan.comments_full": "コメントが上限に達しています",
   "plan.send_needs_running": "セッションが停止しています。再開してから送信してください。",
+  "plan.send_terminal_screen": "ターミナルの画面に回答してから送信してください。",
   "plan.send_from_mirror": "セッションのチャットから送信します",
   "plan.sent": "送信済み",
   "plan.delete_comment": "このコメントを削除",
