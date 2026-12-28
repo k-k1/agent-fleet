@@ -65,11 +65,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show() {
+async function show(extra: Partial<Session> = {}) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  const meta = { name: "pc", kind: "claude", alive: true } as unknown as Session;
+  const meta = { name: "pc", kind: "claude", alive: true, ...extra } as unknown as Session;
   await act(async () => {
     root!.render(
       <ToastProvider>
@@ -172,5 +172,35 @@ describe("a plan card while a terminal screen is up", () => {
     await poll();
     expect(sends().some((b) => b.matches(":disabled"))).toBe(false);
     expect(approve().matches(":disabled")).toBe(false);
+  });
+});
+
+describe("a plan review that awaits before it rejects", () => {
+  it("sends no decision once a terminal screen has come up meanwhile", async () => {
+    polls = [
+      { ...TAIL, messages: [], pendingPlan: "# Plan" },
+      { pendingPlan: "# Plan", terminalState: "resume" },
+    ];
+    const posted: string[] = [];
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    const base = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/plan-respond")) posted.push(url);
+      if (!url.includes("/plan-file")) return base(input, init);
+      await held;
+      return new Response(JSON.stringify({ path: "/p/plan.md", source: "claude" }), { status: 200 });
+    });
+    await show({ dir: "/work/pc" });
+    const review = [...document.querySelectorAll<HTMLButtonElement>(".mt-plan button")].find(
+      (b) => b.title === tr("plan.review_in_session_title"),
+    )!;
+    await act(async () => review.click());
+    await poll();
+    release();
+    await settle();
+    expect(posted).toEqual([]);
+    expect(document.body.textContent).toContain(tr("plan.send_terminal_screen"));
   });
 });

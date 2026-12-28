@@ -93,6 +93,7 @@ import { MirrorPendingCards } from "./parts/MirrorPendingCards.tsx";
 import { MirrorComposer } from "./parts/MirrorComposer.tsx";
 import { useSendQueue } from "./sendQueue/useSendQueue.ts";
 import { MirrorOverlays } from "./parts/MirrorOverlays.tsx";
+import { terminalScreenUp } from "./terminalScreen.ts";
 
 const q = encodeURIComponent;
 
@@ -335,7 +336,10 @@ function MirrorViewBody({
   const sendQueue = useSendQueue({
     session,
     busy: st.busy,
-    canSend: alive && !readOnly && !composerLocked && !st.sending && running,
+    // Not claimed at all under a terminal screen: a refused item would leave the queue paused.
+    // Only the poll reports one, so nothing drains before this session's first poll is in.
+    canSend: alive && !readOnly && !composerLocked && !st.sending && running &&
+      st.stateSession === session && st.loaded && !terminalScreenUp(termState),
     sendItem: input.sendQueued,
   });
 

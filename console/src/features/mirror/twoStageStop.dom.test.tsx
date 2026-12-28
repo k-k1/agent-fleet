@@ -920,3 +920,19 @@ describe("a discarded input that is attachments only", () => {
     expect($(".mirror-attach")?.textContent).toContain("paste-1-build.log");
   });
 });
+
+// The pre-send queue drains by itself, composer on screen or not: under a terminal screen its
+// text and Enter would land on that screen.
+describe("the pre-send queue under a terminal screen", () => {
+  it("waits without pausing, and drains once the screen is gone", async () => {
+    useSendQueueStore.getState().add(SESSION, "held text", []);
+    messages = { status: "idle", messages: [], terminalState: "resume" };
+    turn = () => answer({ status: 200, response: {} });
+    await mount("tui");
+    expect(turnBodies).toEqual([]);
+    expect(useSendQueueStore.getState().paused[SESSION]).toBeFalsy();
+    delete messages.terminalState;
+    await repoll();
+    await until(() => turnBodies.length === 1, "the held item's send");
+  });
+});

@@ -15,7 +15,8 @@ import type { MirrorState } from "./useMirrorState.ts";
 import type { usePlanActions } from "./usePlanActions.ts";
 
 // Disables every control inside while a terminal screen is up. Always mounted, so a card keeps
-// its state, and laid out as if it were not there (pending.css).
+// its state, and laid out as if it were not there (pending.css). No <legend> in it: a fieldset
+// does not disable what its legend holds.
 function Held({ on, children }: { on: boolean; children: ReactNode }) {
   return <fieldset className="mirror-held" disabled={on}>{children}</fieldset>;
 }

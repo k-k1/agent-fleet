@@ -69,8 +69,16 @@ export function usePlanActions({
   // "rejected" badge back. A second press while one is in flight sends nothing: the Agent would refuse
   // it as answered and the refusal would read as a failure of the first.
   const deciding = useRef(false);
+  // Read at send time: "review elsewhere" and "review again" await before they reject, and a
+  // screen can come up in between (terminalScreen.ts).
+  const screenUp = useRef(false);
+  screenUp.current = terminalScreenUp(termState);
   const decidePlan = async (plan: string, decision: "approve" | "reject"): Promise<boolean> => {
     if (sending || deciding.current || wsDown()) return false;
+    if (screenUp.current) {
+      toast(tr("plan.send_terminal_screen"), { kind: "error" });
+      return false;
+    }
     deciding.current = true;
     const reject = decision === "reject";
     // A rejected plan may be refined and re-presented with identical Markdown. The optimistic

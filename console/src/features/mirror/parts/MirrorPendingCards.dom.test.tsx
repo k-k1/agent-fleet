@@ -7,6 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MirrorPendingCards } from "./MirrorPendingCards.tsx";
 import { ToastProvider } from "../../../ui/ToastProvider.tsx";
+import { ConfirmProvider } from "../../../ui/ConfirmProvider.tsx";
 import { t } from "../../../lib/i18n/index.ts";
 import type { Question } from "../transcript/types.ts";
 
@@ -33,6 +34,7 @@ function render(
     alive?: boolean;
     pendingPlan?: string;
     pendingApproval?: unknown;
+    carried?: unknown;
     plan?: Props["plan"];
   } = {},
 ) {
@@ -57,7 +59,7 @@ function render(
     pendingApproval: opts.pendingApproval ?? null,
     termState: opts.termState ?? "",
     alive: opts.alive ?? true,
-    carried: null,
+    carried: opts.carried ?? null,
     setCarried: noop,
     markRejected: noop,
     sending: false,
@@ -67,7 +69,7 @@ function render(
   root = createRoot(host);
   act(() =>
     root!.render(
-      <ToastProvider><MirrorPendingCards
+      <ToastProvider><ConfirmProvider><MirrorPendingCards
         session={"s-" + kind}
         sessionMeta={{ name: "s-" + kind, kind } as Props["sessionMeta"]}
         managed={false}
@@ -79,7 +81,7 @@ function render(
         plan={opts.plan ?? plan}
         questionInline={opts.questionInline}
         onOpenTerminal={opts.onOpenTerminal ?? noop}
-      /></ToastProvider>,
+      /></ConfirmProvider></ToastProvider>,
     ),
   );
   return actions;
@@ -206,7 +208,7 @@ describe("MirrorPendingCards while a terminal screen is up", () => {
 
   it("holds the plan card", async () => {
     const decidePlan = vi.fn();
-    const held = new Proxy({ decidePlan, planSendBlocked: "", rereview: null, reviewAuto: null }, {
+    const held = new Proxy({ decidePlan, planSendBlocked: "", rereview: null, reviewAuto: null, rereviewing: false }, {
       get: (o, k) => (k in o ? o[k as keyof typeof o] : noop),
     }) as unknown as Props["plan"];
     render("claude", null as unknown as Question[], { termState: "resume", pendingPlan: "# Plan", plan: held });
@@ -214,6 +216,16 @@ describe("MirrorPendingCards while a terminal screen is up", () => {
     expect(approve.matches(":disabled")).toBe(true);
     await click(approve);
     expect(decidePlan).not.toHaveBeenCalled();
+  });
+
+  it("holds the carried card", () => {
+    render("claude", null as unknown as Question[], {
+      termState: "resume",
+      carried: { kind: "question", questions: Q() },
+    });
+    const controls = all(".mt-question button, .mt-question textarea");
+    expect(controls.length).toBeGreaterThan(2);
+    expect(controls.every((el) => el.matches(":disabled"))).toBe(true);
   });
 
   it("holds the approval card", async () => {

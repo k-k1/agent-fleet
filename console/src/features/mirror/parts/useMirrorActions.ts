@@ -151,7 +151,7 @@ export function useMirrorActions({
     composer?: { wire: string; draft?: string },
   ): Promise<"sent" | "unconfirmed" | "refused"> => {
     const trimmed = text.trim();
-    if ((!trimmed && !paths?.length) || sendingRef.current || wsDown() || st.termState === "connector_sign_in" || st.termState === "agy_setup") return "refused";
+    if ((!trimmed && !paths?.length) || sendingRef.current || wsDown() || terminalScreenUp(st.termState)) return "refused";
 
     const id = nextEchoId();
     const echo: SendEcho = {
