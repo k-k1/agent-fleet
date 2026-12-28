@@ -1037,13 +1037,15 @@ func TestStrandedLiftKeepsANewerMark(t *testing.T) {
 // styledBox is a capture-pane -e frame of claude's input box holding body, drawn the way
 // claude 2.1.358 draws it.
 func styledBox(body string) string {
-	return "\x1b[38;5;244m" + rule + "\n\x1b[39m❯\u00a0" + body + "\n\x1b[38;5;244m" + rule +
+	return "\x1b[38;5;244m" + rule + "\n\x1b[39m❯\u00a0" + body + "\n\x1b[0m\x1b[38;5;244m" + rule +
 		"\n\x1b[39m  \x1b[38;5;211m⏵⏵ bypass permissions on\x1b[38;5;248m (shift+tab to cycle)\x1b[39m\n"
 }
 
 // A suggestion reads as an empty box; anything typed, restored or pasted stays a draft
-// (issue #7307). The bodies were captured from claude 2.1.358, except the wrapped and mixed ones.
+// (issue #7307). The bodies were captured from claude 2.1.358, except the
+// wrapped, full width and mixed ones; tmux 3.5a draws a full width row without its reset.
 func TestWithoutComposerHint(t *testing.T) {
+	wide := strings.Repeat("a", 38) // the box is 40 columns, "❯" and its space take two
 	for name, tc := range map[string]struct {
 		body  string
 		empty bool
@@ -1052,9 +1054,17 @@ func TestWithoutComposerHint(t *testing.T) {
 		"suggestion":         {"\x1b[2m修正コミット来たよ、確認して\x1b[0m", true},
 		"cursor on it":       {"\x1b[7mT\x1b[0;2mry something\x1b[0m", true},
 		"wrapped suggestion": {"\x1b[2mfirst row\x1b[0m\n  \x1b[2msecond row\x1b[0m", true},
-		"restored prompt":    {"restored words here\x1b[7m \x1b[0m", false},
-		"paste placeholder":  {"\x1b[7m[\x1b[0mPasted text #1 +50 lines]", false},
-		"typed second row":   {"\x1b[2mfirst row\x1b[0m\n  typed\x1b[7m \x1b[0m", false},
+		// The row reaches the pane's right edge, so its reset comes at the head of the next row.
+		"full width":              {"\x1b[2m" + wide, true},
+		"full width, wrapped":     {"\x1b[2m" + wide + "\n\x1b[0m  \x1b[2msecond row\x1b[0m", true},
+		"full width, typed after": {"\x1b[2m" + wide + "\n\x1b[0m  typed\x1b[7m \x1b[0m", false},
+		"faint carried over":      {"\x1b[2m" + wide + "\n  second row\x1b[0m", true},
+		"typed in a true color":   {"\x1b[38;2;2;2;2mtyped\x1b[0m", false},
+		"typed in color 2":        {"\x1b[38;5;2mtyped\x1b[0m", false},
+		"one typed cell":          {"\x1b[7mT\x1b[0m", false},
+		"restored prompt":         {"restored words here\x1b[7m \x1b[0m", false},
+		"paste placeholder":       {"\x1b[7m[\x1b[0mPasted text #1 +50 lines]", false},
+		"typed second row":        {"\x1b[2mfirst row\x1b[0m\n  typed\x1b[7m \x1b[0m", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := withoutComposerHint(styledBox(tc.body))

@@ -45,7 +45,7 @@ var reclaimCapture = func(pane string) string {
 func withoutComposerHint(styled string) string {
 	rows, plain := styledRows(styled)
 	draft, _, promptRow, ok := claudeBoxAt(strings.Join(plain, "\n"))
-	if ok && strings.TrimSpace(draft) != "" && onlyComposerHint(rows, plain, draft, promptRow) {
+	if ok && strings.TrimSpace(draft) != "" && onlyComposerHint(rows, draft, promptRow) {
 		plain[promptRow] = "❯ "
 		for i := 1; i <= strings.Count(draft, "\n"); i++ {
 			plain[promptRow+i] = ""
