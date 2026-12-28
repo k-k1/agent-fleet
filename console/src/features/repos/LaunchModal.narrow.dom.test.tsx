@@ -26,7 +26,7 @@ const { setSettings, cancelPrefsTimersForTest } = await import("../../lib/settin
 const { resumePrefsTimersForTest } = await import("../../lib/settings/sync.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
-import { setLocale, t } from "../../lib/i18n/index.ts";
+import { setLocale } from "../../lib/i18n/index.ts";
 import type { LaunchAccess, LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 
 type Launch = (o: LaunchOpts) => Promise<LaunchResult>;
@@ -348,18 +348,21 @@ describe("launch dialog footer at narrow widths", () => {
   });
 });
 
-// Same limit of jsdom: both Location toggles carry the class, and the class lets their words
-// wrap instead of being clipped by .ui-seg (#7366).
-describe("Location toggles", () => {
+// Same limit of jsdom: every two-button toggle of the dialog carries the class, and the class
+// lets their words wrap instead of being clipped by .ui-seg (#7366).
+describe("two-button toggles", () => {
   it("wrap their labels instead of being clipped", async () => {
-    await renderDialog(["claude"]);
-    const head = [...document.querySelectorAll<HTMLButtonElement>(".launch-sec-head")].find((h) => h.textContent?.includes(t("launch.field.location")))!;
-    if (head.getAttribute("aria-expanded") !== "true") await act(async () => head.click());
-    const segs = [...head.closest(".launch-sec")!.querySelectorAll(".ui-seg")];
-    expect(segs).toHaveLength(2);
-    for (const seg of segs) expect(seg.classList.contains("launch-place-seg")).toBe(true);
+    // codex: the driver toggle exists only for an agent with a managed driver.
+    await renderDialog(["codex"]);
+    for (const head of document.querySelectorAll<HTMLButtonElement>(".launch-sec-head")) {
+      if (head.getAttribute("aria-expanded") !== "true") await act(async () => head.click());
+    }
+    const segs = [...document.querySelectorAll(".launch-sec .ui-seg")];
+    // Worktree / direct, new / existing branch, managed / terminal.
+    expect(segs).toHaveLength(3);
+    for (const seg of segs) expect(seg.classList.contains("launch-seg")).toBe(true);
     const css = readFileSync("src/features/repos/repos.css", "utf8");
-    const rule = /\n\.ui-seg\.launch-place-seg \.seg-btn \{([^}]*)\}/.exec(css)![1];
+    const rule = /\n\.ui-seg\.launch-seg \.seg-btn \{([^}]*)\}/.exec(css)![1];
     expect(rule).toMatch(/white-space:\s*normal;/);
     expect(rule).toMatch(/overflow-wrap:\s*anywhere;/);
   });
