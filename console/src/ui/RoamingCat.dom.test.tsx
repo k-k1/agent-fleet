@@ -84,5 +84,30 @@ describe("RoamingCat", { timeout: 20_000 }, () => {
     vi.stubGlobal("ImageData", undefined);
     render();
     expect(host.textContent).toBe("dots");
+    act(() => root.unmount());
+
+    vi.stubGlobal("ImageData", class {});
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null);
+    render();
+    expect(host.textContent).toBe("dots");
+  });
+
+  it("comes along when its track shrinks", () => {
+    let resized = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          resized = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    render();
+    expect(Math.max(...run(100))).toBeGreaterThan(10);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(58);
+    resized();
+    expect(Math.max(...run(100))).toBeLessThanOrEqual(10);
   });
 });

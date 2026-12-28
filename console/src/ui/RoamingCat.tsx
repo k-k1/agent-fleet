@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AutoCat, CatPlayer, frameSize, renderFrame, resolveLook } from "nyanpix";
 import { usePrefersReducedMotion } from "../lib/device.ts";
 import { useSettings } from "../lib/settings.ts";
@@ -22,19 +22,22 @@ interface RoamingCatProps {
 
 export function RoamingCat({ seed, plain }: RoamingCatProps) {
   const { nyanSpinner } = useSettings();
-  if (!nyanSpinner || typeof ImageData === "undefined") return plain;
-  return <Track seed={seed} />;
+  const [failed, setFailed] = useState(false);
+  if (!nyanSpinner || failed || typeof ImageData === "undefined") return plain;
+  return <Track seed={seed} onFail={() => setFailed(true)} />;
 }
 
-function Track({ seed }: { seed: string }) {
+function Track({ seed, onFail }: { seed: string; onFail: () => void }) {
   const still = usePrefersReducedMotion();
   const track = useRef<HTMLSpanElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const fail = useRef(onFail);
 
   useEffect(() => {
     const el = canvas.current!;
     const ctx = el.getContext("2d");
-    if (!ctx) return;
+    // A browser out of canvas memory answers null.
+    if (!ctx) return fail.current();
     const look = resolveLook({ coat: coatFor(seed) });
     const player = new CatPlayer(still ? "sit" : "walk");
     let at: Roam = { x: 0, facing: 1 };

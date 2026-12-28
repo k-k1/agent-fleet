@@ -94,7 +94,8 @@ span[class]:has(> .nyan-spin) {
 }
 
 /* The track a roaming cat (ui/RoamingCat.tsx) has: whatever its row leaves free. The canvas is out
-   of flow, so the headroom it keeps for jumps does not make the row taller. */
+   of flow, so the headroom it keeps for jumps does not make the row taller; the 3px drop puts the
+   tallest motion (nyanpix paints from row 3 of the frame's 37) inside the row's own padding. */
 .nyan-track {
   position: relative;
   flex: 1;
@@ -105,7 +106,7 @@ span[class]:has(> .nyan-spin) {
 .nyan-track canvas {
   position: absolute;
   left: 0;
-  bottom: 0;
+  bottom: -3px;
   image-rendering: pixelated;
 }
 
