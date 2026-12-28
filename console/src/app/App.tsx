@@ -15,7 +15,7 @@ import { forgetProvidedRev } from "../features/settings/tenant/providedRevision.
 import { wirePushApply } from "../core/push/wire.ts";
 import { PushPausedNote } from "./PushPausedNote.tsx";
 import { useWorkspaceStore, startWorkspacePolling } from "../core/store/workspace.ts";
-import { layoutEntry, restorableLayout, useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
+import { useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
 import { wireKeys } from "../features/keys/dispatcher.ts";
 import { useLeftRail } from "../core/store/leftRail.ts";
 import { wireTerminalReconcile } from "../terminal/service.ts";
@@ -99,6 +99,7 @@ import { displayName } from "../lib/sessionview.ts";
 import { takePendingPopout, takeStalePopoutLink } from "../features/panes/popout.ts";
 import type { PopoutDescriptor } from "../layout/popout.ts";
 import { reloadLayoutForIdentity } from "./identityLayoutReload.ts";
+import { useNavDrawer } from "./useNavDrawer.ts";
 import { usePaneLayoutSync } from "./usePaneLayoutSync.ts";
 import { PopoutTitleBar } from "../features/panes/PopoutTitleBar.tsx";
 import { toast } from "../ui/toast.ts";
@@ -171,7 +172,7 @@ export function App() {
   // Left rail visibility. Desktop: leftOpen (persisted) + leftMode "push" (docks,
   // main reflows) / "overlay" (floats above main). Mobile (≤760px): the rail is an
   // off-canvas drawer driven by navOpen; selecting anything closes it.
-  const [navOpen, setNavOpen] = useState(false);
+  const [navOpen, setNavOpen] = useNavDrawer(layout);
   const navOpenRef = useRef(navOpen);
   navOpenRef.current = navOpen;
   // Desktop rail dock/collapse + push/overlay mode now live in a store so the Ctrl+B
@@ -187,66 +188,6 @@ export function App() {
   const closeLeft = useLeftRail((s) => s.close);
   const toggleLeftMode = useLeftRail((s) => s.toggleMode);
   const toggleNav = () => setNavOpen((o) => !o);
-
-  // Any navigation (layout change) closes the mobile drawer so the main area
-  // comes forward — covers every open-path without threading closeNav around.
-  // popstate-driven layout changes are exempt: there the drawer flag from the
-  // history entry decides (popNavRef), so back can REOPEN the drawer.
-  const popNavRef = useRef<boolean | null>(null);
-  useEffect(() => {
-    if (popNavRef.current !== null) {
-      popNavRef.current = null;
-      return;
-    }
-    setNavOpen(false);
-  }, [layout]);
-
-  // Drawer ↔ history integration. Opening the mobile drawer pushes a {drawer:true}
-  // entry so the device/browser back button CLOSES the drawer instead of leaving the
-  // page (which otherwise trips the terminal's beforeunload guard). Deriving the
-  // "are we on a drawer entry" from history.state keeps push/consume balanced across
-  // both UI toggles and popstate:
-  //   - open by UI on a non-drawer entry → push a guard entry
-  //   - close by UI while still on the drawer entry (backdrop / swipe / hamburger)
-  //     → history.back() consumes it
-  //   - navigating away from an open drawer leaves the guard entry buried, so a later
-  //     back reopens the drawer over the previous view (old pushDrawerEntry behavior)
-  //   - popstate-driven open/close already sits on the right entry → both no-op
-  const drawerHistSynced = useRef(false);
-  useEffect(() => {
-    // Skip the first mount: reloading while on a drawer entry leaves history.state.drawer
-    // behind, so the initial closed-state run would fire history.back() and navigate one
-    // step away. Only real open/close transitions need syncing.
-    if (!drawerHistSynced.current) {
-      drawerHistSynced.current = true;
-      return;
-    }
-    const onDrawerEntry = !!(history.state && history.state.drawer);
-    const onMobile = window.matchMedia(MOBILE_QUERY).matches;
-    if (navOpen && onMobile && !onDrawerEntry) {
-      try {
-        history.pushState({ ...layoutEntry(), drawer: true }, "");
-      } catch {}
-    } else if (!navOpen && onDrawerEntry) {
-      try {
-        history.back();
-      } catch {}
-    }
-  }, [navOpen]);
-
-  // popstate restores navOpen from the entry's drawer flag; popNavRef tells the
-  // "close on layout change" effect above to skip (so back can REOPEN the drawer). An entry that
-  // restores no layout changes none: told to skip then, the effect would skip the next navigation
-  // and leave the drawer open over it.
-  useEffect(() => {
-    const onPop = (e: PopStateEvent) => {
-      const open = !!(e.state && e.state.drawer);
-      popNavRef.current = restorableLayout(e.state) ? open : null;
-      setNavOpen(open);
-    };
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
 
   // Horizontal swipes (show/hide the left pane; rotate running sessions on a phone). The
   // recognition rules and their rationale live in app/swipeGestures.ts; this only wires up

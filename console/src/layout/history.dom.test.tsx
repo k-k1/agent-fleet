@@ -174,6 +174,25 @@ describe("whose history entry is restored", () => {
     expect(restorableLayout({ ...layoutEntry(), owner: { user: "second", tenant: "acme" } })).toBeNull();
   });
 
+  it("undoes what was opened while the previous user's layout stays on screen, and stores none of it", async () => {
+    open("a.txt");
+    setUser("second"); // and the reload's confirmation is cancelled
+    open("one.txt");
+    open("two.txt");
+    await back();
+    expect(files()).toEqual(["one.txt"]);
+    await forward();
+    expect(files()).toEqual(["two.txt"]);
+    await back();
+    await back();
+    expect(files()).toEqual(["a.txt"]);
+    expect(stored("second", "acme")).toBeNull();
+    expect(stored("first", "acme")).toEqual(["a.txt"]);
+    store().loadMode("acme", "split");
+    await forward(); // one.txt, made from the previous user's layout
+    expect(files()).toEqual([]);
+  });
+
   it("restores the user's own entry, one pushed with the drawer flag included", async () => {
     open("a.txt");
     history.pushState({ ...layoutEntry(), drawer: true }, ""); // as App does when the drawer opens
@@ -187,7 +206,7 @@ describe("whose history entry is restored", () => {
 
   it("does not restore an entry that does not say whose it is", async () => {
     open("older.txt");
-    const { owner: _owner, ...older } = layoutEntry();
+    const older = { __af: true, layout: store().layout };
     open("a.txt");
     history.replaceState(older, "");
     history.pushState(layoutEntry(), "");
