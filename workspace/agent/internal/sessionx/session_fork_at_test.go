@@ -6,6 +6,7 @@ package sessionx
 // point still goes through as before (backward compatibility).
 
 import (
+	"errors"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"net/http"
@@ -142,5 +143,36 @@ func TestForkAtRefusesWhenTheConversationChangedBetweenReads(t *testing.T) {
 	rec := forkReq(t, "oc-sw", `{"at":"msg_last","include":true}`)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "fork_bad_anchor") {
 		t.Fatalf("status %d body %s; want 409 fork_bad_anchor instead of forking the other conversation whole", rec.Code, rec.Body.String())
+	}
+}
+
+// emptyOpencode names a fork source its runtime would refuse to copy. BuildLaunch fails so that a
+// handler that goes on anyway starts no real process.
+type emptyOpencode struct{ agents.Agent }
+
+func (emptyOpencode) ForkSource(session.Meta) (string, error) { return "ses_empty", nil }
+func (emptyOpencode) CheckForkSource(_ session.Meta, src string) error {
+	if src != "ses_empty" {
+		return nil
+	}
+	return agents.ErrNoConversationToFork
+}
+func (emptyOpencode) BuildLaunch(session.Meta, agents.LaunchOpts) (agents.LaunchPlan, error) {
+	return agents.LaunchPlan{}, errors.New("the fork was launched")
+}
+
+func TestForkRefusesASourceWithNothingToForkBeforeCreatingAnything(t *testing.T) {
+	withTempHome(t)
+	old, _ := RegisteredAgent(session.KindOpencode)
+	t.Cleanup(agentreg.SwapForTest(session.KindOpencode, emptyOpencode{old}))
+	session.WriteMeta(session.Meta{Name: "oc-empty", Dir: t.TempDir(), Kind: session.KindOpencode, Driver: session.DriverTUI})
+	before := len(session.ListMetas())
+	rec := forkReq(t, "oc-empty", "")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "not_resumable") ||
+		!strings.Contains(rec.Body.String(), "there is no conversation to fork yet") {
+		t.Fatalf("status %d body %s; want 400 not_resumable saying there is nothing to fork", rec.Code, rec.Body.String())
+	}
+	if after := len(session.ListMetas()); after != before {
+		t.Fatalf("%d sessions after a refused fork, %d before; a refusal must create nothing", after, before)
 	}
 }
