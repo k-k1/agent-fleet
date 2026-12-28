@@ -802,6 +802,14 @@ button.launch-used-up-item[aria-disabled="true"] {
   padding: 10px;
 }
 
+/* The launch dialog's toggles (Location, driver) wrap their words: ui-seg's nowrap makes each button as wide as its
+   longest line and ui-seg clips what is left over (measured: 364 px of buttons in a 338 px box
+   at a 420 px viewport in English). anywhere: the sub line carries the branch name. */
+.ui-seg.launch-seg .seg-btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .launch-conflict {
   display: flex;
   flex-direction: column;

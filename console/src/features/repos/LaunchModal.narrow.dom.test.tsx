@@ -347,3 +347,23 @@ describe("launch dialog footer at narrow widths", () => {
     expect(btns[btns.length - 1].classList.contains("launch-go")).toBe(true);
   });
 });
+
+// Same limit of jsdom: every two-button toggle of the dialog carries the class, and the class
+// lets their words wrap instead of being clipped by .ui-seg (#7366).
+describe("two-button toggles", () => {
+  it("wrap their labels instead of being clipped", async () => {
+    // codex: the driver toggle exists only for an agent with a managed driver.
+    await renderDialog(["codex"]);
+    for (const head of document.querySelectorAll<HTMLButtonElement>(".launch-sec-head")) {
+      if (head.getAttribute("aria-expanded") !== "true") await act(async () => head.click());
+    }
+    const segs = [...document.querySelectorAll(".launch-sec .ui-seg")];
+    // Worktree / direct, new / existing branch, managed / terminal.
+    expect(segs).toHaveLength(3);
+    for (const seg of segs) expect(seg.classList.contains("launch-seg")).toBe(true);
+    const css = readFileSync("src/features/repos/repos.css", "utf8");
+    const rule = /\n\.ui-seg\.launch-seg \.seg-btn \{([^}]*)\}/.exec(css)![1];
+    expect(rule).toMatch(/white-space:\s*normal;/);
+    expect(rule).toMatch(/overflow-wrap:\s*anywhere;/);
+  });
+});
