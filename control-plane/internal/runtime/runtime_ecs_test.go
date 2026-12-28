@@ -580,6 +580,15 @@ func TestECSState(t *testing.T) {
 	}
 }
 
+// A Recreate or Clean home in progress reads as a launch under way, a confirmed state.
+func TestECSStateWhileHomeClearing(t *testing.T) {
+	rt := newTestECS(&fakeECS{}, &fakeEFS{}, &fakeSSM{})
+	defer rt.MarkHomeClearing()()
+	if got, err := StateWithError(context.Background(), rt); got != "starting" || err != nil {
+		t.Errorf("StateWithError = %q, %v, want starting and no error", got, err)
+	}
+}
+
 func TestECSStateFailedRead(t *testing.T) {
 	readErr := errors.New("describe services failed")
 	rt := newTestECS(&fakeECS{describeErr: readErr}, &fakeEFS{}, &fakeSSM{})
