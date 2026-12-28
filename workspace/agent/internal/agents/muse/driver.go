@@ -233,7 +233,7 @@ func (h *threadHandle) Abort() {
 
 func (h *threadHandle) Down() (stop func()) {
 	h.mu.Lock()
-	h.alive = false
+	h.alive, h.down = false, true
 	cmd, stdin, exited := h.cmd, h.stdin, h.exited
 	h.mu.Unlock()
 	return func() { stopChild(cmd, stdin, exited) }
@@ -271,7 +271,7 @@ func DropHandle(name string) {
 		return
 	}
 	h.mu.Lock()
-	h.alive = false
+	h.alive, h.down = false, true
 	h.tq().DropAll() // teardown discards the queue (ADR 0105 decision 8)
 	cmd, stdin, exited, running := h.cmd, h.stdin, h.exited, h.running || h.starting != ""
 	h.mu.Unlock()

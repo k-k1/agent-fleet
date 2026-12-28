@@ -899,6 +899,7 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 		// detach dropped stays dropped, but the turn still lands as the crash it was.
 		var st agents.TurnState
 		if h.dropped {
+			h.q.Drop(t)
 			st = h.landLocked(t, agents.TurnUnknown)
 		} else {
 			st = h.requeueLostLocked(t, gen)
@@ -982,7 +983,11 @@ func outcomeState(out TurnOutcome, gotResult, stopped bool) agents.TurnState {
 // goes on. A turn from before a teardown leaves the handle as the teardown and any Resume after
 // it left it. Called with mu held; it releases mu.
 func (h *streamHandle) requeueLostLocked(t *agents.Taken, gen int) agents.TurnState {
-	if h.dropped || !h.q.Requeue(t) {
+	if h.dropped {
+		h.q.Drop(t)
+		return h.landLocked(t, agents.TurnCancelled)
+	}
+	if !h.q.Requeue(t) {
 		return h.landLocked(t, agents.TurnCancelled)
 	}
 	if h.gen == gen {

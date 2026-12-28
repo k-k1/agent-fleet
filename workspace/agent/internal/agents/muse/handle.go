@@ -75,8 +75,10 @@ type threadHandle struct {
 	// the latest model would mislabel the call already in flight.
 	turnModel string
 	alive     bool
-	state     agents.TurnState
-	turnID    string // the running turn, for steer's expectedTurnId
+	// down is set by a teardown and never cleared: this handle starts no other host.
+	down   bool
+	state  agents.TurnState
+	turnID string // the running turn, for steer's expectedTurnId
 
 	running bool
 	// runGen moves every time the host reports a turn running, so the idle fallback
@@ -509,6 +511,8 @@ func (h *threadHandle) settleDisconnectedStartLocked() {
 	h.starting = ""
 	if t := h.tq().Head(); t != nil {
 		switch {
+		case id != "" && h.stoppedByTeardownLocked():
+			h.tq().Settle(t)
 		case id != "" && h.startingPumped:
 			h.holdUnconfirmedStartLocked(t, id, true)
 		case id != "":
@@ -522,6 +526,10 @@ func (h *threadHandle) settleDisconnectedStartLocked() {
 // holdUnconfirmedStartLocked preserves the input and its command identity across a respawn.
 // A stop can abandon it once the original host can no longer start it. Caller holds h.mu.
 func (h *threadHandle) holdUnconfirmedStartLocked(t *agents.Taken, id string, hostGone bool) {
+	if hostGone && h.stoppedByTeardownLocked() {
+		h.tq().Settle(t)
+		return
+	}
 	if hostGone && h.tq().StopPending() {
 		if _, err := h.tq().DiscardUnconfirmedStart(t, nil); err == nil {
 			h.unconfirmed = nil
@@ -534,6 +542,11 @@ func (h *threadHandle) holdUnconfirmedStartLocked(t *agents.Taken, id string, ho
 		h.tq().SaveUnconfirmedStart(t, h.unconfirmed)
 	}
 }
+
+// stoppedByTeardownLocked reports a head that a teardown stopped after its turn/start went out. It
+// is dropped without being recorded as withdrawn: a host whose stdin closes still runs what it
+// has queued before it exits, and reports none of it (measured on 1.4.28). Caller holds h.mu.
+func (h *threadHandle) stoppedByTeardownLocked() bool { return h.down && h.tq().StopPending() }
 
 // --- notifications -----------------------------------------------------------
 
@@ -1403,7 +1416,11 @@ func (h *threadHandle) startFailed(t *agents.Taken, id string, err error) (repor
 		h.tq().Requeue(t)
 		return false
 	}
-	h.tq().Settle(t)
+	if errors.Is(err, msp.ErrAckLost) {
+		h.tq().Settle(t)
+	} else {
+		h.tq().Drop(t) // refused or never written: a resend must not read as accepted
+	}
 	if h.startingPumped && !hostGone {
 		h.state = agents.TurnFailed
 		return true
@@ -1732,8 +1749,39 @@ func (h *threadHandle) DismissDiscard(id string) bool {
 // nothing is kept for return (decision 8), because it would be started on the host being shut
 // down.
 func (h *threadHandle) interruptAll() error {
+	h.reclaimHostQueued()
 	_, err := h.interrupt(agents.InterruptOpts{DiscardQueue: true}, true)
 	return err
+}
+
+// reclaimTimeout bounds the wait for a reclaim, which a teardown has to sit out.
+const reclaimTimeout = 3 * time.Second
+
+// reclaimHostQueued takes back the input the host holds behind another turn. It has to come before
+// that turn is interrupted, which would launch the input. An accepted turn/unqueue is the host's
+// word that the turn never runs (measured on 1.4.28: it is gone after session/resume too), so only
+// then is the input recorded as withdrawn.
+func (h *threadHandle) reclaimHostQueued() {
+	h.mu.Lock()
+	t, id, cl, sid := h.tq().Head(), h.starting, h.cl, h.sid
+	held := h.tq().HeadHeld() && id != "" && h.unconfirmed == nil
+	h.mu.Unlock()
+	if !held || cl == nil {
+		return
+	}
+	err := cl.CallInto(msp.MethodTurnUnqueue, msp.TurnUnqueueParams{
+		CommandID: msp.NewCommandID(), SessionID: sid, TurnID: id,
+	}, reclaimTimeout, nil)
+	if err != nil {
+		log.Printf("muse: %s: the host kept a queued input at teardown: %v", h.name, err)
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.tq().Head() == t {
+		h.starting = ""
+		h.tq().Drop(t)
+	}
 }
 
 func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agents.InterruptResult, error) {

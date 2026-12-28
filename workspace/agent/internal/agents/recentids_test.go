@@ -125,6 +125,34 @@ func TestWithdrawnInputs(t *testing.T) {
 		}
 		check(t, q, map[string]bool{"a": true})
 	})
+	t.Run("dropped after the commit", func(t *testing.T) {
+		q := queue(t, "wd-drop", LedgerAtTake, "a", "b")
+		head := q.Take()
+		q.Commit(head)
+		q.Drop(head)
+		next := q.Take()
+		if next == nil || next.ID() != "b" {
+			t.Fatalf("the queue did not go on after the drop: %+v", next)
+		}
+		q.Drop(head) // settled already: neither the record nor the new head changes
+		check(t, q, map[string]bool{"a": true, "b": false})
+		if q.Head() != next {
+			t.Fatal("a stale drop released the next input")
+		}
+	})
+	t.Run("teardown of an input whose save failed", func(t *testing.T) {
+		q := queue(t, "wd-unsaved", LedgerAtTake)
+		q.PersistAllInputs()
+		q.Accept(member("a"))
+		q.Accept(member("b"))
+		// Both read as unsaved, but the file of b is there and the next start sends it.
+		q.queue[0].onDisk, q.queue[1].onDisk = false, false
+		if !claimHeld(q.name, "a") {
+			t.Fatal("no file to remove")
+		}
+		q.DropAll()
+		check(t, q, map[string]bool{"a": true, "b": false})
+	})
 	t.Run("cancelled but the file stays", func(t *testing.T) {
 		q := queue(t, "wd-unlink", LedgerAtTake)
 		q.PersistAllInputs()
@@ -141,4 +169,21 @@ func TestWithdrawnInputs(t *testing.T) {
 		}
 		check(t, q, map[string]bool{"a": true, "b": true})
 	})
+}
+
+// The drivers' ledgers outlive an Agent restart, so the record that tells a withdrawn id from an
+// accepted one has to as well.
+func TestWithdrawnSurvivesARestart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fresh := func() *withdrawnIDs { return &withdrawnIDs{files: NewMsgLedger("withdrawn-inputs")} }
+	w := fresh()
+	w.Add("s", "a")
+	w.Add("s", "")
+	if again := fresh(); !again.Has("s", "a") || again.Has("s", "b") || again.Has("s", "") || again.Has("other", "a") {
+		t.Fatal("after a restart, only the withdrawn id of this session should read as withdrawn")
+	}
+	w.Forget("s")
+	if w.Has("s", "a") || fresh().Has("s", "a") {
+		t.Fatal("Forget kept an id")
+	}
 }
