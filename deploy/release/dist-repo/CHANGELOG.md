@@ -5,7 +5,7 @@ to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGEL
 
 ## [0.63.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.63.0) — 2026-12-28
 
-The Assistant has a main conversation that gathers everything waiting for you, and sessions can watch GitHub Discussions. Administrators on EC2 pick a member's machine from one list, and a pixel cat now runs while your agents work.
+The Assistant has a main conversation that shows what is waiting for you, and sessions can watch GitHub Discussions. On EC2 slot pools, administrators pick a machine from one list, and a pixel cat now runs while your agents work.
 
 ## [0.62.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.62.0) — 2026-12-26
 

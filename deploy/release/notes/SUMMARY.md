@@ -17,38 +17,40 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 
 **New / Improved**
 
-- **[assistant]** A main conversation with a daily summary of what waits, and a full To do list ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
-- **[watch]** Watch a repository's GitHub Discussions or a single discussion ([#7191](https://github.com/k-k1/agent-fleet/issues/7191))
-- **[console]** A pixel cat instead of the spinner while an agent or the Assistant works, with a setting to turn it off ([#7263](https://github.com/k-k1/agent-fleet/issues/7263))
+- **[assistant]** A main conversation with a summary on the first opening of the day, and a To do list of what waits ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
+- **[watch]** Watch a repository's GitHub Discussions, or one discussion for comments and an answer ([#7191](https://github.com/k-k1/agent-fleet/issues/7191))
+- **[console]** A pixel cat instead of the spinner while a session or the Assistant works, with a setting to turn it off ([#7263](https://github.com/k-k1/agent-fleet/issues/7263))
 - **[sign-in]** Notify tenant administrators about the client secret expiry of a sign-in method ([#7002](https://github.com/k-k1/agent-fleet/issues/7002))
-- **[ecs-ec2]** Pick a member's machine from one list and see what the next start changes ([#7137](https://github.com/k-k1/agent-fleet/issues/7137))
+- **[ecs-ec2]** Pick a member's or the tenant's default machine from one list ([#7137](https://github.com/k-k1/agent-fleet/issues/7137))
 - **[mirror]** Show automatic notices as short cards in the member's language ([#6953](https://github.com/k-k1/agent-fleet/issues/6953))
 - **[console]** Launch from space headings in the Active view ([#7157](https://github.com/k-k1/agent-fleet/issues/7157))
 - **[mobile]** Slide along the activity bar to move through several views ([#7188](https://github.com/k-k1/agent-fleet/issues/7188))
 - **[mirror]** Show AWS and Google Cloud runs on folded tool groups and under the likely turn ([#7162](https://github.com/k-k1/agent-fleet/issues/7162), [#7205](https://github.com/k-k1/agent-fleet/issues/7205))
-- **[connections]** Separate GitLab token links with and without comment and merge ([#7235](https://github.com/k-k1/agent-fleet/issues/7235))
+- **[connections]** Separate GitLab token links with the `api` scope and with narrower scopes ([#7235](https://github.com/k-k1/agent-fleet/issues/7235))
 
 **Fixed**
 
-- **[agy]** Keep Google's interaction-data collection off when signing in from the card ([#7255](https://github.com/k-k1/agent-fleet/issues/7255))
+- **[agy]** Leave Google's interaction-data collection unchecked when signing in from the card ([#7255](https://github.com/k-k1/agent-fleet/issues/7255))
 - **[agy]** Detect the first-run setup screens, and judge auto-runs that waited in the background by the final answer ([#7237](https://github.com/k-k1/agent-fleet/issues/7237), [#7247](https://github.com/k-k1/agent-fleet/issues/7247))
 - **[editor]** Keep text and cursor position during input-method typing in Firefox and Chrome on Android ([#7218](https://github.com/k-k1/agent-fleet/issues/7218))
-- **[terminal]** Do not hold typed keys for a disk write ([#7069](https://github.com/k-k1/agent-fleet/issues/7069))
+- **[terminal]** Typed keys that sometimes arrived seconds late ([#7069](https://github.com/k-k1/agent-fleet/issues/7069))
 - **[console]** Keep chats, drafts, layouts, unsaved edits, memo sends and AWS logouts with their own user and tenant ([#7216](https://github.com/k-k1/agent-fleet/issues/7216), [#7223](https://github.com/k-k1/agent-fleet/issues/7223), [#7224](https://github.com/k-k1/agent-fleet/issues/7224), [#7241](https://github.com/k-k1/agent-fleet/issues/7241), [#7245](https://github.com/k-k1/agent-fleet/issues/7245), [#7248](https://github.com/k-k1/agent-fleet/issues/7248), [#7261](https://github.com/k-k1/agent-fleet/issues/7261), [#7265](https://github.com/k-k1/agent-fleet/issues/7265), [#7269](https://github.com/k-k1/agent-fleet/issues/7269))
-- **[agent]** Keep deletion locks and saved conversations intact after an interrupted write ([#7199](https://github.com/k-k1/agent-fleet/issues/7199))
+- **[agent]** No partial deletion-lock file or assistant conversation after an interrupted save ([#7199](https://github.com/k-k1/agent-fleet/issues/7199))
 - **[cursor]** Accept peer messages and schedules when the input box is empty ([#7149](https://github.com/k-k1/agent-fleet/issues/7149), [#7164](https://github.com/k-k1/agent-fleet/issues/7164))
 - **[copilot]** Keep subagent messages and turn ends out of the parent conversation ([#7233](https://github.com/k-k1/agent-fleet/issues/7233))
 - **[mirror]** Show attachments on waiting messages, avoid running a resent message twice and allow Send now while Pi is busy ([#7006](https://github.com/k-k1/agent-fleet/issues/7006))
-- **[opencode]** Record usage only when a turn is complete, and keep the first turn when the account is read during a start ([#7083](https://github.com/k-k1/agent-fleet/issues/7083), [#7127](https://github.com/k-k1/agent-fleet/issues/7127), [#7099](https://github.com/k-k1/agent-fleet/issues/7099))
+- **[opencode]** Usage recorded too early during a turn, and a first turn stopped by an account check during a start ([#7083](https://github.com/k-k1/agent-fleet/issues/7083), [#7127](https://github.com/k-k1/agent-fleet/issues/7127), [#7099](https://github.com/k-k1/agent-fleet/issues/7099))
 - **[memo]** Tell a later answer from the auto-run's own, and count resumed runs in the activity bar ([#6997](https://github.com/k-k1/agent-fleet/issues/6997), [#7159](https://github.com/k-k1/agent-fleet/issues/7159))
 - **[cleanup]** Offer merged local branches again and recreate worktrees only in their own repository ([#7229](https://github.com/k-k1/agent-fleet/issues/7229), [#7108](https://github.com/k-k1/agent-fleet/issues/7108))
 - **[review]** Start several reviews of one repository at the same time ([#7178](https://github.com/k-k1/agent-fleet/issues/7178))
 - **[pull requests]** Rare duplicate or missing notices for closed GitLab, Gitea and Bitbucket requests ([#7010](https://github.com/k-k1/agent-fleet/issues/7010), [#7174](https://github.com/k-k1/agent-fleet/issues/7174))
 - **[settings]** Contain an error to its own section ([#7192](https://github.com/k-k1/agent-fleet/issues/7192))
-- **[console]** Close left-pane menus when their row scrolls away ([#7214](https://github.com/k-k1/agent-fleet/issues/7214))
-- **[mirror]** Disable question and approval cards while a terminal screen replaces the message box ([#7262](https://github.com/k-k1/agent-fleet/issues/7262))
+- **[console]** Close left-pane menus when scrolling moves their row, and keep repository names visible in a narrow Active view ([#7214](https://github.com/k-k1/agent-fleet/issues/7214), [#7182](https://github.com/k-k1/agent-fleet/issues/7182))
+- **[mirror]** Disable question and plan cards while a terminal screen replaces the message box ([#7262](https://github.com/k-k1/agent-fleet/issues/7262))
 - **[admin]** Do not show an unconfirmed member action as finished ([#7095](https://github.com/k-k1/agent-fleet/issues/7095))
-- **[sign-in]** Accept simultaneous first requests from one person ([#7290](https://github.com/k-k1/agent-fleet/issues/7290))
+- **[sign-in]** An error when simultaneous requests register the same account ([#7290](https://github.com/k-k1/agent-fleet/issues/7290))
+- **[mirror]** Stay at a mark or search hit after jumping to it in a chat ([#7112](https://github.com/k-k1/agent-fleet/issues/7112))
+- **[teams]** Keep the secret expiry field and a date being edited when a notice opens during a server update ([#7007](https://github.com/k-k1/agent-fleet/issues/7007))
 
 ## [0.62.0](0.62.0.md) — 2026-12-26
 

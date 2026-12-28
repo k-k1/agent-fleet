@@ -16,38 +16,40 @@
 
 **New / Improved**
 
-- **[アシスタント]** 対応待ちの内容を 1 日 1 回まとめるメインの会話と、すべてを並べる「やること」 ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
-- **[ウォッチ]** リポジトリ全体またはディスカッション 1 件の GitHub Discussions をウォッチ ([#7191](https://github.com/k-k1/agent-fleet/issues/7191))
-- **[Console]** エージェントやアシスタントの作業中に、スピナーの代わりにドット絵の猫を表示。設定でオフにできる ([#7263](https://github.com/k-k1/agent-fleet/issues/7263))
+- **[アシスタント]** その日初めて開いたときに対応待ちをまとめるメインの会話と、一覧で確認できる「やること」 ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
+- **[ウォッチ]** リポジトリ全体の GitHub Discussions、またはディスカッション 1 件のコメントと回答をウォッチ ([#7191](https://github.com/k-k1/agent-fleet/issues/7191))
+- **[Console]** セッションやアシスタントの作業中に、スピナーの代わりにドット絵の猫を表示。設定でオフにできる ([#7263](https://github.com/k-k1/agent-fleet/issues/7263))
 - **[サインイン]** サインイン方法のクライアントシークレットの有効期限をテナント管理者に通知 ([#7002](https://github.com/k-k1/agent-fleet/issues/7002))
-- **[ecs-ec2]** メンバーのマシンを 1 つの一覧から選び、次の起動からの変更を確認 ([#7137](https://github.com/k-k1/agent-fleet/issues/7137))
+- **[ecs-ec2]** メンバーのマシンやテナントのデフォルトを 1 つの一覧から選択 ([#7137](https://github.com/k-k1/agent-fleet/issues/7137))
 - **[ミラー]** 自動通知を表示言語の短いカードで表示 ([#6953](https://github.com/k-k1/agent-fleet/issues/6953))
 - **[Console]** 「稼働中」ビューのスペース見出しから起動 ([#7157](https://github.com/k-k1/agent-fleet/issues/7157))
 - **[モバイル]** アクティビティバーで指を滑らせて複数のビューを続けて切り替え ([#7188](https://github.com/k-k1/agent-fleet/issues/7188))
 - **[ミラー]** 折りたたんだツールのまとまりと、開始元と推定されるターンに AWS と Google Cloud の実行を表示 ([#7162](https://github.com/k-k1/agent-fleet/issues/7162), [#7205](https://github.com/k-k1/agent-fleet/issues/7205))
-- **[接続]** GitLab のトークン発行リンクを、コメントとマージの有無で選択 ([#7235](https://github.com/k-k1/agent-fleet/issues/7235))
+- **[接続]** GitLab のトークン発行リンクを、`api` スコープ付きと権限を絞ったものから選択 ([#7235](https://github.com/k-k1/agent-fleet/issues/7235))
 
 **Fixed**
 
-- **[Antigravity]** カードからのサインインで Google による操作データの収集をオフに維持 ([#7255](https://github.com/k-k1/agent-fleet/issues/7255))
+- **[Antigravity]** カードからのサインインで、Google による操作データの収集のチェックを外した状態に維持 ([#7255](https://github.com/k-k1/agent-fleet/issues/7255))
 - **[Antigravity]** 初回設定の画面を検出し、バックグラウンド処理を待った自動実行を最後の回答で判定 ([#7237](https://github.com/k-k1/agent-fleet/issues/7237), [#7247](https://github.com/k-k1/agent-fleet/issues/7247))
 - **[エディタ]** Firefox と Android の Chrome で、日本語などの入力中に文字とカーソル位置を保持 ([#7218](https://github.com/k-k1/agent-fleet/issues/7218))
-- **[ターミナル]** キー入力がディスクへの書き込みを待つ問題を修正 ([#7069](https://github.com/k-k1/agent-fleet/issues/7069))
+- **[ターミナル]** キー入力の反映がときどき数秒遅れる問題を修正 ([#7069](https://github.com/k-k1/agent-fleet/issues/7069))
 - **[Console]** チャット、下書き、レイアウト、未保存の変更、メモの送信、AWS のログアウトを、元のユーザーとテナントに限定 ([#7216](https://github.com/k-k1/agent-fleet/issues/7216), [#7223](https://github.com/k-k1/agent-fleet/issues/7223), [#7224](https://github.com/k-k1/agent-fleet/issues/7224), [#7241](https://github.com/k-k1/agent-fleet/issues/7241), [#7245](https://github.com/k-k1/agent-fleet/issues/7245), [#7248](https://github.com/k-k1/agent-fleet/issues/7248), [#7261](https://github.com/k-k1/agent-fleet/issues/7261), [#7265](https://github.com/k-k1/agent-fleet/issues/7265), [#7269](https://github.com/k-k1/agent-fleet/issues/7269))
-- **[エージェント]** 書き込みが途中で止まっても、削除ロックと保存済みの会話を保持 ([#7199](https://github.com/k-k1/agent-fleet/issues/7199))
+- **[エージェント]** 保存が途中で止まっても、削除ロックのファイルとアシスタントの会話を書きかけにしない ([#7199](https://github.com/k-k1/agent-fleet/issues/7199))
 - **[Cursor]** 入力欄が空のときに、ほかのセッションからのメッセージやスケジュールを受け付け ([#7149](https://github.com/k-k1/agent-fleet/issues/7149), [#7164](https://github.com/k-k1/agent-fleet/issues/7164))
 - **[Copilot]** サブエージェントのメッセージとターンの終了を親の会話から分離 ([#7233](https://github.com/k-k1/agent-fleet/issues/7233))
 - **[ミラー]** 送信待ちのメッセージに添付を表示し、再送による二重実行を防止。Pi の処理中も「今すぐ送る」に対応 ([#7006](https://github.com/k-k1/agent-fleet/issues/7006))
-- **[OpenCode]** 使用量をターンの完了後に記録し、起動中のアカウント確認で最初のターンが中断される問題を修正 ([#7083](https://github.com/k-k1/agent-fleet/issues/7083), [#7127](https://github.com/k-k1/agent-fleet/issues/7127), [#7099](https://github.com/k-k1/agent-fleet/issues/7099))
+- **[OpenCode]** 使用量がターンの途中で早く記録される問題と、起動中のアカウント確認で最初のターンが中断される問題を修正 ([#7083](https://github.com/k-k1/agent-fleet/issues/7083), [#7127](https://github.com/k-k1/agent-fleet/issues/7127), [#7099](https://github.com/k-k1/agent-fleet/issues/7099))
 - **[メモ]** 自動実行の回答とその後の回答を区別し、再開した実行をアクティビティバーの件数に追加 ([#6997](https://github.com/k-k1/agent-fleet/issues/6997), [#7159](https://github.com/k-k1/agent-fleet/issues/7159))
 - **[クリーンアップ]** マージ済みのローカルブランチを再び候補に表示し、ワークツリーを元のリポジトリ内だけで再作成 ([#7229](https://github.com/k-k1/agent-fleet/issues/7229), [#7108](https://github.com/k-k1/agent-fleet/issues/7108))
 - **[レビュー]** 同じリポジトリのレビューを同時に起動 ([#7178](https://github.com/k-k1/agent-fleet/issues/7178))
 - **[プルリクエスト]** GitLab、Gitea、Bitbucket で閉じられたリクエストの通知が、まれに重複または欠落する問題を修正 ([#7010](https://github.com/k-k1/agent-fleet/issues/7010), [#7174](https://github.com/k-k1/agent-fleet/issues/7174))
 - **[設定]** エラーの影響をその項目だけに限定 ([#7192](https://github.com/k-k1/agent-fleet/issues/7192))
-- **[Console]** 左ペインのメニューを、対象の行がスクロールで動いたときに閉じる ([#7214](https://github.com/k-k1/agent-fleet/issues/7214))
-- **[ミラー]** ターミナルの画面が入力欄に代わって表示されている間、質問と承認のカードを無効化 ([#7262](https://github.com/k-k1/agent-fleet/issues/7262))
+- **[Console]** 左ペインのメニューを対象の行が動いたときに閉じ、狭い「稼働中」ビューにもリポジトリ名を表示 ([#7214](https://github.com/k-k1/agent-fleet/issues/7214), [#7182](https://github.com/k-k1/agent-fleet/issues/7182))
+- **[ミラー]** 入力欄に代わってターミナルの画面が表示されている間、質問とプランのカードを無効化 ([#7262](https://github.com/k-k1/agent-fleet/issues/7262))
 - **[管理]** 完了を確認できないメンバー操作を完了と表示する問題を修正 ([#7095](https://github.com/k-k1/agent-fleet/issues/7095))
-- **[サインイン]** 同じ人の最初のリクエストが同時に届いたときの失敗を修正 ([#7290](https://github.com/k-k1/agent-fleet/issues/7290))
+- **[サインイン]** 同じアカウントを登録するリクエストが同時に届いたときのエラーを修正 ([#7290](https://github.com/k-k1/agent-fleet/issues/7290))
+- **[ミラー]** チャットでマークや検索結果へ移動したあと、元の位置へ戻される問題を修正 ([#7112](https://github.com/k-k1/agent-fleet/issues/7112))
+- **[Teams]** サーバーの更新中に通知を開いても、シークレットの有効期限欄と編集中の日付を保持 ([#7007](https://github.com/k-k1/agent-fleet/issues/7007))
 
 ## [0.62.0](0.62.0.ja.md) — 2026-12-26
 
