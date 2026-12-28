@@ -164,12 +164,12 @@ func TestARequestThatWasGivenUpWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	path, asked := f.k.Path(), 0
 	f.k.Path = func() string {
-		if asked++; asked == 2 { // the write: everything before it went through
+		if asked++; asked == 3 { // the write, after the lock and the read
 			cancel()
 		}
 		return path
 	}
-	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 2 {
+	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 3 {
 		t.Errorf("err = %v after %d paths", err, asked)
 	}
 	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {

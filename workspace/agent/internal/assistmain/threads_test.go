@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -28,7 +29,7 @@ type starter struct {
 
 func starts(t *testing.T) *starter {
 	s := &starter{fixture: setup(t), whole: true, create: func() (int, string) { return 201, made }, sight: map[string]sessionx.ThreadSight{},
-		launch: sessionx.LaunchLike{From: "s1", Dir: "/r/web", WorkingCopyID: "wc1", Kind: "claude", Driver: "tui", Route: "anthropic-subscription", Asks: true}}
+		launch: sessionx.LaunchLike{From: "s1", Dir: "/r/web", WorkingCopyID: "wc1", Kind: "claude", Driver: "tui", Route: "anthropic-subscription", Asks: true, Branch: "fix"}}
 	pr := fact("pull_request", "checks_failed")
 	pr.Key, pr.Item, pr.Work = "pr", "acme/web#7", &assistfacts.Work{Session: "s1", Folder: "web", Branch: "fix"}
 	s.own.Facts = []assistfacts.Fact{pr}
@@ -80,6 +81,7 @@ func TestOffers(t *testing.T) {
 		"no working copy":   {func(_ *starter, f *assistfacts.Fact) { f.Work = nil }, 0, false},
 		"last seen":         {func(_ *starter, f *assistfacts.Fact) { f.Seen = assistfacts.SeenLast }, 0, false},
 		"route not known":   {func(s *starter, _ *assistfacts.Fact) { s.whole = false }, 1, false},
+		"another branch":    {func(s *starter, _ *assistfacts.Fact) { s.launch.Branch = "main" }, 1, false},
 		"session is absent": {func(s *starter, _ *assistfacts.Fact) { s.launch, s.whole = sessionx.LaunchLike{}, false }, 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -148,6 +150,9 @@ func TestAChangeSinceItWasShownStartsNothing(t *testing.T) {
 		"no longer whole":     func(s *starter) { s.whole = false },
 		"the fact has ended":  func(s *starter) { s.own.Facts = nil },
 		"work is under way":   func(s *starter) { s.own.Facts[0].Work = nil },
+		"the account":         func(s *starter) { s.launch.Account = "other" },
+		"the budget":          func(s *starter) { s.launch.SpendCapUSD = 5 },
+		"the branch":          func(s *starter) { s.launch.Branch = "main" },
 		"another pull branch": func(s *starter) { s.own.Facts[0].Work.Branch = "b" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -202,7 +207,7 @@ func TestAnUnknownOutcomeIsNotRepeated(t *testing.T) {
 	t.Run("the Agent died during the start", func(t *testing.T) {
 		s := starts(t)
 		p := s.press()
-		if _, _, err := s.k.claim(context.Background(), Thread{ID: "t", Key: p.Offer.Key, Version: p.Offer.Version, Item: "i", State: ThreadStarting, At: "t"}); err != nil {
+		if _, _, err := s.k.claim(context.Background(), Thread{ID: "t", Key: p.Offer.Key, Version: p.Offer.Version, Item: "i", State: ThreadStarting, At: "t"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		s.k = s.keeper(s.k.Path())
@@ -246,6 +251,8 @@ func TestLinesOfAThread(t *testing.T) {
 	ask.Sessions = []assistfacts.SessionRef{{Name: "snew"}}
 	s.own.Facts = []assistfacts.Fact{ask}
 	step("asks", "started:snew waits:snew:question")
+	s.own.Facts[0].Version, s.own.Facts[0].Reasons = "vf", []string{"turn_failed"}
+	step("a failed turn is no wait", "started:snew waits:snew:question")
 	s.own.Facts[0].Version, s.own.Facts[0].Reasons = "v2", []string{"plan"}
 	step("asks again", "started:snew waits:snew:question waits:snew:plan")
 	s.sight[at] = sessionx.ThreadSight{Read: true, Ended: true, Outcome: "clean", EndedAt: "e", MovedTo: "smoved", MovedAt: "c2"}
@@ -314,5 +321,78 @@ func TestStartIsOnlyTheMembers(t *testing.T) {
 	handleStart(rec, httptest.NewRequest(http.MethodPost, "/assistant/start", strings.NewReader(`{}`)), s.k)
 	if rec.Code != http.StatusForbidden || len(s.created) != 0 {
 		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+// A second Agent of a rolling deployment shares the record but no memory.
+func TestTwoAgentsStartOne(t *testing.T) {
+	s := starts(t)
+	p := s.press()
+	one := s.k
+	s.k = s.keeper(one.Path())
+	s.wire()
+	two := s.k
+	var wg sync.WaitGroup
+	for _, k := range []*Keeper{one, two, one, two} {
+		wg.Go(func() { _, _ = k.Start(context.Background(), p) })
+		wg.Go(func() { _, _ = k.Open(context.Background(), Handed{}) })
+	}
+	wg.Wait()
+	if v := s.open(); len(s.created) != 1 || len(v.Threads) != 1 || v.Threads[0].Session != "snew" {
+		t.Errorf("created %v, threads %+v", s.created, v.Threads)
+	}
+}
+
+func TestTheRecordIsHeldAgainstASecondAgent(t *testing.T) {
+	s := starts(t)
+	unlock, err := s.keeper(s.k.Path()).lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = s.k.Open(context.Background(), Handed{}) }()
+	select {
+	case <-done:
+		t.Error("the record was written under another's lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	<-done
+}
+
+// An ended thread whose fact is still there would be offered again.
+func TestAThreadOfAPresentFactStays(t *testing.T) {
+	s := starts(t)
+	p := s.press()
+	if _, err := s.k.Start(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := s.k.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Threads[0].State = ThreadEnded
+	for i := range maxThreads {
+		rec.Threads = append(rec.Threads, Thread{ID: "x", Key: "k", Version: string(rune(0x4e00 + i)), Item: "i", State: ThreadEnded, At: "t"})
+	}
+	if err := s.k.save(rec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.k.claim(context.Background(), Thread{ID: "n", Key: "n", Version: "n", Item: "i", State: ThreadStarting, At: "t"}, s.own.Facts); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.k.Start(context.Background(), p); err != nil || out.Session != "snew" || len(s.created) != 1 {
+		t.Errorf("%+v %v, created %v", out, err, s.created)
+	}
+}
+
+func TestAnArchivedThread(t *testing.T) {
+	s := starts(t)
+	if _, err := s.k.Start(context.Background(), s.press()); err != nil {
+		t.Fatal(err)
+	}
+	s.sight["snew@c1"] = sessionx.ThreadSight{Read: true, Archived: true}
+	if v := s.open(); !v.Threads[0].Archived {
+		t.Errorf("thread = %+v", v.Threads[0])
 	}
 }

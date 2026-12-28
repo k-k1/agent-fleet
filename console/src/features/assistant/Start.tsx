@@ -10,8 +10,10 @@ import { fmtDateTime } from "../../lib/intl.ts";
 import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useLaunchSeed, useLaunchTarget, useReposStore } from "../repos/store.ts";
+import { useSessionUI } from "../sessions/ui.ts";
 import { openSessionByName } from "../sessions/open.ts";
 import { workItemPageURL } from "../workitems/pageUrl.ts";
+import { isTransientErr } from "../../core/api/client.ts";
 import { assistantStart } from "./api.ts";
 import type { Fact, MainView, Message, ShownOffer, Thread } from "./api.ts";
 import { factWhy } from "./facts.ts";
@@ -37,7 +39,10 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
   const [busy, setBusy] = useState(false);
   const pressed = useRef(false); // a second press can come before the button is drawn as busy
   const [failed, setFailed] = useState("");
+  const [session, setSession] = useState("");
   if (thread) return <ThreadState t={thread} opens={opens} />;
+  // Started, but the view could not be read again.
+  if (session) return <ThreadState t={{ id: "", key: f.key, version: f.version, item: f.item ?? "", state: "running", session }} opens={opens} />;
   const prompt = startPrompt(f, tr);
   if (!shown || !prompt) return failed ? <Failed text={failed} /> : null;
   const { offer, audience } = shown;
@@ -55,11 +60,13 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
     setFailed("");
     const r = await assistantStart(shown, prompt).catch(() => null);
     if (rev !== getFoldScopeRev()) return;
-    if (!r || "error" in r) {
-      const e = r?.error;
-      // Without an answer the session can have been started: the view that is read next tells.
+    if (!r || "error" in r || !r.session) {
+      // Without an answer of the Agent's own the session can have been started. The view that is read
+      // next tells, and a second press starts nothing again.
+      const e = r && "error" in r && !isTransientErr(r) ? r.error : undefined;
       setFailed(!e ? tr("asst.main.start.no_answer") : (tMaybe(`err.${e.code}`) ?? tr("asst.main.start.failed", { why: e.message || e.code || "" })));
     }
+    else setSession(r.session);
     await reload();
     pressed.current = false;
     setBusy(false);
@@ -75,8 +82,9 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
       [kindLabel(launch.kind), launch.model || tr("asst.main.start.model_default"), launch.effort && tr("launch.sum.effort", { v: launch.effort })].filter(Boolean).join(" · "),
     ],
     [tr("asst.main.start.route"), launch.route ? [tMaybe(`cred.route.${launch.route}`) ?? launch.route, launch.connection].filter(Boolean).join(" · ") : tr("asst.main.start.not_known")],
-    [tr("launch.field.driver"), tr(launch.driver === "managed" ? "launch.sum.driver_managed" : "launch.sum.driver_terminal")],
+    [tr("launch.field.driver"), [tr(launch.driver === "managed" ? "launch.sum.driver_managed" : "launch.sum.driver_terminal"), tr("launch.sum.start_normal")].join(" · ")],
     [tr("launch.field.permissions"), tr(launch.asks ? "launch.sum.permissions_on" : "launch.sum.permissions_skip")],
+    [tr("launch.field.budget"), launch.spendCapUsd ? `$${launch.spendCapUsd.toFixed(2)}` : tr("launch.sum.budget_none")],
     [
       tr("asst.main.start.audience"),
       audience === null ? tr("asst.main.start.not_known") : audience.length ? audience.join(tr("asst.main.join")) : tr("asst.main.start.audience_none"),
@@ -121,16 +129,26 @@ const Failed = ({ text }: { text: string }) => (
 /** What became of the start, in the place of the button. */
 function ThreadState({ t, opens }: { t: Thread; opens(session: string): boolean }) {
   const tr = useT();
-  const state = t.gone ? "gone" : t.state;
+  const state = t.gone ? "gone" : t.archived ? "archived" : t.state;
   return (
     <div className="asstmain-start">
       <p className="asstmain-faint">{tMaybe(`asst.main.thread.${state}`) ?? state}</p>
-      <OpenThread session={t.gone ? "" : t.session} opens={opens} name={t.item} tr={tr} />
+      <OpenThread session={t.gone ? "" : t.session} archived={t.archived} opens={opens} name={t.item} tr={tr} />
     </div>
   );
 }
 
-function OpenThread({ session, opens, name, tr }: { session?: string; opens(session: string): boolean; name: string; tr: ReturnType<typeof useT> }) {
+function OpenThread({ session, archived, opens, name, tr }: { session?: string; archived?: boolean; opens(session: string): boolean; name: string; tr: ReturnType<typeof useT> }) {
+  const alone = usePopoutMode() === "popout";
+  if (session && archived && !alone) {
+    return (
+      <div className="asstmain-actions">
+        <Button small icon="archive" aria-label={`${tr("asst.main.thread.restore")}: ${name}`} onClick={() => useSessionUI.getState().openArchived(undefined, session)}>
+          {tr("asst.main.thread.restore")}
+        </Button>
+      </div>
+    );
+  }
   if (!session || !opens(session)) return null;
   return (
     <div className="asstmain-actions">
@@ -168,7 +186,7 @@ export function ThreadMessage({ m, view, opens }: { m: Message; view: MainView; 
         {now?.gone ? (
           <p className="asstmain-faint">{tr("asst.main.thread.gone")}</p>
         ) : (
-          <OpenThread session={now?.session ?? l.session} opens={opens} name={l.item} tr={tr} />
+          <OpenThread session={now?.session ?? l.session} archived={now?.archived} opens={opens} name={l.item} tr={tr} />
         )}
       </div>
     </article>

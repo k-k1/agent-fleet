@@ -4,10 +4,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -68,9 +72,10 @@ type Thread struct {
 	Created string `json:"created,omitempty"`
 	Display string `json:"display,omitempty"`
 	// Waits is the version of the newest wait that has a line.
-	Waits   string `json:"waits,omitempty"`
-	Outcome string `json:"outcome,omitempty"`
-	EndedAt string `json:"endedAt,omitempty"`
+	Waits    string `json:"waits,omitempty"`
+	Outcome  string `json:"outcome,omitempty"`
+	EndedAt  string `json:"endedAt,omitempty"`
+	Archived bool   `json:"archived,omitempty"`
 	// Gone: the session was deleted. Its lines stay, without an action.
 	Gone bool `json:"gone,omitempty"`
 }
@@ -99,7 +104,7 @@ func (k *Keeper) offerOf(f assistfacts.Fact) (Offer, bool) {
 	if l.Dir == "" {
 		return Offer{}, false
 	}
-	return Offer{Key: f.Key, Version: f.Version, Folder: f.Work.Folder, Branch: f.Work.Branch, Beside: f.Work.Beside, Launch: l, Whole: whole}, true
+	return Offer{Key: f.Key, Version: f.Version, Folder: f.Work.Folder, Branch: f.Work.Branch, Beside: f.Work.Beside, Launch: l, Whole: whole && l.Branch == f.Work.Branch}, true
 }
 
 func (k *Keeper) offers(facts []assistfacts.Fact) []Offer {
@@ -165,7 +170,7 @@ func (k *Keeper) Start(ctx context.Context, p Press) (Pressed, error) {
 		return Pressed{}, ErrStale
 	}
 	t := Thread{ID: uuid.NewString(), Key: fact.Key, Version: fact.Version, Item: fact.Item, State: ThreadStarting, At: k.stamp()}
-	if out, found, err := k.claim(ctx, t); found || err != nil {
+	if out, found, err := k.claim(ctx, t, own.Facts); found || err != nil {
 		return out, err
 	}
 	title := []rune(fact.Item)
@@ -199,9 +204,14 @@ func (k *Keeper) startedIn(rec record, key, version string) (Pressed, bool, erro
 	}
 }
 
-func (k *Keeper) claim(ctx context.Context, t Thread) (Pressed, bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+// claim writes t down unless the occurrence was started before. facts are the present ones: a thread
+// of one of them stays in the record, since its start would be offered again without it.
+func (k *Keeper) claim(ctx context.Context, t Thread, facts []assistfacts.Fact) (Pressed, bool, error) {
+	unlock, err := k.lock()
+	if err != nil {
+		return Pressed{}, false, err
+	}
+	defer unlock()
 	rec, err := k.load()
 	if err != nil {
 		return Pressed{}, false, err
@@ -211,7 +221,9 @@ func (k *Keeper) claim(ctx context.Context, t Thread) (Pressed, bool, error) {
 	}
 	rec.Threads = append(rec.Threads, t)
 	for i := 0; len(rec.Threads) > maxThreads && i < len(rec.Threads); {
-		if old := rec.Threads[i]; old.State == ThreadEnded || old.Gone {
+		old := rec.Threads[i]
+		present := slices.ContainsFunc(facts, func(f assistfacts.Fact) bool { return f.Key == old.Key && f.Version == old.Version })
+		if (old.State == ThreadEnded || old.Gone) && !present {
 			rec.Threads = slices.Delete(rec.Threads, i, i+1)
 		} else {
 			i++
@@ -229,8 +241,13 @@ func (k *Keeper) claim(ctx context.Context, t Thread) (Pressed, bool, error) {
 
 // settle writes down what became of the launch.
 func (k *Keeper) settle(t Thread, code int, body []byte) (Pressed, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	unlock, err := k.lock()
+	if err != nil { // the claim stands on disk, so nothing starts twice
+		log.Printf("assistant: the start %s is settled without the lock: %v", t.ID, err)
+		k.mu.Lock()
+		unlock = k.mu.Unlock
+	}
+	defer unlock()
 	delete(k.launching, t.ID)
 	name, created, display, bad := sessionx.CreatedLike(body)
 	made := code == http.StatusOK || code == http.StatusCreated
@@ -270,7 +287,7 @@ func (t Thread) message(event, at string) Message {
 
 // follow brings the threads up to date and adds a line for each that waits or has ended since it was
 // last looked at. It reports whether anything changed.
-func (k *Keeper) follow(rec *record, facts []Fact) (changed bool) {
+func (k *Keeper) follow(rec *record, facts []assistfacts.Fact) (changed bool) {
 	for i := range rec.Threads {
 		t := &rec.Threads[i]
 		was := *t
@@ -285,7 +302,7 @@ func (k *Keeper) follow(rec *record, facts []Fact) (changed bool) {
 	return changed
 }
 
-func (k *Keeper) look(rec *record, t *Thread, facts []Fact) {
+func (k *Keeper) look(rec *record, t *Thread, facts []assistfacts.Fact) {
 	s := k.Sight(t.Session, t.Created)
 	if !s.Read {
 		return
@@ -294,15 +311,15 @@ func (k *Keeper) look(rec *record, t *Thread, facts []Fact) {
 		t.Gone = true
 		return
 	}
-	t.Display = s.Display
+	t.Display, t.Archived = s.Display, s.Archived
 	if t.State == ThreadRunning {
 		if s.Ended {
 			t.State, t.Outcome, t.EndedAt = ThreadEnded, s.Outcome, s.EndedAt
 			m := t.message(EventEnded, cmp.Or(s.EndedAt, k.stamp()))
 			m.Thread.Outcome = s.Outcome
 			rec.say(m)
-		} else if at := slices.IndexFunc(facts, func(f Fact) bool {
-			return f.Kind == assistfacts.KindSession && len(f.Sessions) > 0 && f.Sessions[0].Name == t.Session
+		} else if at := slices.IndexFunc(facts, func(f assistfacts.Fact) bool {
+			return waits(f) && len(f.Sessions) > 0 && f.Sessions[0].Name == t.Session
 		}); at >= 0 && facts[at].Version != t.Waits {
 			t.Waits = facts[at].Version
 			m := t.message(EventWaits, facts[at].Since)
@@ -314,6 +331,29 @@ func (k *Keeper) look(rec *record, t *Thread, facts []Fact) {
 	if s.MovedTo != "" {
 		t.Session, t.Created = s.MovedTo, s.MovedAt
 	}
+}
+
+// waits reports a session that needs the member. A turn that failed has its own line, as an end.
+func waits(f assistfacts.Fact) bool {
+	return f.Kind == assistfacts.KindSession && len(f.Reasons) > 0 && f.Reasons[0] != "turn_failed"
+}
+
+// lock keeps every other writer of the record out until unlock: this process's, and that of a second
+// Agent, which shares the record while a deployment rolls.
+func (k *Keeper) lock() (unlock func(), err error) {
+	k.mu.Lock()
+	path := k.Path() + ".lock"
+	if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
+		var f *os.File
+		if f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+			if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err == nil {
+				return func() { _ = f.Close(); k.mu.Unlock() }, nil // closing releases it
+			}
+			_ = f.Close()
+		}
+	}
+	k.mu.Unlock()
+	return nil, fmt.Errorf("the main conversation could not be locked: %w", err)
 }
 
 // say appends to the conversation, whose oldest messages go first.

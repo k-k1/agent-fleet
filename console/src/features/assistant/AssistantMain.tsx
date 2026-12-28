@@ -99,18 +99,18 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
 
   // A thread that waits or ends gets a line at the next load, which the state of its session tells of.
   const threads = view?.threads ?? NONE;
+  // A session that left the list counts too: it was deleted, put on the shelf or moved.
+  const running = threads.filter((t) => t.state === "running" && t.session && !t.gone && !t.archived).map((t) => t.session!);
+  const names = running.join();
   const states = useSessionsStore((s) =>
-    s.sessions
-      .filter((x) => threads.some((t) => t.session === x.name && t.state === "running"))
-      .map((x) => [x.name, x.state, x.alive].join())
-      .join(";"),
+    s.loaded ? running.map((n) => s.sessions.find((x) => x.name === n)).map((x) => (x ? [x.state, x.alive, x.stateSince].join() : "")).join(";") : null,
   );
-  const before = useRef("");
+  const before = useRef({ names, states });
   useEffect(() => {
-    const changed = before.current && states && before.current !== states;
-    before.current = states;
-    if (changed && !document.hidden) void load();
-  }, [states, load]);
+    const was = before.current;
+    before.current = { names, states };
+    if (was.names === names && was.states !== null && states !== null && was.states !== states && !document.hidden) void load();
+  }, [names, states, load]);
 
   // The ends of these messages are on screen. The record keeps one place, so it moves only over
   // messages that were all seen: one the member jumped over stays unread, and so do those after it.
@@ -344,7 +344,7 @@ function Proposal({ f, view, reload, starts }: { f: Fact; view: MainView; reload
       {state.is === "gone" && <p className="asstmain-faint">{tr("asst.main.gone")}</p>}
       {state.is === "unknown" && <p className="asstmain-faint">{tr("asst.main.unknown")}</p>}
       {"fact" in state && starts && (
-        <Start f={state.fact} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
+        <Start key={state.fact.key + state.fact.version} f={state.fact} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
       )}
       {"fact" in state && <Actions f={state.fact} main={!(starts && offerFor(state.fact, view))} />}
     </div>
@@ -444,7 +444,7 @@ function TodoStart({ f, view, reload }: { f: Fact; view: MainView; reload(): Pro
       </div>
     ) : null;
   }
-  return <Start f={f} shown={shown} thread={thread} opens={opens} reload={reload} />;
+  return <Start key={f.key + f.version} f={f} shown={shown} thread={thread} opens={opens} reload={reload} />;
 }
 
 function Gaps({ sources }: { sources: Source[] }) {

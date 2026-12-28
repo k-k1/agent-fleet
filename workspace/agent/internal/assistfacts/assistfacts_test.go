@@ -374,10 +374,15 @@ func TestWhereWorkOnAPullRequestStarts(t *testing.T) {
 		rows []session.Session
 		want string
 	}{
-		"one copy":              {[]session.Session{row("a", "/r/web", url)}, "a web fix 0"},
-		"an idle one beside":    {[]session.Session{row("a", "/r/web", url), beside("/r/web", "idle")}, "a web fix 1"},
-		"a busy one beside":     {[]session.Session{row("a", "/r/web", url), beside("/r/web", "working")}, ""},
-		"busy in another copy":  {[]session.Session{row("a", "/r/web", url), beside("/r/b", "working")}, "a web fix 0"},
+		"one copy":             {[]session.Session{row("a", "/r/web", url)}, "a web fix 0"},
+		"an idle one beside":   {[]session.Session{row("a", "/r/web", url), beside("/r/web", "idle")}, "a web fix 1"},
+		"a busy one beside":    {[]session.Session{row("a", "/r/web", url), beside("/r/web", "working")}, ""},
+		"busy in another copy": {[]session.Session{row("a", "/r/web", url), beside("/r/b", "working")}, "a web fix 0"},
+		"switched since": {[]session.Session{func() session.Session {
+			s := row("a", "/r/web", url)
+			s.Branch, s.CurrentBranch = "main", "fix"
+			return s
+		}()}, "a web fix 0"},
 		"two copies":            {[]session.Session{row("a", "/r/web", url), row("b", "/r/b", url)}, ""},
 		"another branch by now": {[]session.Session{row("a", "/r/web", "https://github.com/O/r/pull/8")}, ""},
 	} {
@@ -394,6 +399,16 @@ func TestWhereWorkOnAPullRequestStarts(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestNoWorkFromAPartialList(t *testing.T) {
+	w, c := newWorld(t)
+	s := prRow("a", session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: "2026-12-26T02:55:00Z"})
+	s.Dir, s.Branch, s.PR = "/r/web", "fix", &branchpr.PR{URL: "https://github.com/O/r/pull/7"}
+	w.rows, w.unreadable = []session.Session{s}, []string{"b"}
+	if f := collect(t, c).fact("pr:github:o/r#7"); f == nil || f.Work != nil {
+		t.Errorf("fact = %+v", f)
 	}
 }
 

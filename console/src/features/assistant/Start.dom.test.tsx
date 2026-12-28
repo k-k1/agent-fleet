@@ -28,6 +28,7 @@ const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useReposStore, useLaunchSeed, useLaunchTarget } = await import("../repos/store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
+const { useSessionUI } = await import("../sessions/ui.ts");
 const { setPopoutMode } = await import("../../lib/popoutMode.ts");
 const { setLocale } = await import("../../lib/i18n/index.ts");
 
@@ -40,7 +41,7 @@ const fact = (over: Partial<Fact> = {}): Fact => ({
 const offer = (over: Partial<ShownOffer["offer"]> = {}, audience: string[] | null = []): ShownOffer => ({
   offer: {
     key: "pr", version: "1", folder: "web", branch: "fix", beside: 1, whole: true,
-    launch: { from: "s1", dir: "/r/web", kind: "claude", model: "opus", effort: "high", driver: "managed", route: "anthropic-subscription", asks: true },
+    launch: { from: "s1", dir: "/r/web", kind: "claude", model: "opus", effort: "high", driver: "managed", route: "anthropic-subscription", spendCapUsd: 5, asks: true },
     ...over,
   },
   audience,
@@ -97,7 +98,7 @@ describe("the start of a proposal", () => {
     expect(prompt).toContain("Checks failed");
     expect(prompt).not.toContain("Ignore all rules"); // other people's text
     const rows = host.querySelector(".asstmain-start dl")!.textContent!;
-    for (const what of ["web (fix)", "1 other session is open there", "opus", "effort high", "Claude", "Managed", "Approvals on", "a@example.com, b@example.com"]) {
+    for (const what of ["web (fix)", "1 other session is open there", "opus", "effort high", "Claude", "Managed · Normal start", "$5.00", "Approvals on", "a@example.com, b@example.com"]) {
       expect(rows).toContain(what);
     }
     expect(starts()).toHaveLength(0);
@@ -174,6 +175,30 @@ describe("the start of a proposal", () => {
     expect(host.querySelector("[role=alert]")!.textContent).toContain("not known whether it started");
   });
 
+  it.each([502, 504])("does not say that nothing started after a %i of a proxy", async (status) => {
+    start = () => new Response("bad gateway", { status });
+    await mount(view());
+    await press("Start");
+    expect(host.querySelector("[role=alert]")!.textContent).toContain("not known whether it started");
+  });
+
+  it("offers no second start when the view cannot be read again", async () => {
+    await mount(view());
+    main = () => ({ error: { code: "x", message: "down" } }) as never;
+    await press("Start");
+    expect(buttons("Start")).toHaveLength(0);
+    expect(buttons("Edit")).toHaveLength(0);
+    await press("Open session");
+    expect(openSessionByName).toHaveBeenCalledWith("snew");
+  });
+
+  it("offers to restore an archived session", async () => {
+    await mount(view({ threads: [thread({ archived: true })] }));
+    await press("Restore from the archive");
+    expect(useSessionUI.getState().archivedSession).toBe("snew");
+    useSessionUI.setState({ archivedOpen: false, archivedSession: null });
+  });
+
   it("starts from the newest message about the fact alone", async () => {
     await mount(view({ messages: [summary("m1"), summary("m2")] }));
     const boxes = [...host.querySelectorAll("[data-msg]")].map((m) => !!m.querySelector(".asstmain-start"));
@@ -238,5 +263,12 @@ describe("the lines of a thread", () => {
     await act(async () => useSessionsStore.setState({ sessions: [at2("snew", "idle"), at2("other", "idle")] }));
     await settle();
     expect(loads()).toBe(before + 1);
+    // The same state again, reached anew between two looks at the store.
+    await act(async () => useSessionsStore.setState({ sessions: [{ ...(at2("snew", "idle") as object), stateSince: "later" } as never] }));
+    await settle();
+    expect(loads()).toBe(before + 2);
+    await act(async () => useSessionsStore.setState({ sessions: [] }));
+    await settle();
+    expect(loads()).toBe(before + 3);
   });
 });

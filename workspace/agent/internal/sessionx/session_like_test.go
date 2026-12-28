@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"os"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
@@ -85,5 +86,18 @@ func TestThreadOfAnEnd(t *testing.T) {
 	p.meta(session.Meta{Name: "two", Kind: session.KindClaude, Dir: p.repo, CreatedAt: "c2"})
 	if s := see(session.Meta{MovedTo: "two"}); s.MovedTo != "two" || s.MovedAt != "c2" || !s.Ended || s.Outcome != ThreadUnseen {
 		t.Errorf("moved: %+v", s)
+	}
+}
+
+// A process that could not be stopped after its meta was not written can still run.
+func TestCreateLikeLeavesAnOpenOutcomeOpen(t *testing.T) {
+	p := newCreateProbe(t)
+	l := LaunchLike{From: "old", Dir: p.repo, Kind: session.KindClaude, Driver: session.DriverTUI, Asks: true}
+	if code, body := CreateLike(l, "a", "t", "p"); code < 400 {
+		t.Errorf("a launch that failed: %d %s", code, body)
+	}
+	launchTmuxFn = func(m session.Meta, _ bool) error { return os.MkdirAll(session.MetaPath(m.Name), 0o700) } // no file can be written there
+	if code, body := CreateLike(l, "b", "t", "p"); code != 0 {
+		t.Errorf("a meta that was not written: %d %s", code, body)
 	}
 }

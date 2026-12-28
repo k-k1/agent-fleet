@@ -1,6 +1,7 @@
 package assistfacts
 
 import (
+	"cmp"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -101,7 +102,9 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			mark: mark{State: join(why), Detail: p.facts.Head, At: seenAt}, unknown: unknown}
 		if fresh {
 			f.Seen = SeenNow
-			f.Work = v.workOn(p)
+			if whole { // a session that could not be read can be in another copy, or busy in this one
+				f.Work = v.workOn(p)
+			}
 		}
 		out = append(out, f)
 	}
@@ -120,7 +123,7 @@ func (v *view) workOn(p *pull) *Work {
 		}
 		if w == nil {
 			dir = s.Dir
-			w = &Work{Session: s.Name, Folder: filepath.Base(s.Dir), Branch: s.Branch}
+			w = &Work{Session: s.Name, Folder: filepath.Base(s.Dir), Branch: cmp.Or(s.CurrentBranch, s.Branch)}
 		} else if s.Dir != dir {
 			return nil
 		}

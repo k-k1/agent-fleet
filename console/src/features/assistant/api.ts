@@ -77,6 +77,8 @@ export interface Thread {
   /** "starting", "running", "ended", or "unknown" when it cannot be told whether it started. */
   state: string;
   session?: string;
+  /** On the shelf: it can be restored. */
+  archived?: boolean;
   gone?: boolean;
 }
 
@@ -101,6 +103,8 @@ export interface Offer {
     driver: string;
     route: string;
     connection?: string;
+    /** The budget of new sessions, absent for none. */
+    spendCapUsd?: number;
     asks: boolean;
   };
 }

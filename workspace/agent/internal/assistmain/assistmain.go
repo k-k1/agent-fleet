@@ -140,14 +140,17 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
 	v := View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Offers: k.offers(own.Facts)}
 
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	unlock, err := k.lock()
+	if err != nil {
+		return View{}, err
+	}
+	defer unlock()
 	rec, err := k.load()
 	if err != nil {
 		return View{}, err
 	}
 	// Before the summary: what a thread did came first.
-	changed := k.follow(&rec, facts)
+	changed := k.follow(&rec, own.Facts)
 	day, today := asked.Format(time.DateOnly), k.Now().Format(time.DateOnly)
 	// Today's counts too: yesterday's summary has no place after it.
 	if !slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
@@ -170,8 +173,11 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 // Read records that the member has seen the conversation up to id. It never goes back, because two
 // tabs can show different parts of it.
 func (k *Keeper) Read(id string) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	unlock, err := k.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	rec, err := k.load()
 	if err != nil {
 		return err
