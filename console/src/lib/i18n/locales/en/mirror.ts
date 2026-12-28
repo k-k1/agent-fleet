@@ -79,6 +79,7 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "plan.comments_count": "{count} comment(s)",
   "plan.comments_full": "Comment limit reached",
   "plan.send_needs_running": "The session is stopped. Resume it before sending.",
+  "plan.send_terminal_screen": "Answer the screen in the terminal before sending.",
   "plan.send_from_mirror": "Send them from the session chat",
   "plan.sent": "Sent",
   "plan.delete_comment": "Delete this comment",

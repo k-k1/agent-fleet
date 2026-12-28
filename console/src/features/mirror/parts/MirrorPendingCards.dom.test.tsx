@@ -29,6 +29,11 @@ function render(
     turnBusy?: boolean;
     pendingPerm?: string;
     onOpenTerminal?: () => void;
+    termState?: string;
+    alive?: boolean;
+    pendingPlan?: string;
+    pendingApproval?: unknown;
+    plan?: Props["plan"];
   } = {},
 ) {
   const actions = {
@@ -47,9 +52,11 @@ function render(
     pendingText: opts.pendingText ?? "",
     liveMode: null,
     liveText: "",
-    pendingPlan: null,
+    pendingPlan: opts.pendingPlan ?? null,
     pendingPerm: opts.pendingPerm ?? null,
-    pendingApproval: null,
+    pendingApproval: opts.pendingApproval ?? null,
+    termState: opts.termState ?? "",
+    alive: opts.alive ?? true,
     carried: null,
     setCarried: noop,
     markRejected: noop,
@@ -69,7 +76,7 @@ function render(
         translate={undefined as unknown as Props["translate"]}
         st={st as unknown as Props["st"]}
         actions={actions as unknown as Props["actions"]}
-        plan={plan}
+        plan={opts.plan ?? plan}
         questionInline={opts.questionInline}
         onOpenTerminal={opts.onOpenTerminal ?? noop}
       /></ToastProvider>,
@@ -170,4 +177,72 @@ describe("MirrorPendingCards permission card", () => {
     expect(actions.sendRespond).not.toHaveBeenCalled();
     expect(actions.sendApproval).not.toHaveBeenCalled();
   });
+});
+
+// A screen of the CLI's own replaces the composer (terminalScreen.ts): a key sent from a card
+// would answer that screen, so every control is off until it is gone.
+describe("MirrorPendingCards while a terminal screen is up", () => {
+  const all = (sel: string) => Array.from(document.querySelectorAll<HTMLElement>(sel));
+
+  for (const termState of ["resume", "update", "connector_sign_in", "agy_setup"]) {
+    it(`${termState}: the question card and the stop button send nothing`, async () => {
+      const a = render("codex", Q(), { termState });
+      const controls = [...opts(), submit()!, cancel()!];
+      expect(controls.every((el) => el.matches(":disabled"))).toBe(true);
+      for (const el of controls) await click(el as HTMLButtonElement);
+      expect(a.sendSeq).not.toHaveBeenCalled();
+      expect(a.sendKeys).not.toHaveBeenCalled();
+      expect(a.sendInterrupt).not.toHaveBeenCalled();
+    });
+  }
+
+  it("holds the stop button of a running turn", async () => {
+    const a = render("claude", null as unknown as Question[], { termState: "connector_sign_in", turnBusy: true });
+    const stop = document.querySelector<HTMLButtonElement>(".mirror-stop")!;
+    expect(stop.matches(":disabled")).toBe(true);
+    await click(stop);
+    expect(a.sendInterrupt).not.toHaveBeenCalled();
+  });
+
+  it("holds the plan card", async () => {
+    const decidePlan = vi.fn();
+    const held = new Proxy({ decidePlan, planSendBlocked: "", rereview: null, reviewAuto: null }, {
+      get: (o, k) => (k in o ? o[k as keyof typeof o] : noop),
+    }) as unknown as Props["plan"];
+    render("claude", null as unknown as Question[], { termState: "resume", pendingPlan: "# Plan", plan: held });
+    const approve = document.querySelector<HTMLButtonElement>(".mt-plan-approve")!;
+    expect(approve.matches(":disabled")).toBe(true);
+    await click(approve);
+    expect(decidePlan).not.toHaveBeenCalled();
+  });
+
+  it("holds the approval card", async () => {
+    const a = render("codex", null as unknown as Question[], {
+      termState: "update",
+      pendingApproval: { id: "ap1", request: { command: "ls" } },
+    });
+    const buttons = all(".mt-perm button");
+    expect(buttons).toHaveLength(2);
+    for (const el of buttons) await click(el as HTMLButtonElement);
+    expect(a.sendApproval).not.toHaveBeenCalled();
+  });
+
+  it("leaves the permission card's way to the terminal open", async () => {
+    const onOpenTerminal = vi.fn();
+    render("claude", null as unknown as Question[], { termState: "resume", pendingPerm: "Bash", onOpenTerminal });
+    await click(document.querySelector<HTMLButtonElement>(".mt-perm button"));
+    expect(onOpenTerminal).toHaveBeenCalledOnce();
+  });
+
+  for (const [name, o] of [
+    ["compacting", { termState: "compacting" }],
+    ["a session that is not alive", { termState: "resume", alive: false }],
+  ] as const) {
+    it(`${name}: the card stays live`, async () => {
+      const a = render("codex", Q(), o);
+      await click(opts()[1]);
+      await click(submit());
+      expect(a.sendSeq).toHaveBeenCalledOnce();
+    });
+  }
 });

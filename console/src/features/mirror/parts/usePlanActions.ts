@@ -12,6 +12,7 @@ import { openSpaceLaunch, settleSpace } from "../spaceLaunch.ts";
 import { discardCarriedAfterReview } from "../carriedPlanReview.ts";
 import { deliverPlanComments, planKey } from "../planComments.ts";
 import { sendRejects } from "../planDecision.ts";
+import { terminalScreenUp } from "../terminalScreen.ts";
 import {
   AUTO_REVIEW_DEFAULT_ROUNDS, liveReviewer, rememberReviewer, reviewerLabel, runRereview, setReviewAuto, useHasRememberedReviewer, useReviewAuto, useReviewer,
 } from "../reviewAgain.ts";
@@ -56,7 +57,7 @@ export function usePlanActions({
 }) {
   const {
     applyEchoes, setFinalizing, finalizingRef, wasWorkingRef, alive, pendingPlan, pendingPlanToken, markRejected, sending, carried,
-    setCarried, setSending, tickRef, statusRef, setStatus,
+    setCarried, setSending, tickRef, statusRef, setStatus, termState,
   } = st;
   const { wsDown, sendPrompt, newestIdx } = actions;
 
@@ -375,7 +376,9 @@ export function usePlanActions({
     ? tr("mirror.ws_stopped")
     : !alive || readOnly
       ? tr("plan.send_needs_running")
-      : "";
+      : terminalScreenUp(termState)
+        ? tr("plan.send_terminal_screen")
+        : "";
 
   // When reject → revise → re-present replaces the plan text, follow it in the open review
   // pane too. Without this the reader comments against the old text and only discovers after

@@ -28,6 +28,7 @@ import { subscribeLaunchSeed, takeLaunchSeed } from "../../../lib/launchSeed.ts"
 import type { useToast } from "../../../ui/ToastProvider.tsx";
 import { echoLanded, newMessageID, withoutDiscarded, withoutRemoved, withoutStoppedEcho } from "../pendingEcho.ts";
 import { closeStep, restoreStep } from "../stopQueue.ts";
+import { terminalScreenUp } from "../terminalScreen.ts";
 import { getSendEchoes, nextEchoId, sweptDiscards, type SendEcho } from "./sendEcho.ts";
 import { isNoise } from "../transcript/model.ts";
 import type { MirrorState } from "./useMirrorState.ts";
@@ -179,8 +180,7 @@ export function useMirrorActions({
   };
 
   const resendBlocked = !allowResend || stateSession !== session || !running || !st.loaded || !st.alive ||
-    st.composerLocked || sending || st.termState === "resume" || st.termState === "update" ||
-    st.termState === "connector_sign_in" || st.termState === "agy_setup";
+    st.composerLocked || sending || terminalScreenUp(st.termState);
   const resendPrompt = async (id: number) => {
     if (resendBlocked || sendingRef.current) return;
     const echo = getSendEchoes(echoKey).find((e) => e.id === id);

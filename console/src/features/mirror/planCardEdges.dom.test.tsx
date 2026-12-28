@@ -148,3 +148,29 @@ describe("the comment button of a history plan card", () => {
     expect(label()).toEqual([tr("plan.send_comments", { count: 1 })]);
   });
 });
+
+// The pane is on a screen of the CLI's own (terminalScreen.ts): the comment button goes through
+// /plan-respond, which types a key, so both the history card and the pending one hold it.
+describe("a plan card while a terminal screen is up", () => {
+  const older = { role: "assistant", idx: 700, parts: [{ kind: "plan", qid: "p0", plan: "# Old plan", answer: "rejected" }] };
+  const sends = () => [...document.querySelectorAll<HTMLButtonElement>(".mt-plan .mt-plan-send")];
+
+  it("holds its buttons until the screen is gone", async () => {
+    addPlanComment(planKey("pc", "# Old plan"), { quote: "Old", nth: 0, body: "change it" });
+    addPlanComment(planKey("pc", "# Plan"), { quote: "Plan", nth: 0, body: "change it" });
+    polls = [
+      { ...TAIL, messages: [older], pendingPlan: "# Plan", terminalState: "resume" },
+      { pendingPlan: "# Plan" },
+    ];
+    await show();
+    const approve = () => document.querySelector<HTMLButtonElement>(".mt-plan-approve")!;
+    expect(sends()).toHaveLength(2);
+    expect(sends().every((b) => b.matches(":disabled"))).toBe(true);
+    // The history card is outside the pending cards' wrapper, so it says why itself.
+    expect(sends()[0].title).toBe(tr("plan.send_terminal_screen"));
+    expect(approve().matches(":disabled")).toBe(true);
+    await poll();
+    expect(sends().some((b) => b.matches(":disabled"))).toBe(false);
+    expect(approve().matches(":disabled")).toBe(false);
+  });
+});
