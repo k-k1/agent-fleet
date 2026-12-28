@@ -980,6 +980,16 @@ describe("MemoryEntryView", () => {
       expect(host!.querySelector("[role=alert]")?.textContent).toBe(t("editor.other_user", { user: "first" }));
     });
 
+    it("closes the history read for the first user", async () => {
+      await open();
+      await act(async () => button(t("mem.rv_history"))!.click());
+      await flush();
+      expect(host!.querySelector('.mentry-history [aria-expanded="true"]')).not.toBeNull();
+      await becomes("second");
+      await flush();
+      expect(host!.querySelector('.mentry-history [aria-expanded="false"]')).not.toBeNull();
+    });
+
     it("starts an edit from the next user's own memory, not from the text read for the first", async () => {
       apiJSON.mockResolvedValue({ name: "build-cmd", revision: 5 });
       await open();

@@ -231,7 +231,7 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
   useEffect(() => {
     setShowHistory(false);
     setPurging(null);
-  }, [key]);
+  }, [key, identityRev]);
 
   const running = wsState === "running";
   const load = useCallback(

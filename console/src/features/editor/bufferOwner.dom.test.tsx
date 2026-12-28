@@ -17,7 +17,8 @@ import { bufferRefusal, clearEditorSlotsForTests, useFileEditor, type FileEditor
 const path = "repos/a.txt";
 const initial = { path, content: "base\n", revision: revisionOf("base\n") };
 const save = vi.fn<FileEditorIO["save"]>();
-const io: FileEditorIO = { load: vi.fn(), save };
+const load = vi.fn<FileEditorIO["load"]>();
+const io: FileEditorIO = { load, save };
 
 let editor: ReturnType<typeof useFileEditor>;
 function Harness() {
@@ -50,6 +51,7 @@ let root: Root;
 let host: HTMLDivElement;
 beforeEach(async () => {
   save.mockReset();
+  load.mockReset();
   save.mockImplementation(async (p, content): Promise<PutFileResult> => ({ ok: true, path: p, size: content.length, revision: revisionOf(content) }));
   setUser("first");
   setTenant("acme");
@@ -117,6 +119,31 @@ describe("the unsaved text of a user who was replaced", () => {
     await act(async () => void confirmDirtyNavigation("layout"));
     await click("editor.guard.save");
     expect(alerts()).toEqual([othersText, t("editor.guard.save_failed")]);
+  });
+
+  it("is not sent by the resave of a save whose answer was lost", async () => {
+    save.mockRejectedValueOnce(new Error("lost"));
+    load.mockResolvedValue({ ...initial, size: 5, binary: false, truncated: false, editable: true, editabilityReason: null });
+    await type("mine\n");
+    expect(await saved()).toBe(false);
+    expect(editor.model).toMatchObject({ phase: "save_state_unknown", unknownObservation: { kind: "old_base_live" } });
+    await becomes("second");
+    let ok = true;
+    await act(async () => void (ok = await editor.resaveUnknown()));
+    expect(ok).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(editor.model).toMatchObject({ content: "mine\n", dirty: true, message: othersText });
+  });
+
+  it("does not answer a failed discard with the reason a save was refused", async () => {
+    save.mockRejectedValueOnce(new Error("lost"));
+    load.mockRejectedValue(new Error("down"));
+    await type("mine\n");
+    await saved();
+    await becomes("second");
+    await act(async () => void confirmDirtyNavigation("layout"));
+    await click("editor.guard.discard");
+    expect(alerts()).toEqual([t("editor.guard.save_failed")]);
   });
 
   it("leaves the next user's own edit alone once it is discarded", async () => {

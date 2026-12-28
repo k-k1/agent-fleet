@@ -29,7 +29,7 @@ export function DirtyGuardHost() {
     () => null,
   );
   const [saving, setSaving] = useState(false);
-  const [saveFailed, setSaveFailed] = useState(false);
+  const [failed, setFailed] = useState<"save" | "discard" | null>(null);
 
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -56,22 +56,23 @@ export function DirtyGuardHost() {
 
   useEffect(() => {
     setSaving(false);
-    setSaveFailed(false);
+    setFailed(null);
   }, [current?.id]);
 
   if (!current) return null;
   // A save/discard can stall on the network for its full I/O timeout; cancel
   // and close stay enabled the whole time as the abort-propagating escape
   // hatch. Only the save/discard buttons lock against double submission.
-  const settle = (ok: boolean) => {
+  const settle = (what: "save" | "discard") => (ok: boolean) => {
     if (ok || currentDirtyGuardRequest()?.id !== current.id) return;
     setSaving(false);
-    setSaveFailed(true);
+    setFailed(what);
   };
-  // A buffer that is another user's says so: retrying, which the general line suggests, cannot help it.
-  const left = current.entries.filter((entry) => entry.isDirty());
-  const why = saveFailed ? new Set(left.map((entry) => entry.refusal?.() || tr("editor.guard.save_failed"))) : new Set<string>();
-  if (saveFailed && why.size === 0) why.add(tr("editor.guard.save_failed"));
+  // A buffer that is another user's says so when it was to be saved: retrying, which the general line
+  // suggests, cannot help it.
+  const refusals = failed === "save" ? current.entries.filter((entry) => entry.isDirty()).map((entry) => entry.refusal?.()) : [];
+  const why = new Set(refusals.map((text) => text || tr("editor.guard.save_failed")));
+  if (failed && why.size === 0) why.add(tr("editor.guard.save_failed"));
   return (
     <Modal
       title={tr("editor.guard.title")}
@@ -96,8 +97,8 @@ export function DirtyGuardHost() {
           autoFocus
           onClick={() => {
             setSaving(true);
-            setSaveFailed(false);
-            void saveDirtyGuardRequest(current.id).then(settle);
+            setFailed(null);
+            void saveDirtyGuardRequest(current.id).then(settle("save"));
           }}
         >
           {tr("editor.guard.save")}
@@ -107,8 +108,8 @@ export function DirtyGuardHost() {
           disabled={saving}
           onClick={() => {
             setSaving(true);
-            setSaveFailed(false);
-            void discardDirtyGuardRequest(current.id).then(settle);
+            setFailed(null);
+            void discardDirtyGuardRequest(current.id).then(settle("discard"));
           }}
         >
           {tr("editor.guard.discard")}
