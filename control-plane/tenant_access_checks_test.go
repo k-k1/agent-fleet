@@ -399,7 +399,7 @@ func TestAllowlistRemovalRevokesBearers(t *testing.T) {
 	allowed := map[string]bool{"dev@example.com": true}
 	cfg := config{mgr: e.mgr, allowEmails: envx.EmailSet(""), allowDomains: envx.DomainSet("")}
 	cfg.setProviders([]auth.LoginProvider{&auth.OIDCProvider{ProviderID: "entra",
-		DeployAllowed: func(email string) bool { return allowed[email] }}})
+		DeployAllowed: func(_ context.Context, email string) bool { return allowed[email] }}})
 	e.mgr.bearerEntryAllowed = cfg.identityStillAllowed
 
 	for name, tok := range map[string]string{"oauth": tk.Access, "pat": patTok} {
@@ -513,7 +513,7 @@ func (p noVerdictProvider) Allowed(context.Context, auth.Principal) (bool, error
 
 func TestGitHubEntryVerdictKeepsUnknownApartFromDenied(t *testing.T) {
 	t.Parallel()
-	p := &auth.GitHubProvider{ProviderID: "github", DeployAllowed: func(e string) bool { return e == "ok@example.com" }, DeployHasList: true,
+	p := &auth.GitHubProvider{ProviderID: "github", DeployAllowed: func(_ context.Context, e string) bool { return e == "ok@example.com" }, DeployHasList: true,
 		TTL: time.Minute, Grace: time.Minute}
 	ctx := context.Background()
 	if v := p.EntryVerdict(ctx, auth.Principal{Email: "no@example.com", Subject: "1"}); v != auth.EntryDenied {
@@ -721,6 +721,67 @@ func TestInFlightExchangeCannotCompleteAfterReinvite(t *testing.T) {
 	// The code row was deleted by a deactivation that finished before this exchange got to the insert.
 	if err := e.mgr.store.CreateMCPOAuthGrantFromCode(ctx, g); !errors.Is(err, store.ErrMembershipInactive) {
 		t.Errorf("exchange without its code row: %v", err)
+	}
+}
+
+// rosterInterrupted runs `during` in the middle of the judgment's own roster read, which is where
+// a concurrent request's failure lands.
+type rosterInterrupted struct {
+	*store.SQL
+	during func()
+}
+
+func (f rosterInterrupted) EmailHasActiveMembership(ctx context.Context, email string) (bool, error) {
+	f.during()
+	return f.SQL.EmailHasActiveMembership(ctx, email)
+}
+
+func TestIdentityStillAllowedIgnoresAnUnrelatedReadFailure(t *testing.T) {
+	t.Parallel()
+	e := newMCPOAuthEnv(t)
+	ctx := context.Background()
+	if err := e.mgr.store.AttachProvider(ctx, e.Ident.ID, store.IdentityLink{Provider: "entra", Subject: "s1", Email: "gone@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	other := config{allowEmails: envx.EmailSet(""), allowDomains: envx.DomainSet(""), allowEmailsFile: filepath.Join(t.TempDir(), "missing.txt")}
+	interrupted := 0
+	e.mgr.tenantLogin = newTenantLoginCache(rosterInterrupted{SQL: e.mgr.store.(*store.SQL), during: func() {
+		interrupted++
+		otherCtx, otherFailed := withEntryReadFault(context.Background())
+		other.emailAllowed(otherCtx, "someone@example.com")
+		if !otherFailed.Load() {
+			t.Error("the unrelated read did not fail, so this test proves nothing")
+		}
+	}})
+	c := config{mgr: e.mgr, allowEmails: envx.EmailSet(""), allowDomains: envx.DomainSet("")}
+	c.setProviders([]auth.LoginProvider{&auth.OIDCProvider{ProviderID: "entra", DBAllowed: c.tenantEmailAllowed}})
+	if c.identityStillAllowed(ctx, e.Ident) {
+		t.Error("another caller's read failure kept a definitively denied identity")
+	}
+	if interrupted == 0 {
+		t.Error("the judgment never read the roster")
+	}
+}
+
+// The GitHub adapter reaches the allowlist file through its own email gate.
+func TestIdentityStillAllowedSeesTheGitHubEmailGateFailToRead(t *testing.T) {
+	t.Parallel()
+	e := newMCPOAuthEnv(t)
+	ctx := context.Background()
+	if err := e.mgr.store.AttachProvider(ctx, e.Ident.ID, store.IdentityLink{Provider: "github", Subject: "1", Email: "gone@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(file string) config {
+		c := config{mgr: e.mgr, allowEmails: envx.EmailSet(""), allowDomains: envx.DomainSet(""), allowEmailsFile: file}
+		c.setProviders([]auth.LoginProvider{&auth.GitHubProvider{ProviderID: "github", DeployAllowed: c.emailAllowed, DeployHasList: true}})
+		return c
+	}
+	// Positive control: the email gate answers "no" for real.
+	if mk("").identityStillAllowed(ctx, e.Ident) {
+		t.Fatal("a definitive denial must answer false")
+	}
+	if !mk(filepath.Join(t.TempDir(), "missing.txt")).identityStillAllowed(ctx, e.Ident) {
+		t.Error("an unreadable allowlist file revoked credentials")
 	}
 }
 

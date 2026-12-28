@@ -321,7 +321,7 @@ func (c config) sessionAllowed(ctx context.Context, claims sessionClaims) (bool,
 // revokes permanently on false, so anything uncertain — a provider that cannot say (GitHub after a
 // restart or during an outage), an unreadable allowlist file, a failed roster lookup, a provider
 // that offers no verdict — answers true. "Unreadable" is judged on the reads the verdict itself
-// made (entryReadFaults), not on a separate probe that a later read could contradict.
+// made (withEntryReadFault), not on a separate probe that a later read could contradict.
 func (c config) identityStillAllowed(ctx context.Context, ident store.Identity) bool {
 	links, err := c.mgr.store.ListLinkedProviders(ctx, ident.ID)
 	if err != nil || len(links) == 0 {
@@ -337,9 +337,9 @@ func (c config) identityStillAllowed(ctx context.Context, ident store.Identity) 
 		if email == "" {
 			email = ident.Email
 		}
-		faults := entryReadFaults.Load()
-		v := p.EntryVerdict(ctx, auth.Principal{Provider: l.Provider, Subject: l.Subject, Email: email, Verified: true})
-		if v != auth.EntryDenied || entryReadFaults.Load() != faults {
+		judgeCtx, readFailed := withEntryReadFault(ctx)
+		v := p.EntryVerdict(judgeCtx, auth.Principal{Provider: l.Provider, Subject: l.Subject, Email: email, Verified: true})
+		if v != auth.EntryDenied || readFailed.Load() {
 			// Not a definitive "no": either undecided, or a read behind the "no" failed.
 			return true
 		}
@@ -402,7 +402,7 @@ func sessionLoginRef(ctx context.Context) (loginRef, bool) {
 // exact email, or "@example.com" for a whole domain. All sources empty => deny
 // all (fail closed). This is the deployment-wide list; a provider may declare its
 // own (AF_OIDC_<ID>_ALLOWED_*), in which case that one applies instead.
-func (c config) emailAllowed(email string) bool {
+func (c config) emailAllowed(ctx context.Context, email string) bool {
 	email = strings.ToLower(strings.TrimSpace(email))
 	at := strings.LastIndexByte(email, '@')
 	if email == "" || at < 0 {
@@ -415,7 +415,7 @@ func (c config) emailAllowed(email string) bool {
 	if c.allowEmailsFile != "" {
 		b, err := os.ReadFile(c.allowEmailsFile)
 		if err != nil {
-			entryReadFaults.Add(1)
+			noteEntryReadFault(ctx)
 			return false
 		}
 		for _, line := range strings.Split(string(b), "\n") {

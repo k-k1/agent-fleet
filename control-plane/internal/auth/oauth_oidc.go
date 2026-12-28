@@ -135,7 +135,7 @@ type OIDCProvider struct {
 	AllowedTIDs   map[string]bool
 	AllowEmails   map[string]bool
 	AllowDomains  map[string]bool
-	DeployAllowed func(email string) bool
+	DeployAllowed func(ctx context.Context, email string) bool
 	DBAllowed     func(ctx context.Context, email string) bool
 
 	HTTPClient *http.Client
@@ -636,7 +636,7 @@ func (p *OIDCProvider) Allowed(ctx context.Context, pr Principal) (bool, error) 
 		if p.AllowEmails[email] || p.AllowDomains[email[at+1:]] {
 			return true, nil
 		}
-	} else if p.DeployAllowed != nil && p.DeployAllowed(email) {
+	} else if p.DeployAllowed != nil && p.DeployAllowed(ctx, email) {
 		return true, nil
 	}
 	return p.DBAllowed != nil && p.DBAllowed(ctx, email), nil
@@ -673,7 +673,7 @@ func emailLike(s string) string {
 // newGoogleProvider builds the historical Google login as one instance of the
 // generic client. Its env names, scope, prompt and endpoints are unchanged, so an
 // existing deployment behaves exactly as before (acceptance criterion 6).
-func newGoogleProvider(clientID, clientSecret string, deployAllowed func(string) bool, dbAllowed func(context.Context, string) bool) *OIDCProvider {
+func newGoogleProvider(clientID, clientSecret string, deployAllowed func(context.Context, string) bool, dbAllowed func(context.Context, string) bool) *OIDCProvider {
 	p := &OIDCProvider{
 		ProviderID:    GoogleProviderID,
 		LabelJA:       LoginText["ja"].Signin,
@@ -780,7 +780,7 @@ type Deployment struct {
 	// gate (config.emailAllowed / config.tenantEmailAllowed): the env allowlists,
 	// and the database-derived one that lets an invite-run deployment stop
 	// maintaining them (docs/log/61 §61.9.6).
-	DeployAllowed func(string) bool
+	DeployAllowed func(context.Context, string) bool
 	DBAllowed     func(context.Context, string) bool
 	// HasAllowlist mirrors config.hasDeploymentAllowlist() — the GitHub adapter is
 	// the conditional door and needs to know whether anything else guards it.
