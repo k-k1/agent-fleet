@@ -94,7 +94,6 @@ oauth.go
 oauth_bitbucket.go
 oauth_github_device.go
 oauth_jira.go
-oauth_jira_retry.go
 oauth_link.go
 oauth_teams.go
 pat.go

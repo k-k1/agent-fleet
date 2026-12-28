@@ -30,6 +30,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
 )
 
 const (
@@ -535,7 +536,7 @@ func teamsTokenAPIErr(e *teamsauth.Error) *apiError {
 	case e.Code == teamsauth.CodeInternal:
 		return internalErr(e.Err)
 	case e.Code == teamsauth.CodeUnreachable:
-		return upstreamTokenErr(e.Code, "microsoft", e.Err)
+		return grantErr(tokengrant.UpstreamErr(e.Code, "microsoft", e.Err))
 	}
 	return &apiError{http.StatusBadGateway, e.Code, e.Error()}
 }

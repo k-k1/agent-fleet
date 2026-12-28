@@ -23,7 +23,7 @@ import (
 //
 // The check is per file: fail when a file that builds Agent URLs (it references
 // Endpoint()) uses http.DefaultClient. Outbound calls from such a file (an IdP,
-// bitbucket.org) must carry their own client instead (bbHTTPClient / oidcHTTPClient).
+// bitbucket.org) must carry their own client instead (tokengrant.HTTPClient / oidcHTTPClient).
 func TestAgentCallsUseTheSharedClient(t *testing.T) {
 	checked := 0
 	err := filepath.WalkDir(".", func(name string, e os.DirEntry, err error) error {
