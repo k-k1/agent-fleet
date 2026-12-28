@@ -196,7 +196,6 @@ var goOnlyExempt = map[string]string{
 	"lastTurnRanFromAt": "read only by the Control Plane's queue hand-back (#6942); the Console does not draw it",
 	// Read by the Control Plane alone: a queue run is not closed while a child's finished turn is
 	// unread by its idle parent (#4643). The Console draws nothing from it.
-	"lastTurnEndAt":     "read only by the Control Plane's queue close rule (#4643); the Console does not draw it",
 	"lastTurnEndReason": "read by the queue runner to close a failed turn; the Console uses the delivery outcome",
 	// Read by the Control Plane alone: where a queue run ends for its last-answer read (#5036).
 	"turnEndReadAt": "read only by the Control Plane's queue answer read (#5036); the Console does not draw it",
@@ -222,7 +221,7 @@ func sessionContractFamily() contractFamily {
 			"backgroundBusyReason", "backgroundSince", "backgroundAgeSec", "progressAt", "progressAgeSec", "stateSince", "rateLimitResumeAt", "stoppedLimit", "authOkAt", "forkAtTerminal", "createdAt", "stoppedAt", "model", "context", "branch",
 			"currentBranch", "branchDrift", "worktree", "exitReason", "exitCode", "exitSignal",
 			"carried", "handoffPending", "locked", "keepAwakeUntil", "stopAfterTurnAt",
-			"spendCapUsd", "spendCapHitAt", "originSession", "origin", "scheduleId", "queueCategoryId", "lastSay", "lastAnswerAt", "lastAnswerModel", "selectedModel", "tokenSpends", "pr", "ports", "links", "generatedImages", "generatedImagesPath",
+			"spendCapUsd", "spendCapHitAt", "originSession", "origin", "scheduleId", "queueCategoryId", "lastSay", "lastAnswerAt", "lastTurnEndAt", "lastAnswerModel", "selectedModel", "tokenSpends", "pr", "ports", "links", "generatedImages", "generatedImagesPath",
 			"studio", "initialPromptState", "initialPromptReason", "initialPromptDetail", "moving", "movedTo", "retired", "queueReplaces", "queueSuccessor", "inboxOrigin", "inputNotDelivered"),
 		tsOnly: consoleOnlyExempt,
 		goOnly: goOnlyExempt,

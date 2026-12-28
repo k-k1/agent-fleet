@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -949,4 +950,42 @@ func TestHandle(t *testing.T) {
 			t.Errorf("%s not read in an empty workspace", src.Name)
 		}
 	}
+}
+
+// Two Agents share the ledger while a deployment rolls.
+func TestTwoAgentsGiveOneVersion(t *testing.T) {
+	w, one := newWorld(t)
+	s := prRow("a", session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: "2026-12-26T02:55:00Z"})
+	w.rows = []session.Session{s}
+	collectors := []*Collector{one, w.collector(), w.collector(), w.collector()}
+	got := make([]string, len(collectors))
+	var wg sync.WaitGroup
+	for i, c := range collectors {
+		wg.Go(func() {
+			if snap, err := c.Collect(context.Background(), false); err == nil && len(snap.Facts) == 1 {
+				got[i] = snap.Facts[0].Version
+			}
+		})
+	}
+	wg.Wait()
+	for _, v := range got {
+		if v == "" || v != got[0] {
+			t.Fatalf("versions = %q", got)
+		}
+	}
+}
+
+func TestACollectionWaitsForAnotherAgent(t *testing.T) {
+	w, c := newWorld(t)
+	unlock, err := (&Ledger{Path: func() string { return w.ledger }}).lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := c.Collect(ctx, false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v", err)
+	}
+	unlock()
+	collect(t, c)
 }

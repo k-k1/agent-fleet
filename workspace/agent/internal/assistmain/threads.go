@@ -3,29 +3,32 @@ package assistmain
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 const (
 	// KindThread is a line about a thread: an ordinary session the member started here.
 	KindThread = "thread"
-	// maxThreads caps the threads kept. Only ended ones are dropped.
-	maxThreads = 100
+	// keepThread is how long a thread is kept. Its fact can stay all that time, or come back after
+	// it could not be read, and would be offered again without it.
+	keepThread = 90 * 24 * time.Hour
 	// maxPrompt bounds a first prompt, which the member has to read before the press.
 	maxPrompt = 4000
 	maxTitle  = 80
@@ -170,7 +173,7 @@ func (k *Keeper) Start(ctx context.Context, p Press) (Pressed, error) {
 		return Pressed{}, ErrStale
 	}
 	t := Thread{ID: uuid.NewString(), Key: fact.Key, Version: fact.Version, Item: fact.Item, State: ThreadStarting, At: k.stamp()}
-	if out, found, err := k.claim(ctx, t, own.Facts); found || err != nil {
+	if out, found, err := k.claim(ctx, t); found || err != nil {
 		return out, err
 	}
 	title := []rune(fact.Item)
@@ -182,19 +185,19 @@ func (k *Keeper) Start(ctx context.Context, p Press) (Pressed, error) {
 func (k *Keeper) pressed(o Offer) (Pressed, bool, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	rec, err := k.load()
+	threads, err := k.loadThreads()
 	if err != nil {
 		return Pressed{}, false, err
 	}
-	return k.startedIn(rec, o.Key, o.Version)
+	return k.startedIn(threads, o.Key, o.Version)
 }
 
-func (k *Keeper) startedIn(rec record, key, version string) (Pressed, bool, error) {
-	i := slices.IndexFunc(rec.Threads, func(t Thread) bool { return t.Key == key && t.Version == version })
+func (k *Keeper) startedIn(threads []Thread, key, version string) (Pressed, bool, error) {
+	i := slices.IndexFunc(threads, func(t Thread) bool { return t.Key == key && t.Version == version })
 	if i < 0 {
 		return Pressed{}, false, nil
 	}
-	switch t := rec.Threads[i]; {
+	switch t := threads[i]; {
 	case t.Session != "":
 		return Pressed{Session: t.Session, Receipt: t.ID}, true, nil
 	case t.State == ThreadStarting && k.launching[t.ID]:
@@ -204,32 +207,28 @@ func (k *Keeper) startedIn(rec record, key, version string) (Pressed, bool, erro
 	}
 }
 
-// claim writes t down unless the occurrence was started before. facts are the present ones: a thread
-// of one of them stays in the record, since its start would be offered again without it.
-func (k *Keeper) claim(ctx context.Context, t Thread, facts []assistfacts.Fact) (Pressed, bool, error) {
+// claim writes t down unless the occurrence was started before.
+func (k *Keeper) claim(ctx context.Context, t Thread) (Pressed, bool, error) {
 	unlock, err := k.lock()
 	if err != nil {
 		return Pressed{}, false, err
 	}
 	defer unlock()
-	rec, err := k.load()
+	threads, err := k.loadThreads()
 	if err != nil {
 		return Pressed{}, false, err
 	}
-	if out, found, err := k.startedIn(rec, t.Key, t.Version); found {
+	if out, found, err := k.startedIn(threads, t.Key, t.Version); found {
 		return out, true, err
 	}
-	rec.Threads = append(rec.Threads, t)
-	for i := 0; len(rec.Threads) > maxThreads && i < len(rec.Threads); {
-		old := rec.Threads[i]
-		present := slices.ContainsFunc(facts, func(f assistfacts.Fact) bool { return f.Key == old.Key && f.Version == old.Version })
-		if (old.State == ThreadEnded || old.Gone) && !present {
-			rec.Threads = slices.Delete(rec.Threads, i, i+1)
-		} else {
-			i++
-		}
+	threads = slices.DeleteFunc(threads, func(old Thread) bool {
+		at, err := time.Parse(time.RFC3339, old.At)
+		return err == nil && k.Now().Sub(at) > keepThread
+	})
+	if err := ctx.Err(); err != nil {
+		return Pressed{}, false, err
 	}
-	if err := k.save(rec, ctx.Err); err != nil {
+	if err := k.saveThreads(append(threads, t)); err != nil {
 		return Pressed{}, false, err
 	}
 	if k.launching == nil {
@@ -239,36 +238,12 @@ func (k *Keeper) claim(ctx context.Context, t Thread, facts []assistfacts.Fact) 
 	return Pressed{}, false, nil
 }
 
-// settle writes down what became of the launch.
+// settle writes down what became of the launch. When it cannot, the claim stays as it is and reads as
+// unknown from then on, so nothing starts twice.
 func (k *Keeper) settle(t Thread, code int, body []byte) (Pressed, error) {
-	unlock, err := k.lock()
-	if err != nil { // the claim stands on disk, so nothing starts twice
-		log.Printf("assistant: the start %s is settled without the lock: %v", t.ID, err)
-		k.mu.Lock()
-		unlock = k.mu.Unlock
-	}
-	defer unlock()
-	delete(k.launching, t.ID)
 	name, created, display, bad := sessionx.CreatedLike(body)
 	made := code == http.StatusOK || code == http.StatusCreated
-	rec, err := k.load()
-	if err == nil {
-		at := slices.IndexFunc(rec.Threads, func(x Thread) bool { return x.ID == t.ID })
-		switch {
-		case at < 0:
-			err = errors.New("its claim is gone from the record")
-		case made && bad == nil:
-			th := &rec.Threads[at]
-			th.State, th.Session, th.Created, th.Display = ThreadRunning, name, created, display
-			rec.say(th.message(EventStarted, k.stamp()))
-			err = k.save(rec, nil)
-		case code >= 400:
-			rec.Threads = slices.Delete(rec.Threads, at, at+1)
-			err = k.save(rec, nil)
-		}
-	}
-	if err != nil {
-		// The claim stays as it is and reads as unknown from now on, so nothing starts twice.
+	if err := k.write(t, made && bad == nil, code >= 400, name, created, display); err != nil {
 		log.Printf("assistant: the start %s could not be written down: %v", t.ID, err)
 	}
 	switch {
@@ -281,25 +256,58 @@ func (k *Keeper) settle(t Thread, code int, body []byte) (Pressed, error) {
 	return Pressed{}, ErrUnknown
 }
 
+func (k *Keeper) write(t Thread, made, refused bool, name, created, display string) error {
+	unlock, err := k.lock()
+	if err != nil {
+		k.mu.Lock()
+		delete(k.launching, t.ID)
+		k.mu.Unlock()
+		return err
+	}
+	defer unlock()
+	delete(k.launching, t.ID)
+	threads, err := k.loadThreads()
+	if err != nil {
+		return err
+	}
+	at := slices.IndexFunc(threads, func(x Thread) bool { return x.ID == t.ID })
+	switch {
+	case at < 0:
+		return errors.New("its claim is gone")
+	case refused:
+		return k.saveThreads(slices.Delete(threads, at, at+1))
+	case !made:
+		return nil
+	}
+	th := &threads[at]
+	th.State, th.Session, th.Created, th.Display = ThreadRunning, name, created, display
+	if err := k.saveThreads(threads); err != nil {
+		return err
+	}
+	rec, err := k.load()
+	if err != nil {
+		return err
+	}
+	rec.say(th.message(EventStarted, k.stamp()))
+	return k.save(rec, nil)
+}
+
 func (t Thread) message(event, at string) Message {
 	return Message{ID: newID(), Kind: KindThread, At: at, Thread: &Line{ID: t.ID, Event: event, Session: t.Session, Display: t.Display, Item: t.Item}}
 }
 
 // follow brings the threads up to date and adds a line for each that waits or has ended since it was
-// last looked at. It reports whether anything changed.
-func (k *Keeper) follow(rec *record, facts []assistfacts.Fact) (changed bool) {
+// last looked at.
+func (k *Keeper) follow(rec *record, facts []assistfacts.Fact) {
 	for i := range rec.Threads {
 		t := &rec.Threads[i]
-		was := *t
 		switch {
 		case t.State == ThreadStarting && !k.launching[t.ID]:
 			t.State = ThreadUnknown
 		case t.Session != "" && !t.Gone:
 			k.look(rec, t, facts)
 		}
-		changed = changed || *t != was
 	}
-	return changed
 }
 
 func (k *Keeper) look(rec *record, t *Thread, facts []assistfacts.Fact) {
@@ -342,18 +350,46 @@ func waits(f assistfacts.Fact) bool {
 // Agent, which shares the record while a deployment rolls.
 func (k *Keeper) lock() (unlock func(), err error) {
 	k.mu.Lock()
-	path := k.Path() + ".lock"
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-		var f *os.File
-		if f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
-			if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err == nil {
-				return func() { _ = f.Close(); k.mu.Unlock() }, nil // closing releases it
-			}
-			_ = f.Close()
-		}
+	release, err := fstore.Lock(k.Path() + ".lock")
+	if err != nil {
+		k.mu.Unlock()
+		return nil, fmt.Errorf("the main conversation could not be locked: %w", err)
 	}
-	k.mu.Unlock()
-	return nil, fmt.Errorf("the main conversation could not be locked: %w", err)
+	return func() { release(); k.mu.Unlock() }, nil
+}
+
+// threadsPath is a file of its own, because an Agent from before the threads, which shares the
+// directory while a deployment rolls, writes the conversation back without what it does not know.
+func (k *Keeper) threadsPath() string { return filepath.Join(filepath.Dir(k.Path()), "threads.json") }
+
+// loadThreads fails on a file or a thread it cannot read: without its thread, work that was started
+// would be offered again.
+func (k *Keeper) loadThreads() (out []Thread, err error) {
+	b, err := os.ReadFile(k.threadsPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &out)
+	}
+	if err == nil && slices.ContainsFunc(out, func(t Thread) bool { return !t.whole() }) {
+		err = errors.New("one lacks its fields")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the threads could not be read: %w", err)
+	}
+	return out, nil
+}
+
+func (k *Keeper) saveThreads(threads []Thread) error {
+	b, err := json.Marshal(threads)
+	if err == nil {
+		err = fstore.WriteFileAtomic(k.threadsPath(), b, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("the threads could not be written: %w", err)
+	}
+	return nil
 }
 
 // say appends to the conversation, whose oldest messages go first.

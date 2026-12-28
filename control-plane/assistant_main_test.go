@@ -165,13 +165,15 @@ func TestLaunchAudience(t *testing.T) {
 	}
 }
 
-// A copy that /repos did not describe can be a worktree of a repository that is shared.
-func TestLaunchAudienceOfAnUndescribedCopy(t *testing.T) {
-	f := newHandoffAPIFixture(t, []map[string]any{{"name": "session-1", "kind": "claude", "dir": "/home/dev/repos/x", "repo": "x", "workingCopyId": "wc-new"}})
-	f.shareWith(t, "repo", "wc-1")
-	got, err := f.api.launchAudience(httptest.NewRequest(http.MethodPost, "/", nil), f.res, assistfacts.Place{From: "session-1", WorkingCopyID: "wc-new"})
-	if err == nil {
-		t.Errorf("audience = %v, want an error", got)
+// Such a copy can belong to a repository that is shared: /repos did not describe it, or not its parent.
+func TestLaunchAudienceOfACopyThatIsNotFullyKnown(t *testing.T) {
+	for _, wc := range []string{"wc-new", "wc-tree"} {
+		f := newHandoffAPIFixture(t, []map[string]any{{"name": "session-1", "kind": "claude", "dir": "/home/dev/repos/x", "repo": "x", "workingCopyId": wc}})
+		f.shareWith(t, "repo", "wc-1")
+		got, err := f.api.launchAudience(httptest.NewRequest(http.MethodPost, "/", nil), f.res, assistfacts.Place{From: "session-1", WorkingCopyID: wc})
+		if err == nil {
+			t.Errorf("%s: audience = %v, want an error", wc, got)
+		}
 	}
 }
 

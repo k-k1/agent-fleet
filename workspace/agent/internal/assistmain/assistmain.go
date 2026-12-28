@@ -96,11 +96,12 @@ type View struct {
 	Threads []Thread `json:"threads"`
 }
 
-// record is the file. ReadTo is the newest message the member has seen.
+// record is what is kept: Messages and ReadTo, the newest message the member has seen, in one file,
+// Threads in another (threadsPath).
 type record struct {
 	Messages []Message `json:"messages"`
 	ReadTo   string    `json:"readTo,omitempty"`
-	Threads  []Thread  `json:"threads,omitempty"`
+	Threads  []Thread  `json:"-"`
 }
 
 // Keeper owns the record.
@@ -150,7 +151,18 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		return View{}, err
 	}
 	// Before the summary: what a thread did came first.
-	changed := k.follow(&rec, own.Facts)
+	changed, threadsChanged := false, false
+	if rec.Threads, err = k.loadThreads(); err != nil {
+		// The conversation stays readable. Nothing can be started without the threads.
+		log.Printf("assistant: %v", err)
+		v.Offers = []Offer{}
+	} else {
+		was := slices.Clone(rec.Threads)
+		before := len(rec.Messages)
+		k.follow(&rec, own.Facts)
+		changed = len(rec.Messages) != before
+		threadsChanged = !slices.Equal(was, rec.Threads)
+	}
 	day, today := asked.Format(time.DateOnly), k.Now().Format(time.DateOnly)
 	// Today's counts too: yesterday's summary has no place after it.
 	if !slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
@@ -163,6 +175,12 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		// Checked last thing before the record is replaced: a summary nobody was shown would stand
 		// for the whole day, and the waits before it (the collection, the lock, the disk) are long.
 		if err := k.save(rec, ctx.Err); err != nil {
+			return View{}, err
+		}
+	}
+	// After the lines about them: the other way round, a request given up in between loses a line.
+	if threadsChanged {
+		if err := k.saveThreads(rec.Threads); err != nil {
 			return View{}, err
 		}
 	}
@@ -205,7 +223,6 @@ func (k *Keeper) load() (record, error) {
 	var file struct {
 		Messages []json.RawMessage `json:"messages"`
 		ReadTo   json.RawMessage   `json:"readTo"`
-		Threads  []json.RawMessage `json:"threads"`
 	}
 	if err := json.Unmarshal(b, &file); err != nil {
 		// It does not mend by itself, and refusing would leave the member without the Assistant.
@@ -217,16 +234,7 @@ func (k *Keeper) load() (record, error) {
 		log.Printf("assistant: the read mark of the main conversation is damaged and starts over: %v", err)
 		readTo = ""
 	}
-	rec := mended(file.Messages, readTo)
-	for _, raw := range file.Threads {
-		var t Thread
-		if err := json.Unmarshal(raw, &t); err != nil || !t.whole() {
-			log.Printf("assistant: a damaged thread of the main conversation is left out: %v", err)
-			continue
-		}
-		rec.Threads = append(rec.Threads, t)
-	}
-	return rec, nil
+	return mended(file.Messages, readTo), nil
 }
 
 // mended is the record without its damaged messages. The Control Plane refuses an answer with one of

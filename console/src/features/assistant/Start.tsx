@@ -1,7 +1,8 @@
 // "Start" on a proposal (ADR 0159 decision 2): the whole first prompt and every setting the session
 // would have, and one press that sends exactly that. Nothing here is folded away while the button is
 // there. What cannot be told leaves only "Edit", which opens the launch dialog.
-import { useId, useRef, useState } from "react";
+import { useId } from "react";
+import { create } from "zustand";
 import { Icon } from "../../ui/Icon.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { tCount, tMaybe, useT } from "../../lib/i18n/index.ts";
@@ -31,19 +32,46 @@ export const offerFor = (f: Fact, view: MainView): ShownOffer | undefined =>
 export const threadFor = (f: Fact, view: MainView): Thread | undefined =>
   view.threads?.find((t) => t.key === f.key && t.version === f.version);
 
-export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: ShownOffer; thread?: Thread; opens(session: string): boolean; reload(): Promise<void> }) {
+/** What this page knows of a press before the Agent's record tells. Shared by all places that show the
+ *  same fact, and kept while none does: "Edit" would start the work a second time beside it. */
+type Pressed = { busy?: boolean; session?: string; failed?: string; unsure?: boolean };
+export const usePressed = create<Record<string, Pressed>>(() => ({}));
+
+// The start is still going on, or how it went was lost: a refusal of the Agent, but no "no".
+const UNSURE = ["assistant_start_in_progress", "assistant_start_unknown"];
+
+/** The connection without the fingerprint of its login. */
+const connectionName = (route: string, connection = "") => connection.split(route === "bedrock" ? "#" : "@")[0];
+
+export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: ShownOffer; thread?: Thread; opens(session: string): boolean; reload(): Promise<boolean> }) {
   const tr = useT();
   const id = useId();
   const repos = useReposStore((s) => s.repos);
   const alone = usePopoutMode() === "popout";
-  const [busy, setBusy] = useState(false);
-  const pressed = useRef(false); // a second press can come before the button is drawn as busy
-  const [failed, setFailed] = useState("");
-  const [session, setSession] = useState("");
+  const at = [getFoldScopeRev(), f.key, f.version].join("\n");
+  const { busy, session, failed, unsure } = usePressed((s) => s[at]) ?? {};
+  const put = (p: Pressed) => usePressed.setState({ [at]: p });
   if (thread) return <ThreadState t={thread} opens={opens} />;
   // Started, but the view could not be read again.
   if (session) return <ThreadState t={{ id: "", key: f.key, version: f.version, item: f.item ?? "", state: "running", session }} opens={opens} />;
   const prompt = startPrompt(f, tr);
+  const check = async () => {
+    put({ failed, unsure, busy: true });
+    // Read again and still without a thread, nothing was started.
+    put((await reload()) ? {} : { failed, unsure });
+  };
+  if (unsure) {
+    return (
+      <div className="asstmain-start">
+        <Failed text={failed!} />
+        <div className="asstmain-actions">
+          <Button small icon="refresh" disabled={busy} aria-label={`${tr("asst.main.start.check")}: ${f.item}`} onClick={() => void check()}>
+            {tr("asst.main.start.check")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
   if (!shown || !prompt) return failed ? <Failed text={failed} /> : null;
   const { offer, audience } = shown;
   const { launch } = offer;
@@ -53,23 +81,21 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
   const canEdit = !!repo && !alone;
 
   const start = async () => {
-    if (pressed.current) return;
-    pressed.current = true;
-    const rev = getFoldScopeRev();
-    setBusy(true);
-    setFailed("");
+    if (usePressed.getState()[at]?.busy) return; // a second press can come before the button is drawn as busy
+    put({ busy: true });
     const r = await assistantStart(shown, prompt).catch(() => null);
-    if (rev !== getFoldScopeRev()) return;
+    let next: Pressed = {};
     if (!r || "error" in r || !r.session) {
-      // Without an answer of the Agent's own the session can have been started. The view that is read
-      // next tells, and a second press starts nothing again.
+      // Without an answer of the Agent's own the session can have been started.
       const e = r && "error" in r && !isTransientErr(r) ? r.error : undefined;
-      setFailed(!e ? tr("asst.main.start.no_answer") : (tMaybe(`err.${e.code}`) ?? tr("asst.main.start.failed", { why: e.message || e.code || "" })));
-    }
-    else setSession(r.session);
+      next = {
+        failed: !e ? tr("asst.main.start.no_answer") : (tMaybe(`err.${e.code}`) ?? tr("asst.main.start.failed", { why: e.message || e.code || "" })),
+        unsure: !e || UNSURE.includes(e.code ?? ""),
+      };
+    } else next = { session: r.session };
+    put({ ...next, busy: true });
     await reload();
-    pressed.current = false;
-    setBusy(false);
+    put(next);
   };
   const edit = () => {
     useLaunchSeed.getState().set(prompt, f.item ?? "");
@@ -81,7 +107,7 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
       tr("asst.main.start.agent"),
       [kindLabel(launch.kind), launch.model || tr("asst.main.start.model_default"), launch.effort && tr("launch.sum.effort", { v: launch.effort })].filter(Boolean).join(" · "),
     ],
-    [tr("asst.main.start.route"), launch.route ? [tMaybe(`cred.route.${launch.route}`) ?? launch.route, launch.connection].filter(Boolean).join(" · ") : tr("asst.main.start.not_known")],
+    [tr("asst.main.start.route"), launch.route ? [tMaybe(`cred.route.${launch.route}`) ?? launch.route, connectionName(launch.route, launch.connection)].filter(Boolean).join(" · ") : tr("asst.main.start.not_known")],
     [tr("launch.field.driver"), [tr(launch.driver === "managed" ? "launch.sum.driver_managed" : "launch.sum.driver_terminal"), tr("launch.sum.start_normal")].join(" · ")],
     [tr("launch.field.permissions"), tr(launch.asks ? "launch.sum.permissions_on" : "launch.sum.permissions_skip")],
     [tr("launch.field.budget"), launch.spendCapUsd ? `$${launch.spendCapUsd.toFixed(2)}` : tr("launch.sum.budget_none")],

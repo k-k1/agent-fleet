@@ -224,6 +224,11 @@ func (c *Collector) Collect(ctx context.Context, extracts bool) (Snapshot, error
 }
 
 func (c *Collector) collect(ctx context.Context, extracts bool) (Snapshot, error) {
+	unlock, err := c.reads.Ledger.lock()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer unlock()
 	// The turn and the end of ctx can come together, and the list below does things (it stamps, it
 	// tells): nothing of it for a caller who has gone.
 	if err := ctx.Err(); err != nil {

@@ -223,6 +223,8 @@ export interface Session {
   // They belong to the answer lastSay shows, survive a new prompt, a restart and a failed later
   // turn, and are absent when the store gives no trustworthy value. Display only.
   lastAnswerAt?: string;
+  // When the newest turn ended (RFC 3339), empty while one runs.
+  lastTurnEndAt?: string;
   lastAnswerModel?: string;
   // The model the session is set to run (launch choice or a later switch): the card's labelled
   // fallback until an answer records its own model. A switch alone never relabels an answer.

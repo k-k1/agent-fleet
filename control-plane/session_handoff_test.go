@@ -72,7 +72,8 @@ func newHandoffAPIFixture(t *testing.T, sessions []map[string]any) handoffAPIFix
 		case "/sessions/catalog":
 			_ = json.NewEncoder(w).Encode(map[string]any{"sessions": sessions})
 		case "/repos":
-			_ = json.NewEncoder(w).Encode(map[string]any{"repos": []any{map[string]any{"workingCopyId": "wc-1", "branch": "main"}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"repos": []any{map[string]any{"workingCopyId": "wc-1", "branch": "main"},
+				map[string]any{"workingCopyId": "wc-tree", "branch": "fix", "worktree": true, "parent": "elsewhere"}}})
 		case "/sessions/session-1/handoff-context":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"repo": "private", "vcs": "git", "branch": "main", "remote": "https://example.com/x.git",

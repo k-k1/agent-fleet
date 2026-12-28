@@ -3,6 +3,7 @@ package assistmain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -207,7 +208,7 @@ func TestAnUnknownOutcomeIsNotRepeated(t *testing.T) {
 	t.Run("the Agent died during the start", func(t *testing.T) {
 		s := starts(t)
 		p := s.press()
-		if _, _, err := s.k.claim(context.Background(), Thread{ID: "t", Key: p.Offer.Key, Version: p.Offer.Version, Item: "i", State: ThreadStarting, At: "t"}, nil); err != nil {
+		if _, _, err := s.k.claim(context.Background(), Thread{ID: "t", Key: p.Offer.Key, Version: p.Offer.Version, Item: "i", State: ThreadStarting, At: "t"}); err != nil {
 			t.Fatal(err)
 		}
 		s.k = s.keeper(s.k.Path())
@@ -266,55 +267,6 @@ func TestLinesOfAThread(t *testing.T) {
 	}
 }
 
-func TestADamagedThreadIsLeftOutAlone(t *testing.T) {
-	s := starts(t)
-	if _, err := s.k.Start(context.Background(), s.press()); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(s.k.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	b = []byte(strings.Replace(string(b), `"threads":[`, `"threads":[{"id":3},{"id":"x"},`, 1))
-	if err := os.WriteFile(s.k.Path(), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if v := s.open(); len(v.Threads) != 1 || v.Threads[0].Session != "snew" || lines(v) != "started:snew" {
-		t.Errorf("threads = %+v", v.Threads)
-	}
-}
-
-func TestOnlyEndedThreadsMakeRoom(t *testing.T) {
-	s := starts(t)
-	p := s.press()
-	rec, err := s.k.load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range maxThreads {
-		th := Thread{ID: string(rune('0'+i%10)) + string(rune('a'+i/10)), Key: "k", Version: string(rune(0x4e00 + i)), Item: "i", State: ThreadUnknown, At: "t"}
-		if i == 5 {
-			th.State = ThreadEnded
-		}
-		rec.Threads = append(rec.Threads, th)
-	}
-	if err := s.k.save(rec, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.k.Start(context.Background(), p); err != nil {
-		t.Fatal(err)
-	}
-	v := s.open()
-	if n := len(v.Threads); n != maxThreads || v.Threads[n-1].Session != "snew" || v.Threads[0].ID != rec.Threads[0].ID {
-		t.Errorf("%d threads, last %+v", n, v.Threads[n-1])
-	}
-	for _, th := range v.Threads {
-		if th.State == ThreadEnded {
-			t.Errorf("the ended one stayed: %+v", th)
-		}
-	}
-}
-
 func TestStartIsOnlyTheMembers(t *testing.T) {
 	s := starts(t)
 	rec := httptest.NewRecorder()
@@ -360,29 +312,97 @@ func TestTheRecordIsHeldAgainstASecondAgent(t *testing.T) {
 	<-done
 }
 
-// An ended thread whose fact is still there would be offered again.
-func TestAThreadOfAPresentFactStays(t *testing.T) {
+// A fact can be missing for a while because it could not be read.
+func TestAThreadOutlivesItsFact(t *testing.T) {
+	s := starts(t)
+	p, facts := s.press(), s.own.Facts
+	if _, err := s.k.Start(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	s.sight["snew@c1"] = sessionx.ThreadSight{Read: true, Ended: true}
+	s.own.Facts = nil
+	s.open()
+	week := s.k.Now().Add(7 * 24 * time.Hour)
+	s.k.Now = func() time.Time { return week }
+	claim := func(id string) {
+		t.Helper()
+		if _, _, err := s.k.claim(context.Background(), Thread{ID: id, Key: id, Version: "n", Item: "i", State: ThreadStarting, At: s.k.stamp()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 150 {
+		claim(fmt.Sprint("x", i))
+	}
+	s.own.Facts = facts
+	if out, err := s.k.Start(context.Background(), p); err != nil || out.Session != "snew" || len(s.created) != 1 {
+		t.Errorf("%+v %v, created %v", out, err, s.created)
+	}
+	now := s.k.Now()
+	s.k.Now = func() time.Time { return now.Add(keepThread + time.Hour) }
+	claim("later")
+	if threads, err := s.k.loadThreads(); err != nil || len(threads) != 1 {
+		t.Errorf("%d threads are kept after their time, %v", len(threads), err)
+	}
+}
+
+// An Agent from before the threads writes the conversation back with the fields it knows.
+func TestAnEarlierAgentLeavesTheThreads(t *testing.T) {
 	s := starts(t)
 	p := s.press()
 	if _, err := s.k.Start(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := s.k.load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec.Threads[0].State = ThreadEnded
-	for i := range maxThreads {
-		rec.Threads = append(rec.Threads, Thread{ID: "x", Key: "k", Version: string(rune(0x4e00 + i)), Item: "i", State: ThreadEnded, At: "t"})
-	}
-	if err := s.k.save(rec, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.k.claim(context.Background(), Thread{ID: "n", Key: "n", Version: "n", Item: "i", State: ThreadStarting, At: "t"}, s.own.Facts); err != nil {
+	if err := os.WriteFile(s.k.Path(), []byte(`{"messages":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.k.Start(context.Background(), p); err != nil || out.Session != "snew" || len(s.created) != 1 {
 		t.Errorf("%+v %v, created %v", out, err, s.created)
+	}
+}
+
+func TestDamagedThreadsStartNothing(t *testing.T) {
+	for name, content := range map[string]string{"cut": `[{"id":`, "a thread without its key": `[{"id":"a"}]`} {
+		t.Run(name, func(t *testing.T) {
+			s := starts(t)
+			p := s.press()
+			if err := os.WriteFile(s.k.threadsPath(), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.k.Start(context.Background(), p); err == nil || len(s.created) != 0 {
+				t.Errorf("%v, created %v", err, s.created)
+			}
+			if v := s.open(); len(v.Offers) != 0 || len(v.Messages) == 0 {
+				t.Errorf("offers %+v, %d messages", v.Offers, len(v.Messages))
+			}
+		})
+	}
+}
+
+// Without the lock the claim is left alone: another Agent can be writing.
+func TestAStartThatCannotBeWrittenDown(t *testing.T) {
+	s := starts(t)
+	p := s.press()
+	lock := s.k.Path() + ".lock"
+	s.create = func() (int, string) {
+		if err := os.Remove(lock); err != nil {
+			t.Error(err)
+		}
+		if err := os.Mkdir(lock, 0o700); err != nil {
+			t.Error(err)
+		}
+		return 201, made
+	}
+	if out, err := s.k.Start(context.Background(), p); err != nil || out.Session != "snew" {
+		t.Errorf("%+v %v", out, err)
+	}
+	if threads, err := s.k.loadThreads(); err != nil || len(threads) != 1 || threads[0].State != ThreadStarting {
+		t.Errorf("threads = %+v %v", threads, err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.k.Start(context.Background(), p); !errors.Is(err, ErrUnknown) || len(s.created) != 1 {
+		t.Errorf("%v, created %v", err, s.created)
 	}
 }
 

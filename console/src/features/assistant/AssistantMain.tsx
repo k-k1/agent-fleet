@@ -70,11 +70,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     const mine = ++seq.current;
     setLoading(true);
     const r = await assistantMain().catch(() => null);
-    if (mine !== seq.current || rev !== getFoldScopeRev()) return;
+    if (mine !== seq.current || rev !== getFoldScopeRev()) return false;
     setLoading(false);
     if (!r || "error" in r || !Array.isArray(r.facts)) {
       setFailed(true); // what is on screen stays, with its time
-      return;
+      return false;
     }
     setFailed(false);
     setView(r);
@@ -83,6 +83,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       newest.current = last;
       setNewFrom(r.messages[readUpTo(r.messages, r.readTo, told.current) + 1]?.id ?? null);
     }
+    return true;
   }, [rev]);
 
   useEffect(() => {
@@ -99,11 +100,20 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
 
   // A thread that waits or ends gets a line at the next load, which the state of its session tells of.
   const threads = view?.threads ?? NONE;
-  // A session that left the list counts too: it was deleted, put on the shelf or moved.
-  const running = threads.filter((t) => t.state === "running" && t.session && !t.gone && !t.archived).map((t) => t.session!);
-  const names = running.join();
+  // One that left the list or came back to it counts too: deleted, put on the shelf, restored.
+  const followed = threads.filter((t) => t.session && !t.gone);
+  const names = followed.map((t) => t.session).join();
   const states = useSessionsStore((s) =>
-    s.loaded ? running.map((n) => s.sessions.find((x) => x.name === n)).map((x) => (x ? [x.state, x.alive, x.stateSince].join() : "")).join(";") : null,
+    !s.loaded
+      ? null
+      : followed
+          .map((t) => {
+            const x = s.sessions.find((y) => y.name === t.session);
+            if (!x || t.state !== "running") return !!x;
+            // A whole turn can pass between two reads of the list, which its end alone shows.
+            return [x.state, x.alive, x.stateSince, x.lastTurnEndAt, x.initialPromptState, x.movedTo].join();
+          })
+          .join(";"),
   );
   const before = useRef({ names, states });
   useEffect(() => {
@@ -208,7 +218,7 @@ interface Place {
   newFrom: string | null;
 }
 
-function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<void> }) {
+function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean> }) {
   const tr = useT();
   const messages = view.messages ?? [];
   const opens = useOpens();
@@ -292,7 +302,7 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView
   );
 }
 
-function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainView; onTodo(): void; reload(): Promise<void>; starts(key: string): boolean }) {
+function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainView; onTodo(): void; reload(): Promise<boolean>; starts(key: string): boolean }) {
   const tr = useT();
   const facts = m.facts ?? [];
   const more = m.more ?? 0;
@@ -327,7 +337,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
 }
 
 /** A fact of a message as it was then, with what became of it. The actions follow the present state. */
-function Proposal({ f, view, reload, starts }: { f: Fact; view: MainView; reload(): Promise<void>; starts: boolean }) {
+function Proposal({ f, view, reload, starts }: { f: Fact; view: MainView; reload(): Promise<boolean>; starts: boolean }) {
   const tr = useT();
   const state = factState(f, view);
   const opens = useOpens();
@@ -395,7 +405,7 @@ function Actions({ f, main }: { f: Fact; main?: boolean }) {
   );
 }
 
-function Todo({ view, reload }: { view: MainView; reload(): Promise<void> }) {
+function Todo({ view, reload }: { view: MainView; reload(): Promise<boolean> }) {
   const tr = useT();
   const gaps = gapSources(view.sources);
   const whole = view.workspace === "read" && gaps.length === 0;
@@ -429,7 +439,7 @@ function Todo({ view, reload }: { view: MainView; reload(): Promise<void> }) {
 }
 
 /** In a list the start is behind a button of its own. Opened, it shows everything at once. */
-function TodoStart({ f, view, reload }: { f: Fact; view: MainView; reload(): Promise<void> }) {
+function TodoStart({ f, view, reload }: { f: Fact; view: MainView; reload(): Promise<boolean> }) {
   const tr = useT();
   const opens = useOpens();
   const [open, setOpen] = useState(false);

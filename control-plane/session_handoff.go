@@ -323,9 +323,9 @@ func (a sessionHandoffAPI) launchAudience(r *http.Request, res *resolved, at ass
 	if !found || at.WorkingCopyID == "" || c.WorkingCopyID != at.WorkingCopyID {
 		return nil, fmt.Errorf("the working copy of session %q is not in the catalog", at.From)
 	}
-	// Every described copy has a branch. Without one its parent is not known either, and a share of
-	// the parent repository would be missed.
-	if c.Branch == "" {
+	// Every described copy has a branch. Without one, or for a worktree without its parent's id, a
+	// share of the parent repository would be missed.
+	if c.Branch == "" || (c.Worktree && c.ParentWorkingCopyID == "") {
 		return nil, fmt.Errorf("the working copy of session %q is not described", at.From)
 	}
 	c.Name = ""

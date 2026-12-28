@@ -24,6 +24,7 @@ const openSessionByName = vi.fn();
 vi.mock("../sessions/open.ts", () => ({ openSessionByName: (n: string) => openSessionByName(n) }));
 
 const { AssistantMain } = await import("./AssistantMain.tsx");
+const { usePressed } = await import("./Start.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useReposStore, useLaunchSeed, useLaunchTarget } = await import("../repos/store.ts");
@@ -75,6 +76,7 @@ beforeEach(() => {
   localStorage.clear();
   calls.length = 0;
   openSessionByName.mockClear();
+  usePressed.setState({}, true);
   start = () => json({ session: "snew" });
   useWorkspaceStore.setState({ state: "running" });
   useReposStore.setState({ repos: [{ name: "web", path: "/r/web" }] as never });
@@ -192,6 +194,41 @@ describe("the start of a proposal", () => {
     expect(openSessionByName).toHaveBeenCalledWith("snew");
   });
 
+  it("keeps Start and Edit away until the state was read again, also in the other tab", async () => {
+    await mount(view());
+    start = () => Promise.reject(new Error("gone"));
+    main = () => ({ error: { code: "x", message: "down" } }) as never;
+    await press("Start");
+    const none = () => expect([...buttons("Start"), ...buttons("Edit")]).toHaveLength(0);
+    none();
+    await press("Check the state"); // still down
+    none();
+    await act(async () => host.querySelectorAll<HTMLElement>("[role=tab]")[1].click());
+    await press("See what would start");
+    none();
+    main = () => view();
+    await press("Check the state");
+    expect(buttons("Start")).toHaveLength(1);
+    expect(buttons("Edit")).toHaveLength(1);
+  });
+
+  it.each(["assistant_start_in_progress", "assistant_start_unknown"])("has no Edit after %s", async (code) => {
+    start = () => json({ error: { code, message: "x" } }, 409);
+    await mount(view());
+    await press("Start");
+    expect(buttons("Edit")).toHaveLength(0);
+    expect(buttons("Check the state")).toHaveLength(1);
+  });
+
+  it("names the connection without the fingerprint of its login", async () => {
+    const o = offer();
+    o.offer.launch = { ...o.offer.launch, connection: "work@0123456789abcdef" };
+    await mount(view({ offers: [o] }));
+    const rows = host.querySelector(".asstmain-start dl")!.textContent!;
+    expect(rows).toContain("work");
+    expect(rows).not.toContain("0123456789abcdef");
+  });
+
   it("offers to restore an archived session", async () => {
     await mount(view({ threads: [thread({ archived: true })] }));
     await press("Restore from the archive");
@@ -263,12 +300,26 @@ describe("the lines of a thread", () => {
     await act(async () => useSessionsStore.setState({ sessions: [at2("snew", "idle"), at2("other", "idle")] }));
     await settle();
     expect(loads()).toBe(before + 1);
-    // The same state again, reached anew between two looks at the store.
-    await act(async () => useSessionsStore.setState({ sessions: [{ ...(at2("snew", "idle") as object), stateSince: "later" } as never] }));
+    // A whole turn between two looks at the store.
+    await act(async () => useSessionsStore.setState({ sessions: [{ ...(at2("snew", "idle") as object), lastTurnEndAt: "later" } as never] }));
     await settle();
     expect(loads()).toBe(before + 2);
     await act(async () => useSessionsStore.setState({ sessions: [] }));
     await settle();
     expect(loads()).toBe(before + 3);
+  });
+
+  it("reads again when the session of an ended thread leaves the list, and not when it works on", async () => {
+    const at2 = (state: string) => ({ name: "snew", state, alive: true, kind: "claude" }) as never;
+    useSessionsStore.setState({ sessions: [at2("idle")], loaded: true });
+    await mount(view({ offers: [], threads: [thread({ state: "ended" })] }));
+    const loads = () => calls.filter((c) => c.url.includes("assistant/main")).length;
+    const before = loads();
+    await act(async () => useSessionsStore.setState({ sessions: [at2("working")] }));
+    await settle();
+    expect(loads()).toBe(before);
+    await act(async () => useSessionsStore.setState({ sessions: [] }));
+    await settle();
+    expect(loads()).toBe(before + 1);
   });
 });

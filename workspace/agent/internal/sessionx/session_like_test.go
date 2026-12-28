@@ -2,8 +2,12 @@ package sessionx
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -100,4 +104,63 @@ func TestCreateLikeLeavesAnOpenOutcomeOpen(t *testing.T) {
 	if code, body := CreateLike(l, "b", "t", "p"); code != 0 {
 		t.Errorf("a meta that was not written: %d %s", code, body)
 	}
+}
+
+// boundAgent is a kind whose picked route is bound to the login behind it.
+type boundAgent struct {
+	oneRouteAgent
+	login *string
+}
+
+func (b boundAgent) BindRoute(sel agents.RouteSelection) (agents.RouteSelection, *agents.RouteRefusal) {
+	if *b.login == "" {
+		return sel, &agents.RouteRefusal{Status: 409, Code: "x", Message: "no login"}
+	}
+	sel.Connection = "slot@" + *b.login
+	return sel, nil
+}
+
+func TestAPickedRouteIsBoundToItsLogin(t *testing.T) {
+	p := newCreateProbe(t)
+	login := "one"
+	real, _ := RegisteredAgent(session.KindClaude)
+	t.Cleanup(agentreg.SwapForTest(session.KindClaude, boundAgent{oneRouteAgent{Agent: real, launch: &routes.Launch{}}, &login}))
+	p.meta(session.Meta{Name: "old", Kind: session.KindClaude, Dir: p.repo, Route: &routes.Selection{Route: routes.RouteAnthropicAPI, Connection: "slot"}})
+	if l, ok := LaunchLikeOf("old"); !ok || l.Connection != "slot@one" {
+		t.Errorf("%+v %v", l, ok)
+	}
+	login = "two"
+	if l, ok := LaunchLikeOf("old"); !ok || l.Connection != "slot@two" {
+		t.Errorf("another login: %+v %v", l, ok)
+	}
+	login = ""
+	if l, ok := LaunchLikeOf("old"); ok {
+		t.Errorf("no login: %+v", l)
+	}
+}
+
+func TestLaunchLikeOfFollowsLinks(t *testing.T) {
+	p := newCreateProbe(t)
+	link := filepath.Join(p.repo, "web")
+	p.meta(session.Meta{Name: "old", Kind: session.KindClaude, Dir: p.repo, Subdir: "web", Route: &routes.Selection{Route: routes.RouteAnthropicSubscription}})
+	point := func(to string) LaunchLike {
+		t.Helper()
+		_ = os.Remove(link)
+		if err := os.MkdirAll(to, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+		l, ok := LaunchLikeOf("old")
+		if inside := strings.HasPrefix(to, p.repo+"/"); ok != inside {
+			t.Errorf("%s: ok = %v", to, ok)
+		}
+		return l
+	}
+	if a, b := point(p.repo+"/a"), point(p.repo+"/b"); a == b {
+		t.Error("another folder reads the same")
+	}
+	point(p.home + "/repos/other")
+	point(p.repo + "-beside")
 }

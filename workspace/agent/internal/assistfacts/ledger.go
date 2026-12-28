@@ -105,7 +105,7 @@ type entry struct {
 // Ledger remembers which occurrence each fact is. A fact that is no longer seen is forgotten, so
 // the same state returning gets another version; that needs a record, because a fingerprint of the
 // state alone is the same both times. Only the holder of Collector.turn
-// uses it.
+// uses it, under lock.
 type Ledger struct {
 	Path func() string
 }
@@ -113,6 +113,15 @@ type Ledger struct {
 // NewLedger is the Agent's ledger.
 func NewLedger() *Ledger {
 	return &Ledger{Path: func() string { return filepath.Join(paths.AgentStateDir(), "assistant-facts", "ledger.json") }}
+}
+
+// lock keeps a second Agent, which shares the ledger while a deployment rolls, from collecting. Both
+// would give one occurrence different versions, or the older read would take the ledger back.
+func (l *Ledger) lock() (unlock func(), err error) {
+	if unlock, err = fstore.Lock(l.Path() + ".lock"); err != nil {
+		return nil, fmt.Errorf("the ledger of facts could not be locked: %w", err)
+	}
+	return unlock, nil
 }
 
 func (l *Ledger) load() (map[string]entry, error) {

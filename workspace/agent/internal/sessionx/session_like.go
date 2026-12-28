@@ -1,11 +1,14 @@
 package sessionx
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
@@ -31,7 +34,9 @@ type LaunchLike struct {
 	Route      string `json:"route"`
 	Connection string `json:"connection,omitempty"`
 	Picked     bool   `json:"picked,omitempty"`
-	// Account is the binding of the login the route runs on now, without its value.
+	// Folder is where Dir and Subdir lead now, links resolved.
+	Folder string `json:"folder,omitempty"`
+	// Account is the binding of the login the kind's own route runs on now, without its value.
 	Account string `json:"account,omitempty"`
 	// Branch is what the working copy has checked out.
 	Branch string `json:"branch,omitempty"`
@@ -40,6 +45,9 @@ type LaunchLike struct {
 	// Asks says that the session asks before it uses a tool.
 	Asks bool `json:"asks"`
 }
+
+// bindBudget bounds the check of a picked route's connection.
+const bindBudget = 2 * time.Second
 
 // LaunchLikeOf is the launch a new session like name would be. ok is false when it cannot be told in
 // full: the session or its folder is gone, the working copy has no id, or its route is not known.
@@ -55,18 +63,27 @@ func LaunchLikeOf(name string) (l LaunchLike, ok bool) {
 		sel, told = defaultRouteFor(l.Kind)
 	}
 	if sel != nil {
-		l.Route, l.Connection, l.Picked = sel.Route, sel.Connection, true
-	}
-	if a, known := RegisteredAgent(l.Kind); known {
+		// Bound to the login behind it now, which the create then holds it to.
+		ctx, cancel := context.WithTimeout(context.Background(), bindBudget)
+		defer cancel()
+		bound, ref := bindSelection(ctx, l.Kind, *sel, l.Model)
+		if ref != nil {
+			bound, told = *sel, false
+		}
+		l.Route, l.Connection, l.Picked = bound.Route, bound.Connection, true
+	} else if a, known := RegisteredAgent(l.Kind); known {
 		if cr, resolves := a.(agents.CredentialResolver); resolves {
-			m.Route, m.LaunchRoute, m.Mode = sel, nil, ""
+			m.Route, m.LaunchRoute, m.Mode = nil, nil, ""
 			now, _ := withinBudget(l.Kind+" ResolveLaunch", func() routes.Launch { return cr.ResolveLaunch(m) })
-			l.Account = now.Binding
-			if sel == nil {
-				l.Route = now.Route
-			}
+			l.Route, l.Account = now.Route, now.Binding
 		}
 	}
+	// The folder as it is now: a link inside the copy can lead out of it, or elsewhere since.
+	root, err := filepath.EvalSymlinks(m.Dir)
+	if err == nil {
+		l.Folder, err = filepath.EvalSymlinks(filepath.Join(m.Dir, m.Subdir))
+	}
+	told = told && err == nil && (l.Folder == root || strings.HasPrefix(l.Folder, root+string(filepath.Separator)))
 	return l, told && l.WorkingCopyID != "" && l.Route != "" && filepath.IsAbs(l.Dir)
 }
 
