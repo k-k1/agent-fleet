@@ -42,7 +42,7 @@ func newGatePane(t *testing.T, name, before, after string) *gatePaneFake {
 		t.Skip("needs tmux")
 	}
 	testguard.IsolateTmux(t)
-	t.Setenv("HOME", t.TempDir())
+	withTempHome(t)
 	t.Setenv("COPILOT_HOME", t.TempDir())
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
 	p := &gatePaneFake{t: t, name: name, got: filepath.Join(t.TempDir(), "got"),
