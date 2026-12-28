@@ -86,7 +86,7 @@ func Call(ctx context.Context, client *http.Client, rt runtime.Runtime, method, 
 // the status is kept for the codes the Console reacts to and otherwise 502.
 func WriteError(w http.ResponseWriter, status int, raw []byte) {
 	var e Error
-	var out ErrorWire
+	var out errorWire
 	if json.Unmarshal(raw, &e) != nil || e.Error.Code == "" {
 		status = http.StatusBadGateway
 		out.Error.Code, out.Error.Message = "agent_error", "the workspace agent could not prepare the sign-in"
@@ -105,9 +105,9 @@ func WriteError(w http.ResponseWriter, status int, raw []byte) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-// ErrorWire is the shared error envelope plus the issuer and registration path a refusal concerns
+// errorWire is the shared error envelope plus the issuer and registration path a refusal concerns
 // (client_id_needed names the issuer to enter a client id for).
-type ErrorWire struct {
+type errorWire struct {
 	Error struct {
 		Code         string `json:"code"`
 		Message      string `json:"message"`
