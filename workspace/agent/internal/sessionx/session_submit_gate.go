@@ -187,6 +187,9 @@ func watchSubmitFrom(g agents.SubmitGate, name, pane, text string, look submitLo
 	start := time.Now()
 	entered := start
 	refused := false
+	// A held screen was passed over as too early to judge: the window may not end in "taken"
+	// for want of anything newer.
+	passedOver := false
 	for {
 		time.Sleep(submitCheckEvery)
 		// Measured from before the read, not after it: a slow read hands back the screen of
@@ -207,8 +210,9 @@ func watchSubmitFrom(g agents.SubmitGate, name, pane, text string, look submitLo
 				if held == "" {
 					if !look.emptyBox || !g.OwnDraft(text, now) {
 						// Before the Enter can have been drawn this may be the screen from
-						// ahead of it: a draft under a standing refusal reads as held already.
+						// before it: a draft under a standing refusal reads as held already.
 						if !observed {
+							passedOver = true
 							break
 						}
 						return submitLeft, ""
@@ -246,7 +250,7 @@ func watchSubmitFrom(g agents.SubmitGate, name, pane, text string, look submitLo
 				return submitStuckHeld, ""
 			// Once refused, only a composer read empty with a turn after the refusal (or the
 			// refusal gone) says it went.
-			case (held != "" || refused) && (!read || now != "" || g.Refused(s)):
+			case (held != "" || refused || passedOver) && (!read || now != "" || g.Refused(s)):
 				return submitLeft, ""
 			case held == "" && ok && look.doubtful && g.PromptStuck(s):
 				return submitStuck, ""
