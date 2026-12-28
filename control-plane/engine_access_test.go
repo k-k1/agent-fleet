@@ -246,6 +246,22 @@ func TestTenantEngineAccessAPI(t *testing.T) {
 	if !seen["tenant.engine_access"] || !seen["member.engine_access"] {
 		t.Errorf("audit actions = %v", seen)
 	}
+
+	// An explicit false is still honoured: it revokes the grant and lifts the restriction.
+	if w := callEngineAccess(mgr, http.MethodPut, "/members", boss,
+		`{"membership_id":"`+mv.MembershipID+`","role":"llm","granted":false}`); w.Code != http.StatusOK {
+		t.Fatalf("PUT granted=false = %d %s", w.Code, w.Body.String())
+	}
+	if w := callEngineAccess(mgr, http.MethodPut, "", boss, `{"role":"llm","members_only":false}`); w.Code != http.StatusOK {
+		t.Fatalf("PUT members_only=false = %d %s", w.Code, w.Body.String())
+	}
+	acc, err := st.GetEngineAccess(ctx, tn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acc.MembersOnly["llm"] || acc.Grants[mv.MembershipID]["llm"] {
+		t.Errorf("after explicit false: %+v, want llm open and no grant", acc)
+	}
 }
 
 // tenantEngineAccessView decodes the GET response on the client's side of the wire.
