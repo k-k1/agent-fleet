@@ -1,7 +1,7 @@
 package harness
 
 // client.go implements Client against llama-server's OpenAI-compatible API, reached
-// through the Control Plane's engine gateway (control-plane/engine_gateway.go). Segment D's
+// through the Control Plane's engine gateway (control-plane/internal/enginegw/gateway.go). Segment D's
 // own scope: streaming Send, InputTokens, and the error classification both share.
 
 import (
@@ -27,7 +27,7 @@ var httpClient = &http.Client{}
 const engineErrMaxBody = 1 << 16
 
 // engineSSEMaxLine caps one buffered SSE line, matching the gateway's own scanner
-// (control-plane/engine_usage.go's engineScannerMaxLine) — a normal chunk is a few
+// (control-plane/internal/enginegw/usage.go's engineScannerMaxLine) — a normal chunk is a few
 // hundred bytes, and holding more than this would let a misbehaving upstream grow this
 // process's memory one unterminated write at a time.
 const engineSSEMaxLine = 1 << 20
@@ -122,7 +122,7 @@ func toWireTools(tools []ToolDef) []wireToolDef {
 // always asked for, by this client itself.
 //
 // Through the Control Plane it changes nothing: askForStreamUsage
-// (control-plane/engine_gateway.go) adds the same flag and deliberately leaves a body that
+// (control-plane/internal/enginegw/gateway.go) adds the same flag and deliberately leaves a body that
 // already carries it alone. Sent STRAIGHT at a llama-server it is the difference between
 // having usage and not: nobody injects anything, and llama-server then ends the stream with
 // no usage chunk at all. Measured 2026-09-21 against a LAN llama-server (b11067-932a68e06,
@@ -179,7 +179,7 @@ type deltaToolCall struct {
 // non-streamed HTTP error body's {"error":{"code":"...","message":"..."}} (the Control
 // Plane's own writeAPIErr, control-plane/httpapi.go) and a mid-stream
 // {"error":{"type":"...","message":"..."}} event (writeEngineStreamErrorObject,
-// control-plane/engine_gateway.go:1016) or a relayed far-gateway/upstream object of either
+// control-plane/internal/enginegw/gateway.go) or a relayed far-gateway/upstream object of either
 // shape. Code is read as json.RawMessage because llama-server's OWN error objects (a
 // context-overflow 400, say) give it as a NUMBER, not the string the gateway's codes are —
 // unmarshaling that into a string would simply fail and correctly leave codeStr empty.
@@ -300,7 +300,7 @@ func (c *client) Send(ctx context.Context, messages []Message, tools []ToolDef) 
 			}
 			// A line with neither "data:" nor ":" (a comment/heartbeat) is not SSE this
 			// reader understands — including a blank event-separator line — and is
-			// silently skipped, matching the gateway's own scanner (engine_usage.go).
+			// silently skipped, matching the gateway's own scanner (internal/enginegw/usage.go).
 		}
 		if rerr != nil {
 			break

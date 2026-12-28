@@ -97,11 +97,6 @@ func (s *comfyOwnerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func comfyTestPrompt(extra string) string {
-	return `{"prompt":{"1":{"class_type":"SaveImage","inputs":{"filename_prefix":"af-x","images":["2",0]}},` +
-		`"2":{"class_type":"VAEDecode","inputs":{}}` + extra + `},"client_id":"af-agent"}`
-}
-
 func comfyTestUpload(t *testing.T, fields map[string]string) (string, string) {
 	t.Helper()
 	var buf bytes.Buffer

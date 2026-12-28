@@ -5,7 +5,7 @@ package harness
 // instead of waiting through ADR 0093's measured 3.5-7 minute real cold start. A live cold engine
 // is hard to arrange on demand, so this pins the fix against a fake Client that reproduces both
 // refusal shapes actually seen: the exact engine_unavailable body /props answered (a
-// Service-Connect DNS lookup failure — control-plane/engine_gateway.go's Props()) and the
+// Service-Connect DNS lookup failure — control-plane/internal/enginegw/gateway.go's Props()) and the
 // ordinary engine_waking retry the plain/streamed request paths answer with.
 
 import (

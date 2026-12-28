@@ -206,7 +206,7 @@ export type EngineStateWord =
  *  identically without this.
  *
  *  Paired with `warm` by every caller, and that pairing is the honest part: the counter also
- *  rises while a request waits for a COLD box to come up (engine_gateway.go starts it before
+ *  rises while a request waits for a COLD box to come up (internal/enginegw/gateway.go starts it before
  *  the wait), which is "somebody is waiting", not "somebody is using it". The queue line says
  *  that case; the word must not. */
 export function inUse(row: EngineMemberRow): boolean {

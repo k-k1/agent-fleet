@@ -127,18 +127,3 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 		})
 	}
 }
-
-// engineUpstreamTarget refuses on its own, so a second caller that skips serve's check cannot
-// bring the escape back.
-func TestEngineUpstreamTargetRefusesAnUnsafePath(t *testing.T) {
-	st := newTestImageEngine(t, "http://192.0.2.20:8080", &engineTestECS{desired: 1, running: 1})
-	r := httptest.NewRequest("GET", "/engine/image/v1/x", nil)
-	r.SetPathValue("path", "../slots")
-	if got, err := engineUpstreamTarget(st, r); err == nil {
-		t.Errorf("engineUpstreamTarget = %q, want an error", got)
-	}
-	r.SetPathValue("path", "models")
-	if got, err := engineUpstreamTarget(st, r); err != nil || got != "http://192.0.2.20:8080/v1/models" {
-		t.Errorf("engineUpstreamTarget = %q, %v", got, err)
-	}
-}

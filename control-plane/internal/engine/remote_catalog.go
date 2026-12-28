@@ -115,7 +115,7 @@ func (r *Remotes) fetchCatalog(ctx context.Context) ([]remoteCatalogRow, error) 
 //
 // 🔴 Absence is the far side's way of saying "off". A role its administrator switches off, or
 // whose last enabled model it removes, is skipped by the far catalogue handler rather than
-// reported empty (engine_gateway.go:224, and engineCatalogRowFor answers nil for a role with no
+// reported empty (internal/enginegw/gateway.go, and enginegw.CatalogRowFor answers nil for a role with no
 // models). A mirror refreshed only from the rows that ARE present would therefore keep offering
 // the models of a role that stopped being offered — and every request to them would be relayed
 // to a far gateway that now refuses.

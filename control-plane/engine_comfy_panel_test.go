@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -500,7 +501,7 @@ func TestComfyPanelKeyDoesNotFollowARedirectOffOrigin(t *testing.T) {
 		e.Def.Health = "/system_stats"
 
 		// The gateway's generation path.
-		g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
+		g := enginegw.Gateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 		r.SetPathValue("path", "prompt")

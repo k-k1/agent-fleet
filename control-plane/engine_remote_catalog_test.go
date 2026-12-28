@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -82,7 +83,7 @@ func newFarFleet(t *testing.T, body string) (*farFleet, *httptest.Server) {
 
 // farCatalogBody is what the far Control Plane would publish for these engines.
 //
-// Built through engineCatalogRowFor — the REAL publisher — rather than hand-written, so that a
+// Built through enginegw.CatalogRowFor — the REAL publisher — rather than hand-written, so that a
 // field this deployment renames on the answering side cannot pass here while the mirror on the
 // borrowing side goes on reading the old spelling. Both halves are in this repository, and the
 // far deployment is this code running somewhere else.
@@ -123,7 +124,7 @@ func farImageEngine(t *testing.T) map[string]any {
 		Params: &store.EngineParams{Weight: 0.6},
 		Files:  []store.EngineModelFile{{S3Key: "image/loras/detail_slider.safetensors"}},
 	}}
-	return engineCatalogRowFor(def, models, "sdxl-base-1.0", "text, signature")
+	return enginegw.CatalogRowFor(def, models, "sdxl-base-1.0", "text, signature")
 }
 
 // farLLMEngine is a chat role on the far fleet, for the per-model window — the one number that
@@ -135,7 +136,7 @@ func farLLMEngine(t *testing.T) map[string]any {
 		Role: "llm", ID: "qwen3-30b", Enabled: true, Default: true,
 		ContextTokens: 32768, MaxOutputTokens: 4096,
 	}}
-	return engineCatalogRowFor(def, models, "", "")
+	return enginegw.CatalogRowFor(def, models, "", "")
 }
 
 // --- the borrowing side ----------------------------------------------------------
@@ -688,7 +689,7 @@ func farImageEngineWith(t *testing.T, warm string, ids ...string) map[string]any
 			Files: []store.EngineModelFile{{S3Key: "image/checkpoints/" + id + ".safetensors"}},
 		})
 	}
-	return engineCatalogRowFor(def, models, warm, "")
+	return enginegw.CatalogRowFor(def, models, warm, "")
 }
 
 // 🔥 A borrowed catalogue used to move in silence: decision 7's push was wired to this

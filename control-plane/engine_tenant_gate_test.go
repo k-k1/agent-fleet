@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -26,7 +27,7 @@ import (
 // gateway around a real `llm` engine backed by an httptest upstream that actually answers —
 // so the positive control below proves the whole route works, not merely that it fails to
 // refuse.
-func engineTenantGateFixture(t *testing.T) (g engineGateway, membershipID map[string]string) {
+func engineTenantGateFixture(t *testing.T) (g enginegw.Gateway, membershipID map[string]string) {
 	t.Helper()
 	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
 	if err != nil {
@@ -98,7 +99,7 @@ func engineTenantGateFixture(t *testing.T) (g engineGateway, membershipID map[st
 
 // serveLLM drives POST /engine/llm/v1/chat/completions through the real mux handler (not
 // g.Plain directly), so gate 3's placement in Serve() is what is under test.
-func serveLLM(g engineGateway, membershipID string) (code int, body string) {
+func serveLLM(g enginegw.Gateway, membershipID string) (code int, body string) {
 	tok := mintEngineSessionToken(g.Reg.SignKey, membershipID, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/engine/llm/v1/chat/completions", strings.NewReader(`{}`))
@@ -133,7 +134,7 @@ func TestEngineGatewayServeGateRefusesTheDeniedTenant(t *testing.T) {
 }
 
 // issueTokenFor drives POST /internal/engine/token as the given membership.
-func issueTokenFor(g engineGateway, membershipID string) (code int, body string) {
+func issueTokenFor(g enginegw.Gateway, membershipID string) (code int, body string) {
 	issueTok := mintEngineIssueToken(g.Reg.SignKey, membershipID)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/internal/engine/token", strings.NewReader(`{"key":"llm"}`))
@@ -164,7 +165,7 @@ func TestEngineGatewayIssueTokenGateRefusesTheDeniedTenant(t *testing.T) {
 
 // catalogFor drives GET /internal/engine/catalog as the given membership and returns the
 // engine keys it lists.
-func catalogFor(t *testing.T, g engineGateway, membershipID string) []string {
+func catalogFor(t *testing.T, g enginegw.Gateway, membershipID string) []string {
 	t.Helper()
 	issueTok := mintEngineIssueToken(g.Reg.SignKey, membershipID)
 	rec := httptest.NewRecorder()

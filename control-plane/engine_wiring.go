@@ -17,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginefleet"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
@@ -102,8 +103,6 @@ const (
 )
 
 const (
-	engineSessionTokenTTL = engine.SessionTokenTTL
-
 	engineOriginEnv   = engine.OriginEnv
 	engineOriginPanel = engine.OriginPanel
 
@@ -151,12 +150,6 @@ func verifyEngineIssueToken(signKey []byte, token string) (string, bool) {
 func mintEngineSessionToken(signKey []byte, membershipID, session, key string, exp time.Time) string {
 	return engine.MintSessionToken(signKey, membershipID, session, key, exp)
 }
-
-func verifyEngineSessionToken(signKey []byte, token string, now time.Time) (engineSessionClaims, bool) {
-	return engine.VerifySessionToken(signKey, token, now)
-}
-
-func engineSessionMembership(token string) (string, bool) { return engine.SessionMembership(token) }
 
 // newEngineRemotes reads the operator's borrowing declaration; nil when nothing is borrowed.
 func newEngineRemotes() *engineRemotes { return engine.NewRemotes(enginedial.Client) }
@@ -348,10 +341,6 @@ func engineHealthy(ctx context.Context, eng *engineRuntimeState) bool {
 	return enginedial.Healthy(ctx, eng.Dial())
 }
 
-func engineLoadedModels(ctx context.Context, eng *engineRuntimeState) []string {
-	return enginedial.LoadedModels(ctx, eng.Dial())
-}
-
 // engineAdminCP is the Control Plane as the admin panel sees it.
 type engineAdminCP struct {
 	enginetoken.Sealer
@@ -414,11 +403,19 @@ func newEngineAdminAPI(mgr *manager, reg *engineRegistry, settings store.Setting
 	return a
 }
 
+// engineGatewayErr turns main's refusal into the gateway's. Nil stays nil.
+func engineGatewayErr(e *apiError) *enginegw.APIError {
+	if e == nil {
+		return nil
+	}
+	return &enginegw.APIError{Status: e.status, Code: e.code, Message: e.message}
+}
+
 // engineGatewayCP is the Control Plane as the gateway sees it. GateFor is in engine_access.go.
 type engineGatewayCP struct{ m *manager }
 
-func newEngineGateway(mgr *manager, reg *engineRegistry) engineGateway {
-	g := engineGateway{Host: engineGatewayCP{mgr}, Reg: reg}
+func newEngineGateway(mgr *manager, reg *engineRegistry) enginegw.Gateway {
+	g := enginegw.Gateway{Host: engineGatewayCP{mgr}, Reg: reg, AgentClient: engineUsageClient}
 	if mgr != nil {
 		g.Store = mgr.store
 	}

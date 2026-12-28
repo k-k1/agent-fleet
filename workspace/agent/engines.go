@@ -451,7 +451,7 @@ func engineModelWindows(e engineCatalogRow) map[string]opencode.EngineModelWindo
 // enginePropsTimeout bounds ONE read of the window bounce. Short, and deliberately shorter than
 // engineCatalogRows' own 15 s: this runs once per CHAT engine on every sync, and a box that is
 // not answering must not turn a catalogue refresh into a multi-engine deployment's worth of
-// waiting — the route behind it never waits for a start either (control-plane/engine_gateway.go's
+// waiting — the route behind it never waits for a start either (control-plane/internal/enginegw/gateway.go's
 // Props(), ADR 0093 decision 7).
 const enginePropsTimeout = 10 * time.Second
 
@@ -518,7 +518,7 @@ func engineWarmWindow(e engineCatalogRow) (id string, nctx int) {
 	return guessed, 0
 }
 
-// engineSelectedModelID mirrors control-plane/engine_gateway.go's engineStartWindow: the
+// engineSelectedModelID mirrors control-plane/internal/enginegw/gateway.go's engineStartWindow: the
 // selected or default row, falling back to the first one. Used as engineWarmWindow's starting
 // guess, and its only source of truth for a single-model engine or a sleeping/old-CP fallback —
 // a LIVE router reading overrides it (see engineWarmWindow's own doc comment).
@@ -554,7 +554,7 @@ type enginePropsProbe struct {
 //
 // Not routed through engineCPCall: that helper's bearer is the workspace's ISSUING token, and
 // `/engine/{key}/props` is session-token gated like every other `/engine/{key}/...` route
-// (control-plane/engine_gateway.go's Props(), same claims.Key check Serve() makes). The token is
+// (control-plane/internal/enginegw/gateway.go's Props(), same claims.Key check Serve() makes). The token is
 // WORKSPACE-scoped (the same trade engineImageConn makes, and for the same reason): this runs
 // once at boot and again on every catalogue push, never per session.
 func enginePropsWindow(ctx context.Context, key string) enginePropsProbe {
@@ -585,7 +585,7 @@ func enginePropsWindow(ctx context.Context, key string) enginePropsProbe {
 		DefaultGenerationSettings struct {
 			NCtx int `json:"n_ctx"`
 		} `json:"default_generation_settings"`
-		// RouterModels is the current shape (control-plane/engine_gateway.go's
+		// RouterModels is the current shape (control-plane/internal/enginegw/gateway.go's
 		// enginePropsAugmentRouterWindow): every id GET {base}/v1/models actually lists, with the
 		// window it reported for each — never a guess at which one is "selected". A router's own
 		// max_instances: 1 means this is normally exactly one entry; the first (and, in practice,
@@ -913,7 +913,7 @@ func engineImageFiles(e engineCatalogRow) map[string][]imagegen.EngineFile {
 // decision 5, phase P3). They ride a list of their OWN on the wire, next to model_rows rather
 // than in it, because a LoRA is not something an engine can be started with — which is also why
 // they never reach generate_image's `model` enum: engineImageModelIDs reads models/model_rows
-// and the Control Plane puts a LoRA row in neither (control-plane/engine_gateway.go).
+// and the Control Plane puts a LoRA row in neither (control-plane/internal/enginegw/gateway.go).
 //
 // The name sent to the engine is the file's basename, the same rule engineImageFiles follows:
 // the box mirrors bucket keys onto disk verbatim, and `image/loras/x.safetensors` is what
@@ -1161,7 +1161,7 @@ func lcppMemberFetchModels(ctx context.Context, conn secrets.LcppConn) (models [
 // common case, and what docs/log/106 §10's live LAN run actually measured), and fall back to
 // GET {base}/v1/models' data[].meta.n_ctx ONLY when /props came back windowless — a router's
 // own /props describes the router, not the loaded model, exactly the asymmetry
-// enginePropsAugmentRouterWindow (control-plane/engine_gateway.go) reads around for the
+// enginePropsAugmentRouterWindow (control-plane/internal/enginegw/gateway.go) reads around for the
 // CP-proxied path. 0 when neither answered anything usable.
 func lcppMemberWindow(ctx context.Context, conn secrets.LcppConn) int {
 	if props, ok := lcppMemberProbeProps(ctx, conn); ok && props.DefaultGenerationSettings.NCtx > 0 {
@@ -1443,7 +1443,7 @@ func harnessEngineAvailable(ctx context.Context, key string) bool {
 
 // --- the usage the CP posts back -------------------------------------------------
 
-// engineUsageReq is what control-plane/engine_usage.go sends. The CP is the only party that
+// engineUsageReq is what control-plane/internal/enginegw/usage.go sends. The CP is the only party that
 // sees an engine's response, so it is the only party that can count the tokens; the ledger
 // they belong in is here, next to every other feature's rows (ADR 0029).
 type engineUsageReq struct {

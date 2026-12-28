@@ -131,7 +131,7 @@ func TestCivitaiRedSearchRunsWhereItIsOffered(t *testing.T) {
 // on the route a granted tenant_admin may call, not only on the super_admin's switch.
 func TestEngineListCarriesTheCatalogSources(t *testing.T) {
 	st := testSettingsStore(t)
-	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 0}, st)
+	reg, _ := newAdminTestRegistry(t, &engineTestECS{Desired: 0}, st)
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	for _, tc := range []struct {
@@ -159,7 +159,7 @@ func TestEngineListCarriesTheCatalogSources(t *testing.T) {
 
 func TestCivitaiRedSwitchIsAuditedAndRefusedWhereUnavailable(t *testing.T) {
 	st := testSettingsStore(t)
-	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 0}, st)
+	reg, _ := newAdminTestRegistry(t, &engineTestECS{Desired: 0}, st)
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	put := func(body string) (int, engineadmin.CivitaiRedStatus) {
 		t.Helper()

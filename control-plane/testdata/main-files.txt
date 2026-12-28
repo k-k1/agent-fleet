@@ -40,7 +40,6 @@ efs_home_op.go
 egress_wiring.go
 engine_access.go
 engine_admin_routes.go
-engine_gateway.go
 engine_issue_token.go
 engine_member.go
 engine_usage.go

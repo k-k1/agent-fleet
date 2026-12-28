@@ -1,6 +1,6 @@
-package main
+package enginegw
 
-// engine_gateway.go — /engine/<key>/v1/* , the only way a Workspace reaches a self-hosted
+// gateway.go — /engine/<key>/v1/* , the only way a Workspace reaches a self-hosted
 // engine (ADR 0071 decisions 4 and 5).
 //
 // Why a gateway rather than letting the Workspace dial the engine directly:
@@ -65,7 +65,12 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/comfyguard"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginemode"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
+	"github.com/k-k1/agent-fleet/control-plane/internal/relaypath"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -116,7 +121,7 @@ const engineRemotePlainHoldSeconds = 75
 // enginePlainHoldFor is the hold for ONE row. Per row rather than per process because 75 s as a
 // global default would raise managed rows above the ecs-ec2 ingress ALB's 60-second idle timeout
 // (deploy/aws/ecs/cfn/30-ingress.yaml) and reintroduce exactly the 504 the 45 s exists to avoid.
-func enginePlainHoldFor(eng *engineRuntimeState) time.Duration {
+func enginePlainHoldFor(eng *enginerun.State) time.Duration {
 	if eng != nil && eng.Def.Remote() {
 		return enginePlainHoldOf(engineRemotePlainHoldSeconds)
 	}
@@ -142,12 +147,12 @@ var errEngineWaking = errors.New("the engine is still coming up")
 // 527-second start is ~175 requests against a service that is mostly not there yet.
 var engineReadyPoll = 3 * time.Second
 
-// engineWakingRetryAfter is the Retry-After seconds that ride on an `engine_waking` refusal.
+// WakingRetryAfter is the Retry-After seconds that ride on an `engine_waking` refusal.
 // A function rather than a constant because engineReadyPoll is swapped in tests, and one
 // function rather than the expression at each site because the refusal LOG prints this
 // number too — a header and a log line that disagree about when to come back is a bug the
 // operator has no way to see.
-func engineWakingRetryAfter() int { return int(engineReadyPoll.Seconds() * 2) }
+func WakingRetryAfter() int { return int(engineReadyPoll.Seconds() * 2) }
 
 // engineMaxRequestBody bounds what is buffered before being forwarded. The body has to be
 // read in full to answer "is this streaming" and to be replayed upstream after the wait, and
@@ -155,21 +160,37 @@ func engineWakingRetryAfter() int { return int(engineReadyPoll.Seconds() * 2) }
 // largest measured request is 70 KB, with 18.7k tokens of context in it.
 const engineMaxRequestBody = 32 << 20
 
-type engineGateway struct {
-	Store store.Store // nil in a deployment without one: nothing is attributed or resolved
-	Host  engineGatewayHost
-	Reg   *engineRegistry
+// RoleGate is what a gate asks. tenantLimits satisfies it on its own (the tenant
+// layer alone), memberEngineGate adds the member layer.
+type RoleGate interface {
+	EngineRoleAllowed(api string) bool
 }
 
-// engineGatewayHost is what the gateway needs of the Control Plane besides its store: whose
+// Gate is a gate that can also say why it refuses.
+type Gate interface {
+	RoleGate
+	// Forbidden is the refusal for a role that may not be used, or nil.
+	Forbidden(api string) *APIError
+}
+
+type Gateway struct {
+	Store store.Store // nil in a deployment without one: nothing is attributed or resolved
+	Host  Host
+	Reg   *enginerun.Registry
+	// AgentClient posts the ledger rows to a Workspace's Agent. Never a bare client: only the
+	// Control Plane's own transport resolves a Workspace created after it started.
+	AgentClient *http.Client
+}
+
+// Host is what the gateway needs of the Control Plane besides its store: whose
 // token this is, what that member may use, and the way back to the member's Workspace.
-type engineGatewayHost interface {
+type Host interface {
 	// IssuerOf answers whose issuing token tok is, and the key of the epoch it verified under.
 	IssuerOf(ctx context.Context, signKey []byte, tok string) (membershipID string, key []byte, ok bool)
 	// SessionKey is the key the membership's session tokens verify under now.
 	SessionKey(ctx context.Context, signKey []byte, membershipID string) (key []byte, ok bool)
 	// GateFor reads what the tenant and the member may use. Uncached: it authorizes one request.
-	GateFor(ctx context.Context, mv store.MembershipView) (engineGate, *apiError)
+	GateFor(ctx context.Context, mv store.MembershipView) (Gate, *APIError)
 	// TrackMember ends the returned context when the membership is removed.
 	TrackMember(ctx context.Context, membershipID string) (context.Context, func())
 	// AgentOf is the Agent of a member's running Workspace. It CREATES a Workspace for a
@@ -184,7 +205,7 @@ type engineGatewayHost interface {
 // list: the token it produces is worth exactly the same as the issuing token that bought it
 // (the same membership's engine access), so a wrong name costs a mislabelled usage row, not
 // access to anything. Verifying it would mean a CP→Agent round trip on every session launch.
-func (g engineGateway) IssueSessionToken(w http.ResponseWriter, r *http.Request) {
+func (g Gateway) IssueSessionToken(w http.ResponseWriter, r *http.Request) {
 	mv, signKey, aerr := g.IssuerMembership(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
@@ -195,7 +216,7 @@ func (g engineGateway) IssueSessionToken(w http.ResponseWriter, r *http.Request)
 		Key     string `json:"key"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid body"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid body"})
 		return
 	}
 	key := strings.TrimSpace(req.Key)
@@ -204,7 +225,7 @@ func (g engineGateway) IssueSessionToken(w http.ResponseWriter, r *http.Request)
 	}
 	eng := g.Reg.Get(key)
 	if eng == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, "engine_unknown", "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, "engine_unknown", "no engine " + key})
 		return
 	}
 	// ADR 0084 decision 8, gate 2: a safety net for the up-to-ten-minute window the catalogue
@@ -219,11 +240,11 @@ func (g engineGateway) IssueSessionToken(w http.ResponseWriter, r *http.Request)
 		writeAPIErr(w, aerr)
 		return
 	}
-	exp := time.Now().Add(engineSessionTokenTTL)
+	exp := time.Now().Add(engine.SessionTokenTTL)
 	// Bound to the epoch the issuing token verified under (issue #3452), not to one read now:
 	// a rotation while the body was read leaves this token dead on arrival instead of buying a
 	// current one with a revoked credential.
-	tok := mintEngineSessionToken(signKey, mv.MembershipID, strings.TrimSpace(req.Session), key, exp)
+	tok := engine.MintSessionToken(signKey, mv.MembershipID, strings.TrimSpace(req.Session), key, exp)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      tok,
 		"expires_at": exp.UTC().Format(time.RFC3339),
@@ -236,7 +257,7 @@ func (g engineGateway) IssueSessionToken(w http.ResponseWriter, r *http.Request)
 // which engines exist, what provider id they answer to, and which model ids they offer. It
 // never touches the engines themselves — the whole point is that the launch menu can be
 // drawn while every engine is asleep.
-func (g engineGateway) Catalog(w http.ResponseWriter, r *http.Request) {
+func (g Gateway) Catalog(w http.ResponseWriter, r *http.Request) {
 	mv, _, aerr := g.IssuerMembership(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
@@ -249,7 +270,7 @@ func (g engineGateway) Catalog(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []map[string]any{}
 	for _, e := range g.Reg.List() {
-		if e.Mode(r.Context()) == engineModeOff {
+		if e.Mode(r.Context()) == enginemode.Off {
 			continue // an engine an admin switched off is not offered, rather than offered and refused
 		}
 		// ADR 0084 decision 7/8, gate 1 (the main one): a role this tenant or member was denied is
@@ -259,7 +280,7 @@ func (g engineGateway) Catalog(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		served, _ := e.ServedModel()
-		row := engineCatalogRowFor(e.Def, e.Catalog.Enabled(r.Context()), served, e.NegativeAlways(r.Context()))
+		row := CatalogRowFor(e.Def, e.Catalog.Enabled(r.Context()), served, e.NegativeAlways(r.Context()))
 		if row == nil {
 			continue // nothing enabled: the same as switched off, from a Workspace's point of view
 		}
@@ -268,7 +289,7 @@ func (g engineGateway) Catalog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"engines": out})
 }
 
-// engineCatalogRowFor is one engine as the Agent reads it, built from the CATALOGUE rather
+// CatalogRowFor is one engine as the Agent reads it, built from the CATALOGUE rather
 // than from the stack (ADR 0072 decision 7).
 //
 // Two shapes ride together, and they are not redundant:
@@ -286,17 +307,17 @@ func (g engineGateway) Catalog(w http.ResponseWriter, r *http.Request) {
 //
 // nil when nothing is enabled. An engine with an empty catalogue cannot serve anything, so
 // offering it would put a model in a launch menu that answers 503 (decision 1).
-func engineCatalogRowFor(d engineDef, models []store.EngineModel, warm, negativeAlways string) map[string]any {
+func CatalogRowFor(d engine.Def, models []store.EngineModel, warm, negativeAlways string) map[string]any {
 	ids := []string{}
 	rows := []map[string]any{}
 	loras := []map[string]any{}
 	for _, m := range models {
-		if engineModelIsLora(m) {
-			loras = append(loras, engineCatalogModelRow(m, warm))
+		if enginecatalog.IsLora(m) {
+			loras = append(loras, enginecatalog.AgentRow(m, warm))
 			continue
 		}
 		ids = append(ids, m.ID)
-		rows = append(rows, engineCatalogModelRow(m, warm))
+		rows = append(rows, enginecatalog.AgentRow(m, warm))
 	}
 	if len(ids) == 0 {
 		return nil
@@ -337,7 +358,7 @@ func engineStartWindow(models []store.EngineModel) (int, int) {
 	var first store.EngineModel
 	found := false
 	for _, m := range models {
-		if engineModelIsLora(m) {
+		if enginecatalog.IsLora(m) {
 			continue
 		}
 		if !found {
@@ -353,14 +374,14 @@ func engineStartWindow(models []store.EngineModel) (int, int) {
 	return first.ContextTokens, first.MaxOutputTokens
 }
 
-func (g engineGateway) IssuerMembership(r *http.Request) (store.MembershipView, []byte, *apiError) {
+func (g Gateway) IssuerMembership(r *http.Request) (store.MembershipView, []byte, *APIError) {
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	// The key of the epoch the token verified under is returned with the membership: a session
 	// token minted from it must be signed under that same epoch, never one read again later (a
 	// rotation in between would otherwise turn a revoked credential into a current one).
 	mid, signKey, ok := g.Host.IssuerOf(r.Context(), g.Reg.SignKey, tok)
 	if !ok {
-		return store.MembershipView{}, nil, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid engine token"}
+		return store.MembershipView{}, nil, &APIError{http.StatusUnauthorized, "unauthenticated", "invalid engine token"}
 	}
 	mv, aerr := g.liveMembership(r.Context(), mid)
 	return mv, signKey, aerr
@@ -368,7 +389,7 @@ func (g engineGateway) IssuerMembership(r *http.Request) (store.MembershipView, 
 
 // liveMembership resolves the membership from the store rather than from the token, so a
 // member who was removed loses the engine at once rather than at the token's expiry.
-func (g engineGateway) liveMembership(ctx context.Context, mid string) (store.MembershipView, *apiError) {
+func (g Gateway) liveMembership(ctx context.Context, mid string) (store.MembershipView, *APIError) {
 	if g.Store == nil {
 		return store.MembershipView{}, internalErr(errors.New("no store"))
 	}
@@ -377,7 +398,7 @@ func (g engineGateway) liveMembership(ctx context.Context, mid string) (store.Me
 		return store.MembershipView{}, internalErr(err)
 	}
 	if !ok {
-		return store.MembershipView{}, &apiError{http.StatusUnauthorized, "unauthenticated", "membership not active"}
+		return store.MembershipView{}, &APIError{http.StatusUnauthorized, "unauthenticated", "membership not active"}
 	}
 	return mv, nil
 }
@@ -398,13 +419,13 @@ func engineAuthFailure(signKey []byte, tok, key string) string {
 	// epoch succeeds for EVERY unexpired token, so asking that first labels all of them
 	// "expired". Ask about now first — if it passes, signature and clock are both fine and the
 	// engine is the only thing left.
-	if c, ok := verifyEngineSessionToken(signKey, tok, time.Now()); ok {
+	if c, ok := engine.VerifySessionToken(signKey, tok, time.Now()); ok {
 		if c.Key != key {
 			return "a token for engine " + c.Key + " was used on " + key
 		}
 		return "the token verifies now — the caller was refused for something else"
 	}
-	if _, ok := verifyEngineSessionToken(signKey, tok, time.Unix(0, 0)); ok {
+	if _, ok := engine.VerifySessionToken(signKey, tok, time.Unix(0, 0)); ok {
 		return "the token expired"
 	}
 	return "bad signature (a token from another deployment, or the CP's signing master changed)"
@@ -412,11 +433,11 @@ func engineAuthFailure(signKey []byte, tok, key string) string {
 
 // --- the proxy ----------------------------------------------------------------
 
-func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
+func (g Gateway) Serve(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	eng := g.Reg.Get(key)
 	if eng == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, "engine_unknown", "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, "engine_unknown", "no engine " + key})
 		return
 	}
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
@@ -428,7 +449,7 @@ func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 		// the server side cost a live debugging round when the managed route turned out not
 		// to be carrying the token at all — so the distinction is logged, never returned.
 		log.Printf("engine %s: refusing a request (%s)", key, engineAuthFailure(g.Reg.SignKey, tok, key))
-		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid engine session token"})
+		writeAPIErr(w, &APIError{http.StatusUnauthorized, "unauthenticated", "invalid engine session token"})
 		return
 	}
 	mv, aerr := g.liveMembership(r.Context(), claims.MembershipID)
@@ -453,8 +474,8 @@ func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if eng.Mode(r.Context()) == engineModeOff {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_off", "this engine is switched off"})
+	if eng.Mode(r.Context()) == enginemode.Off {
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, "engine_off", "this engine is switched off"})
 		return
 	}
 	// A ComfyUI engine is shared by every member with no user model of its own, so what may be
@@ -463,7 +484,7 @@ func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 	var hook comfyguard.ResponseHook
 	var guardBody []byte
 	if eng.Def.Provider == "comfy" {
-		var gerr *apiError
+		var gerr *APIError
 		guardBody, gerr = comfyReadBody(r)
 		if gerr != nil {
 			writeAPIErr(w, gerr)
@@ -472,7 +493,7 @@ func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 		dec := comfyguard.Check(eng.JobOwners(), mv.MembershipID, r.Method, r.PathValue("path"),
 			r.Header.Get("Content-Type"), r.URL.Query(), r.URL.RawQuery, guardBody)
 		if dec.Err != nil {
-			writeAPIErr(w, &apiError{http.StatusForbidden, "engine_route_forbidden", dec.Err.Error()})
+			writeAPIErr(w, &APIError{http.StatusForbidden, "engine_route_forbidden", dec.Err.Error()})
 			return
 		}
 		hook = dec.Hook
@@ -486,7 +507,7 @@ func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// Before the wake and the demand mark: a path that will never be relayed must not buy a box.
 	if !enginePathSafe(r.PathValue("path")) {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid engine path"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid engine path"})
 		return
 	}
 	// An engine whose catalogue is empty has nothing to answer with, and waking it would buy a
@@ -494,14 +515,14 @@ func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 	// `engine_waking`: the sdcpp provider retries the second for a quarter of an hour, and no
 	// amount of waiting adds a model.
 	if !eng.Catalog.HasModels(r.Context()) {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_unavailable",
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, "engine_unavailable",
 			"this engine has no enabled model — an administrator has to select one"})
 		return
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, engineMaxRequestBody))
 	if err != nil {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "could not read the request body"})
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "could not read the request body"})
 		return
 	}
 	// A chat request naming a model the catalogue does not hold is refused HERE (ADR 0072
@@ -512,9 +533,9 @@ func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 	//
 	// Only when a model is actually named, and only for chat: the image route deliberately
 	// sends no `model` (sd-server holds one, chosen at startup), and a GET has no body.
-	if eng.Def.APIFamily() == engineAPIChat {
+	if eng.Def.APIFamily() == engine.APIChat {
 		if m := engineRequestModel(body); m != "" && !engineCatalogHolds(eng.Catalog.Enabled(r.Context()), m) {
-			writeAPIErr(w, &apiError{http.StatusNotFound, "model_unknown",
+			writeAPIErr(w, &APIError{http.StatusNotFound, "model_unknown",
 				"no model " + m + " in this engine's catalogue"})
 			return
 		}
@@ -548,7 +569,7 @@ func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 	// After the demand mark on purpose: somebody IS waiting for this engine, and a controller
 	// that stopped it mid-sync would make the wait permanent.
 	if aerr := g.PendingGuard(r.Context(), eng, body, r); aerr != nil {
-		w.Header().Set("Retry-After", strconv.Itoa(engineWakingRetryAfter()))
+		w.Header().Set("Retry-After", strconv.Itoa(WakingRetryAfter()))
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -591,11 +612,11 @@ const enginePropsTimeout = 5 * time.Second
 // g.PendingGuard, eng.Inflight. This is a READ of whatever is already running — recording demand
 // or waiting for a start would buy a GPU box just to answer a question about one that either is
 // not there or already answers on its own.
-func (g engineGateway) Props(w http.ResponseWriter, r *http.Request) {
+func (g Gateway) Props(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	eng := g.Reg.Get(key)
 	if eng == nil {
-		writeAPIErr(w, &apiError{http.StatusNotFound, "engine_unknown", "no engine " + key})
+		writeAPIErr(w, &APIError{http.StatusNotFound, "engine_unknown", "no engine " + key})
 		return
 	}
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
@@ -606,7 +627,7 @@ func (g engineGateway) Props(w http.ResponseWriter, r *http.Request) {
 		// "a token for the other engine", and the operator is the one who needs to tell them
 		// apart.
 		log.Printf("engine %s: refusing a props request (%s)", key, engineAuthFailure(g.Reg.SignKey, tok, key))
-		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid engine session token"})
+		writeAPIErr(w, &APIError{http.StatusUnauthorized, "unauthenticated", "invalid engine session token"})
 		return
 	}
 	mv, aerr := g.liveMembership(r.Context(), claims.MembershipID)
@@ -628,15 +649,15 @@ func (g engineGateway) Props(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if eng.Mode(r.Context()) == engineModeOff {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_off", "this engine is switched off"})
+	if eng.Mode(r.Context()) == enginemode.Off {
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, "engine_off", "this engine is switched off"})
 		return
 	}
 	// /props is llama-server's own endpoint. Every other provider this gateway carries (comfy,
 	// sdcpp) has no such route, and relaying to one would ask a server that was never a
 	// llama-server for something it does not have.
 	if eng.Def.Provider != "llamacpp" {
-		writeAPIErr(w, &apiError{http.StatusNotFound, "engine_no_props",
+		writeAPIErr(w, &APIError{http.StatusNotFound, "engine_no_props",
 			"engine " + key + " has no /props (provider " + eng.Def.Provider + ")"})
 		return
 	}
@@ -655,14 +676,14 @@ func (g engineGateway) Props(w http.ResponseWriter, r *http.Request) {
 	if eng.Def.Remote() {
 		far, err := eng.Remote.SessionToken(ctx, claims.Session)
 		if err != nil {
-			writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_unavailable", err.Error()})
+			writeAPIErr(w, &APIError{http.StatusServiceUnavailable, "engine_unavailable", err.Error()})
 			return
 		}
 		bearer = far
 	}
 	target, err := enginePropsTarget(eng)
 	if err != nil {
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_unavailable", err.Error()})
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, "engine_unavailable", err.Error()})
 		return
 	}
 
@@ -679,7 +700,7 @@ func (g engineGateway) Props(w http.ResponseWriter, r *http.Request) {
 		// A box that is asleep (or, borrowed, a far gateway that is itself down) answers here,
 		// fast, because enginePropsTimeout never gives it the minutes EnsureReady would. This is
 		// the "asleep" branch decision 7 calls for: no wake, no retry, just the fact reported.
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_unavailable",
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, "engine_unavailable",
 			"the engine did not answer /props: " + err.Error()})
 		return
 	}
@@ -717,13 +738,13 @@ func (g engineGateway) Props(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(augmented)
 }
 
-// enginePropsRouterWindowField is the key enginePropsAugmentRouterWindow adds to a /props body.
+// PropsRouterWindowField is the key enginePropsAugmentRouterWindow adds to a /props body.
 // workspace/agent/engines.go's enginePropsWindow reads it, so a far deployment's OLD /props (no
 // such key, or the older singular router_selected_model this superseded) still reads exactly as
 // it always has.
-const enginePropsRouterWindowField = "router_models"
+const PropsRouterWindowField = "router_models"
 
-// enginePropsModelWindow is one entry of enginePropsRouterWindowField: an id GET {base}/v1/models
+// enginePropsModelWindow is one entry of PropsRouterWindowField: an id GET {base}/v1/models
 // actually listed, and the window it reported for it.
 type enginePropsModelWindow struct {
 	ID   string `json:"id"`
@@ -768,7 +789,7 @@ type enginePropsModelWindow struct {
 // router_models, and there is nothing further for this side to add. Until it does, a borrowed
 // router reads windowless — the version-skew case this ADR follow-up calls out, and one this
 // deployment cannot itself close.
-func (g engineGateway) enginePropsAugmentRouterWindow(ctx context.Context, eng *engineRuntimeState,
+func (g Gateway) enginePropsAugmentRouterWindow(ctx context.Context, eng *enginerun.State,
 	bearer string, body []byte) []byte {
 
 	if eng.Def.Remote() {
@@ -803,7 +824,7 @@ func (g engineGateway) enginePropsAugmentRouterWindow(ctx context.Context, eng *
 	if err != nil {
 		return body
 	}
-	doc[enginePropsRouterWindowField] = added
+	doc[PropsRouterWindowField] = added
 	out, err := json.Marshal(doc)
 	if err != nil {
 		return body
@@ -819,7 +840,7 @@ func (g engineGateway) enginePropsAugmentRouterWindow(ctx context.Context, eng *
 // what this function replaces. nil on anything that is not a clean 200 with a readable body, or
 // one that lists nothing with a positive n_ctx: a box that went to sleep between the /props call
 // and this one, or a router whose /v1/models answers a shape this cannot read.
-func enginePropsLiveModelWindows(ctx context.Context, eng *engineRuntimeState, bearer string) []enginePropsModelWindow {
+func enginePropsLiveModelWindows(ctx context.Context, eng *enginerun.State, bearer string) []enginePropsModelWindow {
 	base := strings.TrimRight(eng.Def.URL, "/")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
 	if err != nil {
@@ -870,7 +891,7 @@ func enginePropsLiveModelWindows(ctx context.Context, eng *engineRuntimeState, b
 // composed here; its /props sits one segment up, so this drops the trailing /v1 that same string
 // carries rather than guessing a path out of the local key. Empty means the far side has not been
 // asked yet (or answered without a base_url), and an unknown one is an error rather than a guess.
-func enginePropsTarget(eng *engineRuntimeState) (string, error) {
+func enginePropsTarget(eng *enginerun.State) (string, error) {
 	base := strings.TrimRight(eng.Def.URL, "/")
 	if eng.Def.Remote() {
 		far := strings.TrimRight(eng.Remote.UpstreamBase(), "/")
@@ -938,8 +959,8 @@ func engineRequestModel(body []byte) string {
 // (the 404 above is that request's answer), and a row with no declared files. Each of those is
 // the behaviour the fleet had before this check, which is the only safe direction — a guard
 // that guesses "still syncing" holds requests an engine could have served.
-func (g engineGateway) PendingGuard(ctx context.Context, eng *engineRuntimeState, body []byte,
-	r *http.Request) *apiError {
+func (g Gateway) PendingGuard(ctx context.Context, eng *enginerun.State, body []byte,
+	r *http.Request) *APIError {
 
 	if eng.Pending == nil {
 		return nil
@@ -949,7 +970,7 @@ func (g engineGateway) PendingGuard(ctx context.Context, eng *engineRuntimeState
 		return nil
 	}
 	for _, m := range eng.Catalog.Enabled(ctx) {
-		if m.ID != id || engineModelIsLora(m) {
+		if m.ID != id || enginecatalog.IsLora(m) {
 			continue
 		}
 		missing := eng.Pending.Missing(ctx, m)
@@ -964,12 +985,12 @@ func (g engineGateway) PendingGuard(ctx context.Context, eng *engineRuntimeState
 		// hand. Throttled per (role, model), because those retries arrive every few seconds.
 		if eng.Pending.ClaimLogSlot(eng.Def.Key, id, time.Now()) {
 			log.Printf("engines: %s: refusing a request for %s with engine_waking — %d file(s) still syncing onto the instance; Retry-After %ds",
-				eng.Def.Key, id, len(missing), engineWakingRetryAfter())
+				eng.Def.Key, id, len(missing), WakingRetryAfter())
 		}
 		// The count, not the keys: the caller cannot act on a bucket path, and the operator
 		// reads the sidecar's own log. What the sentence has to carry is that waiting is the
 		// right thing to do, which "still being synced" says and a 400 never could.
-		return &apiError{http.StatusServiceUnavailable, "engine_waking", fmt.Sprintf(
+		return &APIError{http.StatusServiceUnavailable, "engine_waking", fmt.Sprintf(
 			"%s is still being synced onto this engine's instance (%d file(s) to go); retry",
 			id, len(missing))}
 	}
@@ -982,8 +1003,8 @@ func (g engineGateway) PendingGuard(ctx context.Context, eng *engineRuntimeState
 // body, and an image request does not name one at all — ComfyUI's native API has no such field
 // — so the Agent states it in `X-AF-Model`, which is the same header the usage accounting
 // reads to know which model answered.
-func engineRequestedModelID(eng *engineRuntimeState, body []byte, r *http.Request) string {
-	if eng.Def.APIFamily() == engineAPIChat {
+func engineRequestedModelID(eng *enginerun.State, body []byte, r *http.Request) string {
+	if eng.Def.APIFamily() == engine.APIChat {
 		if m := engineRequestModel(body); m != "" {
 			return m
 		}
@@ -995,7 +1016,7 @@ func engineRequestedModelID(eng *engineRuntimeState, body []byte, r *http.Reques
 // skipped: they are not something a chat request can be routed to.
 func engineCatalogHolds(models []store.EngineModel, id string) bool {
 	for _, m := range models {
-		if !engineModelIsLora(m) && m.ID == id {
+		if !enginecatalog.IsLora(m) && m.ID == id {
 			return true
 		}
 	}
@@ -1024,8 +1045,8 @@ type upstreamStart struct {
 	err   error
 }
 
-func (g engineGateway) streamed(w http.ResponseWriter, r *http.Request, eng *engineRuntimeState,
-	claims engineSessionClaims, mv store.MembershipView, body []byte) {
+func (g Gateway) streamed(w http.ResponseWriter, r *http.Request, eng *enginerun.State,
+	claims engine.SessionClaims, mv store.MembershipView, body []byte) {
 
 	flusher, canFlush := w.(http.Flusher)
 	if !canFlush {
@@ -1206,14 +1227,14 @@ func engineUpstreamErrorCode(body []byte) string {
 
 // Plain is the non-streaming path. There is nowhere to put a heartbeat, so this one really
 // does have to answer 503 when the wait runs out — which is why the streaming path exists.
-func (g engineGateway) Plain(w http.ResponseWriter, r *http.Request, eng *engineRuntimeState,
-	claims engineSessionClaims, mv store.MembershipView, body []byte) {
+func (g Gateway) Plain(w http.ResponseWriter, r *http.Request, eng *enginerun.State,
+	claims engine.SessionClaims, mv store.MembershipView, body []byte) {
 	g.plainHooked(w, r, eng, claims, mv, body, nil)
 }
 
 // plainHooked is plain with a response hook (see comfyguard.ResponseHook).
-func (g engineGateway) plainHooked(w http.ResponseWriter, r *http.Request, eng *engineRuntimeState,
-	claims engineSessionClaims, mv store.MembershipView, body []byte, hook comfyguard.ResponseHook) {
+func (g Gateway) plainHooked(w http.ResponseWriter, r *http.Request, eng *enginerun.State,
+	claims engine.SessionClaims, mv store.MembershipView, body []byte, hook comfyguard.ResponseHook) {
 
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), enginePlainHoldFor(eng))
@@ -1224,13 +1245,13 @@ func (g engineGateway) plainHooked(w http.ResponseWriter, r *http.Request, eng *
 		// path and says come back; anything else is a failure the caller should surface.
 		if errors.Is(start.err, errEngineWaking) {
 			w.Header().Set("Retry-After", strconv.Itoa(int(engineReadyPoll.Seconds()*2)))
-			writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_waking",
+			writeAPIErr(w, &APIError{http.StatusServiceUnavailable, "engine_waking",
 				"the fleet's own inference engine is starting; retry: " + start.err.Error()})
 			return
 		}
 		retry := int(engineReadyPoll.Seconds() * 10)
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_unavailable",
+		writeAPIErr(w, &APIError{http.StatusServiceUnavailable, "engine_unavailable",
 			"the fleet's own inference engine did not come up in time: " + start.err.Error()})
 		return
 	}
@@ -1301,8 +1322,8 @@ var engineMakeWakeContext func() (context.Context, context.CancelFunc)
 // Bounded by the caller's context — the wake budget, or the client hanging up — and the refusal
 // that ran out of budget is reported as what it is: still waking, with the far side's own
 // sentence carried along so the operator reads which model and how many files were left.
-func (g engineGateway) dialThroughWaking(ctx context.Context, eng *engineRuntimeState, r *http.Request,
-	body []byte, claims engineSessionClaims) upstreamStart {
+func (g Gateway) dialThroughWaking(ctx context.Context, eng *enginerun.State, r *http.Request,
+	body []byte, claims engine.SessionClaims) upstreamStart {
 
 	waitedFrom := time.Now()
 	for attempt := 1; ; attempt++ {
@@ -1335,10 +1356,10 @@ func (g engineGateway) dialThroughWaking(ctx context.Context, eng *engineRuntime
 }
 
 // engineUpstreamRetryAfter is how long that upstream asked to be left alone for, clamped. Only
-// the delta-seconds form is read: it is what this fleet's own gateway sends (engineWakingRetryAfter),
+// the delta-seconds form is read: it is what this fleet's own gateway sends (WakingRetryAfter),
 // and an HTTP-date here would be a far side this process has no reason to guess for.
 func engineUpstreamRetryAfter(resp *http.Response) time.Duration {
-	wait := time.Duration(engineWakingRetryAfter()) * time.Second
+	wait := time.Duration(WakingRetryAfter()) * time.Second
 	if resp != nil {
 		if n, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil {
 			wait = time.Duration(n) * time.Second
@@ -1349,8 +1370,8 @@ func engineUpstreamRetryAfter(resp *http.Response) time.Duration {
 
 // dial waits for the engine and sends the request, returning once its first byte is in hand.
 // Everything slow lives in here so the caller can spend the wait writing heartbeats.
-func (g engineGateway) dial(ctx context.Context, eng *engineRuntimeState, r *http.Request, body []byte,
-	claims engineSessionClaims) upstreamStart {
+func (g Gateway) dial(ctx context.Context, eng *enginerun.State, r *http.Request, body []byte,
+	claims engine.SessionClaims) upstreamStart {
 
 	if err := g.EnsureReady(ctx, eng); err != nil {
 		return upstreamStart{err: err}
@@ -1437,7 +1458,7 @@ func (g engineGateway) dial(ctx context.Context, eng *engineRuntimeState, r *htt
 // route layout. So an unknown one is an error rather than a guess — the far side has not yet been
 // asked, or answered without it, and a URL invented from that reaches whatever happens to live
 // there.
-func engineUpstreamTarget(eng *engineRuntimeState, r *http.Request) (string, error) {
+func engineUpstreamTarget(eng *enginerun.State, r *http.Request) (string, error) {
 	base := strings.TrimRight(eng.Def.URL, "/")
 	middle := engineUpstreamPrefix(eng.Def.Provider)
 	if eng.Def.Remote() {
@@ -1468,7 +1489,7 @@ func engineUpstreamTarget(eng *engineRuntimeState, r *http.Request) (string, err
 // escape for the upstream: %252e%252e arrives as %2e%2e. None of the routes this gateway is used
 // for needs a literal "%", so it is refused outright rather than decoded to some chosen depth.
 func enginePathSafe(p string) bool {
-	if strings.HasPrefix(p, "/") || strings.ContainsAny(p, `%\?#`) || unsafeRelayPath(p) {
+	if strings.HasPrefix(p, "/") || strings.ContainsAny(p, `%\?#`) || relaypath.Unsafe(p) {
 		return false
 	}
 	return !strings.ContainsFunc(p, func(c rune) bool { return c < 0x20 || c == 0x7f })
@@ -1490,7 +1511,7 @@ func enginePathSafe(p string) bool {
 // mapping would take if somebody wrote it quickly. Measured with both mutations: the loosening
 // alone stays correct, the loosening without this branch answers `engine_waking` to a caller who
 // is no longer there.
-func engineRelayErr(ctx context.Context, eng *engineRuntimeState, err error) error {
+func engineRelayErr(ctx context.Context, eng *enginerun.State, err error) error {
 	if err == nil || eng == nil || !eng.Def.Remote() {
 		return err
 	}
@@ -1517,16 +1538,16 @@ func engineUpstreamPrefix(provider string) string {
 // EnsureReady starts the engine if it is stopped and waits until it answers its health
 // endpoint. Returns as soon as it is up, and only errors when the wake timeout or the
 // caller's own deadline runs out.
-func (g engineGateway) EnsureReady(ctx context.Context, eng *engineRuntimeState) error {
+func (g Gateway) EnsureReady(ctx context.Context, eng *enginerun.State) error {
 	// 🔴 A BORROWED row is ready by definition: there is nobody here to start it and nothing to
-	// probe (ADR 0079 decision 5). engineHealthy would ask the row's URL plus /health, and what is
+	// probe (ADR 0079 decision 5). enginedial.Healthy would ask the row's URL plus /health, and what is
 	// at that URL is another fleet's Control Plane, which publishes nothing there about an engine.
 	//
 	// 🔥 And on one shape the probe is not merely useless but expensive. A row whose URL already
 	// contains the engine path — AF_COMFY_URL=https://<far>/engine/image/v1, the no-code-change
 	// way an operator reaches for this first — puts the probe on the far GATEWAY as
 	// /engine/image/v1/health, which records demand over there and buys a GPU box. Before
-	// engineHealthy, therefore, and not inside it.
+	// enginedial.Healthy, therefore, and not inside it.
 	if eng.Def.Remote() {
 		return nil
 	}
@@ -1545,7 +1566,7 @@ func (g engineGateway) EnsureReady(ctx context.Context, eng *engineRuntimeState)
 	}
 	waitStarted := time.Now()
 	for {
-		healthy := engineHealthy(ctx, eng)
+		healthy := enginedial.Healthy(ctx, eng.Dial())
 		if eng.Def.External() {
 			eng.ExtDown.Note(healthy)
 		}
@@ -1568,7 +1589,7 @@ func (g engineGateway) EnsureReady(ctx context.Context, eng *engineRuntimeState)
 
 // engineReadyWaitError makes one bounded, fresh read after the wait expires. The caller's
 // context can no longer read ECS, and the cached view may predate the failed start.
-func engineReadyWaitError(ctx context.Context, eng *engineRuntimeState, waitedFrom time.Time) error {
+func engineReadyWaitError(ctx context.Context, eng *enginerun.State, waitedFrom time.Time) error {
 	base := fmt.Sprintf("gave up waiting for the engine after %s", time.Since(waitedFrom).Truncate(time.Second))
 	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("%s: %w", base, errEngineWaking)
@@ -1592,28 +1613,28 @@ func engineReadyWaitError(ctx context.Context, eng *engineRuntimeState, waitedFr
 }
 
 // VerifySession verifies a session token under its membership's current bridge epoch.
-func (g engineGateway) VerifySession(ctx context.Context, tok string, now time.Time) (engineSessionClaims, bool) {
-	mid, ok := engineSessionMembership(tok)
+func (g Gateway) VerifySession(ctx context.Context, tok string, now time.Time) (engine.SessionClaims, bool) {
+	mid, ok := engine.SessionMembership(tok)
 	if !ok {
-		return engineSessionClaims{}, false
+		return engine.SessionClaims{}, false
 	}
 	signKey, ok := g.Host.SessionKey(ctx, g.Reg.SignKey, mid)
 	if !ok {
-		return engineSessionClaims{}, false
+		return engine.SessionClaims{}, false
 	}
-	claims, ok := verifyEngineSessionToken(signKey, tok, now)
+	claims, ok := engine.VerifySessionToken(signKey, tok, now)
 	if !ok || claims.MembershipID != mid {
-		return engineSessionClaims{}, false
+		return engine.SessionClaims{}, false
 	}
 	return claims, true
 }
 
 // comfyReadBody reads the request body once (bounded) so the guard can inspect it and the relay
 // can still send it.
-func comfyReadBody(r *http.Request) ([]byte, *apiError) {
+func comfyReadBody(r *http.Request) ([]byte, *APIError) {
 	b, err := io.ReadAll(io.LimitReader(r.Body, engineMaxRequestBody))
 	if err != nil {
-		return nil, &apiError{http.StatusBadRequest, "bad_request", "could not read the request body"}
+		return nil, &APIError{http.StatusBadRequest, "bad_request", "could not read the request body"}
 	}
 	return b, nil
 }

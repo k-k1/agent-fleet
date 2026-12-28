@@ -17,6 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/relaypath"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/termreply"
 )
@@ -40,22 +41,7 @@ var agentRelayClient = newAgentClient(0, newAnswerTransport())
 // Agent's answer on a context the browser cannot cancel.
 const detachedAnswerBudget = 30 * time.Second
 
-// unsafeRelayPath reports whether a decoded request path (or path suffix) contains a
-// dot-dot / dot / interior-empty segment. The Agent target URL is built by string
-// concatenation, and the mux does not normalize %2e%2e%2f, so such a segment would be
-// re-interpreted on the Agent side and escape the CP's route allowlist.
-func unsafeRelayPath(path string) bool {
-	segs := strings.Split(path, "/")
-	for i, seg := range segs {
-		if seg == ".." || seg == "." {
-			return true
-		}
-		if seg == "" && i > 0 && i < len(segs)-1 {
-			return true // interior empty segment ("//")
-		}
-	}
-	return false
-}
+func unsafeRelayPath(path string) bool { return relaypath.Unsafe(path) }
 
 // relayTargetPath returns the escaped path suffix (the request path without its "/api"
 // prefix) to append to the Agent endpoint, and false when the request must be refused.

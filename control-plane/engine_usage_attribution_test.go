@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -59,7 +60,7 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 	mgr.rts[mem.ID] = cachedRT{rt: stubRuntime{endpoint: agent.URL, token: "tok"}}
 
 	img := &engineRuntimeState{Def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy"}}
-	g.RecordUsage(ctx, img, engineSessionClaims{Key: "image"}, mv, engineUsage{}, 1200*time.Millisecond, true, "sdxl")
+	g.RecordUsage(ctx, img, engineSessionClaims{Key: "image"}, mv, enginegw.Usage{}, 1200*time.Millisecond, true, "sdxl")
 
 	rows := waitForAttribution(t, st, "image", func(r []store.EngineMembershipHourRow) bool { return len(r) == 1 })
 	if len(rows) != 1 {
@@ -81,7 +82,7 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 
 	llm := &engineRuntimeState{Def: engineDef{Key: "llm", API: engineAPIChat, Provider: "llamacpp"}}
 	g.RecordUsage(ctx, llm, engineSessionClaims{Key: "llm", Session: "s-1"}, mv,
-		engineUsage{PromptTokens: 24, CompletionTokens: 12, Model: "qwen3"}, 2*time.Second, true, "")
+		enginegw.Usage{PromptTokens: 24, CompletionTokens: 12, Model: "qwen3"}, 2*time.Second, true, "")
 
 	rows = waitForAttribution(t, st, "llm", func(r []store.EngineMembershipHourRow) bool {
 		return len(r) == 1 && r[0].In == 24
@@ -92,7 +93,7 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 
 	// Same membership, same hour, a second call: buckets accumulate rather than replace.
 	g.RecordUsage(ctx, llm, engineSessionClaims{Key: "llm", Session: "s-1"}, mv,
-		engineUsage{PromptTokens: 6, CompletionTokens: 3, Model: "qwen3"}, time.Second, false, "")
+		enginegw.Usage{PromptTokens: 6, CompletionTokens: 3, Model: "qwen3"}, time.Second, false, "")
 	rows = waitForAttribution(t, st, "llm", func(r []store.EngineMembershipHourRow) bool {
 		return len(r) == 1 && r[0].In == 30
 	})
@@ -122,7 +123,7 @@ func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("membership: %v", err)
 	}
-	row := engineUsageRow{
+	row := enginegw.UsageRow{
 		Feature: "engine.llm", Provider: "llamacpp", Session: "borrower-session-7",
 		Model: "qwen3", In: 24, Out: 12, MS: 900, OK: true, Measured: "exact",
 	}
@@ -155,7 +156,7 @@ func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 	}
 
 	// The other half: a member whose workspace answers. The row goes there and is NOT kept.
-	var got engineUsageRow
+	var got enginegw.UsageRow
 	var auth string
 	seen := make(chan struct{}, 1)
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

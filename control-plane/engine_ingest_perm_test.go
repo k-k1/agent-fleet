@@ -179,7 +179,7 @@ func TestEngineIngestGrantSurvivesTheLimitsRoundTrip(t *testing.T) {
 func engineReducedAPI(t *testing.T) (engineadmin.Panel, *engineRuntimeState, store.Store) {
 	t.Helper()
 	st := testSettingsStore(t)
-	reg, e := newAdminTestRegistry(t, &engineTestECS{desired: 1, running: 1}, st)
+	reg, e := newAdminTestRegistry(t, &engineTestECS{Desired: 1, Running: 1}, st)
 	e.Catalog = newEngineCatalog(st, "image")
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "sdxl-base-1.0", Kind: "checkpoint", Enabled: true, Selected: true,

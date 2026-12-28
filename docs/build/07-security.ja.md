@@ -122,7 +122,7 @@ at-rest 暗号 + env 注入で実用十分とする設計判断。セッショ�
 デプロイ自前のモデルサーバー——llama.cpp・ComfyUI
 （[decisions/0071](../decisions/0071-self-hosted-inference-engines.ja.md)）——はどの Workspace の
 外にもある。**Workspace がそれに届くのは CP のゲートウェイ経由だけ**——`/engine/{key}/v1/*` と、
-走っているエンジンが起動したときの窓を Agent が読む `GET /engine/{key}/props`（`engine_gateway.go`）:
+走っているエンジンが起動したときの窓を Agent が読む `GET /engine/{key}/props`（`internal/enginegw/gateway.go`）:
 
 - llama-server は変更系のエンドポイントを持ち、ComfyUI は認証を一切持たないので、
   **ポートに誰が届くかがアクセス制御**である。AWS ではエンジンの SG（`60-engines.yaml` の

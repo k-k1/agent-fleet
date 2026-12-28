@@ -1,6 +1,6 @@
 ---
 audience: "AWS の ECS デプロイメントに、GPU で動く自前の推論エンジン（`60-engines`）を足すデプロイメント管理者"
-source_of_truth: "`deploy/aws/ecs/cfn/60-engines.yaml` と `cfn/PARAMETERS-60-engines.md`、`deploy/aws/ecs/standup.sh`、Control Plane の推論エンジンの制御（`control-plane/engines.go`・`engine_gateway.go`）"
+source_of_truth: "`deploy/aws/ecs/cfn/60-engines.yaml` と `cfn/PARAMETERS-60-engines.md`、`deploy/aws/ecs/standup.sh`、Control Plane の推論エンジンの制御（`control-plane/engines.go`・`internal/enginegw/gateway.go`）"
 ---
 
 # 推論エンジンを追加する

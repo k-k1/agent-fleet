@@ -11,7 +11,7 @@ package imagegen
 // idle timeout is unservable (the "60-second規則"), while three short round trips never sit on
 // one open connection long enough to hit it, however long the generation between them takes.
 //
-// The engine gateway (control-plane/engine_gateway.go's dial) still holds the FIRST of those
+// The engine gateway (control-plane/internal/enginegw/gateway.go's dial) still holds the FIRST of those
 // three calls while a stopped engine wakes, the same way it holds sdcpp's single call — so the
 // retry-on-503-engine_waking loop below is a straight port of sdcpp.go's send(), reused rather
 // than reinvented. /prompt is where a COLD engine is met, but it is not the only call that can
