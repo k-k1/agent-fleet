@@ -418,10 +418,23 @@ func TestGitHubStatusTimesStayWithTheirHead(t *testing.T) {
 	}
 	// The other head ends on the same words, but its time moved through a pending.
 	first := read("aaaaaaa1", "failure", "t1")
-	read("bbbbbbb2", "pending", "t2")
-	read("bbbbbbb2", "failure", "t3")
-	if got := read("aaaaaaa1", "failure", "t1"); got != first {
+	read("aaaaaaa1", "failure", "t2") // re-posted before the push
+	read("bbbbbbb2", "pending", "t3")
+	read("bbbbbbb2", "failure", "t4")
+	if got := read("aaaaaaa1", "failure", "t2"); got != first {
 		t.Fatalf("the earlier head came back under another version: %s -> %s", first, got)
+	}
+}
+
+func TestGitHubStatusHeadsAreBounded(t *testing.T) {
+	var c ghCursor
+	for i := range ghStatusHeads + 3 {
+		c.stampStatuses(strconv.Itoa(i), []ghStatusItem{{Context: "ci", State: "success"}})
+	}
+	c.stampStatuses("3", []ghStatusItem{{Context: "ci", State: "success"}})
+	c.stampStatuses("new", nil)
+	if n := len(c.StatusHeads); n != ghStatusHeads || c.StatusHeads[0].Head != "4" || c.StatusHeads[n-1].Head != "3" {
+		t.Fatalf("kept %d heads: %+v", n, c.StatusHeads)
 	}
 }
 
@@ -444,7 +457,7 @@ func TestGitHubStatusVersionSurvivesTheOlderCursor(t *testing.T) {
 	if err := json.Unmarshal(cur, &old); err != nil {
 		t.Fatal(err)
 	}
-	old.StatusV, old.Statuses = 0, nil
+	old.StatusV, old.StatusHeads = 0, nil
 	old.Status.Val.Statuses[0].Description = ""
 	raw, err := json.Marshal(old)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,12 +177,12 @@ type ghCursor struct {
 	ViewV int `json:"view_v,omitempty"`
 	// StatusV is ViewV's for the combined status: 0 predates the description being kept.
 	StatusV int `json:"status_v,omitempty"`
-	// Statuses is, by context, what each commit status of StatusHead last said and since when.
-	StatusHead    string                  `json:"status_head,omitempty"`
-	Statuses      map[string]ghStatusSeen `json:"status_seen,omitempty"`
-	ThreadEpisode int                     `json:"thread_episode,omitempty"`
-	ThreadHigh    int                     `json:"thread_high,omitempty"`
-	ThreadFails   int                     `json:"thread_fails,omitempty"` // consecutive failed threads reads
+	// StatusHeads is what the commit statuses of the latest heads last said and since when, the
+	// current head last. A force-push can bring an earlier head back with its result already told.
+	StatusHeads   []ghHeadStatuses `json:"status_heads,omitempty"`
+	ThreadEpisode int              `json:"thread_episode,omitempty"`
+	ThreadHigh    int              `json:"thread_high,omitempty"`
+	ThreadFails   int              `json:"thread_fails,omitempty"` // consecutive failed threads reads
 	// Later pages, by path, with their own ETags: a PR with many checks would otherwise spend
 	// counted requests on every read even when nothing changed.
 	RunPages    map[string]ghCached[ghCheckRuns] `json:"run_pages,omitempty"`
@@ -192,7 +193,14 @@ type ghCursor struct {
 const (
 	ghViewV   = 1
 	ghStatusV = 1
+	// ghStatusHeads bounds StatusHeads; a head older than that is read as new.
+	ghStatusHeads = 8
 )
+
+type ghHeadStatuses struct {
+	Head     string                  `json:"head"`
+	Contexts map[string]ghStatusSeen `json:"contexts"`
+}
 
 type ghStatusSeen struct {
 	State       string `json:"state"`
@@ -205,23 +213,29 @@ type ghStatusSeen struct {
 // description were first read. A workflow that re-posts the same verdict (migration-version.yml,
 // on every push to the base) then keeps the version, while a result that changed and came back,
 // with a pending or other state read in between, is a new one. A re-run that no read saw in any
-// other state and that posts the same words and URL cannot be told from a re-post. Another
-// head's times are not carried over: a force-push can bring the earlier head back. A cursor from
-// before has no times, so a re-post between its last read and the next one is told once more.
+// other state and that posts the same words and URL cannot be told from a re-post. Times are kept
+// per head and never carried to another. A cursor from before has none, so a re-post between its
+// last read and the next one is told once more.
 func (c *ghCursor) stampStatuses(head string, st []ghStatusItem) {
-	if c.StatusHead != head {
-		c.StatusHead, c.Statuses = head, nil
+	if len(st) == 0 {
+		return // nothing to keep, and no reason to push an earlier head out
+	}
+	var was map[string]ghStatusSeen
+	if i := slices.IndexFunc(c.StatusHeads, func(h ghHeadStatuses) bool { return h.Head == head }); i >= 0 {
+		was = c.StatusHeads[i].Contexts
+		c.StatusHeads = slices.Delete(c.StatusHeads, i, i+1)
 	}
 	seen := make(map[string]ghStatusSeen, len(st))
 	for i, s := range st {
 		now := ghStatusSeen{State: s.State, TargetURL: s.TargetURL, Description: s.Description, Since: s.UpdatedAt}
-		if was, ok := c.Statuses[s.Context]; ok && was.State == now.State && was.TargetURL == now.TargetURL && was.Description == now.Description {
-			now.Since = was.Since
+		if w, ok := was[s.Context]; ok && w.State == now.State && w.TargetURL == now.TargetURL && w.Description == now.Description {
+			now.Since = w.Since
 		}
 		seen[s.Context] = now
 		st[i].UpdatedAt = now.Since
 	}
-	c.Statuses = seen
+	c.StatusHeads = append(c.StatusHeads, ghHeadStatuses{Head: head, Contexts: seen})
+	c.StatusHeads = c.StatusHeads[max(0, len(c.StatusHeads)-ghStatusHeads):]
 }
 
 type ghCached[T any] struct {
