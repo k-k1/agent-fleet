@@ -1,4 +1,4 @@
-package main
+package modelfile_test
 
 // A quantisation repository is one model at a dozen sizes (ADR 0089).
 //

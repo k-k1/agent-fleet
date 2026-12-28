@@ -1,11 +1,15 @@
-package main
+package engineadmin_test
+
+// What earlier uploads say about a file the bucket already holds.
 
 import (
 	"encoding/json"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineingest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -14,7 +18,7 @@ func TestEngineKnownArtifactsUsesOnlyTheNewestSuccessfulUpload(t *testing.T) {
 	current := "hf:org/repo@new/a.safetensors#sha256:new"
 	old := "hf:org/repo@old/a.safetensors#sha256:old"
 	spec := func(identity string) string {
-		b, _ := json.Marshal(engineIngestRequest{Resolved: engineResolved{ArtifactIdentity: identity}})
+		b, _ := json.Marshal(engineingest.Request{Resolved: modelsource.Resolved{ArtifactIdentity: identity}})
 		return string(b)
 	}
 	known := engineadmin.KnownArtifacts(

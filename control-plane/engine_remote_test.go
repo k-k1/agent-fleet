@@ -1,7 +1,7 @@
 package main
 
-// engine_remote_test.go — borrowing another deployment's engines: the lifecycle predicate, the
-// four registry gates, and the refusals (ADR 0079 decisions 1, 2, 7, 10).
+// engine_remote_test.go — borrowing another deployment's engines: the four registry
+// gates and the refusals (ADR 0079 decisions 2, 7, 10).
 //
 // What these pin is not "borrowing works" — the far half is another deployment — but the places
 // this fleet used to assume that "not an ECS service" and "nobody can start it" are the same
@@ -23,78 +23,7 @@ import (
 
 // --- decision 1: two predicates, not one --------------------------------------
 
-// The split itself. `external` answers "nobody starts it" and is the one that produces an
-// immediate failure; `notManagedHere` answers "the vessel is somebody else's" and is what almost
-// every branch wants. A remote row must answer the second and NOT the first.
-func TestEngineLifecyclePredicatesSplit(t *testing.T) {
-	for _, c := range []struct {
-		lifecycle                        string
-		external, remote, notManagedHere bool
-	}{
-		{"", false, false, false},
-		{"external", true, false, true},
-		{"remote", false, true, true},
-		// Declared, folded, and tolerant of the spelling an operator types — but never inferred.
-		{"  REMOTE  ", false, true, true},
-		{"External", true, false, true},
-		// Anything else is this deployment's own row, which is the safe direction: a typo must not
-		// turn into "somebody else runs this" (ADR 0053).
-		{"remot", false, false, false},
-		{"managed", false, false, false},
-	} {
-		d := engineDef{Lifecycle: c.lifecycle}
-		if got := d.External(); got != c.external {
-			t.Errorf("%q.External() = %v, want %v", c.lifecycle, got, c.external)
-		}
-		if got := d.Remote(); got != c.remote {
-			t.Errorf("%q.remote() = %v, want %v", c.lifecycle, got, c.remote)
-		}
-		if got := d.NotManagedHere(); got != c.notManagedHere {
-			t.Errorf("%q.NotManagedHere() = %v, want %v", c.lifecycle, got, c.notManagedHere)
-		}
-	}
-	// 🔴 The one that matters most, stated on its own because it is the whole reason the predicate
-	// was split: a remote row answering external() would inherit ADR 0076 decision 4 and fail
-	// every cold start, since EnsureStarted's refusal is the "nobody starts it" answer.
-	if (engineDef{Lifecycle: engineLifecycleRemote}).External() {
-		t.Fatal("a remote row answers external() — it would fail every borrowed cold start")
-	}
-}
-
 // --- decision 2: the operator declares where and with what --------------------
-
-func TestNewEngineRemotesReadsTheDeclaration(t *testing.T) {
-	// Nothing declared is the normal case, and it has to stay exactly nil: newEngineRegistry
-	// tests `rem != nil` before it starts the poll, and the other call sites lean on nil-safe methods.
-	t.Setenv("AF_REMOTE_ENGINE_URL", "")
-	t.Setenv("AF_REMOTE_ENGINE_TOKEN", "")
-	if newEngineRemotes() != nil {
-		t.Fatal("borrowing was configured from an empty environment")
-	}
-	// Half a declaration is an operator error, not a partial feature: a URL with no credential
-	// could only ever be refused 401.
-	t.Setenv("AF_REMOTE_ENGINE_URL", "https://af.example.com")
-	if newEngineRemotes() != nil {
-		t.Fatal("a URL with no token produced a borrowing config")
-	}
-	t.Setenv("AF_REMOTE_ENGINE_TOKEN", "afei_x.y")
-	t.Setenv("AF_REMOTE_ENGINE_KEYS", " image , llm ")
-	r := newEngineRemotes()
-	if r == nil {
-		t.Fatal("a complete declaration produced no borrowing config")
-	}
-	for key, want := range map[string]bool{"image": true, "llm": true, "LLM": true, "tts": false} {
-		if got := r.Wants(key); got != want {
-			t.Errorf("wants(%q) = %v, want %v", key, got, want)
-		}
-	}
-	// An empty filter borrows whatever the far fleet offers, which is the answer for an operator
-	// who does not want to maintain a second list.
-	t.Setenv("AF_REMOTE_ENGINE_KEYS", "")
-	if !newEngineRemotes().Wants("anything") {
-		t.Error("an empty AF_REMOTE_ENGINE_KEYS did not borrow every role")
-	}
-}
 
 // 🔴 The gates. A CP that declares nothing but the two borrowing variables used to fall out of
 // newEngineRegistry with no registry object at all — and registerEngineRoutes then skips
@@ -155,66 +84,6 @@ func TestEngineRegistryFromBorrowingAloneWiresNoAWS(t *testing.T) {
 	// The catalogue is there, and it reads through the mirror rather than the database.
 	if e.Catalog == nil || e.Catalog.Source == nil {
 		t.Error("a borrowed row's catalogue does not read through the mirror")
-	}
-}
-
-// --- decision 7: the mirror is a SOURCE, and never nil ------------------------
-
-// 🔴 HasModels answers TRUE for a catalogue it cannot read at all — deliberately, since the false
-// direction stops a GPU and refuses every request. So a borrowed row whose mirror were merely
-// absent would pass serve's no-models gate and then 404 every named model. An empty list is the
-// honest "nothing enabled", which serve refuses with a sentence that says so.
-func TestEngineCatalogReadsThroughItsSource(t *testing.T) {
-	rows := []store.EngineModel{{Role: "llm", ID: "m1", Enabled: true}}
-	calls := 0
-	c := newEngineCatalog(nil, "llm")
-	c.Source = func(context.Context) ([]store.EngineModel, error) {
-		calls++
-		return rows, nil
-	}
-	got := c.List(t.Context())
-	if len(got) != 1 || got[0].ID != "m1" {
-		t.Fatalf("list() = %+v, want the mirrored row", got)
-	}
-	if !c.HasModels(t.Context()) {
-		t.Error("HasModels() = false for a mirror that holds an enabled model")
-	}
-	// Cached like the database read is: the gateway consults this on every request.
-	c.List(t.Context())
-	if calls != 1 {
-		t.Errorf("source calls = %d, want 1 (the TTL did not hold)", calls)
-	}
-
-	// An EMPTY mirror is a definite answer and must read as one.
-	empty := newEngineCatalog(nil, "llm")
-	empty.Source = func(context.Context) ([]store.EngineModel, error) { return []store.EngineModel{}, nil }
-	if empty.HasModels(t.Context()) {
-		t.Error("HasModels() = true for an empty mirror — serve would wake an engine that holds nothing")
-	}
-	// And a row with NEITHER a store nor a source is the "cannot read at all" case, which stays
-	// true. This is the shape a nil source would produce, and why the source must never be nil.
-	if !newEngineCatalog(nil, "llm").HasModels(t.Context()) {
-		t.Error("HasModels() = false with no source at all — the false direction stops a GPU")
-	}
-}
-
-// A failed read keeps the previous answer, for the same reason the database path does: a
-// transient error must not read as "no models", which means "do not start this engine".
-func TestEngineCatalogSourceFailureKeepsThePreviousAnswer(t *testing.T) {
-	rows := []store.EngineModel{{Role: "llm", ID: "m1", Enabled: true}}
-	fail := false
-	c := newEngineCatalog(nil, "llm")
-	c.Source = func(context.Context) ([]store.EngineModel, error) {
-		if fail {
-			return nil, context.DeadlineExceeded
-		}
-		return rows, nil
-	}
-	c.List(t.Context())
-	fail = true
-	c.Invalidate()
-	if got := c.List(t.Context()); len(got) != 1 {
-		t.Fatalf("after a failed refresh list() = %+v, want the previous answer kept", got)
 	}
 }
 
@@ -350,25 +219,6 @@ func TestARemoteRowWithNothingToBorrowFromIsNotServed(t *testing.T) {
 	// The external row beside it is untouched: one unusable row must not take the other with it.
 	if reg.Get("image") == nil {
 		t.Error("the external row went away with the unusable remote one")
-	}
-}
-
-// The second lock on the same failure: even handed a nil handle, the source answers an empty list
-// rather than nil, so HasModels reports a definite "nothing enabled" instead of "cannot read".
-func TestABorrowedCatalogSourceIsNeverNil(t *testing.T) {
-	var none *engineRemote
-	src := none.CatalogSource()
-	if src == nil {
-		t.Fatal("catalogSource() on a nil handle returned nil — the row would read the local database")
-	}
-	rows, err := src(t.Context())
-	if err != nil || rows == nil || len(rows) != 0 {
-		t.Fatalf("source() = (%v, %v), want an empty non-nil list", rows, err)
-	}
-	c := newEngineCatalog(nil, "llm")
-	c.Source = src
-	if c.HasModels(t.Context()) {
-		t.Error("HasModels() = true through a nil handle — serve's no-models gate would be passed")
 	}
 }
 

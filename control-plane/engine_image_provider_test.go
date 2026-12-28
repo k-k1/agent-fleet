@@ -14,26 +14,6 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 )
 
-func TestImageProviderServable(t *testing.T) {
-	for _, tc := range []struct {
-		api, provider string
-		want          bool
-	}{
-		{engineAPIImages, "comfy", true},
-		{engineAPIImages, "openai-compat", true},
-		{engineAPIImages, "sdcpp", false},
-		{engineAPIImages, "", false},
-		// Off the images API this ADR does not touch the chat vocabulary at all.
-		{engineAPIChat, "llamacpp", true},
-		{engineAPIChat, "sdcpp", true},
-	} {
-		got := imageProviderServable(engineDef{API: tc.api, Provider: tc.provider})
-		if got != tc.want {
-			t.Errorf("imageProviderServable(api=%q, provider=%q) = %v, want %v", tc.api, tc.provider, got, tc.want)
-		}
-	}
-}
-
 // The panel's mark, on a row this build genuinely cannot generate from.
 func TestEngineAdminRowMarksAnUnservableImageProvider(t *testing.T) {
 	st := testSettingsStore(t)

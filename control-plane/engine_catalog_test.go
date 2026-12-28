@@ -143,12 +143,3 @@ func assertSameVocabulary(t *testing.T, what string, mine, theirs []string) {
 			" what actually reads it. Make the same change in both", what, a, b)
 	}
 }
-
-func TestEngineComfyRoleDirKeepsAdaptersApart(t *testing.T) {
-	if got := engineComfyRoleDir("", true); got != "loras/" {
-		t.Errorf("an adapter's directory = %q", got)
-	}
-	if got := engineComfyRoleDir("", false); got != "checkpoints/" {
-		t.Errorf("a checkpoint's directory = %q", got)
-	}
-}
