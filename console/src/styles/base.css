@@ -107,7 +107,6 @@ span[class]:has(> .nyan-spin) {
   position: absolute;
   left: 0;
   bottom: -3px;
-  image-rendering: pixelated;
 }
 
 /* Native checkboxes / radios follow the theme accent instead of the browser
