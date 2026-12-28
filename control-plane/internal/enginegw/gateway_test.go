@@ -519,7 +519,7 @@ func TestEngineUsageUnreportedIsNotZero(t *testing.T) {
 		t.Fatalf("usage = %+v, want empty", s.usage)
 	}
 	g := Gateway{}
-	// RecordUsage with no manager posts nothing, so what is being pinned here is the
+	// RecordUsage with no store posts nothing, so what is being pinned here is the
 	// classification the row would carry.
 	row := UsageRow{Measured: "exact"}
 	if s.usage.empty() {

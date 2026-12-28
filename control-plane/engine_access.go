@@ -3,7 +3,7 @@ package main
 // engine_access.go — the tenant_admin's per-member restriction of the self-hosted engine
 // roles (#1215), layered under the super_admin's tenant gate (ADR 0084 decision 7).
 //
-// Every gate that asked tenantLimits.EngineRoleAllowed now asks an engineRoleGate instead,
+// Every gate that asked tenantLimits.EngineRoleAllowed now asks a RoleGate (internal/enginegw) instead,
 // and memberEngineGate answers "the tenant may AND this member may". The two layers are
 // never OR'ed: the member grant can only narrow the tenant gate, so a super_admin's denial
 // holds whatever a tenant_admin ticks.

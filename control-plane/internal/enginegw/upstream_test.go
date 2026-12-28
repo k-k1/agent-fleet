@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// engineUpstreamTarget refuses on its own, so a second caller that skips serve's check cannot
+// engineUpstreamTarget refuses on its own, so a second caller that skips Serve's check cannot
 // bring the escape back.
 func TestEngineUpstreamTargetRefusesAnUnsafePath(t *testing.T) {
 	st := enginetest.NewImageEngine(t, "http://192.0.2.20:8080", &enginetest.ECS{Desired: 1, Running: 1})
