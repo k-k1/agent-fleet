@@ -805,6 +805,73 @@ func TestHeldSubmitWaitsOutALateDrawAfterEnteringAgain(t *testing.T) {
 	}
 }
 
+// Until the Enter can have been drawn, a composer that holds more or less than this send's text
+// under a standing refusal may still be the screen from before it: no verdict yet. Unless a turn
+// or an empty composer shows later, it is reported as left, and gets no further key either way.
+func TestHeldSubmitDoesNotJudgeADraftBeforeTheEnterIsDrawn(t *testing.T) {
+	gate, ok := submitGate(session.KindCopilot)
+	if !ok {
+		t.Fatal("no submit gate")
+	}
+	held, running := startupFrame(t, "held"), startupFrame(t, "taken-after-refusal")
+	partial := strings.Replace(held, heldPrompt, heldPrompt[:len("reply with")], 1)
+	if partial == held || !gate.SubmitHeld(held) || !gate.SubmitHeld(partial) {
+		t.Fatal("control: both frames read as held")
+	}
+	if draft, read := gate.ComposerDraft(partial); !read || gate.OwnDraft(heldPrompt, draft) || !gate.TurnRunning(running) {
+		t.Fatalf("control: half-drawn draft %q read=%v, running turn=%v", draft, read, gate.TurnRunning(running))
+	}
+	noticeGone := strings.Replace(held, "! Managed account policy is still loading.", "● Ready.", 1)
+	if draft, read := gate.ComposerDraft(noticeGone); !read || draft == "" || gate.Refused(noticeGone) {
+		t.Fatalf("control: without the notice, draft %q read=%v", draft, read)
+	}
+	const unreadable = "" // later reads fail
+	there, half := submitLook{refused: true}, submitLook{emptyBox: true, refused: true}
+	for _, c := range []struct {
+		name, screen, later string
+		look                submitLook
+		want                submitResult
+	}{
+		{"a draft that was there, taken", held, running, there, submitWent},
+		{"a draft that was there, kept", held, held, there, submitLeft},
+		{"the text half drawn, taken", partial, running, half, submitWent},
+		{"the text half drawn, kept", partial, partial, half, submitLeft},
+		{"the pane unreadable afterwards", held, unreadable, there, submitLeft},
+		{"the notice gone, the draft still there", held, noticeGone, there, submitLeft},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				restoreSubmitSeams(t)
+				submitCheckWindow, submitCheckEvery = 500*time.Millisecond, 20*time.Millisecond
+				enterObserve, heldEnterEvery = 300*time.Millisecond, 100*time.Millisecond
+				const lag = 150 * time.Millisecond
+				start := time.Now()
+				captureBootPane = func(context.Context, string) (string, error) {
+					switch {
+					case time.Since(start) < lag:
+						return c.screen, nil
+					case c.later == unreadable:
+						return "", errors.New("no pane")
+					}
+					return c.later, nil
+				}
+				pressKeys = func(_ string, _ time.Duration, keys ...string) error {
+					t.Errorf("further keys %q to a composer not known to hold this send alone", keys)
+					return nil
+				}
+				name := "held-undrawn"
+				result, _ := watchSubmit(gate, name, "%1", heldPrompt, c.look, stopMark(name))
+				if result != c.want {
+					t.Errorf("result = %d, want %d", result, c.want)
+				}
+				if took := time.Since(start); c.want == submitLeft && took < enterObserve {
+					t.Errorf("given up after %v, before the Enter can have been drawn", took)
+				}
+			})
+		})
+	}
+}
+
 // A refusal drawn before the text it refused still answers this send.
 func TestHeldSubmitRemembersARefusalSeenWithoutItsText(t *testing.T) {
 	refused := startupFrame(t, "erased-after-refusal")
