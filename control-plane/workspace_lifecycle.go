@@ -23,6 +23,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // createWorkspaceMu serializes the check-then-act of port allocation (MaxAgentPort+1) and
@@ -177,7 +178,7 @@ func (m *manager) stopWorkspaceByMembershipIf(ctx context.Context, membershipID 
 	lock := m.startLockFor(ws.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, m.store, membershipID)
+	lease, err := wslease.Acquire(ctx, m.store, membershipID)
 	if err != nil {
 		return err
 	}
@@ -188,7 +189,7 @@ func (m *manager) stopWorkspaceByMembershipIf(ctx context.Context, membershipID 
 		return err
 	}
 	defer releaseFence()
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return err
 	}
 	if precond != nil {
@@ -199,7 +200,7 @@ func (m *manager) stopWorkspaceByMembershipIf(ctx context.Context, membershipID 
 	if err := m.stopExplicitlyRecorded(lease.Context(), ws, rt); err != nil {
 		return err
 	}
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return err
 	}
 	return m.store.SetWorkspaceState(ctx, ws.ID, "stopped")
@@ -285,7 +286,7 @@ func (m *manager) beginCleanHome(ctx context.Context, membershipID string, audit
 	}
 	lock := m.startLockFor(ws.ID)
 	lock.Lock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, m.store, membershipID)
+	lease, err := wslease.Acquire(ctx, m.store, membershipID)
 	if err != nil {
 		lock.Unlock()
 		return nil, err
@@ -328,7 +329,7 @@ func (m *manager) beginCleanHome(ctx context.Context, membershipID string, audit
 			return err
 		}
 		if err == nil {
-			if err = lease.checkpoint(ctx); err == nil {
+			if err = lease.Checkpoint(ctx); err == nil {
 				err = m.store.SetWorkspaceState(ctx, ws.ID, "stopped")
 			}
 		}
@@ -339,8 +340,8 @@ func (m *manager) beginCleanHome(ctx context.Context, membershipID string, audit
 	}, nil
 }
 
-func (m *manager) cleanHomePreamble(ctx context.Context, ws store.Workspace, rt runtime.Runtime, lease *workspaceLifecycleLeaseGuard, background bool) error {
-	if err := lease.checkpoint(ctx); err != nil {
+func (m *manager) cleanHomePreamble(ctx context.Context, ws store.Workspace, rt runtime.Runtime, lease *wslease.Guard, background bool) error {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return err
 	}
 	// A home task still running on this home (ecs) — refused now, while the answer can
@@ -355,7 +356,7 @@ func (m *manager) cleanHomePreamble(ctx context.Context, ws store.Workspace, rt 
 	if err := m.stopRecorded(lease.Context(), ws, rt, true); err != nil && runtime.WorkspaceAlive(rt.State(ctx)) {
 		return fmt.Errorf("stop %s: %w (still running; clean home aborted)", ws.ContainerName, err)
 	}
-	return lease.checkpoint(ctx)
+	return lease.Checkpoint(ctx)
 }
 
 // homeBackupsByMembership lists the copies the runtime keeps of a member's home outside
@@ -931,7 +932,7 @@ func (m *manager) beginDestroyWorkspace(ctx context.Context, membershipID string
 	}
 	lock := m.startLockFor(ws.ID)
 	lock.Lock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, m.store, membershipID)
+	lease, err := wslease.Acquire(ctx, m.store, membershipID)
 	if err != nil {
 		lock.Unlock()
 		return nil, err
@@ -951,7 +952,7 @@ func (m *manager) beginDestroyWorkspace(ctx context.Context, membershipID string
 			lock.Unlock()
 		}
 	}
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		release()
 		return nil, err
 	}
@@ -985,7 +986,7 @@ func (m *manager) beginDestroyWorkspace(ctx context.Context, membershipID string
 			return leftovers, err
 		}
 		if err == nil {
-			if err = lease.checkpoint(ctx); err == nil {
+			if err = lease.Checkpoint(ctx); err == nil {
 				if err = m.store.DeleteWorkspace(ctx, ws.ID); err == nil {
 					m.evictMembershipCache(membershipID)
 					m.releaseHomeDEKAfterDestroy(membershipID, rt, lease)

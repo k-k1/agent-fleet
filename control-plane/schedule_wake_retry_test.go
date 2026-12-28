@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 type wakeRetryRuntime struct {
@@ -198,21 +199,21 @@ func TestWakeRetryRecoversAfterLifecycleRefusal(t *testing.T) {
 						t.Fatalf("finish home operation: done=%v err=%v", done, err)
 					}
 				} else {
-					lease, err := acquireWorkspaceLifecycleLease(ctx, e.st, e.ws.MembershipID)
+					lease, err := wslease.Acquire(ctx, e.st, e.ws.MembershipID)
 					if err != nil {
 						t.Fatal(err)
 					}
 					defer lease.Close()
 					if status == "skipped_stopped" {
-						stamp := leaseTS(e.slot)
-						claimed, err := e.st.ClaimWorkspaceIdleStop(ctx, e.ws.ID, e.ws.MembershipID, lease.token, stamp, stamp)
+						stamp := wslease.TS(e.slot)
+						claimed, err := e.st.ClaimWorkspaceIdleStop(ctx, e.ws.ID, e.ws.MembershipID, lease.Token(), stamp, stamp)
 						if err != nil || !claimed {
 							t.Fatalf("claim idle stop: claimed=%v err=%v", claimed, err)
 						}
 					}
 					sc.TickAt(ctx, e.slot)
 					e.pending(time.Minute, status)
-					if err := e.st.ReleaseWorkspaceIdleStop(ctx, e.ws.ID, lease.token); err != nil {
+					if err := e.st.ReleaseWorkspaceIdleStop(ctx, e.ws.ID, lease.Token()); err != nil {
 						t.Fatal(err)
 					}
 					lease.Close()

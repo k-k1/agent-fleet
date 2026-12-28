@@ -145,7 +145,7 @@ COPY --from=build         /out/af-cp            /usr/local/bin/af-cp
 COPY --from=build         /out/licenses         /usr/local/share/doc/af-cp/licenses
 COPY --from=console       /src/console/dist     /app/console
 # The user guide, baked so the CP can stage it into each Workspace container at start
-# (workspace_docs.go).
+# (internal/guidestage).
 COPY --from=docs          /out/docs/            /usr/local/share/agent-fleet/docs/
 # HOME is set so the docker CLI has a writable config dir when the container runs
 # as an arbitrary uid (compose sets user: "1000:1000"; that uid has no /etc/passwd

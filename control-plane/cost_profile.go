@@ -1,7 +1,7 @@
 // cost_profile.go — does this deployment HAVE an AWS bill, and what of it can be
 // attributed to a person (docs/log/67 §67.8, ADR 0048 decision 9).
 //
-// Same shape as workspace_sizing.go, for the same reason: the Console must stop
+// Same shape as runtime.SizingOf, for the same reason: the Console must stop
 // describing every deployment as if it were the AWS one. A docker or native deployment
 // has no invoice at all, and a cost screen there would be worse than missing — it would
 // be a screen full of zeros that looks like a bug, or worse, like "you cost nothing".
@@ -19,7 +19,7 @@ import (
 // the CostProfile() methods hang off the factory types, and Go only allows that in their
 // own package.
 
-// costProfiler is the optional RuntimeFactory capability, like sizingProfiler.
+// costProfiler is the optional RuntimeFactory capability, like runtime.SizingProfiler.
 type costProfiler interface {
 	CostProfile() runtime.CostProfile
 }

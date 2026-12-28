@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sizing"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/usagehistory"
 )
@@ -126,8 +127,8 @@ func TestBoostResolution(t *testing.T) {
 			t.Fatalf("resolved %d MiB, want 16384", ws.MemBytes/mib)
 		}
 		ns := e.m.resolveNextStart(ctx, e.ws())
-		if ns.Source != "boost" || ns.baseIdx != 0 {
-			t.Fatalf("source %q baseIdx %d, want boost over rung 0", ns.Source, ns.baseIdx)
+		if ns.Source != "boost" || ns.BaseIdx != 0 {
+			t.Fatalf("source %q baseIdx %d, want boost over rung 0", ns.Source, ns.BaseIdx)
 		}
 	})
 
@@ -563,8 +564,8 @@ func (r *boxStartRT) Start(context.Context) error {
 }
 
 func (f *boxFactory) New(ws runtime.Workspace, _ runtime.SecretKeys, env []string) runtime.Runtime {
-	ladder := ladderOf(boostSizing(), ws.SlotClass)
-	s := ladder[rungIndex(ladder, ws.MemBytes)]
+	base := sizing.Stored(boostSizing(), ws.MemBytes, ws.SlotClass)
+	s := base.BaseLadder[base.BaseIdx]
 	return &boxStartRT{stubRuntime: stubRuntime{state: "stopped"}, f: f, env: env,
 		box: runtime.WorkspaceMachine{InstanceType: s.InstanceType, ClassID: ws.SlotClass}}
 }

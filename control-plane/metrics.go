@@ -410,7 +410,7 @@ type ownHomeVolumer interface {
 
 // runtimeIsDedicated reports that the box under this workspace belongs to one member.
 func runtimeIsDedicated(rt runtime.Runtime) bool {
-	mp, ok := rt.(machineProfiler)
+	mp, ok := rt.(runtime.MachineProfiler)
 	return ok && mp.MachineProfile().Dedicated
 }
 

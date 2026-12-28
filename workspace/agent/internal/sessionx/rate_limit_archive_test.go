@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -724,19 +725,26 @@ func TestStoppedTTLArchiveYieldsToASweepStep(t *testing.T) {
 	RateLimitStates.Remove(m.Name)
 	mu := rateLimitEpisodeLock(m.Name)
 	mu.Lock()
+	release := sync.OnceFunc(mu.Unlock)
 	got := make(chan bool, 1)
-	go func() { _, wrote := archiveExpiredStopped(m.Name, m.StoppedAt, time.Now()); got <- wrote }()
+	done := make(chan struct{})
+	// The episode locks are global, and listed can fail the test while this one is held.
+	t.Cleanup(func() { release(); <-done })
+	go func() {
+		defer close(done)
+		_, wrote := archiveExpiredStopped(m.Name, m.StoppedAt, time.Now())
+		got <- wrote
+	}()
 	select {
 	case wrote := <-got:
 		if wrote {
 			t.Error("archived during a sweep step")
 		}
 	case <-time.After(5 * time.Second):
-		mu.Unlock()
 		t.Fatal("the archive waited for the sweep step")
 	}
 	inList := listed(t, m.Name)
-	mu.Unlock()
+	release()
 	if !inList {
 		t.Error("left out of the list during a sweep step")
 	}

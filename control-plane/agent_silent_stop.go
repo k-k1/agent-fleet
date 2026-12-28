@@ -12,6 +12,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // silentStop is the optional action on top of the dead-man check (agent_liveness.go, #3212):
@@ -131,7 +132,7 @@ func (d *silentStop) stop(ctx context.Context, c silentCandidate) {
 		return
 	}
 	defer lock.Unlock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, d.mgr.store, ws.MembershipID)
+	lease, err := wslease.Acquire(ctx, d.mgr.store, ws.MembershipID)
 	if err != nil {
 		log.Printf("agent silent stop: lifecycle busy %s: %v", ws.ContainerName, err)
 		return
@@ -145,7 +146,7 @@ func (d *silentStop) stop(ctx context.Context, c silentCandidate) {
 		return
 	}
 	defer releaseFence()
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		log.Printf("agent silent stop: lifecycle lost %s: %v", ws.ContainerName, err)
 		return
 	}
@@ -184,7 +185,7 @@ func (d *silentStop) stop(ctx context.Context, c silentCandidate) {
 	d.audit(ctx, fresh, silentFor)
 	d.notify(ctx, fresh, silentFor)
 	d.record(ctx, fresh, silentFor)
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		log.Printf("agent silent stop: lifecycle lost after stop %s: %v", ws.ContainerName, err)
 		return
 	}

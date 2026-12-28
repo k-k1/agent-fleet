@@ -14,6 +14,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // boxRT is a runtime that names a box (the ecs-ec2 capability) and counts its Stops.
@@ -591,7 +592,7 @@ func TestUsageHistorySamplerDiscardsStopDuringStart(t *testing.T) {
 			acquire := func() {
 				at := time.Now()
 				if ok, err := st.AcquireSessionShareOwnerLease(ctx, ws.MembershipID, "start",
-					leaseTS(at), leaseTS(at.Add(time.Minute))); err != nil || !ok {
+					wslease.TS(at), wslease.TS(at.Add(time.Minute))); err != nil || !ok {
 					t.Fatalf("acquire lifecycle lease: ok=%v, err=%v", ok, err)
 				}
 			}

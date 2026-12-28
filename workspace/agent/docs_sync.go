@@ -6,7 +6,7 @@ package main
 // user guide opens and what the in-container agents grep to answer questions about this
 // environment. They are NOT baked into the workspace image: the CP bakes them and hands
 // every container the same tree, whatever the member's role (ADR 0064). Which shelves
-// that tree holds is decided on the CP side alone (guideShelves); this side publishes
+// that tree holds is decided on the CP side alone (shelves in control-plane/internal/guidestage); this side publishes
 // every top-level entry it receives and must stay that way.
 //
 // On docker / native that handover is a read-only bind mount, and this file does

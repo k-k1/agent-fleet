@@ -1,4 +1,4 @@
-package main
+package guidestage
 
 import (
 	"os"
@@ -70,7 +70,7 @@ func TestStageWorkspaceDocs_ShipsTheGuideOnly(t *testing.T) {
 	t.Setenv("AF_DOCS_DIR", src)
 
 	dataDir := t.TempDir()
-	if err := stageWorkspaceDocs(dataDir); err != nil {
+	if err := Stage(dataDir); err != nil {
 		t.Fatalf("stage: %v", err)
 	}
 	got := staged(t, dataDir)
@@ -105,7 +105,7 @@ func TestStageWorkspaceDocs_RestageReplaces(t *testing.T) {
 	t.Setenv("AF_DOCS_DIR", src)
 	dataDir := t.TempDir()
 
-	if err := stageWorkspaceDocs(dataDir); err != nil {
+	if err := Stage(dataDir); err != nil {
 		t.Fatal(err)
 	}
 	// Something left over from an older image version.
@@ -113,7 +113,7 @@ func TestStageWorkspaceDocs_RestageReplaces(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := stageWorkspaceDocs(dataDir); err != nil {
+	if err := Stage(dataDir); err != nil {
 		t.Fatal(err)
 	}
 	got := staged(t, dataDir)
@@ -129,35 +129,35 @@ func TestStageWorkspaceDocs_RestageReplaces(t *testing.T) {
 func TestStageWorkspaceDocs_NoSource(t *testing.T) {
 	t.Setenv("AF_DOCS_DIR", filepath.Join(t.TempDir(), "does-not-exist"))
 	dataDir := t.TempDir()
-	if err := stageWorkspaceDocs(dataDir); err != nil {
+	if err := Stage(dataDir); err != nil {
 		t.Fatalf("expected nil error on absent source, got %v", err)
 	}
-	if isDirPath(filepath.Join(dataDir, "docs")) {
+	if isDir(filepath.Join(dataDir, "docs")) {
 		t.Error("no source → no docs dir should be created")
 	}
 }
 
 // guideTopLevelExcluded names the top-level entries of the repository's guide/ that
 // deliberately do not ship to containers, each with its reason. A new directory or root
-// file under guide/ must land in guideShelves / guideRootFiles or here; anything else is a
+// file under guide/ must land in shelves / rootFiles or here; anything else is a
 // page that exists in the repository and in the baked image but is dead inside every
 // workspace, which nothing else notices.
 var guideTopLevelExcluded = map[string]string{
 	"_redirects.tsv": "maintainer map of moved pages, served as HTTP redirects by the docs site and read by scripts/docs-check.py; no in-container reader",
 }
 
-// The shipped lists are literal on purpose (see guideShelves), which is what let the
+// The shipped lists are literal on purpose (see shelves), which is what let the
 // user/ shelf go unshipped for two releases. This derives the truth from guide/ itself.
 func TestRepoDocsGuideShelvesCoverTheGuide(t *testing.T) {
-	entries, err := os.ReadDir(filepath.Join("..", "guide"))
+	entries, err := os.ReadDir(filepath.Join("..", "..", "..", "guide"))
 	if err != nil {
 		t.Fatalf("read the repository's guide/: %v", err)
 	}
 	shipped := map[string]bool{}
-	for _, s := range guideShelves {
+	for _, s := range shelves {
 		shipped[s] = true
 	}
-	for _, f := range guideRootFiles {
+	for _, f := range rootFiles {
 		shipped[f] = true
 	}
 	seen := map[string]bool{}
@@ -169,9 +169,9 @@ func TestRepoDocsGuideShelvesCoverTheGuide(t *testing.T) {
 		case shipped[name] && excluded:
 			t.Errorf("guide/%s is both shipped and excluded; drop one", name)
 		case !shipped[name] && !excluded:
-			kind, list := "root file", "guideRootFiles"
+			kind, list := "root file", "rootFiles"
 			if e.IsDir() {
-				kind, list = "shelf", "guideShelves"
+				kind, list = "shelf", "shelves"
 			}
 			t.Errorf("guide/%s (%s) never reaches a container: add it to %s, or to guideTopLevelExcluded with the reason", name, kind, list)
 		}

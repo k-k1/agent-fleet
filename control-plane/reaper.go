@@ -12,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // P3-9 idle-stop (scale-to-zero). A single background goroutine drives a
@@ -476,8 +477,8 @@ func (m *manager) recordWorkspaceActivityUntil(ctx context.Context, wsID string,
 			protected = notAfter
 		}
 	}
-	accepted, err := m.store.RecordWorkspaceActivity(ctx, wsID, leaseTS(lastSeen),
-		leaseTS(connectedUntil), leaseTS(now))
+	accepted, err := m.store.RecordWorkspaceActivity(ctx, wsID, wslease.TS(lastSeen),
+		wslease.TS(connectedUntil), wslease.TS(now))
 	if err != nil {
 		return err
 	}
@@ -608,7 +609,7 @@ func (m *manager) publishSessionInput(wsID, session string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := m.store.RecordSessionInput(ctx, wsID, session, leaseTS(time.Now().UTC())); err != nil {
+	if err := m.store.RecordSessionInput(ctx, wsID, session, wslease.TS(time.Now().UTC())); err != nil {
 		log.Printf("presence: publish session input %s/%s: %v", wsID, session, err)
 	}
 }
@@ -958,7 +959,7 @@ func (rp *reaper) sessionInputElsewhere(ctx context.Context, wsID, session strin
 	if presenceGrace <= 0 {
 		return false, nil
 	}
-	cutoff := leaseTS(time.Now().UTC().Add(-presenceGrace))
+	cutoff := wslease.TS(time.Now().UTC().Add(-presenceGrace))
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	return rp.mgr.store.SessionHasRecentInput(ctx, wsID, session, cutoff)
@@ -995,7 +996,7 @@ func (rp *reaper) stopWorkspaceIf(ctx context.Context, rt runtime.Runtime, ws st
 	lock := rp.mgr.startLockFor(ws.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, rp.mgr.store, ws.MembershipID)
+	lease, err := wslease.Acquire(ctx, rp.mgr.store, ws.MembershipID)
 	if err != nil {
 		log.Printf("idle-stop: lifecycle busy %s: %v", ws.ContainerName, err)
 		return false
@@ -1007,7 +1008,7 @@ func (rp *reaper) stopWorkspaceIf(ctx context.Context, rt runtime.Runtime, ws st
 		return false
 	}
 	defer releaseFence()
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		log.Printf("idle-stop: lifecycle lost %s: %v", ws.ContainerName, err)
 		return false
 	}
@@ -1040,7 +1041,7 @@ func (rp *reaper) stopWorkspaceIf(ctx context.Context, rt runtime.Runtime, ws st
 	}
 	checkNow := time.Now().UTC()
 	recent, err := rp.mgr.store.WorkspaceHasRecentActivity(lease.Context(), ws.ID,
-		leaseTS(checkNow.Add(-wsTO)), leaseTS(checkNow))
+		wslease.TS(checkNow.Add(-wsTO)), wslease.TS(checkNow))
 	if err != nil {
 		log.Printf("idle-stop: shared activity %s: %v", ws.ContainerName, err)
 		return false
@@ -1052,7 +1053,7 @@ func (rp *reaper) stopWorkspaceIf(ctx context.Context, rt runtime.Runtime, ws st
 		return false
 	}
 	claimed, err := rp.mgr.store.ClaimWorkspaceIdleStop(lease.Context(), ws.ID, ws.MembershipID,
-		lease.token, leaseTS(checkNow.Add(-wsTO)), leaseTS(checkNow))
+		lease.Token(), wslease.TS(checkNow.Add(-wsTO)), wslease.TS(checkNow))
 	if err != nil || !claimed {
 		if err != nil {
 			log.Printf("idle-stop: claim %s: %v", ws.ContainerName, err)
@@ -1061,12 +1062,12 @@ func (rp *reaper) stopWorkspaceIf(ctx context.Context, rt runtime.Runtime, ws st
 	}
 	defer func() {
 		releaseCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = rp.mgr.store.ReleaseWorkspaceIdleStop(releaseCtx, ws.ID, lease.token)
+		_ = rp.mgr.store.ReleaseWorkspaceIdleStop(releaseCtx, ws.ID, lease.Token())
 		cancel()
 	}()
 	// A CP can be paused after the intent commit. Revalidate ownership before the
 	// irreversible Runtime call so an expired old holder cannot resume into Stop.
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		log.Printf("idle-stop: lifecycle lost after claim %s: %v", ws.ContainerName, err)
 		return false
 	}
@@ -1088,7 +1089,7 @@ func (rp *reaper) stopWorkspaceIf(ctx context.Context, rt runtime.Runtime, ws st
 		log.Printf("idle-stop: stop %s: %v", ws.ContainerName, err)
 		return false
 	}
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		log.Printf("idle-stop: lifecycle lost after stop %s: %v", ws.ContainerName, err)
 		return false
 	}
@@ -1129,7 +1130,7 @@ func (rp *reaper) hibernateHome(ctx context.Context, rt runtime.Runtime, ws stor
 	lock := rp.mgr.startLockFor(ws.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, rp.mgr.store, ws.MembershipID)
+	lease, err := wslease.Acquire(ctx, rp.mgr.store, ws.MembershipID)
 	if err != nil {
 		return // someone else owns the lifecycle; the next sweep tries again
 	}
@@ -1139,7 +1140,7 @@ func (rp *reaper) hibernateHome(ctx context.Context, rt runtime.Runtime, ws stor
 		return
 	}
 	defer releaseFence()
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return
 	}
 	// Re-decide while holding the fences: everything below was read before we waited on

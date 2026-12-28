@@ -7,7 +7,7 @@ package main
 //	                                          /usr/local/share/agent-fleet/docs
 //
 // Why this exists. docker / native hand the container its docs as a read-only bind
-// mount of the per-start staging dir (stageWorkspaceDocs → runtime_docker.go /
+// mount of the per-start staging dir (guidestage.Stage → runtime_docker.go /
 // runtime_native.go). ECS has no such seam: the task runs on Fargate or an EC2
 // instance with no host path the CP can write, so those workspaces were starting with
 // an EMPTY docs dir — the Console's user-guide button opened nothing, and the in-container
@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/guidestage"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -107,7 +108,7 @@ func (a docsAPI) download(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if !isDirPath(docsSrcDir()) {
+	if !guidestage.Available() {
 		writeAPIErr(w, &apiError{http.StatusNotFound, "docs_unavailable", "this deployment has no bundled docs"})
 		return
 	}
@@ -116,7 +117,7 @@ func (a docsAPI) download(w http.ResponseWriter, r *http.Request) {
 	// Status and headers are committed the moment the first byte goes out, so a
 	// mid-stream failure can only be logged — the agent sees a truncated archive,
 	// refuses it (gzip/tar both detect the truncation) and keeps whatever it had.
-	if _, err := writeGuideTarGz(w); err != nil {
+	if _, err := guidestage.WriteTarGz(w); err != nil {
 		log.Printf("docs bridge: stream (membership=%s): %v", mv.MembershipID, err)
 	}
 }

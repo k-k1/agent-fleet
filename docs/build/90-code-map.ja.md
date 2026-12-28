@@ -75,7 +75,7 @@ source_of_truth: "コード"
 | 音声合成 | `internal/ttssrv`（継ぎ目は `tts_wiring.go`） |
 | 共有と引き継ぎ | `session_share*.go`・`session_handoff.go` |
 | ワークアイテム | `internal/workitemsrv`（継ぎ目は `workitems_wiring.go`） |
-| コンテナ内のガイド | `workspace_docs.go`（ステージ）と `docs_bridge.go`（取得経路）|
+| コンテナ内のガイド | `internal/guidestage`（ステージ）と `docs_bridge.go`（取得経路）|
 | アイドル停止 | `reaper.go`（`connRegistry` を含む）・`internal/agentsession/activity.go`・`idle_forecast.go` |
 
 ## 90.4 `workspace/agent/`

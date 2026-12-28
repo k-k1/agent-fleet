@@ -1,4 +1,5 @@
-// workspace_listener.go — the CP's second listener, for workspaces only (ADR 0106 decision 8).
+// Package wslistener is the rules of the CP's second listener, for workspaces only (ADR 0106
+// decision 8): which routes it serves, and what it strips from a request. main.go serves it.
 //
 // The ordinary listener is safe only because the ingress is its sole client
 // (docs/build/09-deploy.md §9.3): AUTH=proxy trusts the identity header without stripping
@@ -8,17 +9,15 @@
 // this listener instead: the routes the Agent calls and nothing else, each authenticated by
 // its own per-membership bearer token, with every identity and forwarding header removed
 // and the client taken from the connection itself.
-package main
+package wslistener
 
 import (
 	"context"
-	"log"
 	"net"
 	"net/http"
-	"time"
 )
 
-// workspaceRoutes is every pattern the workspace listener serves, spelled exactly as it is
+// Routes is every pattern the workspace listener serves, spelled exactly as it is
 // registered in buildMux. It is a list of patterns and not of path prefixes on purpose:
 // /internal/ also carries the egress proxy's routes (/internal/egress*), which a workspace
 // must never reach. Every entry authenticates with a bearer token of its own and reads
@@ -28,7 +27,7 @@ import (
 // TestWorkspaceListenerServesKnownAgentCalls: a call left off works everywhere except on a
 // deployment that sets AF_CP_INTERNAL_LISTEN. TestWorkspaceListenerCoversAgentInternalPaths
 // fails when an /internal/ path the Agent's code names is missing here.
-var workspaceRoutes = map[string]bool{
+var Routes = map[string]bool{
 	// Docs pull (AF_DOCS_TOKEN).
 	"GET /internal/docs": true,
 	// Branch naming rules (AF_BRANCH_RULES_TOKEN).
@@ -131,16 +130,16 @@ var workspaceRoutes = map[string]bool{
 	"/git/{slug}/{repo...}":                              true,
 }
 
-// workspaceOnly serves a request through the same mux as the main listener, but only when
-// the pattern that mux would pick is in workspaceRoutes; anything else is a 404, as if the
+// Only serves a request through the same mux as the main listener, but only when
+// the pattern that mux would pick is in Routes; anything else is a 404, as if the
 // route did not exist. Dispatching through the one mux, rather than registering the
 // handlers a second time, keeps a single engine registry and a single set of handlers, so
 // the two listeners cannot drift apart in what a route does — only in whether it is there.
-func workspaceOnly(full *http.ServeMux) http.Handler {
+func Only(full *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Handler reports the pattern ServeHTTP would dispatch to, after the same path
 		// cleaning; a redirect, a 405 and a miss all come back as a pattern not listed.
-		if _, pattern := full.Handler(r); !workspaceRoutes[pattern] {
+		if _, pattern := full.Handler(r); !Routes[pattern] {
 			http.NotFound(w, r)
 			return
 		}
@@ -148,68 +147,47 @@ func workspaceOnly(full *http.ServeMux) http.Handler {
 	})
 }
 
-// workspaceUntrustedHeaders are the request headers a workspace could use to claim to be
+// UntrustedHeaders are the request headers a workspace could use to claim to be
 // somebody or somewhere else. None of the workspace routes read them; removing them here
 // keeps it that way for a handler written later.
-var workspaceUntrustedHeaders = []string{
+var UntrustedHeaders = []string{
 	"X-Forwarded-Email", "X-Forwarded-User", "X-Forwarded-Preferred-Username",
 	"X-Auth-Request-Email", "X-Auth-Request-User", "X-Auth-Request-Access-Token",
 	"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Forwarded",
 }
 
-// workspaceEdge is the workspace listener's counterpart of withClientIP and the auth
+// Edge is the workspace listener's counterpart of withClientIP and the auth
 // gate's header scrub: it drops the identity header (AUTH_EMAIL_HEADER, whatever it is
 // named) and every forwarding header, and records the connection's own address as the
 // client regardless of AF_TRUSTED_PROXY_HOPS — no proxy sits in front of this port.
-func workspaceEdge(next http.Handler, identityHeader string) http.Handler {
+// withPeer does the recording, on the request without those headers, and returns its context.
+func Edge(next http.Handler, identityHeader string, withPeer func(*http.Request) context.Context) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for _, h := range workspaceUntrustedHeaders {
+		for _, h := range UntrustedHeaders {
 			r.Header.Del(h)
 		}
 		if identityHeader != "" {
 			r.Header.Del(identityHeader)
 		}
-		ctx := context.WithValue(r.Context(), clientIPKey{}, resolveClientIP(r, 0))
-		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, workspaceListenerKey{}, true)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(withPeer(r), viaKey{}, true)))
 	})
 }
 
-type workspaceListenerKey struct{}
+type viaKey struct{}
 
-// viaWorkspaceListener reports whether the request arrived on the workspace listener. Only
-// workspaceEdge sets it, so no header a caller sends can.
-func viaWorkspaceListener(ctx context.Context) bool {
-	v, _ := ctx.Value(workspaceListenerKey{}).(bool)
+// Via reports whether the request arrived on the workspace listener. Only
+// Edge sets it, so no header a caller sends can.
+func Via(ctx context.Context) bool {
+	v, _ := ctx.Value(viaKey{}).(bool)
 	return v
 }
 
-// workspaceListenerHandler checks for public dev traffic before workspaceEdge
-// strips the evidence. Every allowed route carries its own bearer token.
-func workspaceListenerHandler(full *http.ServeMux, mgr *manager) http.Handler {
-	handler := logRequests(gzipMiddleware(etagJSON(mgr.invalidatesSessionsOnWrite(workspaceOnly(full)))))
-	return mgr.refusePublicDevAuth(workspaceEdge(handler, mgr.emailHeader))
-}
-
-// serveWorkspaceListener serves the workspace listener on ln, bound by recordThenServe. One that
-// cannot bind or stops serving is fatal, like the main one: workspaces configured to call it would
-// otherwise fail one feature at a time with nothing in the log saying why.
-func serveWorkspaceListener(ln net.Listener, full *http.ServeMux, mgr *manager) {
-	addr := ln.Addr().String()
-	srv := &http.Server{Addr: addr, Handler: workspaceListenerHandler(full, mgr), ReadHeaderTimeout: 10 * time.Second}
-	log.Printf("workspace listener on %s (%d routes, ADR 0106 decision 8)", addr, len(workspaceRoutes))
-	go func() {
-		if err := srv.Serve(ln); err != nil {
-			log.Fatalf("workspace listener (AF_CP_INTERNAL_LISTEN=%s): %v", addr, err)
-		}
-	}()
-}
-
-// workspaceListenerOnEveryInterface reports a docker deployment whose workspace listener binds
+// OnEveryInterface reports a docker deployment whose workspace listener binds
 // every interface. On Kubernetes that is the pod's own address and the Service decides who
 // reaches it; on a docker host it is the LAN and the tailnet too, and nothing but the bearer
 // tokens stands in front of the routes. The supported docker setup binds the docker0 gateway
 // address (09 §9.3).
-func workspaceListenerOnEveryInterface(profile, addr string) bool {
+func OnEveryInterface(profile, addr string) bool {
 	switch profile {
 	case "", "local", "docker":
 	default:

@@ -84,7 +84,7 @@ as its context (the root `.dockerignore`).
 | Text-to-speech | `internal/ttssrv` (seam: `tts_wiring.go`) |
 | Sharing and handoff | `session_share*.go`, `session_handoff.go` |
 | Work items | `internal/workitemsrv` (seam: `workitems_wiring.go`) |
-| The guide in containers | `workspace_docs.go` (staging) and `docs_bridge.go` (the pull path) |
+| The guide in containers | `internal/guidestage` (staging) and `docs_bridge.go` (the pull path) |
 | Idle stop | `reaper.go` (with `connRegistry`), `internal/agentsession/activity.go`, `idle_forecast.go` |
 
 ## 90.4 `workspace/agent/`

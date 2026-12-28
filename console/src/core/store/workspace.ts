@@ -52,7 +52,7 @@ interface WorkspaceStore {
    * a silent multi-minute wait. */
   bootPhase: string;
   /** The running container/agent predates the deployed backend: a stop→start would
-   * swap in newer code (CP-side detection — control-plane/workspace_stale.go). The
+   * swap in newer code (CP-side detection — control-plane/internal/runtime/stale.go). The
    * CP only sets it while running, and clears it on its own once the workspace comes
    * back on the current build, so this is a STATE (the WS-bar restart-needed badge), not an
    * event. False whenever the CP can't tell — never guessed client-side. */

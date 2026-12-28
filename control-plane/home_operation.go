@@ -9,6 +9,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // A home operation that runs the stack's home task (ecs: a member's Recreate or Clean home,
@@ -20,7 +21,7 @@ import (
 // Two processes can try to apply that step: the one that started the operation, and the
 // reconciler of any replica once the first one is gone. Neither runs it without the
 // member's lifecycle lease, which the starter holds for the whole operation and loses
-// within workspaceLifecycleLease of dying; and the step itself starts with the record's
+// within wslease.Length of dying; and the step itself starts with the record's
 // deletion (store.FinishHomeOperation), in the transaction that writes the audit entry and
 // deletes the workspace row, so it is applied once even if both get that far.
 //
@@ -29,7 +30,7 @@ import (
 // starts the removal if none was ever placed (runtime.HomeTaskBinding).
 
 // homeOpReconcileEvery is how often each CP looks for operations nobody is finishing. A
-// starter that died holds the lease for at most workspaceLifecycleLease more, so a minute
+// starter that died holds the lease for at most wslease.Length more, so a minute
 // is the scale on which an interrupted operation resumes.
 const homeOpReconcileEvery = time.Minute
 
@@ -233,7 +234,7 @@ func (m *manager) resumeHomeOperation(ctx context.Context, op store.HomeOperatio
 	}
 	lock := m.startLockFor(ws.ID)
 	lock.Lock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, m.store, op.MembershipID)
+	lease, err := wslease.Acquire(ctx, m.store, op.MembershipID)
 	lock.Unlock()
 	if err != nil {
 		if !errors.Is(err, store.ErrSessionShareOwnerBusy) {
@@ -292,7 +293,7 @@ func (m *manager) resumeHomeOperation(ctx context.Context, op store.HomeOperatio
 // reconciler alike. A failure ends the record with the reason in one write. A success
 // first moves the record to HomeOpPhaseStart — durably, so a CP lost before the start leaves
 // the reconciler a start to make, never the wipe to run again — and only then starts.
-func (m *manager) finishMemberWipe(lease *workspaceLifecycleLeaseGuard, op store.HomeOperation, err error) {
+func (m *manager) finishMemberWipe(lease *wslease.Guard, op store.HomeOperation, err error) {
 	if err != nil {
 		m.finishHomeOperation(op, err, nil)
 		return
@@ -315,7 +316,7 @@ func (m *manager) finishMemberWipe(lease *workspaceLifecycleLeaseGuard, op store
 // record: with no more to write when it started (or must not: the member is gone), with
 // the reason when it failed. A start cut off by losing the lease leaves the record in
 // HomeOpPhaseStart for the reconciler.
-func (m *manager) startAfterMemberWipe(lease *workspaceLifecycleLeaseGuard, op store.HomeOperation) {
+func (m *manager) startAfterMemberWipe(lease *wslease.Guard, op store.HomeOperation) {
 	aerr := m.startAfterHomeWipe(lease, op)
 	var f store.HomeOperationFinish
 	if aerr != nil {
@@ -332,7 +333,7 @@ func (m *manager) startAfterMemberWipe(lease *workspaceLifecycleLeaseGuard, op s
 // startAfterHomeWipe is the member's start that follows a resumed Recreate or Clean home.
 // It is what the member asked for, but only while it still can be: a membership removed in
 // the meantime is not started, nor is a workspace row that has been replaced.
-func (m *manager) startAfterHomeWipe(lease *workspaceLifecycleLeaseGuard, op store.HomeOperation) *apiError {
+func (m *manager) startAfterHomeWipe(lease *wslease.Guard, op store.HomeOperation) *apiError {
 	ctx := context.WithValue(lease.Context(), homeOpStartKey{}, op.ID)
 	identityID, active, err := m.store.IdentityIDForMembership(ctx, op.MembershipID)
 	if err != nil {

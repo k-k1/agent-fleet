@@ -4,9 +4,8 @@
 // Both used to live next to the CP's handlers, with methods hung on the adapter types
 // from the outside. That stopped being possible when the adapters moved into this
 // package — Go will not let another package define methods on these types — so the
-// declarations came with them. The CP keeps the halves that are genuinely its own (the
-// two optional interfaces, the manager fallbacks, the HTTP handlers) and aliases the
-// types declared here.
+// declarations came with them. The CP keeps the HTTP handlers, and the cost half's optional
+// interface and fallback (control-plane/cost_profile.go).
 package runtime
 
 import "strings"
@@ -61,6 +60,24 @@ type WorkspaceSizing struct {
 	// DefaultSlotClass is the id a member with no per-user and no per-tenant value
 	// lands on.
 	DefaultSlotClass string `json:"default_slot_class,omitempty"`
+}
+
+// SizingProfiler is the optional RuntimeFactory capability. An adapter that has nothing special to
+// say does not implement it.
+type SizingProfiler interface {
+	SizingProfile() WorkspaceSizing
+}
+
+// SizingOf is what the size axes mean on the runtime f builds: its own answer, or the docker
+// description for an adapter that declares none.
+func SizingOf(f RuntimeFactory) WorkspaceSizing {
+	if p, ok := f.(SizingProfiler); ok {
+		return p.SizingProfile()
+	}
+	return WorkspaceSizing{
+		Runtime: "local", CPUEffective: true,
+		MemMeaning: MemMeaningLimit, DiskMeaning: DiskMeaningQuota,
+	}
 }
 
 // WorkspaceSlotClass is one declared machine class: a display name, a CPU
@@ -197,6 +214,13 @@ type WorkspaceMachine struct {
 	// permits the Console to show the HOST's RAM and core count as "your machine" —
 	// on a shared host those are other people's numbers, so the CP drops them.
 	Dedicated bool `json:"dedicated"`
+}
+
+// MachineProfiler is the optional Runtime capability, probed the way BootPhase() is. Only
+// the EC2 slot pool implements it; a runtime with no box to name declares nothing rather
+// than describing itself as if it had one.
+type MachineProfiler interface {
+	MachineProfile() WorkspaceMachine
 }
 
 // MachineProfile — the EC2 slot pool: the rung this workspace's memory request lands on

@@ -20,7 +20,7 @@
 //
 // Never compare two versions HERE and report "an update is available". CP and Agent
 // versions drift on purpose, so the comparison would light up permanently (the prohibition
-// in workspace_stale.go). This surface only displays; deciding that a restart is required
+// in internal/runtime/stale.go). This surface only displays; deciding that a restart is required
 // belongs to the existing stale machinery (runtime_ecs_stale.go). Do not grow a second
 // badge out of here.
 //

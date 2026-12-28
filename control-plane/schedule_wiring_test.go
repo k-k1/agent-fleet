@@ -7,6 +7,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 func TestScheduleAdapterKeepsAWorkspaceAndAnError(t *testing.T) {
@@ -33,7 +34,7 @@ func TestScheduleAdapterStartsOnlyWhenAllowed(t *testing.T) {
 	res := &schedsrv.Workspace{RT: rt, WS: ws, MV: store.MembershipView{MembershipID: ws.MembershipID}}
 	refusal := &schedsrv.APIError{Status: http.StatusConflict, Code: "not_now", Message: "no"}
 	leased := func(ctx context.Context) *schedsrv.APIError {
-		if l, err := acquireWorkspaceLifecycleLease(ctx, st, ws.MembershipID); err == nil {
+		if l, err := wslease.Acquire(ctx, st, ws.MembershipID); err == nil {
 			l.Close()
 			t.Error("the check ran without the workspace's lifecycle lease")
 		}

@@ -75,7 +75,7 @@ func (rp *reaper) imageRefreshWanted(ctx context.Context, rt runtime.Runtime, ws
 	if err != nil || !parseWSSettings(raw).AutoImageRefresh {
 		return "", false
 	}
-	if !workspaceStale(ctx, rt) {
+	if !runtime.Stale(ctx, rt) {
 		return "", false
 	}
 	target := imageRefreshTarget(ctx, rt)

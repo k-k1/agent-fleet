@@ -23,7 +23,7 @@ was checked). Run the script again when a release changes one of them:
 
 - `control-plane/internal/runtime/runtime_docker.go`, `runtime.go`, `runtime_health.go`
   — how the CP starts a workspace and reaches its Agent
-- `control-plane/workspace_listener.go`, `control-plane/workspace_lifecycle.go` (the
+- `control-plane/internal/wslistener`, `control-plane/workspace_lifecycle.go` (the
   workspace's environment) — the way back from a workspace to the CP
 - `deploy/compose/docker-compose.yml`, `deploy/compose/docker-compose.macos.yml`
 - `workspace/Dockerfile` beyond agent CLI and Chromium pin bumps, `workspace/entrypoint.sh`

@@ -584,8 +584,11 @@ func TestRetireWaitsForAStartInProgress(t *testing.T) {
 	writeMeta(t, session.Meta{Name: "a"})
 	g := retireGate("a")
 	g.RLock()
+	release := sync.OnceFunc(g.RUnlock)
 	done := make(chan struct{})
-	go func() { postRetire(t, "a"); close(done) }()
+	// The gates are global: one left held by a failure would stop every later retire of an "a".
+	t.Cleanup(func() { release(); <-done })
+	go func() { defer close(done); postRetire(t, "a") }()
 	select {
 	case <-done:
 		t.Fatal("retire finished while a start held the gate")
@@ -594,7 +597,7 @@ func TestRetireWaitsForAStartInProgress(t *testing.T) {
 	if m, _ := session.ReadMeta("a"); m.RetiredAt != "" {
 		t.Fatal("retire marked the session under a start in progress")
 	}
-	g.RUnlock()
+	release()
 	<-done
 	if m, _ := session.ReadMeta("a"); m.RetiredAt == "" {
 		t.Fatal("retire did not run after the start finished")
@@ -608,17 +611,24 @@ func TestRetireFindsAChildPublishedWhileItRuns(t *testing.T) {
 	spawnInflight.mu.Lock()
 	spawnInflight.n["p"] = 1
 	spawnInflight.mu.Unlock()
+	finishSpawn := func() {
+		spawnInflight.mu.Lock()
+		delete(spawnInflight.n, "p")
+		spawnInflight.mu.Unlock()
+	}
+	var retires sync.WaitGroup
+	// The count is global: one left by a failure would hold up every later retire of a "p".
+	t.Cleanup(func() { finishSpawn(); retires.Wait() })
 	r.hold(t, "p")
 	done := make(chan []retireReport, 1)
-	go func() { _, out := postRetire(t, "p"); done <- out.Sessions }()
+	retires.Add(1)
+	go func() { defer retires.Done(); _, out := postRetire(t, "p"); done <- out.Sessions }()
 	time.Sleep(400 * time.Millisecond)
 	writeMeta(t, session.Meta{Name: "late", Origin: session.OriginSession, OriginSession: "p"})
 	if _, err := r.e.Subscribe(context.Background(), watch.Request{Owner: "late", Source: "github", Ref: "o/r#1", Types: []string{"pr.merged"}}); err != nil {
 		t.Fatal(err)
 	}
-	spawnInflight.mu.Lock()
-	delete(spawnInflight.n, "p")
-	spawnInflight.mu.Unlock()
+	finishSpawn()
 	got := <-done
 	if retiredNames(got) != "p,late" {
 		t.Fatalf("retired %s", retiredNames(got))
@@ -928,11 +938,13 @@ func TestReconcileRetiredReadsAMemberUnderTheGate(t *testing.T) {
 	}
 	g := retireGate("c")
 	g.RLock() // a person's /start in progress
+	release := sync.OnceFunc(g.RUnlock)
 	done := make(chan struct{})
-	go func() { ReconcileRetired(context.Background()); close(done) }()
+	t.Cleanup(func() { release(); <-done })
+	go func() { defer close(done); ReconcileRetired(context.Background()) }()
 	time.Sleep(300 * time.Millisecond)
 	clearRetired("c")
-	g.RUnlock()
+	release()
 	<-done
 	if m, _ := session.ReadMeta("c"); m.RetiredAt != "" {
 		t.Fatal("the recovery stopped a session whose start it had been waiting for")
@@ -952,13 +964,16 @@ func TestRetireCancelsWhatWasBookedBeforeTheMarkAndNothingAfter(t *testing.T) {
 	at := time.Now().Add(time.Hour).Format(time.RFC3339)
 	ep := rateLimitEpisodeLock("a")
 	ep.Lock() // a sweep that began before the retire
+	release := sync.OnceFunc(ep.Unlock)
 	done := make(chan struct{})
-	go func() { postRetire(t, "a"); close(done) }()
+	// The episode locks are global: one left held by a failure would stop every later retire of an "a".
+	t.Cleanup(func() { release(); <-done })
+	go func() { defer close(done); postRetire(t, "a") }()
 	time.Sleep(300 * time.Millisecond)
 	if err := RateLimitStates.Write("a", rateLimitState{At: at, ResumeAt: at, ScheduleID: "sch_before"}); err != nil {
 		t.Fatal(err)
 	}
-	ep.Unlock()
+	release()
 	<-done
 	// A sweep after the mark books nothing.
 	var booked int
@@ -1238,9 +1253,11 @@ func TestRetireLeavesWhatAPersonReleasedAndWhatGrowsUnderIt(t *testing.T) {
 	t.Setenv("PATH", bin)
 	g := retireGate("c")
 	g.RLock() // the retire stops at c, after it has marked and stopped p
+	release := sync.OnceFunc(g.RUnlock)
 	var out retireResp
 	done := make(chan struct{})
-	go func() { _, out = postRetire(t, "p"); close(done) }()
+	t.Cleanup(func() { release(); <-done })
+	go func() { defer close(done); _, out = postRetire(t, "p") }()
 	for i := 0; i < 200; i++ {
 		if m, _ := session.ReadMeta("p"); m.RetiredAt != "" && m.StoppedAt != "" {
 			break
@@ -1257,7 +1274,7 @@ func TestRetireLeavesWhatAPersonReleasedAndWhatGrowsUnderIt(t *testing.T) {
 	// Then p, running again, makes a child with a watch and a timer.
 	writeMeta(t, session.Meta{Name: "x", Origin: session.OriginSession, OriginSession: "p"})
 	r.hold(t, "x")
-	g.RUnlock()
+	release()
 	<-done
 
 	if m, _ := session.ReadMeta("x"); m.RetiredAt != "" {
@@ -1326,13 +1343,15 @@ func TestRetireReadsTheAncestorsUnderTheMembersGate(t *testing.T) {
 	retireOne(context.Background(), &retireReport{Name: "p", Unended: []string{}}, in) // p is marked by this retire
 	g := retireGate("x")
 	g.RLock() // the walk lists x, then waits for its gate
+	release := sync.OnceFunc(g.RUnlock)
 	done := make(chan struct{})
-	go func() { retireTree(context.Background(), "p", in); close(done) }()
+	t.Cleanup(func() { release(); <-done })
+	go func() { defer close(done); retireTree(context.Background(), "p", in) }()
 	time.Sleep(300 * time.Millisecond)
 	if err := clearRetired("p"); err != nil { // a person starts p meanwhile
 		t.Fatal(err)
 	}
-	g.RUnlock()
+	release()
 	<-done
 	if m, _ := session.ReadMeta("x"); m.RetiredAt != "" {
 		t.Fatal("x was retired under a parent released after the walk listed it")

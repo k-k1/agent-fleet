@@ -147,13 +147,9 @@ usage_monthly.go
 version_info.go
 workitems_wiring.go
 workspace_boost.go
-workspace_docs.go
 workspace_handlers.go
 workspace_home_resize.go
 workspace_lifecycle.go
-workspace_listener.go
 workspace_machine.go
 workspace_signin_start.go
-workspace_sizing.go
-workspace_stale.go
 ws_settings.go

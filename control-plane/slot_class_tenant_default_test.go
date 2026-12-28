@@ -10,7 +10,7 @@ import (
 )
 
 // capturingFactory remembers the workspace record of the last runtime it was asked to
-// build, and serves the sizing profile (sizingProfiler) the class chain reads.
+// build, and serves the sizing profile (runtime.SizingProfiler) the class chain reads.
 type capturingFactory struct {
 	sizing runtime.WorkspaceSizing
 	got    *runtime.Workspace
