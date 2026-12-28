@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -77,7 +78,7 @@ func (d *devIdPTestEnv) ownHost(port int) string {
 }
 
 func pkcePair() (verifier, challenge string) {
-	verifier = devIdPRandom(32) // 43 chars of base64url
+	verifier = oauthwire.Random(32) // 43 chars of base64url
 	sum := sha256.Sum256([]byte(verifier))
 	return verifier, base64.RawURLEncoding.EncodeToString(sum[:])
 }

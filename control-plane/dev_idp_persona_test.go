@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/consolepage"
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -312,7 +313,7 @@ func TestDevIdPConsentIsNotACSRFTarget(t *testing.T) {
 	for name, form := range map[string]url.Values{
 		"no ticket":     {"choice": {admin}},
 		"empty ticket":  {"ticket": {""}, "choice": {admin}},
-		"forged ticket": {"ticket": {"afdevask-" + devIdPRandom(32)}, "choice": {admin}},
+		"forged ticket": {"ticket": {"afdevask-" + oauthwire.Random(32)}, "choice": {admin}},
 		"a code as a ticket": {"ticket": {codeFrom(t, d.authorizeAs(t, "preview-user", func() url.Values {
 			q := d.authQuery(redirect, "")
 			q.Set("prompt", "none")
@@ -623,7 +624,7 @@ func TestDevIdPConsentCancelIsRefusedLikeContinue(t *testing.T) {
 	redirect := d.ownHost(3000) + "/cb"
 	cancel := func(ticket string) url.Values { return url.Values{"ticket": {ticket}, "action": {"cancel"}} }
 
-	for name, ticket := range map[string]string{"none": "", "forged": "afdevask-" + devIdPRandom(32)} {
+	for name, ticket := range map[string]string{"none": "", "forged": "afdevask-" + oauthwire.Random(32)} {
 		if rec := d.postConsent("preview-user", cancel(ticket), nil); rec.Code == http.StatusFound {
 			t.Errorf("%s ticket: redirected to %s", name, rec.Header().Get("Location"))
 		}

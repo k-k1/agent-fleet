@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -22,7 +23,7 @@ type mcpTokenError struct {
 }
 
 func mcpTokenErr(w http.ResponseWriter, status int, code, desc string) {
-	noStore(w)
+	oauthwire.NoStore(w)
 	writeJSON(w, status, mcpTokenError{Error: code, Description: desc})
 }
 
@@ -124,7 +125,7 @@ func (a *mcpOAuthAPI) exchangeCode(w http.ResponseWriter, r *http.Request, clien
 		return
 	}
 	now := a.now()
-	codeHash := devIdPHash(r.PostForm.Get("code"))
+	codeHash := oauthwire.Hash(r.PostForm.Get("code"))
 	c, spend, err := a.mgr.store.ConsumeMCPOAuthToken(ctx, codeHash, store.MCPOAuthCode, now.Unix())
 	if err != nil {
 		log.Printf("mcp oauth: consume code: %v", err)
@@ -256,7 +257,7 @@ func (a *mcpOAuthAPI) revokeForReplay(ctx context.Context, codeHash, identityID 
 func (a *mcpOAuthAPI) issueTokens(w http.ResponseWriter, r *http.Request, g store.MCPOAuthGrant, accessScope, why string) {
 	ctx := r.Context()
 	now := a.now()
-	access, refresh := "afmcp_at_"+devIdPRandom(32), "afmcp_rt_"+devIdPRandom(32)
+	access, refresh := "afmcp_at_"+oauthwire.Random(32), "afmcp_rt_"+oauthwire.Random(32)
 	capped := func(d time.Duration) int64 {
 		if exp := now.Add(d).Unix(); exp < g.AbsExpiresAt {
 			return exp
@@ -272,8 +273,8 @@ func (a *mcpOAuthAPI) issueTokens(w http.ResponseWriter, r *http.Request, g stor
 	base := store.MCPOAuthToken{GrantID: g.ID, ClientID: g.ClientID, IdentityID: g.IdentityID,
 		MembershipID: g.MembershipID, Resource: g.Resource}
 	at, rt := base, base
-	at.Hash, at.Kind, at.Scope, at.ExpiresAt = devIdPHash(access), store.MCPOAuthAccessKind, accessScope, capped(mcpOAuthAccessTTL)
-	rt.Hash, rt.Kind, rt.Scope, rt.ExpiresAt = devIdPHash(refresh), store.MCPOAuthRefresh, g.Scope, capped(mcpOAuthIdleTTL)
+	at.Hash, at.Kind, at.Scope, at.ExpiresAt = oauthwire.Hash(access), store.MCPOAuthAccessKind, accessScope, capped(mcpOAuthAccessTTL)
+	rt.Hash, rt.Kind, rt.Scope, rt.ExpiresAt = oauthwire.Hash(refresh), store.MCPOAuthRefresh, g.Scope, capped(mcpOAuthIdleTTL)
 	for _, t := range []store.MCPOAuthToken{at, rt} {
 		if err := a.mgr.store.InsertMCPOAuthToken(ctx, t); err != nil {
 			log.Printf("mcp oauth: store token: %v", err)
@@ -295,7 +296,7 @@ func (a *mcpOAuthAPI) issueTokens(w http.ResponseWriter, r *http.Request, g stor
 	}
 
 	_ = a.mgr.store.TouchMCPOAuthGrant(ctx, g.ID, now.Unix(), int64(mcpOAuthIdleTTL.Seconds()))
-	noStore(w)
+	oauthwire.NoStore(w)
 	writeJSON(w, http.StatusOK, mcpTokenResponse{
 		AccessToken: access, TokenType: "Bearer", ExpiresIn: int(mcpOAuthAccessTTL.Seconds()),
 		RefreshToken: refresh, Scope: accessScope,
@@ -312,7 +313,7 @@ func (a *mcpOAuthAPI) refresh(w http.ResponseWriter, r *http.Request, clientID s
 		return
 	}
 	now := a.now()
-	hash := devIdPHash(r.PostForm.Get("refresh_token"))
+	hash := oauthwire.Hash(r.PostForm.Get("refresh_token"))
 	// Look before spending: a token presented under the wrong client_id must not burn the
 	// rightful client's token.
 	cur, found, err := a.mgr.store.GetMCPOAuthTokenByHash(ctx, hash, now.Unix())
@@ -404,7 +405,7 @@ func (a *mcpOAuthAPI) revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now()
-	t, found, err := a.mgr.store.GetMCPOAuthTokenByHash(ctx, devIdPHash(r.PostForm.Get("token")), now.Unix())
+	t, found, err := a.mgr.store.GetMCPOAuthTokenByHash(ctx, oauthwire.Hash(r.PostForm.Get("token")), now.Unix())
 	if err != nil {
 		log.Printf("mcp oauth: revoke lookup: %v", err)
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not read the token")
@@ -423,7 +424,7 @@ func (a *mcpOAuthAPI) revoke(w http.ResponseWriter, r *http.Request) {
 		}
 		a.mgr.mcpCalls.Forget(mcpsrv.CallKey(true, t.GrantID))
 	}
-	noStore(w)
+	oauthwire.NoStore(w)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -436,6 +437,6 @@ func (a *mcpOAuthAPI) grantHostAllowed(trusted trustedHosts, host string) bool {
 	}
 	// Only the host is recorded, so any entry naming it keeps the grant refreshable; the full
 	// URI was checked when the code was exchanged.
-	u, ok := parseCanonicalRedirect("https://" + host + "/")
+	u, ok := oauthwire.ParseCanonicalRedirect("https://" + host + "/")
 	return ok && u.Host == u.Hostname() && trusted.hostTrusted(u.Host)
 }

@@ -126,24 +126,6 @@ func TestDevIdPErrorPageEchoesOnlyAPlainHost(t *testing.T) {
 	if strings.Contains(body, "b.example") || strings.Contains(body, "Rejected callback") {
 		t.Errorf("odd host was echoed:\n%s", body)
 	}
-	long := strings.Repeat("trusted-prefix.", 12) + "evil.example"
-	for raw, want := range map[string]string{
-		"javascript:alert(1)":                 "",
-		"javascript://h.example/%0aalert(1)":  "h.example",
-		"":                                    "",
-		"https://u:p@h.example:8443/x?y=1#z":  "h.example:8443",
-		"https://[::1]:3000/cb":               "[::1]:3000",
-		"https://" + strings.Repeat("a", 300): "",
-		"https://" + long:                     long, // never cut: the tail is the real domain
-		"https://bad\x7f.example/":            "",
-		"https://パスワードを入力してください。例.jp/cb":  "", // an instruction, not a host
-		"https://xn--28j2a3ar1p.example/": "xn--28j2a3ar1p.example",
-		"https://a b.example/":            "",
-	} {
-		if got := callbackHost(raw); got != want {
-			t.Errorf("callbackHost(%q) = %q, want %q", raw, got, want)
-		}
-	}
 }
 
 func TestDevIdPErrorPageCatalogueHasJaAndEnInStep(t *testing.T) {

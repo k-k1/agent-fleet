@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -101,11 +102,6 @@ func (a devIdPAPI) gateWith(methods string, page bool, h http.HandlerFunc) http.
 		}
 		h(w, r)
 	}
-}
-
-func noStore(w http.ResponseWriter) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Pragma", "no-cache")
 }
 
 // devIdPDiscovery is the OpenID Provider Metadata document (OpenID Connect Discovery 1.0 §3).
@@ -197,7 +193,7 @@ func (a devIdPAPI) authorizeRefuse(w http.ResponseWriter, r *http.Request, why s
 // host (and only the host) tells them nothing about someone else's client.
 func (a devIdPAPI) authorizeRefuseRedirect(w http.ResponseWriter, r *http.Request, why, redirectURI string) {
 	log.Printf("dev idp: authorize refused: %s", why)
-	a.writeErrPage(w, r, http.StatusBadRequest, devIdPErrRedirect, callbackHost(redirectURI))
+	a.writeErrPage(w, r, http.StatusBadRequest, devIdPErrRedirect, oauthwire.CallbackHost(redirectURI))
 }
 
 func (a devIdPAPI) authorize(w http.ResponseWriter, r *http.Request) {
@@ -263,7 +259,7 @@ func (a devIdPAPI) authorize(w http.ResponseWriter, r *http.Request) {
 		fail("invalid_request", "code_challenge_method without code_challenge")
 		return
 	}
-	if challenge != "" && !validPKCEChallenge(challenge) {
+	if challenge != "" && !oauthwire.ValidPKCEChallenge(challenge) {
 		fail("invalid_request", "malformed code_challenge")
 		return
 	}
@@ -301,39 +297,11 @@ func (a devIdPAPI) redirectBack(w http.ResponseWriter, r *http.Request, redirect
 	}
 	q.Set("iss", a.mgr.devIdPIssuer(r.Context()))
 	u.RawQuery = q.Encode()
-	noStore(w)
+	oauthwire.NoStore(w)
 	// The app's page may carry the code in Referer to whatever it loads next: the code is
 	// single-use and expires in a minute, and this keeps it off third parties anyway.
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, u.String(), http.StatusFound)
-}
-
-func validPKCEChallenge(s string) bool {
-	if len(s) != 43 { // base64url of a SHA-256 digest, unpadded
-		return false
-	}
-	for _, c := range []byte(s) {
-		if !isPKCEChar(c) || c == '.' || c == '~' {
-			return false
-		}
-	}
-	return true
-}
-
-func isPKCEChar(c byte) bool {
-	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~'
-}
-
-func validPKCEVerifier(s string) bool {
-	if len(s) < 43 || len(s) > 128 {
-		return false
-	}
-	for _, c := range []byte(s) {
-		if !isPKCEChar(c) {
-			return false
-		}
-	}
-	return true
 }
 
 // --- token --------------------------------------------------------------------
@@ -345,7 +313,7 @@ type devIdPTokenError struct {
 }
 
 func tokenError(w http.ResponseWriter, status int, code, desc string) {
-	noStore(w)
+	oauthwire.NoStore(w)
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Basic realm="dev-idp", charset="UTF-8"`)
 	}
@@ -406,7 +374,7 @@ func (a devIdPAPI) token(w http.ResponseWriter, r *http.Request) {
 	}
 	code := r.PostForm.Get("code")
 	now := a.now()
-	grant, state, err := a.mgr.store.ConsumeDevIdPCode(ctx, devIdPHash(code), now.Unix())
+	grant, state, err := a.mgr.store.ConsumeDevIdPCode(ctx, oauthwire.Hash(code), now.Unix())
 	if err != nil {
 		log.Printf("dev idp: consume code: %v", err)
 		tokenError(w, http.StatusInternalServerError, "server_error", "could not redeem the code")
@@ -436,7 +404,7 @@ func (a devIdPAPI) token(w http.ResponseWriter, r *http.Request) {
 	verifier := r.PostForm.Get("code_verifier")
 	if grant.Challenge != "" {
 		sum := sha256.Sum256([]byte(verifier))
-		if !validPKCEVerifier(verifier) || subtle.ConstantTimeCompare([]byte(devIdPB64.EncodeToString(sum[:])), []byte(grant.Challenge)) != 1 {
+		if !oauthwire.ValidPKCEVerifier(verifier) || subtle.ConstantTimeCompare([]byte(devIdPB64.EncodeToString(sum[:])), []byte(grant.Challenge)) != 1 {
 			tokenError(w, http.StatusBadRequest, "invalid_grant", "code_verifier does not match the code_challenge")
 			return
 		}
@@ -474,7 +442,7 @@ func (a devIdPAPI) token(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	access := "afdevtok-" + devIdPRandom(32)
+	access := "afdevtok-" + oauthwire.Random(32)
 	atHash := sha256.Sum256([]byte(access))
 	profile := devIdPParseProfile(grant.Claims)
 	idToken, err := signer.sign(devIdPIDToken{
@@ -500,7 +468,7 @@ func (a devIdPAPI) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.mgr.store.InsertDevIdPGrant(ctx, store.DevIdPGrant{
-		Hash: devIdPHash(access), Kind: store.DevIdPGrantAccess, Parent: grant.Hash,
+		Hash: oauthwire.Hash(access), Kind: store.DevIdPGrantAccess, Parent: grant.Hash,
 		ClientID: grant.ClientID, WorkspaceID: grant.WorkspaceID, MembershipID: grant.MembershipID,
 		IdentityID: grant.IdentityID, Scope: grant.Scope, Claims: grant.Claims,
 		ExpiresAt: now.Add(devIdPTokenTTL).Unix(),
@@ -518,7 +486,7 @@ func (a devIdPAPI) token(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	noStore(w)
+	oauthwire.NoStore(w)
 	writeJSON(w, http.StatusOK, devIdPTokenResponse{
 		AccessToken: access, TokenType: "Bearer", ExpiresIn: int(devIdPTokenTTL.Seconds()),
 		IDToken: idToken, Scope: grant.Scope,
@@ -551,7 +519,7 @@ type devIdPTokenResponse struct {
 func (a devIdPAPI) userinfo(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	deny := func() {
-		noStore(w)
+		oauthwire.NoStore(w)
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		http.Error(w, "invalid_token", http.StatusUnauthorized)
 	}
@@ -560,7 +528,7 @@ func (a devIdPAPI) userinfo(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
-	grant, ok, err := a.mgr.store.GetDevIdPAccess(ctx, devIdPHash(tok), a.now().Unix())
+	grant, ok, err := a.mgr.store.GetDevIdPAccess(ctx, oauthwire.Hash(tok), a.now().Unix())
 	if err != nil || !ok {
 		deny()
 		return
@@ -574,7 +542,7 @@ func (a devIdPAPI) userinfo(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
-	noStore(w)
+	oauthwire.NoStore(w)
 	writeJSON(w, http.StatusOK, devIdPUserinfo{devIdPProfile: devIdPParseProfile(grant.Claims), AfDev: true})
 }
 

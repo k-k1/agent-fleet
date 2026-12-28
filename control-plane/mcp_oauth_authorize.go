@@ -15,6 +15,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/consolepage"
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -75,7 +76,7 @@ func (p authorizeParams) dup(k string) bool { return len(p.q[k]) > 1 }
 func (a *mcpOAuthAPI) redirectBack(w http.ResponseWriter, r *http.Request, redirectURI, state string, extra url.Values) {
 	u, err := url.Parse(redirectURI)
 	if err != nil {
-		a.errPage(w, r, http.StatusBadRequest, mcpErrRedirect, callbackHost(redirectURI))
+		a.errPage(w, r, http.StatusBadRequest, mcpErrRedirect, oauthwire.CallbackHost(redirectURI))
 		return
 	}
 	q := u.Query()
@@ -87,7 +88,7 @@ func (a *mcpOAuthAPI) redirectBack(w http.ResponseWriter, r *http.Request, redir
 	}
 	q.Set("iss", a.issuer)
 	u.RawQuery = q.Encode()
-	noStore(w)
+	oauthwire.NoStore(w)
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
@@ -96,7 +97,7 @@ func redirectErr(code, desc string) url.Values {
 	return url.Values{"error": {code}, "error_description": {desc}}
 }
 
-func validS256Challenge(s string) bool { return validPKCEChallenge(s) }
+func validS256Challenge(s string) bool { return oauthwire.ValidPKCEChallenge(s) }
 
 // eligibleMemberships are the member's active memberships that this browser may use right now:
 // the same provider and network checks every Console call goes through (ADR 0047).
@@ -157,7 +158,7 @@ func (a *mcpOAuthAPI) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	case errMCPClientHostUntrusted:
 		log.Printf("mcp oauth: authorize refused: client host not trusted")
-		a.errPage(w, r, http.StatusBadRequest, mcpErrClientHost, callbackHost(p.get("client_id")))
+		a.errPage(w, r, http.StatusBadRequest, mcpErrClientHost, oauthwire.CallbackHost(p.get("client_id")))
 		return
 	default:
 		a.refuse(w, r, "client")
@@ -166,7 +167,7 @@ func (a *mcpOAuthAPI) authorize(w http.ResponseWriter, r *http.Request) {
 	redirectURI := p.get("redirect_uri")
 	if !a.redirectRegistered(trusted, cl.Redirects, redirectURI) {
 		log.Printf("mcp oauth: authorize refused: redirect_uri")
-		a.errPage(w, r, http.StatusBadRequest, mcpErrRedirect, callbackHost(redirectURI))
+		a.errPage(w, r, http.StatusBadRequest, mcpErrRedirect, oauthwire.CallbackHost(redirectURI))
 		return
 	}
 	state := p.get("state")
@@ -258,9 +259,9 @@ type mcpAuthRequest struct {
 }
 
 func (a *mcpOAuthAPI) issueCode(w http.ResponseWriter, r *http.Request, req mcpAuthRequest, identityID, membershipID string) {
-	code := "afmcp_code_" + devIdPRandom(32)
+	code := "afmcp_code_" + oauthwire.Random(32)
 	err := a.mgr.store.InsertMCPOAuthToken(r.Context(), store.MCPOAuthToken{
-		Hash: devIdPHash(code), Kind: store.MCPOAuthCode, ClientID: req.cl.ID, ClientName: req.cl.Name,
+		Hash: oauthwire.Hash(code), Kind: store.MCPOAuthCode, ClientID: req.cl.ID, ClientName: req.cl.Name,
 		IdentityID: identityID, MembershipID: membershipID, RedirectURI: req.redirectURI,
 		Challenge: req.challenge, Scope: scopeString(req.level), Resource: req.resource,
 		ExpiresAt: a.now().Add(mcpOAuthCodeTTL).Unix(),
@@ -277,9 +278,9 @@ func (a *mcpOAuthAPI) issueCode(w http.ResponseWriter, r *http.Request, req mcpA
 // approving. The ticket is the CSRF token: random, bound to this member, rendered only into
 // this page, and the redirect target comes from the stored request, never from the form.
 func (a *mcpOAuthAPI) askConsent(w http.ResponseWriter, r *http.Request, req mcpAuthRequest, ident store.Identity, ms []store.MembershipView) {
-	ticket := "afmcp_ask_" + devIdPRandom(32)
+	ticket := "afmcp_ask_" + oauthwire.Random(32)
 	err := a.mgr.store.InsertMCPOAuthToken(r.Context(), store.MCPOAuthToken{
-		Hash: devIdPHash(ticket), Kind: store.MCPOAuthConsent, ClientID: req.cl.ID, ClientName: req.cl.Name,
+		Hash: oauthwire.Hash(ticket), Kind: store.MCPOAuthConsent, ClientID: req.cl.ID, ClientName: req.cl.Name,
 		IdentityID: ident.ID, RedirectURI: req.redirectURI, Challenge: req.challenge,
 		Scope: scopeString(req.level), Resource: req.resource, State: req.state,
 		ExpiresAt: a.now().Add(mcpOAuthConsentTTL).Unix(),
@@ -302,7 +303,7 @@ func (a *mcpOAuthAPI) askConsent(w http.ResponseWriter, r *http.Request, req mcp
 		Scope                            string
 	}{
 		mcpShell: a.shell(r, lang), T: mcpConsentText[lang], Ticket: ticket, Action: mcpOAuthConsent,
-		Host: callbackHost(req.redirectURI), ClientName: req.cl.Name,
+		Host: oauthwire.CallbackHost(req.redirectURI), ClientName: req.cl.Name,
 		RedirectURI: req.redirectURI, CIMD: req.cl.CIMD,
 		Loopback: a.classifyRedirect(nil /* loopback needs no trusted list */, req.redirectURI) == redirectLoopback,
 		CanWrite: req.level >= scopeRank(scopeWrite), Scope: scopeRead,
@@ -364,7 +365,7 @@ func (a *mcpOAuthAPI) consent(w http.ResponseWriter, r *http.Request) {
 		a.consentRefuse(w, r, http.StatusForbidden, "membership")
 		return
 	}
-	g, spend, err := a.mgr.store.ConsumeMCPOAuthToken(ctx, devIdPHash(ticket), store.MCPOAuthConsent, a.now().Unix())
+	g, spend, err := a.mgr.store.ConsumeMCPOAuthToken(ctx, oauthwire.Hash(ticket), store.MCPOAuthConsent, a.now().Unix())
 	if err != nil {
 		log.Printf("mcp oauth: consume consent: %v", err)
 		a.consentRefuse(w, r, http.StatusInternalServerError, "store")
@@ -420,7 +421,7 @@ func (a *mcpOAuthAPI) consent(w http.ResponseWriter, r *http.Request) {
 }
 
 func pkceMatches(verifier, challenge string) bool {
-	if !validPKCEVerifier(verifier) {
+	if !oauthwire.ValidPKCEVerifier(verifier) {
 		return false
 	}
 	sum := sha256.Sum256([]byte(verifier))

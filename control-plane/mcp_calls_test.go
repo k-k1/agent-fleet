@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -193,7 +194,7 @@ func TestMCPCallsNeverRecordSecrets(t *testing.T) {
 	if !strings.Contains(buf, "no_such_tool") {
 		t.Fatalf("tool name expected in the buffer: %s", buf)
 	}
-	for _, s := range []string{tk.Access, devIdPHash(tk.Access), hashPAT(tk.Access), tk.Refresh, devIdPHash(tk.Refresh), "Bearer", secretArg, "medical.txt"} {
+	for _, s := range []string{tk.Access, oauthwire.Hash(tk.Access), hashPAT(tk.Access), tk.Refresh, oauthwire.Hash(tk.Refresh), "Bearer", secretArg, "medical.txt"} {
 		if strings.Contains(buf, s) || strings.Contains(logs.String(), s) {
 			t.Errorf("secret %q found in the buffer or the log", s)
 		}

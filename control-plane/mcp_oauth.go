@@ -42,6 +42,8 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
+	"github.com/k-k1/agent-fleet/control-plane/internal/publicip"
 	"github.com/k-k1/agent-fleet/control-plane/internal/ratelimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -301,7 +303,7 @@ const (
 // userinfo, a fragment or a backslash are refused rather than normalised, because every
 // normalisation is a chance for this check and the browser to disagree.
 func (a *mcpOAuthAPI) classifyRedirect(trusted trustedHosts, raw string) redirectClass {
-	u, ok := parseCanonicalRedirect(raw)
+	u, ok := oauthwire.ParseCanonicalRedirect(raw)
 	if !ok {
 		return redirectRefused
 	}
@@ -381,7 +383,7 @@ var (
 // with a path on a trusted host, so the server never makes a request to an address a stranger
 // chose.
 func (a *mcpOAuthAPI) cimdURLAllowed(trusted trustedHosts, id string) (*url.URL, bool) {
-	u, ok := parseCanonicalRedirect(id)
+	u, ok := oauthwire.ParseCanonicalRedirect(id)
 	if !ok || u.Scheme != "https" || u.Host != u.Hostname() || !trusted.hostTrusted(u.Host) ||
 		u.RawQuery != "" || u.ForceQuery || len(u.Path) < 2 || path.Clean(u.Path) != u.Path {
 		return nil, false
@@ -443,7 +445,7 @@ func (a *mcpOAuthAPI) loadCIMD(ctx context.Context, trusted trustedHosts, id str
 	if _, ok := a.cimdURLAllowed(trusted, id); !ok {
 		// Nothing was fetched. Name the host only when it is the single thing wrong: a plain https
 		// host (no userinfo, no port) that is off the list.
-		if u, ok := parseCanonicalRedirect(id); ok && u.Scheme == "https" && u.Host == u.Hostname() && !trusted.hostTrusted(u.Host) {
+		if u, ok := oauthwire.ParseCanonicalRedirect(id); ok && u.Scheme == "https" && u.Host == u.Hostname() && !trusted.hostTrusted(u.Host) {
 			return mcpClient{}, errMCPClientHostUntrusted
 		}
 		return mcpClient{}, errMCPClientUnknown
@@ -625,40 +627,13 @@ func publicDialControl(_, address string, _ syscall.RawConn) error {
 		return err
 	}
 	ip, err := netip.ParseAddr(host)
-	if err != nil || !isPublicIP(ip) {
+	if err != nil || !publicip.Is(ip) {
 		return fmt.Errorf("refusing to dial non-public address %s", host)
 	}
 	return nil
 }
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
-
-func isPublicIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() &&
-		!ip.IsLinkLocalUnicast() && !ip.IsMulticast() && !ip.IsUnspecified() && !cgnat.Contains(ip)
-}
-
 // --- dynamic client registration (RFC 7591) ---------------------------------------
-
-func registerSource(r *http.Request) string {
-	if info := clientIPFrom(r.Context()); info.OK {
-		return registerSourceKey(info.IP)
-	}
-	return "unknown"
-}
-
-// registerSourceKey is the rate-limit key of one source. An IPv6 subscriber holds a whole /64
-// (often more), so keying on the full address would hand one source 2^64 buckets of its own.
-func registerSourceKey(ip netip.Addr) string {
-	ip = ip.Unmap()
-	if ip.Is6() {
-		if p, err := ip.Prefix(64); err == nil {
-			return p.String()
-		}
-	}
-	return ip.String()
-}
 
 // mcpRegError is the RFC 7591 §3.2.2 error body.
 type mcpRegError struct {
@@ -678,7 +653,7 @@ type mcpRegistered struct {
 }
 
 func regError(w http.ResponseWriter, status int, code, desc string) {
-	noStore(w)
+	oauthwire.NoStore(w)
 	writeJSON(w, status, mcpRegError{Error: code, Description: desc})
 }
 
@@ -741,7 +716,7 @@ func (a *mcpOAuthAPI) register(w http.ResponseWriter, r *http.Request) {
 		log.Printf("mcp oauth: prune: %v", err)
 	}
 	uris, _ := json.Marshal(req.RedirectURIs)
-	c := store.MCPOAuthClient{ClientID: "afmcp-" + strings.ToLower(devIdPRandom(18)), Name: cleanClientName(req.ClientName),
+	c := store.MCPOAuthClient{ClientID: "afmcp-" + strings.ToLower(oauthwire.Random(18)), Name: cleanClientName(req.ClientName),
 		RedirectURIs: string(uris), CreatedAt: now.Unix()}
 	evicted, err := a.mgr.store.CreateMCPOAuthClient(ctx, c, mcpOAuthMaxClients)
 	if evicted || errors.Is(err, store.ErrMCPOAuthClientCap) {
@@ -756,7 +731,7 @@ func (a *mcpOAuthAPI) register(w http.ResponseWriter, r *http.Request) {
 		regError(w, http.StatusInternalServerError, "server_error", "could not register the client")
 		return
 	}
-	noStore(w)
+	oauthwire.NoStore(w)
 	writeJSON(w, http.StatusCreated, mcpRegistered{
 		ClientID: c.ClientID, IssuedAt: c.CreatedAt, ClientName: c.Name, RedirectURIs: req.RedirectURIs,
 		AuthMethod: "none", GrantTypes: []string{"authorization_code", "refresh_token"}, ResponseType: []string{"code"},

@@ -3,6 +3,7 @@
 package ratelimit
 
 import (
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -62,4 +63,16 @@ func (l *Limiter) Allow(key string, now time.Time) bool {
 	}
 	l.hits[key] = append(recent, now)
 	return true
+}
+
+// SourceKey is the rate-limit key of one source. An IPv6 subscriber holds a whole /64
+// (often more), so keying on the full address would hand one source 2^64 buckets of its own.
+func SourceKey(ip netip.Addr) string {
+	ip = ip.Unmap()
+	if ip.Is6() {
+		if p, err := ip.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return ip.String()
 }
