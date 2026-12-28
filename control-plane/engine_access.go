@@ -25,7 +25,7 @@ type engineRoleGate interface {
 // engineGate is a gate that can also say why it refuses.
 type engineGate interface {
 	engineRoleGate
-	// forbidden is the refusal for a role that may not be used, or nil.
+	// Forbidden is the refusal for a role that may not be used, or nil.
 	Forbidden(api string) *apiError
 }
 
@@ -57,7 +57,7 @@ func (g memberEngineGate) memberAllowed(api string) bool {
 	return role == "" || g.acc.Allows(g.membershipID, role)
 }
 
-// forbidden is the refusal for a role this member may not use, or nil. Same code for both
+// Forbidden is the refusal for a role this member may not use, or nil. Same code for both
 // layers — the Agent treats either as "not offered" — but the message says which one, since
 // the person who can change it differs (super_admin vs tenant_admin).
 func (g memberEngineGate) Forbidden(api string) *apiError {

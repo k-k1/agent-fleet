@@ -232,7 +232,7 @@ func (g engineGateway) IssueSessionToken(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// catalog is what the Agent asks so it can write the provider block into opencode's config:
+// Catalog is what the Agent asks so it can write the provider block into opencode's config:
 // which engines exist, what provider id they answer to, and which model ids they offer. It
 // never touches the engines themselves — the whole point is that the launch menu can be
 // drawn while every engine is asleep.
@@ -577,7 +577,7 @@ func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 // is what stands, exactly as before this route existed.
 const enginePropsTimeout = 5 * time.Second
 
-// props answers GET /engine/{key}/props. It is the one bounce ADR 0093's phase 0 adds: the
+// Props answers GET /engine/{key}/props. It is the one bounce ADR 0093's phase 0 adds: the
 // window llama-server actually started with (`default_generation_settings.n_ctx`) has had no way
 // back to the Agent since ADR 0072 — the catalogue's `context_tokens` only ever travels the other
 // direction, through the active set and the sidecar preset to `--ctx-size`.
@@ -1204,7 +1204,7 @@ func engineUpstreamErrorCode(body []byte) string {
 	return strings.TrimSpace(t)
 }
 
-// plain is the non-streaming path. There is nowhere to put a heartbeat, so this one really
+// Plain is the non-streaming path. There is nowhere to put a heartbeat, so this one really
 // does have to answer 503 when the wait runs out — which is why the streaming path exists.
 func (g engineGateway) Plain(w http.ResponseWriter, r *http.Request, eng *engineRuntimeState,
 	claims engineSessionClaims, mv store.MembershipView, body []byte) {
@@ -1289,7 +1289,7 @@ var engineMakeWakeContext func() (context.Context, context.CancelFunc)
 // being synced onto its instance — measured on af-sandbox on 2026-09-19: a request 2m20s into a
 // cold start was told "1 file(s) to go", and the file landed three minutes later. The image
 // providers retry that refusal for a quarter of an hour (imagegen/sdcpp.go's sdcppRetryable), so
-// ADR 0079 decision 6 could rest on `plain` copying the far status and body through. A CHAT
+// ADR 0079 decision 6 could rest on `Plain` copying the far status and body through. A CHAT
 // client has no such retry, and on the streamed path the 200 has already gone out — so the far
 // side's "ask again" arrived as a terminal error in the stream and the turn died. Measured with
 // opencode, which ended the turn with `UnknownError`.
@@ -1478,7 +1478,7 @@ func enginePathSafe(p string) bool {
 // `engine_waking` (ADR 0079 decision 6).
 //
 // 🔴 This, and not the longer hold, is what makes a borrowed cold start work. Without it the
-// deadline fires inside enginedial.Client.Do and `plain` reports `engine_unavailable` — which both
+// deadline fires inside enginedial.Client.Do and `Plain` reports `engine_unavailable` — which both
 // image providers refuse to retry (workspace/agent/internal/imagegen/sdcpp.go's sdcppRetryable,
 // shared with comfy), while they retry `engine_waking` for sixteen minutes. A GPU on its way up
 // over there would be a permanent failure over here, reported as a start that failed.

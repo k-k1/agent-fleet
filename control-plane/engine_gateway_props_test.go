@@ -531,7 +531,7 @@ func TestEnginePropsSingleModelNeverReadsV1Models(t *testing.T) {
 		t.Fatalf("single-model props: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 	if sawModels {
-		t.Error("props() read /v1/models for an engine whose /props already answered a real window")
+		t.Error("Props() read /v1/models for an engine whose /props already answered a real window")
 	}
 }
 
@@ -585,6 +585,6 @@ func TestEnginePropsBorrowedRowNeverAugmentedLocally(t *testing.T) {
 		t.Errorf("body = %s, a borrowed row must not be augmented locally", rec.Body.String())
 	}
 	if farSawModels {
-		t.Error("this deployment dialed the far side's /v1/models directly — that goes through the far gateway's serve(), the wake path this route exists to avoid")
+		t.Error("this deployment dialed the far side's /v1/models directly — that goes through the far gateway's Serve(), the wake path this route exists to avoid")
 	}
 }
