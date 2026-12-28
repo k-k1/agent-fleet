@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -70,8 +72,115 @@ func TestInviteIdentityConcurrentSamePerson(t *testing.T) {
 	})
 }
 
-// The fallback after a unique violation must not turn the refusal of somebody else's address
-// into a success, whether or not the refused key already has a row.
+// Two people whose addresses reduce to one key ("a.b@x", "a-b@x") must end up as two
+// identities even when their first logins overlap: sharing one means sharing its workspace.
+func TestIdentityConcurrentKeyCollision(t *testing.T) {
+	st := identityRaceStore(t)
+	ctx := context.Background()
+	calls := map[string]func(email, key string) (Identity, error){
+		"upsert": func(email, key string) (Identity, error) { return st.UpsertIdentity(ctx, email, key, "") },
+		"invite": func(email, key string) (Identity, error) { return st.InviteIdentity(ctx, email, key, "default") },
+	}
+	// Both people also race for the address-less row an invite by key leaves behind.
+	calls["claim"] = calls["upsert"]
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			for round := range 100 {
+				key := fmt.Sprintf("%s-%d-x", name, round)
+				if name == "claim" {
+					if _, err := st.InviteIdentity(ctx, "", key, "default"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				emails := []string{fmt.Sprintf("%s.%d@x", name, round), fmt.Sprintf("%s-%d@x", name, round)}
+				got := make([]Identity, 8)
+				errs := make([]error, len(got))
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				for i := range got {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						got[i], errs[i] = call(emails[i%2], key)
+					}()
+				}
+				close(start)
+				wg.Wait()
+				for i := range got {
+					if errs[i] != nil || got[i].Email != emails[i%2] || got[i].ID != got[i%2].ID {
+						t.Fatalf("round %d: call %d for %s = %+v, %v", round, i, emails[i%2], got[i], errs[i])
+					}
+				}
+				if got[0].ID == got[1].ID {
+					t.Fatalf("round %d: both people got identity %+v", round, got[0])
+				}
+			}
+		})
+	}
+}
+
+// The interleaving itself, on every run: a row for the key appears after the caller chose
+// the key and before its insert runs.
+func TestIdentityRowAppearsDuringTheInsert(t *testing.T) {
+	const key, email = "raced-key", "raced@example.com"
+	calls := map[string]func(*SQL) (Identity, error){
+		"upsert": func(st *SQL) (Identity, error) {
+			return st.UpsertIdentity(context.Background(), email, key, "")
+		},
+		"invite": func(st *SQL) (Identity, error) {
+			return st.InviteIdentity(context.Background(), email, key, "default")
+		},
+	}
+	for name, call := range calls {
+		for _, tc := range []struct {
+			rowEmail  string
+			same      bool   // the caller ends up on the row that appeared
+			rowAfter  string // that row's address afterwards, for upsert
+			rowInvite string // and for invite, which never writes an address
+		}{
+			{email, true, email, email},
+			{"", true, email, ""},
+			{"other@example.com", false, "other@example.com", "other@example.com"},
+		} {
+			t.Run(fmt.Sprintf("%s/row=%q", name, tc.rowEmail), func(t *testing.T) {
+				ctx := context.Background()
+				st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { st.Close() })
+				if _, err := st.db.ExecContext(ctx, `CREATE TRIGGER raced BEFORE INSERT ON identity
+					WHEN NEW.id <> 'winner' AND NOT EXISTS (SELECT 1 FROM identity WHERE id='winner') BEGIN
+					  INSERT INTO identity(id, email, user_key) VALUES('winner', '`+tc.rowEmail+`', '`+key+`');
+					END`); err != nil {
+					t.Fatal(err)
+				}
+				got, err := call(st)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := tc.rowAfter
+				if name == "invite" {
+					want = tc.rowInvite
+				}
+				if (got.ID == "winner") != tc.same {
+					t.Errorf("got %+v, want the row that appeared: %v", got, tc.same)
+				}
+				if !tc.same && got.Email != email {
+					t.Errorf("own identity = %+v, want the address %s", got, email)
+				}
+				row, _, err := st.GetIdentityByUserKey(ctx, key)
+				if err != nil || row.ID != "winner" || row.Email != want {
+					t.Errorf("row that appeared = %+v, %v, want the address %q", row, err, want)
+				}
+			})
+		}
+	}
+}
+
+// Starting over after a lost race must not turn the refusal of somebody else's address into a
+// success, whether or not the refused key already has a row.
 func TestIdentityEmailHeldByAnotherKeyIsRefused(t *testing.T) {
 	for name, st := range guardStores(t) {
 		t.Run(name, func(t *testing.T) {
@@ -85,12 +194,12 @@ func TestIdentityEmailHeldByAnotherKeyIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, key := range []string{"newcomer", "placeholder"} {
-				if got, err := st.UpsertIdentity(ctx, email, key, ""); !isUniqueViolation(err) {
-					t.Errorf("upsert %s with a held address = %+v, %v, want a unique violation", key, got, err)
+				if got, err := st.UpsertIdentity(ctx, email, key, ""); !errors.Is(err, ErrEmailHeld) {
+					t.Errorf("upsert %s with a held address = %+v, %v, want ErrEmailHeld", key, got, err)
 				}
 			}
-			if got, err := st.InviteIdentity(ctx, email, "newcomer", "default"); !isUniqueViolation(err) {
-				t.Errorf("invite with a held address = %+v, %v, want a unique violation", got, err)
+			if got, err := st.InviteIdentity(ctx, email, "newcomer", "default"); !errors.Is(err, ErrEmailHeld) {
+				t.Errorf("invite with a held address = %+v, %v, want ErrEmailHeld", got, err)
 			}
 			if _, ok, err := st.GetIdentityByUserKey(ctx, "newcomer"); err != nil || ok {
 				t.Errorf("refused key has a row: ok=%v err=%v", ok, err)
