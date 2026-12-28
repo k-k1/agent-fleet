@@ -316,21 +316,29 @@ func (s *SQL) EnsureMembership(ctx context.Context, identityID, tenantID, role s
 	} else if ok {
 		return m, nil
 	}
-	if err := s.checkDefaultMemberKeyFree(ctx, s.db, identityID, tenantID); err != nil {
-		return Membership{}, err
-	}
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO membership(id, identity_id, tenant_id, role, status, created_at)
-		 VALUES(?, ?, ?, ?, 'active', ?) ON CONFLICT(identity_id, tenant_id) DO NOTHING`,
-		NewID(), identityID, tenantID, role, NowTS()); err != nil {
-		return Membership{}, err
-	}
+	// The insert takes the identity's lock before it writes, as an invite does. Without it, on
+	// Postgres, an invite that holds the lock waits for this row's unique index entry while the
+	// row's foreign key check waits for the invite, and one of them fails as a deadlock.
 	var m Membership
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, identity_id, tenant_id, role, status, created_at FROM membership
-		 WHERE identity_id=? AND tenant_id=?`, identityID, tenantID).
-		Scan(&m.ID, &m.IdentityID, &m.TenantID, &m.Role, &m.Status, &m.CreatedAt)
-	return m, err
+	err := s.withIdentityLock(ctx, identityID, func(tx *sqlTx) error {
+		if err := s.checkDefaultMemberKeyFree(ctx, tx, identityID, tenantID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO membership(id, identity_id, tenant_id, role, status, created_at)
+			 VALUES(?, ?, ?, ?, 'active', ?) ON CONFLICT(identity_id, tenant_id) DO NOTHING`,
+			NewID(), identityID, tenantID, role, NowTS()); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx,
+			`SELECT id, identity_id, tenant_id, role, status, created_at FROM membership
+			 WHERE identity_id=? AND tenant_id=?`, identityID, tenantID).
+			Scan(&m.ID, &m.IdentityID, &m.TenantID, &m.Role, &m.Status, &m.CreatedAt)
+	})
+	if err != nil {
+		return Membership{}, err
+	}
+	return m, nil
 }
 
 func (s *SQL) GetMembership(ctx context.Context, identityID, tenantID string) (Membership, bool, error) {

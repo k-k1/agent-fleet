@@ -1057,8 +1057,10 @@ type rowQuerier interface {
 }
 
 // withIdentityLock runs fn in a transaction that holds the identity row's lock. Postgres:
-// SELECT ... FOR UPDATE, so link and invite serialise on the person. SQLite: one
-// connection and one writer, so the transaction alone serialises.
+// SELECT ... FOR UPDATE, so link, invite and EnsureMembership serialise on the person.
+// Whatever adds a membership must hold it: the foreign key check needs the row anyway, and
+// asking for it only after the insert can deadlock with a holder. SQLite: one connection and
+// one writer, so the transaction alone serialises.
 func (s *SQL) withIdentityLock(ctx context.Context, identityID string, fn func(tx *sqlTx) error) error {
 	return s.inTx(ctx, func(tx *sqlTx) error {
 		if err := s.lockIdentity(ctx, tx, identityID); err != nil {
