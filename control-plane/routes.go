@@ -24,6 +24,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
@@ -874,12 +875,12 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("GET /api/connections/git/bitbucket/oauth/start", conn.BitbucketStart)
 	mux.HandleFunc("GET /api/oauth/bitbucket/callback", conn.BitbucketCallback)
 	mux.HandleFunc("GET /api/oauth/jira/callback", conn.JiraCallback)
-	mux.HandleFunc("POST /api/connections/teams/oauth/start", withRes(cfg.handleTeamsOAuthStart))
+	mux.HandleFunc("POST /api/connections/teams/oauth/start", withRes(onSignInWorkspace(cfg.teams().Start)))
 	mux.HandleFunc("DELETE /api/connections/teams", proxy.withResolved(cfg.teamsDisconnect(rest)))
 	mux.HandleFunc("POST /api/connections/teams/confirm", proxy.withResolved(cfg.teamsConfirm(rest)))
 	// Beside its GET and DELETE in registerScheduleRoutes; this one asks the Agent for the destination.
 	mux.HandleFunc("PUT /api/schedules/{id}/teams-permission", withRes(cfg.giveTeamsPermission(newScheduleAPI(cfg.mgr))))
-	mux.HandleFunc("GET "+teamsOAuthCallbackPath, cfg.handleTeamsOAuthCallback)
+	mux.HandleFunc("GET "+teamssignin.CallbackPath, cfg.teams().Callback)
 	// Which OAuth buttons this member's tenant can offer (docs/log/71 §71.4). CP-native and
 	// separate from GET /api/connections on purpose: that one is proxied to the Agent
 	// and answers 502 while the workspace is stopped, which is exactly when this tab is
@@ -893,8 +894,8 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	gob := newGitOAuthBridgeAPI(cfg.mgr)
 	mux.HandleFunc("POST /internal/git-oauth/bitbucket/refresh", gob.withGitOAuthToken(gob.refreshBitbucket))
 	mux.HandleFunc("POST /internal/git-oauth/jira/refresh", gob.withGitOAuthToken(gob.refreshJira))
-	mux.HandleFunc("POST /internal/teams/oauth/token", gob.withGitOAuthToken(gob.teamsToken))
-	mux.HandleFunc("GET /internal/teams/app", gob.withGitOAuthToken(gob.teamsAppState))
+	mux.HandleFunc("POST /internal/teams/oauth/token", gob.withGitOAuthToken(cfg.teams().Token))
+	mux.HandleFunc("GET /internal/teams/app", gob.withGitOAuthToken(cfg.teams().AppState))
 	// Posts of a schedule the member permitted beforehand (teams_permission.go).
 	mux.HandleFunc("POST /internal/teams/posts/claim", gob.withGitOAuthToken(gob.teamsClaim))
 	mux.HandleFunc("POST /internal/teams/posts/{id}/report", gob.withGitOAuthToken(gob.teamsReport))

@@ -104,7 +104,7 @@ var connectionRelays = []agentRelay{
 	{route: "PUT /api/connections/jira", audit: auditConnection("jira", "save", nil)},
 	{route: "DELETE /api/connections/jira", audit: auditConnection("jira", "delete", nil)},
 	{route: "PUT /api/connections/jira/site"},
-	// Microsoft Teams (ADR 0154). The sign-in itself is oauth_teams.go's. The confirmation of the
+	// Microsoft Teams (ADR 0154). The sign-in itself is internal/teamssignin's. The confirmation of the
 	// account is signed: a session must not confirm one for its member. Wrapped: it ends the permissions
 	// given for another account (teamsConfirm).
 	{route: "POST /api/connections/teams/confirm", audit: auditConnection("teams", "confirm", nil), sign: signBody, wrapped: true},

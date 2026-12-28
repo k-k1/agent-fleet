@@ -24,13 +24,17 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/connectsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
 )
 
 // The provider slugs. They are the same strings the connection routes already use
@@ -53,7 +57,7 @@ const (
 	gitOAuthJira = connectsrv.Jira
 	// gitOAuthTeams is the tenant's Entra app for Microsoft Teams (ADR 0154), here for the same
 	// reason as Jira's. Its row also names the directory.
-	gitOAuthTeams = "teams"
+	gitOAuthTeams = teamssignin.Provider
 )
 
 // gitOAuthProviders is the closed set, in display order.
@@ -243,4 +247,51 @@ func connectErr(e *apiError) *connectsrv.APIError {
 		return nil
 	}
 	return &connectsrv.APIError{Status: e.status, Code: e.code, Message: e.message}
+}
+
+// teamsApp is the tenant's Entra app.
+func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App, bool, error) {
+	// One read, so a save meanwhile cannot pair a secret with another app's directory or scopes.
+	row, found, err := m.store.GetTenantGitOAuth(ctx, tenantID, gitOAuthTeams)
+	if err != nil || !found || row.ClientID == "" || !teamsauth.ValidDirectoryID(row.DirectoryID) {
+		return teamsauth.App{}, false, err
+	}
+	secret, err := m.openGitOAuthSecret(ctx, row)
+	if err != nil {
+		return teamsauth.App{}, false, err
+	}
+	groups := parseScopeGroups(gitOAuthTeams, row.ScopeGroups)
+	return teamsauth.App{ClientID: row.ClientID, Secret: secret, SecretRev: row.SecretRev, DirectoryID: row.DirectoryID,
+		Post: slices.Contains(groups, scopeGroupTeamsPost), Mentions: slices.Contains(groups, scopeGroupTeamsMentions),
+		Files: slices.Contains(groups, scopeGroupTeamsFiles), Chats: slices.Contains(groups, scopeGroupTeamsChats),
+		Unattended: store.TeamsUnattendedAllowed(row)}, true, nil
+}
+
+// cpTeams is the Control Plane as the Teams sign-in sees it.
+type cpTeams struct{ c config }
+
+var _ teamssignin.CP = cpTeams{}
+
+func (c config) teams() teamssignin.API { return teamssignin.New(cpTeams{c}) }
+
+func (d cpTeams) Store() store.Store        { return d.c.mgr.store }
+func (d cpTeams) AgentClient() *http.Client { return agentHTTPClient }
+func (d cpTeams) App(ctx context.Context, tenantID string) (teamsauth.App, bool, error) {
+	return d.c.mgr.teamsApp(ctx, tenantID)
+}
+func (d cpTeams) RedirectURI() string                                   { return d.c.mgr.gitOAuthRedirectURI(gitOAuthTeams) }
+func (d cpTeams) CallbackCaller(r *http.Request) (store.Identity, bool) { return d.c.callbackCaller(r) }
+func (d cpTeams) Workspace(ctx context.Context, identityID, membershipID string) (agentsignin.Workspace, bool) {
+	return mcpSignInAdapter{d.c}.Workspace(ctx, identityID, membershipID)
+}
+func (d cpTeams) Lock(membershipID string) func() { return d.c.mgr.lockTeams(membershipID) }
+func (d cpTeams) SignMember(ws agentsignin.Workspace, method, path string, body []byte) (string, string, error) {
+	// Only what memberOriginSign reads: the IDs of the workspace, its membership and the identity. A
+	// claim taken from another field would be signed empty here.
+	res := &resolved{rt: ws.RT, ws: store.Workspace{ID: ws.ID, MembershipID: ws.MV.MembershipID}, ident: ws.Ident, mv: ws.MV}
+	mark, aerr := d.c.mgr.memberOriginSign(res, method, path, "", body, time.Now())
+	if aerr != nil {
+		return "", "", errors.New(aerr.message)
+	}
+	return memberOriginHeader, mark, nil
 }

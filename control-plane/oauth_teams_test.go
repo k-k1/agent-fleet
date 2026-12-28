@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,10 +15,10 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
-
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
 )
 
 // ADR 0154 decision 4, Control Plane half. What is pinned: the secret and the endpoint come from
@@ -112,8 +113,10 @@ func (f *mcpClientFixture) teamsStart(t *testing.T, m *mcpClientMember) (*httpte
 	m.agent.StartBody = `{"codeChallenge":"synthetic-challenge"}`
 	r := f.asMember(httptest.NewRequest(http.MethodPost, "/api/connections/teams/oauth/start", nil), m)
 	w := httptest.NewRecorder()
-	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleTeamsOAuthStart)(w, r)
-	var out teamsStartWire
+	newAgentProxyAPI(f.cfg.mgr).withResolved(onSignInWorkspace(f.cfg.teams().Start))(w, r)
+	var out struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	u, _ := url.Parse(out.AuthorizeURL)
 	if u == nil {
@@ -123,22 +126,21 @@ func (f *mcpClientFixture) teamsStart(t *testing.T, m *mcpClientMember) (*httpte
 }
 
 func (f *mcpClientFixture) teamsCallback(session *http.Cookie, query string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodGet, teamsOAuthCallbackPath+"?"+query, nil)
+	r := httptest.NewRequest(http.MethodGet, teamssignin.CallbackPath+"?"+query, nil)
 	if session != nil {
 		r.AddCookie(session)
 	}
 	w := httptest.NewRecorder()
-	f.cfg.handleTeamsOAuthCallback(w, r)
+	f.cfg.teams().Callback(w, r)
 	return w
 }
 
-func (f *mcpClientFixture) teamsBridge(m *mcpClientMember, in teamsTokenIn) *httptest.ResponseRecorder {
+func (f *mcpClientFixture) teamsBridge(m *mcpClientMember, in teamssignin.TokenIn) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(in)
 	r := httptest.NewRequest(http.MethodPost, "/internal/teams/oauth/token", strings.NewReader(string(b)))
 	r.Header.Set("Authorization", "Bearer "+mintGitOAuthToken(gitOAuthSignKey(f.cfg.mgr.tokenSigningRoot()), m.mem.ID))
 	w := httptest.NewRecorder()
-	api := newGitOAuthBridgeAPI(f.cfg.mgr)
-	api.withGitOAuthToken(api.teamsToken)(w, r)
+	newGitOAuthBridgeAPI(f.cfg.mgr).withGitOAuthToken(f.cfg.teams().Token)(w, r)
 	return w
 }
 
@@ -241,7 +243,8 @@ func TestTeamsOAuthCallback(t *testing.T) {
 	if _, ok, _, _ := f.st.TakeMCPClientOAuthState(context.Background(), mcpState, time.Now().Unix()); !ok {
 		t.Error("the Teams callback spent an MCP sign-in's state")
 	}
-	for _, spell := range []func(string) string{func(s string) string { return s }, teamsStateKey} {
+	for _, spell := range []func(string) string{func(s string) string { return s },
+		func(s string) string { return agentsignin.TeamsServerID + "/" + s }} {
 		r := httptest.NewRequest(http.MethodGet, "/oauth2/mcp/callback?code=synthetic-code&state="+url.QueryEscape(spell(begin())), nil)
 		r.AddCookie(f.alice.session)
 		w := httptest.NewRecorder()
@@ -307,9 +310,9 @@ func TestTeamsSignInConnects(t *testing.T) {
 		status, asked      int
 	}{
 		{"nothing else in use", `{"pending":{"signInId":"in-1","ready":true}}`, "ok", 0, 1},
-		{"another account in use", `{"connected":true,"pending":{"signInId":"in-1"}}`, teamsAskAccount, 0, 0},
-		{"an Agent that names no sign-in", `{"pending":{"ready":true}}`, teamsAskAccount, 0, 0},
-		{"refused by the Agent", `{"pending":{"signInId":"in-1","ready":true}}`, teamsAskAccount, http.StatusForbidden, 1},
+		{"another account in use", `{"connected":true,"pending":{"signInId":"in-1"}}`, teamssignin.AskAccount, 0, 0},
+		{"an Agent that names no sign-in", `{"pending":{"ready":true}}`, teamssignin.AskAccount, 0, 0},
+		{"refused by the Agent", `{"pending":{"signInId":"in-1","ready":true}}`, teamssignin.AskAccount, http.StatusForbidden, 1},
 	} {
 		_, q := f.teamsStart(t, f.alice)
 		agent.CallbackBody, agent.ConfirmStatus = c.answer, c.status
@@ -326,6 +329,15 @@ func TestTeamsSignInConnects(t *testing.T) {
 			if call.Raw != `{"signInId":"in-1"}` || call.Header.Get(memberOriginHeader) == "" {
 				t.Errorf("%s: confirmation %s, signed %v", c.name, call.Raw, call.Header.Get(memberOriginHeader) != "")
 			}
+			parts := strings.Split(call.Header.Get(memberOriginHeader), ".")
+			var mark memberOriginClaims
+			if raw, err := base64.RawURLEncoding.DecodeString(parts[min(1, len(parts)-1)]); err != nil || json.Unmarshal(raw, &mark) != nil {
+				t.Fatalf("%s: mark = %v", c.name, parts)
+			}
+			if mark.Membership != f.alice.mem.ID || mark.Subject != f.alice.ident.ID || mark.Workspace != "W-g-alice" ||
+				mark.Method != http.MethodPost || mark.Path != "/connections/teams/confirm" {
+				t.Errorf("%s: marked as %+v", c.name, mark)
+			}
 		}
 	}
 	// A browser that is not the member's connects nothing.
@@ -341,14 +353,14 @@ func TestTeamsTokenBridgeExchange(t *testing.T) {
 	e := newFakeEntra(t)
 	f := newMCPClientFixture(t)
 	putTeamsApp(t, f, teamsTestClient, "")
-	in := teamsTokenIn{GrantType: "authorization_code", State: "s1", Code: "synthetic-code", CodeVerifier: "v",
+	in := teamssignin.TokenIn{GrantType: "authorization_code", State: "s1", Code: "synthetic-code", CodeVerifier: "v",
 		ClientID: "someone-elses", DirectoryID: "99999999-2222-3333-4444-555555555555"}
 	e.nonce = teamsauth.Nonce("s1")
 	w := f.teamsBridge(f.alice, in)
 	if w.Code != http.StatusOK {
 		t.Fatalf("exchange: %d %s", w.Code, w.Body.String())
 	}
-	var out teamsTokenOut
+	var out teamssignin.TokenOut
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	if out.AccessToken != "synthetic-access" || out.Account == nil || out.Account.ObjectID != "synthetic-oid" || out.ClientID != teamsTestClient || out.DirectoryID != teamsTestDir {
 		t.Errorf("answer = %+v", out)
@@ -391,7 +403,7 @@ func TestTeamsTokenBridgeExchange(t *testing.T) {
 func TestTeamsTokenBridgeRenewal(t *testing.T) {
 	e := newFakeEntra(t)
 	f := newMCPClientFixture(t)
-	in := teamsTokenIn{GrantType: "refresh_token", RefreshToken: "synthetic-refresh-0", ClientID: teamsTestClient, DirectoryID: teamsTestDir}
+	in := teamssignin.TokenIn{GrantType: "refresh_token", RefreshToken: "synthetic-refresh-0", ClientID: teamsTestClient, DirectoryID: teamsTestDir}
 	if w := f.teamsBridge(f.alice, in); teamsErrCode(w) != "not_configured" {
 		t.Errorf("no app: %s", w.Body.String())
 	}
@@ -499,7 +511,7 @@ func TestTeamsSecretRefusedTellsAdministrators(t *testing.T) {
 		return ns
 	}
 	renew := func() *httptest.ResponseRecorder {
-		return f.teamsBridge(f.alice, teamsTokenIn{GrantType: "refresh_token", RefreshToken: "synthetic-refresh", ClientID: teamsTestClient, DirectoryID: teamsTestDir})
+		return f.teamsBridge(f.alice, teamssignin.TokenIn{GrantType: "refresh_token", RefreshToken: "synthetic-refresh", ClientID: teamsTestClient, DirectoryID: teamsTestDir})
 	}
 
 	entra.status, entra.body = http.StatusUnauthorized, `{"error":"invalid_client","error_codes":[7000215]}`

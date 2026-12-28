@@ -1,5 +1,5 @@
 // The browser coming back from Microsoft's sign-in: `/?teams_oauth=ok|confirm|failed&reason=`, written by
-// the Control Plane's callback (control-plane/oauth_teams.go teamsOAuthReasons).
+// the Control Plane's callback (control-plane/internal/teamssignin reasons).
 
 export const TEAMS_REASONS = [
   "state_unknown",

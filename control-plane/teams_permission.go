@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
@@ -225,6 +226,33 @@ type teamsDestination struct {
 	Channel     string `json:"channel"`
 }
 
+// lockTeams orders what changes a member's Teams account and what stores a permission for it. It is
+// held over the calls to the workspace, which end with their request at the latest, and holds up
+// nobody but that member. The result unlocks.
+func (m *manager) lockTeams(membershipID string) func() {
+	mu, _ := m.teamsLocks.LoadOrStore(membershipID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
+}
+
+// teamsDisconnect is the sign-in's Disconnect around the relay to the Agent.
+func (c config) teamsDisconnect(relay http.HandlerFunc) func(http.ResponseWriter, *http.Request, *resolved) {
+	return func(w http.ResponseWriter, r *http.Request, res *resolved) {
+		c.teams().Disconnect(w, r, signInWorkspace(res), relay)
+	}
+}
+
+// teamsConfirm is the sign-in's Confirm around the relay to the Agent.
+func (c config) teamsConfirm(relay http.HandlerFunc) func(http.ResponseWriter, *http.Request, *resolved) {
+	return func(w http.ResponseWriter, r *http.Request, res *resolved) {
+		c.teams().Confirm(w, r, signInWorkspace(res), func(w http.ResponseWriter, r *http.Request) int {
+			sw := &statusWriter{ResponseWriter: w}
+			relay(sw, r)
+			return sw.code()
+		})
+	}
+}
+
 // giveTeamsPermission (PUT /api/schedules/{id}/teams-permission) is the member's permission. The
 // Agent reads the destination again, so what is stored is what Microsoft says of the ids shown.
 func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *http.Request, *resolved) {
@@ -258,7 +286,7 @@ func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *ht
 		if in.RootID != "" {
 			q.Set("message", in.RootID)
 		}
-		status, raw, err := c.callAgentOAuth(r.Context(), res, http.MethodGet, "/connections/teams/destination?"+q.Encode(), nil)
+		status, raw, err := agentsignin.Call(r.Context(), agentHTTPClient, res.rt, http.MethodGet, "/connections/teams/destination?"+q.Encode(), nil, nil)
 		if err != nil {
 			writeAPIErr(w, &apiError{http.StatusBadGateway, "workspace_unreachable", "workspace agent unreachable (is the workspace running?)"})
 			return
@@ -292,7 +320,7 @@ func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *ht
 			writeAPIErr(w, internalErr(err))
 		default:
 			// The account may have changed since the destination was read.
-			account, err := c.keepTeamsAccount(r.Context(), res)
+			account, err := c.teams().KeepAccount(r.Context(), signInWorkspace(res))
 			if err != nil {
 				writeAPIErr(w, internalErr(err))
 				return

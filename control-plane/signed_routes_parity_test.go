@@ -138,7 +138,7 @@ func directSigners(t *testing.T) map[string]map[string]bool {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	seams := map[string]bool{"workItemsCP.SignMember": false, "catalogSigner.SignMember": false}
+	seams := map[string]bool{"workItemsCP.SignMember": false, "catalogSigner.SignMember": false, "cpTeams.SignMember": false}
 	out := map[string]map[string]bool{}
 	fset := token.NewFileSet()
 	for _, f := range files {
