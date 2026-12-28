@@ -44,7 +44,7 @@ func newMemberTestEngine(t *testing.T, api engineECSAPI, st store.SettingsStore)
 // has an answer to compare, not just an absence on both sides).
 func TestEngineMemberRowIsSubsetOfAdminRow(t *testing.T) {
 	st := testSettingsStore(t)
-	f := &engineTestECS{desired: 1, running: 1}
+	f := &engineTestECS{Desired: 1, Running: 1}
 	e := newMemberTestEngine(t, f, st)
 	ctx := t.Context()
 
@@ -114,7 +114,7 @@ func TestEngineMemberRowStopETAParity(t *testing.T) {
 
 	newCase := func(t *testing.T, desired, running int32) (*engineRuntimeState, engineadmin.Panel, store.SettingsStore) {
 		st := testSettingsStore(t)
-		f := &engineTestECS{desired: desired, running: running}
+		f := &engineTestECS{Desired: desired, Running: running}
 		e := newMemberTestEngine(t, f, st)
 		reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 		return e, newEngineAdminAPI(&manager{store: st}, reg, st), st
@@ -238,7 +238,7 @@ func TestEngineMemberRowExternalOmitsState(t *testing.T) {
 func TestEngineMemberRowWarmModel(t *testing.T) {
 	ctx := context.Background()
 	st := testSettingsStore(t)
-	f := &engineTestECS{desired: 1, running: 1}
+	f := &engineTestECS{Desired: 1, Running: 1}
 	e := newMemberTestEngine(t, f, st)
 	// Store-backed, so ModelLabel has a real catalogue row to find the name on.
 	e.Catalog = newEngineCatalog(st, "image")
@@ -282,7 +282,7 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 
 	// The box goes away. Both keys go with it, rather than naming a model nothing holds.
 	// invalidate, or the next tick reads the 3-second cached view and still sees it running.
-	f.desired, f.running = 0, 0
+	f.Desired, f.Running = 0, 0
 	e.ECS.Invalidate()
 	e.Ctrl.Tick(ctx)
 	full, ok = engineMemberSourceRow(ctx, e)
@@ -305,7 +305,7 @@ func TestEngineMemberRowWarmModel(t *testing.T) {
 func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 	ctx := context.Background()
 	st := testSettingsStore(t)
-	f := &engineTestECS{desired: 1, running: 1}
+	f := &engineTestECS{Desired: 1, Running: 1}
 	e := newMemberTestEngine(t, f, st)
 	// Wired to the REAL store rather than newMemberTestEngine's nil-backed default, so
 	// enabling/disabling the model through the admin API below actually changes what
@@ -359,13 +359,13 @@ func TestEngineMemberRowSkipsOffAndHidesEmptyCatalogue(t *testing.T) {
 func TestEnginesMemberPayloadKeepsRowsSeparate(t *testing.T) {
 	ctx := context.Background()
 	st := testSettingsStore(t)
-	a := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
+	a := newMemberTestEngine(t, &engineTestECS{Desired: 1, Running: 1}, st)
 	a.Def.Key = "image"
 	a.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	a.Inflight.Begin()
 	t.Cleanup(a.Inflight.End)
 
-	b := newMemberTestEngine(t, &engineTestECS{desired: 0, running: 0}, st)
+	b := newMemberTestEngine(t, &engineTestECS{Desired: 0, Running: 0}, st)
 	b.Def.Key = "comfy-lan"
 	b.Ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 
@@ -491,7 +491,7 @@ func TestEventsStreamEnginesSnapshotThenSilence(t *testing.T) {
 	stub := newEventsStub(`{"sessions":[]}`)
 	a, res := eventsTestEnv(t, stub)
 	st := testSettingsStore(t)
-	e := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
+	e := newMemberTestEngine(t, &engineTestECS{Desired: 1, Running: 1}, st)
 	e.Demand.Record(context.Background(), 1) // gives stop_eta an actual value to hold stable
 	e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	a.engines = &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
@@ -523,7 +523,7 @@ func TestEventsStreamEnginesPushesChange(t *testing.T) {
 	stub := newEventsStub(`{"sessions":[]}`)
 	a, res := eventsTestEnv(t, stub)
 	st := testSettingsStore(t)
-	e := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
+	e := newMemberTestEngine(t, &engineTestECS{Desired: 1, Running: 1}, st)
 	e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	a.engines = &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 
@@ -562,10 +562,10 @@ func TestEventsStreamEnginesPushesChange(t *testing.T) {
 func TestEnginesMemberPayloadDropsTheDeniedRole(t *testing.T) {
 	ctx := context.Background()
 	st := testSettingsStore(t)
-	llm := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
+	llm := newMemberTestEngine(t, &engineTestECS{Desired: 1, Running: 1}, st)
 	llm.Def.Key, llm.Def.API = "llm", engineAPIChat
 	llm.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
-	image := newMemberTestEngine(t, &engineTestECS{desired: 0, running: 0}, st)
+	image := newMemberTestEngine(t, &engineTestECS{Desired: 0, Running: 0}, st)
 	image.Def.Key, image.Def.API = "image", engineAPIImages
 	image.Ctrl.NoteMemberSnapshot("stopped", 0, time.Now())
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": llm, "image": image}}
@@ -645,10 +645,10 @@ func TestEventsStreamEnginesHidesADeniedRoleForThisSubscriber(t *testing.T) {
 	}
 
 	st := testSettingsStore(t)
-	llm := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
+	llm := newMemberTestEngine(t, &engineTestECS{Desired: 1, Running: 1}, st)
 	llm.Def.Key, llm.Def.API = "llm", engineAPIChat
 	llm.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
-	image := newMemberTestEngine(t, &engineTestECS{desired: 1, running: 1}, st)
+	image := newMemberTestEngine(t, &engineTestECS{Desired: 1, Running: 1}, st)
 	image.Def.Key, image.Def.API = "image", engineAPIImages
 	image.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	a.engines = &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": llm, "image": image}}

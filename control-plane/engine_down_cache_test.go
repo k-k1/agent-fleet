@@ -16,11 +16,12 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 )
 
 // countingEngine is an external row pointing at a server that counts health probes and can be
 // switched between answering and refusing.
-func countingEngine(t *testing.T, healthy *atomic.Bool, probes *atomic.Int32) (*engineRuntimeState, engineGateway) {
+func countingEngine(t *testing.T, healthy *atomic.Bool, probes *atomic.Int32) (*engineRuntimeState, enginegw.Gateway) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		probes.Add(1)
@@ -32,7 +33,7 @@ func countingEngine(t *testing.T, healthy *atomic.Bool, probes *atomic.Int32) (*
 	}))
 	t.Cleanup(srv.Close)
 	e := newTestExternalEngine(t, srv.URL, nil)
-	return e, engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
+	return e, enginegw.Gateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
 }
 
 // The whole point: the SECOND request does not dial at all. Nothing here can start an external

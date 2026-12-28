@@ -7,7 +7,7 @@ package harness
 // open with heartbeats while a box wakes, docs/log/99 §4.11) — but Client.InputTokens (the plain,
 // non-streaming call maybeCompact makes before every Send) and an immediate pre-stream refusal on
 // Send itself both land on the gateway's OWN 45-second plain-hold (control-plane/
-// engine_gateway.go's engineManagedPlainHoldSeconds, capped short of the ingress ALB's 60s idle
+// internal/enginegw/gateway.go's engineManagedPlainHoldSeconds, capped short of the ingress ALB's 60s idle
 // timeout because a non-streaming response has no heartbeat to survive it). Past that hold the
 // gateway answers 503 engine_waking and expects the CALLER to ask again — and until now nothing
 // here did, so a session's very first turn against a cold box (ADR 0093's own measured 3.5-7
@@ -63,7 +63,7 @@ func retryEngineWake(ctx context.Context, fn func() error) error {
 // outright; the second case matches an engine_unavailable body that names a failure to REACH the
 // engine process itself (a Service-Connect DNS record not registered yet, nothing listening on
 // the socket) — control-plane's /props route answers exactly this shape for exactly that
-// condition ("the engine did not answer /props: "+err.Error(), control-plane/engine_gateway.go),
+// condition ("the engine did not answer /props: "+err.Error(), control-plane/internal/enginegw/gateway.go),
 // and a genuinely first-ever cold start can surface the same wording through the request paths
 // this package actually calls. Matched on message text rather than widening Retryable() itself:
 // that method's whole point is refusing to retry engine_unavailable's OTHER, administrative

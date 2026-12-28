@@ -1,6 +1,6 @@
 ---
 audience: "a deployment administrator who adds the fleet's own GPU inference engines (`60-engines`) to an AWS ECS deployment"
-source_of_truth: "`deploy/aws/ecs/cfn/60-engines.yaml` and `cfn/PARAMETERS-60-engines.md`, `deploy/aws/ecs/standup.sh`, and the Control Plane's engine controller (`control-plane/engines.go`, `engine_gateway.go`)"
+source_of_truth: "`deploy/aws/ecs/cfn/60-engines.yaml` and `cfn/PARAMETERS-60-engines.md`, `deploy/aws/ecs/standup.sh`, and the Control Plane's engine controller (`control-plane/engines.go`, `internal/enginegw/gateway.go`)"
 ---
 
 # Add inference engines

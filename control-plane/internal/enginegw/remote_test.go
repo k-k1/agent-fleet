@@ -1,6 +1,6 @@
-package main
+package enginegw
 
-// engine_gateway_remote_test.go — the gateway half of borrowing another fleet's engines
+// remote_test.go — the gateway half of borrowing another fleet's engines
 // (ADR 0079 decisions 4, 5 and 6).
 //
 // Every test here drives a FAKE far gateway over httptest, which is the point: P0 has to be
@@ -22,7 +22,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +30,10 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun/enginetest"
 )
 
 // --- the fake far deployment ----------------------------------------------------
@@ -105,7 +107,7 @@ func (f *farGateway) header(name string) string {
 }
 
 // newFarGateway stands one up. The base path it states is the shape a real CP states
-// (engine_gateway.go's IssueSessionToken), and the tests never compose it themselves.
+// (gateway.go's IssueSessionToken), and the tests never compose it themselves.
 func newFarGateway(t *testing.T, key string, engine http.HandlerFunc) (*farGateway, *httptest.Server) {
 	t.Helper()
 	f := &farGateway{baseURL: "/engine/" + key + "/v1", engine: engine, stop: make(chan struct{})}
@@ -138,52 +140,24 @@ func silentFar(t *testing.T, key string, entered chan struct{}) (*farGateway, *h
 // newTestRemoteEngine is the row the catalogue poll adopts: the far fleet's bare base as the URL,
 // `remote` as the lifecycle, and a handle on the far deployment. The apiKey is deliberately set —
 // it is what a borrowed request must NOT present.
-func newTestRemoteEngine(t *testing.T, base, key string) *engineRuntimeState {
+func newTestRemoteEngine(t *testing.T, base, key string) *enginerun.State {
 	t.Helper()
 	remotes := engine.NewRemotesFor(strings.TrimRight(base, "/"), "afei_borrower", nil,
-		catalogOverlay{catalog: `{"engines":[{"key":"` + key + `","model_rows":[{"id":"m-1"}]}]}`, next: enginedial.Client})
-	remotes.RefreshAll(context.Background(), nopRemoteHost{})
+		enginetest.CatalogOverlay{Catalog: `{"engines":[{"key":"` + key + `","model_rows":[{"id":"m-1"}]}]}`, Next: enginedial.Client})
+	remotes.RefreshAll(context.Background(), enginetest.NopRemoteHost{})
 	rem := remotes.ForKey(key)
-	def := engineDef{
-		Key: key, API: engineAPIChat, Provider: "llamacpp",
-		URL: strings.TrimRight(base, "/"), Lifecycle: engineLifecycleRemote,
+	def := engine.Def{
+		Key: key, API: engine.APIChat, Provider: "llamacpp",
+		URL: strings.TrimRight(base, "/"), Lifecycle: engine.LifecycleRemote,
 	}
-	return &engineRuntimeState{
-		Def: def, Remote: rem, Catalog: newEngineCatalog(nil, key),
+	return &enginerun.State{
+		Def: def, Remote: rem, Catalog: enginecatalog.New(nil, key),
 		APIKey: "local-key-that-must-not-travel",
 	}
 }
 
-// catalogOverlay answers the far catalogue route from memory and sends every other call on to
-// the real client, so a test can give a borrowed handle a mirror through the same poll production
-// uses while the token exchange and the engine request still reach the fake far gateway.
-type catalogOverlay struct {
-	catalog string
-	next    engine.HTTPDoer
-}
-
-func (o catalogOverlay) Do(req *http.Request) (*http.Response, error) {
-	if req.URL.Path != "/internal/engine/catalog" {
-		return o.next.Do(req)
-	}
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(o.catalog)),
-		Request:    req,
-	}, nil
-}
-
-// nopRemoteHost is a registry that serves nothing and takes nothing on: the poll then does no more
-// than fill the mirrors, which is all these tests want from it.
-type nopRemoteHost struct{}
-
-func (nopRemoteHost) Served(string) (engine.Def, func(), bool)     { return engine.Def{}, nil, false }
-func (nopRemoteHost) Adopt(engine.Def) bool                        { return false }
-func (nopRemoteHost) NotifyCatalogChanged(context.Context, string) {}
-
-func remoteGatewayFor(e *engineRuntimeState) engineGateway {
-	return engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
+func remoteGatewayFor(e *enginerun.State) Gateway {
+	return Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{e.Def.Key: e}}}
 }
 
 func remoteChatRequest() *http.Request {
@@ -195,13 +169,13 @@ func remoteChatRequest() *http.Request {
 	return r
 }
 
-func remoteClaims() engineSessionClaims {
-	return engineSessionClaims{MembershipID: "M-1", Session: "local-session-7", Key: "llm"}
+func remoteClaims() engine.SessionClaims {
+	return engine.SessionClaims{MembershipID: "M-1", Session: "local-session-7", Key: "llm"}
 }
 
 // --- decision 5: never probed, never started ------------------------------------
 
-// The probe that must not happen. `engineHealthy` would ask the row's URL plus /health, and on
+// The probe that must not happen. `enginedial.Healthy` would ask the row's URL plus /health, and on
 // the shape an operator reaches for first — a URL that already carries the engine path — that
 // lands on the far GATEWAY, records demand and buys a $1.26/hour box. Five seconds of it, on
 // every request, for an answer that can only ever be "no".
@@ -229,7 +203,7 @@ func TestRemoteEngineIsNeverHealthProbed(t *testing.T) {
 	// And through a whole request: the far side sees the token exchange and the relay, and no
 	// health path of any kind.
 	rec := httptest.NewRecorder()
-	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), enginetest.Membership(), []byte(`{"model":"m-1"}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -258,7 +232,7 @@ func TestRemoteEngineDialUsesTheFarBasePathAndItsOwnToken(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := remoteChatRequest()
 	r.URL.RawQuery = "stream=false"
-	g.Plain(rec, r, e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, r, e, remoteClaims(), enginetest.Membership(), []byte(`{"model":"m-1"}`))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -308,7 +282,7 @@ func TestRemoteEngineRefusesToGuessTheFarBasePath(t *testing.T) {
 	g := remoteGatewayFor(e)
 
 	rec := httptest.NewRecorder()
-	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), enginetest.Membership(), []byte(`{"model":"m-1"}`))
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -341,7 +315,7 @@ func TestRemoteEngineRelaysTheFarWakingRefusal(t *testing.T) {
 	g := remoteGatewayFor(e)
 
 	rec := httptest.NewRecorder()
-	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), enginetest.Membership(), []byte(`{"model":"m-1"}`))
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -356,7 +330,7 @@ func TestRemoteEngineRelaysTheFarWakingRefusal(t *testing.T) {
 
 // 🔥 The load-bearing one. When the LOCAL hold expires first — which it does whenever the far
 // operator raised their own knob — the deadline fires inside enginedial.Client.Do, and without the
-// mapping `plain` reports `engine_unavailable`. Both image providers retry `engine_waking` for
+// mapping `Plain` reports `engine_unavailable`. Both image providers retry `engine_waking` for
 // sixteen minutes and `engine_unavailable` not at all (sdcppRetryable, shared with comfy), so a
 // GPU on its way up over there would be a permanent failure over here.
 func TestRemoteEngineLocalExpiryIsWakingNotUnavailable(t *testing.T) {
@@ -366,7 +340,7 @@ func TestRemoteEngineLocalExpiryIsWakingNotUnavailable(t *testing.T) {
 	g := remoteGatewayFor(e)
 
 	rec := httptest.NewRecorder()
-	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), enginetest.Membership(), []byte(`{"model":"m-1"}`))
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -398,7 +372,7 @@ func TestRemoteEngineClientHangupIsNotWaking(t *testing.T) {
 	}()
 
 	rec := httptest.NewRecorder()
-	g.Plain(rec, r, e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, r, e, remoteClaims(), enginetest.Membership(), []byte(`{"model":"m-1"}`))
 
 	if code := engineErrCode(t, rec.Body.Bytes()); code != "engine_unavailable" {
 		t.Errorf("code = %q for a caller that hung up, want engine_unavailable "+
@@ -414,7 +388,7 @@ func TestRemoteEngineClientHangupIsNotWaking(t *testing.T) {
 func TestEnginePlainHoldIsPerRow(t *testing.T) {
 	const albIdleTimeout = 60 * time.Second
 	remote := newTestRemoteEngine(t, "http://192.0.2.30", "llm")
-	managed := &engineRuntimeState{Def: engineDef{Key: "llm", Service: "af-llm", URL: "http://192.0.2.31"}}
+	managed := &enginerun.State{Def: engine.Def{Key: "llm", Service: "af-llm", URL: "http://192.0.2.31"}}
 
 	if got, want := enginePlainHoldFor(remote), engineRemotePlainHoldSeconds*time.Second; got != want {
 		t.Errorf("borrowed hold = %s, want %s", got, want)
@@ -430,7 +404,7 @@ func TestEnginePlainHoldIsPerRow(t *testing.T) {
 	t.Setenv("AF_ENGINE_PLAIN_HOLD", "20")
 	for _, c := range []struct {
 		what string
-		eng  *engineRuntimeState
+		eng  *enginerun.State
 	}{{"borrowed", remote}, {"managed", managed}} {
 		if got, want := enginePlainHoldFor(c.eng), 20*time.Second; got != want {
 			t.Errorf("%s hold = %s under an override, want %s", c.what, got, want)
@@ -468,7 +442,7 @@ func TestRemoteEngineStreamsThroughWithLocalHeartbeats(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	body := []byte(`{"model":"m-1","stream":true}`)
-	g.streamed(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), body)
+	g.streamed(rec, remoteChatRequest(), e, remoteClaims(), enginetest.Membership(), body)
 
 	out := rec.Body.String()
 	if rec.Code != http.StatusOK {
@@ -497,7 +471,7 @@ func TestEngineLogKeyNamesARowWithNoECSAdapter(t *testing.T) {
 	if got, want := e.LogKey(), "engine image"; got != want {
 		t.Errorf("logKey() = %q, want %q", got, want)
 	}
-	if got := (*engineRuntimeState)(nil).LogKey(); got != "engine" {
+	if got := (*enginerun.State)(nil).LogKey(); got != "engine" {
 		t.Errorf("nil logKey() = %q, want the anonymous fallback", got)
 	}
 }

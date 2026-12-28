@@ -21,7 +21,7 @@ package harness
 //     model: role=="router", model_path=="none", default_generation_settings.n_ctx==0.
 //     The real window lives in GET {base}/v1/models, data[].meta.n_ctx, for whichever
 //     model is actually loaded. This asymmetry is exactly what
-//     control-plane/engine_gateway.go's enginePropsAugmentRouterWindow (the段0 bypass)
+//     control-plane/internal/enginegw/gateway.go's enginePropsAugmentRouterWindow (the段0 bypass)
 //     exists to read around; if it ever stops holding, that bypass needs revisiting.
 //  3. POST /chat/completions/input_tokens answers with a field named exactly
 //     "input_tokens" (not "tokens"/"n_tokens" — client.go's InputTokens keeps those as an
@@ -37,7 +37,7 @@ package harness
 //     required argument (the same three axes docs/log/99 §14's SUMMARY line counts:
 //     invalid_tool_call_json / unknown_tool_calls / bad_arg_shape).
 //  6. A streaming chat completion's final chunk carries `usage` — the gateway's own
-//     stream_options.include_usage injection (control-plane/engine_gateway.go's
+//     stream_options.include_usage injection (control-plane/internal/enginegw/gateway.go's
 //     askForStreamUsage), which decision 8's exact usage accounting depends on.
 //
 // NOT covered (confirmed live but NOT reducible to an assertion worth pinning, or not
@@ -153,7 +153,7 @@ func rawPost(ctx context.Context, url, token string, payload any) (int, []byte, 
 
 // propsResponse is the subset of GET /props this file asserts on. Every other field
 // (total_slots, router_models, ...) is deliberately left unread — Props()'s own doc
-// comment (control-plane/engine_gateway.go) promises to relay the body, not parse and
+// comment (control-plane/internal/enginegw/gateway.go) promises to relay the body, not parse and
 // rebuild it, and this test only needs to pin the fields decision 7/10 actually depend on.
 type propsResponse struct {
 	BuildInfo                 string `json:"build_info"`
@@ -165,7 +165,7 @@ type propsResponse struct {
 }
 
 // modelsResponse is GET {base}/v1/models' relevant shape — see enginePropsAugmentRouterWindow's
-// own doc comment (control-plane/engine_gateway.go) for why data[].meta.n_ctx, not
+// own doc comment (control-plane/internal/enginegw/gateway.go) for why data[].meta.n_ctx, not
 // default_generation_settings.n_ctx, is where a ROUTER row's real window lives.
 type modelsResponse struct {
 	Data []struct {
@@ -202,7 +202,7 @@ func TestManualLiveEngineContract(t *testing.T) {
 	}
 	base = strings.TrimRight(base, "/")
 	// GET /props is mounted as a sibling of /v1, not under it (control-plane/
-	// engine_gateway.go:215-216) — base ends at .../engine/{key}/v1, so the props URL
+	// internal/enginegw/gateway.go) — base ends at .../engine/{key}/v1, so the props URL
 	// is base with that trailing /v1 stripped.
 	propsURL := strings.TrimSuffix(base, "/v1") + "/props"
 	modelsURL := base + "/models"
@@ -237,7 +237,7 @@ func TestManualLiveEngineContract(t *testing.T) {
 			t.Fatal("warm-up completion returned empty content — the engine does not look usable at all, every check below is suspect")
 		}
 		if turn.Usage.PromptTokens == 0 {
-			t.Fatalf("streamed final chunk carried no usage (PromptTokens=0) — the gateway's stream_options.include_usage injection (control-plane/engine_gateway.go askForStreamUsage) may have stopped firing, or llama-server stopped honoring it; decision 8's exact usage accounting depends on this")
+			t.Fatalf("streamed final chunk carried no usage (PromptTokens=0) — the gateway's stream_options.include_usage injection (control-plane/internal/enginegw/gateway.go askForStreamUsage) may have stopped firing, or llama-server stopped honoring it; decision 8's exact usage accounting depends on this")
 		}
 		warmupUsagePromptTokens = turn.Usage.PromptTokens
 	})
@@ -371,7 +371,7 @@ func TestManualLiveEngineContract(t *testing.T) {
 
 	t.Run("props_build_info_and_router_window_asymmetry", func(t *testing.T) {
 		// Never waits for a wake (Props() never records demand — control-plane/
-		// engine_gateway.go's own doc comment) so this is a single attempt, not
+		// internal/enginegw/gateway.go's own doc comment) so this is a single attempt, not
 		// pollEngine: a failure here means the deployment itself is unreachable, not
 		// that a GPU box is asleep.
 		propsCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -404,7 +404,7 @@ func TestManualLiveEngineContract(t *testing.T) {
 		case router:
 			if props.ModelPath != "none" || props.DefaultGenerationSettings.NCtx != 0 {
 				t.Fatalf("GET /props calls itself a router but no longer shows the router shape (model_path=%q default_generation_settings.n_ctx=%d; want \"none\" and 0) — "+
-					"control-plane/engine_gateway.go's enginePropsAugmentRouterWindow (the 段0 bypass) reads around exactly this asymmetry and may need to change with it",
+					"control-plane/internal/enginegw/gateway.go's enginePropsAugmentRouterWindow (the 段0 bypass) reads around exactly this asymmetry and may need to change with it",
 					props.ModelPath, props.DefaultGenerationSettings.NCtx)
 			}
 			t.Logf("router row: /props describes the router itself (model_path=%q n_ctx=%d), so the real window lives in GET /v1/models", props.ModelPath, props.DefaultGenerationSettings.NCtx)

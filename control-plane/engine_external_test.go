@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -143,7 +144,7 @@ func TestEngineRegistryFromLlmURLAloneGivesItsBearer(t *testing.T) {
 		t.Error("the AF_LLM_URL row was wired to AWS")
 	}
 
-	g := engineGateway{Reg: reg}
+	g := enginegw.Gateway{Reg: reg}
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader(`{}`))
 	r.SetPathValue("path", "chat/completions")
@@ -272,7 +273,7 @@ func TestEngineGatewayForwardsToAnExternalEngine(t *testing.T) {
 	up := httptest.NewServer(comfyStub())
 	defer up.Close()
 	e := newTestExternalEngine(t, up.URL, nil)
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
+	g := enginegw.Gateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
@@ -296,7 +297,7 @@ func TestEngineGatewayFailsAtOnceWhenAnExternalEngineIsDown(t *testing.T) {
 	url := up.URL
 	up.Close() // nothing is listening on it any more
 	e := newTestExternalEngine(t, url, nil)
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
+	g := enginegw.Gateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
@@ -595,7 +596,7 @@ func TestEngineRegistryGivesAnExternalChatRowItsBearer(t *testing.T) {
 		t.Errorf("image row apiKey = %+v, want an engine with no bearer", img)
 	}
 
-	g := engineGateway{Reg: reg}
+	g := enginegw.Gateway{Reg: reg}
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader(`{}`))
 	r.SetPathValue("path", "chat/completions")

@@ -226,8 +226,8 @@ func TestEngineCatalogSourceFailureKeepsThePreviousAnswer(t *testing.T) {
 // path it buys a GPU box — and answering false would report every borrowed engine cold for ever.
 func TestBorrowedWarmComesFromTheMirror(t *testing.T) {
 	remotes := engine.NewRemotesFor("https://af.example.invalid", "afei_borrower", nil, catalogOverlay{
-		catalog: `{"engines":[{"key":"image","negative_always":"  watermark  ","model_rows":[{"id":"sdxl","warm":true}]}]}`,
-		next:    enginedial.Client,
+		Catalog: `{"engines":[{"key":"image","negative_always":"  watermark  ","model_rows":[{"id":"sdxl","warm":true}]}]}`,
+		Next:    enginedial.Client,
 	})
 	rem := remotes.ForKey("image")
 	e := &engineRuntimeState{

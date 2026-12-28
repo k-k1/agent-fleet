@@ -26,6 +26,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -114,7 +115,7 @@ func enginePropsFixture(t *testing.T) (mgr *manager, signKey []byte, membershipI
 	return enginePropsShared.mgr, enginePropsShared.signKey, enginePropsShared.membershipID
 }
 
-func propsGateway(mgr *manager, signKey []byte, eng *engineRuntimeState) engineGateway {
+func propsGateway(mgr *manager, signKey []byte, eng *engineRuntimeState) enginegw.Gateway {
 	return newEngineGateway(mgr, &engineRegistry{
 		ByKey:   map[string]*engineRuntimeState{"llm": eng},
 		SignKey: signKey,
@@ -207,7 +208,7 @@ func TestEnginePropsSleepingEngine503NeverWakes(t *testing.T) {
 	url := up.URL
 	up.Close() // closed before any request: nothing is listening there anymore
 
-	api := &engineTestECS{desired: 0}
+	api := &engineTestECS{Desired: 0}
 	eng := newTestEngine(t, url, api)
 	g := propsGateway(mgr, signKey, eng)
 
@@ -223,11 +224,11 @@ func TestEnginePropsSleepingEngine503NeverWakes(t *testing.T) {
 	// The whole point of decision 7: this route reads whatever is already running, and never
 	// buys a box to answer the question. EnsureStarted is the only thing that ever calls
 	// UpdateService, so this failing to move is the proof it was never reached.
-	if api.updates != 0 {
-		t.Errorf("ECS saw %d UpdateService call(s) — a read of /props must never start the engine", api.updates)
+	if api.Updates != 0 {
+		t.Errorf("ECS saw %d UpdateService call(s) — a read of /props must never start the engine", api.Updates)
 	}
-	if api.desired != 0 {
-		t.Errorf("desired count = %d, want 0 — /props must never buy a box", api.desired)
+	if api.Desired != 0 {
+		t.Errorf("desired count = %d, want 0 — /props must never buy a box", api.Desired)
 	}
 }
 
@@ -247,7 +248,7 @@ func TestEnginePropsWarmEngineRelaysUpstream(t *testing.T) {
 	}))
 	defer up.Close()
 
-	api := &engineTestECS{desired: 1, running: 1}
+	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
 	eng.APIKey = "engine-secret"
 	g := propsGateway(mgr, signKey, eng)
@@ -275,14 +276,14 @@ func TestEnginePropsWarmEngineRelaysUpstream(t *testing.T) {
 	if out.DefaultGenerationSettings.NCtx != 32768 {
 		t.Errorf("n_ctx = %d, want 32768 — the upstream body must be relayed, not rebuilt", out.DefaultGenerationSettings.NCtx)
 	}
-	if api.updates != 0 {
-		t.Errorf("ECS saw %d UpdateService call(s) — reading /props must never touch the engine's lifecycle", api.updates)
+	if api.Updates != 0 {
+		t.Errorf("ECS saw %d UpdateService call(s) — reading /props must never touch the engine's lifecycle", api.Updates)
 	}
 }
 
 // --- a borrowed row: the far gateway's OWN /engine/{key}/props, never guessed -----
 
-// Mirrors engine_gateway_remote_test.go's shape (ADR 0079 decision 4): the far side is asked
+// Mirrors internal/enginegw/remote_test.go's shape (ADR 0079 decision 4): the far side is asked
 // for exactly its OWN /engine/{their-key}/props.
 //
 // The far side's key is deliberately spelled DIFFERENTLY from the local row's ("chat-far" vs.
@@ -389,7 +390,7 @@ func TestEnginePropsRouterModeReadsV1ModelsForWindow(t *testing.T) {
 	}))
 	defer up.Close()
 
-	api := &engineTestECS{desired: 1, running: 1}
+	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
 	eng.APIKey = "engine-secret"
 	g := propsGateway(mgr, signKey, eng)
@@ -428,8 +429,8 @@ func TestEnginePropsRouterModeReadsV1ModelsForWindow(t *testing.T) {
 	if modelsAuth != "Bearer engine-secret" {
 		t.Errorf("/v1/models Authorization = %q, want the engine's own apiKey", modelsAuth)
 	}
-	if api.updates != 0 {
-		t.Errorf("ECS saw %d UpdateService call(s) — reading /v1/models directly must never touch the engine's lifecycle", api.updates)
+	if api.Updates != 0 {
+		t.Errorf("ECS saw %d UpdateService call(s) — reading /v1/models directly must never touch the engine's lifecycle", api.Updates)
 	}
 	// The precision check: a map[string]any round trip decodes this into a float64 and
 	// re-encodes it as something else (measured: 9223372036854775807 becomes
@@ -469,7 +470,7 @@ func TestEnginePropsRouterModeNonDefaultModelLoaded(t *testing.T) {
 	}))
 	defer up.Close()
 
-	api := &engineTestECS{desired: 1, running: 1}
+	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
 	eng.APIKey = "engine-secret"
 	eng.Catalog = &engineCatalog{Source: func(context.Context) ([]store.EngineModel, error) {
@@ -520,7 +521,7 @@ func TestEnginePropsSingleModelNeverReadsV1Models(t *testing.T) {
 	}))
 	defer up.Close()
 
-	api := &engineTestECS{desired: 1, running: 1}
+	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
 	g := propsGateway(mgr, signKey, eng)
 
@@ -581,7 +582,7 @@ func TestEnginePropsBorrowedRowNeverAugmentedLocally(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("borrowed router row: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), enginePropsRouterWindowField) {
+	if strings.Contains(rec.Body.String(), enginegw.PropsRouterWindowField) {
 		t.Errorf("body = %s, a borrowed row must not be augmented locally", rec.Body.String())
 	}
 	if farSawModels {

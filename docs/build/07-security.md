@@ -138,7 +138,7 @@ The deployment's own model servers — llama.cpp, ComfyUI
 ([decisions/0071](../decisions/0071-self-hosted-inference-engines.md)) — are outside
 every workspace. **A workspace reaches one only through the CP's gateway** —
 `/engine/{key}/v1/*`, plus `GET /engine/{key}/props`, which the agent reads to learn
-the context window the running engine started with (`engine_gateway.go`):
+the context window the running engine started with (`internal/enginegw/gateway.go`):
 
 - llama-server has mutating endpoints, and ComfyUI has no authentication at all, so
   **who can reach the port is the access control**. On AWS the engine security group

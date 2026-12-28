@@ -148,14 +148,14 @@ func TestStartGateChoosesTheStoredRungAndBuysNothing(t *testing.T) {
 // vCPU quota or lands the task straight back on the old card.
 func TestStartGateWaitsForTheOldBoxToLeave(t *testing.T) {
 	st := testSettingsStore(t)
-	api := &engineTestECS{instance: "engine-image", instanceType: "g6.xlarge"}
+	api := &engineTestECS{Instance: "engine-image", InstanceType: "g6.xlarge"}
 	e := newClassTestEngine(t, api, &fakeFleet{}, "l40s|L40S|44000|g6e.xlarge|4-8|30000-65536", st)
 	ok, why := e.StartGate(t.Context())
 	if ok || why != enginerun.ReasonClassSwapWait {
 		t.Fatalf("gate = %v %q, want the start held back", ok, why)
 	}
 	// The box goes away; the same gate now lets the start through.
-	api.instance = ""
+	api.Instance = ""
 	e.ECS.InvalidateBox()
 	if ok, why := e.StartGate(t.Context()); !ok {
 		t.Fatalf("gate still refusing after the box left (%s)", why)
@@ -166,7 +166,7 @@ func TestStartGateWaitsForTheOldBoxToLeave(t *testing.T) {
 // stopped-but-still-draining case ADR 0071 decision 7 calls the cheap start.
 func TestStartGateDoesNotWaitForABoxOfTheSameClass(t *testing.T) {
 	st := testSettingsStore(t)
-	api := &engineTestECS{instance: "engine-image", instanceType: "g6.xlarge"}
+	api := &engineTestECS{Instance: "engine-image", InstanceType: "g6.xlarge"}
 	e := newClassTestEngine(t, api, &fakeFleet{}, "l4|L4|21000|g6.xlarge,g5.xlarge|4-8|15000-65536", st)
 	if ok, why := e.StartGate(t.Context()); !ok {
 		t.Fatalf("gate = %v %q, want the start allowed", ok, why)
@@ -222,7 +222,7 @@ func putClass(t *testing.T, a engineadmin.Panel, body string) (int, map[string]a
 func TestPutClassStoresTheChoice(t *testing.T) {
 	st := testSettingsStore(t)
 	f := &fakeFleet{}
-	api := &engineTestECS{instance: "engine-image", instanceType: "g6.xlarge"}
+	api := &engineTestECS{Instance: "engine-image", InstanceType: "g6.xlarge"}
 	e := newClassTestEngine(t, api, f, "l4|L4|21000|g6.xlarge|4-8|15000-65536;l40s|L40S 48GB|44000|g6e.xlarge|4-8|30000-65536", st)
 	a := classAdminAPI(t, e, st)
 
@@ -243,7 +243,7 @@ func TestPutClassStoresTheChoice(t *testing.T) {
 	// A box of the old rung is up, so the change has not reached anything yet and the panel has
 	// to say so rather than reporting success.
 	if out["class_replace_pending"] != true {
-		t.Errorf("class_replace_pending = %v while a %s box is running", out["class_replace_pending"], api.instanceType)
+		t.Errorf("class_replace_pending = %v while a %s box is running", out["class_replace_pending"], api.InstanceType)
 	}
 	if cls, _ := out["class"].(map[string]any); cls == nil || cls["id"] != "l40s" {
 		t.Errorf("class in the answer = %v", out["class"])
@@ -278,7 +278,7 @@ func putSpot(t *testing.T, a engineadmin.Panel, body string) (int, map[string]an
 func TestPutSpotStoresTheConsentAndBuysNothing(t *testing.T) {
 	st := testSettingsStore(t)
 	f := &fakeFleet{}
-	e := newClassTestEngine(t, &engineTestECS{instance: "engine-image", instanceType: "g6.xlarge"}, f,
+	e := newClassTestEngine(t, &engineTestECS{Instance: "engine-image", InstanceType: "g6.xlarge"}, f,
 		"g6-spot|L4 Spot|22000|g6.xlarge|4-8|15000-65536|0.57|spot;"+
 			"g6-od|L4|22000|g6.xlarge|4-8|15000-65536|1.17|od", st)
 	a := classAdminAPI(t, e, st)
@@ -408,7 +408,7 @@ func putModelReq(t *testing.T, a engineadmin.Panel, id, body string) (int, map[s
 // The controller asks the gate and does not start when it says no. Without this the wait is a
 // log line and the box is bought anyway.
 func TestControllerHoldsTheStartBackWhenTheGateRefuses(t *testing.T) {
-	f := &engineTestECS{desired: 0}
+	f := &engineTestECS{Desired: 0}
 	eng := &engineECS{API: f, Key: "image", Cluster: "c", Service: "s", Now: time.Now}
 	c := enginectl.NewController(eng, engineSettingsFor("image"), nil, nil, nil, nil, engineControlCfg{
 		Interval: time.Minute, Window: time.Minute, StartUnits: 1, Idle: time.Hour, Deadline: time.Hour,
@@ -417,13 +417,13 @@ func TestControllerHoldsTheStartBackWhenTheGateRefuses(t *testing.T) {
 	c.Demand.Record(context.Background(), 5)
 	c.StartGate = func(context.Context) (bool, string) { return false, enginerun.ReasonClassSwapWait }
 	c.Tick(context.Background())
-	if f.updates != 0 {
-		t.Fatalf("the controller started the engine %d time(s) while the gate said wait", f.updates)
+	if f.Updates != 0 {
+		t.Fatalf("the controller started the engine %d time(s) while the gate said wait", f.Updates)
 	}
 	c.StartGate = func(context.Context) (bool, string) { return true, "" }
 	c.Tick(context.Background())
-	if f.updates != 1 {
-		t.Fatalf("the controller made %d update(s) once the gate allowed it", f.updates)
+	if f.Updates != 1 {
+		t.Fatalf("the controller made %d update(s) once the gate allowed it", f.Updates)
 	}
 }
 
@@ -435,13 +435,13 @@ func TestControllerHoldsTheStartBackWhenTheGateRefuses(t *testing.T) {
 // and the request ends in the retryable 503 the provider already handles.
 func TestGatewayStartPathRespectsTheClassGate(t *testing.T) {
 	st := testSettingsStore(t)
-	api := &engineTestECS{instance: "engine-image", instanceType: "g6.xlarge"}
+	api := &engineTestECS{Instance: "engine-image", InstanceType: "g6.xlarge"}
 	e := newClassTestEngine(t, api, &fakeFleet{}, "l40s|L40S|44000|g6e.xlarge|4-8|30000-65536", st)
 	if err := e.EnsureStarted(t.Context()); err != nil {
 		t.Fatalf("ensureStarted = %v, want the wait to continue rather than the request to fail", err)
 	}
-	if api.updates != 0 {
+	if api.Updates != 0 {
 		t.Fatalf("the gateway started the engine %d time(s) while a %s box was still registered",
-			api.updates, api.instanceType)
+			api.Updates, api.InstanceType)
 	}
 }

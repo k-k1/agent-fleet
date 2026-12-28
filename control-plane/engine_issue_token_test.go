@@ -146,7 +146,7 @@ func TestEngineIssueTokenIsDeterministic(t *testing.T) {
 }
 
 // An inactive membership's token is refused by liveMembership on every request
-// (engine_gateway.go:365). Handing one out would be handing out a string that answers 401 with
+// (internal/enginegw/gateway.go). Handing one out would be handing out a string that answers 401 with
 // nothing to distinguish it from a typo.
 func TestEngineIssueTokenRefusesAnInactiveMembership(t *testing.T) {
 	st, _, _, a := issueTokenFixture(t)

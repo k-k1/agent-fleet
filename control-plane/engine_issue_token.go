@@ -107,7 +107,7 @@ func (a engineLendingAPI) postIssueToken(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	// The same predicate the gateway applies on every single request (liveMembership,
-	// engine_gateway.go:365). Minting for a membership it would refuse hands the operator a
+	// internal/enginegw/gateway.go). Minting for a membership it would refuse hands the operator a
 	// string that answers 401 and no way to tell that from a typo in the URL.
 	mv, ok, err := a.mgr.store.GetMembershipByID(r.Context(), mem.ID)
 	if err != nil {

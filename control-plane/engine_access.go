@@ -3,7 +3,7 @@ package main
 // engine_access.go — the tenant_admin's per-member restriction of the self-hosted engine
 // roles (#1215), layered under the super_admin's tenant gate (ADR 0084 decision 7).
 //
-// Every gate that asked tenantLimits.EngineRoleAllowed now asks an engineRoleGate instead,
+// Every gate that asked tenantLimits.EngineRoleAllowed now asks a RoleGate (internal/enginegw) instead,
 // and memberEngineGate answers "the tenant may AND this member may". The two layers are
 // never OR'ed: the member grant can only narrow the tenant gate, so a super_admin's denial
 // holds whatever a tenant_admin ticks.
@@ -13,21 +13,9 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// engineRoleGate is what a gate asks. tenantLimits satisfies it on its own (the tenant
-// layer alone), memberEngineGate adds the member layer.
-type engineRoleGate interface {
-	EngineRoleAllowed(api string) bool
-}
-
-// engineGate is a gate that can also say why it refuses.
-type engineGate interface {
-	engineRoleGate
-	// Forbidden is the refusal for a role that may not be used, or nil.
-	Forbidden(api string) *apiError
-}
 
 // engineAccessRole maps the gateway's api name onto the vocabulary the tenant limits and
 // the stored grants share. "" for an api no one can restrict per member (TTS).
@@ -60,13 +48,13 @@ func (g memberEngineGate) memberAllowed(api string) bool {
 // Forbidden is the refusal for a role this member may not use, or nil. Same code for both
 // layers — the Agent treats either as "not offered" — but the message says which one, since
 // the person who can change it differs (super_admin vs tenant_admin).
-func (g memberEngineGate) Forbidden(api string) *apiError {
+func (g memberEngineGate) Forbidden(api string) *enginegw.APIError {
 	if !g.lim.EngineRoleAllowed(api) {
 		return engineForbiddenErr(api)
 	}
 	if !g.memberAllowed(api) {
-		return &apiError{http.StatusForbidden, "engine_forbidden",
-			"your tenant admin has not granted you the " + api + " engine"}
+		return &enginegw.APIError{Status: http.StatusForbidden, Code: "engine_forbidden",
+			Message: "your tenant admin has not granted you the " + api + " engine"}
 	}
 	return nil
 }
@@ -76,8 +64,8 @@ func (g memberEngineGate) Forbidden(api string) *apiError {
 // tenant grant are different axes, and the operator-facing panel (`/api/admin/engines`)
 // never changes because of this — knowing which one applies is the caller's only way to
 // tell "nobody may use this" from "you may not".
-func engineForbiddenErr(role string) *apiError {
-	return &apiError{http.StatusForbidden, "engine_forbidden", "this tenant is not allowed to use the " + role + " engine"}
+func engineForbiddenErr(role string) *enginegw.APIError {
+	return &enginegw.APIError{Status: http.StatusForbidden, Code: "engine_forbidden", Message: "this tenant is not allowed to use the " + role + " engine"}
 }
 
 // tenantLimitsFor reads and parses the caller's tenant limits (ADR 0084 decision 7). An
@@ -99,14 +87,14 @@ func (c engineGatewayCP) tenantLimitsFor(ctx context.Context, tenantID string) (
 // tenantLimitsFor, because each call authorizes exactly one request. The member layer is the
 // narrowed read (one query, at most one row per role), since gate 3 runs on every relayed
 // request and the whole tenant's grants would scale that with the member count.
-func (c engineGatewayCP) GateFor(ctx context.Context, mv store.MembershipView) (engineGate, *apiError) {
+func (c engineGatewayCP) GateFor(ctx context.Context, mv store.MembershipView) (enginegw.Gate, *enginegw.APIError) {
 	lim, aerr := c.tenantLimitsFor(ctx, mv.TenantID)
 	if aerr != nil {
-		return nil, aerr
+		return nil, engineGatewayErr(aerr)
 	}
 	acc, err := c.m.store.GetMemberEngineAccess(ctx, mv.TenantID, mv.MembershipID)
 	if err != nil {
-		return nil, internalErr(err)
+		return nil, engineGatewayErr(internalErr(err))
 	}
 	return memberEngineGate{lim: lim, acc: acc, membershipID: mv.MembershipID}, nil
 }

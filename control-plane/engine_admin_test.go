@@ -24,6 +24,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken/enginetokentest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
@@ -58,7 +59,7 @@ func adminPut(t *testing.T, a engineadmin.Panel, key, body string) (int, map[str
 func TestEngineAdminModes(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
-	f := &engineTestECS{desired: 1, running: 1}
+	f := &engineTestECS{Desired: 1, Running: 1}
 	reg, e := newAdminTestRegistry(t, f, st)
 	_ = e
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
@@ -76,8 +77,8 @@ func TestEngineAdminModes(t *testing.T) {
 	if out["state"] != "stopped" {
 		t.Errorf("after off: state=%v, want stopped", out["state"])
 	}
-	if f.desired != 0 {
-		t.Errorf("after off: desired = %d, want the GPU stopped immediately", f.desired)
+	if f.Desired != 0 {
+		t.Errorf("after off: desired = %d, want the GPU stopped immediately", f.Desired)
 	}
 	// The setting is the control. Everything else in the system reads THIS.
 	if v, _ := st.GetSetting(t.Context(), engineSettingsFor("image").Mode); v != "off" {
@@ -90,17 +91,17 @@ func TestEngineAdminModes(t *testing.T) {
 	if code, out = adminPut(t, a, "image", `{"mode":"on"}`); code != http.StatusOK || out["mode"] != "on" {
 		t.Fatalf("on = %d %v", code, out)
 	}
-	if f.desired != 1 {
-		t.Errorf("after on: desired = %d, want it started — somebody is waiting for it", f.desired)
+	if f.Desired != 1 {
+		t.Errorf("after on: desired = %d, want it started — somebody is waiting for it", f.Desired)
 	}
 
 	// ondemand hands the desired count back to the controller and touches nothing itself.
-	before := f.updates
+	before := f.Updates
 	if code, out = adminPut(t, a, "image", `{"mode":"ondemand"}`); code != http.StatusOK || out["mode"] != "ondemand" {
 		t.Fatalf("ondemand = %d %v", code, out)
 	}
-	if f.updates != before {
-		t.Errorf("ondemand moved the desired count (%d updates), want none", f.updates-before)
+	if f.Updates != before {
+		t.Errorf("ondemand moved the desired count (%d updates), want none", f.Updates-before)
 	}
 }
 
@@ -153,7 +154,7 @@ func TestEngineAdminModePushesTheCatalogue(t *testing.T) {
 	t.Cleanup(func() { notifyEngineCatalogChanged = orig })
 
 	st := testSettingsStore(t)
-	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 1, running: 1}, st)
+	reg, _ := newAdminTestRegistry(t, &engineTestECS{Desired: 1, Running: 1}, st)
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	// All three, because each reaches the end of the handler by a different path and the mode
@@ -178,7 +179,7 @@ func TestEngineAdminModePushesTheCatalogue(t *testing.T) {
 func TestEngineAdminOffTakesItOutOfTheCatalogueAndRefusesRouting(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
-	reg, e := newAdminTestRegistry(t, &engineTestECS{desired: 1, running: 1}, st)
+	reg, e := newAdminTestRegistry(t, &engineTestECS{Desired: 1, Running: 1}, st)
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	g := newEngineGateway(&manager{store: st}, reg)
@@ -199,7 +200,7 @@ func TestEngineAdminOffTakesItOutOfTheCatalogueAndRefusesRouting(t *testing.T) {
 	}
 }
 
-func catalogKeys(t *testing.T, g engineGateway) []string {
+func catalogKeys(t *testing.T, g enginegw.Gateway) []string {
 	t.Helper()
 	var keys []string
 	for _, e := range g.Reg.List() {
@@ -236,7 +237,7 @@ func TestEngineAdminRefusesWhatItCannotMean(t *testing.T) {
 func TestEngineAdminListsEveryEngine(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
-	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 0}, st)
+	reg, _ := newAdminTestRegistry(t, &engineTestECS{Desired: 0}, st)
 	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	rec := httptest.NewRecorder()
@@ -1228,7 +1229,7 @@ func TestEngineAdminEditsAModelNegativePrompt(t *testing.T) {
 	}
 	// It reaches the Agent through the catalogue, which is the only path that matters: a value
 	// stored and not carried is a setting that does nothing.
-	row := engineCatalogRowFor(e.Def, rows, "", "")
+	row := enginegw.CatalogRowFor(e.Def, rows, "", "")
 	models, _ := row["model_rows"].([]map[string]any)
 	if len(models) != 1 || models[0]["negative"] != "extra fingers, text" {
 		t.Errorf("catalogue row = %v, want the negative on the wire", row["model_rows"])
@@ -1264,7 +1265,7 @@ func TestEngineAdminSetsTheEngineExclusionList(t *testing.T) {
 	if got := e.NegativeAlways(t.Context()); got != "explicit, gore" {
 		t.Errorf("negativeAlways = %q, want what was just set", got)
 	}
-	row := engineCatalogRowFor(e.Def, []store.EngineModel{
+	row := enginegw.CatalogRowFor(e.Def, []store.EngineModel{
 		{Role: "image", ID: "sdxl-base-1.0", Enabled: true, BaseModel: "sdxl"},
 	}, "", e.NegativeAlways(t.Context()))
 	if row["negative_always"] != "explicit, gore" {
@@ -1285,7 +1286,7 @@ func TestEngineAdminSetsTheEngineExclusionList(t *testing.T) {
 	if got := e.NegativeAlways(t.Context()); got != "" {
 		t.Errorf("negativeAlways = %q, want it cleared", got)
 	}
-	empty := engineCatalogRowFor(e.Def, []store.EngineModel{
+	empty := enginegw.CatalogRowFor(e.Def, []store.EngineModel{
 		{Role: "image", ID: "sdxl-base-1.0", Enabled: true, BaseModel: "sdxl"},
 	}, "", e.NegativeAlways(t.Context()))
 	if _, ok := empty["negative_always"]; ok {
@@ -1917,7 +1918,7 @@ func TestEngineAdminEditsAModelsTrainedWords(t *testing.T) {
 		t.Fatalf("stored row = %+v, want two trimmed words", rows[0].TrainedWords)
 	}
 	// And onto the wire the Agent reads. A LoRA row rides in `loras`, not `model_rows`.
-	row := engineCatalogRowFor(e.Def, rows, "", "")
+	row := enginegw.CatalogRowFor(e.Def, rows, "", "")
 	loras, _ := row["loras"].([]map[string]any)
 	if len(loras) != 1 {
 		t.Fatalf("catalogue = %v, want one adapter", row)
@@ -1934,7 +1935,7 @@ func TestEngineAdminEditsAModelsTrainedWords(t *testing.T) {
 	if len(rows[0].TrainedWords) != 0 {
 		t.Errorf("trained_words = %v, want them cleared", rows[0].TrainedWords)
 	}
-	row = engineCatalogRowFor(e.Def, rows, "", "")
+	row = enginegw.CatalogRowFor(e.Def, rows, "", "")
 	loras, _ = row["loras"].([]map[string]any)
 	if _, ok := loras[0]["trained_words"]; ok {
 		t.Errorf("a cleared row still relays a key: %v", loras[0])

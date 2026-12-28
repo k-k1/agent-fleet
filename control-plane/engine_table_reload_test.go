@@ -317,7 +317,7 @@ func TestEngineTableReloadStillAsksForARestartForTheOtherFields(t *testing.T) {
 // swap or an RWMutex" stops being a style question.
 func TestEngineTableReloadIsSafeWhileTheLadderIsBeingRead(t *testing.T) {
 	r, e, ssmc := reloadFixture(t, ladderAfter)
-	e.ECS.API = &engineTestECS{desired: 1, running: 1, instance: "engine-image", instanceType: "g6.xlarge"}
+	e.ECS.API = &engineTestECS{Desired: 1, Running: 1, Instance: "engine-image", InstanceType: "g6.xlarge"}
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {

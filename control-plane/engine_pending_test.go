@@ -20,6 +20,7 @@ import (
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -44,10 +45,10 @@ func (f *fakePendingSSM) GetParameter(_ context.Context, in *ssm.GetParameterInp
 
 // pendingEngine is a comfy image engine with a two-model catalogue, the shape 欠落 7 was
 // measured on: one model is what the instance started with, the other is still coming down.
-func pendingEngine(t *testing.T, ssmc engineSSMAPI) (engineGateway, *engineRuntimeState, store.Store) {
+func pendingEngine(t *testing.T, ssmc engineSSMAPI) (enginegw.Gateway, *engineRuntimeState, store.Store) {
 	t.Helper()
 	st := testSettingsStore(t)
-	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{desired: 1, running: 1})
+	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{Desired: 1, Running: 1})
 	e.Settings, e.Ctrl = st, nil
 	e.Catalog = newEngineCatalog(st, "image")
 	e.Pending = newEnginePending(ssmc, "/af-ws/engines", "image")
@@ -65,10 +66,10 @@ func pendingEngine(t *testing.T, ssmc engineSSMAPI) (engineGateway, *engineRunti
 		}
 	}
 	e.Catalog.Invalidate()
-	return engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}, e, st
+	return enginegw.Gateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}, e, st
 }
 
-func pendingAsk(t *testing.T, g engineGateway, e *engineRuntimeState, model string) *apiError {
+func pendingAsk(t *testing.T, g enginegw.Gateway, e *engineRuntimeState, model string) *enginegw.APIError {
 	t.Helper()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 	// An image request names no model — ComfyUI's API has no such field — so the Agent states
@@ -90,12 +91,12 @@ func TestEngineGatewayWaitsForAModelTheInstanceIsStillSyncing(t *testing.T) {
 	if aerr == nil {
 		t.Fatal("a model whose file is still being synced went straight through — that is the bare 400")
 	}
-	if aerr.status != http.StatusServiceUnavailable || aerr.code != "engine_waking" {
+	if aerr.Status != http.StatusServiceUnavailable || aerr.Code != "engine_waking" {
 		t.Fatalf("refusal = %d %s, want 503 engine_waking (the one every caller already retries)",
-			aerr.status, aerr.code)
+			aerr.Status, aerr.Code)
 	}
-	if !strings.Contains(aerr.message, "z-image-turbo") {
-		t.Errorf("the refusal does not say which model: %s", aerr.message)
+	if !strings.Contains(aerr.Message, "z-image-turbo") {
+		t.Errorf("the refusal does not say which model: %s", aerr.Message)
 	}
 	if ssmc.name != "/af-ws/engines/image/pending" {
 		t.Errorf("read %q, want the pending parameter beside the active set", ssmc.name)
@@ -105,7 +106,7 @@ func TestEngineGatewayWaitsForAModelTheInstanceIsStillSyncing(t *testing.T) {
 	// other side, and it must go through — a guard that held everything would pass the
 	// assertion above while making the engine unusable.
 	if aerr := pendingAsk(t, g, e, "flux-2-klein"); aerr != nil {
-		t.Fatalf("the model the instance started with was held: %v", aerr.message)
+		t.Fatalf("the model the instance started with was held: %v", aerr.Message)
 	}
 	// And one file of a model being pending is enough: the vae of z-image is already there,
 	// the unet is not, and the graph needs both.
@@ -193,7 +194,7 @@ func TestEngineGatewayLetsASyncedInstanceThrough(t *testing.T) {
 	g, e, _ := pendingEngine(t, &fakePendingSSM{value: `[]`})
 	for _, id := range []string{"z-image-turbo", "flux-2-klein"} {
 		if aerr := pendingAsk(t, g, e, id); aerr != nil {
-			t.Errorf("%s was held with nothing pending: %v", id, aerr.message)
+			t.Errorf("%s was held with nothing pending: %v", id, aerr.Message)
 		}
 	}
 }
@@ -212,7 +213,7 @@ func TestEngineGatewayDoesNotHoldWhatItCannotKnow(t *testing.T) {
 	} {
 		g, e, _ := pendingEngine(t, c.ssmc)
 		if aerr := pendingAsk(t, g, e, "z-image-turbo"); aerr != nil {
-			t.Errorf("%s held a request: %v", c.what, aerr.message)
+			t.Errorf("%s held a request: %v", c.what, aerr.Message)
 		}
 	}
 	// And a CP with no SSM at all (an inline engine table, a dev machine) never even builds one.
@@ -263,7 +264,7 @@ func TestEnginePendingRefusalIsLoggedOncePerMinute(t *testing.T) {
 	// Role, model, how many files are left, and when to come back — the four things an
 	// operator reading this needs to tell a sync apart from a broken engine.
 	for _, want := range []string{"image", "z-image-turbo", "1 file(s)", "engine_waking",
-		"Retry-After " + strconv.Itoa(engineWakingRetryAfter()) + "s"} {
+		"Retry-After " + strconv.Itoa(enginegw.WakingRetryAfter()) + "s"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the log line does not carry %q:\n%s", want, line)
 		}
@@ -352,16 +353,16 @@ func TestEngineGatewayHoldsOnlyTheModelThatIsMissing(t *testing.T) {
 	ssmc := &fakePendingSSM{value: `["image/diffusion_models/z_image_turbo_bf16.safetensors","image/vae/ae.safetensors"]`}
 	g, e, _ := pendingEngine(t, ssmc)
 	if aerr := pendingAsk(t, g, e, "flux-2-klein"); aerr != nil {
-		t.Errorf("a model with nothing pending was held while another was syncing: %v", aerr.message)
+		t.Errorf("a model with nothing pending was held while another was syncing: %v", aerr.Message)
 	}
 	// A request naming no model at all is not this check's business: an image request that
 	// carries no header, and every chat request that names nothing, go to the engine as before.
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 	if aerr := g.PendingGuard(t.Context(), e, []byte(`{}`), r); aerr != nil {
-		t.Errorf("a request naming no model was held: %v", aerr.message)
+		t.Errorf("a request naming no model was held: %v", aerr.Message)
 	}
 	// Nor is an id the catalogue does not hold — that request's answer is the 404 above.
 	if aerr := pendingAsk(t, g, e, "never-registered"); aerr != nil {
-		t.Errorf("an unknown id was held rather than 404'd: %v", aerr.message)
+		t.Errorf("an unknown id was held rather than 404'd: %v", aerr.Message)
 	}
 }

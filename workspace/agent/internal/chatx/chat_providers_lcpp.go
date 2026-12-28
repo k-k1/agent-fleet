@@ -39,7 +39,7 @@ const lcppEngineKey = "llm"
 // lcppEngineAvailable reports whether this deployment's self-hosted chat engine can be
 // asked right now. This is deliberately NOT a CLI login check (there is no CLI): the
 // Control Plane's /internal/engine/catalog already drops an engine with no enabled model
-// entirely (control-plane/engine_gateway.go's Catalog(), `row == nil { continue }`), so
+// entirely (control-plane/internal/enginegw/gateway.go's Catalog(), `row == nil { continue }`), so
 // existence in harness.EngineAvailable's read of that catalogue already means "has at
 // least one enabled model", not merely "is defined".
 func lcppEngineAvailable() bool {

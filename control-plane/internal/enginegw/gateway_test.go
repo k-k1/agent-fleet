@@ -1,4 +1,4 @@
-package main
+package enginegw
 
 import (
 	"context"
@@ -17,7 +17,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginerun/enginetest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetable"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -55,86 +60,6 @@ func (e *slowEngine) handler() http.Handler {
 	})
 }
 
-// engineTestECS is an ECS that starts stopped and reports RUNNING once desired is 1.
-type engineTestECS struct {
-	desired   int32
-	running   int32
-	updates   int
-	events    []ecstypes.ServiceEvent
-	lastStart time.Time
-	// instance is the `af-role` attribute of the one container instance, if any ("engine-image").
-	// Empty means the cluster has none at all (ADR 0077 decision 3).
-	instance string
-	// instanceType is what that instance registers itself as (`ecs.instance-type`). Empty is a
-	// real answer too — ADR 0074's start gate must not read a missing attribute as a match.
-	instanceType string
-	// deregistered records the container instances taken out of the cluster (ADR 0077
-	// decision 5's first half).
-	deregistered []string
-}
-
-func (f *engineTestECS) DescribeServices(context.Context, *ecs.DescribeServicesInput, ...func(*ecs.Options)) (*ecs.DescribeServicesOutput, error) {
-	s := ecstypes.Service{
-		Status: aws.String("ACTIVE"), DesiredCount: f.desired, RunningCount: f.running,
-		Events: f.events,
-	}
-	if !f.lastStart.IsZero() {
-		s.Deployments = []ecstypes.Deployment{{Status: aws.String("PRIMARY"), UpdatedAt: aws.Time(f.lastStart)}}
-	}
-	return &ecs.DescribeServicesOutput{Services: []ecstypes.Service{s}}, nil
-}
-
-func (f *engineTestECS) UpdateService(_ context.Context, in *ecs.UpdateServiceInput, _ ...func(*ecs.Options)) (*ecs.UpdateServiceOutput, error) {
-	f.updates++
-	f.desired = aws.ToInt32(in.DesiredCount)
-	f.running = f.desired
-	return &ecs.UpdateServiceOutput{}, nil
-}
-
-func (f *engineTestECS) ListContainerInstances(context.Context, *ecs.ListContainerInstancesInput, ...func(*ecs.Options)) (*ecs.ListContainerInstancesOutput, error) {
-	if f.instance == "" {
-		return &ecs.ListContainerInstancesOutput{}, nil
-	}
-	return &ecs.ListContainerInstancesOutput{ContainerInstanceArns: []string{"arn:ci/i-1"}}, nil
-}
-
-func (f *engineTestECS) DescribeContainerInstances(context.Context, *ecs.DescribeContainerInstancesInput, ...func(*ecs.Options)) (*ecs.DescribeContainerInstancesOutput, error) {
-	ci := ecstypes.ContainerInstance{
-		ContainerInstanceArn: aws.String("arn:ci/i-1"), Ec2InstanceId: aws.String("i-1"),
-		Status: aws.String("ACTIVE"), AgentConnected: true,
-		Attributes: []ecstypes.Attribute{{Name: aws.String(enginectl.BoxRoleAttr), Value: aws.String(f.instance)}},
-	}
-	if f.instanceType != "" {
-		ci.Attributes = append(ci.Attributes, ecstypes.Attribute{
-			Name: aws.String(enginectl.BoxTypeAttr), Value: aws.String(f.instanceType),
-		})
-	}
-	return &ecs.DescribeContainerInstancesOutput{ContainerInstances: []ecstypes.ContainerInstance{ci}}, nil
-}
-
-func (f *engineTestECS) DeregisterContainerInstance(_ context.Context, in *ecs.DeregisterContainerInstanceInput, _ ...func(*ecs.Options)) (*ecs.DeregisterContainerInstanceOutput, error) {
-	f.deregistered = append(f.deregistered, aws.ToString(in.ContainerInstance))
-	return &ecs.DeregisterContainerInstanceOutput{}, nil
-}
-
-// newTestEngine wires a gateway around one stubbed engine, with no store behind it: the
-// membership lookup is the part these tests are not about, so the handler under test is
-// exercised through the pieces that do not need one.
-func newTestEngine(t *testing.T, url string, api engineECSAPI) *engineRuntimeState {
-	t.Helper()
-	def := engineDef{
-		Key: "llm", Service: "af-llm", URL: url, Health: "/health",
-		Provider: "llamacpp",
-		IdleSec:  1800, StartDeadlineSec: 900,
-	}
-	e := &engineRuntimeState{
-		Def: def,
-		ECS: &engineECS{API: api, Key: "llm", Cluster: "c", Service: "af-llm"},
-	}
-	e.Demand = enginectl.NewDemand(nil, engineSettingsFor("llm").DemandAt, 5*time.Minute)
-	return e
-}
-
 // --- decision 5: one attempt, not a retry -------------------------------------
 
 // The whole of ADR 0071 decision 5, and the one observation that verifies it: a request to a
@@ -152,9 +77,9 @@ func TestEngineGatewayHoldsTheFirstRequestWithHeartbeats(t *testing.T) {
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
 
-	api := &engineTestECS{desired: 0}
-	st := newTestEngine(t, up.URL, api)
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	api := &enginetest.ECS{Desired: 0}
+	st := enginetest.NewEngine(t, up.URL, api)
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"llm": st}}}
 
 	// A heartbeat every 20 ms rather than every 10 s, so the test measures the mechanism
 	// rather than the wall clock. Everything else is production's.
@@ -165,8 +90,8 @@ func TestEngineGatewayHoldsTheFirstRequestWithHeartbeats(t *testing.T) {
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions",
 		strings.NewReader(`{"stream":true,"messages":[]}`))
 	r.SetPathValue("path", "chat/completions")
-	claims := engineSessionClaims{MembershipID: "M-1", Session: "s-1", Key: "llm"}
-	g.streamed(rec, r, st, claims, testMembership(), []byte(`{"stream":true,"messages":[]}`))
+	claims := engine.SessionClaims{MembershipID: "M-1", Session: "s-1", Key: "llm"}
+	g.streamed(rec, r, st, claims, enginetest.Membership(), []byte(`{"stream":true,"messages":[]}`))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 — a 503 here spends one of the client's finite retries", rec.Code)
@@ -188,8 +113,8 @@ func TestEngineGatewayHoldsTheFirstRequestWithHeartbeats(t *testing.T) {
 			t.Fatalf("heartbeat is not an SSE comment: %q", line)
 		}
 	}
-	if api.updates != 1 {
-		t.Fatalf("UpdateService called %d times, want 1 — the engine is started once, not per poll", api.updates)
+	if api.Updates != 1 {
+		t.Fatalf("UpdateService called %d times, want 1 — the engine is started once, not per poll", api.Updates)
 	}
 	if eng.requests != 1 {
 		t.Fatalf("the engine saw %d requests, want 1 — decision 5 is verified by there being no second attempt", eng.requests)
@@ -202,8 +127,8 @@ func TestEngineGatewayHoldsTheFirstRequestWithHeartbeats(t *testing.T) {
 func TestEngineGatewayReportsAFailedWakeInsideTheStream(t *testing.T) {
 	up := httptest.NewServer((&slowEngine{readyAt: time.Now().Add(time.Hour)}).handler())
 	defer up.Close()
-	st := newTestEngine(t, up.URL, &engineTestECS{desired: 0})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	st := enginetest.NewEngine(t, up.URL, &enginetest.ECS{Desired: 0})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"llm": st}}}
 
 	restore := setEngineHeartbeat(t, 20*time.Millisecond)
 	defer restore()
@@ -212,7 +137,7 @@ func TestEngineGatewayReportsAFailedWakeInsideTheStream(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
 	r.SetPathValue("path", "chat/completions")
-	g.streamed(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{"stream":true}`))
+	g.streamed(rec, r, st, engine.SessionClaims{Key: "llm"}, enginetest.Membership(), []byte(`{"stream":true}`))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d — the 200 is already sent by the time a wake can fail", rec.Code)
@@ -282,8 +207,8 @@ func TestEngineStreamHoldsThroughTheFarSidesEngineWaking(t *testing.T) {
 	eng.refusals.Store(2)
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
-	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	st := enginetest.NewEngine(t, up.URL, &enginetest.ECS{Desired: 1, Running: 1})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"llm": st}}}
 
 	defer setEngineHeartbeat(t, 20*time.Millisecond)()
 	defer setEngineStreamWakingBounds(t, 10*time.Millisecond)()
@@ -291,7 +216,7 @@ func TestEngineStreamHoldsThroughTheFarSidesEngineWaking(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
 	r.SetPathValue("path", "chat/completions")
-	g.streamed(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{"stream":true}`))
+	g.streamed(rec, r, st, engine.SessionClaims{Key: "llm"}, enginetest.Membership(), []byte(`{"stream":true}`))
 
 	body := rec.Body.String()
 	if !strings.Contains(body, `"content":"hi"`) || !strings.Contains(body, "[DONE]") {
@@ -315,8 +240,8 @@ func TestEngineStreamCarriesTheFarRefusalWhenTheBudgetRunsOut(t *testing.T) {
 	eng.refusals.Store(1 << 30) // it never stops refusing
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
-	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	st := enginetest.NewEngine(t, up.URL, &enginetest.ECS{Desired: 1, Running: 1})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"llm": st}}}
 
 	defer setEngineHeartbeat(t, 20*time.Millisecond)()
 	defer setEngineStreamWakingBounds(t, 10*time.Millisecond)()
@@ -342,7 +267,7 @@ func TestEngineStreamCarriesTheFarRefusalWhenTheBudgetRunsOut(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
 	r.SetPathValue("path", "chat/completions")
-	g.streamed(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{"stream":true}`))
+	g.streamed(rec, r, st, engine.SessionClaims{Key: "llm"}, enginetest.Membership(), []byte(`{"stream":true}`))
 
 	body := rec.Body.String()
 	if !strings.Contains(body, "file(s) to go") || !strings.Contains(body, "qwen3.8-27b-uncensored-q4_k_m") {
@@ -369,15 +294,15 @@ func TestEngineStreamRelaysTheEnginesOwnRefusal(t *testing.T) {
 	}}
 	up := httptest.NewServer(eng.handler())
 	defer up.Close()
-	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	st := enginetest.NewEngine(t, up.URL, &enginetest.ECS{Desired: 1, Running: 1})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"llm": st}}}
 
 	defer setEngineHeartbeat(t, 20*time.Millisecond)()
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
 	r.SetPathValue("path", "chat/completions")
-	g.streamed(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{"stream":true}`))
+	g.streamed(rec, r, st, engine.SessionClaims{Key: "llm"}, enginetest.Membership(), []byte(`{"stream":true}`))
 
 	body := rec.Body.String()
 	for _, want := range []string{"exceed_context_size_error", "33565", "32768", "try increasing it"} {
@@ -416,14 +341,14 @@ func TestEngineUpstreamErrorCode(t *testing.T) {
 func TestEngineGatewayNonStreamingSaysRetryAfter(t *testing.T) {
 	up := httptest.NewServer((&slowEngine{readyAt: time.Now().Add(time.Hour)}).handler())
 	defer up.Close()
-	st := newTestEngine(t, up.URL, &engineTestECS{desired: 0})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	st := enginetest.NewEngine(t, up.URL, &enginetest.ECS{Desired: 0})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"llm": st}}}
 	t.Setenv("AF_ENGINE_WAKE_TIMEOUT", "0")
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
 	r.SetPathValue("path", "chat/completions")
-	g.Plain(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{"messages":[]}`))
+	g.Plain(rec, r, st, engine.SessionClaims{Key: "llm"}, enginetest.Membership(), []byte(`{"messages":[]}`))
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
@@ -459,14 +384,14 @@ func engineErrCode(t *testing.T, body []byte) string {
 // while the image engine came up in 165 s.
 func TestEnginePlainHoldStaysUnderTheIngressIdleTimeout(t *testing.T) {
 	const albIdleTimeout = 60 * time.Second // deploy/aws/ecs/cfn/30-ingress.yaml
-	managed := &engineRuntimeState{}
+	managed := &enginerun.State{}
 	if got := enginePlainHoldFor(managed); got >= albIdleTimeout {
 		t.Errorf("plain hold = %s, want less than the ingress idle timeout %s", got, albIdleTimeout)
 	}
 	// 🔴 And a BORROWED row raises it without taking the managed one with it (ADR 0079 decision 6).
 	// A 75-second global default is the regression that review warned about: it puts every managed
 	// row on an ecs-ec2 deployment above this timeout and brings back the 504 the 45 s prevents.
-	borrowed := &engineRuntimeState{Def: engineDef{Lifecycle: engineLifecycleRemote}}
+	borrowed := &enginerun.State{Def: engine.Def{Lifecycle: engine.LifecycleRemote}}
 	if got := enginePlainHoldFor(borrowed); got <= albIdleTimeout {
 		t.Errorf("borrowed plain hold = %s, want longer than the far side's own 45 s hold", got)
 	}
@@ -506,8 +431,8 @@ func TestEngineHealthyRejectsLoadingModel(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"loading model"}`))
 	}))
 	defer up.Close()
-	st := newTestEngine(t, up.URL, &engineTestECS{})
-	if engineHealthy(t.Context(), st) {
+	st := enginetest.NewEngine(t, up.URL, &enginetest.ECS{})
+	if enginedial.Healthy(t.Context(), st.Dial()) {
 		t.Fatal("a loading engine read as ready")
 	}
 }
@@ -593,18 +518,18 @@ func TestEngineUsageUnreportedIsNotZero(t *testing.T) {
 	if !s.usage.empty() {
 		t.Fatalf("usage = %+v, want empty", s.usage)
 	}
-	g := engineGateway{}
-	// RecordUsage with no manager posts nothing, so what is being pinned here is the
+	g := Gateway{}
+	// RecordUsage with no store posts nothing, so what is being pinned here is the
 	// classification the row would carry.
-	row := engineUsageRow{Measured: "exact"}
+	row := UsageRow{Measured: "exact"}
 	if s.usage.empty() {
 		row.Measured = "none"
 	}
 	if row.Measured != "none" {
 		t.Error(`an unreported call must be measured="none", never a zero-token "exact" row`)
 	}
-	g.RecordUsage(t.Context(), newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{}),
-		engineSessionClaims{}, testMembership(), s.usage, time.Second, true, "")
+	g.RecordUsage(t.Context(), enginetest.NewEngine(t, "http://127.0.0.1:1", &enginetest.ECS{}),
+		engine.SessionClaims{}, enginetest.Membership(), s.usage, time.Second, true, "")
 }
 
 func TestParseEngineUsageFromAWholeBody(t *testing.T) {
@@ -620,36 +545,36 @@ func TestParseEngineUsageFromAWholeBody(t *testing.T) {
 // lives in the Workspace environment for the container's whole life, the session one is
 // readable by a model. Replaying either as the other would collapse that distinction.
 func TestEngineTokensAreNotInterchangeable(t *testing.T) {
-	key := engineSignKey([]byte(strings.Repeat("k", 32)))
+	key := engine.SignKey([]byte(strings.Repeat("k", 32)))
 	now := time.Now()
-	issue := mintEngineIssueToken(key, "M-1")
-	sess := mintEngineSessionToken(key, "M-1", "sess-a", "llm", now.Add(time.Hour))
+	issue := engine.MintIssueToken(key, "M-1")
+	sess := engine.MintSessionToken(key, "M-1", "sess-a", "llm", now.Add(time.Hour))
 
-	if mid, ok := verifyEngineIssueToken(key, issue); !ok || mid != "M-1" {
+	if mid, ok := engine.VerifyIssueToken(key, issue); !ok || mid != "M-1" {
 		t.Fatalf("issue token did not verify: %q %v", mid, ok)
 	}
-	if _, ok := verifyEngineSessionToken(key, issue, now); ok {
+	if _, ok := engine.VerifySessionToken(key, issue, now); ok {
 		t.Error("an issuing token was accepted as a session token")
 	}
-	if _, ok := verifyEngineIssueToken(key, sess); ok {
+	if _, ok := engine.VerifyIssueToken(key, sess); ok {
 		t.Error("a session token was accepted as an issuing token")
 	}
-	c, ok := verifyEngineSessionToken(key, sess, now)
+	c, ok := engine.VerifySessionToken(key, sess, now)
 	if !ok || c.MembershipID != "M-1" || c.Session != "sess-a" || c.Key != "llm" {
 		t.Fatalf("session claims = %+v ok=%v", c, ok)
 	}
 	// Expiry is checked here, not by the caller.
-	if _, ok := verifyEngineSessionToken(key, sess, now.Add(2*time.Hour)); ok {
+	if _, ok := engine.VerifySessionToken(key, sess, now.Add(2*time.Hour)); ok {
 		t.Error("an expired session token verified")
 	}
 	// A different key never verifies.
-	other := engineSignKey([]byte(strings.Repeat("x", 32)))
-	if _, ok := verifyEngineSessionToken(other, sess, now); ok {
+	other := engine.SignKey([]byte(strings.Repeat("x", 32)))
+	if _, ok := engine.VerifySessionToken(other, sess, now); ok {
 		t.Error("a token signed with another key verified")
 	}
 	// The claims are NUL-joined, so a session name cannot be re-cut into a membership id.
-	odd := mintEngineSessionToken(key, "M", "1\x00sess-a", "llm", now.Add(time.Hour))
-	if c, ok := verifyEngineSessionToken(key, odd, now); ok && c.MembershipID == "M-1" {
+	odd := engine.MintSessionToken(key, "M", "1\x00sess-a", "llm", now.Add(time.Hour))
+	if c, ok := engine.VerifySessionToken(key, odd, now); ok && c.MembershipID == "M-1" {
 		t.Error("claims re-cut across the separator")
 	}
 }
@@ -659,18 +584,18 @@ func TestEngineTokensAreNotInterchangeable(t *testing.T) {
 // route turned out not to be carrying the token at all, and "invalid engine session token"
 // looks identical to a signature mismatch.
 func TestEngineAuthFailureNamesTheReason(t *testing.T) {
-	key := engineSignKey([]byte(strings.Repeat("k", 32)))
-	other := engineSignKey([]byte(strings.Repeat("x", 32)))
+	key := engine.SignKey([]byte(strings.Repeat("k", 32)))
+	other := engine.SignKey([]byte(strings.Repeat("x", 32)))
 	now := time.Now()
 	cases := []struct {
 		name, tok, want string
 	}{
 		{"missing", "", "AF_ENGINE_TOKEN is unset"},
 		{"not ours", "sk-something", "not an engine token"},
-		{"issuing token", mintEngineIssueToken(key, "M-1"), "issuing token was presented"},
-		{"expired", mintEngineSessionToken(key, "M-1", "s", "llm", now.Add(-time.Hour)), "expired"},
-		{"other engine", mintEngineSessionToken(key, "M-1", "s", "image", now.Add(time.Hour)), "engine image was used on llm"},
-		{"other deployment", mintEngineSessionToken(other, "M-1", "s", "llm", now.Add(time.Hour)), "bad signature"},
+		{"issuing token", engine.MintIssueToken(key, "M-1"), "issuing token was presented"},
+		{"expired", engine.MintSessionToken(key, "M-1", "s", "llm", now.Add(-time.Hour)), "expired"},
+		{"other engine", engine.MintSessionToken(key, "M-1", "s", "image", now.Add(time.Hour)), "engine image was used on llm"},
+		{"other deployment", engine.MintSessionToken(other, "M-1", "s", "llm", now.Add(time.Hour)), "bad signature"},
 	}
 	for _, c := range cases {
 		if got := engineAuthFailure(key, c.tok, "llm"); !strings.Contains(got, c.want) {
@@ -683,7 +608,7 @@ func TestEngineAuthFailureNamesTheReason(t *testing.T) {
 // against a measured 527-second cold start records EVERY start as a failure and doubles the
 // cooldown away, so an engine that works perfectly can never come up.
 func TestEngineControlCfgTakesTheStackDeadline(t *testing.T) {
-	cfg := engineControlCfgFor(engineDef{Key: "llm", IdleSec: 1800, StartDeadlineSec: 900})
+	cfg := enginerun.ControlCfgFor(engine.Def{Key: "llm", IdleSec: 1800, StartDeadlineSec: 900})
 	if cfg.Deadline != 900*time.Second {
 		t.Fatalf("deadline = %s, want 900s", cfg.Deadline)
 	}
@@ -694,14 +619,12 @@ func TestEngineControlCfgTakesTheStackDeadline(t *testing.T) {
 		t.Fatalf("startUnits = %d, want 1 — for inference the request IS the demand", cfg.StartUnits)
 	}
 	// A stack that says nothing still gets a deadline above the measured cold start.
-	if got := engineControlCfgFor(engineDef{Key: "llm"}).Deadline; got < 527*time.Second {
+	if got := enginerun.ControlCfgFor(engine.Def{Key: "llm"}).Deadline; got < 527*time.Second {
 		t.Fatalf("default deadline = %s, below the measured 527 s cold start", got)
 	}
 }
 
 // --- helpers ------------------------------------------------------------------
-
-func testMembership() store.MembershipView { return store.MembershipView{MembershipID: "M-1"} }
 
 // setEngineHeartbeat shortens the heartbeat AND the readiness poll for a test and restores
 // both. The two belong together: a 3-second poll against a 20 ms heartbeat would measure the
@@ -715,39 +638,6 @@ func setEngineHeartbeat(t *testing.T, d time.Duration) func() {
 
 // --- the image role (ADR 0071 P1) ---------------------------------------------
 
-// newTestImageEngine is the `image` row: the same gateway, a different API family and a
-// different health path — sd-server has no /health at all (upstream api.md), so readiness is
-// GET /v1/models.
-func newTestImageEngine(t *testing.T, url string, api engineECSAPI) *engineRuntimeState {
-	t.Helper()
-	e := &engineRuntimeState{
-		Def: engineDef{
-			Key: "image", API: engineAPIImages, Service: "af-image", URL: url,
-			Health: "/v1/models", Provider: "sdcpp",
-			IdleSec: 900, StartDeadlineSec: 900,
-		},
-		ECS: &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"},
-	}
-	e.Demand = enginectl.NewDemand(nil, engineSettingsFor("image").DemandAt, 5*time.Minute)
-	return e
-}
-
-// newTestComfyEngine is the `image` row when ImageEngine=comfy (ADR 0072 decision 4, phase P2):
-// same gateway, same api family, but ComfyUI's native API has no /v1 of its own.
-func newTestComfyEngine(t *testing.T, url string, api engineECSAPI) *engineRuntimeState {
-	t.Helper()
-	e := &engineRuntimeState{
-		Def: engineDef{
-			Key: "image", API: engineAPIImages, Service: "af-image", URL: url,
-			Health: "/system_stats", Provider: "comfy",
-			IdleSec: 900, StartDeadlineSec: 900,
-		},
-		ECS: &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"},
-	}
-	e.Demand = enginectl.NewDemand(nil, engineSettingsFor("image").DemandAt, 5*time.Minute)
-	return e
-}
-
 // ADR 0072 decision 4: ComfyUI's native API (/prompt, /history/<id>, /view) lives at the
 // engine's ROOT, unlike llama-server/sd-server's OpenAI-compatible /v1/*. dial must not prepend
 // /v1/ for this one provider, or every comfy request 404s upstream.
@@ -759,13 +649,13 @@ func TestEngineGatewayDoesNotPrependV1ForComfy(t *testing.T) {
 	}))
 	defer up.Close()
 
-	st := newTestComfyEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
+	st := enginetest.NewComfyEngine(t, up.URL, &enginetest.ECS{Desired: 1, Running: 1})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"image": st}}}
 
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
+	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(enginetest.ComfyPrompt("")))
 	r.SetPathValue("path", "prompt")
-	g.Plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, st, engine.SessionClaims{Key: "image"}, enginetest.Membership(), []byte(`{}`))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -785,13 +675,13 @@ func TestEngineGatewayStillPrependsV1ForSdcpp(t *testing.T) {
 	}))
 	defer up.Close()
 
-	st := newTestImageEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
+	st := enginetest.NewImageEngine(t, up.URL, &enginetest.ECS{Desired: 1, Running: 1})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"image": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/images/generations", strings.NewReader(`{}`))
 	r.SetPathValue("path", "images/generations")
-	g.Plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, st, engine.SessionClaims{Key: "image"}, enginetest.Membership(), []byte(`{}`))
 
 	if gotPath != "/v1/images/generations" {
 		t.Errorf("upstream path = %q, want /v1/images/generations", gotPath)
@@ -807,14 +697,14 @@ func TestEngineGatewayTracksServedModelFromTheHeaderOnImageRequests(t *testing.T
 	}))
 	defer up.Close()
 
-	st := newTestComfyEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
+	st := enginetest.NewComfyEngine(t, up.URL, &enginetest.ECS{Desired: 1, Running: 1})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"image": st}}}
 
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
+	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(enginetest.ComfyPrompt("")))
 	r.Header.Set("X-AF-Model", "klein-4b")
 	r.SetPathValue("path", "prompt")
-	g.Plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, st, engine.SessionClaims{Key: "image"}, enginetest.Membership(), []byte(`{}`))
 
 	if served, _ := st.ServedModel(); served != "klein-4b" {
 		t.Errorf("servedModel() = %q, want klein-4b (read off X-AF-Model)", served)
@@ -839,8 +729,8 @@ func TestEngineGatewayForwardsTheCallersContentType(t *testing.T) {
 	}))
 	defer up.Close()
 
-	st := newTestImageEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": st}}}
+	st := enginetest.NewImageEngine(t, up.URL, &enginetest.ECS{Desired: 1, Running: 1})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"image": st}}}
 
 	const ctype = "multipart/form-data; boundary=abc123"
 	body := "--abc123\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\na cat\r\n--abc123--\r\n"
@@ -848,7 +738,7 @@ func TestEngineGatewayForwardsTheCallersContentType(t *testing.T) {
 	r := httptest.NewRequest("POST", "/engine/image/v1/images/edits", strings.NewReader(body))
 	r.Header.Set("Content-Type", ctype)
 	r.SetPathValue("path", "images/edits")
-	g.Plain(rec, r, st, engineSessionClaims{Key: "image"}, testMembership(), []byte(body))
+	g.Plain(rec, r, st, engine.SessionClaims{Key: "image"}, enginetest.Membership(), []byte(body))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -873,14 +763,14 @@ func TestEngineGatewayDefaultsToJSONContentType(t *testing.T) {
 		_, _ = w.Write([]byte(`{"choices":[]}`))
 	}))
 	defer up.Close()
-	st := newTestEngine(t, up.URL, &engineTestECS{desired: 1, running: 1})
-	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"llm": st}}}
+	st := enginetest.NewEngine(t, up.URL, &enginetest.ECS{Desired: 1, Running: 1})
+	g := Gateway{Reg: &enginerun.Registry{ByKey: map[string]*enginerun.State{"llm": st}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
 	r.Header.Del("Content-Type")
 	r.SetPathValue("path", "chat/completions")
-	g.Plain(rec, r, st, engineSessionClaims{Key: "llm"}, testMembership(), []byte("{}"))
+	g.Plain(rec, r, st, engine.SessionClaims{Key: "llm"}, enginetest.Membership(), []byte("{}"))
 
 	if gotCType != "application/json" {
 		t.Errorf("upstream Content-Type = %q, want application/json", gotCType)
@@ -892,10 +782,10 @@ func TestEngineGatewayDefaultsToJSONContentType(t *testing.T) {
 // it stores the file — and a row written from both ends would double the ledger's line count
 // while adding a feature the frozen enumeration does not have.
 func TestOnlyChatEnginesAreCountedByTheGateway(t *testing.T) {
-	claims := engineSessionClaims{MembershipID: "M-1", Session: "s-1"}
-	usage := engineUsage{PromptTokens: 24, CompletionTokens: 12, Model: "qwen3-coder-30b-a3b"}
+	claims := engine.SessionClaims{MembershipID: "M-1", Session: "s-1"}
+	usage := Usage{PromptTokens: 24, CompletionTokens: 12, Model: "qwen3-coder-30b-a3b"}
 
-	row, count := engineUsageRowFor(engineDef{Key: "llm", API: engineAPIChat, Provider: "llamacpp"},
+	row, count := engineUsageRowFor(engine.Def{Key: "llm", API: engine.APIChat, Provider: "llamacpp"},
 		claims, usage, time.Second, true)
 	if !count {
 		t.Fatal("a chat engine went uncounted")
@@ -904,14 +794,14 @@ func TestOnlyChatEnginesAreCountedByTheGateway(t *testing.T) {
 		t.Fatalf("row = %+v", row)
 	}
 
-	if _, count := engineUsageRowFor(engineDef{Key: "image", API: engineAPIImages, Provider: "sdcpp"},
-		claims, engineUsage{}, time.Second, true); count {
+	if _, count := engineUsageRowFor(engine.Def{Key: "image", API: engine.APIImages, Provider: "sdcpp"},
+		claims, Usage{}, time.Second, true); count {
 		t.Error("the gateway wrote a usage row for an image engine — the Agent already writes tool.imagegen")
 	}
 
 	// A table written by the P0 stack has no `api` field, and the CP is upgraded before the
 	// stack is. Defaulting to anything but chat would silently stop counting llm tokens.
-	if _, count := engineUsageRowFor(engineDef{Key: "llm", Provider: "llamacpp"},
+	if _, count := engineUsageRowFor(engine.Def{Key: "llm", Provider: "llamacpp"},
 		claims, usage, time.Second, true); !count {
 		t.Error("a row with no api field stopped being counted")
 	}
@@ -923,7 +813,7 @@ func TestOnlyChatEnginesAreCountedByTheGateway(t *testing.T) {
 // parser has to survive is the one CloudFormation produces, not the one a test would write.
 func TestParseEngineTableReadsBothRoles(t *testing.T) {
 	raw := `{"engines":[{"key":"llm","api":"chat","service":"af-af-ecs-engines-llm","capacityProvider":"af-af-ecs-engines-llm", "url":"http://llm.af.internal:8080", "health":"/health","provider":"llamacpp","models":["qwen3-coder-30b-a3b"], "apiKeyParam":"/af-ws/engine-llm-key","idleSec":1800, "startDeadlineSec":900,"mode":"ondemand"},{"key":"image","api":"images","service":"af-af-ecs-engines-image","capacityProvider":"af-af-ecs-engines-image", "url":"http://image.af.internal:8080", "health":"/v1/models","provider":"sdcpp","models":["sdxl-base-1.0"], "apiKeyParam":"","idleSec":900, "startDeadlineSec":900,"mode":"ondemand"}]}`
-	tab, err := parseEngineTable(raw)
+	tab, err := enginetable.Parse(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -931,7 +821,7 @@ func TestParseEngineTableReadsBothRoles(t *testing.T) {
 		t.Fatalf("engines = %+v", tab.Engines)
 	}
 	img := tab.Engines[1]
-	if img.APIFamily() != engineAPIImages || img.Provider != "sdcpp" || img.Health != "/v1/models" {
+	if img.APIFamily() != engine.APIImages || img.Provider != "sdcpp" || img.Health != "/v1/models" {
 		t.Fatalf("image row = %+v", img)
 	}
 	// sd-server has no API key of any kind, so the second lock the llm role has does not
@@ -940,7 +830,7 @@ func TestParseEngineTableReadsBothRoles(t *testing.T) {
 		t.Errorf("apiKeyParam = %q, want empty", img.APIKeyParam)
 	}
 	// The registry's order is what the catalogue is drawn in: llm, then image.
-	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{
+	reg := &enginerun.Registry{ByKey: map[string]*enginerun.State{
 		"image": {Def: tab.Engines[1]}, "llm": {Def: tab.Engines[0]},
 	}}
 	got := reg.List()
@@ -963,7 +853,7 @@ func TestEngineTableCarriesTheDeclaredWindow(t *testing.T) {
 	 "models":["gone"], "contextTokens":512,"maxOutputTokens":256,
 	 "modelS3Key":"llm/gone.gguf",
 	 "apiKeyParam":"","idleSec":1800,"startDeadlineSec":900,"mode":"ondemand"}]}`
-	tab, err := parseEngineTable(raw)
+	tab, err := enginetable.Parse(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -971,7 +861,7 @@ func TestEngineTableCarriesTheDeclaredWindow(t *testing.T) {
 	if d.Key != "llm" || d.Provider != "llamacpp" || d.IdleSec != 1800 {
 		t.Fatalf("a table written by a pre-P6 stack no longer parses: %+v", d)
 	}
-	row := engineCatalogRowFor(d, []store.EngineModel{{
+	row := CatalogRowFor(d, []store.EngineModel{{
 		Role: "llm", ID: "qwen3-coder-30b-a3b", Kind: "gguf", Enabled: true, Default: true,
 		ContextTokens: 32768, MaxOutputTokens: 4096,
 	}}, "", "")
@@ -986,7 +876,7 @@ func TestEngineTableCarriesTheDeclaredWindow(t *testing.T) {
 	// A catalogue entry from before the field says nothing, and the row must say nothing too.
 	// Reporting the zero would make the Agent advertise a context of 0, which is what turns
 	// opencode's auto-compaction off — worse than the silence it replaced.
-	old := engineCatalogRowFor(engineDef{Key: "llm", Provider: "llamacpp"},
+	old := CatalogRowFor(engine.Def{Key: "llm", Provider: "llamacpp"},
 		[]store.EngineModel{{Role: "llm", ID: "m", Enabled: true}}, "", "")
 	if _, ok := old["context_tokens"]; ok {
 		t.Errorf("an undeclared window was reported anyway: %v", old)
@@ -994,7 +884,7 @@ func TestEngineTableCarriesTheDeclaredWindow(t *testing.T) {
 
 	// Nothing enabled is not an engine with an empty model list: it is an engine that must not
 	// appear at all, or a launch menu offers a model whose every request answers 503.
-	if none := engineCatalogRowFor(d, nil, "", ""); none != nil {
+	if none := CatalogRowFor(d, nil, "", ""); none != nil {
 		t.Errorf("an engine with an empty catalogue was offered: %v", none)
 	}
 }
@@ -1021,8 +911,8 @@ func TestEngineUpstreamPrefixReadsProviderNotKey(t *testing.T) {
 // tell whether a LoRA fits the chosen checkpoint — which is the one refusal decision 5 puts on
 // the Agent's side rather than here (a mismatched LoRA does not fail, it quietly does nothing).
 func TestEngineCatalogRowSeparatesLorasFromCheckpoints(t *testing.T) {
-	d := engineDef{Key: "image", API: engineAPIImages, Provider: "comfy"}
-	row := engineCatalogRowFor(d, []store.EngineModel{
+	d := engine.Def{Key: "image", API: engine.APIImages, Provider: "comfy"}
+	row := CatalogRowFor(d, []store.EngineModel{
 		{Role: "image", ID: "sdxl-base-1.0", Kind: "checkpoint", Enabled: true, Selected: true,
 			BaseModel: "sdxl", Files: []store.EngineModelFile{{S3Key: "image/checkpoints/sd_xl_base_1.0.safetensors"}}},
 		{Role: "image", ID: "watercolor-v2", Kind: "lora", Enabled: true, BaseModel: "sdxl",
@@ -1051,7 +941,7 @@ func TestEngineCatalogRowSeparatesLorasFromCheckpoints(t *testing.T) {
 		t.Errorf("lora files = %v — the Agent derives the name ComfyUI loads it by from this key", loras[0]["files"])
 	}
 	// An engine holding LoRAs and no checkpoint is still an engine with nothing to serve.
-	only := engineCatalogRowFor(d, []store.EngineModel{
+	only := CatalogRowFor(d, []store.EngineModel{
 		{Role: "image", ID: "watercolor-v2", Kind: "lora", Enabled: true, BaseModel: "sdxl"},
 	}, "", "")
 	if only != nil {
@@ -1136,11 +1026,11 @@ func TestEngineWarmProbeReadsTheRouterModelList(t *testing.T) {
 	}))
 	defer up.Close()
 
-	router := newTestEngine(t, up.URL, nil)
+	router := enginetest.NewEngine(t, up.URL, nil)
 	router.Def.WarmPath = "/models"
 	ctx := context.Background()
 
-	if !engineHealthy(ctx, router) {
+	if !enginedial.Healthy(ctx, router.Dial()) {
 		t.Fatal("the stub is not answering /health — the rest of this test would pass for the wrong reason")
 	}
 	if router.WarmProbe(ctx, false) {
@@ -1157,7 +1047,7 @@ func TestEngineWarmProbeReadsTheRouterModelList(t *testing.T) {
 	if !router.WarmProbe(ctx, false) {
 		t.Error("a loaded model did not read as warm")
 	}
-	if got := engineLoadedModels(ctx, router); len(got) != 1 || got[0] != "b" {
+	if got := enginedial.LoadedModels(ctx, router.Dial()); len(got) != 1 || got[0] != "b" {
 		t.Errorf("loaded models = %v, want [b]", got)
 	}
 	// ⚠️ Warm is "SOMETHING is loaded", not "the DEFAULT is loaded". With --models-max 1 a
@@ -1167,7 +1057,7 @@ func TestEngineWarmProbeReadsTheRouterModelList(t *testing.T) {
 
 	// An engine with no WarmPath (the image role, and every table written before ADR 0072 P1)
 	// keeps the health check as its whole answer.
-	sd := newTestEngine(t, up.URL, nil)
+	sd := enginetest.NewEngine(t, up.URL, nil)
 	if !sd.WarmProbe(ctx, false) {
 		t.Error("without a WarmPath the health check should decide, and it answers ok")
 	}
@@ -1177,7 +1067,7 @@ func TestEngineWarmProbeReadsTheRouterModelList(t *testing.T) {
 // take turns, and each turn costs an unload plus a load; the panel shows the count rather than
 // reporting a uniformly "warm" engine.
 func TestEngineServedModelCountsSwaps(t *testing.T) {
-	e := newTestEngine(t, "http://127.0.0.1:1", nil)
+	e := enginetest.NewEngine(t, "http://127.0.0.1:1", nil)
 	// No controller attached, so warmed() is not consulted — that path is the panel's, and it is
 	// covered where the row is built.
 	e.Ctrl = nil
@@ -1206,7 +1096,7 @@ func TestEngineServedModelCountsSwaps(t *testing.T) {
 // ctxHonouringECS answers DescribeServices the way the SDK does when the context it was given
 // ends mid-call: the operation error wrapping the context's own.
 type ctxHonouringECS struct {
-	engineTestECS
+	enginetest.ECS
 	describes int
 }
 
@@ -1215,14 +1105,14 @@ func (f *ctxHonouringECS) DescribeServices(ctx context.Context, in *ecs.Describe
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("operation error ECS: DescribeServices, %w", err)
 	}
-	return f.engineTestECS.DescribeServices(ctx, in, o...)
+	return f.ECS.DescribeServices(ctx, in, o...)
 }
 
 // The unit of the incident: one caller that hung up must not leave its "context canceled" in the
 // cache for the next caller, whose context is fine.
 func TestEngineViewDoesNotCacheACallersOwnCancellation(t *testing.T) {
-	api := &ctxHonouringECS{engineTestECS: engineTestECS{desired: 1, running: 1}}
-	e := &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"}
+	api := &ctxHonouringECS{ECS: enginetest.ECS{Desired: 1, Running: 1}}
+	e := &enginectl.ECS{API: api, Key: "image", Cluster: "c", Service: "af-image"}
 
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -1245,7 +1135,7 @@ func TestEngineViewDoesNotCacheACallersOwnCancellation(t *testing.T) {
 // become a throttle, and that has to survive the exception above.
 func TestEngineViewStillCachesAServiceError(t *testing.T) {
 	api := &failingDescribeECS{}
-	e := &engineECS{API: api, Key: "image", Cluster: "c", Service: "af-image"}
+	e := &enginectl.ECS{API: api, Key: "image", Cluster: "c", Service: "af-image"}
 	for range 3 {
 		if _, err := e.View(context.Background()); err == nil {
 			t.Fatal("view() = nil error, want the service's")
@@ -1257,7 +1147,7 @@ func TestEngineViewStillCachesAServiceError(t *testing.T) {
 }
 
 type failingDescribeECS struct {
-	engineTestECS
+	enginetest.ECS
 	describes int
 }
 
@@ -1284,8 +1174,8 @@ func TestEngineReadyIsNotEndedByAnotherCallersCancellation(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	api := &ctxHonouringECS{engineTestECS: engineTestECS{desired: 1, running: 1}}
-	eng := newTestEngine(t, srv.URL, api)
+	api := &ctxHonouringECS{ECS: enginetest.ECS{Desired: 1, Running: 1}}
+	eng := enginetest.NewEngine(t, srv.URL, api)
 
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -1293,7 +1183,7 @@ func TestEngineReadyIsNotEndedByAnotherCallersCancellation(t *testing.T) {
 
 	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
-	if err := (engineGateway{}).EnsureReady(ctx, eng); err != nil {
+	if err := (Gateway{}).EnsureReady(ctx, eng); err != nil {
 		t.Fatalf("EnsureReady() = %v, want the running box to be used once it answers", err)
 	}
 }
@@ -1309,26 +1199,26 @@ func TestEngineReadyOwnDeadlineMidReadIsWaking(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
-	eng := newTestEngine(t, srv.URL, &ctxHonouringECS{engineTestECS: engineTestECS{desired: 1, running: 1}})
+	eng := enginetest.NewEngine(t, srv.URL, &ctxHonouringECS{ECS: enginetest.ECS{Desired: 1, Running: 1}})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := (engineGateway{}).EnsureReady(ctx, eng)
+	err := (Gateway{}).EnsureReady(ctx, eng)
 	if !errors.Is(err, errEngineWaking) {
 		t.Fatalf("EnsureReady() = %v, want errEngineWaking", err)
 	}
 }
 
 func TestEngineReadyDeadlineReportsFreshServiceReason(t *testing.T) {
-	api := &ctxHonouringECS{engineTestECS: engineTestECS{
-		desired: 1,
-		events:  []ecstypes.ServiceEvent{{Message: aws.String("unable to place a task: no container instances met the placement constraints")}},
+	api := &ctxHonouringECS{ECS: enginetest.ECS{
+		Desired: 1,
+		Events:  []ecstypes.ServiceEvent{{Message: aws.String("unable to place a task: no container instances met the placement constraints")}},
 	}}
-	eng := newTestEngine(t, "http://127.0.0.1:1", api)
+	eng := enginetest.NewEngine(t, "http://127.0.0.1:1", api)
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 
-	err := (engineGateway{}).EnsureReady(ctx, eng)
+	err := (Gateway{}).EnsureReady(ctx, eng)
 	if !errors.Is(err, errEngineWaking) {
 		t.Fatalf("EnsureReady() = %v, want retryable errEngineWaking", err)
 	}
@@ -1342,14 +1232,14 @@ func TestEngineReadyDeadlineReportsFreshServiceReason(t *testing.T) {
 
 func TestEnginePlainDeadlineReportsServiceReasonToCaller(t *testing.T) {
 	t.Setenv("AF_ENGINE_PLAIN_HOLD", "0")
-	api := &ctxHonouringECS{engineTestECS: engineTestECS{
-		desired: 1,
-		events:  []ecstypes.ServiceEvent{{Message: aws.String("unable to place a task: no container instances met the placement constraints")}},
+	api := &ctxHonouringECS{ECS: enginetest.ECS{
+		Desired: 1,
+		Events:  []ecstypes.ServiceEvent{{Message: aws.String("unable to place a task: no container instances met the placement constraints")}},
 	}}
-	eng := newTestEngine(t, "http://127.0.0.1:1", api)
+	eng := enginetest.NewEngine(t, "http://127.0.0.1:1", api)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/engine/llm/v1/chat/completions", strings.NewReader("{}"))
-	(engineGateway{}).Plain(rec, r, eng, engineSessionClaims{}, store.MembershipView{}, nil)
+	(Gateway{}).Plain(rec, r, eng, engine.SessionClaims{}, store.MembershipView{}, nil)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
@@ -1364,20 +1254,20 @@ func TestEnginePlainDeadlineReportsServiceReasonToCaller(t *testing.T) {
 func TestEngineReadyDeadlineWithoutServiceReasonStillWakes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		api  engineECSAPI
+		api  enginectl.ECSAPI
 	}{
-		{"no events", &ctxHonouringECS{engineTestECS: engineTestECS{desired: 1}}},
-		{"old event", &ctxHonouringECS{engineTestECS: engineTestECS{
-			desired: 1, lastStart: time.Now(),
-			events: []ecstypes.ServiceEvent{{Message: aws.String("previous start failed"), CreatedAt: aws.Time(time.Now().Add(-time.Hour))}},
+		{"no events", &ctxHonouringECS{ECS: enginetest.ECS{Desired: 1}}},
+		{"old event", &ctxHonouringECS{ECS: enginetest.ECS{
+			Desired: 1, LastStart: time.Now(),
+			Events: []ecstypes.ServiceEvent{{Message: aws.String("previous start failed"), CreatedAt: aws.Time(time.Now().Add(-time.Hour))}},
 		}}},
 		{"read failed", &failingDescribeECS{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			eng := newTestEngine(t, "http://127.0.0.1:1", tc.api)
+			eng := enginetest.NewEngine(t, "http://127.0.0.1:1", tc.api)
 			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 			defer cancel()
-			err := (engineGateway{}).EnsureReady(ctx, eng)
+			err := (Gateway{}).EnsureReady(ctx, eng)
 			if !errors.Is(err, errEngineWaking) || strings.Contains(err.Error(), "ECS service reported") {
 				t.Fatalf("EnsureReady() = %v, want the original retryable wait error", err)
 			}

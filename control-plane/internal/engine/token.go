@@ -153,7 +153,7 @@ func tag(signKey []byte, kind, body string) string {
 }
 
 // SessionMembership reads the membership id a session token names, without trusting it:
-// the tag is checked under the epoch that id has (engineGateway.VerifySession in package main).
+// the tag is checked under the epoch that id has (enginegw.Gateway.VerifySession).
 func SessionMembership(token string) (string, bool) {
 	body, ok := strings.CutPrefix(strings.TrimSpace(token), "afe_")
 	if !ok {

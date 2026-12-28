@@ -18,6 +18,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -156,7 +157,7 @@ func engineQueueRow(e *engineRuntimeState) map[string]any {
 // per call — not once per row here — so both callers (the events tick and the REST fallback)
 // pay exactly one tenant lookup per invocation, cached or not, rather than this loop
 // multiplying it by the row count.
-func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineRoleGate) map[string]any {
+func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate enginegw.RoleGate) map[string]any {
 	out := []map[string]any{}
 	for _, e := range reg.List() {
 		// ADR 0084 decision 7/8, gate 4: a role this tenant or member was denied gets no row, the
@@ -211,7 +212,7 @@ type tenantEngineLimitsEntry struct {
 // limits blob with stale grants. A read failure or a nil store keeps whatever was cached
 // before (zero value on a first failure, which resolves every role as allowed) rather than
 // treating the error as a denial — this stream is informational only, and the request-time
-// gates (engine_gateway.go) enforce access independently of what a tab happens to be showing.
+// gates (internal/enginegw/gateway.go) enforce access independently of what a tab happens to be showing.
 func tenantEngineAccessFor(ctx context.Context, mgr *manager, tenantID string) (tenantLimits, store.EngineAccess) {
 	if tenantID == "" {
 		return tenantLimits{}, store.EngineAccess{}

@@ -11,7 +11,7 @@ import (
 )
 
 // sseServer builds a test gateway that writes 200 + headers immediately (matching the real
-// gateway's own behaviour — control-plane/engine_gateway.go's streamed()), then plays back
+// gateway's own behaviour — control-plane/internal/enginegw/gateway.go's streamed()), then plays back
 // `lines` verbatim, one Write+Flush per entry.
 func sseServer(t *testing.T, lines []string) *httptest.Server {
 	t.Helper()
@@ -156,7 +156,7 @@ func TestSendAssemblesStreamedToolCalls(t *testing.T) {
 
 // TestSendMidStreamErrorIsNotSuccess pins ADR 0079's collapsed engine_waking: the 200 is
 // already committed, so a wake failure has to travel inside the stream as a data: {"error"}
-// event (writeEngineStreamError, control-plane/engine_gateway.go).
+// event (writeEngineStreamError, control-plane/internal/enginegw/gateway.go).
 func TestSendMidStreamErrorIsNotSuccess(t *testing.T) {
 	srv := sseServer(t, []string{
 		": af-engine waking\n\n",
@@ -181,7 +181,7 @@ func TestSendMidStreamErrorIsNotSuccess(t *testing.T) {
 // TestSendMidStreamErrorRelaysBorrowedEngineWaking is ADR 0079's borrowed-engine shape: the
 // far deployment's OWN gateway refusal rides inside engineUpstreamErrorObject's relay, which
 // uses "code" (a string) rather than this gateway's own "type" (writeEngineUpstreamError,
-// control-plane/engine_gateway.go:1003-1012 relays the upstream object as-is).
+// control-plane/internal/enginegw/gateway.go relays the upstream object as-is).
 func TestSendMidStreamErrorRelaysBorrowedEngineWaking(t *testing.T) {
 	srv := sseServer(t, []string{
 		`data: {"error":{"code":"engine_waking","message":"the box is still coming up"}}` + "\n\n",
@@ -232,7 +232,7 @@ func TestSendMidStreamLlamaServerOwnErrorIsNotMisreadAsWaking(t *testing.T) {
 // TestSendPreStreamErrorsAreClassified pins the three named kinds on the OTHER path a
 // refusal can take: an ordinary (non-streamed) writeAPIErr JSON body, answered BEFORE any
 // 200 — e.g. PendingGuard's engine_waking, an engine switched off, or an empty catalogue's
-// engine_unavailable (control-plane/engine_gateway.go:511-519, :646-649, :831-834).
+// engine_unavailable (control-plane/internal/enginegw/gateway.go).
 func TestSendPreStreamErrorsAreClassified(t *testing.T) {
 	cases := []struct {
 		status    int
