@@ -1371,6 +1371,12 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 			"the conversation changed while the fork point was being resolved; pick the message again")
 		return
 	}
+	if checker, ok := ag.(agents.ForkSourceChecker); ok {
+		if err := checker.CheckForkSource(src, forkFrom); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, "not_resumable", err.Error())
+			return
+		}
+	}
 	forkName := allocSessionName(src.Dir)
 	title, _ := CleanTitle(forkTitle(src))
 	// The driver is inherited: forking a managed session stays managed (copied through the

@@ -64,6 +64,18 @@ func (agentImpl) ForkSource(m session.Meta) (string, error) {
 	return info.ID, nil
 }
 
+// CheckForkSource implements agents.ForkSourceChecker: opencode refuses to fork a conversation
+// with no message (400 "Cannot fork empty session", measured 2.6.7), which a Managed fork reports
+// as a 502. A message of any type counts: a session holding only a model switch forks.
+func (agentImpl) CheckForkSource(m session.Meta, src string) error {
+	if v2TargetFor(m).conversationEmpty(src) {
+		return agents.ErrNoConversationToFork
+	}
+	return nil
+}
+
+var _ agents.ForkSourceChecker = agentImpl{}
+
 // ResolveForkAt validates a mirror anchor against this session's OWN conversation.
 // opencode's fork endpoint takes the messageID as-is and stops copying at the first
 // message that sorts >= it (docs/log/55 §55.2), so the anchor needs no translation — the work

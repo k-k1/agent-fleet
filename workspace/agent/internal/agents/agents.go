@@ -656,6 +656,14 @@ type Forker interface {
 	ForkSource(m session.Meta) (string, error)
 }
 
+// ForkSourceChecker is implemented by a kind whose ForkSource can name a conversation that its
+// runtime still refuses to copy. The fork handler calls it with ForkSource's answer before anything
+// is created. It is apart from ForkSource because every session list poll reads ForkSource too, and
+// the extra read does not belong there.
+type ForkSourceChecker interface {
+	CheckForkSource(m session.Meta, src string) error
+}
+
 // ForkDiscarder is implemented by a kind whose launch of a fork writes state of its own under
 // the fork's slot before the pane starts (claude's point fork writes a truncated transcript and
 // a first-launch marker). The fork handler calls it when the fork fails before its meta is

@@ -360,6 +360,17 @@ func (t apiTarget) sessionInfo(id string) (*v2SessionInfo, error) {
 	return &w.Data, nil
 }
 
+// conversationEmpty reports that conversation ses certainly holds no message. A read that fails,
+// or leaves a row out, proves nothing and answers false.
+func (t apiTarget) conversationEmpty(ses string) bool {
+	if t.offline {
+		msgs, _, skipped, err := storeRead(ses)
+		return err == nil && !skipped && len(msgs) == 0
+	}
+	p, err := t.page(sessionPath(ses) + "/message?order=asc&limit=1")
+	return err == nil && len(p.msgs) == 0
+}
+
 const v2PageSize = 200
 
 // messages reads a whole conversation, oldest first.
