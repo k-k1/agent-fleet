@@ -36,7 +36,7 @@ func newBootPane(t *testing.T, name, first string, next ...string) *bootPane {
 		t.Skip("needs tmux")
 	}
 	testguard.IsolateTmux(t)
-	t.Setenv("HOME", t.TempDir())
+	withTempHome(t)
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
 	dir := t.TempDir()
 	p := &bootPane{t: t, name: name, tn: session.TmuxName(name),

@@ -47,7 +47,7 @@ func (d *originFakeDriver) Resume(session.Meta) (agents.ThreadHandle, error) { r
 // useOriginFake installs the fake as codex's driver and writes a Managed codex session.
 func useOriginFake(t *testing.T, name string) (*originFakeHandle, session.Meta) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	withTempHome(t)
 	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
 	h := &originFakeHandle{got: make(chan agents.TurnInput, 4)}
 	prev, had := managedDrivers[session.KindCodex]
