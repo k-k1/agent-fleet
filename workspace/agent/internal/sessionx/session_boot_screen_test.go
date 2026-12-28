@@ -290,22 +290,9 @@ func TestSendRechecksTheLaunchRightBeforeTheKeys(t *testing.T) {
 	captureBootPane = func(ctx context.Context, pane string) (string, error) {
 		if !swapped {
 			swapped = true
-			if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
-				t.Error(err)
-			}
-			var out []byte
-			var err error
-			// Retried: the last session's end takes the server with it, which may still be exiting.
-			for i := 0; i < 100; i++ {
-				if out, err = tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50", "-e", "NEXT="+next,
-					`bash --norc -c 'echo "? for shortcuts      Gemini · high"; read -r line; echo "$line" >"$NEXT"; sleep 60'`); err == nil {
-					break
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
-			if err != nil {
-				t.Errorf("tmux new-session: %v %s", err, out)
-			}
+			p.endServer()
+			p.startAgain("-x", "200", "-y", "50", "-e", "NEXT="+next,
+				`bash --norc -c 'echo "? for shortcuts      Gemini · high"; read -r line; echo "$line" >"$NEXT"; sleep 60'`)
 			if tmuxx.SessionPaneID(p.tn) != p.pane {
 				t.Errorf("the new launch has pane %s, want the old id %s", tmuxx.SessionPaneID(p.tn), p.pane)
 			}
