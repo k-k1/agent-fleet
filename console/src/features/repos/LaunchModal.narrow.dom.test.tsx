@@ -282,6 +282,22 @@ describe("launch button style", () => {
   });
 });
 
+// jsdom cannot see the overflow itself, so the two halves of the rule are pinned: the dialog's
+// label row carries the class, and the class wraps (#7239).
+describe("first-prompt label row", () => {
+  it("lets the tool buttons drop to a second row instead of widening the dialog", async () => {
+    await renderDialog(["claude"]);
+    const tools = document.querySelector(".launch-prompt-tools")!;
+    expect(tools.closest(".launch-prompt-label")).not.toBeNull();
+    const css = readFileSync("src/features/repos/repos.css", "utf8");
+    const rule = /\n\.launch-prompt-label \{([^}]*)\}/.exec(css)![1];
+    expect(rule).toMatch(/flex-wrap:\s*wrap;/);
+    // The tools align themselves right; space-between would split a wrapped label from its info button.
+    expect(rule).not.toMatch(/justify-content/);
+    expect(/\n\.launch-prompt-tools \{([^}]*)\}/.exec(css)![1]).toMatch(/margin-left:\s*auto;/);
+  });
+});
+
 // The body of the "@media (max-width: 520px)" block that holds the launch-foot rules, by brace
 // matching, as { selector: declarations }; plus whatever of .launch-foot sits outside any media block.
 function narrowFootRules(css: string): { inMedia: Record<string, string>; outside: string } {
