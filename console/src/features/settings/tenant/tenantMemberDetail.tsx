@@ -33,6 +33,7 @@ import {
 } from "./tenantApi.ts";
 import type { Session } from "../../../types/session.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { StateIcon } from "../../../ui/WorkSpinner.tsx";
 import { ConfirmDialog } from "../../../ui/ConfirmDialog.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { kindClasses, kindIcon, kindLabel } from "../../../lib/sessionkind.ts";
@@ -823,7 +824,7 @@ export function MemberView({
                   <span className="as-name mono" title={s.dir || ""}>{s.label ? stripLabelTag(s.label) : s.name}</span>
                   <span className="as-repo muted">{s.repo || ""}</span>
                   <span className={stateClass("session-state", st.cls)}>
-                    <Icon name={st.icon} spin={st.spin} /> {st.text}
+                    <StateIcon state={st} seed={s.name} /> {st.text}
                   </span>
                   <span className="as-time muted">{s.started || ""}</span>
                 </div>

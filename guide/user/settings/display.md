@@ -25,6 +25,7 @@ Open **⚙ Settings → "Display"**. Changes take effect immediately.
 | File viewer | Font, size, tab width, line numbers, wrap, minimap |
 | Markdown | "**Wrap code blocks**" |
 | Session chat and reader view | Font and size for each view |
+| Progress indicator | "**Cat spinner**" (shows a pixel-art cat instead of the spinner while an agent or the assistant works; on by default) |
 | File icons | "**Icon set**" |
 
 - Theme and background colors for the assistant are under **⚙ Settings → "Assistant"** rather than this tab.

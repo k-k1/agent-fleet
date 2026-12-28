@@ -128,6 +128,9 @@ const PREFS = {
   chatFont: synced("システム"), // i18n-exempt: raw font value matched in fontStack
   chatSize: synced(14),
   lineNumbers: synced(true),
+  /** The spinner of a working agent or assistant is a running cat (ui/WorkSpinner). Off shows the
+   *  plain spinner. */
+  nyanSpinner: synced(true),
   wrap: synced(false),
   tabSize: synced(4),
   minimap: synced(true),

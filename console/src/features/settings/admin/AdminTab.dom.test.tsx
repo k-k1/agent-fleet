@@ -31,6 +31,9 @@ vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../chat/ttsDict.ts", () => ({ setTenantDict: () => {} }));
 
 import { AdminTab } from "./AdminTab.tsx";
+import { setLocale } from "../../../lib/i18n/index.ts";
+
+setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
 
 const TENANTS = [
   { slug: "acme", name: "Acme", users: 3, running: 1, max_workspaces: 5, max_sessions: 10 },

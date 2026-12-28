@@ -18,6 +18,7 @@ import type { CSSProperties } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { raw, errText } from "../../core/api/client.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -494,7 +495,7 @@ export function DeleteCopyModal({ node, nodes, requireSelection = false, holds, 
                           <span className="wcdel-session-name">{displayName(s)}</span>
                           {st && (
                             <span className={stateClass("session-state", st.cls)} title={st.text}>
-                              <Icon name={st.icon} spin={st.spin} /> {st.short ?? st.text}
+                              <StateIcon state={st} seed={s.name} /> {st.short ?? st.text}
                             </span>
                           )}
                         </li>

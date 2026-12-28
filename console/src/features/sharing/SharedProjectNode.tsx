@@ -9,6 +9,7 @@
 // receiving side a node appears for every worktree the sharer cuts, so without collapsing
 // the rail fills up immediately.
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { stateClass, stateInfo, stripLabelTag } from "../../lib/sessionview.ts";
@@ -58,7 +59,7 @@ function SharedSessionRow({ s }: { s: SharedSession }) {
           <Icon name="debug-pause" title={tr("share.owner_stopped")} />
         ) : (
           <span className={stateClass("session-state", st.cls) + " mini"} title={st.text}>
-            <Icon name={st.icon} spin={st.spin} />
+            <StateIcon state={st} seed={s.name} />
           </span>
         )}
       </button>

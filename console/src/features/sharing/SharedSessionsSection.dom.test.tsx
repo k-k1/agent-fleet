@@ -11,6 +11,9 @@ vi.mock("../../core/api/client.ts", async (importOriginal) => ({
 
 const { SharedSessionsSection } = await import("./SharedSessionsSection.tsx");
 const { useSharedSessionsStore, useMySharesStore } = await import("./store.ts");
+const { setLocale } = await import("../../lib/i18n/index.ts");
+
+setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
 
 const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 g.IS_REACT_ACT_ENVIRONMENT = true;

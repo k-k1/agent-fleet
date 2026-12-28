@@ -31,6 +31,8 @@ import { admin as ja } from "../../../lib/i18n/locales/ja/admin.ts";
 import { setLocale, t } from "../../../lib/i18n/index.ts";
 import { TenantScopeBody, tenantScopeGroups } from "./tenantScope.tsx";
 
+setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
+
 const TENANT = { slug: "sales", name: "営業部", users: 0, running: 0 };
 
 let root: Root | null = null;

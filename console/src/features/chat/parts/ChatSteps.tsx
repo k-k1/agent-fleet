@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
+import { WorkSpinner } from "../../../ui/WorkSpinner.tsx";
 import { tCount, useT } from "../../../lib/i18n/index.ts";
 // The work trace reuses the mirror's .mt-work verbatim, so the "close" control at the bottom
 // uses the same component.
@@ -10,7 +11,7 @@ import type { ChatStep } from "../../../types/chat.ts";
 // ChatSteps renders an assistant turn's work trace (docs/log/19 §separation): the narration the model
 // emitted before each tool call, kept separate from — but alongside — the final answer.
 // Collapsible; open while streaming so progress is visible, collapsed once the turn is done.
-export function ChatSteps({ steps, defaultOpen, live }: { steps: ChatStep[]; defaultOpen?: boolean; live?: boolean }) {
+export function ChatSteps({ steps, defaultOpen, live, seed = "" }: { steps: ChatStep[]; defaultOpen?: boolean; live?: boolean; seed?: string }) {
   const tr = useT();
   const [open, setOpen] = useState(!!defaultOpen);
   // The heading (summary). After the bottom "close" collapses it, scroll the heading back
@@ -26,7 +27,7 @@ export function ChatSteps({ steps, defaultOpen, live }: { steps: ChatStep[]; def
     >
       <summary className="mt-work-head" ref={head}>
         <Icon name={open ? "chevron-down" : "chevron-right"} />
-        {live && <Icon name="loading" spin />}
+        {live && <WorkSpinner seed={seed} />}
         <span className="mt-work-title">{tr("chat.work_process")}</span>
         <span className="mt-work-count muted">
           {tCount("chat.tool_count", toolCount)}

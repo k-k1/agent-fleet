@@ -7,6 +7,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { MouseEvent as RMouseEvent } from "react";
 import { Section } from "../../ui/Section.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { WorkSpinner } from "../../ui/WorkSpinner.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useDismiss } from "../../lib/useDismiss.ts";
@@ -333,7 +334,7 @@ export const AssistantSection = memo(function AssistantSection() {
                     {c.locked && <Icon name="lock" className="sess-lock" title={tr("asst.locked_hint")} />}
                     {chatBusy[c.id] ? (
                       <span className="session-state session-state--working mini" title={tr("asst.in_progress")}>
-                        <Icon name="loading" spin />
+                        <WorkSpinner seed={c.id} />
                       </span>
                     ) : (
                       <span className="session-state session-state--on mini" title={tr("asst.waiting")}>

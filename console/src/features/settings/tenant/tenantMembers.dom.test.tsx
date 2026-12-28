@@ -35,6 +35,8 @@ import { MemberView } from "./tenantMemberDetail.tsx";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { setLocale, t } from "../../../lib/i18n/index.ts";
 
+setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
+
 const MEMBER = {
   user_key: "a-x-com",
   email: "a@x.com",

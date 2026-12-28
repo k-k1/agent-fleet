@@ -37,6 +37,7 @@ import { parseSearchQuery } from "../../lib/searchQuery.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Kbd, chordText } from "../../ui/Kbd.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { toast } from "../../ui/toast.ts";
 import { paletteCommands } from "../../lib/keys/registry.ts";
 import type { Command } from "../../lib/keys/registry.ts";
@@ -447,7 +448,7 @@ function SessionRowBody({ s, refHit, parentName }: { s: Session; refHit?: string
       </span>
       {refHit && <span className="cp-ref">{refHit}</span>}
       <span className={stateClass("session-state", st.cls)} title={st.text}>
-        <Icon name={st.icon} spin={st.spin} />
+        <StateIcon state={st} seed={s.name} />
         {st.text}
       </span>
     </>

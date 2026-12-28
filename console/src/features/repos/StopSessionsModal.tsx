@@ -18,6 +18,7 @@ import type { CSSProperties } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { raw, errText } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -170,7 +171,7 @@ export function StopSessionsModal({ node, only, onClose, onDone }: StopSessionsM
                         <Icon name={kindIcon(r.session.kind)} className="wcstop-kind" />
                         <span className="wcstop-name">{displayName(r.session)}</span>
                         <span className={stateClass("session-state", st.cls)} title={st.text}>
-                          <Icon name={st.icon} spin={st.spin} /> {st.short ?? st.text}
+                          <StateIcon state={st} seed={r.session.name} /> {st.short ?? st.text}
                         </span>
                         {/* Only a ticked row names an action: an unticked one has none, and a
                             badge on it would read as a promise. */}
