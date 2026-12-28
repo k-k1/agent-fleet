@@ -46,16 +46,22 @@ if (typeof globalThis.ResizeObserver === "undefined") {
 if (typeof globalThis.IntersectionObserver === "undefined") {
   globalThis.IntersectionObserver = class {
     #cb: IntersectionObserverCallback;
+    #live = true;
     constructor(cb: IntersectionObserverCallback) {
       this.#cb = cb;
     }
     observe(target: Element): void {
-      queueMicrotask(() =>
-        this.#cb([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver),
-      );
+      this.#live = true;
+      queueMicrotask(() => {
+        // As in a browser: a report after disconnect() would restart what an unmount just stopped.
+        if (!this.#live) return;
+        this.#cb([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      });
     }
     unobserve(): void {}
-    disconnect(): void {}
+    disconnect(): void {
+      this.#live = false;
+    }
     takeRecords(): IntersectionObserverEntry[] {
       return [];
     }

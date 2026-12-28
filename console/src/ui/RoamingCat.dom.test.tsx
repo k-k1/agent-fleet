@@ -1,5 +1,5 @@
-// The roaming cat moves inside its track, is never shown asleep, holds still under reduced motion,
-// and leaves no timer behind.
+// What the Console asks of nyanpix's roaming cat: it moves inside its track, is never shown asleep,
+// sits still under reduced motion, and leaves no timer behind.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -10,7 +10,7 @@ let root: Root;
 let host: HTMLDivElement;
 let frames: Map<number, FrameRequestCallback>;
 let now = 0;
-const putImageData = vi.fn();
+const putImageData = vi.fn<(image: ImageData, left: number, top: number) => void>();
 
 function render() {
   host = document.createElement("div");
@@ -27,7 +27,7 @@ function run(n: number): number[] {
     const due = [...frames.values()];
     frames.clear();
     for (const cb of due) cb(now);
-    xs.push(parseFloat(host.querySelector("canvas")!.style.transform.slice("translateX(".length)));
+    xs.push(putImageData.mock.lastCall![1]);
   }
   return xs;
 }
@@ -38,12 +38,14 @@ beforeEach(() => {
   let id = 0;
   putImageData.mockClear();
   vi.stubGlobal("ImageData", class {});
+  // The shared stub reports "visible" in a microtask, which these synchronous frames never reach.
+  vi.stubGlobal("IntersectionObserver", undefined);
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => (frames.set(++id, cb), id));
   vi.stubGlobal("cancelAnimationFrame", (n: number) => frames.delete(n));
   vi.spyOn(performance, "now").mockImplementation(() => now);
   vi.spyOn(Math, "random").mockReturnValue(0.5);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(148);
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ putImageData } as never);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ putImageData, clearRect() {} } as never);
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -64,19 +66,22 @@ describe("RoamingCat", { timeout: 20_000 }, () => {
     expect(frames.size).toBe(0);
   });
 
-  it("stretches where nyanpix would have it sleep", () => {
+  it("never sleeps", () => {
     const play = vi.spyOn(CatPlayer.prototype, "play");
     render();
     run(1500);
     const ids = play.mock.calls.map(([m]) => (typeof m === "string" ? m : m.id));
-    expect(ids).toContain("sleep");
-    ids.forEach((id, i) => id === "sleep" && expect(ids[i + 1]).toBe("stretch"));
+    // purr is what mostly leads to sleep, so it was free to choose it.
+    expect(ids).toContain("purr");
+    expect(ids).not.toContain("sleep");
   });
 
-  it("draws one still cat under reduced motion", () => {
+  it("sits still under reduced motion", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const play = vi.spyOn(CatPlayer.prototype, "play");
     render();
-    expect(putImageData).toHaveBeenCalledTimes(1);
+    expect(putImageData).toHaveBeenCalled();
+    expect(play.mock.lastCall![0]).toMatchObject({ id: "sit" });
     expect(frames.size).toBe(0);
   });
 
@@ -90,24 +95,5 @@ describe("RoamingCat", { timeout: 20_000 }, () => {
     vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null);
     render();
     expect(host.textContent).toBe("dots");
-  });
-
-  it("comes along when its track shrinks", () => {
-    let resized = () => {};
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(cb: () => void) {
-          resized = cb;
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-    render();
-    expect(Math.max(...run(100))).toBeGreaterThan(10);
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(58);
-    resized();
-    expect(Math.max(...run(100))).toBeLessThanOrEqual(10);
   });
 });

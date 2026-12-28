@@ -159,7 +159,7 @@ describe("MirrorPendingCards typing row", () => {
 
   it("shows the session's cat, and the dots when the cat is off", () => {
     vi.stubGlobal("ImageData", class {});
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ putImageData() {} } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ putImageData() {}, clearRect() {} } as never);
     vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AA");
     try {
       render("claude", null as unknown as Question[], { busy: true, turnBusy: true });
@@ -171,6 +171,8 @@ describe("MirrorPendingCards typing row", () => {
       expect(row.querySelectorAll(".typing-dots i")).toHaveLength(3);
       expect(row.querySelector(".codicon-loading")).toBeNull();
     } finally {
+      // Before the setting goes back on: a cat mounted then would outlive the stubs below.
+      act(() => root?.unmount());
       act(() => setSetting("nyanSpinner", true));
       vi.unstubAllGlobals();
       vi.restoreAllMocks();
