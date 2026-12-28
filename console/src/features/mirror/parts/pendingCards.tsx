@@ -1,5 +1,6 @@
 import { useRef, type ReactNode } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
+import { RoamingCat } from "../../../ui/RoamingCat.tsx";
 import { t as tr } from "../../../lib/i18n/index.ts";
 import { usePrefersReducedMotion } from "../../../lib/device.ts";
 import { MarkdownView } from "../../viewer/MarkdownView.tsx";
@@ -266,6 +267,7 @@ export function LiveReplyCard({
 }
 
 export function TypingRow({
+  session,
   agentName,
   typing = true,
   managed,
@@ -273,6 +275,7 @@ export function TypingRow({
   onStop,
   onDiscard,
 }: {
+  session: string;
   agentName: string;
   /** false while a question or approval card waits on the member: the agent is not typing,
    *  but a Managed session keeps its brake reachable (ADR 0105 decision 3). */
@@ -287,11 +290,16 @@ export function TypingRow({
       {typing && (
         <>
           <span className="mt-typing-who">{agentName}</span>
-          <span className="typing-dots">
-            <i />
-            <i />
-            <i />
-          </span>
+          <RoamingCat
+            seed={session}
+            plain={
+              <span className="typing-dots">
+                <i />
+                <i />
+                <i />
+              </span>
+            }
+          />
         </>
       )}
       {/* Stop the running turn (Escape) — lives with the typing indicator so it shows

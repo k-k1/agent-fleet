@@ -9,6 +9,7 @@ import { MirrorPendingCards } from "./MirrorPendingCards.tsx";
 import { ToastProvider } from "../../../ui/ToastProvider.tsx";
 import { ConfirmProvider } from "../../../ui/ConfirmProvider.tsx";
 import { t } from "../../../lib/i18n/index.ts";
+import { setSetting } from "../../../lib/settings.ts";
 import type { Question } from "../transcript/types.ts";
 
 type Props = Parameters<typeof MirrorPendingCards>[0];
@@ -154,6 +155,26 @@ describe("MirrorPendingCards typing row", () => {
   it("shows for a running turn", () => {
     render("claude", null as unknown as Question[], { busy: true, turnBusy: true });
     expect(document.querySelector(".mirror-typing")).not.toBeNull();
+  });
+
+  it("shows the session's cat, and the dots when the cat is off", () => {
+    vi.stubGlobal("ImageData", class {});
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ putImageData() {} } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AA");
+    try {
+      render("claude", null as unknown as Question[], { busy: true, turnBusy: true });
+      const row = document.querySelector(".mirror-typing")!;
+      expect(row.querySelector(".nyan-track")).not.toBeNull();
+      expect(row.querySelector(".typing-dots")).toBeNull();
+      act(() => setSetting("nyanSpinner", false));
+      expect(row.querySelector(".nyan-track")).toBeNull();
+      expect(row.querySelectorAll(".typing-dots i")).toHaveLength(3);
+      expect(row.querySelector(".codicon-loading")).toBeNull();
+    } finally {
+      act(() => setSetting("nyanSpinner", true));
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
   });
 
   it("stays hidden while only background work runs", () => {

@@ -183,6 +183,7 @@ export function MirrorPendingCards({
       <Held on={screenUp}>
         {stopRowVisible({ managed, busy: turnBusy, queued: queuedCount > 0, question: !!pending, approval: !!pendingApproval }) && (
           <TypingRow
+            session={session}
             agentName={agentName}
             typing={turnBusy && !pending}
             managed={managed}
