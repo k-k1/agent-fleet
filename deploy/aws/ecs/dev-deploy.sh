@@ -349,6 +349,7 @@ if [ -n "${AF_STACK_ENGINES:-}" ]; then
       echo "ERROR: $GHCR/engine-tools:$et_tag is not in GHCR (or could not be read), and --skip-bake will not bake it." >&2
       echo "       Run again without --skip-bake (with --tag $TAG), or bake it first and re-run:" >&2
       echo "         gh workflow run engine-tools-image.yml --ref $REF -f tag=$et_tag" >&2
+      echo "       (from this checkout; let that run finish before re-running)" >&2
       exit 1
     else
       echo "==> gh workflow run engine-tools-image.yml (tag=$et_tag, ref=$REF)"
