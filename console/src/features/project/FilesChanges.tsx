@@ -32,6 +32,7 @@ import { openFileDiff } from "../scm/open.ts";
 import { openFileMode } from "../viewer/openFile.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
+import { useCloseOnAnchorScroll, useRowAnchor } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
 
@@ -92,6 +93,8 @@ export function FilesChanges() {
   // the session and repo row menus use.
   useDismiss([menuRef, anchorRef], !!menu, () => setMenu(null));
   useMenuRoving(menuRef, !!menu);
+  const menuRowRef = useRowAnchor(listRef, "data-chg", menu?.path);
+  useCloseOnAnchorScroll(menuRowRef, !!menu, () => setMenu(null));
   // Clamp EVERY render, before paint: the JSX re-applies the raw coordinates as
   // inline style on each re-render, which would undo a one-shot clamp for a menu
   // opened near the rail's foot (same reasoning as the file tree's menu).
@@ -265,6 +268,7 @@ export function FilesChanges() {
                   <li
                     key={c.path + (c.untracked ? "?" : "")}
                     className="fsrow chg-row"
+                    data-chg={c.path}
                     title={c.path + tr(c.untracked ? "pj.click_open_file" : "pj.click_open_diff")}
                     onClick={() => (c.untracked ? openFileMode(c.path, "view") : openFileDiff(repo, rel, staged))}
                     onContextMenu={(e) => {

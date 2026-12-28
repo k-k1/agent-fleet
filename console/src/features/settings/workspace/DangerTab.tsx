@@ -15,7 +15,8 @@ import { confirmDirtyNavigation } from "../../editor/dirtyRegistry.ts";
 // 「ホームを掃除する」), kept in their own rail item so a data-loss action isn't mixed in with
 // routine toolchain selection. Still tucked deep in settings (not on the always-visible WS
 // bar) and behind a warning dialog, since recreating discards sessions and cloned repos
-// (logins/connections survive).
+// (logins/connections survive a recreate; a clean home drops the sign-ins kept outside the
+// runtime's homeKeep list, so its dialog says so).
 //
 // Offered only where the deployment's runtime can reach the home (whoami.home_wipe). The
 // settings rail hides this tab everywhere else; reaching it anyway (a remembered section)
@@ -130,7 +131,8 @@ export function DangerTab() {
           >
             <p>{tr("env.cleanhome_confirm_body")}</p>
             <ul className="confirm-list">
-              <li className="keep"><Icon name="check" /> {tr("env.dz_keep_login")}</li>
+              <li className="keep"><Icon name="check" /> {tr("env.dz_keep_login_clean")}</li>
+              <li className="lose"><Icon name="close" /> {tr("env.dz_lose_signins")}</li>
               <li className="lose"><Icon name="close" /> {tr("env.dz_lose_sessions")}</li>
               <li className="lose"><Icon name="close" /> {tr("env.dz_lose_repos")}</li>
               <li className="lose"><Icon name="close" /> <code>~/spaces</code>{tr("env.dz_lose_spaces")}</li>

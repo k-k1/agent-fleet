@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { useCloseOnAnchorScroll } from "./useCloseOnAnchorScroll.ts";
+import { useCloseOnAnchorScroll, useRowAnchor } from "./useCloseOnAnchorScroll.ts";
 
 const onClose = vi.fn();
 let root: Root;
@@ -76,5 +76,30 @@ describe("useCloseOnAnchorScroll", () => {
     moveAnchor(-40);
     await scroll(host);
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("useRowAnchor", () => {
+  function List({ group, value }: { group: string; value: string | undefined }) {
+    const ref = useRef<HTMLDivElement>(null);
+    const anchor = useRowAnchor(ref, "data-row", value);
+    useCloseOnAnchorScroll(anchor, value !== undefined, onClose);
+    // A new key remounts the row, as a poll that moves it to another group does.
+    return (
+      <div ref={ref}>
+        <p key={group} data-row="other">other</p>
+        <p key={group + "-row"} data-row={'a"]b'}>row</p>
+      </div>
+    );
+  }
+  const row = () => host.querySelectorAll("p")[1];
+  const show = (group: string, value: string | undefined) => act(async () => root.render(<List group={group} value={value} />));
+
+  it("follows the row across a remount, whatever characters its value holds", async () => {
+    await show("running", 'a"]b');
+    await show("ended", 'a"]b');
+    vi.spyOn(row(), "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+    await scroll(host);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

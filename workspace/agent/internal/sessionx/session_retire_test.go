@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1102,21 +1103,61 @@ func TestTwoRetiresOfOneRootAreSerialised(t *testing.T) {
 	writeMeta(t, session.Meta{Name: "c", Origin: session.OriginSession, OriginSession: "p"})
 	g := retireGate("c")
 	g.RLock() // a person's start on c: retire A stops at c
-	doneA, doneB := make(chan struct{}), make(chan struct{})
-	go func() { postRetire(t, "p"); close(doneA) }()
-	time.Sleep(300 * time.Millisecond)
-	first, _ := retireIntents.Read("p")
-	go func() { postRetire(t, "p"); close(doneB) }()
-	time.Sleep(300 * time.Millisecond)
-	if now, _ := retireIntents.Read("p"); now.ID != first.ID {
-		t.Fatal("a second retire of the root began while the first was still running")
+	release := sync.OnceFunc(g.RUnlock)
+	var retires sync.WaitGroup
+	// The gates are global: one left held by a failure would stop every later retire of a "c".
+	t.Cleanup(func() { release(); retires.Wait() })
+	retire := func() {
+		retires.Add(1)
+		go func() { defer retires.Done(); postRetire(t, "p") }()
 	}
-	g.RUnlock()
-	<-doneA
-	<-doneB
+	retire()
+	var first retireIntent
+	waitOnDisk(t, "the first retire's intent", func() bool {
+		first, _ = retireIntents.Read("p")
+		return first.ID != ""
+	})
+	retire()
+	waitOnDisk(t, "the second retire to wait for the first", func() bool {
+		now, ok := retireIntents.Read("p")
+		if !ok { // not an answer about the second retire: look again
+			return false
+		}
+		if now.ID != first.ID {
+			t.Fatal("a second retire of the root began while the first was still running")
+		}
+		return blockedInSelect("sessionx.lockRetireRoot(")
+	})
+	release()
+	retires.Wait()
 	if _, still := retireIntents.Read("p"); still {
 		t.Fatal("an intent is left after both retires finished")
 	}
+}
+
+// waitOnDisk is waitFor for what lands only after disk writes, which a busy host can hold for
+// seconds. Its bound only ends a test that would otherwise hang.
+func waitOnDisk(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// blockedInSelect reports whether some goroutine waits in a select with fn on its stack.
+func blockedInSelect(fn string) bool {
+	buf := make([]byte, 1<<22)
+	for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		header, stack, _ := strings.Cut(g, "\n")
+		if strings.Contains(header, "[select") && strings.Contains(stack, fn) {
+			return true
+		}
+	}
+	return false
 }
 
 // A request whose deadline passed while it waited for the root's lock does not run later.

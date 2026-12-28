@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { scrollRail } from "../../test/scrollRail.ts";
 
 interface Change {
   path: string;
@@ -487,5 +488,18 @@ describe("working-set scoping", () => {
     await render();
     expect(rows()).toHaveLength(1);
     expect(rows()[0].textContent).toContain("b.ts");
+  });
+});
+
+describe("changed-file menu under a scroll", () => {
+  it.each(["right-click", "⋯ button"])("closes the menu opened by %s when a scroll moves the row", async (how) => {
+    await render();
+    if (how === "right-click") await fire(rows()[0], "contextmenu");
+    else await fire(rows()[0].querySelector(".chg-menu-btn")!, "click");
+    expect(menuItems().length).toBeGreaterThan(0);
+    await scrollRail(host, rows()[0], false);
+    expect(menuItems().length).toBeGreaterThan(0);
+    await scrollRail(host, rows()[0]);
+    expect(menuItems()).toHaveLength(0);
   });
 });

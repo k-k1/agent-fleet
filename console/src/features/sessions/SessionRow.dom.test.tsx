@@ -2,9 +2,10 @@
 // to an icon and only the states that want the user keep their text — which makes "does this
 // chip show its text" a real behaviour, not styling: a handoff nobody has launched is the next
 // step of the work, and as a bare icon in a list of bare icons it is not findable.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { scrollRail } from "../../test/scrollRail.ts";
 
 const { SessionRow } = await import("./SessionRow.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
@@ -197,5 +198,44 @@ describe("SessionRow merged tidy (#3131)", () => {
     expect(tidy()).toBeNull();
     await renderWith(merged, { running: false });
     expect(tidy()).toBeNull();
+  });
+});
+
+describe("SessionRow menu under a scroll", () => {
+  const menu = () => document.querySelector(".sess-menu");
+  const row = () => host.querySelector<HTMLElement>(".sess-row")!;
+  const open = async () => {
+    const s: Session = { name: "s1", kind: "claude", alive: true, state: "idle" };
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <ul>
+            <SessionRow s={s} selected={false} opens={[]} multi={false} running actions={{} as never} />
+          </ul>
+        </ToastProvider>,
+      );
+    });
+    const btn = host.querySelector<HTMLElement>(".sess-btn")!;
+    btn.focus();
+    await act(async () => {
+      btn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    expect(menu()).not.toBeNull();
+    document.querySelector<HTMLElement>(".sess-menu .ui-menu-item")!.focus();
+    return btn;
+  };
+
+  it("closes when a scroll moves the row, and hands focus back without scrolling to it", async () => {
+    const btn = await open();
+    const focus = vi.spyOn(btn, "focus");
+    await scrollRail(host, row());
+    expect(menu()).toBeNull();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("stays open while the row does not move", async () => {
+    await open();
+    await scrollRail(host, row(), false);
+    expect(menu()).not.toBeNull();
   });
 });

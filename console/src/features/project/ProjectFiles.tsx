@@ -22,6 +22,7 @@ import { t, useT } from "../../lib/i18n/index.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
+import { useCloseOnAnchorScroll, useRowAnchor } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useLongPressMenu } from "../../lib/useLongPressMenu.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { activePane } from "../../layout/ops.ts";
@@ -1101,6 +1102,8 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
   };
   // Context menu: open at the cursor; close on outside click / Escape / blur.
   useDismiss(menuRef, !!menu, () => setMenu(null));
+  const menuRowRef = useRowAnchor(treeRef, "data-path", menu?.row.path);
+  useCloseOnAnchorScroll(menuRowRef, !!menu, () => setMenu(null));
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
