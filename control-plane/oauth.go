@@ -317,11 +317,12 @@ func (c config) sessionAllowed(ctx context.Context, claims sessionClaims) (bool,
 
 // identityStillAllowed is sessionAllowed for someone who presents no session — a PAT or an MCP
 // OAuth grant. It answers false only on a DEFINITIVE denial: every provider the identity signed in
-// with says no, and the inputs behind that (allowlist file, roster lookup) were readable. The caller
-// revokes permanently on false, so anything uncertain — a provider that cannot say (GitHub after a
-// restart or during an outage), an unreadable allowlist file, a failed roster lookup, a provider
-// that offers no verdict — answers true. "Unreadable" is judged on the reads the verdict itself
-// made (withEntryReadFault), not on a separate probe that a later read could contradict.
+// with says no, and the inputs behind that (allowlist file, roster lookup, tenant provider
+// definitions) were readable. The caller revokes permanently on false, so anything uncertain — a
+// provider that cannot say (GitHub after a restart or during an outage), an unreadable allowlist
+// file, a failed roster lookup, a stale provider definition, a provider that offers no verdict —
+// answers true. "Unreadable" is judged on the reads the verdict itself made
+// (auth.WithEntryReadFault), not on a separate probe that a later read could contradict.
 func (c config) identityStillAllowed(ctx context.Context, ident store.Identity) bool {
 	links, err := c.mgr.store.ListLinkedProviders(ctx, ident.ID)
 	if err != nil || len(links) == 0 {
@@ -329,7 +330,9 @@ func (c config) identityStillAllowed(ctx context.Context, ident store.Identity) 
 	}
 	denied := false
 	for _, l := range links {
-		p, _ := c.providerFor(ctx, l.Provider).(auth.EntryVerdictor)
+		// Resolving the provider is part of the judgment: a tenant-defined one may come from a stale definition.
+		judgeCtx, readFailed := auth.WithEntryReadFault(ctx)
+		p, _ := c.providerFor(judgeCtx, l.Provider).(auth.EntryVerdictor)
 		if p == nil {
 			return true
 		}
@@ -337,7 +340,6 @@ func (c config) identityStillAllowed(ctx context.Context, ident store.Identity) 
 		if email == "" {
 			email = ident.Email
 		}
-		judgeCtx, readFailed := withEntryReadFault(ctx)
 		v := p.EntryVerdict(judgeCtx, auth.Principal{Provider: l.Provider, Subject: l.Subject, Email: email, Verified: true})
 		if v != auth.EntryDenied || readFailed.Load() {
 			// Not a definitive "no": either undecided, or a read behind the "no" failed.
@@ -415,7 +417,7 @@ func (c config) emailAllowed(ctx context.Context, email string) bool {
 	if c.allowEmailsFile != "" {
 		b, err := os.ReadFile(c.allowEmailsFile)
 		if err != nil {
-			noteEntryReadFault(ctx)
+			auth.NoteEntryReadFault(ctx)
 			return false
 		}
 		for _, line := range strings.Split(string(b), "\n") {

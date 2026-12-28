@@ -177,6 +177,8 @@ func (r *TenantIdPRegistry) snapshot(ctx context.Context) *tenantProviderSnapsho
 	rows, tenants, err := r.store.ListActiveTenantIdPs(ctx)
 	if err != nil {
 		log.Printf("tenant idp: %v (using the previous snapshot)", err)
+		// The caller may judge on an outdated definition: an entry-gate "no" built on it is not final.
+		NoteEntryReadFault(ctx)
 		r.mu.Lock()
 		s := r.snap
 		r.mu.Unlock()
