@@ -10,6 +10,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // startDeadline is the upper bound on `starting` that the Runtime port promises
@@ -193,7 +194,7 @@ func (d *startDeadline) stop(ctx context.Context, rt runtime.Runtime, ws store.W
 		return // a lifecycle operation is in flight on this CP; the next sweep looks again
 	}
 	defer lock.Unlock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, d.mgr.store, ws.MembershipID)
+	lease, err := wslease.Acquire(ctx, d.mgr.store, ws.MembershipID)
 	if err != nil {
 		log.Printf("start-deadline: lifecycle busy %s: %v", ws.ContainerName, err)
 		return
@@ -207,7 +208,7 @@ func (d *startDeadline) stop(ctx context.Context, rt runtime.Runtime, ws store.W
 		return
 	}
 	defer releaseFence()
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		log.Printf("start-deadline: lifecycle lost %s: %v", ws.ContainerName, err)
 		return
 	}
@@ -240,7 +241,7 @@ func (d *startDeadline) stop(ctx context.Context, rt runtime.Runtime, ws store.W
 	// write it.
 	d.notify(ctx, fresh, d.limitFor(rt), phase)
 	d.record(ctx, fresh, d.limitFor(rt), phase)
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		log.Printf("start-deadline: lifecycle lost after stop %s: %v", ws.ContainerName, err)
 		return
 	}

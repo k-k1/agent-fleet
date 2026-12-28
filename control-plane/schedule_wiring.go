@@ -11,6 +11,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // scheduleCPAdapter answers schedsrv.CP from the manager. It reads every value at the call, because a
@@ -75,8 +76,8 @@ func (c scheduleCPAdapter) StartUnattended(ctx context.Context, w *schedsrv.Work
 }
 
 func (c scheduleCPAdapter) UnderLifecycle(ctx context.Context, w *schedsrv.Workspace, op func(context.Context) *schedsrv.APIError) *schedsrv.APIError {
-	return scheduleErr(c.workspaces().withWorkspaceLifecycle(ctx, resolvedOfSchedule(w), w.RT, func(ctx context.Context, lease *workspaceLifecycleLeaseGuard) *apiError {
-		if err := lease.checkpoint(ctx); err != nil {
+	return scheduleErr(c.workspaces().withWorkspaceLifecycle(ctx, resolvedOfSchedule(w), w.RT, func(ctx context.Context, lease *wslease.Guard) *apiError {
+		if err := lease.Checkpoint(ctx); err != nil {
 			return workspaceLifecycleLeaseError(err)
 		}
 		return fromScheduleErr(op(ctx))

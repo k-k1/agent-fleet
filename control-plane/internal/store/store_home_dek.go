@@ -144,7 +144,7 @@ func (s *SQL) deleteHomeDEKLocked(ctx context.Context, membershipID, leaseToken,
 			return false, err
 		}
 	}
-	// The lease timestamps use this one fixed-width format (workspace_handlers.go leaseTS).
+	// The lease timestamps use this one fixed-width format (internal/wslease TS).
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 	var held, live int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_share_owner_lease

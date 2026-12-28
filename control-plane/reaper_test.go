@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 type reaperFenceRuntime struct {
@@ -116,7 +117,7 @@ func TestReaperStopUsesLifecycleLeaseAndRuntimeFence(t *testing.T) {
 	// must skip this sweep without reaching Runtime.Stop.
 	op := store.NewID()
 	now := time.Now().UTC()
-	acquired, err := st.AcquireSessionShareOwnerLease(ctx, ws.MembershipID, op, leaseTS(now), leaseTS(now.Add(time.Minute)))
+	acquired, err := st.AcquireSessionShareOwnerLease(ctx, ws.MembershipID, op, wslease.TS(now), wslease.TS(now.Add(time.Minute)))
 	if err != nil || !acquired {
 		t.Fatalf("acquire share lease: acquired=%v err=%v", acquired, err)
 	}
@@ -303,15 +304,15 @@ func TestWorkspaceActivityMergeNeverShortensRemotePresence(t *testing.T) {
 	t.Parallel()
 	st, ws, _ := reaperLifecycleFixture(t)
 	now := time.Now().UTC()
-	if ok, err := st.RecordWorkspaceActivity(context.Background(), ws.ID, leaseTS(now), leaseTS(now.Add(time.Minute)), leaseTS(now)); err != nil || !ok {
+	if ok, err := st.RecordWorkspaceActivity(context.Background(), ws.ID, wslease.TS(now), wslease.TS(now.Add(time.Minute)), wslease.TS(now)); err != nil || !ok {
 		t.Fatal(err)
 	}
 	// An inactive replica reports connectedUntil=now. The existing future lease
 	// from another replica must remain authoritative.
-	if ok, err := st.RecordWorkspaceActivity(context.Background(), ws.ID, leaseTS(now.Add(time.Second)), leaseTS(now), leaseTS(now)); err != nil || !ok {
+	if ok, err := st.RecordWorkspaceActivity(context.Background(), ws.ID, wslease.TS(now.Add(time.Second)), wslease.TS(now), wslease.TS(now)); err != nil || !ok {
 		t.Fatal(err)
 	}
-	active, err := st.WorkspaceHasRecentActivity(context.Background(), ws.ID, leaseTS(now.Add(time.Hour)), leaseTS(now.Add(30*time.Second)))
+	active, err := st.WorkspaceHasRecentActivity(context.Background(), ws.ID, wslease.TS(now.Add(time.Hour)), wslease.TS(now.Add(30*time.Second)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,14 +325,14 @@ func TestWorkspaceIdleStopClaimRejectsLaterActivity(t *testing.T) {
 	t.Parallel()
 	st, ws, _ := reaperLifecycleFixture(t)
 	ctx := context.Background()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, st, ws.MembershipID)
+	lease, err := wslease.Acquire(ctx, st, ws.MembershipID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lease.Close()
 	now := time.Now().UTC()
-	claimed, err := st.ClaimWorkspaceIdleStop(ctx, ws.ID, ws.MembershipID, lease.token,
-		leaseTS(now.Add(time.Hour)), leaseTS(now))
+	claimed, err := st.ClaimWorkspaceIdleStop(ctx, ws.ID, ws.MembershipID, lease.Token(),
+		wslease.TS(now.Add(time.Hour)), wslease.TS(now))
 	if err != nil || !claimed {
 		t.Fatalf("claim=%v err=%v", claimed, err)
 	}
@@ -339,7 +340,7 @@ func TestWorkspaceIdleStopClaimRejectsLaterActivity(t *testing.T) {
 	if err := managerA.touchWorkspace(ctx, ws.ID); !errors.Is(err, agentsession.ErrWorkspaceStopping) {
 		t.Fatalf("activity after stop claim error=%v, want workspace stopping", err)
 	}
-	if err := st.ReleaseWorkspaceIdleStop(ctx, ws.ID, lease.token); err != nil {
+	if err := st.ReleaseWorkspaceIdleStop(ctx, ws.ID, lease.Token()); err != nil {
 		t.Fatal(err)
 	}
 	if err := managerA.touchWorkspace(ctx, ws.ID); err != nil {
@@ -376,13 +377,13 @@ func TestExplicitStartClearsOrphanedIdleStopIntentWhileRunning(t *testing.T) {
 	t.Parallel()
 	st, ws, mgr := reaperLifecycleFixture(t)
 	ctx := context.Background()
-	old, err := acquireWorkspaceLifecycleLease(ctx, st, ws.MembershipID)
+	old, err := wslease.Acquire(ctx, st, ws.MembershipID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	claimed, err := st.ClaimWorkspaceIdleStop(ctx, ws.ID, ws.MembershipID, old.token,
-		leaseTS(now.Add(time.Hour)), leaseTS(now))
+	claimed, err := st.ClaimWorkspaceIdleStop(ctx, ws.ID, ws.MembershipID, old.Token(),
+		wslease.TS(now.Add(time.Hour)), wslease.TS(now))
 	if err != nil || !claimed {
 		t.Fatalf("claim=%v err=%v", claimed, err)
 	}
@@ -856,16 +857,16 @@ func TestSessionInputWatermarkIsMonotonic(t *testing.T) {
 	st, ws, _ := reaperLifecycleFixture(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	if err := st.RecordSessionInput(ctx, ws.ID, "s", leaseTS(now)); err != nil {
+	if err := st.RecordSessionInput(ctx, ws.ID, "s", wslease.TS(now)); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordSessionInput(ctx, ws.ID, "s", leaseTS(now.Add(-time.Hour))); err != nil {
+	if err := st.RecordSessionInput(ctx, ws.ID, "s", wslease.TS(now.Add(-time.Hour))); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := st.SessionHasRecentInput(ctx, ws.ID, "s", leaseTS(now.Add(-time.Minute))); err != nil || !ok {
+	if ok, err := st.SessionHasRecentInput(ctx, ws.ID, "s", wslease.TS(now.Add(-time.Minute))); err != nil || !ok {
 		t.Fatalf("older report lowered the stamp: ok=%v err=%v", ok, err)
 	}
-	if ok, _ := st.SessionHasRecentInput(ctx, ws.ID, "other", leaseTS(now.Add(-time.Minute))); ok {
+	if ok, _ := st.SessionHasRecentInput(ctx, ws.ID, "other", wslease.TS(now.Add(-time.Minute))); ok {
 		t.Fatal("stamp leaked to another session")
 	}
 }
@@ -874,7 +875,7 @@ func waitSessionStamp(t *testing.T, st store.Store, wsID, session string, want b
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		ok, err := st.SessionHasRecentInput(context.Background(), wsID, session, leaseTS(time.Now().Add(-time.Minute)))
+		ok, err := st.SessionHasRecentInput(context.Background(), wsID, session, wslease.TS(time.Now().Add(-time.Minute)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -907,7 +908,7 @@ func TestTerminalInputInsideThrottleIsPublishedLater(t *testing.T) {
 	// Age the stored stamp so only a second publish can make it recent again.
 	if _, err := st.DB().ExecContext(context.Background(),
 		`UPDATE workspace_session_input SET last_input_at=? WHERE workspace_id=?`,
-		leaseTS(first.Add(-time.Hour)), ws.ID); err != nil {
+		wslease.TS(first.Add(-time.Hour)), ws.ID); err != nil {
 		t.Fatal(err)
 	}
 	waitSessionStamp(t, st, ws.ID, "s", false)

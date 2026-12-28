@@ -19,6 +19,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // The memo family's tests run on a fake Control Plane (internal/memosrv/env_test.go). These run it, or its
@@ -277,12 +278,12 @@ func TestMemoCPAdapterOnTheManager(t *testing.T) {
 	// The keep-alive holds off an idle stop until its last write has lapsed after the release, and
 	// is refused once a stop began.
 	now := time.Now()
-	if ok, err := e.st.AcquireSessionShareOwnerLease(ctx, member, "op", leaseTS(now), leaseTS(now.Add(time.Hour))); err != nil || !ok {
+	if ok, err := e.st.AcquireSessionShareOwnerLease(ctx, member, "op", wslease.TS(now), wslease.TS(now.Add(time.Hour))); err != nil || !ok {
 		t.Fatalf("lease: %v %v", ok, err)
 	}
 	claim := func(now time.Time) bool {
 		t.Helper()
-		won, err := e.st.ClaimWorkspaceIdleStop(ctx, res.WS.ID, member, "op", leaseTS(now.Add(time.Hour)), leaseTS(now))
+		won, err := e.st.ClaimWorkspaceIdleStop(ctx, res.WS.ID, member, "op", wslease.TS(now.Add(time.Hour)), wslease.TS(now))
 		if err != nil {
 			t.Fatal(err)
 		}

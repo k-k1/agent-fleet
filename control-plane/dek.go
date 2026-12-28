@@ -14,6 +14,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // legacyDEK returns the raw DEK the Phase 2 / pre-P3-3 path derived as
@@ -164,11 +165,11 @@ func homeDEKModeRandom(mode, custodianKind string) (bool, error) {
 //
 // Only a 'random' key goes. A 'migrating' one may already seal a store whose confirm was
 // lost, so it stays for the operator (af-cp home-dek-status).
-func (m *manager) releaseHomeDEK(ctx context.Context, membershipID string, rt runtime.Runtime, lease *workspaceLifecycleLeaseGuard) {
+func (m *manager) releaseHomeDEK(ctx context.Context, membershipID string, rt runtime.Runtime, lease *wslease.Guard) {
 	if membershipID == "" || m.store == nil {
 		return
 	}
-	if lease == nil || lease.lost.Load() {
+	if lease == nil || lease.Lost() {
 		log.Printf("home key of membership %s: kept, the lifecycle lease is gone, so this destroy's proof may describe an earlier home", membershipID)
 		return
 	}
@@ -188,7 +189,7 @@ func (m *manager) releaseHomeDEK(ctx context.Context, membershipID string, rt ru
 		log.Printf("home key of membership %s: kept, the home is not proven gone (%s: %s)", membershipID, v, why)
 		return
 	}
-	switch gone, err := m.store.DeleteHomeDEK(ctx, d, lease.token); {
+	switch gone, err := m.store.DeleteHomeDEK(ctx, d, lease.Token()); {
 	case err != nil:
 		log.Printf("home key of membership %s: remove: %v; kept", membershipID, err)
 	case gone:
@@ -200,7 +201,7 @@ func (m *manager) releaseHomeDEK(ctx context.Context, membershipID string, rt ru
 
 // releaseHomeDEKAfterDestroy is releaseHomeDEK on a context of its own: the lease's may be
 // the very thing that ended.
-func (m *manager) releaseHomeDEKAfterDestroy(membershipID string, rt runtime.Runtime, lease *workspaceLifecycleLeaseGuard) {
+func (m *manager) releaseHomeDEKAfterDestroy(membershipID string, rt runtime.Runtime, lease *wslease.Guard) {
 	ctx, cancel := context.WithTimeout(context.Background(), homeOpFinishTimeout)
 	defer cancel()
 	m.releaseHomeDEK(ctx, membershipID, rt, lease)
