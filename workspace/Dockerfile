@@ -12,8 +12,8 @@ ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # (TestGitleaksPinMatchesCI fails otherwise); bump both together.
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
-ARG BKT_VERSION=0.46.0
-ARG BKT_COMMIT=0d4fd4887d7522e669cfd7e0e3740919e3ae3aea
+ARG BKT_VERSION=0.47.0
+ARG BKT_COMMIT=9cc25ade6b342c33ff6f84e9afa5b77e94544d42
 ARG TEA_VERSION=0.16.0
 ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
 # go-licenses collects the linked modules' licence notices in each Go build stage below. Keep it equal
