@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -185,6 +186,81 @@ func TestInviteLosesThePlaceholderToAnotherPerson(t *testing.T) {
 	}
 	if _, ok, err := st.GetMembership(ctx, placeholder.ID, tn.ID); err != nil || ok {
 		t.Errorf("the other person is on the roster: %v %v", ok, err)
+	}
+}
+
+// Somebody deletes a removed membership for good while an administrator re-invites the person.
+// The delete's transaction still shows the row to the invite's read and holds its lock, so the
+// invite's update waits and then finds no row. The invite must add a new membership instead of
+// reporting the deleted one as restored.
+func TestReinviteWhileTheMembershipIsDeleted(t *testing.T) {
+	st := identityRaceStore(t)
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "sales", "Sales")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, invite := range map[string]func(Identity) (MemberInvite, error){
+		"by address": func(id Identity) (MemberInvite, error) {
+			_, inv, err := st.Invite(ctx, id.Email, id.UserKey, tn.ID, "member")
+			return inv, err
+		},
+		"by identity": func(id Identity) (MemberInvite, error) {
+			return st.InviteMember(ctx, id.ID, tn.ID, "member")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := strings.ReplaceAll(name, " ", "-")
+			ident, old, err := st.Invite(ctx, key+"@example.com", key, tn.ID, "tenant_admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SetMembershipStatus(ctx, old.Membership.ID, "inactive"); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := st.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := st.deleteMembershipTx(ctx, tx, old.Membership.ID); err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				inv MemberInvite
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				inv, err := invite(ident)
+				done <- result{inv, err}
+			}()
+			for deadline := time.Now().Add(30 * time.Second); lockWaiters(t, st) == 0; time.Sleep(5 * time.Millisecond) {
+				if len(done) != 0 {
+					t.Fatalf("the invite did not wait for the delete: %+v", <-done)
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the invite neither finished nor waited for a lock")
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			got := <-done
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			if got.inv.Existed || got.inv.PrevStatus != "" || got.inv.PrevRole != "" {
+				t.Errorf("invite = %+v, want a brand-new membership", got.inv)
+			}
+			m, ok, err := st.GetMembership(ctx, ident.ID, tn.ID)
+			if err != nil || !ok {
+				t.Fatalf("no membership after a successful invite: ok=%v err=%v", ok, err)
+			}
+			if m != got.inv.Membership || m.ID == old.Membership.ID || m.Role != "member" || m.Status != "active" {
+				t.Errorf("membership = %+v, invite answered %+v, want a new active member", m, got.inv.Membership)
+			}
+		})
 	}
 }
 

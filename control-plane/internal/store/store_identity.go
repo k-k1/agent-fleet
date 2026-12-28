@@ -494,34 +494,45 @@ func (s *SQL) inviteMember(ctx context.Context, tx *sqlTx, identityID, tenantID,
 		`SELECT id, identity_id, tenant_id, role, status, created_at FROM membership
 		 WHERE identity_id=? AND tenant_id=?`, identityID, tenantID).
 		Scan(&m.ID, &m.IdentityID, &m.TenantID, &m.Role, &m.Status, &m.CreatedAt)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		// Only a NEW membership is checked: an existing row keeps its home, as EnsureMembership does.
-		if err := s.checkDefaultMemberKeyFree(ctx, tx, identityID, tenantID); err != nil {
-			return MemberInvite{}, err
-		}
-		m = Membership{ID: NewID(), IdentityID: identityID, TenantID: tenantID, Role: role, Status: "active", CreatedAt: NowTS()}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO membership(id, identity_id, tenant_id, role, status, created_at)
-			 VALUES(?, ?, ?, ?, 'active', ?)`, m.ID, identityID, tenantID, role, m.CreatedAt); err != nil {
-			return MemberInvite{}, err
-		}
-		return MemberInvite{Membership: m}, nil
-	case err != nil:
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return MemberInvite{}, err
 	}
-	out := MemberInvite{Membership: m, Existed: true, PrevStatus: m.Status, PrevRole: m.Role}
-	if m.Status != "active" { // an active member's role is not touched by an invite
-		if _, err := tx.ExecContext(ctx, `UPDATE membership SET role=?, status='active' WHERE id=?`, role, m.ID); err != nil {
+	if err == nil {
+		out := MemberInvite{Membership: m, Existed: true, PrevStatus: m.Status, PrevRole: m.Role}
+		if m.Status == "active" { // an active member's role is not touched by an invite
+			return out, nil
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE membership SET role=?, status='active' WHERE id=?`, role, m.ID)
+		if err != nil {
 			return MemberInvite{}, err
 		}
-		out.Membership.Role, out.Membership.Status = role, "active"
+		n, err := res.RowsAffected()
+		if err != nil {
+			return MemberInvite{}, err
+		}
+		if n > 0 {
+			out.Membership.Role, out.Membership.Status = role, "active"
+			return out, nil
+		}
+		// DeleteMembership does not take the identity's lock, so on Postgres it can commit
+		// between the read and the update. The person then joins like anybody without a row.
 	}
-	return out, nil
+	// Only a NEW membership is checked: an existing row keeps its home, as EnsureMembership does.
+	if err := s.checkDefaultMemberKeyFree(ctx, tx, identityID, tenantID); err != nil {
+		return MemberInvite{}, err
+	}
+	m = Membership{ID: NewID(), IdentityID: identityID, TenantID: tenantID, Role: role, Status: "active", CreatedAt: NowTS()}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO membership(id, identity_id, tenant_id, role, status, created_at)
+		 VALUES(?, ?, ?, ?, 'active', ?)`, m.ID, identityID, tenantID, role, m.CreatedAt); err != nil {
+		return MemberInvite{}, err
+	}
+	return MemberInvite{Membership: m}, nil
 }
 
-// MemberInvite is InviteMember's answer. Existed is false for a brand-new membership;
-// PrevStatus / PrevRole describe the row as it was before the call.
+// MemberInvite is InviteMember's answer. Existed is false for a brand-new membership,
+// also when a removed one was deleted while the invite ran; PrevStatus / PrevRole describe the
+// row as it was before the call.
 type MemberInvite struct {
 	Membership           Membership
 	Existed              bool
