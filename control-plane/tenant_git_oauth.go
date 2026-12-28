@@ -286,6 +286,8 @@ func (d cpTeams) Workspace(ctx context.Context, identityID, membershipID string)
 }
 func (d cpTeams) Lock(membershipID string) func() { return d.c.mgr.lockTeams(membershipID) }
 func (d cpTeams) SignMember(ws agentsignin.Workspace, method, path string, body []byte) (string, string, error) {
+	// Only what memberOriginSign reads: the IDs of the workspace, its membership and the identity. A
+	// claim taken from another field would be signed empty here.
 	res := &resolved{rt: ws.RT, ws: store.Workspace{ID: ws.ID, MembershipID: ws.MV.MembershipID}, ident: ws.Ident, mv: ws.MV}
 	mark, aerr := d.c.mgr.memberOriginSign(res, method, path, "", body, time.Now())
 	if aerr != nil {
