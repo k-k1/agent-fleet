@@ -120,8 +120,8 @@ const (
 )
 
 // EntryVerdictor is implemented by the built-in providers. Callers must have established that
-// the inputs behind the email axis (allowlist file, roster lookup) are readable; the verdict only
-// speaks for the provider's own checks.
+// the inputs behind the email axis (allowlist file, roster lookup, tenant provider definition) are
+// readable; the verdict only speaks for the provider's own checks. WithEntryReadFault tells.
 type EntryVerdictor interface {
 	EntryVerdict(ctx context.Context, p Principal) EntryVerdict
 }

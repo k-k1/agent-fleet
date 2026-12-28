@@ -867,7 +867,7 @@ func TestIdentityStillAllowedKeepsCredentialsWhenTheProviderRefreshFails(t *test
 		// Another replica admits the domain; this process keeps the old definition and cannot refresh it.
 		fi.row.AllowedDomains, fi.row.UpdatedAt = "new.example", "2"
 		fi.fail = true
-		time.Sleep(auth.TenantRuleTTL)
+		time.Sleep(auth.TenantRuleTTL + time.Second)
 		if !c.identityStillAllowed(ctx, ident) {
 			t.Error("a failed provider refresh behind a stale definition revoked credentials")
 		}
@@ -877,7 +877,7 @@ func TestIdentityStillAllowedKeepsCredentialsWhenTheProviderRefreshFails(t *test
 			t.Error("the current definition admits the address")
 		}
 		fi.row.AllowedDomains, fi.row.UpdatedAt = "old.example", "3"
-		time.Sleep(auth.TenantRuleTTL)
+		time.Sleep(auth.TenantRuleTTL + time.Second)
 		if c.identityStillAllowed(ctx, ident) {
 			t.Error("a definitive denial after the recovery must answer false")
 		}
