@@ -76,9 +76,12 @@ type threadHandle struct {
 	turnModel string
 	alive     bool
 	// down is set by a teardown and never cleared: this handle starts no other host.
-	down   bool
-	state  agents.TurnState
-	turnID string // the running turn, for steer's expectedTurnId
+	down bool
+	// dropped: that teardown was DropHandle, which discards the queue; an Agent shutdown keeps
+	// held inputs for the next boot.
+	dropped bool
+	state   agents.TurnState
+	turnID  string // the running turn, for steer's expectedTurnId
 
 	running bool
 	// runGen moves every time the host reports a turn running, so the idle fallback
@@ -515,6 +518,8 @@ func (h *threadHandle) settleDisconnectedStartLocked() {
 			h.tq().Settle(t)
 		case id != "" && h.startingPumped:
 			h.holdUnconfirmedStartLocked(t, id, true)
+		case id != "" && h.dropped:
+			h.tq().Settle(t) // put back, the teardown would record it, and the host had it
 		case id != "":
 			h.tq().Requeue(t)
 		case h.unconfirmed == nil:
@@ -1349,7 +1354,9 @@ func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err erro
 		}
 	}
 	if err == nil {
-		if !h.alive {
+		// Only once the host is gone: during a teardown it still holds the input, which the
+		// teardown then reclaims or stops.
+		if h.cl == nil {
 			h.settleDisconnectedStartLocked()
 		}
 		h.finishStartLocked()
@@ -1778,7 +1785,7 @@ func (h *threadHandle) reclaimHostQueued() {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.tq().Head() == t {
+	if h.tq().Head() == t && h.starting == id { // not reported as started meanwhile
 		h.starting = ""
 		h.tq().Drop(t)
 	}

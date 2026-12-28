@@ -544,6 +544,90 @@ func TestDropHandleReclaimsHostQueuedInput(t *testing.T) {
 	}
 }
 
+// beginDrop is the first half of DropHandle, up to where it lets go of the lock.
+func beginDrop(h *threadHandle) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.alive, h.down, h.dropped = false, true, true
+	h.tq().DropAll()
+}
+
+// The host's "queued" answer can land after a halt has begun and before it reaches the head. The
+// host is still there and holds the input, so the halt has to reclaim it like any other.
+func TestHostQueuedAnswerDuringAHaltIsReclaimed(t *testing.T) {
+	h := &threadHandle{}
+	host := newTestHandle(t, h)
+	t.Cleanup(func() { agents.Withdrawn.Forget(h.name) })
+	acceptInterrupts(host)
+	out, release := make(chan struct{}), make(chan struct{})
+	host.Handle(msp.MethodTurnStart, func(m msptest.Message) (any, *msp.Error) {
+		var p msp.TurnStartParams
+		json.Unmarshal(m.Params, &p)
+		close(out)
+		<-release
+		return msp.TurnStartResult{Disposition: msp.TurnStartDispositionQueued, TurnID: p.CommandID}, nil
+	})
+	host.Handle(msp.MethodTurnUnqueue, func(msptest.Message) (any, *msp.Error) { return msp.TurnUnqueueResult{}, nil })
+	sent := make(chan error, 1)
+	go func() { sent <- h.Send(memberInput("held", "cm-held")) }()
+	<-out
+	beginDrop(h)
+	close(release)
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if agents.Withdrawn.Has(h.name, "cm-held") {
+		t.Fatal("recorded while the host still held the input")
+	}
+	_ = h.interruptAll()
+	waitSent(t, host, isMethod(msp.MethodTurnUnqueue))
+	if !agents.Withdrawn.Has(h.name, "cm-held") || !settled(h) {
+		t.Fatal("the reclaimed input is not recorded as withdrawn")
+	}
+}
+
+// Without an accepted reclaim the input may have run: a host that goes away during the halt, or one
+// that reports the turn started before it accepts.
+func TestHaltDoesNotRecordWhatTheHostMayHaveRun(t *testing.T) {
+	t.Run("host gone", func(t *testing.T) {
+		h := &threadHandle{}
+		host := newTestHandle(t, h)
+		t.Cleanup(func() { agents.Withdrawn.Forget(h.name) })
+		hostQueues(host)
+		if _, err := h.SendQueued(memberInput("held", "cm-held")); err != nil {
+			t.Fatal(err)
+		}
+		cl := h.cl
+		beginDrop(h)
+		host.Close()
+		h.hostLost(cl)
+		_ = h.interruptAll()
+		if agents.Withdrawn.Has(h.name, "cm-held") || !settled(h) {
+			t.Fatal("recorded, or still queued, after the host went away with it")
+		}
+	})
+	t.Run("started first", func(t *testing.T) {
+		h := &threadHandle{}
+		host := newTestHandle(t, h)
+		t.Cleanup(func() { agents.Withdrawn.Forget(h.name) })
+		starts := hostQueues(host)
+		acceptInterrupts(host)
+		if _, err := h.SendQueued(memberInput("held", "cm-held")); err != nil {
+			t.Fatal(err)
+		}
+		p := nextStart(t, starts)
+		host.Handle(msp.MethodTurnUnqueue, func(msptest.Message) (any, *msp.Error) {
+			host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{CommandID: p.CommandID, TurnID: p.CommandID, SessionID: h.sid})
+			return msp.TurnUnqueueResult{}, nil
+		})
+		beginDrop(h)
+		_ = h.interruptAll()
+		if agents.Withdrawn.Has(h.name, "cm-held") {
+			t.Fatal("an input reported as started is recorded as withdrawn")
+		}
+	})
+}
+
 // The answer to a turn/start that is still out when the session halts is lost with the host, which
 // may have run it: not withdrawn.
 func TestDropHandleDoesNotRecordAStartWithoutAnAnswer(t *testing.T) {

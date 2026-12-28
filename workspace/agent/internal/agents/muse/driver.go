@@ -271,7 +271,7 @@ func DropHandle(name string) {
 		return
 	}
 	h.mu.Lock()
-	h.alive, h.down = false, true
+	h.alive, h.down, h.dropped = false, true, true
 	h.tq().DropAll() // teardown discards the queue (ADR 0105 decision 8)
 	cmd, stdin, exited, running := h.cmd, h.stdin, h.exited, h.running || h.starting != ""
 	h.mu.Unlock()
