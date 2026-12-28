@@ -29,6 +29,7 @@ import type { DiffEdit } from "../viewer/DiffView.tsx";
 import { ChatView } from "../chat/ChatView.tsx";
 import { ensureConvs, useChatStore, useChatTitles } from "../chat/store.ts";
 import { ConversationMenu } from "../chat/ConversationMenu.tsx";
+import { UntilLeft } from "../chat/useLeft.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { coarsePointer } from "../../lib/device.ts";
 import { findScroller, VIEWER_KINDS } from "../../lib/keyScroll.ts";
@@ -685,12 +686,14 @@ function PopulatedPane({
         />
       )}
       {convTabMenu && (
-        <ConversationMenu
-          c={convList?.find((c) => c.id === convTabMenu.c.id) ?? convTabMenu.c}
-          open={convTabMenu.open}
-          place={(el) => placeFixed(el, convTabMenu.x, convTabMenu.y)}
-          onClose={() => setConvTabMenu((m) => (m ? { ...m, open: false } : m))}
-        />
+        <UntilLeft onLeft={() => setConvTabMenu(null)}>
+          <ConversationMenu
+            c={convList?.find((c) => c.id === convTabMenu.c.id) ?? convTabMenu.c}
+            open={convTabMenu.open}
+            place={(el) => placeFixed(el, convTabMenu.x, convTabMenu.y)}
+            onClose={() => setConvTabMenu((m) => (m ? { ...m, open: false } : m))}
+          />
+        </UntilLeft>
       )}
       {canDrag && (
         // The drag grip doubles as the pane's ordinal chip: a colored number that

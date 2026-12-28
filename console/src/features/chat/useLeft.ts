@@ -1,4 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import type { ReactNode } from "react";
+import type { ConfirmOptions } from "../../ui/ConfirmProvider.tsx";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 
@@ -33,4 +35,28 @@ export function watchLeft(): () => boolean {
     });
   }
   return () => mine !== null && mine !== getFoldScopeRev();
+}
+
+/** For a menu or dialog whose subject is held by its host: draws `children` until another user or
+ *  tenant came, and `onLeft` drops the subject there. Mount it when the menu or dialog opens. */
+export function UntilLeft({ onLeft, children }: { onLeft: () => void; children: ReactNode }): ReactNode {
+  return useLeft(onLeft) ? null : children;
+}
+
+/** A confirmation that is taken back on a change of user or tenant: it closes, and the answer is
+ *  no, also when the change came after the member had said yes. */
+export async function askUntilLeft(
+  ask: (opts: ConfirmOptions) => Promise<boolean>,
+  opts: Omit<ConfirmOptions, "signal">,
+): Promise<boolean> {
+  const gone = watchLeft();
+  const abort = new AbortController();
+  const stop = subscribeFoldScope(() => {
+    if (gone()) abort.abort();
+  });
+  try {
+    return (await ask({ ...opts, signal: abort.signal })) && !gone();
+  } finally {
+    stop();
+  }
 }

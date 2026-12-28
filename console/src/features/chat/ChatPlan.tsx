@@ -20,6 +20,7 @@ import { useEffect, useState } from "react";
 import { MarkdownView } from "../viewer/MarkdownView.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { chatSetPlan, chatRefreshPlan } from "./api.ts";
+import { askUntilLeft } from "./useLeft.ts";
 import { errText } from "../../core/api/client.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -71,7 +72,7 @@ export function ChatPlan({ conversationId, plan, updatedAt, disabled, onUpdated,
 
   const doClear = async () => {
     if (
-      !(await askConfirm({
+      !(await askUntilLeft(askConfirm, {
         title: tr("chat.plan.clear_confirm_title"),
         body: tr("chat.plan.clear_confirm_body"),
         confirmLabel: tr("chat.plan.clear"),

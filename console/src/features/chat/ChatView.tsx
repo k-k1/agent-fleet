@@ -14,6 +14,7 @@ import { errText, getTenant, isTransientErr } from "../../core/api/client.ts";
 import { memberName, useTenantStore } from "../../core/store/tenant.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { takeChatSeed } from "./chatSeed.ts";
+import { askUntilLeft } from "./useLeft.ts";
 import { useDraft, moveDraft, clearDraft, readDraft, saveDraft } from "../../lib/draft.ts";
 import { autoGrowTextarea } from "../../lib/autoGrow.ts";
 import { useReadGuard } from "../../lib/readGuard.ts";
@@ -106,11 +107,12 @@ export function ChatView(props: ChatViewProps) {
   // the change to known loses nothing.
   const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
   const known = useTenantStore((s) => s.resolved);
+  // The key sits on the outermost host: the link menus hold what they were opened on as well.
   return (
-    <SessionLinkMenuHost>
+    <SessionLinkMenuHost key={`${rev}:${known}`}>
       <PathLinkMenuHost>
         <PortLinkMenuHost>
-          <ChatViewBody key={`${rev}:${known}`} {...props} rev={rev} known={known} />
+          <ChatViewBody {...props} rev={rev} known={known} />
         </PortLinkMenuHost>
       </PathLinkMenuHost>
     </SessionLinkMenuHost>
@@ -641,7 +643,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   const doCompact = async () => {
     if (!conversationId || compacting || showStreaming) return;
     if (
-      !(await askConfirm({
+      !(await askUntilLeft(askConfirm, {
         title: tr("chat.compact_confirm_title"),
         body: tr("chat.compact_confirm_body"),
         confirmLabel: tr("chat.compact_btn"),
