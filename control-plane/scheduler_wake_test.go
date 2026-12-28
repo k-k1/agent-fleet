@@ -151,7 +151,7 @@ func TestInjectSession(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	f := &wakeFirer{}
+	f := &wakeFirer{cp: scheduleCPOn(nil)}
 	sch := store.Schedule{ID: "sch_1", AgentKind: "claude", OwnerConv: "conv1", Prompt: "hi", Report: true}
 	body := buildInjectBody(sch, time.Date(2026, 7, 23, 0, 0, 0, 0, time.UTC))
 	name, err := f.injectSession(context.Background(), stubRuntime{endpoint: srv.URL, token: "tok"}, body)
@@ -179,7 +179,7 @@ func TestInjectSessionAgentError(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"quota_sessions"}`))
 	}))
 	defer srv.Close()
-	f := &wakeFirer{}
+	f := &wakeFirer{cp: scheduleCPOn(nil)}
 	_, err := f.injectSession(context.Background(), stubRuntime{endpoint: srv.URL}, []byte(`{}`))
 	if err == nil {
 		t.Fatal("expected error on 409, got nil")
@@ -222,7 +222,7 @@ func TestAwaitAgentReadyToleratesSlowBoot(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	f := &wakeFirer{mgr: &manager{}, readyTimeout: 30 * time.Second, readyInterval: time.Millisecond}
+	f := &wakeFirer{cp: scheduleCPOn(nil), readyTimeout: 30 * time.Second, readyInterval: time.Millisecond}
 	if err := f.awaitAgentReady(context.Background(), stubRuntime{endpoint: srv.URL}); err != nil {
 		t.Fatalf("awaitAgentReady should tolerate a slow boot, got %v", err)
 	}

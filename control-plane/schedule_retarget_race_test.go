@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -53,7 +54,7 @@ func TestRetargetDuringAFireWins(t *testing.T) {
 				if err := st.CreateSchedule(ctx, sch); err != nil {
 					t.Fatal(err)
 				}
-				api := newScheduleAPI(&manager{store: st})
+				api := newScheduleAPI(scheduleCPOn(st))
 				api.store = noLedgerStore{st}
 				a := &fakeAgent{sessions: c.sessions, newName: "recreated"}
 				var once sync.Once
@@ -69,8 +70,8 @@ func TestRetargetDuringAFireWins(t *testing.T) {
 					a.handler().ServeHTTP(w, r)
 				}))
 				t.Cleanup(srv.Close)
-				f := &wakeFirer{mgr: &manager{store: st}}
-				res := &resolved{rt: stubRuntime{endpoint: srv.URL}}
+				f := &wakeFirer{cp: scheduleCPOn(st)}
+				res := &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}
 				fire := func() string {
 					t.Helper()
 					cur, _, err := st.GetSchedule(ctx, c.id)

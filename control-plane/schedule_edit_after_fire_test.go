@@ -123,7 +123,7 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			sc := create(t, c.kind, c.spec)
-			api := newScheduleAPI(&manager{store: st})
+			api := newScheduleAPI(scheduleCPOn(st))
 			raced := false
 			api.store = &writeAfterStore{ScheduleStore: st, before: func() {
 				raced = true

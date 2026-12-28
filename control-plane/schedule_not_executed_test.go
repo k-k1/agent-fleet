@@ -15,7 +15,7 @@ import (
 func TestScheduleRunNotExecuted(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx) // the notification needs a real membership
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"*/5 * * * *","tz":"UTC","prompt":"x"}`, "")
 	var dto scheduleDTO
@@ -50,7 +50,7 @@ func TestScheduleRunNotExecuted(t *testing.T) {
 	if got["2026-10-03T09:00:01Z s1"] != "fired" || got["2026-10-03T09:10:01Z s1"] != "fired" || got["2026-10-03T09:05:02Z s2"] != "fired" {
 		t.Fatalf("other runs changed: %v", got)
 	}
-	notes, err := api.mgr.store.ListNotifications(ctx, mid, "", 10)
+	notes, err := api.cp.Store().ListNotifications(ctx, mid, "", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestScheduleRunNotExecuted(t *testing.T) {
 			t.Fatalf("a repeated report marked the next run: %+v", rn)
 		}
 	}
-	if notes, _ := api.mgr.store.ListNotifications(ctx, mid, "", 10); len(notes) != 1 {
+	if notes, _ := api.cp.Store().ListNotifications(ctx, mid, "", 10); len(notes) != 1 {
 		t.Fatalf("notifications after a repeat = %d, want 1", len(notes))
 	}
 	if r := doJSON(api.runNotExecuted, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:15:00Z"}`, dto.ID); r.Code != http.StatusNotFound {

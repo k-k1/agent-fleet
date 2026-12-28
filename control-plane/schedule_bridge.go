@@ -66,11 +66,11 @@ func verifyScheduleToken(signKey []byte, token string) (membershipID string, ok 
 // Tenant/role come from the live store, never the token.
 func (a scheduleAPI) scheduleTokenMembership(r *http.Request) (store.MembershipView, *apiError) {
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	mid, ok := a.mgr.verifyBridge(r.Context(), scheduleSignKey(a.mgr.tokenSigningRoot()), tok, verifyScheduleToken)
+	mid, ok := a.cp.VerifyBridge(r.Context(), scheduleSignKey(a.cp.SigningRoot()), tok, verifyScheduleToken)
 	if !ok {
 		return store.MembershipView{}, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid schedule token"}
 	}
-	mv, ok, err := a.mgr.store.GetMembershipByID(r.Context(), mid)
+	mv, ok, err := a.cp.Store().GetMembershipByID(r.Context(), mid)
 	if err != nil {
 		return store.MembershipView{}, internalErr(err)
 	}

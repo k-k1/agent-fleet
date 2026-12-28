@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-
 	"github.com/k-k1/agent-fleet/control-plane/internal/relaypath"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/termreply"
 )
@@ -96,7 +96,7 @@ func unsafeEscapedRelayPath(esc string) bool {
 // The Control Plane never talks to tmux directly; it delegates to the Agent.
 func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolved) {
 	rt := res.rt
-	if err := scheduleDeleteGuard(r.Context(), a.mgr.store, res.mv.MembershipID, r); err != nil {
+	if err := schedsrv.DeleteGuard(r.Context(), a.mgr.store, res.mv.MembershipID, r); err != nil {
 		writeAPIErr(w, &apiError{http.StatusConflict, "schedule_in_use", err.Error()})
 		return
 	}

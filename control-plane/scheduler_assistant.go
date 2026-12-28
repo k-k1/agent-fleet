@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -32,7 +33,7 @@ import (
 // pause) so the Agent, not this client, is what gives up first.
 const assistantTurnTimeout = 8 * time.Minute
 
-func (f *wakeFirer) fireAssistant(ctx context.Context, res *resolved, sch store.Schedule, slot time.Time) (string, string, error) {
+func (f *wakeFirer) fireAssistant(ctx context.Context, res *schedsrv.Workspace, sch store.Schedule, slot time.Time) (string, string, error) {
 	conv := strings.TrimSpace(sch.ReuseTarget)
 	if conv == "" {
 		conv = strings.TrimSpace(sch.OwnerConv)
@@ -46,10 +47,10 @@ func (f *wakeFirer) fireAssistant(ctx context.Context, res *resolved, sch store.
 	})
 	tctx, cancel := context.WithTimeout(ctx, assistantTurnTimeout)
 	defer cancel()
-	// agentLongCallClient: this synchronous turn is bounded by tctx's 8 minutes. On the
+	// AgentLongCallClient: this synchronous turn is bounded by tctx's 8 minutes. On the
 	// shared client's 2-minute timeout, a turn that waits for approval (up to 4 minutes)
 	// would be recorded as a spurious error.
-	respBody, status, err := f.agentReqClient(tctx, agentLongCallClient, res.rt, "POST", "/assistant-turns", body)
+	respBody, status, err := f.agentReqClient(tctx, f.cp.AgentLongCallClient(), res.RT, "POST", "/assistant-turns", body)
 	if err != nil {
 		return "", "", fmt.Errorf("assistant turn: %w", err)
 	}

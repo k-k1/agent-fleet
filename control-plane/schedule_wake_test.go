@@ -35,10 +35,10 @@ func TestRunningWakeHoldsAgainstIdleStopButNotExplicitStop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("idle stop did not reach its fence")
 	}
-	f := &wakeFirer{mgr: mgr, settle: 2 * time.Second}
+	f := &wakeFirer{cp: newScheduleCP(mgr), settle: 2 * time.Second}
 	t.Cleanup(f.waitReleases)
 	res := &resolved{ws: ws, rt: rt, mv: store.MembershipView{MembershipID: ws.MembershipID}}
-	status, session, err := f.fireResolved(ctx, res, store.Schedule{WakePolicy: "wake"}, time.Now(), true)
+	status, session, err := f.fireResolved(ctx, scheduleWorkspaceOf(res), store.Schedule{WakePolicy: "wake"}, time.Now(), true)
 	if err != nil || status != statusWakeRunning || session != "" {
 		t.Fatalf("wake = %q, %q, %v", status, session, err)
 	}
@@ -309,7 +309,7 @@ func assertWakeNotifications(t *testing.T, st *store.SQL, wake store.Schedule, r
 // start a session for it: the row of a removed member is refused as inactive, not as a bad kind.
 func TestWakeFireSkipsSessionChecks(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
-	f := &wakeFirer{mgr: &manager{store: st}}
+	f := &wakeFirer{cp: scheduleCPOn(st)}
 	status, session, err := f.fire(ctx, store.Schedule{ID: "s", MembershipID: "m_gone", SessionMode: scheduleModeWake,
 		WakePolicy: "wake", AgentKind: "no-such-kind", Route: "vertex", RouteConnection: "c1"}, time.Now())
 	if err != nil || status != statusMembershipInactive || session != "" {

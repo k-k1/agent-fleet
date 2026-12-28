@@ -54,7 +54,7 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {
 		ctx := context.Background()
 		mv := store.MembershipView{MembershipID: e.members["a"], TenantID: e.t1.ID}
-		api := newScheduleAPI(&manager{store: e.st})
+		api := newScheduleAPI(scheduleCPOn(e.st))
 		type variant struct {
 			name string
 			mut  func(*store.Schedule)
@@ -196,7 +196,7 @@ func TestScheduleDeleteLimitResumeAfterAConsoleEdit(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {
 		ctx := context.Background()
 		mv := store.MembershipView{MembershipID: e.members["a"], TenantID: e.t1.ID}
-		api := newScheduleAPI(&manager{store: e.st})
+		api := newScheduleAPI(scheduleCPOn(e.st))
 		for i, tc := range []struct {
 			name, patch string
 			code        int

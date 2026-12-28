@@ -88,7 +88,7 @@ func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
 		t.Fatal(err)
 	}
 	f.give()
-	firer := newWakeFirer(mgr, time.Millisecond, 5*time.Second)
+	firer := newWakeFirer(newScheduleCP(mgr), time.Millisecond, 5*time.Second)
 	firer.readyInterval = time.Millisecond
 	t.Cleanup(firer.waitReleases)
 	f.sched = newScheduler(f.st, firer, time.Minute)
@@ -142,7 +142,7 @@ func (f *teamsScheduleFixture) schedules(token bool, h func(a scheduleAPI) func(
 	r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader("{}"))
 	r.SetPathValue("id", "sch_t")
 	w := httptest.NewRecorder()
-	api := newScheduleAPI(f.cfg.mgr)
+	api := newScheduleAPI(newScheduleCP(f.cfg.mgr))
 	if token {
 		r.Header.Set("Authorization", "Bearer "+mintScheduleToken(scheduleSignKey(f.cfg.mgr.tokenSigningRoot()), f.alice.mem.ID))
 		api.withScheduleToken(h(api))(w, r)
@@ -311,7 +311,7 @@ func TestTeamsPermissionIsGivenForWhatWasShown(t *testing.T) {
 		r := f.asMember(httptest.NewRequest(http.MethodPut, "/api/schedules/sch_t/teams-permission", strings.NewReader(string(b))), m)
 		r.SetPathValue("id", "sch_t")
 		w := httptest.NewRecorder()
-		newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newScheduleAPI(f.cfg.mgr)))(w, r)
+		newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newTeamsPermissionAPI(f.cfg.mgr)))(w, r)
 		return w
 	}
 	for want, change := range map[string]func(*teamsPermissionIn){
@@ -425,7 +425,7 @@ func TestTeamsPermissionEndsWithASwitchThereAndBack(t *testing.T) {
 	r := f.asMember(httptest.NewRequest(http.MethodPut, "/api/schedules/sch_t/teams-permission", strings.NewReader(string(b))), f.alice)
 	r.SetPathValue("id", "sch_t")
 	w := httptest.NewRecorder()
-	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newScheduleAPI(f.cfg.mgr)))(w, r)
+	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newTeamsPermissionAPI(f.cfg.mgr)))(w, r)
 	<-switched
 	if p, ok, err := f.st.GetTeamsPermission(context.Background(), "sch_t", f.alice.mem.ID); err != nil || ok {
 		t.Fatalf("give: %d; permission left = %+v %v", w.Code, p, err)

@@ -11,21 +11,22 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
-	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
-	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/egressallow"
 	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpoauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/patscope"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -186,7 +187,7 @@ func (d cpDeps) AllowedRoutes(ctx context.Context, tenantID string) (map[string]
 }
 
 func (d cpDeps) ScheduleGuardErr(ctx context.Context, membershipID, repoName, sessionName string) error {
-	return scheduleGuardErr(ctx, d.m.store, membershipID, repoName, sessionName)
+	return schedsrv.GuardErr(ctx, d.m.store, membershipID, repoName, sessionName)
 }
 
 // mcpAPIError converts the CP's apiError (unexported fields) to the seam's copy.

@@ -431,7 +431,7 @@ func TestSchedulerRecoversLateHeldLimitResume(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	firer := &fakeFirer{}
-	sc := newScheduler(api.mgr.store, firer, time.Minute)
+	sc := newScheduler(api.cp.Store(), firer, time.Minute)
 	sc.tickAt(ctx, now)
 
 	slot := now.Add(3 * time.Minute)
@@ -497,7 +497,7 @@ func TestSchedulerRecoversOnlyReportedLegacyLimitResume(t *testing.T) {
 	mgr.rtFactory = fixedRuntimeFactory{stubRuntime{endpoint: agent.URL, token: "test-agent"}}
 	firer := &fakeFirer{}
 	sc := newScheduler(st, firer, time.Minute)
-	sc.pendingLimitResumeID = newWakeFirer(mgr, time.Minute, time.Minute).pendingLimitResumeID
+	sc.pendingLimitResumeID = newWakeFirer(newScheduleCP(mgr), time.Minute, time.Minute).pendingLimitResumeID
 
 	sc.tickAt(ctx, slot)
 	if len(firer.fired) != 0 {
@@ -544,9 +544,9 @@ func TestLegacyLimitResumeWithoutReportStaysHeld(t *testing.T) {
 		t.Fatalf("retry picked or created a booking: %d %s", r.Code, r.Body.String())
 	}
 	firer := &fakeFirer{}
-	newScheduler(api.mgr.store, firer, time.Minute).tickAt(ctx, slot)
+	newScheduler(api.cp.Store(), firer, time.Minute).tickAt(ctx, slot)
 	// Use another scheduler and pass both retry windows. Neither hold should expire.
-	newScheduler(api.mgr.store, firer, time.Minute).tickAt(ctx, slot.Add(time.Hour))
+	newScheduler(api.cp.Store(), firer, time.Minute).tickAt(ctx, slot.Add(time.Hour))
 	rows, err := api.store.ListSchedules(ctx, mv.MembershipID)
 	if err != nil || len(rows) != 2 || !rows[0].ApprovalPending || !rows[1].ApprovalPending || len(firer.fired) != 0 {
 		t.Fatalf("unreported rows changed or fired: rows=%+v fired=%v err=%v", rows, firer.fired, err)
@@ -563,7 +563,7 @@ func TestLegacyLimitResumeWithoutReportStaysHeld(t *testing.T) {
 	if err := api.store.DeleteSchedule(ctx, second.ID, mv.MembershipID); err != nil {
 		t.Fatal(err)
 	}
-	newScheduler(api.mgr.store, firer, time.Minute).tickAt(ctx, slot)
+	newScheduler(api.cp.Store(), firer, time.Minute).tickAt(ctx, slot)
 	if r := retry(); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "booking_ambiguous") {
 		t.Fatalf("retry picked the remaining held row: %d %s", r.Code, r.Body.String())
 	}
@@ -578,7 +578,7 @@ func TestLegacyLimitResumeWithoutReportStaysHeld(t *testing.T) {
 	if chosen, ok, err := api.store.GetSchedule(ctx, left.ID); err != nil || !ok || chosen.ManagedKind != store.ScheduleKindLegacy {
 		t.Fatalf("member approval did not restore ordinary legacy provenance: %+v, %v, %v", chosen, ok, err)
 	}
-	newScheduler(api.mgr.store, firer, time.Minute).tickAt(ctx, slot)
+	newScheduler(api.cp.Store(), firer, time.Minute).tickAt(ctx, slot)
 	if !slices.Equal(firer.fired, []string{first.ID}) {
 		t.Fatalf("fired %v, want only the booking approved by the member", firer.fired)
 	}
@@ -595,7 +595,7 @@ func TestLimitResumeRetryCannotReleaseLegacyDuplicateAfterFire(t *testing.T) {
 		t.Fatal(err)
 	}
 	firer := &fakeFirer{}
-	sc := newScheduler(api.mgr.store, firer, time.Minute)
+	sc := newScheduler(api.cp.Store(), firer, time.Minute)
 	sc.tickAt(ctx, slot)
 	late := legacyHeld(mv, "late", slot.Add(time.Minute), func(s *store.Schedule) {
 		s.ReuseTarget, s.SpecLabel = used.ReuseTarget, used.SpecLabel

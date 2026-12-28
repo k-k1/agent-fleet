@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/k-k1/agent-fleet/control-plane/internal/inmemagent"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/inmemagent"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -112,7 +112,7 @@ func newWakeRetryFixture(t *testing.T, agent http.HandlerFunc) *wakeRetryFixture
 }
 
 func (e *wakeRetryFixture) scheduler(mgr *manager) *scheduler {
-	f := newWakeFirer(mgr, time.Nanosecond, time.Second)
+	f := newWakeFirer(newScheduleCP(mgr), time.Nanosecond, time.Second)
 	e.t.Cleanup(f.waitReleases)
 	return newScheduler(e.st, f, time.Minute)
 }

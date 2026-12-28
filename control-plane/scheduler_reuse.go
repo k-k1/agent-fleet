@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/cronspec"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -42,8 +43,8 @@ import (
 // the workspace is awake, the keep-alive is held, and the Agent is reachable, so it only
 // has to pick/rotate the target session and deliver the prompt. It persists the reuse
 // ledger itself (SetScheduleReuse); fireOne stamps the cron ledger afterward.
-func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Schedule, slot time.Time) (string, string, error) {
-	sessions, err := f.mgr.agentSessions(ctx, res.rt)
+func (f *wakeFirer) fireReuse(ctx context.Context, res *schedsrv.Workspace, sch store.Schedule, slot time.Time) (string, string, error) {
+	sessions, err := f.cp.AgentSessions(ctx, res.RT)
 	if err != nil {
 		return "", "", fmt.Errorf("list sessions: %w", err)
 	}
@@ -61,7 +62,7 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 	// Rotation is managed-only: never retire a user-owned pinned session.
 	rotated := false
 	if cur != nil && !pinned && rotationDue(sch, slot, loc) {
-		f.retireSession(ctx, res.rt, cur.Name)
+		f.retireSession(ctx, res.RT, cur.Name)
 		cur = nil
 		rotated = true
 	}
@@ -73,13 +74,13 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 			// GET /sessions omits the shelf, so an archived target and a deleted one look the
 			// same here; the member's next step differs (restore it, or point the schedule
 			// elsewhere), so the skip says which.
-			if f.sessionArchived(ctx, res.rt, curName) {
+			if f.sessionArchived(ctx, res.RT, curName) {
 				return statusTargetArchived, "", nil
 			}
 			return "skipped_target_missing", "", nil
 		}
 		title := reuseCreateTitle(sch, pinned)
-		name, cerr := f.createReuseSession(ctx, res.rt, sch, slot, title)
+		name, cerr := f.createReuseSession(ctx, res.RT, sch, slot, title)
 		if cerr != nil {
 			return "", "", cerr
 		}
@@ -100,7 +101,7 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 	if err := reuseRouteMismatch(sch, cur); err != nil {
 		return "", "", err
 	}
-	skip, derr := f.deliverReuse(ctx, res.rt, sch, cur, slot)
+	skip, derr := f.deliverReuse(ctx, res.RT, sch, cur, slot)
 	if derr != nil {
 		return "", "", derr
 	}
@@ -148,7 +149,7 @@ func (f *wakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, nam
 	if rt.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+rt.Token())
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := f.cp.AgentClient().Do(req)
 	if err != nil {
 		return false
 	}
@@ -412,7 +413,7 @@ func (f *wakeFirer) saveReuse(ctx context.Context, sch store.Schedule, session, 
 	if startedAtT, err := time.Parse(time.RFC3339, startedAt); err == nil {
 		startedAt = startedAtT.UTC().Format(time.RFC3339)
 	}
-	saved, err := f.mgr.store.SetScheduleReuse(ctx, sch, session, startedAt, runCount, time.Now().UTC().Format(time.RFC3339))
+	saved, err := f.cp.Store().SetScheduleReuse(ctx, sch, session, startedAt, runCount, time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
 		log.Printf("scheduler: save reuse ledger %s: %v", sch.ID, err)
 	} else if !saved {
@@ -424,11 +425,11 @@ func (f *wakeFirer) saveReuse(ctx context.Context, sch store.Schedule, session, 
 // transport error (err != nil) is distinct from an HTTP error status the caller
 // interprets (e.g. 409 to trigger a resume).
 func (f *wakeFirer) agentReq(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) ([]byte, int, error) {
-	return f.agentReqClient(ctx, agentHTTPClient, rt, method, path, body)
+	return f.agentReqClient(ctx, f.cp.AgentClient(), rt, method, path, body)
 }
 
 // agentReqClient is agentReq with an explicit client — the assistant-turn fire
-// passes agentLongCallClient because its 8-minute ctx (not the shared 2-minute
+// passes AgentLongCallClient because its 8-minute ctx (not the shared 2-minute
 // client timeout) is the intended bound.
 func (f *wakeFirer) agentReqClient(ctx context.Context, cl *http.Client, rt runtime.Runtime, method, path string, body []byte) ([]byte, int, error) {
 	var rdr io.Reader

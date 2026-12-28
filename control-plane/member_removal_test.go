@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,8 +13,10 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/providedroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routegateway"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/tenantsrv"
@@ -454,7 +454,7 @@ func TestRemovedMemberSchedulesPauseAndResumeOnRestore(t *testing.T) {
 	}
 	stopsAfterRemoval := len(f.stops())
 
-	sc := newScheduler(st, newWakeFirer(mgr, 0, time.Second), time.Minute)
+	sc := newScheduler(st, newWakeFirer(newScheduleCP(mgr), 0, time.Second), time.Minute)
 	sc.tickAt(ctx, time.Now().UTC())
 	got, _, _ := st.GetSchedule(ctx, "S-due")
 	if got.Enabled || got.LastStatus != statusMembershipInactive {

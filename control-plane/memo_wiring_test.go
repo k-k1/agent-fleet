@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +15,9 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -156,15 +157,15 @@ func TestMemoQueueGuardsItsRepository(t *testing.T) {
 			}](t, rec).Revision
 		}
 		revision := enable(true, "")
-		err := scheduleGuardErr(ctx, e.st, member, "app", "")
+		err := schedsrv.GuardErr(ctx, e.st, member, "app", "")
 		if err == nil || !strings.Contains(err.Error(), "auto-run") {
 			t.Fatalf("an enabled queue did not block: %v", err)
 		}
-		if err := scheduleGuardErr(ctx, e.st, member, "other", ""); err != nil {
+		if err := schedsrv.GuardErr(ctx, e.st, member, "other", ""); err != nil {
 			t.Fatalf("another repo blocked: %v", err)
 		}
 		enable(false, revision)
-		if err := scheduleGuardErr(ctx, e.st, member, "app", ""); err != nil {
+		if err := schedsrv.GuardErr(ctx, e.st, member, "app", ""); err != nil {
 			t.Fatalf("a disabled queue blocked: %v", err)
 		}
 	})
@@ -248,9 +249,9 @@ func TestMemoCPAdapterOnTheManager(t *testing.T) {
 		t.Fatal("the git epoch is lost between the two forms")
 	}
 
-	f := &wakeFirer{mgr: e.mgr, wsAPI: newWorkspaceAPI(e.mgr, true), settle: time.Millisecond, readyTimeout: 10 * time.Second}
+	f := &wakeFirer{cp: newScheduleCP(e.mgr), settle: time.Millisecond, readyTimeout: 10 * time.Second}
 	t.Cleanup(f.waitReleases)
-	waker := memoWakerAdapter{f}
+	waker := memoWakerAdapter{e.mgr, f}
 	release, err := cp.TrackConnection(ctx, res.WS.ID)
 	if err != nil {
 		t.Fatal(err)

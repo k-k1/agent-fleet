@@ -29,7 +29,7 @@ func readOutcome(t *testing.T, api scheduleAPI, mv store.MembershipView, id stri
 func TestScheduleOutcomeFollowsALimitResumeBooking(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 
@@ -83,7 +83,7 @@ func TestScheduleOutcomeFollowsALimitResumeBooking(t *testing.T) {
 func TestScheduleOutcomeIgnoresTheRunHistory(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	slot := time.Now().Add(-time.Minute).UTC().Truncate(time.Second).Format(time.RFC3339)
 	firedAt := time.Now().Add(-30 * time.Second).UTC().Truncate(time.Second).Format(time.RFC3339)
@@ -111,7 +111,7 @@ func TestScheduleOutcomeIgnoresTheRunHistory(t *testing.T) {
 func TestScheduleOutcomeRearmedThenPaused(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	b, _ := json.Marshal(limitResumeIn{Session: "s1", ResumeAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), AgentKind: "claude", Locale: "en"})
 	rec := doTokenJSON(api.createLimitResume, mv, "POST", string(b), "")
@@ -148,7 +148,7 @@ func TestScheduleOutcomeRearmedThenPaused(t *testing.T) {
 func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	b, _ := json.Marshal(limitResumeIn{Session: "s1", ResumeAt: at.Format(time.RFC3339), AgentKind: "claude", Locale: "en"})

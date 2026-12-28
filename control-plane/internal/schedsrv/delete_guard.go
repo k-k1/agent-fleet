@@ -1,4 +1,4 @@
-package main
+package schedsrv
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// scheduleGuardErr blocks deleting a repo/worktree or a session that an ENABLED
+// GuardErr blocks deleting a repo/worktree or a session that an ENABLED
 // Schedule still references — the fix for the incident where a live cron's
 // worktree was removed by a repo cleanup out from under it (docs/log/38). Pass "" for
 // whichever of repoName/sessionName doesn't apply. A schedule's Repo is the
@@ -17,7 +17,7 @@ import (
 // compared by basename against the repo/worktree {name}; ReuseTarget/ReuseSession
 // already hold the literal session name. A store error fails OPEN — a lookup
 // failure must not itself become a reason deletion is blocked.
-func scheduleGuardErr(ctx context.Context, st store.Store, membershipID, repoName, sessionName string) error {
+func GuardErr(ctx context.Context, st store.Store, membershipID, repoName, sessionName string) error {
 	if repoName == "" && sessionName == "" {
 		return nil
 	}
@@ -48,12 +48,12 @@ func scheduleGuardErr(ctx context.Context, st store.Store, membershipID, repoNam
 	return nil
 }
 
-// scheduleDeleteGuard is scheduleGuardErr wired to the Console's proxied REST
+// DeleteGuard is GuardErr wired to the Console's proxied REST
 // calls: it recognizes exactly DELETE /api/repos/{name} and DELETE
 // /api/sessions/{name} (the routes that reach workspace agent's handleDeleteRepo /
 // handleDeleteSession) and no-ops for anything else, including the more specific
 // sub-routes like DELETE /api/repos/{name}/branch.
-func scheduleDeleteGuard(ctx context.Context, st store.Store, membershipID string, r *http.Request) error {
+func DeleteGuard(ctx context.Context, st store.Store, membershipID string, r *http.Request) error {
 	if r.Method != http.MethodDelete {
 		return nil
 	}
@@ -63,9 +63,9 @@ func scheduleDeleteGuard(ctx context.Context, st store.Store, membershipID strin
 	}
 	switch r.URL.Path {
 	case "/api/repos/" + name:
-		return scheduleGuardErr(ctx, st, membershipID, name, "")
+		return GuardErr(ctx, st, membershipID, name, "")
 	case "/api/sessions/" + name:
-		return scheduleGuardErr(ctx, st, membershipID, "", name)
+		return GuardErr(ctx, st, membershipID, "", name)
 	default:
 		return nil
 	}
