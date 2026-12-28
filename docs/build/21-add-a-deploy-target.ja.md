@@ -71,13 +71,13 @@ CP は形態ごとの振る舞いの多くを型アサーション（Runtime な
 土台についての主張です。
 
 以下は執筆時点の能力と、それが無いとき CP が何をするか。本当の一覧はインタフェースそのものです
-——`control-plane/*.go` を `rt.(` と `rtFactory.(` で grep し、実装していて読む価値のある
+——`control-plane/*.go` を `rt.(` と `rtFactory.(` で、`control-plane/internal/runtime/` を `SizingOf` と `Stale` で grep し、実装していて読む価値のある
 アダプタはメソッド名で grep してください。利用者から見てどの形態が何に対応するかは
 [ref/deploy-targets](../../guide/ref/deploy-targets.ja.md) にあります。
 
 | 能力 | 宣言の場所 | 無いとどうなるか |
 |---|---|---|
-| `SizingProfile()`: CPU・メモリ・ディスクがここで何を意味するか | `workspace_sizing.go`（`sizingProfiler`）| docker として説明される |
+| `SizingProfile()`: CPU・メモリ・ディスクがここで何を意味するか | `internal/runtime/profiles.go`（`SizingProfiler`）| docker として説明される |
 | `CostProfile()`: 請求があるか、何を含むか | `cost_profile.go`（`costProfiler`）| コストの画面が無く、バージョン情報はランタイムを `local` と報告する |
 | `WorkspaceImage()` | `main.go` と `version_info.go` のインラインのインタフェース | 起動時のバナーは docker のテンプレートのイメージを出し、バージョン情報は Workspace イメージを載せない |
 | `DocsMounter`: ガイドを bind mount する | `internal/runtime/runtime.go` | コンテナが `GET /internal/docs` から取得する（[04 §4.9](04-agent.ja.md)）。コンテナから見えるホストのパスが無いのに名乗ると、ガイドが空になる |

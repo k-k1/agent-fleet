@@ -80,13 +80,13 @@ substrate.
 
 These are the capabilities at the time of writing, with what the CP does without each.
 The interfaces are the real list: grep `control-plane/*.go` for `rt.(` and
-`rtFactory.(`, and grep for a method name to find the adapters that implement it and are
+`rtFactory.(` and `control-plane/internal/runtime/` for `SizingOf` and `Stale`, and grep for a method name to find the adapters that implement it and are
 worth reading. Which target supports what, as a user sees it, is
 [ref/deploy-targets](../../guide/ref/deploy-targets.md).
 
 | Capability | Declared in | Without it |
 |---|---|---|
-| `SizingProfile()`: what CPU, memory and disk mean here | `workspace_sizing.go` (`sizingProfiler`) | you are described as docker |
+| `SizingProfile()`: what CPU, memory and disk mean here | `internal/runtime/profiles.go` (`SizingProfiler`) | you are described as docker |
 | `CostProfile()`: is there a bill, and what it covers | `cost_profile.go` (`costProfiler`) | no cost view, and version info reports the runtime as `local` |
 | `WorkspaceImage()` | an inline interface in `main.go` and `version_info.go` | the startup banner names the docker template's image, and version info leaves the workspace image out |
 | `DocsMounter`: the guide is bind-mounted | `internal/runtime/runtime.go` | the container pulls it from `GET /internal/docs` ([04 §4.9](04-agent.md)). Claiming it without a host path the container can see leaves the guide empty |
