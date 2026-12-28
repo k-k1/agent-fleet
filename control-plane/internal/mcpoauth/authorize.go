@@ -1,7 +1,8 @@
-// mcp_oauth_authorize.go — the browser half of the /mcp authorization server: authorize vets the
+// authorize.go — the browser half of the /mcp authorization server: authorize vets the
 // client and redirect, then either issues a code (prompt=none) or parks the request behind a
 // single-use consent ticket; consent turns the member's choice of tenant and scope into a code.
-package main
+
+package mcpoauth
 
 import (
 	"bytes"
@@ -74,7 +75,7 @@ func (p authorizeParams) dup(k string) bool { return len(p.q[k]) > 1 }
 
 // redirectBack sends the browser to the vetted redirect_uri. iss is on every response, success
 // or error (RFC 9207), byte-equal to the metadata issuer.
-func (a *mcpOAuthAPI) redirectBack(w http.ResponseWriter, r *http.Request, redirectURI, state string, extra url.Values) {
+func (a *API) redirectBack(w http.ResponseWriter, r *http.Request, redirectURI, state string, extra url.Values) {
 	u, err := url.Parse(redirectURI)
 	if err != nil {
 		a.errPage(w, r, http.StatusBadRequest, mcpErrRedirect, oauthwire.CallbackHost(redirectURI))
@@ -100,7 +101,7 @@ func redirectErr(code, desc string) url.Values {
 
 // eligibleMemberships are the member's active memberships that this browser may use right now:
 // the same provider and network checks every Console call goes through (ADR 0047).
-func (a *mcpOAuthAPI) eligibleMemberships(r *http.Request) (store.Identity, []store.MembershipView, *apiError) {
+func (a *API) eligibleMemberships(r *http.Request) (store.Identity, []store.MembershipView, *APIError) {
 	ctx := r.Context()
 	ident, ms, aerr := a.cp.Member(r)
 	if aerr != nil {
@@ -121,12 +122,12 @@ func (a *mcpOAuthAPI) eligibleMemberships(r *http.Request) (store.Identity, []st
 		}
 	}
 	if len(out) == 0 && disabled > 0 {
-		return ident, nil, &apiError{http.StatusForbidden, "mcp_oauth_disabled", "no tenant allows MCP OAuth"}
+		return ident, nil, &APIError{http.StatusForbidden, "mcp_oauth_disabled", "no tenant allows MCP OAuth"}
 	}
 	return ident, out, nil
 }
 
-func (a *mcpOAuthAPI) authorize(w http.ResponseWriter, r *http.Request) {
+func (a *API) authorize(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p := authorizeParams{r.URL.Query()}
 	// Client and redirect first: until both are vetted nothing may be redirected.
@@ -196,11 +197,11 @@ func (a *mcpOAuthAPI) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, ms, aerr := a.eligibleMemberships(r)
 	if aerr != nil {
-		if aerr.code == "mcp_oauth_disabled" {
+		if aerr.Code == "mcp_oauth_disabled" {
 			a.errPage(w, r, http.StatusForbidden, mcpErrRefused, "")
 			return
 		}
-		if aerr.status == http.StatusUnauthorized {
+		if aerr.Status == http.StatusUnauthorized {
 			writeAPIErr(w, aerr)
 			return
 		}
@@ -248,7 +249,7 @@ type mcpAuthRequest struct {
 	resource string
 }
 
-func (a *mcpOAuthAPI) issueCode(w http.ResponseWriter, r *http.Request, req mcpAuthRequest, identityID, membershipID string) {
+func (a *API) issueCode(w http.ResponseWriter, r *http.Request, req mcpAuthRequest, identityID, membershipID string) {
 	code := "afmcp_code_" + oauthwire.Random(32)
 	err := a.cp.Store().InsertMCPOAuthToken(r.Context(), store.MCPOAuthToken{
 		Hash: oauthwire.Hash(code), Kind: store.MCPOAuthCode, ClientID: req.cl.ID, ClientName: req.cl.Name,
@@ -267,7 +268,7 @@ func (a *mcpOAuthAPI) issueCode(w http.ResponseWriter, r *http.Request, req mcpA
 // askConsent parks the request behind a single-use ticket and shows the member what they are
 // approving. The ticket is the CSRF token: random, bound to this member, rendered only into
 // this page, and the redirect target comes from the stored request, never from the form.
-func (a *mcpOAuthAPI) askConsent(w http.ResponseWriter, r *http.Request, req mcpAuthRequest, ident store.Identity, ms []store.MembershipView) {
+func (a *API) askConsent(w http.ResponseWriter, r *http.Request, req mcpAuthRequest, ident store.Identity, ms []store.MembershipView) {
 	ticket := "afmcp_ask_" + oauthwire.Random(32)
 	err := a.cp.Store().InsertMCPOAuthToken(r.Context(), store.MCPOAuthToken{
 		Hash: oauthwire.Hash(ticket), Kind: store.MCPOAuthConsent, ClientID: req.cl.ID, ClientName: req.cl.Name,
@@ -292,7 +293,7 @@ func (a *mcpOAuthAPI) askConsent(w http.ResponseWriter, r *http.Request, req mcp
 		Tenants                          []tenant
 		Scope                            string
 	}{
-		mcpShell: a.shell(r, lang), T: mcpConsentText[lang], Ticket: ticket, Action: mcpOAuthConsent,
+		mcpShell: a.shell(r, lang), T: mcpConsentText[lang], Ticket: ticket, Action: ConsentPath,
 		Host: oauthwire.CallbackHost(req.redirectURI), ClientName: req.cl.Name,
 		RedirectURI: req.redirectURI, CIMD: req.cl.CIMD,
 		Loopback: a.classifyRedirect(nil /* loopback needs no trusted list */, req.redirectURI) == redirectLoopback,
@@ -321,7 +322,7 @@ func (a *mcpOAuthAPI) askConsent(w http.ResponseWriter, r *http.Request, req mcp
 	_, _ = w.Write(buf.Bytes())
 }
 
-func (a *mcpOAuthAPI) consentRefuse(w http.ResponseWriter, r *http.Request, status int, why string) {
+func (a *API) consentRefuse(w http.ResponseWriter, r *http.Request, status int, why string) {
 	log.Printf("mcp oauth: consent refused: %s", why)
 	kind := mcpErrExpired
 	if status == http.StatusInternalServerError {
@@ -330,7 +331,7 @@ func (a *mcpOAuthAPI) consentRefuse(w http.ResponseWriter, r *http.Request, stat
 	a.errPage(w, r, status, kind, "")
 }
 
-func (a *mcpOAuthAPI) consent(w http.ResponseWriter, r *http.Request) {
+func (a *API) consent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if !consolepage.SameOrigin(a.cp.PublicBaseURL(), r) {
 		a.consentRefuse(w, r, http.StatusForbidden, "cross-site")
@@ -348,7 +349,7 @@ func (a *mcpOAuthAPI) consent(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, ms, aerr := a.eligibleMemberships(r)
 	if aerr != nil {
-		if aerr.status == http.StatusUnauthorized {
+		if aerr.Status == http.StatusUnauthorized {
 			writeAPIErr(w, aerr)
 			return
 		}
@@ -422,7 +423,7 @@ func pkceMatches(verifier, challenge string) bool {
 
 type mcpShell struct{ Lang, Accent, BrandLabel, Icon string }
 
-func (a *mcpOAuthAPI) shell(r *http.Request, lang string) mcpShell {
+func (a *API) shell(r *http.Request, lang string) mcpShell {
 	hex, label := a.cp.Brand(r.Context())
 	s := mcpShell{Lang: lang, Accent: consolepage.DefaultAccent, BrandLabel: label, Icon: "/brand/icon-192.png"}
 	if hex != "" {
@@ -517,7 +518,7 @@ var mcpErrTmpl = template.Must(template.Must(consolepage.Shell().Parse(mcpTopTmp
 
 // errPage answers a browser navigation that cannot proceed. Why it failed is logged by the
 // caller and never shown; host is the rejected callback's host, or "".
-func (a *mcpOAuthAPI) errPage(w http.ResponseWriter, r *http.Request, status int, kind mcpErrKind, host string) {
+func (a *API) errPage(w http.ResponseWriter, r *http.Request, status int, kind mcpErrKind, host string) {
 	lang := auth.PreferredUILang(r)
 	t := mcpErrCatalogue[lang]
 	data := struct {
@@ -539,7 +540,7 @@ func (a *mcpOAuthAPI) errPage(w http.ResponseWriter, r *http.Request, status int
 	_, _ = w.Write(buf.Bytes())
 }
 
-func (a *mcpOAuthAPI) refuse(w http.ResponseWriter, r *http.Request, why string) {
+func (a *API) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	log.Printf("mcp oauth: authorize refused: %s", why)
 	a.errPage(w, r, http.StatusBadRequest, mcpErrRefused, "")
 }

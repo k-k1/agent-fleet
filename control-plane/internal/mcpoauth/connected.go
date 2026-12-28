@@ -1,4 +1,4 @@
-package main
+package mcpoauth
 
 import (
 	"net/http"
@@ -10,14 +10,18 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// mcpConnectedAPI exposes display-only connection metadata and owner-scoped revocation.
-type mcpConnectedAPI struct {
-	cp mcpOAuthCP
-	st *mcpOAuthState
+// Connected exposes display-only connection metadata and owner-scoped revocation.
+type Connected struct {
+	cp CP
+	st *State
 }
 
-// Only display fields cross the API boundary; store grants also carry code hashes.
-type mcpConnectedGrant struct {
+// NewConnected holds nothing of its own; what lasts is in st.
+func NewConnected(cp CP, st *State) Connected { return Connected{cp, st} }
+
+// ConnectedGrant is one connection as the Console shows it. Only display fields cross the API
+// boundary; store grants also carry code hashes.
+type ConnectedGrant struct {
 	ID           string `json:"id"`
 	ClientName   string `json:"client_name"`
 	RedirectHost string `json:"redirect_host"`
@@ -30,14 +34,14 @@ type mcpConnectedGrant struct {
 	LastUsedAt int64  `json:"last_used_at"`
 }
 
-type mcpConnectedList struct {
-	Enabled bool                `json:"enabled"`
-	Grants  []mcpConnectedGrant `json:"grants"`
+type ConnectedList struct {
+	Enabled bool             `json:"enabled"`
+	Grants  []ConnectedGrant `json:"grants"`
 }
 
-func (a mcpConnectedAPI) list(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Connected) List(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	oauthwire.NoStore(w)
-	out := mcpConnectedList{Enabled: a.st.Served(), Grants: []mcpConnectedGrant{}}
+	out := ConnectedList{Enabled: a.st.Served(), Grants: []ConnectedGrant{}}
 	if !out.Enabled {
 		writeJSON(w, http.StatusOK, out)
 		return
@@ -53,17 +57,17 @@ func (a mcpConnectedAPI) list(w http.ResponseWriter, r *http.Request, ident stor
 			writeAPIErr(w, internalErr(err))
 			return
 		}
-		out.Grants = append(out.Grants, mcpConnectedGrant{g.ID, g.ClientName, g.RedirectHost, tenant.Slug, g.Scope,
+		out.Grants = append(out.Grants, ConnectedGrant{g.ID, g.ClientName, g.RedirectHost, tenant.Slug, g.Scope,
 			grantResourceKind(g.Resource), g.CreatedAt, g.LastUsedAt})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// calls (GET /api/mcp-oauth/grants/{id}/calls) is the recent /mcp requests of one of the caller's
+// Calls (GET /api/mcp-oauth/grants/{id}/calls) is the recent /mcp requests of one of the caller's
 // own connections, newest first. Another member's id answers 404 exactly like an unknown one.
 // The ring lives in this replica's memory (mcpsrv/mcp_calls.go), so behind several replicas it
 // holds only the requests that replica served.
-func (a mcpConnectedAPI) calls(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Connected) Calls(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	oauthwire.NoStore(w)
 	id := r.PathValue("id")
 	grants, err := a.cp.Store().ListMCPOAuthGrantsByIdentity(r.Context(), ident.ID, time.Now().Unix())
@@ -77,7 +81,7 @@ func (a mcpConnectedAPI) calls(w http.ResponseWriter, r *http.Request, ident sto
 			return
 		}
 	}
-	writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "unknown connection"})
+	writeAPIErr(w, &APIError{http.StatusNotFound, "not_found", "unknown connection"})
 }
 
 // grantResourceKind names a grant's resource URL the way a PAT's binding is named. Grants made
@@ -89,7 +93,7 @@ func grantResourceKind(resource string) string {
 	return store.PATResourceMCP
 }
 
-func (a mcpConnectedAPI) revoke(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a Connected) Revoke(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	oauthwire.NoStore(w)
 	id := r.PathValue("id")
 	revoked, err := a.cp.Store().RevokeMCPOAuthGrantOf(r.Context(), id, ident.ID, "revoked by member", time.Now().Unix())
@@ -98,7 +102,7 @@ func (a mcpConnectedAPI) revoke(w http.ResponseWriter, r *http.Request, ident st
 		return
 	}
 	if !revoked {
-		writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "unknown connection"})
+		writeAPIErr(w, &APIError{http.StatusNotFound, "not_found", "unknown connection"})
 		return
 	}
 	a.cp.CallLog().Forget(mcpsrv.CallKey(true, id))

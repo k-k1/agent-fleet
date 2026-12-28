@@ -1,4 +1,4 @@
-package main
+package mcpoauth
 
 import (
 	"bytes"
@@ -10,11 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,256 +19,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpoauth/mcpoauthtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-const (
-	testBase     = "https://af.example.com"
-	testResource = testBase + "/mcp"
-	testIssuer   = testBase + "/mcp-oauth"
-	loopbackCB   = "http://127.0.0.1:53682/callback"
-)
-
-// oauthServed is the switch set of a deployment that serves the OAuth server with no
-// operator trusted-host list.
-var oauthServed = mcpOAuthSwitches{mcpEnabled: true, oauthOn: true}
-
-type mcpOAuthEnv struct {
-	t     *testing.T
-	mgr   *manager
-	api   *mcpOAuthAPI
-	mux   *http.ServeMux
-	ident store.Identity
-	tenA  store.Tenant
-	mu    sync.Mutex
-	clock time.Time
-	// fetches counts CIMD document fetches; docs answers them by URL.
-	fetches atomic.Int32
-	docs    map[string]string
-}
-
-// newTestMCPOAuth is the authorization server on mgr with no brand set.
-func newTestMCPOAuth(mgr *manager, sw mcpOAuthSwitches) *mcpOAuthAPI {
-	return newMCPOAuthAPI(mcpOAuthAdapter{mgr, newBrandResolver(brandConfig{}, nil)}, &mgr.mcpOAuth, sw)
-}
-
-func newMCPOAuthEnv(t *testing.T) *mcpOAuthEnv {
-	t.Helper()
-	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	dflt, err := st.EnsureDefaultTenant(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ident, err := st.UpsertIdentity(ctx, "", "dev-user", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.EnsureMembership(ctx, ident.ID, dflt.ID, "member"); err != nil {
-		t.Fatal(err)
-	}
-	mgr := &manager{
-		rts: map[string]cachedRT{}, store: st, authMode: "dev", devUser: "dev-user", emailHeader: "X-Forwarded-Email",
-		provisionMode: "auto", defaultTenantID: dflt.ID, conns: newConnRegistry(), tenantLogin: newTenantLoginCache(st),
-		publicBaseURL: testBase,
-	}
-	e := &mcpOAuthEnv{t: t, mgr: mgr, ident: ident, tenA: dflt, clock: time.Now(), docs: map[string]string{}}
-	e.api = newTestMCPOAuth(mgr, oauthServed)
-	e.api.now = e.now
-	e.api.fetch = func(_ context.Context, u string) ([]byte, time.Duration, error) {
-		e.fetches.Add(1)
-		doc, ok := e.docs[u]
-		if !ok {
-			return nil, 0, errors.New("404")
-		}
-		return []byte(doc), time.Hour, nil
-	}
-	e.mux = http.NewServeMux()
-	e.api.mount(e.mux)
-	e.api.mountMCP(e.mux, mcpsrv.New(cpDeps{mgr}))
-	return e
-}
-
-func (e *mcpOAuthEnv) now() time.Time {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.clock
-}
-
-func (e *mcpOAuthEnv) advance(d time.Duration) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.clock = e.clock.Add(d)
-}
-
-func (e *mcpOAuthEnv) do(method, target string, body string, hdr map[string]string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, testBase+target, strings.NewReader(body))
-	if body != "" {
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	}
-	for k, v := range hdr {
-		req.Header.Set(k, v)
-	}
-	rec := httptest.NewRecorder()
-	e.mux.ServeHTTP(rec, req)
-	return rec
-}
-
-func (e *mcpOAuthEnv) post(path string, form url.Values) *httptest.ResponseRecorder {
-	return e.do(http.MethodPost, path, form.Encode(), nil)
-}
-
-// registerClient registers a DCR client with the given redirects and returns its id.
-func (e *mcpOAuthEnv) registerClient(redirects ...string) string {
-	e.t.Helper()
-	b, _ := json.Marshal(map[string]any{"redirect_uris": redirects, "client_name": "Test Client"})
-	rec := e.do(http.MethodPost, mcpOAuthRegister, string(b), map[string]string{"Content-Type": "application/json"})
-	if rec.Code != http.StatusCreated {
-		e.t.Fatalf("register: %d %s", rec.Code, rec.Body)
-	}
-	return jsonField(e.t, rec, "client_id")
-}
-
-func jsonField(t *testing.T, rec *httptest.ResponseRecorder, k string) string {
-	t.Helper()
-	var m map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
-		t.Fatalf("not JSON (%d): %s", rec.Code, rec.Body)
-	}
-	s, _ := m[k].(string)
-	return s
-}
-
-func (e *mcpOAuthEnv) authQuery(clientID, redirect, challenge string) url.Values {
-	return url.Values{
-		"client_id": {clientID}, "redirect_uri": {redirect}, "response_type": {"code"}, "state": {"st-1"},
-		"scope": {"read write"}, "resource": {testResource},
-		"code_challenge": {challenge}, "code_challenge_method": {"S256"},
-	}
-}
-
-func (e *mcpOAuthEnv) authorize(q url.Values) *httptest.ResponseRecorder {
-	return e.do(http.MethodGet, mcpOAuthAuthorize+"?"+q.Encode(), "", nil)
-}
-
-var mcpTicketRE = regexp.MustCompile(`name="ticket" value="([^"]+)"`)
-
-func (e *mcpOAuthEnv) ticketFrom(rec *httptest.ResponseRecorder) string {
-	e.t.Helper()
-	m := mcpTicketRE.FindStringSubmatch(rec.Body.String())
-	if rec.Code != http.StatusOK || m == nil {
-		e.t.Fatalf("expected a consent page, got %d %s", rec.Code, rec.Body)
-	}
-	return m[1]
-}
-
-func (e *mcpOAuthEnv) consent(ticket string, extra url.Values) *httptest.ResponseRecorder {
-	f := url.Values{"ticket": {ticket}}
-	for k, v := range extra {
-		f[k] = v
-	}
-	return e.do(http.MethodPost, mcpOAuthConsent, f.Encode(), map[string]string{"Origin": testBase})
-}
-
-func (e *mcpOAuthEnv) membershipID() string {
-	ms, _ := e.mgr.store.ListMemberships(context.Background(), e.ident.ID)
-	return ms[0].MembershipID
-}
-
-func locationQuery(t *testing.T, rec *httptest.ResponseRecorder) url.Values {
-	t.Helper()
-	if rec.Code != http.StatusFound {
-		t.Fatalf("want a redirect, got %d %s", rec.Code, rec.Body)
-	}
-	u, err := url.Parse(rec.Header().Get("Location"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return u.Query()
-}
-
-type tokens struct{ Access, Refresh, Scope, Code, Verifier string }
-
-// connect walks authorize, consent and the code exchange as the signed-in member.
-func (e *mcpOAuthEnv) connect(clientID, redirect, scope string) tokens {
-	e.t.Helper()
-	return e.connectTo(clientID, redirect, scope, testResource)
-}
-
-// connectTo is connect for a given resource.
-func (e *mcpOAuthEnv) connectTo(clientID, redirect, scope, resource string) tokens {
-	e.t.Helper()
-	verifier, challenge := pkcePair()
-	q := e.authQuery(clientID, redirect, challenge)
-	q.Set("resource", resource)
-	if scope != "" {
-		q.Set("scope", scope)
-	}
-	ticket := e.ticketFrom(e.authorize(q))
-	granted := "write"
-	if scope == "read" {
-		granted = "read"
-	}
-	lq := locationQuery(e.t, e.consent(ticket, url.Values{"membership": {e.membershipID()}, "scope": {granted}}))
-	code := lq.Get("code")
-	if code == "" {
-		e.t.Fatalf("no code in %v", lq)
-	}
-	rec := e.post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID},
-		"code": {code}, "redirect_uri": {redirect}, "code_verifier": {verifier}, "resource": {resource}})
-	if rec.Code != http.StatusOK {
-		e.t.Fatalf("token: %d %s", rec.Code, rec.Body)
-	}
-	return tokens{Access: jsonField(e.t, rec, "access_token"), Refresh: jsonField(e.t, rec, "refresh_token"),
-		Scope: jsonField(e.t, rec, "scope"), Code: code, Verifier: verifier}
-}
-
-func (e *mcpOAuthEnv) mcpCall(token, method string) *httptest.ResponseRecorder {
-	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q}`, method)
-	hdr := map[string]string{"Content-Type": "application/json"}
-	if token != "" {
-		hdr["Authorization"] = "Bearer " + token
-	}
-	return e.do(http.MethodPost, "/mcp", body, hdr)
-}
-
-func (e *mcpOAuthEnv) refresh(clientID, rt string) *httptest.ResponseRecorder {
-	return e.post(mcpOAuthToken, url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {rt}})
-}
-
-func toolNames(t *testing.T, rec *httptest.ResponseRecorder) map[string]bool {
-	t.Helper()
-	var out struct {
-		Result struct {
-			Tools []struct{ Name string } `json:"tools"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
-		t.Fatalf("tools/list: %d %s", rec.Code, rec.Body)
-	}
-	names := map[string]bool{}
-	for _, tl := range out.Result.Tools {
-		names[tl.Name] = true
-	}
-	return names
-}
-
 // --- enablement and discovery -----------------------------------------------------
 
 func TestMCPOAuthOffEverythingIs404AndMCPKeepsBare401(t *testing.T) {
 	t.Parallel()
-	for name, set := range map[string]func(*mcpOAuthSwitches){
-		"flag unset":    func(sw *mcpOAuthSwitches) { sw.oauthOn = false },
-		"mcp disabled":  func(sw *mcpOAuthSwitches) { sw.mcpEnabled = false },
+	for name, set := range map[string]func(*Switches){
+		"flag unset":    func(sw *Switches) { sw.OAuthOn = false },
+		"mcp disabled":  func(sw *Switches) { sw.MCPEnabled = false },
 		"http base url": nil,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -280,22 +40,22 @@ func TestMCPOAuthOffEverythingIs404AndMCPKeepsBare401(t *testing.T) {
 			if set != nil {
 				set(&sw)
 			} else {
-				e.mgr.publicBaseURL = "http://af.example.com"
+				e.cp.base = "http://af.example.com"
 			}
-			e.api = newTestMCPOAuth(e.mgr, sw)
+			e.api = New(e.cp, &e.cp.state, sw)
 			mux := http.NewServeMux()
-			e.api.mount(mux)
-			mux.HandleFunc("/mcp", e.api.withOAuth(mcpsrv.New(cpDeps{e.mgr})).HandleMCP)
-			e.mux = mux
+			e.api.Mount(mux)
+			mux.HandleFunc("/mcp", e.api.withOAuth(mcpsrv.New(e.cp.mcp())).HandleMCP)
+			e.Mux = mux
 			for _, c := range []struct{ method, path string }{
-				{"GET", mcpOAuthPRMPath}, {"GET", mcpOAuthMetadataPath}, {"GET", mcpOAuthAuthorize}, {"POST", mcpOAuthConsent},
+				{"GET", mcpOAuthPRMPath}, {"GET", mcpOAuthMetadataPath}, {"GET", AuthorizePath}, {"POST", ConsentPath},
 				{"POST", mcpOAuthToken}, {"POST", mcpOAuthRegister}, {"POST", mcpOAuthRevoke}, {"GET", mcpOAuthToken},
 			} {
-				if rec := e.do(c.method, c.path, "", nil); rec.Code != http.StatusNotFound {
+				if rec := e.Do(c.method, c.path, "", nil); rec.Code != http.StatusNotFound {
 					t.Errorf("%s %s = %d, want 404", c.method, c.path, rec.Code)
 				}
 			}
-			rec := e.mcpCall("", "tools/list")
+			rec := e.MCPCall("", "tools/list")
 			if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != "Bearer" {
 				t.Errorf("/mcp = %d %q, want a bare 401", rec.Code, rec.Header().Get("WWW-Authenticate"))
 			}
@@ -306,7 +66,7 @@ func TestMCPOAuthOffEverythingIs404AndMCPKeepsBare401(t *testing.T) {
 func TestMCPOAuthMetadataAndChallenge(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	rec := e.do("GET", mcpOAuthMetadataPath, "", nil)
+	rec := e.Do("GET", mcpOAuthMetadataPath, "", nil)
 	var md map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &md); err != nil || rec.Code != 200 {
 		t.Fatalf("metadata: %d %s", rec.Code, rec.Body)
@@ -329,34 +89,19 @@ func TestMCPOAuthMetadataAndChallenge(t *testing.T) {
 		t.Errorf("metadata must advertise iss and CIMD support: %v", md)
 	}
 	var prm map[string]any
-	_ = json.Unmarshal(e.do("GET", mcpOAuthPRMPath, "", nil).Body.Bytes(), &prm)
+	_ = json.Unmarshal(e.Do("GET", mcpOAuthPRMPath, "", nil).Body.Bytes(), &prm)
 	if prm["resource"] != testResource || fmt.Sprint(prm["authorization_servers"]) != "["+testIssuer+"]" {
 		t.Errorf("protected resource metadata = %v", prm)
 	}
 	// The 401 points at the metadata.
-	rec = e.mcpCall("", "tools/list")
+	rec = e.MCPCall("", "tools/list")
 	want := `Bearer resource_metadata="` + testBase + `/.well-known/oauth-protected-resource/mcp"`
 	if rec.Code != 401 || rec.Header().Get("WWW-Authenticate") != want {
 		t.Errorf("/mcp 401 = %d %q, want %q", rec.Code, rec.Header().Get("WWW-Authenticate"), want)
 	}
-	rec = e.mcpCall("expired-token", "tools/list")
+	rec = e.MCPCall("expired-token", "tools/list")
 	if wantInvalid := want + `, error="invalid_token"`; rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != wantInvalid {
 		t.Errorf("invalid token challenge = %d %q, want %q", rec.Code, rec.Header().Get("WWW-Authenticate"), wantInvalid)
-	}
-}
-
-func TestMCPOAuthAuthGateExemptions(t *testing.T) {
-	t.Parallel()
-	newMCPOAuthEnv(t)
-	for _, p := range []string{mcpOAuthPRMPath, mcpOAuthMetadataPath, mcpOAuthToken, mcpOAuthRegister, mcpOAuthRevoke} {
-		if !isAuthExempt(p) {
-			t.Errorf("%s must be reachable without a session", p)
-		}
-	}
-	for _, p := range []string{mcpOAuthAuthorize, mcpOAuthConsent} {
-		if isAuthExempt(p) {
-			t.Errorf("%s must stay behind authGate", p)
-		}
 	}
 }
 
@@ -412,7 +157,7 @@ func TestMCPOAuthRedirectRule(t *testing.T) {
 		}
 	}
 	// The operator list is honoured, in both directions.
-	api := newTestMCPOAuth(e.mgr, mcpOAuthSwitches{trustedHosts: "claude.ai, mcp.corp.example"})
+	api := New(e.cp, &e.cp.state, Switches{TrustedHosts: "claude.ai, mcp.corp.example"})
 	if api.classifyRedirect(api.fallback, "https://chatgpt.com/cb") != redirectRefused || api.classifyRedirect(api.fallback, "https://mcp.corp.example/cb") != redirectHosted {
 		t.Error("the configured trusted-host list was not applied")
 	}
@@ -422,20 +167,20 @@ func TestMCPOAuthUntrustedRedirectIsAPageNeverARedirect(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	// A client registered earlier whose host has since left the trusted list.
-	id := e.registerClient("https://claude.ai/api/mcp/auth_callback", loopbackCB)
-	_, challenge := pkcePair()
+	id := e.RegisterClient("https://claude.ai/api/mcp/auth_callback", loopbackCB)
+	_, challenge := mcpoauthtest.PKCEPair()
 	for _, redirect := range []string{"https://evil.example/cb", "http://127.0.0.1:1/other", "https://claude.ai/api/mcp/auth_callback#x"} {
-		rec := e.authorize(e.authQuery(id, redirect, challenge))
+		rec := e.Authorize(e.AuthQuery(id, redirect, challenge))
 		if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {
 			t.Errorf("redirect %q: %d Location=%q, want a 400 page", redirect, rec.Code, rec.Header().Get("Location"))
 		}
 	}
-	rec := e.authorize(e.authQuery("afmcp-nonesuch", loopbackCB, challenge))
+	rec := e.Authorize(e.AuthQuery("afmcp-nonesuch", loopbackCB, challenge))
 	if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {
 		t.Errorf("unknown client: %d", rec.Code)
 	}
 	e.api.fallback = parseTrustedClientHosts("chatgpt.com")
-	if rec := e.authorize(e.authQuery(id, "https://claude.ai/api/mcp/auth_callback", challenge)); rec.Code != http.StatusBadRequest {
+	if rec := e.Authorize(e.AuthQuery(id, "https://claude.ai/api/mcp/auth_callback", challenge)); rec.Code != http.StatusBadRequest {
 		t.Errorf("a host dropped from the trusted list still worked: %d", rec.Code)
 	}
 }
@@ -446,7 +191,7 @@ func TestMCPOAuthDCRRules(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	reg := func(body string) *httptest.ResponseRecorder {
-		return e.do("POST", mcpOAuthRegister, body, map[string]string{"Content-Type": "application/json"})
+		return e.Do("POST", mcpOAuthRegister, body, map[string]string{"Content-Type": "application/json"})
 	}
 	for name, body := range map[string]string{
 		"hostile redirect":   `{"redirect_uris":["https://evil.example/cb"]}`,
@@ -462,11 +207,11 @@ func TestMCPOAuthDCRRules(t *testing.T) {
 		}
 	}
 	rec := reg(`{"redirect_uris":["http://127.0.0.1/cb"],"client_name":"CLI‮"}`)
-	if rec.Code != 201 || !strings.HasPrefix(jsonField(t, rec, "client_id"), "afmcp-") || jsonField(t, rec, "token_endpoint_auth_method") != "none" {
+	if rec.Code != 201 || !strings.HasPrefix(mcpoauthtest.JSONField(t, rec, "client_id"), "afmcp-") || mcpoauthtest.JSONField(t, rec, "token_endpoint_auth_method") != "none" {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body)
 	}
-	if jsonField(t, rec, "client_name") != "CLI" {
-		t.Errorf("a bidi control survived in the stored name: %q", jsonField(t, rec, "client_name"))
+	if mcpoauthtest.JSONField(t, rec, "client_name") != "CLI" {
+		t.Errorf("a bidi control survived in the stored name: %q", mcpoauthtest.JSONField(t, rec, "client_name"))
 	}
 }
 
@@ -475,7 +220,7 @@ func TestMCPOAuthDCRRateLimitAndCap(t *testing.T) {
 	e := newMCPOAuthEnv(t)
 	ok := 0
 	for i := 0; i < mcpOAuthRegPerHour+3; i++ {
-		rec := e.do("POST", mcpOAuthRegister, `{"redirect_uris":["http://127.0.0.1/cb"]}`, nil)
+		rec := e.Do("POST", mcpOAuthRegister, `{"redirect_uris":["http://127.0.0.1/cb"]}`, nil)
 		if rec.Code == 201 {
 			ok++
 		} else if rec.Code != http.StatusTooManyRequests {
@@ -487,11 +232,11 @@ func TestMCPOAuthDCRRateLimitAndCap(t *testing.T) {
 	}
 	// The window slides: an hour later the source may register again.
 	e.advance(61 * time.Minute)
-	if rec := e.do("POST", mcpOAuthRegister, `{"redirect_uris":["http://127.0.0.1/cb"]}`, nil); rec.Code != 201 {
+	if rec := e.Do("POST", mcpOAuthRegister, `{"redirect_uris":["http://127.0.0.1/cb"]}`, nil); rec.Code != 201 {
 		t.Errorf("after the window: %d", rec.Code)
 	}
 	// The total cap (store level, here forced small).
-	st := e.mgr.store
+	st := e.cp.store
 	if _, err := st.CreateMCPOAuthClient(context.Background(), store.MCPOAuthClient{ClientID: "x", RedirectURIs: "[]"}, 1); err != nil {
 		t.Errorf("cap: %v", err)
 	}
@@ -500,20 +245,20 @@ func TestMCPOAuthDCRRateLimitAndCap(t *testing.T) {
 func TestMCPOAuthDCRClientWithoutGrantIsDeletedAndTokenSaysInvalidClient(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	stale := e.registerClient(loopbackCB)
-	kept := e.registerClient(loopbackCB)
-	e.connect(kept, loopbackCB, "read")
+	stale := e.RegisterClient(loopbackCB)
+	kept := e.RegisterClient(loopbackCB)
+	e.Connect(kept, loopbackCB, "read")
 	e.advance(31 * 24 * time.Hour)
-	e.registerClient(loopbackCB) // pruning runs on registration
+	e.RegisterClient(loopbackCB) // pruning runs on registration
 	ctx := context.Background()
-	if _, ok, _ := e.mgr.store.GetMCPOAuthClient(ctx, stale); ok {
+	if _, ok, _ := e.cp.store.GetMCPOAuthClient(ctx, stale); ok {
 		t.Error("a client with no grant survived 30 days")
 	}
-	if _, ok, _ := e.mgr.store.GetMCPOAuthClient(ctx, kept); !ok {
+	if _, ok, _ := e.cp.store.GetMCPOAuthClient(ctx, kept); !ok {
 		t.Error("a client holding a grant was deleted")
 	}
-	rec := e.post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {stale}, "code": {"x"}})
-	if rec.Code != 401 || jsonField(t, rec, "error") != "invalid_client" {
+	rec := e.Post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {stale}, "code": {"x"}})
+	if rec.Code != 401 || mcpoauthtest.JSONField(t, rec, "error") != "invalid_client" {
 		t.Errorf("deleted client at /token: %d %s, want invalid_client", rec.Code, rec.Body)
 	}
 }
@@ -526,7 +271,7 @@ func TestMCPOAuthCIMDOnlyFetchesTrustedHosts(t *testing.T) {
 	const good = "https://claude.ai/oauth/client.json"
 	e.docs[good] = `{"client_id":"` + good + `","client_name":"Claude","redirect_uris":["https://claude.ai/api/mcp/auth_callback","https://evil.example/cb"]}`
 	e.docs["https://evil.example/client.json"] = `{"client_id":"https://evil.example/client.json","redirect_uris":["http://127.0.0.1/cb"]}`
-	_, challenge := pkcePair()
+	_, challenge := mcpoauthtest.PKCEPair()
 	cb := "https://claude.ai/api/mcp/auth_callback"
 
 	// Not on the list: refused without a single outbound request.
@@ -535,7 +280,7 @@ func TestMCPOAuthCIMDOnlyFetchesTrustedHosts(t *testing.T) {
 		"https://169.254.169.254/latest/meta-data", "https://claude.ai/", "https://claude.ai/a/../client.json",
 		"https://claude.ai/oauth/client.json?x=1", "https://user@claude.ai/oauth/client.json", "https://CLAUDE.ai/oauth/client.json",
 	} {
-		if rec := e.authorize(e.authQuery(id, cb, challenge)); rec.Code != http.StatusBadRequest {
+		if rec := e.Authorize(e.AuthQuery(id, cb, challenge)); rec.Code != http.StatusBadRequest {
 			t.Errorf("client_id %q: %d, want 400", id, rec.Code)
 		}
 	}
@@ -545,18 +290,18 @@ func TestMCPOAuthCIMDOnlyFetchesTrustedHosts(t *testing.T) {
 
 	// A trusted one is fetched once, then served from the cache.
 	for i := 0; i < 3; i++ {
-		e.ticketFrom(e.authorize(e.authQuery(good, cb, challenge)))
+		e.TicketFrom(e.Authorize(e.AuthQuery(good, cb, challenge)))
 	}
 	if n := e.fetches.Load(); n != 1 {
 		t.Errorf("%d fetches for three authorizations, want 1 (cache)", n)
 	}
 	// Redirects in the document that the rule refuses are dropped, not honoured.
-	if rec := e.authorize(e.authQuery(good, "https://evil.example/cb", challenge)); rec.Code != 400 || rec.Header().Get("Location") != "" {
+	if rec := e.Authorize(e.AuthQuery(good, "https://evil.example/cb", challenge)); rec.Code != 400 || rec.Header().Get("Location") != "" {
 		t.Errorf("a refused redirect listed in the document was accepted: %d", rec.Code)
 	}
 	// The cache expires.
 	e.advance(2 * time.Hour)
-	e.ticketFrom(e.authorize(e.authQuery(good, cb, challenge)))
+	e.TicketFrom(e.Authorize(e.AuthQuery(good, cb, challenge)))
 	if n := e.fetches.Load(); n != 2 {
 		t.Errorf("%d fetches after expiry, want 2", n)
 	}
@@ -566,7 +311,7 @@ func TestMCPOAuthCIMDDocumentMustNameItself(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	const id = "https://chatgpt.com/oauth/client.json"
-	_, challenge := pkcePair()
+	_, challenge := mcpoauthtest.PKCEPair()
 	cb := "https://chatgpt.com/connector_platform_oauth_redirect"
 	for name, doc := range map[string]string{
 		"other client_id":   `{"client_id":"https://chatgpt.com/other.json","redirect_uris":["` + cb + `"]}`,
@@ -577,13 +322,13 @@ func TestMCPOAuthCIMDDocumentMustNameItself(t *testing.T) {
 	} {
 		e.docs[id] = doc
 		e.api.cimd = newCIMDCache(8)
-		if rec := e.authorize(e.authQuery(id, cb, challenge)); rec.Code != http.StatusBadRequest {
+		if rec := e.Authorize(e.AuthQuery(id, cb, challenge)); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", name, rec.Code)
 		}
 	}
 	e.docs[id] = `{"client_id":"` + id + `","client_name":"ChatGPT","redirect_uris":["` + cb + `"],"token_endpoint_auth_method":"none"}`
 	e.api.cimd = newCIMDCache(8)
-	if rec := e.authorize(e.authQuery(id, cb, challenge)); rec.Code != http.StatusOK {
+	if rec := e.Authorize(e.AuthQuery(id, cb, challenge)); rec.Code != http.StatusOK {
 		t.Errorf("a well-formed document: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -639,24 +384,24 @@ func TestMCPOAuthCIMDChatGPT(t *testing.T) {
 			if !client.CIMD || client.ID != id || client.Name != "ChatGPT" || len(client.Redirects) != 1 || client.Redirects[0] != cb {
 				t.Fatalf("unexpected client: %+v", client)
 			}
-			_, challenge := pkcePair()
-			q := e.authQuery(id, cb, challenge)
+			_, challenge := mcpoauthtest.PKCEPair()
+			q := e.AuthQuery(id, cb, challenge)
 			q.Del("code_challenge")
-			if rec := e.authorize(q); rec.Code != http.StatusFound || locationQuery(t, rec).Get("error") != "invalid_request" {
+			if rec := e.Authorize(q); rec.Code != http.StatusFound || mcpoauthtest.LocationQuery(t, rec).Get("error") != "invalid_request" {
 				t.Fatalf("missing PKCE: %d %s", rec.Code, rec.Body)
 			}
-			tk := e.connect(id, cb, "read")
+			tk := e.Connect(id, cb, "read")
 			for _, assertion := range []string{"signed.assertion.jwt", ""} {
-				rec := e.post(mcpOAuthToken, url.Values{
+				rec := e.Post(mcpOAuthToken, url.Values{
 					"grant_type": {"refresh_token"}, "client_id": {id}, "refresh_token": {tk.Refresh},
 					"client_assertion":      {assertion},
 					"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 				})
-				if rec.Code != http.StatusUnauthorized || jsonField(t, rec, "error") != "invalid_client" {
+				if rec.Code != http.StatusUnauthorized || mcpoauthtest.JSONField(t, rec, "error") != "invalid_client" {
 					t.Fatalf("client assertion: %d %s", rec.Code, rec.Body)
 				}
 			}
-			if rec := e.refresh(id, tk.Refresh); rec.Code != http.StatusOK {
+			if rec := e.Refresh(id, tk.Refresh); rec.Code != http.StatusOK {
 				t.Fatalf("public refresh after rejected assertions: %d %s", rec.Code, rec.Body)
 			}
 		})
@@ -720,8 +465,8 @@ func TestFetchCIMDDocumentGuards(t *testing.T) {
 func TestMCPOAuthAuthorizeErrorsCarryIssAndBindResource(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	_, challenge := pkcePair()
+	id := e.RegisterClient(loopbackCB)
+	_, challenge := mcpoauthtest.PKCEPair()
 	for name, mut := range map[string]func(url.Values){
 		"wrong resource":      func(q url.Values) { q.Set("resource", testBase+"/other") },
 		"no resource":         func(q url.Values) { q.Del("resource") },
@@ -735,10 +480,10 @@ func TestMCPOAuthAuthorizeErrorsCarryIssAndBindResource(t *testing.T) {
 		"prompt login":        func(q url.Values) { q.Set("prompt", "login") },
 		"prompt none":         func(q url.Values) { q.Set("prompt", "none") },
 	} {
-		q := e.authQuery(id, loopbackCB, challenge)
+		q := e.AuthQuery(id, loopbackCB, challenge)
 		mut(q)
-		rec := e.authorize(q)
-		lq := locationQuery(t, rec)
+		rec := e.Authorize(q)
+		lq := mcpoauthtest.LocationQuery(t, rec)
 		if lq.Get("error") == "" || lq.Get("code") != "" {
 			t.Errorf("%s: %v, want an error and no code", name, lq)
 		}
@@ -751,9 +496,9 @@ func TestMCPOAuthAuthorizeErrorsCarryIssAndBindResource(t *testing.T) {
 	}
 	// The specific codes.
 	check := func(mut func(url.Values), want string) {
-		q := e.authQuery(id, loopbackCB, challenge)
+		q := e.AuthQuery(id, loopbackCB, challenge)
 		mut(q)
-		if got := locationQuery(t, e.authorize(q)).Get("error"); got != want {
+		if got := mcpoauthtest.LocationQuery(t, e.Authorize(q)).Get("error"); got != want {
 			t.Errorf("error = %q, want %q", got, want)
 		}
 	}
@@ -762,79 +507,26 @@ func TestMCPOAuthAuthorizeErrorsCarryIssAndBindResource(t *testing.T) {
 	check(func(q url.Values) { q.Set("scope", "admin:dangerous") }, "invalid_scope")
 	check(func(q url.Values) { q.Set("prompt", "none") }, "consent_required")
 	// Success redirects carry iss too.
-	ticket := e.ticketFrom(e.authorize(e.authQuery(id, loopbackCB, challenge)))
-	lq := locationQuery(t, e.consent(ticket, url.Values{"membership": {e.membershipID()}, "scope": {"read"}}))
+	ticket := e.TicketFrom(e.Authorize(e.AuthQuery(id, loopbackCB, challenge)))
+	lq := mcpoauthtest.LocationQuery(t, e.Consent(ticket, url.Values{"membership": {e.MembershipID()}, "scope": {"read"}}))
 	if lq.Get("iss") != testIssuer || lq.Get("code") == "" || lq.Get("state") != "st-1" {
 		t.Errorf("success redirect = %v", lq)
 	}
 }
 
-func TestMCPOAuthAuthorizeAppliesTheTenantNetworkRestriction(t *testing.T) {
-	t.Parallel()
-	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	_, challenge := pkcePair()
-	// A non-admin member behind the gateway (a deployment super admin is exempt from the rule).
-	e.mgr.authMode = "proxy"
-	if err := e.mgr.store.SetTenantAllowedCIDRs(context.Background(), e.tenA.ID, "203.0.113.0/24"); err != nil {
-		t.Fatal(err)
-	}
-	e.mgr.tenantLogin.invalidate()
-	get := func(ip *clientIPInfo) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", testBase+mcpOAuthAuthorize+"?"+e.authQuery(id, loopbackCB, challenge).Encode(), nil)
-		req.Header.Set("X-Forwarded-Email", "member@example.com")
-		if ip != nil {
-			req = req.WithContext(context.WithValue(req.Context(), clientIPKey{}, *ip))
-		}
-		rec := httptest.NewRecorder()
-		e.mux.ServeHTTP(rec, req)
-		return rec
-	}
-	// An address outside the range, and one nobody could name, are both denied.
-	for _, ip := range []*clientIPInfo{{IP: netip.MustParseAddr("198.51.100.9"), OK: true}, nil} {
-		lq := locationQuery(t, get(ip))
-		if lq.Get("error") != "access_denied" || lq.Get("iss") != testIssuer {
-			t.Errorf("restricted tenant from %v: %v, want access_denied", ip, lq)
-		}
-	}
-	e.ticketFrom(get(&clientIPInfo{IP: netip.MustParseAddr("203.0.113.7"), OK: true}))
-}
-
-func TestMCPOAuthAuthorizeAppliesTheTenantSignInMethod(t *testing.T) {
-	t.Parallel()
-	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	_, challenge := pkcePair()
-	if err := e.mgr.store.SetTenantLogin(context.Background(), e.tenA.ID, "entra", "", "", ""); err != nil {
-		t.Fatal(err)
-	}
-	e.mgr.tenantLogin.invalidate()
-	get := func(provider string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", testBase+mcpOAuthAuthorize+"?"+e.authQuery(id, loopbackCB, challenge).Encode(), nil)
-		req = req.WithContext(withLoginRef(req.Context(), loginRef{provider: provider}))
-		rec := httptest.NewRecorder()
-		e.mux.ServeHTTP(rec, req)
-		return rec
-	}
-	if lq := locationQuery(t, get("github")); lq.Get("error") != "access_denied" || lq.Get("iss") != testIssuer {
-		t.Errorf("a sign-in the tenant does not accept: %v, want access_denied", lq)
-	}
-	e.ticketFrom(get("entra"))
-}
-
 func TestMCPOAuthConsentPageContent(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	other, err := e.mgr.store.CreateTenant(context.Background(), "acme", "Acme Corp")
+	other, err := e.cp.store.CreateTenant(context.Background(), "acme", "Acme Corp")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.mgr.store.EnsureMembership(context.Background(), e.ident.ID, other.ID, "member"); err != nil {
+	if _, err := e.cp.store.EnsureMembership(context.Background(), e.Ident.ID, other.ID, "member"); err != nil {
 		t.Fatal(err)
 	}
-	id := e.registerClient("https://claude.ai/api/mcp/auth_callback")
-	_, challenge := pkcePair()
-	rec := e.do(http.MethodGet, mcpOAuthAuthorize+"?"+e.authQuery(id, "https://claude.ai/api/mcp/auth_callback", challenge).Encode(), "",
+	id := e.RegisterClient("https://claude.ai/api/mcp/auth_callback")
+	_, challenge := mcpoauthtest.PKCEPair()
+	rec := e.Do(http.MethodGet, AuthorizePath+"?"+e.AuthQuery(id, "https://claude.ai/api/mcp/auth_callback", challenge).Encode(), "",
 		map[string]string{"Accept-Language": "en"})
 	body := rec.Body.String()
 	for _, want := range []string{
@@ -858,9 +550,9 @@ func TestMCPOAuthConsentPageContent(t *testing.T) {
 		t.Errorf("page headers = %v", h)
 	}
 	// A read-only request offers no write choice.
-	q := e.authQuery(id, "https://claude.ai/api/mcp/auth_callback", challenge)
+	q := e.AuthQuery(id, "https://claude.ai/api/mcp/auth_callback", challenge)
 	q.Set("scope", "read")
-	if rec := e.authorize(q); strings.Contains(rec.Body.String(), `value="write"`) {
+	if rec := e.Authorize(q); strings.Contains(rec.Body.String(), `value="write"`) {
 		t.Error("write offered although only read was requested")
 	}
 }
@@ -878,12 +570,12 @@ func TestMCPOAuthConsentDefaultsToRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newMCPOAuthEnv(t)
-			id := e.registerClient(loopbackCB)
-			verifier, challenge := pkcePair()
-			q := e.authQuery(id, loopbackCB, challenge)
+			id := e.RegisterClient(loopbackCB)
+			verifier, challenge := mcpoauthtest.PKCEPair()
+			q := e.AuthQuery(id, loopbackCB, challenge)
 			q.Set("scope", tc.requested)
-			rec := e.authorize(q)
-			ticket := e.ticketFrom(rec)
+			rec := e.Authorize(q)
+			ticket := e.TicketFrom(rec)
 			body := rec.Body.String()
 			if !strings.Contains(body, `name="scope" value="read" checked`) {
 				t.Error("read must be selected by default")
@@ -897,15 +589,15 @@ func TestMCPOAuthConsentDefaultsToRead(t *testing.T) {
 			if strings.Contains(body, `value="admin:dangerous"`) {
 				t.Error("dangerous scope must never be offered")
 			}
-			lq := locationQuery(t, e.consent(ticket, url.Values{"membership": {e.membershipID()}, "scope": {tc.chosen}}))
-			rec = e.post(mcpOAuthToken, url.Values{
+			lq := mcpoauthtest.LocationQuery(t, e.Consent(ticket, url.Values{"membership": {e.MembershipID()}, "scope": {tc.chosen}}))
+			rec = e.Post(mcpOAuthToken, url.Values{
 				"grant_type": {"authorization_code"}, "client_id": {id}, "code": {lq.Get("code")},
 				"redirect_uri": {loopbackCB}, "code_verifier": {verifier}, "resource": {testResource},
 			})
-			if rec.Code != http.StatusOK || jsonField(t, rec, "scope") != tc.wantScope {
+			if rec.Code != http.StatusOK || mcpoauthtest.JSONField(t, rec, "scope") != tc.wantScope {
 				t.Fatalf("token scope: %d %s, want %q", rec.Code, rec.Body, tc.wantScope)
 			}
-			tools := toolNames(t, e.mcpCall(jsonField(t, rec, "access_token"), "tools/list"))
+			tools := mcpoauthtest.ToolNames(t, e.MCPCall(mcpoauthtest.JSONField(t, rec, "access_token"), "tools/list"))
 			if got := tools["send_to_session"]; got != (tc.wantScope == "read write") {
 				t.Errorf("write tool advertised = %v for scope %q", got, tc.wantScope)
 			}
@@ -916,55 +608,55 @@ func TestMCPOAuthConsentDefaultsToRead(t *testing.T) {
 func TestMCPOAuthConsentPOSTChecks(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	_, challenge := pkcePair()
-	mem := url.Values{"membership": {e.membershipID()}, "scope": {"write"}}
-	fresh := func() string { return e.ticketFrom(e.authorize(e.authQuery(id, loopbackCB, challenge))) }
+	id := e.RegisterClient(loopbackCB)
+	_, challenge := mcpoauthtest.PKCEPair()
+	mem := url.Values{"membership": {e.MembershipID()}, "scope": {"write"}}
+	fresh := func() string { return e.TicketFrom(e.Authorize(e.AuthQuery(id, loopbackCB, challenge))) }
 
 	// Cross-site POST.
 	f := url.Values{"ticket": {fresh()}, "membership": mem["membership"], "scope": mem["scope"]}
 	for _, hdr := range []map[string]string{{"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}} {
-		if rec := e.do("POST", mcpOAuthConsent, f.Encode(), hdr); rec.Code != http.StatusForbidden {
+		if rec := e.Do("POST", ConsentPath, f.Encode(), hdr); rec.Code != http.StatusForbidden {
 			t.Errorf("cross-site POST %v = %d, want 403", hdr, rec.Code)
 		}
 	}
 	// A ticket is single use.
 	tk := fresh()
-	if rec := e.consent(tk, mem); rec.Code != http.StatusFound {
+	if rec := e.Consent(tk, mem); rec.Code != http.StatusFound {
 		t.Fatalf("first use: %d", rec.Code)
 	}
-	if rec := e.consent(tk, mem); rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {
+	if rec := e.Consent(tk, mem); rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {
 		t.Errorf("second use: %d, want a 400 page", rec.Code)
 	}
 	// A ticket belongs to the member it was shown to.
 	tk = fresh()
-	e.mgr.devUser = "someone-else"
-	if rec := e.consent(tk, mem); rec.Code != http.StatusForbidden {
+	e.cp.user = "someone-else"
+	if rec := e.Consent(tk, mem); rec.Code != http.StatusForbidden {
 		t.Errorf("another member's POST = %d, want 403", rec.Code)
 	}
-	e.mgr.devUser = "dev-user"
+	e.cp.user = "dev-user"
 	// The membership has to be one of the member's own.
 	tk = fresh()
-	if rec := e.consent(tk, url.Values{"membership": {"not-mine"}, "scope": {"read"}}); rec.Code != http.StatusBadRequest {
+	if rec := e.Consent(tk, url.Values{"membership": {"not-mine"}, "scope": {"read"}}); rec.Code != http.StatusBadRequest {
 		t.Errorf("foreign membership = %d, want 400", rec.Code)
 	}
 	// Scope cannot be widened past the request or to the dangerous tier.
 	for _, sc := range []string{"admin:dangerous", "read write admin:dangerous", ""} {
 		tk = fresh()
-		if rec := e.consent(tk, url.Values{"membership": mem["membership"], "scope": {sc}}); rec.Code != http.StatusBadRequest {
+		if rec := e.Consent(tk, url.Values{"membership": mem["membership"], "scope": {sc}}); rec.Code != http.StatusBadRequest {
 			t.Errorf("scope %q = %d, want 400", sc, rec.Code)
 		}
 	}
 	// Cancel answers access_denied to the parked redirect with iss and state.
 	tk = fresh()
-	lq := locationQuery(t, e.consent(tk, url.Values{"action": {"cancel"}, "redirect_uri": {"https://evil.example/"}}))
+	lq := mcpoauthtest.LocationQuery(t, e.Consent(tk, url.Values{"action": {"cancel"}, "redirect_uri": {"https://evil.example/"}}))
 	if lq.Get("error") != "access_denied" || lq.Get("iss") != testIssuer || lq.Get("state") != "st-1" {
 		t.Errorf("cancel = %v", lq)
 	}
 	// An expired ticket.
 	tk = fresh()
 	e.advance(6 * time.Minute)
-	if rec := e.consent(tk, mem); rec.Code != http.StatusBadRequest {
+	if rec := e.Consent(tk, mem); rec.Code != http.StatusBadRequest {
 		t.Errorf("expired ticket = %d", rec.Code)
 	}
 }
@@ -972,33 +664,33 @@ func TestMCPOAuthConsentPOSTChecks(t *testing.T) {
 func TestMCPOAuthPromptNoneNeedsAnExistingWiderGrant(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	_, challenge := pkcePair()
+	id := e.RegisterClient(loopbackCB)
+	_, challenge := mcpoauthtest.PKCEPair()
 	none := func(scope string) url.Values {
-		q := e.authQuery(id, loopbackCB, challenge)
+		q := e.AuthQuery(id, loopbackCB, challenge)
 		q.Set("prompt", "none")
 		q.Set("scope", scope)
-		return locationQuery(t, e.authorize(q))
+		return mcpoauthtest.LocationQuery(t, e.Authorize(q))
 	}
 	if got := none("read"); got.Get("error") != "consent_required" {
 		t.Fatalf("no grant yet: %v", got)
 	}
-	e.connect(id, loopbackCB, "read")
+	e.Connect(id, loopbackCB, "read")
 	if got := none("read"); got.Get("code") == "" || got.Get("iss") != testIssuer {
 		t.Errorf("equal scope: %v, want a code", got)
 	}
 	if got := none("read write"); got.Get("error") != "consent_required" {
 		t.Errorf("wider scope than the grant: %v, want consent_required", got)
 	}
-	e.connect(id, loopbackCB, "read write")
+	e.Connect(id, loopbackCB, "read write")
 	if got := none("read write"); got.Get("code") == "" || got.Get("iss") != testIssuer {
 		t.Errorf("covering write grant: %v, want a code", got)
 	}
 	// Another client does not inherit it.
-	other := e.registerClient(loopbackCB)
-	q := e.authQuery(other, loopbackCB, challenge)
+	other := e.RegisterClient(loopbackCB)
+	q := e.AuthQuery(other, loopbackCB, challenge)
 	q.Set("prompt", "none")
-	if got := locationQuery(t, e.authorize(q)); got.Get("error") != "consent_required" {
+	if got := mcpoauthtest.LocationQuery(t, e.Authorize(q)); got.Get("error") != "consent_required" {
 		t.Errorf("another client: %v", got)
 	}
 }
@@ -1008,39 +700,39 @@ func TestMCPOAuthPromptNoneNeedsAnExistingWiderGrant(t *testing.T) {
 func TestMCPOAuthFullFlowAndPrincipal(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	tk := e.connect(id, loopbackCB, "read write")
+	id := e.RegisterClient(loopbackCB)
+	tk := e.Connect(id, loopbackCB, "read write")
 	if tk.Scope != "read write" || !strings.HasPrefix(tk.Access, "afmcp_at_") || !strings.HasPrefix(tk.Refresh, "afmcp_rt_") {
 		t.Fatalf("tokens = %+v", tk)
 	}
-	names := toolNames(t, e.mcpCall(tk.Access, "tools/list"))
+	names := mcpoauthtest.ToolNames(t, e.MCPCall(tk.Access, "tools/list"))
 	if !names["list_my_sessions"] || !names["send_to_session"] {
 		t.Errorf("a write token should see read and write tools: %v", names)
 	}
 	// The grant row is the principal's id, and nothing was stored as a PAT.
-	grants, _ := e.mgr.store.ListMCPOAuthGrantsByIdentity(context.Background(), e.ident.ID, e.now().Unix())
+	grants, _ := e.cp.store.ListMCPOAuthGrantsByIdentity(context.Background(), e.Ident.ID, e.now().Unix())
 	if len(grants) != 1 || grants[0].ClientID != id || grants[0].RedirectHost != "127.0.0.1:53682" || grants[0].Resource != testResource {
 		t.Fatalf("grants = %+v", grants)
 	}
-	if pats, _ := e.mgr.store.ListPATsByIdentity(context.Background(), e.ident.ID); len(pats) != 0 {
+	if pats, _ := e.cp.store.ListPATsByIdentity(context.Background(), e.Ident.ID); len(pats) != 0 {
 		t.Errorf("an OAuth connection created %d PAT rows", len(pats))
 	}
 	// Narrowed at consent: a read grant sees no write tool.
-	rd := e.connect(id, loopbackCB, "read")
+	rd := e.Connect(id, loopbackCB, "read")
 	if rd.Scope != "read" {
 		t.Errorf("narrowed token scope = %q", rd.Scope)
 	}
-	if names := toolNames(t, e.mcpCall(rd.Access, "tools/list")); names["send_to_session"] {
+	if names := mcpoauthtest.ToolNames(t, e.MCPCall(rd.Access, "tools/list")); names["send_to_session"] {
 		t.Errorf("a read token sees the write tool")
 	}
 	// The token endpoint response is not cacheable.
-	rec := e.refresh(id, tk.Refresh)
+	rec := e.Refresh(id, tk.Refresh)
 	if rec.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("token response headers = %v", rec.Header())
 	}
 	// A dropped access token, a PAT-looking one and garbage are all 401 with the challenge.
 	for _, bad := range []string{"afmcp_at_nonesuch", "af_pat_nonesuch", "junk"} {
-		rec := e.mcpCall(bad, "tools/list")
+		rec := e.MCPCall(bad, "tools/list")
 		if rec.Code != 401 || !strings.Contains(rec.Header().Get("WWW-Authenticate"), `resource_metadata="`) {
 			t.Errorf("token %q: %d %q", bad, rec.Code, rec.Header().Get("WWW-Authenticate"))
 		}
@@ -1052,14 +744,14 @@ func TestMCPOAuthMCPRejectsATokenBoundElsewhere(t *testing.T) {
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
 	now := e.now().Unix()
-	g := store.MCPOAuthGrant{ID: "g-other", ClientID: "c", IdentityID: e.ident.ID, MembershipID: e.membershipID(), Scope: "read",
+	g := store.MCPOAuthGrant{ID: "g-other", ClientID: "c", IdentityID: e.Ident.ID, MembershipID: e.MembershipID(), Scope: "read",
 		Resource: testBase + "/not-mcp", CreatedAt: now, IdleExpiresAt: now + 1000, AbsExpiresAt: now + 1000}
-	if err := e.mgr.store.CreateMCPOAuthGrant(ctx, g); err != nil {
+	if err := e.cp.store.CreateMCPOAuthGrant(ctx, g); err != nil {
 		t.Fatal(err)
 	}
 	put := func(tok, res string) {
-		if err := e.mgr.store.InsertMCPOAuthToken(ctx, store.MCPOAuthToken{Hash: oauthwire.Hash(tok), Kind: store.MCPOAuthAccessKind,
-			GrantID: g.ID, ClientID: "c", IdentityID: e.ident.ID, MembershipID: g.MembershipID, Scope: "read", Resource: res,
+		if err := e.cp.store.InsertMCPOAuthToken(ctx, store.MCPOAuthToken{Hash: oauthwire.Hash(tok), Kind: store.MCPOAuthAccessKind,
+			GrantID: g.ID, ClientID: "c", IdentityID: e.Ident.ID, MembershipID: g.MembershipID, Scope: "read", Resource: res,
 			ExpiresAt: time.Now().Unix() + 1000}); err != nil {
 			t.Fatal(err)
 		}
@@ -1067,10 +759,10 @@ func TestMCPOAuthMCPRejectsATokenBoundElsewhere(t *testing.T) {
 	// time.Now is what /mcp reads, so the expiry above is real time.
 	put("afmcp_at_elsewhere", testBase+"/not-mcp")
 	put("afmcp_at_here", testResource)
-	if rec := e.mcpCall("afmcp_at_elsewhere", "tools/list"); rec.Code != 401 {
+	if rec := e.MCPCall("afmcp_at_elsewhere", "tools/list"); rec.Code != 401 {
 		t.Errorf("a token bound to another resource = %d, want 401", rec.Code)
 	}
-	if rec := e.mcpCall("afmcp_at_here", "tools/list"); rec.Code != 200 {
+	if rec := e.MCPCall("afmcp_at_here", "tools/list"); rec.Code != 200 {
 		t.Errorf("a token bound to /mcp = %d %s, want 200", rec.Code, rec.Body)
 	}
 }
@@ -1078,12 +770,12 @@ func TestMCPOAuthMCPRejectsATokenBoundElsewhere(t *testing.T) {
 func TestMCPOAuthTokenEndpointRules(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
+	id := e.RegisterClient(loopbackCB)
 	// authorize helper that stops at a code.
 	code := func() (string, string) {
-		verifier, challenge := pkcePair()
-		tk := e.ticketFrom(e.authorize(e.authQuery(id, loopbackCB, challenge)))
-		lq := locationQuery(t, e.consent(tk, url.Values{"membership": {e.membershipID()}, "scope": {"write"}}))
+		verifier, challenge := mcpoauthtest.PKCEPair()
+		tk := e.TicketFrom(e.Authorize(e.AuthQuery(id, loopbackCB, challenge)))
+		lq := mcpoauthtest.LocationQuery(t, e.Consent(tk, url.Values{"membership": {e.MembershipID()}, "scope": {"write"}}))
 		return lq.Get("code"), verifier
 	}
 	exch := func(code, verifier string, mut func(url.Values)) *httptest.ResponseRecorder {
@@ -1092,11 +784,11 @@ func TestMCPOAuthTokenEndpointRules(t *testing.T) {
 		if mut != nil {
 			mut(f)
 		}
-		return e.post(mcpOAuthToken, f)
+		return e.Post(mcpOAuthToken, f)
 	}
 	wantErr := func(name string, rec *httptest.ResponseRecorder, status int, code string) {
 		t.Helper()
-		if rec.Code != status || jsonField(t, rec, "error") != code {
+		if rec.Code != status || mcpoauthtest.JSONField(t, rec, "error") != code {
 			t.Errorf("%s: %d %s, want %d %s", name, rec.Code, rec.Body, status, code)
 		}
 	}
@@ -1112,20 +804,20 @@ func TestMCPOAuthTokenEndpointRules(t *testing.T) {
 	c, v = code()
 	wantErr("client secret offered", exch(c, v, func(f url.Values) { f.Set("client_secret", "s") }), 401, "invalid_client")
 	wantErr("basic auth offered", func() *httptest.ResponseRecorder {
-		return e.do("POST", mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {c}}.Encode(),
+		return e.Do("POST", mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {c}}.Encode(),
 			map[string]string{"Authorization": "Basic Zm9vOmJhcg=="})
 	}(), 401, "invalid_client")
-	other := e.registerClient(loopbackCB)
+	other := e.RegisterClient(loopbackCB)
 	c, v = code()
 	wantErr("code of another client", exch(c, v, func(f url.Values) { f.Set("client_id", other) }), 400, "invalid_grant")
-	wantErr("unknown grant type", e.post(mcpOAuthToken, url.Values{"grant_type": {"password"}, "client_id": {id}}), 400, "unsupported_grant_type")
-	wantErr("no client_id", e.post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}}), 400, "invalid_request")
+	wantErr("unknown grant type", e.Post(mcpOAuthToken, url.Values{"grant_type": {"password"}, "client_id": {id}}), 400, "unsupported_grant_type")
+	wantErr("no client_id", e.Post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}}), 400, "invalid_request")
 	// Expiry: a code lives 60 seconds.
 	c, v = code()
 	e.advance(61 * time.Second)
 	wantErr("expired code", exch(c, v, nil), 400, "invalid_grant")
 	// GET is not a token request.
-	if rec := e.do("GET", mcpOAuthToken, "", nil); rec.Code != http.StatusMethodNotAllowed {
+	if rec := e.Do("GET", mcpOAuthToken, "", nil); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET /token = %d", rec.Code)
 	}
 }
@@ -1133,20 +825,20 @@ func TestMCPOAuthTokenEndpointRules(t *testing.T) {
 func TestMCPOAuthReplayedCodeRevokesTheGrant(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	tk := e.connect(id, loopbackCB, "read write")
-	if e.mcpCall(tk.Access, "tools/list").Code != 200 {
+	id := e.RegisterClient(loopbackCB)
+	tk := e.Connect(id, loopbackCB, "read write")
+	if e.MCPCall(tk.Access, "tools/list").Code != 200 {
 		t.Fatal("token should work before the replay")
 	}
-	rec := e.post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {tk.Code},
+	rec := e.Post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {tk.Code},
 		"redirect_uri": {loopbackCB}, "code_verifier": {tk.Verifier}, "resource": {testResource}})
-	if rec.Code != 400 || jsonField(t, rec, "error") != "invalid_grant" {
+	if rec.Code != 400 || mcpoauthtest.JSONField(t, rec, "error") != "invalid_grant" {
 		t.Fatalf("replay: %d %s", rec.Code, rec.Body)
 	}
-	if e.mcpCall(tk.Access, "tools/list").Code != 401 {
+	if e.MCPCall(tk.Access, "tools/list").Code != 401 {
 		t.Error("the access token minted from a replayed code still works")
 	}
-	if rec := e.refresh(id, tk.Refresh); rec.Code != 400 {
+	if rec := e.Refresh(id, tk.Refresh); rec.Code != 400 {
 		t.Errorf("the refresh token minted from a replayed code still works: %d", rec.Code)
 	}
 }
@@ -1154,37 +846,37 @@ func TestMCPOAuthReplayedCodeRevokesTheGrant(t *testing.T) {
 func TestMCPOAuthRefreshRotatesAndReuseRevokesTheGrant(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	tk := e.connect(id, loopbackCB, "read write")
-	rec := e.refresh(id, tk.Refresh)
+	id := e.RegisterClient(loopbackCB)
+	tk := e.Connect(id, loopbackCB, "read write")
+	rec := e.Refresh(id, tk.Refresh)
 	if rec.Code != 200 {
 		t.Fatalf("refresh: %d %s", rec.Code, rec.Body)
 	}
-	a2, r2 := jsonField(t, rec, "access_token"), jsonField(t, rec, "refresh_token")
+	a2, r2 := mcpoauthtest.JSONField(t, rec, "access_token"), mcpoauthtest.JSONField(t, rec, "refresh_token")
 	if r2 == tk.Refresh || a2 == tk.Access {
 		t.Error("a refresh did not rotate the tokens")
 	}
-	if e.mcpCall(a2, "tools/list").Code != 200 {
+	if e.MCPCall(a2, "tools/list").Code != 200 {
 		t.Error("the refreshed access token does not work")
 	}
 	// Reuse of the spent token: refused, and the grant and its newest tokens die with it.
-	rec = e.refresh(id, tk.Refresh)
-	if rec.Code != 400 || jsonField(t, rec, "error") != "invalid_grant" {
+	rec = e.Refresh(id, tk.Refresh)
+	if rec.Code != 400 || mcpoauthtest.JSONField(t, rec, "error") != "invalid_grant" {
 		t.Fatalf("reuse: %d %s", rec.Code, rec.Body)
 	}
-	if e.mcpCall(a2, "tools/list").Code != 401 {
+	if e.MCPCall(a2, "tools/list").Code != 401 {
 		t.Error("the newest access token survived a refresh-token reuse")
 	}
-	if rec := e.refresh(id, r2); rec.Code != 400 {
+	if rec := e.Refresh(id, r2); rec.Code != 400 {
 		t.Errorf("the newest refresh token survived a reuse: %d", rec.Code)
 	}
 	// Another client presenting the token neither works nor burns it.
-	tk2 := e.connect(id, loopbackCB, "read")
-	other := e.registerClient(loopbackCB)
-	if rec := e.refresh(other, tk2.Refresh); rec.Code != 400 {
+	tk2 := e.Connect(id, loopbackCB, "read")
+	other := e.RegisterClient(loopbackCB)
+	if rec := e.Refresh(other, tk2.Refresh); rec.Code != 400 {
 		t.Errorf("another client's refresh = %d", rec.Code)
 	}
-	if rec := e.refresh(id, tk2.Refresh); rec.Code != 200 {
+	if rec := e.Refresh(id, tk2.Refresh); rec.Code != 200 {
 		t.Errorf("the rightful client was locked out by a stranger: %d", rec.Code)
 	}
 }
@@ -1192,15 +884,15 @@ func TestMCPOAuthRefreshRotatesAndReuseRevokesTheGrant(t *testing.T) {
 func TestMCPOAuthConcurrentRefreshesHaveOneWinner(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	tk := e.connect(id, loopbackCB, "read")
+	id := e.RegisterClient(loopbackCB)
+	tk := e.Connect(id, loopbackCB, "read")
 	var wins, losses atomic.Int32
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			switch e.refresh(id, tk.Refresh).Code {
+			switch e.Refresh(id, tk.Refresh).Code {
 			case 200:
 				wins.Add(1)
 			case 400:
@@ -1217,25 +909,25 @@ func TestMCPOAuthConcurrentRefreshesHaveOneWinner(t *testing.T) {
 func TestMCPOAuthRefreshNarrowsNeverWidens(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	tk := e.connect(id, loopbackCB, "read")
+	id := e.RegisterClient(loopbackCB)
+	tk := e.Connect(id, loopbackCB, "read")
 	f := url.Values{"grant_type": {"refresh_token"}, "client_id": {id}, "refresh_token": {tk.Refresh}, "scope": {"read write"}}
-	if rec := e.post(mcpOAuthToken, f); rec.Code != 400 || jsonField(t, rec, "error") != "invalid_scope" {
+	if rec := e.Post(mcpOAuthToken, f); rec.Code != 400 || mcpoauthtest.JSONField(t, rec, "error") != "invalid_scope" {
 		t.Errorf("widening refresh: %d %s", rec.Code, rec.Body)
 	}
-	tk = e.connect(id, loopbackCB, "read write")
+	tk = e.Connect(id, loopbackCB, "read write")
 	f.Set("refresh_token", tk.Refresh)
 	f.Set("scope", "read")
-	rec := e.post(mcpOAuthToken, f)
-	if rec.Code != 200 || jsonField(t, rec, "scope") != "read" {
+	rec := e.Post(mcpOAuthToken, f)
+	if rec.Code != 200 || mcpoauthtest.JSONField(t, rec, "scope") != "read" {
 		t.Fatalf("narrowing refresh: %d %s", rec.Code, rec.Body)
 	}
-	if names := toolNames(t, e.mcpCall(jsonField(t, rec, "access_token"), "tools/list")); names["send_to_session"] {
+	if names := mcpoauthtest.ToolNames(t, e.MCPCall(mcpoauthtest.JSONField(t, rec, "access_token"), "tools/list")); names["send_to_session"] {
 		t.Error("the narrowed access token still sees write tools")
 	}
 	f.Set("resource", testBase+"/other")
-	f.Set("refresh_token", jsonField(t, rec, "refresh_token"))
-	if rec := e.post(mcpOAuthToken, f); jsonField(t, rec, "error") != "invalid_target" {
+	f.Set("refresh_token", mcpoauthtest.JSONField(t, rec, "refresh_token"))
+	if rec := e.Post(mcpOAuthToken, f); mcpoauthtest.JSONField(t, rec, "error") != "invalid_target" {
 		t.Errorf("refresh with a wrong resource: %s", rec.Body)
 	}
 }
@@ -1243,23 +935,23 @@ func TestMCPOAuthRefreshNarrowsNeverWidens(t *testing.T) {
 func TestMCPOAuthGrantLifetimes(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
+	id := e.RegisterClient(loopbackCB)
 	// Idle: 30 days without use ends the grant.
-	tk := e.connect(id, loopbackCB, "read")
+	tk := e.Connect(id, loopbackCB, "read")
 	e.advance(31 * 24 * time.Hour)
-	if rec := e.refresh(id, tk.Refresh); rec.Code != 400 {
+	if rec := e.Refresh(id, tk.Refresh); rec.Code != 400 {
 		t.Errorf("a grant idle for 31 days refreshed: %d", rec.Code)
 	}
 	// Active use keeps it alive, but never past 90 days.
-	tk = e.connect(id, loopbackCB, "read")
+	tk = e.Connect(id, loopbackCB, "read")
 	for i := 0; i < 8; i++ {
 		e.advance(20 * 24 * time.Hour)
-		rec := e.refresh(id, tk.Refresh)
+		rec := e.Refresh(id, tk.Refresh)
 		if i < 4 {
 			if rec.Code != 200 {
 				t.Fatalf("refresh at day %d: %d %s", (i+1)*20, rec.Code, rec.Body)
 			}
-			tk.Refresh = jsonField(t, rec, "refresh_token")
+			tk.Refresh = mcpoauthtest.JSONField(t, rec, "refresh_token")
 			continue
 		}
 		if rec.Code != 400 { // day 100 > 90
@@ -1272,29 +964,29 @@ func TestMCPOAuthGrantLifetimes(t *testing.T) {
 func TestMCPOAuthRevoke(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	other := e.registerClient(loopbackCB)
-	tk := e.connect(id, loopbackCB, "read write")
+	id := e.RegisterClient(loopbackCB)
+	other := e.RegisterClient(loopbackCB)
+	tk := e.Connect(id, loopbackCB, "read write")
 	// Another client's attempt, and an unknown token, are 200 and change nothing.
 	for _, f := range []url.Values{{"client_id": {other}, "token": {tk.Access}}, {"client_id": {id}, "token": {"afmcp_at_nonesuch"}}} {
-		if rec := e.post(mcpOAuthRevoke, f); rec.Code != 200 {
+		if rec := e.Post(mcpOAuthRevoke, f); rec.Code != 200 {
 			t.Errorf("revoke %v = %d", f, rec.Code)
 		}
 	}
-	if e.mcpCall(tk.Access, "tools/list").Code != 200 {
+	if e.MCPCall(tk.Access, "tools/list").Code != 200 {
 		t.Fatal("a stranger's revoke took the token down")
 	}
 	// The refresh token revokes the whole connection, access token included.
-	if rec := e.post(mcpOAuthRevoke, url.Values{"client_id": {id}, "token": {tk.Refresh}, "token_type_hint": {"refresh_token"}}); rec.Code != 200 {
+	if rec := e.Post(mcpOAuthRevoke, url.Values{"client_id": {id}, "token": {tk.Refresh}, "token_type_hint": {"refresh_token"}}); rec.Code != 200 {
 		t.Fatalf("revoke = %d", rec.Code)
 	}
-	if e.mcpCall(tk.Access, "tools/list").Code != 401 {
+	if e.MCPCall(tk.Access, "tools/list").Code != 401 {
 		t.Error("the access token outlived its revoked grant")
 	}
-	if rec := e.refresh(id, tk.Refresh); rec.Code != 400 {
+	if rec := e.Refresh(id, tk.Refresh); rec.Code != 400 {
 		t.Errorf("a revoked refresh token worked: %d", rec.Code)
 	}
-	if rec := e.post(mcpOAuthRevoke, url.Values{"token": {"x"}}); rec.Code != 400 {
+	if rec := e.Post(mcpOAuthRevoke, url.Values{"token": {"x"}}); rec.Code != 400 {
 		t.Errorf("revoke without client_id = %d", rec.Code)
 	}
 }
@@ -1302,12 +994,12 @@ func TestMCPOAuthRevoke(t *testing.T) {
 func TestMCPOAuthGrantFollowsMembership(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	tk := e.connect(id, loopbackCB, "read")
-	if err := e.mgr.store.DeleteMembership(context.Background(), e.membershipID()); err != nil {
+	id := e.RegisterClient(loopbackCB)
+	tk := e.Connect(id, loopbackCB, "read")
+	if err := e.cp.store.DeleteMembership(context.Background(), e.MembershipID()); err != nil {
 		t.Fatal(err)
 	}
-	if e.mcpCall(tk.Access, "tools/list").Code != 401 {
+	if e.MCPCall(tk.Access, "tools/list").Code != 401 {
 		t.Error("a removed member's OAuth token still works")
 	}
 }
@@ -1320,16 +1012,16 @@ func TestMCPOAuthAuditsAndNeverLogsATokenValue(t *testing.T) {
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	tk := e.connect(id, loopbackCB, "read write")
-	rec := e.refresh(id, tk.Refresh)
-	r2 := jsonField(t, rec, "refresh_token")
-	_ = e.refresh(id, tk.Refresh) // reuse: revokes
-	_ = e.refresh(id, r2)
-	_ = e.post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {tk.Code},
+	id := e.RegisterClient(loopbackCB)
+	tk := e.Connect(id, loopbackCB, "read write")
+	rec := e.Refresh(id, tk.Refresh)
+	r2 := mcpoauthtest.JSONField(t, rec, "refresh_token")
+	_ = e.Refresh(id, tk.Refresh) // reuse: revokes
+	_ = e.Refresh(id, r2)
+	_ = e.Post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {tk.Code},
 		"redirect_uri": {loopbackCB}, "code_verifier": {tk.Verifier}, "resource": {testResource}})
 
-	audit, err := e.mgr.store.ListAuditByTenant(context.Background(), e.tenA.ID, 100)
+	audit, err := e.cp.store.ListAuditByTenant(context.Background(), e.Tenant.ID, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1367,15 +1059,15 @@ func TestMCPOAuthAuditsAndNeverLogsATokenValue(t *testing.T) {
 func TestMCPOAuthTokenIssuanceNeedsTheAuditRow(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	verifier, challenge := pkcePair()
-	tkt := e.ticketFrom(e.authorize(e.authQuery(id, loopbackCB, challenge)))
-	code := locationQuery(t, e.consent(tkt, url.Values{"membership": {e.membershipID()}, "scope": {"read"}})).Get("code")
+	id := e.RegisterClient(loopbackCB)
+	verifier, challenge := mcpoauthtest.PKCEPair()
+	tkt := e.TicketFrom(e.Authorize(e.AuthQuery(id, loopbackCB, challenge)))
+	code := mcpoauthtest.LocationQuery(t, e.Consent(tkt, url.Values{"membership": {e.MembershipID()}, "scope": {"read"}})).Get("code")
 	// Break the audit ledger: no row, no token.
-	e.mgr.store = noAuditStore{e.mgr.store}
-	rec := e.post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {code},
+	e.cp.store = noAuditStore{e.cp.store}
+	rec := e.Post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {code},
 		"redirect_uri": {loopbackCB}, "code_verifier": {verifier}, "resource": {testResource}})
-	if rec.Code != http.StatusInternalServerError || jsonField(t, rec, "access_token") != "" {
+	if rec.Code != http.StatusInternalServerError || mcpoauthtest.JSONField(t, rec, "access_token") != "" {
 		t.Errorf("token issued without an audit row: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -1383,11 +1075,11 @@ func TestMCPOAuthTokenIssuanceNeedsTheAuditRow(t *testing.T) {
 func TestMCPOAuthRefreshNeedsTheAuditRow(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	tk := e.connect(id, loopbackCB, "read")
-	e.mgr.store = noAuditStore{e.mgr.store}
-	rec := e.refresh(id, tk.Refresh)
-	if rec.Code != http.StatusInternalServerError || jsonField(t, rec, "access_token") != "" {
+	id := e.RegisterClient(loopbackCB)
+	tk := e.Connect(id, loopbackCB, "read")
+	e.cp.store = noAuditStore{e.cp.store}
+	rec := e.Refresh(id, tk.Refresh)
+	if rec.Code != http.StatusInternalServerError || mcpoauthtest.JSONField(t, rec, "access_token") != "" {
 		t.Errorf("tokens issued on refresh without an audit row: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -1419,21 +1111,21 @@ func (g *grantHold) CreateMCPOAuthGrantFromCode(ctx context.Context, gr store.MC
 func TestMCPOAuthReplayDuringTheFirstRedemptionLeavesNoLiveToken(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
-	verifier, challenge := pkcePair()
-	tkt := e.ticketFrom(e.authorize(e.authQuery(id, loopbackCB, challenge)))
-	code := locationQuery(t, e.consent(tkt, url.Values{"membership": {e.membershipID()}, "scope": {"write"}})).Get("code")
+	id := e.RegisterClient(loopbackCB)
+	verifier, challenge := mcpoauthtest.PKCEPair()
+	tkt := e.TicketFrom(e.Authorize(e.AuthQuery(id, loopbackCB, challenge)))
+	code := mcpoauthtest.LocationQuery(t, e.Consent(tkt, url.Values{"membership": {e.MembershipID()}, "scope": {"write"}})).Get("code")
 	form := url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {code},
 		"redirect_uri": {loopbackCB}, "code_verifier": {verifier}, "resource": {testResource}}
 	// The replay arrives after the first redemption spent the code and before its grant exists.
-	e.mgr.store = &grantHold{Store: e.mgr.store, hook: func() {
-		if rec := e.post(mcpOAuthToken, form); rec.Code != http.StatusBadRequest {
+	e.cp.store = &grantHold{Store: e.cp.store, hook: func() {
+		if rec := e.Post(mcpOAuthToken, form); rec.Code != http.StatusBadRequest {
 			t.Errorf("the replay: %d %s", rec.Code, rec.Body)
 		}
 	}}
-	rec := e.post(mcpOAuthToken, form)
+	rec := e.Post(mcpOAuthToken, form)
 	if rec.Code == http.StatusOK {
-		if e.mcpCall(jsonField(t, rec, "access_token"), "tools/list").Code == http.StatusOK {
+		if e.MCPCall(mcpoauthtest.JSONField(t, rec, "access_token"), "tools/list").Code == http.StatusOK {
 			t.Fatal("a token issued by the first redemption is live after the code was replayed")
 		}
 	}
@@ -1462,10 +1154,10 @@ func TestMCPOAuthLoopbackMatchIgnoresOnlyThePort(t *testing.T) {
 func TestMCPOAuthRevocationsAreAuditedUnderTheGrantsTenant(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(loopbackCB)
+	id := e.RegisterClient(loopbackCB)
 	ctx := context.Background()
 	count := func(detail string) int {
-		rows, _ := e.mgr.store.ListAuditByTenant(ctx, e.tenA.ID, 200)
+		rows, _ := e.cp.store.ListAuditByTenant(ctx, e.Tenant.ID, 200)
 		n := 0
 		for _, a := range rows {
 			if a.Action == "mcp.oauth.grant" && strings.Contains(a.Detail, detail) {
@@ -1474,43 +1166,17 @@ func TestMCPOAuthRevocationsAreAuditedUnderTheGrantsTenant(t *testing.T) {
 		}
 		return n
 	}
-	tk := e.connect(id, loopbackCB, "read")
-	e.post(mcpOAuthRevoke, url.Values{"client_id": {id}, "token": {tk.Access}})
-	tk = e.connect(id, loopbackCB, "read")
-	e.post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {tk.Code},
+	tk := e.Connect(id, loopbackCB, "read")
+	e.Post(mcpOAuthRevoke, url.Values{"client_id": {id}, "token": {tk.Access}})
+	tk = e.Connect(id, loopbackCB, "read")
+	e.Post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {tk.Code},
 		"redirect_uri": {loopbackCB}, "code_verifier": {tk.Verifier}, "resource": {testResource}})
-	tk = e.connect(id, loopbackCB, "read")
-	e.refresh(id, tk.Refresh)
-	e.refresh(id, tk.Refresh)
+	tk = e.Connect(id, loopbackCB, "read")
+	e.Refresh(id, tk.Refresh)
+	e.Refresh(id, tk.Refresh)
 	for _, d := range []string{"revoked by client", "reason=code-replay", "reason=refresh-reuse"} {
 		if n := count(d); n != 1 {
 			t.Errorf("%d %q rows in the tenant's audit, want 1", n, d)
-		}
-	}
-}
-
-func TestMCPOAuthDisabledAuthorizeIs404BehindTheAuthGateToo(t *testing.T) {
-	t.Parallel()
-	for _, on := range []bool{false, true} {
-		cfg := oauthTestConfig(t)
-		cfg.mgr.publicBaseURL = testBase
-		cfg.mgr.store = brandTestStore(t)
-		sw := mcpOAuthSwitches{mcpEnabled: on, oauthOn: on}
-		mux := http.NewServeMux()
-		newTestMCPOAuth(cfg.mgr, sw).mount(mux)
-		gate := cfg.authGate(mux)
-		for _, path := range []string{mcpOAuthAuthorize, mcpOAuthConsent} {
-			req := httptest.NewRequest("GET", testBase+path, nil)
-			req.Header.Set("Accept", "text/html")
-			rec := httptest.NewRecorder()
-			gate.ServeHTTP(rec, req)
-			want := http.StatusFound // served: a signed-out visitor is sent to log in
-			if !on {
-				want = http.StatusNotFound
-			}
-			if rec.Code != want {
-				t.Errorf("enabled=%v GET %s through authGate = %d, want %d", on, path, rec.Code, want)
-			}
 		}
 	}
 }
@@ -1547,10 +1213,10 @@ func TestFetchCIMDDocumentLeavesNoConnectionBehind(t *testing.T) {
 func TestMCPOAuthAuthorizeNamesAnUntrustedClientHost(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	_, challenge := pkcePair()
+	_, challenge := mcpoauthtest.PKCEPair()
 	cb := "https://claude.ai/api/mcp/auth_callback"
 	get := func(id, lang string) *httptest.ResponseRecorder {
-		return e.do(http.MethodGet, mcpOAuthAuthorize+"?"+e.authQuery(id, cb, challenge).Encode(), "", map[string]string{"Accept-Language": lang})
+		return e.Do(http.MethodGet, AuthorizePath+"?"+e.AuthQuery(id, cb, challenge).Encode(), "", map[string]string{"Accept-Language": lang})
 	}
 
 	// A well-formed https client_id on a host off the list: the page names the host, nothing more.

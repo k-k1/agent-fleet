@@ -10,6 +10,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/errref"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpoauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -41,7 +42,7 @@ type manager struct {
 	// publicDevAuthWarning is shared by the main and workspace listeners.
 	publicDevAuthWarning sync.Once
 	// mcpOAuth is what this replica remembers about the /mcp authorization server (mcp_wiring.go).
-	mcpOAuth mcpOAuthState
+	mcpOAuth mcpoauth.State
 	// sshState is what this replica remembers about Workspace SSH (ssh_wiring.go).
 	sshState sshsrv.State
 	// mcpCalls: recent /mcp calls per PAT / grant, this replica only (mcpsrv/mcp_calls.go).

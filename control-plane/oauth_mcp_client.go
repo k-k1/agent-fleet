@@ -1,7 +1,7 @@
 package main
 
 // Sign-in for registered MCP servers that require OAuth (ADR 0119 decisions 3, 4 and 10).
-// Agent Fleet is the OAuth client here; this is the opposite direction from mcp_oauth.go,
+// Agent Fleet is the OAuth client here; this is the opposite direction from internal/mcpoauth,
 // where the Control Plane is the authorization server of its own /mcp.
 //
 //	Console ──POST /api/mcp-servers/{id}/oauth/start──► CP: mint state, ask the Agent for the

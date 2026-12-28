@@ -72,13 +72,13 @@ func TestPATUseHonorsTheTenantCapOfTheTokensOwnTenant(t *testing.T) {
 		if ttl > 0 {
 			expires = time.Now().AddDate(0, 0, ttl).UTC().Format(time.RFC3339)
 		}
-		if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: id, IdentityID: e.ident.ID, MembershipID: e.membershipID(),
+		if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: id, IdentityID: e.Ident.ID, MembershipID: e.MembershipID(),
 			Scope: "read", Name: id, CreatedAt: created, ExpiresAt: expires}, h); err != nil {
 			t.Fatal(err)
 		}
 		return tok
 	}
-	call := func(tok string) int { return e.mcpCall(tok, "tools/list").Code }
+	call := func(tok string) int { return e.MCPCall(tok, "tools/list").Code }
 	old := mk("old", 20, 60) // issued under a looser cap, still inside its own expiry
 	fresh := mk("fresh", 2, 60)
 	legacy := mk("legacy", 20, 0) // no expiry at all
@@ -91,7 +91,7 @@ func TestPATUseHonorsTheTenantCapOfTheTokensOwnTenant(t *testing.T) {
 		t.Fatalf("no cap on the token's tenant: %d, want 200", c)
 	}
 
-	if err := e.mgr.store.SetTenantLimits(ctx, e.tenA.ID, `{"pat_max_days":10}`); err != nil {
+	if err := e.mgr.store.SetTenantLimits(ctx, e.Tenant.ID, `{"pat_max_days":10}`); err != nil {
 		t.Fatal(err)
 	}
 	if c := call(old); c != 401 {
@@ -107,7 +107,7 @@ func TestPATUseHonorsTheTenantCapOfTheTokensOwnTenant(t *testing.T) {
 	// An unreadable blob and a nonsense value fall back to the deployment cap, never to "no cap".
 	e.mgr.patMaxDays = 5
 	for _, blob := range []string{`{not json`, `{"pat_max_days":-3}`, `{"pat_max_days":99999}`, ``} {
-		if err := e.mgr.store.SetTenantLimits(ctx, e.tenA.ID, blob); err != nil {
+		if err := e.mgr.store.SetTenantLimits(ctx, e.Tenant.ID, blob); err != nil {
 			t.Fatal(err)
 		}
 		if c := call(old); c != 401 {
@@ -155,15 +155,15 @@ func TestPATIsRefusedWhenItsCapCannotBeResolved(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	tok, h := newPATToken()
-	if err := e.mgr.store.CreatePAT(context.Background(), store.PAT{ID: "p", IdentityID: e.ident.ID, MembershipID: e.membershipID(),
+	if err := e.mgr.store.CreatePAT(context.Background(), store.PAT{ID: "p", IdentityID: e.Ident.ID, MembershipID: e.MembershipID(),
 		Scope: "read", Name: "p", CreatedAt: store.NowTS(), ExpiresAt: time.Now().AddDate(0, 0, 5).UTC().Format(time.RFC3339)}, h); err != nil {
 		t.Fatal(err)
 	}
-	if c := e.mcpCall(tok, "tools/list").Code; c != 200 {
+	if c := e.MCPCall(tok, "tools/list").Code; c != 200 {
 		t.Fatalf("positive control: %d, want 200", c)
 	}
 	e.mgr.store = failTenantLookup{e.mgr.store}
-	if c := e.mcpCall(tok, "tools/list").Code; c != 500 {
+	if c := e.MCPCall(tok, "tools/list").Code; c != 500 {
 		t.Errorf("unresolvable cap: %d, want 500 (fail closed)", c)
 	}
 }

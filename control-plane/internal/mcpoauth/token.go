@@ -1,6 +1,7 @@
-// mcp_oauth_token.go — the server-to-server half of the /mcp authorization server: the token
+// token.go — the server-to-server half of the /mcp authorization server: the token
 // endpoint (authorization_code and refresh_token grants) and RFC 7009 revocation.
-package main
+
+package mcpoauth
 
 import (
 	"context"
@@ -38,7 +39,7 @@ type mcpTokenResponse struct {
 // publicClient reads the client_id of a public-client request. A client that authenticates
 // (Basic header, client_secret) is refused: every client here is public, and quietly ignoring
 // a secret would let a misconfigured client believe it was protected.
-func (a *mcpOAuthAPI) publicClient(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (a *API) publicClient(w http.ResponseWriter, r *http.Request) (string, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
 		mcpTokenErr(w, http.StatusBadRequest, "invalid_request", "unreadable form body")
@@ -60,7 +61,7 @@ func (a *mcpOAuthAPI) publicClient(w http.ResponseWriter, r *http.Request) (stri
 // table (a deleted one is invalid_client, which is claude.ai's cue to register again); a CIMD
 // client must still be on a trusted host. The document is not fetched here: the code's own
 // stored redirect is what is matched.
-func (a *mcpOAuthAPI) clientStillRegistered(ctx context.Context, trusted trustedHosts, id string) (ok bool, err error) {
+func (a *API) clientStillRegistered(ctx context.Context, trusted trustedHosts, id string) (ok bool, err error) {
 	if strings.HasPrefix(id, "https://") {
 		_, ok := a.cimdURLAllowed(trusted, id)
 		return ok, nil
@@ -69,7 +70,7 @@ func (a *mcpOAuthAPI) clientStillRegistered(ctx context.Context, trusted trusted
 	return ok, err
 }
 
-func (a *mcpOAuthAPI) token(w http.ResponseWriter, r *http.Request) {
+func (a *API) token(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	clientID, ok := a.publicClient(w, r)
 	if !ok {
@@ -100,7 +101,7 @@ func (a *mcpOAuthAPI) token(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (a *mcpOAuthAPI) audit(ctx context.Context, tenantID, identityID, action, target, detail string) error {
+func (a *API) audit(ctx context.Context, tenantID, identityID, action, target, detail string) error {
 	return a.cp.Store().InsertAudit(ctx, store.AuditLog{
 		ID: store.NewID(), TenantID: tenantID, ActorKind: "user", ActorID: identityID,
 		Action: action, Target: target, Detail: detail, At: store.NowTS(),
@@ -109,7 +110,7 @@ func (a *mcpOAuthAPI) audit(ctx context.Context, tenantID, identityID, action, t
 
 // auditGrant writes a grant-scoped audit row under the grant's own tenant, so the tenant's
 // administrators see revocations as well as issuance.
-func (a *mcpOAuthAPI) auditGrant(ctx context.Context, grantID, identityID, detail string) error {
+func (a *API) auditGrant(ctx context.Context, grantID, identityID, detail string) error {
 	tenant := ""
 	if g, ok, err := a.cp.Store().GetMCPOAuthGrant(ctx, grantID); err == nil && ok {
 		tenant = g.TenantID
@@ -117,7 +118,7 @@ func (a *mcpOAuthAPI) auditGrant(ctx context.Context, grantID, identityID, detai
 	return a.audit(ctx, tenant, identityID, "mcp.oauth.grant", grantID, detail)
 }
 
-func (a *mcpOAuthAPI) exchangeCode(w http.ResponseWriter, r *http.Request, clientID string, trusted trustedHosts) {
+func (a *API) exchangeCode(w http.ResponseWriter, r *http.Request, clientID string, trusted trustedHosts) {
 	ctx := r.Context()
 	resource := r.PostForm.Get("resource")
 	if !a.knownResource(resource) {
@@ -239,7 +240,7 @@ func (a *mcpOAuthAPI) exchangeCode(w http.ResponseWriter, r *http.Request, clien
 }
 
 // revokeForReplay takes down every grant minted from a code that was presented again.
-func (a *mcpOAuthAPI) revokeForReplay(ctx context.Context, codeHash, identityID string, now int64) {
+func (a *API) revokeForReplay(ctx context.Context, codeHash, identityID string, now int64) {
 	if err := a.cp.Store().MarkMCPOAuthCodeReplayed(ctx, codeHash); err != nil {
 		log.Printf("mcp oauth: mark replay: %v", err)
 	}
@@ -254,7 +255,7 @@ func (a *mcpOAuthAPI) revokeForReplay(ctx context.Context, codeHash, identityID 
 
 // issueTokens mints a fresh access and refresh token for a live grant and answers with them.
 // accessScope may be narrower than the grant's.
-func (a *mcpOAuthAPI) issueTokens(w http.ResponseWriter, r *http.Request, g store.MCPOAuthGrant, accessScope, why string) {
+func (a *API) issueTokens(w http.ResponseWriter, r *http.Request, g store.MCPOAuthGrant, accessScope, why string) {
 	ctx := r.Context()
 	now := a.now()
 	access, refresh := "afmcp_at_"+oauthwire.Random(32), "afmcp_rt_"+oauthwire.Random(32)
@@ -303,7 +304,7 @@ func (a *mcpOAuthAPI) issueTokens(w http.ResponseWriter, r *http.Request, g stor
 	})
 }
 
-func (a *mcpOAuthAPI) refresh(w http.ResponseWriter, r *http.Request, clientID string, trusted trustedHosts) {
+func (a *API) refresh(w http.ResponseWriter, r *http.Request, clientID string, trusted trustedHosts) {
 	ctx := r.Context()
 	// An unknown resource is refused before anything is read; the grant's own binding is
 	// checked once the grant is known, below.
@@ -398,7 +399,7 @@ func (a *mcpOAuthAPI) refresh(w http.ResponseWriter, r *http.Request, clientID s
 // revoke is RFC 7009. Whatever the token turns out to be, the answer is 200 (the endpoint
 // must not tell a caller which tokens exist); a token that is the client's own ends its whole
 // grant, since access and refresh tokens are one connection.
-func (a *mcpOAuthAPI) revoke(w http.ResponseWriter, r *http.Request) {
+func (a *API) revoke(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	clientID, ok := a.publicClient(w, r)
 	if !ok {
@@ -430,7 +431,7 @@ func (a *mcpOAuthAPI) revoke(w http.ResponseWriter, r *http.Request) {
 
 // grantHostAllowed re-applies the redirect rule to the host a grant recorded (host[:port], as
 // exchangeCode stored it).
-func (a *mcpOAuthAPI) grantHostAllowed(trusted trustedHosts, host string) bool {
+func (a *API) grantHostAllowed(trusted trustedHosts, host string) bool {
 	if h := strings.Trim(strings.Split(host, "]")[0], "["); h == "localhost" || h == "127.0.0.1" || h == "::1" ||
 		strings.HasPrefix(host, "127.0.0.1:") || strings.HasPrefix(host, "localhost:") {
 		return a.classifyRedirect(trusted, "http://"+host+"/") != redirectRefused

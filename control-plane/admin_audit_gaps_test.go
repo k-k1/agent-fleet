@@ -123,18 +123,18 @@ func TestPATRevokeIsVisibleToTheIssuingTenant(t *testing.T) {
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
 	_, h := newPATToken()
-	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "p1", IdentityID: e.ident.ID, MembershipID: e.membershipID(),
+	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "p1", IdentityID: e.Ident.ID, MembershipID: e.MembershipID(),
 		Scope: "read", Name: "p1", CreatedAt: store.NowTS()}, h); err != nil {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequest(http.MethodDelete, "/api/pat/p1", nil)
 	r.SetPathValue("id", "p1")
 	w := httptest.NewRecorder()
-	newPATAPI(e.mgr).revoke(w, r, e.ident)
+	newPATAPI(e.mgr).revoke(w, r, e.Ident)
 	if w.Code != http.StatusOK {
 		t.Fatalf("revoke = %d %s", w.Code, w.Body.String())
 	}
-	if rows := auditRowsOf(t, e.mgr.store, e.tenA.ID, "pat.revoke"); len(rows) != 1 || rows[0].Target != "p1" {
+	if rows := auditRowsOf(t, e.mgr.store, e.Tenant.ID, "pat.revoke"); len(rows) != 1 || rows[0].Target != "p1" {
 		t.Errorf("pat.revoke rows under the tenant = %+v, want one for p1", rows)
 	}
 }
@@ -147,29 +147,29 @@ func TestRevokeBearerSetAuditsEachRevokedCredential(t *testing.T) {
 	ctx := context.Background()
 	for _, id := range []string{"p-live", "p-dead"} {
 		_, h := newPATToken()
-		if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: id, IdentityID: e.ident.ID, MembershipID: e.membershipID(),
+		if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: id, IdentityID: e.Ident.ID, MembershipID: e.MembershipID(),
 			Scope: "read", Name: id, CreatedAt: store.NowTS()}, h); err != nil {
 			t.Fatal(err)
 		}
 	}
 	now := time.Now().Unix()
-	if err := e.mgr.store.CreateMCPOAuthGrant(ctx, store.MCPOAuthGrant{ID: "g1", ClientID: "c", IdentityID: e.ident.ID,
-		MembershipID: e.membershipID(), TenantID: e.tenA.ID, Scope: "read", Resource: "r", CreatedAt: now,
+	if err := e.mgr.store.CreateMCPOAuthGrant(ctx, store.MCPOAuthGrant{ID: "g1", ClientID: "c", IdentityID: e.Ident.ID,
+		MembershipID: e.MembershipID(), TenantID: e.Tenant.ID, Scope: "read", Resource: "r", CreatedAt: now,
 		IdleExpiresAt: now + 100, AbsExpiresAt: now + 100}); err != nil {
 		t.Fatal(err)
 	}
-	set, err := e.mgr.store.LiveBearersOfIdentity(ctx, e.ident.ID)
+	set, err := e.mgr.store.LiveBearersOfIdentity(ctx, e.Ident.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.mgr.store.RevokePAT(ctx, "p-dead", e.ident.ID); err != nil { // revoked between snapshot and sweep
+	if err := e.mgr.store.RevokePAT(ctx, "p-dead", e.Ident.ID); err != nil { // revoked between snapshot and sweep
 		t.Fatal(err)
 	}
-	if err := e.mgr.store.RevokeBearerSet(ctx, e.ident.ID, "no longer allowed to sign in", set); err != nil {
+	if err := e.mgr.store.RevokeBearerSet(ctx, e.Ident.ID, "no longer allowed to sign in", set); err != nil {
 		t.Fatal(err)
 	}
-	pats := auditRowsOf(t, e.mgr.store, e.tenA.ID, "pat.revoke")
-	grants := auditRowsOf(t, e.mgr.store, e.tenA.ID, "mcp.oauth.grant")
+	pats := auditRowsOf(t, e.mgr.store, e.Tenant.ID, "pat.revoke")
+	grants := auditRowsOf(t, e.mgr.store, e.Tenant.ID, "mcp.oauth.grant")
 	if len(pats) != 1 || pats[0].Target != "p-live" || len(grants) != 1 || grants[0].Target != "g1" {
 		t.Fatalf("rows: pat=%+v grant=%+v, want one each for p-live and g1", pats, grants)
 	}

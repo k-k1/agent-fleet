@@ -80,7 +80,7 @@ func (a API) WithOAuth(resource, metadataURL string) API {
 	return a
 }
 
-// oauthAccessPrefix marks an OAuth access token (control-plane/mcp_oauth_token.go).
+// oauthAccessPrefix marks an OAuth access token (internal/mcpoauth/token.go).
 const oauthAccessPrefix = "afmcp_at_"
 
 // oauthIdle is how far a use of a token pushes its grant's idle deadline (ADR 0118 decision 5).

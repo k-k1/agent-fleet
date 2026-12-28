@@ -20,6 +20,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/localredirect"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpoauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -806,7 +807,7 @@ func (c config) authGate(next http.Handler) http.Handler {
 			return
 		}
 		// Likewise for /mcp-oauth while it is not served.
-		if (r.URL.Path == mcpOAuthAuthorize || r.URL.Path == mcpOAuthConsent) && !c.mgr.mcpOAuth.Served() {
+		if (r.URL.Path == mcpoauth.AuthorizePath || r.URL.Path == mcpoauth.ConsentPath) && !c.mgr.mcpOAuth.Served() {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -1,4 +1,4 @@
-// mcp_oauth.go — the Control Plane as the OAuth 2.1 authorization server of its own /mcp
+// Package mcpoauth is the Control Plane as the OAuth 2.1 authorization server of its own /mcp
 // endpoint (ADR 0118), so remote MCP clients connect by signing the member in to the Console
 // instead of pasting a PAT.
 //
@@ -17,7 +17,10 @@
 // resource the client asked for, each endpoint accepts only its own, and a refresh keeps the
 // binding. That is what lets a member hand claude.ai a connector that cannot reach the session
 // tools when claude.ai syncs it into their Workspace sessions.
-package main
+//
+// It asks the Control Plane only through CP below, whose implementation is
+// control-plane/mcp_wiring.go.
+package mcpoauth
 
 import (
 	"context"
@@ -52,8 +55,8 @@ import (
 
 const (
 	mcpOAuthPath         = "/mcp-oauth"
-	mcpOAuthAuthorize    = mcpOAuthPath + "/authorize"
-	mcpOAuthConsent      = mcpOAuthPath + "/consent"
+	AuthorizePath        = mcpOAuthPath + "/authorize"
+	ConsentPath          = mcpOAuthPath + "/consent"
 	mcpOAuthToken        = mcpOAuthPath + "/token"
 	mcpOAuthRegister     = mcpOAuthPath + "/register"
 	mcpOAuthRevoke       = mcpOAuthPath + "/revoke"
@@ -68,11 +71,11 @@ const (
 	mcpOAuthAbsoluteTTL = 90 * 24 * time.Hour
 	// A registration that never produced a grant is deleted after this. It is short because
 	// registration needs no authentication: the quicker unused ones expire, the less a flood of
-	// them can occupy mcpOAuthMaxClients.
+	// them can occupy MaxClients.
 	mcpOAuthClientTTL = 24 * time.Hour
 	// Ended grants are kept this long before they are deleted.
 	mcpOAuthGrantRetention = 30 * 24 * time.Hour
-	mcpOAuthMaxClients     = 2000
+	MaxClients             = 2000
 	mcpOAuthRegPerHour     = 10
 	mcpOAuthMaxRedirects   = 8
 
@@ -85,9 +88,9 @@ const (
 	defaultMCPOAuthTrustedHosts = "https://claude.ai/api/mcp/auth_callback,claude.com,chatgpt.com"
 )
 
-// mcpOAuthCP is all the authorization server may ask of the Control Plane. It never holds a
+// CP is all the authorization server may ask of the Control Plane. It never holds a
 // *manager: a new need is a new method here, so that what ties it to package main stays in one list.
-type mcpOAuthCP interface {
+type CP interface {
 	Store() store.Store
 	PublicBaseURL() string
 	// Brand is the deployment's accent colour ("" for the default) and label.
@@ -96,7 +99,7 @@ type mcpOAuthCP interface {
 	ExemptFromAuth(paths ...string)
 
 	// Member is the signed-in member behind a browser request and their active memberships.
-	Member(r *http.Request) (store.Identity, []store.MembershipView, *apiError)
+	Member(r *http.Request) (store.Identity, []store.MembershipView, *APIError)
 	// MembershipUsable is the provider and network checks every Console call of a membership goes
 	// through (ADR 0047), for the login and address behind ctx.
 	MembershipUsable(ctx context.Context, ident store.Identity, mv store.MembershipView) bool
@@ -107,9 +110,9 @@ type mcpOAuthCP interface {
 	CallLog() *mcpsrv.CallLog
 }
 
-// mcpOAuthState is what one replica remembers about the authorization server. The zero value is
+// State is what one replica remembers about the authorization server. The zero value is
 // ready to use, and it must not be copied.
-type mcpOAuthState struct {
+type State struct {
 	// served: the server is on (set once at route registration). The auth gate reads it to answer
 	// 404 instead of a login redirect while it is off.
 	served atomic.Bool
@@ -119,17 +122,17 @@ type mcpOAuthState struct {
 }
 
 // Served reports whether this deployment runs the authorization server.
-func (s *mcpOAuthState) Served() bool { return s.served.Load() }
+func (s *State) Served() bool { return s.served.Load() }
 
 // CapHitAt is when a registration last met the client cap; ok is false when none has.
-func (s *mcpOAuthState) CapHitAt() (at time.Time, ok bool) {
+func (s *State) CapHitAt() (at time.Time, ok bool) {
 	n := s.capHitAt.Load()
 	return time.Unix(n, 0), n != 0
 }
 
-type mcpOAuthAPI struct {
-	cp  mcpOAuthCP
-	st  *mcpOAuthState
+type API struct {
+	cp  CP
+	st  *State
 	now func() time.Time
 
 	// issuer, resource and memoryResource are "" while the deployment does not serve OAuth for
@@ -148,29 +151,29 @@ type mcpOAuthAPI struct {
 	reg   *ratelimit.Limiter
 }
 
-// mcpOAuthSwitches is the process environment the OAuth server reads at construction. Tests
+// Switches is the process environment the OAuth server reads at construction. Tests
 // pass their own so they need no t.Setenv, which would forbid t.Parallel.
-type mcpOAuthSwitches struct {
-	mcpEnabled   bool   // AF_MCP_ENABLED == "true"
-	oauthOn      bool   // AF_MCP_OAUTH == "1"
-	trustedHosts string // AF_MCP_OAUTH_TRUSTED_HOSTS
+type Switches struct {
+	MCPEnabled   bool   // AF_MCP_ENABLED == "true"
+	OAuthOn      bool   // AF_MCP_OAUTH == "1"
+	TrustedHosts string // AF_MCP_OAUTH_TRUSTED_HOSTS
 }
 
-func mcpOAuthSwitchesFromEnv() mcpOAuthSwitches {
-	return mcpOAuthSwitches{
-		mcpEnabled:   envx.Or("AF_MCP_ENABLED", "") == "true",
-		oauthOn:      envx.Or("AF_MCP_OAUTH", "") == "1",
-		trustedHosts: envx.Or("AF_MCP_OAUTH_TRUSTED_HOSTS", ""),
+func SwitchesFromEnv() Switches {
+	return Switches{
+		MCPEnabled:   envx.Or("AF_MCP_ENABLED", "") == "true",
+		OAuthOn:      envx.Or("AF_MCP_OAUTH", "") == "1",
+		TrustedHosts: envx.Or("AF_MCP_OAUTH_TRUSTED_HOSTS", ""),
 	}
 }
 
-func newMCPOAuthAPI(cp mcpOAuthCP, st *mcpOAuthState, sw mcpOAuthSwitches) *mcpOAuthAPI {
-	a := &mcpOAuthAPI{cp: cp, st: st, now: time.Now,
+func New(cp CP, st *State, sw Switches) *API {
+	a := &API{cp: cp, st: st, now: time.Now,
 		cimd: newCIMDCache(64), reg: ratelimit.New(mcpOAuthRegPerHour, time.Hour, 10000)}
-	a.fallback, a.fallbackSource = trustedHostsFrom(sw.trustedHosts)
+	a.fallback, a.fallbackSource = trustedHostsFrom(sw.TrustedHosts)
 	a.fetch = fetchCIMDDocument
 	base := strings.TrimRight(cp.PublicBaseURL(), "/")
-	if sw.mcpEnabled && sw.oauthOn && strings.HasPrefix(base, "https://") {
+	if sw.MCPEnabled && sw.OAuthOn && strings.HasPrefix(base, "https://") {
 		a.issuer, a.resource, a.memoryResource = base+mcpOAuthPath, base+"/mcp", base+mcpsrv.MemoryPath
 	}
 	st.served.Store(a.issuer != "")
@@ -178,7 +181,7 @@ func newMCPOAuthAPI(cp mcpOAuthCP, st *mcpOAuthState, sw mcpOAuthSwitches) *mcpO
 }
 
 // withOAuth teaches the /mcp handler the second token kind and the challenge, when served.
-func (a *mcpOAuthAPI) withOAuth(h mcpsrv.API) mcpsrv.API {
+func (a *API) withOAuth(h mcpsrv.API) mcpsrv.API {
 	if a.issuer == "" {
 		return h
 	}
@@ -187,7 +190,7 @@ func (a *mcpOAuthAPI) withOAuth(h mcpsrv.API) mcpsrv.API {
 
 // withMemoryOAuth is withOAuth for the memory-only handler: its own resource and its own
 // metadata document, so a client that is given /mcp/memory discovers and is bound to exactly that.
-func (a *mcpOAuthAPI) withMemoryOAuth(h mcpsrv.API) mcpsrv.API {
+func (a *API) withMemoryOAuth(h mcpsrv.API) mcpsrv.API {
 	if a.issuer == "" {
 		return h
 	}
@@ -196,44 +199,44 @@ func (a *mcpOAuthAPI) withMemoryOAuth(h mcpsrv.API) mcpsrv.API {
 
 // mountMCP registers the two MCP endpoints over one handler set: /mcp with everything, and
 // /mcp/memory with the memory tools alone.
-func (a *mcpOAuthAPI) mountMCP(mux *http.ServeMux, h mcpsrv.API) {
+func (a *API) MountMCP(mux *http.ServeMux, h mcpsrv.API) {
 	mux.HandleFunc("/mcp", a.withOAuth(h).HandleMCP)
 	mux.HandleFunc(mcpsrv.MemoryPath, a.withMemoryOAuth(h.MemoryOnly()).HandleMCP)
 }
 
 // knownResource reports whether res is one of the two resources a token may be bound to.
-func (a *mcpOAuthAPI) knownResource(res string) bool {
+func (a *API) knownResource(res string) bool {
 	return res != "" && (res == a.resource || res == a.memoryResource)
 }
 
 // resourceHint is the invalid_target description: which values would have been accepted.
-func (a *mcpOAuthAPI) resourceHint() string {
+func (a *API) resourceHint() string {
 	return "resource must be " + a.resource + " or " + a.memoryResource
 }
 
-func (a *mcpOAuthAPI) mount(mux *http.ServeMux) {
+func (a *API) Mount(mux *http.ServeMux) {
 	a.cp.ExemptFromAuth(mcpOAuthPRMPath, mcpOAuthMemPRMPath, mcpOAuthMetadataPath, mcpOAuthToken, mcpOAuthRegister, mcpOAuthRevoke)
 	mux.HandleFunc(mcpOAuthPRMPath, a.gate(http.MethodGet, a.protectedResource(a.resource)))
 	mux.HandleFunc(mcpOAuthMemPRMPath, a.gate(http.MethodGet, a.protectedResource(a.memoryResource)))
 	mux.HandleFunc(mcpOAuthMetadataPath, a.gate(http.MethodGet, a.metadata))
-	mux.HandleFunc(mcpOAuthAuthorize, a.gatePage(http.MethodGet, a.authorize))
-	mux.HandleFunc(mcpOAuthConsent, a.gatePage(http.MethodPost, a.consent))
+	mux.HandleFunc(AuthorizePath, a.gatePage(http.MethodGet, a.authorize))
+	mux.HandleFunc(ConsentPath, a.gatePage(http.MethodPost, a.consent))
 	mux.HandleFunc(mcpOAuthToken, a.gate(http.MethodPost, a.token))
 	mux.HandleFunc(mcpOAuthRegister, a.gate(http.MethodPost, a.register))
 	mux.HandleFunc(mcpOAuthRevoke, a.gate(http.MethodPost, a.revoke))
 }
 
-func (a *mcpOAuthAPI) gate(method string, h http.HandlerFunc) http.HandlerFunc {
+func (a *API) gate(method string, h http.HandlerFunc) http.HandlerFunc {
 	return a.gateWith(method, false, h)
 }
 
 // gatePage is gate for the endpoints a browser navigates to, whose 405 is an error page.
-func (a *mcpOAuthAPI) gatePage(method string, h http.HandlerFunc) http.HandlerFunc {
+func (a *API) gatePage(method string, h http.HandlerFunc) http.HandlerFunc {
 	return a.gateWith(method, true, h)
 }
 
 // gateWith answers 404 while the deployment does not serve OAuth, whatever the method, then 405.
-func (a *mcpOAuthAPI) gateWith(method string, page bool, h http.HandlerFunc) http.HandlerFunc {
+func (a *API) gateWith(method string, page bool, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if a.issuer == "" {
 			http.NotFound(w, r)
@@ -262,7 +265,7 @@ type mcpProtectedResource struct {
 }
 
 // protectedResource serves the RFC 9728 document of one resource.
-func (a *mcpOAuthAPI) protectedResource(resource string) http.HandlerFunc {
+func (a *API) protectedResource(resource string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=300")
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -289,7 +292,7 @@ type mcpASMetadata struct {
 	ClientIDMetadataDocSupported bool     `json:"client_id_metadata_document_supported"`
 }
 
-func (a *mcpOAuthAPI) metadata(w http.ResponseWriter, _ *http.Request) {
+func (a *API) metadata(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	writeJSON(w, http.StatusOK, mcpASMetadata{
@@ -335,7 +338,7 @@ const (
 // The match is on the canonical spelling: an upper-case host, a trailing dot, an explicit :443,
 // userinfo, a fragment or a backslash are refused rather than normalised, because every
 // normalisation is a chance for this check and the browser to disagree.
-func (a *mcpOAuthAPI) classifyRedirect(trusted trustedHosts, raw string) redirectClass {
+func (a *API) classifyRedirect(trusted trustedHosts, raw string) redirectClass {
 	u, ok := oauthwire.ParseCanonicalRedirect(raw)
 	if !ok {
 		return redirectRefused
@@ -373,7 +376,7 @@ func (a *mcpOAuthAPI) classifyRedirect(trusted trustedHosts, raw string) redirec
 // redirectRegistered reports whether requested is one of the client's registered URIs. A
 // loopback URI matches ignoring the port, which a CLI picks at random; everything else is an
 // exact string match.
-func (a *mcpOAuthAPI) redirectRegistered(trusted trustedHosts, registered []string, requested string) bool {
+func (a *API) redirectRegistered(trusted trustedHosts, registered []string, requested string) bool {
 	class := a.classifyRedirect(trusted, requested)
 	if class == redirectRefused {
 		return false
@@ -415,7 +418,7 @@ var (
 // cimdURLAllowed is the SSRF guard: a CIMD client_id is fetched only when it is an https URL
 // with a path on a trusted host, so the server never makes a request to an address a stranger
 // chose.
-func (a *mcpOAuthAPI) cimdURLAllowed(trusted trustedHosts, id string) (*url.URL, bool) {
+func (a *API) cimdURLAllowed(trusted trustedHosts, id string) (*url.URL, bool) {
 	u, ok := oauthwire.ParseCanonicalRedirect(id)
 	if !ok || u.Scheme != "https" || u.Host != u.Hostname() || !trusted.hostTrusted(u.Host) ||
 		u.RawQuery != "" || u.ForceQuery || len(u.Path) < 2 || path.Clean(u.Path) != u.Path {
@@ -425,7 +428,7 @@ func (a *mcpOAuthAPI) cimdURLAllowed(trusted trustedHosts, id string) (*url.URL,
 }
 
 // loadClient resolves a client_id to the registration the redirect is checked against.
-func (a *mcpOAuthAPI) loadClient(ctx context.Context, trusted trustedHosts, id string) (mcpClient, error) {
+func (a *API) loadClient(ctx context.Context, trusted trustedHosts, id string) (mcpClient, error) {
 	switch {
 	case id == "" || len(id) > 512:
 		return mcpClient{}, errMCPClientUnknown
@@ -447,7 +450,7 @@ func (a *mcpOAuthAPI) loadClient(ctx context.Context, trusted trustedHosts, id s
 
 // vettedRedirects keeps the URIs the current rule still admits (the trusted list may have
 // shrunk since the client registered).
-func (a *mcpOAuthAPI) vettedRedirects(trusted trustedHosts, uris []string) []string {
+func (a *API) vettedRedirects(trusted trustedHosts, uris []string) []string {
 	var out []string
 	for _, u := range uris {
 		if a.classifyRedirect(trusted, u) != redirectRefused {
@@ -474,7 +477,7 @@ const (
 	cimdDefaultTTL = 5 * time.Minute
 )
 
-func (a *mcpOAuthAPI) loadCIMD(ctx context.Context, trusted trustedHosts, id string) (mcpClient, error) {
+func (a *API) loadCIMD(ctx context.Context, trusted trustedHosts, id string) (mcpClient, error) {
 	if _, ok := a.cimdURLAllowed(trusted, id); !ok {
 		// Nothing was fetched. Name the host only when it is the single thing wrong: a plain https
 		// host (no userinfo, no port) that is off the list.
@@ -522,7 +525,7 @@ func (a *mcpOAuthAPI) loadCIMD(ctx context.Context, trusted trustedHosts, id str
 
 // vettedCIMD narrows a document's redirect URIs to the ones the trusted list admits now. A
 // client left with none is unknown.
-func (a *mcpOAuthAPI) vettedCIMD(trusted trustedHosts, c mcpClient) (mcpClient, error) {
+func (a *API) vettedCIMD(trusted trustedHosts, c mcpClient) (mcpClient, error) {
 	c.Redirects = a.vettedRedirects(trusted, c.Redirects)
 	if len(c.Redirects) == 0 {
 		return mcpClient{}, errMCPClientUnknown
@@ -690,7 +693,7 @@ func regError(w http.ResponseWriter, status int, code, desc string) {
 	writeJSON(w, status, mcpRegError{Error: code, Description: desc})
 }
 
-func (a *mcpOAuthAPI) register(w http.ResponseWriter, r *http.Request) {
+func (a *API) register(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if !a.reg.Allow(a.cp.RequestSource(r), a.now()) {
 		w.Header().Set("Retry-After", "3600")
@@ -751,7 +754,7 @@ func (a *mcpOAuthAPI) register(w http.ResponseWriter, r *http.Request) {
 	uris, _ := json.Marshal(req.RedirectURIs)
 	c := store.MCPOAuthClient{ClientID: "afmcp-" + strings.ToLower(oauthwire.Random(18)), Name: cleanClientName(req.ClientName),
 		RedirectURIs: string(uris), CreatedAt: now.Unix()}
-	evicted, err := a.cp.Store().CreateMCPOAuthClient(ctx, c, mcpOAuthMaxClients)
+	evicted, err := a.cp.Store().CreateMCPOAuthClient(ctx, c, MaxClients)
 	if evicted || errors.Is(err, store.ErrMCPOAuthClientCap) {
 		a.st.capHitAt.Store(now.Unix())
 	}

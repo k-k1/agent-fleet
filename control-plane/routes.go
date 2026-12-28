@@ -448,9 +448,9 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 func registerPATRoutes(mux *http.ServeMux, cfg config) {
 	pat := newPATAPI(cfg.mgr)
 	auth, apps := memberAuth{cfg.mgr}, newMCPConnected(cfg.mgr)
-	mux.HandleFunc("GET /api/mcp-oauth/grants", auth.withIdentity(apps.list))
-	mux.HandleFunc("GET /api/mcp-oauth/grants/{id}/calls", auth.withIdentity(apps.calls))
-	mux.HandleFunc("DELETE /api/mcp-oauth/grants/{id}", auth.withIdentity(apps.revoke))
+	mux.HandleFunc("GET /api/mcp-oauth/grants", auth.withIdentity(apps.List))
+	mux.HandleFunc("GET /api/mcp-oauth/grants/{id}/calls", auth.withIdentity(apps.Calls))
+	mux.HandleFunc("DELETE /api/mcp-oauth/grants/{id}", auth.withIdentity(apps.Revoke))
 	mux.HandleFunc("GET /api/pat", pat.withIdentity(pat.list))
 	mux.HandleFunc("POST /api/pat", pat.withIdentity(pat.create))
 	mux.HandleFunc("GET /api/pat/{id}/calls", pat.withIdentity(pat.calls))
@@ -468,10 +468,10 @@ func registerMCPRoutes(mux *http.ServeMux, cfg config) {
 	// Registered whether or not the OAuth server is served, so the list can be prepared first.
 	trusted := memberAuth{cfg.mgr}
 	for _, m := range []string{"GET", "PUT", "DELETE"} {
-		mux.HandleFunc(m+" /api/admin/mcp-oauth/trusted-hosts", trusted.withSuperAdmin(oauth.trustedAdmin)) // trusted MCP OAuth client hosts (super_admin, ADR 0118)
+		mux.HandleFunc(m+" /api/admin/mcp-oauth/trusted-hosts", trusted.withSuperAdmin(oauth.TrustedAdmin)) // trusted MCP OAuth client hosts (super_admin, ADR 0118)
 	}
 	if envx.Or("AF_MCP_ENABLED", "") == "true" {
-		oauth.mountMCP(mux, mcpsrv.New(cpDeps{cfg.mgr}))
+		oauth.MountMCP(mux, mcpsrv.New(cpDeps{cfg.mgr}))
 		log.Printf("MCP endpoint enabled at /mcp and %s", mcpsrv.MemoryPath)
 	}
 }

@@ -10,7 +10,7 @@ Environment and fails when
   - a default is not off / empty, or an off parameter still emits an environment entry (a
     stack update must not change what the CP does);
   - the values differ from the ones the CP accepts: exactly "true" for AF_MCP_ENABLED and
-    exactly "1" for AF_MCP_OAUTH (control-plane/routes.go, mcp_oauth.go);
+    exactly "1" for AF_MCP_OAUTH (control-plane/routes.go, internal/mcpoauth/mcpoauth.go);
   - McpOAuth=on without McpEnabled=on is accepted by the Rules;
   - the trusted-hosts list does not arrive verbatim;
   - McpCatalog (ADR 0150) is not on by default emitting nothing, or off does not reach the CP as
@@ -101,7 +101,7 @@ def check(tpl):
 def check_go():
     fails = []
     for f, needle in (("routes.go", 'envx.Or("AF_MCP_ENABLED", "") == "true"'),
-                      ("mcp_oauth.go", 'envx.Or("AF_MCP_OAUTH", "") == "1"'),
+                      ("internal/mcpoauth/mcpoauth.go", 'envx.Or("AF_MCP_OAUTH", "") == "1"'),
                       ("internal/mcpcatalogsrv/catalog.go", 'case "0", "false", "off", "no":'),
                       ("internal/mcpcatalogsrv/featured.go", 'case "0", "false", "off", "no":')):
         if needle not in open(os.path.join(ROOT, "control-plane", f)).read():

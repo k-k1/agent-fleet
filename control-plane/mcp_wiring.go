@@ -3,7 +3,7 @@ package main
 // mcp_wiring.go carries only the wiring for the MCP family (`internal/mcpsrv`): the 26
 // `mcpsrv.CP` implementations and the one error repack that form the mcpsrv -> main seam.
 // mcpsrv cannot import main, so this is the only way across. The MCP catalog's seam
-// (`internal/mcpcatalogsrv`) is here too.
+// (`internal/mcpcatalogsrv`) and the /mcp authorization server's (`internal/mcpoauth`) are here too.
 
 import (
 	"bytes"
@@ -23,6 +23,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/egressallow"
 	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpoauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/patscope"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -533,7 +534,7 @@ func (c cpMCPCatalog) ProposeEgress(ctx context.Context, ident store.Identity, m
 
 // --- The authorization server of /mcp ---------------------------------------------------
 
-// mcpOAuthAdapter answers mcpOAuthCP from the manager. It reads the manager's values at each call,
+// mcpOAuthAdapter answers mcpoauth.CP from the manager. It reads the manager's values at each call,
 // because a test may change them after the adapter was made. brand is the resolver it was made with
 // (for the routes, the one in config); the resolver looks its settings up at each get.
 type mcpOAuthAdapter struct {
@@ -541,14 +542,14 @@ type mcpOAuthAdapter struct {
 	brand *brandResolver
 }
 
-func registerMCPOAuthRoutes(mux *http.ServeMux, cfg config) *mcpOAuthAPI {
-	a := newMCPOAuthAPI(mcpOAuthAdapter{cfg.mgr, cfg.brand}, &cfg.mgr.mcpOAuth, mcpOAuthSwitchesFromEnv())
-	a.mount(mux)
+func registerMCPOAuthRoutes(mux *http.ServeMux, cfg config) *mcpoauth.API {
+	a := mcpoauth.New(mcpOAuthAdapter{cfg.mgr, cfg.brand}, &cfg.mgr.mcpOAuth, mcpoauth.SwitchesFromEnv())
+	a.Mount(mux)
 	return a
 }
 
-func newMCPConnected(m *manager) mcpConnectedAPI {
-	return mcpConnectedAPI{mcpOAuthAdapter{m, m.brand}, &m.mcpOAuth}
+func newMCPConnected(m *manager) mcpoauth.Connected {
+	return mcpoauth.NewConnected(mcpOAuthAdapter{m, m.brand}, &m.mcpOAuth)
 }
 
 func (d mcpOAuthAdapter) Store() store.Store       { return d.m.store }
@@ -562,17 +563,24 @@ func (d mcpOAuthAdapter) Brand(ctx context.Context) (hex, label string) {
 
 func (d mcpOAuthAdapter) ExemptFromAuth(paths ...string) { exemptExact(paths...) }
 
-func (d mcpOAuthAdapter) Member(r *http.Request) (store.Identity, []store.MembershipView, *apiError) {
+func (d mcpOAuthAdapter) Member(r *http.Request) (store.Identity, []store.MembershipView, *mcpoauth.APIError) {
 	id := d.m.resolveIdentity(r)
 	if id.key == "" {
-		return store.Identity{}, nil, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"}
+		return store.Identity{}, nil, &mcpoauth.APIError{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "no gateway identity"}
 	}
 	ident, err := d.m.upsertIdentity(r.Context(), id.email, id.key, d.m.roleHintFor(id.email))
 	if err != nil {
-		return store.Identity{}, nil, identityErr(err)
+		return store.Identity{}, nil, mcpOAuthErr(identityErr(err))
 	}
 	ms, aerr := d.m.membershipsFor(r.Context(), ident)
-	return ident, ms, aerr
+	return ident, ms, mcpOAuthErr(aerr)
+}
+
+func mcpOAuthErr(e *apiError) *mcpoauth.APIError {
+	if e == nil {
+		return nil
+	}
+	return &mcpoauth.APIError{Status: e.status, Code: e.code, Message: e.message}
 }
 
 func (d mcpOAuthAdapter) MembershipUsable(ctx context.Context, ident store.Identity, mv store.MembershipView) bool {

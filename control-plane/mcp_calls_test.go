@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
@@ -34,24 +35,24 @@ func (e *mcpOAuthEnv) mcpPost(token, body string, hdr map[string]string) *httpte
 	for k, v := range hdr {
 		h[k] = v
 	}
-	return e.do(http.MethodPost, "/mcp", body, h)
+	return e.Do(http.MethodPost, "/mcp", body, h)
 }
 
 func (e *mcpOAuthEnv) grantCalls(id string) []mcpsrv.CallRecord {
-	e.t.Helper()
-	rec := e.do(http.MethodGet, "/api/mcp-oauth/grants/"+id+"/calls", "", nil)
+	e.T.Helper()
+	rec := e.Do(http.MethodGet, "/api/mcp-oauth/grants/"+id+"/calls", "", nil)
 	var out mcpsrv.CallsOut
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
-		e.t.Fatalf("calls: %d %s", rec.Code, rec.Body)
+		e.T.Fatalf("calls: %d %s", rec.Code, rec.Body)
 	}
 	return out.Calls
 }
 
 func (e *mcpOAuthEnv) onlyGrantID() string {
-	e.t.Helper()
-	gs, err := e.mgr.store.ListMCPOAuthGrantsByIdentity(context.Background(), e.ident.ID, e.now().Unix())
+	e.T.Helper()
+	gs, err := e.mgr.store.ListMCPOAuthGrantsByIdentity(context.Background(), e.Ident.ID, time.Now().Unix())
 	if err != nil || len(gs) != 1 {
-		e.t.Fatalf("grants: %v %v", gs, err)
+		e.T.Fatalf("grants: %v %v", gs, err)
 	}
 	return gs[0].ID
 }
@@ -62,10 +63,10 @@ const statelessMeta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-
 
 func TestMCPCallsRecordedPerRequest(t *testing.T) {
 	e := newMCPOAuthEnv(t)
-	registerPATRoutes(e.mux, config{mgr: e.mgr})
+	registerPATRoutes(e.Mux, config{mgr: e.mgr})
 	logs := captureMCPLog(t)
-	client := e.registerClient(loopbackCB)
-	tk := e.connect(client, loopbackCB, "read")
+	client := e.RegisterClient(loopbackCB)
+	tk := e.Connect(client, loopbackCB, "read")
 	gid := e.onlyGrantID()
 
 	// A stateless request whose Mcp-Method header is missing: validateStateless answers 400.
@@ -76,7 +77,7 @@ func TestMCPCallsRecordedPerRequest(t *testing.T) {
 		t.Fatalf("stateless without Mcp-Method: %d %s", rec.Code, rec.Body)
 	}
 	// A legacy tools/list, answered with the tool set of a read-scoped grant.
-	rec = e.mcpCall(tk.Access, "tools/list")
+	rec = e.MCPCall(tk.Access, "tools/list")
 	var list struct {
 		Result struct {
 			Tools []json.RawMessage `json:"tools"`
@@ -138,14 +139,14 @@ func lineWith(all, sub string) string {
 
 func TestMCPCallsMethodNotAllowedAndAuthFailureAreLogOnly(t *testing.T) {
 	e := newMCPOAuthEnv(t)
-	registerPATRoutes(e.mux, config{mgr: e.mgr})
+	registerPATRoutes(e.Mux, config{mgr: e.mgr})
 	logs := captureMCPLog(t)
-	client := e.registerClient(loopbackCB)
-	tk := e.connect(client, loopbackCB, "read")
+	client := e.RegisterClient(loopbackCB)
+	tk := e.Connect(client, loopbackCB, "read")
 	gid := e.onlyGrantID()
 
 	for _, m := range []string{http.MethodGet, http.MethodDelete} {
-		if rec := e.do(m, "/mcp", "", map[string]string{"Authorization": "Bearer " + tk.Access, "Accept": "text/event-stream"}); rec.Code != 405 {
+		if rec := e.Do(m, "/mcp", "", map[string]string{"Authorization": "Bearer " + tk.Access, "Accept": "text/event-stream"}); rec.Code != 405 {
 			t.Fatalf("%s: %d", m, rec.Code)
 		}
 	}
@@ -157,10 +158,10 @@ func TestMCPCallsMethodNotAllowedAndAuthFailureAreLogOnly(t *testing.T) {
 		t.Errorf("DELETE not logged: %s", logs)
 	}
 
-	if rec := e.mcpCall("", "tools/list"); rec.Code != 401 {
+	if rec := e.MCPCall("", "tools/list"); rec.Code != 401 {
 		t.Fatalf("no token: %d", rec.Code)
 	}
-	if rec := e.mcpCall("afmcp_at_bogus", "tools/list"); rec.Code != 401 {
+	if rec := e.MCPCall("afmcp_at_bogus", "tools/list"); rec.Code != 401 {
 		t.Fatalf("bad token: %d", rec.Code)
 	}
 	if l := lineWith(logs.String(), `status=401`); !strings.Contains(l, `principal="unauthenticated"`) || !strings.Contains(l, `reason="no bearer token presented"`) {
@@ -176,21 +177,21 @@ func TestMCPCallsMethodNotAllowedAndAuthFailureAreLogOnly(t *testing.T) {
 
 func TestMCPCallsNeverRecordSecrets(t *testing.T) {
 	e := newMCPOAuthEnv(t)
-	registerPATRoutes(e.mux, config{mgr: e.mgr})
+	registerPATRoutes(e.Mux, config{mgr: e.mgr})
 	logs := captureMCPLog(t)
-	client := e.registerClient(loopbackCB)
-	tk := e.connect(client, loopbackCB, "write")
+	client := e.RegisterClient(loopbackCB)
+	tk := e.Connect(client, loopbackCB, "write")
 	gid := e.onlyGrantID()
 
 	secretArg := "ARGUMENT-SECRET-7"
 	e.mcpPost(tk.Access, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no_such_tool","arguments":{"note":"`+secretArg+`"}}}`, nil)
-	e.mcpCall(tk.Access, "tools/list")
-	e.mcpCall(tk.Access+"x", "tools/list") // a refused token must not be echoed either
+	e.MCPCall(tk.Access, "tools/list")
+	e.MCPCall(tk.Access+"x", "tools/list") // a refused token must not be echoed either
 	// A stateless resources/read without Mcp-Name is refused with an error quoting the URI.
 	e.mcpPost(tk.Access, `{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"file:///secret/medical.txt",`+statelessMeta+`}}`,
 		map[string]string{"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "resources/read"})
 
-	buf := e.do(http.MethodGet, "/api/mcp-oauth/grants/"+gid+"/calls", "", nil).Body.String()
+	buf := e.Do(http.MethodGet, "/api/mcp-oauth/grants/"+gid+"/calls", "", nil).Body.String()
 	if !strings.Contains(buf, "no_such_tool") {
 		t.Fatalf("tool name expected in the buffer: %s", buf)
 	}
@@ -203,12 +204,12 @@ func TestMCPCallsNeverRecordSecrets(t *testing.T) {
 
 func TestMCPCallsOwnerOnly(t *testing.T) {
 	e := newMCPOAuthEnv(t)
-	registerPATRoutes(e.mux, config{mgr: e.mgr})
+	registerPATRoutes(e.Mux, config{mgr: e.mgr})
 	captureMCPLog(t)
-	client := e.registerClient(loopbackCB)
-	tk := e.connect(client, loopbackCB, "read")
+	client := e.RegisterClient(loopbackCB)
+	tk := e.Connect(client, loopbackCB, "read")
 	gid := e.onlyGrantID()
-	e.mcpCall(tk.Access, "tools/list")
+	e.MCPCall(tk.Access, "tools/list")
 
 	ctx := context.Background()
 	other, err := e.mgr.store.UpsertIdentity(ctx, "", "other-user", "")
@@ -216,10 +217,10 @@ func TestMCPCallsOwnerOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	patTok, patHash := newPATToken()
-	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "pat-owned", IdentityID: e.ident.ID, MembershipID: e.membershipID(), Scope: "read", Name: "t", CreatedAt: store.NowTS()}, patHash); err != nil {
+	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "pat-owned", IdentityID: e.Ident.ID, MembershipID: e.MembershipID(), Scope: "read", Name: "t", CreatedAt: store.NowTS()}, patHash); err != nil {
 		t.Fatal(err)
 	}
-	e.mcpCall(patTok, "tools/list")
+	e.MCPCall(patTok, "tools/list")
 
 	apps, pats := newMCPConnected(e.mgr), newPATAPI(e.mgr)
 	get := func(h func(http.ResponseWriter, *http.Request, store.Identity), id string, who store.Identity) *httptest.ResponseRecorder {
@@ -232,8 +233,8 @@ func TestMCPCallsOwnerOnly(t *testing.T) {
 	for name, c := range map[string]struct {
 		h  func(http.ResponseWriter, *http.Request, store.Identity)
 		id string
-	}{"grant": {apps.calls, gid}, "pat": {pats.calls, "pat-owned"}} {
-		own := get(c.h, c.id, e.ident)
+	}{"grant": {apps.Calls, gid}, "pat": {pats.calls, "pat-owned"}} {
+		own := get(c.h, c.id, e.Ident)
 		if own.Code != 200 || !strings.Contains(own.Body.String(), `"tools/list"`) {
 			t.Errorf("%s owner: %d %s", name, own.Code, own.Body)
 		}
@@ -249,7 +250,7 @@ func TestMCPCallsOwnerOnly(t *testing.T) {
 
 func TestMCPCallsRevokeDropsRingOnlyForTheOwner(t *testing.T) {
 	e := newMCPOAuthEnv(t)
-	registerPATRoutes(e.mux, config{mgr: e.mgr})
+	registerPATRoutes(e.Mux, config{mgr: e.mgr})
 	captureMCPLog(t)
 	ctx := context.Background()
 	other, err := e.mgr.store.UpsertIdentity(ctx, "", "other-user", "")
@@ -257,10 +258,10 @@ func TestMCPCallsRevokeDropsRingOnlyForTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	patTok, patHash := newPATToken()
-	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "pat-r", IdentityID: e.ident.ID, MembershipID: e.membershipID(), Scope: "read", Name: "t", CreatedAt: store.NowTS()}, patHash); err != nil {
+	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "pat-r", IdentityID: e.Ident.ID, MembershipID: e.MembershipID(), Scope: "read", Name: "t", CreatedAt: store.NowTS()}, patHash); err != nil {
 		t.Fatal(err)
 	}
-	e.mcpCall(patTok, "tools/list")
+	e.MCPCall(patTok, "tools/list")
 	pats := newPATAPI(e.mgr)
 	revoke := func(who store.Identity) {
 		r := httptest.NewRequest("DELETE", "/api/pat/pat-r", nil)
@@ -271,7 +272,7 @@ func TestMCPCallsRevokeDropsRingOnlyForTheOwner(t *testing.T) {
 	if len(e.mgr.mcpCalls.Recent(mcpsrv.CallKey(false, "pat-r"))) != 1 {
 		t.Fatal("a foreign revoke wiped the owner's ring")
 	}
-	revoke(e.ident)
+	revoke(e.Ident)
 	if len(e.mgr.mcpCalls.Recent(mcpsrv.CallKey(false, "pat-r"))) != 0 {
 		t.Error("the owner's revoke left the ring behind")
 	}

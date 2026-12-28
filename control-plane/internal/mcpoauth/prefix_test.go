@@ -1,15 +1,13 @@
-package main
+package mcpoauth
 
 import (
 	"context"
 	"net/http"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpoauth/mcpoauthtest"
 )
 
 const prefixCB = "https://claude.ai/api/mcp/auth_callback"
@@ -135,27 +133,27 @@ func TestMCPOAuthRegisterAndAuthorizeRefuseOutsidePrefix(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	body := `{"redirect_uris":["https://claude.ai/other/path"]}`
-	rec := e.do(http.MethodPost, mcpOAuthRegister, body, map[string]string{"Content-Type": "application/json"})
-	if rec.Code != http.StatusBadRequest || jsonField(t, rec, "error") != "invalid_redirect_uri" {
+	rec := e.Do(http.MethodPost, mcpOAuthRegister, body, map[string]string{"Content-Type": "application/json"})
+	if rec.Code != http.StatusBadRequest || mcpoauthtest.JSONField(t, rec, "error") != "invalid_redirect_uri" {
 		t.Fatalf("register outside the prefix: %d %s", rec.Code, rec.Body)
 	}
 	// A registration made while the list was host-only is vetted again at authorize time.
-	if err := e.mgr.store.SetSetting(context.Background(), mcpOAuthTrustedSetting, `["claude.ai"]`); err != nil {
+	if err := e.cp.store.SetSetting(context.Background(), mcpOAuthTrustedSetting, `["claude.ai"]`); err != nil {
 		t.Fatal(err)
 	}
-	id := e.registerClient("https://claude.ai/other/path", prefixCB)
-	_, challenge := pkcePair()
-	if rec := e.authorize(e.authQuery(id, "https://claude.ai/other/path", challenge)); !strings.Contains(rec.Body.String(), `name="ticket"`) {
+	id := e.RegisterClient("https://claude.ai/other/path", prefixCB)
+	_, challenge := mcpoauthtest.PKCEPair()
+	if rec := e.Authorize(e.AuthQuery(id, "https://claude.ai/other/path", challenge)); !strings.Contains(rec.Body.String(), `name="ticket"`) {
 		t.Fatalf("host-only entry should admit it: %d", rec.Code)
 	}
-	if err := e.mgr.store.SetSetting(context.Background(), mcpOAuthTrustedSetting, `["`+prefixCB+`"]`); err != nil {
+	if err := e.cp.store.SetSetting(context.Background(), mcpOAuthTrustedSetting, `["`+prefixCB+`"]`); err != nil {
 		t.Fatal(err)
 	}
-	rec = e.authorize(e.authQuery(id, "https://claude.ai/other/path", challenge))
+	rec = e.Authorize(e.AuthQuery(id, "https://claude.ai/other/path", challenge))
 	if strings.Contains(rec.Body.String(), `name="ticket"`) {
 		t.Errorf("authorize accepted a redirect outside the configured prefix: %d", rec.Code)
 	}
-	if rec := e.authorize(e.authQuery(id, prefixCB, challenge)); !strings.Contains(rec.Body.String(), `name="ticket"`) {
+	if rec := e.Authorize(e.AuthQuery(id, prefixCB, challenge)); !strings.Contains(rec.Body.String(), `name="ticket"`) {
 		t.Errorf("authorize refused the in-prefix redirect: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -179,9 +177,9 @@ func TestMCPOAuthPrefixOnlyListStillFetchesCIMDAndRefreshesGrants(t *testing.T) 
 func TestMCPOAuthGrantAuditRecordsPathAndRegistration(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	id := e.registerClient(prefixCB)
-	_ = e.connect(id, prefixCB, "read")
-	audit, err := e.mgr.store.ListAuditByTenant(context.Background(), e.tenA.ID, 100)
+	id := e.RegisterClient(prefixCB)
+	_ = e.Connect(id, prefixCB, "read")
+	audit, err := e.cp.store.ListAuditByTenant(context.Background(), e.Tenant.ID, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,60 +198,20 @@ func TestMCPOAuthGrantAuditRecordsPathAndRegistration(t *testing.T) {
 func TestMCPOAuthConsentShowsFullRedirectAndRegistrationKind(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	_, challenge := pkcePair()
-	id := e.registerClient(prefixCB)
+	_, challenge := mcpoauthtest.PKCEPair()
+	id := e.RegisterClient(prefixCB)
 	hdr := map[string]string{"Accept-Language": "en"}
-	rec := e.do(http.MethodGet, mcpOAuthAuthorize+"?"+e.authQuery(id, prefixCB, challenge).Encode(), "", hdr)
+	rec := e.Do(http.MethodGet, AuthorizePath+"?"+e.AuthQuery(id, prefixCB, challenge).Encode(), "", hdr)
 	body := rec.Body.String()
 	if !strings.Contains(body, prefixCB) || !strings.Contains(body, "dynamic client registration (DCR)") || strings.Contains(body, "(CIMD)") {
 		t.Errorf("DCR consent page: %s", body)
 	}
 	const doc = "https://chatgpt.com/oauth/client.json"
 	e.docs[doc] = `{"client_id":"` + doc + `","client_name":"ChatGPT","redirect_uris":["https://chatgpt.com/connector_platform_oauth_redirect"],"token_endpoint_auth_method":"none"}`
-	rec = e.do(http.MethodGet, mcpOAuthAuthorize+"?"+e.authQuery(doc, "https://chatgpt.com/connector_platform_oauth_redirect", challenge).Encode(), "", hdr)
+	rec = e.Do(http.MethodGet, AuthorizePath+"?"+e.AuthQuery(doc, "https://chatgpt.com/connector_platform_oauth_redirect", challenge).Encode(), "", hdr)
 	body = rec.Body.String()
 	if !strings.Contains(body, "https://chatgpt.com/connector_platform_oauth_redirect") || !strings.Contains(body, "(CIMD)") || strings.Contains(body, "(DCR)") {
 		t.Errorf("CIMD consent page: %d %s", rec.Code, body)
-	}
-}
-
-func TestMCPOAuthRegistrationCapEvictsOldestGrantlessAndWarns(t *testing.T) {
-	t.Parallel()
-	e := newMCPOAuthEnv(t)
-	ctx := context.Background()
-	st := e.mgr.store
-	if w := e.mgr.deploymentWarnings(); slices.Contains(w, deploymentWarnMCPOAuthRegCap) {
-		t.Fatalf("warnings before the cap: %v", w)
-	}
-	// Fill the table: one registration with a grant (the oldest), then grant-less ones.
-	now := e.now().Unix()
-	mk := func(i int) string {
-		id := "fill-" + strconv.Itoa(i)
-		if _, err := st.CreateMCPOAuthClient(ctx, store.MCPOAuthClient{ClientID: id, RedirectURIs: "[]", CreatedAt: now - 1000 + int64(i)}, mcpOAuthMaxClients); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	granted := mk(0)
-	if err := st.CreateMCPOAuthGrant(ctx, store.MCPOAuthGrant{ID: "g-fill", ClientID: granted, IdentityID: e.ident.ID, MembershipID: "m",
-		Scope: "read", Resource: "r", IdleExpiresAt: now + 9999, AbsExpiresAt: now + 9999}); err != nil {
-		t.Fatal(err)
-	}
-	for i := 1; i < mcpOAuthMaxClients; i++ {
-		mk(i)
-	}
-	id := e.registerClient(loopbackCB)
-	if _, ok, _ := st.GetMCPOAuthClient(ctx, id); !ok {
-		t.Fatal("the new registration is missing")
-	}
-	if _, ok, _ := st.GetMCPOAuthClient(ctx, "fill-1"); ok {
-		t.Error("the oldest grant-less registration survived")
-	}
-	if _, ok, _ := st.GetMCPOAuthClient(ctx, granted); !ok {
-		t.Error("a registration with a grant was evicted")
-	}
-	if w := e.mgr.deploymentWarnings(); !slices.Contains(w, deploymentWarnMCPOAuthRegCap) {
-		t.Errorf("warnings after the cap was hit: %v", w)
 	}
 }
 
@@ -263,15 +221,15 @@ func TestMCPOAuthGrantlessRegistrationExpiresAfterADay(t *testing.T) {
 	if mcpOAuthClientTTL > 24*time.Hour {
 		t.Fatalf("grant-less registration lifetime %v", mcpOAuthClientTTL)
 	}
-	stale := e.registerClient(loopbackCB)
-	kept := e.registerClient(loopbackCB)
-	e.connect(kept, loopbackCB, "read")
+	stale := e.RegisterClient(loopbackCB)
+	kept := e.RegisterClient(loopbackCB)
+	e.Connect(kept, loopbackCB, "read")
 	e.advance(mcpOAuthClientTTL + time.Hour)
-	_ = e.registerClient(loopbackCB) // prunes
-	if _, ok, _ := e.mgr.store.GetMCPOAuthClient(context.Background(), stale); ok {
+	_ = e.RegisterClient(loopbackCB) // prunes
+	if _, ok, _ := e.cp.store.GetMCPOAuthClient(context.Background(), stale); ok {
 		t.Error("an unused registration outlived the TTL")
 	}
-	if _, ok, _ := e.mgr.store.GetMCPOAuthClient(context.Background(), kept); !ok {
+	if _, ok, _ := e.cp.store.GetMCPOAuthClient(context.Background(), kept); !ok {
 		t.Error("a registration with a grant was pruned")
 	}
 }
