@@ -27,13 +27,17 @@ import (
 // both read: settings (so mode is a real stored value, not the stack default), a catalogue with
 // no store behind it (HasModels answers true, same as a CP with no database), a controller, and
 // an in-flight counter.
+//
+// The counter is the zero value, not NewInFlight(): a freshly started one puts the whole seconds
+// since its start into queue.counted_secs, so the `engines` stream re-sends a row nothing
+// happened to as soon as a test crosses a second.
 func newMemberTestEngine(t *testing.T, api engineECSAPI, st store.SettingsStore) *engineRuntimeState {
 	t.Helper()
 	e := newTestImageEngine(t, "http://127.0.0.1:1", api)
 	e.Settings = st
 	e.Demand = enginectl.NewDemand(st, engineSettingsFor("image").DemandAt, 5*time.Minute)
 	e.Catalog = newEngineCatalog(nil, "image")
-	e.Inflight = enginerun.NewInFlight()
+	e.Inflight = &enginerun.InFlight{}
 	e.Ctrl = enginectl.NewController(e.ECS, engineSettingsFor("image"), nil, e.Demand, st, nil, testControlCfg())
 	return e
 }
@@ -483,10 +487,9 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 
 // TestEventsStreamEnginesSnapshotThenSilence is the regression test decision 2 explicitly asks
 // for: stop_eta is an absolute RFC3339 timestamp, never a countdown, so an engine whose state has
-// not actually changed must produce exactly one frame no matter how many ticks pass — including
-// ticks that span real wall-clock time (eventsTestEnv's tick is 5ms; several of them elapse here).
-// A field computed as "seconds until stop_eta" would instead re-serialize to a different number
-// on every tick and break this immediately.
+// not actually changed must produce exactly one frame no matter how many ticks pass. The ticks
+// here span more than a second, so a field computed as "whole seconds until stop_eta" would
+// re-serialize to a different number and break this.
 func TestEventsStreamEnginesSnapshotThenSilence(t *testing.T) {
 	stub := newEventsStub(`{"sessions":[]}`)
 	a, res := eventsTestEnv(t, stub)
@@ -496,8 +499,15 @@ func TestEventsStreamEnginesSnapshotThenSilence(t *testing.T) {
 	e.Ctrl.NoteMemberSnapshot("running", 1, time.Now())
 	a.engines = &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
 
-	// Five ticks over real time with nothing about the engine changing.
-	frames, _ := runStream(t, a, res, stub, 5)
+	rec := &syncRecorder{}
+	frames, _ := runStreamUntil(t, a, res, rec, func(ctx context.Context) error {
+		if !waitFramesCtx(ctx, rec, "engines", 1) {
+			return errors.New("no engines snapshot frame")
+		}
+		time.Sleep(1100 * time.Millisecond)
+		// Ticks the subscriber is proven to have processed after that second.
+		return stub.waitSubscriberTicks(ctx, rec, 1, 2)
+	})
 	if len(frames["engines"]) != 1 {
 		t.Fatalf("engines frames = %d, want 1 (snapshot once, then suppressed)", len(frames["engines"]))
 	}
