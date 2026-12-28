@@ -23,9 +23,13 @@ type AgentWorkspace struct {
 	// Recheck says whether the caller may still act: the membership stands and meets its tenant's
 	// rules now.
 	Recheck func(ctx context.Context) *APIError
-	// Sign marks the request as the member's own (ADR 0113): the header and its value, which is ""
-	// when signing is off.
-	Sign func(method, path string, body []byte) (header, mark string, aerr *APIError)
+	Signer  MemberSigner
+}
+
+// MemberSigner marks a request as the member's own (ADR 0113): the header and its value, which is
+// "" when signing is off. The list of signed routes finds the signing handlers by the method's name.
+type MemberSigner interface {
+	SignMember(method, path string, body []byte) (header, mark string, aerr *APIError)
 }
 
 // AddAnswerMax is the most of the Agent's catalog add answer the CP reads: the Agent
@@ -65,7 +69,7 @@ func CallAgent(w http.ResponseWriter, ctx, kept context.Context, client *http.Cl
 	if probe {
 		agentPath = "/mcp-servers/catalog/probe"
 	}
-	header, mark, aerr := ws.Sign(http.MethodPost, agentPath, body)
+	header, mark, aerr := ws.Signer.SignMember(http.MethodPost, agentPath, body)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return false

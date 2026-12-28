@@ -341,11 +341,19 @@ func (c cpMCPCatalog) catalogWorkspace(res *resolved) mcpcatalogsrv.AgentWorkspa
 			}
 			return catalogErr(aerr)
 		},
-		Sign: func(method, path string, body []byte) (string, string, *mcpcatalogsrv.APIError) {
-			mark, aerr := c.mgr.memberOriginSign(res, method, path, "", body, time.Now())
-			return memberOriginHeader, mark, catalogErr(aerr)
-		},
+		Signer: catalogSigner{c.mgr, res},
 	}
+}
+
+// catalogSigner signs the catalog's Agent calls as res's member.
+type catalogSigner struct {
+	mgr *manager
+	res *resolved
+}
+
+func (s catalogSigner) SignMember(method, path string, body []byte) (string, string, *mcpcatalogsrv.APIError) {
+	mark, aerr := s.mgr.memberOriginSign(s.res, method, path, "", body, time.Now())
+	return memberOriginHeader, mark, catalogErr(aerr)
 }
 
 // catalogErr is e in the catalog's error type. A nil e has to come out as the catalog's nil.
