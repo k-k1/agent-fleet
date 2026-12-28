@@ -946,9 +946,9 @@ Agent は暗号化ストア `secrets.enc`（AES-256-GCM、0600。ロックの下
 - **タイムゾーン**: ツールチェーン設定の `timezone`（既定 `Asia/Tokyo`）を entrypoint が `TZ` として
   export する。知らないゾーンは警告して UTC にする。反映は次の Stop → Start。
 - **利用ガイドはマウントするか、取得する**（[decisions/0064](../decisions/0064-docs-three-audiences.ja.md)）。
-  - 全メンバーが同じツリーを受け取る。`guide/` の棚とルートの README（`control-plane/workspace_docs.go`
-    の `guideRoots`）。開発者向けの文書は配らない。
-  - docker と native では、CP がそのツリーを用意し（`stageWorkspaceDocs`）、
+  - 全メンバーが同じツリーを受け取る。`guide/` の棚とルートの README（`control-plane/internal/guidestage`
+    の `roots`）。開発者向けの文書は配らない。
+  - docker と native では、CP がそのツリーを用意し（`guidestage.Stage`）、
     `/usr/local/share/agent-fleet/docs` に読み取り専用でマウントする。
   - ECS のタスクには CP が書けるホストのパスが無いので、Agent が起動時に同じツリーを取得する。
     メンバーシップごとの `AF_DOCS_TOKEN` で `GET /internal/docs`（`control-plane/docs_bridge.go`）を

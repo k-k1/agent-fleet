@@ -7,9 +7,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 func TestHomeDEKModeRandom(t *testing.T) {
@@ -293,6 +295,18 @@ func TestRecordedDestroyDropsProvenHomeDEK(t *testing.T) {
 	}
 }
 
+// handLease gives the lifecycle lease of owner from one holder to another.
+func handLease(t *testing.T, st *store.SQL, owner, from, to string) {
+	t.Helper()
+	if err := st.ReleaseSessionShareOwnerLease(t.Context(), owner, from); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if ok, err := st.AcquireSessionShareOwnerLease(t.Context(), owner, to, wslease.TS(now), wslease.TS(now.Add(time.Minute))); err != nil || !ok {
+		t.Fatalf("lease to %s: %v %v", to, ok, err)
+	}
+}
+
 // A destroy whose lifecycle lease is gone (lost to a takeover, or expired) keeps the key: its
 // proof may describe a home an earlier generation had, and another CP may have re-created it.
 func TestReleaseHomeDEKNeedsTheLiveLease(t *testing.T) {
@@ -300,13 +314,21 @@ func TestReleaseHomeDEKNeedsTheLiveLease(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name     string
-		mutate   func(*workspaceLifecycleLeaseGuard)
+		mutate   func(t *testing.T, st *store.SQL, g *wslease.Guard, owner string)
 		wantKept bool
 	}{
-		{"held", func(*workspaceLifecycleLeaseGuard) {}, false},
-		{"marked lost", func(g *workspaceLifecycleLeaseGuard) { g.lost.Store(true) }, true},
-		{"taken over", func(g *workspaceLifecycleLeaseGuard) {
-			g.token = "someone-elses-token" // what the guard holds is no longer the stored lease
+		{"held", func(*testing.T, *store.SQL, *wslease.Guard, string) {}, false},
+		{"marked lost", func(t *testing.T, st *store.SQL, g *wslease.Guard, owner string) {
+			// The holder saw another in its place. That the row carries its token again afterwards
+			// must not count.
+			handLease(t, st, owner, g.Token(), "someone-elses-token")
+			if g.Checkpoint(ctx) == nil {
+				t.Fatal("the checkpoint passed for a lease somebody else holds")
+			}
+			handLease(t, st, owner, "someone-elses-token", g.Token())
+		}, true},
+		{"taken over", func(t *testing.T, st *store.SQL, g *wslease.Guard, owner string) {
+			handLease(t, st, owner, g.Token(), "someone-elses-token")
 		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,12 +340,12 @@ func TestReleaseHomeDEKNeedsTheLiveLease(t *testing.T) {
 			if err := st.DeleteWorkspace(ctx, ws.ID); err != nil {
 				t.Fatal(err)
 			}
-			lease, err := acquireWorkspaceLifecycleLease(ctx, st, memID)
+			lease, err := wslease.Acquire(ctx, st, memID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer lease.Close()
-			tc.mutate(lease)
+			tc.mutate(t, st, lease, memID)
 			mgr.releaseHomeDEK(ctx, memID, f.New(runtime.Workspace(ws), runtime.SecretKeys{}, nil), lease)
 			if _, ok, _ := st.GetHomeDEK(ctx, memID); ok != tc.wantKept {
 				t.Fatalf("key kept = %v, want %v", ok, tc.wantKept)

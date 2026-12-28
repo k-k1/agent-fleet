@@ -22,7 +22,7 @@ import (
 
 // sizingOnlyFactory declares slot classes and nothing else. The real one is the
 // ecs-ec2 factory, whose type is unexported in internal/runtime; the CP only ever
-// asks it for this profile (sizingProfiler).
+// asks it for this profile (runtime.SizingProfiler).
 type sizingOnlyFactory struct{ sizing runtime.WorkspaceSizing }
 
 func (sizingOnlyFactory) New(runtime.Workspace, runtime.SecretKeys, []string) runtime.Runtime {

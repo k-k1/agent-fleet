@@ -29,7 +29,7 @@ nothing to a container that is already running; on the docker runtime, Start rem
 the container and runs it again, so the swap is guaranteed. The home directory
 (logins, connections, repositories) is a bind mount there and is unaffected by an image
 update. When the image a Start would use differs from the one a workspace is running,
-the Console shows a **Restart needed** badge (`control-plane/workspace_stale.go`).
+the Console shows a **Restart needed** badge (`control-plane/internal/runtime/stale.go`).
 
 | What you changed | What it takes |
 |---|---|

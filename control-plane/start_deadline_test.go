@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // deadlineStub is a runtime that answers State with whatever the test sets and moves to
@@ -325,7 +326,7 @@ func TestStartDeadlineRespectsTheLifecycleLease(t *testing.T) {
 
 	op := store.NewID()
 	now := time.Now().UTC()
-	acquired, err := st.AcquireSessionShareOwnerLease(ctx, ws.MembershipID, op, leaseTS(now), leaseTS(now.Add(time.Minute)))
+	acquired, err := st.AcquireSessionShareOwnerLease(ctx, ws.MembershipID, op, wslease.TS(now), wslease.TS(now.Add(time.Minute)))
 	if err != nil || !acquired {
 		t.Fatalf("acquire share lease: acquired=%v err=%v", acquired, err)
 	}

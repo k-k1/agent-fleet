@@ -484,7 +484,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                     but a rollback can move just one of them. The digest rides along because
                     `:dev` is mutable. Nothing here is compared against anything: backend
                     drift is the WS-bar "restart required" badge's job, and a second opinion
-                    here would be the version-comparison trap workspace_stale.go warns about. */}
+                    here would be the version-comparison trap internal/runtime/stale.go warns about. */}
                 {showServerVersion && (
                   <div className="acct-build">
                     <Icon name="rocket" /> {tr("topbar.server_version", { v: deployment!.version })}

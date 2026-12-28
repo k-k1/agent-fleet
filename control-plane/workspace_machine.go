@@ -28,13 +28,6 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 )
 
-// machineProfiler is the optional Runtime capability, probed the way BootPhase() is. Only
-// the EC2 slot pool implements it; a runtime with no box to name declares nothing rather
-// than describing itself as if it had one.
-type machineProfiler interface {
-	MachineProfile() runtime.WorkspaceMachine
-}
-
 // workspaceMachineWire is the response of GET /api/workspace/machine.
 type workspaceMachineWire struct {
 	// Runtime is the deployment's runtime id (ecs-ec2 / ecs / docker / native), which is
@@ -61,7 +54,7 @@ func (a workspaceAPI) machine(w http.ResponseWriter, r *http.Request, res *resol
 		Runtime: a.mgr.workspaceSizing().Runtime,
 		Running: res.rt.State(ctx) == "running",
 	}
-	if mp, ok := res.rt.(machineProfiler); ok {
+	if mp, ok := res.rt.(runtime.MachineProfiler); ok {
 		d := mp.MachineProfile()
 		out.Declared = &d
 	}

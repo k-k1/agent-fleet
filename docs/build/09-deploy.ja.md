@@ -59,8 +59,8 @@ Workspace が入口経由で CP に届かない構成——`kubernetes` では�
 CP は Workspace 専用の 2 本目のポート `AF_CP_INTERNAL_LISTEN`（`deploy/kubernetes/` では `:8098`）で
 応え、内部 Service（`af-cp-internal`）はそのポートだけを向く。CP はそのアドレスを `AF_CP_INTERNAL_URL`
 として変更しない `AF_CP_BASE_URL` と並べて注入する。載るのは Agent が呼ぶ経路だけで、それぞれが
-メンバーシップ単位の専用 bearer トークンで認証し（`control-plane/workspace_listener.go` の
-`workspaceRoutes`）、それ以外——Console・管理 API・ログイン経路・egress プロキシの `/internal/egress*`——は
+メンバーシップ単位の専用 bearer トークンで認証し（`control-plane/internal/wslistener` の
+`Routes`）、それ以外——Console・管理 API・ログイン経路・egress プロキシの `/internal/egress*`——は
 404 を返す。認証ゲートは無く、識別ヘッダと転送ヘッダをすべて捨て、`AF_TRUSTED_PROXY_HOPS` に
 かかわらず接続そのもののアドレスを送信元とする。ブラウザや管理者が使うものに、ほかの道から届く
 ことはない。未設定なら 2 本目のポートは無く、何も変わらない。

@@ -1,4 +1,4 @@
-// runtime_ecs_stale.go — the staleRuntime implementation (workspace_stale.go)
+// runtime_ecs_stale.go — the staleRuntime implementation (stale.go)
 // for the ECS profiles, `ecs` (Fargate) and `ecs-ec2` (EC2 slots): would a
 // stop→start right now run different code? The Console's "restart required"
 // badge and the update toast's "backend updated too" line appear only once this
@@ -21,7 +21,7 @@
 //
 // Three things this must not do.
 //
-//   - Never compare versions (see workspace_stale.go). CP and Agent versions
+//   - Never compare versions (see stale.go). CP and Agent versions
 //     drift on purpose, so comparing them lights the badge permanently in a
 //     healthy deployment.
 //   - Never compare the two sides through different queries. A running task's

@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-
 	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv/sshtest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // setTrustedProxyHops sets AF_TRUSTED_PROXY_HOPS for one test.
@@ -306,8 +306,8 @@ func TestSSHStreamBoundsTheSharedPresenceByTheLease(t *testing.T) {
 	}
 	defer conn.Close()
 	sshtest.Echoes(t, conn, "x")
-	if got := connectedUntil(t, r.base, r.ws.ID); got != leaseTS(end) {
-		t.Errorf("connected_until = %s, want the lease's end %s", got, leaseTS(end))
+	if got := connectedUntil(t, r.base, r.ws.ID); got != wslease.TS(end) {
+		t.Errorf("connected_until = %s, want the lease's end %s", got, wslease.TS(end))
 	}
 	if !r.mgr.conns.watched(r.ws.ID, presenceGrace, end.Add(-time.Millisecond)) || r.mgr.conns.watched(r.ws.ID, presenceGrace, end) {
 		t.Error("the stream does not hold the Workspace exactly until its lease's end")

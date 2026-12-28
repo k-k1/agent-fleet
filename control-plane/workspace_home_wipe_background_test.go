@@ -14,6 +14,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // The home operations on ecs run a Fargate task and take minutes (internal/runtime/
@@ -115,7 +116,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // leaseFree reports whether the member's lifecycle lease can be taken now.
 func leaseFree(t *testing.T, mgr *manager, membershipID string) bool {
 	t.Helper()
-	l, err := acquireWorkspaceLifecycleLease(context.Background(), mgr.store, membershipID)
+	l, err := wslease.Acquire(context.Background(), mgr.store, membershipID)
 	if errors.Is(err, store.ErrSessionShareOwnerBusy) {
 		return false
 	}

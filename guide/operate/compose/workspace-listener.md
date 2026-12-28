@@ -1,6 +1,6 @@
 ---
 audience: "someone whose Docker Compose deployment's workspaces can no longer reach the Control Plane"
-source_of_truth: "how the Control Plane handles `AF_CP_INTERNAL_LISTEN` and `AF_CP_INTERNAL_URL` (`control-plane/main.go`, `workspace_listener.go`) and `deploy/compose/.env.example`"
+source_of_truth: "how the Control Plane handles `AF_CP_INTERNAL_LISTEN` and `AF_CP_INTERNAL_URL` (`control-plane/main.go`, `internal/wslistener`) and `deploy/compose/.env.example`"
 ---
 
 # Restore workspace access to the Control Plane

@@ -1196,7 +1196,7 @@ administrators set). It does four things.
 
   `AF_CP_INTERNAL_URL` moves every Agent → CP call onto that path, not only the model calls
   (ADR 0106 decision 8): the workspace listener serves only the token-authenticated routes the
-  Agent calls (`control-plane/workspace_listener.go`). The hops were reasoned about from the
+  Agent calls (`control-plane/internal/wslistener`). The hops were reasoned about from the
   template and the AWS documentation, not measured: Agent → its Service Connect proxy → the
   CP's proxy → the CP. Only the ECS sandbox gate verifies them: a stand-in that stays silent
   until just before the deadline must complete.

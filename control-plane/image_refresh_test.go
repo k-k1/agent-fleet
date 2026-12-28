@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // refreshRuntime is a running workspace that reports stale and names the image a Start
@@ -95,7 +96,7 @@ func TestImageRefreshLeavesAloneWhenNotEligible(t *testing.T) {
 		"recent request": func(f *refreshFixture) { f.mgr.conns.touch(f.ws.ID) },
 		"activity on another replica": func(f *refreshFixture) {
 			now := time.Now().UTC()
-			if _, err := f.st.RecordWorkspaceActivity(context.Background(), f.ws.ID, leaseTS(now), leaseTS(now.Add(time.Minute)), leaseTS(now)); err != nil {
+			if _, err := f.st.RecordWorkspaceActivity(context.Background(), f.ws.ID, wslease.TS(now), wslease.TS(now.Add(time.Minute)), wslease.TS(now)); err != nil {
 				t.Fatal(err)
 			}
 		},

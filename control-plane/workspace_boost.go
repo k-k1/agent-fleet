@@ -12,10 +12,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sizing"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -117,29 +117,8 @@ func (m *manager) boostBudgetOf(ctx context.Context, membershipID string, lim te
 	return b
 }
 
-// sizingBox is one box on the sizing wire.
-type sizingBox struct {
-	Class        string `json:"class,omitempty"`
-	ClassLabel   string `json:"class_label,omitempty"`
-	InstanceType string `json:"instance_type,omitempty"`
-	Arch         string `json:"arch,omitempty"`
-	VCPU         int    `json:"vcpu,omitempty"`
-	MemMiB       int64  `json:"mem_mib"`
-	UsableMemMiB int64  `json:"usable_mem_mib,omitempty"`
-}
-
-func boxOf(p runtime.WorkspaceSizing, class string, s runtime.WorkspaceSlot) *sizingBox {
-	b := &sizingBox{Class: class, InstanceType: s.InstanceType, VCPU: s.VCPU, MemMiB: s.MemMiB, UsableMemMiB: s.UsableMemMiB}
-	for _, c := range p.SlotClasses {
-		if c.ID == class {
-			b.ClassLabel, b.Arch = c.Label, c.Arch
-		}
-	}
-	return b
-}
-
 type sizingNextStart struct {
-	Box *sizingBox `json:"box"`
+	Box *sizing.Box `json:"box"`
 	// Source is "stored", "boost" or (later) "auto". Until is when the override ends.
 	Source string `json:"source"`
 	Until  string `json:"until,omitempty"`
@@ -154,7 +133,7 @@ type sizingBoost struct {
 	// "disabled" | "class" | "top_rung" | "limit" | "budget_spent".
 	Available    bool        `json:"available"`
 	Reason       string      `json:"reason,omitempty"`
-	Target       *sizingBox  `json:"target,omitempty"`
+	Target       *sizing.Box `json:"target,omitempty"`
 	DefaultHours int         `json:"default_hours"`
 	MaxHours     int         `json:"max_hours"`
 	Budget       boostBudget `json:"budget"`
@@ -165,9 +144,9 @@ type sizingBoost struct {
 type workspaceSizingWire struct {
 	Supported bool             `json:"supported"`
 	Runtime   string           `json:"runtime"`
-	Stored    *sizingBox       `json:"stored,omitempty"`
+	Stored    *sizing.Box      `json:"stored,omitempty"`
 	NextStart *sizingNextStart `json:"next_start,omitempty"`
-	Running   *sizingBox       `json:"running,omitempty"`
+	Running   *sizing.Box      `json:"running,omitempty"`
 	// RestartOffered: the workspace is running on a box SMALLER than the next start's, so a
 	// restart would land on a bigger one. A restart ends the sessions running in it, which is
 	// why it is an offer and never done on its own.
@@ -175,31 +154,14 @@ type workspaceSizingWire struct {
 	Boost          sizingBoost `json:"boost"`
 }
 
-// boostPlan is what pressing Boost would take: the rung one above the next-start box's base.
-func (m *manager) boostPlan(ns nextStart, lim tenantLimits) (target *runtime.WorkspaceSlot, reason string) {
-	switch {
-	case len(ns.baseLadder) == 0:
-		return nil, "unsupported"
-	case !lim.BoostEnabled:
-		return nil, "disabled"
-	case !classUsable(m.workspaceSizing(), lim, ns.baseClass):
-		// The base class is a last-resort fallback the overlay would refuse: a boost granted
-		// here would never apply, so say so up front.
-		return nil, "class"
-	case ns.baseIdx+1 >= len(ns.baseLadder):
-		return nil, "top_rung"
-	}
-	t := ns.baseLadder[ns.baseIdx+1]
-	if !m.boostTargetOK(lim, t) {
-		return nil, "limit"
-	}
-	return &t, ""
+// boostPolicy is what the tenant's limits and the deployment allow a boost.
+func (m *manager) boostPolicy(lim tenantLimits) sizing.Policy {
+	return sizing.Policy{Enabled: lim.BoostEnabled, AllowedClasses: lim.AllowedSlotClasses,
+		TenantMaxMem: lim.MaxWorkspaceMem, DeploymentMaxMem: m.memMaxBytes, MaxMemMiB: lim.BoostMaxMemMiB}
 }
 
-// runningBox finds the declared rung the running workspace is on, from what the Agent measured
-// (instance type first, the cgroup memory cap as the fallback). nil when it cannot be told:
-// the caller then offers no restart rather than guessing.
-func (m *manager) runningBox(ctx context.Context, res *resolved, p runtime.WorkspaceSizing, preferClass string) *sizingBox {
+// runningBox is the declared rung the running workspace is on, nil when it cannot be told.
+func (m *manager) runningBox(ctx context.Context, res *resolved, p runtime.WorkspaceSizing, preferClass string) *sizing.Box {
 	if res.rt == nil || res.rt.State(ctx) != "running" {
 		return nil
 	}
@@ -207,45 +169,7 @@ func (m *manager) runningBox(ctx context.Context, res *resolved, p runtime.Works
 	if err != nil || meas == nil {
 		return nil
 	}
-	type cand struct {
-		class string
-		slot  runtime.WorkspaceSlot
-	}
-	var all []cand
-	if len(p.SlotClasses) == 0 {
-		for _, s := range p.Slots {
-			all = append(all, cand{"", s})
-		}
-	}
-	for _, c := range p.SlotClasses {
-		for _, s := range c.Slots {
-			all = append(all, cand{c.ID, s})
-		}
-	}
-	pick := func(match func(runtime.WorkspaceSlot) bool) *sizingBox {
-		var found *cand
-		for i := range all {
-			if match(all[i].slot) && (found == nil || all[i].class == preferClass && found.class != preferClass) {
-				found = &all[i]
-			}
-		}
-		if found == nil {
-			return nil
-		}
-		return boxOf(p, found.class, found.slot)
-	}
-	if meas.InstanceType != "" {
-		if b := pick(func(s runtime.WorkspaceSlot) bool { return s.InstanceType == meas.InstanceType }); b != nil {
-			return b
-		}
-	}
-	if meas.MemMax != nil && *meas.MemMax > 0 {
-		cap := int64(*meas.MemMax) / mib
-		return pick(func(s runtime.WorkspaceSlot) bool {
-			return s.MemMiB == cap || (s.UsableMemMiB > 0 && s.UsableMemMiB == cap)
-		})
-	}
-	return nil
+	return sizing.RunningBox(p, preferClass, meas.InstanceType, meas.MemMax)
 }
 
 func (m *manager) sizingFor(ctx context.Context, res *resolved) workspaceSizingWire {
@@ -257,34 +181,34 @@ func (m *manager) sizingFor(ctx context.Context, res *resolved) workspaceSizingW
 		// it so its own "declared" box, which the Machine screen reads, is rebuilt.
 		m.evictMembershipCache(res.ws.MembershipID)
 	}
-	if p.MemMeaning != runtime.MemMeaningSlot || len(ns.baseLadder) == 0 {
+	if p.MemMeaning != runtime.MemMeaningSlot || len(ns.BaseLadder) == 0 {
 		out.Boost = sizingBoost{DefaultHours: boostDefaultHours, MaxHours: boostMaxHours, Available: false, Reason: "unsupported"}
 		return out
 	}
 	out.Supported = true
 	lim := m.tenantLimitsOf(ctx, res.ws.TenantID)
-	out.Stored = boxOf(p, ns.baseClass, ns.baseLadder[ns.baseIdx])
-	nextIdx := rungIndex(ns.baseLadder, ns.MemBytes)
+	out.Stored = sizing.BoxOf(p, ns.BaseClass, ns.BaseLadder[ns.BaseIdx])
+	nextIdx := sizing.RungIndex(ns.BaseLadder, ns.MemBytes)
 	out.NextStart = &sizingNextStart{
-		Box:    boxOf(p, ns.SlotClass, ns.baseLadder[nextIdx]),
+		Box:    sizing.BoxOf(p, ns.SlotClass, ns.BaseLadder[nextIdx]),
 		Source: ns.Source, Until: ns.Until, Note: ns.Note,
 	}
 	out.Running = m.runningBox(ctx, res, p, ns.SlotClass)
-	out.RestartOffered = out.Running != nil && boxBigger(out.NextStart.Box, out.Running)
+	out.RestartOffered = out.Running != nil && sizing.Bigger(out.NextStart.Box, out.Running)
 
 	b := sizingBoost{Enabled: lim.BoostEnabled, Active: ns.Source == store.SizeOverrideBoost,
 		DefaultHours: boostDefaultHours, MaxHours: boostMaxHours,
 		Budget: m.boostBudgetOf(ctx, res.ws.MembershipID, lim)}
-	target, reason := m.boostPlan(ns, lim)
+	target, reason := sizing.Plan(m.workspaceSizing(), m.boostPolicy(lim), ns)
 	switch {
 	case target == nil:
 		b.Reason = reason
 	case b.Budget.Spent:
 		b.Reason = "budget_spent"
-		b.Target = boxOf(p, ns.baseClass, *target)
+		b.Target = sizing.BoxOf(p, ns.BaseClass, *target)
 	default:
 		b.Available = true
-		b.Target = boxOf(p, ns.baseClass, *target)
+		b.Target = sizing.BoxOf(p, ns.BaseClass, *target)
 	}
 	if b.Active {
 		b.Target = out.NextStart.Box // an active boost shows the box it gave, not the next rung
@@ -320,7 +244,7 @@ func (a workspaceAPI) boost(w http.ResponseWriter, r *http.Request, res *resolve
 	m := a.mgr
 	lim := m.tenantLimitsOf(ctx, res.ws.TenantID)
 	ns := m.resolveNextStart(ctx, res.ws)
-	target, reason := m.boostPlan(ns, lim)
+	target, reason := sizing.Plan(m.workspaceSizing(), m.boostPolicy(lim), ns)
 	switch reason {
 	case "unsupported":
 		writeAPIErr(w, &apiError{http.StatusConflict, "boost_unsupported", "this runtime has no machine sizes to boost between"})
@@ -345,7 +269,7 @@ func (a workspaceAPI) boost(w http.ResponseWriter, r *http.Request, res *resolve
 	now := boostNow().UTC()
 	until := now.Add(time.Duration(body.Hours) * time.Hour)
 	ov := store.SizeOverride{MembershipID: res.ws.MembershipID, Source: store.SizeOverrideBoost,
-		SlotClass: ns.baseClass, ExpiresAt: until.Format(time.RFC3339)}
+		SlotClass: ns.BaseClass, ExpiresAt: until.Format(time.RFC3339)}
 	if ns.Source == store.SizeOverrideBoost {
 		// Boosting while a boost is live extends it and does not climb further. It keeps the
 		// box it has even if the recommender has since moved the base. A row the stored size has
@@ -489,7 +413,7 @@ func (a workspaceAPI) setTenantBoost(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &apiError{http.StatusConflict, "boost_unsupported", "this runtime has no machine sizes to boost between"})
 		return
 	}
-	if body.MaxMemMiB > 0 && !declaresRung(p, body.MaxMemMiB) {
+	if body.MaxMemMiB > 0 && !sizing.DeclaresRung(p, body.MaxMemMiB) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_rung", "max_mem_mib must be the memory of a declared machine size"})
 		return
 	}
@@ -519,18 +443,7 @@ func (a workspaceAPI) setTenantBoost(w http.ResponseWriter, r *http.Request) {
 	a.writeTenantBoost(w, r.Context(), t, lim)
 }
 
-// declaresRung: some declared class has a rung of exactly this memory.
-func declaresRung(p runtime.WorkspaceSizing, memMiB int64) bool {
-	has := func(l []runtime.WorkspaceSlot) bool {
-		return slices.ContainsFunc(l, func(s runtime.WorkspaceSlot) bool { return s.MemMiB == memMiB })
-	}
-	if len(p.SlotClasses) == 0 {
-		return has(p.Slots)
-	}
-	return slices.ContainsFunc(p.SlotClasses, func(c runtime.WorkspaceSlotClass) bool { return has(c.Slots) })
-}
-
-// --- the resolver ---
+// --- the resolver (its rules are internal/sizing) ---
 //
 // Precedence is boost > auto > the stored choice > the tenant default. The stored choice and the
 // tenant default are what resolveWorkspaceSize / resolveSlotClass already answer; this layer sits on
@@ -540,79 +453,8 @@ func declaresRung(p runtime.WorkspaceSizing, memMiB int64) bool {
 // through to the deployment default, which could be on another architecture. That strictness is the
 // override path's contract; the non-override resolution is unchanged.
 
-// nextStart is the answer to "what will the next start run on, and why".
-type nextStart struct {
-	MemBytes  int64
-	SlotClass string
-	// Source is where MemBytes/SlotClass came from: "stored" (the member's stored choice or
-	// the tenant default), "boost" or, later, "auto".
-	Source string
-	// Until is when the deciding override ends (RFC3339 UTC), "" for a stored choice.
-	Until string
-	// Note is why an override that exists was NOT applied, "" otherwise.
-	Note string
-
-	// The base box: what the next start would run on with no override. A boost is one rung
-	// above it. Zero value when the runtime has no rungs.
-	baseClass  string
-	baseLadder []runtime.WorkspaceSlot
-	baseIdx    int
-}
-
 // boostNow is the clock the boost resolver reads. A test replaces it.
 var boostNow = time.Now
-
-// ladderOf returns the ascending rungs of a class; the profile's default ladder when the
-// deployment declared no classes.
-func ladderOf(p runtime.WorkspaceSizing, classID string) []runtime.WorkspaceSlot {
-	if len(p.SlotClasses) == 0 {
-		return p.Slots
-	}
-	for _, c := range p.SlotClasses {
-		if c.ID == classID {
-			return c.Slots
-		}
-	}
-	return nil
-}
-
-// rungIndex is rungFor's rule on the declared ladder: the smallest rung whose memory holds the
-// requirement, the top rung when none does, and 0 (the smallest rung) for a requirement of 0.
-func rungIndex(ladder []runtime.WorkspaceSlot, memBytes int64) int {
-	want := memBytes / mib
-	for i, s := range ladder {
-		if want <= s.MemMiB {
-			return i
-		}
-	}
-	return len(ladder) - 1
-}
-
-// classUsable: the class is declared by the deployment and allowed for the tenant, the same two
-// tests resolveSlotClass applies to a stored class.
-func classUsable(p runtime.WorkspaceSizing, lim tenantLimits, id string) bool {
-	if len(p.SlotClasses) == 0 {
-		return id == ""
-	}
-	if !slices.ContainsFunc(p.SlotClasses, func(c runtime.WorkspaceSlotClass) bool { return c.ID == id }) {
-		return false
-	}
-	return len(lim.AllowedSlotClasses) == 0 || slices.Contains(lim.AllowedSlotClasses, id)
-}
-
-// boostTargetOK reports whether a rung is within every bound a boost must respect: the
-// tenant's and the deployment's memory maximum (resolveWorkspaceSize's clamps) and the highest
-// rung the tenant admin allowed for a boost.
-func (m *manager) boostTargetOK(lim tenantLimits, s runtime.WorkspaceSlot) bool {
-	b := s.MemMiB * mib
-	if lim.MaxWorkspaceMem > 0 && b > lim.MaxWorkspaceMem {
-		return false
-	}
-	if m.memMaxBytes > 0 && b > m.memMaxBytes {
-		return false
-	}
-	return lim.BoostMaxMemMiB <= 0 || s.MemMiB <= lim.BoostMaxMemMiB
-}
 
 func (m *manager) tenantLimitsOf(ctx context.Context, tenantID string) tenantLimits {
 	if t, err := m.store.GetTenant(ctx, tenantID); err == nil {
@@ -623,18 +465,15 @@ func (m *manager) tenantLimitsOf(ctx context.Context, tenantID string) tenantLim
 
 // overlaySizeOverrides applies the live, still-valid overrides on top of the box the stored
 // choice resolved to (baseMem, baseClass).
-func (m *manager) overlaySizeOverrides(ctx context.Context, ws store.Workspace, baseMem int64, baseClass string) nextStart {
-	ns := nextStart{MemBytes: baseMem, SlotClass: baseClass, Source: "stored", baseClass: baseClass}
+func (m *manager) overlaySizeOverrides(ctx context.Context, ws store.Workspace, baseMem int64, baseClass string) sizing.NextStart {
 	p := m.workspaceSizing()
-	if p.MemMeaning != runtime.MemMeaningSlot || ws.MembershipID == "" {
+	if ws.MembershipID == "" {
+		return sizing.NextStart{MemBytes: baseMem, SlotClass: baseClass, Source: "stored", BaseClass: baseClass}
+	}
+	ns := sizing.Stored(p, baseMem, baseClass)
+	if len(ns.BaseLadder) == 0 {
 		return ns
 	}
-	ns.baseLadder = ladderOf(p, baseClass)
-	if len(ns.baseLadder) == 0 {
-		return ns
-	}
-	ns.baseIdx = rungIndex(ns.baseLadder, baseMem)
-
 	// Precedence boost > auto. The auto override (#4334) is applied FIRST by the recommender's
 	// own code path when it lands: it moves the base box, and a boost is one rung above that.
 	ov, ok, err := m.store.GetSizeOverride(ctx, ws.MembershipID, store.SizeOverrideBoost)
@@ -642,46 +481,14 @@ func (m *manager) overlaySizeOverrides(ctx context.Context, ws store.Workspace, 
 		ns.Note = "boost could not be read"
 		return ns
 	}
-	if !ok {
+	if !ok || !sizing.Live(ov, boostNow()) {
 		return ns
 	}
-	if ov.ExpiresAt != "" {
-		if exp, perr := time.Parse(time.RFC3339, ov.ExpiresAt); perr != nil || !boostNow().Before(exp) {
-			return ns // expired (or unreadable, which is treated the same): inert, never an error
-		}
-	}
-	lim := m.tenantLimitsOf(ctx, ws.TenantID)
-	switch {
-	case !lim.BoostEnabled:
-		ns.Note = "boost is switched off for this tenant"
-		return ns
-	case ov.SlotClass != baseClass:
-		ns.Note = "the boost was for another machine class"
-		return ns
-	case !classUsable(p, lim, ov.SlotClass):
-		ns.Note = "the boost's machine class is not available here"
-		return ns
-	}
-	idx := slices.IndexFunc(ns.baseLadder, func(s runtime.WorkspaceSlot) bool { return s.MemMiB == ov.MemMiB })
-	switch {
-	case idx < 0:
-		ns.Note = "the boost's rung is no longer declared"
-		return ns
-	case idx <= ns.baseIdx:
-		ns.Note = "the boost is no bigger than the box the next start already uses"
-		return ns
-	case !m.boostTargetOK(lim, ns.baseLadder[idx]):
-		ns.Note = "the boost's rung is above a memory limit"
-		return ns
-	}
-	ns.MemBytes = ns.baseLadder[idx].MemMiB * mib
-	ns.Source = store.SizeOverrideBoost
-	ns.Until = ov.ExpiresAt
-	return ns
+	return ns.WithBoost(p, m.boostPolicy(m.tenantLimitsOf(ctx, ws.TenantID)), ov)
 }
 
 // resolveNextStart answers what ws's NEXT start runs on, the same way withResolvedSize does.
-func (m *manager) resolveNextStart(ctx context.Context, ws store.Workspace) nextStart {
+func (m *manager) resolveNextStart(ctx context.Context, ws store.Workspace) sizing.NextStart {
 	mem := m.resolveWorkspaceMemBytes(ctx, ws)
 	class, _ := m.resolveSlotClass(ctx, ws)
 	return m.overlaySizeOverrides(ctx, ws, mem, class)
@@ -697,8 +504,14 @@ func (m *manager) sizeUntil(ctx context.Context, ws store.Workspace) time.Time {
 	return time.Time{}
 }
 
-// boxBigger: restarting would land on a bigger box than the one running. A box of another class is
-// a different machine (and maybe architecture), so a class change counts even at equal memory.
-func boxBigger(next, running *sizingBox) bool {
-	return next.MemMiB > running.MemMiB || (next.MemMiB == running.MemMiB && next.Class != running.Class)
+// workspaceSizing is what the size axes mean on this deployment's runtime.
+func (m *manager) workspaceSizing() runtime.WorkspaceSizing { return runtime.SizingOf(m.rtFactory) }
+
+// workspaceSizingProfile (GET /api/admin/workspace-sizing) — read-only description of
+// this deployment's size axes. Any signed-in identity may read it: the member detail
+// that consumes it is tenant_admin-only, but the instance type a person's own
+// workspace runs on is visible from inside that workspace anyway (nproc, cgroup), so
+// gating it would protect nothing while forcing the Console to guess.
+func (a adminAPI) workspaceSizingProfile(w http.ResponseWriter, _ *http.Request, _ store.Identity) {
+	writeJSON(w, http.StatusOK, a.mgr.workspaceSizing())
 }

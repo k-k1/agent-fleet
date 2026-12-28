@@ -27,7 +27,7 @@
 //   - **Never block a request on GitHub.** The block rides on GET /api/env/ws-settings,
 //     which the Console loads whenever a workspace is opened. A read returns whatever was
 //     last fetched and starts the refresh on its own goroutine; it never waits.
-//   - **When in doubt, say nothing** (the workspace_stale.go stance). A deployment with
+//   - **When in doubt, say nothing** (the internal/runtime/stale.go stance). A deployment with
 //     no outbound network never gets an answer, so the block is simply absent and the
 //     Console draws no row — neither "fine" nor a warning. A failed refresh keeps the
 //     previous answer rather than downgrading a live watcher to "unknown".

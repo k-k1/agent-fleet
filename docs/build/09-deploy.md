@@ -62,7 +62,7 @@ address inside the cluster — the CP serves them on a second port, `AF_CP_INTER
 in `deploy/kubernetes/`), and the internal Service (`af-cp-internal`) targets that port alone; the
 CP injects its address as `AF_CP_INTERNAL_URL` next to an unchanged `AF_CP_BASE_URL`. It carries
 only the routes the agent calls, each authenticated by its own per-membership bearer token
-(`workspaceRoutes` in `control-plane/workspace_listener.go`), and answers 404 for everything
+(`Routes` in `control-plane/internal/wslistener`), and answers 404 for everything
 else: the Console, the admin API, the login routes and the egress proxy's `/internal/egress*`.
 It has no auth gate, drops the identity header and every forwarding header, and takes the
 connection's own address as the client whatever `AF_TRUSTED_PROXY_HOPS` says. Nothing a browser

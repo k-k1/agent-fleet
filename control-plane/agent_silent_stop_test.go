@@ -12,6 +12,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // namedFactory hands each workspace its own runtime, keyed by container name.
@@ -295,7 +296,7 @@ func TestSilentStopRespectsTheLeaseAndDoesNotDoubleStop(t *testing.T) {
 	f.flag(0, time.Hour)
 	op := store.NewID()
 	now := time.Now().UTC()
-	if ok, err := f.st.AcquireSessionShareOwnerLease(ctx, f.ws[0].MembershipID, op, leaseTS(now), leaseTS(now.Add(time.Minute))); err != nil || !ok {
+	if ok, err := f.st.AcquireSessionShareOwnerLease(ctx, f.ws[0].MembershipID, op, wslease.TS(now), wslease.TS(now.Add(time.Minute))); err != nil || !ok {
 		t.Fatalf("acquire share lease: %v %v", ok, err)
 	}
 	c := silentCandidate{rt: f.rts[0], ws: f.ws[0], key: f.keys[0]}

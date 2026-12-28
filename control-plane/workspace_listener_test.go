@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslistener"
 )
 
 const privateWorkspaceTestPeer = "172.17.0.2:1234"
@@ -54,9 +55,9 @@ func TestWorkspaceRoutesAreRegistered(t *testing.T) {
 		p, _ := routeSample(line)
 		registered[p] = true
 	}
-	for p := range workspaceRoutes {
+	for p := range wslistener.Routes {
 		if !registered[p] {
-			t.Errorf("workspaceRoutes lists %q, which buildMux does not register", p)
+			t.Errorf("wslistener.Routes lists %q, which buildMux does not register", p)
 		}
 	}
 }
@@ -76,7 +77,7 @@ func TestWorkspaceListenerServesOnlyWorkspaceRoutes(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
-		if workspaceRoutes[pattern] {
+		if wslistener.Routes[pattern] {
 			served++
 			if w.Code == http.StatusNotFound && strings.HasPrefix(w.Body.String(), "404 page not found") {
 				t.Errorf("%s: workspace route answered the listener's 404", line)
@@ -88,9 +89,9 @@ func TestWorkspaceListenerServesOnlyWorkspaceRoutes(t *testing.T) {
 			t.Errorf("%s: reachable on the workspace listener (%d %s)", line, w.Code, w.Body.String())
 		}
 	}
-	if served != len(workspaceRoutes) || refused < 100 {
+	if served != len(wslistener.Routes) || refused < 100 {
 		t.Fatalf("checked %d workspace routes (want %d) and %d others: the sampling is broken",
-			served, len(workspaceRoutes), refused)
+			served, len(wslistener.Routes), refused)
 	}
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/"},
@@ -154,19 +155,19 @@ func TestWorkspaceEdgeStripsHeadersAndUsesPeerAddress(t *testing.T) {
 
 	var seen *http.Request
 	var info clientIPInfo
-	h := workspaceEdge(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	h := wslistener.Edge(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		seen, info = r, clientIPFrom(r.Context())
-	}), "X-Custom-Email")
+	}), "X-Custom-Email", withPeerIP)
 	r := httptest.NewRequest("GET", "/internal/docs", nil)
 	r.RemoteAddr = "10.1.2.3:5555"
-	for _, hdr := range append([]string{"X-Custom-Email"}, workspaceUntrustedHeaders...) {
+	for _, hdr := range append([]string{"X-Custom-Email"}, wslistener.UntrustedHeaders...) {
 		r.Header.Set(hdr, "203.0.113.9")
 	}
 	h.ServeHTTP(httptest.NewRecorder(), r)
 	if !info.OK || info.IP.String() != "10.1.2.3" || info.Forwarded {
 		t.Errorf("client = %+v, want the peer 10.1.2.3 with no forwarding", info)
 	}
-	for _, hdr := range append([]string{"X-Custom-Email"}, workspaceUntrustedHeaders...) {
+	for _, hdr := range append([]string{"X-Custom-Email"}, wslistener.UntrustedHeaders...) {
 		if v := seen.Header.Get(hdr); v != "" {
 			t.Errorf("%s reached the handler: %q", hdr, v)
 		}
@@ -232,10 +233,10 @@ func TestWorkspaceEnvCarriesInternalURL(t *testing.T) {
 
 // Every KNOWN request the Agent sends to the CP (workspace/agent: docs_sync, branchrule,
 // mcpreg, awsx, mcpx memo/schedule, gitx git-oauth, engines, git and git-lfs) must reach its
-// handler on the workspace listener. Dropping one from workspaceRoutes breaks that feature
+// handler on the workspace listener. Dropping one from wslistener.Routes breaks that feature
 // only where AF_CP_INTERNAL_LISTEN is set, which no other test would notice. The list is
 // written by hand — the Agent is another Go module — so a NEW Agent → CP call has to be
-// added here and to workspaceRoutes together; nothing detects one that was not.
+// added here and to wslistener.Routes together; nothing detects one that was not.
 func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 	cfg, mux := smokeEnvWith(t, allRouteSwitches(t)...)
 	h := workspaceListenerHandler(mux, cfg.mgr)
@@ -306,7 +307,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 		req := httptest.NewRequest(c.method, c.path, nil)
 		req.RemoteAddr = privateWorkspaceTestPeer
 		_, pattern := mux.Handler(req)
-		if !workspaceRoutes[pattern] {
+		if !wslistener.Routes[pattern] {
 			t.Errorf("%s %s (pattern %q) is not served on the workspace listener", c.method, c.path, pattern)
 			continue
 		}
@@ -320,7 +321,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 
 // Every /internal/ path the Agent's own code names must be served on the workspace listener:
 // the Agent sends it to AF_CP_INTERNAL_URL when that is set, and a pattern left off
-// workspaceRoutes answers 404 there and nowhere else. A path built by concatenation
+// wslistener.Routes answers 404 there and nowhere else. A path built by concatenation
 // ("/internal/schedules/"+id+"/runs/silent") is checked whole: every literal piece must
 // match a pattern's segments, and a non-literal piece stands for one segment of anything.
 // The HTTP method is not checked here; TestWorkspaceListenerServesKnownAgentCalls does that.
@@ -329,7 +330,7 @@ func TestWorkspaceListenerCoversAgentInternalPaths(t *testing.T) {
 	if len(paths) < 10 {
 		t.Fatalf("found only %d /internal/ paths in the Agent: the scan is broken", len(paths))
 	}
-	for _, p := range uncoveredPaths(paths, workspaceRoutes) {
+	for _, p := range uncoveredPaths(paths, wslistener.Routes) {
 		t.Errorf("the Agent calls %s, which the workspace listener does not serve", p)
 	}
 }
@@ -485,7 +486,7 @@ func TestLFSHrefsFollowTheListener(t *testing.T) {
 	mgr := &manager{store: st, master32: master, dataRoot: dataRoot, internalBaseURL: internalURL}
 	g := newGitServerAPI(mgr, pubURL)
 	pub.Config.Handler = g.gitMux()
-	internal.Config.Handler = workspaceEdge(g.gitMux(), "")
+	internal.Config.Handler = wslistener.Edge(g.gitMux(), "", withPeerIP)
 	pub.Start()
 	internal.Start()
 
@@ -558,28 +559,5 @@ func TestRepoDTOCloneURLStaysPublicWithInternalURL(t *testing.T) {
 	dto := g.repoDTO(store.MembershipView{TenantSlug: "t"}, store.GitRepo{Name: "r"})
 	if dto.CloneURL != "https://af.example/git/t/r.git" {
 		t.Errorf("clone_url = %q, want the public one", dto.CloneURL)
-	}
-}
-
-// On a docker host a wildcard bind puts the workspace listener on the LAN; the CP says so at
-// start. Kubernetes binds the pod's every interface on purpose and must stay quiet.
-func TestWorkspaceListenerOnEveryInterface(t *testing.T) {
-	for _, tc := range []struct {
-		profile, addr string
-		want          bool
-	}{
-		{"local", ":8098", true},
-		{"", "0.0.0.0:8098", true},
-		{"docker", "[::]:8098", true},
-		{"local", "172.17.0.1:8098", false},
-		{"local", "127.0.0.1:8098", false},
-		{"local", "not-an-address", false},
-		{"kubernetes", ":8098", false},
-		{"ecs", ":8098", false},
-		{"native", ":8098", false},
-	} {
-		if got := workspaceListenerOnEveryInterface(tc.profile, tc.addr); got != tc.want {
-			t.Errorf("workspaceListenerOnEveryInterface(%q, %q) = %v, want %v", tc.profile, tc.addr, got, tc.want)
-		}
 	}
 }

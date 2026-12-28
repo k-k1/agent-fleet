@@ -5,7 +5,7 @@ package main
 //
 //  1. The `tenantAPI` / `adminAPI` types themselves, which cannot be aliases: cloudcost.go,
 //     usage.go, audit.go, admin_stats.go, admin_sessions.go, metrics.go, usage_hourly.go,
-//     cost_profile.go and workspace_sizing.go all use `adminAPI` as a method receiver, and
+//     cost_profile.go and workspace_boost.go all use `adminAPI` as a method receiver, and
 //     Go cannot define a method on another package's type, so the type has to stay in
 //     package main.
 //  2. A thin wrapper per moved handler. routes.go registers unexported methods such as
@@ -29,6 +29,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/cidrlist"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sizing"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/tenantsrv"
 )
@@ -338,11 +339,11 @@ func (d cpTenant) ResolveSlotClass(ctx context.Context, ws store.Workspace) (str
 
 func (d cpTenant) ResolveNextStart(ctx context.Context, ws store.Workspace) (tenantsrv.NextStart, bool) {
 	ns := d.m.resolveNextStart(ctx, ws)
-	if len(ns.baseLadder) == 0 {
+	if len(ns.BaseLadder) == 0 {
 		return tenantsrv.NextStart{}, false
 	}
 	return tenantsrv.NextStart{
-		SlotClass: ns.SlotClass, MemMiB: ns.baseLadder[rungIndex(ns.baseLadder, ns.MemBytes)].MemMiB,
+		SlotClass: ns.SlotClass, MemMiB: ns.BaseLadder[sizing.RungIndex(ns.BaseLadder, ns.MemBytes)].MemMiB,
 		Source: ns.Source, Until: ns.Until,
 	}, true
 }
