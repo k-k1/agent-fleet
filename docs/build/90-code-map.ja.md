@@ -56,7 +56,7 @@ source_of_truth: "コード"
 | 関心事 | どこから探すか |
 |---|---|
 | サインイン | `oauth.go`（フローとログインセッション）・`tenant_login.go`（テナントごとのログイン規則）・`oauth_link.go`（2 つ目のサインイン方法の紐づけ）。IdP アダプタとテナント定義 provider のレジストリは `internal/auth` |
-| git プロバイダと Jira の OAuth | `oauth_bitbucket.go`・`oauth_github_device.go`・`oauth_jira.go`・`tenant_git_oauth*.go`・`git_oauth_bridge.go`・`internal/tokengrant`・`internal/githubapp`（[08 §8.4.1](08-integrations.ja.md#841-oauth-アプリの持ち主はテナント)）|
+| git プロバイダと Jira の OAuth | `internal/connectsrv`・`tenant_git_oauth*.go`・`git_oauth_bridge.go`・`internal/tokengrant`・`internal/githubapp`（[08 §8.4.1](08-integrations.ja.md#841-oauth-アプリの持ち主はテナント)）|
 | テナント・identity・membership | `resolver.go`・`manager.go`・`pat.go`・`system_tenant.go`。テナントと membership の HTTP 層は `internal/tenantsrv` |
 | Workspace のライフサイクル | `workspace_*.go`・`agent_client.go`・`agent_dial.go`。Runtime アダプタ（docker・native・ecs・ecs-ec2）は `internal/runtime`（[03 §3.3](03-control-plane.ja.md#33-manager-と-runtime-抽象)）|
 | agent への中継 | `proxy.go`（REST・SSE ストリーム・端末の WebSocket）・`preview*.go`・`browser.go`・`fs_file_proxy.go` |

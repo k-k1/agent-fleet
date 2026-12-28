@@ -11,7 +11,7 @@
 - 関連：[0031](0031-mcp-registry.ja.md)（レジストリ。その「残り」に OAuth の MCP は af から扱わないとあり、
   却下した選択肢に「af が MCP のプロキシになる」がある。決定 6 で見直す）/ [0118](0118-mcp-oauth.ja.md)
   （反対側：自分の `/mcp` のための認可サーバーとしての af）/ [0040](0040-project-mcp.ja.md)（プロジェクトの
-  MCP。本書の範囲外）/ `docs/log/80` と `control-plane/oauth_jira.go`（本書が再利用する「CP がコールバック、
+  MCP。本書の範囲外）/ `docs/log/80` と `control-plane/internal/connectsrv/jira.go`（本書が再利用する「CP がコールバック、
   トークンは Workspace」の分担）
 
 ## 背景

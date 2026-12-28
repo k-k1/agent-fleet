@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/connectsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
@@ -52,15 +53,15 @@ func gitOAuthScopeLists(provider string) []gitOAuthScopeList {
 		return nil
 	}
 	var base []string
-	for _, sc := range strings.Fields(jiraScopes) {
+	for _, sc := range strings.Fields(connectsrv.JiraScopes) {
 		if sc != "offline_access" {
 			base = append(base, sc)
 		}
 	}
 	return []gitOAuthScopeList{
 		{Group: "base", Classic: base},
-		{Group: scopeGroupJiraSoftware, Granular: strings.Fields(jiraSoftwareScopes)},
-		{Group: scopeGroupConfluence, Classic: strings.Fields(confluenceClassicScopes), Granular: strings.Fields(confluenceGranularScopes)},
+		{Group: connectsrv.GroupJiraSoftware, Granular: strings.Fields(connectsrv.JiraSoftwareScopes)},
+		{Group: connectsrv.GroupConfluence, Classic: strings.Fields(connectsrv.ConfluenceClassicScopes), Granular: strings.Fields(connectsrv.ConfluenceGranularScopes)},
 	}
 }
 
@@ -441,7 +442,7 @@ func (a tenantGitOAuthAPI) availability(w http.ResponseWriter, r *http.Request, 
 
 // gitOAuthRedirectURI is the callback the tenant has to register with the provider, or
 // "" when the flow has none. One definition, used by the admin form and by the flow
-// itself (oauth_bitbucket.go), so the value shown can never drift from the value sent.
+// itself (internal/connectsrv), so the value shown can never drift from the value sent.
 // (GitHub uses the device flow and has none; Bitbucket and Jira are code grants.)
 func (m *manager) gitOAuthRedirectURI(provider string) string {
 	if m.publicBaseURL == "" {

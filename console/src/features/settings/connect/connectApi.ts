@@ -65,7 +65,7 @@ export type GitOAuthAvailability = {
 export const getGitOAuthAvailability = (): Promise<Reply<Record<string, GitOAuthAvailability>>> =>
   api("api/git-oauth");
 
-// --- GitHub device flow (control-plane/oauth_github_device.go) ---------------------------
+// --- GitHub device flow (control-plane/internal/connectsrv) ---------------------------
 
 export type GithubOAuthStart = {
   flow_id: string;
@@ -95,7 +95,7 @@ export const startGithubOAuth = (): Promise<Reply<GithubOAuthStart>> =>
 export const pollGithubOAuth = (flowId: string): Promise<Reply<GithubOAuthPoll>> =>
   apiJSON("api/connections/git/github/oauth/poll", "POST", { flow_id: flowId });
 
-// --- Bitbucket OAuth start (control-plane/oauth_bitbucket.go) ----------------------------
+// --- Bitbucket OAuth start (control-plane/internal/connectsrv) ----------------------------
 
 export type BitbucketOAuthStart = { authorize_url: string };
 

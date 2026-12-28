@@ -2,10 +2,6 @@ package main
 
 import (
 	"context"
-	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
-	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
 	"net/http"
 	"net/url"
@@ -16,11 +12,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/localredirect"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
@@ -869,11 +869,11 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	// flow used to be proxied to the Agent (restLogin), which is why the paths keep
 	// their shape — the Console calls exactly the same two endpoints.
 	conn := cfg.connections()
-	mux.HandleFunc("POST /api/connections/git/github/oauth/start", conn.handleGithubDeviceStart)
-	mux.HandleFunc("POST /api/connections/git/github/oauth/poll", conn.handleGithubDevicePoll)
-	mux.HandleFunc("GET /api/connections/git/bitbucket/oauth/start", conn.handleBitbucketOAuthStart)
-	mux.HandleFunc("GET /api/oauth/bitbucket/callback", conn.handleBitbucketOAuthCallback)
-	mux.HandleFunc("GET /api/oauth/jira/callback", conn.handleJiraOAuthCallback)
+	mux.HandleFunc("POST /api/connections/git/github/oauth/start", conn.GitHubStart)
+	mux.HandleFunc("POST /api/connections/git/github/oauth/poll", conn.GitHubPoll)
+	mux.HandleFunc("GET /api/connections/git/bitbucket/oauth/start", conn.BitbucketStart)
+	mux.HandleFunc("GET /api/oauth/bitbucket/callback", conn.BitbucketCallback)
+	mux.HandleFunc("GET /api/oauth/jira/callback", conn.JiraCallback)
 	mux.HandleFunc("POST /api/connections/teams/oauth/start", withRes(cfg.handleTeamsOAuthStart))
 	mux.HandleFunc("DELETE /api/connections/teams", proxy.withResolved(cfg.teamsDisconnect(rest)))
 	mux.HandleFunc("POST /api/connections/teams/confirm", proxy.withResolved(cfg.teamsConfirm(rest)))
@@ -950,8 +950,8 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /api/connections/codex/device/poll", restLogin)
 	// OAuth (docs/log/80 §80.17): the CP builds the authorize URL on start, then receives
 	// the callback and passes the token to the Agent (same shape as Bitbucket,
-	// oauth_jira.go). Only the site choice is a Console -> Agent proxy.
-	mux.HandleFunc("POST /api/connections/jira/oauth/start", conn.handleJiraOAuthStart)
+	// internal/connectsrv). Only the site choice is a Console -> Agent proxy.
+	mux.HandleFunc("POST /api/connections/jira/oauth/start", conn.JiraStart)
 }
 
 // Internal git provider (docs/reference/internal-git-provider, ADR 0010).

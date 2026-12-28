@@ -9,7 +9,7 @@
 //	CP: consume the state once, require the browser's session to be the member who started it,
 //	    forward code / iss / state to that workspace's Agent, redirect to the Console
 //
-// The split is the connections one (oauth_jira.go) without the token exchange: the verifier,
+// The split is the connections one (internal/connectsrv) without the token exchange: the verifier,
 // the code exchange and the tokens stay in the Agent, so nothing in this file ever holds a
 // token, a code's meaning or a verifier. The code is forwarded and forgotten.
 //

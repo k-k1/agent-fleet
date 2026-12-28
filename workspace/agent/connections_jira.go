@@ -178,7 +178,7 @@ func storeJiraConn(w http.ResponseWriter, fn func(*secrets.Data) error) {
 var errJiraSiteGone = errors.New("the Jira connection changed meanwhile; pick the site again")
 
 // handleJiraOAuthStore — PUT /connections/jira/oauth, called by the CP at the end of the
-// code grant (oauth_jira.go). The CP forwards the tokens and forgets them; everything
+// code grant (control-plane/internal/connectsrv). The CP forwards the tokens and forgets them; everything
 // that turns them into a usable connection happens here, where the token is allowed to
 // live.
 //

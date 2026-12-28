@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/connectsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -246,8 +247,8 @@ func TestGitOAuthStartDoesNotFallBackToEnv(t *testing.T) {
 		call func(http.ResponseWriter, *http.Request)
 		body string
 	}{
-		{"bitbucket", cfg.connections().handleBitbucketOAuthStart, ""},
-		{"github", cfg.connections().handleGithubDeviceStart, "{}"},
+		{"bitbucket", cfg.connections().BitbucketStart, ""},
+		{"github", cfg.connections().GitHubStart, "{}"},
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/api/connections/git/"+tc.name+"/oauth/start", strings.NewReader(tc.body))
 		r.Header.Set("X-Forwarded-Email", "user@sub.co.jp")
@@ -282,7 +283,7 @@ func TestBitbucketStartSeparatesAMissingPublicBaseURLFromAMissingApp(t *testing.
 		r.Header.Set("X-Forwarded-Email", "user@sub.co.jp")
 		r.Header.Set("X-AF-Tenant", "sub")
 		w := httptest.NewRecorder()
-		cfg.connections().handleBitbucketOAuthStart(w, r)
+		cfg.connections().BitbucketStart(w, r)
 		return w
 	}
 
@@ -385,7 +386,7 @@ func TestJiraScopeGroupsAreOptInAndReachTheAuthorizeURL(t *testing.T) {
 		r.Header.Set("X-Forwarded-Email", "user@sub.co.jp")
 		r.Header.Set("X-AF-Tenant", "sub")
 		w := httptest.NewRecorder()
-		cfg.connections().handleJiraOAuthStart(w, r)
+		cfg.connections().JiraStart(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatalf("start: %d %s", w.Code, w.Body.String())
 		}
@@ -432,7 +433,7 @@ func TestJiraScopeGroupsAreOptInAndReachTheAuthorizeURL(t *testing.T) {
 		t.Fatalf("save with group: %d %s", w.Code, w.Body.String())
 	}
 	sc := scope()
-	for _, want := range strings.Fields(jiraScopes + " " + jiraSoftwareScopes) {
+	for _, want := range strings.Fields(connectsrv.JiraScopes + " " + connectsrv.JiraSoftwareScopes) {
 		if !strings.Contains(" "+sc+" ", " "+want+" ") {
 			t.Errorf("scope %q is missing %q", sc, want)
 		}
@@ -448,7 +449,7 @@ func TestJiraScopeGroupsAreOptInAndReachTheAuthorizeURL(t *testing.T) {
 		t.Fatalf("save with confluence: %d %s", w.Code, w.Body.String())
 	}
 	sc = scope()
-	for _, want := range strings.Fields(jiraScopes + " " + confluenceScopes) {
+	for _, want := range strings.Fields(connectsrv.JiraScopes + " " + connectsrv.ConfluenceClassicScopes + " " + connectsrv.ConfluenceGranularScopes) {
 		if !strings.Contains(" "+sc+" ", " "+want+" ") {
 			t.Errorf("confluence scope %q is missing %q", sc, want)
 		}
@@ -487,7 +488,7 @@ func TestGitOAuthScopeListsMatchAuthorizeScopes(t *testing.T) {
 		got = append(got, l.Granular...)
 		counts[l.Group] = [2]int{len(l.Classic), len(l.Granular)}
 	}
-	want := strings.Fields(jiraScopesFor([]string{scopeGroupJiraSoftware, scopeGroupConfluence}))
+	want := strings.Fields(connectsrv.JiraScopesFor([]string{connectsrv.GroupJiraSoftware, connectsrv.GroupConfluence}))
 	var wantNoOffline []string
 	for _, s := range want {
 		if s != "offline_access" {
@@ -600,5 +601,31 @@ func TestTeamsSecretExpiryDate(t *testing.T) {
 		if p.SecretCanExpire != (p.Provider == gitOAuthTeams) {
 			t.Errorf("card %s: %+v", p.Provider, p)
 		}
+	}
+}
+
+// jira belongs to the closed provider set, and each provider yields its own callback URL.
+// GitHub uses the device flow and so has none: giving it one would make the admin screen
+// display a value nobody can be told to register.
+func TestJiraIsAGitOAuthProvider(t *testing.T) {
+	if !validGitOAuthProvider(gitOAuthJira) {
+		t.Fatal("jira is not in the closed provider set")
+	}
+	if !gitOAuthNeedsSecret(gitOAuthJira) {
+		t.Error("jira's code grant needs a client secret")
+	}
+	m := &manager{publicBaseURL: "https://af.example/"}
+	if got := m.gitOAuthRedirectURI(gitOAuthJira); got != "https://af.example/api/oauth/jira/callback" {
+		t.Errorf("jira redirect = %q", got)
+	}
+	if got := m.gitOAuthRedirectURI(gitOAuthBitbucket); got != "https://af.example/api/oauth/bitbucket/callback" {
+		t.Errorf("bitbucket redirect = %q", got)
+	}
+	if got := m.gitOAuthRedirectURI(gitOAuthGitHub); got != "" {
+		t.Errorf("github redirect = %q, want empty (device flow)", got)
+	}
+	none := &manager{}
+	if got := none.gitOAuthRedirectURI(gitOAuthJira); got != "" {
+		t.Errorf("no PUBLIC_BASE_URL should yield no redirect, got %q", got)
 	}
 }
