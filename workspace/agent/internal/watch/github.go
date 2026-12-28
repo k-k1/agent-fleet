@@ -176,7 +176,8 @@ type ghCursor struct {
 	ViewV int `json:"view_v,omitempty"`
 	// StatusV is ViewV's for the combined status: 0 predates the description being kept.
 	StatusV int `json:"status_v,omitempty"`
-	// Statuses is, by context, what each commit status of the head last said and since when.
+	// Statuses is, by context, what each commit status of StatusHead last said and since when.
+	StatusHead    string                  `json:"status_head,omitempty"`
 	Statuses      map[string]ghStatusSeen `json:"status_seen,omitempty"`
 	ThreadEpisode int                     `json:"thread_episode,omitempty"`
 	ThreadHigh    int                     `json:"thread_high,omitempty"`
@@ -204,8 +205,13 @@ type ghStatusSeen struct {
 // description were first read. A workflow that re-posts the same verdict (migration-version.yml,
 // on every push to the base) then keeps the version, while a result that changed and came back,
 // with a pending or other state read in between, is a new one. A re-run that no read saw in any
-// other state and that posts the same words and URL cannot be told from a re-post.
-func (c *ghCursor) stampStatuses(st []ghStatusItem) {
+// other state and that posts the same words and URL cannot be told from a re-post. Another
+// head's times are not carried over: a force-push can bring the earlier head back. A cursor from
+// before has no times, so a re-post between its last read and the next one is told once more.
+func (c *ghCursor) stampStatuses(head string, st []ghStatusItem) {
+	if c.StatusHead != head {
+		c.StatusHead, c.Statuses = head, nil
+	}
 	seen := make(map[string]ghStatusSeen, len(st))
 	for i, s := range st {
 		now := ghStatusSeen{State: s.State, TargetURL: s.TargetURL, Description: s.Description, Since: s.UpdatedAt}
@@ -395,7 +401,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			return nil, raw, Hint{}, err
 		}
 		cur.StatusV = ghStatusV
-		cur.stampStatuses(status.Statuses)
+		cur.stampStatuses(head, status.Statuses)
 		cs := summarizeChecks(runs, status)
 		// Pages the read stopped short of (the page limit) may hold a failing or running check: the
 		// view says it is partial and never "passed", and counts only what it observed.
