@@ -160,13 +160,18 @@ func (s *SQL) UpsertIdentity(ctx context.Context, email, key, roleHint string) (
 		return Identity{}, derr
 	}
 	prevEmail := s.emailByUserKey(ctx, key)
-	if _, err := s.db.ExecContext(ctx,
+	now := NowTS()
+	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO identity(id, email, user_key, role, status, last_login_at)
 		 VALUES(?, ?, ?, 'user', 'active', ?)
 		 ON CONFLICT(user_key) DO UPDATE SET
 		   last_login_at = excluded.last_login_at,
 		   email = CASE WHEN excluded.email <> '' THEN excluded.email ELSE identity.email END`,
-		NewID(), email, key, NowTS()); err != nil {
+		NewID(), email, key, now)
+	if email != "" && isUniqueViolation(err) {
+		err = s.updateRacedIdentity(ctx, email, key, now, err)
+	}
+	if err != nil {
 		return Identity{}, err
 	}
 	// Upgrade (never downgrade) the deployment role.
@@ -178,7 +183,7 @@ func (s *SQL) UpsertIdentity(ctx context.Context, email, key, roleHint string) (
 	}
 	var id Identity
 	var last sql.NullString
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`SELECT id, email, user_key, role, status, COALESCE(last_login_at,'') FROM identity WHERE user_key=?`, key).
 		Scan(&id.ID, &id.Email, &id.UserKey, &id.Role, &id.Status, &last)
 	id.LastLoginAt = last.String
@@ -186,6 +191,28 @@ func (s *SQL) UpsertIdentity(ctx context.Context, email, key, roleHint string) (
 		s.auditEmailChange(ctx, id.ID, id.UserKey, *prevEmail, id.Email, "login")
 	}
 	return id, err
+}
+
+// updateRacedIdentity finishes an UpsertIdentity whose insert failed with the unique violation
+// insertErr. ON CONFLICT(user_key) arbitrates on that index alone: when another request of the
+// same person commits the row between Postgres' check of the arbiter and its index writes, the
+// insert still reaches idx_identity_email and fails there. A plain UPDATE cannot lose that race,
+// because the violation means the other row is committed and this statement sees it.
+//
+// An address held by another user key stays refused: with no row for key it is insertErr, and
+// with one the UPDATE violates the same index.
+func (s *SQL) updateRacedIdentity(ctx context.Context, email, key, now string, insertErr error) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE identity SET last_login_at=?, email=? WHERE user_key=?`, now, email, key)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return insertErr
+	}
+	return nil
 }
 
 // Audit actions for an identity's address changing after the row was created (login paths;
@@ -237,17 +264,23 @@ func (s *SQL) InviteIdentity(ctx context.Context, email, key, tenantID string) (
 		return Identity{}, err
 	}
 	// ON CONFLICT DO NOTHING: an existing row is never rewritten by the insert itself.
-	if _, err := s.db.ExecContext(ctx,
+	_, insertErr := s.db.ExecContext(ctx,
 		`INSERT INTO identity(id, email, user_key, role, status, last_login_at)
 		 VALUES(?, ?, ?, 'user', 'active', ?) ON CONFLICT(user_key) DO NOTHING`,
-		NewID(), email, key, NowTS()); err != nil {
-		return Identity{}, err
+		NewID(), email, key, NowTS())
+	// A unique violation is the race updateRacedIdentity describes when the key now has a
+	// row, and an address held by another user key when it does not.
+	if insertErr != nil && !isUniqueViolation(insertErr) {
+		return Identity{}, insertErr
 	}
 	ident, ok, err := s.GetIdentityByUserKey(ctx, key)
 	if err != nil {
 		return Identity{}, err
 	}
 	if !ok {
+		if insertErr != nil {
+			return Identity{}, insertErr
+		}
 		return Identity{}, sql.ErrNoRows
 	}
 	if email == "" || ident.Email != "" {
