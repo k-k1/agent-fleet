@@ -3,7 +3,6 @@ package tokengrant
 import (
 	"context"
 	"encoding/json"
-	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant/tokengranttest"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant/tokengranttest"
 )
 
 // The token exchange takes a JSON body, unlike Bitbucket's form + Basic. Sending it the

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -37,12 +37,6 @@ import (
 // Bitbucket's grant lives in oauth_bitbucket.go; the two differ only in which leg the
 // browser walks.
 
-// The GitHub endpoints are variables so tests can point them at a stub.
-var (
-	ghDeviceCodeURL  = "https://github.com/login/device/code"
-	ghAccessTokenURL = "https://github.com/login/oauth/access_token"
-)
-
 const (
 	ghDeviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
 	// repo = private read + push. workflow is the extra scope GitHub demands for a push
@@ -51,12 +45,6 @@ const (
 	// retroactively upgraded — reconnecting mints a token with the current scopes.
 	ghDeviceScope = "repo workflow"
 )
-
-// ghDeviceHTTPClient bounds the calls OUT to github.com. ★ Not for the CP→Agent leg:
-// that one goes through agentHTTPClient, whose Transport carries the Cloud Map
-// fallback (agent_dial.go) — using the default client there is what made the Bitbucket
-// save fail with "no such host" for every workspace created after the CP task started.
-var ghDeviceHTTPClient = redirectpolicy.Client(20 * time.Second)
 
 // ghDeviceFlow is one in-flight authorization.
 //
@@ -72,7 +60,7 @@ type ghDeviceFlow struct {
 	tenant     string // tenant selector as sent at start
 	tenantID   string
 	clientID   string
-	app        githubApp // the app the flow was started with, for the checks after the grant
+	app        githubapp.App // the app the flow was started with, for the checks after the grant
 }
 
 // ghDeviceRegistry owns the in-flight flows. Process memory, like bbFlows: a
@@ -138,7 +126,7 @@ func (c config) handleGithubDeviceStart(w http.ResponseWriter, r *http.Request) 
 		Interval        int    `json:"interval"`
 		Error           string `json:"error"`
 	}
-	if err := ghDevicePostForm(ghDeviceCodeURL, url.Values{"client_id": {clientID}, "scope": {ghDeviceScope}}, &resp); err != nil {
+	if err := githubapp.PostForm(githubapp.DeviceCodeURL, url.Values{"client_id": {clientID}, "scope": {ghDeviceScope}}, &resp); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadGateway, "github_error", err.Error()})
 		return
 	}
@@ -212,7 +200,7 @@ func (c config) handleGithubDevicePoll(w http.ResponseWriter, r *http.Request) {
 		Error            string `json:"error"`
 	}
 	form := url.Values{"client_id": {f.clientID}, "device_code": {f.deviceCode}, "grant_type": {ghDeviceGrant}}
-	if err := ghDevicePostForm(ghAccessTokenURL, form, &resp); err != nil {
+	if err := githubapp.PostForm(githubapp.AccessTokenURL, form, &resp); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadGateway, "github_error", err.Error()})
 		return
 	}
@@ -265,14 +253,14 @@ func (c config) handleGithubDevicePoll(w http.ResponseWriter, r *http.Request) {
 // last and stops with the request.
 func (m *manager) afterGithubGrant(ctx context.Context, f *ghDeviceFlow, token string, expires bool) map[string]any {
 	out := map[string]any{"connected": true}
-	appType := ghAppTypeFromToken(token)
+	appType := githubapp.TypeFromToken(token)
 	if appType == "" {
 		appType = f.app.Type
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if f.app.Source == ghSourceCustom && appType != "" {
-		if err := m.store.SetTenantGitOAuthAppType(wctx, f.tenantID, gitOAuthGitHub, f.clientID, appType, ghTypeByToken); err != nil {
+	if f.app.Source == githubapp.SourceCustom && appType != "" {
+		if err := m.store.SetTenantGitOAuthAppType(wctx, f.tenantID, gitOAuthGitHub, f.clientID, appType, githubapp.TypeByToken); err != nil {
 			log.Printf("github oauth: record app type for tenant %s: %v", f.tenantID, err)
 		}
 	}
@@ -288,11 +276,11 @@ func (m *manager) afterGithubGrant(ctx context.Context, f *ghDeviceFlow, token s
 	if expires {
 		out["token_expires"] = true
 	}
-	if appType == ghTypeGitHubApp {
+	if appType == githubapp.TypeGitHubApp {
 		if f.app.InstallURL != "" {
 			out["install_url"] = f.app.InstallURL
 		}
-		if installed, known := ghHasInstallation(ctx, token); known && !installed {
+		if installed, known := githubapp.HasInstallation(ctx, token); known && !installed {
 			out["not_installed"] = true
 		}
 	}
@@ -353,21 +341,4 @@ func putGithubToken(endpoint, agentToken, clientID string, tp ghTokenPair) (bool
 	}
 	_ = json.NewDecoder(io.LimitReader(aresp.Body, 4096)).Decode(&ok)
 	return ok.Renewable, nil
-}
-
-// ghDevicePostForm POSTs a urlencoded form and decodes a JSON response (GitHub returns
-// form-encoded by default; Accept: application/json switches it to JSON).
-func ghDevicePostForm(endpoint string, form url.Values, out any) error {
-	req, err := http.NewRequest("POST", endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	resp, err := ghDeviceHTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -27,8 +28,8 @@ import (
 
 func gitOAuthEnv(t *testing.T) (*store.SQL, *manager, tenantGitOAuthAPI) {
 	t.Helper()
-	stubGitHubProbe(t, func(id string) (string, string, *ghProbeError) {
-		return ghAppTypeFromClientID(id), ghTypeByPrefix, nil
+	stubGitHubProbe(t, func(id string) (string, string, *githubapp.ProbeError) {
+		return githubapp.TypeFromClientID(id), githubapp.TypeByPrefix, nil
 	})
 	setBuiltinGitHubApps(t, "", "", "") // a test opts into built-in apps explicitly
 	st := p3Store(t)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 	"io"
 	"log"
 	"net/url"
@@ -12,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 )
 
 // LogExchangeFailure writes one line for a failed authorization-code exchange. The

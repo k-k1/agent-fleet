@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/errref"
-	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/errref"
+	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 )
 
 // BitbucketTokenURL is a var, not a const, for one reason: a refresh is a real HTTP
