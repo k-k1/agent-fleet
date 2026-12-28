@@ -396,24 +396,31 @@ func TestGitHubStatusTimesStayWithTheirHead(t *testing.T) {
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 	var cur json.RawMessage
-	read := func(head, updated string) string {
+	read := func(head, state, updated string) string {
 		t.Helper()
 		pull := openPull(boolp(true), "clean")
 		pull["head"] = map[string]any{"sha": head}
 		f.bodies[pullPath] = pull
 		f.bodies["/repos/o/r/commits/"+head+"/check-runs?per_page=100"] = map[string]any{"total_count": 0, "check_runs": []any{}}
 		f.bodies["/repos/o/r/commits/"+head+"/status?per_page=100"] = map[string]any{"total_count": 1, "statuses": []any{map[string]any{
-			"context": "ci", "state": "failure", "updated_at": updated}}}
+			"context": "ci", "state": state, "updated_at": updated}}}
 		evs, next, _, err := g.Poll(context.Background(), "github:o/r#7", cur, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		cur = next
-		return evs[0].Version
+		for _, ev := range evs {
+			if ev.Type == "pr.checks.completed" {
+				return ev.Version
+			}
+		}
+		return ""
 	}
-	first := read("aaaaaaa1", "t1")
-	read("bbbbbbb2", "t2")
-	if got := read("aaaaaaa1", "t1"); got != first {
+	// The other head ends on the same words, but its time moved through a pending.
+	first := read("aaaaaaa1", "failure", "t1")
+	read("bbbbbbb2", "pending", "t2")
+	read("bbbbbbb2", "failure", "t3")
+	if got := read("aaaaaaa1", "failure", "t1"); got != first {
 		t.Fatalf("the earlier head came back under another version: %s -> %s", first, got)
 	}
 }
