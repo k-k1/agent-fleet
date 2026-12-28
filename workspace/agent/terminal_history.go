@@ -110,8 +110,9 @@ func readTerminalHistory(name string) ([]byte, bool) {
 }
 
 // terminalHistoryTrimPath is where a shortened history is staged. The name is fixed, so what a crash
-// leaves there is reused by the next trim and deleted with the history, and it ends in .ansi, so the
-// janitor ages it out. A session name has no dot: it is never another session's history.
+// leaves there is reused by the next trim and deleted with the history. It ends in .ansi, so the
+// janitor ages it out of the persistent directory; in the ephemeral one it goes with the container,
+// as the history does. A session name has no dot: it is never another session's history.
 func terminalHistoryTrimPath(path string) string {
 	return strings.TrimSuffix(path, ".ansi") + ".trim.ansi"
 }
