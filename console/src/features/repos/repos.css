@@ -813,8 +813,11 @@ button.launch-used-up-item[aria-disabled="true"] {
   border-radius: 6px;
   padding: 8px 10px;
 }
+/* The tool buttons drop to their own row when they do not fit beside the label: without the wrap
+   the dialog body scrolls sideways (measured: 11 px at a 420 px viewport in Japanese). */
 .launch-prompt-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -843,8 +846,8 @@ button.launch-used-up-item[aria-disabled="true"] {
   border-radius: 4px;
   font-size: var(--fs-12);
 }
-/* Same tile as the template button. On a phone the label goes and the icon stays, so the
-   toolbar keeps to one row beside the field label. */
+/* Same tile as the template button. On a phone the label goes and the icon stays, which keeps
+   the toolbar short. */
 .launch-stash-btn {
   flex: none;
   display: inline-flex;
