@@ -121,6 +121,7 @@ func removeManagedLedger(m session.Meta, trashed []session.Meta) {
 		rt.RemoveLedger(m.Name)
 	}
 	agents.PurgeHeld(m.Name)
+	agents.Withdrawn.Forget(m.Name)
 	dropPendingPeers(m.Name, "purged from the trash")
 	// The run rows stay while the session can still be restored from the trash.
 	cloudruns.Drop(m.Name)

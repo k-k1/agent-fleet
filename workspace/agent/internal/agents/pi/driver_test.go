@@ -402,6 +402,50 @@ func TestPiCancellationBeforeWriteKeepsPendingPrompt(t *testing.T) {
 	}
 }
 
+// An input whose save failed lives in the queue only. A stop loses it, so a resend has to hear that
+// instead of being answered as accepted; a saved one waits for the next start.
+func TestPiStopRecordsAnInputItCouldNotSave(t *testing.T) {
+	d, m := managedPiFixture(t)
+	t.Cleanup(func() { agents.Withdrawn.Forget(m.Name) })
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	accept := func(id string) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.q.Accept(agents.TurnInput{Prompt: id, ClientMessageID: id, Origin: agents.Origin{Kind: agents.OriginMember}})
+	}
+	accept("saved")
+	if !agents.HeldWaiting(m.Name, "saved") {
+		t.Fatal("fixture did not save the input")
+	}
+	// A read-only folder makes the second save fail.
+	files, err := filepath.Glob(filepath.Join(os.Getenv("HOME"), "*", "*", "*", "*", m.Name, "*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("spool files = %q, %v", files, err)
+	}
+	dir := filepath.Dir(files[0])
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	accept("unsaved")
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if agents.HeldWaiting(m.Name, "unsaved") {
+		t.Skip("the spool write did not fail (running as root?)")
+	}
+	dropHandle(m.Name)
+	if !agents.Withdrawn.Has(m.Name, "unsaved") {
+		t.Fatal("the lost input is not recorded as withdrawn")
+	}
+	if agents.Withdrawn.Has(m.Name, "saved") || !agents.HeldWaiting(m.Name, "saved") {
+		t.Fatal("the saved input must wait for the next start")
+	}
+}
+
 func TestPiDispatchSerializesTheKeyUpdateWithThePipeWrite(t *testing.T) {
 	d, m := managedPiFixture(t)
 	handle, err := d.Resume(m)

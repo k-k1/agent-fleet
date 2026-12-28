@@ -388,6 +388,11 @@ func dropHandle(name string) {
 		return
 	}
 	h.Down()()
+	// Saved inputs wait for the next start. One whose save failed is only in this queue, and
+	// goes with it.
+	h.mu.Lock()
+	h.q.DropAll()
+	h.mu.Unlock()
 	handlesMu.Lock()
 	if handles[name] == h {
 		delete(handles, name)
