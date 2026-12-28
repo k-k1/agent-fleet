@@ -350,25 +350,6 @@ func TestEngineAdminRowOmitsWhatItCannotAnswer(t *testing.T) {
 	}
 }
 
-// The one place the reported state must differ from what ECS says. A real cluster keeps
-// reporting "running" for the minute or so after desired hits 0, and a panel that echoed that
-// back would be telling the administrator the opposite of the button they just pressed —
-// the same class of defect as reporting a setting as reality.
-func TestEngineDisplayStateDoesNotContradictTheButton(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ raw, mode, want string }{
-		{"running", engineModeOff, "stopping"},
-		{"starting", engineModeOff, "stopping"},
-		{"stopped", engineModeOff, "stopped"},
-		{"running", engineModeOn, "running"},
-		{"running", engineModeOnDemand, "running"},
-	} {
-		if got := engineadmin.DisplayState(tc.raw, tc.mode); got != tc.want {
-			t.Errorf("engineDisplayState(%q, %q) = %q, want %q", tc.raw, tc.mode, got, tc.want)
-		}
-	}
-}
-
 // --- the model catalogue routes (ADR 0072) ------------------------------------
 
 // engineModelAdminAPI is the admin API wired to a real store, so the catalogue routes exercise
@@ -1838,41 +1819,6 @@ func TestEngineIngestIsRefusedForABorrowedRoleAndAllowedForAnExternalOne(t *test
 	}
 }
 
-// The panel builds that registration from a job row, so the job row has to say what the file
-// was taken in AS. Both halves are silent failures if guessed: a LoRA registered as a checkpoint
-// is a row the engine can be told to start with and cannot load, and a text encoder registered
-// with no flag becomes the checkpoint of its own row.
-func TestIngestJobRowSaysWhatTheFileWasTakenInAs(t *testing.T) {
-	t.Parallel()
-	job := store.EngineIngestJob{
-		ID: "j1", Role: "image", ModelID: "clip-l", S3Key: "image/text_encoders/clip_l.safetensors",
-		State: store.EngineIngestDone,
-	}
-	spec, _ := json.Marshal(engineIngestRequest{Kind: "checkpoint", FileFlag: "--clip_l"})
-	job.Spec = string(spec)
-	row := engineadmin.IngestJobRow(job)
-	if row["kind"] != "checkpoint" || row["file_flag"] != "--clip_l" {
-		t.Errorf("row = %v, want the kind and the file's role", row)
-	}
-	// 🔴 And nothing ELSE of the spec reaches the wire. It carries the licence acceptance and
-	// the resolved download URL, neither of which a job list is the place for.
-	for _, k := range []string{"spec", "AcceptedBy", "accepted_by", "Resolved", "license"} {
-		if _, ok := row[k]; ok {
-			t.Errorf("the job row leaked %q: %v", k, row)
-		}
-	}
-	// A job taken in before these fields existed decodes with them empty, and says nothing
-	// rather than guessing — the form then opens with one fewer answer filled in.
-	job.Spec = `{"Role":"image","ModelID":"clip-l"}`
-	if row := engineadmin.IngestJobRow(job); row["kind"] != nil || row["file_flag"] != nil {
-		t.Errorf("an old job invented an answer: %v", row)
-	}
-	job.Spec = "not json at all"
-	if row := engineadmin.IngestJobRow(job); row["kind"] != nil || row["file_flag"] != nil {
-		t.Errorf("an unreadable spec invented an answer: %v", row)
-	}
-}
-
 // --- the trigger words (ADR 0081 decision 5) ----------------------------------
 
 // A LoRA's trigger words travel end to end: ingest wrote them, the admin row shows them, the
@@ -1939,43 +1885,6 @@ func TestEngineAdminEditsAModelsTrainedWords(t *testing.T) {
 	loras, _ = row["loras"].([]map[string]any)
 	if _, ok := loras[0]["trained_words"]; ok {
 		t.Errorf("a cleared row still relays a key: %v", loras[0])
-	}
-}
-
-// The licence and the provenance reach the Agent too (ADR 0081 decision 5). They were in
-// store.EngineModel from the start and engineCatalogModelRow never carried them, so the pane
-// that names a model's licence beside it had nothing to name — the agentsession.Session failure, one
-// relay function further down.
-func TestEngineCatalogRowCarriesLicenceAndSource(t *testing.T) {
-	t.Parallel()
-	row := engineCatalogModelRow(store.EngineModel{
-		ID: "flux1-dev", LicenseName: "FLUX.1 [dev] Non-Commercial License",
-		LicenseURL: "https://example.invalid/license", Source: "civitai:1759168",
-	}, "")
-	if row["license_name"] != "FLUX.1 [dev] Non-Commercial License" ||
-		row["license_url"] != "https://example.invalid/license" {
-		t.Errorf("row = %v, want the licence", row)
-	}
-	// Composed, not relayed raw: `civitai:<id>` is a VERSION id, and the page for the model it
-	// belongs to is reached through Civitai's own redirect — the model id and its slug are two
-	// facts a recorded source does not carry.
-	if row["source_url"] != "https://civitai.com/model-versions/1759168" {
-		t.Errorf("source_url = %v, want the composed page", row["source_url"])
-	}
-	// 🔴 A `url:` source stays unlinked here exactly as it does on the admin row: that click is
-	// the weights themselves, 22 GB of them.
-	plain := engineCatalogModelRow(store.EngineModel{
-		ID: "x", Source: "https://example.invalid/m.safetensors",
-	}, "")
-	if _, ok := plain["source_url"]; ok {
-		t.Errorf("a url source became a link: %v", plain)
-	}
-	// Nothing declared, nothing on the wire — the reader draws absence, never an empty licence.
-	bare := engineCatalogModelRow(store.EngineModel{ID: "x"}, "")
-	for _, k := range []string{"trained_words", "license_name", "license_url", "source_url"} {
-		if _, ok := bare[k]; ok {
-			t.Errorf("an undeclared %q was emitted: %v", k, bare)
-		}
 	}
 }
 

@@ -204,8 +204,6 @@ type (
 	engineResolved      = modelsource.Resolved
 )
 
-func engineSourceURL(source string) string { return modelsource.SourceURL(source) }
-
 func engineBaseName(file string) string { return modelsource.BaseName(file) }
 
 // The accounts models are fetched with (internal/enginetoken).
@@ -312,17 +310,7 @@ func engineMissingFileFlags(provider string, m store.EngineModel) []string {
 	return enginecatalog.MissingFileFlags(provider, m)
 }
 
-func engineComfyRoleDir(flag string, lora bool) string { return enginecatalog.ComfyRoleDir(flag, lora) }
-
-func engineComfyKeyFor(role, flag, file string, lora bool) string {
-	return enginecatalog.ComfyKeyFor(role, flag, file, lora)
-}
-
 func engineActiveParamName(base, key string) string { return enginecatalog.ActiveParamName(base, key) }
-
-func engineCatalogModelRow(m store.EngineModel, warm string) map[string]any {
-	return enginecatalog.AgentRow(m, warm)
-}
 
 func engineAdminModelRow(m store.EngineModel) map[string]any { return enginecatalog.AdminRow(m) }
 

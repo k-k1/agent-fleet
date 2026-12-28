@@ -436,7 +436,7 @@ type StudioModel struct {
 	Warm  bool
 	// The licence the weights came under and where they came from, for a member who is about to
 	// publish what they make. The catalogue holds all three; they reach the Agent on
-	// engineCatalogModelRow.
+	// enginecatalog.AgentRow.
 	LicenseName string
 	LicenseURL  string
 	SourceURL   string

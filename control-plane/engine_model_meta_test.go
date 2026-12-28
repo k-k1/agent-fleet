@@ -11,45 +11,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// The inverse of what the ingest wrote, and of nothing else. A `url:` source and a row with none
-// both answer false, for different reasons the refusal has to keep apart.
-func TestEngineSourceForReadOnlyAnswersForAPageThatExists(t *testing.T) {
-	for _, c := range []struct {
-		source string
-		want   engineIngestSource
-		ok     bool
-	}{
-		{"civitai:5038", engineIngestSource{Civitai: &engineIngestCivitai{VersionID: 5038}}, true},
-		{"hf:unsloth/Qwen3-GGUF/q4.gguf", engineIngestSource{HF: &engineIngestHF{Repo: "unsloth/Qwen3-GGUF", File: "q4.gguf"}}, true},
-		{"url:https://example.invalid/x.safetensors", engineIngestSource{}, false},
-		{"", engineIngestSource{}, false},
-		{"civitai:not-a-number", engineIngestSource{}, false},
-		{"hf:owner-only", engineIngestSource{}, false},
-	} {
-		got, ok := engineadmin.SourceForRead(c.source)
-		if ok != c.ok {
-			t.Errorf("%q: ok = %v, want %v", c.source, ok, c.ok)
-			continue
-		}
-		if !ok {
-			continue
-		}
-		if (got.Civitai == nil) != (c.want.Civitai == nil) || (got.HF == nil) != (c.want.HF == nil) {
-			t.Errorf("%q: shape = %+v, want %+v", c.source, got, c.want)
-			continue
-		}
-		if got.Civitai != nil && *got.Civitai != *c.want.Civitai {
-			t.Errorf("%q: civitai = %+v, want %+v", c.source, *got.Civitai, *c.want.Civitai)
-		}
-		if got.HF != nil && *got.HF != *c.want.HF {
-			t.Errorf("%q: hf = %+v, want %+v", c.source, *got.HF, *c.want.HF)
-		}
-	}
-}
 
 // The road back for a row taken in before the columns existed, which is every row a deployment
 // already holds.

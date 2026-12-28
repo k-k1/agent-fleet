@@ -95,7 +95,7 @@ type mcpImageGenLora struct {
 	// TrainedWords are the words the adapter was trained with (ADR 0081 decision 5). The Agent
 	// has published them on this very route since that ADR; this struct is where they used to
 	// be dropped, and a field absent from it is a field that does not exist downstream — the
-	// same silent loss engineCatalogModelRow warns about, one wire further along.
+	// same silent loss enginecatalog.AgentRow warns about, one wire further along.
 	//
 	// They belong in the SCHEMA rather than in an answer the caller could fetch separately,
 	// because the moment they are needed is while the prompt is being written: a LoRA applied
