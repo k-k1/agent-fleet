@@ -1,15 +1,11 @@
 package main
 
 import (
-	"context"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginecatalog"
 )
@@ -145,25 +141,6 @@ func assertSameVocabulary(t *testing.T, what string, mine, theirs []string) {
 		t.Fatalf("the %s have drifted apart:\n  control-plane: %q\n  agent:         %q\n"+
 			" - the CP serves this list to the Console and validates rows against it; the Agent is"+
 			" what actually reads it. Make the same change in both", what, a, b)
-	}
-}
-
-type countingSSMWriter struct{ names []string }
-
-func (w *countingSSMWriter) PutParameter(_ context.Context, in *ssm.PutParameterInput, _ ...func(*ssm.Options)) (*ssm.PutParameterOutput, error) {
-	w.names = append(w.names, aws.ToString(in.Name))
-	return &ssm.PutParameterOutput{}, nil
-}
-
-func TestEngineActiveSetIsPublishedOnlyWhereABoxReadsIt(t *testing.T) {
-	w := &countingSSMWriter{}
-	e := &engineRuntimeState{Def: engineDef{Key: "llm"}, SSM: w}
-	if err := e.PublishActiveSet(t.Context()); err != nil || len(w.names) != 0 {
-		t.Errorf("with no parameter: %v, wrote %q", err, w.names)
-	}
-	e.ActiveParam = "/x/llm/active"
-	if err := e.PublishActiveSet(t.Context()); err != nil || len(w.names) != 1 || w.names[0] != "/x/llm/active" {
-		t.Errorf("with a parameter: %v, wrote %q", err, w.names)
 	}
 }
 

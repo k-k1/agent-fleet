@@ -42,14 +42,13 @@ type (
 
 // The on-demand controller (internal/enginectl), under the names main has for it.
 type (
-	engineAuditor     = enginectl.Auditor
-	engineControlCfg  = enginectl.Config
-	engineController  = enginectl.Controller
-	engineDemand      = enginectl.Demand
-	engineECS         = enginectl.ECS
-	engineECSAPI      = enginectl.ECSAPI
-	engineServiceView = enginectl.ServiceView
-	engineSettings    = enginectl.Settings
+	engineAuditor    = enginectl.Auditor
+	engineControlCfg = enginectl.Config
+	engineController = enginectl.Controller
+	engineDemand     = enginectl.Demand
+	engineECS        = enginectl.ECS
+	engineECSAPI     = enginectl.ECSAPI
+	engineSettings   = enginectl.Settings
 )
 
 // The box purchase (internal/enginefleet) and the engine table (internal/enginetable).
@@ -111,8 +110,6 @@ const (
 
 	engineAPIChat   = engine.APIChat
 	engineAPIImages = engine.APIImages
-
-	engineOfferBudgetDefault = engine.OfferBudgetDefault
 
 	engineOfferActive = engine.OfferActive
 
