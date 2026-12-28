@@ -819,13 +819,15 @@ button.launch-used-up-item[aria-disabled="true"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
+/* Pushed right by its own margin: with justify-content: space-between on the row, a wrapped
+   first line would throw the info button to the far edge, away from its label. */
 .launch-prompt-tools {
   display: flex;
   align-items: center;
   gap: 6px;
+  margin-left: auto;
 }
 .launch-attach-btn {
   flex: none;

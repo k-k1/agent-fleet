@@ -292,6 +292,9 @@ describe("first-prompt label row", () => {
     const css = readFileSync("src/features/repos/repos.css", "utf8");
     const rule = /\n\.launch-prompt-label \{([^}]*)\}/.exec(css)![1];
     expect(rule).toMatch(/flex-wrap:\s*wrap;/);
+    // The tools align themselves right; space-between would split a wrapped label from its info button.
+    expect(rule).not.toMatch(/justify-content/);
+    expect(/\n\.launch-prompt-tools \{([^}]*)\}/.exec(css)![1]).toMatch(/margin-left:\s*auto;/);
   });
 });
 
