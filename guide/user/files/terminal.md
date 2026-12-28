@@ -26,7 +26,7 @@ Drag to select text, then press **Enter to copy it**, as in Windows Terminal. Se
 | Action | Shortcut / method |
 |---|---|
 | Copy | Drag with the mouse to select, then press Enter or Ctrl+C. You can also use Ctrl+Shift+C (⌘+Shift+C on macOS, or ⌘C with a selection) or Ctrl+Insert. |
-| Paste | Right-click outside a link or middle-click. From the keyboard, use Ctrl+Shift+V (⌘+Shift+V or ⌘V on macOS) or Shift+Insert. |
+| Paste | Right-click outside a link or middle-click. On a phone or tablet, touch and hold the terminal and tap **Paste** (the browser may ask you to allow it). From the keyboard, use Ctrl+Shift+V (⌘+Shift+V or ⌘V on macOS) or Shift+Insert. |
 | Stop the program | Press Ctrl+C with nothing selected. |
 
 - Copying briefly displays **Copied**. If the browser blocks clipboard access, a notice is displayed.

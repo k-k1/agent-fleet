@@ -6,7 +6,7 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { LONG_PRESS_MS } from "../../lib/longPress.ts";
 import { TERMINAL_LINK_MENU_EVENT } from "../../terminal/linkMenu.ts";
-import { disposeTerm, ensureTerm } from "../../terminal/term.ts";
+import { attach, disposeTerm, ensureTerm } from "../../terminal/term.ts";
 import { usePreviewStore } from "../preview/previewState.ts";
 import { TerminalLinkMenuHost } from "./TerminalLinkMenu.tsx";
 
@@ -40,14 +40,17 @@ beforeEach(() => {
   root = createRoot(host);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  vi.useRealTimers();
+  // xterm syncs its viewport in an animation frame and throws if the terminal is gone by then.
+  await act(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   act(() => root.unmount());
   disposeTerm("links");
   host.remove();
   Reflect.deleteProperty(navigator, "clipboard");
   useLayoutStore.setState({ openTargetInNew: originalOpen });
-  vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 async function mount(text: string, pastLines = 0) {
@@ -74,7 +77,7 @@ function touch(type: string, x: number, y: number) {
   return event;
 }
 
-function pick(key: "term.link.copy" | "term.link.open_browser" | "term.link.open_pane") {
+function pick(key: "term.paste" | "term.link.copy" | "term.link.open_browser" | "term.link.open_pane") {
   const button = [...getMenu()!.querySelectorAll("button")].find((el) => el.textContent!.includes(t(key)));
   expect(button).toBeDefined();
   act(() => button!.click());
@@ -193,4 +196,86 @@ it("can hit-test a native touch menu that arrives without a preceding touchstart
   pick("term.link.copy");
   expect(writeText).toHaveBeenCalledExactlyOnceWith(longURL);
   expect(readText).not.toHaveBeenCalled();
+});
+
+function fakeSocket() {
+  vi.stubGlobal("WebSocket", class {
+    static OPEN = 1;
+    readyState = 1;
+    send() {}
+    close() {}
+  });
+}
+
+function touchDown() {
+  act(() => {
+    screen.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", isPrimary: true }));
+  });
+  touch("touchstart", 45, 60);
+}
+
+function nativeTouchMenu() {
+  act(() => {
+    screen.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, cancelable: true, pointerType: "touch", clientX: 45, clientY: 60 }));
+  });
+}
+
+it("does not reopen on the touch long press that puts a right-click menu away", async () => {
+  await mount(longURL);
+  mouse("contextmenu", 45, 20);
+  expect(getMenu()).not.toBeNull();
+  touchDown(); // useDismiss eats the pointerdown and closes the menu
+  expect(getMenu()).toBeNull();
+  nativeTouchMenu();
+  expect(getMenu()).toBeNull();
+});
+
+it("leaves a long press with nothing to offer free to scroll", async () => {
+  const term = await mount("plain text", 30);
+  const scroll = vi.spyOn(term, "scrollLines");
+  vi.useFakeTimers();
+  touchDown();
+  act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
+  touch("touchmove", 45, 120);
+  expect(scroll).toHaveBeenCalled();
+  expect(touch("touchend", 45, 120).defaultPrevented).toBe(false);
+});
+
+it("reads the clipboard inside the tap and drops a paste for a pane attached again since", async () => {
+  const term = await mount("plain text");
+  const paste = vi.spyOn(term, "paste");
+  fakeSocket();
+  attach("links", "one");
+  nativeTouchMenu();
+  attach("links", "two");
+  pick("term.paste");
+  expect(readText).toHaveBeenCalledTimes(1); // synchronously: iOS refuses it after the tap
+  await act(async () => {});
+  expect(paste).not.toHaveBeenCalled();
+});
+
+it("offers paste on a long press away from any link, only while the pane is connected", async () => {
+  const term = await mount("plain text");
+  const paste = vi.spyOn(term, "paste");
+  const longPress = () => {
+    act(() => {
+      screen.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+    });
+    touch("touchstart", 45, 60);
+    act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
+    touch("touchend", 45, 60);
+  };
+  vi.useFakeTimers();
+  longPress();
+  expect(getMenu()).toBeNull();
+
+  // ensureTerm alone opens no socket; attach the pane to a stand-in.
+  fakeSocket();
+  attach("links", "one");
+  longPress();
+  expect(getMenu()!.querySelectorAll("button")).toHaveLength(1);
+  expect(readText).not.toHaveBeenCalled();
+  await act(async () => pick("term.paste"));
+  expect(readText).toHaveBeenCalledTimes(1);
+  expect(paste).toHaveBeenCalledExactlyOnceWith("paste sample");
 });

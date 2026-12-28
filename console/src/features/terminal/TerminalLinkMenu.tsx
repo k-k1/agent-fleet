@@ -26,7 +26,8 @@ export function TerminalLinkMenuHost({ terminalRef }: { terminalRef: RefObject<H
 function TerminalLinkMenu({ menu, onClose }: { menu: TerminalLinkMenuRequest; onClose: () => void }) {
   const tr = useT();
   const ref = useRef<HTMLUListElement>(null);
-  const local = loopbackTarget(menu.url);
+  const { url, paste } = menu;
+  const local = url ? loopbackTarget(url) : null;
   const running = useWorkspaceStore((s) => s.state === "running");
   const { targets } = usePortState(local?.port ?? 0, running && !!local);
   useDismiss(ref, true, onClose);
@@ -43,7 +44,7 @@ function TerminalLinkMenu({ menu, onClose }: { menu: TerminalLinkMenuRequest; on
   const copy = () => {
     onClose();
     if (!navigator.clipboard?.writeText) return clipboardFailed();
-    void navigator.clipboard.writeText(menu.url).then(
+    void navigator.clipboard.writeText(url!).then(
       () => toast(tr("term.copied"), { kind: "success", key: "term-clipboard", duration: 1500 }),
       clipboardFailed,
     );
@@ -51,37 +52,51 @@ function TerminalLinkMenu({ menu, onClose }: { menu: TerminalLinkMenuRequest; on
   const openBrowser = () => {
     onClose();
     if (local) openPort(targets.state.subdomain === "" ? "subdomain" : "light", local.port, local.path);
-    else window.open(menu.url, "_blank", "noopener");
+    else window.open(url, "_blank", "noopener");
   };
 
   return createPortal(
     <ul className="ui-menu" role="menu" ref={ref}>
-      <li>
-        <button type="button" className="ui-menu-item" role="menuitem" onClick={copy}>
-          <Icon name="copy" /> {tr("term.link.copy")}
-        </button>
-      </li>
-      <li>
-        <button
-          type="button"
-          className="ui-menu-item"
-          role="menuitem"
-          disabled={!!local && !!targets.state.light}
-          title={local && targets.state.light ? tr(`portopen.unavailable.${targets.state.light}`) : undefined}
-          onClick={openBrowser}
-        >
-          <Icon name="link-external" /> {tr("term.link.open_browser")}
-        </button>
-      </li>
-      {local && targets.state.pane === "" && (
+      {paste && (
         <li>
           <button type="button" className="ui-menu-item" role="menuitem" onClick={() => {
             onClose();
-            openPort("pane", local.port, local.path, true);
+            paste(); // synchronous: iOS reads the clipboard only inside the tap
           }}>
-            <Icon name="browser" /> {tr("term.link.open_pane")}
+            <Icon name="clippy" /> {tr("term.paste")}
           </button>
         </li>
+      )}
+      {url && (
+        <>
+        <li>
+          <button type="button" className="ui-menu-item" role="menuitem" onClick={copy}>
+            <Icon name="copy" /> {tr("term.link.copy")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            className="ui-menu-item"
+            role="menuitem"
+            disabled={!!local && !!targets.state.light}
+            title={local && targets.state.light ? tr(`portopen.unavailable.${targets.state.light}`) : undefined}
+            onClick={openBrowser}
+          >
+            <Icon name="link-external" /> {tr("term.link.open_browser")}
+          </button>
+        </li>
+        {local && targets.state.pane === "" && (
+          <li>
+            <button type="button" className="ui-menu-item" role="menuitem" onClick={() => {
+              onClose();
+              openPort("pane", local.port, local.path, true);
+            }}>
+              <Icon name="browser" /> {tr("term.link.open_pane")}
+            </button>
+          </li>
+        )}
+        </>
       )}
     </ul>,
     document.body,
