@@ -15,6 +15,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 )
@@ -142,7 +143,7 @@ func (f *mcpClientFixture) teamsBridge(m *mcpClientMember, in teamsTokenIn) *htt
 }
 
 func teamsErrCode(w *httptest.ResponseRecorder) string {
-	var e agentOAuthError
+	var e agentsignin.Error
 	_ = json.Unmarshal(w.Body.Bytes(), &e)
 	return e.Error.Code
 }
@@ -244,7 +245,7 @@ func TestTeamsOAuthCallback(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "/oauth2/mcp/callback?code=synthetic-code&state="+url.QueryEscape(spell(begin())), nil)
 		r.AddCookie(f.alice.session)
 		w := httptest.NewRecorder()
-		f.cfg.handleMCPClientOAuthCallback(w, r)
+		newMCPSignIn(f.cfg).handleMCPClientOAuthCallback(w, r)
 		if got := mcpClientLocation(t, w).Query().Get("reason"); got != "state_unknown" {
 			t.Errorf("teams state at the MCP callback: %q", got)
 		}

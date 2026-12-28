@@ -838,14 +838,14 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	// OAuth sign-in for MCP servers that require it (ADR 0119 P2, oauth_mcp_client.go). start
 	// and disconnect are CP handlers (state, session binding, audit); status and the member's
 	// client id are plain proxies. The Agent's /oauth/callback is never proxied from the Console.
-	withRes := proxy.withResolved
-	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/start", withRes(cfg.handleMCPClientOAuthStart))
-	mux.HandleFunc("DELETE /api/mcp-servers/{id}/oauth", withRes(cfg.handleMCPClientOAuthDisconnect))
+	withRes, signIn := proxy.withResolved, newMCPSignIn(cfg)
+	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/start", withRes(onSignInWorkspace(signIn.handleMCPClientOAuthStart)))
+	mux.HandleFunc("DELETE /api/mcp-servers/{id}/oauth", withRes(onSignInWorkspace(signIn.handleMCPClientOAuthDisconnect)))
 	// The callback sits under the auth-exempt /oauth2/ prefix and gates on the session itself.
 	// The CIMD document is exempted by its exact path: nothing else under /oauth/ is public.
-	mux.HandleFunc("GET "+mcpClientOAuthCallbackPath, cfg.handleMCPClientOAuthCallback)
+	mux.HandleFunc("GET "+mcpClientOAuthCallbackPath, signIn.handleMCPClientOAuthCallback)
 	exemptExact(mcpClientOAuthCIMDPath)
-	mux.HandleFunc("GET "+mcpClientOAuthCIMDPath, cfg.handleMCPClientOAuthCIMD)
+	mux.HandleFunc("GET "+mcpClientOAuthCIMDPath, signIn.handleMCPClientOAuthCIMD)
 	// A Bitbucket connect or disconnect changes what the member may post, so the cached
 	// posting capability is withdrawn on both sides of the Agent's answer (#2709).
 	bbReset := proxy.withResolved(func(w http.ResponseWriter, r *http.Request, res *resolved) {

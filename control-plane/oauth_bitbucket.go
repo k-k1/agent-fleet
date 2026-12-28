@@ -114,7 +114,7 @@ var bbFlows = &bbFlowRegistry{states: map[string]bbState{}}
 // session fails closed; so does a membership that is no longer active, or one whose tenant
 // rules (sign-in method, network) the current session and address do not meet.
 func (c config) bbCallbackBind(r *http.Request, st bbState, t bbStrings) (*resolved, string) {
-	ident, ok := c.mcpClientCallbackCaller(r)
+	ident, ok := c.callbackCaller(r)
 	if !ok || st.identityID == "" || ident.ID != st.identityID {
 		return nil, t.sessionMismatch
 	}

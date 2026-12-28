@@ -178,7 +178,7 @@ func (f *mcpClientFixture) start(t *testing.T, m *mcpClientMember, body string) 
 	r.SetPathValue("id", "mcp-1")
 	r = f.asMember(r, m)
 	w := httptest.NewRecorder()
-	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleMCPClientOAuthStart)(w, r)
+	newAgentProxyAPI(f.cfg.mgr).withResolved(onSignInWorkspace(newMCPSignIn(f.cfg).handleMCPClientOAuthStart))(w, r)
 	state := ""
 	if calls := m.agent.callsTo("/oauth/start"); len(calls) > 0 {
 		state = calls[len(calls)-1].body["state"]
@@ -193,7 +193,7 @@ func (f *mcpClientFixture) callback(t *testing.T, session *http.Cookie, query st
 		r.AddCookie(session)
 	}
 	w := httptest.NewRecorder()
-	f.cfg.handleMCPClientOAuthCallback(w, r)
+	newMCPSignIn(f.cfg).handleMCPClientOAuthCallback(w, r)
 	return w
 }
 
@@ -577,7 +577,7 @@ func TestMCPClientOAuthDisconnectIsAudited(t *testing.T) {
 		r.SetPathValue("id", "mcp-1")
 		r = f.asMember(r, f.alice)
 		w := httptest.NewRecorder()
-		newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleMCPClientOAuthDisconnect)(w, r)
+		newAgentProxyAPI(f.cfg.mgr).withResolved(onSignInWorkspace(newMCPSignIn(f.cfg).handleMCPClientOAuthDisconnect))(w, r)
 		return w
 	}
 	if w := do(); w.Code != 200 || !strings.Contains(w.Body.String(), `"revoked":true`) {
@@ -600,7 +600,7 @@ func TestMCPClientOAuthCIMDDocument(t *testing.T) {
 	f := newMCPClientFixture(t)
 	r := httptest.NewRequest(http.MethodGet, "https://af.example.com/oauth/mcp-client.json", nil)
 	w := httptest.NewRecorder()
-	f.cfg.handleMCPClientOAuthCIMD(w, r)
+	newMCPSignIn(f.cfg).handleMCPClientOAuthCIMD(w, r)
 	var doc map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil || w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
@@ -619,7 +619,7 @@ func TestMCPClientOAuthCIMDDocument(t *testing.T) {
 	// The brand names the client.
 	f.cfg.brand = newBrandResolver(newBrandConfig("orange", "staging"), nil)
 	w = httptest.NewRecorder()
-	f.cfg.handleMCPClientOAuthCIMD(w, r)
+	newMCPSignIn(f.cfg).handleMCPClientOAuthCIMD(w, r)
 	_ = json.Unmarshal(w.Body.Bytes(), &doc)
 	if doc["client_name"] != "[staging] Agent Fleet" {
 		t.Errorf("client_name = %v", doc["client_name"])
@@ -627,7 +627,7 @@ func TestMCPClientOAuthCIMDDocument(t *testing.T) {
 	// No https base URL, no document.
 	f.cfg.mgr.publicBaseURL = "http://af.example.com"
 	w = httptest.NewRecorder()
-	f.cfg.handleMCPClientOAuthCIMD(w, r)
+	newMCPSignIn(f.cfg).handleMCPClientOAuthCIMD(w, r)
 	if w.Code != http.StatusNotFound {
 		t.Errorf("status %d without https", w.Code)
 	}
@@ -690,7 +690,7 @@ func TestMCPClientOAuthCallbackUnderAuthProxy(t *testing.T) {
 			r.Header.Set(f.cfg.mgr.emailHeader, email)
 		}
 		w := httptest.NewRecorder()
-		f.cfg.handleMCPClientOAuthCallback(w, r)
+		newMCPSignIn(f.cfg).handleMCPClientOAuthCallback(w, r)
 		return w
 	}
 	_, state := f.start(t, f.alice, ``)
@@ -739,7 +739,7 @@ func TestMCPClientOAuthDisconnectEndsOpenSignIns(t *testing.T) {
 	r.SetPathValue("id", "mcp-1")
 	r = f.asMember(r, f.alice)
 	w := httptest.NewRecorder()
-	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleMCPClientOAuthDisconnect)(w, r)
+	newAgentProxyAPI(f.cfg.mgr).withResolved(onSignInWorkspace(newMCPSignIn(f.cfg).handleMCPClientOAuthDisconnect))(w, r)
 	if w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
@@ -778,7 +778,7 @@ func TestMCPClientOAuthPassesTheGrantGroupToTheAgent(t *testing.T) {
 		r.SetPathValue("id", "mcp-1")
 		r = f.asMember(r, f.alice)
 		w := httptest.NewRecorder()
-		newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleMCPClientOAuthDisconnect)(w, r)
+		newAgentProxyAPI(f.cfg.mgr).withResolved(onSignInWorkspace(newMCPSignIn(f.cfg).handleMCPClientOAuthDisconnect))(w, r)
 		return w
 	}
 	if w := del("?grantGroup=abc%2B123"); w.Code != 200 {
@@ -832,7 +832,7 @@ func (f *mcpClientFixture) disconnect(m *mcpClientMember, query string) *httptes
 	r.SetPathValue("id", "mcp-1")
 	r = f.asMember(r, m)
 	w := httptest.NewRecorder()
-	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleMCPClientOAuthDisconnect)(w, r)
+	newAgentProxyAPI(f.cfg.mgr).withResolved(onSignInWorkspace(newMCPSignIn(f.cfg).handleMCPClientOAuthDisconnect))(w, r)
 	return w
 }
 

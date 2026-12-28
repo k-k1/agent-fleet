@@ -262,6 +262,26 @@ func (c config) session(r *http.Request) (sessionClaims, bool) {
 	return claims, true
 }
 
+// callbackCaller identifies the browser that reached a sign-in callback. The path is
+// auth-exempt, so nothing upstream has done it: under AUTH=oauth the Console session cookie is
+// verified here, and re-authorized the way authGate does on every other request; under
+// AUTH=proxy the gateway's identity header decides (an absent one fails closed); under
+// AUTH=dev the one fixed user is the caller.
+func (c config) callbackCaller(r *http.Request) (store.Identity, bool) {
+	if c.mgr.authMode == "oauth" {
+		claims, ok := c.session(r)
+		if !ok {
+			return store.Identity{}, false
+		}
+		if allowed, _ := c.sessionAllowed(r.Context(), claims); !allowed {
+			return store.Identity{}, false
+		}
+		return c.linkCaller(r, claims)
+	}
+	ident, aerr := c.mgr.identityFor(r.Context(), r)
+	return ident, aerr == nil
+}
+
 // sessionAllowed re-runs the authorization check for an established session
 // against the provider it was issued by. A session whose provider is no longer
 // configured is denied (the operator removed that IdP = that door is closed).

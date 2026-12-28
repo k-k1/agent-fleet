@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 )
@@ -34,10 +35,27 @@ import (
 const (
 	teamsOAuthCallbackPath = "/oauth2/teams/callback"
 	teamsOAuthAudit        = "teams.oauth"
-	// teamsStateServerID marks a Teams sign-in in the MCP sign-in state table. The colon keeps it
-	// out of mcpServerIDRe, so no registered server can share it.
-	teamsStateServerID = ":teams"
 )
+
+// callAgentOAuth sends one request to the member's Agent and returns the status and the
+// (bounded) body.
+func (c config) callAgentOAuth(ctx context.Context, res *resolved, method, path string, body any) (int, []byte, error) {
+	var raw []byte
+	if body != nil {
+		raw, _ = json.Marshal(body)
+	}
+	return c.callAgentMarked(ctx, res, method, path, raw, "")
+}
+
+// callAgentMarked is callAgentOAuth for a JSON body already encoded, with the member's mark
+// (memberOriginSign) over it; "" sends none.
+func (c config) callAgentMarked(ctx context.Context, res *resolved, method, path string, body []byte, mark string) (int, []byte, error) {
+	var hdr map[string]string
+	if mark != "" {
+		hdr = map[string]string{memberOriginHeader: mark}
+	}
+	return agentsignin.Call(ctx, agentHTTPClient, res.rt, method, path, body, hdr)
+}
 
 func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App, bool, error) {
 	// One read, so a save meanwhile cannot pair a secret with another app's directory or scopes.
@@ -57,7 +75,7 @@ func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App,
 }
 
 func (c config) auditTeamsOAuth(ctx context.Context, st store.MCPClientOAuthState, event, reason string) {
-	detail := "event=" + event + " directory=" + st.Issuer + " client_id=" + clipAudit(st.Registration)
+	detail := "event=" + event + " directory=" + st.Issuer + " client_id=" + agentsignin.ClipAudit(st.Registration)
 	if reason != "" {
 		detail += " reason=" + reason
 	}
@@ -71,7 +89,7 @@ func (c config) auditTeamsOAuth(ctx context.Context, st store.MCPClientOAuthStat
 
 // teamsStateKey keeps the two sign-ins that share the state table apart: an MCP sign-in's state is
 // not found, and so not spent, at the Teams callback, nor the reverse.
-func teamsStateKey(state string) string { return teamsStateServerID + "/" + state }
+func teamsStateKey(state string) string { return agentsignin.TeamsServerID + "/" + state }
 
 // abandonTeamsOAuth tells the Agent, best effort, to drop the verifier of a sign-in whose callback
 // it never saw.
@@ -80,7 +98,7 @@ func (c config) abandonTeamsOAuth(ctx context.Context, st store.MCPClientOAuthSt
 	if aerr != nil || rs.ws.ID != st.WorkspaceID {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, mcpClientOAuthAbandonTimeout)
+	ctx, cancel := context.WithTimeout(ctx, agentsignin.AbandonTimeout)
 	defer cancel()
 	_, _, _ = c.callAgentOAuth(ctx, rs, http.MethodPost, "/connections/teams/oauth/callback", teamsAgentCallback{State: state, Error: "abandoned"})
 }
@@ -103,7 +121,7 @@ func (c config) teamsDisconnect(relay http.HandlerFunc) func(http.ResponseWriter
 			writeAPIErr(w, internalErr(err))
 			return
 		}
-		if err := c.mgr.store.DeleteMCPClientOAuthStates(r.Context(), res.mv.MembershipID, teamsStateServerID); err != nil {
+		if err := c.mgr.store.DeleteMCPClientOAuthStates(r.Context(), res.mv.MembershipID, agentsignin.TeamsServerID); err != nil {
 			log.Printf("teams oauth: drop open sign-ins: %v", err)
 		}
 		relay(w, r)
@@ -187,14 +205,14 @@ func (c config) handleTeamsOAuthStart(w http.ResponseWriter, r *http.Request, re
 		CodeChallenge string `json:"codeChallenge"`
 	}
 	if status != http.StatusOK || json.Unmarshal(raw, &out) != nil || out.CodeChallenge == "" {
-		writeAgentOAuthError(w, status, raw)
+		agentsignin.WriteError(w, status, raw)
 		return
 	}
 	now := time.Now()
 	st := store.MCPClientOAuthState{
 		IdentityID: res.ident.ID, MembershipID: res.mv.MembershipID, TenantID: res.mv.TenantID, WorkspaceID: res.ws.ID,
-		ServerID: teamsStateServerID, ServerName: "Microsoft Teams", Issuer: app.DirectoryID, Registration: app.ClientID,
-		ExpiresAt: now.Add(mcpClientOAuthTTL).Unix(),
+		ServerID: agentsignin.TeamsServerID, ServerName: "Microsoft Teams", Issuer: app.DirectoryID, Registration: app.ClientID,
+		ExpiresAt: now.Add(agentsignin.StateTTL).Unix(),
 	}
 	if err := c.mgr.store.PutMCPClientOAuthState(r.Context(), teamsStateKey(state), st, now.Unix()); err != nil {
 		writeAPIErr(w, internalErr(err))
@@ -251,7 +269,7 @@ func teamsConsoleRedirect(w http.ResponseWriter, r *http.Request, reason string)
 func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	state, code := q.Get("state"), q.Get("code")
-	if state == "" || len(state) > maxCallbackParam {
+	if state == "" || len(state) > agentsignin.MaxCallbackParam {
 		teamsConsoleRedirect(w, r, "state_unknown")
 		return
 	}
@@ -261,7 +279,7 @@ func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request)
 		teamsConsoleRedirect(w, r, "internal")
 		return
 	}
-	if st.ServerID != teamsStateServerID {
+	if st.ServerID != agentsignin.TeamsServerID {
 		teamsConsoleRedirect(w, r, "state_unknown")
 		return
 	}
@@ -282,7 +300,7 @@ func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request)
 		teamsConsoleRedirect(w, r, "state_unknown")
 		return
 	}
-	ident, ok := c.mcpClientCallbackCaller(r)
+	ident, ok := c.callbackCaller(r)
 	if !ok || ident.ID != st.IdentityID {
 		fail("session")
 		return
@@ -299,7 +317,7 @@ func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request)
 	}
 	body := teamsAgentCallback{State: state, Code: code}
 	reason := ""
-	if e := q.Get("error"); e != "" || code == "" || len(code) > maxCallbackParam {
+	if e := q.Get("error"); e != "" || code == "" || len(code) > agentsignin.MaxCallbackParam {
 		reason = "authorization_denied"
 		// AADSTS90094 / AADSTS65001: an administrator has not consented for the directory. The
 		// member cannot fix it, so it gets its own message.
@@ -319,7 +337,7 @@ func (c config) handleTeamsOAuthCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if status != http.StatusOK {
-		var e agentOAuthError
+		var e agentsignin.Error
 		_ = json.Unmarshal(raw, &e)
 		if !teamsOAuthReasons[e.Error.Code] {
 			e.Error.Code = "failed"
