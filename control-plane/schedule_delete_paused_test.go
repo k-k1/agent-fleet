@@ -17,15 +17,15 @@ func TestScheduleDeleteUnlessPausedAgreesWithTheOutcome(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {
 		ctx := context.Background()
 		mv := store.MembershipView{MembershipID: e.members["a"], TenantID: e.t1.ID}
-		api := newScheduleAPI(scheduleCPOn(e.st))
+		api := NewAPI(scheduleCPOn(e.st))
 		del := func(id, suffix string, mv store.MembershipView) (int, string) {
 			r := httptest.NewRequest("DELETE", "/internal/schedules/"+id+suffix, nil)
 			r.SetPathValue("id", id)
 			w := httptest.NewRecorder()
 			if suffix == "" {
-				api.delete(w, r, mv)
+				api.Delete(w, r, mv)
 			} else {
-				api.deleteUnlessPaused(w, r, mv)
+				api.DeleteUnlessPaused(w, r, mv)
 			}
 			var body struct {
 				Error struct {

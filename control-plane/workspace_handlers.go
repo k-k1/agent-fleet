@@ -194,7 +194,7 @@ func (a workspaceAPI) whoami(w http.ResponseWriter, r *http.Request) {
 		// Deployment capability flag: whether the CP scheduler goroutine is running
 		// (AF_SCHEDULER_INTERVAL > 0). The Console hides the schedules rail section when
 		// it is off, since no schedule can ever fire on this deployment (docs/log/38).
-		"scheduler_enabled": schedulerRunning,
+		"scheduler_enabled": Running,
 		// Deployment capability flags for the operations that remove part of a home
 		// (internal/runtime/home_wipe.go). The Console offers a member's Recreate and
 		// Clean home, an administrator's Clean home, and the backup deletion only where

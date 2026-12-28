@@ -29,15 +29,15 @@ func realMembership(t *testing.T, st *store.SQL, ctx context.Context) string {
 }
 
 func TestScheduleJitterDeterministic(t *testing.T) {
-	old := scheduleJitterMax
-	t.Cleanup(func() { scheduleJitterMax = old })
+	old := JitterMax
+	t.Cleanup(func() { JitterMax = old })
 
-	scheduleJitterMax = 0
+	JitterMax = 0
 	if scheduleJitter("sch_1") != 0 {
 		t.Error("jitter must be 0 when disabled")
 	}
 
-	scheduleJitterMax = 120 * time.Second
+	JitterMax = 120 * time.Second
 	a := scheduleJitter("sch_1")
 	b := scheduleJitter("sch_1")
 	if a != b {
@@ -66,9 +66,9 @@ func TestScheduleJitterDeterministic(t *testing.T) {
 // next_run — so the operator's read-back, next_run_local and {{time}} all show the nominal
 // time the user asked for. jitterForSchedule exposes the deferral, cron-only.
 func TestJitterNotBakedIntoNextRun(t *testing.T) {
-	old := scheduleJitterMax
-	t.Cleanup(func() { scheduleJitterMax = old })
-	scheduleJitterMax = 120 * time.Second
+	old := JitterMax
+	t.Cleanup(func() { JitterMax = old })
+	JitterMax = 120 * time.Second
 
 	from := time.Date(2026, 7, 22, 6, 0, 0, 0, time.UTC)
 
@@ -109,9 +109,9 @@ func TestJitterNotBakedIntoNextRun(t *testing.T) {
 // next_run + its jitter (spreads aligned 09:00 wakes), then fires; a once with a due slot
 // fires immediately (no jitter) even when jitter is enabled.
 func TestJitterGateDefersCronFire(t *testing.T) {
-	old := scheduleJitterMax
-	t.Cleanup(func() { scheduleJitterMax = old })
-	scheduleJitterMax = 120 * time.Second
+	old := JitterMax
+	t.Cleanup(func() { JitterMax = old })
+	JitterMax = 120 * time.Second
 
 	// Find an id whose jitter is a meaningful window so the deferral is observable.
 	id, j := "", time.Duration(0)
@@ -138,12 +138,12 @@ func TestJitterGateDefersCronFire(t *testing.T) {
 
 	ff := &fakeFirer{}
 	// Within the jitter window (now < T0+j): due by SQL, but the gate holds it.
-	newScheduler(st, ff, time.Minute).tickAt(ctx, T0.Add(j-30*time.Second))
+	New(st, ff, time.Minute).TickAt(ctx, T0.Add(j-30*time.Second))
 	if len(ff.fired) != 0 {
 		t.Fatalf("cron fired inside jitter window: %v", ff.fired)
 	}
 	// At the window edge (now == T0+j): fires.
-	newScheduler(st, ff, time.Minute).tickAt(ctx, T0.Add(j))
+	New(st, ff, time.Minute).TickAt(ctx, T0.Add(j))
 	if len(ff.fired) != 1 || ff.fired[0] != id {
 		t.Fatalf("cron not fired after jitter window: %v", ff.fired)
 	}
@@ -158,7 +158,7 @@ func TestJitterGateDefersCronFire(t *testing.T) {
 		t.Fatalf("create once: %v", err)
 	}
 	ff2 := &fakeFirer{}
-	newScheduler(st, ff2, time.Minute).tickAt(ctx, T0.Add(time.Second))
+	New(st, ff2, time.Minute).TickAt(ctx, T0.Add(time.Second))
 	if len(ff2.fired) != 1 || ff2.fired[0] != "sch_once_gate" {
 		t.Fatalf("once not fired immediately (jitter must not gate once): %v", ff2.fired)
 	}
@@ -169,12 +169,12 @@ func TestScheduleNotifyStatus(t *testing.T) {
 		"skipped_membership_inactive", "skipped_target_missing", "skipped_overlap"}
 	quiet := []string{"fired", "fired_noop", "skipped_stopped", ""}
 	for _, s := range notify {
-		if !scheduleNotifyStatus(s) {
+		if !NotifyStatus(s) {
 			t.Errorf("status %q should notify", s)
 		}
 	}
 	for _, s := range quiet {
-		if scheduleNotifyStatus(s) {
+		if NotifyStatus(s) {
 			t.Errorf("status %q should NOT notify", s)
 		}
 	}
@@ -194,7 +194,7 @@ func TestSchedulerTickNotifiesFailure(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	ff := &fakeFirer{err: errTest("wake failed")}
-	newScheduler(st, ff, time.Minute).tick(ctx)
+	New(st, ff, time.Minute).Tick(ctx)
 
 	got, _, _ := st.GetSchedule(ctx, "sch_f")
 	if got.LastStatus == "" || got.LastStatus[:5] != "error" {
@@ -215,7 +215,7 @@ func TestSchedulerTickNotifiesFailure(t *testing.T) {
 	sc.NextRun = "2000-01-01T00:00:00Z"
 	cur, _, _ := st.GetSchedule(ctx, sc.ID)
 	_, _ = st.RecordScheduleFire(ctx, sc.ID, cur.Arm(), "", "", "2000-01-01T00:00:00Z", true, store.NowTS())
-	newScheduler(st, ff, time.Minute).tick(ctx)
+	New(st, ff, time.Minute).Tick(ctx)
 	notifs2, _ := st.ListNotifications(ctx, mid, "2000-01-01T00:00:00Z", 50)
 	if len(notifs2) != 1 {
 		t.Fatalf("re-fire same slot double-notified: %d", len(notifs2))
@@ -232,7 +232,7 @@ func TestSchedulerTickSuccessNoNotify(t *testing.T) {
 		NextRun: "2000-01-01T00:00:00Z", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
 	}
 	_ = st.CreateSchedule(ctx, sc)
-	newScheduler(st, &fakeFirer{}, time.Minute).tick(ctx) // fakeFirer returns "fired"
+	New(st, &fakeFirer{}, time.Minute).Tick(ctx) // fakeFirer returns "fired"
 
 	notifs, _ := st.ListNotifications(ctx, "m1", "2000-01-01T00:00:00Z", 50)
 	if len(notifs) != 0 {

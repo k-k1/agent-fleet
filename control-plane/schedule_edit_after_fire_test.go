@@ -68,7 +68,7 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 	}
 	fires := func(id string) int {
 		f := &duringFirer{id: id}
-		newScheduler(st, f, time.Minute).tickAt(ctx, time.Now().UTC())
+		New(st, f, time.Minute).TickAt(ctx, time.Now().UTC())
 		return f.count(id)
 	}
 
@@ -123,7 +123,7 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			sc := create(t, c.kind, c.spec)
-			api := newScheduleAPI(scheduleCPOn(st))
+			api := NewAPI(scheduleCPOn(st))
 			raced := false
 			api.store = &writeAfterStore{ScheduleStore: st, before: func() {
 				raced = true
@@ -133,7 +133,7 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 					t.Errorf("the fire between the read and the write fired %d times, want 1", n)
 				}
 			}}
-			rr := c.via(api.update, mv, "PATCH", c.patch, sc.ID)
+			rr := c.via(api.Update, mv, "PATCH", c.patch, sc.ID)
 			if !raced {
 				t.Fatalf("the edit never reached its write: %d %s", rr.Code, rr.Body.String())
 			}
@@ -153,7 +153,7 @@ func testScheduleEditReadBeforeAFireKeepsTheSlotSpent(t *testing.T, st *store.SQ
 
 			// Read again, the edit lands and leaves the booking as the race left it.
 			api.store = st
-			if rr := c.via(api.update, mv, "PATCH", c.patch, sc.ID); rr.Code != http.StatusOK {
+			if rr := c.via(api.Update, mv, "PATCH", c.patch, sc.ID); rr.Code != http.StatusOK {
 				t.Fatalf("the edit read after the race: %d %s", rr.Code, rr.Body.String())
 			}
 			got = get(t, sc.ID)

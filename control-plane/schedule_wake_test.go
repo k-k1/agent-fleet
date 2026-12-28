@@ -15,9 +15,9 @@ import (
 
 func withScheduler(t *testing.T, on bool) {
 	t.Helper()
-	prev := schedulerRunning
-	schedulerRunning = on
-	t.Cleanup(func() { schedulerRunning = prev })
+	prev := Running
+	Running = on
+	t.Cleanup(func() { Running = prev })
 }
 
 func TestRunningWakeHoldsAgainstIdleStopButNotExplicitStop(t *testing.T) {
@@ -35,8 +35,8 @@ func TestRunningWakeHoldsAgainstIdleStopButNotExplicitStop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("idle stop did not reach its fence")
 	}
-	f := &wakeFirer{cp: newScheduleCP(mgr), settle: 2 * time.Second}
-	t.Cleanup(f.waitReleases)
+	f := &WakeFirer{cp: newScheduleCP(mgr), settle: 2 * time.Second}
+	t.Cleanup(f.WaitReleases)
 	res := &resolved{ws: ws, rt: rt, mv: store.MembershipView{MembershipID: ws.MembershipID}}
 	status, session, err := f.fireResolved(ctx, scheduleWorkspaceOf(res), store.Schedule{WakePolicy: "wake"}, time.Now(), true)
 	if err != nil || status != statusWakeRunning || session != "" {
@@ -65,9 +65,9 @@ func wakeAt(d time.Duration) string {
 	return `{"at":"` + time.Now().UTC().Add(d).Format(time.RFC3339) + `"}`
 }
 
-func createWakeID(t *testing.T, api scheduleAPI, mv store.MembershipView, d time.Duration) string {
+func createWakeID(t *testing.T, api API, mv store.MembershipView, d time.Duration) string {
 	t.Helper()
-	rec := doJSON(api.createWake, mv, "POST", wakeAt(d), "")
+	rec := doJSON(api.CreateWake, mv, "POST", wakeAt(d), "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("createWake -> %d %s", rec.Code, rec.Body.String())
 	}
@@ -83,7 +83,7 @@ func createWakeID(t *testing.T, api scheduleAPI, mv store.MembershipView, d time
 func TestCreateWakeRefusedWithoutScheduler(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	withScheduler(t, false)
-	rec := doJSON(api.createWake, mv, "POST", wakeAt(time.Hour), "")
+	rec := doJSON(api.CreateWake, mv, "POST", wakeAt(time.Hour), "")
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "scheduler_disabled") {
 		t.Fatalf("createWake without a scheduler -> %d %s, want 409 scheduler_disabled", rec.Code, rec.Body.String())
 	}
@@ -103,7 +103,7 @@ func TestCreateWakeValidatesInstant(t *testing.T) {
 		"junk":   `{"at":"tomorrow"}`,
 		"notobj": `[]`,
 	} {
-		if rec := doJSON(api.createWake, mv, "POST", body, ""); rec.Code != http.StatusBadRequest {
+		if rec := doJSON(api.CreateWake, mv, "POST", body, ""); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s -> %d, want 400", name, rec.Code)
 		}
 	}
@@ -118,20 +118,20 @@ func TestWakeTargetIsHiddenFromTheScheduleAPI(t *testing.T) {
 		t.Fatalf("the wake row should be stored, got %d rows", len(rows))
 	}
 
-	visible := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"p"}`, "")
+	visible := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"p"}`, "")
 	if visible.Code != http.StatusCreated {
 		t.Fatalf("create -> %d", visible.Code)
 	}
-	lr := doJSON(api.list, mv, "GET", "", "")
-	var got []scheduleDTO
+	lr := doJSON(api.List, mv, "GET", "", "")
+	var got []DTO
 	_ = json.Unmarshal(lr.Body.Bytes(), &got)
 	if len(got) != 1 || got[0].ID == id || strings.Contains(lr.Body.String(), id) {
 		t.Fatalf("list leaks the wake target: %s", lr.Body.String())
 	}
 
 	handlers := map[string]func(http.ResponseWriter, *http.Request, store.MembershipView){
-		"update": api.update, "delete": api.delete, "pause": api.pause, "resume": api.resume,
-		"runNow": api.runNow, "runs": api.runs, "runNotExecuted": api.runNotExecuted, "runSilent": api.runSilent,
+		"update": api.Update, "delete": api.Delete, "pause": api.Pause, "resume": api.Resume,
+		"runNow": api.RunNow, "runs": api.Runs, "runNotExecuted": api.RunNotExecuted, "runSilent": api.RunSilent,
 	}
 	for name, h := range handlers {
 		if rec := doJSON(h, mv, "POST", `{"prompt":"x","session":"s","slot":"2026-01-01T00:00:00Z"}`, id); rec.Code != http.StatusNotFound {
@@ -146,12 +146,12 @@ func TestWakeTargetIsHiddenFromTheScheduleAPI(t *testing.T) {
 // A member cannot make or convert a schedule into the hidden target.
 func TestScheduleAPIRefusesWakeSessionMode(t *testing.T) {
 	api, _, mv := newSchedAPITest(t)
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"p","session_mode":"wake"}`, "")
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"p","session_mode":"wake"}`, "")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("create with session_mode wake -> %d %s", rec.Code, rec.Body.String())
 	}
-	ok := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"p"}`, "")
-	var dto scheduleDTO
+	ok := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"p"}`, "")
+	var dto DTO
 	_ = json.Unmarshal(ok.Body.Bytes(), &dto)
 	if up := consolePatch(api, mv, `{"session_mode":"wake"}`, dto.ID); up.Code != http.StatusBadRequest {
 		t.Fatalf("patching a schedule into wake -> %d %s", up.Code, up.Body.String())
@@ -164,21 +164,21 @@ func TestDeleteWakeIsIdempotentAndScoped(t *testing.T) {
 	id := createWakeID(t, api, mv, time.Hour)
 
 	other := store.MembershipView{MembershipID: "m2", TenantID: "default"}
-	if rec := doJSON(api.deleteWake, other, "DELETE", "", id); rec.Code != http.StatusNotFound {
+	if rec := doJSON(api.DeleteWake, other, "DELETE", "", id); rec.Code != http.StatusNotFound {
 		t.Fatalf("another member deleting the wake -> %d, want 404", rec.Code)
 	}
-	if rec := doJSON(api.deleteWake, mv, "DELETE", "", id); rec.Code != http.StatusOK {
+	if rec := doJSON(api.DeleteWake, mv, "DELETE", "", id); rec.Code != http.StatusOK {
 		t.Fatalf("delete -> %d", rec.Code)
 	}
-	if rec := doJSON(api.deleteWake, mv, "DELETE", "", id); rec.Code != http.StatusNotFound {
+	if rec := doJSON(api.DeleteWake, mv, "DELETE", "", id); rec.Code != http.StatusNotFound {
 		t.Fatalf("second delete -> %d, want 404 (the Agent reads it as already gone)", rec.Code)
 	}
 
 	// The wake route cannot be used to delete an ordinary schedule.
-	vis := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"p"}`, "")
-	var dto scheduleDTO
+	vis := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"p"}`, "")
+	var dto DTO
 	_ = json.Unmarshal(vis.Body.Bytes(), &dto)
-	if rec := doJSON(api.deleteWake, mv, "DELETE", "", dto.ID); rec.Code != http.StatusNotFound {
+	if rec := doJSON(api.DeleteWake, mv, "DELETE", "", dto.ID); rec.Code != http.StatusNotFound {
 		t.Fatalf("deleteWake on an ordinary schedule -> %d, want 404", rec.Code)
 	}
 	if _, ok, _ := api.store.GetSchedule(ctx, dto.ID); !ok {
@@ -224,7 +224,7 @@ func TestCreateWakeLimit(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			results <- doJSON(api.createWake, mv, "POST", body, "")
+			results <- doJSON(api.CreateWake, mv, "POST", body, "")
 		}()
 	}
 	close(start)
@@ -247,7 +247,7 @@ func TestSchedulerFiresWakeOnceAndDeletesIt(t *testing.T) {
 		{status: statusWakeFired},
 		{status: statusWakeRunning},
 		{status: statusWakeCancelled},
-		{status: statusMembershipInactive},
+		{status: StatusMembershipInactive},
 		{status: "error: runtime details", notify: true},
 		{status: "skipped_quota", notify: true, reason: "quota"},
 		{status: "skipped_stopped", notify: true, reason: "workspace_busy"},
@@ -264,9 +264,9 @@ func TestSchedulerFiresWakeOnceAndDeletesIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			ff := &fakeFirer{status: tc.status}
-			sched := newScheduler(st, ff, time.Minute)
-			sched.tick(ctx)
-			sched.tick(ctx)
+			sched := New(st, ff, time.Minute)
+			sched.Tick(ctx)
+			sched.Tick(ctx)
 			if len(ff.fired) != 1 {
 				t.Fatalf("fired %v, want exactly once", ff.fired)
 			}
@@ -309,10 +309,10 @@ func assertWakeNotifications(t *testing.T, st *store.SQL, wake store.Schedule, r
 // start a session for it: the row of a removed member is refused as inactive, not as a bad kind.
 func TestWakeFireSkipsSessionChecks(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
-	f := &wakeFirer{cp: scheduleCPOn(st)}
-	status, session, err := f.fire(ctx, store.Schedule{ID: "s", MembershipID: "m_gone", SessionMode: scheduleModeWake,
+	f := &WakeFirer{cp: scheduleCPOn(st)}
+	status, session, err := f.Fire(ctx, store.Schedule{ID: "s", MembershipID: "m_gone", SessionMode: scheduleModeWake,
 		WakePolicy: "wake", AgentKind: "no-such-kind", Route: "vertex", RouteConnection: "c1"}, time.Now())
-	if err != nil || status != statusMembershipInactive || session != "" {
-		t.Fatalf("fire = %q, %q, %v; want %q with no error", status, session, err, statusMembershipInactive)
+	if err != nil || status != StatusMembershipInactive || session != "" {
+		t.Fatalf("fire = %q, %q, %v; want %q with no error", status, session, err, StatusMembershipInactive)
 	}
 }

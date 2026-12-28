@@ -43,7 +43,7 @@ import (
 // the workspace is awake, the keep-alive is held, and the Agent is reachable, so it only
 // has to pick/rotate the target session and deliver the prompt. It persists the reuse
 // ledger itself (SetScheduleReuse); fireOne stamps the cron ledger afterward.
-func (f *wakeFirer) fireReuse(ctx context.Context, res *schedsrv.Workspace, sch store.Schedule, slot time.Time) (string, string, error) {
+func (f *WakeFirer) fireReuse(ctx context.Context, res *schedsrv.Workspace, sch store.Schedule, slot time.Time) (string, string, error) {
 	sessions, err := f.cp.AgentSessions(ctx, res.RT)
 	if err != nil {
 		return "", "", fmt.Errorf("list sessions: %w", err)
@@ -130,7 +130,7 @@ const (
 // asked only after the live list lacked the name, and it answers false for anything it cannot
 // establish (an old Agent without the route, an error, an unreadable body): the caller then
 // records the plain "missing" status it recorded before the shelf was consulted.
-func (f *wakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, name string) bool {
+func (f *WakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, name string) bool {
 	if name == "" {
 		return false
 	}
@@ -183,7 +183,7 @@ func (f *wakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, nam
 // deliverReuse resolves the overlap policy against the target's live state, then sends
 // the prompt (resuming the session if it is stopped). A non-empty skipStatus means the
 // overlap policy declined to deliver this fire (recorded, not an error).
-func (f *wakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch store.Schedule, target *agentsession.Session, slot time.Time) (skipStatus string, err error) {
+func (f *WakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch store.Schedule, target *agentsession.Session, slot time.Time) (skipStatus string, err error) {
 	body := reuseSendBody(sch, slot)
 	alive := target.Alive
 	if target.Alive && sessionBusy(target.State) {
@@ -223,7 +223,7 @@ func (f *wakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch st
 // Best-effort by design. The prompt is already delivered, so failing the fire here would
 // invite a retry that delivers it twice; the cost of the miss is a session that stays up
 // until the ordinary idle timeout, which is the behaviour without the option at all.
-func (f *wakeFirer) armStopAfterRun(ctx context.Context, rt runtime.Runtime, name string) {
+func (f *WakeFirer) armStopAfterRun(ctx context.Context, rt runtime.Runtime, name string) {
 	body, _ := json.Marshal(map[string]bool{"on": true})
 	_, status, err := f.agentReq(ctx, rt, http.MethodPost,
 		"/sessions/"+url.PathEscape(name)+"/stop-after-turn", body)
@@ -240,7 +240,7 @@ func (f *wakeFirer) armStopAfterRun(ctx context.Context, rt runtime.Runtime, nam
 // path too: /input types keystrokes into the pane and returns 200 regardless of whether
 // the CLI can accept them, and the unattended cron has no human to notice a swallowed
 // prompt. This is the sbk7oej silent-drop fix (docs/log/38 + ADR0021).
-func (f *wakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name string, alive bool, body []byte) error {
+func (f *WakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name string, alive bool, body []byte) error {
 	inputPath := "/sessions/" + url.PathEscape(name) + "/input"
 	if !alive {
 		return f.resumeAndSend(ctx, rt, name, inputPath, body)
@@ -269,7 +269,7 @@ func (f *wakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name 
 // Console's relay of the Start button must stay, and an older Agent ignores the parameter.
 const startOriginAutomaticQuery = "?origin=automatic"
 
-func (f *wakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name, inputPath string, body []byte) error {
+func (f *WakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name, inputPath string, body []byte) error {
 	// The schedule fired by itself, so its start is automatic: a retired session stays stopped,
 	// and the refusal (with its reason) is the run's recorded failure.
 	startBody, status, err := f.agentReq(ctx, rt, http.MethodPost, "/sessions/"+url.PathEscape(name)+"/start"+startOriginAutomaticQuery, nil)
@@ -325,7 +325,7 @@ func startRefusalError(status int, body []byte) error {
 // createReuseSession creates the long-lived session for reuse and returns the Agent's
 // assigned session name (stored in the reuse ledger so later fires find it). title lets a
 // human recognize it in the Console; the idempotency key collapses a CP-restart re-fire.
-func (f *wakeFirer) createReuseSession(ctx context.Context, rt runtime.Runtime, sch store.Schedule, slot time.Time, title string) (string, error) {
+func (f *WakeFirer) createReuseSession(ctx context.Context, rt runtime.Runtime, sch store.Schedule, slot time.Time, title string) (string, error) {
 	body := buildReuseCreateBody(sch, slot, title)
 	respBody, status, err := f.agentReq(ctx, rt, http.MethodPost, "/sessions", body)
 	if err != nil {
@@ -346,7 +346,7 @@ func (f *wakeFirer) createReuseSession(ctx context.Context, rt runtime.Runtime, 
 // retireSession best-effort archives the outgoing managed session on rotation so it stops
 // occupying a slot and lands in the cleanup machinery. A failure is logged, not fatal —
 // the new session is created regardless.
-func (f *wakeFirer) retireSession(ctx context.Context, rt runtime.Runtime, name string) {
+func (f *WakeFirer) retireSession(ctx context.Context, rt runtime.Runtime, name string) {
 	if _, _, err := f.agentReq(ctx, rt, http.MethodPost, "/sessions/"+url.PathEscape(name)+"/archive", nil); err != nil {
 		log.Printf("scheduler: retire session %s: %v", name, err)
 	}
@@ -360,7 +360,7 @@ func (f *wakeFirer) retireSession(ctx context.Context, rt runtime.Runtime, name 
 // and reuse_run_count still advanced. A timeout surfaces as an error, so the fire is
 // recorded "error:" and the operator is notified — never a bogus "fired" with an unadvanced
 // session.
-func (f *wakeFirer) awaitSessionReady(ctx context.Context, rt runtime.Runtime, name string) error {
+func (f *WakeFirer) awaitSessionReady(ctx context.Context, rt runtime.Runtime, name string) error {
 	timeout := f.sessionReadyTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
@@ -388,7 +388,7 @@ func (f *wakeFirer) awaitSessionReady(ctx context.Context, rt runtime.Runtime, n
 // sessionReady reads the Agent's /status input-readiness for one session (alive && ready).
 // A transport/HTTP/parse error is returned so the caller's poll can retry within its
 // deadline rather than treating a hiccup as "not ready forever".
-func (f *wakeFirer) sessionReady(ctx context.Context, rt runtime.Runtime, name string) (bool, error) {
+func (f *WakeFirer) sessionReady(ctx context.Context, rt runtime.Runtime, name string) (bool, error) {
 	body, status, err := f.agentReq(ctx, rt, http.MethodGet, "/sessions/"+url.PathEscape(name)+"/status", nil)
 	if err != nil {
 		return false, err
@@ -409,7 +409,7 @@ func (f *wakeFirer) sessionReady(ctx context.Context, rt runtime.Runtime, name s
 // saveReuse persists the reuse ledger, logging (not failing the fire) on a write error —
 // a lost ledger update at worst recreates the session on the next fire. sch is the row this fire
 // read: a schedule pointed elsewhere since keeps the empty ledger that edit left.
-func (f *wakeFirer) saveReuse(ctx context.Context, sch store.Schedule, session, startedAt string, runCount int) {
+func (f *WakeFirer) saveReuse(ctx context.Context, sch store.Schedule, session, startedAt string, runCount int) {
 	if startedAtT, err := time.Parse(time.RFC3339, startedAt); err == nil {
 		startedAt = startedAtT.UTC().Format(time.RFC3339)
 	}
@@ -424,14 +424,14 @@ func (f *wakeFirer) saveReuse(ctx context.Context, sch store.Schedule, session, 
 // agentReq performs one CP→Agent HTTP call and returns the response body + status. A
 // transport error (err != nil) is distinct from an HTTP error status the caller
 // interprets (e.g. 409 to trigger a resume).
-func (f *wakeFirer) agentReq(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) ([]byte, int, error) {
+func (f *WakeFirer) agentReq(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) ([]byte, int, error) {
 	return f.agentReqClient(ctx, f.cp.AgentClient(), rt, method, path, body)
 }
 
 // agentReqClient is agentReq with an explicit client — the assistant-turn fire
 // passes AgentLongCallClient because its 8-minute ctx (not the shared 2-minute
 // client timeout) is the intended bound.
-func (f *wakeFirer) agentReqClient(ctx context.Context, cl *http.Client, rt runtime.Runtime, method, path string, body []byte) ([]byte, int, error) {
+func (f *WakeFirer) agentReqClient(ctx context.Context, cl *http.Client, rt runtime.Runtime, method, path string, body []byte) ([]byte, int, error) {
 	var rdr io.Reader
 	if body != nil {
 		rdr = bytes.NewReader(body)

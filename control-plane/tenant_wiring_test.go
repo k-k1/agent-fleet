@@ -70,7 +70,7 @@ var cpTenantDelegates = map[string]string{
 	"WorkspaceStateByMembership":    "workspaceStateByMembership",
 	"StopWorkspaceByMembership":     "stopWorkspaceByMembership", // ↕ same type; swap = wiped home
 	"CleanHomeByMembership":         "cleanHomeByMembership",     // ↕
-	"ResumeSchedulesHeldByRemoval":  "resumeSchedulesHeldByRemoval",
+	"ResumeSchedulesHeldByRemoval":  "ResumeHeldByRemoval",
 	"RotateGitToken":                "rotateGitToken",
 	"RotateBridgeTokens":            "rotateBridgeTokens",
 	"StopRemovedMemberWorkspace":    "stopWorkspaceOfRemovedMember",

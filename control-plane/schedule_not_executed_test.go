@@ -15,10 +15,10 @@ import (
 func TestScheduleRunNotExecuted(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx) // the notification needs a real membership
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"*/5 * * * *","tz":"UTC","prompt":"x"}`, "")
-	var dto scheduleDTO
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"*/5 * * * *","tz":"UTC","prompt":"x"}`, "")
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	for _, r := range []store.ScheduleRun{
 		{FiredAt: "2026-10-03T09:00:01Z", Slot: "2026-10-03T09:00:00Z", Status: "fired", Session: "s1"},
@@ -32,7 +32,7 @@ func TestScheduleRunNotExecuted(t *testing.T) {
 		}
 	}
 
-	r := doJSON(api.runNotExecuted, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:05:00Z","reason":"archived"}`, dto.ID)
+	r := doJSON(api.RunNotExecuted, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:05:00Z","reason":"archived"}`, dto.ID)
 	if r.Code != http.StatusOK {
 		t.Fatalf("code=%d body=%s", r.Code, r.Body.String())
 	}
@@ -60,7 +60,7 @@ func TestScheduleRunNotExecuted(t *testing.T) {
 
 	// A repeated report finds the run it marked and changes nothing: the session's next fired
 	// run stays fired and no second notification is raised.
-	r = doJSON(api.runNotExecuted, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:05:00Z","reason":"archived"}`, dto.ID)
+	r = doJSON(api.RunNotExecuted, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:05:00Z","reason":"archived"}`, dto.ID)
 	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"changed":false`) {
 		t.Fatalf("repeated report code=%d body=%s", r.Code, r.Body.String())
 	}
@@ -73,14 +73,14 @@ func TestScheduleRunNotExecuted(t *testing.T) {
 	if notes, _ := api.cp.Store().ListNotifications(ctx, mid, "", 10); len(notes) != 1 {
 		t.Fatalf("notifications after a repeat = %d, want 1", len(notes))
 	}
-	if r := doJSON(api.runNotExecuted, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:15:00Z"}`, dto.ID); r.Code != http.StatusNotFound {
+	if r := doJSON(api.RunNotExecuted, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:15:00Z"}`, dto.ID); r.Code != http.StatusNotFound {
 		t.Fatalf("unknown slot code=%d", r.Code)
 	}
-	if r := doJSON(api.runNotExecuted, mv, "POST", `{"session":"s1","slot":"yesterday"}`, dto.ID); r.Code != http.StatusBadRequest {
+	if r := doJSON(api.RunNotExecuted, mv, "POST", `{"session":"s1","slot":"yesterday"}`, dto.ID); r.Code != http.StatusBadRequest {
 		t.Fatalf("bad slot code=%d", r.Code)
 	}
 	other := store.MembershipView{MembershipID: "m2", TenantID: "default"}
-	if r := doJSON(api.runNotExecuted, other, "POST", `{"session":"s2","slot":"2026-10-03T09:05:00Z"}`, dto.ID); r.Code == http.StatusOK {
+	if r := doJSON(api.RunNotExecuted, other, "POST", `{"session":"s2","slot":"2026-10-03T09:05:00Z"}`, dto.ID); r.Code == http.StatusOK {
 		t.Fatal("another membership marked the run")
 	}
 }

@@ -2,7 +2,7 @@
 // internal/mcpsrv, but this test has to stay in package main.
 //
 // The reason is the last entry of the bad list: "reject another bridge's credential" is
-// built from the schedule bridge's real mintScheduleToken, which mcpsrv cannot call.
+// built from the schedule bridge's real MintToken, which mcpsrv cannot call.
 // Moved over there the case degrades into a string literal and stops detecting the real
 // failure — schedule colliding with MCP on prefix and signing domain. The memo bridge
 // already uses the same `afm_` prefix; the signing-domain string is all that separates
@@ -29,8 +29,8 @@ func TestMCPTokenRoundTrip(t *testing.T) {
 	}
 	bad := []string{
 		"", "nope", "afm_", "afm_bad.tag",
-		mcpsrv.MintMCPToken(key, "membership-1") + "x",                                                 // tampered tag
-		mintScheduleToken(scheduleSignKey([]byte("0123456789abcdef0123456789abcdef")), "membership-1"), // wrong credential
+		mcpsrv.MintMCPToken(key, "membership-1") + "x",                                 // tampered tag
+		MintToken(SignKey([]byte("0123456789abcdef0123456789abcdef")), "membership-1"), // wrong credential
 	}
 	for _, b := range bad {
 		if _, ok := mcpsrv.VerifyMCPToken(key, b); ok {

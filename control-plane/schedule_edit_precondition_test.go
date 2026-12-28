@@ -45,7 +45,7 @@ func TestScheduleStaleRetargetCannotOverwriteASecondTab(t *testing.T) {
 			if err := e.st.CreateSchedule(ctx, sc); err != nil {
 				t.Fatal(err)
 			}
-			list := decode[[]scheduleDTO](t, e.do("a", "GET", "/api/schedules", nil))
+			list := decode[[]DTO](t, e.do("a", "GET", "/api/schedules", nil))
 			if len(list) != 1 {
 				t.Fatalf("list: %+v", list)
 			}
@@ -64,13 +64,13 @@ func TestScheduleStaleRetargetCannotOverwriteASecondTab(t *testing.T) {
 			}
 
 			// After a refresh the same member edit goes through.
-			list = decode[[]scheduleDTO](t, e.do("a", "GET", "/api/schedules", nil))
+			list = decode[[]DTO](t, e.do("a", "GET", "/api/schedules", nil))
 			rr = e.do("a", "PATCH", "/api/schedules/"+sc.ID, map[string]any{"generation": list[0].Generation, "reuse_target": "first-tab"})
 			if rr.Code != http.StatusOK {
 				t.Fatalf("retarget after a refresh: %d %s", rr.Code, rr.Body.String())
 			}
 			// The answer carries the new version, so the next edit from it needs no list read.
-			next := decode[scheduleDTO](t, rr)
+			next := decode[DTO](t, rr)
 			if rr := e.do("a", "PATCH", "/api/schedules/"+sc.ID, map[string]any{"generation": next.Generation, "spec_label": "x"}); rr.Code != http.StatusOK {
 				t.Fatalf("edit from the returned version: %d %s", rr.Code, rr.Body.String())
 			}
@@ -83,8 +83,8 @@ func TestScheduleStaleRetargetCannotOverwriteASecondTab(t *testing.T) {
 func TestScheduleEditPreconditionPerFace(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	api.holdTokenWrites = false
-	var d scheduleDTO
-	_ = json.Unmarshal(doJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	var d DTO
+	_ = json.Unmarshal(doJSON(api.Create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
 	prompt := func() string {
 		t.Helper()
 		sch, _, err := api.store.GetSchedule(ctx, d.ID)
@@ -94,13 +94,13 @@ func TestScheduleEditPreconditionPerFace(t *testing.T) {
 		return sch.Prompt
 	}
 
-	if rr := doJSON(api.update, mv, "PATCH", `{"prompt":"no version"}`, d.ID); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "schedule_generation_required") || prompt() != "p" {
+	if rr := doJSON(api.Update, mv, "PATCH", `{"prompt":"no version"}`, d.ID); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "schedule_generation_required") || prompt() != "p" {
 		t.Fatalf("Console edit without a generation: %d %s, prompt %q", rr.Code, rr.Body.String(), prompt())
 	}
-	if rr := doTokenJSON(api.update, mv, "PATCH", `{"prompt":"token"}`, d.ID); rr.Code != http.StatusOK || prompt() != "token" {
+	if rr := doTokenJSON(api.Update, mv, "PATCH", `{"prompt":"token"}`, d.ID); rr.Code != http.StatusOK || prompt() != "token" {
 		t.Fatalf("token edit without a generation: %d %s, prompt %q", rr.Code, rr.Body.String(), prompt())
 	}
-	if rr := doTokenJSON(api.update, mv, "PATCH", `{"generation":0,"prompt":"stale token"}`, d.ID); !scheduleChangedAnswer(rr) || prompt() != "token" {
+	if rr := doTokenJSON(api.Update, mv, "PATCH", `{"generation":0,"prompt":"stale token"}`, d.ID); !scheduleChangedAnswer(rr) || prompt() != "token" {
 		t.Fatalf("token edit from a stale generation: %d %s, prompt %q", rr.Code, rr.Body.String(), prompt())
 	}
 	// Stale wins over a field the new version would refuse: the member has to look at it first.
@@ -116,8 +116,8 @@ func TestScheduleEditPreconditionPerFace(t *testing.T) {
 // run: the form it came from must not be sent again (#5492).
 func TestScheduleEditRacingAnotherEditIsChanged(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	var d scheduleDTO
-	_ = json.Unmarshal(doJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	var d DTO
+	_ = json.Unmarshal(doJSON(api.Create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
 	st := api.store
 	api.store = &writeAfterStore{ScheduleStore: st, before: func() {
 		cur, _, _ := st.GetSchedule(ctx, d.ID)

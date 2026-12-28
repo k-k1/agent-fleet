@@ -123,25 +123,25 @@ func (c memoCPAdapter) TouchWorkspace(ctx context.Context, workspaceID string) e
 	return c.m.touchWorkspace(ctx, workspaceID)
 }
 
-// memoWakerAdapter answers memosrv.Waker from the scheduler's wakeFirer.
+// memoWakerAdapter answers memosrv.Waker from the scheduler's WakeFirer.
 type memoWakerAdapter struct {
 	m *manager
-	f *wakeFirer
+	f *WakeFirer
 }
 
-func (w memoWakerAdapter) ScheduleRelease(release func()) { w.f.scheduleRelease(release) }
+func (w memoWakerAdapter) ScheduleRelease(release func()) { w.f.ScheduleRelease(release) }
 
 func (w memoWakerAdapter) StartUnattended(ctx context.Context, res *memosrv.Workspace) *memosrv.APIError {
 	return memoErr(newWorkspaceAPI(w.m, true).ensureWorkspaceStartedUnattended(ctx, resolvedOf(res)))
 }
 
 func (w memoWakerAdapter) AwaitAgentReady(ctx context.Context, rt runtime.Runtime) error {
-	return w.f.awaitAgentReady(ctx, rt)
+	return w.f.AwaitAgentReady(ctx, rt)
 }
 
 // memoQueueRunnerFor is the queue runner that wakes and waits through f.
-func memoQueueRunnerFor(m *manager, f *wakeFirer) *memosrv.QueueRunner {
-	return memosrv.NewQueueRunner(newMemoCP(m), memoWakerAdapter{m, f}, f.readyTimeout)
+func memoQueueRunnerFor(m *manager, f *WakeFirer) *memosrv.QueueRunner {
+	return memosrv.NewQueueRunner(newMemoCP(m), memoWakerAdapter{m, f}, f.ReadyTimeout)
 }
 
 func (d cpDeps) memos() memosrv.MCPFace { return memosrv.MCPFace{CP: newMemoCP(d.m)} }

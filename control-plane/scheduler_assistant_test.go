@@ -56,11 +56,11 @@ func (a *fakeAssistantAgent) handler() http.Handler {
 	})
 }
 
-func newAssistantFixture(t *testing.T, a *fakeAssistantAgent) (*wakeFirer, *schedsrv.Workspace) {
+func newAssistantFixture(t *testing.T, a *fakeAssistantAgent) (*WakeFirer, *schedsrv.Workspace) {
 	t.Helper()
 	srv := httptest.NewServer(a.handler())
 	t.Cleanup(srv.Close)
-	return &wakeFirer{cp: scheduleCPOn(nil)}, &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}
+	return &WakeFirer{cp: scheduleCPOn(nil)}, &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}
 }
 
 func TestFireAssistantPinnedConv(t *testing.T) {

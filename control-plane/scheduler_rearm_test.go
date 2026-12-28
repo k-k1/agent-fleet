@@ -19,11 +19,11 @@ type duringFirer struct {
 	during func()
 }
 
-func (f *duringFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
+func (f *duringFirer) Fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
 	if sch.ID == f.id && f.during != nil {
 		f.during()
 	}
-	return f.fakeFirer.fire(ctx, sch, slot)
+	return f.fakeFirer.Fire(ctx, sch, slot)
 }
 
 // count is how many times schedule id fired.
@@ -68,7 +68,7 @@ func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQ
 	}
 	tickAt := func(now time.Time, id string, during func()) *duringFirer {
 		f := &duringFirer{id: id, during: during}
-		newScheduler(st, f, time.Minute).tickAt(ctx, now)
+		New(st, f, time.Minute).TickAt(ctx, now)
 		return f
 	}
 	tick := func(id string, during func()) *duringFirer { return tickAt(time.Now().UTC(), id, during) }
@@ -101,7 +101,7 @@ func testSchedulerFireKeepsABookingMadeDuringDelivery(t *testing.T, st *store.SQ
 			t.Errorf("the run is not stamped: last_run=%q last_status=%q", got.LastRun, got.LastStatus)
 		}
 	}
-	// runNow arms a run-now on a fresh row; the fire of it is what the steps below race.
+	// RunNow arms a run-now on a fresh row; the fire of it is what the steps below race.
 	runNow := func(t *testing.T, kind, spec string) store.Schedule {
 		t.Helper()
 		sc := create(t, kind, spec)
@@ -324,7 +324,7 @@ func TestGateFireRecordAdvancesFromTheClaim(t *testing.T) {
 		t.Fatal("setup: the resume did not set rearmed_after_run")
 	}
 	e.gate.set(redItems, nil)
-	e.sc.tickAt(e.ctx, gateNow)
+	e.sc.TickAt(e.ctx, gateNow)
 	if e.fired() != 1 {
 		t.Fatalf("fired %d, want 1", e.fired())
 	}
