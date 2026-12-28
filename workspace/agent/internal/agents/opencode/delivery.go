@@ -42,6 +42,14 @@ const inputWindow = 30 * time.Second
 // runs while the send holds the composer lock, so neither may hold it for its own limit.
 var probeTimeout = 2 * time.Second
 
+// SetProbeTimeoutForTest raises the budget for tests that need a real pane to answer on a loaded
+// host: a probe that runs out of it reads as "cannot tell".
+func SetProbeTimeoutForTest(d time.Duration) (restore func()) {
+	old := probeTimeout
+	probeTimeout = d
+	return func() { probeTimeout = old }
+}
+
 // capturePane is the pane's text, "" when it cannot be read before ctx ends (which also kills the
 // capture).
 var capturePane = func(ctx context.Context, tn string) string {

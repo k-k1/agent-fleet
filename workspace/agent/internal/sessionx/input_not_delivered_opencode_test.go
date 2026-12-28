@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -66,6 +67,13 @@ func ocAccept(t *testing.T, db *sql.DB, dir, prompt string) {
 	}
 }
 
+// ocProbeBudget keeps the pane reads behind the turn mark and the delivery verdict from running
+// out of their 2 s on a loaded host, which reads as "no mark" or "unjudged".
+func ocProbeBudget(t *testing.T) {
+	t.Helper()
+	t.Cleanup(opencode.SetProbeTimeoutForTest(time.Minute))
+}
+
 // ocSession is an opencode Terminal session on an idle pane, with an empty store.
 func ocSession(t *testing.T, name string) (*bootPane, session.Meta, string, *sql.DB) {
 	t.Helper()
@@ -74,6 +82,7 @@ func ocSession(t *testing.T, name string) (*bootPane, session.Meta, string, *sql
 	t.Setenv("OPENCODE_DB", "")
 	p := newBootPane(t, name, "ready")
 	p.finishBoot()
+	ocProbeBudget(t)
 	db := ocStore(t)
 	m, ok := session.ReadMeta(name)
 	if !ok {
@@ -238,6 +247,7 @@ func TestOpencodePaneWithItsOwnDataRootIsNotJudged(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	p := newBootPane(t, "oc_own_root", "ready")
 	p.finishBoot()
+	ocProbeBudget(t)
 	t.Setenv("XDG_DATA_HOME", "")
 	ocStore(t)
 	m, ok := session.ReadMeta(p.name)
@@ -287,6 +297,12 @@ func TestConfirmedSendToOpencodePane(t *testing.T) {
 			prev := sourceConfirmWindow
 			t.Cleanup(func() { sourceConfirmWindow = prev })
 			sourceConfirmWindow = 2 * time.Second
+			if c.takes == "reply OK" {
+				// The send returns at the first poll that sees the row, so this costs nothing. A
+				// window that can end first answers 502 or "unjudged" on a loaded host; it has to
+				// outlast the writer below.
+				sourceConfirmWindow = time.Minute
+			}
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
