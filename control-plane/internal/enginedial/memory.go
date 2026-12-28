@@ -51,7 +51,7 @@ func (w *WarmCache) Get(ctx context.Context, t Target) bool {
 // samples). The two shapes the ADR expected bracket it — a refused connection came back in
 // 0.15 ms, and an address that drops the SYN silently held for the full 5.00 s cap — so a
 // switched-off machine on a LAN costs 3 seconds, not the 5 the cap suggests, because the kernel
-// gives up on ARP first. Without this cache ensureReady pays that on EVERY picture, in front of
+// gives up on ARP first. Without this cache EnsureReady pays that on EVERY picture, in front of
 // the preferred route: the fallback to the next provider is supposed to be the cheap part.
 const downTTL = warmTTL
 
@@ -75,7 +75,7 @@ func (d *DownCache) Recently() bool {
 
 // Note records what the generation path's health call found. Called for external rows only:
 // a managed row that answers nothing is being STARTED, and remembering "down" there would make
-// ensureReady refuse the box it is waiting for.
+// EnsureReady refuse the box it is waiting for.
 func (d *DownCache) Note(healthy bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

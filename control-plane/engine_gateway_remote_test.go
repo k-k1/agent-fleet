@@ -105,7 +105,7 @@ func (f *farGateway) header(name string) string {
 }
 
 // newFarGateway stands one up. The base path it states is the shape a real CP states
-// (engine_gateway.go's issueSessionToken), and the tests never compose it themselves.
+// (engine_gateway.go's IssueSessionToken), and the tests never compose it themselves.
 func newFarGateway(t *testing.T, key string, engine http.HandlerFunc) (*farGateway, *httptest.Server) {
 	t.Helper()
 	f := &farGateway{baseURL: "/engine/" + key + "/v1", engine: engine, stop: make(chan struct{})}
@@ -183,7 +183,7 @@ func (nopRemoteHost) Adopt(engine.Def) bool                        { return fals
 func (nopRemoteHost) NotifyCatalogChanged(context.Context, string) {}
 
 func remoteGatewayFor(e *engineRuntimeState) engineGateway {
-	return engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
+	return engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
 }
 
 func remoteChatRequest() *http.Request {
@@ -212,24 +212,24 @@ func TestRemoteEngineIsNeverHealthProbed(t *testing.T) {
 	e := newTestRemoteEngine(t, srv.URL, "llm")
 	g := remoteGatewayFor(e)
 
-	// ensureReady on its own: no error, nothing dialled, and no wait — this row has no ECS
+	// EnsureReady on its own: no error, nothing dialled, and no wait — this row has no ECS
 	// adapter, so the external lane's answer here would be a refusal naming a health URL.
 	started := time.Now()
-	if err := g.ensureReady(context.Background(), e); err != nil {
-		t.Fatalf("ensureReady on a borrowed row = %v, want nil (there is nothing to start)", err)
+	if err := g.EnsureReady(context.Background(), e); err != nil {
+		t.Fatalf("EnsureReady on a borrowed row = %v, want nil (there is nothing to start)", err)
 	}
 	if took := time.Since(started); took > time.Second {
-		t.Errorf("ensureReady took %s — something waited for a start that cannot happen", took)
+		t.Errorf("EnsureReady took %s — something waited for a start that cannot happen", took)
 	}
 	if n := len(far.allPaths()); n != 0 {
-		t.Fatalf("ensureReady asked the far deployment for %v — a borrowed row is never probed",
+		t.Fatalf("EnsureReady asked the far deployment for %v — a borrowed row is never probed",
 			far.allPaths())
 	}
 
 	// And through a whole request: the far side sees the token exchange and the relay, and no
 	// health path of any kind.
 	rec := httptest.NewRecorder()
-	g.plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -258,7 +258,7 @@ func TestRemoteEngineDialUsesTheFarBasePathAndItsOwnToken(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := remoteChatRequest()
 	r.URL.RawQuery = "stream=false"
-	g.plain(rec, r, e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, r, e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -308,7 +308,7 @@ func TestRemoteEngineRefusesToGuessTheFarBasePath(t *testing.T) {
 	g := remoteGatewayFor(e)
 
 	rec := httptest.NewRecorder()
-	g.plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -341,7 +341,7 @@ func TestRemoteEngineRelaysTheFarWakingRefusal(t *testing.T) {
 	g := remoteGatewayFor(e)
 
 	rec := httptest.NewRecorder()
-	g.plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -366,7 +366,7 @@ func TestRemoteEngineLocalExpiryIsWakingNotUnavailable(t *testing.T) {
 	g := remoteGatewayFor(e)
 
 	rec := httptest.NewRecorder()
-	g.plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, remoteChatRequest(), e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -398,7 +398,7 @@ func TestRemoteEngineClientHangupIsNotWaking(t *testing.T) {
 	}()
 
 	rec := httptest.NewRecorder()
-	g.plain(rec, r, e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
+	g.Plain(rec, r, e, remoteClaims(), testMembership(), []byte(`{"model":"m-1"}`))
 
 	if code := engineErrCode(t, rec.Body.Bytes()); code != "engine_unavailable" {
 		t.Errorf("code = %q for a caller that hung up, want engine_unavailable "+

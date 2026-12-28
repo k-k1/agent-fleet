@@ -4,9 +4,9 @@ package main
 // the one bounce that lets a caller learn the window llama-server actually started with.
 //
 // What is pinned:
-//   - the same five gates serve() runs, in the same order, reached through the real mux handler
+//   - the same five gates Serve() runs, in the same order, reached through the real mux handler
 //     (not a lower-level function that skips membership/tenant resolution — those are exactly
-//     what this route shares with serve() and must not diverge from);
+//     what this route shares with Serve() and must not diverge from);
 //   - provider is a sixth gate this route adds of its own: only llamacpp has a /props to read;
 //   - a box that is not answering gets a 503 WITHOUT this route ever starting it — no ECS
 //     UpdateService call, which is the observable proof that EnsureStarted was never reached;
@@ -31,8 +31,8 @@ import (
 
 // enginePropsSharedOnce and enginePropsShared build the real SQLite store, signing key and one
 // allowed membership ONCE per test binary rather than once per test. The other gateway test
-// files in this package hold no store at all — props() is the one route that runs the same
-// membership/tenant gates serve() does — but that does not make it worth a fresh
+// files in this package hold no store at all — Props() is the one route that runs the same
+// membership/tenant gates Serve() does — but that does not make it worth a fresh
 // store.OpenSQLite + Migrate for each of the seven tests below: every one of them only READS
 // the result, so sharing it costs nothing any of them individually needs.
 //
@@ -138,7 +138,7 @@ func TestEnginePropsNoToken401(t *testing.T) {
 	g := propsGateway(mgr, signKey, eng)
 
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(""))
+	g.Props(rec, propsRequest(""))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no token: status = %d, want 401: %s", rec.Code, rec.Body.String())
 	}
@@ -153,13 +153,13 @@ func TestEnginePropsBrokenToken401(t *testing.T) {
 	g := propsGateway(mgr, signKey, eng)
 
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest("not-a-real-token"))
+	g.Props(rec, propsRequest("not-a-real-token"))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("broken token: status = %d, want 401: %s", rec.Code, rec.Body.String())
 	}
 }
 
-// A token minted for a DIFFERENT engine must be refused exactly like serve()'s claims.Key !=
+// A token minted for a DIFFERENT engine must be refused exactly like Serve()'s claims.Key !=
 // key check (:476) — the token is valid, signed, unexpired, and still not good for this route.
 func TestEnginePropsWrongEngineToken401(t *testing.T) {
 	mgr, signKey, mid := enginePropsFixture(t)
@@ -168,7 +168,7 @@ func TestEnginePropsWrongEngineToken401(t *testing.T) {
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "image", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong-engine token: status = %d, want 401: %s", rec.Code, rec.Body.String())
 	}
@@ -184,7 +184,7 @@ func TestEnginePropsNonLlamacppProvider404(t *testing.T) {
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("comfy provider: status = %d, want 404: %s", rec.Code, rec.Body.String())
 	}
@@ -213,7 +213,7 @@ func TestEnginePropsSleepingEngine503NeverWakes(t *testing.T) {
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("sleeping engine: status = %d, want 503: %s", rec.Code, rec.Body.String())
 	}
@@ -254,7 +254,7 @@ func TestEnginePropsWarmEngineRelaysUpstream(t *testing.T) {
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("warm engine: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -330,7 +330,7 @@ func TestEnginePropsBorrowedRowAsksTheFarGatewaysOwnRoute(t *testing.T) {
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("borrowed row: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -364,8 +364,8 @@ func TestEnginePropsBorrowedRowAsksTheFarGatewaysOwnRoute(t *testing.T) {
 
 // The shape this whole follow-up exists for: a router-mode llama-server's
 // default_generation_settings describes the ROUTER, not any one model, so n_ctx there is 0.
-// props() must then read the model's real window from /v1/models — directly, never through
-// serve() — and add it under router_models without disturbing anything /props itself said.
+// Props() must then read the model's real window from /v1/models — directly, never through
+// Serve() — and add it under router_models without disturbing anything /props itself said.
 // Measured against a real router deployment (2026-09-20): 262144, in data[].meta.n_ctx.
 //
 // The upstream body also carries a "seed" bigger than float64's 53-bit mantissa (max int64,
@@ -396,7 +396,7 @@ func TestEnginePropsRouterModeReadsV1ModelsForWindow(t *testing.T) {
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("router props: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -482,7 +482,7 @@ func TestEnginePropsRouterModeNonDefaultModelLoaded(t *testing.T) {
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("router props: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -504,7 +504,7 @@ func TestEnginePropsRouterModeNonDefaultModelLoaded(t *testing.T) {
 	}
 }
 
-// A single-model engine's /props already answers a real window, so props() must never pay a
+// A single-model engine's /props already answers a real window, so Props() must never pay a
 // second upstream round trip reading /v1/models for it — the positive control for design choice
 // (a) over (b) in enginePropsAugmentRouterWindow's doc comment: read /v1/models ONLY when /props
 // came back windowless.
@@ -526,17 +526,17 @@ func TestEnginePropsSingleModelNeverReadsV1Models(t *testing.T) {
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("single-model props: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 	if sawModels {
-		t.Error("props() read /v1/models for an engine whose /props already answered a real window")
+		t.Error("Props() read /v1/models for an engine whose /props already answered a real window")
 	}
 }
 
 // A borrowed row is never augmented locally: its /v1/models lives on the FAR deployment, and
-// reading it directly from this process would mean dialing the far gateway's serve() — exactly
+// reading it directly from this process would mean dialing the far gateway's Serve() — exactly
 // the demand-record-and-wake path this route exists to avoid. It is relayed exactly as the far
 // side answered, windowless or not (a version-skew case this side cannot itself close until the
 // far deployment carries this same patch).
@@ -577,7 +577,7 @@ func TestEnginePropsBorrowedRowNeverAugmentedLocally(t *testing.T) {
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("borrowed router row: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -585,6 +585,6 @@ func TestEnginePropsBorrowedRowNeverAugmentedLocally(t *testing.T) {
 		t.Errorf("body = %s, a borrowed row must not be augmented locally", rec.Body.String())
 	}
 	if farSawModels {
-		t.Error("this deployment dialed the far side's /v1/models directly — that goes through the far gateway's serve(), the wake path this route exists to avoid")
+		t.Error("this deployment dialed the far side's /v1/models directly — that goes through the far gateway's Serve(), the wake path this route exists to avoid")
 	}
 }

@@ -9,7 +9,7 @@ package engine
 // Control Plane rather than an Agent — and whose session name goes on it.
 //
 // 🔴 The name stated is the LOCAL session's. The far side takes it as given and does not verify it
-// (engine_gateway.go's issueSessionToken says why: the token is worth exactly what the issuing
+// (engine_gateway.go's IssueSessionToken says why: the token is worth exactly what the issuing
 // token that bought it is worth, so a wrong name costs a mislabelled usage row and no access). That
 // name is the only way an operator over there can tell one borrower's spending from another's —
 // 🔥 for the llm role only, because no usage row is written for a non-chat engine at all

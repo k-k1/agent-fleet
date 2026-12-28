@@ -143,11 +143,11 @@ func TestEngineRegistryFromLlmURLAloneGivesItsBearer(t *testing.T) {
 		t.Error("the AF_LLM_URL row was wired to AWS")
 	}
 
-	g := engineGateway{reg: reg}
+	g := engineGateway{Reg: reg}
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader(`{}`))
 	r.SetPathValue("path", "chat/completions")
-	g.plain(rec, r, e, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, e, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -272,12 +272,12 @@ func TestEngineGatewayForwardsToAnExternalEngine(t *testing.T) {
 	up := httptest.NewServer(comfyStub())
 	defer up.Close()
 	e := newTestExternalEngine(t, up.URL, nil)
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 	r.SetPathValue("path", "prompt")
-	g.plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -296,13 +296,13 @@ func TestEngineGatewayFailsAtOnceWhenAnExternalEngineIsDown(t *testing.T) {
 	url := up.URL
 	up.Close() // nothing is listening on it any more
 	e := newTestExternalEngine(t, url, nil)
-	g := engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
+	g := engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 	r.SetPathValue("path", "prompt")
 	started := time.Now()
-	g.plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
 	waited := time.Since(started)
 
 	if rec.Code != http.StatusServiceUnavailable {
@@ -488,7 +488,7 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 	rec := httptest.NewRecorder()
 	cr := httptest.NewRequest("GET", "/internal/engine/catalog", nil)
 	cr.Header.Set("Authorization", "Bearer "+mintEngineIssueToken(reg.SignKey, mem.ID))
-	g.catalog(rec, cr)
+	g.Catalog(rec, cr)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("catalog = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -504,7 +504,7 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 	gr.Header.Set("X-AF-Model", "sdxl-base-1.0")
 	gr.SetPathValue("key", "image")
 	gr.SetPathValue("path", "prompt")
-	g.serve(rec, gr)
+	g.Serve(rec, gr)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("serve = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -519,7 +519,7 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 	gr.Header.Set("Authorization", "Bearer "+tok)
 	gr.SetPathValue("key", "image")
 	gr.SetPathValue("path", "prompt")
-	g.serve(rec, gr)
+	g.Serve(rec, gr)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("serve against a dead engine = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -595,11 +595,11 @@ func TestEngineRegistryGivesAnExternalChatRowItsBearer(t *testing.T) {
 		t.Errorf("image row apiKey = %+v, want an engine with no bearer", img)
 	}
 
-	g := engineGateway{reg: reg}
+	g := engineGateway{Reg: reg}
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/engine/llm/v1/chat/completions", strings.NewReader(`{}`))
 	r.SetPathValue("path", "chat/completions")
-	g.plain(rec, r, e, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{}`))
+	g.Plain(rec, r, e, engineSessionClaims{Key: "llm"}, testMembership(), []byte(`{}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("chat completion = %d: %s", rec.Code, rec.Body.String())
 	}

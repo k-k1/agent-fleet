@@ -156,9 +156,9 @@ func engineWakingRetryAfter() int { return int(engineReadyPoll.Seconds() * 2) }
 const engineMaxRequestBody = 32 << 20
 
 type engineGateway struct {
-	store store.Store // nil in a deployment without one: nothing is attributed or resolved
-	host  engineGatewayHost
-	reg   *engineRegistry
+	Store store.Store // nil in a deployment without one: nothing is attributed or resolved
+	Host  engineGatewayHost
+	Reg   *engineRegistry
 }
 
 // engineGatewayHost is what the gateway needs of the Control Plane besides its store: whose
@@ -177,57 +177,15 @@ type engineGatewayHost interface {
 	AgentOf(ctx context.Context, identityID, membershipID string) (endpoint, token string, ok bool)
 }
 
-// registerEngineRoutes wires the gateway (called from buildMux).
-//
-// The GATEWAY is registered only when the deployment has engines: a 404 from an unregistered
-// path and a 404 from a handler that found no engine read the same to a client, and not
-// registering keeps the surface off a deployment that never asked for it.
-//
-// 🔴 The ADMIN routes are registered either way, and that is a deliberate exception. They used
-// to sit behind the same return, so a deployment without 60-engines answered 404 to
-// `GET /api/admin/engines` — the panel could not even say "no engines here", and ADR 0072
-// decision 11's browse (which needs no engine, no token and no bucket) was unreachable exactly
-// where it is most useful: deciding whether to stand the stack up at all. Every one of those
-// handlers is nil-safe on the registry and answers "there is no such engine" by itself. The
-// member fallback (engine_member.go) is registered the same unconditional way, for the same
-// reason (ADR 0084 decision 1).
-//
-// It answers the registry it built, so registerEventsRoutes — called earlier in buildMux — can
-// wire the SAME registry into the `engines` SSE stream rather than building a second one. Two
-// registries would mean two controller goroutines per engine, each buying its own box.
-func registerEngineRoutes(mux *http.ServeMux, cfg config) *engineRegistry {
-	reg := newEngineRegistry(context.Background(), cfg.mgr)
-	// The super-admin panel. Registered before the gateway's own guard because it is the one
-	// part that has something to say when there is no engine at all.
-	registerEngineAdminRoutes(mux, cfg, reg)
-	registerEngineMemberRoutes(mux, cfg, reg)
-	if reg == nil {
-		return nil
-	}
-	g := newEngineGateway(cfg.mgr, reg)
-	// Session-exempt, like /mcp and /git/*: the caller is a Workspace with a token, not a
-	// browser with a login cookie, and the ingress passes both through untouched.
-	exemptPrefix("/engine/", "/internal/engine/")
-	mux.HandleFunc("POST /internal/engine/token", g.issueSessionToken)
-	mux.HandleFunc("GET /internal/engine/catalog", g.catalog)
-	// Registered as its own literal route, not folded into the /v1/{path...} wildcard above:
-	// llama-server's /props lives at the engine's ROOT, and engineUpstreamPrefix always prepends
-	// /v1/ for that wildcard's target (ADR 0093 decision 7, docs/log/99 §4.11). There is no path
-	// through serve()'s prefix that reaches it.
-	mux.HandleFunc("GET /engine/{key}/props", g.props)
-	mux.HandleFunc("/engine/{key}/v1/{path...}", g.serve)
-	return reg
-}
-
 // --- token issue --------------------------------------------------------------
 
-// issueSessionToken exchanges the Workspace's issuing token for a session-scoped one. The
+// IssueSessionToken exchanges the Workspace's issuing token for a session-scoped one. The
 // session name is the caller's to state and is NOT verified against the Agent's session
 // list: the token it produces is worth exactly the same as the issuing token that bought it
 // (the same membership's engine access), so a wrong name costs a mislabelled usage row, not
 // access to anything. Verifying it would mean a CP→Agent round trip on every session launch.
-func (g engineGateway) issueSessionToken(w http.ResponseWriter, r *http.Request) {
-	mv, signKey, aerr := g.issuerMembership(r)
+func (g engineGateway) IssueSessionToken(w http.ResponseWriter, r *http.Request) {
+	mv, signKey, aerr := g.IssuerMembership(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -244,7 +202,7 @@ func (g engineGateway) issueSessionToken(w http.ResponseWriter, r *http.Request)
 	if key == "" {
 		key = "llm"
 	}
-	eng := g.reg.Get(key)
+	eng := g.Reg.Get(key)
 	if eng == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, "engine_unknown", "no engine " + key})
 		return
@@ -252,12 +210,12 @@ func (g engineGateway) issueSessionToken(w http.ResponseWriter, r *http.Request)
 	// ADR 0084 decision 8, gate 2: a safety net for the up-to-ten-minute window the catalogue
 	// (gate 1) stays cached on the Agent side. Without this, a tenant denied mid-window could
 	// still buy a session token for the role it no longer holds.
-	gate, aerr := g.host.GateFor(r.Context(), mv)
+	gate, aerr := g.Host.GateFor(r.Context(), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if aerr := gate.forbidden(eng.Def.APIFamily()); aerr != nil {
+	if aerr := gate.Forbidden(eng.Def.APIFamily()); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -274,30 +232,30 @@ func (g engineGateway) issueSessionToken(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// catalog is what the Agent asks so it can write the provider block into opencode's config:
+// Catalog is what the Agent asks so it can write the provider block into opencode's config:
 // which engines exist, what provider id they answer to, and which model ids they offer. It
 // never touches the engines themselves — the whole point is that the launch menu can be
 // drawn while every engine is asleep.
-func (g engineGateway) catalog(w http.ResponseWriter, r *http.Request) {
-	mv, _, aerr := g.issuerMembership(r)
+func (g engineGateway) Catalog(w http.ResponseWriter, r *http.Request) {
+	mv, _, aerr := g.IssuerMembership(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	gate, aerr := g.host.GateFor(r.Context(), mv)
+	gate, aerr := g.Host.GateFor(r.Context(), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	out := []map[string]any{}
-	for _, e := range g.reg.List() {
+	for _, e := range g.Reg.List() {
 		if e.Mode(r.Context()) == engineModeOff {
 			continue // an engine an admin switched off is not offered, rather than offered and refused
 		}
 		// ADR 0084 decision 7/8, gate 1 (the main one): a role this tenant or member was denied is
 		// dropped from the catalogue exactly like an engine switched off — never offered and
 		// then refused, which is the shape decision 8 rules out.
-		if !gate.engineRoleAllowed(e.Def.APIFamily()) {
+		if !gate.EngineRoleAllowed(e.Def.APIFamily()) {
 			continue
 		}
 		served, _ := e.ServedModel()
@@ -395,12 +353,12 @@ func engineStartWindow(models []store.EngineModel) (int, int) {
 	return first.ContextTokens, first.MaxOutputTokens
 }
 
-func (g engineGateway) issuerMembership(r *http.Request) (store.MembershipView, []byte, *apiError) {
+func (g engineGateway) IssuerMembership(r *http.Request) (store.MembershipView, []byte, *apiError) {
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	// The key of the epoch the token verified under is returned with the membership: a session
 	// token minted from it must be signed under that same epoch, never one read again later (a
 	// rotation in between would otherwise turn a revoked credential into a current one).
-	mid, signKey, ok := g.host.IssuerOf(r.Context(), g.reg.SignKey, tok)
+	mid, signKey, ok := g.Host.IssuerOf(r.Context(), g.Reg.SignKey, tok)
 	if !ok {
 		return store.MembershipView{}, nil, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid engine token"}
 	}
@@ -411,10 +369,10 @@ func (g engineGateway) issuerMembership(r *http.Request) (store.MembershipView, 
 // liveMembership resolves the membership from the store rather than from the token, so a
 // member who was removed loses the engine at once rather than at the token's expiry.
 func (g engineGateway) liveMembership(ctx context.Context, mid string) (store.MembershipView, *apiError) {
-	if g.store == nil {
+	if g.Store == nil {
 		return store.MembershipView{}, internalErr(errors.New("no store"))
 	}
-	mv, ok, err := g.store.GetMembershipByID(ctx, mid)
+	mv, ok, err := g.Store.GetMembershipByID(ctx, mid)
 	if err != nil {
 		return store.MembershipView{}, internalErr(err)
 	}
@@ -454,22 +412,22 @@ func engineAuthFailure(signKey []byte, tok, key string) string {
 
 // --- the proxy ----------------------------------------------------------------
 
-func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
+func (g engineGateway) Serve(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	eng := g.reg.Get(key)
+	eng := g.Reg.Get(key)
 	if eng == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, "engine_unknown", "no engine " + key})
 		return
 	}
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	claims, ok := g.verifyEngineSession(r.Context(), tok, time.Now())
+	claims, ok := g.VerifySession(r.Context(), tok, time.Now())
 	if !ok || claims.Key != key {
 		// One message for "not a token", "expired" and "a token for the other engine": the
 		// caller can do nothing different about any of them, and saying which is a probing
 		// aid. The OPERATOR does need to tell them apart, though — a 401 with no reason on
 		// the server side cost a live debugging round when the managed route turned out not
 		// to be carrying the token at all — so the distinction is logged, never returned.
-		log.Printf("engine %s: refusing a request (%s)", key, engineAuthFailure(g.reg.SignKey, tok, key))
+		log.Printf("engine %s: refusing a request (%s)", key, engineAuthFailure(g.Reg.SignKey, tok, key))
 		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid engine session token"})
 		return
 	}
@@ -480,18 +438,18 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// A generation can stream for minutes on a token issued before a removal; filing it
 	// under the membership lets the removal end it (member_removal.go).
-	rctx, untrack := g.host.TrackMember(r.Context(), mv.MembershipID)
+	rctx, untrack := g.Host.TrackMember(r.Context(), mv.MembershipID)
 	defer untrack()
 	r = r.WithContext(rctx)
 	// ADR 0084 decision 8, gate 3: the other safety net, for the session token's own 30-day
 	// life. It costs two small reads per request — the tenant row and this member's grant
 	// (#1215), the latter narrowed to at most one row per role.
-	gate, aerr := g.host.GateFor(r.Context(), mv)
+	gate, aerr := g.Host.GateFor(r.Context(), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if aerr := gate.forbidden(eng.Def.APIFamily()); aerr != nil {
+	if aerr := gate.Forbidden(eng.Def.APIFamily()); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -568,7 +526,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	// And the request is also what the box gets BOUGHT for, so this is where it is attributed
 	// (ADR 0079 decision 12).
 	//
-	// 🔴 Here and not in recordUsage, which the live run of 2026-09-13 found the hard way: three
+	// 🔴 Here and not in RecordUsage, which the live run of 2026-09-13 found the hard way: three
 	// early returns never reach it — a `dial` that fails, an upstream 3xx-or-worse on the streamed
 	// path, and the plain path's refusal. Those are exactly the requests that bought a GPU and
 	// then did not succeed, which is the most expensive case and the one a lending operator most
@@ -576,7 +534,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	// failed to load 3m53s later, and nothing was attributed to anybody.
 	//
 	// The counters split on purpose: `requests` is what was admitted (and what bought the box),
-	// while `ok_requests`, the milliseconds and the tokens are outcomes that only recordUsage
+	// while `ok_requests`, the milliseconds and the tokens are outcomes that only RecordUsage
 	// knows. `requests - ok_requests` is therefore the failure count, for free.
 	g.noteEngineMembershipRequest(context.WithoutCancel(r.Context()), eng.Def.Key, mv)
 
@@ -589,7 +547,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 	//
 	// After the demand mark on purpose: somebody IS waiting for this engine, and a controller
 	// that stopped it mid-sync would make the wait permanent.
-	if aerr := g.pendingGuard(r.Context(), eng, body, r); aerr != nil {
+	if aerr := g.PendingGuard(r.Context(), eng, body, r); aerr != nil {
 		w.Header().Set("Retry-After", strconv.Itoa(engineWakingRetryAfter()))
 		writeAPIErr(w, aerr)
 		return
@@ -597,7 +555,7 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 
 	// From here the request is actually held — waiting for a cold box or being answered — which
 	// is decision 6-A's "A": the CP's own in-flight count (ADR 0084). Not started any earlier:
-	// pendingGuard's refusal above sends the caller away to retry with a NEW request, and that is
+	// PendingGuard's refusal above sends the caller away to retry with a NEW request, and that is
 	// not a request this process is holding.
 	eng.Inflight.Begin()
 	defer eng.Inflight.End()
@@ -612,42 +570,42 @@ func (g engineGateway) serve(w http.ResponseWriter, r *http.Request) {
 // --- the read-only window bounce (ADR 0093 decision 7, docs/log/99 §4.11) -----
 
 // enginePropsTimeout bounds ONE read of /props. This route never waits for a box to come up —
-// no demand.Record, no ensureReady, no EnsureStarted — so a stopped engine's Cloud Map name
+// no demand.Record, no EnsureReady, no EnsureStarted — so a stopped engine's Cloud Map name
 // (or, on a borrowed row, a far gateway that is itself refusing) fails fast rather than being
 // held the way a generation request is. The caller only wants to know the window that is
 // ALREADY attached; if nothing is attached, the target's own `context_tokens` from the catalogue
 // is what stands, exactly as before this route existed.
 const enginePropsTimeout = 5 * time.Second
 
-// props answers GET /engine/{key}/props. It is the one bounce ADR 0093's phase 0 adds: the
+// Props answers GET /engine/{key}/props. It is the one bounce ADR 0093's phase 0 adds: the
 // window llama-server actually started with (`default_generation_settings.n_ctx`) has had no way
 // back to the Agent since ADR 0072 — the catalogue's `context_tokens` only ever travels the other
 // direction, through the active set and the sidecar preset to `--ctx-size`.
 //
-// The gate is the same five steps serve() runs, in the same order (the comments there say why the
+// The gate is the same five steps Serve() runs, in the same order (the comments there say why the
 // order matters), plus one this route adds of its own: provider. A provider check comes after the
-// tenant gate and not before it, matching serve()'s own "who may even ask" before "what can be
+// tenant gate and not before it, matching Serve()'s own "who may even ask" before "what can be
 // asked" ordering.
 //
-// 🔴 What is deliberately missing, compared to serve(): eng.Demand.Record, g.ensureReady,
-// g.pendingGuard, eng.Inflight. This is a READ of whatever is already running — recording demand
+// 🔴 What is deliberately missing, compared to Serve(): eng.Demand.Record, g.EnsureReady,
+// g.PendingGuard, eng.Inflight. This is a READ of whatever is already running — recording demand
 // or waiting for a start would buy a GPU box just to answer a question about one that either is
 // not there or already answers on its own.
-func (g engineGateway) props(w http.ResponseWriter, r *http.Request) {
+func (g engineGateway) Props(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	eng := g.reg.Get(key)
+	eng := g.Reg.Get(key)
 	if eng == nil {
 		writeAPIErr(w, &apiError{http.StatusNotFound, "engine_unknown", "no engine " + key})
 		return
 	}
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	claims, ok := g.verifyEngineSession(r.Context(), tok, time.Now())
+	claims, ok := g.VerifySession(r.Context(), tok, time.Now())
 	if !ok || claims.Key != key {
-		// Same one-message-out, reason-in-the-log split as serve() and for the same
+		// Same one-message-out, reason-in-the-log split as Serve() and for the same
 		// reason: the caller can do nothing different about any of "not a token", "expired" or
 		// "a token for the other engine", and the operator is the one who needs to tell them
 		// apart.
-		log.Printf("engine %s: refusing a props request (%s)", key, engineAuthFailure(g.reg.SignKey, tok, key))
+		log.Printf("engine %s: refusing a props request (%s)", key, engineAuthFailure(g.Reg.SignKey, tok, key))
 		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid engine session token"})
 		return
 	}
@@ -658,15 +616,15 @@ func (g engineGateway) props(w http.ResponseWriter, r *http.Request) {
 	}
 	// A generation can stream for minutes on a token issued before a removal; filing it
 	// under the membership lets the removal end it (member_removal.go).
-	rctx, untrack := g.host.TrackMember(r.Context(), mv.MembershipID)
+	rctx, untrack := g.Host.TrackMember(r.Context(), mv.MembershipID)
 	defer untrack()
 	r = r.WithContext(rctx)
-	gate, aerr := g.host.GateFor(r.Context(), mv)
+	gate, aerr := g.Host.GateFor(r.Context(), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if aerr := gate.forbidden(eng.Def.APIFamily()); aerr != nil {
+	if aerr := gate.Forbidden(eng.Def.APIFamily()); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -719,7 +677,7 @@ func (g engineGateway) props(w http.ResponseWriter, r *http.Request) {
 	resp, err := enginedial.Do(eng.Dial(), req)
 	if err != nil {
 		// A box that is asleep (or, borrowed, a far gateway that is itself down) answers here,
-		// fast, because enginePropsTimeout never gives it the minutes ensureReady would. This is
+		// fast, because enginePropsTimeout never gives it the minutes EnsureReady would. This is
 		// the "asleep" branch decision 7 calls for: no wake, no retry, just the fact reported.
 		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, "engine_unavailable",
 			"the engine did not answer /props: " + err.Error()})
@@ -774,7 +732,7 @@ type enginePropsModelWindow struct {
 
 // enginePropsAugmentRouterWindow enriches a /props body that came back windowless
 // (default_generation_settings.n_ctx == 0, the shape a ROUTER-mode llama-server answers with —
-// see the ADR follow-up this file's props() doc comment links) with the window of every model
+// see the ADR follow-up this file's Props() doc comment links) with the window of every model
 // GET {base}/v1/models actually reports loaded — measured against a real router deployment:
 // 262144, in data[].meta.n_ctx.
 //
@@ -796,13 +754,13 @@ type enginePropsModelWindow struct {
 //   - (b) always read both and merge: rejected — it would double the upstream calls on every
 //     single-model deployment, the common case, for a number that call already had.
 //   - (c) stop relaying /props verbatim and answer a normalized "here is the window" envelope
-//     instead: rejected because it breaks the rule props()'s own doc comment states — "carry
+//     instead: rejected because it breaks the rule Props()'s own doc comment states — "carry
 //     /props through the gateway, not parse and rebuild it" — for every OTHER field /props
 //     carries (total_slots, model_path, ...), which a caller may still want verbatim. Adding one
 //     key keeps that promise for the rest of the body and costs the reader one extra field.
 //
 // A BORROWED row is never augmented here: eng.Remote.UpstreamBase() is the FAR deployment's own
-// /v1/, and reading it directly from THIS process would mean dialing the far gateway's serve() —
+// /v1/, and reading it directly from THIS process would mean dialing the far gateway's Serve() —
 // exactly the demand-record-and-wake path this whole route exists to avoid (a far engine's
 // demand and lifecycle belong to the far deployment, not to a caller borrowing its row). A
 // borrowed row's /props already goes to the far deployment's OWN /engine/{key}/props
@@ -854,7 +812,7 @@ func (g engineGateway) enginePropsAugmentRouterWindow(ctx context.Context, eng *
 }
 
 // enginePropsLiveModelWindows reads GET {base}/v1/models directly against the engine's own URL —
-// never through serve(), so never through demand.Record or ensureReady, matching props()'s own
+// never through Serve(), so never through demand.Record or EnsureReady, matching Props()'s own
 // rule — and returns the window of every model it actually lists, in the order it lists them. A
 // router's own max_instances: 1 means this is normally exactly one entry, the one model currently
 // loaded; nothing here picks which one that is, because the CATALOGUE'S guess at that is exactly
@@ -972,7 +930,7 @@ func engineRequestModel(body []byte) string {
 	return strings.TrimSpace(probe.Model)
 }
 
-// pendingGuard refuses — retryably — a request for a model whose files the instance is still
+// PendingGuard refuses — retryably — a request for a model whose files the instance is still
 // downloading (ADR 0072 P2 欠落 7).
 //
 // It answers nil for everything it cannot establish: no pending parameter (a deployment whose
@@ -980,7 +938,7 @@ func engineRequestModel(body []byte) string {
 // (the 404 above is that request's answer), and a row with no declared files. Each of those is
 // the behaviour the fleet had before this check, which is the only safe direction — a guard
 // that guesses "still syncing" holds requests an engine could have served.
-func (g engineGateway) pendingGuard(ctx context.Context, eng *engineRuntimeState, body []byte,
+func (g engineGateway) PendingGuard(ctx context.Context, eng *engineRuntimeState, body []byte,
 	r *http.Request) *apiError {
 
 	if eng.Pending == nil {
@@ -1074,7 +1032,7 @@ func (g engineGateway) streamed(w http.ResponseWriter, r *http.Request, eng *eng
 		// No flusher means no heartbeat, and no heartbeat means the client cuts us off at
 		// 300 seconds with no way to say why. Fall back to the honest path rather than
 		// pretending to stream.
-		g.plain(w, r, eng, claims, mv, body)
+		g.Plain(w, r, eng, claims, mv, body)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -1159,7 +1117,7 @@ func (g engineGateway) streamed(w http.ResponseWriter, r *http.Request, eng *eng
 			break
 		}
 	}
-	g.recordUsage(r.Context(), eng, claims, mv, scan.usage, time.Since(started), true, r.Header.Get("X-AF-Model"))
+	g.RecordUsage(r.Context(), eng, claims, mv, scan.usage, time.Since(started), true, r.Header.Get("X-AF-Model"))
 }
 
 // writeEngineStreamError puts a failure of THIS deployment's own — a wake that never finished,
@@ -1246,9 +1204,9 @@ func engineUpstreamErrorCode(body []byte) string {
 	return strings.TrimSpace(t)
 }
 
-// plain is the non-streaming path. There is nowhere to put a heartbeat, so this one really
+// Plain is the non-streaming path. There is nowhere to put a heartbeat, so this one really
 // does have to answer 503 when the wait runs out — which is why the streaming path exists.
-func (g engineGateway) plain(w http.ResponseWriter, r *http.Request, eng *engineRuntimeState,
+func (g engineGateway) Plain(w http.ResponseWriter, r *http.Request, eng *engineRuntimeState,
 	claims engineSessionClaims, mv store.MembershipView, body []byte) {
 	g.plainHooked(w, r, eng, claims, mv, body, nil)
 }
@@ -1295,7 +1253,7 @@ func (g engineGateway) plainHooked(w http.ResponseWriter, r *http.Request, eng *
 	}
 	w.WriteHeader(start.resp.StatusCode)
 	_, _ = w.Write(sent)
-	g.recordUsage(r.Context(), eng, claims, mv, parseEngineUsage(full), time.Since(started),
+	g.RecordUsage(r.Context(), eng, claims, mv, parseEngineUsage(full), time.Since(started),
 		start.resp.StatusCode < 300, r.Header.Get("X-AF-Model"))
 }
 
@@ -1331,7 +1289,7 @@ var engineMakeWakeContext func() (context.Context, context.CancelFunc)
 // being synced onto its instance — measured on af-sandbox on 2026-09-19: a request 2m20s into a
 // cold start was told "1 file(s) to go", and the file landed three minutes later. The image
 // providers retry that refusal for a quarter of an hour (imagegen/sdcpp.go's sdcppRetryable), so
-// ADR 0079 decision 6 could rest on `plain` copying the far status and body through. A CHAT
+// ADR 0079 decision 6 could rest on `Plain` copying the far status and body through. A CHAT
 // client has no such retry, and on the streamed path the 200 has already gone out — so the far
 // side's "ask again" arrived as a terminal error in the stream and the turn died. Measured with
 // opencode, which ended the turn with `UnknownError`.
@@ -1394,7 +1352,7 @@ func engineUpstreamRetryAfter(resp *http.Response) time.Duration {
 func (g engineGateway) dial(ctx context.Context, eng *engineRuntimeState, r *http.Request, body []byte,
 	claims engineSessionClaims) upstreamStart {
 
-	if err := g.ensureReady(ctx, eng); err != nil {
+	if err := g.EnsureReady(ctx, eng); err != nil {
 		return upstreamStart{err: err}
 	}
 	// The bearer. Two of the three lifecycles present one string fixed when the row was built;
@@ -1520,7 +1478,7 @@ func enginePathSafe(p string) bool {
 // `engine_waking` (ADR 0079 decision 6).
 //
 // 🔴 This, and not the longer hold, is what makes a borrowed cold start work. Without it the
-// deadline fires inside enginedial.Client.Do and `plain` reports `engine_unavailable` — which both
+// deadline fires inside enginedial.Client.Do and `Plain` reports `engine_unavailable` — which both
 // image providers refuse to retry (workspace/agent/internal/imagegen/sdcpp.go's sdcppRetryable,
 // shared with comfy), while they retry `engine_waking` for sixteen minutes. A GPU on its way up
 // over there would be a permanent failure over here, reported as a start that failed.
@@ -1556,10 +1514,10 @@ func engineUpstreamPrefix(provider string) string {
 	return "/v1/"
 }
 
-// ensureReady starts the engine if it is stopped and waits until it answers its health
+// EnsureReady starts the engine if it is stopped and waits until it answers its health
 // endpoint. Returns as soon as it is up, and only errors when the wake timeout or the
 // caller's own deadline runs out.
-func (g engineGateway) ensureReady(ctx context.Context, eng *engineRuntimeState) error {
+func (g engineGateway) EnsureReady(ctx context.Context, eng *engineRuntimeState) error {
 	// 🔴 A BORROWED row is ready by definition: there is nobody here to start it and nothing to
 	// probe (ADR 0079 decision 5). engineHealthy would ask the row's URL plus /health, and what is
 	// at that URL is another fleet's Control Plane, which publishes nothing there about an engine.
@@ -1633,13 +1591,13 @@ func engineReadyWaitError(ctx context.Context, eng *engineRuntimeState, waitedFr
 	return fmt.Errorf("%s: %w", base, errEngineWaking)
 }
 
-// verifyEngineSession verifies a session token under its membership's current bridge epoch.
-func (g engineGateway) verifyEngineSession(ctx context.Context, tok string, now time.Time) (engineSessionClaims, bool) {
+// VerifySession verifies a session token under its membership's current bridge epoch.
+func (g engineGateway) VerifySession(ctx context.Context, tok string, now time.Time) (engineSessionClaims, bool) {
 	mid, ok := engineSessionMembership(tok)
 	if !ok {
 		return engineSessionClaims{}, false
 	}
-	signKey, ok := g.host.SessionKey(ctx, g.reg.SignKey, mid)
+	signKey, ok := g.Host.SessionKey(ctx, g.Reg.SignKey, mid)
 	if !ok {
 		return engineSessionClaims{}, false
 	}

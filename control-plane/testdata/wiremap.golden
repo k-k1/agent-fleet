@@ -15,8 +15,8 @@ audit.go adminAPI.audit x1 {audit,limit,truncated}
 cloudcost.go adminAPI.cloudCost x1 {attributed_micro,from,members,meta,monthly,monthly_members,monthly_members_total,shared_groups,shared_micro,shared_roles,shared_services,to} cond{monthly,monthly_members,monthly_members_total,shared_groups,shared_micro,shared_roles,shared_services}
 cloudcost.go adminAPI.oneMemberCloudCost x1 {days,from,meta,monthly,services,to,total_micro} cond{monthly}
 drawio_stencils.go drawioStencils.index x1 {cached,sets,version}
-engine_gateway.go engineGateway.catalog x1 {engines}
-engine_gateway.go engineGateway.issueSessionToken x1 {base_url,expires_at,models,token}
+engine_gateway.go engineGateway.Catalog x1 {engines}
+engine_gateway.go engineGateway.IssueSessionToken x1 {base_url,expires_at,models,token}
 engine_member.go engineMemberAPI.status x1 {engines}
 git_lfs.go gitServerAPI.lfsBatch x1 {objects,transfer}
 git_lfs.go writeLFSErr x1 {message}

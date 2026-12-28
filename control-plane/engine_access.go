@@ -3,7 +3,7 @@ package main
 // engine_access.go — the tenant_admin's per-member restriction of the self-hosted engine
 // roles (#1215), layered under the super_admin's tenant gate (ADR 0084 decision 7).
 //
-// Every gate that asked tenantLimits.engineRoleAllowed now asks an engineRoleGate instead,
+// Every gate that asked tenantLimits.EngineRoleAllowed now asks an engineRoleGate instead,
 // and memberEngineGate answers "the tenant may AND this member may". The two layers are
 // never OR'ed: the member grant can only narrow the tenant gate, so a super_admin's denial
 // holds whatever a tenant_admin ticks.
@@ -19,14 +19,14 @@ import (
 // engineRoleGate is what a gate asks. tenantLimits satisfies it on its own (the tenant
 // layer alone), memberEngineGate adds the member layer.
 type engineRoleGate interface {
-	engineRoleAllowed(api string) bool
+	EngineRoleAllowed(api string) bool
 }
 
 // engineGate is a gate that can also say why it refuses.
 type engineGate interface {
 	engineRoleGate
-	// forbidden is the refusal for a role that may not be used, or nil.
-	forbidden(api string) *apiError
+	// Forbidden is the refusal for a role that may not be used, or nil.
+	Forbidden(api string) *apiError
 }
 
 // engineAccessRole maps the gateway's api name onto the vocabulary the tenant limits and
@@ -48,8 +48,8 @@ type memberEngineGate struct {
 	membershipID string
 }
 
-func (g memberEngineGate) engineRoleAllowed(api string) bool {
-	return g.lim.engineRoleAllowed(api) && g.memberAllowed(api)
+func (g memberEngineGate) EngineRoleAllowed(api string) bool {
+	return g.lim.EngineRoleAllowed(api) && g.memberAllowed(api)
 }
 
 func (g memberEngineGate) memberAllowed(api string) bool {
@@ -57,11 +57,11 @@ func (g memberEngineGate) memberAllowed(api string) bool {
 	return role == "" || g.acc.Allows(g.membershipID, role)
 }
 
-// forbidden is the refusal for a role this member may not use, or nil. Same code for both
+// Forbidden is the refusal for a role this member may not use, or nil. Same code for both
 // layers — the Agent treats either as "not offered" — but the message says which one, since
 // the person who can change it differs (super_admin vs tenant_admin).
-func (g memberEngineGate) forbidden(api string) *apiError {
-	if !g.lim.engineRoleAllowed(api) {
+func (g memberEngineGate) Forbidden(api string) *apiError {
+	if !g.lim.EngineRoleAllowed(api) {
 		return engineForbiddenErr(api)
 	}
 	if !g.memberAllowed(api) {

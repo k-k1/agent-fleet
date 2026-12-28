@@ -144,9 +144,9 @@ type tenantLimits struct {
 	AllowEngineImage *bool `json:"allow_engine_image,omitempty"`
 }
 
-// engineRoleAllowed reports whether this tenant may use the given engine role. nil
+// EngineRoleAllowed reports whether this tenant may use the given engine role. nil
 // (the field never set) means allowed — see AllowEngineLLM/AllowEngineImage.
-func (l tenantLimits) engineRoleAllowed(role string) bool {
+func (l tenantLimits) EngineRoleAllowed(role string) bool {
 	var p *bool
 	switch role {
 	case engineAPIChat:

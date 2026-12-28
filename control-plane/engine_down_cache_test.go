@@ -4,7 +4,7 @@ package main
 //
 // The measurement that made this worth having: a LAN host that is switched off answers a connect
 // attempt with `No route to host` after ~3 seconds (measured 2026-09-14, four samples, from a
-// container on the same network), and ensureReady used to pay that on every picture — in front of
+// container on the same network), and EnsureReady used to pay that on every picture — in front of
 // the PREFERRED route, where the whole point of the ordering is that falling through to the next
 // provider is cheap.
 
@@ -32,7 +32,7 @@ func countingEngine(t *testing.T, healthy *atomic.Bool, probes *atomic.Int32) (*
 	}))
 	t.Cleanup(srv.Close)
 	e := newTestExternalEngine(t, srv.URL, nil)
-	return e, engineGateway{reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
+	return e, engineGateway{Reg: &engineRegistry{ByKey: map[string]*engineRuntimeState{e.Def.Key: e}}}
 }
 
 // The whole point: the SECOND request does not dial at all. Nothing here can start an external
@@ -42,17 +42,17 @@ func TestExternalRowFoundDownIsNotProbedAgainWithinTheWindow(t *testing.T) {
 	var probes atomic.Int32
 	e, g := countingEngine(t, &healthy, &probes)
 
-	first := g.ensureReady(context.Background(), e)
+	first := g.EnsureReady(context.Background(), e)
 	if first == nil {
-		t.Fatal("ensureReady on a dead external row returned nil, want the refusal")
+		t.Fatal("EnsureReady on a dead external row returned nil, want the refusal")
 	}
 	if n := probes.Load(); n != 1 {
-		t.Fatalf("first ensureReady made %d probes, want exactly 1", n)
+		t.Fatalf("first EnsureReady made %d probes, want exactly 1", n)
 	}
 
-	second := g.ensureReady(context.Background(), e)
+	second := g.EnsureReady(context.Background(), e)
 	if n := probes.Load(); n != 1 {
-		t.Errorf("second ensureReady probed again (%d total) — the window did not hold", n)
+		t.Errorf("second EnsureReady probed again (%d total) — the window did not hold", n)
 	}
 	// And the member is told the same thing, not something vaguer for having skipped the dial.
 	if second == nil || second.Error() != first.Error() {
@@ -66,21 +66,21 @@ func TestAHealthyProbeClearsTheWindow(t *testing.T) {
 	var probes atomic.Int32
 	e, g := countingEngine(t, &healthy, &probes)
 
-	if err := g.ensureReady(context.Background(), e); err == nil {
-		t.Fatal("ensureReady on a dead external row returned nil, want the refusal")
+	if err := g.EnsureReady(context.Background(), e); err == nil {
+		t.Fatal("EnsureReady on a dead external row returned nil, want the refusal")
 	}
 	healthy.Store(true)
 	// Still inside the window, so the box is refused from the cache — that is the cost of the
 	// cache. A fresh one stands for the window's end, which internal/enginedial's own test covers.
 	e.ExtDown = enginedial.DownCache{}
 
-	if err := g.ensureReady(context.Background(), e); err != nil {
-		t.Fatalf("ensureReady after the window and with the box up = %v, want nil", err)
+	if err := g.EnsureReady(context.Background(), e); err != nil {
+		t.Fatalf("EnsureReady after the window and with the box up = %v, want nil", err)
 	}
 	before := probes.Load()
 	healthy.Store(false)
-	if err := g.ensureReady(context.Background(), e); err == nil {
-		t.Fatal("ensureReady after the box went away again returned nil, want the refusal")
+	if err := g.EnsureReady(context.Background(), e); err == nil {
+		t.Fatal("EnsureReady after the box went away again returned nil, want the refusal")
 	}
 	if probes.Load() != before+1 {
 		t.Errorf("a healthy answer was remembered: the next request did not re-probe (%d → %d)",
@@ -89,7 +89,7 @@ func TestAHealthyProbeClearsTheWindow(t *testing.T) {
 }
 
 // 🔴 The branch a managed row must never take. "Not answering" there means the box this process
-// just bought is still booting, and remembering it would make ensureReady refuse the engine it is
+// just bought is still booting, and remembering it would make EnsureReady refuse the engine it is
 // waiting for.
 func TestAManagedRowIsProbedEveryTime(t *testing.T) {
 	var healthy atomic.Bool
@@ -98,7 +98,7 @@ func TestAManagedRowIsProbedEveryTime(t *testing.T) {
 	e.Def.Lifecycle = "" // this deployment's own ECS service, not a LAN box
 
 	for i := 1; i <= 2; i++ {
-		if err := g.ensureReady(context.Background(), e); err == nil {
+		if err := g.EnsureReady(context.Background(), e); err == nil {
 			t.Fatalf("attempt %d returned nil for an engine that is not answering", i)
 		}
 		if n := probes.Load(); int(n) != i {

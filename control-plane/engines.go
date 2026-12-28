@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"log"
+	"net/http"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -377,5 +378,47 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 			rem.Run(ctx, newEngineRemoteHost(reg, mgr))
 		}()
 	}
+	return reg
+}
+
+// registerEngineRoutes wires the gateway (called from buildMux).
+//
+// The GATEWAY is registered only when the deployment has engines: a 404 from an unregistered
+// path and a 404 from a handler that found no engine read the same to a client, and not
+// registering keeps the surface off a deployment that never asked for it.
+//
+// 🔴 The ADMIN routes are registered either way, and that is a deliberate exception. They used
+// to sit behind the same return, so a deployment without 60-engines answered 404 to
+// `GET /api/admin/engines` — the panel could not even say "no engines here", and ADR 0072
+// decision 11's browse (which needs no engine, no token and no bucket) was unreachable exactly
+// where it is most useful: deciding whether to stand the stack up at all. Every one of those
+// handlers is nil-safe on the registry and answers "there is no such engine" by itself. The
+// member fallback (engine_member.go) is registered the same unconditional way, for the same
+// reason (ADR 0084 decision 1).
+//
+// It answers the registry it built, so registerEventsRoutes — called earlier in buildMux — can
+// wire the SAME registry into the `engines` SSE stream rather than building a second one. Two
+// registries would mean two controller goroutines per engine, each buying its own box.
+func registerEngineRoutes(mux *http.ServeMux, cfg config) *engineRegistry {
+	reg := newEngineRegistry(context.Background(), cfg.mgr)
+	// The super-admin panel. Registered before the gateway's own guard because it is the one
+	// part that has something to say when there is no engine at all.
+	registerEngineAdminRoutes(mux, cfg, reg)
+	registerEngineMemberRoutes(mux, cfg, reg)
+	if reg == nil {
+		return nil
+	}
+	g := newEngineGateway(cfg.mgr, reg)
+	// Session-exempt, like /mcp and /git/*: the caller is a Workspace with a token, not a
+	// browser with a login cookie, and the ingress passes both through untouched.
+	exemptPrefix("/engine/", "/internal/engine/")
+	mux.HandleFunc("POST /internal/engine/token", g.IssueSessionToken)
+	mux.HandleFunc("GET /internal/engine/catalog", g.Catalog)
+	// Registered as its own literal route, not folded into the /v1/{path...} wildcard above:
+	// llama-server's /props lives at the engine's ROOT, and engineUpstreamPrefix always prepends
+	// /v1/ for that wildcard's target (ADR 0093 decision 7, docs/log/99 §4.11). There is no path
+	// through Serve()'s prefix that reaches it.
+	mux.HandleFunc("GET /engine/{key}/props", g.Props)
+	mux.HandleFunc("/engine/{key}/v1/{path...}", g.Serve)
 	return reg
 }

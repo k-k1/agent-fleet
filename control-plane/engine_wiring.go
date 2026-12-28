@@ -418,9 +418,9 @@ func newEngineAdminAPI(mgr *manager, reg *engineRegistry, settings store.Setting
 type engineGatewayCP struct{ m *manager }
 
 func newEngineGateway(mgr *manager, reg *engineRegistry) engineGateway {
-	g := engineGateway{host: engineGatewayCP{mgr}, reg: reg}
+	g := engineGateway{Host: engineGatewayCP{mgr}, Reg: reg}
 	if mgr != nil {
-		g.store = mgr.store
+		g.Store = mgr.store
 	}
 	return g
 }

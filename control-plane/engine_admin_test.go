@@ -202,7 +202,7 @@ func TestEngineAdminOffTakesItOutOfTheCatalogueAndRefusesRouting(t *testing.T) {
 func catalogKeys(t *testing.T, g engineGateway) []string {
 	t.Helper()
 	var keys []string
-	for _, e := range g.reg.List() {
+	for _, e := range g.Reg.List() {
 		if e.Mode(context.Background()) != engineModeOff {
 			keys = append(keys, e.Def.Key)
 		}

@@ -450,7 +450,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+tok)
 		r.SetPathValue("key", "image")
 		r.SetPathValue("path", "prompt")
-		g.serve(rec, r)
+		g.Serve(rec, r)
 		done <- rec
 	}()
 
@@ -471,7 +471,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 		t.Fatalf("in-flight = %d after the answer went out, want 0", n)
 	}
 	// serve attributes the request on TWO detached goroutines (admission and, on success,
-	// recordUsage) — wait for both rather than let either hit the sqlite handle after t.Cleanup
+	// RecordUsage) — wait for both rather than let either hit the sqlite handle after t.Cleanup
 	// closes it (the same ordering trap TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers's
 	// helper exists for).
 	waitForAttribution(t, st, "image", func(r []store.EngineMembershipHourRow) bool {
@@ -607,7 +607,7 @@ func TestTenantEngineLimitsForCachesAndInvalidates(t *testing.T) {
 	}
 
 	// Positive control: a brand-new tenant nobody has touched resolves to allowed.
-	if !limitsOf(tenantEngineAccessFor(ctx, mgr, tn.ID)).engineRoleAllowed(engineAPIChat) {
+	if !limitsOf(tenantEngineAccessFor(ctx, mgr, tn.ID)).EngineRoleAllowed(engineAPIChat) {
 		t.Fatal("positive control: an untouched tenant must resolve to allowed")
 	}
 
@@ -617,12 +617,12 @@ func TestTenantEngineLimitsForCachesAndInvalidates(t *testing.T) {
 	if err := st.SetTenantLimits(ctx, tn.ID, `{"allow_engine_llm":false}`); err != nil {
 		t.Fatalf("deny: %v", err)
 	}
-	if !limitsOf(tenantEngineAccessFor(ctx, mgr, tn.ID)).engineRoleAllowed(engineAPIChat) {
+	if !limitsOf(tenantEngineAccessFor(ctx, mgr, tn.ID)).EngineRoleAllowed(engineAPIChat) {
 		t.Fatal("the cache must not have refreshed yet — the store write bypassed invalidation")
 	}
 
 	invalidateTenantEngineLimits(tn.ID)
-	if limitsOf(tenantEngineAccessFor(ctx, mgr, tn.ID)).engineRoleAllowed(engineAPIChat) {
+	if limitsOf(tenantEngineAccessFor(ctx, mgr, tn.ID)).EngineRoleAllowed(engineAPIChat) {
 		t.Fatal("after invalidation, the fresh denial must be read")
 	}
 }
