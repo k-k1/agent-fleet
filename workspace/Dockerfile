@@ -12,8 +12,8 @@ ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # (TestGitleaksPinMatchesCI fails otherwise); bump both together.
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
-ARG BKT_VERSION=0.47.0
-ARG BKT_COMMIT=9cc25ade6b342c33ff6f84e9afa5b77e94544d42
+ARG BKT_VERSION=0.47.1
+ARG BKT_COMMIT=77c8431c2dc914c11485024d59a81ba0eabf270e
 ARG TEA_VERSION=0.16.0
 ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
 # go-licenses collects the linked modules' licence notices in each Go build stage below. Keep it equal
@@ -469,7 +469,7 @@ ARG RUST_VERSION=1.100.1
 # The AWS CLI archive carries THIRD_PARTY_LICENSES but no licence file of its own, so the project's
 # LICENSE.txt and the Apache-2.0 text it refers to (licenses/aws-cli/, with their source) go beside it,
 # unless a later archive carries a file of the same name at its top (the archive's own wins).
-ARG AWSCLI_VERSION=2.44.8
+ARG AWSCLI_VERSION=2.44.9
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
