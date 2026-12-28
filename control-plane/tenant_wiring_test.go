@@ -45,7 +45,7 @@ import (
 // listed adjacently on purpose: reading the two columns side by side is the review.
 var cpTenantDelegates = map[string]string{
 	"Store":                         "store",
-	"MCPOAuthServed":                "mcpOAuthServed",
+	"MCPOAuthServed":                "mcpOAuth",
 	"SSHServed":                     "Served",
 	"CloseSSHTenantStreams":         "CloseTenantStreams",
 	"KnownProviderIDs":              "knownProviderIDs",

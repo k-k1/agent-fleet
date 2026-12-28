@@ -70,7 +70,7 @@ func (c testCP) TenantSel(*http.Request) string { unwired("TenantSel"); return "
 
 // ScopeRank is wired for real even in the fake: New uses it to catch a stale copy, and
 // panicking here would put that check out of reach of the mcpsrv unit tests. The values
-// are not a copy of pat.go's — they only express that a ladder exists (the real ones
+// are not a copy of internal/patscope's — they only express that a ladder exists (the real ones
 // arrive through cpDeps from mcp_wiring.go).
 func (c testCP) ScopeRank(scope string) int {
 	switch scope {

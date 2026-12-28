@@ -17,6 +17,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
+	"github.com/k-k1/agent-fleet/control-plane/internal/patscope"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/tenantsrv"
 )
@@ -24,43 +25,22 @@ import (
 // Personal Access Tokens (docs/decisions/0006, P3-6). A user issues PATs in the
 // Console; they authenticate the MCP endpoint. The token carries the issuer's
 // identity+membership; role is resolved live at call time. scope is fixed at
-// issuance and clamped to the issuer's ceiling.
-//
-// scope ladder (read < write < admin:dangerous): a token grants its level and
-// every level below it. member/drive read tools need `read`, send_to_session
-// needs `write`; admin mutating tools (P3-6 later phases) need higher levels.
-const (
-	scopeRead      = "read"
-	scopeWrite     = "write"
-	scopeDangerous = "admin:dangerous"
-)
-
-func scopeRank(s string) int {
-	switch s {
-	case scopeRead:
-		return 1
-	case scopeWrite:
-		return 2
-	case scopeDangerous:
-		return 3
-	}
-	return 0
-}
+// issuance and clamped to the issuer's ceiling. The scope ladder is internal/patscope.
 
 // ceilingScope is the highest scope a person may mint, from their deployment role.
 func ceilingScope(role string) string {
 	if role == "super_admin" {
-		return scopeDangerous
+		return patscope.Dangerous
 	}
-	return scopeWrite
+	return patscope.Write
 }
 
 // clampScope normalizes a requested scope and caps it at the ceiling.
 func clampScope(requested, ceiling string) string {
-	if scopeRank(requested) == 0 {
-		requested = scopeRead
+	if patscope.Rank(requested) == 0 {
+		requested = patscope.Read
 	}
-	if scopeRank(requested) > scopeRank(ceiling) {
+	if patscope.Rank(requested) > patscope.Rank(ceiling) {
 		return ceiling
 	}
 	return requested
@@ -322,7 +302,7 @@ func (a patAPI) create(w http.ResponseWriter, r *http.Request, ident store.Ident
 	ceiling := ceilingScope(ident.Role)
 	if body.Endpoint == store.PATResourceMemory {
 		// The memory tools stop at write; a higher tier would only be a misleading label.
-		ceiling = clampScope(ceiling, scopeWrite)
+		ceiling = clampScope(ceiling, patscope.Write)
 	}
 	scope := clampScope(body.Scope, ceiling)
 	expires := time.Now().UTC().AddDate(0, 0, days).Format(time.RFC3339)
@@ -364,7 +344,7 @@ func (a patAPI) calls(w http.ResponseWriter, r *http.Request, ident store.Identi
 	}
 	for _, p := range pats {
 		if p.ID == id {
-			writeJSON(w, http.StatusOK, mcpCallsOut{Calls: a.mgr.mcpCalls.Recent(mcpsrv.CallKey(false, id))})
+			writeJSON(w, http.StatusOK, mcpsrv.CallsOut{Calls: a.mgr.mcpCalls.Recent(mcpsrv.CallKey(false, id))})
 			return
 		}
 	}

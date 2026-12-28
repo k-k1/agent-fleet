@@ -16,6 +16,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/consolepage"
 	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
+	"github.com/k-k1/agent-fleet/control-plane/internal/patscope"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -23,8 +24,8 @@ import (
 func scopeLevel(scope string) int {
 	n := 0
 	for _, s := range strings.Fields(scope) {
-		if s == scopeRead || s == scopeWrite {
-			if r := scopeRank(s); r > n {
+		if s == patscope.Read || s == patscope.Write {
+			if r := patscope.Rank(s); r > n {
 				n = r
 			}
 		}
@@ -34,23 +35,23 @@ func scopeLevel(scope string) int {
 
 // scopeString is the wire form of a level: write includes read.
 func scopeString(level int) string {
-	if level >= scopeRank(scopeWrite) {
-		return scopeRead + " " + scopeWrite
+	if level >= patscope.Rank(patscope.Write) {
+		return patscope.Read + " " + patscope.Write
 	}
-	return scopeRead
+	return patscope.Read
 }
 
 // parseRequestedScope reads the scope parameter. admin:dangerous is refused outright (it is
 // never grantable through OAuth); tiers it does not know are ignored; nothing recognisable
 // means read.
 func parseRequestedScope(s string) (level int, ok bool) {
-	level = scopeRank(scopeRead)
+	level = patscope.Rank(patscope.Read)
 	for _, tok := range strings.Fields(s) {
 		switch tok {
 		case mcpOAuthForbiddenScope:
 			return 0, false
-		case scopeWrite:
-			level = scopeRank(scopeWrite)
+		case patscope.Write:
+			level = patscope.Rank(patscope.Write)
 		}
 	}
 	return level, true
@@ -97,36 +98,25 @@ func redirectErr(code, desc string) url.Values {
 	return url.Values{"error": {code}, "error_description": {desc}}
 }
 
-func validS256Challenge(s string) bool { return oauthwire.ValidPKCEChallenge(s) }
-
 // eligibleMemberships are the member's active memberships that this browser may use right now:
 // the same provider and network checks every Console call goes through (ADR 0047).
 func (a *mcpOAuthAPI) eligibleMemberships(r *http.Request) (store.Identity, []store.MembershipView, *apiError) {
 	ctx := r.Context()
-	m := a.mgr
-	id := m.resolveIdentity(r)
-	if id.key == "" {
-		return store.Identity{}, nil, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"}
-	}
-	ident, err := m.upsertIdentity(ctx, id.email, id.key, m.roleHintFor(id.email))
-	if err != nil {
-		return store.Identity{}, nil, identityErr(err)
-	}
-	ms, aerr := m.membershipsFor(ctx, ident)
+	ident, ms, aerr := a.cp.Member(r)
 	if aerr != nil {
 		return store.Identity{}, nil, aerr
 	}
 	disabled := 0
 	var out []store.MembershipView
 	for _, mv := range ms {
-		enabled, err := m.store.GetTenantMCPOAuth(ctx, mv.TenantID)
+		enabled, err := a.cp.Store().GetTenantMCPOAuth(ctx, mv.TenantID)
 		if err != nil {
 			return store.Identity{}, nil, internalErr(err)
 		}
 		if !enabled {
 			disabled++
 		}
-		if enabled && m.checkTenantProvider(ctx, mv) == nil && m.checkTenantIP(ctx, ident, mv) == nil {
+		if enabled && a.cp.MembershipUsable(ctx, ident, mv) {
 			out = append(out, mv)
 		}
 	}
@@ -190,7 +180,7 @@ func (a *mcpOAuthAPI) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	challenge := p.get("code_challenge")
-	if challenge == "" || p.get("code_challenge_method") != "S256" || !validS256Challenge(challenge) {
+	if challenge == "" || p.get("code_challenge_method") != "S256" || !oauthwire.ValidPKCEChallenge(challenge) {
 		fail("invalid_request", "PKCE with code_challenge_method=S256 is required")
 		return
 	}
@@ -226,7 +216,7 @@ func (a *mcpOAuthAPI) authorize(w http.ResponseWriter, r *http.Request) {
 		// Silent only for a client that already holds a live grant of this member at an equal
 		// or wider scope, for the same resource: a memory-only grant must never turn silently
 		// into one for the full /mcp. Anything else needs the member to look at the page.
-		grants, err := a.mgr.store.ListMCPOAuthGrantsByIdentity(ctx, ident.ID, a.now().Unix())
+		grants, err := a.cp.Store().ListMCPOAuthGrantsByIdentity(ctx, ident.ID, a.now().Unix())
 		if err != nil {
 			log.Printf("mcp oauth: list grants: %v", err)
 			fail("server_error", "could not read the grants")
@@ -260,7 +250,7 @@ type mcpAuthRequest struct {
 
 func (a *mcpOAuthAPI) issueCode(w http.ResponseWriter, r *http.Request, req mcpAuthRequest, identityID, membershipID string) {
 	code := "afmcp_code_" + oauthwire.Random(32)
-	err := a.mgr.store.InsertMCPOAuthToken(r.Context(), store.MCPOAuthToken{
+	err := a.cp.Store().InsertMCPOAuthToken(r.Context(), store.MCPOAuthToken{
 		Hash: oauthwire.Hash(code), Kind: store.MCPOAuthCode, ClientID: req.cl.ID, ClientName: req.cl.Name,
 		IdentityID: identityID, MembershipID: membershipID, RedirectURI: req.redirectURI,
 		Challenge: req.challenge, Scope: scopeString(req.level), Resource: req.resource,
@@ -279,7 +269,7 @@ func (a *mcpOAuthAPI) issueCode(w http.ResponseWriter, r *http.Request, req mcpA
 // this page, and the redirect target comes from the stored request, never from the form.
 func (a *mcpOAuthAPI) askConsent(w http.ResponseWriter, r *http.Request, req mcpAuthRequest, ident store.Identity, ms []store.MembershipView) {
 	ticket := "afmcp_ask_" + oauthwire.Random(32)
-	err := a.mgr.store.InsertMCPOAuthToken(r.Context(), store.MCPOAuthToken{
+	err := a.cp.Store().InsertMCPOAuthToken(r.Context(), store.MCPOAuthToken{
 		Hash: oauthwire.Hash(ticket), Kind: store.MCPOAuthConsent, ClientID: req.cl.ID, ClientName: req.cl.Name,
 		IdentityID: ident.ID, RedirectURI: req.redirectURI, Challenge: req.challenge,
 		Scope: scopeString(req.level), Resource: req.resource, State: req.state,
@@ -306,7 +296,7 @@ func (a *mcpOAuthAPI) askConsent(w http.ResponseWriter, r *http.Request, req mcp
 		Host: oauthwire.CallbackHost(req.redirectURI), ClientName: req.cl.Name,
 		RedirectURI: req.redirectURI, CIMD: req.cl.CIMD,
 		Loopback: a.classifyRedirect(nil /* loopback needs no trusted list */, req.redirectURI) == redirectLoopback,
-		CanWrite: req.level >= scopeRank(scopeWrite), Scope: scopeRead,
+		CanWrite: req.level >= patscope.Rank(patscope.Write), Scope: patscope.Read,
 	}
 	if req.resource == a.memoryResource {
 		// The memory endpoint's grant reaches the memory tools and nothing else, so the page
@@ -342,7 +332,7 @@ func (a *mcpOAuthAPI) consentRefuse(w http.ResponseWriter, r *http.Request, stat
 
 func (a *mcpOAuthAPI) consent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if !consolepage.SameOrigin(a.mgr.publicBaseURL, r) {
+	if !consolepage.SameOrigin(a.cp.PublicBaseURL(), r) {
 		a.consentRefuse(w, r, http.StatusForbidden, "cross-site")
 		return
 	}
@@ -365,7 +355,7 @@ func (a *mcpOAuthAPI) consent(w http.ResponseWriter, r *http.Request) {
 		a.consentRefuse(w, r, http.StatusForbidden, "membership")
 		return
 	}
-	g, spend, err := a.mgr.store.ConsumeMCPOAuthToken(ctx, oauthwire.Hash(ticket), store.MCPOAuthConsent, a.now().Unix())
+	g, spend, err := a.cp.Store().ConsumeMCPOAuthToken(ctx, oauthwire.Hash(ticket), store.MCPOAuthConsent, a.now().Unix())
 	if err != nil {
 		log.Printf("mcp oauth: consume consent: %v", err)
 		a.consentRefuse(w, r, http.StatusInternalServerError, "store")
@@ -410,9 +400,9 @@ func (a *mcpOAuthAPI) consent(w http.ResponseWriter, r *http.Request) {
 	}
 	// The member can narrow the scope, never widen it past what was asked for.
 	switch r.PostForm.Get("scope") {
-	case scopeRead:
-		req.level = scopeRank(scopeRead)
-	case scopeWrite:
+	case patscope.Read:
+		req.level = patscope.Rank(patscope.Read)
+	case patscope.Write:
 	default:
 		a.consentRefuse(w, r, http.StatusBadRequest, "no scope choice")
 		return
@@ -433,10 +423,10 @@ func pkceMatches(verifier, challenge string) bool {
 type mcpShell struct{ Lang, Accent, BrandLabel, Icon string }
 
 func (a *mcpOAuthAPI) shell(r *http.Request, lang string) mcpShell {
-	br := a.brand.get(r.Context())
-	s := mcpShell{Lang: lang, Accent: brandBaseHex, BrandLabel: br.label, Icon: "/brand/icon-192.png"}
-	if br.hex != "" {
-		s.Accent = br.hex
+	hex, label := a.cp.Brand(r.Context())
+	s := mcpShell{Lang: lang, Accent: consolepage.DefaultAccent, BrandLabel: label, Icon: "/brand/icon-192.png"}
+	if hex != "" {
+		s.Accent = hex
 	}
 	return s
 }

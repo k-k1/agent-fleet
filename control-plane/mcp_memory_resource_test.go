@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/patscope"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -80,7 +81,7 @@ func TestMCPMemoryResourceDiscovery(t *testing.T) {
 func TestMCPMemoryResourceOffIs404AndBare401(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
-	e.api = newMCPOAuthAPIWith(config{mgr: e.mgr, brand: newBrandResolver(brandConfig{}, nil)}, mcpOAuthSwitches{mcpEnabled: true})
+	e.api = newTestMCPOAuth(e.mgr, mcpOAuthSwitches{mcpEnabled: true})
 	e.mux = http.NewServeMux()
 	e.api.mount(e.mux)
 	e.api.mountMCP(e.mux, mcpsrv.New(cpDeps{e.mgr}))
@@ -279,7 +280,7 @@ func TestMCPMemoryResourcePATsAreSplit(t *testing.T) {
 	}
 	// A super admin's memory PAT stops at write: nothing above it means anything there.
 	e.ident.Role = "super_admin"
-	if top := mint(`{"name":"m","scope":"admin:dangerous","endpoint":"memory"}`); top["scope"] != scopeWrite {
+	if top := mint(`{"name":"m","scope":"admin:dangerous","endpoint":"memory"}`); top["scope"] != patscope.Write {
 		t.Errorf("memory PAT scope = %v, want write", top["scope"])
 	}
 	listed, _ := e.mgr.store.ListPATsByIdentity(context.Background(), e.ident.ID)
@@ -300,7 +301,7 @@ func TestMCPMemoryResourceConnectedListNamesTheResource(t *testing.T) {
 	e.connectTo(id, loopbackCB, "read", testMemResource)
 	e.connect(id, loopbackCB, "read")
 	w := httptest.NewRecorder()
-	mcpConnectedAPI{memberAuth{e.mgr}}.list(w, httptest.NewRequest(http.MethodGet, "/api/mcp-oauth/grants", nil), e.ident)
+	newMCPConnected(e.mgr).list(w, httptest.NewRequest(http.MethodGet, "/api/mcp-oauth/grants", nil), e.ident)
 	var out mcpConnectedList
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatalf("list: %d %s", w.Code, w.Body)

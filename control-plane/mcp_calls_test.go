@@ -40,7 +40,7 @@ func (e *mcpOAuthEnv) mcpPost(token, body string, hdr map[string]string) *httpte
 func (e *mcpOAuthEnv) grantCalls(id string) []mcpsrv.CallRecord {
 	e.t.Helper()
 	rec := e.do(http.MethodGet, "/api/mcp-oauth/grants/"+id+"/calls", "", nil)
-	var out mcpCallsOut
+	var out mcpsrv.CallsOut
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
 		e.t.Fatalf("calls: %d %s", rec.Code, rec.Body)
 	}
@@ -221,7 +221,7 @@ func TestMCPCallsOwnerOnly(t *testing.T) {
 	}
 	e.mcpCall(patTok, "tools/list")
 
-	apps, pats := mcpConnectedAPI{memberAuth{e.mgr}}, newPATAPI(e.mgr)
+	apps, pats := newMCPConnected(e.mgr), newPATAPI(e.mgr)
 	get := func(h func(http.ResponseWriter, *http.Request, store.Identity), id string, who store.Identity) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", "/calls", nil)
 		r.SetPathValue("id", id)

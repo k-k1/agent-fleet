@@ -65,7 +65,7 @@ func (a *mcpOAuthAPI) clientStillRegistered(ctx context.Context, trusted trusted
 		_, ok := a.cimdURLAllowed(trusted, id)
 		return ok, nil
 	}
-	_, ok, err = a.mgr.store.GetMCPOAuthClient(ctx, id)
+	_, ok, err = a.cp.Store().GetMCPOAuthClient(ctx, id)
 	return ok, err
 }
 
@@ -101,7 +101,7 @@ func (a *mcpOAuthAPI) token(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *mcpOAuthAPI) audit(ctx context.Context, tenantID, identityID, action, target, detail string) error {
-	return a.mgr.store.InsertAudit(ctx, store.AuditLog{
+	return a.cp.Store().InsertAudit(ctx, store.AuditLog{
 		ID: store.NewID(), TenantID: tenantID, ActorKind: "user", ActorID: identityID,
 		Action: action, Target: target, Detail: detail, At: store.NowTS(),
 	})
@@ -111,7 +111,7 @@ func (a *mcpOAuthAPI) audit(ctx context.Context, tenantID, identityID, action, t
 // administrators see revocations as well as issuance.
 func (a *mcpOAuthAPI) auditGrant(ctx context.Context, grantID, identityID, detail string) error {
 	tenant := ""
-	if g, ok, err := a.mgr.store.GetMCPOAuthGrant(ctx, grantID); err == nil && ok {
+	if g, ok, err := a.cp.Store().GetMCPOAuthGrant(ctx, grantID); err == nil && ok {
 		tenant = g.TenantID
 	}
 	return a.audit(ctx, tenant, identityID, "mcp.oauth.grant", grantID, detail)
@@ -126,7 +126,7 @@ func (a *mcpOAuthAPI) exchangeCode(w http.ResponseWriter, r *http.Request, clien
 	}
 	now := a.now()
 	codeHash := oauthwire.Hash(r.PostForm.Get("code"))
-	c, spend, err := a.mgr.store.ConsumeMCPOAuthToken(ctx, codeHash, store.MCPOAuthCode, now.Unix())
+	c, spend, err := a.cp.Store().ConsumeMCPOAuthToken(ctx, codeHash, store.MCPOAuthCode, now.Unix())
 	if err != nil {
 		log.Printf("mcp oauth: consume code: %v", err)
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not redeem the code")
@@ -163,7 +163,7 @@ func (a *mcpOAuthAPI) exchangeCode(w http.ResponseWriter, r *http.Request, clien
 	}
 	// The permission is re-decided now, not trusted from the minute before: the member must
 	// still hold the membership the code was issued for.
-	ms, err := a.mgr.store.ListMemberships(ctx, c.IdentityID)
+	ms, err := a.cp.Store().ListMemberships(ctx, c.IdentityID)
 	if err != nil {
 		log.Printf("mcp oauth: memberships: %v", err)
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not check the membership")
@@ -177,7 +177,7 @@ func (a *mcpOAuthAPI) exchangeCode(w http.ResponseWriter, r *http.Request, clien
 	}
 	enabled := false
 	if mv != nil {
-		enabled, err = a.mgr.store.GetTenantMCPOAuth(ctx, mv.TenantID)
+		enabled, err = a.cp.Store().GetTenantMCPOAuth(ctx, mv.TenantID)
 	}
 	if err != nil {
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not check tenant")
@@ -210,7 +210,7 @@ func (a *mcpOAuthAPI) exchangeCode(w http.ResponseWriter, r *http.Request, clien
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "audit unavailable")
 		return
 	}
-	if err := a.mgr.store.CreateMCPOAuthGrantFromCode(ctx, g); err != nil {
+	if err := a.cp.Store().CreateMCPOAuthGrantFromCode(ctx, g); err != nil {
 		if errors.Is(err, store.ErrMCPOAuthDisabled) {
 			if auditErr := a.audit(ctx, g.TenantID, g.IdentityID, "mcp.oauth.grant", g.ID, "refused reason=tenant-disabled"); auditErr != nil {
 				log.Printf("mcp oauth: audit refusal: %v", auditErr)
@@ -230,7 +230,7 @@ func (a *mcpOAuthAPI) exchangeCode(w http.ResponseWriter, r *http.Request, clien
 	}
 	// Insert first, look second: a replay that marked the code before this point is seen here,
 	// and one that marks it later finds the grant and revokes it. Neither order leaves a live token.
-	if cur, ok, err := a.mgr.store.GetMCPOAuthTokenByHash(ctx, codeHash, now.Unix()); err != nil || (ok && cur.State == "replayed") {
+	if cur, ok, err := a.cp.Store().GetMCPOAuthTokenByHash(ctx, codeHash, now.Unix()); err != nil || (ok && cur.State == "replayed") {
 		a.revokeForReplay(ctx, codeHash, g.IdentityID, now.Unix())
 		mcpTokenErr(w, http.StatusBadRequest, "invalid_grant", "the code was already used")
 		return
@@ -240,10 +240,10 @@ func (a *mcpOAuthAPI) exchangeCode(w http.ResponseWriter, r *http.Request, clien
 
 // revokeForReplay takes down every grant minted from a code that was presented again.
 func (a *mcpOAuthAPI) revokeForReplay(ctx context.Context, codeHash, identityID string, now int64) {
-	if err := a.mgr.store.MarkMCPOAuthCodeReplayed(ctx, codeHash); err != nil {
+	if err := a.cp.Store().MarkMCPOAuthCodeReplayed(ctx, codeHash); err != nil {
 		log.Printf("mcp oauth: mark replay: %v", err)
 	}
-	ids, err := a.mgr.store.RevokeMCPOAuthGrantsByCode(ctx, codeHash, "authorization code replayed", now)
+	ids, err := a.cp.Store().RevokeMCPOAuthGrantsByCode(ctx, codeHash, "authorization code replayed", now)
 	if err != nil {
 		log.Printf("mcp oauth: revoke on replay: %v", err)
 	}
@@ -276,7 +276,7 @@ func (a *mcpOAuthAPI) issueTokens(w http.ResponseWriter, r *http.Request, g stor
 	at.Hash, at.Kind, at.Scope, at.ExpiresAt = oauthwire.Hash(access), store.MCPOAuthAccessKind, accessScope, capped(mcpOAuthAccessTTL)
 	rt.Hash, rt.Kind, rt.Scope, rt.ExpiresAt = oauthwire.Hash(refresh), store.MCPOAuthRefresh, g.Scope, capped(mcpOAuthIdleTTL)
 	for _, t := range []store.MCPOAuthToken{at, rt} {
-		if err := a.mgr.store.InsertMCPOAuthToken(ctx, t); err != nil {
+		if err := a.cp.Store().InsertMCPOAuthToken(ctx, t); err != nil {
 			log.Printf("mcp oauth: store token: %v", err)
 			mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not issue a token")
 			return
@@ -284,8 +284,8 @@ func (a *mcpOAuthAPI) issueTokens(w http.ResponseWriter, r *http.Request, g stor
 	}
 	// Read after inserting: disabling before this point is observed here; disabling
 	// afterwards revokes the stored grant. The revocation survives re-enabling.
-	enabled, gateErr := a.mgr.store.GetTenantMCPOAuth(ctx, g.TenantID)
-	current, found, readErr := a.mgr.store.GetMCPOAuthGrant(ctx, g.ID)
+	enabled, gateErr := a.cp.Store().GetTenantMCPOAuth(ctx, g.TenantID)
+	current, found, readErr := a.cp.Store().GetMCPOAuthGrant(ctx, g.ID)
 	if gateErr != nil || readErr != nil {
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not check tenant")
 		return
@@ -295,7 +295,7 @@ func (a *mcpOAuthAPI) issueTokens(w http.ResponseWriter, r *http.Request, g stor
 		return
 	}
 
-	_ = a.mgr.store.TouchMCPOAuthGrant(ctx, g.ID, now.Unix(), int64(mcpOAuthIdleTTL.Seconds()))
+	_ = a.cp.Store().TouchMCPOAuthGrant(ctx, g.ID, now.Unix(), int64(mcpOAuthIdleTTL.Seconds()))
 	oauthwire.NoStore(w)
 	writeJSON(w, http.StatusOK, mcpTokenResponse{
 		AccessToken: access, TokenType: "Bearer", ExpiresIn: int(mcpOAuthAccessTTL.Seconds()),
@@ -316,7 +316,7 @@ func (a *mcpOAuthAPI) refresh(w http.ResponseWriter, r *http.Request, clientID s
 	hash := oauthwire.Hash(r.PostForm.Get("refresh_token"))
 	// Look before spending: a token presented under the wrong client_id must not burn the
 	// rightful client's token.
-	cur, found, err := a.mgr.store.GetMCPOAuthTokenByHash(ctx, hash, now.Unix())
+	cur, found, err := a.cp.Store().GetMCPOAuthTokenByHash(ctx, hash, now.Unix())
 	if err != nil {
 		log.Printf("mcp oauth: refresh lookup: %v", err)
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not read the token")
@@ -326,7 +326,7 @@ func (a *mcpOAuthAPI) refresh(w http.ResponseWriter, r *http.Request, clientID s
 		mcpTokenErr(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown or expired")
 		return
 	}
-	g, ok, err := a.mgr.store.GetMCPOAuthGrant(ctx, cur.GrantID)
+	g, ok, err := a.cp.Store().GetMCPOAuthGrant(ctx, cur.GrantID)
 	if err != nil {
 		log.Printf("mcp oauth: grant: %v", err)
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not read the grant")
@@ -336,7 +336,7 @@ func (a *mcpOAuthAPI) refresh(w http.ResponseWriter, r *http.Request, clientID s
 		mcpTokenErr(w, http.StatusBadRequest, "invalid_grant", "the connection has ended")
 		return
 	}
-	enabled, gateErr := a.mgr.store.GetTenantMCPOAuth(ctx, g.TenantID)
+	enabled, gateErr := a.cp.Store().GetTenantMCPOAuth(ctx, g.TenantID)
 	if gateErr != nil {
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not check tenant")
 		return
@@ -369,7 +369,7 @@ func (a *mcpOAuthAPI) refresh(w http.ResponseWriter, r *http.Request, clientID s
 	// The grant is checked before the token is spent, so of concurrent refreshes the winner is
 	// decided by the spend alone; the losers then present a spent token and take the grant down,
 	// which is what reuse means.
-	t, spend, err := a.mgr.store.ConsumeMCPOAuthToken(ctx, hash, store.MCPOAuthRefresh, now.Unix())
+	t, spend, err := a.cp.Store().ConsumeMCPOAuthToken(ctx, hash, store.MCPOAuthRefresh, now.Unix())
 	if err != nil {
 		log.Printf("mcp oauth: consume refresh: %v", err)
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not redeem the token")
@@ -385,10 +385,10 @@ func (a *mcpOAuthAPI) refresh(w http.ResponseWriter, r *http.Request, clientID s
 		if err := a.auditGrant(ctx, t.GrantID, t.IdentityID, "reuse-revoked reason=refresh-reuse"); err != nil {
 			log.Printf("mcp oauth: audit: %v", err)
 		}
-		if _, err := a.mgr.store.RevokeMCPOAuthGrant(ctx, t.GrantID, "refresh token reused", now.Unix()); err != nil {
+		if _, err := a.cp.Store().RevokeMCPOAuthGrant(ctx, t.GrantID, "refresh token reused", now.Unix()); err != nil {
 			log.Printf("mcp oauth: revoke on reuse: %v", err)
 		}
-		a.mgr.mcpCalls.Forget(mcpsrv.CallKey(true, t.GrantID))
+		a.cp.CallLog().Forget(mcpsrv.CallKey(true, t.GrantID))
 		mcpTokenErr(w, http.StatusBadRequest, "invalid_grant", "the refresh token was already used; the connection was revoked")
 		return
 	}
@@ -405,7 +405,7 @@ func (a *mcpOAuthAPI) revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now()
-	t, found, err := a.mgr.store.GetMCPOAuthTokenByHash(ctx, oauthwire.Hash(r.PostForm.Get("token")), now.Unix())
+	t, found, err := a.cp.Store().GetMCPOAuthTokenByHash(ctx, oauthwire.Hash(r.PostForm.Get("token")), now.Unix())
 	if err != nil {
 		log.Printf("mcp oauth: revoke lookup: %v", err)
 		mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not read the token")
@@ -417,12 +417,12 @@ func (a *mcpOAuthAPI) revoke(w http.ResponseWriter, r *http.Request) {
 			mcpTokenErr(w, http.StatusInternalServerError, "server_error", "audit unavailable")
 			return
 		}
-		if _, err := a.mgr.store.RevokeMCPOAuthGrant(ctx, t.GrantID, "revoked by client", now.Unix()); err != nil {
+		if _, err := a.cp.Store().RevokeMCPOAuthGrant(ctx, t.GrantID, "revoked by client", now.Unix()); err != nil {
 			log.Printf("mcp oauth: revoke: %v", err)
 			mcpTokenErr(w, http.StatusInternalServerError, "server_error", "could not revoke")
 			return
 		}
-		a.mgr.mcpCalls.Forget(mcpsrv.CallKey(true, t.GrantID))
+		a.cp.CallLog().Forget(mcpsrv.CallKey(true, t.GrantID))
 	}
 	oauthwire.NoStore(w)
 	w.WriteHeader(http.StatusOK)

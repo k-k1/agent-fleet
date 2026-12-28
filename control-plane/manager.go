@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
@@ -41,14 +40,10 @@ type manager struct {
 	removalStops sync.Map
 	// publicDevAuthWarning is shared by the main and workspace listeners.
 	publicDevAuthWarning sync.Once
-	// mcpOAuthServed: the /mcp authorization server is on (set once at route registration),
-	// which authGate reads to answer 404 instead of a login redirect while it is off.
-	mcpOAuthServed atomic.Bool
+	// mcpOAuth is what this replica remembers about the /mcp authorization server (mcp_wiring.go).
+	mcpOAuth mcpOAuthState
 	// sshState is what this replica remembers about Workspace SSH (ssh_wiring.go).
 	sshState sshsrv.State
-	// mcpOAuthCapHitAt is when (unix seconds, 0 = never) a registration last met the client cap,
-	// by evicting an unused one or being refused. This replica only; deploymentWarnings reads it.
-	mcpOAuthCapHitAt atomic.Int64
 	// mcpCalls: recent /mcp calls per PAT / grant, this replica only (mcpsrv/mcp_calls.go).
 	mcpCalls mcpsrv.CallLog
 

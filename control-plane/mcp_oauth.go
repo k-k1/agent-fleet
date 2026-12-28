@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -43,6 +44,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
+	"github.com/k-k1/agent-fleet/control-plane/internal/patscope"
 	"github.com/k-k1/agent-fleet/control-plane/internal/publicip"
 	"github.com/k-k1/agent-fleet/control-plane/internal/ratelimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -74,8 +76,8 @@ const (
 	mcpOAuthRegPerHour     = 10
 	mcpOAuthMaxRedirects   = 8
 
-	// The wire value of the one tier OAuth can never grant (pat.go's ladder).
-	mcpOAuthForbiddenScope = scopeDangerous
+	// The wire value of the one tier OAuth can never grant.
+	mcpOAuthForbiddenScope = patscope.Dangerous
 
 	// claude.ai is pinned to its documented callback path (ADR 0118). claude.com and chatgpt.com stay
 	// host-only: ChatGPT's redirect carries a per-connection id when the stable one is not used, and
@@ -83,10 +85,52 @@ const (
 	defaultMCPOAuthTrustedHosts = "https://claude.ai/api/mcp/auth_callback,claude.com,chatgpt.com"
 )
 
+// mcpOAuthCP is all the authorization server may ask of the Control Plane. It never holds a
+// *manager: a new need is a new method here, so that what ties it to package main stays in one list.
+type mcpOAuthCP interface {
+	Store() store.Store
+	PublicBaseURL() string
+	// Brand is the deployment's accent colour ("" for the default) and label.
+	Brand(ctx context.Context) (hex, label string)
+	// ExemptFromAuth lets the auth gate pass these exact paths without a session.
+	ExemptFromAuth(paths ...string)
+
+	// Member is the signed-in member behind a browser request and their active memberships.
+	Member(r *http.Request) (store.Identity, []store.MembershipView, *apiError)
+	// MembershipUsable is the provider and network checks every Console call of a membership goes
+	// through (ADR 0047), for the login and address behind ctx.
+	MembershipUsable(ctx context.Context, ident store.Identity, mv store.MembershipView) bool
+
+	// RequestSource is the key of the caller's request budget.
+	RequestSource(r *http.Request) string
+	// CallLog is the recent /mcp calls per connection.
+	CallLog() *mcpsrv.CallLog
+}
+
+// mcpOAuthState is what one replica remembers about the authorization server. The zero value is
+// ready to use, and it must not be copied.
+type mcpOAuthState struct {
+	// served: the server is on (set once at route registration). The auth gate reads it to answer
+	// 404 instead of a login redirect while it is off.
+	served atomic.Bool
+	// capHitAt is when (unix seconds, 0 = never) a registration last met the client cap, by
+	// evicting an unused one or being refused. The deployment warnings read it.
+	capHitAt atomic.Int64
+}
+
+// Served reports whether this deployment runs the authorization server.
+func (s *mcpOAuthState) Served() bool { return s.served.Load() }
+
+// CapHitAt is when a registration last met the client cap; ok is false when none has.
+func (s *mcpOAuthState) CapHitAt() (at time.Time, ok bool) {
+	n := s.capHitAt.Load()
+	return time.Unix(n, 0), n != 0
+}
+
 type mcpOAuthAPI struct {
-	mgr   *manager
-	now   func() time.Time
-	brand *brandResolver
+	cp  mcpOAuthCP
+	st  *mcpOAuthState
+	now func() time.Time
 
 	// issuer, resource and memoryResource are "" while the deployment does not serve OAuth for
 	// /mcp. resource is /mcp's URL, memoryResource /mcp/memory's.
@@ -120,21 +164,16 @@ func mcpOAuthSwitchesFromEnv() mcpOAuthSwitches {
 	}
 }
 
-func newMCPOAuthAPI(cfg config) *mcpOAuthAPI {
-	return newMCPOAuthAPIWith(cfg, mcpOAuthSwitchesFromEnv())
-}
-
-func newMCPOAuthAPIWith(cfg config, sw mcpOAuthSwitches) *mcpOAuthAPI {
-	m := cfg.mgr
-	a := &mcpOAuthAPI{mgr: m, now: time.Now, brand: cfg.brand,
+func newMCPOAuthAPI(cp mcpOAuthCP, st *mcpOAuthState, sw mcpOAuthSwitches) *mcpOAuthAPI {
+	a := &mcpOAuthAPI{cp: cp, st: st, now: time.Now,
 		cimd: newCIMDCache(64), reg: ratelimit.New(mcpOAuthRegPerHour, time.Hour, 10000)}
 	a.fallback, a.fallbackSource = trustedHostsFrom(sw.trustedHosts)
 	a.fetch = fetchCIMDDocument
-	base := strings.TrimRight(m.publicBaseURL, "/")
+	base := strings.TrimRight(cp.PublicBaseURL(), "/")
 	if sw.mcpEnabled && sw.oauthOn && strings.HasPrefix(base, "https://") {
 		a.issuer, a.resource, a.memoryResource = base+mcpOAuthPath, base+"/mcp", base+mcpsrv.MemoryPath
 	}
-	m.mcpOAuthServed.Store(a.issuer != "")
+	st.served.Store(a.issuer != "")
 	return a
 }
 
@@ -172,14 +211,8 @@ func (a *mcpOAuthAPI) resourceHint() string {
 	return "resource must be " + a.resource + " or " + a.memoryResource
 }
 
-func registerMCPOAuthRoutes(mux *http.ServeMux, cfg config) *mcpOAuthAPI {
-	a := newMCPOAuthAPI(cfg)
-	a.mount(mux)
-	return a
-}
-
 func (a *mcpOAuthAPI) mount(mux *http.ServeMux) {
-	exemptExact(mcpOAuthPRMPath, mcpOAuthMemPRMPath, mcpOAuthMetadataPath, mcpOAuthToken, mcpOAuthRegister, mcpOAuthRevoke)
+	a.cp.ExemptFromAuth(mcpOAuthPRMPath, mcpOAuthMemPRMPath, mcpOAuthMetadataPath, mcpOAuthToken, mcpOAuthRegister, mcpOAuthRevoke)
 	mux.HandleFunc(mcpOAuthPRMPath, a.gate(http.MethodGet, a.protectedResource(a.resource)))
 	mux.HandleFunc(mcpOAuthMemPRMPath, a.gate(http.MethodGet, a.protectedResource(a.memoryResource)))
 	mux.HandleFunc(mcpOAuthMetadataPath, a.gate(http.MethodGet, a.metadata))
@@ -234,7 +267,7 @@ func (a *mcpOAuthAPI) protectedResource(resource string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "public, max-age=300")
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		writeJSON(w, http.StatusOK, mcpProtectedResource{Resource: resource, AuthorizationServers: []string{a.issuer},
-			ScopesSupported: []string{scopeRead, scopeWrite}, BearerMethodsSupported: []string{"header"}})
+			ScopesSupported: []string{patscope.Read, patscope.Write}, BearerMethodsSupported: []string{"header"}})
 	}
 }
 
@@ -267,7 +300,7 @@ func (a *mcpOAuthAPI) metadata(w http.ResponseWriter, _ *http.Request) {
 		TokenAuthMethods:      []string{"none"},
 		RevocationAuthMethods: []string{"none"},
 		CodeChallengeMethods:  []string{"S256"},
-		Scopes:                []string{scopeRead, scopeWrite},
+		Scopes:                []string{patscope.Read, patscope.Write},
 		IssParameterSupported: true, ClientIDMetadataDocSupported: true,
 	})
 }
@@ -399,7 +432,7 @@ func (a *mcpOAuthAPI) loadClient(ctx context.Context, trusted trustedHosts, id s
 	case strings.HasPrefix(id, "https://"):
 		return a.loadCIMD(ctx, trusted, id)
 	}
-	row, ok, err := a.mgr.store.GetMCPOAuthClient(ctx, id)
+	row, ok, err := a.cp.Store().GetMCPOAuthClient(ctx, id)
 	if err != nil {
 		log.Printf("mcp oauth: client lookup: %v", err)
 		return mcpClient{}, errMCPClientStore
@@ -659,7 +692,7 @@ func regError(w http.ResponseWriter, status int, code, desc string) {
 
 func (a *mcpOAuthAPI) register(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if !a.reg.Allow(registerSource(r), a.now()) {
+	if !a.reg.Allow(a.cp.RequestSource(r), a.now()) {
 		w.Header().Set("Retry-After", "3600")
 		regError(w, http.StatusTooManyRequests, "invalid_client_metadata", "too many registrations from this source")
 		return
@@ -712,15 +745,15 @@ func (a *mcpOAuthAPI) register(w http.ResponseWriter, r *http.Request) {
 		seen[u] = true
 	}
 	now := a.now()
-	if err := a.mgr.store.PruneMCPOAuth(ctx, now.Unix(), now.Add(-mcpOAuthClientTTL).Unix(), now.Add(-mcpOAuthGrantRetention).Unix()); err != nil {
+	if err := a.cp.Store().PruneMCPOAuth(ctx, now.Unix(), now.Add(-mcpOAuthClientTTL).Unix(), now.Add(-mcpOAuthGrantRetention).Unix()); err != nil {
 		log.Printf("mcp oauth: prune: %v", err)
 	}
 	uris, _ := json.Marshal(req.RedirectURIs)
 	c := store.MCPOAuthClient{ClientID: "afmcp-" + strings.ToLower(oauthwire.Random(18)), Name: cleanClientName(req.ClientName),
 		RedirectURIs: string(uris), CreatedAt: now.Unix()}
-	evicted, err := a.mgr.store.CreateMCPOAuthClient(ctx, c, mcpOAuthMaxClients)
+	evicted, err := a.cp.Store().CreateMCPOAuthClient(ctx, c, mcpOAuthMaxClients)
 	if evicted || errors.Is(err, store.ErrMCPOAuthClientCap) {
-		a.mgr.mcpOAuthCapHitAt.Store(now.Unix())
+		a.st.capHitAt.Store(now.Unix())
 	}
 	switch {
 	case errors.Is(err, store.ErrMCPOAuthClientCap):

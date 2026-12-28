@@ -806,7 +806,7 @@ func (c config) authGate(next http.Handler) http.Handler {
 			return
 		}
 		// Likewise for /mcp-oauth while it is not served.
-		if (r.URL.Path == mcpOAuthAuthorize || r.URL.Path == mcpOAuthConsent) && !c.mgr.mcpOAuthServed.Load() {
+		if (r.URL.Path == mcpOAuthAuthorize || r.URL.Path == mcpOAuthConsent) && !c.mgr.mcpOAuth.Served() {
 			next.ServeHTTP(w, r)
 			return
 		}

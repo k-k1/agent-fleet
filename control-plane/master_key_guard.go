@@ -93,7 +93,7 @@ func (m *manager) deploymentWarnings() []string {
 	if m.efsBackupMissing {
 		out = append(out, deploymentWarnEfsBackupMissing)
 	}
-	if at := m.mcpOAuthCapHitAt.Load(); at != 0 && time.Since(time.Unix(at, 0)) < mcpOAuthRegCapWindow {
+	if at, ok := m.mcpOAuth.CapHitAt(); ok && time.Since(at) < mcpOAuthRegCapWindow {
 		out = append(out, deploymentWarnMCPOAuthRegCap)
 	}
 	return out
