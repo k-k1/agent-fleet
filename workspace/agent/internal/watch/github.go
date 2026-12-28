@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -173,10 +174,15 @@ type ghCursor struct {
 	// fall is not.
 	// ViewV is the cursor's format: 0 predates the pull request's title being kept, so its cached
 	// answer has an ETag but no title, and a 304 would keep it that way.
-	ViewV         int `json:"view_v,omitempty"`
-	ThreadEpisode int `json:"thread_episode,omitempty"`
-	ThreadHigh    int `json:"thread_high,omitempty"`
-	ThreadFails   int `json:"thread_fails,omitempty"` // consecutive failed threads reads
+	ViewV int `json:"view_v,omitempty"`
+	// StatusV is ViewV's for the combined status: 0 predates the description being kept.
+	StatusV int `json:"status_v,omitempty"`
+	// StatusHeads is what the commit statuses of the latest heads last said and since when, the
+	// current head last. A force-push can bring an earlier head back with its result already told.
+	StatusHeads   []ghHeadStatuses `json:"status_heads,omitempty"`
+	ThreadEpisode int              `json:"thread_episode,omitempty"`
+	ThreadHigh    int              `json:"thread_high,omitempty"`
+	ThreadFails   int              `json:"thread_fails,omitempty"` // consecutive failed threads reads
 	// Later pages, by path, with their own ETags: a PR with many checks would otherwise spend
 	// counted requests on every read even when nothing changed.
 	RunPages    map[string]ghCached[ghCheckRuns] `json:"run_pages,omitempty"`
@@ -184,7 +190,53 @@ type ghCursor struct {
 	ReviewPages map[string]ghCached[[]ghReview]  `json:"review_pages,omitempty"`
 }
 
-const ghViewV = 1
+const (
+	ghViewV   = 1
+	ghStatusV = 1
+	// ghStatusHeads bounds StatusHeads; a head older than that is read as new.
+	ghStatusHeads = 8
+)
+
+type ghHeadStatuses struct {
+	Head     string                  `json:"head"`
+	Contexts map[string]ghStatusSeen `json:"contexts"`
+}
+
+type ghStatusSeen struct {
+	State       string `json:"state"`
+	TargetURL   string `json:"target_url,omitempty"`
+	Description string `json:"description,omitempty"`
+	Since       string `json:"since,omitempty"` // updated_at when this was first read
+}
+
+// stampStatuses gives each status the updated_at at which its current state, target URL and
+// description were first read. A workflow that re-posts the same verdict (migration-version.yml,
+// on every push to the base) then keeps the version, while a result that changed and came back,
+// with a pending or other state read in between, is a new one. A re-run that no read saw in any
+// other state and that posts the same words and URL cannot be told from a re-post. Times are kept
+// per head and never carried to another. A cursor from before has none, so a re-post between its
+// last read and the next one is told once more.
+func (c *ghCursor) stampStatuses(head string, st []ghStatusItem) {
+	if len(st) == 0 {
+		return // nothing to keep, and no reason to push an earlier head out
+	}
+	var was map[string]ghStatusSeen
+	if i := slices.IndexFunc(c.StatusHeads, func(h ghHeadStatuses) bool { return h.Head == head }); i >= 0 {
+		was = c.StatusHeads[i].Contexts
+		c.StatusHeads = slices.Delete(c.StatusHeads, i, i+1)
+	}
+	seen := make(map[string]ghStatusSeen, len(st))
+	for i, s := range st {
+		now := ghStatusSeen{State: s.State, TargetURL: s.TargetURL, Description: s.Description, Since: s.UpdatedAt}
+		if w, ok := was[s.Context]; ok && w.State == now.State && w.TargetURL == now.TargetURL && w.Description == now.Description {
+			now.Since = w.Since
+		}
+		seen[s.Context] = now
+		st[i].UpdatedAt = now.Since
+	}
+	c.StatusHeads = append(c.StatusHeads, ghHeadStatuses{Head: head, Contexts: seen})
+	c.StatusHeads = c.StatusHeads[max(0, len(c.StatusHeads)-ghStatusHeads):]
+}
 
 type ghCached[T any] struct {
 	Key  string `json:"key,omitempty"` // the path asked; a new head SHA is a new key
@@ -289,10 +341,11 @@ func (c *ghStatus) UnmarshalJSON(b []byte) error {
 }
 
 type ghStatusItem struct {
-	Context   string `json:"context"`
-	State     string `json:"state"`
-	UpdatedAt string `json:"updated_at"`
-	TargetURL string `json:"target_url"`
+	Context     string `json:"context"`
+	State       string `json:"state"`
+	UpdatedAt   string `json:"updated_at"`
+	TargetURL   string `json:"target_url"`
+	Description string `json:"description"`
 }
 
 type ghReview struct {
@@ -351,6 +404,9 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 		if err := g.cached(ctx, fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=100", repo, head), &cur.Runs); err != nil {
 			return nil, raw, Hint{}, err
 		}
+		if cur.StatusV < ghStatusV {
+			cur.Status.ETag, cur.StatusPages = "", nil // one full read fills the descriptions in
+		}
 		if err := g.cached(ctx, fmt.Sprintf("/repos/%s/commits/%s/status?per_page=100", repo, head), &cur.Status); err != nil {
 			return nil, raw, Hint{}, err
 		}
@@ -358,6 +414,8 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 		if err != nil {
 			return nil, raw, Hint{}, err
 		}
+		cur.StatusV = ghStatusV
+		cur.stampStatuses(head, status.Statuses)
 		cs := summarizeChecks(runs, status)
 		// Pages the read stopped short of (the page limit) may hold a failing or running check: the
 		// view says it is partial and never "passed", and counts only what it observed.
@@ -536,7 +594,8 @@ type checkSummary struct {
 // lookups (queued workflow runs, unreported required contexts) are not made here: a poll spends
 // a rate budget the panel does not (ADR 0133 rule 6.2), so this can read lower than the panel
 // only when such a run or context exists. The fingerprint covers every check's identity, state
-// and completion time, so a re-run on the same commit is a new version.
+// and completion time, so a re-run on the same commit is a new version. A commit status's time
+// is the one stampStatuses keeps, not GitHub's latest.
 func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 	var cs checkSummary
 	var parts []string

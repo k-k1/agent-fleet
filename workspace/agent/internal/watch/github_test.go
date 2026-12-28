@@ -340,6 +340,145 @@ func TestGitHubReadyNeedsEveryCheckGreen(t *testing.T) {
 	}
 }
 
+func TestGitHubStatusVersionFollowsWhatItSays(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[pullPath] = openPull(boolp(true), "clean")
+	f.bodies[runsPath] = map[string]any{"total_count": 0, "check_runs": []any{}}
+	f.bodies[reviewsPath] = []any{}
+	g := newTestGitHub(t, f)
+	var cur json.RawMessage
+	// read answers one poll with a single status and returns the completed version, "" for none.
+	read := func(state, updated, url, desc string) string {
+		t.Helper()
+		f.bodies[statusPath] = map[string]any{"total_count": 1, "statuses": []any{map[string]any{
+			"context": "ci", "state": state, "updated_at": updated, "target_url": url, "description": desc}}}
+		evs, next, _, err := g.Poll(context.Background(), "github:o/r#7", cur, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur = next
+		for _, ev := range evs {
+			if ev.Type == "pr.checks.completed" {
+				return ev.Version
+			}
+		}
+		return ""
+	}
+	first := read("failure", "t1", "u1", "1 failed")
+	if first == "" {
+		t.Fatal("no result told")
+	}
+	if got := read("failure", "t2", "u1", "1 failed"); got != first {
+		t.Fatalf("a re-post is a new version: %s -> %s", first, got)
+	}
+	read("pending", "t3", "u1", "1 failed")
+	rerun := read("failure", "t4", "u1", "1 failed")
+	if rerun == first {
+		t.Fatalf("the same failure after a pending kept the version %s", rerun)
+	}
+	read("success", "t5", "u1", "1 failed")
+	again := read("failure", "t6", "u1", "1 failed")
+	if again == rerun {
+		t.Fatalf("a failure after a success kept the version %s", again)
+	}
+	more := read("failure", "t7", "u1", "1 failed (+1 more)")
+	if more == again {
+		t.Fatalf("a new description kept the version %s", more)
+	}
+	if got := read("failure", "t8", "u2", "1 failed (+1 more)"); got == more {
+		t.Fatalf("a new target URL kept the version %s", got)
+	}
+}
+
+// A force-push can bring an earlier head back, whose statuses must not take the other head's times.
+func TestGitHubStatusTimesStayWithTheirHead(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[reviewsPath] = []any{}
+	g := newTestGitHub(t, f)
+	var cur json.RawMessage
+	read := func(head, state, updated string) string {
+		t.Helper()
+		pull := openPull(boolp(true), "clean")
+		pull["head"] = map[string]any{"sha": head}
+		f.bodies[pullPath] = pull
+		f.bodies["/repos/o/r/commits/"+head+"/check-runs?per_page=100"] = map[string]any{"total_count": 0, "check_runs": []any{}}
+		f.bodies["/repos/o/r/commits/"+head+"/status?per_page=100"] = map[string]any{"total_count": 1, "statuses": []any{map[string]any{
+			"context": "ci", "state": state, "updated_at": updated}}}
+		evs, next, _, err := g.Poll(context.Background(), "github:o/r#7", cur, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur = next
+		for _, ev := range evs {
+			if ev.Type == "pr.checks.completed" {
+				return ev.Version
+			}
+		}
+		return ""
+	}
+	// The other head ends on the same words, but its time moved through a pending.
+	first := read("aaaaaaa1", "failure", "t1")
+	read("aaaaaaa1", "failure", "t2") // re-posted before the push
+	read("bbbbbbb2", "pending", "t3")
+	read("bbbbbbb2", "failure", "t4")
+	if got := read("aaaaaaa1", "failure", "t2"); got != first {
+		t.Fatalf("the earlier head came back under another version: %s -> %s", first, got)
+	}
+}
+
+func TestGitHubStatusHeadsAreBounded(t *testing.T) {
+	var c ghCursor
+	for i := range ghStatusHeads + 3 {
+		c.stampStatuses(strconv.Itoa(i), []ghStatusItem{{Context: "ci", State: "success"}})
+	}
+	c.stampStatuses("3", []ghStatusItem{{Context: "ci", State: "success"}})
+	c.stampStatuses("new", nil)
+	if n := len(c.StatusHeads); n != ghStatusHeads || c.StatusHeads[0].Head != "4" || c.StatusHeads[n-1].Head != "3" {
+		t.Fatalf("kept %d heads: %+v", n, c.StatusHeads)
+	}
+}
+
+// A cursor written before the statuses were stamped must give the version it already told.
+func TestGitHubStatusVersionSurvivesTheOlderCursor(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[pullPath] = openPull(boolp(true), "clean")
+	f.bodies[runsPath] = map[string]any{"total_count": 0, "check_runs": []any{}}
+	f.bodies[reviewsPath] = []any{}
+	f.bodies[statusPath] = map[string]any{"total_count": 1, "statuses": []any{map[string]any{
+		"context": "ci", "state": "success", "updated_at": "t1", "description": "ok"}}}
+	g := newTestGitHub(t, f)
+	evs, cur, _, err := g.Poll(context.Background(), "github:o/r#7", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The version the older agent computed: head and the fingerprint over updated_at.
+	want := "abc1234def:" + summarizeChecks(ghCheckRuns{}, ghStatus{Statuses: []ghStatusItem{{Context: "ci", State: "success", UpdatedAt: "t1"}}}).fingerprint
+	var old ghCursor
+	if err := json.Unmarshal(cur, &old); err != nil {
+		t.Fatal(err)
+	}
+	old.StatusV, old.StatusHeads = 0, nil
+	old.Status.Val.Statuses[0].Description = ""
+	raw, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs2, next, _, err := g.Poll(context.Background(), "github:o/r#7", raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evs[0].Version != want || evs2[0].Version != want {
+		t.Fatalf("versions %s, %s, want %s", evs[0].Version, evs2[0].Version, want)
+	}
+	// The description was read in full, so the next re-post is still the same version.
+	f.bodies[statusPath] = map[string]any{"total_count": 1, "statuses": []any{map[string]any{
+		"context": "ci", "state": "success", "updated_at": "t2", "description": "ok"}}}
+	evs3, _, _, err := g.Poll(context.Background(), "github:o/r#7", next, nil)
+	if err != nil || evs3[0].Version != want {
+		t.Fatalf("after the upgrade a re-post changed the version: %v %+v", err, evs3)
+	}
+}
+
 func TestGitHubDismissedReviewLiftsARequest(t *testing.T) {
 	id, who := changesRequested([]ghReview{
 		{ID: 1, State: "CHANGES_REQUESTED", User: struct {
