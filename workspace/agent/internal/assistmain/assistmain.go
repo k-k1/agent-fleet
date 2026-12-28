@@ -102,6 +102,7 @@ type record struct {
 	Messages []Message `json:"messages"`
 	ReadTo   string    `json:"readTo,omitempty"`
 	Threads  []Thread  `json:"-"`
+	said     bool      // a message is new
 }
 
 // Keeper owns the record.
@@ -113,6 +114,8 @@ type Keeper struct {
 	Launch func(session string) (sessionx.LaunchLike, bool)
 	Create func(l sessionx.LaunchLike, id, title, prompt string) (code int, body []byte)
 	Sight  func(session, created string) sessionx.ThreadSight
+	// Over is assistfacts.Ledger.Over.
+	Over func(key, version string) bool
 
 	mu sync.Mutex
 	// launching are the starts this process has under way.
@@ -151,16 +154,14 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		return View{}, err
 	}
 	// Before the summary: what a thread did came first.
-	changed, threadsChanged := false, false
+	threadsChanged := false
 	if rec.Threads, err = k.loadThreads(); err != nil {
 		// The conversation stays readable. Nothing can be started without the threads.
 		log.Printf("assistant: %v", err)
 		v.Offers = []Offer{}
 	} else {
 		was := slices.Clone(rec.Threads)
-		before := len(rec.Messages)
 		k.follow(&rec, own.Facts)
-		changed = len(rec.Messages) != before
 		threadsChanged = !slices.Equal(was, rec.Threads)
 	}
 	day, today := asked.Format(time.DateOnly), k.Now().Format(time.DateOnly)
@@ -169,9 +170,8 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		n := min(len(facts), maxProposals)
 		rec.say(Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day,
 			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)})
-		changed = true
 	}
-	if changed {
+	if rec.said {
 		// Checked last thing before the record is replaced: a summary nobody was shown would stand
 		// for the whole day, and the waits before it (the collection, the lock, the disk) are long.
 		if err := k.save(rec, ctx.Err); err != nil {

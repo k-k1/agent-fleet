@@ -26,8 +26,8 @@ import (
 const (
 	// KindThread is a line about a thread: an ordinary session the member started here.
 	KindThread = "thread"
-	// keepThread is how long a thread is kept. Its fact can stay all that time, or come back after
-	// it could not be read, and would be offered again without it.
+	// keepThread is how long a thread is kept at least. After it, the thread goes once its occurrence
+	// is over (Ledger.Over): until then the start would be offered again without it.
 	keepThread = 90 * 24 * time.Hour
 	// maxPrompt bounds a first prompt, which the member has to read before the press.
 	maxPrompt = 4000
@@ -71,6 +71,8 @@ type Thread struct {
 	State   string `json:"state"`
 	At      string `json:"at"`
 	Session string `json:"session,omitempty"`
+	// Told: the line about its start is in the conversation.
+	Told bool `json:"told,omitempty"`
 	// Created is the session's own CreatedAt: a later session of the same name is another one.
 	Created string `json:"created,omitempty"`
 	Display string `json:"display,omitempty"`
@@ -223,7 +225,7 @@ func (k *Keeper) claim(ctx context.Context, t Thread) (Pressed, bool, error) {
 	}
 	threads = slices.DeleteFunc(threads, func(old Thread) bool {
 		at, err := time.Parse(time.RFC3339, old.At)
-		return err == nil && k.Now().Sub(at) > keepThread
+		return err == nil && k.Now().Sub(at) > keepThread && k.Over(old.Key, old.Version)
 	})
 	if err := ctx.Err(); err != nil {
 		return Pressed{}, false, err
@@ -281,19 +283,13 @@ func (k *Keeper) write(t Thread, made, refused bool, name, created, display stri
 	}
 	th := &threads[at]
 	th.State, th.Session, th.Created, th.Display = ThreadRunning, name, created, display
-	if err := k.saveThreads(threads); err != nil {
-		return err
-	}
-	rec, err := k.load()
-	if err != nil {
-		return err
-	}
-	rec.say(th.message(EventStarted, k.stamp()))
-	return k.save(rec, nil)
+	return k.saveThreads(threads)
 }
 
+// message is t's line about event. Its id is the same each time, because the lines and the threads
+// are two files: after a failure between them the event is found again, and told once (say).
 func (t Thread) message(event, at string) Message {
-	return Message{ID: newID(), Kind: KindThread, At: at, Thread: &Line{ID: t.ID, Event: event, Session: t.Session, Display: t.Display, Item: t.Item}}
+	return Message{ID: strings.Join([]string{t.ID, event, t.Waits}, "-"), Kind: KindThread, At: at, Thread: &Line{ID: t.ID, Event: event, Session: t.Session, Display: t.Display, Item: t.Item}}
 }
 
 // follow brings the threads up to date and adds a line for each that waits or has ended since it was
@@ -301,6 +297,10 @@ func (t Thread) message(event, at string) Message {
 func (k *Keeper) follow(rec *record, facts []assistfacts.Fact) {
 	for i := range rec.Threads {
 		t := &rec.Threads[i]
+		if t.Session != "" && !t.Told {
+			t.Told = true
+			rec.say(t.message(EventStarted, t.At))
+		}
 		switch {
 		case t.State == ThreadStarting && !k.launching[t.ID]:
 			t.State = ThreadUnknown
@@ -392,8 +392,12 @@ func (k *Keeper) saveThreads(threads []Thread) error {
 	return nil
 }
 
-// say appends to the conversation, whose oldest messages go first.
+// say appends to the conversation, whose oldest messages go first, unless m is there.
 func (r *record) say(m Message) {
+	if slices.ContainsFunc(r.Messages, func(old Message) bool { return old.ID == m.ID }) {
+		return
+	}
+	r.said = true
 	r.Messages = append(r.Messages, m)
 	if over := len(r.Messages) - maxMessages; over > 0 {
 		r.Messages = r.Messages[over:]

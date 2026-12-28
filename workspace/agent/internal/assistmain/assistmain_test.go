@@ -23,6 +23,7 @@ type fixture struct {
 	now  time.Time
 	own  assistfacts.Snapshot
 	fail error
+	over bool
 }
 
 func setup(t *testing.T) *fixture {
@@ -33,7 +34,8 @@ func setup(t *testing.T) *fixture {
 
 func (f *fixture) keeper(path string) *Keeper {
 	return &Keeper{Path: func() string { return path }, Now: func() time.Time { return f.now },
-		Collect: func(context.Context) (assistfacts.Snapshot, error) { return f.own, f.fail }}
+		Collect: func(context.Context) (assistfacts.Snapshot, error) { return f.own, f.fail },
+		Over:    func(string, string) bool { return f.over }}
 }
 
 func (f *fixture) open(handed ...Fact) View {

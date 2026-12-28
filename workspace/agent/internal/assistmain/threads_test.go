@@ -330,9 +330,11 @@ func TestAThreadOutlivesItsFact(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	s.over = true // it is kept for its time all the same, to be shown
 	for i := range 150 {
 		claim(fmt.Sprint("x", i))
 	}
+	s.over = false
 	s.own.Facts = facts
 	if out, err := s.k.Start(context.Background(), p); err != nil || out.Session != "snew" || len(s.created) != 1 {
 		t.Errorf("%+v %v, created %v", out, err, s.created)
@@ -340,7 +342,12 @@ func TestAThreadOutlivesItsFact(t *testing.T) {
 	now := s.k.Now()
 	s.k.Now = func() time.Time { return now.Add(keepThread + time.Hour) }
 	claim("later")
-	if threads, err := s.k.loadThreads(); err != nil || len(threads) != 1 {
+	if out, err := s.k.Start(context.Background(), p); err != nil || out.Session != "snew" || len(s.created) != 1 {
+		t.Errorf("an occurrence that stands: %+v %v, created %v", out, err, s.created)
+	}
+	s.over = true
+	claim("last")
+	if threads, err := s.k.loadThreads(); err != nil || len(threads) != 2 {
 		t.Errorf("%d threads are kept after their time, %v", len(threads), err)
 	}
 }
@@ -414,5 +421,52 @@ func TestAnArchivedThread(t *testing.T) {
 	s.sight["snew@c1"] = sessionx.ThreadSight{Read: true, Archived: true}
 	if v := s.open(); !v.Threads[0].Archived {
 		t.Errorf("thread = %+v", v.Threads[0])
+	}
+}
+
+// Both files are written for one line, and either write can fail.
+func TestALineIsToldOnce(t *testing.T) {
+	s := starts(t)
+	if _, err := s.k.Start(context.Background(), s.press()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(s.k.threadsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sight["snew@c1"] = sessionx.ThreadSight{Read: true, Ended: true, Outcome: "clean"}
+	for range 2 {
+		if v := s.open(); lines(v) != "started:snew ended:snew:clean" {
+			t.Errorf("lines %q", lines(v))
+		}
+		if err := os.WriteFile(s.k.threadsPath(), b, 0o600); err != nil { // as if it had not been saved
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAFullConversationTakesALine(t *testing.T) {
+	s := starts(t)
+	if _, err := s.k.Start(context.Background(), s.press()); err != nil {
+		t.Fatal(err)
+	}
+	s.open()
+	rec, err := s.k.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := rec.Messages[0]
+	for i := range maxMessages {
+		last.ID = fmt.Sprint("m", i)
+		rec.say(last)
+	}
+	if err := s.k.save(rec, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.sight["snew@c1"] = sessionx.ThreadSight{Read: true, Ended: true, Outcome: "clean"}
+	for range 2 {
+		if v := s.open(); lines(v) != "ended:snew:clean" || len(v.Messages) != maxMessages {
+			t.Errorf("%d messages, lines %q", len(v.Messages), lines(v))
+		}
 	}
 }

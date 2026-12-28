@@ -206,10 +206,14 @@ describe("the start of a proposal", () => {
     await act(async () => host.querySelectorAll<HTMLElement>("[role=tab]")[1].click());
     await press("See what would start");
     none();
+    main = () => ({ ...view(), workspace: "failed" });
+    await press("Check the state"); // nothing of the threads was read
+    none();
     main = () => view();
     await press("Check the state");
+    // The press can still arrive: only the start that happens once is offered.
     expect(buttons("Start")).toHaveLength(1);
-    expect(buttons("Edit")).toHaveLength(1);
+    expect(buttons("Edit")).toHaveLength(0);
   });
 
   it.each(["assistant_start_in_progress", "assistant_start_unknown"])("has no Edit after %s", async (code) => {

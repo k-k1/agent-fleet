@@ -34,7 +34,7 @@ export const threadFor = (f: Fact, view: MainView): Thread | undefined =>
 
 /** What this page knows of a press before the Agent's record tells. Shared by all places that show the
  *  same fact, and kept while none does: "Edit" would start the work a second time beside it. */
-type Pressed = { busy?: boolean; session?: string; failed?: string; unsure?: boolean };
+type Pressed = { busy?: boolean; session?: string; failed?: string; unsure?: boolean; sent?: boolean };
 export const usePressed = create<Record<string, Pressed>>(() => ({}));
 
 // The start is still going on, or how it went was lost: a refusal of the Agent, but no "no".
@@ -49,7 +49,7 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
   const repos = useReposStore((s) => s.repos);
   const alone = usePopoutMode() === "popout";
   const at = [getFoldScopeRev(), f.key, f.version].join("\n");
-  const { busy, session, failed, unsure } = usePressed((s) => s[at]) ?? {};
+  const { busy, session, failed, unsure, sent } = usePressed((s) => s[at]) ?? {};
   const put = (p: Pressed) => usePressed.setState({ [at]: p });
   if (thread) return <ThreadState t={thread} opens={opens} />;
   // Started, but the view could not be read again.
@@ -57,8 +57,9 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
   const prompt = startPrompt(f, tr);
   const check = async () => {
     put({ failed, unsure, busy: true });
-    // Read again and still without a thread, nothing was started.
-    put((await reload()) ? {} : { failed, unsure });
+    // Without a thread the press can still be under way. "Start" is safe then, because an occurrence
+    // starts once, and "Edit" is not: its launch is another one.
+    put((await reload()) ? { sent: true } : { failed, unsure });
   };
   if (unsure) {
     return (
@@ -78,11 +79,11 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
   const whole = offer.whole && audience !== null;
   const repo = repos.find((r) => r.path === launch.dir);
 
-  const canEdit = !!repo && !alone;
+  const canEdit = !!repo && !alone && !sent;
 
   const start = async () => {
     if (usePressed.getState()[at]?.busy) return; // a second press can come before the button is drawn as busy
-    put({ busy: true });
+    put({ busy: true, sent });
     const r = await assistantStart(shown, prompt).catch(() => null);
     let next: Pressed = {};
     if (!r || "error" in r || !r.session) {
@@ -91,6 +92,7 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
       next = {
         failed: !e ? tr("asst.main.start.no_answer") : (tMaybe(`err.${e.code}`) ?? tr("asst.main.start.failed", { why: e.message || e.code || "" })),
         unsure: !e || UNSURE.includes(e.code ?? ""),
+        sent,
       };
     } else next = { session: r.session };
     put({ ...next, busy: true });

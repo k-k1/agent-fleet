@@ -108,11 +108,17 @@ type entry struct {
 // uses it, under lock.
 type Ledger struct {
 	Path func() string
+	// Seed is the ledger of an Agent from before the lock, read once while there is none at Path. Such
+	// an Agent can still write while a deployment rolls, so the two do not share a file.
+	Seed func() string
 }
 
 // NewLedger is the Agent's ledger.
 func NewLedger() *Ledger {
-	return &Ledger{Path: func() string { return filepath.Join(paths.AgentStateDir(), "assistant-facts", "ledger.json") }}
+	in := func(name string) func() string {
+		return func() string { return filepath.Join(paths.AgentStateDir(), "assistant-facts", name) }
+	}
+	return &Ledger{Path: in("versions.json"), Seed: in("ledger.json")}
 }
 
 // lock keeps a second Agent, which shares the ledger while a deployment rolls, from collecting. Both
@@ -126,6 +132,9 @@ func (l *Ledger) lock() (unlock func(), err error) {
 
 func (l *Ledger) load() (map[string]entry, error) {
 	b, err := os.ReadFile(l.Path())
+	if errors.Is(err, fs.ErrNotExist) && l.Seed != nil {
+		b, err = os.ReadFile(l.Seed())
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]entry{}, nil
 	}
@@ -144,6 +153,17 @@ func (l *Ledger) load() (map[string]entry, error) {
 		}
 	}
 	return m, nil
+}
+
+// Over reports that the occurrence version of key has ended, after which no fact has it again. One
+// whose source could not be read has not.
+func (l *Ledger) Over(key, version string) bool {
+	m, err := l.load()
+	if err != nil {
+		return false
+	}
+	e, ok := m[key]
+	return !ok || e.Version != version || e.Gone != ""
 }
 
 // version fills Version and Since of facts and records them. A fact without reasons is no fact to

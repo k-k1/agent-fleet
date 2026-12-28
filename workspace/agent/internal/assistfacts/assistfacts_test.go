@@ -989,3 +989,35 @@ func TestACollectionWaitsForAnotherAgent(t *testing.T) {
 	unlock()
 	collect(t, c)
 }
+
+// An Agent from before the lock keeps writing its own file while a deployment rolls.
+func TestAnEarlierAgentsLedgerIsOnlyTheStart(t *testing.T) {
+	w, before := newWorld(t)
+	w.rows = []session.Session{prRow("a", session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: "2026-12-26T02:55:00Z"})}
+	old := collect(t, before).Facts[0]
+	seed := w.ledger
+	l := &Ledger{Path: func() string { return filepath.Join(filepath.Dir(seed), "versions.json") }, Seed: func() string { return seed }}
+	r := before.reads
+	r.Ledger = l
+	now := New(r)
+	if got := collect(t, now).Facts[0]; got.Version != old.Version {
+		t.Errorf("version = %q, want the earlier %q", got.Version, old.Version)
+	}
+	w.now = w.now.Add(time.Minute)
+	w.rows[0].Links[0].Facts.Head = "h2" // recorded, so there is a file of its own
+	kept := collect(t, now).Facts[0].Version
+	if err := os.WriteFile(seed, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := collect(t, now).Facts[0].Version; got != kept {
+		t.Errorf("version = %q after a write of the earlier Agent, want %q", got, kept)
+	}
+	if l.Over(old.Key, kept) || !l.Over(old.Key, "another") || !l.Over("none", kept) {
+		t.Error("an occurrence that stands is over, or one that does not is not")
+	}
+	w.rows = nil
+	collect(t, now)
+	if !l.Over(old.Key, kept) {
+		t.Error("the occurrence is over")
+	}
+}

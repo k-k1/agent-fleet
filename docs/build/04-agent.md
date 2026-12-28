@@ -859,7 +859,7 @@ collection; nothing calls the route itself.
   whether it was read and names its gaps (`unreadable`, `never_measured`, `stale`, `busy`). An empty list
   alone does not mean "nothing to do".
 - **A fact has a `key` (the subject) and a `version` (this occurrence).** The ledger
-  `assistant-facts/ledger.json` under `AgentStateDir` gives a state that went away and
+  `assistant-facts/versions.json` under `AgentStateDir` gives a state that went away and
   came back another version. A gap, a failed read or a condition that could not be
   judged ends no occurrence.
 - **Extracts come only with `?extracts=1`**: the pending question or plan. The final answer
@@ -901,7 +901,8 @@ the member has read; it never goes back.
   (`status.ReadFirstTurn`). A moved session is followed to the one that took its place.
 - **The record is `assistant-main/main.json` under `AgentStateDir`**, limited to the newest 200
   messages. A damaged message is left out, and a file that is no JSON starts over; a file that cannot be read is an error, not an empty record.
-- **The threads are in `threads.json` beside it**, kept for 90 days. An older Agent, which can share the
+- **The threads are in `threads.json` beside it**, kept for 90 days and
+  as long as the occurrence it was started from stands. An older Agent, which can share the
   directory while a deployment rolls, writes `main.json` back without what it does not know. When this file or
   one thread in it cannot be read, the conversation is still shown and nothing can be started. Both
   files, and each collection of facts, are held by a file lock against a second Agent (`fstore.Lock`).

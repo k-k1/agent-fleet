@@ -36,7 +36,8 @@ type LaunchLike struct {
 	Picked     bool   `json:"picked,omitempty"`
 	// Folder is where Dir and Subdir lead now, links resolved.
 	Folder string `json:"folder,omitempty"`
-	// Account is the binding of the login the kind's own route runs on now, without its value.
+	// Account is the binding of the login the route runs on now, without its value, "" when the kind
+	// cannot tell it.
 	Account string `json:"account,omitempty"`
 	// Branch is what the working copy has checked out.
 	Branch string `json:"branch,omitempty"`
@@ -71,6 +72,9 @@ func LaunchLikeOf(name string) (l LaunchLike, ok bool) {
 			bound, told = *sel, false
 		}
 		l.Route, l.Connection, l.Picked = bound.Route, bound.Connection, true
+		if a, known := RegisteredAgent(l.Kind); known {
+			l.Account = launchOfSelection(a, bound).Binding // a subscription's connection names no login
+		}
 	} else if a, known := RegisteredAgent(l.Kind); known {
 		if cr, resolves := a.(agents.CredentialResolver); resolves {
 			m.Route, m.LaunchRoute, m.Mode = nil, nil, ""

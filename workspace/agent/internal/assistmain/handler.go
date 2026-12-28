@@ -18,7 +18,7 @@ import (
 const maxHanded = 4 << 20
 
 var agentKeeper = &Keeper{Path: recordPath, Now: time.Now, Collect: assistfacts.Collect,
-	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf}
+	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over}
 
 // HandleOpen is POST /assistant/main. Only the Control Plane calls it, with its own facts; a POST
 // because the first call of a day writes that day's summary.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -163,4 +164,30 @@ func TestLaunchLikeOfFollowsLinks(t *testing.T) {
 	}
 	point(p.home + "/repos/other")
 	point(p.repo + "-beside")
+}
+
+// Claude's subscription has no connection to bind: only the login's binding tells a switch.
+func TestAPickedSubscriptionIsComparedByItsLogin(t *testing.T) {
+	p := newCreateProbe(t)
+	p.meta(session.Meta{Name: "old", Kind: session.KindClaude, Dir: p.repo, Route: &routes.Selection{Route: routes.RouteAnthropicSubscription}})
+	login := func(id string) string {
+		t.Helper()
+		dir := claude.ConfigDir()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range map[string]string{".credentials.json": `{"claudeAiOauth":{}}`, ".claude.json": `{"oauthAccount":{"accountUuid":"` + id + `"}}`} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		l, ok := LaunchLikeOf("old")
+		if !ok || l.Account == "" {
+			t.Errorf("%+v %v", l, ok)
+		}
+		return l.Account
+	}
+	if a, b := login("account-1"), login("another-2"); a == b {
+		t.Errorf("another login reads the same: %q", a)
+	}
 }

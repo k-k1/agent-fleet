@@ -83,7 +83,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       newest.current = last;
       setNewFrom(r.messages[readUpTo(r.messages, r.readTo, told.current) + 1]?.id ?? null);
     }
-    return true;
+    return r.workspace === "read";
   }, [rev]);
 
   useEffect(() => {
