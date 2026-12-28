@@ -10,6 +10,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
 )
 
 // docs/log/71 §71.8 + ADR0052 decision 7. The bridge exists so the tenant's client secret
@@ -70,9 +71,9 @@ func TestGitOAuthBridgeRefreshesWithTheTenantsSecretAndReturnsNoSecret(t *testin
 		_, _ = w.Write([]byte(`{"access_token":"fresh","refresh_token":"rot","expires_in":7200}`))
 	}))
 	defer srv.Close()
-	old := bbTokenURL
-	bbTokenURL = srv.URL
-	defer func() { bbTokenURL = old }()
+	old := tokengrant.BitbucketTokenURL
+	tokengrant.BitbucketTokenURL = srv.URL
+	defer func() { tokengrant.BitbucketTokenURL = old }()
 
 	tok := mintGitOAuthToken(gitOAuthSignKey(mgr.tokenSignMaster()), mv.MembershipID)
 	w := bridgeCall(mgr, tok, `{"refresh_token":"member-refresh"}`)
@@ -91,7 +92,7 @@ func TestGitOAuthBridgeRefreshesWithTheTenantsSecretAndReturnsNoSecret(t *testin
 			t.Fatalf("the response leaked the app credential the bridge exists to withhold: %s", body)
 		}
 	}
-	var out bbRefreshToken
+	var out tokengrant.RefreshToken
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -109,13 +110,13 @@ func TestGitOAuthBridgeRelaysTheGrantedScopes(t *testing.T) {
 		_, _ = w.Write([]byte(answer))
 	}))
 	defer srv.Close()
-	old := bbTokenURL
-	bbTokenURL = srv.URL
-	defer func() { bbTokenURL = old }()
+	old := tokengrant.BitbucketTokenURL
+	tokengrant.BitbucketTokenURL = srv.URL
+	defer func() { tokengrant.BitbucketTokenURL = old }()
 	tok := mintGitOAuthToken(gitOAuthSignKey(mgr.tokenSignMaster()), mv.MembershipID)
 	for _, want := range []string{"account repository pullrequest:write", ""} {
 		w := bridgeCall(mgr, tok, `{"refresh_token":"member-refresh"}`)
-		var out bbRefreshToken
+		var out tokengrant.RefreshToken
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
 			t.Fatalf("refresh: %d %s", w.Code, w.Body.String())
 		}
@@ -174,9 +175,9 @@ func TestGitOAuthBridgeSeparatesARevokedGrantFromATransientFailure(t *testing.T)
 		http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 	}))
 	defer srv.Close()
-	old := bbTokenURL
-	bbTokenURL = srv.URL
-	defer func() { bbTokenURL = old }()
+	old := tokengrant.BitbucketTokenURL
+	tokengrant.BitbucketTokenURL = srv.URL
+	defer func() { tokengrant.BitbucketTokenURL = old }()
 
 	w := bridgeCall(mgr, tok, `{"refresh_token":"revoked"}`)
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_grant") {
@@ -193,7 +194,7 @@ func TestGitOAuthBridgeSeparatesARevokedGrantFromATransientFailure(t *testing.T)
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer srv2.Close()
-	bbTokenURL = srv2.URL
+	tokengrant.BitbucketTokenURL = srv2.URL
 	w = bridgeCall(mgr, tok, `{"refresh_token":"x"}`)
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("want 502, got %d %s", w.Code, w.Body.String())

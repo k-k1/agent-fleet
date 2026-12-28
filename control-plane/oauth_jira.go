@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
 	"io"
 	"net/http"
 	"net/url"
@@ -85,10 +86,6 @@ func jiraScopesFor(groups []string) string {
 	}
 	return sc
 }
-
-// jiraTokenURL is a var for the same reason bbTokenURL is: the refresh grant is a real
-// HTTP conversation and the only honest way to pin its behaviour is a stub server.
-var jiraTokenURL = "https://auth.atlassian.com/oauth/token"
 
 var jiraFlows = &bbFlowRegistry{states: map[string]bbState{}}
 
@@ -171,18 +168,18 @@ func (c config) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		bbCallbackPage(w, t.notConfigured)
 		return
 	}
-	tok, err := jiraExchangeCode(r.Context(), key, secret, code, c.jiraRedirectURI())
+	tok, err := tokengrant.JiraExchangeCode(r.Context(), key, secret, code, c.jiraRedirectURI())
 	if err != nil {
-		var xe *tokenExchangeError
+		var xe *tokengrant.ExchangeError
 		switch {
 		case !errors.As(err, &xe):
-			logTokenExchangeFailure("jira", st.tenantID, 0, nil, err, code, secret)
-		case xe.status == 0:
-			logTokenExchangeFailure("jira", st.tenantID, 0, nil, xe.err, code, secret)
+			tokengrant.LogExchangeFailure("jira", st.tenantID, 0, nil, err, code, secret)
+		case xe.Status == 0:
+			tokengrant.LogExchangeFailure("jira", st.tenantID, 0, nil, xe.Err, code, secret)
 		default:
-			logTokenExchangeFailure("jira", st.tenantID, xe.status, xe.body, nil, code, secret)
+			tokengrant.LogExchangeFailure("jira", st.tenantID, xe.Status, xe.Body, nil, code, secret)
 		}
-		if jiraCodeConsumed(err) {
+		if tokengrant.JiraCodeConsumed(err) {
 			bbCallbackPageLink(w, t.codeConsumed, t.backLink)
 			return
 		}
@@ -224,51 +221,4 @@ func (c config) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	bbCallbackPage(w, t.success)
-}
-
-type jiraTokenResp struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
-	Scope        string `json:"scope"`
-}
-
-// jiraExchangeCode runs the authorization-code grant. JSON body, not form+Basic.
-//
-// Transport errors and transient statuses (transientStatus) are retried (jiraExchangeRetry). The code is single-use:
-// when Atlassian consumed it and only the response was lost, the retry gets invalid_grant,
-// which the callback shows as "start the connection again" (jiraCodeConsumed).
-func jiraExchangeCode(ctx context.Context, key, secret, code, redirect string) (jiraTokenResp, error) {
-	body, _ := json.Marshal(map[string]string{
-		"grant_type": "authorization_code", "client_id": key, "client_secret": secret,
-		"code": code, "redirect_uri": redirect,
-	})
-	status, raw, err := jiraExchangeRetry.post(ctx, body)
-	if err != nil {
-		return jiraTokenResp{}, &tokenExchangeError{err: err}
-	}
-	var out jiraTokenResp
-	_ = json.Unmarshal(raw, &out)
-	if out.AccessToken == "" {
-		return jiraTokenResp{}, &tokenExchangeError{err: &httpStatusError{status, clipBody(raw)}, status: status, body: raw}
-	}
-	if out.ExpiresIn <= 0 {
-		out.ExpiresIn = 3600
-	}
-	return out, nil
-}
-
-// httpStatusError is a refusal by the token endpoint.
-type httpStatusError struct {
-	code int
-	msg  string
-}
-
-func (e *httpStatusError) Error() string { return e.msg }
-
-// jiraCodeConsumed reports a permanent refusal of the code itself. The only remedy is a
-// fresh authorization, so the page says that instead of echoing the raw body.
-func jiraCodeConsumed(err error) bool {
-	var se *httpStatusError
-	return errors.As(err, &se) && se.code >= 400 && se.code < 500 && strings.Contains(se.msg, "invalid_grant")
 }

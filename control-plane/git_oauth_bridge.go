@@ -27,20 +27,15 @@ package main
 // "refresh this member's git token".
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strings"
-	"time"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
 )
 
 func gitOAuthSignKey(master32 []byte) []byte {
@@ -142,9 +137,9 @@ func (a gitOAuthBridgeAPI) refreshBitbucket(w http.ResponseWriter, r *http.Reque
 			"this tenant no longer has a Bitbucket OAuth app, so the token cannot be refreshed"})
 		return
 	}
-	tok, aerr := bbRefreshGrant(key, secret, body.RefreshToken)
+	tok, aerr := tokengrant.BitbucketRefresh(key, secret, body.RefreshToken)
 	if aerr != nil {
-		writeAPIErr(w, aerr)
+		writeAPIErr(w, grantErr(aerr))
 		return
 	}
 	writeJSON(w, http.StatusOK, tok)
@@ -181,122 +176,18 @@ func (a gitOAuthBridgeAPI) refreshJira(w http.ResponseWriter, r *http.Request, m
 			"this tenant no longer has a Jira OAuth app, so the token cannot be refreshed"})
 		return
 	}
-	tok, aerr := jiraRefreshGrant(r.Context(), key, secret, body.RefreshToken)
+	tok, aerr := tokengrant.JiraRefresh(r.Context(), key, secret, body.RefreshToken)
 	if aerr != nil {
-		writeAPIErr(w, aerr)
+		writeAPIErr(w, grantErr(aerr))
 		return
 	}
 	writeJSON(w, http.StatusOK, tok)
 }
 
-// jiraRefreshGrant sits in front of every rail refresh once the hour-old access token
-// expires, and one blip should not read as "reconnect Jira". Resets come in bursts, so the
-// backoff is jittered and grows to seconds (jiraRefreshRetry), bounded by the Agent's
-// 20 s call to this bridge.
-//
-// Retrying with the SAME refresh token is safe for the retry window: Atlassian's rotation
-// has a reuse interval (default 10 minutes) during which presenting an already-exchanged
-// token does not trip breach detection. If an attempt reached Atlassian and only the
-// response was lost, the next one is a reuse inside that interval. A permanent 4xx
-// (invalid_grant) returns at once.
-func jiraRefreshGrant(ctx context.Context, key, secret, refreshToken string) (bbRefreshToken, *apiError) {
-	payload, _ := json.Marshal(map[string]string{
-		"grant_type": "refresh_token", "client_id": key, "client_secret": secret,
-		"refresh_token": refreshToken,
-	})
-	status, b, err := jiraRefreshRetry.post(ctx, payload)
-	if err != nil {
-		return bbRefreshToken{}, upstreamTokenErr("jira_unreachable", "jira", err)
+// grantErr is e in this package's error type. A nil e has to come out as nil.
+func grantErr(e *tokengrant.APIError) *apiError {
+	if e == nil {
+		return nil
 	}
-	if status != http.StatusOK {
-		if transientStatus(status) {
-			return bbRefreshToken{}, &apiError{http.StatusBadGateway, "jira_error",
-				fmt.Sprintf("jira refresh failed: %d", status)}
-		}
-		return bbRefreshToken{}, &apiError{http.StatusBadRequest, "invalid_grant",
-			fmt.Sprintf("jira refused the refresh (%d): %s", status, clipBody(b))}
-	}
-	var out bbRefreshToken
-	if derr := json.Unmarshal(b, &out); derr != nil {
-		return bbRefreshToken{}, &apiError{http.StatusBadGateway, "jira_error", derr.Error()}
-	}
-	if out.AccessToken == "" {
-		return bbRefreshToken{}, &apiError{http.StatusBadGateway, "jira_error", "refresh returned no access_token"}
-	}
-	if out.ExpiresIn <= 0 {
-		out.ExpiresIn = 3600
-	}
-	return out, nil
-}
-
-// bbRefreshToken is the wire shape returned to the Agent — deliberately only the fields it
-// has to store. The app's key/secret are NOT among them: putting them here would re-create
-// the very distribution this bridge removes. Scopes is Bitbucket's own space-separated grant
-// ("" when the answer names none, which the Agent reads as "keep what is recorded").
-type bbRefreshToken struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	ExpiresIn    int64  `json:"expires_in"`
-	Scopes       string `json:"scopes,omitempty"`
-}
-
-// bbRefreshGrant exchanges a refresh token for a fresh access token.
-//
-// The retry policy moved here with the grant, and it is the Agent's old one because the
-// reason for it is unchanged: this call backs the repo/branch pickers AND the git
-// credential helper, so one blip surfaces as an intermittent 401 that a manual retry
-// hides. Transient (transport / 429 / 5xx) is retried; a 4xx like invalid_grant is
-// permanent — the refresh token was revoked — and returns at once so the caller can
-// stop asking and prompt for a reconnect.
-func bbRefreshGrant(key, secret, refreshToken string) (bbRefreshToken, *apiError) {
-	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}}
-	const attempts = 3
-	var last *apiError
-	for i := 0; i < attempts; i++ {
-		if i > 0 {
-			time.Sleep(time.Duration(i) * 300 * time.Millisecond)
-		}
-		req, err := http.NewRequest("POST", bbTokenURL, strings.NewReader(form.Encode()))
-		if err != nil {
-			return bbRefreshToken{}, internalErr(err)
-		}
-		req.SetBasicAuth(key, secret)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		resp, err := bbHTTPClient.Do(req)
-		if err != nil {
-			last = upstreamTokenErr("bitbucket_unreachable", "bitbucket", err)
-			if redirectpolicy.IsRefused(err) {
-				return bbRefreshToken{}, last // deterministic, not a blip: do not re-send the secrets
-			}
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
-				// Reported as invalid_grant so the Agent can tell "reconnect" from
-				// "try again later" — it is the difference between prompting the member
-				// and silently retrying every git command.
-				return bbRefreshToken{}, &apiError{http.StatusBadRequest, "invalid_grant",
-					fmt.Sprintf("bitbucket refused the refresh (%d): %s", resp.StatusCode, strings.TrimSpace(string(b)))}
-			}
-			last = &apiError{http.StatusBadGateway, "bitbucket_error",
-				fmt.Sprintf("bitbucket refresh failed: %d", resp.StatusCode)}
-			continue
-		}
-		var out bbRefreshToken
-		derr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
-		resp.Body.Close()
-		if derr != nil {
-			return bbRefreshToken{}, &apiError{http.StatusBadGateway, "bitbucket_error", derr.Error()}
-		}
-		if out.AccessToken == "" {
-			return bbRefreshToken{}, &apiError{http.StatusBadGateway, "bitbucket_error", "refresh returned no access_token"}
-		}
-		if out.ExpiresIn <= 0 {
-			out.ExpiresIn = 7200
-		}
-		return out, nil
-	}
-	return bbRefreshToken{}, last
+	return &apiError{e.Status, e.Code, e.Message}
 }

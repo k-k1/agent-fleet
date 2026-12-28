@@ -65,7 +65,7 @@ as its context (the root `.dockerignore`).
 | Concern | Where to start |
 |---|---|
 | Sign-in | `oauth.go` (the flow and the login session), `tenant_login.go` (per-tenant login rules), `oauth_link.go` (linking a second sign-in method). The IdP adapters and the registry of tenant-defined providers are `internal/auth` |
-| Git-provider and Jira OAuth | `oauth_bitbucket.go`, `oauth_github_device.go`, `oauth_jira.go`, `tenant_git_oauth*.go`, `git_oauth_bridge.go` ([08 §8.4.1](08-integrations.md#841-the-oauth-apps-belong-to-the-tenant)) |
+| Git-provider and Jira OAuth | `oauth_bitbucket.go`, `oauth_github_device.go`, `oauth_jira.go`, `tenant_git_oauth*.go`, `git_oauth_bridge.go`, `internal/tokengrant` ([08 §8.4.1](08-integrations.md#841-the-oauth-apps-belong-to-the-tenant)) |
 | Tenants, identities, memberships | `resolver.go`, `manager.go`, `pat.go`, `system_tenant.go`. The tenant and membership HTTP layer is `internal/tenantsrv` |
 | Workspace lifecycle | `workspace_*.go`, `agent_client.go`, `agent_dial.go`. The runtime adapters (docker, native, ecs, ecs-ec2) are `internal/runtime` ([03 §3.3](03-control-plane.md#33-the-manager-and-the-runtime-abstraction)) |
 | Relaying to the agent | `proxy.go` (REST, the SSE stream, the terminal WebSocket), `preview*.go`, `browser.go`, `fs_file_proxy.go` |

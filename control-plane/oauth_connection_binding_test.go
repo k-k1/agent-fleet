@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
 )
 
 // The Jira and Bitbucket connection callbacks are browser redirects served at
@@ -43,9 +44,9 @@ func connTokenServer(t *testing.T) *atomic.Int32 {
 		_, _ = w.Write([]byte(`{"access_token":"at","refresh_token":"rt","expires_in":3600}`))
 	}))
 	t.Cleanup(srv.Close)
-	oldJ, oldB := jiraTokenURL, bbTokenURL
-	jiraTokenURL, bbTokenURL = srv.URL, srv.URL
-	t.Cleanup(func() { jiraTokenURL, bbTokenURL = oldJ, oldB })
+	oldJ, oldB := tokengrant.JiraTokenURL, tokengrant.BitbucketTokenURL
+	tokengrant.JiraTokenURL, tokengrant.BitbucketTokenURL = srv.URL, srv.URL
+	t.Cleanup(func() { tokengrant.JiraTokenURL, tokengrant.BitbucketTokenURL = oldJ, oldB })
 	return &n
 }
 
