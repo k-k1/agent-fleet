@@ -45,7 +45,10 @@ export function UntilLeft({ onLeft, children }: { onLeft: () => void; children: 
 
 /** A confirmation that is taken back on a change of user or tenant: it closes, and the answer is
  *  no, also when the change came after the member had said yes. */
-export async function askUntilLeft(ask: (opts: ConfirmOptions) => Promise<boolean>, opts: ConfirmOptions): Promise<boolean> {
+export async function askUntilLeft(
+  ask: (opts: ConfirmOptions) => Promise<boolean>,
+  opts: Omit<ConfirmOptions, "signal">,
+): Promise<boolean> {
   const gone = watchLeft();
   const abort = new AbortController();
   const stop = subscribeFoldScope(() => {

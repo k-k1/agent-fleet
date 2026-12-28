@@ -239,6 +239,15 @@ describe("askUntilLeft", () => {
     await expect(askUntilLeft(async () => false, {})).resolves.toBe(false);
   });
 
+  it("answers the waiting caller when the dialog is taken back", async () => {
+    await render(null);
+    let answer!: Promise<boolean>;
+    await act(async () => void (answer = askUntilLeft(ask, { title: "old" })));
+    expect(confirm()).not.toBeNull();
+    await change(() => setFoldScope({ user: "b@example.com" }));
+    await expect(answer).resolves.toBe(false);
+  });
+
   it("leaves a later question alone", async () => {
     await render(null);
     const abort = new AbortController();
