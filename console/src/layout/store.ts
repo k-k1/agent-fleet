@@ -24,7 +24,8 @@ interface LayoutOwner {
   tenant: string;
 }
 const currentOwner = (): LayoutOwner => ({ user: getUser(), tenant: getTenant() });
-const isCurrentOwner = (o: LayoutOwner): boolean => o.user === getUser() && o.tenant === getTenant();
+const sameOwner = (a: LayoutOwner, b: LayoutOwner): boolean => a.user === b.user && a.tenant === b.tenant;
+const isCurrentOwner = (o: LayoutOwner): boolean => sameOwner(o, currentOwner());
 
 interface LayoutStore {
   layout: Layout;
@@ -147,6 +148,32 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 const STAMP_MS = 200;
 let stampTimer: number | null = null;
 
+/** A layout entry says whose layout it holds: the entries pushed before a change of user or tenant
+ *  stay in the browser's history, and Back reaches them. */
+interface LayoutEntry {
+  __af: true;
+  layout: Layout;
+  owner: LayoutOwner;
+  /** Who was signed in when it was made. Not the owner while the previous owner's layout stays on
+   *  screen for an unsaved editor: Back still works then for what was opened since the change. */
+  viewer: LayoutOwner;
+}
+const screenOwner = (): LayoutOwner => useLayoutStore.getState().owner ?? currentOwner();
+/** The history entry for the layout on screen. Every push of a layout goes through it: an entry
+ *  without its owner is never restored. */
+export function layoutEntry(): LayoutEntry {
+  return { __af: true, layout: useLayoutStore.getState().layout, owner: screenOwner(), viewer: currentOwner() };
+}
+/** The layout Back or Forward may restore from an entry's state, or null. It must have been made
+ *  under the current user and tenant, from a layout of the owner whose layout is on screen: any
+ *  other would show someone else's, or be stored under the wrong key. An entry that names nobody
+ *  (an older build made it) could be anyone's. */
+export function restorableLayout(state: unknown): Layout | null {
+  const st = state as Partial<LayoutEntry> | null;
+  if (!st?.__af || !st.layout || !st.owner || !st.viewer) return null;
+  return isCurrentOwner(st.viewer) && sameOwner(st.owner, screenOwner()) ? st.layout : null;
+}
+
 /** Write the layout back into the standing entry. Entries that are not af layout entries (the
  *  backClose guard, for instance) belong to someone else and must not be touched: giving one a
  *  layout turns a stale layout into "the state to restore" when the user lands back on it. */
@@ -154,7 +181,7 @@ function stampHistory(l: Layout): void {
   try {
     const st = history.state;
     if (!st || !st.__af || !st.layout) return;
-    history.replaceState({ ...st, layout: l }, "");
+    history.replaceState({ ...st, layout: l, owner: screenOwner(), viewer: currentOwner() }, "");
   } catch {}
 }
 function cancelDeferredStamp(): void {
@@ -188,7 +215,7 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
     if (get().hydrated) schedulePersist();
     if (push) {
       try {
-        history.pushState({ __af: true, layout: next }, "");
+        history.pushState(layoutEntry(), "");
       } catch {}
     } else if (defer) {
       stampDeferred();
@@ -224,7 +251,7 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
     set({ layout: l, owner, hydrated: true });
     persist(l, owner);
     try {
-      history.replaceState({ __af: true, layout: l }, "");
+      history.replaceState(layoutEntry(), "");
     } catch {}
   };
   return {
@@ -285,7 +312,7 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
           // popstate already moved the browser cursor. Restore the current layout as
           // a fresh entry so Cancel (or an answer that came under another user) also cancels
           // the visible navigation.
-          try { history.pushState({ __af: true, layout: cur }, ""); } catch {}
+          try { history.pushState(layoutEntry(), ""); } catch {}
         }
       });
     },
@@ -334,7 +361,17 @@ export function wireLayoutHistory(): () => void {
     // stacked modals had only the top one closed. Restore from layout entries only and keep the
     // current layout otherwise.
     if (!e.state || !e.state.__af || !e.state.layout) return;
-    useLayoutStore.getState().setFromHistory(e.state.layout as Layout);
+    const restored = restorableLayout(e.state);
+    if (restored) {
+      useLayoutStore.getState().setFromHistory(restored);
+      return;
+    }
+    // Another user's or tenant's entry, or nobody's: the layout on screen stays and takes it over.
+    // A push made over a modal's guard entry does not restamp the one below it, so left alone,
+    // Back would land here again and undo nothing. Before the first load there is no layout to
+    // keep, and the load writes the standing entry itself.
+    const { hydrated, layout } = useLayoutStore.getState();
+    if (hydrated) stampNow(layout);
   };
   window.addEventListener("popstate", onPop);
   return () => window.removeEventListener("popstate", onPop);
