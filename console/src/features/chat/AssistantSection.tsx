@@ -11,6 +11,7 @@ import { WorkSpinner } from "../../ui/WorkSpinner.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useDismiss } from "../../lib/useDismiss.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useRetryLoad } from "../../lib/retryLoad.ts";
 import { isTransientErr, type ApiError } from "../../core/api/client.ts";
 import { getFoldScopeRev } from "../../lib/foldStore.ts";
@@ -72,7 +73,7 @@ export const AssistantSection = memo(function AssistantSection() {
   // Right-click / ⋯ menu for a conversation row. The menu itself is the shared
   // ConversationMenu (also opened from a chat tab); `open` is cleared on close rather than
   // dropping the state so the rename dialog it owns stays mounted.
-  const [convMenu, setConvMenu] = useState<{ x: number; y: number; c: ConversationMeta; anchor?: DOMRect; open: boolean } | null>(null);
+  const [convMenu, setConvMenu] = useState<{ x: number; y: number; c: ConversationMeta; row: HTMLElement | null; anchor?: DOMRect; open: boolean } | null>(null);
 
   const refresh = useCallback(() => {
     // An answer asked under the previous user or tenant must not repopulate what the change emptied.
@@ -116,6 +117,7 @@ export const AssistantSection = memo(function AssistantSection() {
   useEffect(() => setAssistants([]), [tenant, identityRev]);
 
   useDismiss([pickerRef, pickerMenuRef], pickerOpen, () => setPickerOpen(false));
+  useCloseOnAnchorScroll(pickerRef, pickerOpen, () => setPickerOpen(false));
   // Anchor the popover below the new-chat button, viewport-clamped.
   useLayoutEffect(() => {
     const el = pickerMenuRef.current;
@@ -135,6 +137,11 @@ export const AssistantSection = memo(function AssistantSection() {
   };
   useDismiss(menuRef, !!menu, () => setMenu(null));
   useMenuRoving(menuRef, !!menu);
+  // Opened from a picker row, which is gone by then: the menu belongs to the new-chat button.
+  useCloseOnAnchorScroll(pickerRef, !!menu, () => setMenu(null));
+  const convRowRef = useRef<HTMLElement | null>(null);
+  convRowRef.current = convMenu?.row ?? null;
+  useCloseOnAnchorScroll(convRowRef, !!convMenu?.open, () => setConvMenu((m) => (m ? { ...m, open: false } : m)));
   // Clamped every render (no deps): the JSX re-applies the raw cursor coords as
   // inline style on re-renders, which would undo a one-shot clamp near the
   // viewport edge.
@@ -149,7 +156,7 @@ export const AssistantSection = memo(function AssistantSection() {
   const openConvMenu = (e: RMouseEvent, c: ConversationMeta) => {
     e.preventDefault();
     e.stopPropagation();
-    setConvMenu({ x: e.clientX, y: e.clientY, c, open: true });
+    setConvMenu({ x: e.clientX, y: e.clientY, c, row: e.currentTarget.closest("li"), open: true });
   };
   // ⋯ kebab: anchor the menu under the button (right-aligned) rather than at a
   // cursor point, so touch users get a two-step delete instead of a mis-tappable
@@ -158,7 +165,7 @@ export const AssistantSection = memo(function AssistantSection() {
     e.preventDefault();
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
-    setConvMenu({ x: r.left, y: r.bottom + 2, c, anchor: r, open: true });
+    setConvMenu({ x: r.left, y: r.bottom + 2, c, row: e.currentTarget.closest("li"), anchor: r, open: true });
   };
 
   // Only started threads are listed — a draft is never persisted (docs/log/19).

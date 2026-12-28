@@ -14,6 +14,7 @@ import { placeFixed } from "../../lib/placeFixed.ts";
 import { usePaneHover } from "../../lib/panehover.tsx";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { useT } from "../../lib/i18n/index.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { stateClass, displayName, stateInfo, exitLabel, remainingShort } from "../../lib/sessionview.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -56,7 +57,9 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
   const tr = useT();
   const menuRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const rowRef = useRef<HTMLLIElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  useCloseOnAnchorScroll(rowRef, menuOpen, () => setMenuOpen(false));
   const myShares = useMySharesStore((st) => st.shares);
   const isShared = myShares.some((sh) => sh.scope.type === "session" && sh.scope.key === s.name);
 
@@ -108,6 +111,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
 
   return (
     <li
+      ref={rowRef}
       // In a tree (a level was given) a listitem around the treeitem would hide its level; in the
       // plain history list the item stays a listitem, as it was.
       role={level !== undefined ? "presentation" : undefined}

@@ -116,7 +116,8 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
     if (!opener || opener === document.body) return; // opened by mouse — nothing to give back
     return () => {
       const now = document.activeElement;
-      if ((!now || now === document.body) && opener.isConnected) opener.focus();
+      // preventScroll: a close by scroll must not pull the rail back to the row.
+      if ((!now || now === document.body) && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [open]);
   // The session's immutable id (e.g. "sk7f3q9") — the thing shown as ID in the

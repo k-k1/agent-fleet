@@ -17,6 +17,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useDismiss } from "../../lib/useDismiss.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
@@ -174,6 +175,7 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
   const [menuOpen, setMenuOpen] = useState(false);
   useDismiss([menuWrapRef, menuElRef], menuOpen, () => setMenuOpen(false));
   useMenuRoving(menuElRef, menuOpen);
+  useCloseOnAnchorScroll(menuWrapRef, menuOpen, () => setMenuOpen(false));
   useLayoutEffect(() => {
     const el = menuElRef.current;
     const anchor = menuBtnRef.current;

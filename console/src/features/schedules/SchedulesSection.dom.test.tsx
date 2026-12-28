@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { scrollRail } from "../../test/scrollRail.ts";
 import { t } from "../../lib/i18n/index.ts";
 
 const scheduleList = vi.fn();
@@ -1206,5 +1207,20 @@ describe("SchedulesSection slow list read around a row action", () => {
       expect(ids()).toEqual(["sch_t2"]);
       expect(pending).toHaveLength(1);
     });
+  });
+});
+
+describe("schedule row menu under a scroll", () => {
+  it("closes when a scroll moves the row", async () => {
+    scheduleList.mockResolvedValue([sched]);
+    await render();
+    const menu = () => document.querySelector(".sched-menu");
+    const wrap = () => host.querySelector<HTMLElement>(".sched-menu-wrap")!;
+    await act(async () => host.querySelector<HTMLButtonElement>(".sched-menu-btn")!.click());
+    expect(menu()).not.toBeNull();
+    await scrollRail(host, wrap(), false);
+    expect(menu()).not.toBeNull();
+    await scrollRail(host, wrap());
+    expect(menu()).toBeNull();
   });
 });

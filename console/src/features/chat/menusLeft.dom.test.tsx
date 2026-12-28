@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { scrollRail } from "../../test/scrollRail.ts";
 import { Pane } from "../panes/Pane.tsx";
 import { AssistantSection } from "./AssistantSection.tsx";
 import { ChatPlan } from "./ChatPlan.tsx";
@@ -265,5 +266,38 @@ describe("askUntilLeft", () => {
     abort.abort();
     await expect(ask({ title: "late", signal: abort.signal })).resolves.toBe(false);
     expect(confirm()).toBeNull();
+  });
+});
+
+describe("assistant section menus under a scroll", () => {
+  const closesOnScroll = async (menu: string, anchor: () => Element) => {
+    expect(document.querySelector(menu)).not.toBeNull();
+    await scrollRail(host, anchor(), false);
+    expect(document.querySelector(menu)).not.toBeNull();
+    await scrollRail(host, anchor());
+    expect(document.querySelector(menu)).toBeNull();
+  };
+  const newChat = () => host.querySelector(".assistant-picker-wrap")!;
+  const row = () => host.querySelector(".chat-row:not(.chat-row--main)")!;
+
+  it("closes the new-chat picker when a scroll moves its button", async () => {
+    await rail();
+    await click(picker());
+    await closesOnScroll(".assistant-picker", newChat);
+  });
+
+  it("closes an assistant's menu when a scroll moves the new-chat button", async () => {
+    await rail();
+    await assistantMenu();
+    await closesOnScroll("body > ul.ui-menu", newChat);
+  });
+
+  it.each([
+    ["right-click", () => ctx(row().querySelector(".chat-open")!)],
+    ["⋯ button", () => click(row().querySelector(".chat-menu-btn")!)],
+  ])("closes a conversation menu opened by %s when a scroll moves its row", async (_, open) => {
+    await rail();
+    await open();
+    await closesOnScroll("body > ul.ui-menu", row);
   });
 });

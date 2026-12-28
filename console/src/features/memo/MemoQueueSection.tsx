@@ -44,6 +44,7 @@ import {
 } from "./api.ts";
 import { memoScope, useMemoStore } from "./store.ts";
 import { useDismiss } from "../../lib/useDismiss.ts";
+import { useCloseOnAnchorScroll, useRowAnchor } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -1150,6 +1151,8 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   };
   useDismiss(memoMenuRef, !!memoMenu, () => setMemoMenu(null));
   useMenuRoving(memoMenuRef, !!memoMenu);
+  const memoMenuRowRef = useRowAnchor(null, "data-memo-row", memoMenu?.m.id);
+  useCloseOnAnchorScroll(memoMenuRowRef, !!memoMenu, () => setMemoMenu(null));
   useLayoutEffect(() => {
     const el = memoMenuRef.current;
     if (!memoMenu || !el) return;
@@ -1159,6 +1162,9 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   });
   // Category head menu (⋯, right-click, Menu / Shift+F10): one at a time, for the category named by `cat`.
   const [catMenu, setCatMenu] = useState<{ at: CatHeadMenuAt; catId: string } | null>(null);
+  // The head, not the whole category: a pinned head stays put while its memos scroll under it.
+  const catMenuRowRef = useRowAnchor(null, "data-memo-head", catMenu?.catId);
+  useCloseOnAnchorScroll(catMenuRowRef, !!catMenu, () => setCatMenu(null));
   // Sendable ids per category, refreshed each render, so an open menu acts on the current list and not on the one it opened with.
   const catSendIds = useRef(new Map<string, string[]>());
   const runMemoMenu = (fn: () => void) => {
@@ -1511,6 +1517,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
                           children (grip, checkbox, name, buttons) stop propagation so they
                           keep their own behaviour. */}
                       <MemoCatHead
+                        data-memo-head={cat?.id}
                         className={"memo-cat-head" + (collapsed ? " collapsed" : "")}
                         onClick={() => toggleCollapse(dropKey)}
                         // The head is the drag handle for reordering categories (the uncategorised bucket has none).
@@ -2480,6 +2487,7 @@ function MemoRow(props: MemoRowProps) {
   );
   return (
     <div
+      data-memo-row={m.id}
       className={
         "memo-row" +
         (selected ? " memo-row--sel" : "") +

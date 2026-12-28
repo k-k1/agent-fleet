@@ -50,7 +50,7 @@ export function CatHeadMenu(p: Props) {
     () => () => {
       const el = opener.current;
       const cur = document.activeElement;
-      if (el instanceof HTMLElement && el !== document.body && el.isConnected && (!cur || cur === document.body || ref.current?.contains(cur))) el.focus();
+      if (el instanceof HTMLElement && el !== document.body && el.isConnected && (!cur || cur === document.body || ref.current?.contains(cur))) el.focus({ preventScroll: true });
     },
     [],
   );

@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { scrollRail } from "../../test/scrollRail.ts";
 
 interface Entry {
   name: string;
@@ -179,5 +180,21 @@ describe("working-set scoping of the repos tree", () => {
     setSettings({ workingSets: [{ ...w, repos: ["app@topic"] }], workingSetActive: "w1" });
     await render();
     expect(rows().map((r) => r[0])).toEqual(["app@topic"]);
+  });
+});
+
+describe("file tree menu under a scroll", () => {
+  it("closes when a scroll moves the row it was opened on", async () => {
+    await render();
+    const row = () => host.querySelector<HTMLElement>('li[data-path="repos/notes.md"]')!;
+    const menu = () => document.querySelector(".files-ctxmenu");
+    await act(async () => {
+      row().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    expect(menu()).not.toBeNull();
+    await scrollRail(host, row(), false);
+    expect(menu()).not.toBeNull();
+    await scrollRail(host, row());
+    expect(menu()).toBeNull();
   });
 });
