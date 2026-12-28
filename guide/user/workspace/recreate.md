@@ -16,7 +16,7 @@ recreating deletes `~/repos` and keeps your logins and other files.
 |---|---|
 | Stop and start | The latest image starts with the home directory intact. Deployments with a working disk clear `/scratch`. |
 | **Recreate** | The latest image starts after deleting `~/repos`. |
-| **Clean** | The latest image starts after deleting everything in the home directory except sign-ins and connections. |
+| **Clean** | The latest image starts after deleting everything in the home directory except most sign-ins and connections ([Data retention](#data-retention)). |
 
 All three operations reset files outside the home directory, including `/usr`, `/opt`, and `/tmp`, to the image contents. Install additional tools under `~/.local`.
 
@@ -28,6 +28,7 @@ All three operations reset files outside the home directory, including `/usr`, `
 | `~/spaces` (your [spaces](../sessions/spaces.md), where agents work without a repository) | stays | stays | **deleted** |
 | The rest of your home (`~/.local`, caches, dotfiles, `~/.af-work`, `af-db` data) | stays | stays | **deleted** |
 | Logins and connections (`~/.config`, `~/.ssh`, `~/.gitconfig`, `~/.git-credentials`, `~/.claude`, `~/.claude.json`, `~/.codex`) | stays | stays | stays |
+| AWS SSO, Google Cloud, agy, Grok, Kiro and opencode Console sign-ins (stored under `~/.aws`, `~/.gemini`, `~/.grok`, `~/.local`) | stays | stays | **deleted** |
 | Claude's settings and state (`$CLAUDE_CONFIG_DIR`, saved memory included) | stays | stays | stays |
 | Outside your home (`/usr`, `/opt`, `/tmp` and so on) | back to the image | back to the image | back to the image |
 | `/scratch` (only on deployments with a working disk, [af-scratch](../../ref/cli/af-scratch.md)) | **deleted** | **deleted** | **deleted** |
@@ -59,8 +60,9 @@ After the recreate, clone your repositories again.
 Recreate deletes only `~/repos`, so it does not help when the cause sits elsewhere in your home: a tool you installed
 in `~/.local` is broken, or a cache or dotfile has gone wrong. For that, use **Clean** under **Clean home** on the same tab.
 
-Try **Recreate** first, and clean home only when that does not fix it. Your logins and connections keep working after
-a clean.
+Try **Recreate** first, and clean home only when that does not fix it. Most logins and connections keep working after
+a clean, but some sign-ins are stored elsewhere in your home and are deleted: AWS SSO, Google Cloud, agy, Grok, Kiro
+and an opencode Console account. Sign in to those again afterwards.
 
 ## Troubleshooting
 

@@ -121,4 +121,20 @@ describe("DangerTab", () => {
     expect(document.body.textContent).toContain("~/spaces");
     expect(document.body.textContent).toContain("完全に削除されます");
   });
+
+  // Clean home drops the sign-ins stored outside the runtime's keep list (~/.aws, ~/.gemini,
+  // ~/.local, …), so only its dialog may not promise that every login stays.
+  it("warns that Clean home drops some sign-ins, and Recreate keeps them all", async () => {
+    whoami = { home_wipe: true };
+    await mount();
+    await act(async () => buttonWith("作り直す")!.click());
+    expect(document.body.textContent).toContain("ログイン・接続は保持されます");
+    expect(document.body.textContent).not.toContain("一部のサインインは削除され");
+    await act(async () => {
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((b) => (b.textContent || "").trim() === "キャンセル")?.click();
+    });
+    await act(async () => buttonWith("クリーンアップ")!.click());
+    expect(document.body.textContent).toContain("一部のサインインは削除され");
+    expect(document.body.textContent).not.toContain("ログイン・接続は保持されます");
+  });
 });
