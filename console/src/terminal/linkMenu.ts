@@ -58,8 +58,9 @@ export function wireTerminalLinkMenu(
 
   const show = (at: { x: number; y: number; url?: string }) => {
     const detail: TerminalLinkMenuRequest = { ...at, paste: pasteAt() };
-    if (!detail.url && !detail.paste) return;
+    if (!detail.url && !detail.paste) return false;
     element.dispatchEvent(new CustomEvent<TerminalLinkMenuRequest>(TERMINAL_LINK_MENU_EVENT, { detail, bubbles: true }));
+    return true;
   };
   const endTouch = () => {
     press.end();
@@ -68,8 +69,8 @@ export function wireTerminalLinkMenu(
   };
   const showTouch = () => {
     if (!touch || swallowTouch || (touch.url && touch.url !== linkAt(term, screen, touch.x, touch.y))) return;
-    swallowTouch = true;
-    show(touch);
+    // With no menu to own the press, the finger stays free to scroll.
+    swallowTouch = show(touch);
   };
   element.addEventListener("pointerdown", (e) => {
     if (!touchActive || e.pointerType !== "touch") {
@@ -116,6 +117,8 @@ export function wireTerminalLinkMenu(
     e.stopImmediatePropagation();
     if (fromTouch) {
       press.cancel();
+      // A touchstart without its pointerdown is the press that put an open menu away.
+      if (touch && !press.pointerSeen()) return;
       if (touch === undefined) touch = { x, y, url };
       showTouch();
     } else if (url) {

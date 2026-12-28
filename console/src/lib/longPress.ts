@@ -10,6 +10,9 @@ const MOVE_TOL = 10;
 
 export type LongPress = {
   pointerDown: (pointerType: string) => void;
+  /** Whether this gesture's pointerdown reached the element, for a menu opened by another route
+   * than the timer. */
+  pointerSeen: () => boolean;
   /** Starts the timer for a touchstart at (x, y); fire runs once it holds for LONG_PRESS_MS. */
   start: (x: number, y: number, fire: () => void) => void;
   /** Returns whether moving outside the tolerance canceled the pending press. */
@@ -39,6 +42,7 @@ export function createLongPress(): LongPress {
   };
 
   return {
+    pointerSeen: () => pointerSeen,
     pointerDown: (pointerType) => {
       pointerSeen = pointerType !== "mouse";
     },
