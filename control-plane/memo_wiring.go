@@ -103,7 +103,7 @@ func (c memoCPAdapter) AgentRelayClient() *http.Client    { return agentRelayCli
 func (c memoCPAdapter) AgentLongCallClient() *http.Client { return agentLongCallClient }
 
 func (c memoCPAdapter) AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error) {
-	return agentTextWhole(ctx, rt, method, path, body)
+	return agentsession.TextWhole(ctx, agentHTTPClient, rt, method, path, body)
 }
 
 func (c memoCPAdapter) AgentNotice(membershipID string, n memosrv.AgentNotice) store.Notification {

@@ -45,9 +45,9 @@ POST /connections/teams/confirm relay
 POST /connections/teams/confirm direct config.useTeamsSignIn
 POST /connections/unusable/remove relay
 POST /mcp-elicitations/answer relay
-POST /mcp-servers/catalog direct cpMCPCatalog.agentCatalogCall
+POST /mcp-servers/catalog direct mcpcatalogsrv.CallAgent
 POST /mcp-servers/catalog-issuer relay
-POST /mcp-servers/catalog/probe direct cpMCPCatalog.agentCatalogCall
+POST /mcp-servers/catalog/probe direct mcpcatalogsrv.CallAgent
 POST /sessions/{name}/handoff-push direct sessionHandoffAPI.pushThenRecheck
 POST /work-items/comment direct workitemsrv.API.Comment
 POST /work-items/merge direct workitemsrv.API.Merge

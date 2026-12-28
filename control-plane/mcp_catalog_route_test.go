@@ -299,11 +299,11 @@ func TestMCPCatalogAddCallsTheAgentSigned(t *testing.T) {
 
 	// An answer above the bound is handed on cut and marked incomplete.
 	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(strings.Repeat("x", catalogAddAnswerMax+10)))
+		_, _ = w.Write([]byte(strings.Repeat("x", mcpcatalogsrv.AddAnswerMax+10)))
 	}))
 	defer big.Close()
 	c.agentCatalogCall(httptest.NewRecorder(), context.Background(), context.Background(), catalogRes(t, env, big.URL, "running"), false, judge, answered)
-	if got.Status != http.StatusOK || got.Complete || len(got.Body) != catalogAddAnswerMax {
+	if got.Status != http.StatusOK || got.Complete || len(got.Body) != mcpcatalogsrv.AddAnswerMax {
 		t.Errorf("oversized answer: %d complete %v len %d", got.Status, got.Complete, len(got.Body))
 	}
 }
@@ -480,7 +480,7 @@ func TestMCPCatalogRefsComeFromTheMembersAgent(t *testing.T) {
 		"an error answer": {http.StatusInternalServerError, `{"error":{"code":"store_failed"}}`},
 		"not JSON":        {http.StatusOK, `{"servers":[`},
 		// Whole JSON within the bound, the rest blank: cut at the bound it still parses.
-		"over the bound": {http.StatusOK, `{"servers":[]}` + strings.Repeat(" ", catalogRefsAnswerMax)},
+		"over the bound": {http.StatusOK, `{"servers":[]}` + strings.Repeat(" ", mcpcatalogsrv.RefsAnswerMax)},
 	} {
 		status, answer = a.status, a.body
 		if _, code, kind := read(catalogRes(t, env, srv.URL, "running")); code != http.StatusBadGateway || kind != "agent_unreachable" {

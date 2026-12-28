@@ -117,7 +117,7 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 
 // directSigners maps every non-test function that signs to the string literals in its body: one that
 // calls memberOriginSign, or SignMember, through which a package under internal/ signs. Left out are
-// the relay path's own and the seam behind SignMember, which must itself call memberOriginSign.
+// the relay path's own and the seams behind SignMember, which must themselves call memberOriginSign.
 func directSigners(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -138,7 +138,7 @@ func directSigners(t *testing.T) map[string]map[string]bool {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	seamSigns := false
+	seams := map[string]bool{"workItemsCP.SignMember": false, "catalogSigner.SignMember": false}
 	out := map[string]map[string]bool{}
 	fset := token.NewFileSet()
 	for _, f := range files {
@@ -185,8 +185,8 @@ func directSigners(t *testing.T) map[string]map[string]bool {
 				}
 				return true
 			})
-			if name == "workItemsCP.SignMember" {
-				seamSigns = signsItself
+			if _, seam := seams[name]; seam {
+				seams[name] = signsItself
 				continue
 			}
 			if signs && name != "manager.memberOriginMarkBuffered" {
@@ -194,8 +194,10 @@ func directSigners(t *testing.T) map[string]map[string]bool {
 			}
 		}
 	}
-	if !seamSigns {
-		t.Error("workItemsCP.SignMember does not call memberOriginSign: the packages behind it would not sign")
+	for seam, signs := range seams {
+		if !signs {
+			t.Errorf("%s does not call memberOriginSign: the package behind it would not sign", seam)
+		}
 	}
 	return out
 }

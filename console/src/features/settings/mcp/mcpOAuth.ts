@@ -161,7 +161,7 @@ export function safeAuthorizeUrl(raw: unknown): string | null {
 // --- the return from the authorization server ---------------------------------------------
 
 // The reasons the callback's redirect may carry (control-plane/internal/mcpsignin
-// mcpClientOAuthReasons). Each has a text under mcp.oauth_return_reason_<reason> (except "failed", which
+// reasons). Each has a text under mcp.oauth_return_reason_<reason> (except "failed", which
 // shows mcp.oauth_return_failed_generic); anything else reads as "failed".
 export const RETURN_REASONS = [
   "state_unknown",

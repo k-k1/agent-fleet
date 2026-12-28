@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -329,7 +330,7 @@ func (m *manager) appliedRepos(owner string) map[string]repoInfo {
 // readAgentRepos reads the owner's working-copy inventory keyed by workingCopyId, or nil when
 // the Agent could not answer.
 func readAgentRepos(ctx context.Context, res *resolved) map[string]repoInfo {
-	body, err := agentText(ctx, res.rt, http.MethodGet, "/repos", nil)
+	body, err := agentsession.Text(ctx, agentHTTPClient, res.rt, http.MethodGet, "/repos", nil)
 	if err != nil {
 		return nil
 	}

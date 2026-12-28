@@ -6,18 +6,15 @@ package main
 // (`internal/mcpcatalogsrv`) and the /mcp authorization server's (`internal/mcpoauth`) are here too.
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
-	"io"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -149,7 +146,7 @@ func (d cpDeps) AgentSessions(ctx context.Context, rt runtime.Runtime) ([]mcpsrv
 }
 
 func (d cpDeps) AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, error) {
-	return agentText(ctx, rt, method, path, body)
+	return agentsession.Text(ctx, agentHTTPClient, rt, method, path, body)
 }
 
 func (d cpDeps) ProvidedRouteErr(ctx context.Context, membershipID, route string) error {
@@ -223,15 +220,6 @@ func (c cpMCPCatalog) MemberFor(w http.ResponseWriter, r *http.Request) (store.I
 func (c cpMCPCatalog) TenantAdminFor(w http.ResponseWriter, r *http.Request, slug string) (store.Identity, store.Tenant, bool) {
 	return c.tenantAdminFor(w, r, slug)
 }
-
-// catalogAddAnswerMax is the most of the Agent's catalog add answer the CP reads: the Agent
-// keeps its answer within the same bound (mcpx.CatalogAddMaxAnswer; TestCatalogAnswerBoundMatchesTheCP
-// in workspace/agent holds the two equal).
-const catalogAddAnswerMax = 512 << 10
-
-// catalogAddAgentBudget bounds the Agent's catalog add: its connection test, the OAuth metadata
-// lookup and the store. Within agentHTTPClient's own timeout.
-const catalogAddAgentBudget = 90 * time.Second
 
 // AddToWorkspace is the MCP catalog add's call to the Agent (POST /mcp-servers/catalog), signed as
 // the member's own request: the route refuses anything else, so a session holding the Agent token
@@ -325,86 +313,6 @@ func catalogDefErr(e *mcpsrv.APIError) *mcpcatalogsrv.APIError {
 	return &mcpcatalogsrv.APIError{Status: e.Status, Code: e.Code, Message: e.Message}
 }
 
-// agentCatalogCall is AddToWorkspace (probe false) or ProbeInWorkspace (probe true) for the
-// resolved workspace res. ctx ends with the request, kept only with the membership's removal (or
-// the call's return).
-func (c cpMCPCatalog) agentCatalogCall(w http.ResponseWriter, ctx, kept context.Context, res *resolved, probe bool,
-	judge func(context.Context) ([]byte, bool), answered func(context.Context, mcpcatalogsrv.AgentAnswer)) bool {
-	// Read after the filing above, so a removal committed before it is seen here and one
-	// committed after it cancels kept. The tenant's sign-in method and network rules are applied
-	// again too, as the request's own resolution applies them: an admin may have changed them
-	// while the add read the Registry.
-	mv, aerr := c.stillMember(ctx, res.ident, res.mv)
-	if aerr == nil {
-		aerr = c.mgr.checkTenantProvider(ctx, mv)
-	}
-	if aerr == nil {
-		aerr = c.mgr.checkTenantIP(ctx, res.ident, mv)
-	}
-	if aerr != nil {
-		writeAPIErr(w, aerr)
-		return false
-	}
-	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
-		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can add a server to it"})
-		return false
-	}
-	if res.rt.State(ctx) != "running" {
-		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_not_running",
-			"start the workspace to add the server: its connection test runs there"})
-		return false
-	}
-	body, ok := judge(ctx)
-	if !ok {
-		return false
-	}
-	agentPath := "/mcp-servers/catalog"
-	if probe {
-		agentPath = "/mcp-servers/catalog/probe"
-	}
-	mark, aerr := c.mgr.memberOriginSign(res, http.MethodPost, agentPath, "", body, time.Now())
-	if aerr != nil {
-		writeAPIErr(w, aerr)
-		return false
-	}
-	actx, cancel := context.WithTimeout(kept, catalogAddAgentBudget)
-	defer cancel()
-	req, err := http.NewRequestWithContext(actx, http.MethodPost, res.rt.Endpoint()+agentPath, bytes.NewReader(body))
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return false
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if mark != "" {
-		req.Header.Set(memberOriginHeader, mark)
-	}
-	if tok := res.rt.Token(); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	hr, err := agentHTTPClient.Do(req)
-	if err != nil {
-		// The error names the workspace's internal address: it goes to the log, not the member.
-		log.Printf("mcp catalog: add in workspace %s: %v", res.ws.ID, err)
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace could not be reached"})
-		return false
-	}
-	defer hr.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(hr.Body, catalogAddAnswerMax+1))
-	complete := err == nil && len(b) <= catalogAddAnswerMax
-	if len(b) > catalogAddAnswerMax {
-		b = b[:catalogAddAnswerMax]
-	}
-	answered(kept, mcpcatalogsrv.AgentAnswer{Status: hr.StatusCode, Body: b, Complete: complete})
-	return true
-}
-
-// catalogRefsBudget bounds the Agent's list read for the catalog status, catalogRefsAnswerMax its
-// size: the whole list, every definition with its masked fields, read to find the references.
-const (
-	catalogRefsBudget    = 15 * time.Second
-	catalogRefsAnswerMax = 4 << 20
-)
-
 // CatalogRefs reads the member's own definitions made from the catalog from their Agent's
 // list, so that the status answers for no version the member holds no definition of. The
 // resolution is the request's own, as the list relay's is.
@@ -417,72 +325,55 @@ func (c cpMCPCatalog) CatalogRefs(w http.ResponseWriter, r *http.Request, ident 
 	return c.agentCatalogRefs(w, r.Context(), res)
 }
 
-// agentCatalogList is the part of the Agent's GET /mcp-servers answer the status reads.
-type agentCatalogList struct {
-	Servers []struct {
-		ID         string `json:"id"`
-		Origin     string `json:"origin"`
-		CatalogRef *struct {
-			Registry    string `json:"registry"`
-			Name        string `json:"name"`
-			Version     string `json:"version"`
-			RemoteIndex int    `json:"remoteIndex"`
-			URL         string `json:"url"`
-			Issuer      string `json:"issuer"`
-			NoOAuth     bool   `json:"noOAuth"`
-			Lost        bool   `json:"lost"`
-		} `json:"catalogRef"`
-	} `json:"servers"`
+// catalogWorkspace is res for the catalog's Agent calls.
+func (c cpMCPCatalog) catalogWorkspace(res *resolved) mcpcatalogsrv.AgentWorkspace {
+	return mcpcatalogsrv.AgentWorkspace{
+		RT: res.rt, ID: res.ws.ID, Owner: res.ws.MembershipID, Membership: res.mv.MembershipID,
+		// The tenant's sign-in method and network rules are applied again too, as the request's own
+		// resolution applies them: an admin may have changed them while the add read the Registry.
+		Recheck: func(ctx context.Context) *mcpcatalogsrv.APIError {
+			mv, aerr := c.stillMember(ctx, res.ident, res.mv)
+			if aerr == nil {
+				aerr = c.mgr.checkTenantProvider(ctx, mv)
+			}
+			if aerr == nil {
+				aerr = c.mgr.checkTenantIP(ctx, res.ident, mv)
+			}
+			return catalogErr(aerr)
+		},
+		Signer: catalogSigner{c.mgr, res},
+	}
 }
 
-// agentCatalogRefs is CatalogRefs for the resolved workspace res: the member's own user
-// definitions with a catalog reference the Agent still holds whole (a lost one is neither
-// signed in to nor checked).
+// catalogSigner signs the catalog's Agent calls as res's member.
+type catalogSigner struct {
+	mgr *manager
+	res *resolved
+}
+
+func (s catalogSigner) SignMember(method, path string, body []byte) (string, string, *mcpcatalogsrv.APIError) {
+	mark, aerr := s.mgr.memberOriginSign(s.res, method, path, "", body, time.Now())
+	return memberOriginHeader, mark, catalogErr(aerr)
+}
+
+// catalogErr is e in the catalog's error type. A nil e has to come out as the catalog's nil.
+func catalogErr(e *apiError) *mcpcatalogsrv.APIError {
+	if e == nil {
+		return nil
+	}
+	return &mcpcatalogsrv.APIError{Status: e.status, Code: e.code, Message: e.message}
+}
+
+// agentCatalogCall is AddToWorkspace (probe false) or ProbeInWorkspace (probe true) for the
+// resolved workspace res.
+func (c cpMCPCatalog) agentCatalogCall(w http.ResponseWriter, ctx, kept context.Context, res *resolved, probe bool,
+	judge func(context.Context) ([]byte, bool), answered func(context.Context, mcpcatalogsrv.AgentAnswer)) bool {
+	return mcpcatalogsrv.CallAgent(w, ctx, kept, agentHTTPClient, c.catalogWorkspace(res), probe, judge, answered)
+}
+
+// agentCatalogRefs is CatalogRefs for the resolved workspace res.
 func (c cpMCPCatalog) agentCatalogRefs(w http.ResponseWriter, ctx context.Context, res *resolved) ([]mcpcatalogsrv.CatalogRef, bool) {
-	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
-		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can read its definitions"})
-		return nil, false
-	}
-	if res.rt.State(ctx) != "running" {
-		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_not_running",
-			"start the workspace to see its definitions' catalog status: they are kept there"})
-		return nil, false
-	}
-	actx, cancel := context.WithTimeout(ctx, catalogRefsBudget)
-	defer cancel()
-	req, err := http.NewRequestWithContext(actx, http.MethodGet, res.rt.Endpoint()+"/mcp-servers", nil)
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return nil, false
-	}
-	if tok := res.rt.Token(); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	hr, err := agentHTTPClient.Do(req)
-	if err != nil {
-		// The error names the workspace's internal address: it goes to the log, not the member.
-		log.Printf("mcp catalog: list in workspace %s: %v", res.ws.ID, err)
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace could not be reached"})
-		return nil, false
-	}
-	defer hr.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(hr.Body, catalogRefsAnswerMax+1))
-	var list agentCatalogList
-	if err != nil || hr.StatusCode != http.StatusOK || len(b) > catalogRefsAnswerMax || json.Unmarshal(b, &list) != nil {
-		log.Printf("mcp catalog: list in workspace %s: status %d, %d bytes", res.ws.ID, hr.StatusCode, len(b))
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace's answer could not be read"})
-		return nil, false
-	}
-	out := []mcpcatalogsrv.CatalogRef{}
-	for _, s := range list.Servers {
-		ref := s.CatalogRef
-		if s.Origin != "user" || ref == nil || ref.Lost || ref.Name == "" || ref.Version == "" {
-			continue
-		}
-		out = append(out, mcpcatalogsrv.CatalogRef{ID: s.ID, Registry: ref.Registry, Name: ref.Name, Version: ref.Version,
-			RemoteIndex: ref.RemoteIndex, URL: ref.URL, Issuer: ref.Issuer, NoOAuth: ref.NoOAuth})
-	}
-	return out, true
+	return mcpcatalogsrv.ReadAgentRefs(w, ctx, agentHTTPClient, c.catalogWorkspace(res))
 }
 
 // stillMember checks that mv is still one of ident's memberships, in the same tenant, and returns

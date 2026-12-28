@@ -64,13 +64,13 @@ func TestMCPCatalogRoutesRequireTheMark(t *testing.T) {
 // The Control Plane reads the catalog add's answer up to the bound the Agent keeps it within: a
 // smaller read would cut a stored definition's answer short.
 func TestCatalogAnswerBoundMatchesTheCP(t *testing.T) {
-	src, err := os.ReadFile("../../control-plane/mcp_wiring.go")
+	src, err := os.ReadFile("../../control-plane/internal/mcpcatalogsrv/agent_calls.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?m)^const catalogAddAnswerMax = (\d+) << (\d+)$`).FindSubmatch(src)
+	m := regexp.MustCompile(`(?m)^const AddAnswerMax = (\d+) << (\d+)$`).FindSubmatch(src)
 	if m == nil {
-		t.Fatal("catalogAddAnswerMax not found in control-plane/mcp_wiring.go")
+		t.Fatal("AddAnswerMax not found in control-plane/internal/mcpcatalogsrv/agent_calls.go")
 	}
 	n, _ := strconv.Atoi(string(m[1]))
 	shift, _ := strconv.Atoi(string(m[2]))
