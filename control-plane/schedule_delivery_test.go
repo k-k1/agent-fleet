@@ -15,7 +15,7 @@ import (
 // stored, read back, patched, and refused when malformed.
 func TestScheduleDeliveryFieldsRoundTrip(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: "m1", TenantID: "default"}
 
 	// Omitted = today's report: the operator conversation, no sentinel.
@@ -127,7 +127,7 @@ func TestScheduleDeliveryBodies(t *testing.T) {
 func TestScheduleRunSilent(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"*/5 * * * *","prompt":"x","silent":true}`, "")
 	var dto scheduleDTO

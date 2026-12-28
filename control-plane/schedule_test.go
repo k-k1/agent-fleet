@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,8 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
+
+// scheduleCPOn is a Control Plane that has only a store.
+func scheduleCPOn(st store.Store) schedsrv.CP { return newScheduleCP(&manager{store: st}) }
 
 func newSchedAPITest(t *testing.T) (scheduleAPI, context.Context, store.MembershipView) {
 	t.Helper()
@@ -25,7 +29,7 @@ func newSchedAPITest(t *testing.T) (scheduleAPI, context.Context, store.Membersh
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	return api, ctx, store.MembershipView{MembershipID: "m1", TenantID: "default"}
 }
 

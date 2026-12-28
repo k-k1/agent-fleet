@@ -25,11 +25,12 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/cronspec"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 type scheduleAPI struct {
-	memberAuth
+	cp    schedsrv.CP
 	store store.ScheduleStore
 	// holdTokenWrites holds a schedule written on the schedule-token face until the member
 	// approves it in the Console (#4631). The token is shared by every process of the workspace, so
@@ -38,8 +39,8 @@ type scheduleAPI struct {
 	holdTokenWrites bool
 }
 
-func newScheduleAPI(m *manager) scheduleAPI {
-	return scheduleAPI{memberAuth: memberAuth{m}, store: m.store, holdTokenWrites: true}
+func newScheduleAPI(cp schedsrv.CP) scheduleAPI {
+	return scheduleAPI{cp: cp, store: cp.Store(), holdTokenWrites: true}
 }
 
 // scheduleHeldNotice is what a token-face answer says about a schedule waiting for approval.
@@ -179,11 +180,11 @@ func applyScheduleDefaults(s *store.Schedule) {
 // scheduleRoutePolicyRefusal is the credential policy at a schedule's save (ADR 0138 D12): a
 // route the policy forbids is not saved. An assistant or wake-only schedule launches no session,
 // and an empty selection is the Agent's to judge at the fire.
-func scheduleRoutePolicyRefusal(ctx context.Context, st store.Store, s store.Schedule) *apiError {
+func (a scheduleAPI) scheduleRoutePolicyRefusal(ctx context.Context, s store.Schedule) *apiError {
 	if s.SessionMode == "assistant" || s.SessionMode == scheduleModeWake {
 		return nil
 	}
-	return routePolicyCreateRefusal(ctx, st, s.TenantID, s.Route)
+	return fromScheduleErr(a.cp.RoutePolicyRefusal(ctx, s.TenantID, s.Route))
 }
 
 func validateScheduleDTO(mv store.MembershipView, in scheduleDTO) (store.Schedule, *apiError) {
@@ -407,12 +408,12 @@ func (a scheduleAPI) create(w http.ResponseWriter, r *http.Request, mv store.Mem
 		writeAPIErr(w, aerr)
 		return
 	}
-	if aerr := scheduleRoutePolicyRefusal(r.Context(), a.mgr.store, s); aerr != nil {
+	if aerr := a.scheduleRoutePolicyRefusal(r.Context(), s); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	if in.Gate != nil {
-		if _, aerr := applyGateDTO(r.Context(), a.mgr.store, &s, *in.Gate); aerr != nil {
+		if _, aerr := applyGateDTO(r.Context(), a.cp.Store(), &s, *in.Gate); aerr != nil {
 			writeAPIErr(w, aerr)
 			return
 		}
@@ -489,7 +490,7 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 		writeAPIErr(w, aerr)
 		return
 	}
-	if aerr := scheduleRoutePolicyRefusal(r.Context(), a.mgr.store, sch); aerr != nil {
+	if aerr := a.scheduleRoutePolicyRefusal(r.Context(), sch); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -500,7 +501,7 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 	resetGate := false
 	if p.Gate != nil {
 		var aerr *apiError
-		if resetGate, aerr = applyGateDTO(r.Context(), a.mgr.store, &sch, *p.Gate); aerr != nil {
+		if resetGate, aerr = applyGateDTO(r.Context(), a.cp.Store(), &sch, *p.Gate); aerr != nil {
 			writeAPIErr(w, aerr)
 			return
 		}
@@ -550,7 +551,7 @@ func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.Mem
 	}
 	sch.Generation++
 	if resetGate {
-		if err := a.mgr.store.ResetScheduleGateLedger(r.Context(), sch.ID, sch.MembershipID); err != nil {
+		if err := a.cp.Store().ResetScheduleGateLedger(r.Context(), sch.ID, sch.MembershipID); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}
@@ -840,6 +841,25 @@ func (a scheduleAPI) runNow(w http.ResponseWriter, r *http.Request, mv store.Mem
 	writeJSON(w, http.StatusOK, withSchedulerWarning(scheduleToDTO(sch)))
 }
 
+// teamsPermittedErr words the store's refusal to let the workspace move the time a permission is bound
+// to: a session may neither run such a schedule nor bring its next run forward by resuming it.
+func teamsPermittedErr(err error) *apiError {
+	if errors.Is(err, store.ErrTeamsPermitted) {
+		return &apiError{http.StatusConflict, "teams_permission",
+			"this schedule may post to Teams by itself, so only the member can run or resume it, in the Console"}
+	}
+	return internalErr(err)
+}
+
+// teamsRunResultDTO is what came of a run's posting, in the schedule's history.
+type teamsRunResultDTO struct {
+	State   string `json:"state"`
+	Reason  string `json:"reason,omitempty"`
+	Posted  int    `json:"posted"`
+	Unknown int    `json:"unknown"`
+	Failed  int    `json:"failed"`
+}
+
 func (a scheduleAPI) runs(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
 	if _, aerr := a.getOwned(r, id, mv); aerr != nil {
@@ -851,7 +871,7 @@ func (a scheduleAPI) runs(w http.ResponseWriter, r *http.Request, mv store.Membe
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	posts, err := a.mgr.store.ListTeamsRunResults(r.Context(), id, mv.MembershipID)
+	posts, err := a.cp.Store().ListTeamsRunResults(r.Context(), id, mv.MembershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -992,7 +1012,7 @@ func (a scheduleAPI) runNotExecuted(w http.ResponseWriter, r *http.Request, mv s
 		return
 	}
 	if changed {
-		notifyScheduleNotExecuted(r.Context(), a.mgr.store, sch, slot, body.Session, status)
+		notifyScheduleNotExecuted(r.Context(), a.cp.Store(), sch, slot, body.Session, status)
 	}
 	writeJSON(w, http.StatusOK, scheduleRunNotExecutedResp{ScheduleID: id, Status: status, Changed: changed})
 }

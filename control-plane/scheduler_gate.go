@@ -384,8 +384,8 @@ type gateQueryReader interface {
 // evaluateWorkItemsGate resolves the gate's query through the running Agent. It never wakes a
 // workspace: a runtime that is not running is errGateNotRunning. The query must still belong to
 // the schedule's owner, so a spec naming someone else's query reads as an error.
-func evaluateWorkItemsGate(ctx context.Context, rt runtime.Runtime, qs gateQueryReader, sch store.Schedule) ([]gateItem, error) {
-	items, err := evaluateWorkItemsGateOnce(ctx, rt, qs, sch)
+func evaluateWorkItemsGate(ctx context.Context, cl *http.Client, rt runtime.Runtime, qs gateQueryReader, sch store.Schedule) ([]gateItem, error) {
+	items, err := evaluateWorkItemsGateOnce(ctx, cl, rt, qs, sch)
 	if err != nil && ctx.Err() != nil {
 		// A cancelled tick (shutdown) is not a gate error and must not raise a notice.
 		return nil, errGateUnreachable
@@ -393,7 +393,7 @@ func evaluateWorkItemsGate(ctx context.Context, rt runtime.Runtime, qs gateQuery
 	return items, err
 }
 
-func evaluateWorkItemsGateOnce(ctx context.Context, rt runtime.Runtime, qs gateQueryReader, sch store.Schedule) ([]gateItem, error) {
+func evaluateWorkItemsGateOnce(ctx context.Context, cl *http.Client, rt runtime.Runtime, qs gateQueryReader, sch store.Schedule) ([]gateItem, error) {
 	spec, err := parseGateSpec(sch.GateSpec)
 	if err != nil {
 		return nil, err
@@ -408,7 +408,7 @@ func evaluateWorkItemsGateOnce(ctx context.Context, rt runtime.Runtime, qs gateQ
 	if rt.State(ctx) != "running" {
 		return nil, errGateNotRunning
 	}
-	rows, errs, _, err := workitemsrv.Fetch(ctx, agentHTTPClient, rt, []store.WorkItemQuery{q})
+	rows, errs, _, err := workitemsrv.Fetch(ctx, cl, rt, []store.WorkItemQuery{q})
 	if err != nil {
 		var he *workitemsrv.StatusError
 		if errors.As(err, &he) {
@@ -432,21 +432,21 @@ func evaluateWorkItemsGateOnce(ctx context.Context, rt runtime.Runtime, qs gateQ
 // runGate is wakeFirer's gate runner: the same membership resolution a fire makes, then the
 // check against that workspace's Agent.
 func (f *wakeFirer) runGate(ctx context.Context, sch store.Schedule) ([]gateItem, error) {
-	identityID, ok, err := f.mgr.store.IdentityIDForMembership(ctx, sch.MembershipID)
+	identityID, ok, err := f.cp.Store().IdentityIDForMembership(ctx, sch.MembershipID)
 	if err != nil {
 		return nil, fmt.Errorf("resolve identity: %w", err)
 	}
 	if !ok {
 		return nil, errGateBypass
 	}
-	res, aerr := f.mgr.resolveByMembership(ctx, identityID, sch.MembershipID)
+	res, aerr := f.cp.Resolve(ctx, identityID, sch.MembershipID)
 	if aerr != nil {
-		if aerr.code == "forbidden_tenant" {
+		if aerr.Code == "forbidden_tenant" {
 			return nil, errGateBypass
 		}
-		return nil, fmt.Errorf("resolve membership: %s", aerr.message)
+		return nil, fmt.Errorf("resolve membership: %s", aerr.Message)
 	}
-	return evaluateWorkItemsGate(ctx, res.rt, f.mgr.store, sch)
+	return evaluateWorkItemsGate(ctx, f.cp.AgentClient(), res.RT, f.cp.Store(), sch)
 }
 
 // --- the API side ------------------------------------------------------------------

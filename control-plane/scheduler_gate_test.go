@@ -394,7 +394,7 @@ func TestEvaluateWorkItemsGateAgainstAgent(t *testing.T) {
 	t.Cleanup(srv.Close)
 	sch := gatedSchedule(mid, `{"query_id":"q1"}`)
 
-	items, err := evaluateWorkItemsGate(ctx, stubRuntime{endpoint: srv.URL, token: "t"}, st, sch)
+	items, err := evaluateWorkItemsGate(ctx, http.DefaultClient, stubRuntime{endpoint: srv.URL, token: "t"}, st, sch)
 	if err != nil || len(items) != 1 || items[0].Key != "o/r#7" {
 		t.Fatalf("items=%+v err=%v", items, err)
 	}
@@ -403,30 +403,30 @@ func TestEvaluateWorkItemsGateAgainstAgent(t *testing.T) {
 	}
 
 	hits = 0
-	if _, err := evaluateWorkItemsGate(ctx, stubRuntime{endpoint: srv.URL, state: "stopped"}, st, sch); err != errGateNotRunning || hits != 0 {
+	if _, err := evaluateWorkItemsGate(ctx, http.DefaultClient, stubRuntime{endpoint: srv.URL, state: "stopped"}, st, sch); err != errGateNotRunning || hits != 0 {
 		t.Fatalf("stopped: err=%v hits=%d — a gate must never wake or call a stopped workspace", err, hits)
 	}
 
 	body = `{"items":[],"errors":[{"queryId":"q1","message":"401 bad credentials"}]}`
-	if _, err := evaluateWorkItemsGate(ctx, stubRuntime{endpoint: srv.URL}, st, sch); err == nil || !strings.Contains(err.Error(), "bad credentials") {
+	if _, err := evaluateWorkItemsGate(ctx, http.DefaultClient, stubRuntime{endpoint: srv.URL}, st, sch); err == nil || !strings.Contains(err.Error(), "bad credentials") {
 		t.Fatalf("a per-query error must be a gate error, got %v", err)
 	}
 
 	other := gatedSchedule("someone-else", `{"query_id":"q1"}`)
-	if _, err := evaluateWorkItemsGate(ctx, stubRuntime{endpoint: srv.URL}, st, other); err == nil {
+	if _, err := evaluateWorkItemsGate(ctx, http.DefaultClient, stubRuntime{endpoint: srv.URL}, st, other); err == nil {
 		t.Fatal("a schedule read another member's query")
 	}
 
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	dead.Close()
-	if _, err := evaluateWorkItemsGate(ctx, stubRuntime{endpoint: dead.URL}, st, sch); err != errGateUnreachable {
+	if _, err := evaluateWorkItemsGate(ctx, http.DefaultClient, stubRuntime{endpoint: dead.URL}, st, sch); err != errGateUnreachable {
 		t.Fatalf("a dead Agent: err=%v, want unreachable", err)
 	}
 	// An Agent that answers and says no is a standing problem, told with its status; it must not read
 	// as unreachable, which is skipped in silence.
 	for _, code := range []int{http.StatusNotFound, http.StatusForbidden} {
 		no := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
-		_, err := evaluateWorkItemsGate(ctx, stubRuntime{endpoint: no.URL}, st, sch)
+		_, err := evaluateWorkItemsGate(ctx, http.DefaultClient, stubRuntime{endpoint: no.URL}, st, sch)
 		no.Close()
 		if err == nil || err == errGateUnreachable || !strings.Contains(err.Error(), fmt.Sprintf("(HTTP %d)", code)) {
 			t.Errorf("an agent answering %d: err = %v, want a refusal that names the status", code, err)
@@ -548,7 +548,7 @@ func TestGateCancelledContextIsNotAGateError(t *testing.T) {
 	t.Cleanup(srv.Close)
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := evaluateWorkItemsGate(cctx, stubRuntime{endpoint: srv.URL}, st, gatedSchedule(mid, `{"query_id":"q1"}`)); err != errGateUnreachable {
+	if _, err := evaluateWorkItemsGate(cctx, http.DefaultClient, stubRuntime{endpoint: srv.URL}, st, gatedSchedule(mid, `{"query_id":"q1"}`)); err != errGateUnreachable {
 		t.Fatalf("err = %v, want unreachable (a silent skip)", err)
 	}
 }

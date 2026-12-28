@@ -25,7 +25,7 @@ func TestLimitResumeIsFoundByItsOp(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {
 		ctx := context.Background()
 		mv := store.MembershipView{MembershipID: e.members["a"], TenantID: e.t1.ID}
-		api := newScheduleAPI(&manager{store: e.st})
+		api := newScheduleAPI(scheduleCPOn(e.st))
 		find := func(mv store.MembershipView, op string) (int, scheduleOutcomeDTO, string) {
 			t.Helper()
 			w := httptest.NewRecorder()

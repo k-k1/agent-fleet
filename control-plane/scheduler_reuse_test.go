@@ -15,6 +15,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -310,7 +311,7 @@ func sessionSeg(path string) string {
 	return ""
 }
 
-func newReuseFixture(t *testing.T, a *fakeAgent, sch store.Schedule) (*wakeFirer, *resolved, *store.SQL, context.Context) {
+func newReuseFixture(t *testing.T, a *fakeAgent, sch store.Schedule) (*wakeFirer, *schedsrv.Workspace, *store.SQL, context.Context) {
 	t.Helper()
 	st, ctx := newSchedTestStore(t)
 	sch.MembershipID, sch.TenantID = "m1", "default"
@@ -320,8 +321,8 @@ func newReuseFixture(t *testing.T, a *fakeAgent, sch store.Schedule) (*wakeFirer
 	}
 	srv := httptest.NewServer(a.handler())
 	t.Cleanup(srv.Close)
-	f := &wakeFirer{mgr: &manager{store: st}}
-	res := &resolved{rt: stubRuntime{endpoint: srv.URL}}
+	f := &wakeFirer{cp: scheduleCPOn(st)}
+	res := &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}
 	return f, res, st, ctx
 }
 
@@ -704,7 +705,7 @@ func TestFireReuseStartIsMarkedAutomatic(t *testing.T) {
 // the ledger the member sees.
 type reuseFirer struct {
 	f   *wakeFirer
-	res *resolved
+	res *schedsrv.Workspace
 }
 
 func (r reuseFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
@@ -732,8 +733,8 @@ func TestScheduleRunRecordsTheRetiredRefusal(t *testing.T) {
 	}
 	srv := httptest.NewServer(a.handler())
 	t.Cleanup(srv.Close)
-	f := &wakeFirer{mgr: &manager{store: st}, readyInterval: time.Millisecond}
-	sched := newScheduler(st, reuseFirer{f: f, res: &resolved{rt: stubRuntime{endpoint: srv.URL}}}, time.Minute)
+	f := &wakeFirer{cp: scheduleCPOn(st), readyInterval: time.Millisecond}
+	sched := newScheduler(st, reuseFirer{f: f, res: &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}}, time.Minute)
 
 	sched.tickAt(ctx, slot.Add(30*time.Second))
 

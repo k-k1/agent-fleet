@@ -654,7 +654,7 @@ func main() {
 		} else {
 			scheduleJitterMax = envx.DurationOr(os.Getenv("AF_SCHEDULE_JITTER"), 2*time.Minute)
 		}
-		firer := newWakeFirer(mgr, settle, ready)
+		firer := newWakeFirer(newScheduleCP(mgr), settle, ready)
 		schedulerRunning = true // so the operator API stops warning that fires never happen
 		sched := newScheduler(mgr.store, firer, iv).withGate(mgr.store, firer).withQueue(memoQueueRunnerFor(mgr, firer))
 		sched.pendingLimitResumeID = firer.pendingLimitResumeID

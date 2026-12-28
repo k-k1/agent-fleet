@@ -117,7 +117,7 @@ routes.go
 runtime_seam.go
 schedule.go
 schedule_bridge.go
-schedule_delete_guard.go
+schedule_wiring.go
 scheduler.go
 scheduler_assistant.go
 scheduler_gate.go

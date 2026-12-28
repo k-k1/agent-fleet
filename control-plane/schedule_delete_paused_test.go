@@ -17,7 +17,7 @@ func TestScheduleDeleteUnlessPausedAgreesWithTheOutcome(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {
 		ctx := context.Background()
 		mv := store.MembershipView{MembershipID: e.members["a"], TenantID: e.t1.ID}
-		api := newScheduleAPI(&manager{store: e.st})
+		api := newScheduleAPI(scheduleCPOn(e.st))
 		del := func(id, suffix string, mv store.MembershipView) (int, string) {
 			r := httptest.NewRequest("DELETE", "/internal/schedules/"+id+suffix, nil)
 			r.SetPathValue("id", id)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"hash/fnv"
 	"log"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/cronspec"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -382,15 +382,15 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 // member brings back the schedules the scheduler paused because of the removal, so a
 // restore needs no clean-up by the owner. Which rows those are is the held_by_removal mark,
 // which every owner-side write clears, so a schedule its owner paused stays paused.
-func (m *manager) resumeSchedulesHeldByRemoval(ctx context.Context, membershipID string) (int, error) {
-	rows, err := m.store.ListSchedules(ctx, membershipID)
+func resumeSchedulesHeldByRemoval(ctx context.Context, st store.ScheduleStore, membershipID string) (int, error) {
+	rows, err := st.ListSchedules(ctx, membershipID)
 	if err != nil {
 		return 0, err
 	}
 	now := time.Now().UTC()
 	n := 0
 	for _, sch := range rows {
-		ok, err := resumeHeldSchedule(ctx, m.store, sch, now)
+		ok, err := resumeHeldSchedule(ctx, st, sch, now)
 		if err != nil {
 			return n, err
 		}
@@ -452,6 +452,26 @@ func (sc *scheduler) holdForRemoval(ctx context.Context, sch store.Schedule, now
 		}
 	}
 	return true
+}
+
+// teamsPostSettler is the part of the store the scheduler's tick needs.
+type teamsPostSettler interface {
+	SettleTeamsPosts(ctx context.Context, now time.Time) error
+}
+
+type teamsRunEnder interface {
+	EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, session, reason string, now time.Time) error
+}
+
+// endUnstartedTeamsRun closes the run of a fire that failed for good, so that nothing can post for it.
+func (sc *scheduler) endUnstartedTeamsRun(ctx context.Context, sch store.Schedule, slot, now time.Time) {
+	st, ok := sc.store.(teamsRunEnder)
+	if !ok || sch.FireOrigin() != store.ScheduleOriginTimer {
+		return
+	}
+	if err := st.EndTeamsRun(ctx, sch.MembershipID, sch.ID, store.TeamsSlot(slot), "", store.TeamsRunNotStarted, now); err != nil {
+		log.Printf("scheduler: schedule %s: close its Teams run: %v", sch.ID, err)
+	}
 }
 
 // scheduleNotifyStatus reports whether an outcome deserves an unattended-failure
@@ -564,6 +584,28 @@ func advanceNextRun(sch store.Schedule, after time.Time) (nextRun string, keepEn
 	default:
 		return "", false, fmt.Errorf("unknown spec_kind %q", sch.SpecKind)
 	}
+}
+
+// runsInWeek counts the fires of the seven days after now, up to one a minute.
+func runsInWeek(sch store.Schedule, now time.Time) int {
+	end := now.Add(7 * 24 * time.Hour)
+	n := 0
+	next, err := initialNextRun(sch, now)
+	if sch.SpecKind == "cron" {
+		// A fire due right now belongs to the week behind, so that both ends are not counted.
+		next, _, err = advanceNextRun(sch, now)
+	}
+	for err == nil && next != "" && n < 7*24*60 {
+		t, perr := time.Parse(time.RFC3339, next)
+		if perr != nil || t.After(end) {
+			break
+		}
+		if n++; sch.SpecKind == "once" {
+			break
+		}
+		next, _, err = advanceNextRun(sch, t)
+	}
+	return n
 }
 
 // validateSpec checks a schedule spec+tz without computing a fire time — used by the
@@ -704,7 +746,7 @@ func watchWakeFailureReason(status string) string {
 	switch status {
 	case "skipped_quota":
 		return "quota"
-	case "skipped_stopped", "skipped_workspace_operation_in_progress", "skipped_" + errCodeHomeOperationInProgress:
+	case "skipped_stopped", "skipped_workspace_operation_in_progress", "skipped_" + codeHomeOperationInProgress:
 		return "workspace_busy"
 	default:
 		return ""

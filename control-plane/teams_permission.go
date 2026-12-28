@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -27,45 +26,6 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// teamsPostSettler is the part of the store the scheduler's tick needs.
-type teamsPostSettler interface {
-	SettleTeamsPosts(ctx context.Context, now time.Time) error
-}
-
-type teamsRunEnder interface {
-	EndTeamsRun(ctx context.Context, membershipID, scheduleID, slot, session, reason string, now time.Time) error
-}
-
-// endUnstartedTeamsRun closes the run of a fire that failed for good, so that nothing can post for it.
-func (sc *scheduler) endUnstartedTeamsRun(ctx context.Context, sch store.Schedule, slot, now time.Time) {
-	st, ok := sc.store.(teamsRunEnder)
-	if !ok || sch.FireOrigin() != store.ScheduleOriginTimer {
-		return
-	}
-	if err := st.EndTeamsRun(ctx, sch.MembershipID, sch.ID, store.TeamsSlot(slot), "", store.TeamsRunNotStarted, now); err != nil {
-		log.Printf("scheduler: schedule %s: close its Teams run: %v", sch.ID, err)
-	}
-}
-
-// teamsPermittedErr words the store's refusal to let the workspace move the time a permission is bound
-// to: a session may neither run such a schedule nor bring its next run forward by resuming it.
-func teamsPermittedErr(err error) *apiError {
-	if errors.Is(err, store.ErrTeamsPermitted) {
-		return &apiError{http.StatusConflict, "teams_permission",
-			"this schedule may post to Teams by itself, so only the member can run or resume it, in the Console"}
-	}
-	return internalErr(err)
-}
-
-// teamsRunResultDTO is what came of a run's posting, in the schedule's history.
-type teamsRunResultDTO struct {
-	State   string `json:"state"`
-	Reason  string `json:"reason,omitempty"`
-	Posted  int    `json:"posted"`
-	Unknown int    `json:"unknown"`
-	Failed  int    `json:"failed"`
-}
 
 // teamsPermissionDTO is the permission as the member's Console shows it.
 type teamsPermissionDTO struct {
@@ -97,11 +57,21 @@ type teamsPermissionOut struct {
 	MaxDays        int   `json:"max_days"`
 }
 
+// teamsPermissionAPI is the member's side of the permission, on the schedules of a.schedules.
+type teamsPermissionAPI struct {
+	store     store.Store
+	schedules scheduleAPI
+}
+
+func newTeamsPermissionAPI(m *manager) teamsPermissionAPI {
+	return teamsPermissionAPI{store: m.store, schedules: newScheduleAPI(newScheduleCP(m))}
+}
+
 // teamsPermissionAnswer is what the form needs beside the permission itself.
-func (a scheduleAPI) teamsPermissionAnswer(ctx context.Context, sch store.Schedule, p *teamsPermissionDTO, now time.Time) (teamsPermissionOut, error) {
+func (a teamsPermissionAPI) teamsPermissionAnswer(ctx context.Context, sch store.Schedule, p *teamsPermissionDTO, now time.Time) (teamsPermissionOut, error) {
 	out := teamsPermissionOut{Permission: p, RunsPerWeek: runsInWeek(sch, now),
 		MaxPostsPerRun: store.TeamsMaxPostsPerRun, MaxRunSeconds: store.TeamsMaxRunSeconds, MaxDays: store.TeamsMaxDays}
-	app, _, err := a.mgr.store.GetTenantGitOAuth(ctx, sch.TenantID, gitOAuthTeams)
+	app, _, err := a.store.GetTenantGitOAuth(ctx, sch.TenantID, gitOAuthTeams)
 	if err != nil {
 		return out, err
 	}
@@ -117,28 +87,6 @@ func (a scheduleAPI) teamsPermissionAnswer(ctx context.Context, sch store.Schedu
 	return out, nil
 }
 
-// runsInWeek counts the fires of the seven days after now, up to one a minute.
-func runsInWeek(sch store.Schedule, now time.Time) int {
-	end := now.Add(7 * 24 * time.Hour)
-	n := 0
-	next, err := initialNextRun(sch, now)
-	if sch.SpecKind == "cron" {
-		// A fire due right now belongs to the week behind, so that both ends are not counted.
-		next, _, err = advanceNextRun(sch, now)
-	}
-	for err == nil && next != "" && n < 7*24*60 {
-		t, perr := time.Parse(time.RFC3339, next)
-		if perr != nil || t.After(end) {
-			break
-		}
-		if n++; sch.SpecKind == "once" {
-			break
-		}
-		next, _, err = advanceNextRun(sch, t)
-	}
-	return n
-}
-
 func teamsPermissionToDTO(p store.TeamsPermission, now time.Time) *teamsPermissionDTO {
 	return &teamsPermissionDTO{ScheduleID: p.ScheduleID, Account: p.AccountName, TeamID: p.TeamID, ChannelID: p.ChannelID, RootID: p.RootID,
 		Team: p.TeamName, Channel: p.ChannelName, PostsPerRun: p.PostsPerRun, RunSeconds: p.RunSeconds,
@@ -146,14 +94,14 @@ func teamsPermissionToDTO(p store.TeamsPermission, now time.Time) *teamsPermissi
 }
 
 // teamsPermission (GET /api/schedules/{id}/teams-permission).
-func (a scheduleAPI) teamsPermission(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a teamsPermissionAPI) teamsPermission(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	sch, aerr := a.getOwned(r, id, mv)
+	sch, aerr := a.schedules.getOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	p, ok, err := a.mgr.store.GetTeamsPermission(r.Context(), id, mv.MembershipID)
+	p, ok, err := a.store.GetTeamsPermission(r.Context(), id, mv.MembershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -169,29 +117,6 @@ func (a scheduleAPI) teamsPermission(w http.ResponseWriter, r *http.Request, mv 
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-// teamsRunNote tells the agent that its run may post, where and how often. It names the destination by
-// ids only: the names are text from Teams, which anybody there can write.
-func teamsRunNote(p store.TeamsPermission) string {
-	if p.Self() {
-		return fmt.Sprintf("[agent-fleet] この定時実行の結果は、Microsoft Teams の本人のチャット（自分宛て）に送ることになっています。teams の send_to_self で、確認なしで %d 件まで送れます。"+
-			"送ることが無いと判断したら、最後に nothing_to_post を呼んでください。どちらもしないと失敗として扱われます。この注記自体への返答は不要で、回答の言語も変えないでください。 / "+
-			"The result of this scheduled run is expected in the member's own Microsoft Teams chat with themselves. Send it with send_to_self of the teams server, without a confirmation, at most %d time(s). "+
-			"If you decide that there is nothing to send, call nothing_to_post at the end. A run that does neither counts as failed. No reply to this note is needed; keep your output language unchanged.",
-			p.PostsPerRun, p.PostsPerRun)
-	}
-	where := "team " + p.TeamID + ", channel " + p.ChannelID
-	jaHow, enHow := "post_message（自分の投稿への返信は reply_to_thread）", "post_message (reply_to_thread for replies under your own posts)"
-	if p.RootID != "" {
-		where += ", message " + p.RootID
-		jaHow, enHow = "reply_to_thread", "reply_to_thread"
-	}
-	return fmt.Sprintf("[agent-fleet] この定時実行は、Microsoft Teams の決められた場所（%s）に、確認なしで %d 件まで投稿できます。投稿は teams の %s で行い、呼んだ時点で送信されます。"+
-		"投稿することが無いと判断したら、最後に nothing_to_post を呼んでください。どちらもしないと失敗として扱われます。この注記自体への返答は不要で、回答の言語も変えないでください。 / "+
-		"This scheduled run may post to one place in Microsoft Teams (%s) without a confirmation, at most %d time(s). Post with %s of the teams server; it is sent as soon as you call it. "+
-		"If you decide that there is nothing to post, call nothing_to_post at the end. A run that does neither counts as failed. No reply to this note is needed; keep your output language unchanged.",
-		where, p.PostsPerRun, jaHow, where, p.PostsPerRun, enHow)
 }
 
 // teamsRunKind says whether sessions of a schedule's kind can post without a card: the Agent has to
@@ -255,10 +180,10 @@ func (c config) teamsConfirm(relay http.HandlerFunc) func(http.ResponseWriter, *
 
 // giveTeamsPermission (PUT /api/schedules/{id}/teams-permission) is the member's permission. The
 // Agent reads the destination again, so what is stored is what Microsoft says of the ids shown.
-func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *http.Request, *resolved) {
+func (c config) giveTeamsPermission(a teamsPermissionAPI) func(http.ResponseWriter, *http.Request, *resolved) {
 	return func(w http.ResponseWriter, r *http.Request, res *resolved) {
 		id := r.PathValue("id")
-		sch, aerr := a.getOwned(r, id, res.mv)
+		sch, aerr := a.schedules.getOwned(r, id, res.mv)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return
@@ -305,7 +230,7 @@ func (c config) giveTeamsPermission(a scheduleAPI) func(http.ResponseWriter, *ht
 			return
 		}
 		now := time.Now()
-		p, err := a.mgr.store.GiveTeamsPermission(r.Context(), store.TeamsPermission{ScheduleID: id, MembershipID: res.mv.MembershipID,
+		p, err := a.store.GiveTeamsPermission(r.Context(), store.TeamsPermission{ScheduleID: id, MembershipID: res.mv.MembershipID,
 			AccountID: d.AccountID, AccountName: d.Account, ClientID: d.ClientID, DirectoryID: d.DirectoryID,
 			TeamID: d.TeamID, ChannelID: d.ChannelID, RootID: d.RootID, TeamName: d.Team, ChannelName: d.Channel,
 			PostsPerRun: in.PostsPerRun, RunSeconds: in.RunSeconds, EndsAt: now.Add(time.Duration(in.Days) * 24 * time.Hour).Unix()}, in.Generation, now)
@@ -343,14 +268,14 @@ var teamsUnfit = &apiError{http.StatusConflict, "teams_schedule_unfit",
 	"only an approved schedule without a gate that starts a new Claude Code session each time can post by itself"}
 
 // stopTeamsPermission (DELETE /api/schedules/{id}/teams-permission).
-func (a scheduleAPI) stopTeamsPermission(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a teamsPermissionAPI) stopTeamsPermission(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	sch, aerr := a.getOwned(r, id, mv)
+	sch, aerr := a.schedules.getOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	if _, err := a.mgr.store.StopTeamsPermission(r.Context(), id, mv.MembershipID, mv.MembershipID); err != nil {
+	if _, err := a.store.StopTeamsPermission(r.Context(), id, mv.MembershipID, mv.MembershipID); err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}

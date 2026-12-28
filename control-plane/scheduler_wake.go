@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"io"
 	"log"
 	"net/http"
@@ -18,7 +17,9 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/cronspec"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -26,8 +27,8 @@ import (
 // due schedule into a running session. It fills the seam P1 left behind logFirer.
 //
 // Flow per fire:
-//  1. resolve the schedule's owner membership -> *resolved (runtime + records),
-//     reusing the header-less MCP path (IdentityIDForMembership + resolveByMembership,
+//  1. resolve the schedule's owner membership -> *schedsrv.Workspace (runtime + records),
+//     reusing the header-less MCP path (IdentityIDForMembership + CP.Resolve,
 //     the same one the memo bridge flush uses).
 //  2. apply the wake policy against the live workspace state (wake / skip / catch_up).
 //  3. register a reaper keep-alive so scale-to-zero cannot stop the workspace out from
@@ -43,8 +44,7 @@ import (
 // (kind/model/expanded-prompt/report_to/idempotency) and passes dir through verbatim.
 
 type wakeFirer struct {
-	mgr   *manager
-	wsAPI workspaceAPI // for ensureWorkspaceStarted (quota + docs staging + Start)
+	cp schedsrv.CP
 	// settle is how long the keep-alive is held after a fire so the reaper does not
 	// reclaim the freshly-woken workspace before its session runs and reports (★1).
 	settle time.Duration
@@ -73,12 +73,13 @@ const scheduleSessionReadyWait = 90 * time.Second
 const (
 	codeWakeBookingInactive = "wake_booking_inactive"
 	codeWakeRetryExpired    = "wake_retry_expired"
+	// codeHomeOperationInProgress is package main's errCodeHomeOperationInProgress.
+	codeHomeOperationInProgress = "home_operation_in_progress"
 )
 
-func newWakeFirer(mgr *manager, settle, readyTimeout time.Duration) *wakeFirer {
+func newWakeFirer(cp schedsrv.CP, settle, readyTimeout time.Duration) *wakeFirer {
 	return &wakeFirer{
-		mgr:                 mgr,
-		wsAPI:               newWorkspaceAPI(mgr, true),
+		cp:                  cp,
 		settle:              settle,
 		readyTimeout:        readyTimeout,
 		sessionReadyTimeout: scheduleSessionReadyWait,
@@ -90,14 +91,14 @@ func newWakeFirer(mgr *manager, settle, readyTimeout time.Duration) *wakeFirer {
 func (f *wakeFirer) pendingLimitResumeID(ctx context.Context, membershipID, target string) string {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if _, active, err := f.mgr.store.GetMembershipByID(ctx, membershipID); err != nil || !active {
+	if _, active, err := f.cp.Store().GetMembershipByID(ctx, membershipID); err != nil || !active {
 		return ""
 	}
-	ws, found, err := f.mgr.store.GetWorkspaceByMembership(ctx, membershipID)
+	ws, found, err := f.cp.Store().GetWorkspaceByMembership(ctx, membershipID)
 	if err != nil || !found {
 		return ""
 	}
-	rt := f.mgr.runtimeFor(ws, noSecretKeys)
+	rt := f.cp.ReadRuntime(ws)
 	if rt.State(ctx) != "running" {
 		return ""
 	}
@@ -132,22 +133,22 @@ func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 	// A provided route is judged at the fire, not at save: a budget used up this month or a
 	// grant switched off refuses this run, and a later month's run may pass (ADR 0129 D3).
 	if sch.SessionMode != "assistant" && !wakeOnly {
-		if aerr := providedRouteCreateRefusal(ctx, sch.MembershipID, sch.Route); aerr != nil {
-			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.code, aerr.message)
+		if aerr := f.cp.ProvidedRouteRefusal(ctx, sch.MembershipID, sch.Route); aerr != nil {
+			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.Code, aerr.Message)
 		}
 		// The credential policy at the fire (ADR 0138 D12): a tightening after the save refuses
 		// this run, and the failed run notifies the member (notifyOutcome). The Agent judges
 		// again, an empty selection included.
-		if aerr := routePolicyCreateRefusal(ctx, f.mgr.store, sch.TenantID, sch.Route); aerr != nil {
+		if aerr := f.cp.RoutePolicyRefusal(ctx, sch.TenantID, sch.Route); aerr != nil {
 			// The policy is being replaced by a newer Control Plane (a rollover): retry the same slot.
-			if aerr.code == routepolicysrv.CodePolicyUnconfirmed {
-				return "", "", retryableFireErr(fmt.Errorf("schedule route (%s): %s", aerr.code, aerr.message))
+			if aerr.Code == routepolicysrv.CodePolicyUnconfirmed {
+				return "", "", retryableFireErr(fmt.Errorf("schedule route (%s): %s", aerr.Code, aerr.Message))
 			}
-			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.code, aerr.message)
+			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.Code, aerr.Message)
 		}
 	}
 	// 1. membership -> resolved (no gateway headers; the MCP/memo-bridge path).
-	identityID, ok, err := f.mgr.store.IdentityIDForMembership(ctx, sch.MembershipID)
+	identityID, ok, err := f.cp.Store().IdentityIDForMembership(ctx, sch.MembershipID)
 	if err != nil {
 		return "", "", fmt.Errorf("resolve identity: %w", err)
 	}
@@ -156,20 +157,20 @@ func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 		// ledger advances and the operator can see why nothing ran.
 		return statusMembershipInactive, "", nil
 	}
-	res, aerr := f.mgr.resolveByMembership(ctx, identityID, sch.MembershipID)
+	res, aerr := f.cp.Resolve(ctx, identityID, sch.MembershipID)
 	if aerr != nil {
-		if aerr.code == "forbidden_tenant" {
+		if aerr.Code == "forbidden_tenant" {
 			return statusMembershipInactive, "", nil
 		}
-		return "", "", fmt.Errorf("resolve membership: %s", aerr.message)
+		return "", "", fmt.Errorf("resolve membership: %s", aerr.Message)
 	}
 
 	return f.fireResolved(ctx, res, sch, slot, wakeOnly)
 }
 
-func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.Schedule, slot time.Time, wakeOnly bool) (string, string, error) {
+func (f *wakeFirer) fireResolved(ctx context.Context, res *schedsrv.Workspace, sch store.Schedule, slot time.Time, wakeOnly bool) (string, string, error) {
 	// 2. wake policy vs live state.
-	state := res.rt.State(ctx)
+	state := res.RT.State(ctx)
 	shouldWake, soft := wakeDecision(state, sch.WakePolicy)
 	if soft != "" {
 		return soft, "", nil
@@ -185,7 +186,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	//    keep-alive at all — the reaper could then reclaim the very workspace this fire
 	//    had just booted. Holding it across the start closes that window, and the
 	//    AfterFunc release runs on every path (including the early returns below).
-	releasePresence, presenceErr := f.mgr.trackWorkspaceConnection(ctx, res.ws.ID, "")
+	releasePresence, presenceErr := f.cp.TrackConnection(ctx, res.WS.ID)
 	if presenceErr != nil {
 		if errors.Is(presenceErr, agentsession.ErrWorkspaceStopping) {
 			if wakeOnly {
@@ -203,30 +204,30 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 
 	var wakeErr error
 	if shouldWake {
-		var allowed func(context.Context) *apiError
+		var allowed func(context.Context) *schedsrv.APIError
 		if wakeOnly {
-			allowed = func(ctx context.Context) *apiError {
+			allowed = func(ctx context.Context) *schedsrv.APIError {
 				// The retry can expire while it waits for a fire slot or the start fence.
 				if wakeRetryPending(sch) && !time.Now().Before(slot.Add(scheduleRetryWindow)) {
-					return &apiError{http.StatusConflict, codeWakeRetryExpired, "wake retry window elapsed"}
+					return &schedsrv.APIError{Status: http.StatusConflict, Code: codeWakeRetryExpired, Message: "wake retry window elapsed"}
 				}
 				return f.checkWakeBooking(ctx, sch)
 			}
 		}
-		if aerr := f.wsAPI.ensureWorkspaceStartedUnattendedIf(ctx, res, allowed); aerr != nil {
+		if aerr := f.cp.StartUnattended(ctx, res, allowed); aerr != nil {
 			if wakeOnly {
-				switch aerr.code {
+				switch aerr.Code {
 				case codeWakeBookingInactive:
 					return statusWakeCancelled, "", nil
 				case codeWakeRetryExpired:
 					return sch.LastStatus, "", nil
 				case "quota_workspaces":
-					return "skipped_quota", "", retryableFireErr(errors.New(aerr.message))
-				case "workspace_operation_in_progress", errCodeHomeOperationInProgress:
-					return "skipped_" + aerr.code, "", retryableFireErr(errors.New(aerr.message))
+					return "skipped_quota", "", retryableFireErr(errors.New(aerr.Message))
+				case "workspace_operation_in_progress", codeHomeOperationInProgress:
+					return "skipped_" + aerr.Code, "", retryableFireErr(errors.New(aerr.Message))
 				}
 			}
-			if aerr.code == "quota_workspaces" {
+			if aerr.Code == "quota_workspaces" {
 				return "skipped_quota", "", nil // soft: tenant is at its running cap
 			}
 			// NOT fatal on its own. A readiness overrun is no longer reported as a start
@@ -236,7 +237,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 			// up must not lose the fire. Remember the error and let awaitAgentReady
 			// adjudicate: if the Agent does come up, the fire proceeds; if it does not,
 			// the failure below reports both causes.
-			wakeErr = fmt.Errorf("wake: %s", aerr.message)
+			wakeErr = fmt.Errorf("wake: %s", aerr.Message)
 		}
 	}
 
@@ -247,7 +248,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	// time is measured in minutes (ecs-ec2) the workspace this fire just woke is usually
 	// answering a tick or two later. Past this point the fire has started talking to the
 	// Agent and a retry could duplicate a prompt, so nothing below is retryable.
-	if err := f.awaitAgentReady(ctx, res.rt); err != nil {
+	if err := f.awaitAgentReady(ctx, res.RT); err != nil {
 		if wakeErr != nil {
 			return "", "", retryableFireErr(fmt.Errorf("%w (after %v)", err, wakeErr))
 		}
@@ -256,8 +257,8 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	// A restricted member's run goes only to an Agent that enforces the credential policy (D12,
 	// Upgrade). Nothing has been delivered, and a restart of the Workspace upgrades the Agent.
 	if sch.SessionMode != "assistant" && !wakeOnly {
-		if aerr := agentPolicyRefusal(ctx, f.mgr.store, sch.TenantID, agentkinds.InjectKind(sch.AgentKind), res.rt); aerr != nil {
-			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.code, aerr.message)
+		if aerr := f.cp.AgentPolicyRefusal(ctx, sch.TenantID, agentkinds.InjectKind(sch.AgentKind), res.RT); aerr != nil {
+			return "", "", fmt.Errorf("schedule route (%s): %s", aerr.Code, aerr.Message)
 		}
 	}
 	if wakeErr != nil {
@@ -267,18 +268,15 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 		if wakeOnly {
 			// Stop can run while readiness is being polled. Repair the state only
 			// under the same fence and while this wake still owns its booking.
-			_ = f.wsAPI.withWorkspaceLifecycle(ctx, res, res.rt, func(ctx context.Context, lease *workspaceLifecycleLeaseGuard) *apiError {
-				if err := lease.checkpoint(ctx); err != nil {
-					return workspaceLifecycleLeaseError(err)
-				}
+			_ = f.cp.UnderLifecycle(ctx, res, func(ctx context.Context) *schedsrv.APIError {
 				if aerr := f.checkWakeBooking(ctx, sch); aerr != nil {
 					return aerr
 				}
-				f.recordWakeRecovery(ctx, res.ws.ID, sch.ID)
+				f.recordWakeRecovery(ctx, res.WS.ID, sch.ID)
 				return nil
 			})
 		} else {
-			f.recordWakeRecovery(ctx, res.ws.ID, sch.ID)
+			f.recordWakeRecovery(ctx, res.WS.ID, sch.ID)
 		}
 	}
 	if wakeOnly {
@@ -297,13 +295,13 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 	}
 	// The clock of a permission to post starts here and not at the wake. Nothing was delivered yet,
 	// so a store that does not answer is worth the same slot again.
-	mayPost, err := f.mgr.store.OpenTeamsRun(ctx, sch, store.TeamsSlot(slot), time.Now())
+	mayPost, err := f.cp.Store().OpenTeamsRun(ctx, sch, store.TeamsSlot(slot), time.Now())
 	if err != nil {
 		return "", "", retryableFireErr(fmt.Errorf("open its Teams run: %w", err))
 	}
 	teamsNote, teamsSelf := "", false
 	if mayPost {
-		p, ok, err := f.mgr.store.GetTeamsPermission(ctx, sch.ID, sch.MembershipID)
+		p, ok, err := f.cp.Store().GetTeamsPermission(ctx, sch.ID, sch.MembershipID)
 		if err != nil {
 			return "", "", retryableFireErr(fmt.Errorf("read its Teams permission: %w", err))
 		}
@@ -311,7 +309,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 			teamsNote, teamsSelf = teamsRunNote(p), p.Self()
 		}
 	}
-	session, err := f.injectSession(ctx, res.rt, buildInjectBodyFor(sch, slot, teamsNote, teamsSelf))
+	session, err := f.injectSession(ctx, res.RT, buildInjectBodyFor(sch, slot, teamsNote, teamsSelf))
 	if err != nil {
 		return "", "", fmt.Errorf("inject: %w", err)
 	}
@@ -320,7 +318,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 		if session == "" {
 			return "", "", retryableFireErr(errors.New("the Agent's answer named no session for a run that may post to Teams"))
 		}
-		if err := f.mgr.store.BindTeamsRun(ctx, sch.ID, store.TeamsSlot(slot), session); err != nil {
+		if err := f.cp.Store().BindTeamsRun(ctx, sch.ID, store.TeamsSlot(slot), session); err != nil {
 			return "", "", retryableFireErr(fmt.Errorf("bind its Teams run: %w", err))
 		}
 	}
@@ -329,21 +327,21 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *resolved, sch store.S
 
 // checkWakeBooking runs under the start fence. Stop and retries both change the
 // durable booking, so a scheduler's cached due list cannot authorize a start.
-func (f *wakeFirer) checkWakeBooking(ctx context.Context, sch store.Schedule) *apiError {
-	row, ok, err := f.mgr.store.GetSchedule(ctx, sch.ID)
+func (f *wakeFirer) checkWakeBooking(ctx context.Context, sch store.Schedule) *schedsrv.APIError {
+	row, ok, err := f.cp.Store().GetSchedule(ctx, sch.ID)
 	if err != nil {
-		return internalErr(err)
+		return scheduleErr(internalErr(err))
 	}
 	if !ok || !row.Enabled || !isWakeSchedule(row) || row.Spec != sch.Spec || row.NextRun != sch.NextRun {
-		return &apiError{http.StatusConflict, codeWakeBookingInactive, "wake booking is no longer due"}
+		return &schedsrv.APIError{Status: http.StatusConflict, Code: codeWakeBookingInactive, Message: "wake booking is no longer due"}
 	}
 	return nil
 }
 
 func (f *wakeFirer) recordWakeRecovery(ctx context.Context, workspaceID, scheduleID string) {
 	log.Printf("scheduler: %s recovered — agent became ready after the start deadline (schedule %s)", workspaceID, scheduleID)
-	_ = f.mgr.store.SetWorkspaceState(ctx, workspaceID, "running")
-	_ = f.mgr.touchWorkspace(ctx, workspaceID)
+	_ = f.cp.Store().SetWorkspaceState(ctx, workspaceID, "running")
+	_ = f.cp.TouchWorkspace(ctx, workspaceID)
 }
 
 // scheduleRelease drops the keep-alive after the settle window. time.AfterFunc runs on
@@ -387,7 +385,7 @@ func (f *wakeFirer) awaitAgentReady(ctx context.Context, rt runtime.Runtime) err
 	}
 	var lastErr error
 	for {
-		if _, err := f.mgr.agentSessions(ctx, rt); err == nil {
+		if _, err := f.cp.AgentSessions(ctx, rt); err == nil {
 			return nil
 		} else {
 			lastErr = err
@@ -416,7 +414,7 @@ func (f *wakeFirer) injectSession(ctx context.Context, rt runtime.Runtime, body 
 	if rt.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+rt.Token())
 	}
-	resp, err := agentHTTPClient.Do(req)
+	resp, err := f.cp.AgentClient().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -527,6 +525,29 @@ func schedulePrompt(sch store.Schedule, slot time.Time) string {
 		return scheduleSilentNote + "\n\n" + p
 	}
 	return p
+}
+
+// teamsRunNote tells the agent that its run may post, where and how often. It names the destination by
+// ids only: the names are text from Teams, which anybody there can write.
+func teamsRunNote(p store.TeamsPermission) string {
+	if p.Self() {
+		return fmt.Sprintf("[agent-fleet] この定時実行の結果は、Microsoft Teams の本人のチャット（自分宛て）に送ることになっています。teams の send_to_self で、確認なしで %d 件まで送れます。"+
+			"送ることが無いと判断したら、最後に nothing_to_post を呼んでください。どちらもしないと失敗として扱われます。この注記自体への返答は不要で、回答の言語も変えないでください。 / "+
+			"The result of this scheduled run is expected in the member's own Microsoft Teams chat with themselves. Send it with send_to_self of the teams server, without a confirmation, at most %d time(s). "+
+			"If you decide that there is nothing to send, call nothing_to_post at the end. A run that does neither counts as failed. No reply to this note is needed; keep your output language unchanged.",
+			p.PostsPerRun, p.PostsPerRun)
+	}
+	where := "team " + p.TeamID + ", channel " + p.ChannelID
+	jaHow, enHow := "post_message（自分の投稿への返信は reply_to_thread）", "post_message (reply_to_thread for replies under your own posts)"
+	if p.RootID != "" {
+		where += ", message " + p.RootID
+		jaHow, enHow = "reply_to_thread", "reply_to_thread"
+	}
+	return fmt.Sprintf("[agent-fleet] この定時実行は、Microsoft Teams の決められた場所（%s）に、確認なしで %d 件まで投稿できます。投稿は teams の %s で行い、呼んだ時点で送信されます。"+
+		"投稿することが無いと判断したら、最後に nothing_to_post を呼んでください。どちらもしないと失敗として扱われます。この注記自体への返答は不要で、回答の言語も変えないでください。 / "+
+		"This scheduled run may post to one place in Microsoft Teams (%s) without a confirmation, at most %d time(s). Post with %s of the teams server; it is sent as soon as you call it. "+
+		"If you decide that there is nothing to post, call nothing_to_post at the end. A run that does neither counts as failed. No reply to this note is needed; keep your output language unchanged.",
+		where, p.PostsPerRun, jaHow, where, p.PostsPerRun, enHow)
 }
 
 // scheduleIdempotencyKey derives a deterministic create key from (schedule, slot) so a

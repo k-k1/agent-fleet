@@ -94,8 +94,8 @@ func TestScheduleRefusesUnregisteredKind(t *testing.T) {
 	}
 
 	for _, kind := range unregisteredCreateKinds {
-		// A zero wakeFirer would panic on the first store call: the refusal has to come first.
-		_, _, err := (&wakeFirer{}).fire(t.Context(), store.Schedule{ID: "s", SessionMode: "new", AgentKind: kind}, time.Now())
+		// Without a store the first store call would panic: the refusal has to come first.
+		_, _, err := (&wakeFirer{cp: scheduleCPOn(nil)}).fire(t.Context(), store.Schedule{ID: "s", SessionMode: "new", AgentKind: kind}, time.Now())
 		if err == nil || !strings.Contains(err.Error(), "accepted kinds") {
 			t.Errorf("fire agent_kind %q = %v, want a refusal naming the accepted kinds", kind, err)
 		}

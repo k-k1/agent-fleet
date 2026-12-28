@@ -697,7 +697,9 @@ func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 //
 // The member handlers take (w, r, mv); scheduleMember adapts withMembership's (id, mv) form.
 func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
-	s := newScheduleAPI(cfg.mgr)
+	s := newScheduleAPI(newScheduleCP(cfg.mgr))
+	auth := memberAuth{cfg.mgr}
+	tp := newTeamsPermissionAPI(cfg.mgr)
 	mux.HandleFunc("GET /internal/schedules", s.withScheduleToken(s.list))
 	mux.HandleFunc("POST /internal/schedules", s.withScheduleToken(s.create))
 	// The one token write that is not held: the CP builds the whole row (schedule_limit_resume.go).
@@ -728,24 +730,24 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	// translation. update IS exposed (P5.2 detail/edit modal): the Console form edits the
 	// STRUCTURED fields directly (spec_kind/spec/tz/label/prompt/wake/agent/model), which
 	// needs no NL translation — the same structured patch the operator's update tool sends.
-	mux.HandleFunc("GET /api/schedules", scheduleMember(s, s.list))
-	mux.HandleFunc("GET /api/schedules/{id}/runs", scheduleMember(s, s.runs))
-	mux.HandleFunc("PATCH /api/schedules/{id}", scheduleMember(s, s.update))
-	mux.HandleFunc("POST /api/schedules/{id}/approve", scheduleMember(s, s.approve))
-	mux.HandleFunc("POST /api/schedules/{id}/pause", scheduleMember(s, s.pause))
-	mux.HandleFunc("POST /api/schedules/{id}/resume", scheduleMember(s, s.resume))
-	mux.HandleFunc("POST /api/schedules/{id}/run-now", scheduleMember(s, s.runNow))
-	mux.HandleFunc("DELETE /api/schedules/{id}", scheduleMember(s, s.delete))
+	mux.HandleFunc("GET /api/schedules", scheduleMember(auth, s.list))
+	mux.HandleFunc("GET /api/schedules/{id}/runs", scheduleMember(auth, s.runs))
+	mux.HandleFunc("PATCH /api/schedules/{id}", scheduleMember(auth, s.update))
+	mux.HandleFunc("POST /api/schedules/{id}/approve", scheduleMember(auth, s.approve))
+	mux.HandleFunc("POST /api/schedules/{id}/pause", scheduleMember(auth, s.pause))
+	mux.HandleFunc("POST /api/schedules/{id}/resume", scheduleMember(auth, s.resume))
+	mux.HandleFunc("POST /api/schedules/{id}/run-now", scheduleMember(auth, s.runNow))
+	mux.HandleFunc("DELETE /api/schedules/{id}", scheduleMember(auth, s.delete))
 	// The permission to post to Teams without a card (ADR 0154 decision 8): member only, on purpose.
-	mux.HandleFunc("GET /api/schedules/{id}/teams-permission", scheduleMember(s, s.teamsPermission))
-	mux.HandleFunc("DELETE /api/schedules/{id}/teams-permission", scheduleMember(s, s.stopTeamsPermission))
+	mux.HandleFunc("GET /api/schedules/{id}/teams-permission", scheduleMember(auth, tp.teamsPermission))
+	mux.HandleFunc("DELETE /api/schedules/{id}/teams-permission", scheduleMember(auth, tp.stopTeamsPermission))
 }
 
 // scheduleMember wraps a membership-scoped schedule handler in the gateway member auth so
 // the Console can reach it, dropping the Identity that withMembership also resolves (the
 // schedule handlers key everything off mv.MembershipID).
-func scheduleMember(s scheduleAPI, h func(http.ResponseWriter, *http.Request, store.MembershipView)) http.HandlerFunc {
-	return s.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+func scheduleMember(auth memberAuth, h func(http.ResponseWriter, *http.Request, store.MembershipView)) http.HandlerFunc {
+	return auth.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
 		h(w, r, mv)
 	})
 }
@@ -879,7 +881,7 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("DELETE /api/connections/teams", proxy.withResolved(cfg.teamsDisconnect(rest)))
 	mux.HandleFunc("POST /api/connections/teams/confirm", proxy.withResolved(cfg.teamsConfirm(rest)))
 	// Beside its GET and DELETE in registerScheduleRoutes; this one asks the Agent for the destination.
-	mux.HandleFunc("PUT /api/schedules/{id}/teams-permission", withRes(cfg.giveTeamsPermission(newScheduleAPI(cfg.mgr))))
+	mux.HandleFunc("PUT /api/schedules/{id}/teams-permission", withRes(cfg.giveTeamsPermission(newTeamsPermissionAPI(cfg.mgr))))
 	mux.HandleFunc("GET "+teamssignin.CallbackPath, cfg.teams().Callback)
 	// Which OAuth buttons this member's tenant can offer (docs/log/71 §71.4). CP-native and
 	// separate from GET /api/connections on purpose: that one is proxied to the Agent

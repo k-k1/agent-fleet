@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -55,11 +56,11 @@ func (a *fakeAssistantAgent) handler() http.Handler {
 	})
 }
 
-func newAssistantFixture(t *testing.T, a *fakeAssistantAgent) (*wakeFirer, *resolved) {
+func newAssistantFixture(t *testing.T, a *fakeAssistantAgent) (*wakeFirer, *schedsrv.Workspace) {
 	t.Helper()
 	srv := httptest.NewServer(a.handler())
 	t.Cleanup(srv.Close)
-	return &wakeFirer{}, &resolved{rt: stubRuntime{endpoint: srv.URL}}
+	return &wakeFirer{cp: scheduleCPOn(nil)}, &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}
 }
 
 func TestFireAssistantPinnedConv(t *testing.T) {

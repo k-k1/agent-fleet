@@ -160,7 +160,7 @@ func waitRuns(t *testing.T, ctx context.Context, st *store.SQL, id, membershipID
 // ledger, and appends a run — no hand-driven tick anywhere.
 func TestLiveOperatorCreateThenTickerFires(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: "m1", TenantID: "default"}
 
 	// Mark the scheduler enabled so create's response mirrors a real firing deployment
@@ -239,7 +239,7 @@ func TestLiveOperatorCreateThenTickerFires(t *testing.T) {
 // test a schedule actually reaches the firer.
 func TestLiveRunNowFiresThroughTicker(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: "m1", TenantID: "default"}
 	prev := schedulerRunning
 	schedulerRunning = true

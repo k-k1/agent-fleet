@@ -12,7 +12,7 @@ import (
 // patch leaves it alone. Every check reads the stored row, not just the response.
 func TestScheduleShowInSessionsRoundTrip(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
-	api := newScheduleAPI(&manager{store: st})
+	api := newScheduleAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: "m1", TenantID: "default"}
 	stored := func(id string) bool {
 		t.Helper()
