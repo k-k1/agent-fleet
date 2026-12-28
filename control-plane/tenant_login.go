@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
@@ -35,26 +34,6 @@ import (
 // tenantRuleTTL moved to internal/auth (auth.TenantRuleTTL) because the
 // tenant-defined provider registry went there and uses the same value; it is
 // called directly on internal/auth (the alias_auth.go layer was reclaimed).
-
-// entryReadFaultKey carries one judgment's fault flag in its context: a read behind the entry gate
-// (the allowlist file, the tenant rules snapshot, the roster lookup) failed and was answered as
-// "no". The gate's bool cannot say so itself, and identityStillAllowed must not treat such a "no"
-// as final. The flag belongs to one call: a process-wide count lets another request's failure turn
-// a definitive denial into "could not tell".
-type entryReadFaultKey struct{}
-
-// withEntryReadFault returns a context whose entry-gate reads report failures into the flag.
-func withEntryReadFault(ctx context.Context) (context.Context, *atomic.Bool) {
-	failed := new(atomic.Bool)
-	return context.WithValue(ctx, entryReadFaultKey{}, failed), failed
-}
-
-// noteEntryReadFault records a failed read. Without a flag in ctx nobody is asking.
-func noteEntryReadFault(ctx context.Context) {
-	if failed, ok := ctx.Value(entryReadFaultKey{}).(*atomic.Bool); ok {
-		failed.Store(true)
-	}
-}
 
 // tenantLoginStore is the narrow store view this cache needs.
 type tenantLoginStore interface {
@@ -133,7 +112,7 @@ func (c *tenantLoginCache) snapshot(ctx context.Context) *tenantRuleSnapshot {
 	if err != nil {
 		log.Printf("tenant login rules: %v (using the previous snapshot)", err)
 		// A stale snapshot is still a failed read: an entry-gate "no" built on it is not final.
-		noteEntryReadFault(ctx)
+		auth.NoteEntryReadFault(ctx)
 		c.mu.Lock()
 		s := c.snap
 		c.mu.Unlock()
@@ -211,7 +190,7 @@ func (c *tenantLoginCache) entryAllowed(ctx context.Context, email string) bool 
 	}
 	snap := c.snapshot(ctx)
 	if snap == nil {
-		noteEntryReadFault(ctx)
+		auth.NoteEntryReadFault(ctx)
 	} else if _, ok := snap.autoJoin[email[at+1:]]; ok {
 		return true
 	}
@@ -233,7 +212,7 @@ func (c *tenantLoginCache) hasMembership(ctx context.Context, email string) bool
 	if err != nil {
 		// Do not cache an error as a denial: the next request re-asks.
 		log.Printf("tenant login: membership lookup for %s: %v", email, err)
-		noteEntryReadFault(ctx)
+		auth.NoteEntryReadFault(ctx)
 		return false
 	}
 	c.mu.Lock()

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
@@ -747,7 +748,7 @@ func TestIdentityStillAllowedIgnoresAnUnrelatedReadFailure(t *testing.T) {
 	interrupted := 0
 	e.mgr.tenantLogin = newTenantLoginCache(rosterInterrupted{SQL: e.mgr.store.(*store.SQL), during: func() {
 		interrupted++
-		otherCtx, otherFailed := withEntryReadFault(context.Background())
+		otherCtx, otherFailed := auth.WithEntryReadFault(context.Background())
 		other.emailAllowed(otherCtx, "someone@example.com")
 		if !otherFailed.Load() {
 			t.Error("the unrelated read did not fail, so this test proves nothing")
@@ -822,6 +823,65 @@ func TestIdentityStillAllowedKeepsCredentialsWhenTheRulesRefreshFails(t *testing
 	if !c.identityStillAllowed(ctx, e.Ident) {
 		t.Error("a failed rules refresh behind a stale snapshot revoked credentials")
 	}
+}
+
+// flakyIdPs serves one tenant-defined provider and fails its refresh while `fail` is set.
+type flakyIdPs struct {
+	row  store.TenantIdP
+	fail bool
+}
+
+func (f *flakyIdPs) ListActiveTenantIdPs(context.Context) ([]store.TenantIdP, map[string]store.TenantRef, error) {
+	if f.fail {
+		return nil, nil, errors.New("transient")
+	}
+	return []store.TenantIdP{f.row}, map[string]store.TenantRef{f.row.TenantID: {Slug: "acme"}}, nil
+}
+
+// linksOnly answers the one store read of the judgment itself, so the test can run on a fake clock
+// without a database.
+type linksOnly struct {
+	store.Store
+	links []store.LinkedProvider
+}
+
+func (l linksOnly) ListLinkedProviders(context.Context, string) ([]store.LinkedProvider, error) {
+	return l.links, nil
+}
+
+func TestIdentityStillAllowedKeepsCredentialsWhenTheProviderRefreshFails(t *testing.T) {
+	t.Parallel()
+	// The fake clock carries the cached definition past its TTL.
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		ident := store.Identity{ID: "p1"}
+		links := linksOnly{links: []store.LinkedProvider{{Provider: auth.TenantProviderID("acme", "sso"), Subject: "s1", Email: "dev@new.example"}}}
+		fi := &flakyIdPs{row: store.TenantIdP{ID: "i1", TenantID: "t1", Name: "sso", Issuer: "https://idp.example.com",
+			ClientID: "c", Trust: auth.TrustIssuer, AllowedDomains: "old.example", UpdatedAt: "1"}}
+		reg := auth.NewTenantIdPRegistry(fi, func(context.Context, string, string) (string, error) { return "secret", nil })
+		c := config{mgr: &manager{store: links, tenantIdP: reg}}
+		// Positive control: with a readable definition this is a definitive denial.
+		if c.identityStillAllowed(ctx, ident) {
+			t.Fatal("a definitive denial must answer false")
+		}
+		// Another replica admits the domain; this process keeps the old definition and cannot refresh it.
+		fi.row.AllowedDomains, fi.row.UpdatedAt = "new.example", "2"
+		fi.fail = true
+		time.Sleep(auth.TenantRuleTTL + time.Second)
+		if !c.identityStillAllowed(ctx, ident) {
+			t.Error("a failed provider refresh behind a stale definition revoked credentials")
+		}
+		// Once the refresh works the current definition decides again, a denial included.
+		fi.fail = false
+		if !c.identityStillAllowed(ctx, ident) {
+			t.Error("the current definition admits the address")
+		}
+		fi.row.AllowedDomains, fi.row.UpdatedAt = "old.example", "3"
+		time.Sleep(auth.TenantRuleTTL + time.Second)
+		if c.identityStillAllowed(ctx, ident) {
+			t.Error("a definitive denial after the recovery must answer false")
+		}
+	})
 }
 
 func TestCodeAndConsentRowsAreIssuedUnderTheMembershipLock(t *testing.T) {
