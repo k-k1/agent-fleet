@@ -5,6 +5,7 @@ package sessionx
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,6 +112,43 @@ func TestInjectionIsRefusedWhenTheSessionEndsDuringTheWait(t *testing.T) {
 	}
 }
 
+// endServer ends the pane's session, the server's only one, and returns once the server has
+// stopped serving. It exits after kill-session has returned, and a new-session that still reaches
+// it succeeds there with a new pane id instead of the old one.
+func (p *bootPane) endServer() {
+	p.t.Helper()
+	if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
+		p.t.Fatal(err)
+	}
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		// Only tmux saying there is no server counts: a call that timed out on a loaded host
+		// fails too, with the server still there.
+		out, err := tmuxx.CombinedOutput("list-sessions")
+		if err != nil && tmuxx.SaysAbsent(string(out)) {
+			return
+		}
+		if time.Now().After(deadline) {
+			p.t.Fatalf("the tmux server never exited: %v %s", err, out)
+		}
+	}
+}
+
+// startAgain is new-session under the ended session's name, retried in case tmux refuses the
+// first client after a server's exit.
+func (p *bootPane) startAgain(args ...string) {
+	p.t.Helper()
+	args = append([]string{"new-session", "-d", "-s", p.tn}, args...)
+	var out []byte
+	var err error
+	for i := 0; i < 100; i++ {
+		if out, err = tmuxx.CombinedOutput(args...); err == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	p.t.Fatalf("tmux new-session: %v %s", err, out)
+}
+
 // relaunch ends the session and starts it again, with the old pane id or (keepServer) a new one.
 // The returned check reads the new launch's first line, which a sentinel typed now is exactly when
 // the injection typed nothing.
@@ -121,23 +159,13 @@ func (p *bootPane) relaunch(keepServer bool) (untyped func()) {
 		if out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", "keep", "sleep 60"); err != nil {
 			p.t.Fatalf("tmux: %v %s", err, out)
 		}
-	}
-	if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
-		p.t.Fatal(err)
-	}
-	// Retried: the last session's end takes the server with it, which may still be exiting.
-	var out []byte
-	var err error
-	for i := 0; i < 100; i++ {
-		if out, err = tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-e", "GOT="+got,
-			`bash --norc -c 'read -r line; echo "$line" >"$GOT"; sleep 60'`); err == nil {
-			break
+		if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
+			p.t.Fatal(err)
 		}
-		time.Sleep(20 * time.Millisecond)
+	} else {
+		p.endServer()
 	}
-	if err != nil {
-		p.t.Fatalf("tmux new-session: %v %s", err, out)
-	}
+	p.startAgain("-e", "GOT="+got, `bash --norc -c 'read -r line; echo "$line" >"$GOT"; sleep 60'`)
 	if same := tmuxx.SessionPaneID(p.tn) == p.pane; same == keepServer {
 		p.t.Fatalf("relaunched pane id same = %v", same)
 	}
@@ -161,6 +189,22 @@ func (p *bootPane) relaunch(keepServer bool) (untyped func()) {
 }
 
 var relaunches = map[string]bool{"another pane id": true, "the same pane id": false}
+
+// A tmux server does not exit while a client is connected to it, so a held connection makes the
+// exit as late as a loaded host can.
+func TestRelaunchWaitsForTheOldTmuxServer(t *testing.T) {
+	p, _ := newInstallPane(t, "relaunchwait")
+	sock, err := tmuxx.Output("display-message", "-p", "#{socket_path}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("unix", strings.TrimSpace(string(sock)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(500*time.Millisecond, func() { _ = conn.Close() })
+	p.relaunch(false)()
+}
 
 // A relaunch during the wait must not get the text, whether or not it has the old pane's id.
 func TestInjectionIsRefusedWhenTheSessionIsRelaunchedDuringTheWait(t *testing.T) {

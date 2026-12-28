@@ -157,14 +157,12 @@ func TestKiroInitialPromptIsNotTypedIntoTheNextLaunch(t *testing.T) {
 			initialReadyBudget, initialInstallBudget = time.Minute, time.Minute
 			got := filepath.Join(t.TempDir(), "next")
 			p.onFirstPause = func() {
-				if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
-					t.Fatal(err)
-				}
+				p.endServer()
 				release()
 				script := `echo 'ask a question or describe a task'; read -r line; echo "$line" >"$GOT"; sleep 60`
-				if out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", p.tn, "-x", "200", "-y", "50",
-					"-e", "GOT="+got, "bash --norc -c "+session.ShellQuote(script)); err != nil {
-					t.Fatalf("tmux new-session: %v %s", err, out)
+				p.startAgain("-x", "200", "-y", "50", "-e", "GOT="+got, "bash --norc -c "+session.ShellQuote(script))
+				if id := tmuxx.SessionPaneID(p.tn); id != p.pane {
+					t.Fatalf("the next launch has pane %s, want the old id %s", id, p.pane)
 				}
 				p.waitPane("ask a question")
 				if installs {
