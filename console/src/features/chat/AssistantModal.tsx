@@ -15,6 +15,7 @@ import { readerVoiceChoices } from "./tts.ts";
 import { loadSpeakers } from "./ttsSpeakers.ts";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { useOfferedChatKinds } from "../settings/personal/offeredChatKinds.ts";
+import { watchLeft } from "./useLeft.ts";
 
 // AssistantModal creates or edits a user-defined assistant template (docs/log/19 Q2):
 // name, backend agent, optional model, a persona (system prompt), a tool grant, and
@@ -127,6 +128,8 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
     e.preventDefault();
     if (!canSubmit) return;
     setBusy(true);
+    // A save that ends after a change of user or tenant must not close what the host opened since.
+    const gone = watchLeft();
     try {
       await onSave({
         name: name.trim(),
@@ -143,7 +146,7 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
         integrations,
         voice,
       });
-      onClose();
+      if (!gone()) onClose();
     } catch {
       // Save failed (onSave owns the toast); the modal stays open so nothing typed is lost.
     } finally {

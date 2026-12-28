@@ -25,6 +25,8 @@ export interface ConfirmOptions {
   // Optional second affirmative button; it resolves true after calling onSecondary.
   secondaryLabel?: string;
   onSecondary?: () => void;
+  // Takes the question back when it aborts: the dialog closes and resolves false.
+  signal?: AbortSignal;
 }
 
 type ConfirmFn = (opts: ConfirmOptions) => Promise<boolean>;
@@ -47,10 +49,18 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     // answering: the swap would keep focus on the (relabelled) confirm button and let the
     // member's pending Enter / Space approve the program's request.
     if (opts.safeFocus && resolver.current) return Promise.resolve(false);
+    if (opts.signal?.aborted) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       resolver.current?.(false); // a prior request that never settled → false
       resolver.current = resolve;
       setReq(opts);
+      opts.signal?.addEventListener("abort", () => {
+        // Only its own question: a later one may hold the dialog by now.
+        if (resolver.current !== resolve) return;
+        resolver.current = null;
+        setReq(null);
+        resolve(false);
+      });
     });
   }, []);
 

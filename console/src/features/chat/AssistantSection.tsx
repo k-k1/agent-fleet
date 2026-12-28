@@ -25,6 +25,7 @@ import { openChat, openAssistantDraft, convTarget, draftTarget } from "./open.ts
 import { AssistantRow } from "../assistant/AssistantRow.tsx";
 import { AssistantModal } from "./AssistantModal.tsx";
 import { ConversationMenu, refreshConversations } from "./ConversationMenu.tsx";
+import { askUntilLeft, UntilLeft } from "./useLeft.ts";
 import { assistantName, assistantDesc, assistantSaveError } from "./assistantI18n.ts";
 import { useActiveWorkingSet, convInSet } from "../../lib/workingSetsStore.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -191,7 +192,7 @@ export const AssistantSection = memo(function AssistantSection() {
   };
 
   const deleteAssistant = async (a: Assistant) => {
-    const ok = await askConfirm({
+    const ok = await askUntilLeft(askConfirm, {
       title: tr("asst.delete_assistant"),
       body: tr("asst.delete_confirm", { name: a.name }),
       confirmLabel: tr("asst.delete"),
@@ -370,60 +371,72 @@ export const AssistantSection = memo(function AssistantSection() {
             })}
           </ul>
         )}
-        {menu &&
-          createPortal(
-            <ul className="ui-menu" ref={menuRef} style={{ left: menu.x, top: menu.y }} role="menu" onMouseDown={(e) => e.stopPropagation()}>
-              <li>
-                <button type="button" className="ui-menu-item" onClick={() => runMenu(() => startChat(menu.a))}>
-                  <Icon name="comment" /> {tr("asst.new_chat")}
-                </button>
-              </li>
-              <li>
-                <button type="button" className="ui-menu-item" onClick={() => runMenu(() => openTargetInNew(draftTarget(menu.a.id), true))}>
-                  <Icon name="split-horizontal" /> {tr("asst.open_new_pane")}
-                </button>
-              </li>
-              {!menu.a.builtin && (
-                <>
-                  <li className="ui-menu-sep" aria-hidden="true" />
-                  <li>
-                    <button type="button" className="ui-menu-item" onClick={() => runMenu(() => setEditing(menu.a))}>
-                      <Icon name="edit" /> {tr("asst.edit")}
-                    </button>
-                  </li>
-                  <li>
-                    <button type="button" className="ui-menu-item danger" onClick={() => runMenu(() => void deleteAssistant(menu.a))}>
-                      <Icon name="trash" /> {tr("asst.delete")}
-                    </button>
-                  </li>
-                </>
-              )}
-            </ul>,
-            document.body,
-          )}
+        {menu && (
+          <UntilLeft onLeft={() => setMenu(null)}>
+            {createPortal(
+              <ul className="ui-menu" ref={menuRef} style={{ left: menu.x, top: menu.y }} role="menu" onMouseDown={(e) => e.stopPropagation()}>
+                <li>
+                  <button type="button" className="ui-menu-item" onClick={() => runMenu(() => startChat(menu.a))}>
+                    <Icon name="comment" /> {tr("asst.new_chat")}
+                  </button>
+                </li>
+                <li>
+                  <button type="button" className="ui-menu-item" onClick={() => runMenu(() => openTargetInNew(draftTarget(menu.a.id), true))}>
+                    <Icon name="split-horizontal" /> {tr("asst.open_new_pane")}
+                  </button>
+                </li>
+                {!menu.a.builtin && (
+                  <>
+                    <li className="ui-menu-sep" aria-hidden="true" />
+                    <li>
+                      <button type="button" className="ui-menu-item" onClick={() => runMenu(() => setEditing(menu.a))}>
+                        <Icon name="edit" /> {tr("asst.edit")}
+                      </button>
+                    </li>
+                    <li>
+                      <button type="button" className="ui-menu-item danger" onClick={() => runMenu(() => void deleteAssistant(menu.a))}>
+                        <Icon name="trash" /> {tr("asst.delete")}
+                      </button>
+                    </li>
+                  </>
+                )}
+              </ul>,
+              document.body,
+            )}
+          </UntilLeft>
+        )}
       </Section>
 
       {(creating || editing) && (
-        <AssistantModal
-          initial={editing}
-          onClose={() => {
+        <UntilLeft
+          onLeft={() => {
             setCreating(false);
             setEditing(null);
           }}
-          onSave={saveAssistant}
-        />
+        >
+          <AssistantModal
+            initial={editing}
+            onClose={() => {
+              setCreating(false);
+              setEditing(null);
+            }}
+            onSave={saveAssistant}
+          />
+        </UntilLeft>
       )}
       {convMenu && (
-        <ConversationMenu
-          c={convMenu.c}
-          open={convMenu.open}
-          place={(el) => {
-            const bounds = el.closest<HTMLElement>(".app-rail");
-            if (convMenu.anchor) placeFixed(el, convMenu.anchor.right - el.offsetWidth, convMenu.anchor.bottom + 2, bounds);
-            else placeFixed(el, convMenu.x, convMenu.y, bounds);
-          }}
-          onClose={() => setConvMenu((m) => (m ? { ...m, open: false } : m))}
-        />
+        <UntilLeft onLeft={() => setConvMenu(null)}>
+          <ConversationMenu
+            c={convMenu.c}
+            open={convMenu.open}
+            place={(el) => {
+              const bounds = el.closest<HTMLElement>(".app-rail");
+              if (convMenu.anchor) placeFixed(el, convMenu.anchor.right - el.offsetWidth, convMenu.anchor.bottom + 2, bounds);
+              else placeFixed(el, convMenu.x, convMenu.y, bounds);
+            }}
+            onClose={() => setConvMenu((m) => (m ? { ...m, open: false } : m))}
+          />
+        </UntilLeft>
       )}
     </>
   );
