@@ -743,7 +743,7 @@ func (e *ecsRuntime) Start(ctx context.Context) error {
 //
 // So convergence is the poller's job: startResolved answers with the live State()
 // ("starting"), the Console keeps polling GET /api/workspace, and the scheduler's
-// wake has its own tolerant awaitAgentReady after the start. A readiness failure
+// wake has its own tolerant AwaitAgentReady after the start. A readiness failure
 // must still NEVER fail Start — that would flip a legitimately starting workspace
 // to "failed" (P3-7 stage 5, finding A) — which is now structural: nothing reads it.
 //

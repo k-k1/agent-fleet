@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -126,7 +127,7 @@ func (c memoCPAdapter) TouchWorkspace(ctx context.Context, workspaceID string) e
 // memoWakerAdapter answers memosrv.Waker from the scheduler's WakeFirer.
 type memoWakerAdapter struct {
 	m *manager
-	f *WakeFirer
+	f *schedsrv.WakeFirer
 }
 
 func (w memoWakerAdapter) ScheduleRelease(release func()) { w.f.ScheduleRelease(release) }
@@ -140,7 +141,7 @@ func (w memoWakerAdapter) AwaitAgentReady(ctx context.Context, rt runtime.Runtim
 }
 
 // memoQueueRunnerFor is the queue runner that wakes and waits through f.
-func memoQueueRunnerFor(m *manager, f *WakeFirer) *memosrv.QueueRunner {
+func memoQueueRunnerFor(m *manager, f *schedsrv.WakeFirer) *memosrv.QueueRunner {
 	return memosrv.NewQueueRunner(newMemoCP(m), memoWakerAdapter{m, f}, f.ReadyTimeout)
 }
 

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 )
 
 func TestMCPTokenRoundTrip(t *testing.T) {
@@ -29,8 +30,8 @@ func TestMCPTokenRoundTrip(t *testing.T) {
 	}
 	bad := []string{
 		"", "nope", "afm_", "afm_bad.tag",
-		mcpsrv.MintMCPToken(key, "membership-1") + "x",                                 // tampered tag
-		MintToken(SignKey([]byte("0123456789abcdef0123456789abcdef")), "membership-1"), // wrong credential
+		mcpsrv.MintMCPToken(key, "membership-1") + "x",                                                   // tampered tag
+		schedsrv.MintToken(schedsrv.SignKey([]byte("0123456789abcdef0123456789abcdef")), "membership-1"), // wrong credential
 	}
 	for _, b := range bad {
 		if _, ok := mcpsrv.VerifyMCPToken(key, b); ok {

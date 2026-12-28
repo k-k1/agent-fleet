@@ -161,7 +161,7 @@ func (sc Schedule) FireOrigin() string {
 }
 
 // ScheduleStore is the scheduled-execution definition store (docs/log/38 + ADR0021).
-// The CP-resident scheduler (scheduler.go) reads ListDueSchedules on every tick and
+// The CP-resident scheduler (internal/schedsrv/scheduler.go) reads ListDueSchedules on every tick and
 // stamps the fire ledger via RecordScheduleFire; the operator MCP (P3) drives the
 // membership-scoped CRUD. Mutations that a member issues carry membership_id in the
 // WHERE so one member never touches another's rows.

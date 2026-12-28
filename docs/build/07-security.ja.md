@@ -547,7 +547,7 @@ agent は `secrets.enc` を読み、`secrets.json` を移行しないので、�
 | `af-git-token-sign/v1` | git HTTP token (`git_http.go`) |
 | `af-git-oauth-token-sign/v1` | Git OAuth bridge token (`git_oauth_bridge.go`) |
 | `af-memo-token-sign/v1` | memo token (`internal/memosrv/bridge.go`) |
-| `af-schedule-token-sign/v1` | schedule token (`schedule_bridge.go`) |
+| `af-schedule-token-sign/v1` | schedule token (`internal/schedsrv/bridge.go`) |
 | `af-mcp-token-sign/v1` | MCP token (`internal/mcpsrv/mcp_server_bridge.go`) |
 | `af-docs-token-sign/v1` | docs token (`docs_bridge.go`) |
 | `af-engine-token-sign/v1` | engine token (`engine_token.go`) |

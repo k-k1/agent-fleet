@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -102,13 +104,14 @@ func TestSessionCreateRefusesAnAgentThatDoesNotEnforce(t *testing.T) {
 // A schedule's save under a restricted tenant: a forbidden route is not saved, an allowed one, an
 // empty selection and an assistant schedule are.
 func TestScheduleSaveUnderTheCredentialPolicy(t *testing.T) {
-	api, ctx, mv := newSchedAPITest(t)
-	tn, err := api.cp.Store().EnsureDefaultTenant(ctx)
+	ctx, st := t.Context(), openLimitStore(t)
+	api, mv := schedsrv.NewAPI(scheduleCPOn(st)), store.MembershipView{MembershipID: "m1"}
+	tn, err := st.EnsureDefaultTenant(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mv.TenantID = tn.ID
-	restrictTenant(t, api.cp.Store(), tn.ID)
+	restrictTenant(t, st, tn.ID)
 	const base = `"spec_kind":"cron","spec":"0 9 * * *","prompt":"x"`
 	rec := doJSON(api.Create, mv, "POST", `{`+base+`,"route":"anthropic-subscription"}`, "")
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "route_forbidden") {
@@ -122,7 +125,11 @@ func TestScheduleSaveUnderTheCredentialPolicy(t *testing.T) {
 	// An edit onto a forbidden route is refused too.
 	rec = doJSON(api.Create, mv, "POST", `{`+base+`}`, "")
 	id := extractScheduleID(t, rec.Body.String())
-	if rec := consolePatch(api, mv, `{"route":"anthropic-subscription"}`, id); rec.Code != http.StatusForbidden {
+	row, _, err := st.GetSchedule(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := doJSON(api.Update, mv, "PATCH", `{"generation":`+strconv.Itoa(row.Generation)+`,"route":"anthropic-subscription"}`, id); rec.Code != http.StatusForbidden {
 		t.Errorf("an edit onto a forbidden route: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -140,18 +147,18 @@ func extractScheduleID(t *testing.T, body string) string {
 // A fire after a tightening refuses the run before anything is woken; the failed run is what
 // notifies the member (scheduler notifyOutcome).
 func TestFireRefusesARouteThePolicyForbids(t *testing.T) {
-	api, ctx, _ := newSchedAPITest(t)
-	tn, err := api.cp.Store().EnsureDefaultTenant(ctx)
+	ctx, st := t.Context(), openLimitStore(t)
+	tn, err := st.EnsureDefaultTenant(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	restrictTenant(t, api.cp.Store(), tn.ID)
-	_, _, err = (&WakeFirer{cp: api.cp}).Fire(ctx, store.Schedule{ID: "s", SessionMode: "new", AgentKind: "claude",
+	restrictTenant(t, st, tn.ID)
+	_, _, err = schedsrv.NewWakeFirer(scheduleCPOn(st), 0, 0).Fire(ctx, store.Schedule{ID: "s", SessionMode: "new", AgentKind: "claude",
 		TenantID: tn.ID, MembershipID: "m-none", Route: "anthropic-subscription"}, time.Now())
 	if err == nil || !strings.Contains(err.Error(), "route_forbidden") {
 		t.Errorf("fire = %v, want a route_forbidden refusal", err)
 	}
-	var retry Retryable
+	var retry schedsrv.Retryable
 	if errors.As(err, &retry) {
 		t.Error("a policy refusal must not be retried")
 	}
@@ -160,26 +167,26 @@ func TestFireRefusesARouteThePolicyForbids(t *testing.T) {
 // A fire that meets a ceiling recorded by a newer Control Plane (a rollover) is retried on the
 // same slot, not recorded as a failed run that advances the ledger.
 func TestFireRetriesWhileTheCeilingBelongsToANewerControlPlane(t *testing.T) {
-	api, ctx, _ := newSchedAPITest(t)
-	tn, err := api.cp.Store().EnsureDefaultTenant(ctx)
+	ctx, st := t.Context(), openLimitStore(t)
+	tn, err := st.EnsureDefaultTenant(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := api.cp.Store().PutCeiling(ctx, `{"classes":["provided"]}`, "operator", store.CeilingWriterKey(1<<62, "z"), nil); err != nil {
+	if _, _, err := st.PutCeiling(ctx, `{"classes":["provided"]}`, "operator", store.CeilingWriterKey(1<<62, "z"), nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AF_MODEL_ROUTE_CEILING", "")
 	if err := routepolicysrv.LoadCeiling(); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = (&WakeFirer{cp: api.cp}).Fire(ctx, store.Schedule{ID: "s", SessionMode: "new", AgentKind: "claude",
+	_, _, err = schedsrv.NewWakeFirer(scheduleCPOn(st), 0, 0).Fire(ctx, store.Schedule{ID: "s", SessionMode: "new", AgentKind: "claude",
 		TenantID: tn.ID, MembershipID: "m-none", Route: "anthropic-subscription"}, time.Now())
-	var retry Retryable
+	var retry schedsrv.Retryable
 	if !errors.As(err, &retry) {
 		t.Errorf("fire = %v, want a retryable error", err)
 	}
 	// The hosted MCP reads the same state as "try again", not as a policy that hides every kind.
-	if _, err := (cpDeps{&manager{store: api.cp.Store()}}).HiddenKinds(ctx, tn.ID); !errors.Is(err, mcpsrv.ErrPolicyUnsettled) {
+	if _, err := (cpDeps{&manager{store: st}}).HiddenKinds(ctx, tn.ID); !errors.Is(err, mcpsrv.ErrPolicyUnsettled) {
 		t.Errorf("HiddenKinds = %v, want mcpsrv.ErrPolicyUnsettled", err)
 	}
 }

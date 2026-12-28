@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
 	"os"
 	"path/filepath"
@@ -19,7 +17,10 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 )
@@ -634,7 +635,7 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 			// Schedule bridge (docs/log/38 P3): separate per-membership token so the
 			// operator MCP can drive /internal/schedules over the same hairpin. A
 			// distinct credential from the memo token — a leak is scoped to schedules.
-			"AF_SCHEDULE_TOKEN="+MintToken(at(SignKey(root)), ws.MembershipID),
+			"AF_SCHEDULE_TOKEN="+schedsrv.MintToken(at(schedsrv.SignKey(root)), ws.MembershipID),
 			// MCP registry bridge (docs/log/48 P4): the agent polls /internal/mcp-servers for
 			// this tenant's distributed MCP definitions. Its own credential, because the
 			// response can carry tenant secrets (a user_secret=0 server's headers) — a leak

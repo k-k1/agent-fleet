@@ -115,14 +115,7 @@ resolver.go
 rewrap_keys.go
 routes.go
 runtime_seam.go
-schedule.go
-schedule_bridge.go
 schedule_wiring.go
-scheduler.go
-scheduler_assistant.go
-scheduler_gate.go
-scheduler_reuse.go
-scheduler_wake.go
 session_catalog_read.go
 session_catalog_sync.go
 session_handoff.go

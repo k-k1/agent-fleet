@@ -270,7 +270,7 @@ describe("retargetOffer", () => {
   });
 });
 
-// The same cases as reuseRouteMismatch in control-plane/scheduler_reuse.go, which decides at the fire.
+// The same cases as reuseRouteMismatch in control-plane/internal/schedsrv/reuse.go, which decides at the fire.
 describe("routeConnectionMatches", () => {
   it("compares a whole name when it carries an @", () => {
     expect(routeConnectionMatches("prof@us", "prof@us")).toBe(true);

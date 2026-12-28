@@ -146,7 +146,7 @@ export function successorBlocked(s: ScheduleDTO, to: string, sessions: Session[]
 }
 
 /** Does a session's connection satisfy the schedule's? The same rules as reuseRouteMismatch in
- * control-plane/scheduler_reuse.go, which decides at the next fire: an AWS-profile connection is stored
+ * control-plane/internal/schedsrv/reuse.go, which decides at the next fire: an AWS-profile connection is stored
  * bound to its identity ("<id>@<region>#<fingerprint>"), so a schedule naming the profile and region,
  * or the profile with an empty region ("<id>@"), matches the session it was bound from; a name with
  * "@" must then match whole, and a bare slot name is compared by slot. */

@@ -38,6 +38,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/writegate"
 )
@@ -339,7 +340,7 @@ func main() {
 	if err := mgr.backfill(ctx); err != nil {
 		log.Printf("backfill warning: %v", err)
 	}
-	if _, _, err := schedlimit.ReleaseHeld(ctx, st, time.Now().UTC(), RetryWindow, nil); err != nil {
+	if _, _, err := schedlimit.ReleaseHeld(ctx, st, time.Now().UTC(), schedsrv.RetryWindow, nil); err != nil {
 		log.Printf("WARNING: release held usage-limit resumes: %v", err)
 	}
 
@@ -650,17 +651,17 @@ func main() {
 		// so simultaneous wakes don't OOM the shared host. Default 2m; AF_SCHEDULE_JITTER=0
 		// disables. Set before any schedule's next_run is computed so it takes effect.
 		if strings.TrimSpace(os.Getenv("AF_SCHEDULE_JITTER")) == "0" {
-			JitterMax = 0
+			schedsrv.JitterMax = 0
 		} else {
-			JitterMax = envx.DurationOr(os.Getenv("AF_SCHEDULE_JITTER"), 2*time.Minute)
+			schedsrv.JitterMax = envx.DurationOr(os.Getenv("AF_SCHEDULE_JITTER"), 2*time.Minute)
 		}
-		firer := NewWakeFirer(newScheduleCP(mgr), settle, ready)
-		Running = true // so the operator API stops warning that fires never happen
-		sched := New(mgr.store, firer, iv).WithGate(mgr.store, firer).WithQueue(memoQueueRunnerFor(mgr, firer))
+		firer := schedsrv.NewWakeFirer(newScheduleCP(mgr), settle, ready)
+		schedsrv.Running = true // so the operator API stops warning that fires never happen
+		sched := schedsrv.New(mgr.store, firer, iv).WithGate(mgr.store, firer).WithQueue(memoQueueRunnerFor(mgr, firer))
 		sched.PendingLimitResumeID = firer.PendingLimitResumeID
 		go sched.Run(context.Background())
-		LogFirerNote(firer)
-		log.Printf("scheduler: enabled (interval=%s settle=%s wake_timeout=%s jitter=%s)", iv, settle, ready, JitterMax)
+		schedsrv.LogFirerNote(firer)
+		log.Printf("scheduler: enabled (interval=%s settle=%s wake_timeout=%s jitter=%s)", iv, settle, ready, schedsrv.JitterMax)
 	}
 	// AF_MEMO_QUEUE_REPO_RECHECK reads each enabled queue's repository settings file again on this
 	// interval, in running workspaces only, so the Console can say the file differs (#4881). Off

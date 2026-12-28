@@ -24,6 +24,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -60,16 +61,16 @@ type teamsPermissionOut struct {
 // teamsPermissionAPI is the member's side of the permission, on the schedules of a.schedules.
 type teamsPermissionAPI struct {
 	store     store.Store
-	schedules API
+	schedules schedsrv.API
 }
 
 func newTeamsPermissionAPI(m *manager) teamsPermissionAPI {
-	return teamsPermissionAPI{store: m.store, schedules: NewAPI(newScheduleCP(m))}
+	return teamsPermissionAPI{store: m.store, schedules: schedsrv.NewAPI(newScheduleCP(m))}
 }
 
 // teamsPermissionAnswer is what the form needs beside the permission itself.
 func (a teamsPermissionAPI) teamsPermissionAnswer(ctx context.Context, sch store.Schedule, p *teamsPermissionDTO, now time.Time) (teamsPermissionOut, error) {
-	out := teamsPermissionOut{Permission: p, RunsPerWeek: RunsInWeek(sch, now),
+	out := teamsPermissionOut{Permission: p, RunsPerWeek: schedsrv.RunsInWeek(sch, now),
 		MaxPostsPerRun: store.TeamsMaxPostsPerRun, MaxRunSeconds: store.TeamsMaxRunSeconds, MaxDays: store.TeamsMaxDays}
 	app, _, err := a.store.GetTenantGitOAuth(ctx, sch.TenantID, gitOAuthTeams)
 	if err != nil {
@@ -98,7 +99,7 @@ func (a teamsPermissionAPI) teamsPermission(w http.ResponseWriter, r *http.Reque
 	id := r.PathValue("id")
 	sch, aerr := a.schedules.GetOwned(r, id, mv)
 	if aerr != nil {
-		writeAPIErr(w, aerr)
+		writeAPIErr(w, fromScheduleErr(aerr))
 		return
 	}
 	p, ok, err := a.store.GetTeamsPermission(r.Context(), id, mv.MembershipID)
@@ -185,25 +186,26 @@ func (c config) giveTeamsPermission(a teamsPermissionAPI) func(http.ResponseWrit
 		id := r.PathValue("id")
 		sch, aerr := a.schedules.GetOwned(r, id, res.mv)
 		if aerr != nil {
-			writeAPIErr(w, aerr)
+			writeAPIErr(w, fromScheduleErr(aerr))
 			return
 		}
 		var in teamsPermissionIn
 		if !teamsBody(w, r, &in) {
 			return
 		}
+		var refused *apiError
 		switch {
 		case !teamsPlaceRe.MatchString(in.TeamID) || !teamsPlaceRe.MatchString(in.ChannelID) || (in.RootID != "" && !teamsPlaceRe.MatchString(in.RootID)) || in.AccountID == "",
 			(in.TeamID == store.TeamsSelfTeam) != (in.ChannelID == store.TeamsSelfChannel), in.ChannelID == store.TeamsSelfChannel && in.RootID != "",
 			in.PostsPerRun < 1 || in.PostsPerRun > store.TeamsMaxPostsPerRun,
 			in.RunSeconds < 60 || in.RunSeconds > store.TeamsMaxRunSeconds,
 			in.Days < 1 || in.Days > store.TeamsMaxDays:
-			aerr = &apiError{http.StatusBadRequest, "bad_request", "the permission is outside its limits"}
+			refused = &apiError{http.StatusBadRequest, "bad_request", "the permission is outside its limits"}
 		case !store.TeamsScheduleFits(sch) || !teamsRunKind(sch.AgentKind):
-			aerr = teamsUnfit
+			refused = teamsUnfit
 		}
-		if aerr != nil {
-			writeAPIErr(w, aerr)
+		if refused != nil {
+			writeAPIErr(w, refused)
 			return
 		}
 		defer c.mgr.lockTeams(res.mv.MembershipID)()
@@ -272,7 +274,7 @@ func (a teamsPermissionAPI) stopTeamsPermission(w http.ResponseWriter, r *http.R
 	id := r.PathValue("id")
 	sch, aerr := a.schedules.GetOwned(r, id, mv)
 	if aerr != nil {
-		writeAPIErr(w, aerr)
+		writeAPIErr(w, fromScheduleErr(aerr))
 		return
 	}
 	if _, err := a.store.StopTeamsPermission(r.Context(), id, mv.MembershipID, mv.MembershipID); err != nil {

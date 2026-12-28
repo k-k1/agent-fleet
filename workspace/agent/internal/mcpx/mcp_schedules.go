@@ -238,7 +238,7 @@ func scheduleTools() []toolSpec {
 }
 
 // scheduleGateSchema is the `gate` argument of create_schedule / update_schedule. It mirrors the
-// control plane's scheduleGateDTO input fields (control-plane/scheduler_gate.go); the Agent
+// control plane's scheduleGateDTO input fields (control-plane/internal/schedsrv/gate.go); the Agent
 // forwards the object verbatim and validates nothing, so the CP stays the only judge. The
 // output-only fields (fired_at, last_eval_at, last_verdict) are deliberately absent.
 func scheduleGateSchema(update bool) map[string]any {

@@ -60,6 +60,8 @@ internal/mcpsrv/mcp_server.go ServerAPI.Distribute x1 {servers,unreadable,watchS
 internal/mcpsrv/mcp_workspace_preset.go ServerAPI.AdminCreateWorkspacePreset x1 {created}
 internal/memosrv/delivery_routes.go memoAPI.fireTarget x1 {error,runLimit}
 internal/memosrv/memo.go memoAPI.flushVia x1 {ids,sent,sentAt}
+internal/schedsrv/schedule.go API.Runs x1 {runs,schedule_id}
+internal/schedsrv/schedule.go API.deleteRow x1 {deleted,id}
 internal/tenantsrv/tenant_slot_class.go Admin.SetTenantSlotClass x1 {slot_class,tenant}
 internal/tenantsrv/tenants.go Admin.AddMembership x1 {role,tenant,user_key}
 internal/tenantsrv/tenants.go Admin.CleanHome x1 {cleaned,pending,tenant}
@@ -105,8 +107,6 @@ pat.go patAPI.create x1 {endpoint,expires_at,id,name,scope,tenant,token}
 pat.go patAPI.list x1 {ceiling,max_ttl_days,tokens}
 pat.go patAPI.revoke x1 {ok}
 routes.go registerAuthRoutes x1 {image,runtime,version,workspace_image} cond{image,runtime,workspace_image}
-schedule.go API.Runs x1 {runs,schedule_id}
-schedule.go API.deleteRow x1 {deleted,id}
 session_handoff.go sessionHandoffAPI.accept x2 {status}
 session_handoff.go sessionHandoffAPI.decide x1 {status}
 session_handoff.go sessionHandoffAPI.giveBack x1 {status}

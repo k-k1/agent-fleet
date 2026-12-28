@@ -22,6 +22,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
@@ -671,7 +672,7 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 // The renewed Assistant (ADR 0159). The Control Plane's facts come from its database alone; the main
 // conversation adds what a running Agent answers. Neither route starts a workspace.
 func registerAssistantFactRoutes(mux *http.ServeMux, cfg config) {
-	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: NotifyStatus, Hidden: IsWake})
+	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: schedsrv.NotifyStatus, Hidden: schedsrv.IsWake})
 	mux.HandleFunc("GET /api/assistant/facts", memberAuth{cfg.mgr}.withMembership(c.Handle))
 	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
 		ctx, untrack := cfg.mgr.memberConns.track(r.Context(), mv.MembershipID)
@@ -686,10 +687,10 @@ func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 }
 
 // Scheduled execution (docs/log/38 + ADR0021) — operator-authored cron/interval/once tasks.
-// Definitions live in the CP DB; the scheduler goroutine (scheduler.go) drives them.
+// Definitions live in the CP DB; the scheduler goroutine (internal/schedsrv/scheduler.go) drives them.
 // Two faces share the same membership-scoped API handlers:
 //   - /internal/* (operator token, session-exempt): the operator MCP writes here via its
-//     AF_SCHEDULE_TOKEN Bearer (schedule_bridge.go). Full CRUD incl. create/update, whose
+//     AF_SCHEDULE_TOKEN Bearer (internal/schedsrv/bridge.go). Full CRUD incl. create/update, whose
 //     NL->spec translation is the operator LLM's job.
 //   - /api/schedules* (gateway member auth, P5 Console GUI): read + manage only (list /
 //     runs / pause / resume / run-now / delete). Create/edit stay operator-only because a
@@ -697,7 +698,7 @@ func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 //
 // The member handlers take (w, r, mv); scheduleMember adapts withMembership's (id, mv) form.
 func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
-	s := NewAPI(newScheduleCP(cfg.mgr))
+	s := schedsrv.NewAPI(newScheduleCP(cfg.mgr))
 	auth := memberAuth{cfg.mgr}
 	tp := newTeamsPermissionAPI(cfg.mgr)
 	mux.HandleFunc("GET /internal/schedules", s.WithToken(s.List))
@@ -721,7 +722,7 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	// The Agent's report that a run answered with the silent sentinel (#1560).
 	mux.HandleFunc("POST /internal/schedules/{id}/runs/silent", s.WithToken(s.RunSilent))
 	// The hidden wake-only target of ADR 0133 §7: booked and cancelled by the Agent's watch engine,
-	// never listed or reachable through the schedule routes above (schedule.go, scheduler_wake.go).
+	// never listed or reachable through the schedule routes above (internal/schedsrv).
 	mux.HandleFunc("POST /internal/wakes", s.WithToken(s.CreateWake))
 	mux.HandleFunc("DELETE /internal/wakes/{id}", s.WithToken(s.DeleteWake))
 

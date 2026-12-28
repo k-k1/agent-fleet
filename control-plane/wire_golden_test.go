@@ -34,6 +34,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
@@ -83,7 +84,7 @@ func wireGoldenTypes() []struct {
 		{"memoQueueDTO", reflect.TypeOf(memosrv.QueueDTO{})},
 		{"memoWaiting", reflect.TypeOf(memosrv.Waiting{})},
 		{"memoWaitingDetail", reflect.TypeOf(memosrv.WaitingDetail{})},
-		{"scheduleDTO", reflect.TypeOf(DTO{})},
+		{"scheduleDTO", reflect.TypeOf(schedsrv.DTO{})},
 		// A queue's deliveries (ADR 0137): the Console slice draws them against this wire while
 		// the Control Plane slice that writes it is built in parallel.
 		{"memoDeliveryDTO", reflect.TypeOf(memosrv.DeliveryDTO{})},

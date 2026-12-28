@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -22,7 +23,7 @@ import (
 type teamsScheduleFixture struct {
 	*mcpClientFixture
 	t       *testing.T
-	sched   *Scheduler
+	sched   *schedsrv.Scheduler
 	slot    string
 	creates []map[string]any
 	fail    bool
@@ -88,10 +89,9 @@ func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
 		t.Fatal(err)
 	}
 	f.give()
-	firer := NewWakeFirer(newScheduleCP(mgr), time.Millisecond, 5*time.Second)
-	firer.readyInterval = time.Millisecond
+	firer := schedsrv.NewWakeFirer(newScheduleCP(mgr), time.Millisecond, 5*time.Second)
 	t.Cleanup(firer.WaitReleases)
-	f.sched = New(f.st, firer, time.Minute)
+	f.sched = schedsrv.New(f.st, firer, time.Minute)
 	return f
 }
 
@@ -138,13 +138,13 @@ func (f *teamsScheduleFixture) claim(m *mcpClientMember, id, slot string) teamsC
 	return out
 }
 
-func (f *teamsScheduleFixture) schedules(token bool, h func(a API) func(http.ResponseWriter, *http.Request, store.MembershipView)) *httptest.ResponseRecorder {
+func (f *teamsScheduleFixture) schedules(token bool, h func(a schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView)) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader("{}"))
 	r.SetPathValue("id", "sch_t")
 	w := httptest.NewRecorder()
-	api := NewAPI(newScheduleCP(f.cfg.mgr))
+	api := schedsrv.NewAPI(newScheduleCP(f.cfg.mgr))
 	if token {
-		r.Header.Set("Authorization", "Bearer "+MintToken(SignKey(f.cfg.mgr.tokenSigningRoot()), f.alice.mem.ID))
+		r.Header.Set("Authorization", "Bearer "+schedsrv.MintToken(schedsrv.SignKey(f.cfg.mgr.tokenSigningRoot()), f.alice.mem.ID))
 		api.WithToken(h(api))(w, r)
 		return w
 	}
@@ -156,15 +156,15 @@ func (f *teamsScheduleFixture) schedules(token bool, h func(a API) func(http.Res
 	return w
 }
 
-func runNowOf(a API) func(http.ResponseWriter, *http.Request, store.MembershipView) {
+func runNowOf(a schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView) {
 	return a.RunNow
 }
 
-func resumeOf(a API) func(http.ResponseWriter, *http.Request, store.MembershipView) {
+func resumeOf(a schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView) {
 	return a.Resume
 }
 
-func runsOf(a API) func(http.ResponseWriter, *http.Request, store.MembershipView) {
+func runsOf(a schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView) {
 	return a.Runs
 }
 
@@ -212,7 +212,7 @@ func TestTeamsTimedRunPostsAndRunNowDoesNot(t *testing.T) {
 	}
 
 	// The workspace may not move the time; the Console may, and its run posts nothing by itself.
-	for name, h := range map[string]func(API) func(http.ResponseWriter, *http.Request, store.MembershipView){"run now": runNowOf, "resume": resumeOf} {
+	for name, h := range map[string]func(schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView){"run now": runNowOf, "resume": resumeOf} {
 		if w := f.schedules(true, h); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "teams_permission") {
 			t.Fatalf("%s from the workspace: %d %s", name, w.Code, w.Body.String())
 		}
@@ -336,9 +336,6 @@ func TestTeamsPermissionIsGivenForWhatWasShown(t *testing.T) {
 	if err != nil || !ok || p.RootID != "17" || p.PostsPerRun != 2 || p.RunSeconds != 600 || p.AccountID != "oid" {
 		t.Fatalf("permission = %+v %v %v", p, ok, err)
 	}
-	if n := teamsRunNote(p); !strings.Contains(n, "message 17") || strings.Contains(n, "post_message") || strings.Contains(n, "General") {
-		t.Errorf("note = %s", n)
-	}
 	self := func(in *teamsPermissionIn) {
 		in.TeamID, in.ChannelID, in.RootID = store.TeamsSelfTeam, store.TeamsSelfChannel, ""
 	}
@@ -353,12 +350,8 @@ func TestTeamsPermissionIsGivenForWhatWasShown(t *testing.T) {
 		t.Errorf("the own chat: %d %s", w.Code, w.Body.String())
 	}
 	p, _, _ = f.st.GetTeamsPermission(context.Background(), "sch_t", f.alice.mem.ID)
-	if n := teamsRunNote(p); !strings.Contains(n, "send_to_self") || strings.Contains(n, "post_message") {
-		t.Errorf("note = %s", n)
-	}
-	var body map[string]any
-	if _ = json.Unmarshal(buildInjectBodyFor(store.Schedule{}, time.Now(), "note", p.Self()), &body); body["teams_run"] != true || body["teams_self"] != true {
-		t.Errorf("create = %v", body)
+	if !p.Self() {
+		t.Errorf("the permission for the own chat is %+v", p)
 	}
 	putTeamsApp(t, f.mcpClientFixture, teamsTestClient, "teams_post,teams_unattended")
 	f.after = "another"
@@ -447,20 +440,5 @@ func TestTeamsRunWaitsForItsSession(t *testing.T) {
 	}
 	if got := f.claim(f.alice, "post-0001", f.slot); got.State != "go" {
 		t.Fatalf("claim after the retry = %+v", got)
-	}
-}
-
-func TestRunsInWeek(t *testing.T) {
-	now := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
-	for _, c := range []struct {
-		kind, spec string
-		want       int
-	}{
-		{"cron", "0 9 * * *", 7}, {"cron", "0 9 * * 1-5", 5}, {"cron", "*/30 * * * *", 7 * 48}, {"interval", "86400", 7},
-		{"once", "2026-12-23T09:00:00Z", 1}, {"once", "2027-02-01T09:00:00Z", 0}, {"cron", "* * * * *", 7 * 24 * 60},
-	} {
-		if got := RunsInWeek(store.Schedule{SpecKind: c.kind, Spec: c.spec}, now); got != c.want {
-			t.Errorf("%s %s = %d, want %d", c.kind, c.spec, got, c.want)
-		}
 	}
 }

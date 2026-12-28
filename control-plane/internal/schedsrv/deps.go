@@ -1,5 +1,8 @@
-// Package schedsrv is scheduled execution (ADR 0021): what a schedule needs from the rest of the
-// Control Plane, and the guard that keeps a schedule's repository and session from being deleted.
+// Package schedsrv is scheduled execution (ADR 0021): the schedules a member or their agent saves
+// (schedule.go, and bridge.go for the Workspace's schedule token), the tick that finds what is due
+// (scheduler.go, gate.go), the fire that wakes the Workspace and starts or reuses a session (wake.go,
+// reuse.go, assistant.go), and the guard that keeps a schedule's repository and session from being
+// deleted (delete_guard.go).
 //
 // It asks the Control Plane only through CP below, whose implementation is
 // control-plane/schedule_wiring.go.
@@ -7,9 +10,12 @@ package schedsrv
 
 import (
 	"context"
+	"encoding/json"
+	"log"
 	"net/http"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/errref"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -72,4 +78,29 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+}
+
+func internalErr(err error) *APIError {
+	return &APIError{Status: http.StatusInternalServerError, Code: "internal", Message: errref.Message(errref.Log(err))}
+}
+
+// writeJSON and writeAPIErr answer in the shape of package main's httpapi.go, which is the
+// contract with the Console.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeAPIErr(w http.ResponseWriter, e *APIError) {
+	// A 5xx body may carry only a fixed message; the log keeps the status and code so the
+	// operator sees what was answered (internalErr logs the cause under the same ref).
+	if e.Status >= 500 {
+		log.Printf("api error %d %s: %q", e.Status, e.Code, e.Message)
+	}
+	writeJSON(w, e.Status, map[string]any{
+		"error": map[string]string{"code": e.Code, "message": e.Message},
+	})
 }
