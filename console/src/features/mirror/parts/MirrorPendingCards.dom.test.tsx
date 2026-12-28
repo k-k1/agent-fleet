@@ -164,10 +164,10 @@ describe("MirrorPendingCards typing row", () => {
     try {
       render("claude", null as unknown as Question[], { busy: true, turnBusy: true });
       const row = document.querySelector(".mirror-typing")!;
-      expect(row.querySelector(".nyan-spin")).not.toBeNull();
+      expect(row.querySelector(".nyan-track")).not.toBeNull();
       expect(row.querySelector(".typing-dots")).toBeNull();
       act(() => setSetting("nyanSpinner", false));
-      expect(row.querySelector(".nyan-spin")).toBeNull();
+      expect(row.querySelector(".nyan-track")).toBeNull();
       expect(row.querySelectorAll(".typing-dots i")).toHaveLength(3);
       expect(row.querySelector(".codicon-loading")).toBeNull();
     } finally {

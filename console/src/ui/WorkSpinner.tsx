@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties } from "react";
 import { COATS, MOTIONS, drawCat, type CoatId } from "nyanpix";
 import type { StateInfo } from "../agents/registry.ts";
 import { useSettings } from "../lib/settings.ts";
@@ -91,14 +91,12 @@ interface WorkSpinnerProps {
   gait?: Gait;
   /** "text" is the larger cat beside a line of its own in a conversation. */
   size?: Size;
-  /** Shown when there is no cat, where the place had an indicator other than the spinner. */
-  plain?: ReactNode;
 }
 
-export function WorkSpinner({ seed, gait = "run", size = "chip", plain }: WorkSpinnerProps) {
+export function WorkSpinner({ seed, gait = "run", size = "chip" }: WorkSpinnerProps) {
   const { nyanSpinner } = useSettings();
   const strip = nyanSpinner ? stripFor(coatFor(seed), gait, size) : null;
-  if (!strip) return plain ?? <Icon name="loading" spin />;
+  if (!strip) return <Icon name="loading" spin />;
   return (
     <span
       className="nyan-spin"

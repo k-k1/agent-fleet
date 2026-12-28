@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
-import { WorkSpinner } from "../../../ui/WorkSpinner.tsx";
+import { RoamingCat } from "../../../ui/RoamingCat.tsx";
 import { t as tr } from "../../../lib/i18n/index.ts";
 import { usePrefersReducedMotion } from "../../../lib/device.ts";
 import { MarkdownView } from "../../viewer/MarkdownView.tsx";
@@ -290,9 +290,8 @@ export function TypingRow({
       {typing && (
         <>
           <span className="mt-typing-who">{agentName}</span>
-          <WorkSpinner
+          <RoamingCat
             seed={session}
-            size="text"
             plain={
               <span className="typing-dots">
                 <i />

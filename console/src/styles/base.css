@@ -93,6 +93,22 @@ span[class]:has(> .nyan-spin) {
   }
 }
 
+/* The track a roaming cat (ui/RoamingCat.tsx) has: whatever its row leaves free. The canvas is out
+   of flow, so the headroom it keeps for jumps does not make the row taller. */
+.nyan-track {
+  position: relative;
+  flex: 1;
+  min-width: 48px;
+  height: 22px;
+  pointer-events: none;
+}
+.nyan-track canvas {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  image-rendering: pixelated;
+}
+
 /* Native checkboxes / radios follow the theme accent instead of the browser
    default blue, matching the segmented controls everywhere (the settings Operations
    tab and the rest). */
