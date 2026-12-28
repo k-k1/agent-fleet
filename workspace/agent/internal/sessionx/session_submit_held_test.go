@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -751,50 +752,55 @@ func TestHeldInitialPromptRechecksAfterTheLastLook(t *testing.T) {
 	}
 }
 
-// takenLate shows the accepted prompt only lag after the Enter numbered enters.
-func takenLate(t *testing.T, enters int, lag time.Duration) func(string) string {
-	screen, running := heldUntil(t, 0), startupFrame(t, "taken-after-refusal")
-	var at time.Time
-	return func(keys string) string {
-		if strings.Count(keys, keyEnter) >= enters {
-			if at.IsZero() {
-				at = time.Now()
-			}
-			if time.Since(at) >= lag {
-				return running
-			}
-		}
-		return screen(keys)
-	}
-}
-
 // A further Enter that is slow to go out, or a stop right after it, does not cut short the time
-// the pane is given to show what it did: an accepted prompt gets no erase keys.
+// the pane is given to show what it did: an accepted prompt gets no erase keys. The watch runs on
+// synctest's clock over a pane held in memory: against a real pane and the wall clock a busy host
+// used up the 200 ms in which the further Enter may go.
 func TestHeldSubmitWaitsOutALateDrawAfterEnteringAgain(t *testing.T) {
+	held, running := startupFrame(t, "held"), startupFrame(t, "taken-after-refusal")
+	gate, ok := submitGate(session.KindCopilot)
+	if !ok {
+		t.Fatal("no gate")
+	}
 	for _, c := range []struct {
 		name    string
 		slow    time.Duration
 		stopped bool
 	}{{"slow-key", 400 * time.Millisecond, false}, {"stop", 0, true}} {
 		t.Run(c.name, func(t *testing.T) {
-			p := newHeldPane(t, "held-late-draw-"+c.name, takenLate(t, 2, 150*time.Millisecond))
-			submitCheckWindow, enterObserve = 500*time.Millisecond, 300*time.Millisecond
-			heldEnterEvery = 100 * time.Millisecond
-			press := pressKeys
-			pressKeys = func(pane string, d time.Duration, keys ...string) error {
-				time.Sleep(c.slow)
-				err := press(pane, d, keys...)
-				if c.stopped {
-					noteStopAsked(p.name)
+			synctest.Test(t, func(t *testing.T) {
+				restoreSubmitSeams(t)
+				submitCheckWindow, submitCheckEvery = 500*time.Millisecond, 20*time.Millisecond
+				enterObserve, heldEnterEvery = 300*time.Millisecond, 100*time.Millisecond
+				name := "held-late-draw-" + c.name
+				// The pane holds the prompt until lag after the further Enter, then shows the turn.
+				const lag = 150 * time.Millisecond
+				var drawn time.Time
+				var pressed []string
+				captureBootPane = func(context.Context, string) (string, error) {
+					if !drawn.IsZero() && !time.Now().Before(drawn) {
+						return running, nil
+					}
+					return held, nil
 				}
-				return err
-			}
-			if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); err != nil {
-				t.Errorf("err = %v, want the prompt taken", err)
-			}
-			if got, want := p.keys(), heldPrompt+keyEnter+keyEnter; got != want {
-				t.Errorf("keys = %q, want %q", got, want)
-			}
+				pressKeys = func(_ string, _ time.Duration, keys ...string) error {
+					time.Sleep(c.slow)
+					pressed = append(pressed, keys...)
+					drawn = time.Now().Add(lag)
+					if c.stopped {
+						noteStopAsked(name)
+					}
+					return nil
+				}
+				look := submitLook{emptyBox: true, refused: true}
+				result, _ := watchSubmit(gate, name, "%1", heldPrompt, look, stopMark(name))
+				if result != submitWent {
+					t.Errorf("result = %d, want the prompt taken", result)
+				}
+				if got := strings.Join(pressed, ","); got != "Enter" {
+					t.Errorf("further keys = %q, want one Enter", got)
+				}
+			})
 		})
 	}
 }

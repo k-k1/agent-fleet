@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,7 +77,9 @@ func TestPlanDecisionsWhileTheTerminalIsTaken(t *testing.T) {
 			m, sid := planFileEnv(t, "")
 			sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
 			tok := raisePlan(t, sid, "# Plan", "toolu_1")
-			release := take()
+			// Both are global: released by the defer too, when clickPlan fails the test.
+			release := sync.OnceFunc(take())
+			defer release()
 			code, body := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil)
 			out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok)
 			release()

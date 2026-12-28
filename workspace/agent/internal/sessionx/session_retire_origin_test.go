@@ -392,12 +392,16 @@ func TestDeliberateManagedStartIsOrderedAgainstARetire(t *testing.T) {
 	m := session.Meta{Name: "s", Kind: k.kind, Driver: k.driver, Dir: t.TempDir()}
 	session.WriteMeta(m)
 	launched := make(chan struct{})
-	release := make(chan struct{})
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	var held sync.WaitGroup
+	// The launch holds the gate of "s" until released, and the gates are global.
+	t.Cleanup(func() { release(); held.Wait() })
 	var once sync.Once
 	prev := managedDrivers[session.KindCodex]
 	managedDrivers[session.KindCodex] = &gatedDriver{Driver: prev, h: actHandle{c.handle}, onResume: func() {
 		once.Do(func() { close(launched) })
-		<-release
+		<-hold
 	}}
 	// Retire first, so the session is marked; the input then starts it and holds the read side
 	// inside the launch.
@@ -405,7 +409,8 @@ func TestDeliberateManagedStartIsOrderedAgainstARetire(t *testing.T) {
 		t.Fatal("retire")
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- postTo(t, HandleSessionInput, "s", "input", `{"prompt":"go on"}`) }()
+	held.Add(1)
+	go func() { defer held.Done(); done <- postTo(t, HandleSessionInput, "s", "input", `{"prompt":"go on"}`) }()
 	// A refused start never reaches the driver: fail with its answer instead of waiting for it.
 	select {
 	case <-launched:
@@ -413,13 +418,14 @@ func TestDeliberateManagedStartIsOrderedAgainstARetire(t *testing.T) {
 		t.Fatalf("the input answered without launching: %d %s", rec.Code, rec.Body)
 	}
 	retired := make(chan struct{})
-	go func() { postRetireIf(t, "s", -1); close(retired) }() // waits behind the start's read side
+	held.Add(1)
+	go func() { defer held.Done(); postRetireIf(t, "s", -1); close(retired) }() // waits behind the start's read side
 	select {
 	case <-retired:
 		t.Fatal("a retire went through a start that was still launching")
 	case <-time.After(200 * time.Millisecond):
 	}
-	close(release)
+	release()
 	if rec := <-done; rec.Code != http.StatusOK {
 		t.Fatalf("input = %d %s", rec.Code, rec.Body)
 	}
@@ -573,11 +579,17 @@ func TestStartPeerSenderIsReadUnderTheMetaLock(t *testing.T) {
 	}
 	defer lease.Release()
 	sessionLockMu.Lock()
+	unlock := sync.OnceFunc(sessionLockMu.Unlock)
+	var start sync.WaitGroup
+	// The meta lock is global: left held by a failure it would stop every later meta write.
+	t.Cleanup(func() { unlock(); start.Wait() })
 	if err := os.WriteFile(session.MetaPath("s"), nil, 0o644); err != nil { // a writer mid-truncate
 		t.Fatal(err)
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
+	start.Add(1)
 	go func() {
+		defer start.Done()
 		req := httptest.NewRequest(http.MethodPost, "/sessions/s/start?peer_from=rev", nil).WithContext(lifegate.WithLease(context.Background(), lease))
 		req.SetPathValue("name", "s")
 		rec := httptest.NewRecorder()
@@ -588,7 +600,7 @@ func TestStartPeerSenderIsReadUnderTheMetaLock(t *testing.T) {
 	if err := os.WriteFile(session.MetaPath("s"), good, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sessionLockMu.Unlock()
+	unlock()
 	rec := <-done
 	c.wantRefused(t, carriedKinds[1], rec, "a reviewer's start during a meta write")
 }

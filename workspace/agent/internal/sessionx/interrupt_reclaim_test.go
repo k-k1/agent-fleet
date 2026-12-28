@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -207,10 +208,13 @@ func TestInterruptDuringReclaimWaitsAndIsSent(t *testing.T) {
 	stubReclaim(t, logPath, "SLOW 再レビュー", func(int) string { return paneEmpty })
 	name := "turn_reclaim_second"
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
-	unlock, ok := lockTerminal(name, stopLockWait) // the first stop, mid-reclaim
+	held, ok := lockTerminal(name, stopLockWait) // the first stop, mid-reclaim
 	if !ok {
 		t.Fatal("lock")
 	}
+	// The terminal locks are global: a stop that answers early must not leave this one held.
+	unlock := sync.OnceFunc(held)
+	defer unlock()
 	polls, early := 0, false
 	reclaimSleep = func(time.Duration) {
 		if polls++; polls == 3 {
@@ -259,7 +263,12 @@ func TestSendWaitsForAStopToFinish(t *testing.T) {
 	t.Cleanup(func() { reclaimSleep = old })
 	name := "turn_send_waits"
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
-	unlock, _ := lockTerminal(name, stopLockWait)
+	held, ok := lockTerminal(name, stopLockWait)
+	if !ok {
+		t.Fatal("lock")
+	}
+	unlock := sync.OnceFunc(held)
+	defer unlock()
 	polls := 0
 	reclaimSleep = func(time.Duration) {
 		if polls++; polls == 3 {
@@ -419,7 +428,12 @@ func TestInterruptRereadsTheStateAfterWaitingForTheLock(t *testing.T) {
 	logPath := fakeTmux(t)
 	name := "turn_ctrlc_wait"
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCursor})
-	unlock, _ := lockTerminal(name, stopLockWait) // a send typing
+	held, ok := lockTerminal(name, stopLockWait) // a send typing
+	if !ok {
+		t.Fatal("lock")
+	}
+	unlock := sync.OnceFunc(held)
+	defer unlock()
 	st := "working"
 	old, oldSleep := interruptLiveState, reclaimSleep
 	t.Cleanup(func() { interruptLiveState, reclaimSleep = old, oldSleep })
