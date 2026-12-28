@@ -135,9 +135,8 @@ async function pasteText(it: Inst, text: string, from = pasteTarget(it)) {
   if (it.control) sendFrame(it, { type: "paste", data, pane: it.paneGen });
   else it.term.paste(data);
 }
-function pasteClipboard(it: Inst) {
+function pasteClipboard(it: Inst, from = pasteTarget(it)) {
   if (!navigator.clipboard?.readText) return clipFail("term.paste_failed");
-  const from = pasteTarget(it);
   navigator.clipboard
     .readText()
     .then((t) => pasteText(it, t, from))
@@ -553,14 +552,19 @@ export function ensureTerm(paneId: string, el: HTMLElement) {
     }));
   } catch {}
   term.open(el);
-  if (term.element) (it.cleanups ??= []).push(wireTerminalLinkMenu(term, term.element));
+  const pasteAt = () => {
+    if (it.ws?.readyState !== WebSocket.OPEN) return;
+    const from = pasteTarget(it);
+    return () => pasteClipboard(it, from);
+  };
+  if (term.element) (it.cleanups ??= []).push(wireTerminalLinkMenu(term, term.element, pasteAt));
   // OSC 52 (clipboard write) is consumed and ignored: any program in the workspace can emit it, and
   // what the member pastes next on their own machine must not be its choice (#3487).
   term.parser.registerOscHandler(52, () => true);
   // Mouse clipboard (terminal idiom): right/middle click pastes. A selection stays until it is
   // copied with a key or cleared.
   if (term.element) {
-    // The browser's own paste (its menu, a phone's long press, Ctrl+V left to the browser) would
+    // The browser's own paste (its menu, Ctrl+V left to the browser) would
     // reach xterm.js directly and skip the confirmation.
     term.element.addEventListener(
       "paste",

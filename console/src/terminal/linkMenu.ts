@@ -3,8 +3,12 @@ import { createLongPress } from "../lib/longPress.ts";
 
 export const TERMINAL_LINK_MENU_EVENT = "terminal-link-menu";
 
+/** Right-click opens it on a link only (elsewhere it pastes); a touch long press opens it
+ * anywhere, as it is the only way a phone can paste. */
 export interface TerminalLinkMenuRequest {
-  url: string;
+  url?: string;
+  /** Absent when the pane has nowhere to send text. */
+  paste?: () => void;
   x: number;
   y: number;
 }
@@ -34,7 +38,12 @@ function linkAt(term: Terminal, screen: HTMLElement, x: number, y: number): stri
   }
 }
 
-export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () => void {
+/** pasteAt captures where a paste would go at the moment of the gesture. */
+export function wireTerminalLinkMenu(
+  term: Terminal,
+  element: HTMLElement,
+  pasteAt: () => (() => void) | undefined,
+): () => void {
   const screen = element.querySelector<HTMLElement>(".xterm-screen");
   if (!screen) return () => {};
 
@@ -43,11 +52,13 @@ export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () =
   const { signal } = events;
   // Undefined means no touchstart was observed. Null means the touch has no eligible
   // target, or was canceled, and must not be reopened by a late native contextmenu.
-  let touch: TerminalLinkMenuRequest | null | undefined;
+  let touch: { x: number; y: number; url?: string } | null | undefined;
   let touchActive = false;
   let swallowTouch = false;
 
-  const show = (detail: TerminalLinkMenuRequest) => {
+  const show = (at: { x: number; y: number; url?: string }) => {
+    const detail: TerminalLinkMenuRequest = { ...at, paste: pasteAt() };
+    if (!detail.url && !detail.paste) return;
     element.dispatchEvent(new CustomEvent<TerminalLinkMenuRequest>(TERMINAL_LINK_MENU_EVENT, { detail, bubbles: true }));
   };
   const endTouch = () => {
@@ -56,7 +67,7 @@ export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () =
     touchActive = false;
   };
   const showTouch = () => {
-    if (!touch || swallowTouch || touch.url !== linkAt(term, screen, touch.x, touch.y)) return;
+    if (!touch || swallowTouch || (touch.url && touch.url !== linkAt(term, screen, touch.x, touch.y))) return;
     swallowTouch = true;
     show(touch);
   };
@@ -73,9 +84,7 @@ export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () =
     touch = null;
     if (e.touches.length !== 1) return;
     const { clientX: x, clientY: y } = e.touches[0];
-    const url = linkAt(term, screen, x, y);
-    if (!url) return;
-    touch = { x, y, url };
+    touch = { x, y, url: linkAt(term, screen, x, y) };
     press.start(x, y, showTouch);
   }, { passive: true, signal });
   element.addEventListener("touchmove", (e) => {
@@ -107,7 +116,7 @@ export function wireTerminalLinkMenu(term: Terminal, element: HTMLElement): () =
     e.stopImmediatePropagation();
     if (fromTouch) {
       press.cancel();
-      if (touch === undefined && url) touch = { x, y, url };
+      if (touch === undefined) touch = { x, y, url };
       showTouch();
     } else if (url) {
       show({ x, y, url });

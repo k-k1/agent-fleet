@@ -16,7 +16,7 @@ In the terminal, pressing Ctrl+C with no selection interrupts the running progra
 | Action | Method |
 |---|---|
 | Copy | Selecting text copies automatically. Ctrl+C or Ctrl+Shift+C while selected also copies. |
-| Paste | Use right-click, middle-click, Ctrl+V, or Ctrl+Shift+V. |
+| Paste | Use right-click, middle-click, Ctrl+V, or Ctrl+Shift+V. On a phone or tablet, touch and hold the terminal and tap **Paste**. |
 
 - Pressing Ctrl+C immediately after releasing a mouse selection sends an interrupt because the selection was already copied upon release.
 - Ctrl+C and Ctrl+V act as copy and paste only when **"Ctrl+C / Ctrl+V copy and paste"** is enabled under **⚙ Settings → Display** (on by default). When disabled, both keys pass directly to the terminal program.

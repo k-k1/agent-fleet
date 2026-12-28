@@ -6,7 +6,7 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { LONG_PRESS_MS } from "../../lib/longPress.ts";
 import { TERMINAL_LINK_MENU_EVENT } from "../../terminal/linkMenu.ts";
-import { disposeTerm, ensureTerm } from "../../terminal/term.ts";
+import { attach, disposeTerm, ensureTerm } from "../../terminal/term.ts";
 import { usePreviewStore } from "../preview/previewState.ts";
 import { TerminalLinkMenuHost } from "./TerminalLinkMenu.tsx";
 
@@ -48,6 +48,7 @@ afterEach(() => {
   useLayoutStore.setState({ openTargetInNew: originalOpen });
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 async function mount(text: string, pastLines = 0) {
@@ -74,7 +75,7 @@ function touch(type: string, x: number, y: number) {
   return event;
 }
 
-function pick(key: "term.link.copy" | "term.link.open_browser" | "term.link.open_pane") {
+function pick(key: "term.paste" | "term.link.copy" | "term.link.open_browser" | "term.link.open_pane") {
   const button = [...getMenu()!.querySelectorAll("button")].find((el) => el.textContent!.includes(t(key)));
   expect(button).toBeDefined();
   act(() => button!.click());
@@ -193,4 +194,35 @@ it("can hit-test a native touch menu that arrives without a preceding touchstart
   pick("term.link.copy");
   expect(writeText).toHaveBeenCalledExactlyOnceWith(longURL);
   expect(readText).not.toHaveBeenCalled();
+});
+
+it("offers paste on a long press away from any link, only while the pane is connected", async () => {
+  const term = await mount("plain text");
+  const paste = vi.spyOn(term, "paste");
+  const longPress = () => {
+    act(() => {
+      screen.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+    });
+    touch("touchstart", 45, 60);
+    act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
+    touch("touchend", 45, 60);
+  };
+  vi.useFakeTimers();
+  longPress();
+  expect(getMenu()).toBeNull();
+
+  // ensureTerm alone opens no socket; attach the pane to a stand-in.
+  vi.stubGlobal("WebSocket", class {
+    static OPEN = 1;
+    readyState = 1;
+    send() {}
+    close() {}
+  });
+  attach("links", "one");
+  longPress();
+  expect(getMenu()!.querySelectorAll("button")).toHaveLength(1);
+  expect(readText).not.toHaveBeenCalled();
+  await act(async () => pick("term.paste"));
+  expect(readText).toHaveBeenCalledTimes(1);
+  expect(paste).toHaveBeenCalledExactlyOnceWith("paste sample");
 });
