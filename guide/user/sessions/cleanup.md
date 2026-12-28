@@ -162,6 +162,10 @@ The row has a running session, uncommitted or unpushed changes, or a deletion lo
 
 A session inside the worktree is locked against deletion. Choose **"Unlock (allow deletion)"** in that session's ⋯ menu, then delete the worktree.
 
+### Every working copy counts as locked
+
+The file that records the locks on working copies, `~/.config/agent-fleet/locks.json`, cannot be read. Until it can, no working copy can be deleted, and locking or unlocking one fails with a message that names the file. The repository list shows no lock icon meanwhile. Repair the file, or remove it in a shell session; removing it clears every lock on a working copy, so set the ones you need again.
+
 ### "Delete permanently" is refused
 
 A previous restore of that archive stopped partway through. Press **"Restore"** again to complete it before deleting permanently.

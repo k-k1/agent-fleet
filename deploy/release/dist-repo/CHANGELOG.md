@@ -3,6 +3,10 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.63.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.63.0) — 2026-12-28
+
+The Assistant has a main conversation that shows what is waiting for you, and sessions can watch GitHub Discussions. On EC2 slot pools, administrators pick a machine from one list, and a pixel cat now runs while your agents work.
+
 ## [0.62.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.62.0) — 2026-12-26
 
 The browser terminal can scroll back and copy a selection with Enter, and Pi can read files and images you attach. Child sessions can work in folders within their parent's space, and Microsoft Teams watches can reply to mentions with permission granted once per watch.

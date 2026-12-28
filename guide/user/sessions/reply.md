@@ -38,6 +38,7 @@ When the agent pauses waiting for input, an action card appears in the chat. Ava
 - **Selections and draft text are preserved.** Switching to another tab or terminal view keeps the card state until you submit or cancel.
 - Question cards may display **"Translate"** ([Read an answer in your own language](translate.md)).
 - For plan comments and external reviews, see [Comment on a plan, have it reviewed](plans.md).
+- **Question and plan cards are disabled while the terminal shows a screen of its own**, such as a resume, update or first-run setup screen. Open the terminal and answer that screen first; a half-made answer on the card is kept.
 
 ## Send a prompt
 

@@ -103,6 +103,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | 「応答なし」バッジ（起動中のワークスペースで Agent が応答しない場合の表示） | メンバー | ワークスペースの電源ボタンの横 | [ワークスペースが起動しない・止まった](../user/troubleshooting/workspace.ja.md#電源ボタンの横に応答なしと出る) |
 | 推論エンジンの稼働状況（チャット用と画像生成用のピル） | メンバー | 画面最上部のバー | [lcpp を使う](../user/agents/lcpp.ja.md) |
 | アシスタントチャット | メンバー | アシスタント | [アシスタントに質問する](../user/chat/assistant.ja.md) |
+| アシスタントの 1 日のまとめと「やること」（対応待ちの内容を AI モデルなしで収集） | メンバー | アシスタント → アシスタント | [対応待ちの内容を確認する](../user/chat/assistant.ja.md#対応待ちの内容を確認する) |
 | チャットブリッジ（Discord / Slack）| メンバー | 設定 → チャット連携 | [Discord・Slack とつなぐ](../user/integrations/chat-bridge.ja.md) |
 | 返信候補 | メンバー | ミラーの入力欄 | [セッションに返事をする](../user/sessions/reply.ja.md#返信サジェストを使う) |
 | 削除ロック | メンバー | セッションの ⋯ メニュー | [終わったセッションを片付ける](../user/sessions/cleanup.ja.md#削除ロックをかける) |

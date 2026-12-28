@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.63.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.63.0) — 2026-12-28
+
+アシスタントに、対応待ちの内容を確認できるメインの会話が加わり、セッションから GitHub Discussions をウォッチできます。EC2 のスロットプールではマシンを 1 つの一覧から選べ、エージェントの作業中はドット絵の猫が走ります。
+
 ## [0.62.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.62.0) — 2026-12-26
 
 ブラウザのターミナルで過去の出力をさかのぼり、選択したテキストを Enter でコピーできます。Pi は添付ファイルや画像を読み取れます。子セッションを親のスペース内のフォルダで起動でき、Microsoft Teams ではウォッチごとに一度許可するとメンションに自動で返信できます。

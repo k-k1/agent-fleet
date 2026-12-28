@@ -103,6 +103,7 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 | Not responding badge — the workspace is up but its Agent does not answer | member | beside the workspace power button | [Fix a workspace that will not start or has stopped](../user/troubleshooting/workspace.md#not-responding-appears-beside-the-power-button) |
 | Engine pills — is the chat / image engine up | member | top bar | [Use lcpp](../user/agents/lcpp.md) |
 | Assistant chat | member | Assistants | [Ask an assistant](../user/chat/assistant.md) |
+| Assistant's daily summary and To do — what waits for you, collected without an AI model | member | Assistants → Assistant | [See what waits for you](../user/chat/assistant.md#see-what-waits-for-you) |
 | Chat bridge — Discord / Slack | member | Settings → Chat | [Connect Discord and Slack](../user/integrations/chat-bridge.md) |
 | Reply suggestions | member | mirror composer | [Reply to a session](../user/sessions/reply.md#use-reply-suggestions) |
 | Deletion lock | member | session ⋯ menu | [Clear away finished sessions](../user/sessions/cleanup.md#lock-something-against-deletion) |

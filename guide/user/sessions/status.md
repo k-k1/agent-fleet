@@ -17,7 +17,7 @@ The colored icon at the start of each row identifies the agent kind, and the tra
 
 | Display | Meaning | Action |
 |---|---|---|
-| Working… (spinner) | The agent is running a turn. | Wait for completion. |
+| Working… (a running cat, or a spinner when **Cat spinner** is off) | The agent is running a turn. | Wait for completion. |
 | Ready (check mark) | The agent reached a stopping point and awaits input. | Send the next instruction. |
 | Question | Waiting for an answer to a question. | Open the session and answer. |
 | Plan ready | Waiting for plan approval or rejection. | Open the session, review the plan, and approve or reject. |
