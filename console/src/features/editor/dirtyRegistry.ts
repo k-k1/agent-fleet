@@ -8,6 +8,8 @@ export interface DirtyEditorEntry {
   key?: string;
   label: string;
   isDirty(): boolean;
+  /** Why no save of this buffer can succeed now, for the member; "" when one can be tried. */
+  refusal?(): string;
   save(): Promise<boolean>;
   discard(signal?: AbortSignal): boolean | void | Promise<boolean | void>;
 }

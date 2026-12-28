@@ -31,7 +31,7 @@ import { ViewHead } from "../../ui/ViewHead.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { CodeEditor } from "../editor/CodeEditor.tsx";
-import { heldEditorBuffer, useFileEditor } from "../editor/useFileEditor.ts";
+import { bufferRefusal, heldEditorBuffer, useFileEditor } from "../editor/useFileEditor.ts";
 import { afterDirtyGuard, dirtyPaneIds } from "../editor/dirtyRegistry.ts";
 import { EditorResolutionPanel } from "../viewer/parts/EditorResolutionPanel.tsx";
 import { MarkdownView } from "../viewer/MarkdownView.tsx";
@@ -106,6 +106,7 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
   const { scope, project, name, gone } = content;
   const isNew = name === "";
   const tenant = useTenantStore((s) => s.tenant);
+  const identityRev = useTenantStore((s) => s.identityRev);
   const key = isNew ? newEntryKey(tenant, content, paneId) : entryKey(tenant, content);
   const where = scope === "user" ? tr("mem.af_scope_user") : content.projectName || project;
 
@@ -185,6 +186,9 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
   // A new memory is stored as sent: text typed while its save is out, or its outcome is unknown,
   // would be lost to the landing or saved against a revision that no longer fits.
   const locked = isNew && (phase === "saving" || alert);
+  // A save the editor refused as another user's text never reached the store, which would have left
+  // its refusal: once one was tried (the message), say so.
+  const unsentWhy = model?.message ? bufferRefusal(paneId, key) : "";
   // Once the buffer is clean again (saved, accepted or discarded) the text sent is not needed.
   useEffect(() => {
     if (isNew && model && !model.dirty) clearPending(key);
@@ -219,7 +223,9 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
     if (gone) setEditingPane(paneId, key, false);
     setFollowedTo("");
     setResolutionOpen(true);
-  }, [key, isNew, gone]);
+    // Another user has another memory under the same key: an edit started from the text read for the
+    // previous one could pass the counter check and overwrite it.
+  }, [key, isNew, gone, identityRev]);
   // The save that was refused may have been asked for by a view that is gone by now.
   useEffect(() => subscribeRefusal(key, onRefused), [key, onRefused]);
   useEffect(() => {
@@ -255,8 +261,9 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
     },
     [running, isNew, scope, project, name, gone, setBody, tr],
   );
-  // The tenant is another workspace: the reset above clears what was read, so it is read again.
-  useRetryLoad(load, [load, version, tenant]);
+  // The tenant is another workspace, and the user another store: the reset above clears what was
+  // read, so it is read again.
+  useRetryLoad(load, [load, version, tenant, identityRev]);
 
   // A refusal is about the text that was sent: once the buffer reads otherwise (edited since, or
   // the save was refused after the member went on typing), it is no longer shown nor kept.
@@ -598,9 +605,9 @@ export function MemoryEntryView({ paneId, content, headerActions }: MemoryEntryV
                 {tr("editor.copy_mine")}
               </Button>
             )}
-            {formErr && (
+            {(formErr || unsentWhy) && (
               <p className="mem-warn" role="alert">
-                {formErr}
+                {formErr || unsentWhy}
               </p>
             )}
             {findings.length > 0 && (

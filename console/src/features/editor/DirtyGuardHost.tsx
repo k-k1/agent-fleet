@@ -68,6 +68,10 @@ export function DirtyGuardHost() {
     setSaving(false);
     setSaveFailed(true);
   };
+  // A buffer that is another user's says so: retrying, which the general line suggests, cannot help it.
+  const left = current.entries.filter((entry) => entry.isDirty());
+  const why = saveFailed ? new Set(left.map((entry) => entry.refusal?.() || tr("editor.guard.save_failed"))) : new Set<string>();
+  if (saveFailed && why.size === 0) why.add(tr("editor.guard.save_failed"));
   return (
     <Modal
       title={tr("editor.guard.title")}
@@ -80,9 +84,7 @@ export function DirtyGuardHost() {
         <ul>
           {current.entries.map((entry) => <li key={entry.key ?? entry.paneId}>{entry.label}</li>)}
         </ul>
-        {saveFailed && (
-          <p role="alert">{tr("editor.guard.save_failed")}</p>
-        )}
+        {[...why].map((text) => <p role="alert" key={text}>{text}</p>)}
       </div>
       {/* ui-modal-foot carries the padding, the divider and the right alignment.
           ui-modal-actions exists in no stylesheet, so this footer rendered unstyled. */}

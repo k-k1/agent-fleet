@@ -18,6 +18,7 @@ const MARP = "---\nmarp: true\n---\n\n# Deck\n";
 let served = MD;
 
 vi.mock("../../core/api/client.ts", () => ({
+  getUser: () => "",
   getTenant: () => "",
   apiJSON: async () => ({}),
   api: vi.fn(async (path: string) => {

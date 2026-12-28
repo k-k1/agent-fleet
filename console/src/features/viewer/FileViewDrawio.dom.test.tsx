@@ -19,6 +19,7 @@ const VIEWER_SRC = "/* drawio viewer source */";
 let served = { content: DIAGRAM, editable: true, truncated: false };
 
 vi.mock("../../core/api/client.ts", () => ({
+  getUser: () => "",
   apiJSON: async () => ({}),
   // Read when the preview stores load (MarkdownView links loopback URLs to the workspace preview).
   getTenant: () => "",

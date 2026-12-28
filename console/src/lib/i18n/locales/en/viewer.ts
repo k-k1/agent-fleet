@@ -197,6 +197,10 @@ export const viewer: Record<keyof typeof jaViewer, string> = {
   "editor.guard.workspace_lifecycle": "This operation will discard unsaved changes.",
   "editor.guard.title": "Unsaved changes",
   "editor.guard.save_failed": "The file could not be saved. Resolve the conflict or unknown state, then retry.",
+  "editor.other_user":
+    "This text was written as {user}, so it was not saved. Sign in as {user} again to save it, or copy what you need and discard it.",
+  "editor.other_tenant":
+    "This text was written in the workspace {tenant}, so it was not saved. Go back to {tenant} to save it, or copy what you need and discard it.",
   "editor.guard.save": "Save and continue",
   "editor.guard.discard": "Discard and continue",
   "editor.cancel": "Cancel",
