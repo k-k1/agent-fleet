@@ -450,40 +450,48 @@ func (k *kubeRuntime) stopSettled(ctx context.Context, s *kStatefulSet) (ok bool
 //	stopped  — replicas 0, whether or not a pod is still terminating
 //
 // An unreadable cluster reads as `none`, as on the ECS adapters: the Start that may
-// follow reads the cluster itself and fails there rather than launching blind.
+// follow reads the cluster itself and fails there rather than launching blind. Pods that
+// cannot be listed under replicas 1 read as `starting`, so a live workspace is never
+// reported gone. StateWithError carries the failure in both cases.
 func (k *kubeRuntime) State(ctx context.Context) string {
+	state, _ := k.StateWithError(ctx)
+	return state
+}
+
+// StateWithError lets a caller tell an unavailable observation from a confirmed state.
+func (k *kubeRuntime) StateWithError(ctx context.Context) (string, error) {
 	s, err := k.getStatefulSet(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("kubernetes state: %s: %v", k.base, err)
 		}
-		return "none"
+		return "none", err
 	}
 	if s == nil {
 		k.setPhase("")
-		return "none"
+		return "none", nil
 	}
 	if stsReplicas(s) == 0 {
 		k.setPhase("")
-		return "stopped"
+		return "stopped", nil
 	}
 	pods, err := k.workspacePods(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("kubernetes state: list pods of %s: %v", k.base, err)
 		}
-		return "starting"
+		return "starting", err
 	}
 	if s.Status.ObservedGeneration >= s.Metadata.Generation {
 		for i := range pods {
 			if podServesThisStart(s, &pods[i]) && podReady(&pods[i]) {
 				k.setPhase("")
-				return "running"
+				return "running", nil
 			}
 		}
 	}
 	k.notePhase(ctx, s, pods)
-	return "starting"
+	return "starting", nil
 }
 
 // podServesThisStart is the half of `running` that keeps an old agent from passing for

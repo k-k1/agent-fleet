@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -319,6 +320,39 @@ func TestKubeStateTable(t *testing.T) {
 			f.set(podsPathX, 200, podListJSON(c.pods...))
 			if got := rt.State(context.Background()); got != c.want {
 				t.Fatalf("State = %q, want %q", got, c.want)
+			}
+			if got, err := StateWithError(context.Background(), rt); got != c.want || err != nil {
+				t.Fatalf("StateWithError = %q, %v, want %q and no error", got, err, c.want)
+			}
+		})
+	}
+}
+
+// Each of the two reads State makes can fail on its own. The fallback differs: without the
+// StatefulSet nothing is known, while replicas 1 with unlisted pods may be a live workspace.
+func TestKubeStateFailedRead(t *testing.T) {
+	const rev = "af-ws-x-7f8c9d6b4"
+	const forbidden = `{"kind":"Status","reason":"Forbidden","message":"is forbidden","code":403}`
+	for _, c := range []struct {
+		name   string
+		failed string
+		want   string
+	}{
+		{"StatefulSet", stsPathX, "none"},
+		{"pod list", podsPathX, "starting"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rt, f := fakeKubeRuntime(t)
+			f.set(stsPathX, 200, stsJSON(1, 4, 4, 1, rev, "2"))
+			f.set(podsPathX, 200, podListJSON(podJSON(rev, "2", true, true, false)))
+			f.set(c.failed, 403, forbidden)
+			if got := rt.State(context.Background()); got != c.want {
+				t.Errorf("State = %q, want %q", got, c.want)
+			}
+			got, err := StateWithError(context.Background(), rt)
+			var status *kubeStatusError
+			if got != c.want || !errors.As(err, &status) || status.Code != 403 {
+				t.Errorf("StateWithError = %q, %v, want %q and the 403", got, err, c.want)
 			}
 		})
 	}
