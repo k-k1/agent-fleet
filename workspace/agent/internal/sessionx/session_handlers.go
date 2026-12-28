@@ -566,6 +566,9 @@ type CreateReq struct {
 	// like mcp, so no JSON body can claim it: the only way to a non-empty value is the bridge's
 	// own in-process create (startFromChat).
 	chatSource string
+	// followed is the id of a start whose first turn is followed to its end (CreateLike), "" for any
+	// other. Unexported like mcp.
+	followed string
 	// name is the slug a move booked for its target before writing the handover file there
 	// (ADR 0115 decision 9). Unexported, so no client can name a session: every other create
 	// allocates a fresh slug.

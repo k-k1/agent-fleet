@@ -1358,7 +1358,7 @@ func (c *createRun) launch(meta session.Meta) {
 	// came of the create. Publication failures also discard it; no first prompt was sent.
 	dropLedger := func() {}
 	teamsRun := req.teamsRun(meta)
-	if req.QueueDelivery != nil || teamsRun {
+	if req.QueueDelivery != nil || teamsRun || req.followed != "" {
 		// Before anything can start a turn: the ledger counts the starts that follow
 		// (status.FirstTurn). A kind that records no end reason keeps the outcome empty.
 		sid := session.UUID(meta.Dir, name)
@@ -1422,6 +1422,8 @@ func (c *createRun) launch(meta session.Meta) {
 			deliveryID := ""
 			if req.QueueDelivery != nil {
 				deliveryID = "q_" + req.QueueDelivery.ID
+			} else if req.followed != "" {
+				deliveryID = "t_" + req.followed
 			}
 			status.MarkFirstTurnDelivering(session.UUID(meta.Dir, name), deliveryID)
 			if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, Origin: createTurnOrigin(req, c.spawnParent),

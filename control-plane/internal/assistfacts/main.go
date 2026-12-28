@@ -37,7 +37,12 @@ type mainAnswer struct {
 	ReadTo      string          `json:"readTo,omitempty"`
 	Facts       json.RawMessage `json:"facts"`
 	Sources     json.RawMessage `json:"sources"`
+	Offers      json.RawMessage `json:"offers,omitempty"`
+	Threads     json.RawMessage `json:"threads,omitempty"`
 }
+
+// Audience answers who else will see a session started at a place, by name and in a fixed order.
+type Audience func(ctx context.Context, at Place) ([]string, error)
 
 // HandleMain is POST /api/assistant/main. It hands the Control Plane's facts down to a running Agent,
 // which joins them with its own and answers the conversation. Without that the answer is the
@@ -45,7 +50,7 @@ type mainAnswer struct {
 //
 // find answers the member's workspace, nil when there is none. It is asked here and not before, so
 // that a workspace that cannot be resolved does not take the Control Plane's own facts with it.
-func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.MembershipView, find func(context.Context) (runtime.Runtime, error), client *http.Client) {
+func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.MembershipView, find func(context.Context) (runtime.Runtime, error), audience Audience, client *http.Client) {
 	snap, err := c.Collect(r.Context(), mv)
 	if err != nil {
 		// The Agent's half can still be told; this one is named as unread.
@@ -66,7 +71,9 @@ func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.
 		// A state that could not be read is not "stopped", which is what State would make of it.
 		var state string
 		if state, err = runtime.StateWithError(r.Context(), rt); err == nil && state == "running" {
-			out, err = askAgent(r.Context(), rt, client, handed)
+			if out, err = askAgent(r.Context(), rt, client, handed); err == nil {
+				out.Offers, err = shownOffers(r.Context(), out.Offers, audience)
+			}
 		}
 	}
 	if err != nil {
@@ -167,6 +174,9 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		if err := json.Unmarshal(x.raw, x.into); err != nil {
 			return fmt.Errorf("%s of the answer: %w", x.part, err)
 		}
+	}
+	if err := checkThreads(out); err != nil {
+		return err
 	}
 	if facts == nil || len(messages) == 0 { // null decodes too
 		return fmt.Errorf("an answer without facts or messages")

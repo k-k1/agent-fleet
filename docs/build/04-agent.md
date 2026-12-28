@@ -890,6 +890,15 @@ the member has read; it never goes back.
 - **A message is read once its end has been on screen.** One the member jumped over stays unread,
   with those after it, until they go back. The Console tells the Agent by itself, so that call is no
   activity that keeps the workspace running, and creates none (`passive` in the relay table).
+- **"Start" runs once and only what was shown.** An offer (`offers`) stands for a pull request whose
+  checks failed, that conflicts or that was asked for changes, when one working copy has its branch
+  checked out and no session there is busy. It takes the settings of the newest session of that pull
+  request (`sessionx.LaunchLikeOf`). `POST /assistant/start` is a member-origin signed route. It
+  collects again and starts nothing when anything of the offer differs. The claim is written before
+  the launch: only a refusal gives it back, and an outcome that is not known is never repeated.
+- **A thread is an ordinary session.** The conversation gets a line when it starts, waits and ends,
+  written when the view is opened. The end is that of the first instruction's turn
+  (`status.ReadFirstTurn`). A moved session is followed to the one that took its place.
 - **The record is `assistant-main/main.json` under `AgentStateDir`**, limited to the newest 200
   messages. A damaged message is left out, and a file that is no JSON starts over; a file that cannot be read is an error, not an empty record.
 

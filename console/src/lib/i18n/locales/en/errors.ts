@@ -337,6 +337,9 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_tenant_bridge_off":
     "Tenant distribution is unavailable in this deployment (the CP public URL / token is unset).",
   "err.mcp_tenant_fetch_failed": "Could not fetch the tenant set.",
+  "err.assistant_start_stale": "The situation changed after this was shown, so nothing was started. Check what it says now.",
+  "err.assistant_start_in_progress": "It is already being started.",
+  "err.assistant_start_unknown": "It is not known whether it started. Check the list of sessions.",
   "err.assistant_not_found": "Assistant not found.",
   "err.assistant_builtin_readonly_edit": "Built-in assistants can't be edited.",
   "err.assistant_builtin_readonly_delete": "Built-in assistants can't be deleted.",

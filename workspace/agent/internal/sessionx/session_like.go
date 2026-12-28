@@ -1,0 +1,139 @@
+package sessionx
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"path/filepath"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+)
+
+// LaunchLike is a launch in the working copy of an earlier session and with its settings, every one
+// of them resolved: the Assistant shows it before the member's one press and compares it again after
+// it (ADR 0159 decision 2). It starts in normal mode, also when the earlier session planned.
+type LaunchLike struct {
+	From          string `json:"from"`
+	Dir           string `json:"dir"`
+	WorkingCopyID string `json:"workingCopyId"`
+	Subdir        string `json:"subdir,omitempty"`
+	Kind          string `json:"kind"`
+	Model         string `json:"model,omitempty"`
+	Effort        string `json:"effort,omitempty"`
+	Driver        string `json:"driver"`
+	// Route is what the launch runs on. Connection goes with a route the earlier session was given;
+	// without Picked the kind chooses the route by itself, and Route is what it chooses now.
+	Route      string `json:"route"`
+	Connection string `json:"connection,omitempty"`
+	Picked     bool   `json:"picked,omitempty"`
+	// Asks says that the session asks before it uses a tool.
+	Asks bool `json:"asks"`
+}
+
+// LaunchLikeOf is the launch a new session like name would be. ok is false when it cannot be told in
+// full: the session or its folder is gone, the working copy has no id, or its route is not known.
+func LaunchLikeOf(name string) (l LaunchLike, ok bool) {
+	m, found := session.ReadMeta(name)
+	if !found || m.Dir == "" || !modelKind(m.Kind) {
+		return LaunchLike{}, false
+	}
+	l = LaunchLike{From: name, Dir: m.Dir, WorkingCopyID: gitx.WorkingCopyID(m.Dir), Subdir: m.Subdir, Kind: NormalizeKind(m.Kind),
+		Model: m.Model, Effort: m.Effort, Driver: m.DriverKind(), Asks: !agents.SkipPermissions(m)}
+	if sel := m.Route.Normalize(); sel != nil {
+		l.Route, l.Connection, l.Picked = sel.Route, sel.Connection, true
+	} else if a, known := RegisteredAgent(l.Kind); known {
+		if cr, resolves := a.(agents.CredentialResolver); resolves {
+			m.Route, m.LaunchRoute, m.Mode = nil, nil, ""
+			now, _ := withinBudget(l.Kind+" ResolveLaunch", func() routes.Launch { return cr.ResolveLaunch(m) })
+			l.Route = now.Route
+		}
+	}
+	return l, l.WorkingCopyID != "" && l.Route != "" && filepath.IsAbs(l.Dir)
+}
+
+// CreateLike starts the session l describes with prompt as its first instruction, which is the
+// member's own, and follows the turn it starts (ThreadOf). id names the start and must be new.
+// The answer is that of POST /sessions; a status of 0 leaves open whether there is a session.
+func CreateLike(l LaunchLike, id, title, prompt string) (code int, body []byte) {
+	m, _ := session.ReadMeta(l.From)
+	req := CreateReq{Kind: l.Kind, Dir: l.Dir, Subdir: l.Subdir, subdirOwned: m.SubdirOwned && m.Subdir == l.Subdir, Model: l.Model,
+		Effort: l.Effort, Driver: l.Driver, Mode: "normal", Title: title, InitialPrompt: prompt, IdempotencyKey: "assistant:" + id, followed: id}
+	if l.Picked {
+		req.Route = &routes.Selection{Route: l.Route, Connection: l.Connection}
+	}
+	if AgentOf(l.Kind).Caps().PermissionChoice {
+		skip := !l.Asks
+		req.SkipPermissions = &skip
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("assistant: a start panicked: %v", p)
+			code, body = 0, nil
+		}
+	}()
+	return createChatTarget(req)
+}
+
+// ThreadSight is what is known of a session started by CreateLike.
+type ThreadSight struct {
+	// Read is false when nothing can be said now.
+	Read bool
+	// Gone: there is no such session any more.
+	Gone    bool
+	Display string
+	// MovedTo is the session that took its place, with MovedAt as its CreatedAt.
+	MovedTo, MovedAt string
+	// Ended: the turn of the first instruction has an outcome, or can no longer get one.
+	Ended   bool
+	Outcome string
+	EndedAt string
+}
+
+// Outcomes of a thread's turn beside those of status.FirstTurn. "" is an end whose way is not
+// recorded for the kind.
+const (
+	ThreadNotDelivered = "not-delivered" // the first instruction never went in
+	ThreadUnseen       = "unseen"        // the end was not seen: stopped, moved or overtaken by another turn
+)
+
+// ThreadOf reads a session started by CreateLike. created is its CreatedAt, so that another session
+// under the name is not taken for it.
+func ThreadOf(name, created string) ThreadSight {
+	m, state := session.ReadMetaState(name)
+	switch {
+	case state == session.MetaUnreadable:
+		return ThreadSight{}
+	case state == session.MetaAbsent || m.CreatedAt != created:
+		return ThreadSight{Read: true, Gone: true}
+	}
+	s := ThreadSight{Read: true, Display: session.Display(m)}
+	if m.MovedTo != "" {
+		if to, st := session.ReadMetaState(m.MovedTo); st == session.MetaOK {
+			s.MovedTo, s.MovedAt = m.MovedTo, to.CreatedAt
+		}
+	}
+	sid := session.UUID(m.Dir, m.Name)
+	t, done := status.ReadFirstTurn(sid)
+	switch {
+	case done:
+		s.Ended, s.Outcome, s.EndedAt = true, t.Outcome, t.EndedAt
+	case m.InitialPromptState == session.InitialPromptFailed:
+		s.Ended, s.Outcome = true, ThreadNotDelivered
+	case m.InitialPromptState == session.InitialPromptUnknown || status.FirstTurnOver(sid) || s.MovedTo != "":
+		s.Ended, s.Outcome = true, ThreadUnseen
+	}
+	return s
+}
+
+// CreatedLike reads the session out of CreateLike's answer.
+func CreatedLike(body []byte) (name, created, display string, err error) {
+	var made struct{ Name, CreatedAt, Display string }
+	if err = json.Unmarshal(body, &made); err == nil && (made.Name == "" || made.CreatedAt == "") {
+		err = fmt.Errorf("an answer without a session")
+	}
+	return made.Name, made.CreatedAt, made.Display, err
+}

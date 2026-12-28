@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -53,7 +54,7 @@ func buildMux(cfg config) *http.ServeMux {
 	registerEventsRoutes(mux, cfg)
 	registerSessionRoutes(mux, cfg)
 	registerAgentRelays(mux, cfg)
-	registerSessionShareRoutes(mux, cfg)
+	handoff := registerSessionShareRoutes(mux, cfg)
 	registerChatRoutes(mux, cfg)
 	registerTTSRoutes(mux, cfg)
 	registerSSMRoutes(mux, cfg)
@@ -61,7 +62,7 @@ func buildMux(cfg config) *http.ServeMux {
 	registerMemoRoutes(mux, cfg)
 	registerInboxRoutes(mux, cfg)
 	registerWorkItemRoutes(mux, cfg)
-	registerAssistantFactRoutes(mux, cfg)
+	registerAssistantFactRoutes(mux, cfg, handoff)
 	registerScheduleRoutes(mux, cfg)
 	registerWatchIngressRoutes(mux, cfg)
 	registerMCPServerRoutes(mux, cfg)
@@ -550,7 +551,7 @@ func registerSessionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /api/sessions/{name}/plan-reviewer", jsonSameOriginOnly(rest))
 }
 
-func registerSessionShareRoutes(mux *http.ServeMux, cfg config) {
+func registerSessionShareRoutes(mux *http.ServeMux, cfg config) sessionHandoffAPI {
 	a := newSessionShareAPI(cfg.mgr)
 	mux.HandleFunc("GET /api/session-shares", a.withMembership(a.listOwned))
 	mux.HandleFunc("GET /api/session-share-recipients", a.withMembership(a.searchRecipients))
@@ -588,6 +589,7 @@ func registerSessionShareRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /api/session-handoff-offers/{id}/give-back", h.withMembership(h.giveBack))
 	mux.HandleFunc("POST /api/session-handoff-offers/{id}/accept", h.withMembership(h.accept))
 	mux.HandleFunc("POST /api/session-handoff-offers/{id}/decline", h.withMembership(h.decline))
+	return h
 }
 
 // Assistant chat (docs/log/19) — headless-CLI LLM chat/translation, proxied to the
@@ -670,16 +672,24 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 }
 
 // The renewed Assistant (ADR 0159). The Control Plane's facts come from its database alone; the main
-// conversation adds what a running Agent answers. Neither route starts a workspace.
-func registerAssistantFactRoutes(mux *http.ServeMux, cfg config) {
+// conversation adds what a running Agent answers. None of the routes starts a workspace.
+func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff sessionHandoffAPI) {
 	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: schedsrv.NotifyStatus, Hidden: schedsrv.IsWake})
 	mux.HandleFunc("GET /api/assistant/facts", memberAuth{cfg.mgr}.withMembership(c.Handle))
 	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
 		ctx, untrack := cfg.mgr.memberConns.track(r.Context(), mv.MembershipID)
 		defer untrack()
 		find := func(ctx context.Context) (runtime.Runtime, error) { return cfg.mgr.existingRuntime(ctx, ident, mv) }
-		c.HandleMain(w, r.WithContext(ctx), mv, find, agentHTTPClient)
+		audience := func(ctx context.Context, at assistfacts.Place) ([]string, error) {
+			res, aerr := cfg.mgr.resolveByMembership(ctx, ident.ID, mv.MembershipID)
+			if aerr != nil {
+				return nil, fmt.Errorf("%s: %s", aerr.code, aerr.message)
+			}
+			return handoff.launchAudience(r.WithContext(ctx), res, at)
+		}
+		c.HandleMain(w, r.WithContext(ctx), mv, find, audience, agentHTTPClient)
 	}))
+	mux.HandleFunc("POST /api/assistant/start", handoff.withExisting(handoff.assistantStart))
 }
 
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {

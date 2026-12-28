@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
@@ -298,6 +299,17 @@ func catalogIssuerConfirmed(body []byte) (target, detail string) {
 // catalogIssuerRe is an issuer fit for an audit row: an https URL of bounded length, no spaces or
 // control characters.
 var catalogIssuerRe = regexp.MustCompile(`^https://[!-~]{1,400}$`)
+
+// assistantStarted names the session a press on the Assistant's "Start" made.
+func assistantStarted(body []byte) (target, detail string) {
+	var out struct {
+		Session string `json:"session"`
+	}
+	if json.Unmarshal(body, &out) != nil || !assistfacts.SessionName.MatchString(out.Session) {
+		return "", "assistant"
+	}
+	return out.Session, "assistant"
+}
 
 // elicitationAnswered reads the Agent's answer to a held MCP call's confirmation: the target is
 // "<server id> <tool>", the detail the member's choice ("accept" or "decline") and the session

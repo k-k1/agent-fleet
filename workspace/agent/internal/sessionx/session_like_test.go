@@ -1,0 +1,89 @@
+package sessionx
+
+import (
+	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+)
+
+// A session like an earlier one takes over its settings but not its plan mode, and its first turn is
+// followed from the start.
+func TestCreateLike(t *testing.T) {
+	p := newCreateProbe(t)
+	launchTmuxFn = func(session.Meta, bool) error { return nil }
+	skip := false
+	p.meta(session.Meta{Name: "old", Kind: session.KindClaude, Dir: p.repo, Model: "opus", Effort: "high", Mode: "plan", SkipPermissions: &skip,
+		Route: &routes.Selection{Route: routes.RouteAnthropicSubscription}})
+	l, ok := LaunchLikeOf("old")
+	if !ok || l.Dir != p.repo || l.Model != "opus" || l.Effort != "high" || l.Route != routes.RouteAnthropicSubscription || !l.Picked || !l.Asks || l.WorkingCopyID == "" {
+		t.Fatalf("%+v %v", l, ok)
+	}
+	code, body := CreateLike(l, "11111111-1111-4111-8111-111111111111", "acme/web#7", "Fix it")
+	name, created, _, err := CreatedLike(body)
+	if code >= 300 || err != nil {
+		t.Fatalf("%d %s %v", code, body, err)
+	}
+	m, _ := session.ReadMeta(name)
+	if m.Dir != p.repo || m.Model != "opus" || m.Effort != "high" || m.Mode == "plan" || m.Title != "acme/web#7" || m.CreatedAt != created ||
+		m.Route == nil || m.Route.Route != routes.RouteAnthropicSubscription || m.SkipPermissions == nil || *m.SkipPermissions {
+		t.Errorf("meta = %+v", m)
+	}
+	if again, ok := LaunchLikeOf(name); !ok || again.Model != l.Model || again.Route != l.Route || again.Asks != l.Asks || again.Driver != l.Driver {
+		t.Errorf("the new session is not like the old one: %+v, want %+v", again, l)
+	}
+	// The same start again answers the same session.
+	if _, body = CreateLike(l, "11111111-1111-4111-8111-111111111111", "acme/web#7", "Fix it"); true {
+		if n, _, _, _ := CreatedLike(body); n != name {
+			t.Errorf("the start made %q beside %q", n, name)
+		}
+	}
+	if s := ThreadOf(name, created); !s.Read || s.Gone || s.Ended {
+		t.Errorf("under way: %+v", s)
+	}
+	if !ledgerExists(session.UUID(m.Dir, m.Name)) {
+		t.Error("the first turn is not followed")
+	}
+	if s := ThreadOf(name, "another"); !s.Read || !s.Gone {
+		t.Errorf("a later session of the name: %+v", s)
+	}
+}
+
+func TestLaunchLikeOfSaysWhatItCannotTell(t *testing.T) {
+	p := newCreateProbe(t)
+	p.meta(session.Meta{Name: "sh", Kind: session.KindShell, Dir: p.repo})
+	for _, name := range []string{"absent", "sh"} {
+		if l, ok := LaunchLikeOf(name); ok || l.Dir != "" {
+			t.Errorf("%s: %+v", name, l)
+		}
+	}
+	p.meta(session.Meta{Name: "lost", Kind: session.KindClaude, Dir: p.home + "/repos/lost", Route: &routes.Selection{Route: routes.RouteAnthropicSubscription}})
+	if l, ok := LaunchLikeOf("lost"); ok {
+		t.Errorf("a folder that is gone: %+v", l)
+	}
+}
+
+func TestThreadOfAnEnd(t *testing.T) {
+	p := newCreateProbe(t)
+	const at = "2026-12-29T10:00:00+09:00"
+	see := func(m session.Meta) ThreadSight {
+		m.Name, m.Kind, m.Dir, m.CreatedAt = "one", session.KindClaude, p.repo, at
+		p.meta(m)
+		status.ArmFirstTurn(session.UUID(p.repo, "one"), false)
+		return ThreadOf("one", at)
+	}
+	if s := see(session.Meta{}); s.Ended {
+		t.Errorf("armed: %+v", s)
+	}
+	if s := see(session.Meta{InitialPromptState: session.InitialPromptFailed}); !s.Ended || s.Outcome != ThreadNotDelivered {
+		t.Errorf("not delivered: %+v", s)
+	}
+	if s := see(session.Meta{InitialPromptState: session.InitialPromptUnknown}); !s.Ended || s.Outcome != ThreadUnseen {
+		t.Errorf("unknown delivery: %+v", s)
+	}
+	p.meta(session.Meta{Name: "two", Kind: session.KindClaude, Dir: p.repo, CreatedAt: "c2"})
+	if s := see(session.Meta{MovedTo: "two"}); s.MovedTo != "two" || s.MovedAt != "c2" || !s.Ended || s.Outcome != ThreadUnseen {
+		t.Errorf("moved: %+v", s)
+	}
+}

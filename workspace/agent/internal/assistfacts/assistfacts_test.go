@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -352,6 +353,45 @@ func TestPullRequests(t *testing.T) {
 			}
 			if got != tc.want || seen != tc.seen {
 				t.Fatalf("got %q %q, want %q %q", got, seen, tc.want, tc.seen)
+			}
+		})
+	}
+}
+
+// Work starts in the one copy with the branch checked out, and not beside a session that is busy.
+func TestWhereWorkOnAPullRequestStarts(t *testing.T) {
+	const fresh = "2026-12-26T02:55:00Z"
+	row := func(name, dir, url string) session.Session {
+		s := prRow(name, session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: fresh})
+		s.Dir, s.Branch, s.PR = dir, "fix", &branchpr.PR{URL: url}
+		return s
+	}
+	const url = "https://github.com/O/r/pull/7"
+	beside := func(dir, state string) session.Session {
+		return session.Session{Name: "x", Dir: dir, Alive: true, State: state}
+	}
+	for name, tc := range map[string]struct {
+		rows []session.Session
+		want string
+	}{
+		"one copy":              {[]session.Session{row("a", "/r/web", url)}, "a web fix 0"},
+		"an idle one beside":    {[]session.Session{row("a", "/r/web", url), beside("/r/web", "idle")}, "a web fix 1"},
+		"a busy one beside":     {[]session.Session{row("a", "/r/web", url), beside("/r/web", "working")}, ""},
+		"busy in another copy":  {[]session.Session{row("a", "/r/web", url), beside("/r/b", "working")}, "a web fix 0"},
+		"two copies":            {[]session.Session{row("a", "/r/web", url), row("b", "/r/b", url)}, ""},
+		"another branch by now": {[]session.Session{row("a", "/r/web", "https://github.com/O/r/pull/8")}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, c := newWorld(t)
+			w.rows = tc.rows
+			got := ""
+			if f := collect(t, c).fact("pr:github:o/r#7"); f == nil {
+				t.Fatal("no fact")
+			} else if f.Work != nil {
+				got = fmt.Sprint(f.Work.Session, " ", f.Work.Folder, " ", f.Work.Branch, " ", f.Work.Beside)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
 	}

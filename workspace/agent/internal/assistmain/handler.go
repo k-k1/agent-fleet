@@ -10,12 +10,15 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 // maxHanded bounds the Control Plane's half of the facts.
 const maxHanded = 4 << 20
 
-var agentKeeper = &Keeper{Path: recordPath, Now: time.Now, Collect: assistfacts.Collect}
+var agentKeeper = &Keeper{Path: recordPath, Now: time.Now, Collect: assistfacts.Collect,
+	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf}
 
 // HandleOpen is POST /assistant/main. Only the Control Plane calls it, with its own facts; a POST
 // because the first call of a day writes that day's summary.
@@ -57,5 +60,45 @@ func handleRead(w http.ResponseWriter, r *http.Request, k *Keeper) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the Assistant's conversation could not be saved")
 	default:
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// StartMaxRequest bounds a press.
+const StartMaxRequest = 64 << 10
+
+// HandleStart is POST /assistant/start: the member's press on "Start", signed by the Control Plane.
+func HandleStart(w http.ResponseWriter, r *http.Request) { handleStart(w, r, agentKeeper) }
+
+func handleStart(w http.ResponseWriter, r *http.Request, k *Keeper) {
+	if !memberorigin.RefuseUnverified(w, r) {
+		return
+	}
+	var in Press
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, StartMaxRequest)).Decode(&in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), assistfacts.CollectTimeout)
+	defer cancel()
+	out, err := k.Start(ctx, in)
+	var refused *Refused
+	switch {
+	case err == nil:
+		httpx.WriteJSON(w, http.StatusOK, out)
+	case errors.Is(err, ErrBadPress):
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", err.Error())
+	case errors.Is(err, ErrStale):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_start_stale", err.Error())
+	case errors.Is(err, ErrStarting):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_start_in_progress", err.Error())
+	case errors.Is(err, ErrUnknown):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_start_unknown", err.Error())
+	case errors.As(err, &refused):
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(refused.Status)
+		_, _ = w.Write(refused.Body)
+	default:
+		log.Printf("assistant: start: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the work could not be started")
 	}
 }

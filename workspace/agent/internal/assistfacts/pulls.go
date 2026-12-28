@@ -1,6 +1,7 @@
 package assistfacts
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -100,10 +101,43 @@ func (v *view) pullRequestFacts(whole bool) ([]Fact, Source) {
 			mark: mark{State: join(why), Detail: p.facts.Head, At: seenAt}, unknown: unknown}
 		if fresh {
 			f.Seen = SeenNow
+			f.Work = v.workOn(p)
 		}
 		out = append(out, f)
 	}
 	return out, src
+}
+
+// workOn answers the one working copy with p's branch checked out. It is nil when there are several,
+// or when a session there is busy or waits for the member: the work is under way then.
+func (v *view) workOn(p *pull) *Work {
+	var w *Work
+	dir := ""
+	for _, s := range v.rows {
+		if gone(s) || s.Dir == "" || s.PR == nil || p.url == "" || s.PR.URL != p.url ||
+			!slices.ContainsFunc(p.sessions, func(r SessionRef) bool { return r.Name == s.Name }) {
+			continue
+		}
+		if w == nil {
+			dir = s.Dir
+			w = &Work{Session: s.Name, Folder: filepath.Base(s.Dir), Branch: s.Branch}
+		} else if s.Dir != dir {
+			return nil
+		}
+	}
+	if w == nil {
+		return nil
+	}
+	for _, s := range v.rows {
+		if gone(s) || s.Dir != dir || !s.Alive {
+			continue
+		}
+		if busy(s) {
+			return nil
+		}
+		w.Beside++
+	}
+	return w
 }
 
 // take merges one link into p. Several sessions can hold the same pull request, each with the read
