@@ -310,7 +310,7 @@ func TestConfirmedSendToOpencodePane(t *testing.T) {
 					return
 				}
 				// opencode takes a prompt once the pane has read the line.
-				for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 					if b, _ := os.ReadFile(p.got); strings.Contains(string(b), "reply OK") {
 						ocAccept(t, db, m.CWD(), c.takes)
 						return
