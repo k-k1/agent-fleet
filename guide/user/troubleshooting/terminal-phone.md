@@ -15,12 +15,12 @@ In the terminal, pressing Ctrl+C with no selection interrupts the running progra
 
 | Action | Method |
 |---|---|
-| Copy | Selecting text copies automatically. Ctrl+C or Ctrl+Shift+C while selected also copies. |
+| Copy | Drag to select text, then press Enter or Ctrl+C. Ctrl+Shift+C also works. Selecting alone does not copy. |
 | Paste | Use right-click, middle-click, Ctrl+V, or Ctrl+Shift+V. On a phone or tablet, touch and hold the terminal and tap **Paste**. |
 
-- Pressing Ctrl+C immediately after releasing a mouse selection sends an interrupt because the selection was already copied upon release.
+- Copying clears the selection, so the next Enter or Ctrl+C goes to the program.
 - Ctrl+C and Ctrl+V act as copy and paste only when **"Ctrl+C / Ctrl+V copy and paste"** is enabled under **⚙ Settings → Display** (on by default). When disabled, both keys pass directly to the terminal program.
-- Ctrl+Shift+C and Ctrl+Shift+V always work regardless of this setting.
+- Enter with a selection, Ctrl+Shift+C, and Ctrl+Shift+V always work regardless of this setting.
 
 See [Use the terminal](../files/terminal.md#copy-and-paste) for details.
 
