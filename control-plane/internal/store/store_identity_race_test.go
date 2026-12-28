@@ -273,6 +273,35 @@ func TestIdentityHeldAddressStaysRefusedWhenARowAppears(t *testing.T) {
 	}
 }
 
+func TestInviteCandidate(t *testing.T) {
+	for name, st := range guardStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			for key, email := range map[string]string{"empty": "", "owner": "taken@example.com"} {
+				if _, err := st.UpsertIdentity(ctx, email, key, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, tc := range []struct {
+				key, email  string
+				held, found bool
+			}{
+				{"empty", "taken@example.com", true, true},
+				{"empty", "free@example.com", false, true},
+				{"empty", "", false, true},
+				{"owner", "taken@example.com", false, true}, // its own address is not held by another
+				{"missing", "taken@example.com", false, false},
+			} {
+				ident, held, found, err := st.inviteCandidate(ctx, tc.email, tc.key)
+				if err != nil || held != tc.held || found != tc.found || (found && ident.UserKey != tc.key) {
+					t.Errorf("%s for %q = %+v held=%v found=%v err=%v, want held=%v found=%v",
+						tc.key, tc.email, ident, held, found, err, tc.held, tc.found)
+				}
+			}
+		})
+	}
+}
+
 // Starting over after a lost race must not turn the refusal of somebody else's address into a
 // success, whether or not the refused key already has a row.
 func TestIdentityEmailHeldByAnotherKeyIsRefused(t *testing.T) {

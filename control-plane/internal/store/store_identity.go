@@ -323,7 +323,7 @@ func (s *SQL) findOrCreateInvited(ctx context.Context, email, wantKey string) (I
 		if err != nil {
 			return Identity{}, err
 		}
-		ident, found, err := s.GetIdentityByUserKey(ctx, key)
+		ident, held, found, err := s.inviteCandidate(ctx, email, key)
 		if err != nil {
 			return Identity{}, err
 		}
@@ -337,7 +337,7 @@ func (s *SQL) findOrCreateInvited(ctx context.Context, email, wantKey string) (I
 			} else if n == 0 {
 				continue
 			}
-			if ident, found, err = s.GetIdentityByUserKey(ctx, key); err != nil {
+			if ident, held, found, err = s.inviteCandidate(ctx, email, key); err != nil {
 				return Identity{}, err
 			}
 		}
@@ -348,19 +348,28 @@ func (s *SQL) findOrCreateInvited(ctx context.Context, email, wantKey string) (I
 		// invite that has not added its membership yet, so the caller's check for other
 		// tenants cannot see it. When the lost insert was due to the address, that row is
 		// no reason to accept the invite after all.
-		if attempt > 0 && ident.Email == "" && email != "" {
-			var one int
-			err := s.db.QueryRowContext(ctx, `SELECT 1 FROM identity WHERE email=?`, email).Scan(&one)
-			if err == nil {
-				return Identity{}, ErrIdentityHeld
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return Identity{}, err
-			}
+		if attempt > 0 && held {
+			return Identity{}, ErrIdentityHeld
 		}
 		return ident, nil
 	}
 	return Identity{}, ErrIdentityHeld
+}
+
+// inviteCandidate reads the row of key. held reports that the row has no address while
+// another row holds email. Keep it one statement: two reads can combine an address-less row
+// with an address that was freed only after somebody else had claimed that row.
+func (s *SQL) inviteCandidate(ctx context.Context, email, key string) (ident Identity, held, found bool, err error) {
+	var n int
+	err = s.db.QueryRowContext(ctx,
+		`SELECT id, email, user_key, role, status, COALESCE(last_login_at,''),
+		   CASE WHEN email = '' AND EXISTS (SELECT 1 FROM identity h WHERE h.email=? AND h.email <> '') THEN 1 ELSE 0 END
+		 FROM identity WHERE user_key=?`, email, key).
+		Scan(&ident.ID, &ident.Email, &ident.UserKey, &ident.Role, &ident.Status, &ident.LastLoginAt, &n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Identity{}, false, false, nil
+	}
+	return ident, n == 1, err == nil, err
 }
 
 func (s *SQL) ListEmailSetSuspects(ctx context.Context) ([]EmailSuspect, error) {
