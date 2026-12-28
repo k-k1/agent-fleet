@@ -80,15 +80,15 @@ func (s *SQL) checkTenantSlugFree(ctx context.Context, slug string) error {
 // tenant is the default one and the identity's user key, which becomes the home's
 // directory name, is reserved or is another tenant's directory. Other tenants nest their
 // homes under their slug, so their keys cannot collide at the root.
-func (s *SQL) checkDefaultMemberKeyFree(ctx context.Context, identityID, tenantID string) error {
+func (s *SQL) checkDefaultMemberKeyFree(ctx context.Context, q rowQuerier, identityID, tenantID string) error {
 	var slug, key string
-	if err := s.db.QueryRowContext(ctx, `SELECT slug FROM tenant WHERE id=?`, tenantID).Scan(&slug); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT slug FROM tenant WHERE id=?`, tenantID).Scan(&slug); err != nil {
 		return err
 	}
 	if slug != "default" {
 		return nil
 	}
-	if err := s.db.QueryRowContext(ctx, `SELECT user_key FROM identity WHERE id=?`, identityID).Scan(&key); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT user_key FROM identity WHERE id=?`, identityID).Scan(&key); err != nil {
 		return err
 	}
 	if datalayout.IsReserved(key) {
@@ -96,16 +96,20 @@ func (s *SQL) checkDefaultMemberKeyFree(ctx context.Context, identityID, tenantI
 	}
 	// The default tenant itself has no directory of its own (its homes are flat), so a
 	// member keyed "default" collides with nothing.
-	tenants, err := s.ListTenants(ctx)
+	rows, err := q.QueryContext(ctx, `SELECT slug FROM tenant WHERE slug <> 'default'`)
 	if err != nil {
 		return err
 	}
-	for _, t := range tenants {
-		if t.Slug != "default" && strings.EqualFold(t.Slug, key) {
+	defer rows.Close()
+	for rows.Next() {
+		if err := rows.Scan(&slug); err != nil {
+			return err
+		}
+		if strings.EqualFold(slug, key) {
 			return fmt.Errorf("%w: user key %q is a tenant's directory", ErrDataRootNameTaken, key)
 		}
 	}
-	return nil
+	return rows.Err()
 }
 
 // DataRootCollisions lists the stored names that already collide under the data root:

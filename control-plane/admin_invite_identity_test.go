@@ -23,7 +23,7 @@ func TestInviteCannotSetEmailOfIdentityInAnotherTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The other tenant invited this person by key only; they have not signed in yet.
-	pending, err := st.InviteIdentity(ctx, "", "pending-acme-co-jp", other.ID)
+	pending, err := st.UpsertIdentity(ctx, "", "pending-acme-co-jp", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestInviteNeverWritesTheEmailOfAnExistingIdentity(t *testing.T) {
 	}
 	// A placeholder held by this tenant only still keeps its empty address: the address
 	// arrives with the person's own login.
-	if _, err := st.InviteIdentity(ctx, "", "solo-key", mustTenantID(t, st, "sales")); err != nil {
+	if _, err := st.UpsertIdentity(ctx, "", "solo-key", ""); err != nil {
 		t.Fatal(err)
 	}
 	w = callAdmin(adm.addMembership, http.MethodPost, "/api/admin/memberships",
@@ -82,8 +82,8 @@ func TestInviteNeverWritesTheEmailOfAnExistingIdentity(t *testing.T) {
 func TestLoginAuditsEmailSetWithTheLoggingInIdentityAsActor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, _, tn := userKeyFixture(t)
-	ph, _ := st.InviteIdentity(ctx, "", "late-acme-co-jp", tn.ID)
+	st, _, _ := userKeyFixture(t)
+	ph, _ := st.UpsertIdentity(ctx, "", "late-acme-co-jp", "")
 	got, _, err := st.LinkIdentity(ctx, store.IdentityLink{Provider: "env", Subject: "s1",
 		Email: "late@acme.co.jp", FallbackKey: "late-acme-co-jp", EmailJoin: true})
 	if err != nil || got.ID != ph.ID {
@@ -106,7 +106,7 @@ func TestTenantProviderCannotClaimAnotherTenantsPlaceholder(t *testing.T) {
 	ctx := context.Background()
 	st, _, tn := userKeyFixture(t) // tenant "sales"
 	other, _ := st.CreateTenant(ctx, "legal", "Legal")
-	ph, _ := st.InviteIdentity(ctx, "", "victim-example-com", other.ID)
+	ph, _ := st.UpsertIdentity(ctx, "", "victim-example-com", "")
 	if _, err := st.EnsureMembership(ctx, ph.ID, other.ID, "tenant_admin"); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestTenantProviderCannotClaimAnotherTenantsPlaceholder(t *testing.T) {
 		t.Fatalf("link = %+v %v, want refusal", got, err)
 	}
 	// Its own tenant's placeholder is still claimable.
-	own, _ := st.InviteIdentity(ctx, "", "mine-example-com", tn.ID)
+	own, _ := st.UpsertIdentity(ctx, "", "mine-example-com", "")
 	if _, err := st.EnsureMembership(ctx, own.ID, tn.ID, "member"); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestEmailSetSuspectsListsMultiTenantIdentitiesWithoutALogin(t *testing.T) {
 	st, _, tn := userKeyFixture(t)
 	other, _ := st.CreateTenant(ctx, "legal", "Legal")
 	// Address written through an invite, never signed in, held by two tenants.
-	bad, err := st.InviteIdentity(ctx, "", "bad-key", tn.ID)
+	bad, err := st.UpsertIdentity(ctx, "", "bad-key", "")
 	if err != nil {
 		t.Fatal(err)
 	}
