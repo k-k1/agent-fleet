@@ -1,10 +1,11 @@
-// mcp_oauth_trusted.go — which client hosts the MCP OAuth authorization server trusts (ADR 0118),
+// trusted.go — which client hosts the MCP OAuth authorization server trusts (ADR 0118),
 // and the super-admin API that edits the list at runtime.
 //
 // Precedence, decided per request: the value a super admin saved, else AF_MCP_OAUTH_TRUSTED_HOSTS,
 // else the built-in default. Nothing is cached: the Control Plane may run several replicas, and a
 // per-replica cache invalidated on save would leave the others on the old list.
-package main
+
+package mcpoauth
 
 import (
 	"context"
@@ -227,7 +228,7 @@ var errTrustedCorrupt = errors.New("saved trusted-host list is not valid")
 
 // savedTrustedHosts reads the super admin's value. ok is false when nothing is saved. A store
 // failure is returned as is; an unparsable value wraps errTrustedCorrupt.
-func (a *mcpOAuthAPI) savedTrustedHosts(ctx context.Context) (hosts []string, ok bool, err error) {
+func (a *API) savedTrustedHosts(ctx context.Context) (hosts []string, ok bool, err error) {
 	raw, err := a.cp.Store().GetSetting(ctx, mcpOAuthTrustedSetting)
 	if err != nil || raw == "" {
 		return nil, false, err
@@ -248,7 +249,7 @@ func (a *mcpOAuthAPI) savedTrustedHosts(ctx context.Context) (hosts []string, ok
 // trusted. A store failure is returned so the caller can answer 5xx instead of a misleading
 // refusal. Callers take one snapshot per request so a save mid-request cannot make two checks of
 // the same request disagree.
-func (a *mcpOAuthAPI) trustedNow(ctx context.Context) (trustedHosts, string, error) {
+func (a *API) trustedNow(ctx context.Context) (trustedHosts, string, error) {
 	saved, ok, err := a.savedTrustedHosts(ctx)
 	switch {
 	case errors.Is(err, errTrustedCorrupt):
@@ -290,7 +291,7 @@ type mcpOAuthTrustedView struct {
 
 // trustedView reports the list in force. A store failure is an error: a view built from it
 // would show an empty saved list that was never read.
-func (a *mcpOAuthAPI) trustedView(ctx context.Context) (mcpOAuthTrustedView, error) {
+func (a *API) trustedView(ctx context.Context) (mcpOAuthTrustedView, error) {
 	_, _, serr := a.savedTrustedHosts(ctx)
 	t, src, err := a.trustedNow(ctx)
 	if err != nil {
@@ -307,7 +308,7 @@ func (a *mcpOAuthAPI) trustedView(ctx context.Context) (mcpOAuthTrustedView, err
 // trustedAdmin serves GET, PUT and DELETE /api/admin/mcp-oauth/trusted-hosts. PUT body:
 // {"hosts":[...]}; an empty array saves "none" (loopback clients only). DELETE removes the saved
 // value so the env var, then the built-in default, applies again.
-func (a *mcpOAuthAPI) trustedAdmin(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+func (a *API) TrustedAdmin(w http.ResponseWriter, r *http.Request, ident store.Identity) {
 	ctx := r.Context()
 	before, err := a.trustedView(ctx)
 	if err != nil {
@@ -326,12 +327,12 @@ func (a *mcpOAuthAPI) trustedAdmin(w http.ResponseWriter, r *http.Request, ident
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
 		if err := dec.Decode(&b); err != nil || b.Hosts == nil || dec.Decode(&struct{}{}) != io.EOF {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", `body must be {"hosts":[...]}`})
+			writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_body", `body must be {"hosts":[...]}`})
 			return
 		}
 		hosts, err := validateTrustedClientHosts(*b.Hosts)
 		if err != nil {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_hosts", err.Error()})
+			writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_hosts", err.Error()})
 			return
 		}
 		enc, _ := json.Marshal(hosts)

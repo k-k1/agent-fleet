@@ -81,11 +81,6 @@ main.go
 manager.go
 master_key_guard.go
 mcp_agent_text.go
-mcp_oauth.go
-mcp_oauth_authorize.go
-mcp_oauth_connected.go
-mcp_oauth_token.go
-mcp_oauth_trusted.go
 mcp_wiring.go
 mem.go
 member_origin.go

@@ -1,4 +1,4 @@
-// The trusted client hosts of the MCP OAuth authorization server (control-plane/mcp_oauth_trusted.go,
+// The trusted client hosts of the MCP OAuth authorization server (control-plane/internal/mcpoauth/trusted.go,
 // ADR 0118): deployment-wide, super admin only.
 //
 // The server's answer is the only source of what is shown. A saved empty list ("none", loopback

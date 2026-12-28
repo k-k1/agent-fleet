@@ -70,7 +70,7 @@ source_of_truth: "コード"
 | Workspace SSH（サインイン・中継・端末） | `internal/sshsrv`（継ぎ目は `ssh_wiring.go`）（[decisions/0152](../decisions/0152-workspace-ssh.ja.md)） |
 | メモ・通知・定時実行 | `internal/memosrv`（継ぎ目は `memo_wiring.go`）・`notification.go`・`schedule*.go`・`scheduler*.go`（[03 §3.6](03-control-plane.ja.md#36-memo-キュー)・[§3.7](03-control-plane.ja.md#37-バックグラウンドジョブ)）|
 | 刷新後のアシスタントが話す材料の、Control Plane 側の半分 | `internal/assistfacts`（[05](05-api.ja.md)） |
-| MCP | `internal/mcpsrv`（`/mcp` のツールサーバとテナントのサーバ配布）と `mcp_wiring.go`（[03 §3.5](03-control-plane.ja.md#35-mcp-サーバ)）|
+| MCP | `internal/mcpsrv`（`/mcp` のツールサーバとテナントのサーバ配布）・`internal/mcpoauth`（`/mcp` へのサインインを受ける OAuth サーバ）と、両者の継ぎ目 `mcp_wiring.go`（[03 §3.5](03-control-plane.ja.md#35-mcp-サーバ)）|
 | 自前エンジン | `engines.go` と `engine_*.go`。モデルのカタログは `internal/enginecatalog`、需要に応じた起動と停止は `internal/enginectl`、GPU のマシンの調達は `internal/enginefleet`、エンジン表の読み込みは `internal/enginetable`、モデルを取り込むジョブは `internal/engineingest`、モデルの取得に使うアカウントは `internal/enginetoken`、Hugging Face と Civitai の読み取りは `internal/modelsource`、モデルファイルのヘッダーの読み取りは `internal/modelfile`、モデルのバケットの参照は `internal/modelstore`、ComfyUI エンジンへ通す要求の判定は `internal/comfyguard`、エンジンの URL への問い合わせ（生存確認・読み込み済みモデル・ファイル探し）は `internal/enginedial`、動いているエンジンの状態・マシンの選択・エンジン表の再読み込みは `internal/enginerun`、管理画面は `internal/engineadmin`（ルートの登録は `engine_admin_routes.go`）。Workspace が呼ぶゲートウェイは `internal/enginegw`（登録は `engines.go`）（[03 §3.9](03-control-plane.ja.md#39-自前エンジン)）|
 | 音声合成 | `internal/ttssrv`（継ぎ目は `tts_wiring.go`） |
 | 共有と引き継ぎ | `session_share*.go`・`session_handoff.go` |

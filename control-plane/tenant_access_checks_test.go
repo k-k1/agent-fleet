@@ -14,6 +14,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpoauth/mcpoauthtest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -351,16 +352,16 @@ func TestDeactivatingAMembershipRevokesItsPATsAndGrants(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
-	client := e.registerClient(loopbackCB)
-	tk := e.connect(client, loopbackCB, "read")
-	mid := e.membershipID()
+	client := e.RegisterClient(loopbackCB)
+	tk := e.Connect(client, loopbackCB, "read")
+	mid := e.MembershipID()
 	patTok, patHash := newPATToken()
-	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "p1", IdentityID: e.ident.ID, MembershipID: mid, Scope: "read", Name: "t", CreatedAt: store.NowTS()}, patHash); err != nil {
+	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "p1", IdentityID: e.Ident.ID, MembershipID: mid, Scope: "read", Name: "t", CreatedAt: store.NowTS()}, patHash); err != nil {
 		t.Fatal(err)
 	}
 	// Positive control: both work before the membership goes.
 	for name, tok := range map[string]string{"oauth": tk.Access, "pat": patTok} {
-		if rec := e.mcpCall(tok, "tools/list"); rec.Code != 200 {
+		if rec := e.MCPCall(tok, "tools/list"); rec.Code != 200 {
 			t.Fatalf("%s before: %d", name, rec.Code)
 		}
 	}
@@ -372,11 +373,11 @@ func TestDeactivatingAMembershipRevokesItsPATsAndGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, tok := range map[string]string{"oauth": tk.Access, "pat": patTok} {
-		if rec := e.mcpCall(tok, "tools/list"); rec.Code != 401 {
+		if rec := e.MCPCall(tok, "tools/list"); rec.Code != 401 {
 			t.Errorf("%s after deactivate+reactivate: %d, want 401", name, rec.Code)
 		}
 	}
-	pats, _ := e.mgr.store.ListPATsByIdentity(ctx, e.ident.ID)
+	pats, _ := e.mgr.store.ListPATsByIdentity(ctx, e.Ident.ID)
 	if len(pats) != 1 || pats[0].RevokedAt == "" {
 		t.Errorf("PAT row not revoked: %+v", pats)
 	}
@@ -386,13 +387,13 @@ func TestAllowlistRemovalRevokesBearers(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
-	client := e.registerClient(loopbackCB)
-	tk := e.connect(client, loopbackCB, "read")
+	client := e.RegisterClient(loopbackCB)
+	tk := e.Connect(client, loopbackCB, "read")
 	patTok, patHash := newPATToken()
-	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "p1", IdentityID: e.ident.ID, MembershipID: e.membershipID(), Scope: "read", Name: "t", CreatedAt: store.NowTS()}, patHash); err != nil {
+	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "p1", IdentityID: e.Ident.ID, MembershipID: e.MembershipID(), Scope: "read", Name: "t", CreatedAt: store.NowTS()}, patHash); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.mgr.store.AttachProvider(ctx, e.ident.ID, store.IdentityLink{Provider: "entra", Subject: "s1", Email: "dev@example.com"}); err != nil {
+	if err := e.mgr.store.AttachProvider(ctx, e.Ident.ID, store.IdentityLink{Provider: "entra", Subject: "s1", Email: "dev@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	allowed := map[string]bool{"dev@example.com": true}
@@ -402,20 +403,20 @@ func TestAllowlistRemovalRevokesBearers(t *testing.T) {
 	e.mgr.bearerEntryAllowed = cfg.identityStillAllowed
 
 	for name, tok := range map[string]string{"oauth": tk.Access, "pat": patTok} {
-		if rec := e.mcpCall(tok, "tools/list"); rec.Code != 200 {
+		if rec := e.MCPCall(tok, "tools/list"); rec.Code != 200 {
 			t.Fatalf("%s while allowed: %d", name, rec.Code)
 		}
 	}
 	delete(allowed, "dev@example.com") // removed from the allowlist
 	for name, tok := range map[string]string{"oauth": tk.Access, "pat": patTok} {
-		if rec := e.mcpCall(tok, "tools/list"); rec.Code != 401 {
+		if rec := e.MCPCall(tok, "tools/list"); rec.Code != 401 {
 			t.Errorf("%s after removal: %d, want 401", name, rec.Code)
 		}
 	}
 	// The removal is a revoke, not a pause: adding the address back does not revive them.
 	allowed["dev@example.com"] = true
 	for name, tok := range map[string]string{"oauth": tk.Access, "pat": patTok} {
-		if rec := e.mcpCall(tok, "tools/list"); rec.Code != 401 {
+		if rec := e.MCPCall(tok, "tools/list"); rec.Code != 401 {
 			t.Errorf("%s after re-adding: %d, want 401", name, rec.Code)
 		}
 	}
@@ -428,16 +429,16 @@ func TestLegacyNonExpiringPATIsCappedFromCreation(t *testing.T) {
 	mk := func(id string, age time.Duration) string {
 		tok, h := newPATToken()
 		created := time.Now().Add(-age).UTC().Format(time.RFC3339)
-		if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: id, IdentityID: e.ident.ID, MembershipID: e.membershipID(), Scope: "read", Name: id, CreatedAt: created}, h); err != nil {
+		if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: id, IdentityID: e.Ident.ID, MembershipID: e.MembershipID(), Scope: "read", Name: id, CreatedAt: created}, h); err != nil {
 			t.Fatal(err)
 		}
 		return tok
 	}
 	young, old := mk("young", 24*time.Hour), mk("old", 400*24*time.Hour)
-	if rec := e.mcpCall(young, "tools/list"); rec.Code != 200 {
+	if rec := e.MCPCall(young, "tools/list"); rec.Code != 200 {
 		t.Errorf("recent non-expiring token: %d, want 200", rec.Code)
 	}
-	if rec := e.mcpCall(old, "tools/list"); rec.Code != 401 {
+	if rec := e.MCPCall(old, "tools/list"); rec.Code != 401 {
 		t.Errorf("non-expiring token older than the cap: %d, want 401", rec.Code)
 	}
 }
@@ -474,7 +475,7 @@ func TestIdentityStillAllowedOnlyJudgesWhatItCanVerify(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
-	if err := e.mgr.store.AttachProvider(ctx, e.ident.ID, store.IdentityLink{Provider: "entra", Subject: "s1", Email: "dev@example.com"}); err != nil {
+	if err := e.mgr.store.AttachProvider(ctx, e.Ident.ID, store.IdentityLink{Provider: "entra", Subject: "s1", Email: "dev@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	mk := func(file string) config {
@@ -483,17 +484,17 @@ func TestIdentityStillAllowedOnlyJudgesWhatItCanVerify(t *testing.T) {
 		return c
 	}
 	// Positive control: a definitive denial (nobody lists the address, the roster has no row for it).
-	if mk("").identityStillAllowed(ctx, e.ident) {
+	if mk("").identityStillAllowed(ctx, e.Ident) {
 		t.Fatal("a definitive denial must answer false")
 	}
 	// An allowlist file that cannot be read is "could not tell", not "no".
-	if !mk(filepath.Join(t.TempDir(), "missing.txt")).identityStillAllowed(ctx, e.ident) {
+	if !mk(filepath.Join(t.TempDir(), "missing.txt")).identityStillAllowed(ctx, e.Ident) {
 		t.Error("an unreadable allowlist file revoked credentials")
 	}
 	// A provider that offers no verdict is not judged.
 	c := mk("")
 	c.setProviders([]auth.LoginProvider{noVerdictProvider{id: "entra"}})
-	if !c.identityStillAllowed(ctx, e.ident) {
+	if !c.identityStillAllowed(ctx, e.Ident) {
 		t.Error("a provider with no verdict revoked credentials")
 	}
 }
@@ -570,11 +571,11 @@ func TestPATWithAnUnreadableExpiryIsNotHonored(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	tok, h := newPATToken()
-	if err := e.mgr.store.CreatePAT(context.Background(), store.PAT{ID: "bad", IdentityID: e.ident.ID, MembershipID: e.membershipID(),
+	if err := e.mgr.store.CreatePAT(context.Background(), store.PAT{ID: "bad", IdentityID: e.Ident.ID, MembershipID: e.MembershipID(),
 		Scope: "read", Name: "bad", CreatedAt: store.NowTS(), ExpiresAt: "not-a-date"}, h); err != nil {
 		t.Fatal(err)
 	}
-	if rec := e.mcpCall(tok, "tools/list"); rec.Code != 401 {
+	if rec := e.MCPCall(tok, "tools/list"); rec.Code != 401 {
 		t.Errorf("unparsable expiry: %d, want 401", rec.Code)
 	}
 }
@@ -583,17 +584,17 @@ func TestCredentialsCannotBeIssuedAgainstAnInactiveMembership(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
-	mid := e.membershipID()
+	mid := e.MembershipID()
 	if err := e.mgr.store.SetMembershipStatus(ctx, mid, "inactive"); err != nil {
 		t.Fatal(err)
 	}
 	_, h := newPATToken()
-	err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "late", IdentityID: e.ident.ID, MembershipID: mid, Scope: "read", Name: "late", CreatedAt: store.NowTS()}, h)
+	err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "late", IdentityID: e.Ident.ID, MembershipID: mid, Scope: "read", Name: "late", CreatedAt: store.NowTS()}, h)
 	if !errors.Is(err, store.ErrMembershipInactive) {
 		t.Errorf("PAT insert on an inactive membership: %v", err)
 	}
-	err = e.mgr.store.CreateMCPOAuthGrant(ctx, store.MCPOAuthGrant{ID: "g-late", ClientID: "c", IdentityID: e.ident.ID, MembershipID: mid,
-		TenantID: e.tenA.ID, Scope: "read", Resource: "r", CreatedAt: time.Now().Unix(), IdleExpiresAt: time.Now().Unix() + 100, AbsExpiresAt: time.Now().Unix() + 100})
+	err = e.mgr.store.CreateMCPOAuthGrant(ctx, store.MCPOAuthGrant{ID: "g-late", ClientID: "c", IdentityID: e.Ident.ID, MembershipID: mid,
+		TenantID: e.Tenant.ID, Scope: "read", Resource: "r", CreatedAt: time.Now().Unix(), IdleExpiresAt: time.Now().Unix() + 100, AbsExpiresAt: time.Now().Unix() + 100})
 	if !errors.Is(err, store.ErrMembershipInactive) {
 		t.Errorf("grant insert on an inactive membership: %v", err)
 	}
@@ -601,7 +602,7 @@ func TestCredentialsCannotBeIssuedAgainstAnInactiveMembership(t *testing.T) {
 	if err := e.mgr.store.SetMembershipStatus(ctx, mid, "active"); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "ok", IdentityID: e.ident.ID, MembershipID: mid, Scope: "read", Name: "ok", CreatedAt: store.NowTS()}, h); err != nil {
+	if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "ok", IdentityID: e.Ident.ID, MembershipID: mid, Scope: "read", Name: "ok", CreatedAt: store.NowTS()}, h); err != nil {
 		t.Errorf("PAT insert on an active membership: %v", err)
 	}
 }
@@ -613,21 +614,21 @@ func TestBearerSetRevokeSparesCredentialsMintedAfterTheSnapshot(t *testing.T) {
 	mk := func(id string) {
 		_, h := newPATToken()
 		// Everything is created in the same second on purpose: the set, not the clock, decides.
-		if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: id, IdentityID: e.ident.ID, MembershipID: e.membershipID(), Scope: "read", Name: id,
+		if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: id, IdentityID: e.Ident.ID, MembershipID: e.MembershipID(), Scope: "read", Name: id,
 			CreatedAt: store.NowTS(), ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, h); err != nil {
 			t.Fatal(err)
 		}
 	}
 	mk("before")
-	set, err := e.mgr.store.LiveBearersOfIdentity(ctx, e.ident.ID)
+	set, err := e.mgr.store.LiveBearersOfIdentity(ctx, e.Ident.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mk("after")
-	if err := e.mgr.store.RevokeBearerSet(ctx, e.ident.ID, "test", set); err != nil {
+	if err := e.mgr.store.RevokeBearerSet(ctx, e.Ident.ID, "test", set); err != nil {
 		t.Fatal(err)
 	}
-	pats, _ := e.mgr.store.ListPATsByIdentity(ctx, e.ident.ID)
+	pats, _ := e.mgr.store.ListPATsByIdentity(ctx, e.Ident.ID)
 	if len(pats) != 2 {
 		t.Fatalf("pats: %+v", pats)
 	}
@@ -656,7 +657,7 @@ func TestIdentityStillAllowedKeepsCredentialsWhenTheJudgmentsOwnReadFails(t *tes
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
-	if err := e.mgr.store.AttachProvider(ctx, e.ident.ID, store.IdentityLink{Provider: "entra", Subject: "s1", Email: "gone@example.com"}); err != nil {
+	if err := e.mgr.store.AttachProvider(ctx, e.Ident.ID, store.IdentityLink{Provider: "entra", Subject: "s1", Email: "gone@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	st := e.mgr.store.(*store.SQL)
@@ -667,11 +668,11 @@ func TestIdentityStillAllowedKeepsCredentialsWhenTheJudgmentsOwnReadFails(t *tes
 		return c
 	}
 	// Positive control: the roster answers "no" for real, so this is a definitive denial.
-	if mk(100).identityStillAllowed(ctx, e.ident) {
+	if mk(100).identityStillAllowed(ctx, e.Ident) {
 		t.Fatal("a definitive denial must answer false")
 	}
 	// The verdict's own roster read fails: no final "no".
-	if !mk(0).identityStillAllowed(ctx, e.ident) {
+	if !mk(0).identityStillAllowed(ctx, e.Ident) {
 		t.Error("a failed roster read inside the judgment revoked credentials")
 	}
 }
@@ -680,11 +681,11 @@ func TestPendingCodesDieWithTheMembership(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
-	client := e.registerClient(loopbackCB)
+	client := e.RegisterClient(loopbackCB)
 	verifier, challenge := pkcePair()
-	ticket := e.ticketFrom(e.authorize(e.authQuery(client, loopbackCB, challenge)))
-	mid := e.membershipID()
-	lq := locationQuery(t, e.consent(ticket, url.Values{"membership": {mid}, "scope": {"read"}}))
+	ticket := e.TicketFrom(e.Authorize(e.AuthQuery(client, loopbackCB, challenge)))
+	mid := e.MembershipID()
+	lq := mcpoauthtest.LocationQuery(t, e.Consent(ticket, url.Values{"membership": {mid}, "scope": {"read"}}))
 	code := lq.Get("code")
 	if code == "" {
 		t.Fatalf("no code: %v", lq)
@@ -695,13 +696,13 @@ func TestPendingCodesDieWithTheMembership(t *testing.T) {
 	if err := e.mgr.store.SetMembershipStatus(ctx, mid, "active"); err != nil {
 		t.Fatal(err)
 	}
-	rec := e.post(mcpOAuthToken, url.Values{"grant_type": {"authorization_code"}, "client_id": {client},
+	rec := e.Post(mcpoauthtest.TokenPath, url.Values{"grant_type": {"authorization_code"}, "client_id": {client},
 		"code": {code}, "redirect_uri": {loopbackCB}, "code_verifier": {verifier}, "resource": {testResource}})
 	if rec.Code == http.StatusOK {
 		t.Fatalf("a code approved before the deactivation was exchanged after the re-invite: %s", rec.Body)
 	}
 	// Positive control: a fresh authorization in the new active period still works.
-	if tk := e.connect(client, loopbackCB, "read"); tk.Access == "" {
+	if tk := e.Connect(client, loopbackCB, "read"); tk.Access == "" {
 		t.Error("fresh connect after re-invite failed")
 	}
 }
@@ -713,8 +714,8 @@ func TestInFlightExchangeCannotCompleteAfterReinvite(t *testing.T) {
 	if _, err := e.mgr.store.CreateMCPOAuthClient(ctx, store.MCPOAuthClient{ClientID: "c", RedirectURIs: "[]", CreatedAt: time.Now().Unix()}, 10); err != nil {
 		t.Fatal(err)
 	}
-	mid := e.membershipID()
-	g := store.MCPOAuthGrant{ID: "g-inflight", ClientID: "c", IdentityID: e.ident.ID, MembershipID: mid, TenantID: e.tenA.ID,
+	mid := e.MembershipID()
+	g := store.MCPOAuthGrant{ID: "g-inflight", ClientID: "c", IdentityID: e.Ident.ID, MembershipID: mid, TenantID: e.Tenant.ID,
 		Scope: "read", Resource: "r", CodeHash: "gone-code", CreatedAt: time.Now().Unix(),
 		IdleExpiresAt: time.Now().Unix() + 100, AbsExpiresAt: time.Now().Unix() + 100}
 	// The code row was deleted by a deactivation that finished before this exchange got to the insert.
@@ -740,7 +741,7 @@ func TestIdentityStillAllowedKeepsCredentialsWhenTheRulesRefreshFails(t *testing
 	t.Parallel()
 	e := newMCPOAuthEnv(t)
 	ctx := context.Background()
-	if err := e.mgr.store.AttachProvider(ctx, e.ident.ID, store.IdentityLink{Provider: "entra", Subject: "s1", Email: "gone@example.com"}); err != nil {
+	if err := e.mgr.store.AttachProvider(ctx, e.Ident.ID, store.IdentityLink{Provider: "entra", Subject: "s1", Email: "gone@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	fr := &flakyRules{SQL: e.mgr.store.(*store.SQL)}
@@ -749,7 +750,7 @@ func TestIdentityStillAllowedKeepsCredentialsWhenTheRulesRefreshFails(t *testing
 	c := config{mgr: e.mgr, allowEmails: envx.EmailSet(""), allowDomains: envx.DomainSet("")}
 	c.setProviders([]auth.LoginProvider{&auth.OIDCProvider{ProviderID: "entra", DBAllowed: c.tenantEmailAllowed}})
 	// Positive control with a healthy read: a definitive denial.
-	if c.identityStillAllowed(ctx, e.ident) {
+	if c.identityStillAllowed(ctx, e.Ident) {
 		t.Fatal("a definitive denial must answer false")
 	}
 	// The snapshot is non-nil but expired, and its refresh fails: the stale rules cannot make a final "no".
@@ -757,7 +758,7 @@ func TestIdentityStillAllowedKeepsCredentialsWhenTheRulesRefreshFails(t *testing
 	cache.snapExp = time.Time{}
 	cache.mu.Unlock()
 	fr.fail = true
-	if !c.identityStillAllowed(ctx, e.ident) {
+	if !c.identityStillAllowed(ctx, e.Ident) {
 		t.Error("a failed rules refresh behind a stale snapshot revoked credentials")
 	}
 }
@@ -769,9 +770,9 @@ func TestCodeAndConsentRowsAreIssuedUnderTheMembershipLock(t *testing.T) {
 	if _, err := e.mgr.store.CreateMCPOAuthClient(ctx, store.MCPOAuthClient{ClientID: "c", RedirectURIs: "[]", CreatedAt: time.Now().Unix()}, 10); err != nil {
 		t.Fatal(err)
 	}
-	mid := e.membershipID()
+	mid := e.MembershipID()
 	row := func(hash, grant string) store.MCPOAuthToken {
-		return store.MCPOAuthToken{Hash: hash, Kind: store.MCPOAuthCode, GrantID: grant, ClientID: "c", IdentityID: e.ident.ID,
+		return store.MCPOAuthToken{Hash: hash, Kind: store.MCPOAuthCode, GrantID: grant, ClientID: "c", IdentityID: e.Ident.ID,
 			MembershipID: mid, ExpiresAt: time.Now().Unix() + 100}
 	}
 	if err := e.mgr.store.InsertMCPOAuthToken(ctx, row("c-active", "")); err != nil {
