@@ -40,13 +40,15 @@ beforeEach(() => {
   root = createRoot(host);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  vi.useRealTimers();
+  // xterm syncs its viewport in an animation frame and throws if the terminal is gone by then.
+  await act(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   act(() => root.unmount());
   disposeTerm("links");
   host.remove();
   Reflect.deleteProperty(navigator, "clipboard");
   useLayoutStore.setState({ openTargetInNew: originalOpen });
-  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
