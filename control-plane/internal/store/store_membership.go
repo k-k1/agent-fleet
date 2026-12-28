@@ -316,7 +316,7 @@ func (s *SQL) EnsureMembership(ctx context.Context, identityID, tenantID, role s
 	} else if ok {
 		return m, nil
 	}
-	if err := s.checkDefaultMemberKeyFree(ctx, identityID, tenantID); err != nil {
+	if err := s.checkDefaultMemberKeyFree(ctx, s.db, identityID, tenantID); err != nil {
 		return Membership{}, err
 	}
 	if _, err := s.db.ExecContext(ctx,

@@ -1057,33 +1057,30 @@ func (a Admin) AddMembership(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, aerr)
 		return
 	}
+	// Invite, not UpsertIdentity: an invite must never rewrite the address of a person
+	// another tenant already holds (emails come from the person's own login). And neither
+	// path is EnsureMembership: the add (or the re-activation of a removed member) runs under
+	// the identity's row lock and refuses a person who signs in through another tenant's own
+	// identity provider.
 	var ident store.Identity
+	var inv store.MemberInvite
+	var err error
 	if reinvite != nil {
 		ident = *reinvite
+		inv, err = a.cp.Store().InviteMember(r.Context(), ident.ID, t.ID, role)
 	} else {
-		var err error
-		// InviteIdentity, not UpsertIdentity: an invite must never rewrite the address of
-		// a person another tenant already holds (emails come from the person's own login).
-		if ident, err = a.cp.Store().InviteIdentity(r.Context(), body.Email, key, t.ID); err != nil {
-			if errors.Is(err, store.ErrIdentityInOtherTenant) {
-				writeAPIErr(w, &APIError{http.StatusConflict, "identity_in_other_tenant",
-					"this user_key already belongs to another tenant; invite without an email"})
-				return
-			}
-			writeAPIErr(w, internalErr(err))
-			return
-		}
+		ident, inv, err = a.cp.Store().Invite(r.Context(), body.Email, key, t.ID, role)
 	}
-	// InviteMember, not EnsureMembership: the add (or the re-activation of a removed
-	// member) runs under the identity's row lock and refuses a person who signs in through
-	// another tenant's own identity provider.
-	inv, err := a.cp.Store().InviteMember(r.Context(), ident.ID, t.ID, role)
-	if err != nil {
-		if errors.Is(err, store.ErrIdentityTenantBound) {
-			writeAPIErr(w, &APIError{http.StatusConflict, "identity_bound_to_other_tenant",
-				"this person already signs in through another tenant's identity provider"})
-			return
-		}
+	switch {
+	case errors.Is(err, store.ErrIdentityInOtherTenant):
+		writeAPIErr(w, &APIError{http.StatusConflict, "identity_in_other_tenant",
+			"this user_key already belongs to another tenant; invite without an email"})
+		return
+	case errors.Is(err, store.ErrIdentityTenantBound):
+		writeAPIErr(w, &APIError{http.StatusConflict, "identity_bound_to_other_tenant",
+			"this person already signs in through another tenant's identity provider"})
+		return
+	case err != nil:
 		writeAPIErr(w, dataRootNameErr(err, http.StatusConflict, "user_key_reserved", "user_key_conflict"))
 		return
 	}
