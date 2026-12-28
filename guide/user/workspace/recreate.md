@@ -28,7 +28,7 @@ All three operations reset files outside the home directory, including `/usr`, `
 | `~/spaces` (your [spaces](../sessions/spaces.md), where agents work without a repository) | stays | stays | **deleted** |
 | The rest of your home (`~/.local`, caches, dotfiles, `~/.af-work`, `af-db` data) | stays | stays | **deleted** |
 | Logins and connections (`~/.config`, `~/.ssh`, `~/.gitconfig`, `~/.git-credentials`, `~/.claude`, `~/.claude.json`, `~/.codex`) | stays | stays | stays |
-| AWS SSO, Google Cloud, agy, Grok, Kiro and opencode Console sign-ins (kept under `~/.aws`, `~/.gemini`, `~/.grok`, `~/.local`) | stays | stays | **deleted** |
+| AWS SSO, Google Cloud, agy, Grok, Kiro and opencode Console sign-ins (stored under `~/.aws`, `~/.gemini`, `~/.grok`, `~/.local`) | stays | stays | **deleted** |
 | Claude's settings and state (`$CLAUDE_CONFIG_DIR`, saved memory included) | stays | stays | stays |
 | Outside your home (`/usr`, `/opt`, `/tmp` and so on) | back to the image | back to the image | back to the image |
 | `/scratch` (only on deployments with a working disk, [af-scratch](../../ref/cli/af-scratch.md)) | **deleted** | **deleted** | **deleted** |

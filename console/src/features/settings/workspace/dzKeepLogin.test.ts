@@ -11,6 +11,18 @@ describe.each(["env.dz_keep_login", "env.dz_keep_login_clean"] as const)("%s", (
   ])("names no service in %s", (_, catalog) => {
     const line = catalog[key];
     expect(line).not.toBe("");
-    expect(line).not.toMatch(/github|bitbucket|gitlab|gitea|forgejo|claude|codex/i);
+    expect(line).not.toMatch(/github|bitbucket|gitlab|gitea|forgejo|claude|codex|aws|google|agy|grok|kiro|opencode/i);
+  });
+});
+
+// The warning is the one place that names logins: the ones a clean home deletes.
+describe("env.dz_lose_signins", () => {
+  it.each([
+    ["en", en],
+    ["ja", ja],
+  ])("names the deleted sign-ins in %s", (_, catalog) => {
+    for (const name of ["AWS", "Google Cloud", "agy", "Grok", "Kiro", "opencode"]) {
+      expect(catalog["env.dz_lose_signins"]).toContain(name);
+    }
   });
 });
