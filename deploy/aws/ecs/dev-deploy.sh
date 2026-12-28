@@ -65,7 +65,8 @@ usage: dev-deploy.sh --profile <p> --region <r> [options]
   --tag         image tag to use (default <latest tag + patch>-dev-<sha8>). Must contain -dev
   --image       auto | cp | both (default auto — both when `workspace/` has changed)
   --platforms   architectures to bake (default linux/amd64,linux/arm64)
-  --skip-bake   do not dispatch dev-image.yml; the tag must already be in GHCR
+  --skip-bake   dispatch neither dev-image.yml nor engine-tools-image.yml; every image this run
+                copies from GHCR must already be there
   --rebake      bake even when the tag is already in GHCR
   --dry-run     print what would happen; touch nothing
   -h, --help
@@ -341,7 +342,16 @@ if [ -n "${AF_STACK_ENGINES:-}" ]; then
     # This is where the dev route parts company with the release route (update.sh /
     # release-ecr.sh): they STOP when GHCR has not got the tag, because nothing on a release
     # may bake an image. Everything after the decision is shared (env.sh).
-    if [ "$SKIP_BAKE" != 1 ] && ! af_ghcr_has engine-tools "$et_tag"; then
+    if af_ghcr_has engine-tools "$et_tag"; then
+      echo "==> $GHCR/engine-tools:$et_tag is already in GHCR — skipping the bake"
+    elif [ "$SKIP_BAKE" = 1 ]; then
+      # Stop here: the copy below would fail on the missing manifest without saying why.
+      echo "ERROR: $GHCR/engine-tools:$et_tag is not in GHCR (or could not be read), and --skip-bake will not bake it." >&2
+      echo "       Run again without --skip-bake (with --tag $TAG), or bake it first and re-run:" >&2
+      echo "         gh workflow run engine-tools-image.yml --ref $REF -f tag=$et_tag" >&2
+      echo "       (from this checkout; let that run finish before re-running)" >&2
+      exit 1
+    else
       echo "==> gh workflow run engine-tools-image.yml (tag=$et_tag, ref=$REF)"
       run gh -R "$("${GIT[@]}" remote get-url origin | sed -E 's#.*github\.com[:/]##; s#\.git$##')" \
         workflow run engine-tools-image.yml --ref "$REF" -f tag="$et_tag"
@@ -361,8 +371,6 @@ if [ -n "${AF_STACK_ENGINES:-}" ]; then
         echo "==> watching run $et_run"
         gh run watch "$et_run" --exit-status --interval 20
       fi
-    else
-      echo "==> $GHCR/engine-tools:$et_tag is already in GHCR — skipping the bake"
     fi
     echo "==> crane copy engine-tools"
     af_engine_tools_copy "$ECR_HOST" "$et_tag"

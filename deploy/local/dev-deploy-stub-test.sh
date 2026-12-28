@@ -166,6 +166,7 @@ saysnt "crane copy ghcr.io/k-k1/agent-fleet/engine-tools"
 echo "== case 3: the tag is NOT in ECR -- it is carried over under the tag the stack asks for =="
 STUB_ENGINES=1 STUB_ET_IN_ECR="" STUB_ET_IN_GHCR=1 STUB_ET_WANT=2026-09-11 STUB_DIFF_ET="" deploy --skip-bake
 says "is not in ECR"
+says "ghcr.io/k-k1/agent-fleet/engine-tools:2026-09-11 is already in GHCR"
 says "crane copy ghcr.io/k-k1/agent-fleet/engine-tools:2026-09-11 111122223333.dkr.ecr.ap-northeast-1.amazonaws.com/af-engine-tools:2026-09-11"
 
 echo "== case 4: engine-tools/ changed -- a per-commit tag is baked, and the stack is named =="
@@ -178,13 +179,14 @@ says "crane copy ghcr.io/k-k1/agent-fleet/engine-tools:9.9.9-dev-bbbbbbbb"
 # running the previous release's scripts is the failure this whole mechanism exists for.
 says "EngineToolsImageTag=9.9.9-dev-bbbbbbbb"
 
-echo "== case 5: a changed tag GHCR does not have is baked first, and --skip-bake stops that =="
+echo "== case 5: a changed tag is baked only when GHCR does not have it =="
 STUB_ENGINES=1 STUB_ET_IN_ECR=1 STUB_ET_IN_GHCR="" \
   STUB_DIFF_ET="deploy/aws/ecs/engine-tools/ingest-upload.sh" deploy
 says "workflow run engine-tools-image.yml"
-# --skip-bake has to reach this step too, or a rehearsal dispatches CI.
-STUB_ENGINES=1 STUB_ET_IN_ECR=1 STUB_ET_IN_GHCR="" \
-  STUB_DIFF_ET="deploy/aws/ecs/engine-tools/ingest-upload.sh" deploy --skip-bake
+saysnt "engine-tools:9.9.9-dev-bbbbbbbb is already in GHCR"
+STUB_ENGINES=1 STUB_ET_IN_ECR=1 STUB_ET_IN_GHCR=1 \
+  STUB_DIFF_ET="deploy/aws/ecs/engine-tools/ingest-upload.sh" deploy
+says "engine-tools:9.9.9-dev-bbbbbbbb is already in GHCR"
 saysnt "workflow run engine-tools-image.yml"
 
 echo "== case 6: a LONG diff does not kill the run (the SIGPIPE trap) =="
@@ -224,7 +226,41 @@ FAKE
 chmod +x "$test_ecs/update.sh"
 export DOCKER_CONFIG="$WORK/docker"
 
-echo "== case 8: an existing tag can have been baked before the current ref tip =="
+# --skip-bake has to reach the engine-tools step too, and "not baking" is not "it is there": the
+# run has to stop before the copy instead of claiming the image and failing on it. Run for real
+# unless a case adds --dry-run, so that a copy or an update.sh would show in the call log.
+skip_bake_missing() {
+  : > "$LOG"; : > "$WORK/out"
+  local rc=0
+  "$test_ecs/dev-deploy.sh" --profile p --region ap-northeast-1 --stack t-ingress \
+    --tag 9.9.9-dev-cccccccc --skip-bake "$@" > "$WORK/out" 2>&1 </dev/null || rc=$?
+  [ "$rc" != 0 ] || fail "--skip-bake with a missing engine-tools image exited 0"
+  hasnt "crane copy ghcr.io/k-k1/agent-fleet/engine-tools"
+  hasnt 'workflow run'
+  hasnt 'update.sh VERSION='
+  saysnt "crane copy ghcr.io/k-k1/agent-fleet/engine-tools"
+  saysnt "/engine-tools:9.9.9-dev-cccccccc is already in GHCR"
+  saysnt "/engine-tools:2026-09-11 is already in GHCR"
+}
+
+echo "== case 8: --skip-bake, the tag the stack asks for is in neither ECR nor GHCR =="
+STUB_ENGINES=1 STUB_ET_IN_ECR="" STUB_ET_IN_GHCR="" STUB_ET_WANT=2026-09-11 STUB_DIFF_ET="" \
+  skip_bake_missing
+says "ERROR: ghcr.io/k-k1/agent-fleet/engine-tools:2026-09-11 is not in GHCR"
+says "gh workflow run engine-tools-image.yml --ref main -f tag=2026-09-11"
+says "without --skip-bake (with --tag 9.9.9-dev-cccccccc)"
+
+echo "== case 9: --skip-bake, engine-tools/ changed and nobody baked the per-commit tag =="
+STUB_ENGINES=1 STUB_ET_IN_ECR=1 STUB_ET_IN_GHCR="" \
+  STUB_DIFF_ET="deploy/aws/ecs/engine-tools/ingest-upload.sh" skip_bake_missing
+says "ERROR: ghcr.io/k-k1/agent-fleet/engine-tools:9.9.9-dev-cccccccc is not in GHCR"
+says "gh workflow run engine-tools-image.yml --ref main -f tag=9.9.9-dev-cccccccc"
+# A rehearsal must predict the stop, not print a copy that would fail.
+STUB_ENGINES=1 STUB_ET_IN_ECR=1 STUB_ET_IN_GHCR="" \
+  STUB_DIFF_ET="deploy/aws/ecs/engine-tools/ingest-upload.sh" skip_bake_missing --dry-run
+says "ERROR: ghcr.io/k-k1/agent-fleet/engine-tools:9.9.9-dev-cccccccc is not in GHCR"
+
+echo "== case 10: an existing tag can have been baked before the current ref tip =="
 run_deploy "$test_ecs/dev-deploy.sh" --tag 9.9.9-dev-cccccccc --skip-bake
 has 'update.sh VERSION=9.9.9-dev-cccccccc'
 hasnt 'workflow run dev-image.yml'
@@ -233,7 +269,7 @@ says 'origin/main at start: bbbbbbbb (reused control-plane image)'
 saysnt 'baked from origin/'
 saysnt 'is running origin/'
 
-echo "== case 9: a custom tag already in GHCR has no verified bake commit =="
+echo "== case 11: a custom tag already in GHCR has no verified bake commit =="
 run_deploy "$test_ecs/dev-deploy.sh" --tag 9.9.9-dev-custom
 has 'update.sh VERSION=9.9.9-dev-custom'
 hasnt 'workflow run dev-image.yml'
@@ -242,7 +278,7 @@ says 'origin/main at start: bbbbbbbb (reused control-plane image)'
 saysnt 'baked from origin/'
 saysnt 'is running origin/'
 
-echo "== case 10: a fresh bake has a verified workflow commit =="
+echo "== case 12: a fresh bake has a verified workflow commit =="
 run_deploy "$test_ecs/dev-deploy.sh" --rebake
 has 'workflow run dev-image.yml'
 has 'run view 1234 --json headSha'
