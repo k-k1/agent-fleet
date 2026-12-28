@@ -235,7 +235,24 @@ type discCursor struct {
 	Posts []discPost `json:"posts,omitempty"`
 	// Cuts says, by event type, what there was no room to keep.
 	Cuts map[string]discCut `json:"cuts,omitempty"`
+	// Lost are the posts that were not kept and that a later read could still take for ones it has
+	// not seen: not older than what that read goes by (discRead.At, or Top for a discussion itself).
+	// Without them a read that starts again counts the same loss twice.
+	Lost []discLost `json:"lost,omitempty"`
+	// fresh is the last number given out before this poll: no watch was told a higher one.
+	fresh int
 }
+
+// discLost is a post that was not kept. Num is its discussion, 0 for a discussion itself.
+type discLost struct {
+	ID  string    `json:"id"`
+	Num int       `json:"num,omitempty"`
+	At  time.Time `json:"at"`
+}
+
+// discussionLost bounds discCursor.Lost, which is about 60 KB of cursor when full. Past it the
+// oldest go, and a read that meets one of those again warns once too often.
+const discussionLost = 1000
 
 // discCut is when the newest post that was not kept was written, and what there is to say about
 // those posts. One as old as At is not taken any more: telling a post twice is worse than missing one
@@ -256,9 +273,21 @@ type discMiss struct {
 const discussionMisses = 20
 
 // miss records a post, leaving out every record another one makes unnecessary: whoever misses a post
-// also misses one with a higher number and a later time.
-func (c discCut) miss(m discMiss) discCut {
+// also misses one with a higher number and a later time. No watch was told a number above fresh, so
+// the posts numbered above it are one record: whoever misses any of them misses the latest one.
+// Kept apart, their times fall as their numbers rise and soon reach the bound.
+func (c discCut) miss(m discMiss, fresh int) discCut {
 	covers := func(a, b discMiss) bool { return a.N >= b.N && !a.At.Before(b.At) }
+	if m.N > fresh {
+		for _, k := range c.Missed {
+			if k.N > fresh {
+				m.N = max(m.N, k.N)
+				if k.At.After(m.At) {
+					m.At = k.At
+				}
+			}
+		}
+	}
 	if slices.ContainsFunc(c.Missed, func(k discMiss) bool { return covers(k, m) }) {
 		return c
 	}
@@ -314,8 +343,8 @@ func newestUpdate(list []ghDiscussion) time.Time {
 
 // take numbers and keeps the posts not known yet that were written at or after since. The member's
 // own are not news, and one deleted since it was found is dropped. seen is how far an earlier read
-// got: a post older than a cut that it cannot have seen is missing from every notice, and counts as
-// not kept.
+// got: a post older than a cut that is not older than that is missing from every notice, and counts
+// as not kept. One of the very second of seen may have been read then; Posts and Lost say which.
 func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, seen time.Time) {
 	typ := discussionType(role)
 	for _, p := range posts {
@@ -323,13 +352,15 @@ func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, se
 		if p.DeletedAt != "" && known >= 0 {
 			c.Posts = slices.Delete(c.Posts, known, known+1)
 		}
-		if p.ViewerDidAuthor || p.ID == "" || p.DeletedAt != "" || p.CreatedAt.Before(since) || known >= 0 {
+		if p.ViewerDidAuthor || p.ID == "" || p.DeletedAt != "" || p.CreatedAt.Before(since) || known >= 0 ||
+			slices.ContainsFunc(c.Lost, func(l discLost) bool { return l.ID == p.ID }) {
 			continue
 		}
 		if cut := c.Cuts[typ]; !p.CreatedAt.After(cut.At) {
-			if p.CreatedAt.After(seen) {
+			if !p.CreatedAt.Before(seen) {
 				c.N++
-				c.Cuts[typ] = cut.miss(discMiss{N: c.N, At: p.CreatedAt})
+				c.Cuts[typ] = cut.miss(discMiss{N: c.N, At: p.CreatedAt}, c.fresh)
+				c.lose(p.ID, role, d.Number, p.CreatedAt)
 			}
 			continue
 		}
@@ -358,11 +389,34 @@ func (c *discCursor) trim() {
 			if c.Cuts == nil {
 				c.Cuts = map[string]discCut{}
 			}
-			cut := c.Cuts[typ].miss(discMiss{N: p.N, At: p.At})
+			cut := c.Cuts[typ].miss(discMiss{N: p.N, At: p.At}, c.fresh)
 			cut.At = p.At
 			c.Cuts[typ] = cut
+			c.lose(p.ID, p.Role, p.Num, p.At)
 			return true
 		})
+	}
+}
+
+func (c *discCursor) lose(id, role string, num int, at time.Time) {
+	if role == RoleDiscussion {
+		num = 0
+	}
+	c.Lost = append(c.Lost, discLost{ID: id, Num: num, At: at})
+}
+
+// forget drops what of Lost no later read needs: a post older than what that read goes by is taken
+// as seen anyway, and one older than the read's since is not looked at.
+func (c *discCursor) forget() {
+	c.Lost = slices.DeleteFunc(c.Lost, func(l discLost) bool {
+		if l.Num == 0 {
+			return l.At.Before(c.Top)
+		}
+		return l.At.Before(c.Read[l.Num].At) || l.At.Before(c.Quiet)
+	})
+	if over := len(c.Lost) - discussionLost; over > 0 {
+		slices.SortStableFunc(c.Lost, func(a, b discLost) int { return a.At.Compare(b.At) })
+		c.Lost = slices.Delete(c.Lost, 0, over)
 	}
 }
 
@@ -398,6 +452,7 @@ func (a *GitHubDiscussions) Poll(ctx context.Context, subject SubjectID, raw jso
 		cur = newDiscCursor(list, a.GH.clock())
 		cur.Since = cur.Since.Add(time.Second)
 	}
+	cur.fresh = cur.N
 	if !a.one {
 		for _, d := range list {
 			cur.take(d, RoleDiscussion, []ghPost{d.ghPost}, cur.Since, cur.Top)
@@ -420,6 +475,7 @@ func (a *GitHubDiscussions) Poll(ctx context.Context, subject SubjectID, raw jso
 	}
 	cur.Top = top
 	cur.trim()
+	cur.forget()
 
 	at := a.GH.clock().UTC()
 	var evs []Event
@@ -491,7 +547,13 @@ func (a *GitHubDiscussions) readComments(ctx context.Context, repo string, list 
 			more = true
 			break
 		}
-		dctx, cancel := context.WithTimeout(ctx, cmp.Or(a.readMax, discussionReadMax))
+		limit := cmp.Or(a.readMax, discussionReadMax)
+		// When the list left little of the poll, the first read gets at most half of it, so the
+		// second one, which is for one that failed, gets the rest.
+		if end, ok := ctx.Deadline(); ok && i == 0 && len(due) > 1 && next[due[1].Number].Failed > 0 {
+			limit = min(limit, time.Until(end)/2)
+		}
+		dctx, cancel := context.WithTimeout(ctx, limit)
 		r, pages, rerr := a.readPages(dctx, repo, d, next[d.Number], since, cur)
 		late := errors.Is(dctx.Err(), context.DeadlineExceeded)
 		cancel()
