@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/connectsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
@@ -24,15 +25,14 @@ import (
 
 type connProvider struct {
 	name     string // gitOAuth provider id
-	flows    *bbFlowRegistry
-	start    func(connectAPI, http.ResponseWriter, *http.Request)
-	callback func(connectAPI, http.ResponseWriter, *http.Request)
+	start    func(connectsrv.API, http.ResponseWriter, *http.Request)
+	callback func(connectsrv.API, http.ResponseWriter, *http.Request)
 	savePath string
 }
 
 var connProviders = []connProvider{
-	{"jira", jiraFlows, connectAPI.handleJiraOAuthStart, connectAPI.handleJiraOAuthCallback, "/connections/jira/oauth"},
-	{"bitbucket", bbFlows, connectAPI.handleBitbucketOAuthStart, connectAPI.handleBitbucketOAuthCallback, "/connections/git/bitbucket/oauth"},
+	{"jira", connectsrv.API.JiraStart, connectsrv.API.JiraCallback, "/connections/jira/oauth"},
+	{"bitbucket", connectsrv.API.BitbucketStart, connectsrv.API.BitbucketCallback, "/connections/git/bitbucket/oauth"},
 }
 
 // connTokenServer stands in for the provider's token endpoint and counts exchanges.
@@ -181,13 +181,11 @@ func TestConnectionCallbackInactiveMembershipFails(t *testing.T) {
 			connSeedApps(t, f)
 			exchanges := connTokenServer(t)
 			state := f.connStart(t, p, f.alice, "")
-			p.flows.mu.Lock()
-			st := p.flows.states[state]
-			st.membershipID = "gone"
-			p.flows.states[state] = st
-			p.flows.mu.Unlock()
+			if err := f.st.SetMembershipStatus(context.Background(), f.alice.mem.ID, "removed"); err != nil {
+				t.Fatal(err)
+			}
 			w := f.connCallback(p, f.alice.session, "", state)
-			if strings.Contains(w.Body.String(), "connection complete") || exchanges.Load() != 0 || saves(f.alice, p.savePath) != 0 {
+			if !strings.Contains(w.Body.String(), "Failed to resolve the workspace") || exchanges.Load() != 0 || saves(f.alice, p.savePath) != 0 {
 				t.Errorf("stored for a membership that is not active: %s", w.Body.String())
 			}
 		})
@@ -250,14 +248,6 @@ func TestConnectionCallbackAuthDev(t *testing.T) {
 				t.Errorf("dev flow: %s", w.Body.String())
 			}
 		})
-	}
-}
-
-func TestOAuthCallbackTextHasSessionMismatch(t *testing.T) {
-	for _, lang := range []string{"en", "ja"} {
-		if oauthCallbackText(lang, "Jira").sessionMismatch == "" {
-			t.Errorf("%s: sessionMismatch is empty", lang)
-		}
 	}
 }
 
@@ -386,26 +376,26 @@ func TestGitHubDeviceFlowStoresInTheStartersWorkspace(t *testing.T) {
 		return w.Code, out
 	}
 	conn := f.cfg.connections()
-	if code, _ := call(conn.handleGithubDeviceStart, nil, ""); code != http.StatusUnauthorized {
+	if code, _ := call(conn.GitHubStart, nil, ""); code != http.StatusUnauthorized {
 		t.Errorf("start without a member answered %d", code)
 	}
-	code, out := call(conn.handleGithubDeviceStart, f.alice, "")
+	code, out := call(conn.GitHubStart, f.alice, "")
 	id, _ := out["flow_id"].(string)
 	if code != http.StatusOK || id == "" || out["user_code"] != "UC" {
 		t.Fatalf("start: %d %v", code, out)
 	}
 	const save = "/connections/git/github.com"
 	poll := `{"flow_id":"` + id + `"}`
-	if code, _ := call(conn.handleGithubDevicePoll, f.bob, poll); code != http.StatusNotFound || grants.Load() != 0 {
+	if code, _ := call(conn.GitHubPoll, f.bob, poll); code != http.StatusNotFound || grants.Load() != 0 {
 		t.Errorf("another member's poll: %d, %d grants", code, grants.Load())
 	}
-	if code, out := call(conn.handleGithubDevicePoll, f.alice, poll); code != http.StatusOK || out["connected"] != true {
+	if code, out := call(conn.GitHubPoll, f.alice, poll); code != http.StatusOK || out["connected"] != true {
 		t.Fatalf("poll: %d %v", code, out)
 	}
 	if saves(f.alice, save) != 1 || saves(f.bob, save) != 0 {
 		t.Errorf("alice=%d bob=%d", saves(f.alice, save), saves(f.bob, save))
 	}
-	if code, _ := call(conn.handleGithubDevicePoll, f.alice, poll); code != http.StatusNotFound {
+	if code, _ := call(conn.GitHubPoll, f.alice, poll); code != http.StatusNotFound {
 		t.Errorf("a finished flow stayed usable: %d", code)
 	}
 }

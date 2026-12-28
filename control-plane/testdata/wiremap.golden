@@ -23,6 +23,12 @@ git_lfs_locks.go gitServerAPI.lfsLockCreate x2 {lock,message}
 git_lfs_locks.go gitServerAPI.lfsLocksList x1 {locks,next_cursor}
 git_lfs_locks.go gitServerAPI.lfsLocksVerify x1 {next_cursor,ours,theirs}
 git_lfs_locks.go gitServerAPI.lfsUnlock x1 {lock}
+internal/connectsrv/bitbucket.go API.BitbucketStart x1 {authorize_url}
+internal/connectsrv/github.go API.GitHubPoll x1 {connected,install_url,not_installed,token_expires} cond{install_url,not_installed,token_expires}
+internal/connectsrv/github.go API.GitHubPoll x1 {interval,pending}
+internal/connectsrv/github.go API.GitHubPoll x1 {pending}
+internal/connectsrv/github.go API.GitHubStart x1 {expires_in,flow_id,interval,user_code,verification_uri}
+internal/connectsrv/jira.go API.JiraStart x1 {authorize_url}
 internal/egresssrv/api.go API.AllowlistAdd x1 {entry,id,state}
 internal/egresssrv/api.go API.AllowlistList x1 {allowlist,builtin,defaults}
 internal/egresssrv/api.go API.Mode x2 {enforce,mode}
@@ -93,12 +99,6 @@ internal_git_browse.go gitServerAPI.tree x2 {entries,path,ref}
 login_provider_api.go loginProviderAPI.list x1 {providers}
 metrics.go workspaceAPI.stats x1 {cpu_pct,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} cond{cpu_pct,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} dyn+partial
 notification.go notificationAPI.list x1 {items,maxSeq,sourceState,unseenCount}
-oauth_bitbucket.go connectAPI.handleBitbucketOAuthStart x1 {authorize_url}
-oauth_github_device.go connectAPI.handleGithubDevicePoll x1 {connected,install_url,not_installed,token_expires} cond{install_url,not_installed,token_expires}
-oauth_github_device.go connectAPI.handleGithubDevicePoll x1 {interval,pending}
-oauth_github_device.go connectAPI.handleGithubDevicePoll x1 {pending}
-oauth_github_device.go connectAPI.handleGithubDeviceStart x1 {expires_in,flow_id,interval,user_code,verification_uri}
-oauth_jira.go connectAPI.handleJiraOAuthStart x1 {authorize_url}
 oauth_link.go accountAPI.detachLoginMethod x1 {detached}
 oauth_link.go accountAPI.loginMethods x1 {enabled,linkable,linked}
 pat.go patAPI.create x1 {endpoint,expires_at,id,name,scope,tenant,token}

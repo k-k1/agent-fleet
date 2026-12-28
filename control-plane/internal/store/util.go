@@ -2,7 +2,7 @@ package store
 
 // Seam helpers: the small pure functions the store family reached out for when it was
 // extracted from `package main` (ADR 0067). They are copies — the originals still live in
-// `main.go` / `oauth_bitbucket.go` / `tenant_login.go`, which other tracks own.
+// `main.go` / `oauth.go` / `tenant_login.go`, which other tracks own.
 //
 // The duplication is temporary, and until it is folded into one shared `internal/…`
 // helper package, fixing only one of the two copies diverges silently.
@@ -43,7 +43,7 @@ func envOr(k, def string) string {
 	return def
 }
 
-// randHex mirrors main.randHex (oauth_bitbucket.go).
+// randHex mirrors main.randHex (oauth.go).
 func randHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)

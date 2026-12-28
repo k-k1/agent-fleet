@@ -11,7 +11,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant/tokengranttest"
 )
 
-// The Bitbucket code exchange (oauth_bitbucket.go) and the device grant POST through these
+// The Bitbucket code exchange (internal/connectsrv) and the device grant POST through these
 // clients directly, with Basic client credentials / a form body.
 func TestCredentialClientsRefuseRedirectedPost(t *testing.T) {
 	clients := map[string]*http.Client{

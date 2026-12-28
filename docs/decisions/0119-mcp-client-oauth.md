@@ -12,7 +12,7 @@ English | [日本語](0119-mcp-client-oauth.ja.md)
   driven from af, and its rejected options include "af acts as an MCP proxy", which decision 6
   revisits) / [0118](0118-mcp-oauth.md) (the other side: af as an authorization server for its own
   `/mcp`) / [0040](0040-project-mcp.md) (project MCP, out of scope here) / `docs/log/80` and
-  `control-plane/oauth_jira.go` (the CP-callback, tokens-in-the-workspace split this reuses)
+  `control-plane/internal/connectsrv/jira.go` (the CP-callback, tokens-in-the-workspace split this reuses)
 
 ## Context
 

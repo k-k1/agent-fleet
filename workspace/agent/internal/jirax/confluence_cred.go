@@ -24,7 +24,7 @@ const confluenceAPIPath = "/wiki/rest/api"
 
 // confluenceRequiredScopes are the granular scopes confluence-cli needs once it has switched to
 // the v2 API (its README's per-command table): pages, spaces, ancestors (info, create-child),
-// blog posts and folders. They mirror confluenceGranularScopes in control-plane/oauth_jira.go;
+// blog posts and folders. They mirror ConfluenceGranularScopes in control-plane/internal/connectsrv;
 // keep the two in step.
 var confluenceRequiredScopes = []string{
 	"read:page:confluence", "write:page:confluence", "read:space:confluence",

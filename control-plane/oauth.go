@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1027,4 +1029,10 @@ func (c config) loginButtons(ctx context.Context, next, lang, tenant string, all
 		return `<div class="err">` + auth.LoginText[lang].ErrTenantNoProvider + `</div>`
 	}
 	return b.String()
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }

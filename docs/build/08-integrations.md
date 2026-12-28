@@ -326,7 +326,7 @@ not git, but shares the machinery above.
 
 - **Pasted**: `PUT /api/connections/jira` with an email and an API token.
 - **OAuth (3LO)**: `POST /api/connections/jira/oauth/start` → the provider →
-  `GET /api/oauth/jira/callback` (`oauth_jira.go`). The scopes include `offline_access`,
+  `GET /api/oauth/jira/callback` (`internal/connectsrv/jira.go`). The scopes include `offline_access`,
   the refresh token rotates, and the refresh goes through the CP bridge. It is a separate
   Atlassian app from Bitbucket's.
 - The API is reached through `api.atlassian.com/ex/jira/{cloudId}`;
@@ -555,7 +555,7 @@ them in for one `exec`:
   (`TestConfluenceAndJiraCredShareOneRefreshExchange`).
 - **Scopes are an opt-in group, like Jira Software.** Atlassian refuses an authorization that
   asks for a scope the app was not given, so the Confluence scopes (`confluenceScopes` in
-  `control-plane/oauth_jira.go`) are requested only when the administrator ticks the
+  `control-plane/internal/connectsrv/jira.go`) are requested only when the administrator ticks the
   *Confluence* group on the tenant's Jira card (`scope_groups: ["confluence"]`) after adding them
   to the app. A tenant that does nothing keeps connecting with the Jira scopes exactly as before.
   A connection made without them gets, from `confluence-cred`, an `unusable=` reason (the site's

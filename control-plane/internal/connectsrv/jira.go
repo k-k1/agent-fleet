@@ -1,21 +1,22 @@
-package main
+package connectsrv
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
-	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
 )
 
 // Jira OAuth 2.0 (3LO) — docs/log/80 §80.17.
 //
-// Structurally this is the Bitbucket code grant again (oauth_bitbucket.go): the CP owns
+// Structurally this is the Bitbucket code grant again (bitbucket.go): the CP owns
 // the public callback, mints the CSRF state, exchanges the code, and hands the tokens to
 // the Agent; the tenant's client secret stays here and the member's tokens live in their
 // workspace. Read that file first — only the differences are commented here.
@@ -36,19 +37,19 @@ import (
 //     authorization can cover several Jira sites.
 const (
 	jiraAuthorizeURL = "https://auth.atlassian.com/authorize"
-	// jiraScopes: read for the rail, write for the "comment the work back" action
+	// JiraScopes: read for the rail, write for the "comment the work back" action
 	// (docs/log/80 §80.10 — the user asked for it to be included), offline_access for the
 	// refresh token. ⚠️ Consent shows every scope, so a deployment that never wants af
 	// to write would need a second app; that trade was accepted deliberately rather than
 	// splitting the connection in two.
-	jiraScopes = "read:jira-work read:jira-user write:jira-work offline_access"
-	// jiraSoftwareScopes are added when the tenant's app grants scope group
+	JiraScopes = "read:jira-work read:jira-user write:jira-work offline_access"
+	// JiraSoftwareScopes are added when the tenant's app grants scope group
 	// jira_software: boards, sprints and epics for the jira CLI. Jira Software accepts no
 	// classic scope, and its issue-listing endpoints also demand the granular platform
 	// scopes, so read:jira-work does not stand in for read:issue-details / read:jql /
 	// read:project. Taken from the OAuth2 security of every /rest/agile/1.0 operation the
 	// CLI calls in Atlassian's swagger.v3.json.
-	jiraSoftwareScopes = "read:board-scope:jira-software read:project:jira " +
+	JiraSoftwareScopes = "read:board-scope:jira-software read:project:jira " +
 		"read:sprint:jira-software write:sprint:jira-software " +
 		"read:epic:jira-software write:epic:jira-software " +
 		"read:issue-details:jira read:jql:jira"
@@ -64,23 +65,23 @@ const (
 	// Not requested, on purpose: any delete:* scope (agents do not delete pages), the v2
 	// comment scopes, and space administration. The workspace agent reads the granular names
 	// back (jirax.confluenceRequiredScopes) to tell an outdated grant; keep the two in step.
-	confluenceClassicScopes = "read:confluence-content.all read:confluence-content.summary " +
+	ConfluenceClassicScopes = "read:confluence-content.all read:confluence-content.summary " +
 		"read:confluence-space.summary search:confluence write:confluence-content " +
 		"readonly:content.attachment:confluence write:confluence-file"
-	confluenceGranularScopes = "read:page:confluence write:page:confluence read:space:confluence " +
+	ConfluenceGranularScopes = "read:page:confluence write:page:confluence read:space:confluence " +
 		"read:content.metadata:confluence read:blogpost:confluence read:folder:confluence " +
 		"write:folder:confluence read:hierarchical-content:confluence"
-	confluenceScopes = confluenceClassicScopes + " " + confluenceGranularScopes
+	confluenceScopes = ConfluenceClassicScopes + " " + ConfluenceGranularScopes
 )
 
-// jiraScopesFor is the scope parameter of the authorize URL for an app granting groups.
-func jiraScopesFor(groups []string) string {
-	sc := jiraScopes
+// JiraScopesFor is the scope parameter of the authorize URL for an app granting groups.
+func JiraScopesFor(groups []string) string {
+	sc := JiraScopes
 	for _, g := range groups {
 		switch g {
-		case scopeGroupJiraSoftware:
-			sc += " " + jiraSoftwareScopes
-		case scopeGroupConfluence:
+		case GroupJiraSoftware:
+			sc += " " + JiraSoftwareScopes
+		case GroupConfluence:
 			sc += " " + confluenceScopes
 		}
 	}
@@ -89,33 +90,33 @@ func jiraScopesFor(groups []string) string {
 
 var jiraFlows = &bbFlowRegistry{states: map[string]bbState{}}
 
-func (c connectAPI) jiraRedirectURI() string { return c.cp.RedirectURI(gitOAuthJira) }
+func (c API) jiraRedirectURI() string { return c.cp.RedirectURI(Jira) }
 
-// handleJiraOAuthStart (POST /api/connections/jira/oauth/start) returns the authorize URL.
-func (c connectAPI) handleJiraOAuthStart(w http.ResponseWriter, r *http.Request) {
+// JiraStart (POST /api/connections/jira/oauth/start) returns the authorize URL.
+func (c API) JiraStart(w http.ResponseWriter, r *http.Request) {
 	ident, mv, aerr := c.cp.Member(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	key, _, ok, err := c.cp.App(r.Context(), mv.TenantID, gitOAuthJira)
+	key, _, ok, err := c.cp.App(r.Context(), mv.TenantID, Jira)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	if !ok {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "not_configured",
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "not_configured",
 			"this tenant has no Jira OAuth app (a tenant administrator registers it in tenant settings)"})
 		return
 	}
-	groups, err := c.cp.ScopeGroups(r.Context(), mv.TenantID, gitOAuthJira)
+	groups, err := c.cp.ScopeGroups(r.Context(), mv.TenantID, Jira)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	redirect := c.jiraRedirectURI()
 	if redirect == "" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "no_public_base_url",
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "no_public_base_url",
 			"the Jira code grant needs a callback URL, but this deployment has no PUBLIC_BASE_URL set — ask the operator"})
 		return
 	}
@@ -127,7 +128,7 @@ func (c connectAPI) handleJiraOAuthStart(w http.ResponseWriter, r *http.Request)
 	au := jiraAuthorizeURL +
 		"?audience=api.atlassian.com" +
 		"&client_id=" + url.QueryEscape(key) +
-		"&scope=" + url.QueryEscape(jiraScopesFor(groups)) +
+		"&scope=" + url.QueryEscape(JiraScopesFor(groups)) +
 		"&redirect_uri=" + url.QueryEscape(redirect) +
 		"&state=" + url.QueryEscape(state) +
 		"&response_type=code" +
@@ -138,7 +139,7 @@ func (c connectAPI) handleJiraOAuthStart(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"authorize_url": au})
 }
 
-func (c connectAPI) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Request) {
+func (c API) JiraCallback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
 	t := oauthCallbackText(auth.PreferredUILang(r), "Jira")
@@ -158,7 +159,7 @@ func (c connectAPI) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Reque
 		bbCallbackPage(w, t.noCode)
 		return
 	}
-	key, secret, ok, err := c.cp.App(r.Context(), st.tenantID, gitOAuthJira)
+	key, secret, ok, err := c.cp.App(r.Context(), st.tenantID, Jira)
 	if err != nil || !ok {
 		bbCallbackPage(w, t.notConfigured)
 		return
@@ -187,7 +188,7 @@ func (c connectAPI) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Reque
 	payload, _ := json.Marshal(map[string]any{
 		"access_token": tok.AccessToken, "refresh_token": tok.RefreshToken, "expires_in": tok.ExpiresIn,
 	})
-	rt := res.rt
+	rt := res.RT
 	// The tokens are in hand, so a slow Agent costs a retry from Settings, not data. Bound
 	// the wait: agentHTTPClient alone would hold this tab for 2 minutes.
 	actx, acancel := context.WithTimeout(r.Context(), 10*time.Second)

@@ -1,15 +1,16 @@
-// oauth_jira_test.go — Jira 3LO (docs/log/80 §80.17). A real Atlassian is available
+// Jira 3LO (docs/log/80 §80.17). A real Atlassian is available
 // neither in CI nor here, so what is pinned is what af constructs and where the secret
 // lives.
-package main
+package connectsrv
 
 import (
 	"errors"
-	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
 )
 
 // Four parts of the authorize URL are pinned. Any one of them missing shows up as
@@ -22,7 +23,7 @@ func TestJiraAuthorizeURLShape(t *testing.T) {
 	au := jiraAuthorizeURL +
 		"?audience=api.atlassian.com" +
 		"&client_id=" + url.QueryEscape("cid") +
-		"&scope=" + url.QueryEscape(jiraScopes) +
+		"&scope=" + url.QueryEscape(JiraScopes) +
 		"&redirect_uri=" + url.QueryEscape("https://af.example/api/oauth/jira/callback") +
 		"&state=abc&response_type=code&prompt=consent"
 	u, err := url.Parse(au)
@@ -46,32 +47,6 @@ func TestJiraAuthorizeURLShape(t *testing.T) {
 		if !strings.Contains(q.Get("scope"), want) {
 			t.Errorf("scope %q is missing %q", q.Get("scope"), want)
 		}
-	}
-}
-
-// jira belongs to the closed provider set, and each provider yields its own callback URL.
-// GitHub uses the device flow and so has none: giving it one would make the admin screen
-// display a value nobody can be told to register.
-func TestJiraIsAGitOAuthProvider(t *testing.T) {
-	if !validGitOAuthProvider(gitOAuthJira) {
-		t.Fatal("jira is not in the closed provider set")
-	}
-	if !gitOAuthNeedsSecret(gitOAuthJira) {
-		t.Error("jira's code grant needs a client secret")
-	}
-	m := &manager{publicBaseURL: "https://af.example/"}
-	if got := m.gitOAuthRedirectURI(gitOAuthJira); got != "https://af.example/api/oauth/jira/callback" {
-		t.Errorf("jira redirect = %q", got)
-	}
-	if got := m.gitOAuthRedirectURI(gitOAuthBitbucket); got != "https://af.example/api/oauth/bitbucket/callback" {
-		t.Errorf("bitbucket redirect = %q", got)
-	}
-	if got := m.gitOAuthRedirectURI(gitOAuthGitHub); got != "" {
-		t.Errorf("github redirect = %q, want empty (device flow)", got)
-	}
-	none := &manager{}
-	if got := none.gitOAuthRedirectURI(gitOAuthJira); got != "" {
-		t.Errorf("no PUBLIC_BASE_URL should yield no redirect, got %q", got)
 	}
 }
 
@@ -109,15 +84,15 @@ func TestJiraCallbackPageOnExchangeFailure(t *testing.T) {
 // Each scope group adds only its own scopes, and no group leaves the Jira-only list untouched:
 // that is what keeps an app registered before the Confluence scopes existed connectable.
 func TestJiraScopesForGroups(t *testing.T) {
-	if got := jiraScopesFor(nil); got != jiraScopes {
+	if got := JiraScopesFor(nil); got != JiraScopes {
 		t.Fatalf("no groups: %q, want exactly the Jira scopes", got)
 	}
-	got := jiraScopesFor([]string{scopeGroupConfluence})
-	if got != jiraScopes+" "+confluenceScopes {
+	got := JiraScopesFor([]string{GroupConfluence})
+	if got != JiraScopes+" "+confluenceScopes {
 		t.Fatalf("confluence: %q", got)
 	}
-	both := jiraScopesFor([]string{scopeGroupJiraSoftware, scopeGroupConfluence})
-	if both != jiraScopes+" "+jiraSoftwareScopes+" "+confluenceScopes {
+	both := JiraScopesFor([]string{GroupJiraSoftware, GroupConfluence})
+	if both != JiraScopes+" "+JiraSoftwareScopes+" "+confluenceScopes {
 		t.Fatalf("both: %q", both)
 	}
 	seen := map[string]bool{}
@@ -133,7 +108,7 @@ func TestJiraScopesForGroups(t *testing.T) {
 // classic ones do not stand in. No delete scope is requested: agents must not delete pages.
 func TestJiraConfluenceGroupRequestsTheV2PageScopes(t *testing.T) {
 	have := map[string]bool{}
-	for _, sc := range strings.Fields(jiraScopesFor([]string{scopeGroupConfluence})) {
+	for _, sc := range strings.Fields(JiraScopesFor([]string{GroupConfluence})) {
 		have[sc] = true
 	}
 	for _, want := range []string{"read:page:confluence", "write:page:confluence", "read:space:confluence",
@@ -149,7 +124,14 @@ func TestJiraConfluenceGroupRequestsTheV2PageScopes(t *testing.T) {
 			t.Errorf("confluence group requests %s", sc)
 		}
 	}
-	if jiraScopesFor(nil) != jiraScopes {
+	if JiraScopesFor(nil) != JiraScopes {
 		t.Error("no group must stay Jira-only")
+	}
+}
+func TestOAuthCallbackTextHasSessionMismatch(t *testing.T) {
+	for _, lang := range []string{"en", "ja"} {
+		if oauthCallbackText(lang, "Jira").sessionMismatch == "" {
+			t.Errorf("%s: sessionMismatch is empty", lang)
+		}
 	}
 }

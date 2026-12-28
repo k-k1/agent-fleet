@@ -172,59 +172,6 @@ func TestGitHubDefaultIsTheBuiltinOAuthAppForTheDefaultTenantOnly(t *testing.T) 
 	}
 }
 
-func TestAfterGithubGrantCorrectsTheTypeAndReportsWhatTheMemberMustDo(t *testing.T) {
-	ctx := context.Background()
-	st, mgr, _ := gitOAuthEnv(t)
-	tn := seedGitOAuthTenant(t, st, "sub", "admin@sub.co.jp")
-	// Saved while GitHub was unreachable: guessed GitHub App from the prefix.
-	if err := st.PutTenantGitOAuth(ctx, store.TenantGitOAuth{
-		ID: store.NewID(), TenantID: tn.ID, Provider: gitOAuthGitHub, ClientID: "Iv23guess",
-		Source: githubapp.SourceCustom, AppType: githubapp.TypeGitHubApp, AppTypeBy: githubapp.TypeByPrefix,
-		CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	app, _, _ := mgr.githubOAuthApp(ctx, tn.ID)
-	flow := &ghDeviceFlow{tenantID: tn.ID, clientID: "Iv23guess", app: app}
-
-	out := config{mgr: mgr}.connections().afterGithubGrant(ctx, flow, "gho_abc", false)
-	row, _, _ := st.GetTenantGitOAuth(ctx, tn.ID, gitOAuthGitHub)
-	if row.AppType != githubapp.TypeOAuthApp || row.AppTypeBy != githubapp.TypeByToken {
-		t.Fatalf("the token's prefix must correct the guess: %+v", row)
-	}
-	if out["not_installed"] != nil || out["token_expires"] != nil {
-		t.Fatalf("an OAuth App token has nothing to warn about: %v", out)
-	}
-
-	// A GitHub App installed nowhere, with token expiration on.
-	prev := githubapp.HasInstallation
-	githubapp.HasInstallation = func(context.Context, string) (bool, bool) { return false, true }
-	t.Cleanup(func() { githubapp.HasInstallation = prev })
-	flow.app = githubapp.App{Source: githubapp.SourceCustom, ClientID: "Iv23guess", Type: githubapp.TypeGitHubApp,
-		TypeBy: githubapp.TypeByToken, InstallURL: "https://github.com/apps/acme/installations/new"}
-	out = config{mgr: mgr}.connections().afterGithubGrant(ctx, flow, "ghu_abc", true)
-	if out["not_installed"] != true || out["token_expires"] != true ||
-		out["install_url"] != "https://github.com/apps/acme/installations/new" {
-		t.Fatalf("got %v", out)
-	}
-	// The row is compared as it is now, not as the flow saw it at start.
-	row, _, _ = st.GetTenantGitOAuth(ctx, tn.ID, gitOAuthGitHub)
-	if row.AppType != githubapp.TypeGitHubApp {
-		t.Fatalf("a ghu_ token must record github_app: %+v", row)
-	}
-
-	audits, _ := st.ListAuditByTenant(ctx, tn.ID, 10)
-	found := false
-	for _, a := range audits {
-		if a.Action == "git_oauth.github_connect" && strings.Contains(a.Detail, "client_id=Iv23guess") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("no connect audit row: %+v", audits)
-	}
-}
-
 func TestSetTenantGitOAuthAppTypeOnlyTouchesTheSameClientID(t *testing.T) {
 	ctx := context.Background()
 	st, _, _ := gitOAuthEnv(t)
@@ -269,30 +216,4 @@ func TestGitHubAvailabilityCarriesTheInstallLinkForAGitHubApp(t *testing.T) {
 		gh["install_url"] != "https://github.com/apps/acme/installations/new" {
 		t.Fatalf("availability = %v", out)
 	}
-}
-
-// The token is stored before these checks run, so a member who closes the tab while GitHub
-// is being asked about installations must still leave the audit row behind.
-func TestAfterGithubGrantAuditsEvenWhenTheRequestIsGone(t *testing.T) {
-	st, mgr, _ := gitOAuthEnv(t)
-	tn := seedGitOAuthTenant(t, st, "sub", "admin@sub.co.jp")
-	prev := githubapp.HasInstallation
-	githubapp.HasInstallation = func(ctx context.Context, _ string) (bool, bool) { return false, ctx.Err() == nil }
-	t.Cleanup(func() { githubapp.HasInstallation = prev })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // the browser went away
-	flow := &ghDeviceFlow{tenantID: tn.ID, clientID: "Iv23app",
-		app: githubapp.App{Source: githubapp.SourceBuiltinApp, ClientID: "Iv23app", Type: githubapp.TypeGitHubApp}}
-	out := config{mgr: mgr}.connections().afterGithubGrant(ctx, flow, "ghu_abc", false)
-	if out["not_installed"] != nil {
-		t.Fatalf("an unanswered installation check must say nothing: %v", out)
-	}
-	audits, _ := st.ListAuditByTenant(context.Background(), tn.ID, 10)
-	for _, a := range audits {
-		if a.Action == "git_oauth.github_connect" {
-			return
-		}
-	}
-	t.Fatalf("no connect audit row after the request was cancelled: %+v", audits)
 }

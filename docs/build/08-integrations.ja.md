@@ -292,7 +292,7 @@ Jira は git でなく作業項目インボックス
 
 - **貼付**: `PUT /api/connections/jira` に email と API トークン。
 - **OAuth（3LO）**: `POST /api/connections/jira/oauth/start` → プロバイダ →
-  `GET /api/oauth/jira/callback`（`oauth_jira.go`）。scope に `offline_access` を含み、refresh
+  `GET /api/oauth/jira/callback`（`internal/connectsrv/jira.go`）。scope に `offline_access` を含み、refresh
   token はローテーションし、refresh は CP のブリッジを通る。Bitbucket とは別の Atlassian
   アプリ。
 - API は `api.atlassian.com/ex/jira/{cloudId}` 経由で、`PUT /api/connections/jira/site` が
@@ -503,7 +503,7 @@ Jira は git でなく作業項目インボックス
   Agent のどれが期限切れに気づいても、回転する refresh token は 1 回しか交換されない
   （`TestConfluenceAndJiraCredShareOneRefreshExchange`）。
 - **スコープは Jira Software と同じ opt-in のグループ。** アプリに与えていないスコープを求める認可は
-  Atlassian に拒否されるので、Confluence のスコープ（`control-plane/oauth_jira.go` の
+  Atlassian に拒否されるので、Confluence のスコープ（`control-plane/internal/connectsrv/jira.go` の
   `confluenceScopes`）は、管理者がアプリへ追加したあとテナントの Jira カードの *Confluence* グループに
   チェックを入れたとき（`scope_groups: ["confluence"]`）だけ求める。何もしないテナントは、これまでどおり
   Jira のスコープだけで接続できる。スコープなしで作った接続には、`confluence-cred` が `unusable=` の理由
