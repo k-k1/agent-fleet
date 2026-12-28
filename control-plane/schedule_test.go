@@ -18,7 +18,7 @@ import (
 // scheduleCPOn is a Control Plane that has only a store.
 func scheduleCPOn(st store.Store) schedsrv.CP { return newScheduleCP(&manager{store: st}) }
 
-func newSchedAPITest(t *testing.T) (scheduleAPI, context.Context, store.MembershipView) {
+func newSchedAPITest(t *testing.T) (API, context.Context, store.MembershipView) {
 	t.Helper()
 	ctx := context.Background()
 	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
@@ -29,12 +29,12 @@ func newSchedAPITest(t *testing.T) (scheduleAPI, context.Context, store.Membersh
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	return api, ctx, store.MembershipView{MembershipID: "m1", TenantID: "default"}
 }
 
 // consolePatch is the Console's edit: patch plus the generation of the row as it is now.
-func consolePatch(api scheduleAPI, mv store.MembershipView, patch, id string) *httptest.ResponseRecorder {
+func consolePatch(api API, mv store.MembershipView, patch, id string) *httptest.ResponseRecorder {
 	sch, _, err := api.store.GetSchedule(context.Background(), id)
 	if err != nil {
 		panic(err)
@@ -43,14 +43,14 @@ func consolePatch(api scheduleAPI, mv store.MembershipView, patch, id string) *h
 }
 
 // consolePatchAt is consolePatch from a view of the schedule at generation seen.
-func consolePatchAt(api scheduleAPI, mv store.MembershipView, patch, id string, seen int) *httptest.ResponseRecorder {
+func consolePatchAt(api API, mv store.MembershipView, patch, id string, seen int) *httptest.ResponseRecorder {
 	var body map[string]any
 	if err := json.Unmarshal([]byte(patch), &body); err != nil {
 		panic(err)
 	}
 	body["generation"] = seen
 	b, _ := json.Marshal(body)
-	return doJSON(api.update, mv, "PATCH", string(b), id)
+	return doJSON(api.Update, mv, "PATCH", string(b), id)
 }
 
 // doJSON invokes a bare handler with a JSON body and optional path id.
@@ -72,12 +72,12 @@ func doJSON(h func(http.ResponseWriter, *http.Request, store.MembershipView), mv
 func TestScheduleCreateAndList(t *testing.T) {
 	api, _, mv := newSchedAPITest(t)
 
-	rec := doJSON(api.create, mv, "POST",
+	rec := doJSON(api.Create, mv, "POST",
 		`{"spec_kind":"cron","spec":"0 9 * * *","tz":"Asia/Tokyo","spec_label":"毎朝9時","prompt":"review PRs"}`, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var dto scheduleDTO
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	if dto.ID == "" || !strings.HasPrefix(dto.ID, "sch_") {
 		t.Fatalf("bad id %q", dto.ID)
@@ -96,17 +96,17 @@ func TestScheduleCreateAndList(t *testing.T) {
 	}
 
 	// List returns it; another member sees nothing.
-	if lr := doJSON(api.list, mv, "GET", "", ""); lr.Code != 200 {
+	if lr := doJSON(api.List, mv, "GET", "", ""); lr.Code != 200 {
 		t.Fatalf("list code=%d", lr.Code)
 	} else {
-		var got []scheduleDTO
+		var got []DTO
 		_ = json.Unmarshal(lr.Body.Bytes(), &got)
 		if len(got) != 1 {
 			t.Fatalf("list n=%d", len(got))
 		}
 	}
-	other := doJSON(api.list, store.MembershipView{MembershipID: "m2"}, "GET", "", "")
-	var got2 []scheduleDTO
+	other := doJSON(api.List, store.MembershipView{MembershipID: "m2"}, "GET", "", "")
+	var got2 []DTO
 	_ = json.Unmarshal(other.Body.Bytes(), &got2)
 	if len(got2) != 0 {
 		t.Fatalf("cross-member leak: %d", len(got2))
@@ -125,7 +125,7 @@ func TestScheduleCreateValidation(t *testing.T) {
 		`{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","wake_policy":"bogus"}`,
 	}
 	for _, b := range bad {
-		rec := doJSON(api.create, mv, "POST", b, "")
+		rec := doJSON(api.Create, mv, "POST", b, "")
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("create %s -> code %d, want 400 (%s)", b, rec.Code, rec.Body.String())
 		}
@@ -134,8 +134,8 @@ func TestScheduleCreateValidation(t *testing.T) {
 
 func TestScheduleUpdatePatch(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","tz":"UTC","prompt":"old"}`, "")
-	var dto scheduleDTO
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","tz":"UTC","prompt":"old"}`, "")
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	origNext := dto.NextRun
 
@@ -216,12 +216,12 @@ func TestScheduleUpdatePatch(t *testing.T) {
 // back on the wire, so the Console checkbox reads back what was saved.
 func TestScheduleCreateCarriesStopAfterRun(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	rec := doJSON(api.create, mv, "POST",
+	rec := doJSON(api.Create, mv, "POST",
 		`{"spec_kind":"cron","spec":"0 3 * * *","tz":"UTC","prompt":"nightly","stop_after_run":true}`, "")
 	if rec.Code != 200 && rec.Code != 201 {
 		t.Fatalf("create code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var dto scheduleDTO
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	if !dto.StopAfterRun {
 		t.Fatalf("create response dropped stop_after_run: %s", rec.Body.String())
@@ -234,12 +234,12 @@ func TestScheduleCreateCarriesStopAfterRun(t *testing.T) {
 
 func TestSchedulePauseResumeRunNow(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","tz":"UTC","prompt":"x"}`, "")
-	var dto scheduleDTO
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","tz":"UTC","prompt":"x"}`, "")
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 
 	// run_now while enabled: next_run set to ~now.
-	if rn := doJSON(api.runNow, mv, "POST", "", dto.ID); rn.Code != 200 {
+	if rn := doJSON(api.RunNow, mv, "POST", "", dto.ID); rn.Code != 200 {
 		t.Fatalf("run_now code=%d body=%s", rn.Code, rn.Body.String())
 	}
 	sch, _, _ := api.store.GetSchedule(ctx, dto.ID)
@@ -248,7 +248,7 @@ func TestSchedulePauseResumeRunNow(t *testing.T) {
 	}
 
 	// pause: disabled + next_run cleared.
-	if p := doJSON(api.pause, mv, "POST", "", dto.ID); p.Code != 200 {
+	if p := doJSON(api.Pause, mv, "POST", "", dto.ID); p.Code != 200 {
 		t.Fatalf("pause code=%d", p.Code)
 	}
 	sch, _, _ = api.store.GetSchedule(ctx, dto.ID)
@@ -257,12 +257,12 @@ func TestSchedulePauseResumeRunNow(t *testing.T) {
 	}
 
 	// run_now on a paused schedule -> 409.
-	if rn := doJSON(api.runNow, mv, "POST", "", dto.ID); rn.Code != http.StatusConflict {
+	if rn := doJSON(api.RunNow, mv, "POST", "", dto.ID); rn.Code != http.StatusConflict {
 		t.Errorf("run_now on paused -> %d, want 409", rn.Code)
 	}
 
 	// resume: enabled + next_run recomputed.
-	if rs := doJSON(api.resume, mv, "POST", "", dto.ID); rs.Code != 200 {
+	if rs := doJSON(api.Resume, mv, "POST", "", dto.ID); rs.Code != 200 {
 		t.Fatalf("resume code=%d", rs.Code)
 	}
 	sch, _, _ = api.store.GetSchedule(ctx, dto.ID)
@@ -276,27 +276,27 @@ func TestSchedulePauseResumeRunNow(t *testing.T) {
 func TestResumeSpentOnceRejected(t *testing.T) {
 	api, _, mv := newSchedAPITest(t)
 	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-	rec := doJSON(api.create, mv, "POST",
+	rec := doJSON(api.Create, mv, "POST",
 		`{"spec_kind":"once","spec":"`+past+`","prompt":"x"}`, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create once code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var dto scheduleDTO
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
-	if p := doJSON(api.pause, mv, "POST", "", dto.ID); p.Code != 200 {
+	if p := doJSON(api.Pause, mv, "POST", "", dto.ID); p.Code != 200 {
 		t.Fatalf("pause code=%d", p.Code)
 	}
-	rs := doJSON(api.resume, mv, "POST", "", dto.ID)
+	rs := doJSON(api.Resume, mv, "POST", "", dto.ID)
 	if rs.Code != http.StatusBadRequest {
 		t.Fatalf("resume of spent once = %d, want 400 (body=%s)", rs.Code, rs.Body.String())
 	}
 	// A future once, by contrast, resumes fine.
 	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
-	rec2 := doJSON(api.create, mv, "POST", `{"spec_kind":"once","spec":"`+future+`","prompt":"x"}`, "")
-	var dto2 scheduleDTO
+	rec2 := doJSON(api.Create, mv, "POST", `{"spec_kind":"once","spec":"`+future+`","prompt":"x"}`, "")
+	var dto2 DTO
 	_ = json.Unmarshal(rec2.Body.Bytes(), &dto2)
-	_ = doJSON(api.pause, mv, "POST", "", dto2.ID)
-	if rs2 := doJSON(api.resume, mv, "POST", "", dto2.ID); rs2.Code != 200 {
+	_ = doJSON(api.Pause, mv, "POST", "", dto2.ID)
+	if rs2 := doJSON(api.Resume, mv, "POST", "", dto2.ID); rs2.Code != 200 {
 		t.Fatalf("resume of future once = %d, want 200", rs2.Code)
 	}
 }
@@ -306,27 +306,27 @@ func TestResumeSpentOnceRejected(t *testing.T) {
 // will fire on a deployment that never runs it.
 func TestSchedulerDisabledWarning(t *testing.T) {
 	api, _, mv := newSchedAPITest(t)
-	old := schedulerRunning
-	t.Cleanup(func() { schedulerRunning = old })
+	old := Running
+	t.Cleanup(func() { Running = old })
 
-	schedulerRunning = false
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","tz":"UTC","prompt":"x"}`, "")
-	var d scheduleDTO
+	Running = false
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","tz":"UTC","prompt":"x"}`, "")
+	var d DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
 	if d.Warning == "" {
 		t.Fatal("create with scheduler disabled must return a warning")
 	}
-	if rn := doJSON(api.runNow, mv, "POST", "", d.ID); rn.Code == 200 {
-		var dr scheduleDTO
+	if rn := doJSON(api.RunNow, mv, "POST", "", d.ID); rn.Code == 200 {
+		var dr DTO
 		_ = json.Unmarshal(rn.Body.Bytes(), &dr)
 		if dr.Warning == "" {
 			t.Error("run_now with scheduler disabled must return a warning")
 		}
 	}
 
-	schedulerRunning = true
-	rec2 := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","tz":"UTC","prompt":"x"}`, "")
-	var d2 scheduleDTO
+	Running = true
+	rec2 := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","tz":"UTC","prompt":"x"}`, "")
+	var d2 DTO
 	_ = json.Unmarshal(rec2.Body.Bytes(), &d2)
 	if d2.Warning != "" {
 		t.Fatalf("create with scheduler enabled must not warn: %q", d2.Warning)
@@ -335,19 +335,19 @@ func TestSchedulerDisabledWarning(t *testing.T) {
 
 func TestScheduleDeleteOwnership(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"interval","spec":"3600","prompt":"x"}`, "")
-	var dto scheduleDTO
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"interval","spec":"3600","prompt":"x"}`, "")
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 
 	// Foreign member gets 404 and the row survives.
-	if d := doJSON(api.delete, store.MembershipView{MembershipID: "m2"}, "DELETE", "", dto.ID); d.Code != http.StatusNotFound {
+	if d := doJSON(api.Delete, store.MembershipView{MembershipID: "m2"}, "DELETE", "", dto.ID); d.Code != http.StatusNotFound {
 		t.Errorf("foreign delete -> %d, want 404", d.Code)
 	}
 	if _, ok, _ := api.store.GetSchedule(ctx, dto.ID); !ok {
 		t.Fatal("foreign delete removed the row")
 	}
 	// Owner deletes.
-	if d := doJSON(api.delete, mv, "DELETE", "", dto.ID); d.Code != 200 {
+	if d := doJSON(api.Delete, mv, "DELETE", "", dto.ID); d.Code != 200 {
 		t.Fatalf("delete code=%d", d.Code)
 	}
 	if _, ok, _ := api.store.GetSchedule(ctx, dto.ID); ok {
@@ -357,15 +357,15 @@ func TestScheduleDeleteOwnership(t *testing.T) {
 
 func TestScheduleRunsHistory(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"*/5 * * * *","tz":"UTC","prompt":"x"}`, "")
-	var dto scheduleDTO
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"*/5 * * * *","tz":"UTC","prompt":"x"}`, "")
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 
 	// Seed a couple of runs directly.
 	_ = api.store.AppendScheduleRun(ctx, store.ScheduleRun{ID: store.NewID(), ScheduleID: dto.ID, MembershipID: "m1", FiredAt: "2026-07-22T09:00:00Z", Status: "fired"}, 50)
 	_ = api.store.AppendScheduleRun(ctx, store.ScheduleRun{ID: store.NewID(), ScheduleID: dto.ID, MembershipID: "m1", FiredAt: "2026-07-22T09:05:00Z", Status: "skipped_stopped"}, 50)
 
-	r := doJSON(api.runs, mv, "GET", "", dto.ID)
+	r := doJSON(api.Runs, mv, "GET", "", dto.ID)
 	if r.Code != 200 {
 		t.Fatalf("runs code=%d", r.Code)
 	}
@@ -413,23 +413,23 @@ func TestAppendScheduleRunTrims(t *testing.T) {
 }
 
 func TestScheduleTokenRoundTrip(t *testing.T) {
-	key := scheduleSignKey([]byte("master"))
-	tok := mintScheduleToken(key, "m-123")
-	mid, ok := verifyScheduleToken(key, tok)
+	key := SignKey([]byte("master"))
+	tok := MintToken(key, "m-123")
+	mid, ok := VerifyToken(key, tok)
 	if !ok || mid != "m-123" {
 		t.Fatalf("round trip: ok=%v mid=%q", ok, mid)
 	}
 	// Tampered tag rejected.
-	if _, ok := verifyScheduleToken(key, tok+"x"); ok {
+	if _, ok := VerifyToken(key, tok+"x"); ok {
 		t.Error("tampered token accepted")
 	}
 	// Wrong key rejected.
-	if _, ok := verifyScheduleToken(scheduleSignKey([]byte("other")), tok); ok {
+	if _, ok := VerifyToken(SignKey([]byte("other")), tok); ok {
 		t.Error("token from a different key accepted")
 	}
 	// A memo token must not verify as a schedule token (distinct sign labels).
 	memoTok := memosrv.MintToken(memosrv.SignKey([]byte("master")), "m-123")
-	if _, ok := verifyScheduleToken(key, memoTok); ok {
+	if _, ok := VerifyToken(key, memoTok); ok {
 		t.Error("memo token accepted as schedule token")
 	}
 }

@@ -60,16 +60,16 @@ type teamsPermissionOut struct {
 // teamsPermissionAPI is the member's side of the permission, on the schedules of a.schedules.
 type teamsPermissionAPI struct {
 	store     store.Store
-	schedules scheduleAPI
+	schedules API
 }
 
 func newTeamsPermissionAPI(m *manager) teamsPermissionAPI {
-	return teamsPermissionAPI{store: m.store, schedules: newScheduleAPI(newScheduleCP(m))}
+	return teamsPermissionAPI{store: m.store, schedules: NewAPI(newScheduleCP(m))}
 }
 
 // teamsPermissionAnswer is what the form needs beside the permission itself.
 func (a teamsPermissionAPI) teamsPermissionAnswer(ctx context.Context, sch store.Schedule, p *teamsPermissionDTO, now time.Time) (teamsPermissionOut, error) {
-	out := teamsPermissionOut{Permission: p, RunsPerWeek: runsInWeek(sch, now),
+	out := teamsPermissionOut{Permission: p, RunsPerWeek: RunsInWeek(sch, now),
 		MaxPostsPerRun: store.TeamsMaxPostsPerRun, MaxRunSeconds: store.TeamsMaxRunSeconds, MaxDays: store.TeamsMaxDays}
 	app, _, err := a.store.GetTenantGitOAuth(ctx, sch.TenantID, gitOAuthTeams)
 	if err != nil {
@@ -96,7 +96,7 @@ func teamsPermissionToDTO(p store.TeamsPermission, now time.Time) *teamsPermissi
 // teamsPermission (GET /api/schedules/{id}/teams-permission).
 func (a teamsPermissionAPI) teamsPermission(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	sch, aerr := a.schedules.getOwned(r, id, mv)
+	sch, aerr := a.schedules.GetOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -183,7 +183,7 @@ func (c config) teamsConfirm(relay http.HandlerFunc) func(http.ResponseWriter, *
 func (c config) giveTeamsPermission(a teamsPermissionAPI) func(http.ResponseWriter, *http.Request, *resolved) {
 	return func(w http.ResponseWriter, r *http.Request, res *resolved) {
 		id := r.PathValue("id")
-		sch, aerr := a.schedules.getOwned(r, id, res.mv)
+		sch, aerr := a.schedules.GetOwned(r, id, res.mv)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return
@@ -270,7 +270,7 @@ var teamsUnfit = &apiError{http.StatusConflict, "teams_schedule_unfit",
 // stopTeamsPermission (DELETE /api/schedules/{id}/teams-permission).
 func (a teamsPermissionAPI) stopTeamsPermission(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	sch, aerr := a.schedules.getOwned(r, id, mv)
+	sch, aerr := a.schedules.GetOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return

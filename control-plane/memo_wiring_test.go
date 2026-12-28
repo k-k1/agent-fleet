@@ -249,8 +249,8 @@ func TestMemoCPAdapterOnTheManager(t *testing.T) {
 		t.Fatal("the git epoch is lost between the two forms")
 	}
 
-	f := &wakeFirer{cp: newScheduleCP(e.mgr), settle: time.Millisecond, readyTimeout: 10 * time.Second}
-	t.Cleanup(f.waitReleases)
+	f := &WakeFirer{cp: newScheduleCP(e.mgr), settle: time.Millisecond, ReadyTimeout: 10 * time.Second}
+	t.Cleanup(f.WaitReleases)
 	waker := memoWakerAdapter{e.mgr, f}
 	release, err := cp.TrackConnection(ctx, res.WS.ID)
 	if err != nil {
@@ -288,7 +288,7 @@ func TestMemoCPAdapterOnTheManager(t *testing.T) {
 		}
 		return won
 	}
-	f.waitReleases()
+	f.WaitReleases()
 	if release, err = cp.TrackConnection(ctx, res.WS.ID); err != nil {
 		t.Fatal(err)
 	}

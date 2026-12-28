@@ -54,7 +54,7 @@ func TestRetargetDuringAFireWins(t *testing.T) {
 				if err := st.CreateSchedule(ctx, sch); err != nil {
 					t.Fatal(err)
 				}
-				api := newScheduleAPI(scheduleCPOn(st))
+				api := NewAPI(scheduleCPOn(st))
 				api.store = noLedgerStore{st}
 				a := &fakeAgent{sessions: c.sessions, newName: "recreated"}
 				var once sync.Once
@@ -70,7 +70,7 @@ func TestRetargetDuringAFireWins(t *testing.T) {
 					a.handler().ServeHTTP(w, r)
 				}))
 				t.Cleanup(srv.Close)
-				f := &wakeFirer{cp: scheduleCPOn(st)}
+				f := &WakeFirer{cp: scheduleCPOn(st)}
 				res := &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}
 				fire := func() string {
 					t.Helper()

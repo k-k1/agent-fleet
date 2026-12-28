@@ -6,7 +6,7 @@ import type { TeamsRunResult } from "./teams.ts";
 import { t, type MsgKey } from "../../lib/i18n/index.ts";
 import { fmtDateTime, hasExplicitFormat, zonedDayKey } from "../../lib/intl.ts";
 
-// Wire shape returned by GET /api/schedules — mirrors the CP scheduleDTO (schedule.go).
+// Wire shape returned by GET /api/schedules — mirrors the CP schedule DTO (schedule.go).
 // The list response already carries every field below; the detail/edit modal (P5.2) reads
 // the reuse/rotation/target fields for its read-only section and patches the editable ones.
 export interface ScheduleDTO {

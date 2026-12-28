@@ -34,7 +34,7 @@ func newRecordingFirer() *recordingFirer {
 	return &recordingFirer{fires: make(chan struct{}, 16)}
 }
 
-func (f *recordingFirer) fire(_ context.Context, sch store.Schedule, _ time.Time) (string, string, error) {
+func (f *recordingFirer) Fire(_ context.Context, sch store.Schedule, _ time.Time) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fired = append(f.fired, sch)
@@ -160,24 +160,24 @@ func waitRuns(t *testing.T, ctx context.Context, st *store.SQL, id, membershipID
 // ledger, and appends a run — no hand-driven tick anywhere.
 func TestLiveOperatorCreateThenTickerFires(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: "m1", TenantID: "default"}
 
 	// Mark the scheduler enabled so create's response mirrors a real firing deployment
 	// (no "scheduler disabled" warning). Restore after — it is a package global.
-	prev := schedulerRunning
-	schedulerRunning = true
-	t.Cleanup(func() { schedulerRunning = prev })
+	prev := Running
+	Running = true
+	t.Cleanup(func() { Running = prev })
 
 	// A `once` whose instant is the current second is due immediately (jitter is 0 for
 	// once). RFC3339 has second resolution, so "now" is the earliest imminent trigger.
 	spec := time.Now().UTC().Format(time.RFC3339)
 	body := `{"spec_kind":"once","spec":"` + spec + `","tz":"Asia/Tokyo","spec_label":"検証ワンショット","prompt":"日次レビュー {{date}} {{time}}"}`
-	rec := doJSON(api.create, mv, "POST", body, "")
+	rec := doJSON(api.Create, mv, "POST", body, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var dto scheduleDTO
+	var dto DTO
 	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil {
 		t.Fatalf("decode create: %v", err)
 	}
@@ -190,10 +190,10 @@ func TestLiveOperatorCreateThenTickerFires(t *testing.T) {
 
 	// Start the REAL ticker goroutine at a fast interval.
 	ff := newRecordingFirer()
-	sc := newScheduler(st, ff, 30*time.Millisecond)
+	sc := New(st, ff, 30*time.Millisecond)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go sc.run(runCtx)
+	go sc.Run(runCtx)
 
 	ff.waitFire(t, liveFireDeadline)
 	fired, _ := ff.first()
@@ -226,8 +226,8 @@ func TestLiveOperatorCreateThenTickerFires(t *testing.T) {
 	// matters. Stop the loop and step tick synchronously, twice.
 	cancel()
 	firstCount := ff.count()
-	sc.tickAt(ctx, time.Now().UTC())
-	sc.tickAt(ctx, time.Now().UTC())
+	sc.TickAt(ctx, time.Now().UTC())
+	sc.TickAt(ctx, time.Now().UTC())
 	if ff.count() != firstCount {
 		t.Fatalf("disabled schedule re-fired: %d -> %d", firstCount, ff.count())
 	}
@@ -239,29 +239,29 @@ func TestLiveOperatorCreateThenTickerFires(t *testing.T) {
 // test a schedule actually reaches the firer.
 func TestLiveRunNowFiresThroughTicker(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: "m1", TenantID: "default"}
-	prev := schedulerRunning
-	schedulerRunning = true
-	t.Cleanup(func() { schedulerRunning = prev })
+	prev := Running
+	Running = true
+	t.Cleanup(func() { Running = prev })
 
 	// interval=3600s: next_run is an hour out, so it is NOT due until run_now moves it.
-	rec := doJSON(api.create, mv, "POST",
+	rec := doJSON(api.Create, mv, "POST",
 		`{"spec_kind":"interval","spec":"3600","prompt":"hourly check"}`, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var dto scheduleDTO
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 
 	ff := newRecordingFirer()
-	sc := newScheduler(st, ff, 30*time.Millisecond)
+	sc := New(st, ff, 30*time.Millisecond)
 
 	// It must NOT fire on its own (next_run is an hour away).
 	// Do not sleep and assume the ticker probably turned — step tick synchronously
 	// once. A sleep goes green even if the ticker never turned during it, and nobody
 	// can tell that apart from the check actually holding.
-	sc.tickAt(ctx, time.Now().UTC())
+	sc.TickAt(ctx, time.Now().UTC())
 	if ff.count() != 0 {
 		t.Fatalf("interval fired before run_now: %d", ff.count())
 	}
@@ -269,10 +269,10 @@ func TestLiveRunNowFiresThroughTicker(t *testing.T) {
 	// The subject of the test: have the real ticker pick run_now up.
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go sc.run(runCtx)
+	go sc.Run(runCtx)
 
 	// Operator hits run_now -> due immediately.
-	rn := doJSON(api.runNow, mv, "POST", "", dto.ID)
+	rn := doJSON(api.RunNow, mv, "POST", "", dto.ID)
 	if rn.Code != http.StatusOK {
 		t.Fatalf("run_now code=%d body=%s", rn.Code, rn.Body.String())
 	}

@@ -15,19 +15,19 @@ import (
 // stored, read back, patched, and refused when malformed.
 func TestScheduleDeliveryFieldsRoundTrip(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: "m1", TenantID: "default"}
 
 	// Omitted = today's report: the operator conversation, no sentinel.
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","report":true}`, "")
-	var dto scheduleDTO
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","report":true}`, "")
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	if rec.Code != http.StatusCreated || !reflect.DeepEqual(dto.DeliverTo, []string{"operator"}) || dto.Silent {
 		t.Fatalf("default: code=%d deliver_to=%v silent=%v", rec.Code, dto.DeliverTo, dto.Silent)
 	}
 
 	// Duplicates fold, the order is fixed, and the choice survives a read from the store.
-	rec = doJSON(api.create, mv, "POST",
+	rec = doJSON(api.Create, mv, "POST",
 		`{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","report":true,"silent":true,"deliver_to":["slack","notifications","slack"]}`, "")
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	if rec.Code != http.StatusCreated {
@@ -55,7 +55,7 @@ func TestScheduleDeliveryFieldsRoundTrip(t *testing.T) {
 		"assistant silent":  `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","session_mode":"assistant","silent":true}`,
 		"assistant targets": `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","session_mode":"assistant","deliver_to":["slack"]}`,
 	} {
-		if rec := doJSON(api.create, mv, "POST", body, ""); rec.Code != http.StatusBadRequest {
+		if rec := doJSON(api.Create, mv, "POST", body, ""); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: code=%d, want 400", name, rec.Code)
 		}
 	}
@@ -127,10 +127,10 @@ func TestScheduleDeliveryBodies(t *testing.T) {
 func TestScheduleRunSilent(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"*/5 * * * *","prompt":"x","silent":true}`, "")
-	var dto scheduleDTO
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"*/5 * * * *","prompt":"x","silent":true}`, "")
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	for _, r := range []store.ScheduleRun{
 		{FiredAt: "2026-10-03T09:00:01Z", Slot: "2026-10-03T09:00:00Z", Status: "fired", Session: "s1"},
@@ -142,11 +142,11 @@ func TestScheduleRunSilent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r := doJSON(api.runSilent, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:05:00Z"}`, dto.ID)
+	r := doJSON(api.RunSilent, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:05:00Z"}`, dto.ID)
 	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"changed":true`) {
 		t.Fatalf("code=%d body=%s", r.Code, r.Body.String())
 	}
-	r = doJSON(api.runSilent, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:10:00Z"}`, dto.ID)
+	r = doJSON(api.RunSilent, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:10:00Z"}`, dto.ID)
 	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"changed":false`) {
 		t.Fatalf("failed run: code=%d body=%s", r.Code, r.Body.String())
 	}
@@ -166,11 +166,11 @@ func TestScheduleRunSilent(t *testing.T) {
 	if notes, _ := st.ListNotifications(ctx, mid, "", 10); len(notes) != 0 {
 		t.Fatalf("a silent run notified: %+v", notes)
 	}
-	if r := doJSON(api.runSilent, mv, "POST", `{"session":"s2","slot":"2026-10-03T09:05:00Z"}`, dto.ID); r.Code != http.StatusNotFound {
+	if r := doJSON(api.RunSilent, mv, "POST", `{"session":"s2","slot":"2026-10-03T09:05:00Z"}`, dto.ID); r.Code != http.StatusNotFound {
 		t.Fatalf("unknown session code=%d", r.Code)
 	}
 	other := store.MembershipView{MembershipID: "someone-else", TenantID: "default"}
-	if r := doJSON(api.runSilent, other, "POST", `{"session":"s1","slot":"2026-10-03T09:00:00Z"}`, dto.ID); r.Code != http.StatusNotFound {
+	if r := doJSON(api.RunSilent, other, "POST", `{"session":"s1","slot":"2026-10-03T09:00:00Z"}`, dto.ID); r.Code != http.StatusNotFound {
 		t.Fatalf("another member's schedule code=%d", r.Code)
 	}
 }

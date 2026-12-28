@@ -151,7 +151,7 @@ func TestInjectSession(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	f := &wakeFirer{cp: scheduleCPOn(nil)}
+	f := &WakeFirer{cp: scheduleCPOn(nil)}
 	sch := store.Schedule{ID: "sch_1", AgentKind: "claude", OwnerConv: "conv1", Prompt: "hi", Report: true}
 	body := buildInjectBody(sch, time.Date(2026, 7, 23, 0, 0, 0, 0, time.UTC))
 	name, err := f.injectSession(context.Background(), stubRuntime{endpoint: srv.URL, token: "tok"}, body)
@@ -179,7 +179,7 @@ func TestInjectSessionAgentError(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"quota_sessions"}`))
 	}))
 	defer srv.Close()
-	f := &wakeFirer{cp: scheduleCPOn(nil)}
+	f := &WakeFirer{cp: scheduleCPOn(nil)}
 	_, err := f.injectSession(context.Background(), stubRuntime{endpoint: srv.URL}, []byte(`{}`))
 	if err == nil {
 		t.Fatal("expected error on 409, got nil")
@@ -222,8 +222,8 @@ func TestAwaitAgentReadyToleratesSlowBoot(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	f := &wakeFirer{cp: scheduleCPOn(nil), readyTimeout: 30 * time.Second, readyInterval: time.Millisecond}
-	if err := f.awaitAgentReady(context.Background(), stubRuntime{endpoint: srv.URL}); err != nil {
+	f := &WakeFirer{cp: scheduleCPOn(nil), ReadyTimeout: 30 * time.Second, readyInterval: time.Millisecond}
+	if err := f.AwaitAgentReady(context.Background(), stubRuntime{endpoint: srv.URL}); err != nil {
 		t.Fatalf("awaitAgentReady should tolerate a slow boot, got %v", err)
 	}
 	if calls < 3 {
@@ -256,19 +256,19 @@ func TestInjectDriverFollowsTheCatalog(t *testing.T) {
 	}
 }
 
-// waitReleases returns only after a scheduled release has finished, including the slow
+// WaitReleases returns only after a scheduled release has finished, including the slow
 // presence write it makes; a test relies on that to drop its database afterwards. It runs in
-// a synctest bubble so the timer and the sleep use virtual time: a waitReleases that stopped
+// a synctest bubble so the timer and the sleep use virtual time: a WaitReleases that stopped
 // waiting reaches the assertion before the clock moves, on every run.
 func TestWaitReleasesWaitsForAScheduledRelease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := &wakeFirer{settle: time.Millisecond}
+		f := &WakeFirer{settle: time.Millisecond}
 		var finished atomic.Bool
-		f.scheduleRelease(func() {
+		f.ScheduleRelease(func() {
 			time.Sleep(50 * time.Millisecond)
 			finished.Store(true)
 		})
-		f.waitReleases()
+		f.WaitReleases()
 		if !finished.Load() {
 			t.Fatal("waitReleases returned before the release finished")
 		}

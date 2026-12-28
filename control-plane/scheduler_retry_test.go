@@ -31,9 +31,9 @@ func TestSchedulerRetriesUndeliveredFire(t *testing.T) {
 	}
 
 	ff := &fakeFirer{err: retryableFireErr(errTest("agent not ready: timed out waiting for agent"))}
-	sched := newScheduler(st, ff, time.Minute)
+	sched := New(st, ff, time.Minute)
 
-	sched.tickAt(ctx, slot.Add(30*time.Second))
+	sched.TickAt(ctx, slot.Add(30*time.Second))
 	got, _, _ := st.GetSchedule(ctx, "sch_retry")
 	if got.NextRun != slot.Format(time.RFC3339) {
 		t.Fatalf("next_run moved on a retryable failure: %q", got.NextRun)
@@ -50,7 +50,7 @@ func TestSchedulerRetriesUndeliveredFire(t *testing.T) {
 
 	// Still due: the next tick re-attempts the same slot, and this time it lands.
 	ff.err = nil
-	sched.tickAt(ctx, slot.Add(90*time.Second))
+	sched.TickAt(ctx, slot.Add(90*time.Second))
 	if len(ff.fired) != 2 {
 		t.Fatalf("fired %d times, want 2 (retry did not re-attempt)", len(ff.fired))
 	}
@@ -70,7 +70,7 @@ func TestSchedulerRetriesUndeliveredFire(t *testing.T) {
 	}
 }
 
-// TestSchedulerRetryWindowIsBounded: past scheduleRetryWindow the same retryable error is
+// TestSchedulerRetryWindowIsBounded: past RetryWindow the same retryable error is
 // final — recorded, notified and advanced. A workspace that can never come up must stop
 // costing a wake every tick and must surface as a failure.
 func TestSchedulerRetryWindowIsBounded(t *testing.T) {
@@ -86,7 +86,7 @@ func TestSchedulerRetryWindowIsBounded(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	ff := &fakeFirer{err: retryableFireErr(errTest("agent not ready"))}
-	newScheduler(st, ff, time.Minute).tickAt(ctx, slot.Add(scheduleRetryWindow))
+	New(st, ff, time.Minute).TickAt(ctx, slot.Add(RetryWindow))
 
 	got, _, _ := st.GetSchedule(ctx, "sch_giveup")
 	if got.LastStatus == "" || got.LastStatus[:5] != "error" {
@@ -116,7 +116,7 @@ func TestSchedulerNonRetryableErrorIsFinal(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	ff := &fakeFirer{err: errTest("inject: agent create_session 500")}
-	newScheduler(st, ff, time.Minute).tickAt(ctx, slot.Add(30*time.Second))
+	New(st, ff, time.Minute).TickAt(ctx, slot.Add(30*time.Second))
 
 	got, _, _ := st.GetSchedule(ctx, "sch_final")
 	if got.LastStatus == "" || got.LastStatus[:5] != "error" {
@@ -133,16 +133,16 @@ func TestSchedulerNonRetryableErrorIsFinal(t *testing.T) {
 // than this". The per-session input-readiness wait must NOT follow it up: that one runs
 // against a container that is already answering.
 func TestScheduleWakeBudgets(t *testing.T) {
-	f := newWakeFirer(nil, 5*time.Minute, runtime.AgentBootBudget)
-	if f.readyTimeout != runtime.AgentBootBudget {
-		t.Fatalf("readyTimeout = %v, want %v", f.readyTimeout, runtime.AgentBootBudget)
+	f := NewWakeFirer(nil, 5*time.Minute, runtime.AgentBootBudget)
+	if f.ReadyTimeout != runtime.AgentBootBudget {
+		t.Fatalf("readyTimeout = %v, want %v", f.ReadyTimeout, runtime.AgentBootBudget)
 	}
 	if f.sessionReadyTimeout != scheduleSessionReadyWait {
 		t.Fatalf("sessionReadyTimeout = %v, want %v", f.sessionReadyTimeout, scheduleSessionReadyWait)
 	}
-	if f.sessionReadyTimeout >= f.readyTimeout {
+	if f.sessionReadyTimeout >= f.ReadyTimeout {
 		t.Fatalf("session readiness wait %v must stay under the boot budget %v",
-			f.sessionReadyTimeout, f.readyTimeout)
+			f.sessionReadyTimeout, f.ReadyTimeout)
 	}
 	// The measured ecs-ec2 wake distribution (docs/log/64: ~110s for a sleeping slot,
 	// ~135s to grow the pool, 131s observed end to end on acrt) must fit inside the

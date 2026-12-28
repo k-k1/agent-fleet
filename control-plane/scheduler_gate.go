@@ -247,7 +247,7 @@ var (
 	errGateBypass = errors.New("gate bypassed")
 )
 
-// schedGateRunner runs the check. wakeFirer is the real one.
+// schedGateRunner runs the check. WakeFirer is the real one.
 type schedGateRunner interface {
 	runGate(ctx context.Context, sch store.Schedule) ([]gateItem, error)
 }
@@ -259,8 +259,8 @@ type schedGateStore interface {
 	MarkScheduleGateDelivered(ctx context.Context, id string) error
 }
 
-// withGate arms the scheduler's gate step. Without it a gated schedule never fires (fail closed).
-func (sc *scheduler) withGate(st schedGateStore, r schedGateRunner) *scheduler {
+// WithGate arms the scheduler's gate step. Without it a gated schedule never fires (fail closed).
+func (sc *Scheduler) WithGate(st schedGateStore, r schedGateRunner) *Scheduler {
 	sc.gateStore, sc.gateRunner = st, r
 	return sc
 }
@@ -271,7 +271,7 @@ func (sc *scheduler) withGate(st schedGateStore, r schedGateRunner) *scheduler {
 // between loses that one fire (at-most-once) and never fires it twice. Every other outcome is
 // recorded on the row and returns false; none of them writes a run row except the first error of
 // a streak, which is also the only one notified.
-func (sc *scheduler) gateStep(ctx context.Context, sch store.Schedule, slot, now time.Time) (store.Schedule, bool) {
+func (sc *Scheduler) gateStep(ctx context.Context, sch store.Schedule, slot, now time.Time) (store.Schedule, bool) {
 	nowRFC := now.UTC().Format(time.RFC3339)
 	next, _, cerr := advanceNextRun(sch, now)
 	if cerr != nil {
@@ -429,9 +429,9 @@ func evaluateWorkItemsGateOnce(ctx context.Context, cl *http.Client, rt runtime.
 	return items, nil
 }
 
-// runGate is wakeFirer's gate runner: the same membership resolution a fire makes, then the
+// runGate is WakeFirer's gate runner: the same membership resolution a fire makes, then the
 // check against that workspace's Agent.
-func (f *wakeFirer) runGate(ctx context.Context, sch store.Schedule) ([]gateItem, error) {
+func (f *WakeFirer) runGate(ctx context.Context, sch store.Schedule) ([]gateItem, error) {
 	identityID, ok, err := f.cp.Store().IdentityIDForMembership(ctx, sch.MembershipID)
 	if err != nil {
 		return nil, fmt.Errorf("resolve identity: %w", err)
@@ -502,7 +502,7 @@ func applyGateDTO(ctx context.Context, qs gateQueryReader, sch *store.Schedule, 
 	if err != nil {
 		return false, internalErr(err)
 	}
-	// The same answer for a missing query and someone else's, as getOwned gives a schedule.
+	// The same answer for a missing query and someone else's, as GetOwned gives a schedule.
 	if !ok || q.MembershipID != sch.MembershipID {
 		return false, &apiError{http.StatusBadRequest, "bad_gate", "gate.query_id is not one of your saved work item queries"}
 	}

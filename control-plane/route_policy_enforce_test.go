@@ -110,17 +110,17 @@ func TestScheduleSaveUnderTheCredentialPolicy(t *testing.T) {
 	mv.TenantID = tn.ID
 	restrictTenant(t, api.cp.Store(), tn.ID)
 	const base = `"spec_kind":"cron","spec":"0 9 * * *","prompt":"x"`
-	rec := doJSON(api.create, mv, "POST", `{`+base+`,"route":"anthropic-subscription"}`, "")
+	rec := doJSON(api.Create, mv, "POST", `{`+base+`,"route":"anthropic-subscription"}`, "")
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "route_forbidden") {
 		t.Fatalf("a forbidden route saved: %d %s", rec.Code, rec.Body.String())
 	}
 	for _, b := range []string{`{` + base + `,"route":"anthropic-api"}`, `{` + base + `}`} {
-		if rec := doJSON(api.create, mv, "POST", b, ""); rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		if rec := doJSON(api.Create, mv, "POST", b, ""); rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
 			t.Errorf("%s: %d %s", b, rec.Code, rec.Body.String())
 		}
 	}
 	// An edit onto a forbidden route is refused too.
-	rec = doJSON(api.create, mv, "POST", `{`+base+`}`, "")
+	rec = doJSON(api.Create, mv, "POST", `{`+base+`}`, "")
 	id := extractScheduleID(t, rec.Body.String())
 	if rec := consolePatch(api, mv, `{"route":"anthropic-subscription"}`, id); rec.Code != http.StatusForbidden {
 		t.Errorf("an edit onto a forbidden route: %d %s", rec.Code, rec.Body.String())
@@ -146,12 +146,12 @@ func TestFireRefusesARouteThePolicyForbids(t *testing.T) {
 		t.Fatal(err)
 	}
 	restrictTenant(t, api.cp.Store(), tn.ID)
-	_, _, err = (&wakeFirer{cp: api.cp}).fire(ctx, store.Schedule{ID: "s", SessionMode: "new", AgentKind: "claude",
+	_, _, err = (&WakeFirer{cp: api.cp}).Fire(ctx, store.Schedule{ID: "s", SessionMode: "new", AgentKind: "claude",
 		TenantID: tn.ID, MembershipID: "m-none", Route: "anthropic-subscription"}, time.Now())
 	if err == nil || !strings.Contains(err.Error(), "route_forbidden") {
 		t.Errorf("fire = %v, want a route_forbidden refusal", err)
 	}
-	var retry scheduleRetryable
+	var retry Retryable
 	if errors.As(err, &retry) {
 		t.Error("a policy refusal must not be retried")
 	}
@@ -172,9 +172,9 @@ func TestFireRetriesWhileTheCeilingBelongsToANewerControlPlane(t *testing.T) {
 	if err := routepolicysrv.LoadCeiling(); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = (&wakeFirer{cp: api.cp}).fire(ctx, store.Schedule{ID: "s", SessionMode: "new", AgentKind: "claude",
+	_, _, err = (&WakeFirer{cp: api.cp}).Fire(ctx, store.Schedule{ID: "s", SessionMode: "new", AgentKind: "claude",
 		TenantID: tn.ID, MembershipID: "m-none", Route: "anthropic-subscription"}, time.Now())
-	var retry scheduleRetryable
+	var retry Retryable
 	if !errors.As(err, &retry) {
 		t.Errorf("fire = %v, want a retryable error", err)
 	}

@@ -29,7 +29,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-type scheduleAPI struct {
+type API struct {
 	cp    schedsrv.CP
 	store store.ScheduleStore
 	// holdTokenWrites holds a schedule written on the schedule-token face until the member
@@ -39,16 +39,16 @@ type scheduleAPI struct {
 	holdTokenWrites bool
 }
 
-func newScheduleAPI(cp schedsrv.CP) scheduleAPI {
-	return scheduleAPI{cp: cp, store: cp.Store(), holdTokenWrites: true}
+func NewAPI(cp schedsrv.CP) API {
+	return API{cp: cp, store: cp.Store(), holdTokenWrites: true}
 }
 
 // scheduleHeldNotice is what a token-face answer says about a schedule waiting for approval.
 const scheduleHeldNotice = "このスケジュールはメンバーの承認待ちです。Console で承認されるまで実行されません。"
 
-// scheduleDTO is the wire shape for a schedule (create input + list/get output). Snake
+// DTO is the wire shape for a schedule (create input + list/get output). Snake
 // case matches the MCP tool args, forwarded verbatim as the request body.
-type scheduleDTO struct {
+type DTO struct {
 	ID          string `json:"id,omitempty"`
 	SpecKind    string `json:"spec_kind"`
 	Spec        string `json:"spec"`
@@ -118,15 +118,15 @@ type scheduleDTO struct {
 // withSchedulerWarning stamps the "scheduler disabled" note onto a DTO when the scheduler
 // goroutine is not running, so create/run_now do not silently succeed on a deployment that
 // never fires anything. A no-op when the scheduler is enabled.
-func withSchedulerWarning(d scheduleDTO) scheduleDTO {
-	if !schedulerRunning {
+func withSchedulerWarning(d DTO) DTO {
+	if !Running {
 		d.Warning = "このデプロイでは定時実行スケジューラが無効（AF_SCHEDULER_INTERVAL 未設定）のため、登録しても発火しません。運用者に有効化を依頼してください。"
 	}
 	return d
 }
 
-func scheduleToDTO(s store.Schedule) scheduleDTO {
-	d := scheduleDTO{
+func scheduleToDTO(s store.Schedule) DTO {
+	d := DTO{
 		ID: s.ID, SpecKind: s.SpecKind, Spec: s.Spec, SpecLabel: s.SpecLabel, TZ: s.TZ,
 		WakePolicy: s.WakePolicy, SessionMode: s.SessionMode, ReuseTarget: s.ReuseTarget,
 		AgentKind: s.AgentKind, Model: s.Model, Route: s.Route, RouteConnection: s.RouteConnection,
@@ -180,14 +180,14 @@ func applyScheduleDefaults(s *store.Schedule) {
 // scheduleRoutePolicyRefusal is the credential policy at a schedule's save (ADR 0138 D12): a
 // route the policy forbids is not saved. An assistant or wake-only schedule launches no session,
 // and an empty selection is the Agent's to judge at the fire.
-func (a scheduleAPI) scheduleRoutePolicyRefusal(ctx context.Context, s store.Schedule) *apiError {
+func (a API) scheduleRoutePolicyRefusal(ctx context.Context, s store.Schedule) *apiError {
 	if s.SessionMode == "assistant" || s.SessionMode == scheduleModeWake {
 		return nil
 	}
 	return fromScheduleErr(a.cp.RoutePolicyRefusal(ctx, s.TenantID, s.Route))
 }
 
-func validateScheduleDTO(mv store.MembershipView, in scheduleDTO) (store.Schedule, *apiError) {
+func validateScheduleDTO(mv store.MembershipView, in DTO) (store.Schedule, *apiError) {
 	s := store.Schedule{
 		MembershipID: mv.MembershipID, TenantID: mv.TenantID,
 		OwnerConv: strings.TrimSpace(in.OwnerConv),
@@ -365,15 +365,15 @@ func oneOf(v string, allowed ...string) bool {
 	return false
 }
 
-// getOwned fetches a schedule and asserts the caller owns it (404 otherwise, so a
+// GetOwned fetches a schedule and asserts the caller owns it (404 otherwise, so a
 // foreign id is indistinguishable from a missing one).
-func (a scheduleAPI) getOwned(r *http.Request, id string, mv store.MembershipView) (store.Schedule, *apiError) {
+func (a API) GetOwned(r *http.Request, id string, mv store.MembershipView) (store.Schedule, *apiError) {
 	sch, ok, err := a.store.GetSchedule(r.Context(), id)
 	if err != nil {
 		return store.Schedule{}, internalErr(err)
 	}
 	// A wake-only target is not a schedule the member owns: it answers like a missing one.
-	if !ok || sch.MembershipID != mv.MembershipID || isWakeSchedule(sch) {
+	if !ok || sch.MembershipID != mv.MembershipID || IsWake(sch) {
 		return store.Schedule{}, &apiError{http.StatusNotFound, "not_found", "schedule not found"}
 	}
 	return sch, nil
@@ -381,15 +381,15 @@ func (a scheduleAPI) getOwned(r *http.Request, id string, mv store.MembershipVie
 
 // --- handlers -------------------------------------------------------------------
 
-func (a scheduleAPI) list(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) List(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	rows, err := a.store.ListSchedules(r.Context(), mv.MembershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	out := make([]scheduleDTO, 0, len(rows))
+	out := make([]DTO, 0, len(rows))
 	for _, s := range rows {
-		if isWakeSchedule(s) {
+		if IsWake(s) {
 			continue // the watch engine's hidden target (scheduler_wake.go)
 		}
 		out = append(out, scheduleToDTO(s))
@@ -397,8 +397,8 @@ func (a scheduleAPI) list(w http.ResponseWriter, r *http.Request, mv store.Membe
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (a scheduleAPI) create(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
-	var in scheduleDTO
+func (a API) Create(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	var in DTO
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
@@ -444,15 +444,15 @@ func (a scheduleAPI) create(w http.ResponseWriter, r *http.Request, mv store.Mem
 	writeJSON(w, http.StatusCreated, d)
 }
 
-// update patches a schedule. Nil pointer fields are left unchanged; when the spec or tz
+// Update patches a schedule. Nil pointer fields are left unchanged; when the spec or tz
 // changes the next fire is recomputed so the ledger stays consistent with the new spec.
 //
 // The Console face must name the generation the member saw: a form or a confirmation left open while
 // another tab changed the schedule would otherwise overwrite that change (#5492). The token face may
 // omit it, since the operator's tool describes an edit rather than the version it was read from.
-func (a scheduleAPI) update(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) Update(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	sch, aerr := a.getOwned(r, id, mv)
+	sch, aerr := a.GetOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -596,11 +596,11 @@ func scheduleRunShapeChanged(a, b store.Schedule) bool {
 		a.Report != b.Report || a.StopAfterRun != b.StopAfterRun || a.Silent != b.Silent || a.DeliverTo != b.DeliverTo
 }
 
-// approve is the member's approval of a held schedule (Console face only). It re-arms next_run
+// Approve is the member's approval of a held schedule (Console face only). It re-arms next_run
 // from the stored timing when the schedule is enabled.
-func (a scheduleAPI) approve(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) Approve(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	sch, aerr := a.getOwned(r, id, mv)
+	sch, aerr := a.GetOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -651,7 +651,7 @@ func (a scheduleAPI) approve(w http.ResponseWriter, r *http.Request, mv store.Me
 	a.writeOne(w, r, id, mv)
 }
 
-func (a scheduleAPI) delete(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) Delete(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	a.deleteRow(w, r, mv, func(ctx context.Context, id string) (bool, error) {
 		return true, a.store.DeleteSchedule(ctx, id, mv.MembershipID)
 	}, nil)
@@ -663,15 +663,15 @@ var (
 	errNotLimitResume = &apiError{http.StatusConflict, "not_limit_resume", "the schedule is not a usage-limit resume of this session, so it was not deleted"}
 )
 
-// deleteUnlessPaused is DELETE /internal/schedules/{id}/unless-paused[?session=…]: a paused row is kept
+// DeleteUnlessPaused is DELETE /internal/schedules/{id}/unless-paused[?session=…]: a paused row is kept
 // and the answer is 409 schedule_paused. The Agent gives up its usage-limit bookings that way, since a
 // person can pause one at any moment. It is a route of its own, not a parameter of the plain delete, so
 // that a Control Plane from before it answers "no such route" instead of deleting the row.
 //
 // With session the row also has to be that session's usage-limit resume still, as for
-// deleteLimitResume, and any other row, paused or not, is kept with 409 not_limit_resume (#7030). An
+// DeleteLimitResume, and any other row, paused or not, is kept with 409 not_limit_resume (#7030). An
 // Agent from before the parameter does not send it.
-func (a scheduleAPI) deleteUnlessPaused(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) DeleteUnlessPaused(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	session := r.URL.Query().Get("session")
 	a.deleteRow(w, r, mv, func(ctx context.Context, id string) (bool, error) {
 		if session == "" {
@@ -686,12 +686,12 @@ func (a scheduleAPI) deleteUnlessPaused(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
-// deleteLimitResume is DELETE /internal/schedules/{id}/limit-resume?session=…: the row goes only while
+// DeleteLimitResume is DELETE /internal/schedules/{id}/limit-resume?session=…: the row goes only while
 // it is that session's usage-limit resume, paused or not, and any other row is kept with 409
 // not_limit_resume. The Agent ends the bookings of a session that goes away with it, since an edit
 // keeps the id of a row a person has made into another schedule (#6993). A route of its own for the
-// reason deleteUnlessPaused is one.
-func (a scheduleAPI) deleteLimitResume(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+// reason DeleteUnlessPaused is one.
+func (a API) DeleteLimitResume(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	session := r.URL.Query().Get("session")
 	if session == "" {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_session", "session is required"})
@@ -704,9 +704,9 @@ func (a scheduleAPI) deleteLimitResume(w http.ResponseWriter, r *http.Request, m
 
 // deleteRow answers a delete. kept is the answer when del left the row in place, given the row as it
 // reads right after.
-func (a scheduleAPI) deleteRow(w http.ResponseWriter, r *http.Request, mv store.MembershipView, del func(ctx context.Context, id string) (bool, error), kept func(store.Schedule) *apiError) {
+func (a API) deleteRow(w http.ResponseWriter, r *http.Request, mv store.MembershipView, del func(ctx context.Context, id string) (bool, error), kept func(store.Schedule) *apiError) {
 	id := r.PathValue("id")
-	if _, aerr := a.getOwned(r, id, mv); aerr != nil {
+	if _, aerr := a.GetOwned(r, id, mv); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -717,7 +717,7 @@ func (a scheduleAPI) deleteRow(w http.ResponseWriter, r *http.Request, mv store.
 	}
 	if !deleted {
 		// Still there means the condition kept it; gone means another delete came first (404).
-		sch, aerr := a.getOwned(r, id, mv)
+		sch, aerr := a.GetOwned(r, id, mv)
 		if aerr != nil {
 			writeAPIErr(w, aerr)
 			return
@@ -728,9 +728,9 @@ func (a scheduleAPI) deleteRow(w http.ResponseWriter, r *http.Request, mv store.
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }
 
-func (a scheduleAPI) pause(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) Pause(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	if _, aerr := a.getOwned(r, id, mv); aerr != nil {
+	if _, aerr := a.GetOwned(r, id, mv); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -746,7 +746,7 @@ func (a scheduleAPI) pause(w http.ResponseWriter, r *http.Request, mv store.Memb
 // limitResumeTokenRefusal keeps the token face from firing or re-arming a usage-limit resume. The
 // booking is exempt from the approval hold only for its one timed fire; run-now, or a resume after
 // a spent fire, would let a session deliver the fixed nudge as often as it likes.
-func (a scheduleAPI) limitResumeTokenRefusal(r *http.Request, sch store.Schedule) *apiError {
+func (a API) limitResumeTokenRefusal(r *http.Request, sch store.Schedule) *apiError {
 	if a.holdTokenWrites && viaScheduleToken(r) && schedlimit.IsBooking(sch) {
 		return &apiError{http.StatusConflict, "limit_resume_fixed",
 			"a usage-limit resume fires once at its time; book a new one instead of running or resuming it"}
@@ -754,9 +754,9 @@ func (a scheduleAPI) limitResumeTokenRefusal(r *http.Request, sch store.Schedule
 	return nil
 }
 
-func (a scheduleAPI) resume(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) Resume(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	sch, aerr := a.getOwned(r, id, mv)
+	sch, aerr := a.GetOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -792,14 +792,14 @@ func (a scheduleAPI) resume(w http.ResponseWriter, r *http.Request, mv store.Mem
 	a.writeOne(w, r, id, mv)
 }
 
-// runNow marks a schedule due immediately by setting next_run to now, so the scheduler
+// RunNow marks a schedule due immediately by setting next_run to now, so the scheduler
 // fires it on its next tick through the SAME path as a timed fire (wake policy, keep-
 // alive, idempotency) — ADR0021 decision 8. It does not fire inline (a cold wake could
 // exceed the bridge request timeout). Requires the scheduler goroutine to be enabled and
 // the schedule to be enabled (a paused schedule must be resumed first).
-func (a scheduleAPI) runNow(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) RunNow(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	sch, aerr := a.getOwned(r, id, mv)
+	sch, aerr := a.GetOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -833,7 +833,7 @@ func (a scheduleAPI) runNow(w http.ResponseWriter, r *http.Request, mv store.Mem
 	}
 	// Re-read and return, surfacing the disabled-scheduler warning: run_now on a
 	// deployment with no scheduler goroutine would otherwise report success yet never fire.
-	sch, aerr = a.getOwned(r, id, mv)
+	sch, aerr = a.GetOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -860,9 +860,9 @@ type teamsRunResultDTO struct {
 	Failed  int    `json:"failed"`
 }
 
-func (a scheduleAPI) runs(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) Runs(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	if _, aerr := a.getOwned(r, id, mv); aerr != nil {
+	if _, aerr := a.GetOwned(r, id, mv); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -915,25 +915,25 @@ type scheduleOutcomeDTO struct {
 	SchedulerOff bool `json:"scheduler_off,omitempty"`
 }
 
-// outcome is GET /internal/schedules/{id}/outcome: whether a once-schedule the caller booked has
+// Outcome is GET /internal/schedules/{id}/outcome: whether a once-schedule the caller booked has
 // been run, and how it ended (#5693). The Agent's usage-limit resume needs it: a booking whose time
 // has passed may still be waiting for a tick (a CP that was down or starting), or be inside the
 // retry window, and only the CP knows that. Judged from the clock, the Agent could give up on, and
 // delete, a resume that was still going to fire. 404 not_found = no such schedule of the caller's.
-func (a scheduleAPI) outcome(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
-	sch, aerr := a.getOwned(r, r.PathValue("id"), mv)
+func (a API) Outcome(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	sch, aerr := a.GetOwned(r, r.PathValue("id"), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	out := scheduleOutcomeOf(sch)
-	out.SchedulerOff = !schedulerRunning
+	out.SchedulerOff = !Running
 	writeJSON(w, http.StatusOK, out)
 }
 
 // scheduleOutcomeOf classifies one read of a schedule row. The run history is deliberately not
 // read: its rows are keyed by a one-second fire time that two fires can share, and the one
-// correction only it holds (runNotExecuted) is the Agent's own report, which the Agent already
+// correction only it holds (RunNotExecuted) is the Agent's own report, which the Agent already
 // knows. So fired is the CP's account of the fire: the Agent accepted the prompt, which for a
 // Managed session may mean it was queued behind a running turn.
 //
@@ -970,14 +970,14 @@ func scheduleOutcomeOf(sch store.Schedule) scheduleOutcomeDTO {
 	return out
 }
 
-// runNotExecuted records that a run the scheduler recorded as fired never ran (#1257): a
+// RunNotExecuted records that a run the scheduler recorded as fired never ran (#1257): a
 // Managed session queued its prompt behind a running turn and dropped it before it started
 // (an archive, a discarding stop, a removal). The Agent learns of the drop long after the fire,
 // so it names the run by schedule, session and slot. The run's status becomes an error, which
 // the history shows as a failure, and the member is notified as for a failed fire.
-func (a scheduleAPI) runNotExecuted(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) RunNotExecuted(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	sch, aerr := a.getOwned(r, id, mv)
+	sch, aerr := a.GetOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -1017,13 +1017,13 @@ func (a scheduleAPI) runNotExecuted(w http.ResponseWriter, r *http.Request, mv s
 	writeJSON(w, http.StatusOK, scheduleRunNotExecutedResp{ScheduleID: id, Status: status, Changed: changed})
 }
 
-// runSilent records that a run answered with the silent sentinel and so delivered nothing
+// RunSilent records that a run answered with the silent sentinel and so delivered nothing
 // (#1560). The Agent decides it, because only the Agent sees the answer; the run keeps its
 // place in the history as fired_silent so a quiet monitor still shows that it ran. Nothing
 // is notified: saying nothing is what the schedule asked for.
-func (a scheduleAPI) runSilent(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) RunSilent(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
-	if _, aerr := a.getOwned(r, id, mv); aerr != nil {
+	if _, aerr := a.GetOwned(r, id, mv); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
@@ -1057,7 +1057,7 @@ func (a scheduleAPI) runSilent(w http.ResponseWriter, r *http.Request, mv store.
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// scheduleRunNotExecutedResp is runNotExecuted's (and runSilent's) answer. Changed is false for a repeated
+// scheduleRunNotExecutedResp is RunNotExecuted's (and RunSilent's) answer. Changed is false for a repeated
 // report, or a run that had already failed: nothing was written.
 type scheduleRunNotExecutedResp struct {
 	ScheduleID string `json:"schedule_id"`
@@ -1091,8 +1091,8 @@ func notifyScheduleNotExecuted(ctx context.Context, st interface {
 
 // writeOne re-reads and returns a schedule DTO — the shared tail of the toggle handlers
 // so the operator sees the resulting state (including the recomputed next_run).
-func (a scheduleAPI) writeOne(w http.ResponseWriter, r *http.Request, id string, mv store.MembershipView) {
-	sch, aerr := a.getOwned(r, id, mv)
+func (a API) writeOne(w http.ResponseWriter, r *http.Request, id string, mv store.MembershipView) {
+	sch, aerr := a.GetOwned(r, id, mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
@@ -1241,7 +1241,7 @@ func (p schedulePatch) apply(sch *store.Schedule) (specChanged bool, aerr *apiEr
 // It reuses the ADR 0021 scheduler, table and fire path; what is new is one session_mode value
 // and the two internal routes below. The value is deliberately not accepted by
 // validateScheduleFields, so a member cannot create, patch or convert a schedule into one.
-// The row is hidden: the list omits it and every by-id handler answers 404 (getOwned).
+// The row is hidden: the list omits it and every by-id handler answers 404 (GetOwned).
 
 // scheduleModeWake is the session_mode of the hidden wake-only target.
 const scheduleModeWake = "wake"
@@ -1253,9 +1253,9 @@ const maxWakesPerMembership = 250
 // maxWakeHorizon is the farthest instant a wake may be booked for: the longest a watch lives.
 const maxWakeHorizon = 30 * 24 * time.Hour
 
-func isWakeSchedule(s store.Schedule) bool { return s.SessionMode == scheduleModeWake }
+func IsWake(s store.Schedule) bool { return s.SessionMode == scheduleModeWake }
 
-// wakeBookedResp is createWake's answer, wakeDeletedResp deleteWake's.
+// wakeBookedResp is CreateWake's answer, wakeDeletedResp DeleteWake's.
 type wakeBookedResp struct {
 	ID string `json:"id"`
 	At string `json:"at"`
@@ -1271,10 +1271,10 @@ type wakeBody struct {
 	At string `json:"at"` // RFC 3339; stored in UTC
 }
 
-// createWake books a wake-only schedule for one instant. It refuses where the scheduler is not
+// CreateWake books a wake-only schedule for one instant. It refuses where the scheduler is not
 // running, because a row nothing fires would make the Agent trust a timer that never goes off.
-func (a scheduleAPI) createWake(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
-	if !schedulerRunning {
+func (a API) CreateWake(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	if !Running {
 		writeAPIErr(w, &apiError{http.StatusConflict, "scheduler_disabled",
 			"the Control Plane scheduler is not running on this deployment, so a wake would never fire"})
 		return
@@ -1310,16 +1310,16 @@ func (a scheduleAPI) createWake(w http.ResponseWriter, r *http.Request, mv store
 	writeJSON(w, http.StatusCreated, wakeBookedResp{ID: s.ID, At: spec})
 }
 
-// deleteWake removes a wake booking. A missing id, or one that is an ordinary schedule, is a
+// DeleteWake removes a wake booking. A missing id, or one that is an ordinary schedule, is a
 // 404: the Agent reads 404 as "already gone", which makes its clean-up safe to repeat.
-func (a scheduleAPI) deleteWake(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) DeleteWake(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	id := r.PathValue("id")
 	sch, ok, err := a.store.GetSchedule(r.Context(), id)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	if !ok || sch.MembershipID != mv.MembershipID || !isWakeSchedule(sch) {
+	if !ok || sch.MembershipID != mv.MembershipID || !IsWake(sch) {
 		writeAPIErr(w, &apiError{http.StatusNotFound, "not_found", "wake not found"})
 		return
 	}
@@ -1338,16 +1338,16 @@ type limitResumeIn struct {
 	AgentKind string `json:"agent_kind"`
 	Locale    string `json:"locale"`
 	TZ        string `json:"tz"`
-	// Op is an id the caller made for this request (limitResumeByOp). Optional: an older Agent sends none.
+	// Op is an id the caller made for this request (LimitResumeByOp). Optional: an older Agent sends none.
 	Op string `json:"op"`
 }
 
 // limitResumeOp is what an op may look like: it is a key, never a name anybody reads.
 var limitResumeOp = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 
-// createLimitResume is POST /internal/schedules/limit-resume. The body names no field of the row
+// CreateLimitResume is POST /internal/schedules/limit-resume. The body names no field of the row
 // beyond the target session, the instant and the kind; everything else is fixed here.
-func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) CreateLimitResume(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	var in limitResumeIn
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
@@ -1372,7 +1372,7 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_spec", "resume_at is further ahead than any usage-limit window"})
 		return
 	}
-	s, aerr := validateScheduleDTO(mv, scheduleDTO{
+	s, aerr := validateScheduleDTO(mv, DTO{
 		SpecKind: "once", Spec: at.UTC().Format(time.RFC3339), SpecLabel: schedlimit.Label(in.Locale, session),
 		TZ: in.TZ, WakePolicy: "wake", SessionMode: "reuse", ReuseTarget: session,
 		AgentKind: in.AgentKind, Prompt: schedlimit.PromptFor(in.Locale), OverlapPolicy: "skip",
@@ -1430,13 +1430,13 @@ func (a scheduleAPI) createLimitResume(w http.ResponseWriter, r *http.Request, m
 	writeJSON(w, status, withSchedulerWarning(scheduleToDTO(booking)))
 }
 
-// limitResumeByOp is GET /internal/schedules/limit-resume?op=…: the booking a request of the caller
+// LimitResumeByOp is GET /internal/schedules/limit-resume?op=…: the booking a request of the caller
 // made or was answered with, for an Agent that lost the answer (#6941). It creates nothing, so an Agent
 // can ask it for a session that must not be booked any more. The answer is the row's outcome.
 //
 // 404 not_found also stands for a row a person has made into another schedule: the Agent takes what it
 // finds here for its own booking, and deletes it when the session goes away.
-func (a scheduleAPI) limitResumeByOp(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+func (a API) LimitResumeByOp(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
 	op := r.URL.Query().Get("op")
 	if !limitResumeOp.MatchString(op) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_op", "op must be 16 to 64 letters, digits, - or _"})
@@ -1452,7 +1452,7 @@ func (a scheduleAPI) limitResumeByOp(w http.ResponseWriter, r *http.Request, mv 
 		return
 	}
 	out := scheduleOutcomeOf(sch)
-	out.SchedulerOff = !schedulerRunning
+	out.SchedulerOff = !Running
 	writeJSON(w, http.StatusOK, out)
 }
 

@@ -20,16 +20,16 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func scheduleSignKey(master32 []byte) []byte {
+func SignKey(master32 []byte) []byte {
 	mac := hmac.New(sha256.New, master32)
 	mac.Write([]byte("af-schedule-token-sign/v1"))
 	return mac.Sum(nil)
 }
 
-// mintScheduleToken returns the deterministic schedule token for a membership. Format:
+// MintToken returns the deterministic schedule token for a membership. Format:
 // "afs_" + b64url(membershipID) + "." + tag. Deterministic, so re-injection on every
 // container start is idempotent (same as the memo/internal-git tokens).
-func mintScheduleToken(signKey []byte, membershipID string) string {
+func MintToken(signKey []byte, membershipID string) string {
 	return "afs_" + base64.RawURLEncoding.EncodeToString([]byte(membershipID)) + "." + scheduleTokenTag(signKey, membershipID)
 }
 
@@ -39,9 +39,9 @@ func scheduleTokenTag(signKey []byte, membershipID string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
 }
 
-// verifyScheduleToken checks the tag and returns the embedded membership id. It does
+// VerifyToken checks the tag and returns the embedded membership id. It does
 // NOT resolve tenant/role — that is a live store lookup by the caller.
-func verifyScheduleToken(signKey []byte, token string) (membershipID string, ok bool) {
+func VerifyToken(signKey []byte, token string) (membershipID string, ok bool) {
 	body, hasPrefix := strings.CutPrefix(strings.TrimSpace(token), "afs_")
 	if !hasPrefix {
 		return "", false
@@ -64,9 +64,9 @@ func verifyScheduleToken(signKey []byte, token string) (membershipID string, ok 
 // scheduleTokenMembership authenticates a /internal/schedules request by its Bearer
 // schedule token and resolves the live membership (a revoked membership -> 401).
 // Tenant/role come from the live store, never the token.
-func (a scheduleAPI) scheduleTokenMembership(r *http.Request) (store.MembershipView, *apiError) {
+func (a API) scheduleTokenMembership(r *http.Request) (store.MembershipView, *apiError) {
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	mid, ok := a.cp.VerifyBridge(r.Context(), scheduleSignKey(a.cp.SigningRoot()), tok, verifyScheduleToken)
+	mid, ok := a.cp.VerifyBridge(r.Context(), SignKey(a.cp.SigningRoot()), tok, VerifyToken)
 	if !ok {
 		return store.MembershipView{}, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid schedule token"}
 	}
@@ -80,10 +80,10 @@ func (a scheduleAPI) scheduleTokenMembership(r *http.Request) (store.MembershipV
 	return mv, nil
 }
 
-// withScheduleToken adapts a membership-scoped schedule handler to the internal token
+// WithToken adapts a membership-scoped schedule handler to the internal token
 // face — the SAME handler bodies the (future) session face would use; only the
 // membership resolution differs.
-func (a scheduleAPI) withScheduleToken(h func(http.ResponseWriter, *http.Request, store.MembershipView)) http.HandlerFunc {
+func (a API) WithToken(h func(http.ResponseWriter, *http.Request, store.MembershipView)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		mv, aerr := a.scheduleTokenMembership(r)
 		if aerr != nil {

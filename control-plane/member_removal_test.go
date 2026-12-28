@@ -108,8 +108,8 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"/internal/memo-categories", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
 		{"/internal/memo-deliveries", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
 		{"/internal/memo-queues", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
-		{"/internal/schedules", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
-		{"/internal/wakes", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
+		{"/internal/schedules", bearer(func() string { return MintToken(k(SignKey(master)), mem.ID) })},
+		{"/internal/wakes", bearer(func() string { return MintToken(k(SignKey(master)), mem.ID) })},
 		{"/internal/git-oauth/", bearer(func() string { return mintGitOAuthToken(k(gitOAuthSignKey(master)), mem.ID) })},
 		{"/internal/teams/", bearer(func() string { return mintGitOAuthToken(k(gitOAuthSignKey(master)), mem.ID) })},
 		{"/internal/engine/", bearer(func() string { return mintEngineIssueToken(k(engineSignKey(master)), mem.ID) })},
@@ -454,12 +454,12 @@ func TestRemovedMemberSchedulesPauseAndResumeOnRestore(t *testing.T) {
 	}
 	stopsAfterRemoval := len(f.stops())
 
-	sc := newScheduler(st, newWakeFirer(newScheduleCP(mgr), 0, time.Second), time.Minute)
-	sc.tickAt(ctx, time.Now().UTC())
+	sc := New(st, NewWakeFirer(newScheduleCP(mgr), 0, time.Second), time.Minute)
+	sc.TickAt(ctx, time.Now().UTC())
 	got, _, _ := st.GetSchedule(ctx, "S-due")
-	if got.Enabled || got.LastStatus != statusMembershipInactive {
+	if got.Enabled || got.LastStatus != StatusMembershipInactive {
 		t.Fatalf("after a due slot while removed: enabled=%v last_status=%q, want paused with %s",
-			got.Enabled, got.LastStatus, statusMembershipInactive)
+			got.Enabled, got.LastStatus, StatusMembershipInactive)
 	}
 	if n := len(f.stops()); n != stopsAfterRemoval {
 		t.Errorf("the firer touched a runtime for a removed member")
@@ -602,7 +602,7 @@ func TestRestoreLeavesAnOwnerPauseFromTheSameSecond(t *testing.T) {
 	}
 	body := `{"tenant_slug":"sales","user_key":"leaver-acme-co-jp"}`
 	callRemoveMembership(mgr, body)
-	if held, err := st.HoldScheduleForRemoval(ctx, "S", now, now, statusMembershipInactive, now); err != nil || !held {
+	if held, err := st.HoldScheduleForRemoval(ctx, "S", now, now, StatusMembershipInactive, now); err != nil || !held {
 		t.Fatalf("hold: %v %v", held, err)
 	}
 	callAddMembership(mgr, body)
@@ -630,7 +630,7 @@ func TestResumeHeldScheduleLosesToAnOwnerPause(t *testing.T) {
 	_ = st.CreateSchedule(ctx, store.Schedule{ID: "S", MembershipID: mid, SpecKind: "interval", Spec: "3600",
 		TZ: "UTC", Enabled: true, NextRun: now, CreatedAt: now, UpdatedAt: now})
 	_ = st.SetMembershipStatus(ctx, mid, "inactive")
-	if held, _ := st.HoldScheduleForRemoval(ctx, "S", now, now, statusMembershipInactive, now); !held {
+	if held, _ := st.HoldScheduleForRemoval(ctx, "S", now, now, StatusMembershipInactive, now); !held {
 		t.Fatal("not held")
 	}
 	read, _, _ := st.GetSchedule(ctx, "S") // the restore's read
@@ -677,8 +677,8 @@ func TestSchedulerPauseRacingARestore(t *testing.T) {
 	}
 	t.Run("restored before the pause is written", func(t *testing.T) {
 		st, _ := setup(t) // membership active: the firer's verdict is stale
-		sc := newScheduler(st, &fakeFirer{status: statusMembershipInactive}, time.Minute)
-		sc.tickAt(ctx, time.Now().UTC())
+		sc := New(st, &fakeFirer{status: StatusMembershipInactive}, time.Minute)
+		sc.TickAt(ctx, time.Now().UTC())
 		got, _, _ := st.GetSchedule(ctx, "S")
 		if !got.Enabled || got.HeldByRemoval {
 			t.Errorf("schedule = enabled %v held %v, want left enabled for the next tick", got.Enabled, got.HeldByRemoval)
@@ -688,8 +688,8 @@ func TestSchedulerPauseRacingARestore(t *testing.T) {
 		st, mid := setup(t)
 		_ = st.SetMembershipStatus(ctx, mid, "inactive")
 		racing := holdRacingStore{SQL: st, restore: func() { _ = st.SetMembershipStatus(ctx, mid, "active") }}
-		sc := newScheduler(racing, &fakeFirer{status: statusMembershipInactive}, time.Minute)
-		sc.tickAt(ctx, time.Now().UTC())
+		sc := New(racing, &fakeFirer{status: StatusMembershipInactive}, time.Minute)
+		sc.TickAt(ctx, time.Now().UTC())
 		got, _, _ := st.GetSchedule(ctx, "S")
 		if !got.Enabled || got.HeldByRemoval {
 			t.Errorf("schedule = enabled %v held %v, want resumed after the racing restore", got.Enabled, got.HeldByRemoval)
@@ -816,7 +816,7 @@ func TestSchedulerHoldDoesNotOverwriteAnOwnerPause(t *testing.T) {
 	if err := st.SetScheduleEnabled(ctx, "S", mid, false, "", store.NowTS()); err != nil {
 		t.Fatal(err)
 	}
-	sc := newScheduler(st, &fakeFirer{status: statusMembershipInactive}, time.Minute)
+	sc := New(st, &fakeFirer{status: StatusMembershipInactive}, time.Minute)
 	sc.fireOne(ctx, listed, time.Now().UTC())
 	if got, _, _ := st.GetSchedule(ctx, "S"); got.HeldByRemoval {
 		t.Fatal("the stale fire marked the owner-paused row as held by the removal")

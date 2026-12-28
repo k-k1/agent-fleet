@@ -83,7 +83,7 @@ func wireGoldenTypes() []struct {
 		{"memoQueueDTO", reflect.TypeOf(memosrv.QueueDTO{})},
 		{"memoWaiting", reflect.TypeOf(memosrv.Waiting{})},
 		{"memoWaitingDetail", reflect.TypeOf(memosrv.WaitingDetail{})},
-		{"scheduleDTO", reflect.TypeOf(scheduleDTO{})},
+		{"scheduleDTO", reflect.TypeOf(DTO{})},
 		// A queue's deliveries (ADR 0137): the Console slice draws them against this wire while
 		// the Control Plane slice that writes it is built in parallel.
 		{"memoDeliveryDTO", reflect.TypeOf(memosrv.DeliveryDTO{})},

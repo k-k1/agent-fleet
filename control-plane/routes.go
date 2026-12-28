@@ -671,7 +671,7 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 // The renewed Assistant (ADR 0159). The Control Plane's facts come from its database alone; the main
 // conversation adds what a running Agent answers. Neither route starts a workspace.
 func registerAssistantFactRoutes(mux *http.ServeMux, cfg config) {
-	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: scheduleNotifyStatus, Hidden: isWakeSchedule})
+	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: NotifyStatus, Hidden: IsWake})
 	mux.HandleFunc("GET /api/assistant/facts", memberAuth{cfg.mgr}.withMembership(c.Handle))
 	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
 		ctx, untrack := cfg.mgr.memberConns.track(r.Context(), mv.MembershipID)
@@ -687,7 +687,7 @@ func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 
 // Scheduled execution (docs/log/38 + ADR0021) — operator-authored cron/interval/once tasks.
 // Definitions live in the CP DB; the scheduler goroutine (scheduler.go) drives them.
-// Two faces share the same membership-scoped scheduleAPI handlers:
+// Two faces share the same membership-scoped API handlers:
 //   - /internal/* (operator token, session-exempt): the operator MCP writes here via its
 //     AF_SCHEDULE_TOKEN Bearer (schedule_bridge.go). Full CRUD incl. create/update, whose
 //     NL->spec translation is the operator LLM's job.
@@ -697,47 +697,47 @@ func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 //
 // The member handlers take (w, r, mv); scheduleMember adapts withMembership's (id, mv) form.
 func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
-	s := newScheduleAPI(newScheduleCP(cfg.mgr))
+	s := NewAPI(newScheduleCP(cfg.mgr))
 	auth := memberAuth{cfg.mgr}
 	tp := newTeamsPermissionAPI(cfg.mgr)
-	mux.HandleFunc("GET /internal/schedules", s.withScheduleToken(s.list))
-	mux.HandleFunc("POST /internal/schedules", s.withScheduleToken(s.create))
+	mux.HandleFunc("GET /internal/schedules", s.WithToken(s.List))
+	mux.HandleFunc("POST /internal/schedules", s.WithToken(s.Create))
 	// The one token write that is not held: the CP builds the whole row (schedule_limit_resume.go).
-	mux.HandleFunc("POST /internal/schedules/limit-resume", s.withScheduleToken(s.createLimitResume))
+	mux.HandleFunc("POST /internal/schedules/limit-resume", s.WithToken(s.CreateLimitResume))
 	// The booking of a request whose answer the Agent lost (#6941).
-	mux.HandleFunc("GET /internal/schedules/limit-resume", s.withScheduleToken(s.limitResumeByOp))
-	mux.HandleFunc("PATCH /internal/schedules/{id}", s.withScheduleToken(s.update))
-	mux.HandleFunc("DELETE /internal/schedules/{id}", s.withScheduleToken(s.delete))
-	mux.HandleFunc("DELETE /internal/schedules/{id}/unless-paused", s.withScheduleToken(s.deleteUnlessPaused))
-	mux.HandleFunc("DELETE /internal/schedules/{id}/limit-resume", s.withScheduleToken(s.deleteLimitResume))
-	mux.HandleFunc("POST /internal/schedules/{id}/pause", s.withScheduleToken(s.pause))
-	mux.HandleFunc("POST /internal/schedules/{id}/resume", s.withScheduleToken(s.resume))
-	mux.HandleFunc("POST /internal/schedules/{id}/run-now", s.withScheduleToken(s.runNow))
-	mux.HandleFunc("GET /internal/schedules/{id}/runs", s.withScheduleToken(s.runs))
+	mux.HandleFunc("GET /internal/schedules/limit-resume", s.WithToken(s.LimitResumeByOp))
+	mux.HandleFunc("PATCH /internal/schedules/{id}", s.WithToken(s.Update))
+	mux.HandleFunc("DELETE /internal/schedules/{id}", s.WithToken(s.Delete))
+	mux.HandleFunc("DELETE /internal/schedules/{id}/unless-paused", s.WithToken(s.DeleteUnlessPaused))
+	mux.HandleFunc("DELETE /internal/schedules/{id}/limit-resume", s.WithToken(s.DeleteLimitResume))
+	mux.HandleFunc("POST /internal/schedules/{id}/pause", s.WithToken(s.Pause))
+	mux.HandleFunc("POST /internal/schedules/{id}/resume", s.WithToken(s.Resume))
+	mux.HandleFunc("POST /internal/schedules/{id}/run-now", s.WithToken(s.RunNow))
+	mux.HandleFunc("GET /internal/schedules/{id}/runs", s.WithToken(s.Runs))
 	// Whether a booking has run and how it ended, read by the Agent's usage-limit resume (#5693).
-	mux.HandleFunc("GET /internal/schedules/{id}/outcome", s.withScheduleToken(s.outcome))
+	mux.HandleFunc("GET /internal/schedules/{id}/outcome", s.WithToken(s.Outcome))
 	// The Agent's report that a fired run's prompt was dropped before it ran (#1257).
-	mux.HandleFunc("POST /internal/schedules/{id}/runs/not-executed", s.withScheduleToken(s.runNotExecuted))
+	mux.HandleFunc("POST /internal/schedules/{id}/runs/not-executed", s.WithToken(s.RunNotExecuted))
 	// The Agent's report that a run answered with the silent sentinel (#1560).
-	mux.HandleFunc("POST /internal/schedules/{id}/runs/silent", s.withScheduleToken(s.runSilent))
+	mux.HandleFunc("POST /internal/schedules/{id}/runs/silent", s.WithToken(s.RunSilent))
 	// The hidden wake-only target of ADR 0133 §7: booked and cancelled by the Agent's watch engine,
 	// never listed or reachable through the schedule routes above (schedule.go, scheduler_wake.go).
-	mux.HandleFunc("POST /internal/wakes", s.withScheduleToken(s.createWake))
-	mux.HandleFunc("DELETE /internal/wakes/{id}", s.withScheduleToken(s.deleteWake))
+	mux.HandleFunc("POST /internal/wakes", s.WithToken(s.CreateWake))
+	mux.HandleFunc("DELETE /internal/wakes/{id}", s.WithToken(s.DeleteWake))
 
 	// Console member routes (P5): the logged-in member manages their own schedules. No
 	// create here — authoring a schedule from natural language is the operator's NL->spec
 	// translation. update IS exposed (P5.2 detail/edit modal): the Console form edits the
 	// STRUCTURED fields directly (spec_kind/spec/tz/label/prompt/wake/agent/model), which
 	// needs no NL translation — the same structured patch the operator's update tool sends.
-	mux.HandleFunc("GET /api/schedules", scheduleMember(auth, s.list))
-	mux.HandleFunc("GET /api/schedules/{id}/runs", scheduleMember(auth, s.runs))
-	mux.HandleFunc("PATCH /api/schedules/{id}", scheduleMember(auth, s.update))
-	mux.HandleFunc("POST /api/schedules/{id}/approve", scheduleMember(auth, s.approve))
-	mux.HandleFunc("POST /api/schedules/{id}/pause", scheduleMember(auth, s.pause))
-	mux.HandleFunc("POST /api/schedules/{id}/resume", scheduleMember(auth, s.resume))
-	mux.HandleFunc("POST /api/schedules/{id}/run-now", scheduleMember(auth, s.runNow))
-	mux.HandleFunc("DELETE /api/schedules/{id}", scheduleMember(auth, s.delete))
+	mux.HandleFunc("GET /api/schedules", scheduleMember(auth, s.List))
+	mux.HandleFunc("GET /api/schedules/{id}/runs", scheduleMember(auth, s.Runs))
+	mux.HandleFunc("PATCH /api/schedules/{id}", scheduleMember(auth, s.Update))
+	mux.HandleFunc("POST /api/schedules/{id}/approve", scheduleMember(auth, s.Approve))
+	mux.HandleFunc("POST /api/schedules/{id}/pause", scheduleMember(auth, s.Pause))
+	mux.HandleFunc("POST /api/schedules/{id}/resume", scheduleMember(auth, s.Resume))
+	mux.HandleFunc("POST /api/schedules/{id}/run-now", scheduleMember(auth, s.RunNow))
+	mux.HandleFunc("DELETE /api/schedules/{id}", scheduleMember(auth, s.Delete))
 	// The permission to post to Teams without a card (ADR 0154 decision 8): member only, on purpose.
 	mux.HandleFunc("GET /api/schedules/{id}/teams-permission", scheduleMember(auth, tp.teamsPermission))
 	mux.HandleFunc("DELETE /api/schedules/{id}/teams-permission", scheduleMember(auth, tp.stopTeamsPermission))

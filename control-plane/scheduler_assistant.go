@@ -33,7 +33,7 @@ import (
 // pause) so the Agent, not this client, is what gives up first.
 const assistantTurnTimeout = 8 * time.Minute
 
-func (f *wakeFirer) fireAssistant(ctx context.Context, res *schedsrv.Workspace, sch store.Schedule, slot time.Time) (string, string, error) {
+func (f *WakeFirer) fireAssistant(ctx context.Context, res *schedsrv.Workspace, sch store.Schedule, slot time.Time) (string, string, error) {
 	conv := strings.TrimSpace(sch.ReuseTarget)
 	if conv == "" {
 		conv = strings.TrimSpace(sch.OwnerConv)

@@ -25,11 +25,11 @@ func limitResumeBody(at time.Time) string {
 // Fleet-wide token hold still applies to the generic route.
 func TestLimitResumeBookingIsNotHeld(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	rec := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(time.Now().Add(time.Hour)), "")
+	rec := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(time.Now().Add(time.Hour)), "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create %d %s", rec.Code, rec.Body.String())
 	}
-	var d scheduleDTO
+	var d DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
 	if d.ApprovalPending || !d.Enabled || d.Warning == scheduleHeldNotice {
 		t.Fatalf("held or disabled: %+v", d)
@@ -44,8 +44,8 @@ func TestLimitResumeBookingIsNotHeld(t *testing.T) {
 	// The same shape through the generic token route is still held.
 	gen := `{"spec_kind":"once","spec":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) +
 		`","session_mode":"reuse","reuse_target":"s1","missing_target_policy":"fail","prompt":"` + schedlimit.PromptFor("en") + `"}`
-	rec = doTokenJSON(api.create, mv, "POST", gen, "")
-	var g scheduleDTO
+	rec = doTokenJSON(api.Create, mv, "POST", gen, "")
+	var g DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &g)
 	if rec.Code != http.StatusCreated || !g.ApprovalPending {
 		t.Fatalf("generic token write not held: %d %+v", rec.Code, g)
@@ -56,7 +56,7 @@ func TestLimitResumeRetrySkipsADueCandidate(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	now := time.Now().UTC()
 	book := func(at time.Time) *httptest.ResponseRecorder {
-		return doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at), "")
+		return doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at), "")
 	}
 	due := book(now.Add(-time.Minute))
 	if due.Code != http.StatusCreated {
@@ -66,7 +66,7 @@ func TestLimitResumeRetrySkipsADueCandidate(t *testing.T) {
 	if r := book(target); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "booking_due") {
 		t.Fatalf("retry with only a due candidate: %d %s", r.Code, r.Body.String())
 	}
-	first, ok, err := api.store.GetSchedule(ctx, decode[scheduleDTO](t, due).ID)
+	first, ok, err := api.store.GetSchedule(ctx, decode[DTO](t, due).ID)
 	if err != nil || !ok {
 		t.Fatalf("read due booking: exists=%v err=%v", ok, err)
 	}
@@ -79,7 +79,7 @@ func TestLimitResumeRetrySkipsADueCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := book(target)
-	if r.Code != http.StatusOK || decode[scheduleDTO](t, r).ID != other.ID {
+	if r.Code != http.StatusOK || decode[DTO](t, r).ID != other.ID {
 		t.Fatalf("retry with a live candidate: %d %s", r.Code, r.Body.String())
 	}
 	rows, err := api.store.ListSchedules(ctx, mv.MembershipID)
@@ -93,11 +93,11 @@ func TestLimitResumeIgnoresCallerShape(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	at := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	body := `{"session":"s1","resume_at":"` + at + `","prompt":"rm -rf","session_mode":"new","spec_kind":"cron","spec":"* * * * *","gate":{"kind":"work_items"},"report":true,"deliver_to":["slack"]}`
-	rec := doTokenJSON(api.createLimitResume, mv, "POST", body, "")
+	rec := doTokenJSON(api.CreateLimitResume, mv, "POST", body, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create %d %s", rec.Code, rec.Body.String())
 	}
-	var d scheduleDTO
+	var d DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
 	got, _, _ := api.store.GetSchedule(ctx, d.ID)
 	if !schedlimit.IsShape(got) || got.Prompt == "rm -rf" || got.SpecKind != "once" {
@@ -109,7 +109,7 @@ func TestLimitResumeIgnoresCallerShape(t *testing.T) {
 		"bad time":   `{"session":"s1","resume_at":"soon"}`,
 		"bad kind":   `{"session":"s1","resume_at":"` + at + `","agent_kind":"nope"}`,
 	} {
-		if r := doTokenJSON(api.createLimitResume, mv, "POST", b, ""); r.Code != http.StatusBadRequest {
+		if r := doTokenJSON(api.CreateLimitResume, mv, "POST", b, ""); r.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", name, r.Code)
 		}
 	}
@@ -201,7 +201,7 @@ func TestReleaseHeldLimitResumes(t *testing.T) {
 	mk("adopted", future, func(s *store.Schedule) { s.ReuseSession = "other-session" })
 	mk("generic", future, func(s *store.Schedule) { s.ManagedKind = "" })
 
-	rel, rem, err := schedlimit.ReleaseHeld(ctx, api.store, now, scheduleRetryWindow, nil)
+	rel, rem, err := schedlimit.ReleaseHeld(ctx, api.store, now, RetryWindow, nil)
 	if err != nil || rel != 5 || rem != 1 {
 		t.Fatalf("released %d removed %d err %v", rel, rem, err)
 	}
@@ -222,7 +222,7 @@ func TestReleaseHeldLimitResumes(t *testing.T) {
 			t.Errorf("%s: ok=%v pending=%v, want kept and held", id, ok, p)
 		}
 	}
-	if rel, rem, err = schedlimit.ReleaseHeld(ctx, api.store, now, scheduleRetryWindow, nil); err != nil || rel+rem != 0 {
+	if rel, rem, err = schedlimit.ReleaseHeld(ctx, api.store, now, RetryWindow, nil); err != nil || rel+rem != 0 {
 		t.Errorf("second pass changed %d/%d, err %v", rel, rem, err)
 	}
 }
@@ -253,14 +253,14 @@ func TestHeldDeleteIsConditionalOnTheVersionRead(t *testing.T) {
 // A booking and its removal both work on the token face without approval (re-book after a move).
 func TestLimitResumeDeleteAndRebookNeedNoApproval(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	rec := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(time.Now().Add(time.Hour)), "")
-	var d scheduleDTO
+	rec := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(time.Now().Add(time.Hour)), "")
+	var d DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
-	if r := doTokenJSON(api.delete, mv, "DELETE", "", d.ID); r.Code != http.StatusOK {
+	if r := doTokenJSON(api.Delete, mv, "DELETE", "", d.ID); r.Code != http.StatusOK {
 		t.Fatalf("delete %d", r.Code)
 	}
-	rec = doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(time.Now().Add(2*time.Hour)), "")
-	var d2 scheduleDTO
+	rec = doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(time.Now().Add(2*time.Hour)), "")
+	var d2 DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d2)
 	if rec.Code != http.StatusCreated || d2.ApprovalPending {
 		t.Fatalf("rebook %d %+v", rec.Code, d2)
@@ -289,11 +289,11 @@ func TestLimitResumeDeliverySurvivesAgentRollback(t *testing.T) {
 	} {
 		slot := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 		b, _ := json.Marshal(map[string]any{"session": "s-" + tc.locale, "resume_at": slot.Format(time.RFC3339), "locale": tc.locale})
-		rec := doTokenJSON(api.createLimitResume, mv, "POST", string(b), "")
+		rec := doTokenJSON(api.CreateLimitResume, mv, "POST", string(b), "")
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("%s: %d %s", tc.locale, rec.Code, rec.Body.String())
 		}
-		d := decode[scheduleDTO](t, rec)
+		d := decode[DTO](t, rec)
 		row, _, _ := api.store.GetSchedule(ctx, d.ID)
 		if row.Prompt != tc.plain {
 			t.Errorf("%s: stored prompt %q", tc.locale, row.Prompt)
@@ -322,17 +322,17 @@ func TestLimitResumeDeliverySurvivesAgentRollback(t *testing.T) {
 // even when the resulting configuration still qualifies as a booking.
 func TestLimitResumeRowsAreFixedOnTheTokenFace(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	rec := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(time.Now().Add(time.Hour)), "")
-	var d scheduleDTO
+	rec := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(time.Now().Add(time.Hour)), "")
+	var d DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
 	if err := api.store.CreateSchedule(ctx, legacyHeld(mv, "legacy", time.Now().Add(time.Hour), func(s *store.Schedule) { s.ApprovalPending = false })); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{d.ID, "legacy"} {
-		if r := doTokenJSON(api.runNow, mv, "POST", "", id); r.Code != http.StatusConflict {
+		if r := doTokenJSON(api.RunNow, mv, "POST", "", id); r.Code != http.StatusConflict {
 			t.Errorf("%s run-now on the token face: %d", id, r.Code)
 		}
-		if r := doTokenJSON(api.resume, mv, "POST", "", id); r.Code != http.StatusConflict {
+		if r := doTokenJSON(api.Resume, mv, "POST", "", id); r.Code != http.StatusConflict {
 			t.Errorf("%s resume on the token face: %d", id, r.Code)
 		}
 		original, _, err := api.store.GetSchedule(ctx, id)
@@ -344,7 +344,7 @@ func TestLimitResumeRowsAreFixedOnTheTokenFace(t *testing.T) {
 			"target": `{"reuse_target":"other"}`,
 			"prompt": `{"prompt":"something else"}`,
 		} {
-			r := doTokenJSON(api.update, mv, "PATCH", patch, id)
+			r := doTokenJSON(api.Update, mv, "PATCH", patch, id)
 			if r.Code != http.StatusOK {
 				t.Fatalf("%s %s: %d %s", id, name, r.Code, r.Body.String())
 			}
@@ -366,18 +366,18 @@ func TestLimitResumeRowsAreFixedOnTheTokenFace(t *testing.T) {
 		}
 	}
 	// The Console face (the member) can still run it.
-	if r := doJSON(api.runNow, mv, "POST", "", d.ID); r.Code == http.StatusConflict {
+	if r := doJSON(api.RunNow, mv, "POST", "", d.ID); r.Code == http.StatusConflict {
 		t.Errorf("the member's run-now was refused: %s", r.Body.String())
 	}
 }
 
 func TestLimitResumeConsoleEditsPreserveTheFixedBookingUntilRepurposed(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	r := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(time.Now().Add(time.Hour)), "")
+	r := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(time.Now().Add(time.Hour)), "")
 	if r.Code != http.StatusCreated {
 		t.Fatalf("book: %d %s", r.Code, r.Body.String())
 	}
-	id := decode[scheduleDTO](t, r).ID
+	id := decode[DTO](t, r).ID
 	checkEdit := func(patch, wantKind string, wantRunNow int) {
 		t.Helper()
 		if r := consolePatch(api, mv, patch, id); r.Code != http.StatusOK {
@@ -387,7 +387,7 @@ func TestLimitResumeConsoleEditsPreserveTheFixedBookingUntilRepurposed(t *testin
 		if err != nil || !ok || row.ApprovalPending || row.ManagedKind != wantKind {
 			t.Fatalf("edit %s: found=%v pending=%v kind=%q err=%v, want approved with kind %q", patch, ok, row.ApprovalPending, row.ManagedKind, err, wantKind)
 		}
-		if r := doTokenJSON(api.runNow, mv, "POST", "", id); r.Code != wantRunNow {
+		if r := doTokenJSON(api.RunNow, mv, "POST", "", id); r.Code != wantRunNow {
 			t.Errorf("token run-now after %s: %d %s", patch, r.Code, r.Body.String())
 		}
 	}
@@ -403,7 +403,7 @@ func TestLimitResumeConsoleEditsPreserveTheFixedBookingUntilRepurposed(t *testin
 // Through the real mux: a valid token books, a wrong one is refused, and the booking is not held.
 func TestLimitResumeRouteThroughTheMux(t *testing.T) {
 	e := newInboxEnv(t)
-	tok := mintScheduleToken(scheduleSignKey(e.mgr.tokenSigningRoot()), e.members["a"])
+	tok := MintToken(SignKey(e.mgr.tokenSigningRoot()), e.members["a"])
 	call := func(auth string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/internal/schedules/limit-resume", strings.NewReader(limitResumeBody(time.Now().Add(time.Hour))))
 		if auth != "" {
@@ -422,7 +422,7 @@ func TestLimitResumeRouteThroughTheMux(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("valid token: %d %s", rec.Code, rec.Body.String())
 	}
-	if d := decode[scheduleDTO](t, rec); d.ApprovalPending || !d.Enabled {
+	if d := decode[DTO](t, rec); d.ApprovalPending || !d.Enabled {
 		t.Fatalf("held or disabled: %+v", d)
 	}
 }
@@ -431,8 +431,8 @@ func TestSchedulerRecoversLateHeldLimitResume(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	firer := &fakeFirer{}
-	sc := newScheduler(api.cp.Store(), firer, time.Minute)
-	sc.tickAt(ctx, now)
+	sc := New(api.cp.Store(), firer, time.Minute)
+	sc.TickAt(ctx, now)
 
 	slot := now.Add(3 * time.Minute)
 	late := legacyHeld(mv, "late", slot, func(s *store.Schedule) {
@@ -447,14 +447,14 @@ func TestSchedulerRecoversLateHeldLimitResume(t *testing.T) {
 		"session_mode": "reuse", "reuse_target": late.ReuseTarget, "prompt": late.Prompt,
 		"missing_target_policy": "fail", "overlap_policy": "skip", "wake_policy": "wake",
 	})
-	rec := doTokenJSON(api.create, mv, "POST", string(body), "")
+	rec := doTokenJSON(api.Create, mv, "POST", string(body), "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create generic twin: %d %s", rec.Code, rec.Body.String())
 	}
-	generic := decode[scheduleDTO](t, rec)
+	generic := decode[DTO](t, rec)
 
-	sc.tickAt(ctx, slot.Add(time.Minute))
-	sc.tickAt(ctx, slot.Add(2*time.Minute))
+	sc.TickAt(ctx, slot.Add(time.Minute))
+	sc.TickAt(ctx, slot.Add(2*time.Minute))
 	if len(firer.fired) != 1 || firer.fired[0] != late.ID {
 		t.Fatalf("fired %v, want only the late booking, once", firer.fired)
 	}
@@ -496,10 +496,10 @@ func TestSchedulerRecoversOnlyReportedLegacyLimitResume(t *testing.T) {
 	t.Cleanup(agent.Close)
 	mgr.rtFactory = fixedRuntimeFactory{stubRuntime{endpoint: agent.URL, token: "test-agent"}}
 	firer := &fakeFirer{}
-	sc := newScheduler(st, firer, time.Minute)
-	sc.pendingLimitResumeID = newWakeFirer(newScheduleCP(mgr), time.Minute, time.Minute).pendingLimitResumeID
+	sc := New(st, firer, time.Minute)
+	sc.PendingLimitResumeID = NewWakeFirer(newScheduleCP(mgr), time.Minute, time.Minute).PendingLimitResumeID
 
-	sc.tickAt(ctx, slot)
+	sc.TickAt(ctx, slot)
 	if len(firer.fired) != 0 {
 		t.Fatalf("a report for another window caused delivery: %v", firer.fired)
 	}
@@ -508,15 +508,15 @@ func TestSchedulerRecoversOnlyReportedLegacyLimitResume(t *testing.T) {
 		t.Fatalf("unrelated booking lost its original slot: %+v, %v, %v", other, ok, err)
 	}
 	answer.Store(1)
-	sc.tickAt(ctx, slot.Add(time.Minute))
-	sc.tickAt(ctx, slot.Add(2*time.Minute))
+	sc.TickAt(ctx, slot.Add(time.Minute))
+	sc.TickAt(ctx, slot.Add(2*time.Minute))
 	if !slices.Equal(firer.fired, []string{pending.ID}) {
 		t.Fatalf("fired %v, want only the Agent's pending ID", firer.fired)
 	}
 	if _, ok, err := st.GetSchedule(ctx, early.ID); err != nil || ok {
 		t.Fatalf("duplicate still exists: %v, %v", ok, err)
 	}
-	sc.tickAt(ctx, slot.Add(time.Hour))
+	sc.TickAt(ctx, slot.Add(time.Hour))
 	if !slices.Equal(firer.fired, []string{pending.ID, unrelated.ID}) {
 		t.Fatalf("fired %v, want the unrelated booking to fire at its own slot", firer.fired)
 	}
@@ -538,32 +538,32 @@ func TestLegacyLimitResumeWithoutReportStaysHeld(t *testing.T) {
 	}
 	// This retry overlaps one candidate directly. It still cannot select it.
 	retry := func() *httptest.ResponseRecorder {
-		return doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(slot.Add(-time.Minute)), "")
+		return doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(slot.Add(-time.Minute)), "")
 	}
 	if r := retry(); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "booking_ambiguous") {
 		t.Fatalf("retry picked or created a booking: %d %s", r.Code, r.Body.String())
 	}
 	firer := &fakeFirer{}
-	newScheduler(api.cp.Store(), firer, time.Minute).tickAt(ctx, slot)
+	New(api.cp.Store(), firer, time.Minute).TickAt(ctx, slot)
 	// Use another scheduler and pass both retry windows. Neither hold should expire.
-	newScheduler(api.cp.Store(), firer, time.Minute).tickAt(ctx, slot.Add(time.Hour))
+	New(api.cp.Store(), firer, time.Minute).TickAt(ctx, slot.Add(time.Hour))
 	rows, err := api.store.ListSchedules(ctx, mv.MembershipID)
 	if err != nil || len(rows) != 2 || !rows[0].ApprovalPending || !rows[1].ApprovalPending || len(firer.fired) != 0 {
 		t.Fatalf("unreported rows changed or fired: rows=%+v fired=%v err=%v", rows, firer.fired, err)
 	}
 	otherWindow := limitResumeBody(slot.Add(2 * time.Hour))
-	booked := doTokenJSON(api.createLimitResume, mv, "POST", otherWindow, "")
+	booked := doTokenJSON(api.CreateLimitResume, mv, "POST", otherWindow, "")
 	if booked.Code != http.StatusCreated {
 		t.Fatalf("could not book another window: %d %s", booked.Code, booked.Body.String())
 	}
-	resend := doTokenJSON(api.createLimitResume, mv, "POST", otherWindow, "")
-	if resend.Code != http.StatusOK || decode[scheduleDTO](t, resend).ID != decode[scheduleDTO](t, booked).ID {
+	resend := doTokenJSON(api.CreateLimitResume, mv, "POST", otherWindow, "")
+	if resend.Code != http.StatusOK || decode[DTO](t, resend).ID != decode[DTO](t, booked).ID {
 		t.Fatalf("could not reuse the booking for the other window: %d %s", resend.Code, resend.Body.String())
 	}
 	if err := api.store.DeleteSchedule(ctx, second.ID, mv.MembershipID); err != nil {
 		t.Fatal(err)
 	}
-	newScheduler(api.cp.Store(), firer, time.Minute).tickAt(ctx, slot)
+	New(api.cp.Store(), firer, time.Minute).TickAt(ctx, slot)
 	if r := retry(); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "booking_ambiguous") {
 		t.Fatalf("retry picked the remaining held row: %d %s", r.Code, r.Body.String())
 	}
@@ -572,13 +572,13 @@ func TestLegacyLimitResumeWithoutReportStaysHeld(t *testing.T) {
 		t.Fatalf("remaining row must wait for approval: %+v, %v, %v, fired=%v", left, ok, err, firer.fired)
 	}
 	body, _ := json.Marshal(map[string]int{"generation": left.Generation})
-	if r := doJSON(api.approve, mv, "POST", string(body), left.ID); r.Code != http.StatusOK {
+	if r := doJSON(api.Approve, mv, "POST", string(body), left.ID); r.Code != http.StatusOK {
 		t.Fatalf("member could not approve the chosen booking: %d %s", r.Code, r.Body.String())
 	}
 	if chosen, ok, err := api.store.GetSchedule(ctx, left.ID); err != nil || !ok || chosen.ManagedKind != store.ScheduleKindLegacy {
 		t.Fatalf("member approval did not restore ordinary legacy provenance: %+v, %v, %v", chosen, ok, err)
 	}
-	newScheduler(api.cp.Store(), firer, time.Minute).tickAt(ctx, slot)
+	New(api.cp.Store(), firer, time.Minute).TickAt(ctx, slot)
 	if !slices.Equal(firer.fired, []string{first.ID}) {
 		t.Fatalf("fired %v, want only the booking approved by the member", firer.fired)
 	}
@@ -595,19 +595,19 @@ func TestLimitResumeRetryCannotReleaseLegacyDuplicateAfterFire(t *testing.T) {
 		t.Fatal(err)
 	}
 	firer := &fakeFirer{}
-	sc := newScheduler(api.cp.Store(), firer, time.Minute)
-	sc.tickAt(ctx, slot)
+	sc := New(api.cp.Store(), firer, time.Minute)
+	sc.TickAt(ctx, slot)
 	late := legacyHeld(mv, "late", slot.Add(time.Minute), func(s *store.Schedule) {
 		s.ReuseTarget, s.SpecLabel = used.ReuseTarget, used.SpecLabel
 	})
 	if err := api.store.CreateSchedule(ctx, late); err != nil {
 		t.Fatal(err)
 	}
-	r := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(slot.Add(time.Minute)), "")
+	r := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(slot.Add(time.Minute)), "")
 	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "booking_ambiguous") {
 		t.Fatalf("retry released a late duplicate: %d %s", r.Code, r.Body.String())
 	}
-	sc.tickAt(ctx, slot.Add(time.Minute))
+	sc.TickAt(ctx, slot.Add(time.Minute))
 	if !slices.Equal(firer.fired, []string{used.ID}) {
 		t.Fatalf("fired %v, want only the original booking", firer.fired)
 	}
@@ -622,10 +622,10 @@ func TestLimitResumeRetryCannotReleaseLegacyDuplicateAfterFire(t *testing.T) {
 func TestLimitResumeRepeatedBookingReturnsTheLiveRow(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	at := time.Now().Add(time.Hour)
-	var first, again, fresh scheduleDTO
-	r1 := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at), "")
+	var first, again, fresh DTO
+	r1 := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at), "")
 	_ = json.Unmarshal(r1.Body.Bytes(), &first)
-	r2 := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at), "")
+	r2 := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at), "")
 	_ = json.Unmarshal(r2.Body.Bytes(), &again)
 	if r1.Code != http.StatusCreated || r2.Code != http.StatusOK || again.ID != first.ID {
 		t.Fatalf("first %d %s, repeat %d %s", r1.Code, first.ID, r2.Code, again.ID)
@@ -633,10 +633,10 @@ func TestLimitResumeRepeatedBookingReturnsTheLiveRow(t *testing.T) {
 	if rows, _ := api.store.ListSchedules(ctx, mv.MembershipID); len(rows) != 1 {
 		t.Fatalf("%d rows after a repeated booking", len(rows))
 	}
-	if r := doTokenJSON(api.delete, mv, "DELETE", "", first.ID); r.Code != http.StatusOK {
+	if r := doTokenJSON(api.Delete, mv, "DELETE", "", first.ID); r.Code != http.StatusOK {
 		t.Fatalf("delete %d", r.Code)
 	}
-	r3 := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at), "")
+	r3 := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at), "")
 	_ = json.Unmarshal(r3.Body.Bytes(), &fresh)
 	if r3.Code != http.StatusCreated || fresh.ID == first.ID {
 		t.Fatalf("re-book after delete: %d %s", r3.Code, fresh.ID)
@@ -655,15 +655,15 @@ func TestMemberApprovedLookalikeStaysOrdinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := doTokenJSON(api.create, mv, "POST", string(body), "")
+	r := doTokenJSON(api.Create, mv, "POST", string(body), "")
 	if r.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", r.Code, r.Body.String())
 	}
-	d := decode[scheduleDTO](t, r)
+	d := decode[DTO](t, r)
 	if !d.ApprovalPending {
 		t.Fatal("generic create bypassed approval")
 	}
-	if r = doTokenJSON(api.update, mv, "PATCH", `{"managed_kind":"limit_resume"}`, d.ID); r.Code != http.StatusOK {
+	if r = doTokenJSON(api.Update, mv, "PATCH", `{"managed_kind":"limit_resume"}`, d.ID); r.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", r.Code, r.Body.String())
 	}
 	row, ok, err := api.store.GetSchedule(ctx, d.ID)
@@ -674,13 +674,13 @@ func TestMemberApprovedLookalikeStaysOrdinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r = doJSON(api.approve, mv, "POST", string(approval), d.ID); r.Code != http.StatusOK {
+	if r = doJSON(api.Approve, mv, "POST", string(approval), d.ID); r.Code != http.StatusOK {
 		t.Fatalf("approve: %d %s", r.Code, r.Body.String())
 	}
-	if r = doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at), ""); r.Code != http.StatusCreated {
+	if r = doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at), ""); r.Code != http.StatusCreated {
 		t.Fatalf("booking reused the ordinary row: %d %s", r.Code, r.Body.String())
 	}
-	for name, handler := range map[string]func(http.ResponseWriter, *http.Request, store.MembershipView){"run-now": api.runNow, "resume": api.resume} {
+	for name, handler := range map[string]func(http.ResponseWriter, *http.Request, store.MembershipView){"run-now": api.RunNow, "resume": api.Resume} {
 		if r = doTokenJSON(handler, mv, "POST", "", d.ID); r.Code != http.StatusOK {
 			t.Errorf("%s on the ordinary row: %d %s", name, r.Code, r.Body.String())
 		}
@@ -697,8 +697,8 @@ func TestLimitResumeReusesBookingFromOlderControlPlane(t *testing.T) {
 	if err := api.store.CreateSchedule(ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	r := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at.Add(time.Minute)), "")
-	if r.Code != http.StatusOK || decode[scheduleDTO](t, r).ID != row.ID {
+	r := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at.Add(time.Minute)), "")
+	if r.Code != http.StatusOK || decode[DTO](t, r).ID != row.ID {
 		t.Fatalf("retry did not recover the old booking: %d %s", r.Code, r.Body.String())
 	}
 }
@@ -732,7 +732,7 @@ func TestLimitResumeRetryRecoversHeldBookingBeforeTick(t *testing.T) {
 				}
 			}
 			next := at.Add(tc.drift)
-			resp := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(next), "")
+			resp := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(next), "")
 			if tc.created {
 				if resp.Code != http.StatusCreated {
 					t.Fatalf("expected a separate booking: %d %s", resp.Code, resp.Body.String())
@@ -745,7 +745,7 @@ func TestLimitResumeRetryRecoversHeldBookingBeforeTick(t *testing.T) {
 			if resp.Code != http.StatusOK {
 				t.Fatalf("retry did not recover the held booking: %d %s", resp.Code, resp.Body.String())
 			}
-			booking := decode[scheduleDTO](t, resp)
+			booking := decode[DTO](t, resp)
 			if booking.ID != held.ID || booking.ApprovalPending || booking.NextRun != next.Format(time.RFC3339) {
 				t.Fatalf("response did not return the released booking: %+v", booking)
 			}
@@ -766,18 +766,18 @@ func TestLimitResumeMemberApprovalKeepsLegacyBooking(t *testing.T) {
 	if err := api.store.CreateSchedule(ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	if r := doJSON(api.approve, mv, "POST", `{"generation":0}`, row.ID); r.Code != http.StatusOK {
+	if r := doJSON(api.Approve, mv, "POST", `{"generation":0}`, row.ID); r.Code != http.StatusOK {
 		t.Fatalf("approve: %d %s", r.Code, r.Body.String())
 	}
 	got, ok, err := api.store.GetSchedule(ctx, row.ID)
 	if err != nil || !ok || got.ManagedKind != store.ScheduleKindLegacy || got.ApprovalPending {
 		t.Fatalf("approved legacy booking: found=%v row=%+v err=%v", ok, got, err)
 	}
-	if r := doTokenJSON(api.runNow, mv, "POST", "", row.ID); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "limit_resume_fixed") {
+	if r := doTokenJSON(api.RunNow, mv, "POST", "", row.ID); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "limit_resume_fixed") {
 		t.Fatalf("token run-now: %d %s", r.Code, r.Body.String())
 	}
-	r := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at.Add(time.Minute)), "")
-	if r.Code != http.StatusOK || decode[scheduleDTO](t, r).ID != row.ID {
+	r := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at.Add(time.Minute)), "")
+	if r.Code != http.StatusOK || decode[DTO](t, r).ID != row.ID {
 		t.Fatalf("retry did not recover the approved booking: %d %s", r.Code, r.Body.String())
 	}
 }
@@ -785,11 +785,11 @@ func TestLimitResumeMemberApprovalKeepsLegacyBooking(t *testing.T) {
 func TestLimitResumeHandlesBookingChangedByOlderControlPlane(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	at := time.Now().UTC().Add(time.Hour)
-	r := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at), "")
+	r := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at), "")
 	if r.Code != http.StatusCreated {
 		t.Fatalf("book: %d %s", r.Code, r.Body.String())
 	}
-	d := decode[scheduleDTO](t, r)
+	d := decode[DTO](t, r)
 	row, ok, err := api.store.GetSchedule(ctx, d.ID)
 	if err != nil || !ok {
 		t.Fatalf("read booking: found=%v err=%v", ok, err)
@@ -799,13 +799,13 @@ func TestLimitResumeHandlesBookingChangedByOlderControlPlane(t *testing.T) {
 	if err := api.store.UpdateSchedule(ctx, row, row.Arm()); err != nil {
 		t.Fatal(err)
 	}
-	if r = doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at.Add(time.Minute)), ""); r.Code != http.StatusCreated {
+	if r = doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at.Add(time.Minute)), ""); r.Code != http.StatusCreated {
 		t.Fatalf("retry reused the changed booking: %d %s", r.Code, r.Body.String())
 	}
-	if r = doTokenJSON(api.resume, mv, "POST", "", d.ID); r.Code != http.StatusOK {
+	if r = doTokenJSON(api.Resume, mv, "POST", "", d.ID); r.Code != http.StatusOK {
 		t.Errorf("token resume on the changed booking: %d %s", r.Code, r.Body.String())
 	}
-	if r = doTokenJSON(api.runNow, mv, "POST", "", d.ID); r.Code != http.StatusOK {
+	if r = doTokenJSON(api.RunNow, mv, "POST", "", d.ID); r.Code != http.StatusOK {
 		t.Errorf("token run-now on the changed booking: %d %s", r.Code, r.Body.String())
 	}
 }
@@ -816,10 +816,10 @@ func TestReleasedRowIsFixedOnTheTokenFace(t *testing.T) {
 	if err := api.store.CreateSchedule(ctx, legacyHeld(mv, "old", time.Now().Add(time.Hour), nil)); err != nil {
 		t.Fatal(err)
 	}
-	if rel, _, err := schedlimit.ReleaseHeld(ctx, api.store, time.Now(), scheduleRetryWindow, nil); err != nil || rel != 1 {
+	if rel, _, err := schedlimit.ReleaseHeld(ctx, api.store, time.Now(), RetryWindow, nil); err != nil || rel != 1 {
 		t.Fatalf("release %d %v", rel, err)
 	}
-	if r := doTokenJSON(api.runNow, mv, "POST", "", "old"); r.Code != http.StatusConflict {
+	if r := doTokenJSON(api.RunNow, mv, "POST", "", "old"); r.Code != http.StatusConflict {
 		t.Errorf("run-now on a released row: %d", r.Code)
 	}
 }
@@ -829,10 +829,10 @@ func TestReleasedRowIsFixedOnTheTokenFace(t *testing.T) {
 func TestLimitResumeResendWithDriftedTimeReturnsTheLiveRow(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	at := time.Now().Add(2 * time.Minute)
-	var a, b, c scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at), "").Body.Bytes(), &a)
-	_ = json.Unmarshal(doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at.Add(40*time.Second)), "").Body.Bytes(), &b)
-	_ = json.Unmarshal(doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at.Add(3*time.Hour)), "").Body.Bytes(), &c)
+	var a, b, c DTO
+	_ = json.Unmarshal(doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at), "").Body.Bytes(), &a)
+	_ = json.Unmarshal(doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at.Add(40*time.Second)), "").Body.Bytes(), &b)
+	_ = json.Unmarshal(doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at.Add(3*time.Hour)), "").Body.Bytes(), &c)
 	if a.ID == "" || b.ID != a.ID || c.ID == a.ID || c.ID == "" {
 		t.Fatalf("ids %q %q %q", a.ID, b.ID, c.ID)
 	}
@@ -841,8 +841,8 @@ func TestLimitResumeResendWithDriftedTimeReturnsTheLiveRow(t *testing.T) {
 		t.Fatalf("row time %s next %s, want the resend's %s", got.Spec, got.NextRun, at.Add(40*time.Second).UTC().Format(time.RFC3339))
 	}
 	// An earlier time within the window (a move by a few minutes) is the same booking moved in place.
-	var m scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at.Add(-2*time.Minute)), "").Body.Bytes(), &m)
+	var m DTO
+	_ = json.Unmarshal(doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at.Add(-2*time.Minute)), "").Body.Bytes(), &m)
 	wantEarly := at.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
 	if got, _, _ := api.store.GetSchedule(ctx, a.ID); m.ID != a.ID || m.Spec != wantEarly || got.Spec != wantEarly || got.NextRun != wantEarly {
 		t.Fatalf("a move of two minutes: id %q spec %q, row spec %q next %q, want %q on one row", m.ID, m.Spec, got.Spec, got.NextRun, wantEarly)
@@ -862,7 +862,7 @@ func TestLimitResumeMoveOfDueBookingIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(map[string]any{"session": "t", "resume_at": time.Now().Add(90 * time.Second).UTC().Format(time.RFC3339), "locale": "ja"})
-	if r := doTokenJSON(api.createLimitResume, mv, "POST", string(b), ""); r.Code != http.StatusConflict {
+	if r := doTokenJSON(api.CreateLimitResume, mv, "POST", string(b), ""); r.Code != http.StatusConflict {
 		t.Fatalf("move of a due booking: %d %s", r.Code, r.Body.String())
 	}
 	if rows, err := api.store.ListSchedules(ctx, mv.MembershipID); err != nil || len(rows) != 1 || rows[0].NextRun != due.NextRun {

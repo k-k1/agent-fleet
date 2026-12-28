@@ -24,12 +24,12 @@ func limitResumeRow(mv store.MembershipView, id, session string) store.Schedule 
 		CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(), ManagedKind: store.ScheduleKindLimitResume}
 }
 
-func deleteLimitResumeRow(api scheduleAPI, mv store.MembershipView, id, session string) (int, string) {
-	return deleteRowOfSession(api.deleteLimitResume, "limit-resume", mv, id, session)
+func deleteLimitResumeRow(api API, mv store.MembershipView, id, session string) (int, string) {
+	return deleteRowOfSession(api.DeleteLimitResume, "limit-resume", mv, id, session)
 }
 
-func deleteUnpausedResumeRow(api scheduleAPI, mv store.MembershipView, id, session string) (int, string) {
-	return deleteRowOfSession(api.deleteUnlessPaused, "unless-paused", mv, id, session)
+func deleteUnpausedResumeRow(api API, mv store.MembershipView, id, session string) (int, string) {
+	return deleteRowOfSession(api.DeleteUnlessPaused, "unless-paused", mv, id, session)
 }
 
 func deleteRowOfSession(del func(http.ResponseWriter, *http.Request, store.MembershipView), route string, mv store.MembershipView, id, session string) (int, string) {
@@ -54,7 +54,7 @@ func TestScheduleDeleteLimitResumeAgreesWithIsBooking(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {
 		ctx := context.Background()
 		mv := store.MembershipView{MembershipID: e.members["a"], TenantID: e.t1.ID}
-		api := newScheduleAPI(scheduleCPOn(e.st))
+		api := NewAPI(scheduleCPOn(e.st))
 		type variant struct {
 			name string
 			mut  func(*store.Schedule)
@@ -196,7 +196,7 @@ func TestScheduleDeleteLimitResumeAfterAConsoleEdit(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {
 		ctx := context.Background()
 		mv := store.MembershipView{MembershipID: e.members["a"], TenantID: e.t1.ID}
-		api := newScheduleAPI(scheduleCPOn(e.st))
+		api := NewAPI(scheduleCPOn(e.st))
 		for i, tc := range []struct {
 			name, patch string
 			code        int
@@ -205,7 +205,7 @@ func TestScheduleDeleteLimitResumeAfterAConsoleEdit(t *testing.T) {
 			{"another prompt", `"prompt":"write the weekly report"`, http.StatusConflict},
 			{"made to repeat", `"spec_kind":"cron","spec":"0 9 * * 1"`, http.StatusConflict},
 		} {
-			for route, del := range map[string]func(scheduleAPI, store.MembershipView, string, string) (int, string){
+			for route, del := range map[string]func(API, store.MembershipView, string, string) (int, string){
 				"limit-resume": deleteLimitResumeRow, "unless-paused": deleteUnpausedResumeRow,
 			} {
 				id := fmt.Sprintf("sch_%s_%d", route, i)

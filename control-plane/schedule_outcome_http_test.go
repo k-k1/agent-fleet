@@ -45,7 +45,7 @@ func TestScheduleOutcomeOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok := mintScheduleToken(bridgeKeyAt(scheduleSignKey(mgr.tokenSigningRoot()), 0), mem.ID)
+	tok := MintToken(bridgeKeyAt(SignKey(mgr.tokenSigningRoot()), 0), mem.ID)
 	now := store.NowTS()
 	if err := st.CreateSchedule(ctx, store.Schedule{ID: "sch_live", MembershipID: mem.ID, TenantID: dt.ID, SpecKind: "once",
 		Spec: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), SessionMode: "reuse", ReuseTarget: "s1", Prompt: "p",

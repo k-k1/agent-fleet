@@ -32,7 +32,7 @@ func bridgeFamilies() []struct {
 		verify func([]byte, string) (string, bool)
 	}{
 		{"AF_MEMO_TOKEN", memosrv.SignKey, memosrv.VerifyToken},
-		{"AF_SCHEDULE_TOKEN", scheduleSignKey, verifyScheduleToken},
+		{"AF_SCHEDULE_TOKEN", SignKey, VerifyToken},
 		{"AF_MCP_TOKEN", mcpsrv.MCPSignKey, mcpsrv.VerifyMCPToken},
 		{"AF_DOCS_TOKEN", docsSignKey, verifyDocsToken},
 		{"AF_ENGINE_ISSUE_TOKEN", engineSignKey, verifyEngineIssueToken},

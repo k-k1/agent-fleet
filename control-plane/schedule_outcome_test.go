@@ -11,9 +11,9 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func readOutcome(t *testing.T, api scheduleAPI, mv store.MembershipView, id string) scheduleOutcomeDTO {
+func readOutcome(t *testing.T, api API, mv store.MembershipView, id string) scheduleOutcomeDTO {
 	t.Helper()
-	rec := doTokenJSON(api.outcome, mv, "GET", "", id)
+	rec := doTokenJSON(api.Outcome, mv, "GET", "", id)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("outcome %s: %d %s", id, rec.Code, rec.Body.String())
 	}
@@ -29,18 +29,18 @@ func readOutcome(t *testing.T, api scheduleAPI, mv store.MembershipView, id stri
 func TestScheduleOutcomeFollowsALimitResumeBooking(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 
 	book := func(session string) string {
 		t.Helper()
 		b, _ := json.Marshal(limitResumeIn{Session: session, ResumeAt: at.Format(time.RFC3339), AgentKind: "claude", Locale: "en"})
-		rec := doTokenJSON(api.createLimitResume, mv, "POST", string(b), "")
+		rec := doTokenJSON(api.CreateLimitResume, mv, "POST", string(b), "")
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("book %s: %d %s", session, rec.Code, rec.Body.String())
 		}
-		var d scheduleDTO
+		var d DTO
 		_ = json.Unmarshal(rec.Body.Bytes(), &d)
 		return d.ID
 	}
@@ -51,7 +51,7 @@ func TestScheduleOutcomeFollowsALimitResumeBooking(t *testing.T) {
 	}
 	// Past its time inside the retry window (the fire was attempted, nothing recorded): still pending.
 	ff := &fakeFirer{err: retryableFireErr(errTest("agent not ready"))}
-	newScheduler(st, ff, time.Minute).tickAt(ctx, at.Add(30*time.Second))
+	New(st, ff, time.Minute).TickAt(ctx, at.Add(30*time.Second))
 	if len(ff.fired) != 3 {
 		t.Fatalf("fired %v, want all three attempted", ff.fired)
 	}
@@ -64,7 +64,7 @@ func TestScheduleOutcomeFollowsALimitResumeBooking(t *testing.T) {
 	// One fire per row, each with its own result.
 	for id, status := range map[string]string{fired: "fired", skipped: "skipped_overlap", failed: "error:tmux_failed"} {
 		row, _, _ := st.GetSchedule(ctx, id)
-		newScheduler(st, &fakeFirer{status: status}, time.Minute).fireOne(ctx, row, at.Add(90*time.Second))
+		New(st, &fakeFirer{status: status}, time.Minute).fireOne(ctx, row, at.Add(90*time.Second))
 	}
 	want := map[string]string{fired: scheduleOutcomeFired, skipped: scheduleOutcomeSkipped, failed: scheduleOutcomeFailed}
 	for id, w := range want {
@@ -83,7 +83,7 @@ func TestScheduleOutcomeFollowsALimitResumeBooking(t *testing.T) {
 func TestScheduleOutcomeIgnoresTheRunHistory(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	slot := time.Now().Add(-time.Minute).UTC().Truncate(time.Second).Format(time.RFC3339)
 	firedAt := time.Now().Add(-30 * time.Second).UTC().Truncate(time.Second).Format(time.RFC3339)
@@ -97,7 +97,7 @@ func TestScheduleOutcomeIgnoresTheRunHistory(t *testing.T) {
 		FiredAt: firedAt, Slot: slot, Status: "fired", Session: "s1"}, 50); err != nil {
 		t.Fatal(err)
 	}
-	rec := doJSON(api.runNotExecuted, mv, "POST", `{"session":"s1","slot":"`+slot+`","reason":"archived"}`, sch.ID)
+	rec := doJSON(api.RunNotExecuted, mv, "POST", `{"session":"s1","slot":"`+slot+`","reason":"archived"}`, sch.ID)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("not-executed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -111,29 +111,29 @@ func TestScheduleOutcomeIgnoresTheRunHistory(t *testing.T) {
 func TestScheduleOutcomeRearmedThenPaused(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	b, _ := json.Marshal(limitResumeIn{Session: "s1", ResumeAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), AgentKind: "claude", Locale: "en"})
-	rec := doTokenJSON(api.createLimitResume, mv, "POST", string(b), "")
-	var d scheduleDTO
+	rec := doTokenJSON(api.CreateLimitResume, mv, "POST", string(b), "")
+	var d DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
-	if rec := doJSON(api.runNow, mv, "POST", "", d.ID); rec.Code != http.StatusOK {
+	if rec := doJSON(api.RunNow, mv, "POST", "", d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("run-now: %d %s", rec.Code, rec.Body.String())
 	}
 	row, _, _ := st.GetSchedule(ctx, d.ID)
 	// The fire's stamp is no earlier than the person's writes below: compared by time, they would
 	// read as older than the fire.
-	newScheduler(st, &fakeFirer{status: "skipped_overlap"}, time.Minute).fireOne(ctx, row, time.Now().Add(time.Second))
+	New(st, &fakeFirer{status: "skipped_overlap"}, time.Minute).fireOne(ctx, row, time.Now().Add(time.Second))
 	if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomeSkipped {
 		t.Fatalf("after the early fire: %+v", o)
 	}
-	if rec := doJSON(api.resume, mv, "POST", "", d.ID); rec.Code != http.StatusOK {
+	if rec := doJSON(api.Resume, mv, "POST", "", d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("resume: %d %s", rec.Code, rec.Body.String())
 	}
 	if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomePending {
 		t.Fatalf("re-armed: %+v", o)
 	}
-	if rec := doJSON(api.pause, mv, "POST", "", d.ID); rec.Code != http.StatusOK {
+	if rec := doJSON(api.Pause, mv, "POST", "", d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("pause: %d %s", rec.Code, rec.Body.String())
 	}
 	if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomePaused || o.Status != "" {
@@ -148,15 +148,15 @@ func TestScheduleOutcomeRearmedThenPaused(t *testing.T) {
 func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
-	api := newScheduleAPI(scheduleCPOn(st))
+	api := NewAPI(scheduleCPOn(st))
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	b, _ := json.Marshal(limitResumeIn{Session: "s1", ResumeAt: at.Format(time.RFC3339), AgentKind: "claude", Locale: "en"})
-	rec := doTokenJSON(api.createLimitResume, mv, "POST", string(b), "")
-	var d scheduleDTO
+	rec := doTokenJSON(api.CreateLimitResume, mv, "POST", string(b), "")
+	var d DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
 	row, _, _ := st.GetSchedule(ctx, d.ID)
-	newScheduler(st, &fakeFirer{status: "skipped_overlap"}, time.Minute).fireOne(ctx, row, time.Now().Add(-time.Minute))
+	New(st, &fakeFirer{status: "skipped_overlap"}, time.Minute).fireOne(ctx, row, time.Now().Add(-time.Minute))
 	stillSkipped := func(step string, moved bool) {
 		t.Helper()
 		got, _, _ := st.GetSchedule(ctx, d.ID)
@@ -167,7 +167,7 @@ func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) 
 			t.Fatalf("%s: %+v", step, o)
 		}
 	}
-	if rec := doTokenJSON(api.update, mv, "PATCH", `{}`, d.ID); rec.Code != http.StatusOK {
+	if rec := doTokenJSON(api.Update, mv, "PATCH", `{}`, d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("empty token PATCH: %d %s", rec.Code, rec.Body.String())
 	}
 	stillSkipped("an empty token PATCH", false)
@@ -175,7 +175,7 @@ func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) 
 		t.Fatalf("label edit: %d %s", rec.Code, rec.Body.String())
 	}
 	stillSkipped("a label edit", true)
-	if rec := doTokenJSON(api.update, mv, "PATCH", `{"spec_label":"theirs"}`, d.ID); rec.Code != http.StatusOK {
+	if rec := doTokenJSON(api.Update, mv, "PATCH", `{"spec_label":"theirs"}`, d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("token label edit: %d %s", rec.Code, rec.Body.String())
 	}
 	if got, _, _ := st.GetSchedule(ctx, d.ID); !got.ApprovalPending || got.Enabled {
@@ -329,7 +329,7 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	sc = fresh(func(s *store.Schedule) { s.LastRun, s.LastStatus = "", "" })
 	_ = st.SetScheduleEnabled(ctx, sc.ID, mid, true, ran, now)
 	check("armed before any run", sc.ID, true)
-	if held, err := st.HoldScheduleForRemoval(ctx, sc.ID, ran, now, statusMembershipInactive, now); err != nil || !held {
+	if held, err := st.HoldScheduleForRemoval(ctx, sc.ID, ran, now, StatusMembershipInactive, now); err != nil || !held {
 		t.Fatalf("hold: %v %v", held, err)
 	}
 	check("a hold for a removed owner", sc.ID, false)
@@ -342,14 +342,14 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 // A CP with no scheduler says so next to a pending row, which would otherwise wait forever.
 func TestScheduleOutcomeSchedulerOff(t *testing.T) {
 	api, _, mv := newSchedAPITest(t)
-	old := schedulerRunning
-	t.Cleanup(func() { schedulerRunning = old })
+	old := Running
+	t.Cleanup(func() { Running = old })
 	b, _ := json.Marshal(limitResumeIn{Session: "s1", ResumeAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), AgentKind: "claude"})
-	rec := doTokenJSON(api.createLimitResume, mv, "POST", string(b), "")
-	var d scheduleDTO
+	rec := doTokenJSON(api.CreateLimitResume, mv, "POST", string(b), "")
+	var d DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
 	for _, on := range []bool{false, true} {
-		schedulerRunning = on
+		Running = on
 		if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomePending || o.SchedulerOff == on {
 			t.Fatalf("scheduler running=%v: %+v", on, o)
 		}
@@ -370,7 +370,7 @@ func TestScheduleOutcomeNotFound(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"sch_other", "sch_wake", "sch_missing"} {
-		rec := doTokenJSON(api.outcome, mv, "GET", "", id)
+		rec := doTokenJSON(api.Outcome, mv, "GET", "", id)
 		var body struct {
 			Error struct {
 				Code string `json:"code"`
@@ -403,7 +403,7 @@ func TestScheduleOutcomeOf(t *testing.T) {
 		{"fired into a recreated session", done("fired_recreated"), scheduleOutcomeFired},
 		{"no real firer", done("fired_noop"), scheduleOutcomeSkipped},
 		{"stopped workspace, no wake", done("skipped_stopped"), scheduleOutcomeSkipped},
-		{"held for a removed owner", done(statusMembershipInactive), scheduleOutcomeSkipped},
+		{"held for a removed owner", done(StatusMembershipInactive), scheduleOutcomeSkipped},
 		{"error", done("error:target missing"), scheduleOutcomeFailed},
 		{"unknown status", done("something_new"), scheduleOutcomeFailed},
 	} {

@@ -49,19 +49,19 @@ func TestScheduleRefusesUnregisteredKind(t *testing.T) {
 	api, _, mv := newSchedAPITest(t)
 	for _, kind := range unregisteredCreateKinds {
 		b := `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","agent_kind":"` + kind + `"}`
-		rec := doJSON(api.create, mv, "POST", b, "")
+		rec := doJSON(api.Create, mv, "POST", b, "")
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bad_kind") {
 			t.Errorf("create agent_kind %q -> %d %s, want 400 bad_kind", kind, rec.Code, rec.Body.String())
 		}
 	}
 	for _, kind := range []string{"codex", "claude", ""} {
 		b := `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","agent_kind":"` + kind + `"}`
-		if rec := doJSON(api.create, mv, "POST", b, ""); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+		if rec := doJSON(api.Create, mv, "POST", b, ""); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
 			t.Errorf("create agent_kind %q -> %d %s, want it accepted", kind, rec.Code, rec.Body.String())
 		}
 	}
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x"}`, "")
-	var dto scheduleDTO
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x"}`, "")
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	for _, kind := range unregisteredCreateKinds {
 		up := consolePatch(api, mv, `{"agent_kind":"`+kind+`"}`, dto.ID)
@@ -73,8 +73,8 @@ func TestScheduleRefusesUnregisteredKind(t *testing.T) {
 		t.Errorf("update agent_kind codex -> %d %s", up.Code, up.Body.String())
 	}
 	// An assistant schedule may hold any agent_kind, but leaving assistant mode makes it live.
-	as := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","session_mode":"assistant","agent_kind":"Codex"}`, "")
-	var adto scheduleDTO
+	as := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","session_mode":"assistant","agent_kind":"Codex"}`, "")
+	var adto DTO
 	_ = json.Unmarshal(as.Body.Bytes(), &adto)
 	for _, mode := range []string{"new", "reuse"} {
 		up := consolePatch(api, mv, `{"session_mode":"`+mode+`"}`, adto.ID)
@@ -89,13 +89,13 @@ func TestScheduleRefusesUnregisteredKind(t *testing.T) {
 		t.Errorf("assistant -> new with a valid kind -> %d %s", up.Code, up.Body.String())
 	}
 	// agent_kind is ignored by an assistant fire, so it is not validated there.
-	if rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","session_mode":"assistant","agent_kind":"Codex"}`, ""); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+	if rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x","session_mode":"assistant","agent_kind":"Codex"}`, ""); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
 		t.Errorf("assistant schedule with an ignored agent_kind -> %d %s", rec.Code, rec.Body.String())
 	}
 
 	for _, kind := range unregisteredCreateKinds {
 		// Without a store the first store call would panic: the refusal has to come first.
-		_, _, err := (&wakeFirer{cp: scheduleCPOn(nil)}).fire(t.Context(), store.Schedule{ID: "s", SessionMode: "new", AgentKind: kind}, time.Now())
+		_, _, err := (&WakeFirer{cp: scheduleCPOn(nil)}).Fire(t.Context(), store.Schedule{ID: "s", SessionMode: "new", AgentKind: kind}, time.Now())
 		if err == nil || !strings.Contains(err.Error(), "accepted kinds") {
 			t.Errorf("fire agent_kind %q = %v, want a refusal naming the accepted kinds", kind, err)
 		}

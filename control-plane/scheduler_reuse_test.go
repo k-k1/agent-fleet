@@ -311,7 +311,7 @@ func sessionSeg(path string) string {
 	return ""
 }
 
-func newReuseFixture(t *testing.T, a *fakeAgent, sch store.Schedule) (*wakeFirer, *schedsrv.Workspace, *store.SQL, context.Context) {
+func newReuseFixture(t *testing.T, a *fakeAgent, sch store.Schedule) (*WakeFirer, *schedsrv.Workspace, *store.SQL, context.Context) {
 	t.Helper()
 	st, ctx := newSchedTestStore(t)
 	sch.MembershipID, sch.TenantID = "m1", "default"
@@ -321,7 +321,7 @@ func newReuseFixture(t *testing.T, a *fakeAgent, sch store.Schedule) (*wakeFirer
 	}
 	srv := httptest.NewServer(a.handler())
 	t.Cleanup(srv.Close)
-	f := &wakeFirer{cp: scheduleCPOn(st)}
+	f := &WakeFirer{cp: scheduleCPOn(st)}
 	res := &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}
 	return f, res, st, ctx
 }
@@ -397,7 +397,7 @@ func TestFireReusePinnedArchivedFailRecordsArchived(t *testing.T) {
 	if a.created != 0 || len(a.inputs) != 0 {
 		t.Errorf("fail policy must not create/send (created=%d inputs=%v)", a.created, a.inputs)
 	}
-	if !scheduleNotifyStatus(status) {
+	if !NotifyStatus(status) {
 		t.Error("an archived-target skip must notify like a missing one")
 	}
 	if a.shelfGets != 1 {
@@ -600,7 +600,7 @@ func TestFireReuseUnreadyTargetErrorsNotSilentFire(t *testing.T) {
 	}
 	sch := store.Schedule{ID: "sch_zomb", SessionMode: "reuse", ReuseTarget: "zombie", OwnerConv: "conv1", Prompt: "go"}
 	f, res, st, ctx := newReuseFixture(t, a, sch)
-	f.sessionReadyTimeout = 150 * time.Millisecond // bound the not-ready wait (readyTimeout is the boot wait, not this one)
+	f.sessionReadyTimeout = 150 * time.Millisecond // bound the not-ready wait (ReadyTimeout is the boot wait, not this one)
 	f.readyInterval = 5 * time.Millisecond
 
 	status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
@@ -704,11 +704,11 @@ func TestFireReuseStartIsMarkedAutomatic(t *testing.T) {
 // reuseFirer drives fireReuse from the real scheduler, so the run's recorded outcome is read from
 // the ledger the member sees.
 type reuseFirer struct {
-	f   *wakeFirer
+	f   *WakeFirer
 	res *schedsrv.Workspace
 }
 
-func (r reuseFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
+func (r reuseFirer) Fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
 	return r.f.fireReuse(ctx, r.res, sch, slot)
 }
 
@@ -733,10 +733,10 @@ func TestScheduleRunRecordsTheRetiredRefusal(t *testing.T) {
 	}
 	srv := httptest.NewServer(a.handler())
 	t.Cleanup(srv.Close)
-	f := &wakeFirer{cp: scheduleCPOn(st), readyInterval: time.Millisecond}
-	sched := newScheduler(st, reuseFirer{f: f, res: &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}}, time.Minute)
+	f := &WakeFirer{cp: scheduleCPOn(st), readyInterval: time.Millisecond}
+	sched := New(st, reuseFirer{f: f, res: &schedsrv.Workspace{RT: stubRuntime{endpoint: srv.URL}}}, time.Minute)
 
-	sched.tickAt(ctx, slot.Add(30*time.Second))
+	sched.TickAt(ctx, slot.Add(30*time.Second))
 
 	got, _, _ := st.GetSchedule(ctx, "sch_ret")
 	if !strings.HasPrefix(got.LastStatus, "error:") || !strings.Contains(got.LastStatus, "session_retired") {

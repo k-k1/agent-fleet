@@ -60,13 +60,13 @@ func TestInitialNextRunCron(t *testing.T) {
 
 // fakeFirer records the schedules it was asked to fire.
 type fakeFirer struct {
-	mu     sync.Mutex // tickAt fires due schedules concurrently
+	mu     sync.Mutex // TickAt fires due schedules concurrently
 	fired  []string
 	status string
 	err    error
 }
 
-func (f *fakeFirer) fire(_ context.Context, sch store.Schedule, _ time.Time) (string, string, error) {
+func (f *fakeFirer) Fire(_ context.Context, sch store.Schedule, _ time.Time) (string, string, error) {
 	f.mu.Lock()
 	f.fired = append(f.fired, sch.ID)
 	f.mu.Unlock()
@@ -255,8 +255,8 @@ func TestSchedulerTickAdvances(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	ff := &fakeFirer{}
-	sched := newScheduler(st, ff, time.Minute)
-	sched.tick(ctx)
+	sched := New(st, ff, time.Minute)
+	sched.Tick(ctx)
 
 	if len(ff.fired) != 1 || ff.fired[0] != "sch_tick" {
 		t.Fatalf("firer calls = %v, want [sch_tick]", ff.fired)
@@ -272,7 +272,7 @@ func TestSchedulerTickAdvances(t *testing.T) {
 		t.Fatal("cron schedule should stay enabled")
 	}
 	// Second tick: no longer due, firer not called again.
-	sched.tick(ctx)
+	sched.Tick(ctx)
 	if len(ff.fired) != 1 {
 		t.Fatalf("re-fired: %v", ff.fired)
 	}
@@ -293,25 +293,25 @@ func TestSchedulerTickMembershipInactiveDisables(t *testing.T) {
 	if err := st.CreateSchedule(ctx, sc); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	ff := &fakeFirer{status: statusMembershipInactive}
-	sched := newScheduler(st, ff, time.Minute)
-	sched.tick(ctx)
+	ff := &fakeFirer{status: StatusMembershipInactive}
+	sched := New(st, ff, time.Minute)
+	sched.Tick(ctx)
 
 	got, _, _ := st.GetSchedule(ctx, "sch_orphan")
 	if got.Enabled || got.NextRun != "" {
 		t.Fatalf("orphan not disabled: enabled=%v next_run=%q", got.Enabled, got.NextRun)
 	}
-	if got.LastStatus != statusMembershipInactive {
-		t.Fatalf("last_status = %q, want %q", got.LastStatus, statusMembershipInactive)
+	if got.LastStatus != StatusMembershipInactive {
+		t.Fatalf("last_status = %q, want %q", got.LastStatus, StatusMembershipInactive)
 	}
 	// The reason survives in the history for whoever restores access.
 	runs, err := st.ListScheduleRuns(ctx, "sch_orphan", "m_gone", 10)
-	if err != nil || len(runs) != 1 || runs[0].Status != statusMembershipInactive {
-		t.Fatalf("run history = %+v (err %v), want one %s row", runs, err, statusMembershipInactive)
+	if err != nil || len(runs) != 1 || runs[0].Status != StatusMembershipInactive {
+		t.Fatalf("run history = %+v (err %v), want one %s row", runs, err, StatusMembershipInactive)
 	}
 	// No further ticking: the invisible row stops consuming slots (and stops appending
 	// run/notification rows nobody can read).
-	sched.tick(ctx)
+	sched.Tick(ctx)
 	if len(ff.fired) != 1 {
 		t.Fatalf("orphan re-fired: %v", ff.fired)
 	}
@@ -329,15 +329,15 @@ func TestSchedulerTickOnceDisables(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	ff := &fakeFirer{}
-	sched := newScheduler(st, ff, time.Minute)
-	sched.tick(ctx)
+	sched := New(st, ff, time.Minute)
+	sched.Tick(ctx)
 
 	got, _, _ := st.GetSchedule(ctx, "sch_once")
 	if got.Enabled || got.NextRun != "" {
 		t.Fatalf("once not disabled after fire: enabled=%v next_run=%q", got.Enabled, got.NextRun)
 	}
 	// Not due anymore.
-	sched.tick(ctx)
+	sched.Tick(ctx)
 	if len(ff.fired) != 1 {
 		t.Fatalf("once re-fired: %v", ff.fired)
 	}

@@ -69,20 +69,20 @@ func TestScheduleRouteSelection(t *testing.T) {
 		"on an assistant schedule":            `{` + base + `,"session_mode":"assistant","route":"anthropic-api"}`,
 		"reuse mode":                          `{` + base + `,"session_mode":"reuse","reuse_target":"s1","route":"vertex"}`,
 	} {
-		rec := doJSON(api.create, mv, "POST", b, "")
+		rec := doJSON(api.Create, mv, "POST", b, "")
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "route") {
 			t.Errorf("create %s -> %d %s, want 400 naming the route", name, rec.Code, rec.Body.String())
 		}
 	}
 	// No selection: created, and read back with no route key.
-	rec := doJSON(api.create, mv, "POST", `{`+base+`}`, "")
+	rec := doJSON(api.Create, mv, "POST", `{`+base+`}`, "")
 	if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
 		t.Fatalf("create without a route -> %d %s", rec.Code, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), `"route`) {
 		t.Errorf("a schedule with no selection reads back with one: %s", rec.Body.String())
 	}
-	var dto scheduleDTO
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	for name, patch := range map[string]string{
 		"route":      `{"route":"vertex"}`,
@@ -106,7 +106,7 @@ func TestFireRefusesRouteSelection(t *testing.T) {
 	for _, mode := range []string{"new", "reuse"} {
 		for _, kind := range []string{"", "claude", "codex"} {
 			// Without a store the first store call would panic: the refusal has to come first.
-			_, _, err := (&wakeFirer{cp: scheduleCPOn(nil)}).fire(t.Context(), store.Schedule{ID: "s", SessionMode: mode, AgentKind: kind,
+			_, _, err := (&WakeFirer{cp: scheduleCPOn(nil)}).Fire(t.Context(), store.Schedule{ID: "s", SessionMode: mode, AgentKind: kind,
 				Route: "vertex", RouteConnection: "c1"}, time.Now())
 			if err == nil || !strings.Contains(err.Error(), "route_unsupported") {
 				t.Errorf("fire %s/%q = %v, want a route_unsupported refusal", mode, kind, err)
@@ -146,8 +146,8 @@ func TestScheduleRouteStoreRoundTrip(t *testing.T) {
 	t.Parallel()
 	api, _, mv := newSchedAPITest(t)
 	st := api.store
-	rec := doJSON(api.create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x"}`, "")
-	var dto scheduleDTO
+	rec := doJSON(api.Create, mv, "POST", `{"spec_kind":"cron","spec":"0 9 * * *","prompt":"x"}`, "")
+	var dto DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &dto)
 	sch, ok, err := st.GetSchedule(t.Context(), dto.ID)
 	if err != nil || !ok || sch.Route != "" || sch.RouteConnection != "" {
@@ -229,7 +229,7 @@ func TestCreatePathsRefuseAnUnservedProvidedRoute(t *testing.T) {
 	}
 	for _, mode := range []string{"new", "reuse"} {
 		// Without a store the first store call would panic: the refusal has to come first.
-		_, _, err := (&wakeFirer{cp: scheduleCPOn(nil)}).fire(t.Context(), store.Schedule{ID: "s", SessionMode: mode, AgentKind: "claude",
+		_, _, err := (&WakeFirer{cp: scheduleCPOn(nil)}).Fire(t.Context(), store.Schedule{ID: "s", SessionMode: mode, AgentKind: "claude",
 			Route: "bedrock-deployment"}, time.Now())
 		if err == nil || !strings.Contains(err.Error(), "route_connection_unavailable") {
 			t.Errorf("fire %s = %v", mode, err)

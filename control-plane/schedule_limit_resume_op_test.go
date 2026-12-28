@@ -25,11 +25,11 @@ func TestLimitResumeIsFoundByItsOp(t *testing.T) {
 	eachDialect(t, func(t *testing.T, e *inboxEnv) {
 		ctx := context.Background()
 		mv := store.MembershipView{MembershipID: e.members["a"], TenantID: e.t1.ID}
-		api := newScheduleAPI(scheduleCPOn(e.st))
+		api := NewAPI(scheduleCPOn(e.st))
 		find := func(mv store.MembershipView, op string) (int, scheduleOutcomeDTO, string) {
 			t.Helper()
 			w := httptest.NewRecorder()
-			api.limitResumeByOp(w, httptest.NewRequest("GET", "/internal/schedules/limit-resume?op="+op, nil), mv)
+			api.LimitResumeByOp(w, httptest.NewRequest("GET", "/internal/schedules/limit-resume?op="+op, nil), mv)
 			var out scheduleOutcomeDTO
 			var bad struct {
 				Error struct {
@@ -42,11 +42,11 @@ func TestLimitResumeIsFoundByItsOp(t *testing.T) {
 		}
 		book := func(at time.Time, op string, want int) string {
 			t.Helper()
-			w := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeOpBody(at, op), "")
+			w := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeOpBody(at, op), "")
 			if w.Code != want {
 				t.Fatalf("book: %d %s, want %d", w.Code, w.Body.String(), want)
 			}
-			return decode[scheduleDTO](t, w).ID
+			return decode[DTO](t, w).ID
 		}
 		wantNone := func(name string, mv store.MembershipView, op string) {
 			t.Helper()
@@ -113,19 +113,19 @@ func TestLimitResumeIsFoundByItsOp(t *testing.T) {
 func TestLimitResumeOpIsChecked(t *testing.T) {
 	api, _, mv := newSchedAPITest(t)
 	at := time.Now().Add(time.Hour)
-	if w := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeBody(at), ""); w.Code != http.StatusCreated {
+	if w := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeBody(at), ""); w.Code != http.StatusCreated {
 		t.Fatalf("control: %d %s", w.Code, w.Body.String())
 	}
 	for _, op := range []string{"", "short", "op_0123456789%20abcdef", strings.Repeat("a", 65)} {
 		w := httptest.NewRecorder()
-		api.limitResumeByOp(w, httptest.NewRequest("GET", "/internal/schedules/limit-resume?op="+op, nil), mv)
+		api.LimitResumeByOp(w, httptest.NewRequest("GET", "/internal/schedules/limit-resume?op="+op, nil), mv)
 		if w.Code != http.StatusBadRequest {
 			t.Errorf("lookup of %q: %d %s, want 400", op, w.Code, w.Body.String())
 		}
 		if op == "" {
 			continue // a booking without an op is an older Agent's
 		}
-		if w := doTokenJSON(api.createLimitResume, mv, "POST", limitResumeOpBody(at, op), ""); w.Code != http.StatusBadRequest {
+		if w := doTokenJSON(api.CreateLimitResume, mv, "POST", limitResumeOpBody(at, op), ""); w.Code != http.StatusBadRequest {
 			t.Errorf("booking with %q: %d %s, want 400", op, w.Code, w.Body.String())
 		}
 	}

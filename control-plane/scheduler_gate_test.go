@@ -56,7 +56,7 @@ type gateEnv struct {
 	mid  string
 	ff   *fakeFirer
 	gate *fakeGate
-	sc   *scheduler
+	sc   *Scheduler
 }
 
 func newGateEnv(t *testing.T, spec string) *gateEnv {
@@ -67,7 +67,7 @@ func newGateEnv(t *testing.T, spec string) *gateEnv {
 		t.Fatal(err)
 	}
 	e := &gateEnv{st: st, ctx: ctx, mid: mid, ff: &fakeFirer{}, gate: &fakeGate{}}
-	e.sc = newScheduler(st, e.ff, time.Minute).withGate(st, e.gate)
+	e.sc = New(st, e.ff, time.Minute).WithGate(st, e.gate)
 	return e
 }
 
@@ -75,7 +75,7 @@ func newGateEnv(t *testing.T, spec string) *gateEnv {
 // the row due again the way a later interval would.
 func (e *gateEnv) tick(t *testing.T, now time.Time) {
 	t.Helper()
-	e.sc.tickAt(e.ctx, now)
+	e.sc.TickAt(e.ctx, now)
 	got, _, _ := e.st.GetSchedule(e.ctx, "sch_g")
 	if got.NextRun <= now.Format(time.RFC3339) {
 		t.Fatalf("next_run %s did not move past %s", got.NextRun, now.Format(time.RFC3339))
@@ -240,8 +240,8 @@ func TestGateNotRunningAndUnreachableAreSilentSkips(t *testing.T) {
 func TestGateUngatedAndUnarmedBehaviour(t *testing.T) {
 	// No gate runner armed: a gated schedule must not fire.
 	e := newGateEnv(t, shortGap)
-	e.sc = newScheduler(e.st, e.ff, time.Minute)
-	e.sc.tickAt(e.ctx, gateNow)
+	e.sc = New(e.st, e.ff, time.Minute)
+	e.sc.TickAt(e.ctx, gateNow)
 	if e.fired() != 0 {
 		t.Fatal("a gated schedule fired with no gate armed")
 	}
@@ -251,7 +251,7 @@ func TestGateUngatedAndUnarmedBehaviour(t *testing.T) {
 	sch.GateKind = ""
 	_ = st.CreateSchedule(ctx, sch)
 	ff := &fakeFirer{}
-	newScheduler(st, ff, time.Minute).tickAt(ctx, gateNow)
+	New(st, ff, time.Minute).TickAt(ctx, gateNow)
 	if len(ff.fired) != 1 {
 		t.Fatalf("ungated schedule fired %d times", len(ff.fired))
 	}
@@ -263,7 +263,7 @@ func TestGateManualRunBypassesTheGate(t *testing.T) {
 	if err := e.st.MarkManualFirePending(e.ctx, "sch_g", e.mid, store.ScheduleOriginConsole, gateSlot, store.NowTS()); err != nil {
 		t.Fatal(err)
 	}
-	e.sc.tickAt(e.ctx, gateNow)
+	e.sc.TickAt(e.ctx, gateNow)
 	if e.fired() != 1 || e.gate.calls != 0 {
 		t.Fatalf("run-now: fired=%d gate calls=%d, want 1 and 0", e.fired(), e.gate.calls)
 	}
@@ -562,7 +562,7 @@ func TestGateUnadvanceableRowIsDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.gate.set(redItems, nil)
-	e.sc.tickAt(e.ctx, gateNow)
+	e.sc.TickAt(e.ctx, gateNow)
 	got := e.row(t)
 	if got.Enabled || e.fired() != 0 || !strings.HasPrefix(got.LastStatus, "error:") {
 		t.Fatalf("enabled=%v fired=%d status=%q", got.Enabled, e.fired(), got.LastStatus)

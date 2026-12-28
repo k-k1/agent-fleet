@@ -26,7 +26,7 @@ func doTokenJSON(h func(http.ResponseWriter, *http.Request, store.MembershipView
 	return rec
 }
 
-func dueIDs(t *testing.T, api scheduleAPI, ctx context.Context) []string {
+func dueIDs(t *testing.T, api API, ctx context.Context) []string {
 	t.Helper()
 	rows, err := api.store.ListDueSchedules(ctx, time.Now().UTC().Add(400*24*time.Hour).Format(time.RFC3339))
 	if err != nil {
@@ -40,9 +40,9 @@ func dueIDs(t *testing.T, api scheduleAPI, ctx context.Context) []string {
 }
 
 // approveCurrent is the Console's approve: it sends the generation of the row it just read.
-func approveCurrent(api scheduleAPI, mv store.MembershipView, id string) *httptest.ResponseRecorder {
+func approveCurrent(api API, mv store.MembershipView, id string) *httptest.ResponseRecorder {
 	sch, _, _ := api.store.GetSchedule(context.Background(), id)
-	return doJSON(api.approve, mv, "POST", fmt.Sprintf(`{"generation":%d}`, sch.Generation), id)
+	return doJSON(api.Approve, mv, "POST", fmt.Sprintf(`{"generation":%d}`, sch.Generation), id)
 }
 
 const approvalBody = `{"spec_kind":"interval","spec":"3600","prompt":"p"}`
@@ -51,11 +51,11 @@ func TestScheduleTokenCreateIsHeldUntilApproved(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	api.holdTokenWrites = true
 
-	rec := doTokenJSON(api.create, mv, "POST", approvalBody, "")
+	rec := doTokenJSON(api.Create, mv, "POST", approvalBody, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create %d %s", rec.Code, rec.Body.String())
 	}
-	var d scheduleDTO
+	var d DTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
 	if !d.ApprovalPending || d.Warning != scheduleHeldNotice {
 		t.Fatalf("not reported as held: %+v", d)
@@ -64,7 +64,7 @@ func TestScheduleTokenCreateIsHeldUntilApproved(t *testing.T) {
 		t.Fatalf("held schedule is due: %v", got)
 	}
 	// run-now is refused while held.
-	if rr := doTokenJSON(api.runNow, mv, "POST", "", d.ID); rr.Code != http.StatusConflict {
+	if rr := doTokenJSON(api.RunNow, mv, "POST", "", d.ID); rr.Code != http.StatusConflict {
 		t.Fatalf("run-now on held: %d", rr.Code)
 	}
 	// The member approves on the Console face (no token mark).
@@ -83,12 +83,12 @@ func TestScheduleTokenCreateIsHeldUntilApproved(t *testing.T) {
 func TestScheduleTokenEditPutsApprovedBackOnHold(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	api.holdTokenWrites = true
-	var d scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	var d DTO
+	_ = json.Unmarshal(doTokenJSON(api.Create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
 	approveCurrent(api, mv, d.ID)
 
 	// An edit that changes nothing does not hold.
-	if rr := doTokenJSON(api.update, mv, "PATCH", `{"prompt":"p"}`, d.ID); rr.Code != 200 || strings.Contains(rr.Body.String(), "approval_pending") {
+	if rr := doTokenJSON(api.Update, mv, "PATCH", `{"prompt":"p"}`, d.ID); rr.Code != 200 || strings.Contains(rr.Body.String(), "approval_pending") {
 		t.Fatalf("label edit held it: %d %s", rr.Code, rr.Body.String())
 	}
 	// The member's own edit of the prompt does not hold either.
@@ -102,10 +102,10 @@ func TestScheduleTokenEditPutsApprovedBackOnHold(t *testing.T) {
 		`{"silent":true}`, `{"wake_policy":"skip"}`, `{"overlap_policy":"queue"}`, `{"deliver_to":["notifications"]}`} {
 		api2, ctx2, _ := newSchedAPITest(t)
 		api2.holdTokenWrites = true
-		var e scheduleDTO
-		_ = json.Unmarshal(doTokenJSON(api2.create, mv, "POST", approvalBody, "").Body.Bytes(), &e)
+		var e DTO
+		_ = json.Unmarshal(doTokenJSON(api2.Create, mv, "POST", approvalBody, "").Body.Bytes(), &e)
 		approveCurrent(api2, mv, e.ID)
-		rr := doTokenJSON(api2.update, mv, "PATCH", patch, e.ID)
+		rr := doTokenJSON(api2.Update, mv, "PATCH", patch, e.ID)
 		if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"approval_pending":true`) {
 			t.Fatalf("%s did not hold: %d %s", patch, rr.Code, rr.Body.String())
 		}
@@ -124,7 +124,7 @@ func TestScheduleTokenEditPutsApprovedBackOnHold(t *testing.T) {
 func TestScheduleTokenWritesCanBeLeftUnheld(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	api.holdTokenWrites = false
-	rec := doTokenJSON(api.create, mv, "POST", approvalBody, "")
+	rec := doTokenJSON(api.Create, mv, "POST", approvalBody, "")
 	if rec.Code != http.StatusCreated || strings.Contains(rec.Body.String(), "approval_pending") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
@@ -136,13 +136,13 @@ func TestScheduleTokenWritesCanBeLeftUnheld(t *testing.T) {
 func TestScheduleHoldClearsPendingRunNow(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	api.holdTokenWrites = true
-	var d scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	var d DTO
+	_ = json.Unmarshal(doTokenJSON(api.Create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
 	approveCurrent(api, mv, d.ID)
-	if rr := doJSON(api.runNow, mv, "POST", "", d.ID); rr.Code != 200 {
+	if rr := doJSON(api.RunNow, mv, "POST", "", d.ID); rr.Code != 200 {
 		t.Fatalf("run-now %d", rr.Code)
 	}
-	doTokenJSON(api.update, mv, "PATCH", `{"prompt":"changed"}`, d.ID)
+	doTokenJSON(api.Update, mv, "PATCH", `{"prompt":"changed"}`, d.ID)
 	sch, _, _ := api.store.GetSchedule(ctx, d.ID)
 	if !sch.ApprovalPending || sch.ManualFirePending {
 		t.Fatalf("pending=%v manual=%v", sch.ApprovalPending, sch.ManualFirePending)
@@ -152,15 +152,15 @@ func TestScheduleHoldClearsPendingRunNow(t *testing.T) {
 func TestScheduleTokenSameTimingPatchKeepsNextRunAndApproval(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	api.holdTokenWrites = true
-	var d scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	var d DTO
+	_ = json.Unmarshal(doTokenJSON(api.Create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
 	approveCurrent(api, mv, d.ID)
 	// A fixed far-future next_run: a recomputed one would be now+3600s, whatever second it runs in.
 	if err := api.store.SetScheduleEnabled(ctx, d.ID, mv.MembershipID, true, "2099-01-01T00:00:00Z", store.NowTS()); err != nil {
 		t.Fatal(err)
 	}
 	before, _, _ := api.store.GetSchedule(ctx, d.ID)
-	rr := doTokenJSON(api.update, mv, "PATCH", `{"spec_kind":"interval","spec":"3600"}`, d.ID)
+	rr := doTokenJSON(api.Update, mv, "PATCH", `{"spec_kind":"interval","spec":"3600"}`, d.ID)
 	if rr.Code != 200 {
 		t.Fatalf("%d %s", rr.Code, rr.Body.String())
 	}
@@ -181,20 +181,20 @@ func TestScheduleHoldIsOnByDefault(t *testing.T) {
 // the generation, so the stale approval is refused and the new version stays held (#4834).
 func TestScheduleApproveRefusesAVersionTheMemberDidNotSee(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	var d scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	var d DTO
+	_ = json.Unmarshal(doTokenJSON(api.Create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
 	seen := d.Generation
-	if rr := doTokenJSON(api.update, mv, "PATCH", `{"prompt":"swapped after the member looked"}`, d.ID); rr.Code != 200 {
+	if rr := doTokenJSON(api.Update, mv, "PATCH", `{"prompt":"swapped after the member looked"}`, d.ID); rr.Code != 200 {
 		t.Fatalf("edit %d %s", rr.Code, rr.Body.String())
 	}
-	rr := doJSON(api.approve, mv, "POST", fmt.Sprintf(`{"generation":%d}`, seen), d.ID)
+	rr := doJSON(api.Approve, mv, "POST", fmt.Sprintf(`{"generation":%d}`, seen), d.ID)
 	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "schedule_changed") {
 		t.Fatalf("stale approve: %d %s", rr.Code, rr.Body.String())
 	}
 	if got := dueIDs(t, api, ctx); len(got) != 0 {
 		t.Fatalf("unseen version became due: %v", got)
 	}
-	if rr := doJSON(api.approve, mv, "POST", "", d.ID); rr.Code != http.StatusBadRequest {
+	if rr := doJSON(api.Approve, mv, "POST", "", d.ID); rr.Code != http.StatusBadRequest {
 		t.Fatalf("approve without a generation: %d", rr.Code)
 	}
 	if rr := approveCurrent(api, mv, d.ID); rr.Code != 200 {
@@ -206,8 +206,8 @@ func TestScheduleApproveRefusesAVersionTheMemberDidNotSee(t *testing.T) {
 // that read an old row cannot write back a stale approval_pending / next_run (#4834).
 func TestScheduleUpdateRefusesAStaleRead(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	var d scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	var d DTO
+	_ = json.Unmarshal(doTokenJSON(api.Create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
 	stale, _, _ := api.store.GetSchedule(ctx, d.ID)
 	if rr := approveCurrent(api, mv, d.ID); rr.Code != 200 {
 		t.Fatal(rr.Body.String())
@@ -237,7 +237,7 @@ func TestScheduleApproveRouteThroughTheMux(t *testing.T) {
 	e := newInboxEnv(t)
 	ctx := context.Background()
 	mid := e.members["a"]
-	tok := mintScheduleToken(scheduleSignKey(e.mgr.tokenSigningRoot()), mid)
+	tok := MintToken(SignKey(e.mgr.tokenSigningRoot()), mid)
 
 	body := strings.NewReader(approvalBody)
 	req := httptest.NewRequest("POST", "/internal/schedules", body)
@@ -247,7 +247,7 @@ func TestScheduleApproveRouteThroughTheMux(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("token create %d %s", rec.Code, rec.Body.String())
 	}
-	d := decode[scheduleDTO](t, rec)
+	d := decode[DTO](t, rec)
 	if !d.ApprovalPending {
 		t.Fatalf("token-created schedule is not held: %+v", d)
 	}
@@ -282,10 +282,10 @@ func TestScheduleApproveRouteThroughTheMux(t *testing.T) {
 // when an edit lands between its read and the UPDATE (#4834).
 func TestStoreApproveScheduleIsConditionalOnGeneration(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
-	var d scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	var d DTO
+	_ = json.Unmarshal(doTokenJSON(api.Create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
 	seen := d.Generation
-	if rr := doTokenJSON(api.update, mv, "PATCH", `{"prompt":"edited after the read"}`, d.ID); rr.Code != 200 {
+	if rr := doTokenJSON(api.Update, mv, "PATCH", `{"prompt":"edited after the read"}`, d.ID); rr.Code != 200 {
 		t.Fatal(rr.Body.String())
 	}
 	ok, err := api.store.ApproveSchedule(ctx, d.ID, mv.MembershipID, seen, "2099-01-01T00:00:00Z", store.NowTS())
@@ -305,12 +305,12 @@ func TestStoreApproveScheduleIsConditionalOnGeneration(t *testing.T) {
 // current one is "not pending". Each order of the two checks fails one of these (#4631).
 func TestScheduleApproveAnswersChangedBeforeNotPending(t *testing.T) {
 	api, _, mv := newSchedAPITest(t)
-	var d scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
+	var d DTO
+	_ = json.Unmarshal(doTokenJSON(api.Create, mv, "POST", approvalBody, "").Body.Bytes(), &d)
 	if rr := approveCurrent(api, mv, d.ID); rr.Code != 200 {
 		t.Fatal(rr.Body.String())
 	}
-	stale := doJSON(api.approve, mv, "POST", fmt.Sprintf(`{"generation":%d}`, d.Generation), d.ID)
+	stale := doJSON(api.Approve, mv, "POST", fmt.Sprintf(`{"generation":%d}`, d.Generation), d.ID)
 	if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), "schedule_changed") {
 		t.Fatalf("original generation: %d %s", stale.Code, stale.Body.String())
 	}
@@ -327,8 +327,8 @@ func TestScheduleApproveAnswersChangedBeforeNotPending(t *testing.T) {
 func TestSchedulePatchReuseTargetResetsLedgerAndHoldsOnlyTokenWrites(t *testing.T) {
 	api, ctx, mv := newSchedAPITest(t)
 	api.holdTokenWrites = true
-	var d scheduleDTO
-	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST",
+	var d DTO
+	_ = json.Unmarshal(doTokenJSON(api.Create, mv, "POST",
 		`{"spec_kind":"interval","spec":"3600","prompt":"p","session_mode":"reuse","reuse_target":"old-sess","missing_target_policy":"fail"}`, "").Body.Bytes(), &d)
 	if d.ID == "" {
 		t.Fatal("create failed")
@@ -355,7 +355,7 @@ func TestSchedulePatchReuseTargetResetsLedgerAndHoldsOnlyTokenWrites(t *testing.
 		t.Fatalf("a member retarget must leave the schedule due: %v", got)
 	}
 
-	tr := doTokenJSON(api.update, mv, "PATCH", `{"reuse_target":"third-sess"}`, d.ID)
+	tr := doTokenJSON(api.Update, mv, "PATCH", `{"reuse_target":"third-sess"}`, d.ID)
 	if tr.Code != 200 || !strings.Contains(tr.Body.String(), `"approval_pending":true`) {
 		t.Fatalf("token retarget not held: %d %s", tr.Code, tr.Body.String())
 	}

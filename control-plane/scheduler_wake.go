@@ -23,7 +23,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// Scheduled execution P2 (docs/log/38 + ADR0021): the real scheduleFirer that turns a
+// Scheduled execution P2 (docs/log/38 + ADR0021): the real Firer that turns a
 // due schedule into a running session. It fills the seam P1 left behind logFirer.
 //
 // Flow per fire:
@@ -43,18 +43,18 @@ import (
 // are finalized alongside the operator MCP in P3. P2 injects the execution nucleus
 // (kind/model/expanded-prompt/report_to/idempotency) and passes dir through verbatim.
 
-type wakeFirer struct {
+type WakeFirer struct {
 	cp schedsrv.CP
 	// settle is how long the keep-alive is held after a fire so the reaper does not
 	// reclaim the freshly-woken workspace before its session runs and reports (★1).
 	settle time.Duration
-	// readyTimeout bounds the wait for the Agent to come up after a wake.
-	readyTimeout time.Duration
+	// ReadyTimeout bounds the wait for the Agent to come up after a wake.
+	ReadyTimeout time.Duration
 	// shelfTimeout bounds the archive-shelf lookup of a skipped reuse fire (0 = shelfLookupTimeout).
 	shelfTimeout time.Duration
 	// sessionReadyTimeout bounds the per-session input-readiness wait a reuse send makes
-	// before typing (awaitSessionReady). Deliberately SEPARATE from readyTimeout: the two
-	// wait for different things. readyTimeout covers a container boot (minutes on ECS),
+	// before typing (awaitSessionReady). Deliberately SEPARATE from ReadyTimeout: the two
+	// wait for different things. ReadyTimeout covers a container boot (minutes on ECS),
 	// while this one covers a CLI drawing its composer in an already-running container —
 	// tying them together would make a wedged session hold a fire slot for the whole boot
 	// budget, on a workspace that is demonstrably up.
@@ -62,7 +62,7 @@ type wakeFirer struct {
 	// readyInterval is the poll gap for awaitSessionReady (0 -> 1s). Tests set it small.
 	readyInterval time.Duration
 	// releases counts keep-alive releases that are scheduled and not yet finished, so a
-	// test can wait for their final presence write (waitReleases). Production never waits.
+	// test can wait for their final presence write (WaitReleases). Production never waits.
 	releases sync.WaitGroup
 }
 
@@ -77,18 +77,18 @@ const (
 	codeHomeOperationInProgress = "home_operation_in_progress"
 )
 
-func newWakeFirer(cp schedsrv.CP, settle, readyTimeout time.Duration) *wakeFirer {
-	return &wakeFirer{
+func NewWakeFirer(cp schedsrv.CP, settle, readyTimeout time.Duration) *WakeFirer {
+	return &WakeFirer{
 		cp:                  cp,
 		settle:              settle,
-		readyTimeout:        readyTimeout,
+		ReadyTimeout:        readyTimeout,
 		sessionReadyTimeout: scheduleSessionReadyWait,
 	}
 }
 
-// pendingLimitResumeID asks an already-running workspace for its own episode record.
+// PendingLimitResumeID asks an already-running workspace for its own episode record.
 // The schedule token is shared by session processes, so a booking retry cannot supply this ID.
-func (f *wakeFirer) pendingLimitResumeID(ctx context.Context, membershipID, target string) string {
+func (f *WakeFirer) PendingLimitResumeID(ctx context.Context, membershipID, target string) string {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if _, active, err := f.cp.Store().GetMembershipByID(ctx, membershipID); err != nil || !active {
@@ -113,7 +113,7 @@ func (f *wakeFirer) pendingLimitResumeID(ctx context.Context, membershipID, targ
 	return reply.ID
 }
 
-func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
+func (f *WakeFirer) Fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
 	// A kind the Agent does not register is refused before the Workspace is woken for it. A row
 	// saved before create/update validated agent_kind can still carry one; it used to launch
 	// claude silently. An assistant fire ignores agent_kind.
@@ -155,12 +155,12 @@ func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 	if !ok {
 		// Soft outcome: the membership was revoked. Record it (not an error) so the
 		// ledger advances and the operator can see why nothing ran.
-		return statusMembershipInactive, "", nil
+		return StatusMembershipInactive, "", nil
 	}
 	res, aerr := f.cp.Resolve(ctx, identityID, sch.MembershipID)
 	if aerr != nil {
 		if aerr.Code == "forbidden_tenant" {
-			return statusMembershipInactive, "", nil
+			return StatusMembershipInactive, "", nil
 		}
 		return "", "", fmt.Errorf("resolve membership: %s", aerr.Message)
 	}
@@ -168,7 +168,7 @@ func (f *wakeFirer) fire(ctx context.Context, sch store.Schedule, slot time.Time
 	return f.fireResolved(ctx, res, sch, slot, wakeOnly)
 }
 
-func (f *wakeFirer) fireResolved(ctx context.Context, res *schedsrv.Workspace, sch store.Schedule, slot time.Time, wakeOnly bool) (string, string, error) {
+func (f *WakeFirer) fireResolved(ctx context.Context, res *schedsrv.Workspace, sch store.Schedule, slot time.Time, wakeOnly bool) (string, string, error) {
 	// 2. wake policy vs live state.
 	state := res.RT.State(ctx)
 	shouldWake, soft := wakeDecision(state, sch.WakePolicy)
@@ -196,7 +196,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *schedsrv.Workspace, s
 		}
 		return "", "", presenceErr
 	}
-	f.scheduleRelease(releasePresence)
+	f.ScheduleRelease(releasePresence)
 	if wakeOnly && !shouldWake {
 		// The Agent fires the timer itself; keep it alive until it has had time to do so.
 		return statusWakeRunning, "", nil
@@ -208,7 +208,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *schedsrv.Workspace, s
 		if wakeOnly {
 			allowed = func(ctx context.Context) *schedsrv.APIError {
 				// The retry can expire while it waits for a fire slot or the start fence.
-				if wakeRetryPending(sch) && !time.Now().Before(slot.Add(scheduleRetryWindow)) {
+				if wakeRetryPending(sch) && !time.Now().Before(slot.Add(RetryWindow)) {
 					return &schedsrv.APIError{Status: http.StatusConflict, Code: codeWakeRetryExpired, Message: "wake retry window elapsed"}
 				}
 				return f.checkWakeBooking(ctx, sch)
@@ -233,8 +233,8 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *schedsrv.Workspace, s
 			// NOT fatal on its own. A readiness overrun is no longer reported as a start
 			// failure at all (runtime_health.go), so this now only catches real ones —
 			// but the tolerance stays: the very next step polls the Agent patiently for
-			// readyTimeout, and a start error that the Agent then contradicts by coming
-			// up must not lose the fire. Remember the error and let awaitAgentReady
+			// ReadyTimeout, and a start error that the Agent then contradicts by coming
+			// up must not lose the fire. Remember the error and let AwaitAgentReady
 			// adjudicate: if the Agent does come up, the fire proceeds; if it does not,
 			// the failure below reports both causes.
 			wakeErr = fmt.Errorf("wake: %s", aerr.Message)
@@ -248,7 +248,7 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *schedsrv.Workspace, s
 	// time is measured in minutes (ecs-ec2) the workspace this fire just woke is usually
 	// answering a tick or two later. Past this point the fire has started talking to the
 	// Agent and a retry could duplicate a prompt, so nothing below is retryable.
-	if err := f.awaitAgentReady(ctx, res.RT); err != nil {
+	if err := f.AwaitAgentReady(ctx, res.RT); err != nil {
 		if wakeErr != nil {
 			return "", "", retryableFireErr(fmt.Errorf("%w (after %v)", err, wakeErr))
 		}
@@ -327,27 +327,27 @@ func (f *wakeFirer) fireResolved(ctx context.Context, res *schedsrv.Workspace, s
 
 // checkWakeBooking runs under the start fence. Stop and retries both change the
 // durable booking, so a scheduler's cached due list cannot authorize a start.
-func (f *wakeFirer) checkWakeBooking(ctx context.Context, sch store.Schedule) *schedsrv.APIError {
+func (f *WakeFirer) checkWakeBooking(ctx context.Context, sch store.Schedule) *schedsrv.APIError {
 	row, ok, err := f.cp.Store().GetSchedule(ctx, sch.ID)
 	if err != nil {
 		return scheduleErr(internalErr(err))
 	}
-	if !ok || !row.Enabled || !isWakeSchedule(row) || row.Spec != sch.Spec || row.NextRun != sch.NextRun {
+	if !ok || !row.Enabled || !IsWake(row) || row.Spec != sch.Spec || row.NextRun != sch.NextRun {
 		return &schedsrv.APIError{Status: http.StatusConflict, Code: codeWakeBookingInactive, Message: "wake booking is no longer due"}
 	}
 	return nil
 }
 
-func (f *wakeFirer) recordWakeRecovery(ctx context.Context, workspaceID, scheduleID string) {
+func (f *WakeFirer) recordWakeRecovery(ctx context.Context, workspaceID, scheduleID string) {
 	log.Printf("scheduler: %s recovered — agent became ready after the start deadline (schedule %s)", workspaceID, scheduleID)
 	_ = f.cp.Store().SetWorkspaceState(ctx, workspaceID, "running")
 	_ = f.cp.TouchWorkspace(ctx, workspaceID)
 }
 
-// scheduleRelease drops the keep-alive after the settle window. time.AfterFunc runs on
+// ScheduleRelease drops the keep-alive after the settle window. time.AfterFunc runs on
 // its own goroutine so the fire path does not block; doneConn is safe on an already-
 // gone workspace (it only decrements a positive counter).
-func (f *wakeFirer) scheduleRelease(release func()) {
+func (f *WakeFirer) ScheduleRelease(release func()) {
 	settle := f.settle
 	if settle <= 0 {
 		settle = 5 * time.Minute
@@ -359,16 +359,16 @@ func (f *wakeFirer) scheduleRelease(release func()) {
 	})
 }
 
-// waitReleases blocks until every scheduled release has run, final presence write included.
+// WaitReleases blocks until every scheduled release has run, final presence write included.
 // A test with a short settle calls it before its database goes away: the release writes
 // workspace activity in a transaction, and closing a pool does not stop a transaction that
 // is already in flight, so a drop of the schema under it can deadlock (SQLSTATE 40P01).
 // With the default 5-minute settle this would block for that long; production never calls it.
-// Call it only after every caller of scheduleRelease has returned: a Wait that sees a zero
+// Call it only after every caller of ScheduleRelease has returned: a Wait that sees a zero
 // counter returns at once, and an Add after it would again race the drop.
-func (f *wakeFirer) waitReleases() { f.releases.Wait() }
+func (f *WakeFirer) WaitReleases() { f.releases.Wait() }
 
-// awaitAgentReady polls the Agent's session list until it responds or readyTimeout
+// AwaitAgentReady polls the Agent's session list until it responds or ReadyTimeout
 // elapses — a just-started container's Agent needs a moment before it accepts a create.
 //
 // ⚠️ The clock starts HERE, at the wake, not at the runtime's own notion of "Start".
@@ -378,9 +378,9 @@ func (f *wakeFirer) waitReleases() { f.releases.Wait() }
 // after Start" clock even begins. A budget picked against that number is ~20s tighter than
 // it reads (measured on the acrt deployment: a fire that logged "healthy 73s after Start"
 // was 93.8s after the wake, and was dropped by the old 90s budget).
-func (f *wakeFirer) awaitAgentReady(ctx context.Context, rt runtime.Runtime) error {
-	deadline := time.Now().Add(f.readyTimeout)
-	if f.readyTimeout <= 0 {
+func (f *WakeFirer) AwaitAgentReady(ctx context.Context, rt runtime.Runtime) error {
+	deadline := time.Now().Add(f.ReadyTimeout)
+	if f.ReadyTimeout <= 0 {
 		deadline = time.Now().Add(runtime.AgentBootBudget)
 	}
 	var lastErr error
@@ -405,7 +405,7 @@ func (f *wakeFirer) awaitAgentReady(ctx context.Context, rt runtime.Runtime) err
 // returns the created session's name so the run history can link to it. The idempotency
 // key collapses a retry onto the first session, and the Agent replays that session's wire
 // body verbatim, so the returned name is stable across a CP restart that re-fires the slot.
-func (f *wakeFirer) injectSession(ctx context.Context, rt runtime.Runtime, body []byte) (string, error) {
+func (f *WakeFirer) injectSession(ctx context.Context, rt runtime.Runtime, body []byte) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "POST", rt.Endpoint()+"/sessions", bytes.NewReader(body))
 	if err != nil {
 		return "", err
@@ -636,9 +636,9 @@ func expandSchedulePrompt(sch store.Schedule, slot time.Time) string {
 	return strings.NewReplacer(pairs...).Replace(sch.Prompt)
 }
 
-// logSchedulerFirerNote records once, at wiring time, which firer is active.
-func logSchedulerFirerNote(f scheduleFirer) {
-	if _, ok := f.(*wakeFirer); ok {
+// LogFirerNote records once, at wiring time, which firer is active.
+func LogFirerNote(f Firer) {
+	if _, ok := f.(*WakeFirer); ok {
 		log.Printf("scheduler: wake firer active (P2 — will wake + inject on due)")
 	}
 }

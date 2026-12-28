@@ -25,19 +25,19 @@ import (
 //
 // This file is P1: the tick loop, the fire ledger (next_run bookkeeping), and the
 // interval/once evaluator. The actual "wake the workspace and inject a session"
-// is P2 and lives behind the scheduleFirer seam, so the skeleton is safe to run on
+// is P2 and lives behind the Firer seam, so the skeleton is safe to run on
 // its own — the default firer only logs and never touches a workspace.
 //
 // The cron evaluator and its TZ/DST semantics are internal/cronspec.
 
-// scheduleFirer performs the side-effecting execution of a due schedule. P1 ships
+// Firer performs the side-effecting execution of a due schedule. P1 ships
 // logFirer (no-op + log); P2 implements wake + create_session injection against this
 // same interface. slot is the fire instant taken from next_run. The returned status
 // is stamped into last_status (short token, e.g. "fired" / "skipped_rate_limited").
 // session is the session the fire drove (created for session_mode=new, the reuse target
 // for session_mode=reuse) so the run history can link to it; empty when nothing ran.
-type scheduleFirer interface {
-	fire(ctx context.Context, sch store.Schedule, slot time.Time) (status, session string, err error)
+type Firer interface {
+	Fire(ctx context.Context, sch store.Schedule, slot time.Time) (status, session string, err error)
 }
 
 // logFirer is the P1 default: it records that a schedule came due without waking any
@@ -45,14 +45,14 @@ type scheduleFirer interface {
 // the P2 wake path exists.
 type logFirer struct{}
 
-func (logFirer) fire(_ context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
+func (logFirer) Fire(_ context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
 	log.Printf("scheduler: schedule %s due at %s (P1 no-op firer — wake/inject is P2; kind=%s repo=%s)",
 		sch.ID, slot.UTC().Format(time.RFC3339), sch.AgentKind, sch.Repo)
 	return "fired_noop", "", nil
 }
 
-// scheduleStore is the narrow store view the scheduler needs (docs/log/23 narrow view).
-type scheduleStore interface {
+// Store is the narrow store view the scheduler needs (docs/log/23 narrow view).
+type Store interface {
 	schedlimit.HeldStore
 	ListDueSchedules(ctx context.Context, nowRFC string) ([]store.Schedule, error)
 	RecordScheduleFire(ctx context.Context, id string, from store.ScheduleArm, lastRun, lastStatus, nextRun string, enabled bool, updatedAt string) (bool, error)
@@ -71,7 +71,7 @@ type scheduleStore interface {
 // scheduleRunKeep bounds the per-schedule run history (docs/log/38 P3 get_schedule_runs).
 const scheduleRunKeep = 50
 
-// scheduleRetryWindow is how long past its slot a fire may be re-attempted before the
+// RetryWindow is how long past its slot a fire may be re-attempted before the
 // failure becomes final. It exists because "the workspace is not answering yet" is a
 // STATE, not a verdict: the fire itself woke that workspace, and on ecs-ec2 the wake is
 // minutes long and varies by tens of seconds run to run. Advancing the ledger on the first
@@ -80,41 +80,41 @@ const scheduleRunKeep = 50
 //
 // Bounded, because a retry re-wakes a stopped workspace: a workspace that can never come
 // up must stop costing wakes and must surface as a failure instead of retrying forever.
-const scheduleRetryWindow = 15 * time.Minute
+const RetryWindow = 15 * time.Minute
 
-// scheduleRetryable marks a fire error that may be re-attempted on a later tick. Only the
+// Retryable marks a fire error that may be re-attempted on a later tick. Only the
 // firer may decide this, and only where NOTHING has been delivered yet — a retry after a
 // prompt reached the Agent would duplicate it (assistant/reuse have no per-slot idempotency
 // key). Everything past the readiness wait is therefore final by construction, except the binding
 // of a run that may post to Teams: its create carries the key and finds the same session again.
-type scheduleRetryable struct{ err error }
+type Retryable struct{ err error }
 
-func (e scheduleRetryable) Error() string { return e.err.Error() }
-func (e scheduleRetryable) Unwrap() error { return e.err }
+func (e Retryable) Error() string { return e.err.Error() }
+func (e Retryable) Unwrap() error { return e.err }
 
-func retryableFireErr(err error) error { return scheduleRetryable{err: err} }
+func retryableFireErr(err error) error { return Retryable{err: err} }
 
-// statusMembershipInactive is the outcome the firer reports when the schedule's owner
+// StatusMembershipInactive is the outcome the firer reports when the schedule's owner
 // membership is no longer active (revoked / tenant access removed). It is durable, not a
 // blip — the lookup succeeded and found no active membership — so fireOne disables the
 // row on it rather than letting it no-op forever where nobody can see it.
-const statusMembershipInactive = "skipped_membership_inactive"
+const StatusMembershipInactive = "skipped_membership_inactive"
 
-// scheduleJitterMax caps the deterministic per-schedule fire jitter (★2 thundering-herd
+// JitterMax caps the deterministic per-schedule fire jitter (★2 thundering-herd
 // → host-OOM mitigation). Set once at startup from AF_SCHEDULE_JITTER; 0 disables. A
 // package global (not a param) so both initialNextRun and advanceNextRun apply it
 // without threading config through the operator API. Defaults to 0 so unit tests that
 // assert exact fire instants are unaffected.
-var scheduleJitterMax time.Duration
+var JitterMax time.Duration
 
-// schedulerRunning reports whether the CP scheduler goroutine was started this process
+// Running reports whether the CP scheduler goroutine was started this process
 // (AF_SCHEDULER_INTERVAL > 0). The operator API reads it so create_schedule / run_now can
 // warn that a definition will never fire on a deployment where the scheduler is disabled
 // (the default) — otherwise those calls succeed silently and nothing ever runs. Set once
 // at startup in main.go before the HTTP server serves; read-only afterward.
-var schedulerRunning bool
+var Running bool
 
-// scheduleJitter returns a stable offset in [0, scheduleJitterMax] derived from the
+// scheduleJitter returns a stable offset in [0, JitterMax] derived from the
 // schedule id, so many schedules aligned to the same wall-clock (e.g. everyone at 09:00)
 // fire spread across a window instead of all waking at once. Deterministic — the same
 // schedule always jitters by the same amount — so the deferral is reproducible across CP
@@ -129,10 +129,10 @@ var schedulerRunning bool
 // spread by its own phase, and deferring it each period would drift it; a once is an
 // exact user-chosen instant we must not move).
 func scheduleJitter(scheduleID string) time.Duration {
-	if scheduleJitterMax <= 0 || scheduleID == "" {
+	if JitterMax <= 0 || scheduleID == "" {
 		return 0
 	}
-	maxSecs := int64(scheduleJitterMax / time.Second)
+	maxSecs := int64(JitterMax / time.Second)
 	if maxSecs <= 0 {
 		return 0
 	}
@@ -150,9 +150,9 @@ func jitterForSchedule(sch store.Schedule) time.Duration {
 	return scheduleJitter(sch.ID)
 }
 
-type scheduler struct {
-	store    scheduleStore
-	firer    scheduleFirer
+type Scheduler struct {
+	store    Store
+	firer    Firer
 	interval time.Duration
 	// gateStore / gateRunner arm the gate step of a gated schedule (scheduler_gate.go). Unset, a
 	// gated schedule is never fired.
@@ -160,17 +160,17 @@ type scheduler struct {
 	gateRunner schedGateRunner
 	// queue is the message queues' work (internal/memosrv/delivery.go). Unset, the tick does none.
 	queue                memoQueueTick
-	pendingLimitResumeID func(context.Context, string, string) string
+	PendingLimitResumeID func(context.Context, string, string) string
 }
 
-func newScheduler(st scheduleStore, firer scheduleFirer, interval time.Duration) *scheduler {
+func New(st Store, firer Firer, interval time.Duration) *Scheduler {
 	if firer == nil {
 		firer = logFirer{}
 	}
-	return &scheduler{store: st, firer: firer, interval: interval}
+	return &Scheduler{store: st, firer: firer, interval: interval}
 }
 
-func (sc *scheduler) run(ctx context.Context) {
+func (sc *Scheduler) Run(ctx context.Context) {
 	log.Printf("scheduler: interval=%s (P1 skeleton — firer=%T)", sc.interval, sc.firer)
 	t := time.NewTicker(sc.interval)
 	defer t.Stop()
@@ -179,13 +179,13 @@ func (sc *scheduler) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			sc.tick(ctx)
+			sc.Tick(ctx)
 		}
 	}
 }
 
-// tick fires every schedule that is due as of now, advancing each one's ledger.
-func (sc *scheduler) tick(ctx context.Context) { sc.tickAt(ctx, time.Now().UTC()) }
+// Tick fires every schedule that is due as of now, advancing each one's ledger.
+func (sc *Scheduler) Tick(ctx context.Context) { sc.TickAt(ctx, time.Now().UTC()) }
 
 // schedulerMaxConcurrentFires bounds how many due schedules fire in parallel per
 // tick: enough that one cold wake (up to ~5 min) or assistant turn (up to ~8 min)
@@ -193,16 +193,16 @@ func (sc *scheduler) tick(ctx context.Context) { sc.tickAt(ctx, time.Now().UTC()
 // stampede the host with simultaneous container wakes.
 const schedulerMaxConcurrentFires = 2 * memosrv.SendsPerTick
 
-// tickAt is tick with an injected clock so the jitter gate is unit-testable.
+// TickAt is Tick with an injected clock so the jitter gate is unit-testable.
 // Due schedules fire CONCURRENTLY (capped); the tick still waits for them all, so
 // a schedule can never double-fire — the next tick only lists rows whose ledger
-// this one has already advanced, or (scheduleRetryWindow) deliberately left where it
+// this one has already advanced, or (RetryWindow) deliberately left where it
 // was for a re-attempt, which cannot start until this tick's attempt has returned.
 //
 // The message queues ride the same tick (ADR 0137 section 6): their reconciliation runs first,
 // bounded by its own deadline, and their sends take at most memosrv.SendsPerTick of the fire
 // slots, after the schedules have been handed theirs.
-func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
+func (sc *Scheduler) TickAt(ctx context.Context, now time.Time) {
 	var sends []store.MemoDelivery
 	var wakes []func(context.Context)
 	if sc.queue != nil {
@@ -216,7 +216,7 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 			_, wakes = sc.queue.Dispatch(ctx, now, 0)
 		}
 	}
-	if _, _, err := schedlimit.ReleaseHeld(ctx, sc.store, now, scheduleRetryWindow, sc.pendingLimitResumeID); err != nil {
+	if _, _, err := schedlimit.ReleaseHeld(ctx, sc.store, now, RetryWindow, sc.PendingLimitResumeID); err != nil {
 		log.Printf("scheduler: release held usage-limit resumes: %v", err)
 	}
 	if st, ok := sc.store.(teamsPostSettler); ok {
@@ -274,12 +274,12 @@ func (sc *scheduler) tickAt(ctx context.Context, now time.Time) {
 // disabled (a spent "once"). A firer error is recorded as an "error:" status but
 // does not stop the ledger from advancing — otherwise a permanently failing schedule
 // would re-fire every tick.
-func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.Time) {
+func (sc *Scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.Time) {
 	slot, err := time.Parse(time.RFC3339, sch.NextRun)
 	if err != nil {
 		slot = now // defensive: a corrupt next_run should not wedge the loop
 	}
-	if isWakeSchedule(sch) {
+	if IsWake(sch) {
 		sc.fireWake(ctx, sch, slot, now)
 		return
 	}
@@ -293,7 +293,7 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 		}
 		gated = true
 	}
-	status, session, ferr := sc.firer.fire(ctx, sch, slot)
+	status, session, ferr := sc.firer.Fire(ctx, sch, slot)
 	if ferr != nil {
 		// Retryable and still inside the window: leave the ledger ALONE so this same slot
 		// is listed again on the next tick. Nothing is recorded — not last_status, not a
@@ -301,12 +301,12 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 		// the row that eventually lands (fired or error) is the honest account of it.
 		// Leaving next_run untouched is also what keeps the retry on the nominal slot, so
 		// the idempotency key, {{time}} and manual_fire_pending all stay put.
-		var retry scheduleRetryable
+		var retry Retryable
 		// A gated fire has already claimed its slot (next_run moved on), so there is no slot left to
 		// re-list: its failure is final, and the fingerprint stays claimed (at-most-once).
-		if !gated && errors.As(ferr, &retry) && now.Before(slot.Add(scheduleRetryWindow)) {
+		if !gated && errors.As(ferr, &retry) && now.Before(slot.Add(RetryWindow)) {
 			log.Printf("scheduler: schedule %s not delivered yet (%v) — retrying on a later tick (slot %s, until %s)",
-				sch.ID, ferr, slot.UTC().Format(time.RFC3339), slot.Add(scheduleRetryWindow).UTC().Format(time.RFC3339))
+				sch.ID, ferr, slot.UTC().Format(time.RFC3339), slot.Add(RetryWindow).UTC().Format(time.RFC3339))
 			return
 		}
 		status = "error:" + truncStatus(ferr.Error())
@@ -334,9 +334,9 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 	// read — an invisible schedule that quietly keeps ticking. Disable it instead: the
 	// membership id is stable per (identity, tenant) (EnsureMembership upserts on that
 	// pair), so the row is still this person's when they are re-invited, and the restore
-	// resumes it (resumeSchedulesHeldByRemoval).
+	// resumes it (ResumeHeldByRemoval).
 	nowRFC := now.UTC().Format(time.RFC3339)
-	if status == statusMembershipInactive {
+	if status == StatusMembershipInactive {
 		if !sc.holdForRemoval(ctx, sch, nowRFC) {
 			return
 		}
@@ -373,16 +373,16 @@ func (sc *scheduler) fireOne(ctx context.Context, sch store.Schedule, now time.T
 	// notification center, which is the WS-independent durable sink (the CP store,
 	// unlike the operator conversation which lives in the possibly-stopped agent).
 	// A successful fire reports itself via the session's report_to (docs/log/30).
-	if scheduleNotifyStatus(status) {
+	if NotifyStatus(status) {
 		sc.notifyOutcome(ctx, sch, slot, status, nowRFC)
 	}
 }
 
-// resumeSchedulesHeldByRemoval is the restore half of holdForRemoval: re-inviting a removed
+// ResumeHeldByRemoval is the restore half of holdForRemoval: re-inviting a removed
 // member brings back the schedules the scheduler paused because of the removal, so a
 // restore needs no clean-up by the owner. Which rows those are is the held_by_removal mark,
 // which every owner-side write clears, so a schedule its owner paused stays paused.
-func resumeSchedulesHeldByRemoval(ctx context.Context, st store.ScheduleStore, membershipID string) (int, error) {
+func ResumeHeldByRemoval(ctx context.Context, st store.ScheduleStore, membershipID string) (int, error) {
 	rows, err := st.ListSchedules(ctx, membershipID)
 	if err != nil {
 		return 0, err
@@ -430,8 +430,8 @@ func resumeHeldSchedule(ctx context.Context, st interface {
 // a re-invite that committed while the pause was being written found nothing held to
 // resume, so the pause is undone here. Between the two, a restore either sees the hold or
 // is seen by this re-read, so no restored owner is left with a paused schedule.
-func (sc *scheduler) holdForRemoval(ctx context.Context, sch store.Schedule, nowRFC string) bool {
-	held, err := sc.store.HoldScheduleForRemoval(ctx, sch.ID, sch.NextRun, nowRFC, statusMembershipInactive, nowRFC)
+func (sc *Scheduler) holdForRemoval(ctx context.Context, sch store.Schedule, nowRFC string) bool {
+	held, err := sc.store.HoldScheduleForRemoval(ctx, sch.ID, sch.NextRun, nowRFC, StatusMembershipInactive, nowRFC)
 	if err != nil {
 		log.Printf("scheduler: WARNING hold %s for its removed owner failed — next tick retries: %v", sch.ID, err)
 		return false
@@ -464,7 +464,7 @@ type teamsRunEnder interface {
 }
 
 // endUnstartedTeamsRun closes the run of a fire that failed for good, so that nothing can post for it.
-func (sc *scheduler) endUnstartedTeamsRun(ctx context.Context, sch store.Schedule, slot, now time.Time) {
+func (sc *Scheduler) endUnstartedTeamsRun(ctx context.Context, sch store.Schedule, slot, now time.Time) {
 	st, ok := sc.store.(teamsRunEnder)
 	if !ok || sch.FireOrigin() != store.ScheduleOriginTimer {
 		return
@@ -474,7 +474,7 @@ func (sc *scheduler) endUnstartedTeamsRun(ctx context.Context, sch store.Schedul
 	}
 }
 
-// scheduleNotifyStatus reports whether an outcome deserves an unattended-failure
+// NotifyStatus reports whether an outcome deserves an unattended-failure
 // notification. Hard failures always do; among the soft skips, quota/rate-limit/
 // membership/target-missing are surprises worth surfacing. skipped_overlap is also
 // surfaced: the fire WAS due and expected to deliver but couldn't because the reuse
@@ -482,12 +482,12 @@ func (sc *scheduler) endUnstartedTeamsRun(ctx context.Context, sch store.Schedul
 // never run, the same "unattended non-delivery" class as the sbk7oej drop. Only
 // skipped_stopped stays quiet — a policy "skip" of a stopped workspace is the user's
 // explicit no-wake choice where nothing was expected to run (recorded in history only).
-func scheduleNotifyStatus(status string) bool {
+func NotifyStatus(status string) bool {
 	if strings.HasPrefix(status, "error") {
 		return true
 	}
 	switch status {
-	case "skipped_quota", "skipped_rate_limited", statusMembershipInactive,
+	case "skipped_quota", "skipped_rate_limited", StatusMembershipInactive,
 		"skipped_target_missing", statusTargetArchived, "skipped_overlap":
 		return true
 	}
@@ -497,7 +497,7 @@ func scheduleNotifyStatus(status string) bool {
 // notifyOutcome inserts a membership-scoped notification for a failed/skipped fire. The
 // EventID is deterministic per (schedule, slot) so a CP-restart re-fire of the same slot
 // does not double-notify (InsertNotification is ON CONFLICT DO NOTHING).
-func (sc *scheduler) notifyOutcome(ctx context.Context, sch store.Schedule, slot time.Time, status, nowRFC string) {
+func (sc *Scheduler) notifyOutcome(ctx context.Context, sch store.Schedule, slot time.Time, status, nowRFC string) {
 	label := sch.SpecLabel
 	if label == "" {
 		label = sch.ID
@@ -586,8 +586,8 @@ func advanceNextRun(sch store.Schedule, after time.Time) (nextRun string, keepEn
 	}
 }
 
-// runsInWeek counts the fires of the seven days after now, up to one a minute.
-func runsInWeek(sch store.Schedule, now time.Time) int {
+// RunsInWeek counts the fires of the seven days after now, up to one a minute.
+func RunsInWeek(sch store.Schedule, now time.Time) int {
 	end := now.Add(7 * 24 * time.Hour)
 	n := 0
 	next, err := initialNextRun(sch, now)
@@ -665,25 +665,25 @@ const (
 	statusWakeCancelled = "cancelled_wake"
 )
 
-// fireWake retries refusals within scheduleRetryWindow of the original watch time.
+// fireWake retries refusals within RetryWindow of the original watch time.
 // The retry time and previous attempt time carry the backoff across restarts.
-func (sc *scheduler) fireWake(ctx context.Context, sch store.Schedule, due, now time.Time) {
+func (sc *Scheduler) fireWake(ctx context.Context, sch store.Schedule, due, now time.Time) {
 	slot, slotErr := time.Parse(time.RFC3339, sch.Spec)
 	if slotErr != nil {
 		slot = due
 	}
-	deadline := slot.Add(scheduleRetryWindow)
+	deadline := slot.Add(RetryWindow)
 	// An untried booking still catches up after CP downtime. Once an attempt
 	// has been deferred, its original watch time governs the retry deadline.
 	if wakeRetryPending(sch) && (slotErr != nil || !now.Before(deadline)) {
 		sc.finishWake(ctx, sch, sch.LastStatus, slot, now)
 		return
 	}
-	status, _, err := sc.firer.fire(ctx, sch, slot)
+	status, _, err := sc.firer.Fire(ctx, sch, slot)
 	if err != nil && status == "" {
 		status = "error:" + truncStatus(err.Error())
 	}
-	var retry scheduleRetryable
+	var retry Retryable
 	if slotErr == nil && errors.As(err, &retry) {
 		delay := time.Minute
 		if last, err := time.Parse(time.RFC3339, sch.LastRun); wakeRetryPending(sch) && err == nil {
@@ -710,13 +710,13 @@ func wakeRetryPending(sch store.Schedule) bool {
 // finishWake disarms a spent booking and commits any notification in the same transaction.
 // Stop or Agent cleanup can delete the booking first, in which case the attempt has no outcome
 // to report. Once disarmed, the row cannot fire again even if cleanup fails.
-func (sc *scheduler) finishWake(ctx context.Context, sch store.Schedule, status string, slot, now time.Time) {
+func (sc *Scheduler) finishWake(ctx context.Context, sch store.Schedule, status string, slot, now time.Time) {
 	nowRFC := now.UTC().Format(time.RFC3339)
 	failed := strings.HasPrefix(status, "error:") || strings.HasPrefix(status, "skipped_")
 	var notice *store.Notification
 	// A re-invite may restore the owner before the booking disarms, but the wake
 	// was already refused while the membership was inactive.
-	if failed && status != statusMembershipInactive {
+	if failed && status != StatusMembershipInactive {
 		payload, _ := json.Marshal(map[string]string{
 			"at": slot.UTC().Format(time.RFC3339), "reason": watchWakeFailureReason(status),
 		})
@@ -765,8 +765,8 @@ type memoQueueTick interface {
 	Send(ctx context.Context, d store.MemoDelivery)
 }
 
-// withQueue arms the scheduler's queue work.
-func (sc *scheduler) withQueue(q memoQueueTick) *scheduler {
+// WithQueue arms the scheduler's queue work.
+func (sc *Scheduler) WithQueue(q memoQueueTick) *Scheduler {
 	sc.queue = q
 	return sc
 }
