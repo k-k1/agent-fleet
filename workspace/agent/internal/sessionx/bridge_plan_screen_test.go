@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
@@ -20,6 +22,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 const (
@@ -1167,18 +1170,63 @@ func TestStopNoteSharesOneDeadline(t *testing.T) {
 	}
 }
 
-// What a stop waits for of its pane lookup ends with the deadline, also when tmux's child keeps the
-// output pipe open after the client is killed.
+// What a stop waits for of its pane lookup ends with the deadline, also when the lookup does not come
+// back then: tmux's child can keep the output pipe open after the client is killed.
 func TestStopDoesNotWaitForAPaneLookupPastTheDeadline(t *testing.T) {
 	_, _, _ = overwrittenPlan(t, "permission")
-	sent := tmuxScreen{screen: livePlanDialog(t), panes: "sleep 20 & exec sleep 20"}.install(t)
-	start := time.Now()
-	if rec := postTurn(t, "planner", `{"op":"interrupt"}`); rec.Code != 200 || len(sent()) != 1 {
-		t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+	sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
+	// The lookup is held until the test ends, so a stop that answers did not wait for it. Timing
+	// the stop instead would time its disk writes too, which a busy host stretches without bound.
+	entered, release := make(chan time.Duration, 1), make(chan struct{}) // what was left of its deadline
+	prev := findLaunchPane
+	findLaunchPane = func(ctx context.Context, _ string) (tmuxx.LaunchPane, bool) {
+		left := time.Duration(math.MaxInt64) // no deadline
+		if deadline, ok := ctx.Deadline(); ok {
+			left = time.Until(deadline)
+		}
+		select {
+		case entered <- left:
+		default:
+		}
+		<-release
+		return tmuxx.LaunchPane{}, false
 	}
-	if took := time.Since(start); took > planNoteWait/4+500*time.Millisecond {
-		t.Errorf("the stop took %v", took)
+	var stop sync.WaitGroup
+	t.Cleanup(func() { close(release); stop.Wait(); findLaunchPane = prev })
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	stop.Add(1)
+	go func() { defer stop.Done(); answer <- postTurn(t, "planner", `{"op":"interrupt"}`) }()
+	select {
+	case rec := <-answer:
+		if rec.Code != 200 || len(sent()) != 1 {
+			t.Fatalf("the stop: %d %s, keys %q", rec.Code, rec.Body, sent())
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the stop waits for its pane lookup")
 	}
+	select {
+	case left := <-entered:
+		if left > planNoteWait/4 {
+			t.Errorf("the stop gave its pane lookup %v, more than %v", left, planNoteWait/4)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the stop did not look for the launched pane")
+	}
+}
+
+// boundedLookup stops waiting when its share of the deadline is over, on a clock no load moves.
+func TestBoundedLookupStopsWaitingAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		start := time.Now()
+		if boundedLookup(func(context.Context) bool { <-release; return true })(context.Background()) {
+			t.Error("a lookup that did not answer counted as an answer")
+		}
+		if took := time.Since(start); took != planNoteWait/4 {
+			t.Errorf("waited %v, want %v", took, planNoteWait/4)
+		}
+	})
 }
 
 // The context a note gives its lookup ends within planNoteWait, and the stop's lookup is bounded
