@@ -24,7 +24,7 @@ func TestPutGithubTokenSendsTheRefreshPairAndClientID(t *testing.T) {
 	}))
 	defer agent.Close()
 
-	renewable, aerr := putGithubToken(agent.URL, "fake-agent-token", "fake-client-id", ghTokenPair{
+	renewable, aerr := putGithubToken(agentHTTPClient, agent.URL, "fake-agent-token", "fake-client-id", ghTokenPair{
 		Access: "fake-access", Refresh: "fake-refresh", ExpiresIn: 28800, RefreshExpiresIn: 15811200,
 	})
 	if aerr != nil || !renewable {
@@ -57,7 +57,7 @@ func TestPutGithubTokenWithoutARefreshTokenIsUnchanged(t *testing.T) {
 		_, _ = w.Write([]byte(`{"connected":true}`))
 	}))
 	defer agent.Close()
-	renewable, aerr := putGithubToken(agent.URL, "", "fake-client-id", ghTokenPair{Access: "fake-access"})
+	renewable, aerr := putGithubToken(agentHTTPClient, agent.URL, "", "fake-client-id", ghTokenPair{Access: "fake-access"})
 	if aerr != nil || renewable {
 		t.Fatalf("renewable=%v err=%v", renewable, aerr)
 	}
@@ -73,7 +73,7 @@ func TestPutGithubTokenToAnOlderAgentIsNotRenewable(t *testing.T) {
 		_, _ = w.Write([]byte(`{"connected":true,"host":"github.com","username":"x-access-token"}`))
 	}))
 	defer agent.Close()
-	renewable, aerr := putGithubToken(agent.URL, "", "fake-client-id", ghTokenPair{Access: "a", Refresh: "r", ExpiresIn: 1})
+	renewable, aerr := putGithubToken(agentHTTPClient, agent.URL, "", "fake-client-id", ghTokenPair{Access: "a", Refresh: "r", ExpiresIn: 1})
 	if aerr != nil || renewable {
 		t.Fatalf("renewable=%v err=%v", renewable, aerr)
 	}
@@ -84,7 +84,7 @@ func TestPutGithubTokenErrorsCarryNoToken(t *testing.T) {
 		http.Error(w, "store is read-only", http.StatusInternalServerError)
 	}))
 	defer agent.Close()
-	_, aerr := putGithubToken(agent.URL, "", "fake-client-id", ghTokenPair{Access: "fake-access", Refresh: "fake-refresh"})
+	_, aerr := putGithubToken(agentHTTPClient, agent.URL, "", "fake-client-id", ghTokenPair{Access: "fake-access", Refresh: "fake-refresh"})
 	if aerr == nil || strings.Contains(aerr.message, "fake-access") || strings.Contains(aerr.message, "fake-refresh") {
 		t.Fatalf("err=%+v", aerr)
 	}

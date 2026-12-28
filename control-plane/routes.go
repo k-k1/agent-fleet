@@ -868,11 +868,12 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	// the tenant's, and the tenant's row lives in the CP's database. GitHub's device
 	// flow used to be proxied to the Agent (restLogin), which is why the paths keep
 	// their shape — the Console calls exactly the same two endpoints.
-	mux.HandleFunc("POST /api/connections/git/github/oauth/start", cfg.handleGithubDeviceStart)
-	mux.HandleFunc("POST /api/connections/git/github/oauth/poll", cfg.handleGithubDevicePoll)
-	mux.HandleFunc("GET /api/connections/git/bitbucket/oauth/start", cfg.handleBitbucketOAuthStart)
-	mux.HandleFunc("GET /api/oauth/bitbucket/callback", cfg.handleBitbucketOAuthCallback)
-	mux.HandleFunc("GET /api/oauth/jira/callback", cfg.handleJiraOAuthCallback)
+	conn := cfg.connections()
+	mux.HandleFunc("POST /api/connections/git/github/oauth/start", conn.handleGithubDeviceStart)
+	mux.HandleFunc("POST /api/connections/git/github/oauth/poll", conn.handleGithubDevicePoll)
+	mux.HandleFunc("GET /api/connections/git/bitbucket/oauth/start", conn.handleBitbucketOAuthStart)
+	mux.HandleFunc("GET /api/oauth/bitbucket/callback", conn.handleBitbucketOAuthCallback)
+	mux.HandleFunc("GET /api/oauth/jira/callback", conn.handleJiraOAuthCallback)
 	mux.HandleFunc("POST /api/connections/teams/oauth/start", withRes(cfg.handleTeamsOAuthStart))
 	mux.HandleFunc("DELETE /api/connections/teams", proxy.withResolved(cfg.teamsDisconnect(rest)))
 	mux.HandleFunc("POST /api/connections/teams/confirm", proxy.withResolved(cfg.teamsConfirm(rest)))
@@ -950,7 +951,7 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	// OAuth (docs/log/80 §80.17): the CP builds the authorize URL on start, then receives
 	// the callback and passes the token to the Agent (same shape as Bitbucket,
 	// oauth_jira.go). Only the site choice is a Console -> Agent proxy.
-	mux.HandleFunc("POST /api/connections/jira/oauth/start", cfg.handleJiraOAuthStart)
+	mux.HandleFunc("POST /api/connections/jira/oauth/start", conn.handleJiraOAuthStart)
 }
 
 // Internal git provider (docs/reference/internal-git-provider, ADR 0010).

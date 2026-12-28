@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/errref"
-	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/errref"
+	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 )
 
 // BitbucketTokenURL is a var, not a const, for one reason: a refresh is a real HTTP
@@ -152,10 +153,8 @@ type RefreshToken struct {
 
 // BitbucketRefresh exchanges a refresh token for a fresh access token.
 //
-// The retry policy moved here with the grant, and it is the Agent's old one because the
-// reason for it is unchanged: this call backs the repo/branch pickers AND the git
-// credential helper, so one blip surfaces as an intermittent 401 that a manual retry
-// hides. Transient (transport / 429 / 5xx) is retried; a 4xx like invalid_grant is
+// It retries because this call backs the repo/branch pickers AND the git credential helper,
+// so one blip surfaces as an intermittent 401 that a manual retry hides. Transient (transport / 429 / 5xx) is retried; a 4xx like invalid_grant is
 // permanent — the refresh token was revoked — and returns at once so the caller can
 // stop asking and prompt for a reconnect.
 func BitbucketRefresh(key, secret, refreshToken string) (RefreshToken, *APIError) {

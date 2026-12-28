@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 )
@@ -143,14 +144,14 @@ func (m *manager) githubCard(ctx context.Context, tenantID string, b *gitOAuthBo
 		return err
 	}
 	b.Source, b.IsDefault = app.Source, app.Default
-	if app.Source == ghSourceCustom {
+	if app.Source == githubapp.SourceCustom {
 		b.AppType, b.AppTypeBy, b.InstallURL = app.Type, app.TypeBy, app.InstallURL
 	} else {
 		b.ClientID = ""
 	}
 	b.Builtin = &githubBuiltinWire{
-		OAuthApp:      m.githubBuiltinAvailable(ghSourceBuiltinOAuth),
-		GitHubApp:     m.githubBuiltinAvailable(ghSourceBuiltinApp),
+		OAuthApp:      m.githubBuiltinAvailable(githubapp.SourceBuiltinOAuth),
+		GitHubApp:     m.githubBuiltinAvailable(githubapp.SourceBuiltinApp),
 		OffByOperator: m.githubBuiltinOff,
 	}
 	return nil
@@ -344,13 +345,13 @@ func (g githubSave) auditDetail() string {
 func (m *manager) prepareGitHubSave(b *gitOAuthBody) (githubSave, *apiError) {
 	src := strings.TrimSpace(b.Source)
 	if src == "" {
-		src = ghSourceCustom
+		src = githubapp.SourceCustom
 	}
 	switch src {
-	case ghSourceNone:
+	case githubapp.SourceNone:
 		b.ClientID = ""
 		return githubSave{source: src}, nil
-	case ghSourceBuiltinOAuth, ghSourceBuiltinApp:
+	case githubapp.SourceBuiltinOAuth, githubapp.SourceBuiltinApp:
 		if !m.githubBuiltinAvailable(src) {
 			return githubSave{}, &apiError{http.StatusBadRequest, "builtin_unavailable",
 				"this deployment does not offer the built-in GitHub app " + src}
@@ -359,7 +360,7 @@ func (m *manager) prepareGitHubSave(b *gitOAuthBody) (githubSave, *apiError) {
 		// app without rewriting rows.
 		b.ClientID = ""
 		return githubSave{source: src}, nil
-	case ghSourceCustom:
+	case githubapp.SourceCustom:
 	default:
 		return githubSave{}, &apiError{http.StatusBadRequest, "bad_source", "unknown source: " + src}
 	}
@@ -368,19 +369,19 @@ func (m *manager) prepareGitHubSave(b *gitOAuthBody) (githubSave, *apiError) {
 	}
 	g := githubSave{source: src}
 	if raw := strings.TrimSpace(b.InstallURL); raw != "" {
-		page, ok := normalizeGitHubAppURL(raw)
+		page, ok := githubapp.NormalizeURL(raw)
 		if !ok {
 			return githubSave{}, &apiError{http.StatusBadRequest, "bad_install_url",
 				"the install URL must be https://github.com/apps/<app name>"}
 		}
 		g.installURL = page
 	}
-	appType, by, perr := ghProbeAppType(b.ClientID)
+	appType, by, perr := githubapp.ProbeType(b.ClientID)
 	if perr != nil {
-		return githubSave{}, &apiError{http.StatusBadRequest, perr.code, perr.msg}
+		return githubSave{}, &apiError{http.StatusBadRequest, perr.Code, perr.Msg}
 	}
 	g.appType, g.appTypeBy = appType, by
-	if appType == ghTypeOAuthApp {
+	if appType == githubapp.TypeOAuthApp {
 		// An OAuth App has nothing to install; a stale URL from an earlier app would
 		// send members to the wrong place.
 		g.installURL = ""
@@ -432,7 +433,7 @@ func (a tenantGitOAuthAPI) availability(w http.ResponseWriter, r *http.Request, 
 	}
 	// A GitHub App reaches only the repositories it is installed on, so the member is
 	// shown where to install it before connecting rather than after a clone fails.
-	if app, ok, err := a.mgr.githubOAuthApp(r.Context(), mv.TenantID); err == nil && ok && app.Type == ghTypeGitHubApp {
+	if app, ok, err := a.mgr.githubOAuthApp(r.Context(), mv.TenantID); err == nil && ok && app.Type == githubapp.TypeGitHubApp {
 		out[gitOAuthGitHub] = map[string]any{"configured": true, "app_type": app.Type, "install_url": app.InstallURL}
 	}
 	writeJSON(w, http.StatusOK, out)

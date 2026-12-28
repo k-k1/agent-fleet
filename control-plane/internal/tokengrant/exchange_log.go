@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 	"io"
 	"log"
 	"net/url"
@@ -12,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 )
 
 // LogExchangeFailure writes one line for a failed authorization-code exchange. The
@@ -31,7 +32,7 @@ func LogExchangeFailure(provider, tenantID string, status int, body []byte, err 
 			provider, tenantID, scrubProviderText(transportErrText(err), 300, known))
 		return
 	}
-	if len(body) > LogMaxBody {
+	if len(body) > logMaxBody {
 		log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d body too large to read (%d bytes)",
 			provider, tenantID, status, len(body))
 		return
@@ -50,11 +51,11 @@ func LogExchangeFailure(provider, tenantID string, status int, body []byte, err 
 		scrubProviderText(desc, 300, slices.Concat(known, others)))
 }
 
-// LogMaxBody bounds what the log reads of an answer. Real error answers are a few
+// logMaxBody bounds what the log reads of an answer. Real error answers are a few
 // hundred bytes; masking searches the description once per value the answer holds, so the
 // bound keeps a hostile answer's cost to milliseconds. It sits above the 4 KiB the member's
 // page is clipped to, so a long but ordinary answer still yields its error code.
-const LogMaxBody = 8 << 10
+const logMaxBody = 8 << 10
 
 // exchangeErrorFields reads the top-level members of a JSON object one by one: error and
 // error_description matched without regard to case, the last one winning, as

@@ -144,7 +144,7 @@ func TestScrubProviderTextDenseMatchesStayBounded(t *testing.T) {
 		body.WriteString(`,"k` + strconv.Itoa(n) + `":"` + strings.Repeat("a", n) + `"`)
 	}
 	body.WriteString("}")
-	if body.Len() > LogMaxBody {
+	if body.Len() > logMaxBody {
 		t.Fatalf("the fixture (%d bytes) is past the cap and would test nothing", body.Len())
 	}
 	buf := exchangeLog(t)

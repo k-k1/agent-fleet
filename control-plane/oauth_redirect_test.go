@@ -1,12 +1,14 @@
 package main
 
 import (
-	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
-	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant/tokengranttest"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant"
+	"github.com/k-k1/agent-fleet/control-plane/internal/tokengrant/tokengranttest"
 )
 
 // The Bitbucket code exchange (oauth_bitbucket.go) and the device grant POST through these
@@ -14,7 +16,7 @@ import (
 func TestCredentialClientsRefuseRedirectedPost(t *testing.T) {
 	clients := map[string]*http.Client{
 		"tokengrant.HTTPClient": tokengrant.HTTPClient,
-		"ghDeviceHTTPClient":    ghDeviceHTTPClient,
+		"githubapp.HTTPClient":  githubapp.HTTPClient,
 	}
 	for name, c := range clients {
 		for _, code := range tokengranttest.RedirectCodes {

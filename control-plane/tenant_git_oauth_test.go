@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -27,8 +28,8 @@ import (
 
 func gitOAuthEnv(t *testing.T) (*store.SQL, *manager, tenantGitOAuthAPI) {
 	t.Helper()
-	stubGitHubProbe(t, func(id string) (string, string, *ghProbeError) {
-		return ghAppTypeFromClientID(id), ghTypeByPrefix, nil
+	stubGitHubProbe(t, func(id string) (string, string, *githubapp.ProbeError) {
+		return githubapp.TypeFromClientID(id), githubapp.TypeByPrefix, nil
 	})
 	setBuiltinGitHubApps(t, "", "", "") // a test opts into built-in apps explicitly
 	st := p3Store(t)
@@ -245,8 +246,8 @@ func TestGitOAuthStartDoesNotFallBackToEnv(t *testing.T) {
 		call func(http.ResponseWriter, *http.Request)
 		body string
 	}{
-		{"bitbucket", cfg.handleBitbucketOAuthStart, ""},
-		{"github", cfg.handleGithubDeviceStart, "{}"},
+		{"bitbucket", cfg.connections().handleBitbucketOAuthStart, ""},
+		{"github", cfg.connections().handleGithubDeviceStart, "{}"},
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/api/connections/git/"+tc.name+"/oauth/start", strings.NewReader(tc.body))
 		r.Header.Set("X-Forwarded-Email", "user@sub.co.jp")
@@ -281,7 +282,7 @@ func TestBitbucketStartSeparatesAMissingPublicBaseURLFromAMissingApp(t *testing.
 		r.Header.Set("X-Forwarded-Email", "user@sub.co.jp")
 		r.Header.Set("X-AF-Tenant", "sub")
 		w := httptest.NewRecorder()
-		cfg.handleBitbucketOAuthStart(w, r)
+		cfg.connections().handleBitbucketOAuthStart(w, r)
 		return w
 	}
 
@@ -384,7 +385,7 @@ func TestJiraScopeGroupsAreOptInAndReachTheAuthorizeURL(t *testing.T) {
 		r.Header.Set("X-Forwarded-Email", "user@sub.co.jp")
 		r.Header.Set("X-AF-Tenant", "sub")
 		w := httptest.NewRecorder()
-		cfg.handleJiraOAuthStart(w, r)
+		cfg.connections().handleJiraOAuthStart(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatalf("start: %d %s", w.Code, w.Body.String())
 		}

@@ -23,8 +23,11 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -191,3 +194,43 @@ func (m *manager) gitOAuthScopeGroups(ctx context.Context, tenantID, provider st
 	}
 	return parseScopeGroups(provider, row.ScopeGroups), nil
 }
+
+// cpConnect is the Control Plane as the connections of Bitbucket, Jira and GitHub see it.
+type cpConnect struct{ c config }
+
+var _ connectCP = cpConnect{}
+
+func (c config) connections() connectAPI { return connectAPI{cpConnect{c}} }
+
+func (d cpConnect) Store() store.Store               { return d.c.mgr.store }
+func (d cpConnect) AgentClient() *http.Client        { return agentHTTPClient }
+func (d cpConnect) TenantSel(r *http.Request) string { return tenantSel(r) }
+func (d cpConnect) Member(r *http.Request) (store.Identity, store.MembershipView, *apiError) {
+	id := d.c.mgr.resolveIdentity(r)
+	if id.key == "" {
+		return store.Identity{}, store.MembershipView{}, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"}
+	}
+	return d.c.mgr.resolveMembership(r.Context(), id.key, id.email, tenantSel(r))
+}
+func (d cpConnect) Caller(r *http.Request) (store.Identity, *apiError) {
+	return d.c.mgr.identityFor(r.Context(), r)
+}
+func (d cpConnect) CallbackCaller(r *http.Request) (store.Identity, bool) {
+	return d.c.callbackCaller(r)
+}
+func (d cpConnect) BrowserWorkspace(ctx context.Context, identityID, membershipID string) (*resolved, *apiError) {
+	return d.c.mgr.resolveByMembershipBrowser(ctx, identityID, membershipID)
+}
+func (d cpConnect) WorkspaceOf(ctx context.Context, userKey, tenantSel string) (runtime.Runtime, *apiError) {
+	return d.c.mgr.resolve(ctx, userKey, "", tenantSel)
+}
+func (d cpConnect) App(ctx context.Context, tenantID, provider string) (string, string, bool, error) {
+	return d.c.mgr.gitOAuthApp(ctx, tenantID, provider)
+}
+func (d cpConnect) ScopeGroups(ctx context.Context, tenantID, provider string) ([]string, error) {
+	return d.c.mgr.gitOAuthScopeGroups(ctx, tenantID, provider)
+}
+func (d cpConnect) GitHubApp(ctx context.Context, tenantID string) (githubapp.App, bool, error) {
+	return d.c.mgr.githubOAuthApp(ctx, tenantID)
+}
+func (d cpConnect) RedirectURI(provider string) string { return d.c.mgr.gitOAuthRedirectURI(provider) }
