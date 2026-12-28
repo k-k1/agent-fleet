@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/cidrlist"
+	"github.com/k-k1/agent-fleet/control-plane/internal/publicip"
+	"github.com/k-k1/agent-fleet/control-plane/internal/ratelimit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 )
 
@@ -142,7 +144,7 @@ func devAuthPublicIP(addr string) bool {
 		addr = addr[1 : len(addr)-1]
 	}
 	ip, ok := parseHostIP(addr)
-	return ok && isPublicIP(ip)
+	return ok && publicip.Is(ip)
 }
 
 // RFC 7239 separates parameters and hops with semicolons and commas outside
@@ -214,6 +216,14 @@ func withClientIP(next http.Handler) http.Handler {
 func clientIPFrom(ctx context.Context) clientIPInfo {
 	info, _ := ctx.Value(clientIPKey{}).(clientIPInfo)
 	return info
+}
+
+// registerSource is the rate-limit key of a request a caller sends without a session.
+func registerSource(r *http.Request) string {
+	if info := clientIPFrom(r.Context()); info.OK {
+		return ratelimit.SourceKey(info.IP)
+	}
+	return "unknown"
 }
 
 // sshForwardedWarned is set by the first SSH request that carried X-Forwarded-For while no

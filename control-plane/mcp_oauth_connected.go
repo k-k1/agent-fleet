@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -32,7 +33,7 @@ type mcpConnectedList struct {
 }
 
 func (a mcpConnectedAPI) list(w http.ResponseWriter, r *http.Request, ident store.Identity) {
-	noStore(w)
+	oauthwire.NoStore(w)
 	out := mcpConnectedList{Enabled: a.mgr.mcpOAuthServed.Load(), Grants: []mcpConnectedGrant{}}
 	if !out.Enabled {
 		writeJSON(w, http.StatusOK, out)
@@ -60,7 +61,7 @@ func (a mcpConnectedAPI) list(w http.ResponseWriter, r *http.Request, ident stor
 // The ring lives in this replica's memory (mcpsrv/mcp_calls.go), so behind several replicas it
 // holds only the requests that replica served.
 func (a mcpConnectedAPI) calls(w http.ResponseWriter, r *http.Request, ident store.Identity) {
-	noStore(w)
+	oauthwire.NoStore(w)
 	id := r.PathValue("id")
 	grants, err := a.mgr.store.ListMCPOAuthGrantsByIdentity(r.Context(), ident.ID, time.Now().Unix())
 	if err != nil {
@@ -91,7 +92,7 @@ type mcpCallsOut struct {
 }
 
 func (a mcpConnectedAPI) revoke(w http.ResponseWriter, r *http.Request, ident store.Identity) {
-	noStore(w)
+	oauthwire.NoStore(w)
 	id := r.PathValue("id")
 	revoked, err := a.mgr.store.RevokeMCPOAuthGrantOf(r.Context(), id, ident.ID, "revoked by member", time.Now().Unix())
 	if err != nil {

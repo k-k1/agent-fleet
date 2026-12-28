@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -340,7 +341,7 @@ func TestMCPOAuthTrustedHostsRemovalEndsExistingDCRGrants(t *testing.T) {
 
 func clientOfRefresh(t *testing.T, e *mcpOAuthEnv, tk tokens) string {
 	t.Helper()
-	g, ok, err := e.mgr.store.GetMCPOAuthTokenByHash(context.Background(), devIdPHash(tk.Refresh), e.now().Unix())
+	g, ok, err := e.mgr.store.GetMCPOAuthTokenByHash(context.Background(), oauthwire.Hash(tk.Refresh), e.now().Unix())
 	if err != nil || !ok {
 		t.Fatalf("refresh token lookup: %v %v", ok, err)
 	}

@@ -8,8 +8,6 @@ import (
 	"html/template"
 	"log"
 	"net/http"
-	"net/url"
-	"strings"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/consolepage"
@@ -162,23 +160,4 @@ func (a devIdPAPI) writeErrPage(w http.ResponseWriter, r *http.Request, status i
 	consolepage.SetHeaders(w)
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
-}
-
-// callbackHost is what an error page may say about a rejected redirect_uri: its host and nothing
-// else (no path, query or userinfo, which can carry a state or a secret). This is a trusted
-// screen, so only a plain ASCII host name (letters, digits, '.', '-', an optional port, a bracketed
-// IPv6 literal) is shown: a non-ASCII host could read as an instruction, and a truncated one would
-// hide the real domain. Anything else, or longer than a DNS name can be, comes back empty.
-func callbackHost(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || len(u.Host) > 253 {
-		return ""
-	}
-	for _, c := range u.Host {
-		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune(".-:[]", c)
-		if !ok {
-			return ""
-		}
-	}
-	return u.Host
 }

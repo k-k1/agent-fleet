@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,11 +12,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -49,19 +48,6 @@ func (m *manager) devIdPOfferedToMembers() bool {
 	return m.previewDomain != ""
 }
 
-func devIdPRandom(n int) string {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic("dev idp: crypto/rand: " + err.Error()) // no sane way to carry on without entropy
-	}
-	return devIdPB64.EncodeToString(b)
-}
-
-func devIdPHash(v string) string {
-	sum := sha256.Sum256([]byte(v))
-	return hex.EncodeToString(sum[:])
-}
-
 // ensureDevIdPClient returns the workspace's registration, creating it on first use. The
 // secret is unsealed here because the container gets it again at every start.
 func (m *manager) ensureDevIdPClient(ctx context.Context, ws store.Workspace) (clientID, secret string, err error) {
@@ -70,13 +56,13 @@ func (m *manager) ensureDevIdPClient(ctx context.Context, ws store.Workspace) (c
 		return "", "", err
 	}
 	if !ok {
-		secret = "afdevsec-" + devIdPRandom(32)
+		secret = "afdevsec-" + oauthwire.Random(32)
 		enc, ref, err := m.sealTenantSecret(ctx, ws.TenantID, secret)
 		if err != nil {
 			return "", "", fmt.Errorf("seal client secret: %w", err)
 		}
 		fresh := store.DevIdPClient{
-			WorkspaceID: ws.ID, MembershipID: ws.MembershipID, ClientID: "afdev-" + strings.ToLower(devIdPRandom(12)),
+			WorkspaceID: ws.ID, MembershipID: ws.MembershipID, ClientID: "afdev-" + strings.ToLower(oauthwire.Random(12)),
 			SecretEnc: enc, KeyRef: ref, CreatedAt: time.Now().Unix(),
 		}
 		created, err := m.store.CreateDevIdPClient(ctx, fresh)
@@ -194,7 +180,7 @@ func devIdPScopedClaims(all devIdPProfile, scope string) devIdPProfile {
 // :443, userinfo or a fragment are refused rather than normalised, because every normalisation
 // is a chance for this check and the browser to disagree.
 func (m *manager) devIdPRedirectAllowed(ctx context.Context, ws store.Workspace, st wsSettings, membershipID, raw string) bool {
-	u, ok := parseCanonicalRedirect(raw)
+	u, ok := oauthwire.ParseCanonicalRedirect(raw)
 	if !ok {
 		return false
 	}
@@ -217,20 +203,6 @@ func (m *manager) devIdPRedirectAllowed(ctx context.Context, ws store.Workspace,
 		return u.Host == previewHostname(ph.slug, ph.port, m.previewDomain) && m.previewPortOpenableBy(ctx, ws, st, membershipID, ph.port)
 	}
 	return false
-}
-
-// parseCanonicalRedirect is the first cut every redirect_uri ACL makes (the dev IdP's and the
-// /mcp authorization server's): backslash, fragment, userinfo, whitespace and opaque forms are
-// refused outright. The callers then compare the host as written, never a normalised form.
-func parseCanonicalRedirect(raw string) (*url.URL, bool) {
-	if raw == "" || strings.ContainsAny(raw, "\\#\r\n\t ") {
-		return nil, false
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" || u.Fragment != "" {
-		return nil, false
-	}
-	return u, true
 }
 
 func devIdPProfileJSON(p devIdPProfile) string {
@@ -265,14 +237,14 @@ func (a wsSettingsAPI) rotateDevIdPSecret(w http.ResponseWriter, r *http.Request
 		writeAPIErr(w, &apiError{http.StatusConflict, "not_configured", "the development OIDC IdP is not enabled on this deployment"})
 		return
 	}
-	secret := "afdevsec-" + devIdPRandom(32)
+	secret := "afdevsec-" + oauthwire.Random(32)
 	enc, ref, err := a.mgr.sealTenantSecret(ctx, res.ws.TenantID, secret)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
 	fresh := store.DevIdPClient{
-		WorkspaceID: res.ws.ID, MembershipID: res.ws.MembershipID, ClientID: "afdev-" + strings.ToLower(devIdPRandom(12)),
+		WorkspaceID: res.ws.ID, MembershipID: res.ws.MembershipID, ClientID: "afdev-" + strings.ToLower(oauthwire.Random(12)),
 		SecretEnc: enc, KeyRef: ref, CreatedAt: time.Now().Unix(),
 	}
 	if err := a.mgr.store.ReplaceDevIdPClientAudited(ctx, fresh, store.AuditLog{

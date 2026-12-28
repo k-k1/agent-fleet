@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -28,7 +29,7 @@ func TestMCPOAuthConnectedOwnershipAndWire(t *testing.T) {
 	if g.ClientName != "Test Client" || g.RedirectHost != "127.0.0.1:53682" || g.Tenant != e.tenA.Slug || g.Scope != "read" || g.CreatedAt == 0 || g.LastUsedAt == 0 {
 		t.Fatalf("display fields: %+v", g)
 	}
-	for _, secret := range []string{"code_hash", "identity_id", "resource", "afmcp_", devIdPHash(tk.Code)} {
+	for _, secret := range []string{"code_hash", "identity_id", "resource", "afmcp_", oauthwire.Hash(tk.Code)} {
 		if strings.Contains(rec.Body.String(), secret) {
 			t.Errorf("wire leaked %q", secret)
 		}

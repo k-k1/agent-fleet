@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -677,15 +678,6 @@ func TestFetchCIMDDocumentGuards(t *testing.T) {
 	if _, _, err := fetchCIMDDocument(context.Background(), srv.URL); err == nil {
 		t.Error("the default fetch reached a loopback address")
 	}
-	for ip, want := range map[string]bool{
-		"8.8.8.8": true, "2606:4700::1111": true, "127.0.0.1": false, "10.0.0.1": false, "192.168.1.1": false,
-		"172.16.0.1": false, "169.254.169.254": false, "100.64.0.1": false, "0.0.0.0": false, "::1": false,
-		"fe80::1": false, "fd00::1": false, "::ffff:10.0.0.1": false, "224.0.0.1": false,
-	} {
-		if got := isPublicIP(netip.MustParseAddr(ip)); got != want {
-			t.Errorf("isPublicIP(%s) = %v, want %v", ip, got, want)
-		}
-	}
 	allow := func(string, string, syscall.RawConn) error { return nil }
 	var hits atomic.Int32
 	mux := http.NewServeMux()
@@ -1039,7 +1031,7 @@ func TestMCPOAuthMCPRejectsATokenBoundElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	put := func(tok, res string) {
-		if err := e.mgr.store.InsertMCPOAuthToken(ctx, store.MCPOAuthToken{Hash: devIdPHash(tok), Kind: store.MCPOAuthAccessKind,
+		if err := e.mgr.store.InsertMCPOAuthToken(ctx, store.MCPOAuthToken{Hash: oauthwire.Hash(tok), Kind: store.MCPOAuthAccessKind,
 			GrantID: g.ID, ClientID: "c", IdentityID: e.ident.ID, MembershipID: g.MembershipID, Scope: "read", Resource: res,
 			ExpiresAt: time.Now().Unix() + 1000}); err != nil {
 			t.Fatal(err)
@@ -1334,7 +1326,7 @@ func TestMCPOAuthAuditsAndNeverLogsATokenValue(t *testing.T) {
 			if strings.Contains(text, s) {
 				t.Errorf("a token value appears in the %s", where)
 			}
-			if strings.Contains(text, devIdPHash(s)) {
+			if strings.Contains(text, oauthwire.Hash(s)) {
 				t.Errorf("a token hash appears in the %s", where)
 			}
 		}
