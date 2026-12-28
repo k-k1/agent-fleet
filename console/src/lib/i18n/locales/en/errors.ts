@@ -98,6 +98,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.queued_steer_unavailable": "The current turn can no longer accept this queued report.",
   "err.already_started": "It has already started, so it can't be taken back.",
   "err.not_queued": "It is no longer in the queue.",
+  "err.input_withdrawn": "This message had already been removed or discarded, so it was not sent again.",
   "err.not_managed": "Only a Managed session supports this.",
   "err.missing_id": "No id was given.",
   "err.question_pending":

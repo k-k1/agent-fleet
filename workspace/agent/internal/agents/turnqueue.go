@@ -341,6 +341,14 @@ func (out *InterruptOutcome) noteCancellation(c inputCancellation) {
 
 // cancelInput separates a durable cancellation from a failure to clean it up.
 func (q *TurnQueue) cancelInput(in TurnInput, reason string) inputCancellation {
+	c := q.cancelStored(in, reason)
+	if c.removed || c.marked {
+		Withdrawn.Add(q.name, in.ClientMessageID)
+	}
+	return c
+}
+
+func (q *TurnQueue) cancelStored(in TurnInput, reason string) inputCancellation {
 	if q.persistAll {
 		if !in.onDisk {
 			if q.ledger == nil || q.ledger.Record(q.name, in.ClientMessageID) != nil {
@@ -649,6 +657,7 @@ func (q *TurnQueue) Requeue(t *Taken) bool {
 	}
 	q.head = nil
 	if q.stopPending {
+		q.noteDropped(t.In)
 		q.stopPending, q.pendingFirst = false, false
 		q.maybeEndEpisode()
 		return false
@@ -856,11 +865,25 @@ func (q *TurnQueue) dropQueued(id string) {
 // Held inputs (peer, operator, scheduled) keep their files: DeliverHeld hands them to the
 // session's next start (#1255, #1257).
 func (q *TurnQueue) DropAll() {
+	for _, in := range q.queue {
+		// A steer under way may already have reached the runtime.
+		if in.ClientMessageID != q.steering {
+			q.noteDropped(in)
+		}
+	}
 	q.queue = nil
 	if h := q.head; h != nil && h.phase == phaseTaken {
+		q.noteDropped(h.In)
 		q.head = nil
 	}
 	q.episode = false
+}
+
+// noteDropped records in as lost without running. An input with a file waits for the next start.
+func (q *TurnQueue) noteDropped(in TurnInput) {
+	if !in.onDisk {
+		Withdrawn.Add(q.name, in.ClientMessageID)
+	}
 }
 
 // DismissDiscard drops a kept discard once the member restored or dismissed it. false when it

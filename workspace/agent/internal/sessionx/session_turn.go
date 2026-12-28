@@ -285,8 +285,15 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 		handleQueueEdit(w, d, meta, req)
 		return
 	}
-	// A retry of an input already taken is answered before anything resumes or marks working.
-	if (req.Op == "start" || req.Op == "steer") && acceptedTurns.has(meta.Name, req.ClientMessageID) {
+	// A retry of an input already taken is answered before anything resumes or marks working. A
+	// withdrawn one comes first: it was accepted, but answering it as accepted would leave the
+	// sender waiting for a turn that never comes. Not tied to acceptedTurns, since a stored input
+	// can be removed after a restart has emptied that list.
+	if (req.Op == "start" || req.Op == "steer") && agents.Withdrawn.Has(meta.Name, req.ClientMessageID) {
+		writeInputWithdrawn(w)
+		return
+	}
+	if (req.Op == "start" || req.Op == "steer") && acceptedTurns.Has(meta.Name, req.ClientMessageID) {
 		writeTurnSent(w, meta.Name, req, true)
 		return
 	}
@@ -342,13 +349,24 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 			writeRuntimeErr(w, err)
 			return
 		}
-		acceptedTurns.add(meta.Name, req.ClientMessageID)
+		// Asked again: a resend can lose its input to another tab while the runtime resumes, and
+		// the driver's ledger then takes it for one it already has.
+		if agents.Withdrawn.Has(meta.Name, req.ClientMessageID) {
+			writeInputWithdrawn(w)
+			return
+		}
+		acceptedTurns.Add(meta.Name, req.ClientMessageID)
 		// The optimistic working mark has the same motive as on tui: a poll right after the
 		// send must not read a stale idle.
 		markSessionWorking(meta.Name)
 		cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	}
 	writeTurnSent(w, meta.Name, req, true)
+}
+
+func writeInputWithdrawn(w http.ResponseWriter) {
+	httpx.WriteErr(w, http.StatusConflict, "input_withdrawn",
+		"this input was already removed or discarded from the queue; it was not sent again")
 }
 
 // handleQueueEdit applies remove and dismiss_discard (ADR 0105 decisions 4-5)

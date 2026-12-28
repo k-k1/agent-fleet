@@ -878,7 +878,7 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 		return
 	}
 	chatx.MarkInstrSent(meta.Name, in.Instr)
-	acceptedTurns.add(meta.Name, clientMessageID)
+	acceptedTurns.Add(meta.Name, clientMessageID)
 	markSessionWorking(meta.Name)
 	cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	// The usage-limit auto-resume's "resumed" notice, same as the TUI path above: Send having
