@@ -30,11 +30,28 @@ const (
 // callers hold the terminal lock, and an Agent notice also holds the watch engine's tick. A read
 // that fails or times out is "", which no guard takes for an empty box, so the send is refused.
 var reclaimCapture = func(pane string) string {
-	out, err := tmuxx.Output("capture-pane", "-p", "-t", pane)
+	out, err := tmuxx.Output("capture-pane", "-p", "-e", "-t", pane)
 	if err != nil {
 		return ""
 	}
-	return string(out)
+	return withoutComposerHint(string(out))
+}
+
+// withoutComposerHint returns the text of a capture-pane -e frame, with claude's input box blanked
+// when it holds nothing but ghost text. Claude draws a suggested next prompt there, which without
+// its style reads like a draft: a guard that waits for an empty box would refuse every send for as
+// long as the suggestion shows, and nobody can clear it (issue #7307). A typed draft, a restored
+// prompt and a paste placeholder are not faint (measured on 2.1.358), so they stay.
+func withoutComposerHint(styled string) string {
+	rows, plain := styledRows(styled)
+	draft, _, promptRow, ok := claudeBoxAt(strings.Join(plain, "\n"))
+	if ok && strings.TrimSpace(draft) != "" && onlyComposerHint(rows, plain, draft, promptRow) {
+		plain[promptRow] = "❯ "
+		for i := 1; i <= strings.Count(draft, "\n"); i++ {
+			plain[promptRow+i] = ""
+		}
+	}
+	return strings.Join(plain, "\n")
 }
 
 // restoresInterruptedPrompt reports that kind puts a stopped prompt back into its input box.

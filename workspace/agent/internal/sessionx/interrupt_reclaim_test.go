@@ -1033,3 +1033,78 @@ func TestStrandedLiftKeepsANewerMark(t *testing.T) {
 		t.Fatal("the lift left the mark it read")
 	}
 }
+
+// styledBox is a capture-pane -e frame of claude's input box holding body, drawn the way
+// claude 2.1.358 draws it.
+func styledBox(body string) string {
+	return "\x1b[38;5;244m" + rule + "\n\x1b[39m❯\u00a0" + body + "\n\x1b[38;5;244m" + rule +
+		"\n\x1b[39m  \x1b[38;5;211m⏵⏵ bypass permissions on\x1b[38;5;248m (shift+tab to cycle)\x1b[39m\n"
+}
+
+// A suggestion reads as an empty box; anything typed, restored or pasted stays a draft
+// (issue #7307). The bodies were captured from claude 2.1.358, except the wrapped and mixed ones.
+func TestWithoutComposerHint(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body  string
+		empty bool
+	}{
+		"empty":              {"\x1b[7m \x1b[0m", true},
+		"suggestion":         {"\x1b[2m修正コミット来たよ、確認して\x1b[0m", true},
+		"cursor on it":       {"\x1b[7mT\x1b[0;2mry something\x1b[0m", true},
+		"wrapped suggestion": {"\x1b[2mfirst row\x1b[0m\n  \x1b[2msecond row\x1b[0m", true},
+		"restored prompt":    {"restored words here\x1b[7m \x1b[0m", false},
+		"paste placeholder":  {"\x1b[7m[\x1b[0mPasted text #1 +50 lines]", false},
+		"typed second row":   {"\x1b[2mfirst row\x1b[0m\n  typed\x1b[7m \x1b[0m", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := withoutComposerHint(styledBox(tc.body))
+			if strings.Contains(got, "\x1b") {
+				t.Fatalf("escape sequences left in %q", got)
+			}
+			if composerEmpty(got) != tc.empty {
+				t.Fatalf("composerEmpty = %v, want %v; frame %q", !tc.empty, tc.empty, got)
+			}
+		})
+	}
+	if got := withoutComposerHint(styledBox("restored words here\x1b[7m \x1b[0m")); !restoredDraft(got, "restored words here") {
+		t.Fatalf("the restored prompt is not recognised in %q", got)
+	}
+}
+
+// After a stop that left a guard armed, a box showing only a suggestion lets the next send out,
+// read through the real capture. Typed text keeps refusing it.
+func TestSendGoesOutOverASuggestionAfterAStop(t *testing.T) {
+	const name = "stop_hint"
+	arms := map[string]func(){
+		"stranded": func() { markStranded(name) },
+		"late":     func() { armLateWatch(name, "%7", "") },
+		"unproven": func() { armUnprovenBox(name, "%7", "no box here\n") },
+	}
+	for guard, arm := range arms {
+		for body, blocked := range map[string]bool{
+			"\x1b[2m修正コミット来たよ、確認して\x1b[0m": false,
+			"typed text\x1b[7m \x1b[0m":    true,
+		} {
+			t.Run(guard+"/"+body, func(t *testing.T) {
+				bin := t.TempDir()
+				frame := filepath.Join(bin, "frame")
+				if err := os.WriteFile(frame, []byte(styledBox(body)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				// Like tmux, the styles are there only when -e asks for them.
+				script := "#!/bin/sh\ncase \"$*\" in\n*capture-pane*' -e '*) /bin/cat '" + frame + "' ;;\n" +
+					"*capture-pane*) /bin/sed 's/\\x1b\\[[0-9;]*m//g' '" + frame + "' ;;\nesac\n"
+				if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin)
+				t.Cleanup(clearStrandedPrompts)
+				t.Cleanup(func() { lateWatch.Delete(name) })
+				arm()
+				if got := composerBlocks(name, "%7", true); got != blocked {
+					t.Fatalf("composerBlocks = %v, want %v", got, blocked)
+				}
+			})
+		}
+	}
+}

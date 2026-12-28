@@ -99,29 +99,40 @@ func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m se
 var claudeComposerHint = regexp.MustCompile(`^[\x{a0} ]*(?:\x1b\[7m[^\x1b\n])?\x1b\[(?:0;)?2m[^\x1b\n]+\x1b\[(?:0|22)m *$`)
 
 func claudeSubmitComposer(styled string) (hasDraft, ready bool) {
-	rows := strings.Split(styled, "\n")
-	plain := make([]string, len(rows))
-	for i, row := range rows {
-		plain[i] = agents.AnsiRe.ReplaceAllString(row, "")
-	}
+	rows, plain := styledRows(styled)
 	frame := strings.Join(plain, "\n")
 	draft, _, promptRow, hasBox := claudeBoxAt(frame)
 	if !hasBox || !tmuxx.ClaudeMainComposer(frame) {
 		return false, false
 	}
-	if strings.TrimSpace(draft) == "" {
-		return false, true
+	return strings.TrimSpace(draft) != "" && !onlyComposerHint(rows, plain, draft, promptRow), true
+}
+
+// styledRows splits a capture-pane -e frame into its rows, as captured and without the escape
+// sequences.
+func styledRows(styled string) (rows, plain []string) {
+	rows = strings.Split(styled, "\n")
+	plain = make([]string, len(rows))
+	for i, row := range rows {
+		plain[i] = agents.AnsiRe.ReplaceAllString(row, "")
 	}
+	return rows, plain
+}
+
+// onlyComposerHint reports that every visible row of the box claudeBoxAt read (draft, promptRow)
+// is claude's ghost text. tmux closes the faint span on each row, so a wrapped hint matches row
+// by row.
+func onlyComposerHint(rows, plain []string, draft string, promptRow int) bool {
 	_, after, _ := strings.Cut(rows[promptRow], "❯")
 	if !claudeComposerHint.MatchString(after) {
-		return true, true
+		return false
 	}
 	for i, end := promptRow+1, promptRow+1+strings.Count(draft, "\n"); i < end; i++ {
 		if strings.TrimSpace(plain[i]) != "" && !claudeComposerHint.MatchString(rows[i]) {
-			return true, true
+			return false
 		}
 	}
-	return false, true
+	return true
 }
 
 func awaitClaudeSubmit(ctx context.Context, submitted func() bool) bool {
