@@ -123,7 +123,7 @@ func TestEngineGatewayDoesNotHoldWhatItCannotKnow(t *testing.T) {
 	}
 }
 
-// pendingRefusalLines is the guard's refusal records for model in what captureLog caught. The
+// pendingRefusalLines is the guard's refusal records for model in what enginetest.CaptureLog caught. The
 // logger is process-wide, so lines of other goroutines land in the same buffer.
 func pendingRefusalLines(captured, model string) []string {
 	var lines []string

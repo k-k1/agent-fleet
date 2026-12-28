@@ -14,7 +14,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// 🔴 Through `serve`, because the guard being CALLED is the half a unit test of the guard
+// 🔴 Through `Serve`, because the guard being CALLED is the half a unit test of the guard
 // cannot see: the check can be perfect and unreachable. What the caller gets has to be the
 // retryable refusal with a Retry-After on it, which is the whole difference from the 400.
 func TestEngineServeAnswersWakingWhileTheModelIsStillSyncing(t *testing.T) {

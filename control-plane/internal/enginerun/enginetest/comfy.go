@@ -107,7 +107,7 @@ func NewExternalEngine(t *testing.T, url string, settings store.Store) *engineru
 	t.Setenv("AF_COMFY_URL", url)
 	def, _, ok := enginetable.ComfyEnvRow()
 	if !ok {
-		t.Fatalf("engineComfyEnvRow() synthesised no row for %s", url)
+		t.Fatalf("enginetable.ComfyEnvRow() synthesised no row for %s", url)
 	}
 	e := &enginerun.State{Def: def, Catalog: enginecatalog.New(nil, def.Key)}
 	if settings != nil {
