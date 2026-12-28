@@ -238,6 +238,41 @@ func TestIdentityRowAppearsDuringTheInsert(t *testing.T) {
 	}
 }
 
+// An address-less row for the key appears while another key holds the address. Taking that
+// row would accept an invite the address had already refused.
+func TestIdentityHeldAddressStaysRefusedWhenARowAppears(t *testing.T) {
+	const key, email = "raced-key", "held@example.com"
+	ctx := context.Background()
+	calls := map[string]func(*SQL) (Identity, error){
+		"upsert": func(st *SQL) (Identity, error) { return st.UpsertIdentity(ctx, email, key, "") },
+		"invite": func(st *SQL) (Identity, error) { return st.InviteIdentity(ctx, email, key, "default") },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { st.Close() })
+			if _, err := st.UpsertIdentity(ctx, email, "holder", ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.db.ExecContext(ctx, `CREATE TRIGGER raced BEFORE INSERT ON identity
+				WHEN NEW.id <> 'winner' AND NOT EXISTS (SELECT 1 FROM identity WHERE id='winner') BEGIN
+				  INSERT INTO identity(id, email, user_key) VALUES('winner', '', '`+key+`');
+				END`); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := call(st); !errors.Is(err, ErrIdentityHeld) {
+				t.Errorf("got %+v, %v, want ErrIdentityHeld", got, err)
+			}
+			if row, _, err := st.GetIdentityByUserKey(ctx, key); err != nil || row.ID != "winner" || row.Email != "" {
+				t.Errorf("row that appeared = %+v, %v, want it untouched", row, err)
+			}
+		})
+	}
+}
+
 // Starting over after a lost race must not turn the refusal of somebody else's address into a
 // success, whether or not the refused key already has a row.
 func TestIdentityEmailHeldByAnotherKeyIsRefused(t *testing.T) {
@@ -259,6 +294,11 @@ func TestIdentityEmailHeldByAnotherKeyIsRefused(t *testing.T) {
 			}
 			if got, err := st.InviteIdentity(ctx, email, "newcomer", "default"); !errors.Is(err, ErrIdentityHeld) {
 				t.Errorf("invite with a held address = %+v, %v, want ErrIdentityHeld", got, err)
+			}
+			// An invite never writes the address of a row that was there before, so it has
+			// nothing to refuse.
+			if got, err := st.InviteIdentity(ctx, email, "placeholder", "default"); err != nil || got.UserKey != "placeholder" {
+				t.Errorf("invite of an existing row = %+v, %v, want the row", got, err)
 			}
 			if _, ok, err := st.GetIdentityByUserKey(ctx, "newcomer"); err != nil || ok {
 				t.Errorf("refused key has a row: ok=%v err=%v", ok, err)

@@ -294,34 +294,17 @@ func (s *SQL) auditEmailChange(ctx context.Context, identityID, userKey, prev, n
 }
 
 func (s *SQL) InviteIdentity(ctx context.Context, email, key, tenantID string) (Identity, error) {
-	var ident Identity
-	found := false
-	// The same attempts as writeIdentity, except that an existing row is never rewritten.
-	for range identityWriteAttempts {
-		k, err := s.disambiguateUserKey(ctx, email, key)
-		if err != nil {
-			return Identity{}, err
-		}
-		if _, err := s.db.ExecContext(ctx, identityInsert, NewID(), email, k, NowTS()); err != nil {
-			return Identity{}, err
-		}
-		if ident, found, err = s.GetIdentityByUserKey(ctx, k); err != nil {
-			return Identity{}, err
-		}
-		if found = found && sameOrUnclaimed(ident.Email, email); found {
-			break
-		}
-	}
-	if !found {
-		return Identity{}, ErrIdentityHeld
+	ident, err := s.findOrCreateInvited(ctx, email, key)
+	if err != nil {
+		return Identity{}, err
 	}
 	if email == "" || ident.Email != "" {
-		return ident, nil // disambiguateUserKey already diverted a different address
+		return ident, nil // findOrCreateInvited already diverted a different address
 	}
 	// An existing placeholder keeps its empty address. Say so when another tenant holds
 	// it, so the inviter learns the address was not applied.
 	var one int
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`SELECT 1 FROM membership WHERE identity_id=? AND tenant_id<>? LIMIT 1`, ident.ID, tenantID).Scan(&one)
 	switch {
 	case err == nil:
@@ -330,6 +313,54 @@ func (s *SQL) InviteIdentity(ctx context.Context, email, key, tenantID string) (
 		return ident, nil
 	}
 	return Identity{}, err
+}
+
+// findOrCreateInvited returns the row behind email and key, creating it when there is none.
+// It makes the same attempts as writeIdentity, but never rewrites an existing row.
+func (s *SQL) findOrCreateInvited(ctx context.Context, email, wantKey string) (Identity, error) {
+	for attempt := range identityWriteAttempts {
+		key, err := s.disambiguateUserKey(ctx, email, wantKey)
+		if err != nil {
+			return Identity{}, err
+		}
+		ident, found, err := s.GetIdentityByUserKey(ctx, key)
+		if err != nil {
+			return Identity{}, err
+		}
+		if !found {
+			res, err := s.db.ExecContext(ctx, identityInsert, NewID(), email, key, NowTS())
+			if err != nil {
+				return Identity{}, err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return Identity{}, err
+			} else if n == 0 {
+				continue
+			}
+			if ident, found, err = s.GetIdentityByUserKey(ctx, key); err != nil {
+				return Identity{}, err
+			}
+		}
+		if !found || !sameOrUnclaimed(ident.Email, email) {
+			continue
+		}
+		// An address-less row that appeared during this call may belong to another tenant's
+		// invite that has not added its membership yet, so the caller's check for other
+		// tenants cannot see it. When the lost insert was due to the address, that row is
+		// no reason to accept the invite after all.
+		if attempt > 0 && ident.Email == "" && email != "" {
+			var one int
+			err := s.db.QueryRowContext(ctx, `SELECT 1 FROM identity WHERE email=?`, email).Scan(&one)
+			if err == nil {
+				return Identity{}, ErrIdentityHeld
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return Identity{}, err
+			}
+		}
+		return ident, nil
+	}
+	return Identity{}, ErrIdentityHeld
 }
 
 func (s *SQL) ListEmailSetSuspects(ctx context.Context) ([]EmailSuspect, error) {
