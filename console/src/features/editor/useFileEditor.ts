@@ -47,6 +47,8 @@ import {
   registerDirtyEditor,
 } from "./dirtyRegistry.ts";
 import { errText } from "../../core/api/client.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
+import { currentBufferOwner, foreignBufferText, nameBufferOwner, type BufferOwner } from "./bufferOwner.ts";
 
 /** Where the buffer's text comes from and goes to. `path` is the pane's identity for the thing
  *  edited (a file path for the default adapter, any stable key for another).
@@ -93,6 +95,8 @@ interface EditorSlot {
   key: string;
   path: string;
   model: { current: FileEditorModel | null };
+  /** Whose unsaved text the buffer holds: set by the edit that makes it dirty, null while clean. */
+  owner: BufferOwner | null;
   saving: { current: Promise<boolean> | null };
   mergeMine: { current: string | null };
   recovery: RecoveryCoordinator;
@@ -108,12 +112,16 @@ interface EditorSlot {
 
 const slots = new Map<string, EditorSlot>();
 const slotKey = (paneId: string, path: string) => `${paneId}\u0000${path}`;
+useTenantStore.subscribe(() => {
+  for (const slot of slots.values()) if (slot.owner) slot.owner = nameBufferOwner(slot.owner);
+});
 
 function newSlot(key: string, path: string, model: FileEditorModel | null): EditorSlot {
   return {
     key,
     path,
     model: { current: model },
+    owner: null,
     saving: { current: null },
     mergeMine: { current: null },
     recovery: new RecoveryCoordinator(),
@@ -150,6 +158,10 @@ export function heldEditorBuffer(paneId: string, path: string): InitialEditableF
   const model = slots.get(slotKey(paneId, path))?.model.current;
   return model?.dirty ? { path, content: model.content, revision: model.baseDiskRevision } : null;
 }
+
+/** Why the unsaved buffer a pane holds for `path` cannot be saved as the member signed in now; ""
+ *  when it can. */
+export const bufferRefusal = (paneId: string, path: string): string => foreignBufferText(slots.get(slotKey(paneId, path))?.owner ?? null);
 
 /** Test hook. */
 export function clearEditorSlotsForTests(): void {
@@ -217,6 +229,9 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
   // never on whichever slot the hook points at when the answer arrives: a pane that went to
   // another memory and back would otherwise leave this one in `saving` for good.
   const setModelOn = useCallback((target: EditorSlot, next: FileEditorModel) => {
+    // Kept while the buffer stays dirty, whoever types into it next.
+    if (!next.dirty) target.owner = null;
+    else if (!target.model.current?.dirty) target.owner = currentBufferOwner();
     target.model.current = next;
     notifyDirtyEditorChanged();
     for (const listener of target.listeners) listener(next);
@@ -327,6 +342,13 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     try {
       [saving, snapshot] = beginSave(current);
     } catch {
+      return false;
+    }
+    // Asked with no wait before the send, and here rather than in an adapter: every route that saves
+    // (a button, a shortcut, a guard, a resave) ends here.
+    const foreign = foreignBufferText(owner.owner);
+    if (foreign) {
+      setModelOn(owner, saveFailed(current, foreign));
       return false;
     }
     setModelOn(owner, saving);
@@ -461,6 +483,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
         key: slot.key,
         label: slot.path,
         isDirty: () => !!slot.model.current?.dirty,
+        refusal: () => foreignBufferText(slot.owner),
         save: () => slot.api?.save() ?? Promise.resolve(!slot.model.current?.dirty),
         discard: (signal) => slot.api?.discard(signal) ?? false,
       });

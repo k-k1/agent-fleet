@@ -944,6 +944,69 @@ describe("MemoryEntryView", () => {
     expect(host!.querySelector(".mentry-md")).not.toBeNull();
   });
 
+  describe("when the signed-in user changes", () => {
+    const becomes = (user: string) =>
+      act(async () => {
+        setUser(user);
+        useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 }));
+      });
+    beforeEach(() => setUser("first"));
+    afterEach(() => setUser(""));
+
+    it("does not store the first user's text as the next one's, and says whose it is", async () => {
+      await open(memoryEntryContent({ scope: "user", name: "" }));
+      await setValue(host!.querySelector<HTMLInputElement>(".mentry-fields input")!, "house-rules");
+      await becomes("second");
+      await flush();
+      expect(host!.querySelector("[role=alert]")).toBeNull();
+      await act(async () => button(t("mem.br_save"))!.click());
+      await flush();
+      expect(apiJSON).not.toHaveBeenCalled();
+      expect(dirtyPaneIds()).toEqual([pane().id]);
+      expect(host!.querySelector("[role=alert]")?.textContent).toBe(t("editor.other_user", { user: "first" }));
+    });
+
+    it("keeps the unsaved text of an existing memory on screen, unsent", async () => {
+      await open();
+      await act(async () => button(t("mem.br_edit"))!.click());
+      await setValue(host!.querySelector<HTMLTextAreaElement>('[data-testid="editor"]')!, "changed");
+      api.mockImplementation(async () => ({ error: { code: "memory_not_found", message: "no", status: 404 } }));
+      await becomes("second");
+      await flush();
+      expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="editor"]')!.value).toBe("changed");
+      await act(async () => button(t("mem.br_save"))!.click());
+      await flush();
+      expect(apiJSON).not.toHaveBeenCalled();
+      expect(host!.querySelector("[role=alert]")?.textContent).toBe(t("editor.other_user", { user: "first" }));
+    });
+
+    it("closes the history read for the first user", async () => {
+      await open();
+      await act(async () => button(t("mem.rv_history"))!.click());
+      await flush();
+      expect(host!.querySelector('.mentry-history [aria-expanded="true"]')).not.toBeNull();
+      await becomes("second");
+      await flush();
+      expect(host!.querySelector('.mentry-history [aria-expanded="false"]')).not.toBeNull();
+    });
+
+    it("starts an edit from the next user's own memory, not from the text read for the first", async () => {
+      apiJSON.mockResolvedValue({ name: "build-cmd", revision: 5 });
+      await open();
+      await act(async () => button(t("mem.br_edit"))!.click());
+      // The same name at the same counter: only the text tells the two apart.
+      api.mockImplementation(async (url: string) => (url.startsWith("api/agents/memory/entries/member-read") ? { ...memory, description: "second's own", body: "theirs" } : {}));
+      await becomes("second");
+      await flush();
+      const body = () => host!.querySelector<HTMLTextAreaElement>('[data-testid="editor"]')!;
+      expect(body().value).toBe("theirs");
+      await setValue(body(), "theirs, edited");
+      await act(async () => button(t("mem.br_save"))!.click());
+      await flush();
+      expect(apiJSON.mock.calls[0][2]).toMatchObject({ description: "second's own", body: "theirs, edited", revision: 4 });
+    });
+  });
+
   it("keeps the purge for a forgotten memory that can no longer be brought back", async () => {
     api.mockImplementation(async (url: string) =>
       url.startsWith("api/agents/memory/entries/member-latest") ? { ...latest, op: "forget", live: false, revertible: false } : {},

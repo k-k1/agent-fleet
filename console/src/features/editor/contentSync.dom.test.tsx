@@ -9,6 +9,8 @@ import { EditorView } from "@codemirror/view";
 vi.mock("../../core/api/client.ts", () => ({
   apiJSON: async () => ({}),
   rel: (p: string) => p,
+  getUser: () => "",
+  getTenant: () => "",
 }));
 
 const { CodeEditor, replacementChange } = await import("./CodeEditor.tsx");

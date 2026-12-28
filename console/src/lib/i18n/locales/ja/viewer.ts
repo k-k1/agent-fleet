@@ -195,6 +195,10 @@ export const viewer = {
   "editor.guard.workspace_lifecycle": "この操作を行うと未保存の変更が破棄されます。",
   "editor.guard.title": "未保存の変更",
   "editor.guard.save_failed": "保存できませんでした。競合または状態不明を解決してから再試行してください。",
+  "editor.other_user":
+    "この本文は {user} として入力されたため、保存していません。{user} でサインインし直すと保存できます。必要ならコピーしてから破棄してください。",
+  "editor.other_tenant":
+    "この本文はワークスペース {tenant} で入力されたため、保存していません。{tenant} に戻ると保存できます。必要ならコピーしてから破棄してください。",
   "editor.guard.save": "保存して続行",
   "editor.guard.discard": "破棄して続行",
   "editor.cancel": "キャンセル",

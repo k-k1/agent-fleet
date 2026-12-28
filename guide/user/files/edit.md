@@ -30,6 +30,7 @@ Switching to another tab in the same cell and returning preserves the selected v
 Press Ctrl+S (⌘+S on macOS) or click **Save**. The status indicator at the top transitions from **Unsaved changes** to **Saving** to **Saved**.
 
 - Navigating away, moving the pane, reloading, or logging out with unsaved changes prompts for confirmation. Choose **Save and continue** or **Discard and continue**.
+- If another user signs in while unsaved changes are on screen, those changes cannot be saved as the new user. The Console names the user who wrote them. Sign in as that user again to save, or copy what you need and discard the changes.
 - Files with unsaved changes cannot be detached to another browser tab. Save or discard changes first.
 
 ## Have an AI propose a change
