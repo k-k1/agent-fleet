@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 // identityRaceStore opens a migrated Postgres, or skips: SQLite serialises writers, so the
@@ -120,6 +121,64 @@ func TestIdentityConcurrentKeyCollision(t *testing.T) {
 	}
 }
 
+// One person claims an address-less invite row while another one's login is about to. The
+// second must notice, take a key of its own, and be reported as a new account. The row lock
+// fixes the order: the login has read the empty address and its UPDATE waits.
+func TestLoginLosesTheInviteRowToAnotherPerson(t *testing.T) {
+	st := identityRaceStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	placeholder, err := st.InviteIdentity(ctx, "", "a-b-x", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var xid string
+	if err := tx.QueryRowContext(ctx, `SELECT pg_current_xact_id()::text`).Scan(&xid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE identity SET email='a.b@x' WHERE user_key='a-b-x'`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		ident Identity
+		isNew bool
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ident, isNew, err := st.createIdentityForLogin(ctx, "a-b@x", "a-b-x", "")
+		done <- result{ident, isNew, err}
+	}()
+	for waiting := 0; waiting == 0; time.Sleep(5 * time.Millisecond) {
+		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_locks
+			WHERE NOT granted AND locktype='transactionid' AND transactionid::text=?`, xid).Scan(&waiting); err != nil {
+			t.Fatalf("the login never waited for the row: %v", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil || got.ident.ID == placeholder.ID || got.ident.Email != "a-b@x" || !got.isNew {
+		t.Errorf("login = %+v isNew=%v err=%v, want a new identity of its own", got.ident, got.isNew, got.err)
+	}
+	if row, _, err := st.GetIdentityByUserKey(ctx, "a-b-x"); err != nil || row.ID != placeholder.ID || row.Email != "a.b@x" {
+		t.Errorf("invite row = %+v, %v, want it to stay with a.b@x", row, err)
+	}
+	// Without a rival, claiming an invite row is not a new account.
+	if _, err := st.InviteIdentity(ctx, "", "c-x", "default"); err != nil {
+		t.Fatal(err)
+	}
+	if ident, isNew, err := st.createIdentityForLogin(ctx, "c@x", "c-x", ""); err != nil || isNew || ident.UserKey != "c-x" {
+		t.Errorf("claim = %+v isNew=%v err=%v, want the invite row and no new account", ident, isNew, err)
+	}
+}
+
 // The interleaving itself, on every run: a row for the key appears after the caller chose
 // the key and before its insert runs.
 func TestIdentityRowAppearsDuringTheInsert(t *testing.T) {
@@ -194,12 +253,12 @@ func TestIdentityEmailHeldByAnotherKeyIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, key := range []string{"newcomer", "placeholder"} {
-				if got, err := st.UpsertIdentity(ctx, email, key, ""); !errors.Is(err, ErrEmailHeld) {
-					t.Errorf("upsert %s with a held address = %+v, %v, want ErrEmailHeld", key, got, err)
+				if got, err := st.UpsertIdentity(ctx, email, key, ""); !errors.Is(err, ErrIdentityHeld) {
+					t.Errorf("upsert %s with a held address = %+v, %v, want ErrIdentityHeld", key, got, err)
 				}
 			}
-			if got, err := st.InviteIdentity(ctx, email, "newcomer", "default"); !errors.Is(err, ErrEmailHeld) {
-				t.Errorf("invite with a held address = %+v, %v, want ErrEmailHeld", got, err)
+			if got, err := st.InviteIdentity(ctx, email, "newcomer", "default"); !errors.Is(err, ErrIdentityHeld) {
+				t.Errorf("invite with a held address = %+v, %v, want ErrIdentityHeld", got, err)
 			}
 			if _, ok, err := st.GetIdentityByUserKey(ctx, "newcomer"); err != nil || ok {
 				t.Errorf("refused key has a row: ok=%v err=%v", ok, err)
