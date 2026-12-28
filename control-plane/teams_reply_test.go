@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
 )
 
 type teamsBridgeHandler = func(a gitOAuthBridgeAPI) func(http.ResponseWriter, *http.Request, store.MembershipView)
@@ -62,9 +63,9 @@ func TestTeamsRepliesOverTheBridge(t *testing.T) {
 
 	putTeamsApp(t, f.mcpClientFixture, teamsTestClient, "teams_post")
 	ask(allow, "", allowed(time.Now().Add(time.Hour)), http.StatusForbidden, "teams_unattended_off")
-	var app teamsAppOut
-	w := f.internal(f.alice, func(a gitOAuthBridgeAPI) func(http.ResponseWriter, *http.Request, store.MembershipView) {
-		return a.teamsAppState
+	var app teamssignin.AppOut
+	w := f.internal(f.alice, func(gitOAuthBridgeAPI) func(http.ResponseWriter, *http.Request, store.MembershipView) {
+		return f.cfg.teams().AppState
 	}, "", "")
 	if json.Unmarshal(w.Body.Bytes(), &app) != nil || !app.Post || app.Unattended {
 		t.Errorf("the app without the switch: %s", w.Body.String())

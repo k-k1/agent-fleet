@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
 )
 
 // Admin API for the tenant's git provider OAuth apps (docs/log/71 §71.4 + ADR0052).
@@ -452,7 +453,7 @@ func (m *manager) gitOAuthRedirectURI(provider string) string {
 	case gitOAuthBitbucket, gitOAuthJira:
 		return strings.TrimRight(m.publicBaseURL, "/") + "/api/oauth/" + provider + "/callback"
 	case gitOAuthTeams:
-		return strings.TrimRight(m.publicBaseURL, "/") + teamsOAuthCallbackPath
+		return strings.TrimRight(m.publicBaseURL, "/") + teamssignin.CallbackPath
 	}
 	return ""
 }

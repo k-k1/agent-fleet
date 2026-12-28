@@ -319,7 +319,7 @@ func (c API) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st.ServerID == agentsignin.TeamsServerID {
-		consoleRedirect(w, r, false, "", "state_unknown", "") // not an MCP sign-in (oauth_teams.go)
+		consoleRedirect(w, r, false, "", "state_unknown", "") // not an MCP sign-in (internal/teamssignin)
 		return
 	}
 	if !ok {
