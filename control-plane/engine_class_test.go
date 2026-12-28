@@ -73,6 +73,15 @@ func TestPutClassStoresTheChoice(t *testing.T) {
 	if v, _ := st.GetSetting(t.Context(), engineClassSettingKey("image")); v != "l40s" {
 		t.Errorf("a refused class changed the stored one to %q", v)
 	}
+	// "" unpins, so a body without the field must be refused rather than read as "".
+	for _, body := range []string{`{}`, `{"class":null}`} {
+		if code, out := putClass(t, a, body); code != http.StatusBadRequest {
+			t.Errorf("PUT %s = %d, want 400 (%v)", body, code, out)
+		}
+		if v, _ := st.GetSetting(t.Context(), engineClassSettingKey("image")); v != "l40s" {
+			t.Fatalf("PUT %s changed the stored class to %q", body, v)
+		}
+	}
 }
 
 func putSpot(t *testing.T, a engineadmin.Panel, body string) (int, map[string]any) {
@@ -105,6 +114,15 @@ func TestPutSpotStoresTheConsentAndBuysNothing(t *testing.T) {
 	}
 	if f.Writes() != 0 {
 		t.Errorf("%d EC2 write(s) for a stored consent, want none: it reaches the next purchase", f.Writes())
+	}
+	// false withdraws, so a body without the field must be refused rather than read as false.
+	for _, body := range []string{`{}`, `{"spot":null}`} {
+		if code, out := putSpot(t, a, body); code != http.StatusBadRequest {
+			t.Errorf("PUT %s = %d, want 400 (%v)", body, code, out)
+		}
+		if v, _ := st.GetSetting(t.Context(), engineSpotSettingKey("image")); v != "true" {
+			t.Fatalf("PUT %s changed the stored consent to %q", body, v)
+		}
 	}
 	if code, out := putSpot(t, a, `{"spot":false}`); code != http.StatusOK || out["spot_allowed"] != false {
 		t.Fatalf("withdraw = %d %v", code, out["spot_allowed"])

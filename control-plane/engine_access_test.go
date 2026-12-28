@@ -181,6 +181,19 @@ func TestTenantEngineAccessAPI(t *testing.T) {
 		t.Fatalf("PUT grant = %d %s", w.Code, w.Body.String())
 	}
 
+	// false lifts the restriction or revokes the grant, so a body without the field must be
+	// refused rather than read as false. The GET below shows both survived.
+	for _, c := range []struct{ path, body string }{
+		{"", `{"role":"llm"}`},
+		{"", `{"role":"llm","members_only":null}`},
+		{"/members", `{"membership_id":"` + mv.MembershipID + `","role":"llm"}`},
+		{"/members", `{"membership_id":"` + mv.MembershipID + `","role":"llm","granted":null}`},
+	} {
+		if w := callEngineAccess(mgr, http.MethodPut, c.path, boss, c.body); w.Code != http.StatusBadRequest {
+			t.Errorf("PUT %s %s = %d %s, want 400", c.path, c.body, w.Code, w.Body.String())
+		}
+	}
+
 	// A membership of another tenant is not this tenant_admin's to grant.
 	other, _ := st.CreateTenant(ctx, "other", "Other")
 	stranger, _ := st.UpsertIdentity(ctx, "x@example.com", "x-example-com", "")
