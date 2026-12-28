@@ -335,7 +335,7 @@ func (a Panel) saveAndApply(ctx context.Context, p *ComfyPanel, prev, rec ComfyR
 		}
 		return engineComfyManagedErr()
 	}
-	go a.Host.CatalogChanged(context.WithoutCancel(ctx), "image")
+	a.Host.CatalogChanged(context.WithoutCancel(ctx), "image")
 	return nil
 }
 

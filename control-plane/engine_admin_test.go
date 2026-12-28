@@ -174,6 +174,37 @@ func TestEngineAdminModePushesTheCatalogue(t *testing.T) {
 	}
 }
 
+// The panel's handlers call CatalogChanged directly, and the push dials every running workspace.
+func TestEngineAdminCatalogChangedDoesNotBlockTheHandler(t *testing.T) {
+	release, returned := make(chan struct{}), make(chan struct{})
+	pushed := make(chan string, 1)
+	orig := notifyEngineCatalogChanged
+	notifyEngineCatalogChanged = func(_ context.Context, _ *manager, key string) {
+		<-release
+		pushed <- key
+	}
+	t.Cleanup(func() { notifyEngineCatalogChanged = orig })
+
+	go func() {
+		engineAdminCP{}.CatalogChanged(context.Background(), "image")
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Error("CatalogChanged waited for the push to finish")
+	}
+	close(release)
+	select {
+	case key := <-pushed:
+		if key != "image" {
+			t.Errorf("pushed %q, want image", key)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the catalogue change was never pushed")
+	}
+}
+
 // The gateway and the catalogue are where "off" has to be felt. Without this the toggle
 // would be a setting nobody consults.
 func TestEngineAdminOffTakesItOutOfTheCatalogueAndRefusesRouting(t *testing.T) {

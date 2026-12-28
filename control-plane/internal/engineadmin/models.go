@@ -283,7 +283,7 @@ func (a Panel) PutModel(w http.ResponseWriter, r *http.Request, ident store.Iden
 	a.audit(ctx, ident, "engine."+key+".model", action+" "+id)
 	// Detached: the fan-out dials every running workspace, and nobody is waiting for it. A
 	// workspace that misses the push catches up on the catalogue's own 10-minute TTL.
-	go a.Host.CatalogChanged(context.WithoutCancel(ctx), key)
+	a.Host.CatalogChanged(context.WithoutCancel(ctx), key)
 	writeJSON(w, http.StatusOK, a.Row(ctx, e))
 }
 
@@ -760,7 +760,7 @@ func (a Panel) DeleteModel(w http.ResponseWriter, r *http.Request, ident store.I
 	} else {
 		a.audit(r.Context(), ident, "engine."+key+".model", "forget "+id)
 	}
-	go a.Host.CatalogChanged(context.WithoutCancel(r.Context()), key)
+	a.Host.CatalogChanged(context.WithoutCancel(r.Context()), key)
 	row := a.Row(r.Context(), e)
 	if purged != "" {
 		row["purge"] = purged
