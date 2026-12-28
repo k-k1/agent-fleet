@@ -11,11 +11,11 @@ Diagnose and resolve issues when Ctrl+C or copy and paste in the terminal behave
 
 ## Ctrl+C does nothing in the terminal, or you cannot copy and paste
 
-In the terminal, pressing Ctrl+C with no selection interrupts the running program (`SIGINT`), whereas pressing Ctrl+C with text selected copies the selection.
+In the terminal, pressing Ctrl+C with no selection interrupts the running program (`SIGINT`), whereas pressing Ctrl+C with text selected copies the selection (when the copy and paste setting below is on).
 
 | Action | Method |
 |---|---|
-| Copy | Drag to select text, then press Enter or Ctrl+C. Ctrl+Shift+C also works. Selecting alone does not copy. |
+| Copy | Drag to select text, then press Enter or Ctrl+C (Ctrl+C needs the setting below to be on). Ctrl+Shift+C also works. Selecting alone does not copy. |
 | Paste | Use right-click, middle-click, Ctrl+V, or Ctrl+Shift+V. On a phone or tablet, touch and hold the terminal and tap **Paste**. |
 
 - Copying clears the selection, so the next Enter or Ctrl+C goes to the program.
