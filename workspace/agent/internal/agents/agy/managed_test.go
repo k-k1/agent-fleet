@@ -996,6 +996,60 @@ func TestStreamDetachAfterCommit(t *testing.T) {
 	}
 }
 
+// A detach that discards an input after its commit records it as withdrawn: the child never had it,
+// so a resend must not be answered as accepted.
+func TestStreamDetachRecordsTheLostInput(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(f *fakeStream, g *gateHook)
+		want  agents.TurnState
+	}{
+		{"before the write", func(f *fakeStream, g *gateHook) { f.h.beforeWrite = g.fn }, agents.TurnCancelled},
+		{"child gone without a word", func(f *fakeStream, g *gateHook) {
+			f.env = []string{streamSilentEnv + "=1"}
+			f.h.beforeLand = g.fn
+		}, agents.TurnUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeStream(t)
+			t.Cleanup(func() { agents.Withdrawn.Forget(f.h.name) })
+			g := newGateHook(1)
+			tc.setup(f, g)
+			t.Cleanup(g.open)
+			if err := f.h.Send(agents.TurnInput{Prompt: "hello", ClientMessageID: "cm-lost", Origin: agents.Origin{Kind: agents.OriginMember}}); err != nil {
+				t.Fatal(err)
+			}
+			g.wait(t, "the hook")
+			waitChan(t, f.h.Detach(), "the detach")
+			if agents.Withdrawn.Has(f.h.name, "cm-lost") {
+				t.Fatal("recorded before the turn landed")
+			}
+			g.open()
+			if st := settled(t, f.h); st != tc.want {
+				t.Fatalf("detached turn = %s, want %s", st, tc.want)
+			}
+			if !agents.Withdrawn.Has(f.h.name, "cm-lost") {
+				t.Fatal("the lost input is not recorded as withdrawn")
+			}
+		})
+	}
+}
+
+// A turn the child did receive is not lost: its text may have been acted on.
+func TestStreamDetachDoesNotRecordADeliveredInput(t *testing.T) {
+	f := newFakeStream(t)
+	t.Cleanup(func() { agents.Withdrawn.Forget(f.h.name) })
+	if err := f.h.Send(agents.TurnInput{Prompt: "slow", ClientMessageID: "cm-ran", Origin: agents.Origin{Kind: agents.OriginMember}}); err != nil {
+		t.Fatal(err)
+	}
+	f.waitRead(t, "slow")
+	waitChan(t, f.h.Detach(), "the detach")
+	settled(t, f.h)
+	if agents.Withdrawn.Has(f.h.name, "cm-ran") {
+		t.Fatal("a delivered input is recorded as withdrawn")
+	}
+}
+
 // A stop on a committed turn waits for the write and is delivered when the child has the
 // prompt; the queue then goes on on a new child.
 func TestStreamStopPendingIsDeliveredOnReceipt(t *testing.T) {

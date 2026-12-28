@@ -121,6 +121,7 @@ func removeManagedLedger(m session.Meta, trashed []session.Meta) {
 		rt.RemoveLedger(m.Name)
 	}
 	agents.PurgeHeld(m.Name)
+	agents.Withdrawn.Forget(m.Name)
 	dropPendingPeers(m.Name, "purged from the trash")
 	// The run rows stay while the session can still be restored from the trash.
 	cloudruns.Drop(m.Name)
@@ -1370,6 +1371,12 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, errCodeForkBadAnchor,
 			"the conversation changed while the fork point was being resolved; pick the message again")
 		return
+	}
+	if checker, ok := ag.(agents.ForkSourceChecker); ok {
+		if err := checker.CheckForkSource(src, forkFrom); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, "not_resumable", err.Error())
+			return
+		}
 	}
 	forkName := allocSessionName(src.Dir)
 	title, _ := CleanTitle(forkTitle(src))

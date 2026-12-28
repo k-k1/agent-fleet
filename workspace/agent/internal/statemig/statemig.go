@@ -225,6 +225,9 @@ var Entries = []string{
 	"muse-transcripts",
 	"pi-sessions",
 	"pi-msgledger",
+	// The ids of inputs that left a Managed queue without running (agents.Withdrawn), one file per
+	// session. Introduced directly under AgentStateDir; it never existed under .config.
+	"withdrawn-inputs",
 	// Rebuilt from the installed fleet notes and durable member preferences.
 	"pi-instructions",
 	// The past-session search index (sessionsearch, ADR 0110), a rebuildable cache. Introduced

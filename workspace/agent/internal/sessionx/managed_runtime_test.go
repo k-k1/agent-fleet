@@ -150,8 +150,15 @@ func TestManagedRuntimeWrappersPassThrough(t *testing.T) {
 		}
 	}
 	f.calls = nil
+	agents.Withdrawn.Add(m.Name, "cm-gone")
 	dropManagedRuntime(m)
+	if !agents.Withdrawn.Has(m.Name, "cm-gone") {
+		t.Error("a stop forgot the withdrawn inputs of a session that can be resumed")
+	}
 	removeManagedLedger(m, nil)
+	if agents.Withdrawn.Has(m.Name, "cm-gone") {
+		t.Error("the withdrawn inputs of a purged session were kept")
+	}
 	if want := []string{"drop rt-probe", "removeLedger rt-probe"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls %q, want %q", f.calls, want)
 	}

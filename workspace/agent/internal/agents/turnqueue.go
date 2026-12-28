@@ -648,6 +648,19 @@ func (q *TurnQueue) Settle(t *Taken) {
 	q.maybeEndEpisode()
 }
 
+// Drop settles t as lost: the runtime never had it, and nothing sends it again. A t that a stop,
+// a removal or a teardown took already is left as they recorded it.
+func (q *TurnQueue) Drop(t *Taken) {
+	if t != q.head {
+		return
+	}
+	q.noteDropped(t.In)
+	q.Settle(t)
+}
+
+// HeadHeld reports whether the head waits behind another turn (Hold).
+func (q *TurnQueue) HeadHeld() bool { return q.head != nil && q.head.held }
+
 // Requeue puts t back at the head of the queue as cancellable: the runtime went away before it
 // received t (muse's msp.ErrClosed). A t with a stop pending is not put back — the stop was
 // aimed at it — and Requeue reports false; the caller settles it as cancelled.
@@ -879,9 +892,10 @@ func (q *TurnQueue) DropAll() {
 	q.episode = false
 }
 
-// noteDropped records in as lost without running. An input with a file waits for the next start.
+// noteDropped records in as lost without running. An input with a file waits for the next start;
+// the file is looked for as well, since a write reported as failed can have left one.
 func (q *TurnQueue) noteDropped(in TurnInput) {
-	if !in.onDisk {
+	if !in.onDisk && !heldExists(q.name, in.ClientMessageID) {
 		Withdrawn.Add(q.name, in.ClientMessageID)
 	}
 }

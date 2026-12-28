@@ -151,3 +151,37 @@ func TestContractV2StoreReadsWhatTheAPIAnswers(t *testing.T) {
 		})
 	}
 }
+
+// The premise of CheckForkSource: the real serve refuses to fork a conversation with no message,
+// and forks one that holds only a settings switch.
+func TestContractV2StoreForkOfAnEmptyConversation(t *testing.T) {
+	_, addr, dir := startStubbedV2(t)
+	for _, tc := range []struct {
+		name     string
+		switches bool
+		empty    bool
+	}{{"no message", false, true}, {"a settings switch only", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ses, err := serveCreateSession(addr, dir, "fork")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.switches {
+				if err := applyV2Settings(addr, ses, agents.ThreadSettings{Mode: "plan", Model: "stub/m"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := serveForkSession(addr, ses, ""); (err != nil) != tc.empty {
+				t.Errorf("fork: %v; refused want %v", err, tc.empty)
+			}
+			for where, api := range map[string]apiTarget{
+				"serve": {Addr: addr, Client: serveClient},
+				"store": {offline: true},
+			} {
+				if got := api.conversationEmpty(ses); got != tc.empty {
+					t.Errorf("conversationEmpty on the %s = %v; want %v", where, got, tc.empty)
+				}
+			}
+		})
+	}
+}
