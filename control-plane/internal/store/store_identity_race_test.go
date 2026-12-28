@@ -264,6 +264,134 @@ func TestReinviteWhileTheMembershipIsDeleted(t *testing.T) {
 	}
 }
 
+// An administrator invites a person while that person's own login joins them to the same tenant.
+// A trigger parks whichever of the two inserts first, after it has read that there is no
+// membership; the other one then has to wait for it and find its row. If the login did not take
+// the identity's lock, its insert would hold the unique index entry while the foreign key check
+// waits for the invite, and Postgres would end one of them with a deadlock error.
+func TestInviteWhileTheLoginJoinsTheTenant(t *testing.T) {
+	st := identityRaceStore(t)
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "sales", "Sales")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each side joins with its own role, so the trigger can park one of them only.
+	const inviteRole, loginRole = "tenant_admin", "member"
+	for _, stmt := range []string{
+		`CREATE TABLE join_gate(role TEXT PRIMARY KEY)`,
+		fmt.Sprintf(`CREATE FUNCTION join_gate() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
+		 IF EXISTS (SELECT 1 FROM join_gate g WHERE g.role = NEW.role) THEN
+		  PERFORM pg_advisory_xact_lock(hashtext('%s'));
+		 END IF;
+		 RETURN NEW; END$$`, tn.ID),
+		`CREATE TRIGGER join_gate BEFORE INSERT ON membership FOR EACH ROW EXECUTE FUNCTION join_gate()`,
+	} {
+		if _, err := st.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	atGate := func(t *testing.T) int {
+		t.Helper()
+		var n int
+		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_locks
+			WHERE NOT granted AND locktype='advisory' AND objid::bigint = (hashtext(?)::bigint & 4294967295)
+			AND database = (SELECT oid FROM pg_database WHERE datname=current_database())`, tn.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	type result struct {
+		m       Membership
+		existed bool
+		prev    string
+		err     error
+	}
+	invites := map[string]func(Identity) (MemberInvite, error){
+		"by address": func(id Identity) (MemberInvite, error) {
+			_, inv, err := st.Invite(ctx, id.Email, id.UserKey, tn.ID, inviteRole)
+			return inv, err
+		},
+		"by identity": func(id Identity) (MemberInvite, error) {
+			return st.InviteMember(ctx, id.ID, tn.ID, inviteRole)
+		},
+	}
+	for name, invite := range invites {
+		for _, inviteFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/invite first=%v", name, inviteFirst), func(t *testing.T) {
+				key := fmt.Sprintf("%s-%v", strings.ReplaceAll(name, " ", "-"), inviteFirst)
+				ident, err := st.UpsertIdentity(ctx, key+"@example.com", key, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				doInvite := func() result {
+					inv, err := invite(ident)
+					return result{inv.Membership, inv.Existed, inv.PrevStatus, err}
+				}
+				doLogin := func() result {
+					m, err := st.EnsureMembership(ctx, ident.ID, tn.ID, loginRole)
+					return result{m: m, err: err}
+				}
+				first, second, firstRole := doLogin, doInvite, loginRole
+				if inviteFirst {
+					first, second, firstRole = doInvite, doLogin, inviteRole
+				}
+				if _, err := st.db.ExecContext(ctx, `DELETE FROM join_gate`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.db.ExecContext(ctx, `INSERT INTO join_gate(role) VALUES(?)`, firstRole); err != nil {
+					t.Fatal(err)
+				}
+				gate, err := st.db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer gate.Rollback()
+				if _, err := gate.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext(?))`, tn.ID); err != nil {
+					t.Fatal(err)
+				}
+				// start returns once do waits as waiting reports it.
+				start := func(who string, do func() result, waiting func(*testing.T) int) <-chan result {
+					done := make(chan result, 1)
+					go func() { done <- do() }()
+					for deadline := time.Now().Add(30 * time.Second); waiting(t) == 0; time.Sleep(5 * time.Millisecond) {
+						if len(done) != 0 {
+							t.Fatalf("the %s did not wait: %+v", who, <-done)
+						}
+						if time.Now().After(deadline) {
+							t.Fatalf("the %s neither finished nor waited", who)
+						}
+					}
+					return done
+				}
+				a := start("first join", first, atGate)
+				b := start("second join", second, func(t *testing.T) int { return lockWaiters(t, st) })
+				if err := gate.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+				ra, rb := <-a, <-b
+				if ra.err != nil || rb.err != nil {
+					t.Fatalf("first join: %v, second join: %v, want both to succeed", ra.err, rb.err)
+				}
+				m, ok, err := st.GetMembership(ctx, ident.ID, tn.ID)
+				if err != nil || !ok {
+					t.Fatalf("no membership: ok=%v err=%v", ok, err)
+				}
+				if m.Role != firstRole || m.Status != "active" || ra.m != m || rb.m != m {
+					t.Errorf("membership = %+v, first answered %+v, second %+v, want the first one's", m, ra.m, rb.m)
+				}
+				inv := rb
+				if inviteFirst {
+					inv = ra
+				}
+				if inv.existed == inviteFirst || (!inviteFirst && inv.prev != "active") {
+					t.Errorf("invite = %+v, want existed=%v", inv, !inviteFirst)
+				}
+			})
+		}
+	}
+}
+
 // A refused invite leaves no identity behind: a placeholder without a membership would look
 // free to any later invite.
 func TestRefusedInviteLeavesNoIdentity(t *testing.T) {
