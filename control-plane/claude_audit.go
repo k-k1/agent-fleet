@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/claudeaudit"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -183,7 +184,7 @@ func (a *claudeAuditor) auditSession(ctx context.Context, ws store.Workspace, rt
 	if since == "" {
 		since = "0"
 	}
-	body, err := agentText(ctx, rt, "GET",
+	body, err := agentsession.Text(ctx, agentHTTPClient, rt, "GET",
 		"/sessions/"+url.PathEscape(name)+"/messages?since="+url.QueryEscape(since), nil)
 	if err != nil {
 		return

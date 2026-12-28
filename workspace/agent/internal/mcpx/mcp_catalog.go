@@ -27,7 +27,7 @@ const (
 )
 
 // CatalogAddMaxAnswer bounds the catalog add's answer, a success or a refusal: the Control Plane
-// reads that much and no more (catalogAddAnswerMax in control-plane/mcp_wiring.go, held equal by
+// reads that much and no more (AddAnswerMax in control-plane/internal/mcpcatalogsrv, held equal by
 // TestCatalogAnswerBoundMatchesTheCP), so a success cut short would read as a broken answer for
 // a definition already stored. Above the request's bound, so the stored definition always fits;
 // the connection test is what gets trimmed (fitCatalogAnswer).

@@ -14,7 +14,7 @@ import (
 )
 
 // bigCatalog returns oneSession plus enough archived rows, each carrying the bulky fields an
-// older Agent still sends, to push the catalog past agentText's 1 MiB cap. Measured on a
+// older Agent still sends, to push the catalog past agentsession.Text's 1 MiB cap. Measured on a
 // real workspace: 1,174 sessions came to 1,089,492 bytes.
 func bigCatalog(t *testing.T) []map[string]any {
 	t.Helper()
@@ -34,7 +34,7 @@ func bigCatalog(t *testing.T) []map[string]any {
 }
 
 // TestHandoffRecipientsLoadWithCatalogOverOneMiB: a member with a long history must still be
-// able to hand off. The sync used to read the catalog through agentText, which cuts at 1 MiB;
+// able to hand off. The sync used to read the catalog through agentsession.Text, which cuts at 1 MiB;
 // the cut JSON failed to decode and the modal said the running workspace was not running.
 func TestHandoffRecipientsLoadWithCatalogOverOneMiB(t *testing.T) {
 	ctx := context.Background()

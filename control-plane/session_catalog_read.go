@@ -15,7 +15,7 @@ import (
 )
 
 // agentCatalogMaxBytes bounds GET /sessions/catalog. The catalog has one row per session,
-// archived ones included, so it grows with the member's history; agentText's 1 MiB is a cap
+// archived ones included, so it grows with the member's history; agentsession.Text's 1 MiB is a cap
 // sized for MCP tool output and cut a real 1,174-session catalog mid-row. The Agent now
 // sends only the fields the sync stores, but an older Agent still sends every session field,
 // so this matches ownerGET's 16 MiB rather than the slimmed size.
