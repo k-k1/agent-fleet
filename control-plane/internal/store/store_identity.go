@@ -154,38 +154,100 @@ type IdentityStore interface {
 	DemoteSuperAdmins(ctx context.Context, keep []string) ([]string, error)
 }
 
+// ErrIdentityHeld is returned when no row can be used or created for an address and its user
+// key: another key holds the address, other people hold the keys it may use, or the row kept
+// changing while it was written.
+var ErrIdentityHeld = errors.New("email or user key belongs to another identity")
+
+// identityWriteAttempts bounds how often UpsertIdentity and InviteIdentity start over after
+// losing a race. One loss is settled by the next attempt, unless disambiguateUserKey then
+// diverts to a second key that another request of the same person is creating too.
+const identityWriteAttempts = 3
+
+// identityInsert creates an identity unless its key or its address already has a row.
+//
+// Never name a conflict target here. Postgres then arbitrates on that index alone, and
+// concurrent inserts of one person meet on idx_identity_email instead, where they fail with
+// 23505 or deadlock (40P01). Without a target every unique index arbitrates.
+const identityInsert = `INSERT INTO identity(id, email, user_key, role, status, last_login_at)
+	 VALUES(?, ?, ?, 'user', 'active', ?) ON CONFLICT DO NOTHING`
+
 func (s *SQL) UpsertIdentity(ctx context.Context, email, key, roleHint string) (Identity, error) {
-	key, derr := s.disambiguateUserKey(ctx, email, key)
-	if derr != nil {
-		return Identity{}, derr
-	}
-	prevEmail := s.emailByUserKey(ctx, key)
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO identity(id, email, user_key, role, status, last_login_at)
-		 VALUES(?, ?, ?, 'user', 'active', ?)
-		 ON CONFLICT(user_key) DO UPDATE SET
-		   last_login_at = excluded.last_login_at,
-		   email = CASE WHEN excluded.email <> '' THEN excluded.email ELSE identity.email END`,
-		NewID(), email, key, NowTS()); err != nil {
-		return Identity{}, err
+	ident, _, err := s.upsertIdentity(ctx, email, key, roleHint)
+	return ident, err
+}
+
+// upsertIdentity is UpsertIdentity that also reports whether this call created the row.
+func (s *SQL) upsertIdentity(ctx context.Context, email, key, roleHint string) (Identity, bool, error) {
+	key, prevEmail, err := s.writeIdentity(ctx, email, key)
+	if err != nil {
+		return Identity{}, false, err
 	}
 	// Upgrade (never downgrade) the deployment role.
 	if roleHint == "super_admin" {
 		if _, err := s.db.ExecContext(ctx,
 			`UPDATE identity SET role='super_admin' WHERE user_key=?`, key); err != nil {
-			return Identity{}, err
+			return Identity{}, false, err
 		}
 	}
 	var id Identity
 	var last sql.NullString
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`SELECT id, email, user_key, role, status, COALESCE(last_login_at,'') FROM identity WHERE user_key=?`, key).
 		Scan(&id.ID, &id.Email, &id.UserKey, &id.Role, &id.Status, &last)
 	id.LastLoginAt = last.String
-	if err == nil && prevEmail != nil && *prevEmail != id.Email {
-		s.auditEmailChange(ctx, id.ID, id.UserKey, *prevEmail, id.Email, "login")
+	// email, not id.Email: another login may have changed the address since this write.
+	if err == nil && prevEmail != nil && email != "" && *prevEmail != email {
+		s.auditEmailChange(ctx, id.ID, id.UserKey, *prevEmail, email, "login")
 	}
-	return id, err
+	return id, prevEmail == nil, err
+}
+
+// writeIdentity updates or creates the row behind email and key, and returns the key it
+// used and the address the row had before (nil for a new row). Each attempt decides afresh
+// whose row the key is, so concurrent requests end as if they had run one after another.
+func (s *SQL) writeIdentity(ctx context.Context, email, wantKey string) (key string, prevEmail *string, err error) {
+	now := NowTS()
+	for range identityWriteAttempts {
+		if key, err = s.disambiguateUserKey(ctx, email, wantKey); err != nil {
+			return "", nil, err
+		}
+		var res sql.Result
+		prevEmail = s.emailByUserKey(ctx, key)
+		switch {
+		case prevEmail == nil:
+			res, err = s.db.ExecContext(ctx, identityInsert, NewID(), email, key, now)
+		case email == "":
+			res, err = s.db.ExecContext(ctx, `UPDATE identity SET last_login_at=? WHERE user_key=?`, now, key)
+		case !sameOrUnclaimed(*prevEmail, email):
+			continue // the row appeared after the key was chosen, and is somebody else's
+		default:
+			// Only while the address is still the one just checked: overwriting another one
+			// would hand this caller somebody else's identity.
+			res, err = s.db.ExecContext(ctx,
+				`UPDATE identity SET last_login_at=?, email=? WHERE user_key=? AND email=?`,
+				now, email, key, *prevEmail)
+			if isUniqueViolation(err) {
+				return "", nil, fmt.Errorf("%w: %v", ErrIdentityHeld, err)
+			}
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return "", nil, err
+		} else if n > 0 {
+			return key, prevEmail, nil
+		}
+	}
+	return "", nil, ErrIdentityHeld
+}
+
+// sameOrUnclaimed reports whether a row holding rowEmail may be used by a caller with email:
+// the same address, or one of the two is empty (an invite-by-key row, a caller that has only
+// the key). disambiguateUserKey diverts everyone else to another key.
+func sameOrUnclaimed(rowEmail, email string) bool {
+	return rowEmail == "" || email == "" || strings.EqualFold(rowEmail, email)
 }
 
 // Audit actions for an identity's address changing after the row was created (login paths;
@@ -232,26 +294,12 @@ func (s *SQL) auditEmailChange(ctx context.Context, identityID, userKey, prev, n
 }
 
 func (s *SQL) InviteIdentity(ctx context.Context, email, key, tenantID string) (Identity, error) {
-	key, err := s.disambiguateUserKey(ctx, email, key)
+	ident, err := s.findOrCreateInvited(ctx, email, key)
 	if err != nil {
 		return Identity{}, err
-	}
-	// ON CONFLICT DO NOTHING: an existing row is never rewritten by the insert itself.
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO identity(id, email, user_key, role, status, last_login_at)
-		 VALUES(?, ?, ?, 'user', 'active', ?) ON CONFLICT(user_key) DO NOTHING`,
-		NewID(), email, key, NowTS()); err != nil {
-		return Identity{}, err
-	}
-	ident, ok, err := s.GetIdentityByUserKey(ctx, key)
-	if err != nil {
-		return Identity{}, err
-	}
-	if !ok {
-		return Identity{}, sql.ErrNoRows
 	}
 	if email == "" || ident.Email != "" {
-		return ident, nil // disambiguateUserKey already diverted a different address
+		return ident, nil // findOrCreateInvited already diverted a different address
 	}
 	// An existing placeholder keeps its empty address. Say so when another tenant holds
 	// it, so the inviter learns the address was not applied.
@@ -265,6 +313,63 @@ func (s *SQL) InviteIdentity(ctx context.Context, email, key, tenantID string) (
 		return ident, nil
 	}
 	return Identity{}, err
+}
+
+// findOrCreateInvited returns the row behind email and key, creating it when there is none.
+// It makes the same attempts as writeIdentity, but never rewrites an existing row.
+func (s *SQL) findOrCreateInvited(ctx context.Context, email, wantKey string) (Identity, error) {
+	for attempt := range identityWriteAttempts {
+		key, err := s.disambiguateUserKey(ctx, email, wantKey)
+		if err != nil {
+			return Identity{}, err
+		}
+		ident, held, found, err := s.inviteCandidate(ctx, email, key)
+		if err != nil {
+			return Identity{}, err
+		}
+		if !found {
+			res, err := s.db.ExecContext(ctx, identityInsert, NewID(), email, key, NowTS())
+			if err != nil {
+				return Identity{}, err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return Identity{}, err
+			} else if n == 0 {
+				continue
+			}
+			if ident, held, found, err = s.inviteCandidate(ctx, email, key); err != nil {
+				return Identity{}, err
+			}
+		}
+		if !found || !sameOrUnclaimed(ident.Email, email) {
+			continue
+		}
+		// An address-less row that appeared during this call may belong to another tenant's
+		// invite that has not added its membership yet, so the caller's check for other
+		// tenants cannot see it. When the lost insert was due to the address, that row is
+		// no reason to accept the invite after all.
+		if attempt > 0 && held {
+			return Identity{}, ErrIdentityHeld
+		}
+		return ident, nil
+	}
+	return Identity{}, ErrIdentityHeld
+}
+
+// inviteCandidate reads the row of key. held reports that the row has no address while
+// another row holds email. Keep it one statement: two reads can combine an address-less row
+// with an address that was freed only after somebody else had claimed that row.
+func (s *SQL) inviteCandidate(ctx context.Context, email, key string) (ident Identity, held, found bool, err error) {
+	var n int
+	err = s.db.QueryRowContext(ctx,
+		`SELECT id, email, user_key, role, status, COALESCE(last_login_at,''),
+		   CASE WHEN email = '' AND EXISTS (SELECT 1 FROM identity h WHERE h.email=? AND h.email <> '') THEN 1 ELSE 0 END
+		 FROM identity WHERE user_key=?`, email, key).
+		Scan(&ident.ID, &ident.Email, &ident.UserKey, &ident.Role, &ident.Status, &ident.LastLoginAt, &n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Identity{}, false, false, nil
+	}
+	return ident, n == 1, err == nil, err
 }
 
 func (s *SQL) ListEmailSetSuspects(ctx context.Context) ([]EmailSuspect, error) {
@@ -963,22 +1068,14 @@ func (s *SQL) identityByEmail(ctx context.Context, email string) (Identity, bool
 	return idn, true, nil
 }
 
-// createIdentityForLogin runs rule 3 through UpsertIdentity (so the user_key
+// createIdentityForLogin runs rule 3 through UpsertIdentity's path (so the user_key
 // collision guard applies) and reports whether a row was actually created. An
 // admin who pre-created the person by user_key (invite) leaves a row with an
 // empty email waiting to be claimed — claiming it is not a new account, so it
-// must not raise the "this is a new account" notice.
+// must not raise the "this is a new account" notice. Only the write knows which it
+// was: a lost race can divert the login to another key.
 func (s *SQL) createIdentityForLogin(ctx context.Context, email, key, roleHint string) (Identity, bool, error) {
-	finalKey, err := s.disambiguateUserKey(ctx, email, key)
-	if err != nil {
-		return Identity{}, false, err
-	}
-	_, existed, err := s.GetIdentityByUserKey(ctx, finalKey)
-	if err != nil {
-		return Identity{}, false, err
-	}
-	ident, err := s.UpsertIdentity(ctx, email, key, roleHint)
-	return ident, !existed, err
+	return s.upsertIdentity(ctx, email, key, roleHint)
 }
 
 // touchIdentity updates the display email and last login of an identity resolved
@@ -1031,7 +1128,7 @@ func (s *SQL) disambiguateUserKey(ctx context.Context, email, key string) (strin
 	if err != nil {
 		return "", err
 	}
-	if existing == "" || strings.EqualFold(existing, email) {
+	if sameOrUnclaimed(existing, email) {
 		return key, nil // same person (or an invite-by-key row being claimed)
 	}
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
