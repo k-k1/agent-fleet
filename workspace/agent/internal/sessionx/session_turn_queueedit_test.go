@@ -80,4 +80,13 @@ func TestQueueEditRemovesStoredPiInputWhileStopped(t *testing.T) {
 	if !agents.NewMsgLedger("pi-msgledger").Seen(name, "cm_pi") {
 		t.Fatal("the stopped input can still be submitted with its cancelled ID")
 	}
+	// A tab that lost the first answer resends it: it must hear that nothing will run.
+	t.Cleanup(func() { agents.Withdrawn.Forget(name) })
+	rec = postTurn(t, name, `{"op":"start","prompt":"pending while stopped","clientMessageID":"cm_pi"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "input_withdrawn") {
+		t.Fatalf("resend: status=%d, body=%s", rec.Code, rec.Body.String())
+	}
+	if agents.ManagedChildRunning(name) {
+		t.Fatal("the resend started Pi")
+	}
 }

@@ -409,6 +409,10 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.delivery_unconfirmed": "Delivery unconfirmed",
   "mirror.delivery_unconfirmed_hint": "This message may already have arrived. Check the conversation before sending it again.",
   "mirror.resend_prompt": "Send again",
+  "mirror.resend_withdrawn":
+    "This message had already been removed or discarded, so it was not sent again. It is back in the input box.",
+  "mirror.resend_withdrawn_busy":
+    "This message had already been removed or discarded, so it was not sent again. Clear the input box and press Send again to get it back.",
   "mirror.mark.pill": "Highlight",
   "mirror.mark.strip_title": "Highlights",
   "mirror.mark.strip_authors": "{n} people",

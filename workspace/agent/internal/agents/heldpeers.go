@@ -519,8 +519,12 @@ func cancelDurableHeld(name, id, reason string, ledger *MsgLedger, unsent bool) 
 	heldClaimMu.Unlock()
 	if err != nil {
 		log.Printf("held input: %s: cancel %s: %v", name, id, err)
+		if hp.cancelPending() {
+			Withdrawn.Add(name, id)
+		}
 		return hp, false, ErrQueueStorage
 	}
+	Withdrawn.Add(name, id)
 	reportDropped(heldDropOf(name, hp, reason))
 	return hp, true, nil
 }
@@ -594,6 +598,7 @@ func dropHeld(name, reason string, purge bool) {
 		if !claimed {
 			continue // handed to the runtime meanwhile: it runs, and is not reported
 		}
+		Withdrawn.Add(name, hp.ID)
 		if hp.origin() == OriginPeer {
 			log.Printf("held peer message: %s: dropped %s from %s queued %s (%s)",
 				name, hp.ID, hp.From, hp.QueuedAt.Format(time.RFC3339), reason)

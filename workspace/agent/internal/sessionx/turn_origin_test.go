@@ -20,9 +20,17 @@ import (
 type originFakeHandle struct {
 	agents.ThreadHandle
 	got chan agents.TurnInput
+	// onSend runs inside Send, for what happens to the queue while the handler is in it.
+	onSend func()
 }
 
-func (h *originFakeHandle) Send(in agents.TurnInput) error  { h.got <- in; return nil }
+func (h *originFakeHandle) Send(in agents.TurnInput) error {
+	h.got <- in
+	if h.onSend != nil {
+		h.onSend()
+	}
+	return nil
+}
 func (h *originFakeHandle) Steer(in agents.TurnInput) error { h.got <- in; return nil }
 func (h *originFakeHandle) SendQueued(in agents.TurnInput) (bool, error) {
 	h.got <- in
