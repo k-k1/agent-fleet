@@ -53,7 +53,7 @@ func TestGitHubSaveRecordsTheDetectedKindAndRefusesWhatCannotWork(t *testing.T) 
 	st, _, api := gitOAuthEnv(t)
 	tn := seedGitOAuthTenant(t, st, "sub", "admin@sub.co.jp")
 	fakeDeviceCodeEndpoint(t)
-	stubGitHubProbe(t, ghProbeAppTypeReal)
+	stubGitHubProbe(t, realGitHubProbe)
 
 	put := func(body string) *httptest.ResponseRecorder {
 		return gitOAuthCall(api, http.MethodPut, "sub", "github", "admin@sub.co.jp", body)
@@ -92,8 +92,8 @@ func TestGitHubSaveRecordsTheDetectedKindAndRefusesWhatCannotWork(t *testing.T) 
 	}
 }
 
-// ghProbeAppTypeReal is the production probe, captured before any test stubs it.
-var ghProbeAppTypeReal = githubapp.ProbeType
+// realGitHubProbe is the production probe, captured before any test stubs it.
+var realGitHubProbe = githubapp.ProbeType
 
 func TestGitHubBuiltinSourcesResolveFromTheBinary(t *testing.T) {
 	ctx := context.Background()

@@ -45,6 +45,8 @@ type CP interface {
 	// Member is the signed-in member and their membership in the tenant the request names. The user
 	// key is the one stored for the person: since docs/log/61 §61.5 an identity keeps its key when the
 	// IdP changes the email, so a key made from the email could name another workspace.
+	// A callback names no tenant, so the one of this answer is carried into it: that is the tenant the
+	// Console is showing.
 	Member(r *http.Request) (store.Identity, store.MembershipView, *APIError)
 	// Caller is the signed-in person alone.
 	Caller(r *http.Request) (store.Identity, *APIError)
