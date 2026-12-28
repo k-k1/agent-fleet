@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"testing"
@@ -37,9 +38,14 @@ type fakeECS struct {
 	// drainingPolls makes DescribeServices report a task still running for the next N
 	// answers of a service at desired 0: the old task after a Stop, before it exits.
 	drainingPolls int
+	// describeErr fails every DescribeServices call.
+	describeErr error
 }
 
 func (f *fakeECS) DescribeServices(_ context.Context, in *ecs.DescribeServicesInput, _ ...func(*ecs.Options)) (*ecs.DescribeServicesOutput, error) {
+	if f.describeErr != nil {
+		return nil, f.describeErr
+	}
 	out := &ecs.DescribeServicesOutput{}
 	for _, n := range in.Services {
 		s, ok := f.services[n]
@@ -567,7 +573,30 @@ func TestECSState(t *testing.T) {
 			if got := rt.State(context.Background()); got != tc.want {
 				t.Errorf("State = %q, want %q", got, tc.want)
 			}
+			if got, err := StateWithError(context.Background(), rt); got != tc.want || err != nil {
+				t.Errorf("StateWithError = %q, %v, want %q and no error", got, err, tc.want)
+			}
 		})
+	}
+}
+
+// A Recreate or Clean home in progress reads as a launch under way, a confirmed state.
+func TestECSStateWhileHomeClearing(t *testing.T) {
+	rt := newTestECS(&fakeECS{}, &fakeEFS{}, &fakeSSM{})
+	defer rt.MarkHomeClearing()()
+	if got, err := StateWithError(context.Background(), rt); got != "starting" || err != nil {
+		t.Errorf("StateWithError = %q, %v, want starting and no error", got, err)
+	}
+}
+
+func TestECSStateFailedRead(t *testing.T) {
+	readErr := errors.New("describe services failed")
+	rt := newTestECS(&fakeECS{describeErr: readErr}, &fakeEFS{}, &fakeSSM{})
+	if got := rt.State(context.Background()); got != "none" {
+		t.Errorf("State = %q, want none", got)
+	}
+	if got, err := StateWithError(context.Background(), rt); got != "none" || !errors.Is(err, readErr) {
+		t.Errorf("StateWithError = %q, %v, want none and %v", got, err, readErr)
 	}
 }
 

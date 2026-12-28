@@ -395,24 +395,31 @@ func (e *ecsRuntime) Endpoint() string {
 // investigation 2026-08-19, the dev deployment — a task swap 8s into a Claude Code OAuth
 // flow silently dropped it).
 func (e *ecsRuntime) State(ctx context.Context) string {
+	state, _ := e.StateWithError(ctx)
+	return state
+}
+
+// StateWithError reports a failed read of the service beside State's "none" fallback, so a
+// caller does not take it for a workspace that is not there.
+func (e *ecsRuntime) StateWithError(ctx context.Context) (string, error) {
 	s, ok, err := e.describeService(ctx)
 	if err != nil {
-		return "none"
+		return "none", err
 	}
 	switch {
 	case ok && s.DesiredCount >= 1 && s.RunningCount >= 1 && serviceRolledOut(s):
-		return "running"
+		return "running", nil
 	case ok && s.DesiredCount >= 1:
-		return "starting"
+		return "starting", nil
 	case e.clearingHome():
 		// A member's Recreate or Clean home is stopping, wiping and starting this workspace
 		// in the background (runtime_ecs_home_task.go). It will be up again without anyone
 		// pressing Start, and Start must not be offered on it in between.
-		return "starting"
+		return "starting", nil
 	case !ok:
-		return "none"
+		return "none", nil
 	default:
-		return "stopped"
+		return "stopped", nil
 	}
 }
 
