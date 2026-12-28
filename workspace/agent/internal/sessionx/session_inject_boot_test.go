@@ -120,15 +120,21 @@ func (p *bootPane) endServer() {
 	if err := tmuxx.Run("kill-session", "-t", session.ExactTarget(p.tn)); err != nil {
 		p.t.Fatal(err)
 	}
-	for deadline := time.Now().Add(time.Minute); tmuxx.Run("list-sessions") == nil; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		// Only tmux saying there is no server counts: a call that timed out on a loaded host
+		// fails too, with the server still there.
+		out, err := tmuxx.CombinedOutput("list-sessions")
+		if err != nil && tmuxx.SaysAbsent(string(out)) {
+			return
+		}
 		if time.Now().After(deadline) {
-			p.t.Fatal("the tmux server never exited")
+			p.t.Fatalf("the tmux server never exited: %v %s", err, out)
 		}
 	}
 }
 
-// startAgain is new-session under the ended session's name. It is retried because a server on its
-// way out still holds its socket, and a client that reaches it then fails.
+// startAgain is new-session under the ended session's name, retried in case tmux refuses the
+// first client after a server's exit.
 func (p *bootPane) startAgain(args ...string) {
 	p.t.Helper()
 	args = append([]string{"new-session", "-d", "-s", p.tn}, args...)
