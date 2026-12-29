@@ -34,6 +34,9 @@ type fixture struct {
 	problem  func(string) string
 	// probe runs before the call is allowed.
 	probe func()
+	// screen is the session on screen, noticed the messages that were notified.
+	screen  string
+	noticed []string
 }
 
 func setup(t *testing.T) *fixture {
@@ -65,7 +68,9 @@ func (f *fixture) keeper(path string) *Keeper {
 			}
 			return f.problem(s)
 		},
-		Over: func(string, string) bool { return f.over }}
+		Zone: func() *time.Location { return f.now.Location() }, OnScreen: func(n string) bool { return n == f.screen },
+		Notify: func(id string) error { f.noticed = append(f.noticed, id); return nil },
+		Over:   func(string, string) bool { return f.over }}
 	f.Cleanup(k.writes.Wait)
 	return k
 }

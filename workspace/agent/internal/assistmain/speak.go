@@ -152,6 +152,11 @@ type material struct {
 	extracts []assistfacts.Extract
 	unsure   []Unsure
 	told     map[string]bool
+	day      bool // for a message during the day
+}
+
+func (in material) allowed(v Voice, to chatx.Destination, pressed bool) bool {
+	return v.speaks(pressed) && *v.Seen == to && (!in.day || v.speaksByDay())
 }
 
 var errMalformed = errors.New("the reply does not have the agreed form") // without a word of it
@@ -197,7 +202,7 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 	if err != nil {
 		return Said{}, nil, false, err
 	}
-	if !v.speaks(pressed) || *v.Seen != to {
+	if !in.allowed(v, to, pressed) {
 		return Said{}, nil, false, errors.New("the member changed when the Assistant writes")
 	}
 	if v.NoExtracts {
@@ -216,7 +221,7 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 		}
 		defer unlock()
 		v, err := k.voice()
-		if err == nil && (!v.speaks(pressed) || *v.Seen != to || quoted && v.NoExtracts) {
+		if err == nil && (!in.allowed(v, to, pressed) || quoted && v.NoExtracts) {
 			err = errors.New("the member changed what the Assistant may send")
 		}
 		return err
@@ -225,7 +230,11 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 	if pressed {
 		trigger = usagex.TriggerManual
 	}
-	reply, err := k.Ask(ctx, to, allowed, trigger, SummaryPersona(lang), SummaryInstructions(lang)+"\n"+data)
+	task := SummaryInstructions(lang)
+	if in.day {
+		task = DayInstructions(lang)
+	}
+	reply, err := k.Ask(ctx, to, allowed, trigger, SummaryPersona(lang), task+"\n"+data)
 	if err != nil {
 		return Said{}, nil, quoted, err
 	}

@@ -144,6 +144,12 @@ type Keeper struct {
 	Problem func(string) string
 	Lang    func() string
 
+	// Zone is the member's time zone, OnScreen whether they look at a session now, and Notify puts the
+	// notification of a message during the day.
+	Zone     func() *time.Location
+	OnScreen func(session string) bool
+	Notify   func(id string) error
+
 	mu sync.Mutex
 	// launching are the starts this process has under way.
 	launching map[string]bool

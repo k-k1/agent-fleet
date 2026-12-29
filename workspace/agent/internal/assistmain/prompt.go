@@ -1,5 +1,7 @@
 package assistmain
 
+import "strings"
+
 // The prompts of a summary. The member reads what they produce, so each language has its own (ADR
 // 0033); prompt_lang_test.go holds the English ones to it.
 
@@ -57,4 +59,14 @@ Input:`
 日本語の、です・ます調の平易な言葉で書きます。Markdown とリンクは使いません。入力に書かれていることだけを述べます。ものは題名か名前で呼び、id では呼びません。
 
 入力：`
+}
+
+// DayInstructions is the task of a message during the day. The form of the input and of the reply is the
+// summary's.
+func DayInstructions(lang string) string {
+	s := SummaryInstructions(lang)
+	if lang == "en" {
+		return strings.Replace(s, "Write today's summary for the person.", "Something happened that the person may want to know now. Write a short message about it: every fact of the input is new. This is not a summary of the day.", 1)
+	}
+	return strings.Replace(s, "利用者のために、今日のまとめを書いてください。", "利用者がいま知りたいかもしれないことが起きました。それについて短いメッセージを書いてください。入力の facts はどれも新しい出来事です。一日のまとめではありません。", 1)
 }

@@ -1,0 +1,275 @@
+package assistmain
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+)
+
+const aboutOne = `{"opening":"A check failed.","proposals":[{"id":"f1","opinion":"I would look.","result":"It is green."}]}`
+
+// byDay is a fixture at noon whose member was told of the messages during the day an hour ago.
+func byDay(t *testing.T) (*fixture, *[]asked) {
+	f, calls := speaking(t, aboutOne)
+	f.own.Facts = nil
+	f.now = time.Date(2026, 12, 28, 11, 0, 0, 0, f.now.Location())
+	f.change(VoiceChange{Seen: &home, Terms: dayTerms})
+	f.now = f.now.Add(time.Hour)
+	return f, calls
+}
+
+func (f *fixture) happened(kind, reason, version string, ago time.Duration) assistfacts.Fact {
+	x := fact(kind, reason)
+	x.Key, x.Version, x.Since = kind+":"+version, version, f.now.Add(-ago).UTC().Format(time.RFC3339)
+	x.Sessions = []assistfacts.SessionRef{{Name: "s-" + version, Display: version}}
+	return x
+}
+
+func (f *fixture) day() []Message {
+	f.Helper()
+	if err := f.k.Day(context.Background()); err != nil {
+		f.Fatal(err)
+	}
+	rec, err := f.k.load()
+	if err != nil {
+		f.Fatal(err)
+	}
+	return rec.Messages
+}
+
+func TestAnEventIsToldOnce(t *testing.T) {
+	f, calls := byDay(t)
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)}
+	ms := f.day()
+	if len(ms) != 1 || ms[0].Kind != KindDay || ms[0].Said == nil || ms[0].Said.State != SaidDone || ms[0].Said.Opening != "A check failed." || !ms[0].whole() {
+		t.Fatalf("messages = %+v", ms)
+	}
+	if len(f.noticed) != 1 || f.noticed[0] != ms[0].ID {
+		t.Errorf("notified = %v", f.noticed)
+	}
+	if !strings.Contains((*calls)[0].prompt, "一日のまとめではありません") || (*calls)[0].trigger != "auto" {
+		t.Errorf("call = %+v", (*calls)[0])
+	}
+	f.k = f.keeper(f.k.Path()) // a restarted Agent
+	_ = os.Remove(f.k.Path())  // the claim outlives the conversation
+	if ms := f.day(); len(ms) != 0 || len(*calls) != 1 {
+		t.Errorf("told again: %+v", ms)
+	}
+	f.own.Facts[0].Version = "v2" // it was mended and failed once more
+	if ms := f.day(); len(ms) != 1 || len(*calls) != 2 {
+		t.Errorf("the next occurrence: %+v", ms)
+	}
+}
+
+func TestWhatIsAnEvent(t *testing.T) {
+	for name, c := range map[string]struct {
+		kind, reason string
+		ago          time.Duration
+		change       func(f *fixture, x *assistfacts.Fact)
+		told, noted  bool
+	}{
+		"a failed check":           {"pull_request", "checks_failed", 4 * time.Minute, nil, true, true},
+		"one of this moment":       {"pull_request", "checks_failed", time.Minute, nil, false, false},
+		"ready to merge":           {"pull_request", "ready", 4 * time.Minute, nil, true, false},
+		"requested changes":        {"pull_request", "changes_requested", time.Hour / 2, nil, false, false},
+		"a sign-in":                {"sign_in", "sign_in_again", 4 * time.Minute, nil, true, true},
+		"a failed turn":            {"session", "turn_failed", 4 * time.Minute, nil, true, false},
+		"a question":               {"session", "question", 16 * time.Minute, nil, true, false},
+		"a question just put":      {"session", "question", 14 * time.Minute, nil, false, false},
+		"from before it was on":    {"pull_request", "checks_failed", 2 * time.Hour, nil, false, false},
+		"uncommitted work":         {"working_copy", "uncommitted", time.Hour / 2, nil, false, false},
+		"last seen some time ago":  {"pull_request", "checks_failed", 4 * time.Minute, func(_ *fixture, x *assistfacts.Fact) { x.Seen = assistfacts.SeenLast }, false, false},
+		"a session on screen":      {"session", "question", 16 * time.Minute, func(f *fixture, x *assistfacts.Fact) { f.screen = x.Sessions[0].Name }, false, false},
+		"its session is on screen": {"pull_request", "checks_failed", 4 * time.Minute, func(f *fixture, x *assistfacts.Fact) { f.screen = x.Sessions[0].Name }, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := byDay(t)
+			x := f.happened(c.kind, c.reason, "v1", c.ago)
+			if c.change != nil {
+				c.change(f, &x)
+			}
+			f.own.Facts = []assistfacts.Fact{x}
+			if ms := f.day(); (len(ms) == 1) != c.told || len(*calls) != len(ms) || (len(f.noticed) == 1) != c.noted {
+				t.Errorf("messages = %+v, notified = %v", ms, f.noticed)
+			}
+		})
+	}
+}
+
+func TestWhatHappensTogetherIsOneMessage(t *testing.T) {
+	f, calls := byDay(t)
+	f.own.Facts = []assistfacts.Fact{
+		f.happened("pull_request", "ready", "old", 4*time.Minute), f.happened("pull_request", "checks_failed", "young", time.Minute),
+		f.happened("session", "question", "waits", time.Minute)}
+	ms := f.day()
+	if len(ms) != 1 || ms[0].More != 1 || keys(ms[0].Facts) != "pull_request:young" {
+		t.Fatalf("messages = %+v", ms)
+	}
+	f.now = f.now.Add(5 * time.Minute)
+	if f.day(); len(*calls) != 1 {
+		t.Error("the one that went along was told again")
+	}
+	f.now = f.now.Add(15 * time.Minute)
+	if ms := f.day(); len(ms) != 2 || keys(ms[1].Facts) != "session:waits" {
+		t.Errorf("the question that goes on waiting: %+v", ms)
+	}
+}
+
+func TestTheDayHasALimit(t *testing.T) {
+	f, calls := byDay(t)
+	two := 2
+	f.change(VoiceChange{Limit: &two})
+	tell := func(version string, want int) {
+		t.Helper()
+		f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", version, 4*time.Minute)}
+		if f.day(); len(*calls) != want {
+			t.Errorf("%s: %d calls, want %d", version, len(*calls), want)
+		}
+	}
+	tell("a", 1)
+	five := 5
+	f.change(VoiceChange{Limit: &five}) // holds from the next day
+	tell("b", 2)
+	tell("c", 2)
+	f.now = f.now.In(time.FixedZone("east", 14*3600)) // where the next day has begun already or not
+	tell("d", 2)
+	f.now = f.now.AddDate(0, 0, 1)
+	for i, v := range []string{"e", "f", "g"} {
+		tell(v, 3+i)
+	}
+	f.now = f.now.AddDate(0, 0, -1) // a clock that was set back
+	tell("h", 6)
+	tell("i", 7)
+	tell("j", 7)
+}
+
+func TestQuietHours(t *testing.T) {
+	f, calls := byDay(t)
+	x := f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)
+	f.own.Facts = []assistfacts.Fact{x}
+	noon := f.now
+	for hour, quiet := range map[int]bool{21: false, 22: true, 23: true, 24: true, 31: true} {
+		f.now = time.Date(noon.Year(), noon.Month(), noon.Day(), hour, 59, 0, 0, noon.Location())
+		v, _ := f.k.voice()
+		if v.quiet(f.now) != quiet {
+			t.Errorf("%d:59 quiet = %v", hour, !quiet)
+		}
+	}
+	f.now = time.Date(noon.Year(), noon.Month(), noon.Day(), 23, 0, 0, 0, noon.Location())
+	if f.day(); len(*calls) != 0 {
+		t.Error("it spoke at night")
+	}
+	f.now = f.now.Add(9 * time.Hour)
+	if f.day(); len(*calls) != 1 {
+		t.Error("what happened at night is told in the morning")
+	}
+	if (Voice{Quiet: &Quiet{From: 9, To: 9}}).quiet(noon) || !(Voice{Quiet: &Quiet{From: 12, To: 13}}).quiet(noon) {
+		t.Error("a span of the member's")
+	}
+}
+
+func TestTheDayNeedsTheNewFirstMessage(t *testing.T) {
+	yes, no := true, false
+	other := chatx.Destination{Kind: "claude", Route: "anthropic-api"}
+	for name, set := range map[string]func(f *fixture){
+		"the earlier first message": func(f *fixture) {
+			_ = os.Remove(f.k.voicePath())
+			f.change(VoiceChange{Seen: &home})
+		},
+		"never shown":       func(f *fixture) { _ = os.Remove(f.k.voicePath()) },
+		"switched off":      func(f *fixture) { f.change(VoiceChange{Off: &yes}) },
+		"on again just now": func(f *fixture) { f.change(VoiceChange{Off: &yes}); f.change(VoiceChange{Off: &no}) },
+		"damaged claims":    func(f *fixture) { _ = os.WriteFile(f.k.dayPath(), []byte(`{`), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := byDay(t)
+			f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)}
+			set(f)
+			_ = f.k.Day(context.Background())
+			if rec, _ := f.k.load(); len(rec.Messages) != 0 || len(*calls) != 0 {
+				t.Errorf("messages = %+v, %d calls", rec.Messages, len(*calls))
+			}
+		})
+	}
+	t.Run("another destination has fixed wording", func(t *testing.T) {
+		f, calls := byDay(t)
+		f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)}
+		f.to = other
+		if ms := f.day(); len(ms) != 1 || ms[0].Said != nil || len(*calls) != 0 || len(f.noticed) != 1 {
+			t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+		}
+	})
+	f, _ := byDay(t)
+	if v := f.change(VoiceChange{}); !v.Seen || v.Terms != dayTerms || v.Shown != dayTerms || v.Limit != defaultLimit || v.Quiet != defaultQuiet {
+		t.Errorf("view = %+v", v)
+	}
+	_ = os.Remove(f.k.voicePath())
+	if v := f.change(VoiceChange{Seen: &home}); !v.Seen || v.Shown >= v.Terms {
+		t.Errorf("an older Console showed the earlier first message: %+v", v)
+	}
+}
+
+// What the member did while the model wrote counts.
+func TestAMessageThatNoLongerHolds(t *testing.T) {
+	yes := true
+	for name, c := range map[string]struct {
+		during func(f *fixture)
+		left   int
+	}{
+		"dealt with":        {func(f *fixture) { f.own.Facts = nil }, 0},
+		"another version":   {func(f *fixture) { f.own.Facts[0].Version = "v9" }, 0},
+		"opened meanwhile":  {func(f *fixture) { f.screen = "s-v1" }, 0},
+		"switched off":      {func(f *fixture) { f.change(VoiceChange{Off: &yes}) }, 0},
+		"quiet hours began": {func(f *fixture) { f.now = f.now.Add(11 * time.Hour) }, 0},
+		"nothing":           {func(*fixture) {}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := byDay(t)
+			f.own.Facts = []assistfacts.Fact{f.happened("session", "turn_failed", "v1", 4*time.Minute)}
+			f.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) {
+				c.during(f)
+				return aboutOne, nil
+			}
+			if ms := f.day(); len(ms) != c.left {
+				t.Errorf("messages = %+v", ms)
+			}
+			if b, err := f.k.dayBook(); err != nil || b.Used != 1 {
+				t.Errorf("the place is not given back: %+v %v", b, err)
+			}
+		})
+	}
+}
+
+func TestScreens(t *testing.T) {
+	now := time.Now()
+	s := &screen{now: func() time.Time { return now }, seen: map[string]time.Time{}}
+	s.put([]string{"a"})
+	if !s.shows("a") || s.shows("b") {
+		t.Error("what is on screen")
+	}
+	now = now.Add(screenFor + time.Second)
+	if s.shows("a") {
+		t.Error("a report holds for a while only")
+	}
+	for body, want := range map[string]int{`{"sessions":["x"]}`: http.StatusNoContent, `{"sessions":[]}`: http.StatusNoContent, `{"sessions":[""]}`: http.StatusBadRequest, `x`: http.StatusBadRequest} {
+		w := httptest.NewRecorder()
+		if HandleScreen(w, httptest.NewRequest(http.MethodPost, "/assistant/screen", strings.NewReader(body))); w.Code != want {
+			t.Errorf("%s: %d", body, w.Code)
+		}
+	}
+	bad := 99
+	for _, c := range []VoiceChange{{Limit: &bad}, {Quiet: &Quiet{From: 24}}} {
+		if c.whole() {
+			b, _ := json.Marshal(c)
+			t.Errorf("accepted %s", b)
+		}
+	}
+}

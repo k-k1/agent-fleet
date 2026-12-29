@@ -614,7 +614,7 @@ func TestTheVoiceCanBeRead(t *testing.T) {
 	f.to, f.known = home, true
 	rec := httptest.NewRecorder()
 	handleVoiceNow(rec, httptest.NewRequest("GET", "/assistant/voice", nil), f.k)
-	if got := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || got != `{"to":{"kind":"claude","route":"anthropic-subscription"},"seen":false,"off":false,"extracts":true}` {
+	if got := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || got != `{"to":{"kind":"claude","route":"anthropic-subscription"},"seen":false,"off":false,"extracts":true,"terms":2,"shown":0,"limit":5,"quiet":{"from":22,"to":8}}` {
 		t.Errorf("%d %s", rec.Code, got)
 	}
 	_ = os.MkdirAll(f.k.voicePath(), 0o700)
