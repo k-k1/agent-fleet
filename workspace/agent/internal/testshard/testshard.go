@@ -6,6 +6,7 @@
 // the parent lists the tests, hands chunks of them to at most shardCount children and replays
 // each child's output in one piece, which keeps `go test -json` seeing one test at a time. The
 // parent runs inside testguard.Run; the children inherit its guarded environment as helpers.
+// Runs on one host share the children beyond each run's first (slots.go).
 //
 // A package uses it from its TestMain, and like testguard it is imported from _test.go files only:
 //
@@ -370,19 +371,41 @@ func runSharded(w io.Writer) int {
 		runs   = map[string]int{}
 		wg     sync.WaitGroup
 	)
-	for range n {
+	host := hostSlotsFor(os.Getenv(slotsDirEnv), os.Getenv(shardsEnv), os.Getenv("CI"))
+	// take returns the next chunk, or nil when there is nothing left to start.
+	take := func(peek bool) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		if next >= len(chunks) || (failed && failfast) {
+			return nil
+		}
+		c := chunks[next]
+		if !peek {
+			next++
+		}
+		return c
+	}
+	for i := range n {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
-				mu.Lock()
-				if next >= len(chunks) || (failed && failfast) {
-					mu.Unlock()
+				// A slot is held for one chunk only, so that runs beside each other take turns.
+				release := func() {}
+				if i > 0 {
+					if release = host.try(); release == nil {
+						if take(true) == nil {
+							return
+						}
+						time.Sleep(slotPoll)
+						continue
+					}
+				}
+				c := take(false)
+				if c == nil {
+					release()
 					return
 				}
-				c := chunks[next]
-				next++
-				mu.Unlock()
 
 				run := "^(" + strings.Join(c, "|") + ")$"
 				args := append(append([]string(nil), base...), "-test.run", run)
@@ -394,6 +417,7 @@ func runSharded(w io.Writer) int {
 					args = append(args, "-test.timeout", left.String())
 				}
 				b, runErr := shardRunChild(ctx, nonce, args...)
+				release()
 				b = trimFinalStatus(b)
 
 				mu.Lock()

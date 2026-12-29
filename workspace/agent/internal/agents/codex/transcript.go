@@ -102,7 +102,7 @@ func noRollout(codexID string) bool {
 					return false // the search missed it
 				}
 				p := filepath.Join(d, e.Name())
-				if e.Type()&fs.ModeSymlink != 0 { // Glob follows a link, so its target counts too
+				if e.Type()&fs.ModeSymlink != 0 { // the search follows a link, so its target counts too
 					switch fi, err := os.Stat(p); {
 					case err == nil && fi.IsDir():
 						next = append(next, p)
