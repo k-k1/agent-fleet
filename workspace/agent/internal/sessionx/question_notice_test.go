@@ -108,6 +108,40 @@ func TestTurnEndOnAQuestionIsOneNotification(t *testing.T) {
 		}
 	})
 
+	t.Run("the end cannot be stored for the bridge", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root writes everywhere")
+		}
+		m, sid := codexAsking(t, "cxq_full")
+		fakeModalTmux(t, asked.Add(-time.Minute), "")
+		key, ev := CodexQuestionNotice(m, "call_q", nil)
+		if err := notice.PutOnce(key, ev); err != nil {
+			t.Fatal(err)
+		}
+		mode := func(perm os.FileMode) {
+			for _, d := range []string{"bridge-queue", "notification-outbox"} { // a full disk fails both
+				if err := os.Chmod(filepath.Join(paths.AgentStateDir(), d), perm); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		mode(0o500)
+		t.Cleanup(func() { mode(0o700) })
+		end(sid, "idle")
+		mode(0o700)
+		if got := centerKinds(); !slices.Equal(got, []string{"question"}) {
+			t.Errorf("center = %v, want the question alone", got)
+		}
+		end(sid, "idle") // not marked as told, so the next hook tells it
+		if got := centerKinds(); !slices.Equal(got, []string{"question"}) {
+			t.Errorf("center = %v, want the question alone", got)
+		}
+		q := bridgeQueue(t)
+		if len(q) != 2 || q[1].Kind != "answer-ready" || !q[1].OnQuestion {
+			t.Errorf("bridge = %+v, want the question and then the turn's end", q)
+		}
+	})
+
 	for name, c := range map[string]struct {
 		state   string
 		created time.Time

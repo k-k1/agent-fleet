@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
@@ -47,34 +48,45 @@ type queued struct {
 // notification outbox especially). Kinds outside the bridged set are ignored
 // here so unconfigured deployments accumulate nothing they'd never send.
 func Enqueue(m Message) error {
-	if eventKeyFor(m.Kind) == "" {
+	if !Bridged(m.Kind) {
 		return nil
 	}
 	m.Target = ""
 	return enqueueErr(m)
 }
 
+// Bridged reports whether Enqueue queues events of kind.
+func Bridged(kind string) bool { return eventKeyFor(kind) != "" }
+
 // EnqueueToOnce queues m for the provider named target alone, whatever its event toggles say
 // (the member asked for this message on that connection specifically), and at most once per key,
 // across restarts: a caller that retries after a crash (its own state not yet updated) finds the
 // marker and queues nothing. The caller checks TargetReady first, so a connection that is gone or
 // unbound is reported instead of silently skipped. The marker is
-// written right after the queue entry, so an error leaves no marker and the caller may retry; the
-// only window left is a crash between those two local writes.
+// written right after the queue entry, so an error leaves no marker and the caller may retry; a
+// second entry this queues has the first one's ID, so the sender drops it.
 func EnqueueToOnce(key, target string, m Message) error {
 	if target == "" {
 		return nil
 	}
-	sum := sha256.Sum256([]byte(key))
-	dir := sentDir()
-	marker := filepath.Join(dir, hex.EncodeToString(sum[:])+".sent")
+	marker := sentMarker(key)
 	if _, err := os.Stat(marker); err == nil {
 		return nil
 	}
-	m.Target = target
+	m.Target, m.ID = target, key
 	if err := enqueueErr(m); err != nil {
 		return err
 	}
+	return writeSent(marker)
+}
+
+func sentMarker(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(sentDir(), hex.EncodeToString(sum[:])+".sent")
+}
+
+func writeSent(marker string) error {
+	dir := filepath.Dir(marker)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -82,16 +94,63 @@ func EnqueueToOnce(key, target string, m Message) error {
 	return os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 }
 
-// sentDir holds EnqueueToOnce's markers.
+// doneKey is the marker key of a message the sender is done with. It differs from the message's ID
+// because EnqueueToOnce marks that as soon as the entry is queued.
+func doneKey(id string) string { return "done:" + id }
+
+// doneUnsaved holds the markers setDone could not write, so that a failing disk does not send the
+// next copy as well.
+var (
+	doneUnsavedMu sync.Mutex
+	doneUnsaved   = map[string]bool{}
+)
+
+// setDone records that the sender is done with the message id: delivered, or given up.
+func setDone(id string) {
+	if id == "" {
+		return
+	}
+	marker := sentMarker(doneKey(id))
+	if err := writeSent(marker); err != nil {
+		log.Printf("bridge: marker of a sent message: %v", err)
+		doneUnsavedMu.Lock()
+		doneUnsaved[marker] = true
+		doneUnsavedMu.Unlock()
+	}
+}
+
+func isDone(id string) bool {
+	marker := sentMarker(doneKey(id))
+	if _, err := os.Stat(marker); err == nil {
+		return true
+	}
+	doneUnsavedMu.Lock()
+	defer doneUnsavedMu.Unlock()
+	return doneUnsaved[marker]
+}
+
+// sentDir holds the markers of EnqueueToOnce and of setDone.
 func sentDir() string { return filepath.Join(paths.AgentStateDir(), "bridge-sent") }
 
 // sentKeep is how long a marker is kept: far past any retry of the row it guards, which is
-// settled within minutes, or reported again only after an hours-long outage.
+// settled within minutes, or reported again only after an hours-long outage. It is also as long as
+// package notice remembers that an event was told.
 const sentKeep = 30 * 24 * time.Hour
 
-// pruneSent drops markers past sentKeep. Called on a write, which is rare (one per scheduled
-// result per connection), so the directory listing costs nothing that matters.
+var (
+	sentPruneMu sync.Mutex
+	sentPruneAt time.Time
+)
+
+// pruneSent drops markers past sentKeep, at most once an hour: it is called for every message sent,
+// and reads the whole directory.
 func pruneSent(dir string) {
+	sentPruneMu.Lock()
+	defer sentPruneMu.Unlock()
+	if time.Since(sentPruneAt) < time.Hour {
+		return
+	}
+	sentPruneAt = time.Now()
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return

@@ -864,6 +864,13 @@ deployment's table directly**, and never holds an upstream credential:
   token and an app-level token. No webhook and no public URL, so the bridge is live only
   while the workspace runs. The CP relays `PUT|DELETE /api/connections/{discord,slack}`
   and their inspection endpoints. A send-only Teams slot is designed but not built.
+- **What reaches the chat, and once**: a notification is written to the outbox first
+  (`internal/notice`) and then to the bridge's queue, both on local disk. When the queue
+  cannot be written, the event is held beside the outbox (`*.bridge`), where the Control
+  Plane's ack does not remove it, and the sender queues it on a later pass. Every queue entry
+  carries its event's ID, and the sender keeps a marker per ID it is done with
+  (`bridge-sent/`), so an event that is told again because its own marker could not be
+  written goes out once.
 - **PagerDuty and Grafana**: a pasted API token in the encrypted store
   (`PUT /api/connections/{pagerduty,grafana}`), used by the ops MCP servers of §8.7.
   CloudWatch and AWS store only a profile name and use the member's AWS profiles
