@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 // Deleting a session drops the files that hold its text: the kiro ACP recorder (the whole ACP
@@ -35,13 +37,13 @@ func TestRemoveSessionSideFilesDropsItsText(t *testing.T) {
 }
 
 // promptSession is a stopped session of a project with a stored first prompt.
-func promptSession(t *testing.T, name, state string) (file string, body []byte) {
+func promptSession(t *testing.T, name, state string, attempts int) (file string, body []byte) {
 	t.Helper()
 	cacheTestHome(t)
 	tmuxSays(t, tmuxNoServer)
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: "codex", ProjectID: "prj_1", InitialPromptState: state})
 	file = filepath.Join(paths.AgentStateDir(), "session-project-prompt", name+".json")
-	body = []byte(`{"id":"pp_1","project":"prj_1","task":"only here","attempts":0}`)
+	body = fmt.Appendf(nil, `{"id":"pp_1","project":"prj_1","task":"only here","attempts":%d}`, attempts)
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -51,28 +53,48 @@ func promptSession(t *testing.T, name, state string) (file string, body []byte) 
 	return file, body
 }
 
-// A first task that waits for its files is stored nowhere else, so the trash carries it.
+// A first task that waits for its files is stored nowhere else, so the trash carries it. Whatever
+// the session's state says then is about another input.
 func TestTrashCarriesAnUnsentProjectPrompt(t *testing.T) {
-	file, body := promptSession(t, "sprompt1", "")
-	m, _ := session.ReadMeta("sprompt1")
+	for name, state := range map[string]string{"sprompt1": "", "sprompt4": session.InitialPromptDelivered} {
+		file, body := promptSession(t, name, state, 0)
+		m, _ := session.ReadMeta(name)
+		id, _, err := trashSession(m, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Fatalf("%s: the prompt outlived its session: %v", name, err)
+		}
+		if _, err := restoreCleanupArchive(id); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, body) {
+			t.Fatalf("%s: restored prompt = %q, %v", name, got, err)
+		}
+	}
+}
+
+// Nothing settles a delivery that was under way when its session was deleted, and "pending" would
+// refuse to send the task again for good.
+func TestRestoredProjectPromptIsNotPending(t *testing.T) {
+	promptSession(t, "sprompt5", session.InitialPromptPending, 1)
+	m, _ := session.ReadMeta("sprompt5")
 	id, _, err := trashSession(m, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(file); !os.IsNotExist(err) {
-		t.Fatalf("the prompt outlived its session: %v", err)
-	}
 	if _, err := restoreCleanupArchive(id); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("restored prompt = %q, %v", got, err)
+	if m, _ := session.ReadMeta("sprompt5"); m.InitialPromptState != session.InitialPromptUnknown {
+		t.Fatalf("restored state = %q", m.InitialPromptState)
 	}
 }
 
 // Once the task has arrived it is part of the conversation, and the project's text beside it goes.
 func TestTrashLeavesADeliveredProjectPrompt(t *testing.T) {
-	file, _ := promptSession(t, "sprompt2", session.InitialPromptDelivered)
+	file, _ := promptSession(t, "sprompt2", session.InitialPromptDelivered, 1)
 	m, _ := session.ReadMeta("sprompt2")
 	id, _, err := trashSession(m, false)
 	if err != nil {
@@ -86,24 +108,39 @@ func TestTrashLeavesADeliveredProjectPrompt(t *testing.T) {
 	}
 }
 
-// A delivery that begins while the archive is written makes the archived copy wrong.
+// A delivery that begins or ends while the archive is written makes the archived copy wrong.
 func TestTrashStopsForAProjectPromptBeingSent(t *testing.T) {
-	file, _ := promptSession(t, "sprompt3", "")
-	prev := trashAfterArchive
-	t.Cleanup(func() { trashAfterArchive = prev })
-	trashAfterArchive = func(session.Meta) {
-		if err := os.WriteFile(file, []byte(`{"id":"pp_1","project":"prj_1","task":"only here","attempts":1}`), 0o600); err != nil {
-			t.Error(err)
+	for name, c := range map[string]struct {
+		state     string
+		attempts  int
+		meanwhile func(t *testing.T, name, file string)
+	}{
+		"sprompt3": {"", 0, func(t *testing.T, _, file string) {
+			if err := os.WriteFile(file, []byte(`{"id":"pp_1","project":"prj_1","task":"only here","attempts":1}`), 0o600); err != nil {
+				t.Error(err)
+			}
+		}},
+		"sprompt6": {session.InitialPromptPending, 1, func(_ *testing.T, name, _ string) {
+			sessionx.UpdateSessionMeta(name, func(m *session.Meta) bool {
+				m.InitialPromptState = session.InitialPromptUnknown
+				return true
+			})
+		}},
+	} {
+		file, _ := promptSession(t, name, c.state, c.attempts)
+		prev := trashAfterArchive
+		trashAfterArchive = func(session.Meta) { c.meanwhile(t, name, file) }
+		m, _ := session.ReadMeta(name)
+		_, _, err := trashSession(m, false)
+		trashAfterArchive = prev
+		if err == nil {
+			t.Fatalf("%s: the session was deleted under a delivery", name)
 		}
-	}
-	m, _ := session.ReadMeta("sprompt3")
-	if _, _, err := trashSession(m, false); err == nil {
-		t.Fatal("the session was deleted under a delivery")
-	}
-	if _, ok := session.ReadMeta("sprompt3"); !ok {
-		t.Fatal("the session is gone")
-	}
-	if trashHolds(t, "sprompt3") {
-		t.Fatal("the aborted trash left its archive behind")
+		if _, ok := session.ReadMeta(name); !ok {
+			t.Fatalf("%s: the session is gone", name)
+		}
+		if trashHolds(t, name) {
+			t.Fatalf("%s: the aborted trash left its archive behind", name)
+		}
 	}
 }
