@@ -248,17 +248,11 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 	}
 	// Under the lock of SetVoice: a change that was answered before this holds for the call.
 	allowed := func() error {
+		var own assistfacts.Snapshot
 		if in.day { // the probe before this can take long
-			own, err := k.collectFor(ctx, false)
-			if err != nil {
+			var err error
+			if own, err = k.collectFor(ctx, false); err != nil {
 				return err
-			}
-			rec, err := k.load()
-			if err != nil {
-				return err
-			}
-			if _, whole, _ := k.left(in.facts, own.Facts, rec); !whole {
-				return errors.New("what it is about has changed")
 			}
 			if now, known := k.To(); !known || now != to { // the collection can take long too
 				return errors.New("it would go somewhere else now")
@@ -269,6 +263,15 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 			return err
 		}
 		defer unlock()
+		if in.day {
+			rec, err := k.load()
+			if err != nil {
+				return err
+			}
+			if _, whole, _ := k.left(in.facts, own.Facts, rec); !whole {
+				return errors.New("what it is about has changed")
+			}
+		}
 		v, err := k.voice()
 		if err == nil && (!k.allowed(v, to, pressed, in) || quoted && v.NoExtracts) {
 			err = errors.New("the member changed what the Assistant may send")

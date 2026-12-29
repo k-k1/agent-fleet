@@ -366,14 +366,12 @@ func TestAStoredSummaryIsNotifiedWhateverFailsAfterIt(t *testing.T) {
 func TestASummaryThatWasNotStoredCoversNothing(t *testing.T) {
 	f, _ := atEight(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	path := f.k.Path()
-	saved := func() string { cancel(); return path }
-	collect := f.k.Collect
-	f.k.Collect = func(ctx context.Context, x bool) (assistfacts.Snapshot, error) {
-		own, err := collect(ctx, x)
-		f.k.Collect = collect
-		f.k.Path = saved // the member closes the view
-		return own, err
+	path, claims := f.k.Path(), f.k.claimsPath()
+	f.k.Path = func() string {
+		if b, err := os.ReadFile(claims); err == nil && strings.Contains(string(b), "2026-12-29") {
+			cancel() // the member closes the view as the summary is about to be stored
+		}
+		return path
 	}
 	if _, err := f.k.Open(ctx, Handed{signed: true}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
@@ -448,5 +446,93 @@ func TestTheDayOfASummaryIsThatOfItsZone(t *testing.T) {
 				t.Errorf("messages = %+v", v.Messages)
 			}
 		})
+	}
+}
+
+// What a summary will keep is not known while it is written.
+func TestAMessageWaitsForTheSummaryThatIsWritten(t *testing.T) {
+	f, _ := atEight(t)
+	old, young := f.happened("pull_request", "checks_failed", "old", time.Hour), f.happened("pull_request", "checks_failed", "young", time.Minute)
+	f.own.Facts = []assistfacts.Fact{old, young}
+	done := make(chan struct{})
+	first := true
+	f.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) {
+		<-done
+		return aboutOne, nil // of f1, the old one
+	}
+	f.probe = func() {
+		if first {
+			first = false
+			f.open()
+		}
+	}
+	if ms := f.day(); len(ms) != 2 || ms[1].Said.State != SaidWriting {
+		t.Fatalf("messages = %+v", ms)
+	}
+	close(done)
+	f.k.writes.Wait()
+	if ms := f.day(); len(ms) != 3 || keys(ms[1].Facts) != old.Key || keys(ms[2].Facts) != young.Key {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+func TestARunFromBeforeAPauseWritesNothing(t *testing.T) {
+	yes, no := true, false
+	f, _ := atEight(t)
+	pull := f.k.FromCP
+	f.k.FromCP = func(ctx context.Context) (Handed, error) {
+		f.k.FromCP = pull
+		f.change(VoiceChange{Off: &yes})
+		f.now = f.now.Add(time.Second)
+		f.change(VoiceChange{Off: &no})
+		return pull(ctx)
+	}
+	if ms := f.morning(); len(ms) != 0 {
+		t.Errorf("messages = %+v", ms)
+	}
+	if ms := f.morning(); len(ms) != 1 || len(f.noticed) != 1 {
+		t.Errorf("messages = %+v, notified = %v", ms, f.noticed)
+	}
+}
+
+func TestTheSummarySettlesTheZoneOfTheDay(t *testing.T) {
+	zones := map[string]*time.Location{}
+	for _, name := range []string{"Pacific/Honolulu", "America/New_York", "Australia/Brisbane", "Asia/Tokyo"} {
+		l, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zones[name] = l
+	}
+	yes, no := true, false
+	f, _ := speaking(t, good)
+	here := zones["Pacific/Honolulu"]
+	f.k.Zone = func() *time.Location { return here }
+	f.change(VoiceChange{Off: &yes, Terms: dayTerms, Seen: &home})
+	f.now = time.Date(2026, 12, 28, 9, 0, 0, 0, here)
+	f.open()
+	f.now, here = f.now.Add(12*time.Hour), zones["Asia/Tokyo"]
+	f.change(VoiceChange{Off: &no})
+	f.day()
+	if b, err := f.k.dayBook(); err != nil || b.Date != "2026-12-28" || b.Zone != "Pacific/Honolulu" {
+		t.Errorf("the messages take another day: %+v %v", b, err)
+	}
+
+	f = setup(t) // a request that began before the change of the zone, and one after it
+	here = zones["America/New_York"]
+	f.k.Zone = func() *time.Location { return here }
+	f.now = time.Date(2026, 12, 28, 17, 0, 0, 0, here)
+	collect := f.k.Collect
+	f.k.Collect = func(ctx context.Context, x bool) (assistfacts.Snapshot, error) {
+		f.k.Collect = collect
+		was := here
+		here = zones["America/New_York"]
+		f.open() // stored first
+		here = was
+		return collect(ctx, x)
+	}
+	here = zones["Australia/Brisbane"]
+	if v := f.open(); len(v.Messages) != 1 || v.Messages[0].Day != "2026-12-28" {
+		t.Errorf("messages = %+v", v.Messages)
 	}
 }

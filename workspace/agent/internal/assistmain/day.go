@@ -144,7 +144,7 @@ func (k *Keeper) today(v Voice, now time.Time) (dayBook, error) {
 	if err != nil {
 		return was, err
 	}
-	d := was.at(now, k.Zone(), v)
+	d := was.at(now, k.localOf(now).Location(), v)
 	if d.Date != was.Date {
 		err = k.saveDayBook(d)
 	}
@@ -389,6 +389,9 @@ func (k *Keeper) finish(ctx context.Context) error {
 		return err
 	}
 	d, now := k.draft, k.Now()
+	if slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Said != nil && m.Said.State == SaidWriting && !m.lost(now) }) {
+		return nil // which facts that summary keeps is not known yet
+	}
 	left, whole, unsure := k.left(d.in.facts, own.Facts, rec)
 	unsure = unsure && now.Sub(d.at) < unsureFor
 	if len(left) == 0 && !unsure || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {

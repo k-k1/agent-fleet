@@ -101,8 +101,10 @@ type Handed struct {
 	// signed: the member's own request, by the Control Plane's mark. Any other, from an older Control
 	// Plane or a session of the workspace, moves no model.
 	signed bool
-	// morning: the Agent's own run at summaryHour, which nobody asked for.
+	// morning: the Agent's own run at summaryHour, which nobody asked for, and from the beginning
+	// (dayVoice.From) it is of.
 	morning bool
+	from    string
 }
 
 // View is the answer: the conversation, and everything that waits now.
@@ -234,8 +236,9 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		return View{}, nil, err
 	}
 	defer unlock()
-	if handed.morning { // it can have been turned off during the collection
-		if now, err := k.voice(); err != nil || !now.speaksByDay() {
+	at = k.localOf(asked) // a summary stored meanwhile can have settled the day
+	if handed.morning {   // it can have been turned off during the collection, and on again
+		if now, err := k.voice(); err != nil || !now.speaksByDay() || now.day.From != handed.from {
 			return View{}, nil, err
 		}
 	}

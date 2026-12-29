@@ -73,7 +73,7 @@ func (k *Keeper) Morning(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	handed.Refresh, handed.morning = "", true
+	handed.Refresh, handed.morning, handed.from = "", true, v.day.From
 	ctx, cancel = context.WithTimeout(ctx, assistfacts.CollectTimeout)
 	defer cancel()
 	_, m, err := k.open(ctx, handed)
