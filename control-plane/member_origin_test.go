@@ -63,6 +63,7 @@ func TestMemberOriginRoutesAreTheMemberWrites(t *testing.T) {
 		"POST /api/agents/memory/import",
 		"POST /api/agents/memory/import/apply",
 		"POST /api/agents/memory/snapshots",
+		"POST /api/assistant/answer",
 		"POST /api/assistant/start",
 		"POST /api/connections/teams/confirm",
 		"POST /api/connections/unusable/remove",

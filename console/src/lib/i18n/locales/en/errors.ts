@@ -337,6 +337,9 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_tenant_bridge_off":
     "Tenant distribution is unavailable in this deployment (the CP public URL / token is unset).",
   "err.mcp_tenant_fetch_failed": "Could not fetch the tenant set.",
+  "err.assistant_answer_stale": "The question changed after this was shown, or no longer waits, so no answer was sent. Check what it says now.",
+  "err.assistant_answer_screen": "The question could not be confirmed on the session's screen, so no answer was sent. Open the session to answer.",
+  "err.assistant_answer_given": "An answer to this question was already sent from here.",
   "err.assistant_start_stale": "The situation changed after this was shown, so nothing was started. Check what it says now.",
   "err.assistant_start_in_progress": "It is already being started.",
   "err.assistant_start_unknown": "It is not known whether it started. Check the list of sessions.",

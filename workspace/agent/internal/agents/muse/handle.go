@@ -1969,10 +1969,10 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 		return errors.New("Muse Code のホストが起動していません")
 	}
 	if ask == nil || inter == nil {
-		return errors.New("応答を待っている質問がありません")
+		return fmt.Errorf("応答を待っている質問がありません: %w", agents.ErrInteractionNotPending)
 	}
 	if reply.ID != "" && reply.ID != inter.ID {
-		return fmt.Errorf("応答先の質問が一致しません: %s", reply.ID)
+		return fmt.Errorf("応答先の質問が一致しません: %s: %w", reply.ID, agents.ErrInteractionNotPending)
 	}
 
 	var err error

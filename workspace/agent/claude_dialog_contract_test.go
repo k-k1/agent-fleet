@@ -17,7 +17,8 @@
 //	   and not as the idle prompt.
 //	B. AskUserQuestion draws its own dialog. The pane must read as a modal and not as idle, and
 //	   the permission parser must NOT read it as a permission menu: a question misread as a
-//	   permission dialog is answered with a digit meant for another dialog.
+//	   permission dialog is answered with a digit meant for another dialog. QuestionRow must read
+//	   it and follow the highlight.
 //
 // Both frames are logged in full, so a run on a new pin doubles as the capture to add under
 // testdata.
@@ -129,6 +130,34 @@ func TestClaudeDialogContractLive(t *testing.T) {
 		if m, parsed := claude.ParsePermissionMenu(frame); parsed {
 			t.Errorf("a question dialog was read as a permission menu (%+v): a digit meant for the permission card would answer it\n%s", m.Rows, frame)
 		}
+		// The Assistant's answer buttons type only what this reader vouches for (sessionx.AnswerAsk).
+		highlighted := func(want int) bool {
+			return waitDialog(tn, func(f string) bool {
+				frame = f
+				row, up := claude.QuestionRow(f, "Pick one", []string{"A", "B"})
+				return up && row == want
+			})
+		}
+		if row, up := claude.QuestionRow(frame, "Pick one", []string{"A", "B"}); !up || row != 0 {
+			t.Fatalf("QuestionRow = %d %v on a fresh question: no answer button can answer it\n%s", row, up, frame)
+		}
+		if out, err := tmuxx.Cmd("send-keys", "-t", tn, "Down").CombinedOutput(); err != nil {
+			t.Fatalf("send Down: %v: %s", err, out)
+		}
+		if !highlighted(1) {
+			t.Fatalf("QuestionRow did not follow Down to the second option\n%s", frame)
+		}
+		// Enter on an option of a single question submits it: no review page follows.
+		if out, err := tmuxx.Cmd("send-keys", "-t", tn, "Enter").CombinedOutput(); err != nil {
+			t.Fatalf("send Enter: %v: %s", err, out)
+		}
+		if !waitDialog(tn, func(f string) bool {
+			frame = f
+			return !tmuxx.ModalActive(meta.Name) && strings.Contains(f, "Pick one → B")
+		}) {
+			t.Errorf("Enter on the second option did not answer the question with B\n%s", frame)
+		}
+		t.Logf("answered:\n%s", frame)
 	})
 }
 

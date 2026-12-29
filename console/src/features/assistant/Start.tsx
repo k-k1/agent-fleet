@@ -2,6 +2,7 @@
 // would have, and one press that sends exactly that. Nothing here is folded away while the button is
 // there. What cannot be told leaves only "Edit", which opens the launch dialog.
 import { useId } from "react";
+import type { ReactNode } from "react";
 import { create } from "zustand";
 import { Icon } from "../../ui/Icon.tsx";
 import { Button } from "../../ui/Button.tsx";
@@ -188,7 +189,7 @@ function OpenThread({ session, archived, opens, name, tr }: { session?: string; 
 }
 
 /** A line about a thread: it started, waits for the member, or its first turn ended. */
-export function ThreadMessage({ m, view, opens }: { m: Message; view: MainView; opens(session: string): boolean }) {
+export function ThreadMessage({ m, view, opens, children }: { m: Message; view: MainView; opens(session: string): boolean; children?: ReactNode }) {
   const tr = useT();
   const l = m.thread!;
   const now = view.threads?.find((t) => t.id === l.id);
@@ -211,6 +212,7 @@ export function ThreadMessage({ m, view, opens }: { m: Message; view: MainView; 
             <div className="asstmain-why">{what}</div>
           </div>
         </div>
+        {children}
         {now?.gone ? (
           <p className="asstmain-faint">{tr("asst.main.thread.gone")}</p>
         ) : (

@@ -131,7 +131,10 @@ type Interaction struct {
 	// still says something true.
 	Prompt    string
 	Questions []transcript.Question // Kind == InteractionQuestion
-	Approval  *ApprovalRequest      // Kind == InteractionApproval
+	// Permission marks a question that really asks whether a tool may run: the runtime lists its own
+	// options for that, so it cannot be an InteractionApproval, and an answer can grant more than once.
+	Permission bool
+	Approval   *ApprovalRequest // Kind == InteractionApproval
 }
 
 // ApprovalRequest is what the member is being asked to allow, for an Interaction of kind

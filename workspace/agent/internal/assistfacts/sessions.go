@@ -6,6 +6,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
@@ -62,6 +63,9 @@ func (v *view) sessionFacts() (waiting, signIns []Fact) {
 				if a, ok := v.r.Ask(m, s.Alive); ok && a.Kind == why {
 					f.AskID = a.ID
 					v.asks[s.Name] = a
+					if o, ok := sessionx.AskOfferOf(m, s.Alive, a); ok {
+						f.Answer = &o
+					}
 				}
 			}
 			// Shown once too often rather than taken for the dialog before it.

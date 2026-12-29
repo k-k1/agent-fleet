@@ -300,8 +300,8 @@ func TestDriverApprovalGateBlocksAndAnswers(t *testing.T) {
 		t.Fatalf("Send: %v", err)
 	}
 	snap := waitState(t, h, agents.TurnWaitingInteraction)
-	if snap.Interaction == nil || snap.Interaction.Kind != "question" {
-		t.Fatalf("Interaction = %+v, want a pending question", snap.Interaction)
+	if snap.Interaction == nil || snap.Interaction.Kind != "question" || !snap.Interaction.Permission {
+		t.Fatalf("Interaction = %+v, want a pending question about a permission", snap.Interaction)
 	}
 	id := snap.Interaction.ID
 

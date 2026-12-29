@@ -20,7 +20,9 @@ type Ask struct {
 	// moves it, so it says that something may be new and never which asking it is.
 	Put       string
 	Questions []transcript.Question
-	Plan      string
+	// Permission marks a question that asks whether a tool may run (agents.Interaction.Permission).
+	Permission bool
+	Plan       string
 }
 
 // PendingAskOf reads what m waits on without resuming it, sending anything or healing its state.
@@ -76,18 +78,28 @@ func hookAsk(sid string) (Ask, bool) {
 }
 
 func managedAsk(m session.Meta) (Ask, bool) {
-	d, ok := driverOf(m)
+	h, ok := liveHandleOf(m)
 	if !ok {
 		return Ask{}, false
+	}
+	return askOfHandle(h)
+}
+
+// liveHandleOf is the running handle of a managed session. It never starts one.
+func liveHandleOf(m session.Meta) (agents.ThreadHandle, bool) {
+	d, ok := driverOf(m)
+	if !ok {
+		return nil, false
 	}
 	lh, ok := d.(agents.LiveHandles)
 	if !ok {
-		return Ask{}, false
+		return nil, false
 	}
 	h, ok := lh.LiveHandle(m)
-	if !ok || h == nil {
-		return Ask{}, false
-	}
+	return h, ok && h != nil
+}
+
+func askOfHandle(h agents.ThreadHandle) (Ask, bool) {
 	snap, err := h.Snapshot()
 	if err != nil || snap.Interaction == nil {
 		return Ask{}, false
@@ -96,5 +108,5 @@ func managedAsk(m session.Meta) (Ask, bool) {
 	if in.Kind == agents.InteractionApproval {
 		return Ask{Kind: "permission", ID: in.ID}, true
 	}
-	return Ask{Kind: "question", ID: in.ID, Questions: in.Questions}, true
+	return Ask{Kind: "question", ID: in.ID, Questions: in.Questions, Permission: in.Permission}, true
 }

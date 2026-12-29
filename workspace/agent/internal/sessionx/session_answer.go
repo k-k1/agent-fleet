@@ -178,6 +178,8 @@ func HandleSessionAnswerQuestion(w http.ResponseWriter, r *http.Request) {
 			"この kind の質問は Console から回答してください")
 		return
 	}
+	bridgeAnswerMu.Lock() // the keys of two answers must not mix
+	defer bridgeAnswerMu.Unlock()
 	sid := session.UUID(meta.Dir, meta.Name)
 	raw, ok := status.ReadPendingQuestion(sid)
 	if !ok || len(raw) == 0 {

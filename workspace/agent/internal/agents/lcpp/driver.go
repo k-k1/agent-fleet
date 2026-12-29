@@ -849,7 +849,7 @@ func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
 func (h *threadHandle) approve(ctx context.Context, call harness.ToolCall, tool harness.Tool, summary string) (bool, error) {
 	id := "perm-" + call.ID
 	inter := &agents.Interaction{
-		ID: id, Kind: "question", Prompt: summary,
+		ID: id, Kind: "question", Permission: true, Prompt: summary,
 		Questions: []transcript.Question{{
 			ID: id, Header: "承認", Question: summary,
 			Options: []transcript.Option{{Label: "許可"}, {Label: "拒否"}},

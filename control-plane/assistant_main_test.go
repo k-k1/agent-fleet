@@ -251,3 +251,31 @@ func TestTheAuditNamesTheStartedSession(t *testing.T) {
 		}
 	}
 }
+
+// A press on an option goes on to a running workspace alone: it starts none.
+func TestAssistantAnswer(t *testing.T) {
+	for state, passed := range map[string]int{"running": 1, "stopped": 0, "starting": 0} {
+		f := newHandoffAPIFixture(t, oneSession)
+		rt := f.res.rt.(stubRuntime)
+		rt.state = state
+		f.res.rt = rt
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/assistant/answer", strings.NewReader(`{"ask":{"session":"session-1"},"choice":0}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(memberOriginConsoleHeader, "1")
+		f.api.assistantAnswer(rec, req, f.res)
+		if f.agentHits.get("/assistant/answer") != passed || (passed == 0) != strings.Contains(rec.Body.String(), "workspace_starting") {
+			t.Errorf("%s: %d %s", state, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestTheAuditNamesTheAnsweredSession(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"session":"s1ab","state":"sent"}`: "s1ab|assistant", `{"session":"s1ab","state":"unknown"}`: "s1ab|assistant (outcome unknown)",
+		`{"session":"a b","state":"sent"}`: "|assistant", `[`: "|assistant"} {
+		if target, detail := assistantAnswered([]byte(body)); target+"|"+detail != want {
+			t.Errorf("%s: %q %q", body, target, detail)
+		}
+	}
+}

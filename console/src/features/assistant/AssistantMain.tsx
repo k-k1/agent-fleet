@@ -28,8 +28,9 @@ import { chatCreate } from "../chat/api.ts";
 import { dropUnopened } from "../chat/dropUnopened.ts";
 import { openChatAsked } from "../chat/open.ts";
 import { assistantMain, assistantRead } from "./api.ts";
-import type { Fact, MainView, Message, Source, Thread } from "./api.ts";
+import type { Fact, MainView, Message, Source, Thread, ThreadLine } from "./api.ts";
 import { factActions } from "./actions.ts";
+import { Answer, questionFor } from "./Answer.tsx";
 import { offerFor, Start, startPrompt, threadFor, ThreadMessage } from "./Start.tsx";
 import { factState, factTitle, factWhy, gapSources, gapWhy, groupFacts, KIND_ICONS, kindName, sourceName } from "./facts.ts";
 import "./assistant.css";
@@ -218,12 +219,20 @@ interface Place {
   newFrom: string | null;
 }
 
+/** The fact of the session a thread's line is about, wherever that has moved. */
+function waitingFact(l: ThreadLine, view: MainView): Fact | undefined {
+  const name = view.threads?.find((t) => t.id === l.id)?.session ?? l.session;
+  return view.facts.find((f) => f.kind === "session" && f.sessions?.[0]?.name === name);
+}
+
 function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean> }) {
   const tr = useT();
   const messages = view.messages ?? [];
   const opens = useOpens();
-  // Only the newest message about a fact carries its start.
-  const latest = new Map(messages.flatMap((m) => (m.facts ?? []).map((f) => [f.key, m.id] as const)));
+  // Only the newest message about a fact carries its start or its answers. A line that a thread waits
+  // is about the fact of its session.
+  const waitOf = (m: Message) => (m.thread?.event === "waits" ? waitingFact(m.thread, view) : undefined);
+  const latest = new Map(messages.flatMap((m) => [...(m.facts ?? []), waitOf(m)].flatMap((f) => (f ? [[f.key, m.id] as const] : []))));
   const body = useRef<HTMLDivElement>(null);
   const has = messages.length > 0;
   const atEnd = useRef(true);
@@ -292,7 +301,9 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView
         <div key={m.id} data-msg={m.id} data-new={m.id === newFrom ? "" : undefined}>
           {m.id === newFrom && i > 0 && <div className="asstmain-new">{tr("asst.main.new")}</div>}
           {m.kind === "thread" && m.thread ? (
-            <ThreadMessage m={m} view={view} opens={opens} />
+            <ThreadMessage m={m} view={view} opens={opens}>
+              {latest.get(waitOf(m)?.key ?? "") === m.id && <Answer key={waitOf(m)!.version} f={waitOf(m)!} view={view} reload={reload} />}
+            </ThreadMessage>
           ) : (
             <Summary m={m} view={view} onTodo={onTodo} reload={reload} starts={(key) => latest.get(key) === m.id} />
           )}
@@ -356,7 +367,8 @@ function Proposal({ f, view, reload, starts }: { f: Fact; view: MainView; reload
       {"fact" in state && starts && (
         <Start key={state.fact.key + state.fact.version} f={state.fact} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
       )}
-      {"fact" in state && <Actions f={state.fact} main={!(starts && offerFor(state.fact, view))} />}
+      {"fact" in state && starts && <Answer key={"answer" + state.fact.key + state.fact.version} f={state.fact} view={view} reload={reload} />}
+      {"fact" in state && <Actions f={state.fact} main={!(starts && (offerFor(state.fact, view) || questionFor(state.fact, view)))} />}
     </div>
   );
 }
@@ -426,6 +438,7 @@ function Todo({ view, reload }: { view: MainView; reload(): Promise<boolean> }) 
                   {tr("asst.main.since", { time: relTime(f.since) })}
                   {f.seen === "last" && " · " + tr("asst.main.last_seen", { time: relTime(f.observedAt) })}
                 </span>
+                <Answer key={f.version} f={f} view={view} reload={reload} />
                 <Actions f={f} />
                 <TodoStart f={f} view={view} reload={reload} />
               </li>

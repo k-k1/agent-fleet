@@ -67,7 +67,7 @@ func (w *world) collector() *Collector {
 			}
 			l := sessionx.Listing{Rows: w.rows, Metas: map[string]session.Meta{}, Unreadable: w.unreadable}
 			for _, s := range w.rows {
-				l.Metas[s.Name] = session.Meta{Name: s.Name, Dir: s.Dir, Kind: s.Kind}
+				l.Metas[s.Name] = session.Meta{Name: s.Name, Dir: s.Dir, Kind: s.Kind, Driver: s.Driver, CreatedAt: s.CreatedAt}
 			}
 			return l, nil
 		},
@@ -785,6 +785,25 @@ func TestVersionSurvivesAFailedRead(t *testing.T) {
 	w.metasErr = nil
 	if f := collect(t, c).fact("session:a"); f.Version != before.fact("session:a").Version {
 		t.Fatal("a failed session list renewed the fact")
+	}
+}
+
+// Whether a question can be answered here is told of the same read as its fact.
+func TestAQuestionCarriesItsAnswers(t *testing.T) {
+	w, c := newWorld(t)
+	w.rows = []session.Session{{Name: "a", Alive: true, State: "question", CreatedAt: "c1", Kind: session.KindCodex, Driver: session.DriverManaged}}
+	ask := sessionx.Ask{Kind: "question", ID: "ask1", Questions: []transcript.Question{{Question: "Which one?", Options: []transcript.Option{{Label: "A"}}}}}
+	w.asks["a"] = ask
+	if o := collect(t, c).fact("session:a").Answer; o == nil || o.Session != "a" || o.AskID != "ask1" || o.Choices[0].Label != "A" {
+		t.Errorf("answer = %+v", o)
+	}
+	w.rows[0].State = "permission" // the row and the asking are not of the same moment
+	if o := collect(t, c).fact("session:a").Answer; o != nil {
+		t.Errorf("answer = %+v", o)
+	}
+	w.rows[0].Alive, w.rows[0].State, w.rows[0].Resumable, w.rows[0].Carried = false, "", true, "question"
+	if o := collect(t, c).fact("session:a").Answer; o != nil {
+		t.Errorf("of a stopped session: %+v", o)
 	}
 }
 

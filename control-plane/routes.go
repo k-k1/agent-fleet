@@ -689,6 +689,7 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 		}
 		c.HandleMain(w, r.WithContext(ctx), mv, find, audience, agentHTTPClient)
 	}))
+	mux.HandleFunc("POST /api/assistant/answer", handoff.withExisting(handoff.assistantAnswer))
 	mux.HandleFunc("POST /api/assistant/start", handoff.withExisting(handoff.assistantStart))
 }
 
