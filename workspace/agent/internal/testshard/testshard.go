@@ -14,9 +14,9 @@
 //	testshard.Done()
 //	os.Exit(code)
 //
-// A child counts as passed only when it exits 0 and its last line is the done line it prints
-// after m.Run returned: an exit status alone cannot tell a finished run from a test that called
-// os.Exit(0) halfway.
+// A child counts as passed only when it exits 0 and its output has the done line it prints after
+// m.Run returned: an exit status alone cannot tell a finished run from a test that called
+// os.Exit(0) halfway. Output may follow that line, from a goroutine that outlives the tests.
 package testshard
 
 import (

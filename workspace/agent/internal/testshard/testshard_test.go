@@ -22,12 +22,18 @@ func TestMain(m *testing.M) {
 	r := Runner(m)
 	code := testguard.Run(r, nil)
 	Done()
+	if shardDone != "" && os.Getenv(shardProbeEnv) == "late-log" {
+		fmt.Fprintln(os.Stderr, shardProbeLateLine)
+	}
 	os.Exit(code)
 }
 
 // shardProbeEnv makes the TestShardProbe* tests misbehave; unset, they pass at once. Only the
 // sharded runs started by the tests below set it.
 const shardProbeEnv = "AF_TEST_SHARD_PROBE"
+
+// shardProbeLateLine is what every child of a "late-log" probe run prints after its done line.
+const shardProbeLateLine = "shard probe late line"
 
 // shardProbePidsEnv names a file the pipehold probe appends its leftover process's pid to, so the
 // test that started it can kill it.
@@ -155,6 +161,21 @@ func TestShardedRunPassesAndRunsEveryTestOnce(t *testing.T) {
 	}
 	if n := shardStatusLines(out); n != 1 {
 		t.Errorf("%d status lines, want each child's dropped and one for the run:\n%s", n, out)
+	}
+	if strings.Contains(out, "test-shard-done") {
+		t.Errorf("a child's done line reached the output:\n%s", out)
+	}
+}
+
+// A goroutine that outlives the tests can log after the done line. TestMain prints that line in
+// the late-log mode, because a real goroutine would only sometimes win the race with the exit.
+func TestShardedRunAcceptsOutputAfterTheDoneLine(t *testing.T) {
+	out, code := runShardedProbes(t, "late-log")
+	if code != 0 || shardLastLine(out) != "\x16PASS" {
+		t.Fatalf("exit %d, last line %q, want 0 and a framed PASS:\n%s", code, shardLastLine(out), out)
+	}
+	if n := strings.Count(out, shardProbeLateLine+"\n"); n != len(shardProbes) {
+		t.Errorf("%d late lines, want one from each of the %d children:\n%s", n, len(shardProbes), out)
 	}
 	if strings.Contains(out, "test-shard-done") {
 		t.Errorf("a child's done line reached the output:\n%s", out)
