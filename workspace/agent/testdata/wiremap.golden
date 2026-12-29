@@ -194,8 +194,6 @@ internal/sessionx/session_marks.go HandleSessionMarks x1 {marks}
 internal/sessionx/session_marks.go HandleSessionMarks x2 {mark}
 internal/sessionx/session_paste.go savePastedImage x1 {name,path,spaceCopy} cond{spaceCopy}
 internal/sessionx/session_planfile.go HandleSessionPlanFile x2 {path,source}
-internal/sessionx/session_skills.go HandleRepoSkills x1 {skills}
-internal/sessionx/session_skills.go HandleSessionSkills x1 {skills}
 internal/sessionx/session_spend_cap.go HandleSessionSpend x1 {children,childrenUsd,hardFactor,name,priced,reported,spendCapHitAt,spendCapUsd,spendUsd,unpriced}
 internal/sessionx/session_spend_cap.go HandleSessionSpendCap x1 {name,spendCapHitAt,spendCapUsd,spendUsd,stopAfterTurnAt}
 internal/sessionx/session_ssm.go HandleStartSession x1 {ok}
@@ -215,6 +213,8 @@ internal/sessionx/session_turn.go interruptTerminal x1 {interrupt_measured,op,re
 internal/sessionx/session_turn.go writeTurnSent x1 {op,sent,submit_confirmed}
 internal/sessionx/session_turn.go writeTurnSent x1 {op,sent}
 internal/sessionx/session_usage.go HandleSessionsUsage x1 {pending,sessions} cond{pending}
+internal/skillsx/session_skills.go HandleRepoSkills x1 {skills}
+internal/skillsx/session_skills.go HandleSessionSkills x1 {skills}
 internal/svnx/svn.go HandleCheckout x1 {job}
 internal/svnx/svn.go HandleDeleteConn x1 {forgot}
 internal/svnx/svn_auth.go HandleAuth x1 {trustCert,urlPrefix,username}

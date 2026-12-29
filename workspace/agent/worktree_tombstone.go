@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -126,7 +127,7 @@ func restoreDeletedWorktree(trash *os.Root, id string, archive os.FileInfo, t gi
 	// work so a new delete cannot shelve again between the folder coming back and its sessions.
 	sessionx.WithDeletionGate(func() {
 		var record worktreeRestoreRecord
-		sessionx.WithCleanupLock(func() {
+		cleanupx.WithCleanupLock(func() {
 			if err = checkRestoreArchive(trash, id, archive); err == nil {
 				record, err = loadWorktreeRestoreRecord(trash, id, t)
 			}
@@ -153,7 +154,7 @@ func restoreDeletedWorktree(trash *os.Root, id string, archive os.FileInfo, t gi
 		if worktreeRestoreRecreated != nil {
 			worktreeRestoreRecreated()
 		}
-		sessionx.WithCleanupLock(func() {
+		cleanupx.WithCleanupLock(func() {
 			// The restore mark keeps a purge out, so the archive is gone here only when something
 			// outside the Agent removed it. The folder is back by now, so its sessions still come
 			// back as the record read above says; only the progress has nowhere left to go.
@@ -192,7 +193,7 @@ func restoreTombstoneCreator(trash *os.Root, dir, creator string, recreated bool
 	saveRetry := func(copyID string) error {
 		record.CreatorRetryID = copyID
 		var err error
-		sessionx.WithCleanupLock(func() {
+		cleanupx.WithCleanupLock(func() {
 			err = writeRestoreRecord(trash, worktreeRestoreRecordName(record.ID), record)
 		})
 		return err

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/frontmatter"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 )
@@ -56,37 +57,6 @@ func handleRepoPromptTemplates(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"groups": groups})
 }
 
-// splitFrontmatter peels a leading "---\n … \n---" YAML block off a Markdown file and
-// returns its top-level `key: value` pairs (lowercased keys, quotes trimmed) plus the
-// remaining body. No YAML dependency — commands/skills only use flat scalar frontmatter.
-func splitFrontmatter(s string) (map[string]string, string) {
-	meta := map[string]string{}
-	if !strings.HasPrefix(s, "---\n") && !strings.HasPrefix(s, "---\r\n") {
-		return meta, s
-	}
-	rest := s[strings.IndexByte(s, '\n')+1:]
-	end := strings.Index(rest, "\n---")
-	if end < 0 {
-		return meta, s // unterminated block — treat the whole file as body
-	}
-	fm := rest[:end]
-	body := rest[end+len("\n---"):]
-	if i := strings.IndexByte(body, '\n'); i >= 0 { // drop the rest of the closing --- line
-		body = body[i+1:]
-	} else {
-		body = ""
-	}
-	for _, ln := range strings.Split(fm, "\n") {
-		ln = strings.TrimRight(ln, "\r")
-		if i := strings.IndexByte(ln, ':'); i > 0 {
-			k := strings.ToLower(strings.TrimSpace(ln[:i]))
-			v := strings.Trim(strings.TrimSpace(ln[i+1:]), `"'`)
-			meta[k] = v
-		}
-	}
-	return meta, strings.TrimLeft(body, "\n")
-}
-
 // readCommandTemplates lists .claude/commands/**/*.md — Claude Code custom slash
 // commands. The id keeps the namespace ("git/commit"), the label is the frontmatter
 // description (falling back to the namespaced name), and the body (frontmatter stripped)
@@ -107,7 +77,7 @@ func readCommandTemplates(dir string) []promptItem {
 		}
 		rel, _ := filepath.Rel(root, p)
 		id := strings.TrimSuffix(filepath.ToSlash(rel), ".md")
-		meta, body := splitFrontmatter(string(b))
+		meta, body := frontmatter.Split(string(b))
 		label := meta["description"]
 		if label == "" {
 			label = strings.ReplaceAll(id, "/", ":")
@@ -140,7 +110,7 @@ func readSkillTemplates(dir string) []promptItem {
 		if err != nil {
 			continue
 		}
-		meta, _ := splitFrontmatter(string(b))
+		meta, _ := frontmatter.Split(string(b))
 		nm := meta["name"]
 		if nm == "" {
 			nm = e.Name()
@@ -166,7 +136,7 @@ func readFileTemplates(dir string) []promptItem {
 	if err != nil {
 		return nil
 	}
-	_, content := splitFrontmatter(string(b))
+	_, content := frontmatter.Split(string(b))
 	out := []promptItem{}
 	var curLabel string
 	var buf []string

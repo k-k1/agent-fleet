@@ -293,7 +293,7 @@ func TestAPressTakenInFixedWordingIsSpent(t *testing.T) {
 // call for it.
 func TestWithoutItsClaimASummaryIsNotBeingWritten(t *testing.T) {
 	fixed := false
-	for n := int64(1); n <= 12; n++ {
+	for n := int64(1); n <= 24; n++ {
 		f, calls := speaking(t, good)
 		path := f.k.Path()
 		var asked atomic.Int64

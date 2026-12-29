@@ -1,0 +1,67 @@
+// The member's projects (ADR 0158), as the Agent's projectx serves them.
+import { api, apiJSONStatus } from "../../core/api/client.ts";
+import type { ApiError } from "../../core/api/client.ts";
+
+/** What is in a listed repository's folder now. Only "ok" can be launched from. */
+export type ProjectRepoState = "ok" | "missing" | "replaced" | "unconfirmed";
+
+export interface ProjectRepo {
+  /** The base working copy's folder under ~/repos. */
+  folder: string;
+  state: ProjectRepoState;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  instructions: string;
+  repos: ProjectRepo[];
+  /** The save this was read from. An edit and a delete are refused when a later one exists. */
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectDraft {
+  name: string;
+  instructions: string;
+  /** `relink` accepts what is in the folder now for an entry the project already has. */
+  repos: { folder: string; relink?: boolean }[];
+}
+
+/** Mirrors of projectx.MaxName and MaxInstructions: characters and UTF-8 bytes. */
+export const PROJECT_NAME_MAX = 80;
+export const PROJECT_INSTRUCTIONS_MAX = 16 * 1024;
+
+export type ProjectError = ApiError & { folder?: string };
+type Failed = { error: ProjectError };
+
+/** The list, or what went wrong. A sign-in page served with a 200 resolves as {}, which is no list. */
+export const listProjects = async (): Promise<{ projects: Project[]; error?: undefined } | Failed | { error: "unclear" }> => {
+  const res = await api("api/projects").catch(() => null);
+  if (res?.error) return res;
+  return Array.isArray(res?.projects) ? res : { error: "unclear" };
+};
+
+/** What every write answers: the project's id and the revision stored now (0 after a delete). */
+type Written = { id: string; revision: number; error?: undefined } | Failed | { error: "unclear" };
+
+/** "unclear" is every answer that leaves open whether the write happened: a gateway's error, a page
+ *  that is not the Agent's, no answer at all. Only the Agent's own refusal says that it did not. */
+const write = async (path: string, body: unknown): Promise<Written> => {
+  const { status, res } = await apiJSONStatus(path, "POST", body).catch(() => ({ status: 0, res: null }));
+  const r = res as Partial<{ id: string; revision: number; error: ProjectError }> | null;
+  if (r?.error) {
+    const refused = (status >= 400 && status < 500) || r.error.code === "projects_busy";
+    return refused ? { error: r.error } : { error: "unclear" };
+  }
+  return typeof r?.id === "string" && typeof r.revision === "number" ? { id: r.id, revision: r.revision } : { error: "unclear" };
+};
+
+export const createProject = (d: ProjectDraft): Promise<Written> => write("api/projects/create", d);
+
+export const updateProject = (p: Project, d: ProjectDraft): Promise<Written> =>
+  write("api/projects/update", { id: p.id, revision: p.revision, ...d });
+
+export const deleteProject = (p: Project): Promise<Written> =>
+  write("api/projects/delete", { id: p.id, revision: p.revision });

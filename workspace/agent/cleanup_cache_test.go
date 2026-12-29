@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 func cacheTestHome(t *testing.T) string {
@@ -35,7 +35,7 @@ func cacheTestHome(t *testing.T) string {
 // oldCacheDir makes ~/.cache/agent-fleet/<feature>/<name>/f (n bytes), aged past the grace.
 func oldCacheDir(t *testing.T, feature, name string, n int) string {
 	t.Helper()
-	d := filepath.Join(sessionx.CacheRoot(), feature, name)
+	d := filepath.Join(cleanupx.CacheRoot(), feature, name)
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +75,8 @@ func TestCacheScanSeesRealCleanupArchive(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		oldCacheDir(t, sessionx.CacheFeaturePasted, session.UUID(m.Dir, m.Name), 5)
-		got, err := sessionx.ScanCacheOrphans(sessionx.CacheFeaturePasted, time.Now(), nil)
+		oldCacheDir(t, cleanupx.CacheFeaturePasted, session.UUID(m.Dir, m.Name), 5)
+		got, err := cleanupx.ScanCacheOrphans(cleanupx.CacheFeaturePasted, time.Now(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func TestCacheScanSeesRealCleanupArchive(t *testing.T) {
 
 func TestHandleDeleteCacheOrphans(t *testing.T) {
 	cacheTestHome(t)
-	dead := oldCacheDir(t, sessionx.CacheFeatureCodexViewImage, session.UUID("/d", "sgone01"), 64)
+	dead := oldCacheDir(t, cleanupx.CacheFeatureCodexViewImage, session.UUID("/d", "sgone01"), 64)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("DELETE /cleanup/cache/{feature}", handleDeleteCacheOrphans)
@@ -101,7 +101,7 @@ func TestHandleDeleteCacheOrphans(t *testing.T) {
 	if rec := do("generated"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("generated/ is not reachability-swept, got %d", rec.Code)
 	}
-	rec := do(sessionx.CacheFeatureCodexViewImage)
+	rec := do(cleanupx.CacheFeatureCodexViewImage)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
@@ -118,14 +118,14 @@ func TestHandleDeleteCacheOrphans(t *testing.T) {
 	}
 
 	// An unreadable meta makes every owner unprovable: 409, nothing deleted.
-	dead2 := oldCacheDir(t, sessionx.CacheFeaturePasted, session.UUID("/d", "sgone02"), 1)
+	dead2 := oldCacheDir(t, cleanupx.CacheFeaturePasted, session.UUID("/d", "sgone02"), 1)
 	if err := os.MkdirAll(session.MetaDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(session.MetaDir(), "sbroken.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rec := do(sessionx.CacheFeaturePasted); rec.Code != http.StatusConflict {
+	if rec := do(cleanupx.CacheFeaturePasted); rec.Code != http.StatusConflict {
 		t.Fatalf("unsafe scan: status %d", rec.Code)
 	}
 	if _, err := os.Stat(dead2); err != nil {
@@ -136,7 +136,7 @@ func TestHandleDeleteCacheOrphans(t *testing.T) {
 func TestHandleCleanupUsage(t *testing.T) {
 	cacheTestHome(t)
 	oldCacheDir(t, "generated", "console", 1000)
-	oldCacheDir(t, sessionx.CacheFeaturePasted, session.UUID("/d", "sgone01"), 30)
+	oldCacheDir(t, cleanupx.CacheFeaturePasted, session.UUID("/d", "sgone01"), 30)
 	if err := os.MkdirAll(cleanupStoreDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestRestoreAndPurgeTakeTheCleanupLock(t *testing.T) {
 		// Joined before HOME is restored: a restore or purge left running would write the
 		// real meta dir or touch the real archives.
 		t.Cleanup(func() { <-done })
-		sessionx.WithCleanupLock(func() {
+		cleanupx.WithCleanupLock(func() {
 			go func() {
 				mux.ServeHTTP(httptest.NewRecorder(), req)
 				close(done)
@@ -584,7 +584,7 @@ func TestUsageSaysWhatWasNotJudged(t *testing.T) {
 	if err := os.Remove(session.MetaDir()); err != nil {
 		t.Fatal(err)
 	}
-	oldCacheDir(t, sessionx.CacheFeaturePasted, session.UUID("/d", "sgone01"), 5)
+	oldCacheDir(t, cleanupx.CacheFeaturePasted, session.UUID("/d", "sgone01"), 5)
 	rec := httptest.NewRecorder()
 	handleCleanupUsage(rec, httptest.NewRequest(http.MethodGet, "/cleanup/usage", nil))
 	var u cleanupUsage

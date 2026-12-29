@@ -202,7 +202,7 @@ func (k *Keeper) viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 		out.Shown = dayTerms
 	}
 	if d, err := k.dayBook(); err == nil {
-		if d = d.at(k.Now(), k.Zone(), v); d.Limit != out.Limit {
+		if d = d.at(k.Now(), k.localOf(k.Now()).Location(), v); d.Limit != out.Limit {
 			out.Today = &d.Limit
 		}
 	}

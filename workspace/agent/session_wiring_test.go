@@ -46,9 +46,8 @@ func TestSessionWiringIsLive(t *testing.T) {
 	w := sessionx.Wired()
 
 	checks := map[string]func(t *testing.T){
-		"EnvOr":            func(t *testing.T) { sameSessionFunc(t, w.EnvOr, envOr) },
-		"FirstNonEmpty":    func(t *testing.T) { sameSessionFunc(t, w.FirstNonEmpty, firstNonEmpty) },
-		"SplitFrontmatter": func(t *testing.T) { sameSessionFunc(t, w.SplitFrontmatter, splitFrontmatter) },
+		"EnvOr":         func(t *testing.T) { sameSessionFunc(t, w.EnvOr, envOr) },
+		"FirstNonEmpty": func(t *testing.T) { sameSessionFunc(t, w.FirstNonEmpty, firstNonEmpty) },
 
 		"BrowseRoot":     func(t *testing.T) { sameSessionFunc(t, w.BrowseRoot, fsx.BrowseRoot) },
 		"MaxUploadBytes": func(t *testing.T) { sameSessionFunc(t, w.MaxUploadBytes, fsx.MaxUploadBytes) },
