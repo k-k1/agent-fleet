@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -209,11 +210,8 @@ func TestPutBoundsTheOutboxPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var file struct {
-		Payload json.RawMessage `json:"payload"`
-	}
-	if err := json.Unmarshal(b, &file); err != nil || len(file.Payload) > maxPayloadBytes {
-		t.Fatalf("outbox payload is %d bytes (%v), want %d at most", len(file.Payload), err, maxPayloadBytes)
+	if len(b) > maxPayloadBytes+1024 {
+		t.Fatalf("outbox entry is %d bytes, want about %d at most", len(b), maxPayloadBytes)
 	}
 	got := List()
 	if len(got) != 1 {
@@ -504,7 +502,7 @@ func TestAnEventTheBridgeMissedIsQueuedLater(t *testing.T) {
 func TestHoldWithoutTheOutboxFile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	m := bridge.Message{ID: "x", Kind: "answer-ready", Body: "text"}
-	if err := hold(m, filepath.Join(dir(), "gone.json")); err != nil {
+	if err := hold(m, filepath.Join(dir(), "gone.json"), false); err != nil {
 		t.Fatal(err)
 	}
 	RequeueHeld()
@@ -527,16 +525,6 @@ func TestALargeEventIsHeldWhole(t *testing.T) {
 		if err := Put(e); err != nil {
 			t.Fatal(err)
 		}
-	}
-	// On a full disk only the link works, so the outbox file has to have the message whole.
-	for _, e := range []Event{answer, ask} {
-		a, _ := os.Stat(filepath.Join(dir(), e.ID+".json"))
-		if !slices.ContainsFunc(heldFiles(), func(f string) bool { b, _ := os.Stat(f); return os.SameFile(a, b) }) {
-			t.Errorf("the held %s is not the outbox file", e.Kind)
-		}
-	}
-	if b, _ := json.Marshal(List()); len(b) > 2*maxPayloadBytes {
-		t.Errorf("List grew to %d bytes", len(b))
 	}
 	unblock()
 	RequeueHeld()
@@ -564,6 +552,55 @@ func TestHeldEventsAreBounded(t *testing.T) {
 	RequeueHeld()
 	if _, err := os.Stat(filepath.Join(dir(), "2"+heldExt)); len(heldFiles()) != maxHeld || !os.IsNotExist(err) {
 		t.Errorf("held = %d, want the newest %d", len(heldFiles()), maxHeld)
+	}
+}
+
+// The disk has room for the shortened outbox file and not for the whole message, which a limit on the
+// size of a file stands in for: the notification center must get the event, and chat what is left.
+func TestALargeEventWithoutRoomForIt(t *testing.T) {
+	large := func(kind string) Event {
+		e := New(kind, "s1", "claude", "P")
+		e.ID = kind
+		text := strings.Repeat("x", 1<<20)
+		if kind == "question" {
+			e.Payload["questions"] = json.RawMessage(`[{"question":"Which?","options":[{"label":"A","preview":"` + text + `"}]}]`)
+		} else {
+			e.Payload["body"] = text
+		}
+		return e
+	}
+	if os.Getenv("NOTICE_FULL_DISK_HELPER") == "1" {
+		signal.Ignore(syscall.SIGXFSZ) // the write then fails with EFBIG
+		limit := syscall.Rlimit{Cur: 200 << 10, Max: 200 << 10}
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{"answer-ready", "question"} {
+			if err := Put(large(kind)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	t.Setenv("HOME", t.TempDir())
+	cmd := exec.Command(os.Args[0], "-test.run=^TestALargeEventWithoutRoomForIt$")
+	cmd.Env = append(os.Environ(), "NOTICE_FULL_DISK_HELPER=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Put failed: %v\n%s", err, out)
+	}
+	if got := List(); len(got) != 2 {
+		t.Errorf("center = %d events, want both", len(got))
+	}
+	if got := queued(t); len(got) != 0 {
+		t.Fatalf("the queue took %d events: the limit did not work", len(got))
+	}
+	RequeueHeld()
+	got := queued(t)
+	if kindsOf(got) != "answer-ready,question" {
+		t.Fatalf("bridge = %q, want both events", kindsOf(got))
+	}
+	if got[0].Body == "" || got[1].Questions != nil {
+		t.Errorf("bridge: body of %d bytes, questions %.60s; want a shortened body and no buttons", len(got[0].Body), got[1].Questions)
 	}
 }
 
