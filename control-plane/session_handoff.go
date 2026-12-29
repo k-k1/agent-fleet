@@ -12,19 +12,25 @@ package main
 // on this surface: only prose and coordinates cross the boundary (ADR 0057 decisions 1/3).
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -296,6 +302,103 @@ func (a sessionHandoffAPI) recipientsFor(ctx context.Context, mv store.Membershi
 		out = append(out, map[string]string{"userKey": m.UserKey, "email": m.Email})
 	}
 	return out, nil
+}
+
+// launchAudience names who will see a session started in the working copy of the session at.From:
+// the share rules of its repository or worktree cover it from the start (docs/log/59 §1). One
+// that covers at.From alone does not. An error means that it cannot be told.
+func (a sessionHandoffAPI) launchAudience(r *http.Request, res *resolved, at assistfacts.Place) ([]string, error) {
+	shares, err := a.mgr.store.ListSessionSharesByOwner(r.Context(), res.mv.MembershipID)
+	if err != nil {
+		return nil, err
+	}
+	names := []string{}
+	if len(shares) == 0 {
+		return names, nil // no need to ask the Agent for its catalog
+	}
+	c, found, aerr := a.catalogForOwnedSession(r, res, at.From, false)
+	if aerr != nil {
+		return nil, fmt.Errorf("%s: %s", aerr.code, aerr.message)
+	}
+	if !found || at.WorkingCopyID == "" || c.WorkingCopyID != at.WorkingCopyID {
+		return nil, fmt.Errorf("the working copy of session %q is not in the catalog", at.From)
+	}
+	// Every described copy has a branch. Without one, or for a worktree without its parent's id, a
+	// share of the parent repository would be missed.
+	if c.Branch == "" || (c.Worktree && c.ParentWorkingCopyID == "") {
+		return nil, fmt.Errorf("the working copy of session %q is not described", at.From)
+	}
+	c.Name = ""
+	who, err := a.recipientsFor(r.Context(), res.mv, c)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range who {
+		names = append(names, cmp.Or(m["email"], m["userKey"]))
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// assistantStart (POST /api/assistant/start) is the member's press on "Start" in the Assistant's main
+// conversation (ADR 0159 decision 2). The Agent compares the launch the member saw with what holds
+// now and starts it once; compared here is what only the Control Plane knows, who else will see the
+// session, beside the checks of any create. A stopped workspace is not started: its facts are not
+// known, so there is nothing the press could be compared with.
+func (a sessionHandoffAPI) assistantStart(w http.ResponseWriter, r *http.Request, res *resolved) {
+	if res.rt.State(r.Context()) != "running" {
+		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_starting", "the workspace must be running to start work"})
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, memberOriginMaxBody+1))
+	if err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "could not read the request body"})
+		return
+	}
+	restoreBody(r, body)
+	press, err := assistfacts.ReadPress(body)
+	if err != nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", err.Error()})
+		return
+	}
+	if aerr := a.assistantStartRefusal(r, res, press); aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	a.ws.proxy.rest(w, r, res)
+}
+
+func (a sessionHandoffAPI) assistantStartRefusal(r *http.Request, res *resolved, p assistfacts.Press) *apiError {
+	ctx := r.Context()
+	if err := agentkinds.CheckCreateKind(p.Kind); err != nil {
+		return &apiError{http.StatusBadRequest, "bad_kind", err.Error()}
+	}
+	if p.Picked {
+		if aerr := checkCreateRoute(p.Kind, routeSelectionPeek{sel: &agentroutes.Selection{Route: p.Route, Connection: p.Connection}}); aerr != nil {
+			return aerr
+		}
+		if aerr := providedRouteCreateRefusal(ctx, res.mv.MembershipID, p.Route); aerr != nil {
+			return aerr
+		}
+		if aerr := routePolicyCreateRefusal(ctx, a.mgr.store, res.mv.TenantID, p.Route); aerr != nil {
+			return aerr
+		}
+	}
+	if aerr := agentPolicyRefusal(ctx, a.mgr.store, res.mv.TenantID, p.Kind, res.rt); aerr != nil {
+		return aerr
+	}
+	if aerr := a.ws.sessionQuotaExceeded(ctx, res, p.Kind); aerr != nil {
+		return aerr
+	}
+	now, err := a.launchAudience(r, res, p.Place)
+	if err != nil {
+		log.Printf("assistant start: who will see the session (membership %s): %v", res.mv.MembershipID, err)
+		return &apiError{http.StatusConflict, "assistant_start_stale", "who will see the session cannot be told now"}
+	}
+	if !slices.Equal(now, p.Audience) {
+		return &apiError{http.StatusConflict, "assistant_start_stale", "who will see the session has changed since it was shown"}
+	}
+	return nil
 }
 
 // recipients (GET /api/sessions/{name}/handoff-recipients) returns both the list A picks an

@@ -23,6 +23,7 @@ type fixture struct {
 	now  time.Time
 	own  assistfacts.Snapshot
 	fail error
+	over bool
 }
 
 func setup(t *testing.T) *fixture {
@@ -33,7 +34,8 @@ func setup(t *testing.T) *fixture {
 
 func (f *fixture) keeper(path string) *Keeper {
 	return &Keeper{Path: func() string { return path }, Now: func() time.Time { return f.now },
-		Collect: func(context.Context) (assistfacts.Snapshot, error) { return f.own, f.fail }}
+		Collect: func(context.Context) (assistfacts.Snapshot, error) { return f.own, f.fail },
+		Over:    func(string, string) bool { return f.over }}
 }
 
 func (f *fixture) open(handed ...Fact) View {
@@ -164,12 +166,12 @@ func TestARequestThatWasGivenUpWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	path, asked := f.k.Path(), 0
 	f.k.Path = func() string {
-		if asked++; asked == 2 { // the write: everything before it went through
+		if asked++; asked == 4 { // the write, after the lock and both reads
 			cancel()
 		}
 		return path
 	}
-	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 2 {
+	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 4 {
 		t.Errorf("err = %v after %d paths", err, asked)
 	}
 	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {

@@ -105,18 +105,36 @@ type entry struct {
 // Ledger remembers which occurrence each fact is. A fact that is no longer seen is forgotten, so
 // the same state returning gets another version; that needs a record, because a fingerprint of the
 // state alone is the same both times. Only the holder of Collector.turn
-// uses it.
+// uses it, under lock.
 type Ledger struct {
 	Path func() string
+	// Seed is the ledger of an Agent from before the lock, read once while there is none at Path. Such
+	// an Agent can still write while a deployment rolls, so the two do not share a file.
+	Seed func() string
 }
 
 // NewLedger is the Agent's ledger.
 func NewLedger() *Ledger {
-	return &Ledger{Path: func() string { return filepath.Join(paths.AgentStateDir(), "assistant-facts", "ledger.json") }}
+	in := func(name string) func() string {
+		return func() string { return filepath.Join(paths.AgentStateDir(), "assistant-facts", name) }
+	}
+	return &Ledger{Path: in("versions.json"), Seed: in("ledger.json")}
+}
+
+// lock keeps a second Agent, which shares the ledger while a deployment rolls, from collecting. Both
+// would give one occurrence different versions, or the older read would take the ledger back.
+func (l *Ledger) lock() (unlock func(), err error) {
+	if unlock, err = fstore.Lock(l.Path() + ".lock"); err != nil {
+		return nil, fmt.Errorf("the ledger of facts could not be locked: %w", err)
+	}
+	return unlock, nil
 }
 
 func (l *Ledger) load() (map[string]entry, error) {
 	b, err := os.ReadFile(l.Path())
+	if errors.Is(err, fs.ErrNotExist) && l.Seed != nil {
+		b, err = os.ReadFile(l.Seed())
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]entry{}, nil
 	}
@@ -137,6 +155,17 @@ func (l *Ledger) load() (map[string]entry, error) {
 	return m, nil
 }
 
+// Over reports that the occurrence version of key has ended, after which no fact has it again. One
+// whose source could not be read has not.
+func (l *Ledger) Over(key, version string) bool {
+	m, err := l.load()
+	if err != nil {
+		return false
+	}
+	e, ok := m[key]
+	return !ok || e.Version != version || e.Gone != ""
+}
+
 // version fills Version and Since of facts and records them. A fact without reasons is no fact to
 // tell: it says what was judged of its subject. One of an older read than the ledger has seen is
 // marked superseded and changes nothing.
@@ -146,7 +175,10 @@ func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 		return err
 	}
 	next, told := make(map[string]entry, len(facts)), map[string]bool{}
-	changed := false
+	// Written at once when there is none, also without a change: until then the seed is read again,
+	// with what the earlier Agent wrote to it since.
+	_, err = os.Stat(l.Path())
+	changed := l.Seed != nil && errors.Is(err, fs.ErrNotExist)
 	for i := range facts {
 		f := &facts[i]
 		e, ok := old[f.Key]

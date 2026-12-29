@@ -86,12 +86,25 @@ type Fact struct {
 	ObservedAt string `json:"observedAt"`
 	Seen       string `json:"seen"`
 
+	// Work is where work on a pull request can start, nil when no single working copy follows from it.
+	Work *Work `json:"-"`
+
 	source string
 	mark   mark
 	// unknown are the reasons this observation could not judge: their absence says nothing (ledger.go).
 	unknown []string
 	// superseded: a newer read of the subject was told before, and its place is a gap (Ledger.version).
 	superseded bool
+}
+
+// Work is the working copy that has a pull request's branch checked out.
+type Work struct {
+	// Session is the newest session of the pull request there.
+	Session string
+	Folder  string
+	Branch  string
+	// Beside counts the sessions that run there now, none of them busy.
+	Beside int
 }
 
 // SessionRef names a session and the label the Console shows for it.
@@ -211,6 +224,11 @@ func (c *Collector) Collect(ctx context.Context, extracts bool) (Snapshot, error
 }
 
 func (c *Collector) collect(ctx context.Context, extracts bool) (Snapshot, error) {
+	unlock, err := c.reads.Ledger.lock()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer unlock()
 	// The turn and the end of ctx can come together, and the list below does things (it stamps, it
 	// tells): nothing of it for a caller who has gone.
 	if err := ctx.Err(); err != nil {

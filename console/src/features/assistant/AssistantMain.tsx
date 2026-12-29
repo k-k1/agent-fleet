@@ -28,8 +28,9 @@ import { chatCreate } from "../chat/api.ts";
 import { dropUnopened } from "../chat/dropUnopened.ts";
 import { openChatAsked } from "../chat/open.ts";
 import { assistantMain, assistantRead } from "./api.ts";
-import type { Fact, MainView, Message, Source } from "./api.ts";
+import type { Fact, MainView, Message, Source, Thread } from "./api.ts";
 import { factActions } from "./actions.ts";
+import { offerFor, Start, startPrompt, threadFor, ThreadMessage } from "./Start.tsx";
 import { factState, factTitle, factWhy, gapSources, gapWhy, groupFacts, KIND_ICONS, kindName, sourceName } from "./facts.ts";
 import "./assistant.css";
 
@@ -69,11 +70,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     const mine = ++seq.current;
     setLoading(true);
     const r = await assistantMain().catch(() => null);
-    if (mine !== seq.current || rev !== getFoldScopeRev()) return;
+    if (mine !== seq.current || rev !== getFoldScopeRev()) return false;
     setLoading(false);
     if (!r || "error" in r || !Array.isArray(r.facts)) {
       setFailed(true); // what is on screen stays, with its time
-      return;
+      return false;
     }
     setFailed(false);
     setView(r);
@@ -82,6 +83,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       newest.current = last;
       setNewFrom(r.messages[readUpTo(r.messages, r.readTo, told.current) + 1]?.id ?? null);
     }
+    return r.workspace === "read";
   }, [rev]);
 
   useEffect(() => {
@@ -95,6 +97,30 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       document.removeEventListener("visibilitychange", seen);
     };
   }, [load, wsState]);
+
+  // A thread that waits or ends gets a line at the next load, which the state of its session tells of.
+  const threads = view?.threads ?? NONE;
+  // One that left the list or came back to it counts too: deleted, put on the shelf, restored.
+  const followed = threads.filter((t) => t.session && !t.gone);
+  const names = followed.map((t) => t.session).join();
+  const states = useSessionsStore((s) =>
+    !s.loaded
+      ? null
+      : followed
+          .map((t) => {
+            const x = s.sessions.find((y) => y.name === t.session);
+            if (!x || t.state !== "running") return !!x;
+            // A whole turn can pass between two reads of the list, which its end alone shows.
+            return [x.state, x.alive, x.stateSince, x.lastTurnEndAt, x.initialPromptState, x.movedTo].join();
+          })
+          .join(";"),
+  );
+  const before = useRef({ names, states });
+  useEffect(() => {
+    const was = before.current;
+    before.current = { names, states };
+    if (was.names === names && was.states !== null && states !== null && was.states !== states && !document.hidden) void load();
+  }, [names, states, load]);
 
   // The ends of these messages are on screen. The record keeps one place, so it moves only over
   // messages that were all seen: one the member jumped over stays unread, and so do those after it.
@@ -161,13 +187,24 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       )}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
-        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} />}
-        {view && tab === "todo" && <Todo view={view} />}
+        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={load} />}
+        {view && tab === "todo" && <Todo view={view} reload={load} />}
         {/* Mounted under both tabs: a press goes on while the member looks at the other one. */}
         <Ask hidden={tab !== "talk"} rev={rev} running={wsState === "running"} />
       </div>
     </div>
   );
+}
+
+const NONE: Thread[] = [];
+
+/** Whether a session can be opened. One can be deleted, or no longer be one that opens, after the
+ *  facts were collected. */
+function useOpens(): (name: string) => boolean {
+  const sessions = useSessionsStore((s) => s.sessions);
+  const loaded = useSessionsStore((s) => s.loaded);
+  const running = useWorkspaceStore((s) => s.state === "running");
+  return (name) => !loaded || sessions.some((s) => s.name === name && sessionOpenable(s, running));
 }
 
 /** The index of the newest message known to be read, -1 for none. A readTo that has left the record
@@ -181,9 +218,12 @@ interface Place {
   newFrom: string | null;
 }
 
-function Talk({ view, newFrom, place, onTodo, onSeen }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void }) {
+function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean> }) {
   const tr = useT();
   const messages = view.messages ?? [];
+  const opens = useOpens();
+  // Only the newest message about a fact carries its start.
+  const latest = new Map(messages.flatMap((m) => (m.facts ?? []).map((f) => [f.key, m.id] as const)));
   const body = useRef<HTMLDivElement>(null);
   const has = messages.length > 0;
   const atEnd = useRef(true);
@@ -251,14 +291,18 @@ function Talk({ view, newFrom, place, onTodo, onSeen }: { view: MainView; newFro
       {messages.map((m, i) => (
         <div key={m.id} data-msg={m.id} data-new={m.id === newFrom ? "" : undefined}>
           {m.id === newFrom && i > 0 && <div className="asstmain-new">{tr("asst.main.new")}</div>}
-          <Summary m={m} view={view} onTodo={onTodo} />
+          {m.kind === "thread" && m.thread ? (
+            <ThreadMessage m={m} view={view} opens={opens} />
+          ) : (
+            <Summary m={m} view={view} onTodo={onTodo} reload={reload} starts={(key) => latest.get(key) === m.id} />
+          )}
         </div>
       ))}
     </div>
   );
 }
 
-function Summary({ m, view, onTodo }: { m: Message; view: MainView; onTodo(): void }) {
+function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainView; onTodo(): void; reload(): Promise<boolean>; starts(key: string): boolean }) {
   const tr = useT();
   const facts = m.facts ?? [];
   const more = m.more ?? 0;
@@ -274,7 +318,7 @@ function Summary({ m, view, onTodo }: { m: Message; view: MainView; onTodo(): vo
           : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none")}
       </p>
       {facts.map((f) => (
-        <Proposal key={f.key} f={f} view={view} />
+        <Proposal key={f.key} f={f} view={view} reload={reload} starts={starts(f.key)} />
       ))}
       {unsure.length > 0 && (
         <p className="asstmain-faint">
@@ -293,9 +337,10 @@ function Summary({ m, view, onTodo }: { m: Message; view: MainView; onTodo(): vo
 }
 
 /** A fact of a message as it was then, with what became of it. The actions follow the present state. */
-function Proposal({ f, view }: { f: Fact; view: MainView }) {
+function Proposal({ f, view, reload, starts }: { f: Fact; view: MainView; reload(): Promise<boolean>; starts: boolean }) {
   const tr = useT();
   const state = factState(f, view);
+  const opens = useOpens();
   return (
     <div className={"asstmain-card" + (state.is === "gone" ? " asstmain-gone" : "")}>
       <FactText f={f} />
@@ -308,7 +353,10 @@ function Proposal({ f, view }: { f: Fact; view: MainView }) {
       )}
       {state.is === "gone" && <p className="asstmain-faint">{tr("asst.main.gone")}</p>}
       {state.is === "unknown" && <p className="asstmain-faint">{tr("asst.main.unknown")}</p>}
-      {"fact" in state && <Actions f={state.fact} main />}
+      {"fact" in state && starts && (
+        <Start key={state.fact.key + state.fact.version} f={state.fact} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
+      )}
+      {"fact" in state && <Actions f={state.fact} main={!(starts && offerFor(state.fact, view))} />}
     </div>
   );
 }
@@ -332,11 +380,7 @@ function Actions({ f, main }: { f: Fact; main?: boolean }) {
   const alone = usePopoutMode() === "popout";
   const schedules = useSchedulesOffered();
   const title = factTitle(f);
-  const sessions = useSessionsStore((s) => s.sessions);
-  const loaded = useSessionsStore((s) => s.loaded);
-  const running = useWorkspaceStore((s) => s.state === "running");
-  // A session can be deleted, or no longer be one that opens, after the facts were collected.
-  const opens = (name: string) => !loaded || sessions.some((s) => s.name === name && sessionOpenable(s, running));
+  const opens = useOpens();
   return (
     <div className="asstmain-actions">
       {factActions(f, repos, opens).map((a, i) =>
@@ -361,7 +405,7 @@ function Actions({ f, main }: { f: Fact; main?: boolean }) {
   );
 }
 
-function Todo({ view }: { view: MainView }) {
+function Todo({ view, reload }: { view: MainView; reload(): Promise<boolean> }) {
   const tr = useT();
   const gaps = gapSources(view.sources);
   const whole = view.workspace === "read" && gaps.length === 0;
@@ -383,6 +427,7 @@ function Todo({ view }: { view: MainView }) {
                   {f.seen === "last" && " · " + tr("asst.main.last_seen", { time: relTime(f.observedAt) })}
                 </span>
                 <Actions f={f} />
+                <TodoStart f={f} view={view} reload={reload} />
               </li>
             ))}
           </ul>
@@ -391,6 +436,25 @@ function Todo({ view }: { view: MainView }) {
       {gaps.length > 0 && <Gaps sources={gaps} />}
     </div>
   );
+}
+
+/** In a list the start is behind a button of its own. Opened, it shows everything at once. */
+function TodoStart({ f, view, reload }: { f: Fact; view: MainView; reload(): Promise<boolean> }) {
+  const tr = useT();
+  const opens = useOpens();
+  const [open, setOpen] = useState(false);
+  const thread = threadFor(f, view);
+  const shown = offerFor(f, view);
+  if (!open && !thread) {
+    return shown && startPrompt(f, tr) ? (
+      <div className="asstmain-actions">
+        <Button small icon="play" aria-expanded={false} aria-label={`${tr("asst.main.start.show")}: ${factTitle(f)}`} onClick={() => setOpen(true)}>
+          {tr("asst.main.start.show")}
+        </Button>
+      </div>
+    ) : null;
+  }
+  return <Start key={f.key + f.version} f={f} shown={shown} thread={thread} opens={opens} reload={reload} />;
 }
 
 function Gaps({ sources }: { sources: Source[] }) {

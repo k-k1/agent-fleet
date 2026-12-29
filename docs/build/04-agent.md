@@ -859,7 +859,7 @@ collection; nothing calls the route itself.
   whether it was read and names its gaps (`unreadable`, `never_measured`, `stale`, `busy`). An empty list
   alone does not mean "nothing to do".
 - **A fact has a `key` (the subject) and a `version` (this occurrence).** The ledger
-  `assistant-facts/ledger.json` under `AgentStateDir` gives a state that went away and
+  `assistant-facts/versions.json` under `AgentStateDir` gives a state that went away and
   came back another version. A gap, a failed read or a condition that could not be
   judged ends no occurrence.
 - **Extracts come only with `?extracts=1`**: the pending question or plan. The final answer
@@ -890,8 +890,23 @@ the member has read; it never goes back.
 - **A message is read once its end has been on screen.** One the member jumped over stays unread,
   with those after it, until they go back. The Console tells the Agent by itself, so that call is no
   activity that keeps the workspace running, and creates none (`passive` in the relay table).
-- **The record is `assistant-main/main.json` under `AgentStateDir`**, limited to the newest 200
+- **"Start" runs once and only what was shown.** An offer (`offers`) stands for a pull request whose
+  checks failed, that conflicts or that was asked for changes, when one working copy has its branch
+  checked out and no session there is busy. It takes the settings of the newest session of that pull
+  request (`sessionx.LaunchLikeOf`). `POST /assistant/start` is a member-origin signed route. It
+  collects again and starts nothing when anything of the offer differs. The claim is written before
+  the launch: only a refusal gives it back, and an outcome that is not known is never repeated.
+- **A thread is an ordinary session.** The conversation gets a line when it starts, waits and ends,
+  written when the view is opened. The end is that of the first instruction's turn
+  (`status.ReadFirstTurn`). A moved session is followed to the one that took its place.
+- **The record is `assistant-main/conversation.json` under `AgentStateDir`**, limited to the newest 200
   messages. A damaged message is left out, and a file that is no JSON starts over; a file that cannot be read is an error, not an empty record.
+- **The threads are in `threads.json` beside it**, kept for 90 days and as long as the occurrence they
+  were started from stands. When this file or one thread in it cannot be read, the conversation is
+  still shown and nothing can be started.
+- **Two Agents can share the directory while a deployment rolls.** A file lock holds both files and
+  each collection of facts against the other one (`fstore.Lock`). An Agent from before the lock keeps
+  writing `main.json` and `ledger.json`; those are only read while the new files do not exist.
 
 ### Which language a prompt is written in
 

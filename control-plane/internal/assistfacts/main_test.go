@@ -32,6 +32,9 @@ func found(rt runtime.Runtime) func(context.Context) (runtime.Runtime, error) {
 	return func(context.Context) (runtime.Runtime, error) { return rt, nil }
 }
 
+// nobody is an audience of nobody else.
+func nobody(context.Context, Place) ([]string, error) { return []string{}, nil }
+
 // unreadable is a workspace whose state could not be read: State would say "none".
 type unreadable struct{ fakeRuntime }
 
@@ -42,7 +45,7 @@ func (unreadable) StateWithError(context.Context) (string, error) {
 func TestAStateThatCouldNotBeReadIsNotStopped(t *testing.T) {
 	f := setup(t)
 	rec := httptest.NewRecorder()
-	f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(unreadable{fakeRuntime{state: "none"}}), http.DefaultClient)
+	f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(unreadable{fakeRuntime{state: "none"}}), nobody, http.DefaultClient)
 	if body := rec.Body.String(); rec.Code != 200 || !strings.Contains(body, `"workspace":"failed"`) || strings.Contains(body, "inner") {
 		t.Errorf("%d %s", rec.Code, body)
 	}
@@ -71,7 +74,7 @@ func TestHandleMainWithoutAWorkspace(t *testing.T) {
 		f.schedule(func(s *store.Schedule) { s.ApprovalPending = true })
 		rec := httptest.NewRecorder()
 		f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv,
-			func(context.Context) (runtime.Runtime, error) { return nil, err }, http.DefaultClient)
+			func(context.Context) (runtime.Runtime, error) { return nil, err }, nobody, http.DefaultClient)
 		body := rec.Body.String()
 		if rec.Code != 200 || !strings.Contains(body, `"workspace":"`+want+`"`) || !strings.Contains(body, `"schedule:s1"`) || strings.Contains(body, "inner") {
 			t.Errorf("%s: %d %s", want, rec.Code, body)
@@ -130,6 +133,13 @@ func TestHandleMain(t *testing.T) {
 		{"gaps of another type", "running", 200, with(`"gaps":[{"reason":"stale"}]`, `"gaps":{}`), WorkspaceFailed, true},
 		{"a gap without a reason", "running", 200, with(`"gaps":[{"reason":"stale"}]`, `"gaps":[{}]`), WorkspaceFailed, true},
 		{"a message without its fields", "running", 200, answer(`[{"id":"m1"}]`, "["+own+"]", sources), WorkspaceFailed, true},
+		{"a line about a thread", "running", 200, with(`]}]}]`, `]}]},{"id":"m2","kind":"thread","at":"t","thread":{"id":"t1","event":"started","session":"s1"}}]`), WorkspaceRead, true},
+		{"a line without its thread", "running", 200, with(`]}]}]`, `]}]},{"id":"m2","kind":"thread","at":"t"}]`), WorkspaceFailed, true},
+		{"a line of another type", "running", 200, with(`]}]}]`, `]}]},{"id":"m2","kind":"thread","at":"t","thread":[]}]`), WorkspaceFailed, true},
+		{"a thread without its fields", "running", 200, with(`"readTo"`, `"threads":[{"id":"t1"}],"readTo"`), WorkspaceFailed, true},
+		{"threads of another type", "running", 200, with(`"readTo"`, `"threads":{},"readTo"`), WorkspaceFailed, true},
+		{"offers of another type", "running", 200, with(`"readTo"`, `"offers":{},"readTo"`), WorkspaceFailed, true},
+		{"an offer without its launch", "running", 200, with(`"readTo"`, `"offers":[{"key":"k","version":"1"}],"readTo"`), WorkspaceFailed, true},
 		{"unsure of another type", "running", 200, with(`"unsure":[{"source":"sessions","reasons":["stale"]}]`, `"unsure":{}`), WorkspaceFailed, true},
 		{"unsure without reasons", "running", 200, with(`"reasons":["stale"]}]}`, `"reasons":[]}]}`), WorkspaceFailed, true},
 	} {
@@ -150,7 +160,7 @@ func TestHandleMain(t *testing.T) {
 			}))
 			defer agent.Close()
 			rec := httptest.NewRecorder()
-			f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(fakeRuntime{state: c.state, endpoint: agent.URL}), agent.Client())
+			f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(fakeRuntime{state: c.state, endpoint: agent.URL}), nobody, agent.Client())
 			var out struct {
 				Workspace, ReadTo string
 				Messages, Facts   []map[string]any
@@ -166,7 +176,7 @@ func TestHandleMain(t *testing.T) {
 				t.Errorf("handed down %s", got)
 			}
 			if c.workspace == WorkspaceRead {
-				if len(out.Messages) != 1 || out.ReadTo != "m0" || out.Facts[0]["key"] != "joined" {
+				if len(out.Messages) == 0 || out.ReadTo != "m0" || out.Facts[0]["key"] != "joined" {
 					t.Errorf("the Agent's answer was not passed on: %s", rec.Body)
 				}
 				return
@@ -183,7 +193,7 @@ func TestHandleMainWithoutItsOwnFacts(t *testing.T) {
 	f := setup(t)
 	f.c = f.collector(&brokenStore{Store: f.st, ledger: errors.New("down")})
 	rec := httptest.NewRecorder()
-	f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(fakeRuntime{state: "stopped"}), http.DefaultClient)
+	f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(fakeRuntime{state: "stopped"}), nobody, http.DefaultClient)
 	var out Snapshot
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 || len(out.Sources) != 3 {
 		t.Fatalf("%d %s %v", rec.Code, rec.Body, err)

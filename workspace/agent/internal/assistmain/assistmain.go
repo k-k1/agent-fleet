@@ -24,6 +24,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 const (
@@ -59,7 +60,7 @@ type Message struct {
 	Kind string `json:"kind"`
 	At   string `json:"at"`
 	// Day is the local date a summary is of. There is one summary a day.
-	Day string `json:"day"`
+	Day string `json:"day,omitempty"`
 	// Facts are what it proposes, as they were then, most pressing first.
 	Facts []Fact `json:"facts"`
 	// More counts the facts it left to "To do".
@@ -67,6 +68,8 @@ type Message struct {
 	// Unsure names the sources that did not tell everything, so that a short summary is not taken
 	// for a quiet day.
 	Unsure []Unsure `json:"unsure,omitempty"`
+	// Thread is set for KindThread alone.
+	Thread *Line `json:"thread,omitempty"`
 }
 
 // Unsure is a source that did not tell everything, and the reasons its gaps gave.
@@ -88,24 +91,44 @@ type View struct {
 	ReadTo      string               `json:"readTo"`
 	Facts       []Fact               `json:"facts"`
 	Sources     []assistfacts.Source `json:"sources"`
+	// Offers are the starts the facts allow now, Threads what was started.
+	Offers  []Offer  `json:"offers"`
+	Threads []Thread `json:"threads"`
 }
 
-// record is the file. ReadTo is the newest message the member has seen.
+// record is what is kept: Messages and ReadTo, the newest message the member has seen, in one file,
+// Threads in another (threadsPath).
 type record struct {
 	Messages []Message `json:"messages"`
 	ReadTo   string    `json:"readTo,omitempty"`
+	Threads  []Thread  `json:"-"`
+	said     bool      // a message is new
 }
 
 // Keeper owns the record.
 type Keeper struct {
-	Path    func() string
+	Path func() string
+	// Seed is the record of an Agent from before the threads, read while there is none at Path. Such an
+	// Agent, which can still write while a deployment rolls, drops the lines about threads.
+	Seed    func() string
 	Now     func() time.Time
 	Collect func(ctx context.Context) (assistfacts.Snapshot, error)
+	// Launch, Create and Sight are sessionx.LaunchLikeOf, CreateLike and ThreadOf.
+	Launch func(session string) (sessionx.LaunchLike, bool)
+	Create func(l sessionx.LaunchLike, id, title, prompt string) (code int, body []byte)
+	Sight  func(session, created string) sessionx.ThreadSight
+	// Over is assistfacts.Ledger.Over.
+	Over func(key, version string) bool
 
 	mu sync.Mutex
+	// launching are the starts this process has under way.
+	launching map[string]bool
 }
 
-func recordPath() string { return filepath.Join(paths.AgentStateDir(), "assistant-main", "main.json") }
+func recordPath() string {
+	return filepath.Join(paths.AgentStateDir(), "assistant-main", "conversation.json")
+}
+func seedPath() string { return filepath.Join(paths.AgentStateDir(), "assistant-main", "main.json") }
 
 // ErrUnknownMessage: the message to mark as read is not in the record.
 var ErrUnknownMessage = errors.New("no such message")
@@ -125,38 +148,60 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	}
 	facts = append(facts, handed.Facts...)
 	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
-	v := View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...)}
+	v := View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Offers: k.offers(own.Facts)}
 
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	unlock, err := k.lock()
+	if err != nil {
+		return View{}, err
+	}
+	defer unlock()
 	rec, err := k.load()
 	if err != nil {
 		return View{}, err
+	}
+	// Before the summary: what a thread did came first.
+	threadsChanged := false
+	if rec.Threads, err = k.loadThreads(); err != nil {
+		// The conversation stays readable. Nothing can be started without the threads.
+		log.Printf("assistant: %v", err)
+		v.Offers = []Offer{}
+	} else {
+		was := slices.Clone(rec.Threads)
+		k.follow(&rec, own.Facts)
+		threadsChanged = !slices.Equal(was, rec.Threads)
 	}
 	day, today := asked.Format(time.DateOnly), k.Now().Format(time.DateOnly)
 	// Today's counts too: yesterday's summary has no place after it.
 	if !slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
 		n := min(len(facts), maxProposals)
-		rec.Messages = append(rec.Messages, Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day,
+		rec.say(Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day,
 			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)})
-		if over := len(rec.Messages) - maxMessages; over > 0 {
-			rec.Messages = rec.Messages[over:]
-		}
+	}
+	if rec.said {
 		// Checked last thing before the record is replaced: a summary nobody was shown would stand
 		// for the whole day, and the waits before it (the collection, the lock, the disk) are long.
 		if err := k.save(rec, ctx.Err); err != nil {
 			return View{}, err
 		}
 	}
-	v.Messages, v.ReadTo = rec.Messages, rec.ReadTo
+	// After the lines about them: the other way round, a request given up in between loses a line.
+	if threadsChanged {
+		if err := k.saveThreads(rec.Threads); err != nil {
+			return View{}, err
+		}
+	}
+	v.Messages, v.ReadTo, v.Threads = rec.Messages, rec.ReadTo, append([]Thread{}, rec.Threads...)
 	return v, nil
 }
 
 // Read records that the member has seen the conversation up to id. It never goes back, because two
 // tabs can show different parts of it.
 func (k *Keeper) Read(id string) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	unlock, err := k.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	rec, err := k.load()
 	if err != nil {
 		return err
@@ -175,6 +220,9 @@ func (k *Keeper) Read(id string) error {
 
 func (k *Keeper) load() (record, error) {
 	b, err := os.ReadFile(k.Path())
+	if errors.Is(err, fs.ErrNotExist) && k.Seed != nil {
+		b, err = os.ReadFile(k.Seed())
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return record{}, nil
 	}
@@ -225,7 +273,7 @@ func mended(raws []json.RawMessage, readTo string) record {
 }
 
 func (m Message) whole() bool {
-	return m.ID != "" && m.Kind != "" && m.At != "" &&
+	return m.ID != "" && m.Kind != "" && m.At != "" && (m.Kind != KindThread || m.Thread.whole()) &&
 		!slices.ContainsFunc(m.Facts, func(f Fact) bool {
 			return f.Key == "" || f.Version == "" || f.Kind == "" || f.Seen == "" || f.Since == "" || f.ObservedAt == "" || len(f.Reasons) == 0
 		}) &&

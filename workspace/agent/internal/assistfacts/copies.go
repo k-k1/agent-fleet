@@ -23,6 +23,11 @@ func stateless(s session.Session) bool {
 	return s.Kind == session.KindShell || s.Kind == session.KindSSM
 }
 
+// busy reports a session that has work under way or waits for the member.
+func busy(s session.Session) bool {
+	return s.Alive && ((s.State != "idle" && !stateless(s)) || s.BackgroundBusy)
+}
+
 // copyFacts answers the working copies that hold work no remote was seen to have, one fact per
 // copy however many sessions share it. A copy in which any session is busy is a gap: its work is
 // under way, not left behind, and not gone either. A shell never says whether it is busy; a copy with
@@ -51,7 +56,7 @@ func (v *view) copyFacts(ctx context.Context, whole bool) ([]Fact, Source) {
 		if c.id == "" {
 			c.id = s.WorkingCopyID
 		}
-		if s.Alive && ((s.State != "idle" && !stateless(s)) || s.BackgroundBusy) {
+		if busy(s) {
 			c.busy = true
 		}
 	}

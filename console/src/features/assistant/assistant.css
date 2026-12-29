@@ -146,3 +146,43 @@
   color: var(--fg);
   font: inherit;
 }
+.asstmain-start {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.asstmain-start h4 {
+  margin: 0 0 4px;
+  font-size: var(--fs-12);
+}
+/* The prompt goes out exactly as shown, so its lines stay and nothing is cut off. */
+.asstmain-start .asstmain-prompt {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.asstmain-start dl {
+  margin: 0;
+  font-size: var(--fs-12);
+}
+.asstmain-start dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.asstmain-start dt {
+  flex: 0 0 10em;
+  color: var(--muted);
+}
+.asstmain-start dd {
+  flex: 1 1 12em;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.asstmain-warn {
+  color: var(--warn);
+}

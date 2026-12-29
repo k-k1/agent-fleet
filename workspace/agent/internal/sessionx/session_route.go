@@ -133,29 +133,29 @@ func (c *createRun) checkRoute() bool {
 	c.judgedLaunch = judged
 	// Stored in the form the adapter binds to the connection instance it was just checked on.
 	if c.req.Route != nil {
-		if a, _ := RegisteredAgent(NormalizeKind(c.req.Kind)); a != nil {
-			var bind func(agents.RouteSelection) (agents.RouteSelection, *agents.RouteRefusal)
-			if b, ok := a.(agents.RouteModelBinder); ok {
-				bind = func(sel agents.RouteSelection) (agents.RouteSelection, *agents.RouteRefusal) {
-					return b.BindModelRoute(c.r.Context(), sel, c.req.Model)
-				}
-			} else if b, ok := a.(agents.RouteBinder); ok {
-				bind = b.BindRoute
+		bound, ref := bindSelection(c.r.Context(), c.req.Kind, *c.req.Route.Normalize(), c.req.Model)
+		if ref != nil {
+			if c.fromDefault {
+				ref = defaultRouteRefusal(c.req.Kind)
 			}
-			if bind != nil {
-				bound, ref := bind(*c.req.Route.Normalize())
-				if ref != nil && c.fromDefault {
-					ref = defaultRouteRefusal(c.req.Kind)
-				}
-				if ref != nil {
-					httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
-					return false
-				}
-				c.req.Route = &bound
-			}
+			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+			return false
 		}
+		c.req.Route = &bound
 	}
 	return true
+}
+
+// bindSelection binds sel to the connection instance it is on now, where the kind's adapter can.
+func bindSelection(ctx context.Context, kind string, sel routes.Selection, model string) (routes.Selection, *agents.RouteRefusal) {
+	a, _ := RegisteredAgent(NormalizeKind(kind))
+	if b, ok := a.(agents.RouteModelBinder); ok {
+		return b.BindModelRoute(ctx, sel, model)
+	}
+	if b, ok := a.(agents.RouteBinder); ok {
+		return b.BindRoute(sel)
+	}
+	return sel, nil
 }
 
 // canJudgeInPlace reports that the create runs in a directory that already exists and is not

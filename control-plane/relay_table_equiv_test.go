@@ -239,6 +239,8 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"GET /api/mcp-elicitations": true,
 	// ADR 0150 decision 5: the member's confirmation of a catalog definition's new issuer.
 	"POST /api/mcp-servers/catalog-issuer": true,
+	// ADR 0159 decision 2: the member's press on a start the Assistant proposed.
+	"POST /api/assistant/start": true,
 }
 
 var frozenMemberOriginHashedRoutes = map[string]bool{
@@ -430,6 +432,8 @@ var auditedAfterTheFreeze = map[string]bool{
 	"POST /api/mcp-elicitations/answer": true,
 	// ADR 0150 decision 5: the member's confirmation of a catalog definition's new issuer.
 	"POST /api/mcp-servers/catalog-issuer": true,
+	// ADR 0159 decision 2: the member's press on a start the Assistant proposed.
+	"POST /api/assistant/start": true,
 	// ADR 0142 decision 1: a new, empty space under ~/spaces.
 	"POST /api/spaces": true,
 	// ADR 0142 decision 3: renaming a space's display name.

@@ -47,11 +47,72 @@ export interface Message {
   id: string;
   kind: string;
   at: string;
-  day: string;
+  day?: string;
   facts: Fact[] | null;
   more?: number;
   /** The sources that did not tell everything then, with the reasons of their gaps. */
   unsure?: { source: string; reasons: string[] }[];
+  /** Set for kind "thread" alone. */
+  thread?: ThreadLine;
+}
+
+/** What a line says of a thread, as it was then. */
+export interface ThreadLine {
+  id: string;
+  /** "started", "waits" or "ended". */
+  event: string;
+  session: string;
+  display?: string;
+  item: string;
+  reason?: string;
+  outcome?: string;
+}
+
+/** Work the member started from a fact: an ordinary session. */
+export interface Thread {
+  id: string;
+  key: string;
+  version: string;
+  item: string;
+  /** "starting", "running", "ended", or "unknown" when it cannot be told whether it started. */
+  state: string;
+  session?: string;
+  /** On the shelf: it can be restored. */
+  archived?: boolean;
+  gone?: boolean;
+}
+
+/** A start the Agent offers for a fact. It is sent back unchanged with the press, which the Agent
+ *  refuses when anything of it no longer holds. */
+export interface Offer {
+  key: string;
+  version: string;
+  folder: string;
+  branch?: string;
+  /** The sessions that run in the working copy now. */
+  beside?: number;
+  /** false: something of the launch cannot be told, so it can only be edited. */
+  whole: boolean;
+  launch: {
+    from: string;
+    dir: string;
+    subdir?: string;
+    kind: string;
+    model?: string;
+    effort?: string;
+    driver: string;
+    route: string;
+    connection?: string;
+    /** The budget of new sessions, absent for none. */
+    spendCapUsd?: number;
+    asks: boolean;
+  };
+}
+
+/** `audience`: who else will see the session, null when that cannot be told. */
+export interface ShownOffer {
+  offer: Offer;
+  audience: string[] | null;
 }
 
 export interface MainView {
@@ -63,7 +124,12 @@ export interface MainView {
   readTo?: string;
   facts: Fact[];
   sources: Source[];
+  offers?: ShownOffer[];
+  threads?: Thread[] | null;
 }
 
 export const assistantMain = (): Promise<MainView | { error: ApiError }> => apiJSON("api/assistant/main", "POST", {});
 export const assistantRead = (id: string): Promise<unknown> => apiJSON("api/assistant/read", "POST", { id });
+/** The member's press on "Start": what stood on the screen, whole. */
+export const assistantStart = (o: ShownOffer, prompt: string): Promise<{ session: string } | { error: ApiError }> =>
+  apiJSON("api/assistant/start", "POST", { prompt, offer: o.offer, audience: o.audience });

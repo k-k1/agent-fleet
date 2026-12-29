@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -130,6 +132,122 @@ func TestMarkingTheAssistantAsReadAsksOnlyARunningAgent(t *testing.T) {
 		mux.ServeHTTP(rec, r)
 		if rec.Code != c.code || asked != c.asked {
 			t.Errorf("%s: %d %s, asked %d times", c.state, rec.Code, rec.Body, asked)
+		}
+	}
+}
+
+// Who will see a session started in a working copy: those its repository or worktree is shared with,
+// and not those one of its sessions is shared with.
+func TestLaunchAudience(t *testing.T) {
+	at := assistfacts.Place{From: "session-1", WorkingCopyID: "wc-1"}
+	for _, c := range []struct {
+		name, scope, key string
+		at               assistfacts.Place
+		want             []string
+		fails            bool
+	}{
+		{name: "no share", at: at, want: []string{}},
+		{"the session", "session", "session-1", at, []string{}, false},
+		{"the worktree", "worktree", "wc-1", at, []string{"recipient@example.com"}, false},
+		{"the repository", "repo", "wc-1", at, []string{"recipient@example.com"}, false},
+		{"another repository", "repo", "wc-2", at, []string{}, false},
+		{"another copy by now", "repo", "wc-1", assistfacts.Place{From: "session-1", WorkingCopyID: "wc-0"}, nil, true},
+		{"no such session", "repo", "wc-1", assistfacts.Place{From: "session-9", WorkingCopyID: "wc-1"}, nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newHandoffAPIFixture(t, oneSession)
+			f.shareWith(t, c.scope, c.key)
+			got, err := f.api.launchAudience(httptest.NewRequest(http.MethodPost, "/", nil), f.res, c.at)
+			if (err != nil) != c.fails || !reflect.DeepEqual(got, c.want) {
+				t.Errorf("%#v %v, want %#v", got, err, c.want)
+			}
+		})
+	}
+}
+
+// Such a copy can belong to a repository that is shared: /repos did not describe it, or not its parent.
+func TestLaunchAudienceOfACopyThatIsNotFullyKnown(t *testing.T) {
+	for _, wc := range []string{"wc-new", "wc-tree"} {
+		f := newHandoffAPIFixture(t, []map[string]any{{"name": "session-1", "kind": "claude", "dir": "/home/dev/repos/x", "repo": "x", "workingCopyId": wc}})
+		f.shareWith(t, "repo", "wc-1")
+		got, err := f.api.launchAudience(httptest.NewRequest(http.MethodPost, "/", nil), f.res, assistfacts.Place{From: "session-1", WorkingCopyID: wc})
+		if err == nil {
+			t.Errorf("%s: audience = %v, want an error", wc, got)
+		}
+	}
+}
+
+func (f handoffAPIFixture) shareWith(t *testing.T, scope, key string) {
+	t.Helper()
+	if scope == "" {
+		return
+	}
+	if err := f.st.PutSessionShare(context.Background(), store.SessionShare{ID: "share-1", TenantID: f.tenant.ID, OwnerMembershipID: f.owner.ID,
+		RecipientMembershipID: f.recipient.ID, ScopeType: scope, ScopeKey: key, Permission: "ro", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A press goes on to the Agent only from a running workspace, under what any create is checked for,
+// and with the audience the member saw.
+func TestAssistantStart(t *testing.T) {
+	body := func(kind, route, audience string) string {
+		return `{"prompt":"p","offer":{"launch":{"from":"session-1","workingCopyId":"wc-1","kind":"` + kind + `","route":"` + route + `","picked":true}},"audience":` + audience + `}`
+	}
+	const sub = "anthropic-subscription"
+	for _, c := range []struct {
+		name, state, scope, body string
+		limit                    int
+		status                   int
+		code                     string
+	}{
+		{name: "passed on", body: body("claude", sub, `[]`), status: http.StatusNotFound, code: "not_found"}, // the fixture's Agent has no such route
+		{name: "shared as shown", scope: "repo", body: body("claude", sub, `["recipient@example.com"]`), status: http.StatusNotFound, code: "not_found"},
+		{name: "shared since", scope: "repo", body: body("claude", sub, `[]`), status: http.StatusConflict, code: "assistant_start_stale"},
+		{name: "no longer shared", body: body("claude", sub, `["recipient@example.com"]`), status: http.StatusConflict, code: "assistant_start_stale"},
+		{name: "audience not shown", body: body("claude", sub, `null`), status: http.StatusBadRequest, code: "bad_request"},
+		{name: "stopped", state: "stopped", body: body("claude", sub, `[]`), status: http.StatusConflict, code: "workspace_starting"},
+		{name: "unknown kind", body: body("nope", sub, `[]`), status: http.StatusBadRequest, code: "bad_kind"},
+		{name: "a route of another kind", body: body("claude", "chatgpt-subscription", `[]`), status: http.StatusBadRequest},
+		{name: "at the limit", limit: 1, body: body("claude", sub, `[]`), status: http.StatusTooManyRequests, code: "quota_sessions"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newHandoffAPIFixture(t, oneSession)
+			f.shareWith(t, c.scope, "wc-1")
+			if c.limit > 0 {
+				agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(`{"sessions":[{"name":"a","kind":"claude","alive":true}]}`))
+				}))
+				defer agent.Close()
+				f.res.rt = stubRuntime{endpoint: agent.URL, token: "tok"}
+				if err := f.st.PutUserLimit(context.Background(), f.owner.ID, store.UserQuota{MaxSessions: c.limit}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.state != "" {
+				rt := f.res.rt.(stubRuntime)
+				rt.state = c.state
+				f.res.rt = rt
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/assistant/start", strings.NewReader(c.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(memberOriginConsoleHeader, "1")
+			f.api.assistantStart(rec, req, f.res)
+			if rec.Code != c.status || !strings.Contains(rec.Body.String(), `"`+c.code) {
+				t.Errorf("%d %s, want %d %s", rec.Code, rec.Body, c.status, c.code)
+			}
+			if passed := f.agentHits.get("/assistant/start") == 1; passed != (c.code == "not_found") {
+				t.Errorf("passed on = %v", passed)
+			}
+		})
+	}
+}
+
+func TestTheAuditNamesTheStartedSession(t *testing.T) {
+	for body, want := range map[string]string{`{"session":"s1ab"}`: "s1ab", `{"session":"a b"}`: "", `[`: ""} {
+		if got, detail := assistantStarted([]byte(body)); got != want || detail != "assistant" {
+			t.Errorf("%s: %q %q", body, got, detail)
 		}
 	}
 }

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -354,6 +356,60 @@ func TestPullRequests(t *testing.T) {
 				t.Fatalf("got %q %q, want %q %q", got, seen, tc.want, tc.seen)
 			}
 		})
+	}
+}
+
+// Work starts in the one copy with the branch checked out, and not beside a session that is busy.
+func TestWhereWorkOnAPullRequestStarts(t *testing.T) {
+	const fresh = "2026-12-26T02:55:00Z"
+	row := func(name, dir, url string) session.Session {
+		s := prRow(name, session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: fresh})
+		s.Dir, s.Branch, s.PR = dir, "fix", &branchpr.PR{URL: url}
+		return s
+	}
+	const url = "https://github.com/O/r/pull/7"
+	beside := func(dir, state string) session.Session {
+		return session.Session{Name: "x", Dir: dir, Alive: true, State: state}
+	}
+	for name, tc := range map[string]struct {
+		rows []session.Session
+		want string
+	}{
+		"one copy":             {[]session.Session{row("a", "/r/web", url)}, "a web fix 0"},
+		"an idle one beside":   {[]session.Session{row("a", "/r/web", url), beside("/r/web", "idle")}, "a web fix 1"},
+		"a busy one beside":    {[]session.Session{row("a", "/r/web", url), beside("/r/web", "working")}, ""},
+		"busy in another copy": {[]session.Session{row("a", "/r/web", url), beside("/r/b", "working")}, "a web fix 0"},
+		"switched since": {[]session.Session{func() session.Session {
+			s := row("a", "/r/web", url)
+			s.Branch, s.CurrentBranch = "main", "fix"
+			return s
+		}()}, "a web fix 0"},
+		"two copies":            {[]session.Session{row("a", "/r/web", url), row("b", "/r/b", url)}, ""},
+		"another branch by now": {[]session.Session{row("a", "/r/web", "https://github.com/O/r/pull/8")}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, c := newWorld(t)
+			w.rows = tc.rows
+			got := ""
+			if f := collect(t, c).fact("pr:github:o/r#7"); f == nil {
+				t.Fatal("no fact")
+			} else if f.Work != nil {
+				got = fmt.Sprint(f.Work.Session, " ", f.Work.Folder, " ", f.Work.Branch, " ", f.Work.Beside)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNoWorkFromAPartialList(t *testing.T) {
+	w, c := newWorld(t)
+	s := prRow("a", session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: "2026-12-26T02:55:00Z"})
+	s.Dir, s.Branch, s.PR = "/r/web", "fix", &branchpr.PR{URL: "https://github.com/O/r/pull/7"}
+	w.rows, w.unreadable = []session.Session{s}, []string{"b"}
+	if f := collect(t, c).fact("pr:github:o/r#7"); f == nil || f.Work != nil {
+		t.Errorf("fact = %+v", f)
 	}
 }
 
@@ -893,5 +949,73 @@ func TestHandle(t *testing.T) {
 		if !src.Read {
 			t.Errorf("%s not read in an empty workspace", src.Name)
 		}
+	}
+}
+
+// Two Agents share the ledger while a deployment rolls.
+func TestTwoAgentsGiveOneVersion(t *testing.T) {
+	w, one := newWorld(t)
+	s := prRow("a", session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: "2026-12-26T02:55:00Z"})
+	w.rows = []session.Session{s}
+	collectors := []*Collector{one, w.collector(), w.collector(), w.collector()}
+	got := make([]string, len(collectors))
+	var wg sync.WaitGroup
+	for i, c := range collectors {
+		wg.Go(func() {
+			if snap, err := c.Collect(context.Background(), false); err == nil && len(snap.Facts) == 1 {
+				got[i] = snap.Facts[0].Version
+			}
+		})
+	}
+	wg.Wait()
+	for _, v := range got {
+		if v == "" || v != got[0] {
+			t.Fatalf("versions = %q", got)
+		}
+	}
+}
+
+func TestACollectionWaitsForAnotherAgent(t *testing.T) {
+	w, c := newWorld(t)
+	unlock, err := (&Ledger{Path: func() string { return w.ledger }}).lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := c.Collect(ctx, false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v", err)
+	}
+	unlock()
+	collect(t, c)
+}
+
+// An Agent from before the lock keeps writing its own file while a deployment rolls.
+func TestAnEarlierAgentsLedgerIsOnlyTheStart(t *testing.T) {
+	w, before := newWorld(t)
+	w.rows = []session.Session{prRow("a", session.LinkWorking, "open", &session.PRFacts{Checks: "failure", ObservedAt: "2026-12-26T02:55:00Z"})}
+	old := collect(t, before).Facts[0]
+	seed := w.ledger
+	l := &Ledger{Path: func() string { return filepath.Join(filepath.Dir(seed), "versions.json") }, Seed: func() string { return seed }}
+	r := before.reads
+	r.Ledger = l
+	now := New(r)
+	if got := collect(t, now).Facts[0]; got.Version != old.Version {
+		t.Errorf("version = %q, want the earlier %q", got.Version, old.Version)
+	}
+	kept := old.Version
+	if err := os.WriteFile(seed, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := collect(t, now).Facts[0].Version; got != kept {
+		t.Errorf("version = %q after a write of the earlier Agent, want %q", got, kept)
+	}
+	if l.Over(old.Key, kept) || !l.Over(old.Key, "another") || !l.Over("none", kept) {
+		t.Error("an occurrence that stands is over, or one that does not is not")
+	}
+	w.rows = nil
+	collect(t, now)
+	if !l.Over(old.Key, kept) {
+		t.Error("the occurrence is over")
 	}
 }

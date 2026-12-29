@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 // chatRelays are the assistant chat routes (docs/log/19) that the plain relay serves. The routes
 // that wait on a model go through the held stream proxy and stay in registerChatRoutes.
 var chatRelays = []agentRelay{
@@ -28,4 +30,7 @@ var assistantRelays = []agentRelay{
 	{route: "PUT /api/assistants/{id}"},
 	{route: "DELETE /api/assistants/{id}"},
 	{route: "POST /api/assistant/read", passive: true}, // the newest message of the main conversation the member has seen (ADR 0159)
+	// The member's one press on a proposed start. A replay of the answer is one row: the receipt is the start's own.
+	{route: "POST /api/assistant/start", audit: auditAs("session.create", nil), auditAnswer: assistantStarted, auditReceipt: true,
+		auditAnswerBudget: 3 * time.Minute, sign: signBody, wrapped: true},
 }
