@@ -171,7 +171,7 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 			abort, code, why = true, errCodeLocked, "session is locked against deletion; unlock it first"
 		case sessionx.SessionAlive(cur) || transcriptGrew(m, before):
 			abort, code, why = true, sessionx.TrashErrResumed, "the session was resumed while it was being moved to the trash; nothing was deleted"
-		case projectPromptMoved(cur, prompt):
+		case projectPromptMoved(m, cur, prompt):
 			abort, code, why = true, sessionx.TrashErrResumed, "the session's first task was being sent while it was being moved to the trash; nothing was deleted"
 		default:
 			if err := sessionx.PreserveQueueMoveBeforeTrash(cur); err != nil {
@@ -468,11 +468,12 @@ func transcriptGrew(m session.Meta, before map[string]int64) bool {
 }
 
 // projectPromptMoved reports whether a delivery of the session's first task began or ended since
-// archived was read: a restore of the archive would offer a task that was sent. The caller holds the
+// was and archived were read: a restore of the archive would offer a task that was sent, or wait
+// for a delivery that is over. The caller holds the
 // meta lock, which such a delivery takes.
-func projectPromptMoved(m session.Meta, archived []byte) bool {
+func projectPromptMoved(was, m session.Meta, archived []byte) bool {
 	_, now, err := sessionx.UndeliveredProjectPrompt(m)
-	return err != nil || !bytes.Equal(now, archived)
+	return err != nil || m.ProjectID != "" && m.InitialPromptState != was.InitialPromptState || !bytes.Equal(now, archived)
 }
 
 // trashStoppedSession is trashSession for a session that must already be stopped (gitx's
@@ -546,7 +547,12 @@ func readLiveLog(p string) (data []byte, fi os.FileInfo, stable bool, err error)
 // (codex rollout / opencode sqlite), which we do not reclaim here — the meta is still
 // archived so restore brings the row back.
 func archiveSessionForDelete(m session.Meta) (string, error) {
-	metaJSON := marshalMeta(m)
+	kept := m
+	if m.ProjectID != "" && m.InitialPromptState == session.InitialPromptPending {
+		// The delivery ends with the session, so nothing would settle it after a restore.
+		kept.InitialPromptState = session.InitialPromptUnknown
+	}
+	metaJSON := marshalMeta(kept)
 	payloads := map[string][]byte{}
 	as := cleanupArchivedSession{Name: m.Name, Display: session.Display(m), Kind: m.Kind, Meta: metaJSON}
 	if keepsLocalTranscript(m) {
