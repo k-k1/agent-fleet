@@ -47,8 +47,7 @@ type tailFacts struct {
 // Three rules keep it affordable on the polled list, and all three are load-bearing:
 //
 //   - It reads ONE tail window (transcriptTailWindow) and never widens to the whole file,
-//     unlike lastLineWhere — whose tailThenWhole reads BOTH windows eagerly, so every call on
-//     a transcript past the window costs the whole multi-MB file. Re-reading a whole
+//     unlike lastLineWhere, which widens until a line matches. Re-reading a whole
 //     conversation log on every poll is a defect this project has already shipped once (codex's
 //     rollout), and a single turn CAN fill the window with nothing but tool records (large
 //     Read/Bash results), so the widening path would not even be rare.
