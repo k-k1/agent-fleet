@@ -429,7 +429,7 @@ type Answer struct {
 // to tell. A kind whose log has no such record does not implement it.
 type FinalAnswerReader interface {
 	FinalAnswer(m session.Meta) (ans FinalAnswer, ok bool)
-	// Conversation is the id of the CLI's conversation that FinalAnswer reads. A session can go on
+	// Conversation names the CLI's conversation that FinalAnswer reads, for comparison only. A session can go on
 	// with another one without a turn, and then the answer it gave before is no longer its last.
 	Conversation(m session.Meta) string
 }

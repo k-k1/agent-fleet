@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -46,9 +47,10 @@ type threadHandle struct {
 	// They live on the handle rather than being read from meta inside openSession because
 	// openSession is also the RESUME path, and a fork is a one-time act at birth.
 	forkFrom string
-	// mirrorUnsettled: the stored session's MirrorFrom is mirrorUnknown.
-	mirrorUnsettled atomic.Bool
-	forkAt          string
+	// unsettled is the current conversation's record while the stored one does not say it all: its
+	// write failed, or its MirrorFrom is mirrorUnknown (settleSession).
+	unsettled atomic.Pointer[museSession]
+	forkAt    string
 
 	// sessionMCP records whether the host GRANTED the sessionMcp capability. It is asked once
 	// at handshake and remembered: a capability the host did not grant is not a thing to send
@@ -334,8 +336,12 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 		h.unconfirmed = h.tq().RestoreUnconfirmedStart()
 	}
 	h.mu.Unlock()
-	if prev, ok := readSession(h.slotSid); ok && prev.ID != "" {
-		h.mirrorUnsettled.Store(prev.MirrorFrom == mirrorUnknown)
+	prev, stored, err := sessions.Load(h.slotSid)
+	if err != nil && !errors.Is(err, fstore.ErrDamaged) {
+		// It may be readable again later, and would then pass for the conversation started here.
+		return fmt.Errorf("Muse Code セッションの記録を読み取れませんでした: %w", err)
+	}
+	if stored && prev.ID != "" {
 		h.holdItems()
 		defer h.releaseItems()
 		var res msp.SessionResumeResult
@@ -361,6 +367,10 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			}, callTimeout, &res)
 		}
 		if err == nil {
+			h.unsettled.Store(nil)
+			if prev.MirrorFrom == mirrorUnknown {
+				h.unsettled.Store(&prev)
+			}
 			items, full, ok, readLast := h.resumeHistory(cl, prev.ID, res.History)
 			h.mu.Lock()
 			h.reconcileQueuedStartLocked(prev.ID, items, full, res.LastTurn, readLast)
@@ -409,7 +419,8 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 
 	// Said before the new conversation exists: if its record cannot be written afterwards, the old
 	// one must not pass for the current one.
-	if prev, ok := readSession(h.slotSid); ok {
+	h.unsettled.Store(nil)
+	if stored {
 		prev.MirrorFrom = mirrorUnknown
 		if err := sessions.Write(h.slotSid, prev); err != nil {
 			return fmt.Errorf("Muse Code セッションの記録に失敗しました: %w", err)
@@ -450,11 +461,8 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 	h.sid, h.path = res.Session.SessionID, res.Session.Path
 	h.setModelLocked(res.Session.ModelID)
 	h.mu.Unlock()
-	from := openStore(h.slotSid).end()
-	h.mirrorUnsettled.Store(from == mirrorUnknown)
-	if err := sessions.Write(h.slotSid, museSession{ID: res.Session.SessionID, Path: res.Session.Path, MirrorFrom: from}); err != nil {
-		log.Printf("muse: %s: the new session could not be recorded: %v", h.name, err)
-	}
+	h.unsettled.Store(&museSession{ID: res.Session.SessionID, Path: res.Session.Path, MirrorFrom: mirrorUnknown})
+	h.settleSession()
 	return nil
 }
 
@@ -784,33 +792,32 @@ func (h *threadHandle) onItem(it msp.Item) {
 		return
 	}
 	h.mu.Unlock()
-	h.settleMirrorFrom()
+	h.settleSession()
 	if err := openStore(sid).appendRecord(r); err != nil {
 		log.Printf("muse: %s: transcript append: %v", h.name, err)
 		h.noteLostItem(turn, it)
 	}
 }
 
-// settleMirrorFrom records where the conversation begins in the mirror when that could not be read
-// at its start. What was written in between counts as the conversation before.
-func (h *threadHandle) settleMirrorFrom() {
-	if !h.mirrorUnsettled.Load() {
+// settleSession completes the stored record of the current conversation, and is tried again before
+// each item until that worked. An item written before the place in the mirror is known counts as
+// the conversation before.
+func (h *threadHandle) settleSession() {
+	p := h.unsettled.Load()
+	if p == nil {
 		return
 	}
-	from := openStore(h.slotSid).end()
-	if from == mirrorUnknown {
-		return
+	s := *p
+	if s.MirrorFrom == mirrorUnknown {
+		s.MirrorFrom = openStore(h.slotSid).end()
 	}
-	s, ok := readSession(h.slotSid)
-	if !ok {
-		return
-	}
-	s.MirrorFrom = from
 	if err := sessions.Write(h.slotSid, s); err != nil {
-		log.Printf("muse: %s: the start in the mirror could not be recorded: %v", h.name, err)
+		log.Printf("muse: %s: the session could not be recorded: %v", h.name, err)
+	} else if s.MirrorFrom != mirrorUnknown {
+		h.unsettled.Store(nil)
 		return
 	}
-	h.mirrorUnsettled.Store(false)
+	h.unsettled.Store(&s)
 }
 
 // noteTurnRecordLocked keeps the host's earliest recordedAt of an item of the start that is out
@@ -854,7 +861,7 @@ func (h *threadHandle) releaseItems() {
 	defer h.mu.Unlock()
 	st := openStore(h.slotSid)
 	if len(h.held) > 0 {
-		h.settleMirrorFrom()
+		h.settleSession()
 	}
 	for _, r := range h.held {
 		h.trackBgLocked(r.Item)

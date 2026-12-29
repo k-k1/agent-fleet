@@ -26,7 +26,7 @@ type museSession struct {
 }
 
 // mirrorUnknown is a MirrorFrom that could not be read; it is asked for again before the next item
-// is written (settleMirrorFrom).
+// is written (settleSession).
 const mirrorUnknown = -1
 
 // sessions maps a slot sid to its muse session. Keyed by the slot sid rather than the session

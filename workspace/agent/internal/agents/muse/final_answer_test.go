@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -198,7 +199,7 @@ func TestALostConversationsAnswerIsNotTheNewOnes(t *testing.T) {
 			if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" {
 				t.Errorf("answered from the lost conversation: %+v %v", ans, ok)
 			}
-			if got := (agentImpl{}).Conversation(m); got != fresh || got == before {
+			if got := (agentImpl{}).Conversation(m); !strings.HasPrefix(got, fresh+"@") || got == before {
 				t.Errorf("conversation %q after %q", got, before)
 			}
 		})
@@ -225,6 +226,7 @@ func TestAnUnrecordedConversationHidesTheOldAnswer(t *testing.T) {
 					t.Error(err)
 				}
 			}
+			before := agentImpl{}.Conversation(m)
 			started := false
 			host.Handle(msp.MethodSessionStart, func(msptest.Message) (any, *msp.Error) {
 				started = true
@@ -242,7 +244,67 @@ func TestAnUnrecordedConversationHidesTheOldAnswer(t *testing.T) {
 			if ans, ok := (agentImpl{}).FinalAnswer(m); !early && (ok || ans.Text != "") {
 				t.Errorf("answered from the lost conversation: %+v %v", ans, ok)
 			}
+			if early {
+				return
+			}
+			if after := (agentImpl{}).Conversation(m); after == before {
+				t.Errorf("an answer read before the loss still passes for current: %q", after)
+			}
+			// Records can be written again: the next item stores the new conversation, and not a
+			// place for the old one.
+			if err := os.Remove(filepath.Join(sessions.Dir(), fstore.StagingSubdir)); err != nil {
+				t.Fatal(err)
+			}
+			for _, it := range []msp.Item{inTurn(userMsg("u2"), "t2"), inTurn(agentMsg("a2", "New.", "", "2026-12-29T03:00:00Z"), "t2"), ended("t2", msp.TurnTerminalCompleted)} {
+				h.onItem(it)
+			}
+			if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "New." {
+				t.Errorf("after the recovery: %+v %v", ans, ok)
+			}
+			if got, _ := readSession(h.slotSid); got.ID != "01a0c1d6-0000-7000-8000-0000000000d2" {
+				t.Errorf("recorded %+v", got)
+			}
 		})
+	}
+}
+
+// A conversation reopened with its place in the mirror still unknown gets it with the next item.
+func TestAResumeSettlesTheStartInTheMirror(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "sresumed", Dir: "/w"}
+	h := &threadHandle{slotSid: slotSid(m)}
+	const id = "01a0c1d6-0000-7000-8000-0000000000f1"
+	host := lostHost(t, h, "", "")
+	host.Handle(msp.MethodSessionResume, func(msptest.Message) (any, *msp.Error) {
+		return map[string]any{"session": map[string]any{"sessionId": id, "path": "/tmp/s.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 0}, "viewCursor": "c1"}, nil
+	})
+	writeSession(h.slotSid, museSession{ID: id, MirrorFrom: mirrorUnknown})
+	if err := h.openSession(h.cl, agents.ThreadSettings{Model: "muse-spark-1.3"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []msp.Item{inTurn(userMsg("u1"), "t1"), inTurn(agentMsg("a1", "New.", "", "2026-12-29T03:00:00Z"), "t1"), ended("t1", msp.TurnTerminalCompleted)} {
+		h.onItem(it)
+	}
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "New." {
+		t.Errorf("%+v %v", ans, ok)
+	}
+}
+
+// A record that cannot be read now may be readable later, so nothing is started over it.
+func TestAnUnreadableRecordStartsNothing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "sunreadable", Dir: "/w"}
+	h := &threadHandle{slotSid: slotSid(m)}
+	host := lostHost(t, h, "", "")
+	host.Handle(msp.MethodSessionStart, func(msptest.Message) (any, *msp.Error) {
+		t.Error("a conversation was started")
+		return nil, &msp.Error{Code: -32603, Message: "no"}
+	})
+	if err := os.MkdirAll(sessions.Path(h.slotSid), 0o700); err != nil { // a directory does not read
+		t.Fatal(err)
+	}
+	if err := h.openSession(h.cl, agents.ThreadSettings{Model: "muse-spark-1.3"}); err == nil {
+		t.Error("opened without knowing the stored conversation")
 	}
 }
 
@@ -254,7 +316,7 @@ func TestHeldItemsSettleTheStartInTheMirror(t *testing.T) {
 	newTestHandle(t, h)
 	registerHandle(t, h.name, h)
 	writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000e1", MirrorFrom: mirrorUnknown})
-	h.mirrorUnsettled.Store(true)
+	h.unsettled.Store(&museSession{ID: "01a0c1d6-0000-7000-8000-0000000000e1", MirrorFrom: mirrorUnknown})
 	h.holdItems()
 	h.onItem(inTurn(userMsg("u1"), "t1"))
 	h.onItem(inTurn(agentMsg("a1", "New.", "", "2026-12-29T03:00:00Z"), "t1"))

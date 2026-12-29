@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -42,9 +43,14 @@ func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
 	return ans, true
 }
 
+// Conversation carries the place in the mirror as well: a lost conversation's record is marked there
+// before the next one starts, and may keep its id when that one cannot be recorded.
 func (agentImpl) Conversation(m session.Meta) string {
-	native, _ := readSession(slotSid(m))
-	return native.ID
+	native, ok := readSession(slotSid(m))
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%s@%d", native.ID, native.MirrorFrom)
 }
 
 // finalAnswerOf is the verdict over the folded items, and the newest turn it is about.
