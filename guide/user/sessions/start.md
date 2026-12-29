@@ -182,6 +182,7 @@ If prompted with `"Stop this codex session first, then switch it to terminal exe
 ## Related
 
 - [Start work in a space](spaces.md): dedicated folders for repository-free work
+- [Give sessions shared instructions with a project](projects.md): one set of instructions for work across repositories
 - [Work in parallel with worktrees](worktrees.md): selecting locations and branches
 - [Start from an issue or a ticket](from-issues.md): launching sessions from the Issue tracker list
 - [Read a session's state](status.md): row indicators and notifications
