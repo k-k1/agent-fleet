@@ -18,7 +18,7 @@ func (a API) withSessionLinks(ctx context.Context, tenant, tool string, args map
 	switch tool {
 	case "list_my_sessions", "create_session":
 		// The Agent assigns the names.
-	case "get_session_status", "get_session_output", "send_to_session", "stop_session", "stop_session_after_turn", "resume_session":
+	case "get_session_status", "get_session_output", "send_to_session", "stop_session", "stop_session_after_turn", "resume_session", "restore_session":
 		// Some replies are just {"ok":true}.
 		target = argStr(args, "name")
 	default:
