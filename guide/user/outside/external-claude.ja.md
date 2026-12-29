@@ -79,6 +79,8 @@ claude mcp add --transport http --scope user agent-fleet https://<Console のア
 
 同じ一覧はタブ内の「**このトークンでできること**」でも確認できます。全ツールと必要スコープは[MCP ツール](../../ref/mcp/README.ja.md)を参照してください。
 
+デプロイ先の `PUBLIC_BASE_URL` に HTTPS の URL が設定されている場合、`/mcp` のセッション操作ツールはセッションごとに `consoleUrl` を返します。このリンクからコンソールで該当のセッションを直接開けます。同じワークスペースにアクセスできるアカウントでのサインインが必要です。
+
 ## セッションに届く指示の見え方
 
 ローカルの Claude が `send_to_session` で送信した指示および `create_session` で起動したセッションの初回指示（`initial_prompt`）は、ユーザーが Console で直接入力した指示と区別されます。

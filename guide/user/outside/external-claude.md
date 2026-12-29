@@ -79,6 +79,8 @@ After registering the server, instruct your local Claude client in natural langu
 
 The same summary appears under "**What this token can do**" on the settings tab. For the complete list of tools and required scopes, see [MCP tools](../../ref/mcp/README.md).
 
+When the deployment has an HTTPS `PUBLIC_BASE_URL`, session tools on `/mcp` return a `consoleUrl` for each session. Open the link to go directly to that session in the Console. You still need to sign in with access to the same workspace.
+
 ## How an instruction looks to the session
 
 Both instructions sent with `send_to_session` and the initial prompt (`initial_prompt`) of a session launched with `create_session` are distinguished from input you type directly in the Console.

@@ -33,12 +33,13 @@ type memCP struct {
 	// answer is the Agent's reply; empty means {"ok":true}.
 	answer string
 	// prin and tenantID are the seeded member and tenant behind the PAT (newMemCP).
-	prin     mcpPrincipal
-	tenantID string
+	prin       mcpPrincipal
+	tenantID   string
+	tenantSlug string
 }
 
 func (c *memCP) ResolveByMembership(context.Context, string, string) (*Resolved, *APIError) {
-	return &Resolved{RT: memRT{state: c.state}, MV: store.MembershipView{MembershipID: c.prin.membershipID, TenantID: c.tenantID}}, nil
+	return &Resolved{RT: memRT{state: c.state}, MV: store.MembershipView{MembershipID: c.prin.membershipID, TenantID: c.tenantID, TenantSlug: c.tenantSlug}}, nil
 }
 
 func (c *memCP) AgentText(_ context.Context, _ runtime.Runtime, method, path string, body []byte) (string, error) {
@@ -89,7 +90,7 @@ func newMemCP(t *testing.T, st store.Store, state string) *memCP {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &memCP{testCP: testCP{store: st}, state: state, tenantID: tn.ID,
+	return &memCP{testCP: testCP{store: st}, state: state, tenantID: tn.ID, tenantSlug: tn.Slug,
 		prin: mcpPrincipal{patID: "pat1", identityID: id.ID, membershipID: m.ID}}
 }
 
