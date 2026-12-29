@@ -1961,6 +1961,22 @@ func normalizeRemote(u string) string {
 	return strings.ToLower(u)
 }
 
+// RemoteKey is normalizeRemote for a key that is stored: it also drops the user, password, query
+// and fragment, because an https remote can carry a token there.
+func RemoteKey(raw string) string {
+	u := strings.TrimSpace(raw)
+	if scheme, rest, ok := strings.Cut(SSHToHTTPS(u), "://"); ok {
+		rest, _, _ = strings.Cut(rest, "#")
+		rest, _, _ = strings.Cut(rest, "?")
+		host, path, _ := strings.Cut(rest, "/")
+		if at := strings.LastIndex(host, "@"); at >= 0 {
+			host = host[at+1:]
+		}
+		u = scheme + "://" + host + "/" + path
+	}
+	return normalizeRemote(u)
+}
+
 // EnsureRepo guarantees a working copy for remoteURL exists under ~/repos and
 // returns its path, so a session can launch with that dir as CWD.
 //

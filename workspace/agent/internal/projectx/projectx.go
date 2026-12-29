@@ -1,0 +1,275 @@
+// Package projectx keeps the member's projects (ADR 0158): one piece of work across
+// repositories, with a name, instructions and a list of repositories.
+//
+// It owns the definition only, which is what the member wrote. Which session belongs to which
+// project goes with the session's state (decision 8), and nothing here starts, stops or touches
+// a session. The list of repositories is not an access limit (decision 1).
+//
+// "Project" already names two other things in this module: a repository's own configuration
+// (internal/projcfg, internal/mcpproj) and a scope of memory (internal/memoryx). Neither is
+// related to this one.
+package projectx
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	// MaxInstructions caps the instructions in bytes: every session that gets the block pays for
+	// them in tokens.
+	MaxInstructions = 16 * 1024
+	// MaxName caps the name in characters.
+	MaxName = 80
+	// MaxRepos caps one project's list, and MaxProjects the member's projects. Both only bound
+	// the work of a listing.
+	MaxRepos    = 50
+	MaxProjects = 200
+)
+
+var (
+	ErrNotFound = errors.New("no such project")
+	// ErrChanged means the project was saved by somebody else since the caller read it.
+	ErrChanged              = errors.New("the project was changed since it was read")
+	ErrBadName              = errors.New("the name must be one line of 1 to 80 characters")
+	ErrBadInstructions      = errors.New("the instructions must be plain text")
+	ErrInstructionsTooLarge = errors.New("the instructions are over 16 KiB")
+	ErrTooManyRepos         = errors.New("a project lists at most 50 repositories")
+	ErrTooManyProjects      = errors.New("there are too many projects")
+)
+
+// RepoError is a repository of the list that cannot be linked.
+type RepoError struct {
+	Folder string
+	Reason RepoReason
+}
+
+// RepoReason says why a repository cannot be linked.
+type RepoReason string
+
+const (
+	ReasonBadFolder RepoReason = "bad_folder" // not a folder name under ~/repos
+	ReasonTwice     RepoReason = "twice"      // listed twice
+	ReasonMissing   RepoReason = "missing"    // no working copy there
+	ReasonWorktree  RepoReason = "worktree"   // a linked worktree, not a base working copy
+	ReasonNoID      RepoReason = "no_id"      // nothing to recognise it by later
+)
+
+func (e *RepoError) Error() string { return fmt.Sprintf("repository %q: %s", e.Folder, e.Reason) }
+
+// Project is what the member wrote.
+type Project struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Instructions string `json:"instructions,omitempty"`
+	Repos        []Repo `json:"repos,omitempty"`
+	// Revision goes up by one with every save. An edit names the one it was made from.
+	Revision  int64  `json:"revision"`
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// Repo is one entry of the list: a base working copy and what it was when the member linked it.
+type Repo struct {
+	// Folder is the working copy's folder name under ~/repos.
+	Folder string `json:"folder"`
+	// WorkingCopyID is gitx.WorkingCopyID of the folder that was linked. It is new for every
+	// clone, so the same id means the same folder without asking git.
+	WorkingCopyID string   `json:"workingCopyId,omitempty"`
+	Identity      Identity `json:"identity"`
+}
+
+// Draft is what a create or an edit writes.
+type Draft struct {
+	Name         string
+	Instructions string
+	Repos        []RepoRef
+}
+
+// RepoRef names a repository of a draft. An entry the project already has keeps its link unless
+// Relink is set, so saving a new name does not accept a repository that was replaced meanwhile.
+type RepoRef struct {
+	Folder string
+	Relink bool
+}
+
+// clean returns the draft as it is stored, or the first rule it breaks.
+func (d Draft) clean() (Draft, error) {
+	d.Name = strings.TrimSpace(d.Name)
+	if d.Name == "" || !utf8.ValidString(d.Name) || utf8.RuneCountInString(d.Name) > MaxName ||
+		strings.ContainsFunc(d.Name, notInName) {
+		return d, ErrBadName
+	}
+	d.Instructions = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(d.Instructions)
+	if !utf8.ValidString(d.Instructions) || strings.ContainsFunc(d.Instructions, notInText) {
+		return d, ErrBadInstructions
+	}
+	if strings.TrimSpace(d.Instructions) == "" {
+		d.Instructions = ""
+	}
+	if len(d.Instructions) > MaxInstructions {
+		return d, ErrInstructionsTooLarge
+	}
+	if len(d.Repos) > MaxRepos {
+		return d, ErrTooManyRepos
+	}
+	seen := map[string]bool{}
+	for _, r := range d.Repos {
+		if seen[r.Folder] {
+			return d, &RepoError{r.Folder, ReasonTwice}
+		}
+		seen[r.Folder] = true
+	}
+	return d, nil
+}
+
+// notInName reports the characters that would break the name out of its one line, or reorder the
+// text around it: the name is put into a session's first prompt.
+func notInName(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control)
+}
+
+// notInText reports the control characters that are not layout. The instructions are typed into a
+// session's terminal, where an escape sequence would be a key press.
+func notInText(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }
+
+// link resolves the draft's repositories against the entries the project has. It asks git, so it
+// runs outside the store's lock.
+func (d Draft) link(have []Repo) ([]Repo, error) {
+	var out []Repo
+	for _, ref := range d.Repos {
+		i := slices.IndexFunc(have, func(r Repo) bool { return r.Folder == ref.Folder })
+		if i >= 0 && !ref.Relink {
+			out = append(out, have[i])
+			continue
+		}
+		r, err := linkRepo(ref.Folder)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// List returns every project, in the order they were created.
+func List() ([]Project, error) {
+	f, err := load()
+	return f.Projects, err
+}
+
+// Get returns one project.
+func Get(id string) (Project, error) {
+	f, err := load()
+	if err != nil {
+		return Project{}, err
+	}
+	i := f.index(id)
+	if i < 0 {
+		return Project{}, ErrNotFound
+	}
+	return f.Projects[i], nil
+}
+
+// Create stores a new project. Every repository of the draft has to be there.
+func Create(d Draft) (Project, error) {
+	d, err := d.clean()
+	if err != nil {
+		return Project{}, err
+	}
+	repos, err := d.link(nil)
+	if err != nil {
+		return Project{}, err
+	}
+	id, err := newID()
+	if err != nil {
+		return Project{}, err
+	}
+	at := now().UTC().Format(time.RFC3339)
+	p := Project{ID: id, Name: d.Name, Instructions: d.Instructions, Repos: repos, Revision: 1, CreatedAt: at, UpdatedAt: at}
+	err = change(func(f *file) error {
+		if len(f.Projects) >= MaxProjects {
+			return ErrTooManyProjects
+		}
+		f.Projects = append(f.Projects, p)
+		return nil
+	})
+	if err != nil {
+		return Project{}, err
+	}
+	return p, nil
+}
+
+// Update replaces what the member wrote in the project that is at revision. Any other revision
+// is ErrChanged: a Console tab opened before somebody else's edit must not undo it.
+func Update(id string, revision int64, d Draft) (Project, error) {
+	d, err := d.clean()
+	if err != nil {
+		return Project{}, err
+	}
+	old, err := Get(id)
+	if err != nil {
+		return Project{}, err
+	}
+	if old.Revision != revision {
+		return Project{}, ErrChanged
+	}
+	repos, err := d.link(old.Repos)
+	if err != nil {
+		return Project{}, err
+	}
+	var p Project
+	err = change(func(f *file) error {
+		i := f.index(id)
+		if i < 0 {
+			return ErrNotFound
+		}
+		// Checked again under the lock: the entries kept above are those of this revision.
+		if f.Projects[i].Revision != revision {
+			return ErrChanged
+		}
+		p = f.Projects[i]
+		p.Name, p.Instructions, p.Repos = d.Name, d.Instructions, repos
+		p.Revision++
+		p.UpdatedAt = now().UTC().Format(time.RFC3339)
+		f.Projects[i] = p
+		return nil
+	})
+	if err != nil {
+		return Project{}, err
+	}
+	return p, nil
+}
+
+// Delete removes the project that is at revision. It touches no session and no working copy.
+func Delete(id string, revision int64) error {
+	return change(func(f *file) error {
+		i := f.index(id)
+		if i < 0 {
+			return ErrNotFound
+		}
+		if f.Projects[i].Revision != revision {
+			return ErrChanged
+		}
+		f.Projects = slices.Delete(f.Projects, i, i+1)
+		return nil
+	})
+}
+
+func newID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "prj_" + hex.EncodeToString(b), nil
+}
+
+// now is the clock; tests replace it.
+var now = time.Now

@@ -231,6 +231,12 @@ func svnInfo(dir string) (revision, url string) {
 	return svnInfoItem(dir, "revision"), svnInfoItem(dir, "url")
 }
 
+// RepoIdentity returns the UUID of the repository a working copy was checked out from and the
+// URL it follows, both read locally. Either is "" when svn cannot say.
+func RepoIdentity(dir string) (uuid, url string) {
+	return svnInfoItem(dir, "repos-uuid"), svnInfoItem(dir, "url")
+}
+
 // svnDirtyTimeout bounds the list view's `svn status`. Unlike info (one wc.db read),
 // status walks the WHOLE working copy and stats every file — on a big checkout over
 // network storage that is seconds to minutes, and GET /repos would block on it for
