@@ -1,0 +1,175 @@
+## bad name
+400 {"error":{"code":"bad_name","message":"invalid session name"}}
+
+## bad body
+400 {"error":{"code":"bad_body","message":"invalid JSON body"}}
+
+## nothing to send
+400 {"error":{"code":"empty_prompt","message":"prompt, keys or seq is required"}}
+
+## blank prompt
+400 {"error":{"code":"empty_prompt","message":"prompt, keys or seq is required"}}
+
+## blank prompt before the peer rules
+400 {"error":{"code":"empty_prompt","message":"prompt, keys or seq is required"}}
+
+## forged queue envelope
+400 {"error":{"code":"queue_forged_envelope","message":"the prompt starts with \"[agent-fleet:queue\", which is reserved for the envelope Agent Fleet writes on a queue's own create; remove that prefix"}}
+
+## forged envelope before the step limit
+400 {"error":{"code":"queue_forged_envelope","message":"the prompt starts with \"[agent-fleet:queue\", which is reserved for the envelope Agent Fleet writes on a queue's own create; remove that prefix"}}
+
+## too many keys
+400 {"error":{"code":"too_many_steps","message":"keys/seq must have at most 256 elements"}}
+
+## too many seq steps
+400 {"error":{"code":"too_many_steps","message":"keys/seq must have at most 256 elements"}}
+
+## cancelled usage-limit resume
+409 {"error":{"code":"rate_limit_booking_cancelled","message":"this usage-limit resume was cancelled and is not delivered"}}
+
+## cancelled resume before the peer rules
+409 {"error":{"code":"rate_limit_booking_cancelled","message":"this usage-limit resume was cancelled and is not delivered"}}
+
+## retired and stopped
+409 {"error":{"code":"session_retired","message":"session_retired: this session was retired; resume it from the Console first"}}
+
+## intent without a sender
+400 {"error":{"code":"peer_intent_without_from","message":"peer_intent は peer_from と一緒にのみ指定できます"}}
+
+## peer with report_to
+400 {"error":{"code":"peer_with_report_to","message":"peer_from と report_to は同時に指定できません（peer メッセージは指示台帳に載せません）"}}
+
+## peer with report_to before peer with keys
+400 {"error":{"code":"peer_with_report_to","message":"peer_from と report_to は同時に指定できません（peer メッセージは指示台帳に載せません）"}}
+
+## peer with keys
+400 {"error":{"code":"peer_needs_prompt","message":"peer_from は {prompt} 経路でのみ使えます"}}
+
+## peer with seq
+400 {"error":{"code":"peer_needs_prompt","message":"peer_from は {prompt} 経路でのみ使えます"}}
+
+## peer from an unknown session
+404 {"error":{"code":"peer_from_unknown","message":"送信元セッション nobody が見つかりません"}}
+
+## peer with a bad intent
+400 {"error":{"code":"bad_peer_intent","message":"intent（本文の種別）は request / question / answer / notice のいずれかにしてください"}}
+
+## peer with when_ready
+400 {"error":{"code":"when_ready_conflict","message":"when_ready は report_to / peer_from / confirm とは併用できません"}}
+
+## managed prompt without a driver
+501 {"error":{"code":"driver_unavailable","message":"managed driver はこの kind ではまだ利用できません / the managed driver is not available for this kind yet"}}
+
+## managed wins over when_ready
+501 {"error":{"code":"driver_unavailable","message":"managed driver はこの kind ではまだ利用できません / the managed driver is not available for this kind yet"}}
+
+## managed keys
+409 {"error":{"code":"not_running","message":"session is not running; start it first"}}
+
+## when_ready with keys
+400 {"error":{"code":"when_ready_needs_prompt","message":"when_ready は {prompt} 経路でのみ使えます"}}
+
+## when_ready with keys before its conflicts
+400 {"error":{"code":"when_ready_needs_prompt","message":"when_ready は {prompt} 経路でのみ使えます"}}
+
+## when_ready with report_to
+400 {"error":{"code":"when_ready_conflict","message":"when_ready は report_to / peer_from / confirm とは併用できません"}}
+
+## when_ready with confirm
+400 {"error":{"code":"when_ready_conflict","message":"when_ready は report_to / peer_from / confirm とは併用できません"}}
+
+## when_ready to an unknown session
+404 {"error":{"code":"not_found","message":"no such session"}}
+
+## when_ready to a stopped session
+409 {"error":{"code":"not_running","message":"session is not running; start it first"}}
+
+## stopped
+409 {"error":{"code":"not_running","message":"session is not running; start it first"}}
+
+## stopped before a bad key
+409 {"error":{"code":"not_running","message":"session is not running; start it first"}}
+
+## unknown session
+409 {"error":{"code":"not_running","message":"session is not running; start it first"}}
+
+## no pane
+500 {"error":{"code":"no_pane","message":"could not resolve session pane"}}
+
+## bad key
+400 {"error":{"code":"bad_key","message":"unsupported key: Nope"}}
+
+## keys win over seq and prompt
+200 {"sent":"NAME"}
+tmux send-keys -t %7 Down
+
+## keys
+200 {"sent":"NAME"}
+tmux send-keys -t %7 Down
+tmux send-keys -t %7 Enter
+
+## keys tmux refuses
+500 {"error":{"code":"tmux_failed","message":"exit status 1: it broke\n"}}
+tmux send-keys -t %7 Down
+
+## seq with a bad key
+400 {"error":{"code":"bad_key","message":"unsupported key: Nope"}}
+
+## seq with an empty step
+400 {"error":{"code":"bad_seq","message":"each seq step needs k or t"}}
+
+## seq with a line break
+400 {"error":{"code":"bad_seq","message":"a t step cannot hold a line break; send Enter as its own step, {\"k\":\"Enter\"}"}}
+
+## seq wins over the prompt
+200 {"sent":"NAME"}
+tmux send-keys -t %7 Down
+tmux send-keys -t %7 -l -- -x
+tmux send-keys -t %7 Enter
+
+## seq tmux refuses
+500 {"error":{"code":"tmux_failed","message":"it broke\n"}}
+tmux send-keys -t %7 Down
+
+## usage-limit menu
+409 {"error":{"code":"rate_limit_modal","message":"session is parked on claude's usage-limit menu; typed text would become a menu selection instead of a prompt. Choose an option in the pane (wait for the reset, or ask for more usage) and send again."}}
+
+## keys on the usage-limit menu
+200 {"sent":"NAME"}
+tmux send-keys -t %7 Down
+
+## agents view that cannot be left
+409 {"error":{"code":"agents_view","message":"session pane's input box is bound to a background agent / the agents screen, not the session's conversation; typing there does not reach the session (and could not be returned automatically — a draft may be open in the composer). Return the pane to the main conversation and send again."}}
+tmux send-keys -t %7 Down
+tmux send-keys -t %7 Enter
+tmux send-keys -t %7 Up
+
+## prompt
+200 {"sent":"NAME"}
+tmux load-buffer -b af-prompt-N -
+tmux paste-buffer -p -d -b af-prompt-N -t %7
+tmux send-keys -t %7 Enter
+
+## slash command
+200 {"sent":"NAME"}
+tmux load-buffer -b af-prompt-N -
+tmux paste-buffer -p -d -b af-prompt-N -t %7
+tmux send-keys -t %7 Enter
+
+## prompt tmux cannot load
+500 {"error":{"code":"tmux_failed","message":"the prompt was not typed: exit status 1: it broke\n"}}
+tmux load-buffer -b af-prompt-N -
+
+## scheduled prompt
+200 {"sent":"NAME"}
+tmux load-buffer -b af-prompt-N -
+tmux paste-buffer -p -d -b af-prompt-N -t %7
+tmux send-keys -t %7 Enter
+
+## an mcp source is erased
+200 {"sent":"NAME"}
+tmux load-buffer -b af-prompt-N -
+tmux paste-buffer -p -d -b af-prompt-N -t %7
+tmux send-keys -t %7 Enter
+
