@@ -903,9 +903,33 @@ waits in one fixed order, and the sources of both sides. `POST /assistant/read` 
 the member has read; it never goes back.
 
 - **One summary a day, by the workspace's local date, written when the member first opens the
-  view.** It names at most three facts and counts the rest. No model runs. The day is the one the
+  view.** It names at most three facts and counts the rest. The day is the one the
   request came in on, so a collection that runs past midnight does not take the new day's place.
-- **A message holds facts, not sentences.** The Console words them (`features/assistant/facts.ts`)
+- **A model writes it only where the member was told it would.** The Console shows a fixed first
+  message that names the destination (agent kind and model route), and reports it as shown through the
+  signed `POST /assistant/voice`. Until then, for any other destination, while the member has it
+  paused, and when a call fails, the summary has the fixed wording. `chatx.OneShotDenyAllTo` compares
+  the destination again with the route it resolved for the call itself, and asks for the member's choices
+  once more after its probe, right before the text goes out. The request has to carry the Control
+  Plane's member-origin mark: without it (an older Control Plane, a session of the workspace) the view is
+  answered, and no model writes.
+- **A call is claimed before it is made.** Its message is stored in fixed wording (`said.state` `writing`)
+  before the call, which runs beside the answer; `GET /assistant/messages/{id}` follows it without a
+  collection. A call that failed, or whose Agent ended, reads `failed` and is never made again.
+  `assistant-main/claims.json` keeps the claims, of a press in fixed wording too, apart from the conversation, because a damaged one starts over and an
+  older Agent saves it without the fields it does not know. While that file cannot be read, no model writes.
+  "New summary" sends the id of its press as `refresh`, which writes one summary however often it
+  arrives, also while the daily one is paused.
+- **The call has no tools and gets data, and its reply is data.** It gets the facts under ids made for
+  this call, never their keys, with the session extracts unless the member turned them off, and which facts an
+  earlier message named. The reply is an opening and up to three proposals. One that names no fact of the
+  input is dropped, each field is scanned before it is stored, and links and actions come from
+  the fact alone. A first prompt is kept only for a fact that has an offer, and the Console shows it whole
+  under the fixed one. Pausing, turning the extracts off or a new destination during the call discards
+  its text.
+- **What the member was told and chose is `assistant-main/voice.json`.** A damaged file reads as
+  paused, one that cannot be read sends nothing.
+- **Apart from what a model wrote, a message holds facts, not sentences.** The Console words them (`features/assistant/facts.ts`)
   in the display language, and compares each with the present one by `key` and `version`.
 - **A source that did not tell everything is named in the summary too**, with the reasons of its
   gaps, so that a quiet day is not claimed for it.

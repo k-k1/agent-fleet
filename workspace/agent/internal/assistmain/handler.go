@@ -1,34 +1,62 @@
 package assistmain
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
-// maxHanded bounds the Control Plane's half of the facts.
-const maxHanded = 4 << 20
+const (
+	maxHanded = 4 << 20 // the Control Plane's half of the facts
+	maxPress  = 64      // the id of a press on "New summary"
+)
 
 var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Collect: assistfacts.Collect,
 	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over,
-	Reply: sessionx.AnswerAsk}
+	Reply: sessionx.AnswerAsk, Problem: memoryx.ReviewTextProblem,
+	Lang: func() string { return cmp.Or(uiprefs.ChatOutputLanguage(), uiprefs.Locale()) },
+	To: func() (chatx.Destination, bool) {
+		to, ok := chatx.DenyAllDestinationCached(usagex.FeatureAssistantSummary, chatx.OneShotProse)
+		if !ok {
+			chatx.WarmDenyAllKind() // starts its own goroutine
+		}
+		return to, ok
+	},
+	Ask: func(ctx context.Context, to chatx.Destination, allowed func() error, trigger, persona, prompt string) (string, error) {
+		ctx = usagex.WithTag(ctx, usagex.Tag{Feature: usagex.FeatureAssistantSummary, Trigger: trigger})
+		return chatx.OneShotDenyAllTo(ctx, to, allowed, usagex.FeatureAssistantSummary, chatx.OneShotProse, persona, prompt)
+	}}
 
 // HandleOpen is POST /assistant/main. Only the Control Plane calls it, with its own facts; a POST
-// because the first call of a day writes that day's summary.
+// because the first call of a day writes that day's summary. Only one with the member's mark can have
+// a model write it.
 func HandleOpen(w http.ResponseWriter, r *http.Request) { handleOpen(w, r, agentKeeper) }
 
 func handleOpen(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	var in Handed
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxHanded)).Decode(&in); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHanded))
+	if err != nil || json.Unmarshal(body, &in) != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	_, err = memberorigin.Verify(r, body)
+	in.signed = err == nil
+	if len(in.Refresh) > maxPress {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "refresh is too long")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), assistfacts.CollectTimeout)
@@ -62,6 +90,59 @@ func handleRead(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// HandleMessage is GET /assistant/messages/{id}: one message, for a view that waits for a summary to
+// be written. It collects nothing.
+func HandleMessage(w http.ResponseWriter, r *http.Request) { handleMessage(w, r, agentKeeper) }
+
+func handleMessage(w http.ResponseWriter, r *http.Request, k *Keeper) {
+	switch m, err := k.Message(r.PathValue("id")); {
+	case errors.Is(err, ErrUnknownMessage):
+		httpx.WriteErr(w, http.StatusNotFound, "assistant_message_not_found", "no such message")
+	case err != nil:
+		log.Printf("assistant: message: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the Assistant's conversation could not be read")
+	default:
+		httpx.WriteJSON(w, http.StatusOK, m)
+	}
+}
+
+// HandleVoiceNow is GET /assistant/voice.
+func HandleVoiceNow(w http.ResponseWriter, r *http.Request) { handleVoiceNow(w, r, agentKeeper) }
+
+func handleVoiceNow(w http.ResponseWriter, _ *http.Request, k *Keeper) {
+	_, v := k.voiceNow()
+	if v == nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the Assistant's settings could not be read")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, v)
+}
+
+// VoiceMaxRequest bounds a change of the Assistant's voice.
+const VoiceMaxRequest = 4 << 10
+
+// HandleVoice is POST /assistant/voice: the Console showed the first message, or the member changed
+// when the Assistant writes or what it may read. Signed by the Control Plane.
+func HandleVoice(w http.ResponseWriter, r *http.Request) { handleVoice(w, r, agentKeeper) }
+
+func handleVoice(w http.ResponseWriter, r *http.Request, k *Keeper) {
+	if !memberorigin.RefuseUnverified(w, r) {
+		return
+	}
+	var in VoiceChange
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, VoiceMaxRequest)).Decode(&in); err != nil || in.Seen != nil && !in.Seen.Whole() {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	v, err := k.SetVoice(in)
+	if err != nil {
+		log.Printf("assistant: voice: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the Assistant's settings could not be saved")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
 // StartMaxRequest bounds a press.

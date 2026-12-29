@@ -600,6 +600,9 @@ func buildMux() *http.ServeMux {
 	// Its main conversation (decision 2), joined with the facts the Control Plane hands down.
 	mux.HandleFunc("POST /assistant/main", assistmain.HandleOpen)
 	mux.HandleFunc("POST /assistant/read", assistmain.HandleRead)
+	mux.HandleFunc("GET /assistant/messages/{id}", assistmain.HandleMessage)
+	mux.HandleFunc("GET /assistant/voice", assistmain.HandleVoiceNow)
+	mux.Handle("POST /assistant/voice", memberorigin.Require(assistmain.VoiceMaxRequest, http.HandlerFunc(assistmain.HandleVoice)))
 	mux.Handle("POST /assistant/answer", memberorigin.Require(assistmain.AnswerMaxRequest, http.HandlerFunc(assistmain.HandleAnswer)))
 	mux.Handle("POST /assistant/start", memberorigin.Require(assistmain.StartMaxRequest, http.HandlerFunc(assistmain.HandleStart)))
 	mux.HandleFunc("GET /codex/settings", codex.HandleSettingsGet)

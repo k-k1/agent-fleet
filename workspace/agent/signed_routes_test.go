@@ -22,15 +22,18 @@ import (
 const signedRoutesPath = "internal/memberorigin/signed_routes.txt"
 
 // conditionalMarkHandlers maps a route that asks for the mark only for part of a request to the
-// handler function that must call memberorigin.RequireBody for it.
-var conditionalMarkHandlers = map[string]string{"PUT /env/ui-prefs": "handlePutUIPrefs"}
+// handler function that must ask memberorigin for it.
+var conditionalMarkHandlers = map[string]struct{ dir, fn, call string }{
+	"PUT /env/ui-prefs":    {".", "handlePutUIPrefs", "RequireBody"},
+	"POST /assistant/main": {"internal/assistmain", "handleOpen", "Verify"},
+}
 
-// funcCallsRequireBody reports whether the named top-level function of package main contains an
-// actual call to memberorigin.RequireBody. A string search would pass on a comment or on another
+// funcAsksForMark reports whether the named top-level function of the package in dir contains an
+// actual call to that function of memberorigin. A string search would pass on a comment or on another
 // function that still mentions the name.
-func funcCallsRequireBody(t *testing.T, name string) bool {
+func funcAsksForMark(t *testing.T, dir, name, call string) bool {
 	t.Helper()
-	files, err := filepath.Glob("*.go")
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +54,7 @@ func funcCallsRequireBody(t *testing.T, name string) bool {
 			found := false
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
 				if c, ok := n.(*ast.CallExpr); ok {
-					if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "RequireBody" {
+					if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == call {
 						if id, ok := sel.X.(*ast.Ident); ok && id.Name == "memberorigin" {
 							found = true
 						}
@@ -62,7 +65,7 @@ func funcCallsRequireBody(t *testing.T, name string) bool {
 			return found
 		}
 	}
-	t.Fatalf("handler %s not found in package main", name)
+	t.Fatalf("handler %s not found in %s", name, dir)
 	return false
 }
 
@@ -87,7 +90,7 @@ func readSignedRoutes(t *testing.T) []signedEntry {
 		if len(f) < 3 || (f[2] != "relay" && f[2] != "direct" && f[2] != "planned") {
 			t.Fatalf("%s: malformed line %q", signedRoutesPath, line)
 		}
-		out = append(out, signedEntry{f[0] + " " + f[1], f[2], len(f) > 3 && f[3] == "conditional"})
+		out = append(out, signedEntry{f[0] + " " + f[1], f[2], len(f) > 3 && f[len(f)-1] == "conditional"})
 	}
 	if len(out) == 0 {
 		t.Fatalf("%s lists no routes", signedRoutesPath)
@@ -181,8 +184,8 @@ func TestSignedRoutesMatchRequireRegistrations(t *testing.T) {
 				t.Errorf("%q is marked conditional but conditionalMarkHandlers does not name its handler", e.route)
 				continue
 			}
-			if !funcCallsRequireBody(t, handler) {
-				t.Errorf("%q is conditional but %s no longer calls memberorigin.RequireBody", e.route, handler)
+			if !funcAsksForMark(t, handler.dir, handler.fn, handler.call) {
+				t.Errorf("%q is conditional but %s no longer calls memberorigin.%s", e.route, handler.fn, handler.call)
 			}
 			continue
 		}

@@ -19,7 +19,7 @@
 #                        names the issue that builds the caller, which turns the line into relay or
 #                        direct
 #   conditional  the Agent asks for the mark only for part of what the request does
-#                (memberorigin.RequireBody), so no memberorigin.Require wraps the route
+#                (memberorigin.RequireBody or Verify), so no memberorigin.Require wraps the route
 GET /mcp-elicitations relay
 GET /usage/account-labels direct limitHistoryAPI.accountLabels
 POST /agents/memory-consolidation/proposals/approve relay
@@ -42,6 +42,8 @@ POST /agents/memory/import relay
 POST /agents/memory/import/apply relay
 POST /agents/memory/snapshots relay
 POST /assistant/answer relay
+POST /assistant/main direct manager.signAssistantMain conditional
+POST /assistant/voice relay
 POST /assistant/start relay
 POST /connections/teams/confirm relay
 POST /connections/teams/confirm direct teamssignin.API.useSignIn

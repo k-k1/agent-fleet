@@ -1,0 +1,405 @@
+package assistmain
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
+)
+
+const (
+	// writeTimeout bounds one call with its probe.
+	writeTimeout = 150 * time.Second
+	// lostAfter is when a summary that is still being written will not be any more: its Agent ended.
+	lostAfter = writeTimeout + time.Minute
+	maxReply  = 64 << 10
+	// The input of one call.
+	maxTold    = 60 // facts, most pressing first
+	maxField   = 200
+	maxReasons = 8
+	// The fields of the reply, in characters.
+	maxSentence   = 400
+	maxPromptPart = 800
+)
+
+// States of what a model writes. A failed one shows the fixed wording.
+const (
+	SaidWriting = "writing"
+	SaidDone    = "done"
+	SaidFailed  = "failed"
+)
+
+// Said is what a model wrote for a summary. Every string of it is the model's, and can repeat what
+// other people wrote: it is drawn as plain text, and no link or action comes from it.
+type Said struct {
+	State     string     `json:"state"`
+	Opening   string     `json:"opening,omitempty"`
+	Proposals []Proposal `json:"proposals,omitempty"`
+}
+
+// Proposal is what a model says about one fact of the message.
+type Proposal struct {
+	Key     string `json:"key"`
+	Opinion string `json:"opinion,omitempty"`
+	Result  string `json:"result,omitempty"`
+	// Prompt is what it would add to the first prompt, only for a fact with an offer.
+	Prompt string `json:"prompt,omitempty"`
+}
+
+func (s *Said) whole() bool {
+	return s == nil || slices.Contains([]string{SaidWriting, SaidDone, SaidFailed}, s.State) &&
+		!slices.ContainsFunc(s.Proposals, func(p Proposal) bool { return p.Key == "" })
+}
+
+// lost reports a summary whose call ended without a word, also for a clock that was set back.
+func (m Message) lost(now time.Time) bool {
+	if m.Said == nil || m.Said.State != SaidWriting {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, m.At)
+	return err != nil || now.Sub(at) > lostAfter || at.Sub(now) > time.Minute
+}
+
+// shown is the messages with the lost ones told as failed.
+func (k *Keeper) shown(messages []Message) []Message {
+	out := slices.Clone(messages)
+	for i := range out {
+		if out[i].lost(k.Now()) {
+			out[i].Said = &Said{State: SaidFailed}
+		}
+	}
+	return out
+}
+
+// Message answers one message as Open would.
+func (k *Keeper) Message(id string) (Message, error) {
+	unlock, err := k.lock()
+	if err != nil {
+		return Message{}, err
+	}
+	defer unlock()
+	rec, err := k.load()
+	if err != nil {
+		return Message{}, err
+	}
+	i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == id })
+	if i < 0 {
+		return Message{}, ErrUnknownMessage
+	}
+	return k.shown(rec.Messages[i : i+1])[0], nil
+}
+
+// due says whether a summary is to be written: the day's own, or the one press asks for. day is set
+// for the first alone, and a press before it takes its place. Today's counts for a day that ended
+// meanwhile: yesterday's summary has no place after it. A press writes nothing beside a summary that
+// is being written.
+func (r record) due(asked, now time.Time, press string) (day string, due bool) {
+	day, today := asked.Format(time.DateOnly), now.Format(time.DateOnly)
+	if !slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
+		return day, true
+	}
+	return "", press != "" && !slices.ContainsFunc(r.Messages, func(m Message) bool {
+		return m.Said != nil && m.Said.State == SaidWriting && !m.lost(now)
+	})
+}
+
+// pressed: the message of this press is there.
+func (r record) pressed(press string) bool {
+	return press != "" && slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Press == press })
+}
+
+// due is a first look without the lock, so that the extracts are read only for a summary.
+func (k *Keeper) due(asked time.Time, press string) bool {
+	rec, err := k.load()
+	claims, err2 := k.claims()
+	if err != nil || err2 != nil {
+		return false
+	}
+	if rec.pressed(press) || claims.pressed(press) {
+		press = ""
+	}
+	_, due := rec.due(asked, k.Now(), press)
+	return due
+}
+
+// told are the occurrences the messages before id were about.
+func (r record) told(id string) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range r.Messages {
+		for _, f := range m.Facts {
+			if m.ID != id {
+				out[f.Key+"\n"+f.Version] = true
+			}
+		}
+	}
+	return out
+}
+
+// material is what one call is given.
+type material struct {
+	facts    []Fact
+	offers   []Offer
+	extracts []assistfacts.Extract
+	unsure   []Unsure
+	told     map[string]bool
+}
+
+var errMalformed = errors.New("the reply does not have the agreed form") // without a word of it
+
+// speak makes the call for the message id and stores what came of it. The voice is asked before the
+// call and again before the text is shown, because the member can change it in between.
+func (k *Keeper) speak(id string, to chatx.Destination, pressed bool, in material) {
+	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	defer cancel()
+	said, chosen, quoted, err := k.compose(ctx, to, pressed, in)
+	if err != nil {
+		log.Printf("assistant: summary %s stays in fixed wording: %v", id, err)
+	}
+	unlock, err2 := k.lock()
+	if err2 != nil {
+		log.Printf("assistant: summary %s: %v", id, err2)
+		return
+	}
+	defer unlock()
+	rec, err2 := k.load()
+	i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == id })
+	if err2 != nil || i < 0 {
+		log.Printf("assistant: summary %s has no place any more: %v", id, err2)
+		return
+	}
+	m := &rec.Messages[i]
+	if m.Said == nil || m.Said.State != SaidWriting {
+		return
+	}
+	if v, verr := k.voice(); err != nil || verr != nil || !v.speaks(pressed) || *v.Seen != to || quoted && v.NoExtracts {
+		m.Said = &Said{State: SaidFailed}
+	} else {
+		m.Said, m.Facts, m.More = &said, chosen, len(in.facts)-len(chosen)
+	}
+	if err := k.save(rec, nil); err != nil {
+		log.Printf("assistant: summary %s: %v", id, err)
+	}
+}
+
+// compose makes the call and reads the reply. quoted: the call held text of a session.
+func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool, in material) (said Said, chosen []Fact, quoted bool, err error) {
+	v, err := k.voice()
+	if err != nil {
+		return Said{}, nil, false, err
+	}
+	if !v.speaks(pressed) || *v.Seen != to {
+		return Said{}, nil, false, errors.New("the member changed when the Assistant writes")
+	}
+	if v.NoExtracts {
+		in.extracts = nil
+	}
+	lang := k.Lang()
+	data, ids, quoted, err := k.input(in)
+	if err != nil {
+		return Said{}, nil, false, err
+	}
+	// Under the lock of SetVoice: a change that was answered before this holds for the call.
+	allowed := func() error {
+		unlock, err := k.lock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		v, err := k.voice()
+		if err == nil && (!v.speaks(pressed) || *v.Seen != to || quoted && v.NoExtracts) {
+			err = errors.New("the member changed what the Assistant may send")
+		}
+		return err
+	}
+	trigger := usagex.TriggerAuto
+	if pressed {
+		trigger = usagex.TriggerManual
+	}
+	reply, err := k.Ask(ctx, to, allowed, trigger, SummaryPersona(lang), SummaryInstructions(lang)+"\n"+data)
+	if err != nil {
+		return Said{}, nil, quoted, err
+	}
+	said, chosen, err = k.read(reply, ids, in.offers)
+	return said, chosen, quoted, err
+}
+
+// What the model reads, as one line of JSON. A field the scanner refuses is left out.
+type (
+	toldFact struct {
+		ID       string       `json:"id"`
+		Kind     string       `json:"kind"`
+		Reasons  []string     `json:"reasons"`
+		Title    string       `json:"title,omitempty"`
+		Item     string       `json:"item,omitempty"`
+		Repo     string       `json:"repo,omitempty"`
+		Folder   string       `json:"folder,omitempty"`
+		Branch   string       `json:"branch,omitempty"`
+		Sessions []string     `json:"sessions,omitempty"`
+		Since    string       `json:"since"`
+		Old      bool         `json:"mayBeOutdated,omitempty"`
+		Told     bool         `json:"toldBefore,omitempty"`
+		CanStart bool         `json:"canStart,omitempty"`
+		Quotes   []toldQuotes `json:"quotes,omitempty"`
+	}
+	toldQuotes struct {
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+		Cut  bool   `json:"cut,omitempty"`
+	}
+	toldInput struct {
+		Now    string       `json:"now"`
+		Facts  []toldFact   `json:"facts"`
+		Others []toldQuotes `json:"otherAnswers,omitempty"`
+		// NotTold counts the facts beyond maxTold, Unsure names what could not be read.
+		NotTold int      `json:"factsNotListed,omitempty"`
+		Unsure  []string `json:"notFullyRead,omitempty"`
+	}
+)
+
+// input is the data of the call, and the facts by the ids it gives them. A key never goes out: it is a
+// reference that holds names nobody scanned.
+func (k *Keeper) input(in material) (data string, ids map[string]Fact, quoted bool, err error) {
+	clean := func(s string) string {
+		s, _, _ = assistfacts.Clean(s, k.Problem, maxField)
+		return s
+	}
+	all := func(list []string) []string {
+		out := []string{}
+		for _, s := range list[:min(len(list), maxReasons)] {
+			out = append(out, clean(s))
+		}
+		return out
+	}
+	out := toldInput{Now: k.Now().Format(time.RFC3339), Facts: []toldFact{}}
+	bySession := map[string][]toldQuotes{}
+	var order []string
+	for _, e := range in.extracts {
+		if e.Text == "" {
+			continue
+		}
+		if bySession[e.Session] == nil {
+			order = append(order, e.Session)
+		}
+		bySession[e.Session] = append(bySession[e.Session], toldQuotes{Kind: e.Kind, Text: e.Text, Cut: e.Cut})
+		quoted = true
+	}
+	ids = map[string]Fact{}
+	for i, f := range in.facts {
+		if i == maxTold {
+			out.NotTold = len(in.facts) - i
+			break
+		}
+		t := toldFact{ID: "f" + strconv.Itoa(i+1), Kind: clean(f.Kind), Reasons: all(f.Reasons), Title: clean(f.Title), Item: clean(f.Item), Repo: clean(f.Repo),
+			Folder: clean(f.Folder), Branch: clean(f.Branch), Since: clean(f.Since), Old: f.Seen != assistfacts.SeenNow, Told: in.told[f.Key+"\n"+f.Version],
+			CanStart: offered(in.offers, f)}
+		for _, s := range f.Sessions {
+			if d := clean(s.Display); d != "" && len(t.Sessions) < 3 {
+				t.Sessions = append(t.Sessions, d)
+			}
+			t.Quotes = append(t.Quotes, bySession[s.Name]...)
+			delete(bySession, s.Name)
+		}
+		ids[t.ID] = f
+		out.Facts = append(out.Facts, t)
+	}
+	for _, name := range order {
+		out.Others = append(out.Others, bySession[name]...)
+	}
+	for _, u := range in.unsure[:min(len(in.unsure), maxTold)] {
+		out.Unsure = append(out.Unsure, clean(u.Source))
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "", nil, false, err
+	}
+	// Marshal leaves U+0085 raw, which some readers take for the end of the line.
+	return strings.ReplaceAll(string(b), "\u0085", `\u0085`), ids, quoted, nil
+}
+
+func offered(offers []Offer, f Fact) bool {
+	return slices.ContainsFunc(offers, func(o Offer) bool { return o.Key == f.Key && o.Version == f.Version })
+}
+
+// read takes the reply apart. A proposal without a fact of the input is dropped, and a field the
+// scanner refuses is left out. Without a proposal left there is no summary.
+func (k *Keeper) read(reply string, ids map[string]Fact, offers []Offer) (Said, []Fact, error) {
+	if len(reply) > maxReply || !utf8.ValidString(reply) {
+		return Said{}, nil, errMalformed
+	}
+	var raw struct {
+		Opening   string `json:"opening"`
+		Proposals []struct {
+			ID      string `json:"id"`
+			Opinion string `json:"opinion"`
+			Result  string `json:"result"`
+			Prompt  string `json:"prompt"`
+		} `json:"proposals"`
+	}
+	if err := json.Unmarshal([]byte(unfence(strings.TrimSpace(reply))), &raw); err != nil {
+		return Said{}, nil, errMalformed
+	}
+	out := Said{State: SaidDone, Opening: k.sentence(raw.Opening)}
+	var chosen []Fact
+	for _, p := range raw.Proposals {
+		f, known := ids[p.ID]
+		if !known || len(chosen) == maxProposals {
+			continue
+		}
+		delete(ids, p.ID) // once
+		said := Proposal{Key: f.Key, Opinion: k.sentence(p.Opinion), Result: k.sentence(p.Result)}
+		if offered(offers, f) {
+			said.Prompt = k.own(p.Prompt, false, maxPromptPart)
+		}
+		chosen, out.Proposals = append(chosen, f), append(out.Proposals, said)
+	}
+	if len(chosen) == 0 {
+		return Said{}, nil, errMalformed
+	}
+	return out, chosen, nil
+}
+
+func (k *Keeper) sentence(s string) string { return k.own(s, true, maxSentence) }
+
+// own is a text of the model's that may be stored, "" for one that may not. It is scanned as it came
+// and again as it will be read, because either form can hide a secret from the rules.
+func (k *Keeper) own(s string, oneLine bool, max int) string {
+	if k.Problem(s) != "" {
+		return ""
+	}
+	// Characters that are not seen, or that turn the text around them.
+	s = strings.Map(func(r rune) rune {
+		if r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return -1
+		}
+		return r
+	}, s)
+	if oneLine {
+		s = strings.Join(strings.Fields(s), " ")
+	}
+	text, cut, _ := assistfacts.Clean(s, k.Problem, max)
+	if cut {
+		text += "…"
+	}
+	return text
+}
+
+// unfence takes one code fence off a reply that is exactly a fenced block.
+func unfence(s string) string {
+	inner, ok := strings.CutPrefix(s, "```")
+	if inner, closed := strings.CutSuffix(inner, "```"); ok && closed {
+		if _, rest, found := strings.Cut(inner, "\n"); found {
+			return rest
+		}
+	}
+	return s
+}

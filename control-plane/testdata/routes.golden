@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestRouteTableGolden -update-routes-golden ./...
 # ANY = registered without a method. Taken with every routeSwitch on (routes_golden_test.go).
-# count: 953
+# count: 956
 ANY /
 ANY /.well-known/oauth-authorization-server/mcp-oauth
 ANY /.well-known/oauth-protected-resource/mcp
@@ -231,8 +231,11 @@ GET /api/ai-assist/resolution
 POST /api/assistant/answer
 GET /api/assistant/facts
 POST /api/assistant/main
+GET /api/assistant/messages/{id}
 POST /api/assistant/read
 POST /api/assistant/start
+GET /api/assistant/voice
+POST /api/assistant/voice
 GET /api/assistants
 POST /api/assistants
 DELETE /api/assistants/{id}

@@ -481,16 +481,13 @@ func (m *manager) buildExisting(ctx context.Context, ident store.Identity, mv st
 	return m.buildResolvedAs(ctx, ident, mv, true, false)
 }
 
-// existingRuntime is the runtime of the membership's workspace, or nil when it has none.
-func (m *manager) existingRuntime(ctx context.Context, ident store.Identity, mv store.MembershipView) (runtime.Runtime, error) {
+// existing is the membership's workspace, or nil when it has none.
+func (m *manager) existing(ctx context.Context, ident store.Identity, mv store.MembershipView) (*resolved, error) {
 	res, aerr := m.buildExisting(ctx, ident, mv)
 	if aerr != nil {
 		return nil, fmt.Errorf("%s: %s", aerr.code, aerr.message)
 	}
-	if res == nil {
-		return nil, nil
-	}
-	return res.rt, nil
+	return res, nil
 }
 
 // cachedRTFor reads the runtime cache under the (now cache-only) manager lock.

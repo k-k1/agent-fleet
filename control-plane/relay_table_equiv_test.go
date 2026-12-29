@@ -242,6 +242,8 @@ var frozenMemberOriginRoutes = map[string]bool{
 	// ADR 0159 decision 2: the member's press on a start the Assistant proposed.
 	"POST /api/assistant/start":  true,
 	"POST /api/assistant/answer": true,
+	// ADR 0159 decision 5: the first message was shown, and when the Assistant writes.
+	"POST /api/assistant/voice": true,
 }
 
 var frozenMemberOriginHashedRoutes = map[string]bool{

@@ -54,6 +54,45 @@ export interface Message {
   unsure?: { source: string; reasons: string[] }[];
   /** Set for kind "thread" alone. */
   thread?: ThreadLine;
+  /** What a model wrote for a summary, absent for one in fixed wording. */
+  said?: Said;
+  /** The press on "New summary" that asked for it. */
+  press?: string;
+}
+
+/** Text of a model's, which can repeat what other people wrote: drawn as text, never as markup or a
+ *  link. The actions come from the fact. */
+export interface Said {
+  /** "writing", "done" or "failed". Only a done one has more than its state. The view adds "dropped"
+   *  for one that the Agent still called "writing" when the view stopped following it. */
+  state: string;
+  opening?: string;
+  proposals?: SaidOf[];
+}
+
+export interface SaidOf {
+  key: string;
+  opinion?: string;
+  result?: string;
+  /** What it adds to the first prompt of a start. */
+  prompt?: string;
+}
+
+/** Whose model writes the summaries: the agent kind and its model route. */
+export interface Destination {
+  kind: string;
+  route: string;
+}
+
+/** When the Assistant writes, and what it may read. */
+export interface Voice {
+  /** Where a call would go now, absent when none can be made or while that is `checking`. */
+  to?: Destination;
+  checking?: boolean;
+  /** The first message was shown for `to`. Nothing is sent to a model before that. */
+  seen: boolean;
+  off: boolean;
+  extracts: boolean;
 }
 
 /** What a line says of a thread, as it was then. */
@@ -155,9 +194,19 @@ export interface MainView {
   threads?: Thread[] | null;
   questions?: Question[];
   given?: Given[];
+  /** Absent from an older Agent. */
+  voice?: Voice;
 }
 
-export const assistantMain = (): Promise<MainView | { error: ApiError }> => apiJSON("api/assistant/main", "POST", {});
+/** `refresh` is the id of a press on "New summary": one id writes one, however often it is sent. */
+export const assistantMain = (refresh?: string): Promise<MainView | { error: ApiError }> =>
+  apiJSON("api/assistant/main", "POST", refresh ? { refresh } : {});
+/** One message, to follow a summary that is being written. Nothing is collected. */
+export const assistantMessage = (id: string, signal?: AbortSignal): Promise<Message | { error: ApiError }> =>
+  apiJSON(`api/assistant/messages/${encodeURIComponent(id)}`, "GET", undefined, undefined, { signal });
+export const assistantVoice = (signal?: AbortSignal): Promise<Voice | { error: ApiError }> => apiJSON("api/assistant/voice", "GET", undefined, undefined, { signal });
+export const setAssistantVoice = (change: { seen?: Destination; off?: boolean; extracts?: boolean }): Promise<Voice | { error: ApiError }> =>
+  apiJSON("api/assistant/voice", "POST", change);
 export const assistantRead = (id: string): Promise<unknown> => apiJSON("api/assistant/read", "POST", { id });
 /** The member's press on "Start": what stood on the screen, whole. */
 export const assistantStart = (o: ShownOffer, prompt: string): Promise<{ session: string } | { error: ApiError }> =>
