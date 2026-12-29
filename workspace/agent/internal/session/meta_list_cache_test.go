@@ -142,6 +142,9 @@ func fill(v reflect.Value, depth int) {
 		v.SetInt(7)
 	case reflect.Float64:
 		v.SetFloat(7)
+	default:
+		// shared does not look into such a field either: teach both before Meta gets one.
+		panic("fill: no case for " + v.Type().String())
 	}
 }
 
