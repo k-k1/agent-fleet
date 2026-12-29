@@ -45,6 +45,8 @@ var (
 	ErrInstructionsTooLarge = errors.New("the instructions are over 16 KiB")
 	ErrTooManyRepos         = errors.New("a project lists at most 50 repositories")
 	ErrTooManyProjects      = errors.New("there are too many projects")
+	// ErrBusy means the save did not get its turn in time. Nothing was stored.
+	ErrBusy = errors.New("another save took too long; nothing was stored")
 )
 
 // RepoError is a repository of the list that cannot be linked.
@@ -150,14 +152,25 @@ func (d Draft) link(ctx context.Context, have []Repo) ([]Repo, error) {
 	defer cancel()
 	out := make([]Repo, len(d.Repos))
 	errs := make([]error, len(d.Repos))
-	each(len(d.Repos), func(i int) {
-		ref := d.Repos[i]
-		old := slices.IndexFunc(have, func(r Repo) bool { return r.Folder == ref.Folder })
-		if old >= 0 && !ref.Relink {
-			out[i] = have[old]
-			return
+	old := make([]Repo, len(d.Repos))
+	var todo []int
+	for i, ref := range d.Repos {
+		if at := slices.IndexFunc(have, func(r Repo) bool { return r.Folder == ref.Folder }); at >= 0 {
+			old[i] = have[at]
+			if !ref.Relink {
+				out[i] = have[at]
+				continue
+			}
 		}
-		out[i], errs[i] = linkRepo(ctx, ref.Folder)
+		todo = append(todo, i)
+	}
+	each(len(todo), func(n int) {
+		i := todo[n]
+		out[i], errs[i] = linkRepo(ctx, d.Repos[i].Folder, walkShare(len(todo)))
+		// The same clone, whose history could not be walked this time: what was known stays.
+		if len(out[i].Identity.Roots) == 0 && out[i].WorkingCopyID != "" && out[i].WorkingCopyID == old[i].WorkingCopyID {
+			out[i].Identity.Roots = old[i].Identity.Roots
+		}
 	})
 	for _, err := range errs {
 		if err != nil {
@@ -226,7 +239,7 @@ func Create(ctx context.Context, d Draft) (Project, error) {
 	}
 	at := now().UTC().Format(time.RFC3339)
 	p := Project{ID: id, Name: d.Name, Instructions: d.Instructions, Repos: repos, Revision: 1, CreatedAt: at, UpdatedAt: at}
-	err = change(func(f *file) error {
+	err = change(ctx, func(f *file) error {
 		if len(f.Projects) >= MaxProjects {
 			return ErrTooManyProjects
 		}
@@ -258,7 +271,7 @@ func Update(ctx context.Context, id string, revision int64, d Draft) (Project, e
 		return Project{}, err
 	}
 	var p Project
-	err = change(func(f *file) error {
+	err = change(ctx, func(f *file) error {
 		i := f.index(id)
 		if i < 0 {
 			return ErrNotFound
@@ -281,8 +294,8 @@ func Update(ctx context.Context, id string, revision int64, d Draft) (Project, e
 }
 
 // Delete removes the project that is at revision. It touches no session and no working copy.
-func Delete(id string, revision int64) error {
-	return change(func(f *file) error {
+func Delete(ctx context.Context, id string, revision int64) error {
+	return change(ctx, func(f *file) error {
 		i := f.index(id)
 		if i < 0 {
 			return ErrNotFound

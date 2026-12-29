@@ -85,10 +85,10 @@ func TestCreateEditDelete(t *testing.T) {
 	if _, err := Update(t.Context(), p.ID, 1, Draft{Name: "old tab"}); !errors.Is(err, ErrChanged) {
 		t.Errorf("an edit of an old revision: %v", err)
 	}
-	if err := Delete(p.ID, 1); !errors.Is(err, ErrChanged) {
+	if err := Delete(t.Context(), p.ID, 1); !errors.Is(err, ErrChanged) {
 		t.Errorf("a delete of an old revision: %v", err)
 	}
-	if err := Delete(p.ID, 2); err != nil {
+	if err := Delete(t.Context(), p.ID, 2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Get(p.ID); !errors.Is(err, ErrNotFound) {
@@ -339,7 +339,7 @@ func TestLeftoversAreNoWorkingCopy(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(h, "repos", "empty"+meta, meta), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := linkRepo(t.Context(), "empty"+meta); err == nil {
+		if _, err := linkRepo(t.Context(), "empty"+meta, rootsTimeout); err == nil {
 			t.Errorf("an empty %s was linked", meta)
 		}
 	}
@@ -350,11 +350,11 @@ func TestWorktreeOfASeparateGitDir(t *testing.T) {
 	dir := clone(t, h, source(t, h, "api"), "api")
 	git(t, dir, "init", "-q", "--separate-git-dir", filepath.Join(h, "git-data"))
 	git(t, dir, "worktree", "add", "-q", dir+"-wt", "-b", "wt")
-	if _, err := linkRepo(t.Context(), "api"); err != nil {
+	if _, err := linkRepo(t.Context(), "api", rootsTimeout); err != nil {
 		t.Errorf("the base copy: %v", err)
 	}
 	var re *RepoError
-	if _, err := linkRepo(t.Context(), "api-wt"); !errors.As(err, &re) || re.Reason != ReasonWorktree {
+	if _, err := linkRepo(t.Context(), "api-wt", rootsTimeout); !errors.As(err, &re) || re.Reason != ReasonWorktree {
 		t.Errorf("the worktree: %v", err)
 	}
 }
@@ -442,13 +442,13 @@ func TestNothingToRecogniseItBy(t *testing.T) {
 	if err := os.Symlink(filepath.Join(h, "meta\ndir"), filepath.Join(dir, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	r, err := linkRepo(t.Context(), "api")
+	r, err := linkRepo(t.Context(), "api", rootsTimeout)
 	if err != nil || r.State(t.Context()) != RepoOK {
 		t.Errorf("with a remote: %+v %v", r, err)
 	}
 	git(t, dir, "remote", "remove", "origin")
 	var re *RepoError
-	if _, err := linkRepo(t.Context(), "api"); !errors.As(err, &re) || re.Reason != ReasonNoID {
+	if _, err := linkRepo(t.Context(), "api", rootsTimeout); !errors.As(err, &re) || re.Reason != ReasonNoID {
 		t.Errorf("without a remote: %v", err)
 	}
 }
@@ -460,7 +460,7 @@ func TestSlowWalkStillLinks(t *testing.T) {
 	old := rootsTimeout
 	rootsTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { rootsTimeout = old })
-	r, err := linkRepo(t.Context(), "api")
+	r, err := linkRepo(t.Context(), "api", rootsTimeout)
 	if err != nil || r.WorkingCopyID == "" || len(r.Identity.Roots) != 0 {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -479,7 +479,7 @@ func TestVeryManyRootsAreNotCut(t *testing.T) {
 	}
 	git(t, src, "reset", "-q", "--soft", git(t, src, args...))
 	clone(t, h, src, "api")
-	r, err := linkRepo(t.Context(), "api")
+	r, err := linkRepo(t.Context(), "api", rootsTimeout)
 	if err != nil || len(r.Identity.Roots) != 0 || r.Identity.Remote == "" {
 		t.Errorf("%d roots stored, %v", len(r.Identity.Roots), err)
 	}
