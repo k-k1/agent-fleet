@@ -609,6 +609,7 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 		// The head's turn/started is where the host holds that input (ADR 0105 decision 3): a
 		// stop that found it committed left the delivery to this point.
 		stop := false
+		named := false // the host says that the turn is our input's
 		var run *agents.TurnInput
 		if h.unconfirmed != nil && p.SessionID == h.unconfirmed.SessionID &&
 			(p.CommandID == h.unconfirmed.CommandID || p.TurnID == h.unconfirmed.CommandID) {
@@ -617,6 +618,7 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 			h.unconfirmed = nil
 		}
 		if h.unconfirmed == nil && h.starting != "" && (p.CommandID == "" || p.CommandID == h.starting || p.TurnID == h.starting) {
+			named = p.CommandID != "" || p.TurnID == h.starting
 			h.starting = ""
 			if t := h.tq().Head(); t != nil {
 				stop = h.tq().Received(t)
@@ -630,7 +632,9 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 		st := h.state
 		h.mu.Unlock()
 		if run != nil {
-			agents.NoteInputTaken(h.name, *run)
+			if named {
+				agents.NoteInputTaken(h.name, *run)
+			}
 			agents.MarkTurnStartRun(h.slotSid, *run) // our head's turn: its input is the run
 		} else {
 			agents.MarkTurnStart(h.slotSid)
@@ -1387,6 +1391,9 @@ func (h *threadHandle) commitLocked(t *agents.Taken, fromPump bool) (string, boo
 // handle did not start, since its own turns keep it busy until turn/started.
 func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err error) {
 	disp, err := h.startTurn(t.In, id)
+	if err == nil && (disp == msp.TurnStartDispositionStarted || disp == msp.TurnStartDispositionSteered) {
+		agents.NoteInputTaken(h.name, t.In)
+	}
 	h.mu.Lock()
 	var stop bool
 	redirectTo, redirect := "", false
@@ -1398,7 +1405,6 @@ func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err erro
 			h.starting = ""
 			stop = h.tq().Received(t)
 			h.tq().Settle(t)
-			agents.NoteInputTaken(h.name, t.In)
 		case msp.TurnStartDispositionQueued:
 			// Held in the host's queue behind a turn this handle did not start: queued, not the
 			// turn being stopped, so a first stop lets it continue (decision 1). A first stop that

@@ -1015,6 +1015,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	}
 	_ = json.Unmarshal(res, &tr)
 	if tr.Turn.ID != "" {
+		// Only the answer names the input: a turn/started of the thread can be another one's.
 		agents.NoteInputTaken(h.name, in)
 	}
 	// Ahead of the generation check: a turn that started runs on after a reconnect, and its
@@ -1575,7 +1576,6 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			h.mu.Unlock()
 			if pumped && head != nil {
 				status.ConfirmTurnStart(h.slotSid, head.In.ClientMessageID)
-				agents.NoteInputTaken(h.name, head.In)
 			} else {
 				agents.MarkTurnStart(h.slotSid)
 			}

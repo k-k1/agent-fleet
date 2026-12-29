@@ -55,8 +55,9 @@ func (p projectPrompt) prompt(kind string, managed bool) string {
 	if len(p.Files) > 0 && !managed {
 		// The Console's buildImagePrompt: one line, and claude's own wording.
 		instr := "Look at the following file(s):"
-		if kind == session.KindClaude {
-			instr = "Open the following file(s) with the Read tool:"
+		a, _ := RegisteredAgent(kind)
+		if own, ok := a.(agents.AttachmentInstructor); ok {
+			instr = own.AttachmentInstruction()
 		}
 		task = strings.TrimSpace(task + " " + instr + " " + strings.Join(p.Files, " "))
 	}
