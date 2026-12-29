@@ -49,8 +49,8 @@ delete_branch	cleanup	Delete a merged local branch.	マージ済みのローカ�
 restore_cleanup_archive	cleanup	Restore a session or branch from a cleanup archive.	クリーンアップで作成したアーカイブからセッションやブランチを復元します。
 purge_cleanup_archive	cleanup	Permanently delete a cleanup archive. This deletion is irreversible.	クリーンアップで作成したアーカイブを完全に削除します。削除後は復元できません。
 memory_index	memory	List memories shared by all agent types, omitting their bodies.	すべてのエージェントで共有するメモリについて、本文を省略して一覧表示します。
-memory_search	memory	Search shared memories by full text.	共有メモリを全文検索します。
-memory_read	memory	Read one memory with its body.	共有メモリを 1 件、本文付きで読みます。
+memory_search	memory	Search shared memories by full text. In a session of a project, this covers every repository the project lists.	共有メモリを全文検索します。プロジェクトのセッションでは、プロジェクトの一覧にあるすべてのリポジトリが対象です。
+memory_read	memory	Read one memory with its body. In a session of a project, `repository` picks another repository by the ID a search shows.	共有メモリを 1 件、本文付きで読みます。プロジェクトのセッションでは、検索で示された ID を `repository` に渡すと、別のリポジトリのメモリを読めます。
 memory_save	memory	Create or update a shared memory and publish it immediately. Content containing secrets is rejected.	共有メモリを作成または更新し、即時に公開します。シークレットを含む内容は拒否されます。
 memory_patch	memory	Update part of a memory without resending the full body.	共有メモリの全文を再送せず、一部を更新します。
 memory_feedback	memory	Report a relied-on memory as incorrect or outdated.	参照したメモリの誤りや情報の古さを報告します。

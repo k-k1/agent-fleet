@@ -127,6 +127,9 @@ type agentMemCaller struct {
 	Session string
 	Kind    string
 	Project *agentMemProject // nil: the session has no working copy, so user scope only
+	// memberProject is the id of the member's project the session belongs to (ADR 0158), which adds
+	// the memory of the repositories it lists. Not to be confused with Project, a repository.
+	memberProject string
 	// trailers go on the commit of a write this caller makes (the external client's name).
 	trailers []string
 	// noRevival makes a create refuse a name that was forgotten or ever existed (the background
@@ -163,6 +166,7 @@ func agentMemResolveCaller(name string) (agentMemCaller, error) {
 		c.Kind = m.Kind
 	}
 	c.Project = agentMemProjectFor(m.Dir)
+	c.memberProject = m.ProjectID
 	return c, nil
 }
 
@@ -767,9 +771,12 @@ func agentMemAppliesTo(e agentMemEntry, kind string) bool {
 // of what did not fit, Omitted the count beyond even those.
 type agentMemIndex struct {
 	Project *agentMemProject `json:"project"`
-	Entries []agentMemEntry  `json:"entries"`
-	More    []string         `json:"more,omitempty"`
-	Omitted int              `json:"omitted,omitempty"`
+	// Others are the repositories a search also covers. Their entries are not listed: they would
+	// push the session's own out of the budget.
+	Others  []agentMemRepoRef `json:"others,omitempty"`
+	Entries []agentMemEntry   `json:"entries"`
+	More    []string          `json:"more,omitempty"`
+	Omitted int               `json:"omitted,omitempty"`
 	// PinnedOmitted counts pinned memories that are in More or Omitted because the pins alone
 	// are larger than the budget (agentMemBudgetIndex).
 	PinnedOmitted int `json:"pinnedOmitted,omitempty"`
@@ -783,9 +790,10 @@ type agentMemIndex struct {
 // agentMemListIndex ranks what the caller sees and applies the byte budget (0 = default).
 func agentMemListIndex(c agentMemCaller, budget int) (agentMemIndex, error) {
 	agentMemWarmScan(c)
+	others := agentMemRefs(c.listed())
 	agentMemMu.RLock()
 	defer agentMemMu.RUnlock()
-	out := agentMemIndex{Project: c.Project, Entries: []agentMemEntry{}}
+	out := agentMemIndex{Project: c.Project, Others: others, Entries: []agentMemEntry{}}
 	var all []agentMemEntry
 	for _, scope := range agentMemScopes(c) {
 		es, withheld, err := agentMemLoadScope(scope, c)
@@ -816,7 +824,9 @@ func agentMemListIndex(c agentMemCaller, budget int) (agentMemIndex, error) {
 // agentMemHit is one search result: the entry without its body, and the lines that matched.
 type agentMemHit struct {
 	agentMemEntry
-	Snippets []string `json:"snippets"`
+	// Repository is set for a session of a project, on a hit from a repository.
+	Repository *agentMemRepoRef `json:"repository,omitempty"`
+	Snippets   []string         `json:"snippets"`
 	// MatchedTerms names the query words this hit contains. It is set only on an any-term
 	// fallback answer, where hits differ in how much of the query they matched.
 	MatchedTerms []string `json:"matchedTerms,omitempty"`
@@ -935,7 +945,9 @@ func agentMemBadName() error {
 // agentMemSaveReq is a create or update. Revision is the one the caller read: 0 creates, and
 // anything else must match the current file.
 type agentMemSaveReq struct {
-	Session     string   `json:"session"`
+	Session string `json:"session"`
+	// Repository is the id of a repository the session's project lists, "" for its own one.
+	Repository  string   `json:"repository,omitempty"`
 	Scope       string   `json:"scope"`
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
@@ -951,10 +963,12 @@ type agentMemSaveReq struct {
 
 // agentMemForgetReq removes a memory from what is published; history keeps it.
 type agentMemForgetReq struct {
-	Session  string `json:"session"`
-	Scope    string `json:"scope"`
-	Name     string `json:"name"`
-	Revision int    `json:"revision"`
+	Session string `json:"session"`
+	// Repository is the id of a repository the session's project lists, "" for its own one.
+	Repository string `json:"repository,omitempty"`
+	Scope      string `json:"scope"`
+	Name       string `json:"name"`
+	Revision   int    `json:"revision"`
 }
 
 // agentMemWriteResult is what a save or forget answers.

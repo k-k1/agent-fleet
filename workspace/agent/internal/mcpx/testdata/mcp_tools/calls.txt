@@ -2597,7 +2597,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_feedback","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries/feedback {"name":"","note":"","revision":0,"scope":"","session":"slot01","verdict":""}
+  -> POST /agents/memory/entries/feedback {"name":"","note":"","repository":"","revision":0,"scope":"","session":"slot01","verdict":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_feedback empty {}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2605,7 +2605,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_feedback","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries/feedback {"name":"","note":"","revision":0,"scope":"","session":"slot01","verdict":""}
+  -> POST /agents/memory/entries/feedback {"name":"","note":"","repository":"","revision":0,"scope":"","session":"slot01","verdict":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_feedback unknown {"zz_unknown":1}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2633,6 +2633,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_feedback","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_feedback の引数を読めません: json: cannot unmarshal array into Go struct field .note of type string","type":"text"}],"isError":true,"resultType":"complete"}}
+## memory_feedback badtype-repository {"repository":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_feedback はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_feedback","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-memory session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_feedback の引数を読めません: json: cannot unmarshal array into Go struct field .repository of type string","type":"text"}],"isError":true,"resultType":"complete"}}
 ## memory_feedback badtype-revision {"revision":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_feedback はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2654,13 +2661,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_feedback","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_feedback の引数を読めません: json: cannot unmarshal array into Go struct field .verdict of type string","type":"text"}],"isError":true,"resultType":"complete"}}
-## memory_feedback full {"name":"child01","note":"v","revision":2,"scope":"project","verdict":"stale"}
+## memory_feedback full {"name":"child01","note":"v","repository":"v","revision":2,"scope":"project","verdict":"stale"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_feedback はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_feedback","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries/feedback {"name":"child01","note":"v","revision":2,"scope":"project","session":"slot01","verdict":"stale"}
+  -> POST /agents/memory/entries/feedback {"name":"child01","note":"v","repository":"v","revision":2,"scope":"project","session":"slot01","verdict":"stale"}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_forget absent
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2668,7 +2675,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_forget","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries/forget {"name":"","revision":0,"scope":"","session":"slot01"}
+  -> POST /agents/memory/entries/forget {"name":"","repository":"","revision":0,"scope":"","session":"slot01"}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_forget empty {}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2676,7 +2683,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_forget","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries/forget {"name":"","revision":0,"scope":"","session":"slot01"}
+  -> POST /agents/memory/entries/forget {"name":"","repository":"","revision":0,"scope":"","session":"slot01"}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_forget unknown {"zz_unknown":1}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2697,6 +2704,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_forget","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_forget の引数を読めません: json: cannot unmarshal array into Go struct field .name of type string","type":"text"}],"isError":true,"resultType":"complete"}}
+## memory_forget badtype-repository {"repository":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_forget はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_forget","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-memory session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_forget の引数を読めません: json: cannot unmarshal array into Go struct field .repository of type string","type":"text"}],"isError":true,"resultType":"complete"}}
 ## memory_forget badtype-revision {"revision":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_forget はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2711,13 +2725,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_forget","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_forget の引数を読めません: json: cannot unmarshal array into Go struct field .scope of type string","type":"text"}],"isError":true,"resultType":"complete"}}
-## memory_forget full {"name":"child01","revision":2,"scope":"project"}
+## memory_forget full {"name":"child01","repository":"v","revision":2,"scope":"project"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_forget はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_forget","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries/forget {"name":"child01","revision":2,"scope":"project","session":"slot01"}
+  -> POST /agents/memory/entries/forget {"name":"child01","repository":"v","revision":2,"scope":"project","session":"slot01"}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_index absent
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2768,7 +2782,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_patch","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries/patch {"edits":null,"name":"","revision":0,"scope":"","session":"slot01"}
+  -> POST /agents/memory/entries/patch {"edits":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01"}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_patch empty {}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2776,7 +2790,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_patch","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries/patch {"edits":null,"name":"","revision":0,"scope":"","session":"slot01"}
+  -> POST /agents/memory/entries/patch {"edits":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01"}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_patch unknown {"zz_unknown":1}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2811,6 +2825,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_patch","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_patch の引数を読めません: json: cannot unmarshal array into Go struct field .name of type string","type":"text"}],"isError":true,"resultType":"complete"}}
+## memory_patch badtype-repository {"repository":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_patch はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_patch","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-memory session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_patch の引数を読めません: json: cannot unmarshal array into Go struct field .repository of type string","type":"text"}],"isError":true,"resultType":"complete"}}
 ## memory_patch badtype-revision {"revision":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_patch はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2825,13 +2846,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_patch","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_patch の引数を読めません: json: cannot unmarshal array into Go struct field .scope of type string","type":"text"}],"isError":true,"resultType":"complete"}}
-## memory_patch full {"description":"v","edits":[{}],"name":"child01","revision":2,"scope":"project"}
+## memory_patch full {"description":"v","edits":[{}],"name":"child01","repository":"v","revision":2,"scope":"project"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_patch はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_patch","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries/patch {"description":"v","edits":[{"old":"","new":null}],"name":"child01","revision":2,"scope":"project","session":"slot01"}
+  -> POST /agents/memory/entries/patch {"description":"v","edits":[{"old":"","new":null}],"name":"child01","repository":"v","revision":2,"scope":"project","session":"slot01"}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_read absent
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2868,6 +2889,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_read","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_read の引数を読めません: json: cannot unmarshal array into Go struct field .name of type string","type":"text"}],"isError":true,"resultType":"complete"}}
+## memory_read badtype-repository {"repository":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_read はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_read","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-memory session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_read の引数を読めません: json: cannot unmarshal array into Go struct field .repository of type string","type":"text"}],"isError":true,"resultType":"complete"}}
 ## memory_read badtype-scope {"scope":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_read はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2875,13 +2903,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_read","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_read の引数を読めません: json: cannot unmarshal array into Go struct field .scope of type string","type":"text"}],"isError":true,"resultType":"complete"}}
-## memory_read full {"name":"child01","scope":"project"}
+## memory_read full {"name":"child01","repository":"v","scope":"project"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_read はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_read","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> GET /agents/memory/entries/read?name=child01&scope=project&session=slot01
+  -> GET /agents/memory/entries/read?name=child01&repository=v&scope=project&session=slot01
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"name: \nscope: \nrevision: 0\ndescription: \nauthor:  (session ), updated \n\n\n","type":"text"}],"resultType":"complete"}}
 ## memory_save absent
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2889,7 +2917,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save empty {}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2897,7 +2925,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save unknown {"zz_unknown":1}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2953,6 +2981,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save の引数を読めません: json: cannot unmarshal array into Go struct field .name of type string","type":"text"}],"isError":true,"resultType":"complete"}}
+## memory_save badtype-repository {"repository":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-memory session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save の引数を読めません: json: cannot unmarshal array into Go struct field .repository of type string","type":"text"}],"isError":true,"resultType":"complete"}}
 ## memory_save badtype-revision {"revision":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2974,13 +3009,13 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save の引数を読めません: json: cannot unmarshal array into Go struct field .type of type string","type":"text"}],"isError":true,"resultType":"complete"}}
-## memory_save full {"anchors":["v"],"body":"v","description":"v","kind":"preference","kinds":["v"],"name":"child01","revision":2,"scope":"project","type":"user"}
+## memory_save full {"anchors":["v"],"body":"v","description":"v","kind":"preference","kinds":["v"],"name":"child01","repository":"v","revision":2,"scope":"project","type":"user"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"anchors":["v"],"body":"v","description":"v","kind":"preference","kinds":["v"],"name":"child01","revision":2,"scope":"project","session":"slot01","type":"user"}
+  -> POST /agents/memory/entries {"anchors":["v"],"body":"v","description":"v","kind":"preference","kinds":["v"],"name":"child01","repository":"v","revision":2,"scope":"project","session":"slot01","type":"user"}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind= {"kind":""}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2988,7 +3023,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=claude {"kind":"claude"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -2996,7 +3031,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"claude","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"claude","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=codex {"kind":"codex"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3004,7 +3039,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"codex","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"codex","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=opencode {"kind":"opencode"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3012,7 +3047,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"opencode","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"opencode","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=agy {"kind":"agy"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3020,7 +3055,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"agy","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"agy","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=copilot {"kind":"copilot"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3028,7 +3063,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"copilot","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"copilot","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=cursor {"kind":"cursor"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3036,7 +3071,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"cursor","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"cursor","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=grok {"kind":"grok"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3044,7 +3079,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"grok","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"grok","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=kiro {"kind":"kiro"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3052,7 +3087,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"kiro","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"kiro","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=lcpp {"kind":"lcpp"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3060,7 +3095,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"lcpp","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"lcpp","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=muse {"kind":"muse"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3068,7 +3103,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"muse","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"muse","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=pi {"kind":"pi"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3076,7 +3111,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"pi","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"pi","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=shell {"kind":"shell"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3084,7 +3119,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"shell","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"shell","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=ssm {"kind":"ssm"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3092,7 +3127,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"ssm","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"ssm","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=Codex {"kind":"Codex"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3100,7 +3135,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"Codex","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"Codex","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_save kind=nope {"kind":"nope"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
@@ -3108,7 +3143,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  -> POST /agents/memory/entries {"body":"","description":"","kind":"nope","kinds":null,"name":"","revision":0,"scope":"","session":"slot01","type":""}
+  -> POST /agents/memory/entries {"body":"","description":"","kind":"nope","kinds":null,"name":"","repository":"","revision":0,"scope":"","session":"slot01","type":""}
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## memory_search absent
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]

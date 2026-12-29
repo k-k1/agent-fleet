@@ -1935,6 +1935,10 @@
             "description": "One line: what no longer holds (required for stale and wrong)",
             "type": "string"
           },
+          "repository": {
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
+            "type": "string"
+          },
           "revision": {
             "description": "Revision you read",
             "minimum": 1,
@@ -1974,6 +1978,10 @@
         "properties": {
           "name": {
             "description": "Memory name",
+            "type": "string"
+          },
+          "repository": {
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
             "type": "string"
           },
           "revision": {
@@ -2051,6 +2059,10 @@
             "description": "Memory name",
             "type": "string"
           },
+          "repository": {
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
+            "type": "string"
+          },
           "revision": {
             "description": "Revision you read",
             "minimum": 1,
@@ -2080,6 +2092,10 @@
         "properties": {
           "name": {
             "description": "Memory name from memory_index or memory_search",
+            "type": "string"
+          },
+          "repository": {
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
             "type": "string"
           },
           "scope": {
@@ -2138,6 +2154,10 @@
           },
           "name": {
             "description": "Short slug of lower-case letters, digits, - _ and . (1-64, not starting with . or -), e.g. go-test-memory-cap",
+            "type": "string"
+          },
+          "repository": {
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
             "type": "string"
           },
           "revision": {
