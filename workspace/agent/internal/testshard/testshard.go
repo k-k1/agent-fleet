@@ -14,9 +14,9 @@
 //	testshard.Done()
 //	os.Exit(code)
 //
-// A child counts as passed only when it exits 0 and its last line is the done line it prints
-// after m.Run returned: an exit status alone cannot tell a finished run from a test that called
-// os.Exit(0) halfway.
+// A child counts as passed only when it exits 0 and its output has the done line it prints after
+// m.Run returned: an exit status alone cannot tell a finished run from a test that called
+// os.Exit(0) halfway. Output may follow that line, from a goroutine that outlives the tests.
 package testshard
 
 import (
@@ -229,13 +229,21 @@ func shardMissing(names []string, runs map[string]int, want int) []string {
 }
 
 // shardFinished strips the done line from a child's output and reports whether it was there,
-// as the last line.
+// on a line of its own. It need not be the last line: a background goroutine that outlives
+// the tests can log between Done and the exit, and that late line is kept, not treated as
+// the shard exiting before its tests returned. The nonce in the line keeps a test from
+// printing it by accident.
 func shardFinished(b []byte, done string) ([]byte, bool) {
-	suffix := "\n" + done + "\n"
-	if !bytes.HasSuffix(b, []byte(suffix)) {
-		return b, false
+	line := "\n" + done + "\n"
+	if i := bytes.LastIndex(b, []byte(line)); i >= 0 {
+		out := make([]byte, 0, len(b)-len(line))
+		out = append(out, b[:i]...)
+		return append(out, b[i+len(line):]...), true
 	}
-	return b[:len(b)-len(suffix)], true
+	if rest, ok := bytes.CutPrefix(b, []byte(done+"\n")); ok {
+		return rest, true
+	}
+	return b, false
 }
 
 // trimFinalStatus drops a child's closing PASS / FAIL line; the parent prints one for the run.
