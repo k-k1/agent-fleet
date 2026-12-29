@@ -1,10 +1,13 @@
-package sessionx
+// Package cleanupx holds what the cleanup of a Workspace shares: which cache directories nothing
+// can reach any more, where the cleanup archives are, and the one lock that every removal and
+// restore takes. The rows a person sees are built in sessionx (session_cleanup.go) and package main.
+package cleanupx
 
 // Cache orphans: the per-session directories under ~/.cache/agent-fleet that nothing can
 // reach any more.
 //
 // Two subtrees are keyed by a session UUID and have no retention of their own: pasted/<sid>
-// (images and files the Console uploaded into a session — session_paste.go) and
+// (images and files the Console uploaded into a session — sessionx/session_paste.go) and
 // codex-view-image/<sid> (the screenshots codex's view_image read, persisted so the mirror
 // can show them — agents/codex/transcript.go). The time sweeps next door (internal/fsx/fs_thumb.go,
 // imagegen/store.go) never look at them, and deleting a session leaves them behind, so they
@@ -14,7 +17,7 @@ package sessionx
 // its absolute path is written into the prompt, so ageing it out would punch holes into the
 // past turns of a session that is still alive. The right rule is reachability, and it can be
 // decided exactly, because a session name is a random slug that is never reused
-// (session_name.go) and session.UUID is a pure function of (dir, name). A directory whose
+// (sessionx/session_name.go) and session.UUID is a pure function of (dir, name). A directory whose
 // UUID belongs to
 //   - no session meta (live, stopped or on the shelf), and
 //   - no session inside a cleanup archive (the gz trash — restoring one brings the meta back
@@ -27,7 +30,7 @@ package sessionx
 // age out after 30 days (imagegen/store.go). thumbs/ is derived data with its own sweep.
 //
 // Nothing here removes anything on its own. The scan feeds a cleanup candidate
-// (session_cleanup.go) and a person presses the button; the delete re-runs the scan so a
+// (sessionx/session_cleanup.go) and a person presses the button; the delete re-runs the scan so a
 // directory that became reachable in between (a restore) is spared.
 
 import (
@@ -400,7 +403,7 @@ func reachableSessionIDs(budget *int) (ids map[string]bool, metaStoreOK bool, er
 			return nil, false, ErrCacheScanUnsafe
 		}
 		// Two keys, because the writers do not agree on which name they use: the paste
-		// endpoint keys by the name in the URL — the meta's FILE name (session_paste.go) —
+		// endpoint keys by the name in the URL — the meta's FILE name (sessionx/session_paste.go) —
 		// and codex's view_image by the name inside it (agents/codex/transcript.go). They
 		// are the same for every meta the Agent writes; if one ever is not, both stay safe.
 		ids[session.UUID(m.Dir, name)] = true

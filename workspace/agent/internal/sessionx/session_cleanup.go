@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -305,7 +306,7 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"candidates": out, "counts": counts})
 }
 
-// cacheCleanupCandidates turns the cache orphan scan (cache_orphans.go) into one row per
+// cacheCleanupCandidates turns the cache orphan scan (internal/cleanupx) into one row per
 // feature — hundreds of per-session directories as hundreds of rows would bury the rest of
 // the survey, and nobody picks among them: they are all equally unreachable.
 //
@@ -315,8 +316,8 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 // An unprovable scan is shown as keep rather than hidden, like a locked session.
 func cacheCleanupCandidates(now time.Time) []cleanupCandidate {
 	var out []cleanupCandidate
-	for _, feature := range CacheOrphanFeatures {
-		found, err := ScanCacheOrphans(feature, now, nil)
+	for _, feature := range cleanupx.CacheOrphanFeatures {
+		found, err := cleanupx.ScanCacheOrphans(feature, now, nil)
 		if err != nil {
 			out = append(out, cleanupCandidate{
 				Type: "cache", ID: feature, Safety: "keep",
@@ -353,7 +354,7 @@ func cacheCleanupCandidates(now time.Time) []cleanupCandidate {
 // person must fix); then a scan that could not finish anything (look by hand); then a budget
 // cut the next press resolves. The other states still ride on the row's own fields, so the
 // Console can show that part was left unchecked.
-func cacheReason(found CacheOrphans) string {
+func cacheReason(found cleanupx.CacheOrphans) string {
 	switch {
 	case found.Stalled:
 		return cleanReasonCacheStalled

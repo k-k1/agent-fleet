@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -207,7 +208,7 @@ func handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
 	// trash (which would leave the files with nothing to name them).
 	failed, moveErr := gitx.RemoveWithShellTrash(dir, settle, func() error {
 		var err error
-		sessionx.WithCleanupLock(func() { err = moveSpaceToTrash(trash, folder, now, &man) })
+		cleanupx.WithCleanupLock(func() { err = moveSpaceToTrash(trash, folder, now, &man) })
 		return err
 	})
 	if moveErr != nil {
@@ -384,7 +385,7 @@ func restoreDeletedSpace(trash *os.Root, id string, archive os.FileInfo, t space
 			restoreErr = &restoreConflict{gitx.ErrCodeDeleteInProgress(), "a delete of this space is still in progress; try again in a moment"}
 			return
 		}
-		sessionx.WithCleanupLock(func() {
+		cleanupx.WithCleanupLock(func() {
 			if err := checkRestoreArchive(trash, id, archive); err != nil {
 				restoreErr = err
 				return

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionsearch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -198,7 +199,7 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 }
 
 func discardPreparedTrash(id string) {
-	sessionx.WithCleanupLock(func() {
+	cleanupx.WithCleanupLock(func() {
 		root, err := os.OpenRoot(cleanupStoreDir())
 		if err != nil {
 			return
@@ -890,7 +891,7 @@ func handlePurgeOldCleanupArchives(w http.ResponseWriter, r *http.Request) {
 		}
 		var perr error
 		var man cleanupManifest
-		sessionx.WithCleanupLock(func() { man, perr = purgeCleanupArchiveIn(root, m.ID) })
+		cleanupx.WithCleanupLock(func() { man, perr = purgeCleanupArchiveIn(root, m.ID) })
 		if perr != nil {
 			kept++
 			continue
@@ -914,7 +915,7 @@ func handlePurgeCleanupArchive(w http.ResponseWriter, r *http.Request) {
 	root, err := os.OpenRoot(cleanupStoreDir())
 	if err == nil {
 		defer root.Close()
-		sessionx.WithCleanupLock(func() { man, err = purgeCleanupArchiveIn(root, id) })
+		cleanupx.WithCleanupLock(func() { man, err = purgeCleanupArchiveIn(root, id) })
 		sweepStrayRestoreRecords(root)
 	}
 	if errors.Is(err, errTrashPending) {
