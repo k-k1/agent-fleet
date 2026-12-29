@@ -744,7 +744,7 @@ function MirrorViewBody({
             {readOnly
               ? tr("mirror.no_history")
               : tr("mirror.no_conversation")}
-            {!readOnly && (sessionRow ?? sessionMeta)?.projectId && !(sessionRow ?? sessionMeta)?.projectPrompt && (
+            {running && !readOnly && (sessionRow ?? sessionMeta)?.projectId && !(sessionRow ?? sessionMeta)?.projectPrompt && (
               <p>{tr("pjx.insert_hint")}</p>
             )}
           </div>
