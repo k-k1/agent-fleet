@@ -164,13 +164,10 @@ func (d Draft) link(ctx context.Context, have []Repo) ([]Repo, error) {
 		}
 		todo = append(todo, i)
 	}
-	each(len(todo), func(n int) {
+	eachWalk(len(todo), func(n int, walk time.Duration) (cut bool) {
 		i := todo[n]
-		out[i], errs[i] = linkRepo(ctx, d.Repos[i].Folder, walkShare(len(todo)))
-		// The same clone, whose history could not be walked this time: what was known stays.
-		if len(out[i].Identity.Roots) == 0 && out[i].WorkingCopyID != "" && out[i].WorkingCopyID == old[i].WorkingCopyID {
-			out[i].Identity.Roots = old[i].Identity.Roots
-		}
+		out[i], cut, errs[i] = linkRepo(ctx, d.Repos[i].Folder, old[i], walk)
+		return cut
 	})
 	for _, err := range errs {
 		if err != nil {

@@ -50,7 +50,8 @@ func (r Repo) State(ctx context.Context) RepoState {
 	if state, known := r.quickState(); known {
 		return state
 	}
-	return r.lookState(ctx, rootsTimeout)
+	state, _ := r.lookState(ctx, rootsTimeout)
+	return state
 }
 
 // quickState is State as far as it can be told without git or svn.
@@ -70,20 +71,21 @@ func (r Repo) quickState() (state RepoState, known bool) {
 	return RepoOK, id != "" && id == r.WorkingCopyID
 }
 
-// lookState is State for a folder that is not the linked one, with walk as in look.
-func (r Repo) lookState(ctx context.Context, walk time.Duration) RepoState {
+// lookState is State for a folder that is not the linked one, with walk as in look. When the
+// history was cut, more time may give another answer.
+func (r Repo) lookState(ctx context.Context, walk time.Duration) (state RepoState, cut bool) {
 	dir, ok := gitx.ResolveRepoDir(r.Folder)
 	if !ok {
-		return RepoMissing
+		return RepoMissing, false
 	}
 	is := look(ctx, dir, r.Identity.VCS, walk)
 	switch {
 	case !is.answered:
-		return RepoUnconfirmed
+		return RepoUnconfirmed, false
 	case is.worktree:
-		return RepoReplaced
+		return RepoReplaced, false
 	}
-	return r.Identity.compare(is.identity)
+	return r.Identity.compare(is.identity), is.cut
 }
 
 // compare says what a folder now holds, from its identity when linked and the one read now. Only
@@ -123,30 +125,37 @@ func vcsOf(dir string) string {
 	return ""
 }
 
-// linkRepo records what is in the folder now, with walk as in look.
-func linkRepo(ctx context.Context, folder string, walk time.Duration) (Repo, error) {
+// linkRepo records what is in the folder now, with walk as in look and cut as in lookState. old
+// is the entry it replaces, if any: when that knows the first commits of this very clone and they
+// cannot be read now, the link fails. Saving none would lose them, and keeping them could pair
+// them with a remote they do not belong to, since a fetch and a reset can change the history of a
+// clone in place.
+func linkRepo(ctx context.Context, folder string, old Repo, walk time.Duration) (r Repo, cut bool, err error) {
 	dir, ok := gitx.ResolveRepoDir(folder)
 	if !ok {
-		return Repo{}, &RepoError{folder, ReasonBadFolder}
+		return Repo{}, false, &RepoError{folder, ReasonBadFolder}
 	}
 	vcs := vcsOf(dir)
 	if vcs == "" {
-		return Repo{}, &RepoError{folder, ReasonMissing}
+		return Repo{}, false, &RepoError{folder, ReasonMissing}
 	}
 	is := look(ctx, dir, vcs, walk)
 	switch {
 	case !is.answered:
-		return Repo{}, &RepoError{folder, ReasonNoAnswer}
+		return Repo{}, false, &RepoError{folder, ReasonNoAnswer}
 	case is.worktree:
-		return Repo{}, &RepoError{folder, ReasonWorktree}
+		return Repo{}, false, &RepoError{folder, ReasonWorktree}
 	case is.id == "" && (len(is.identity.Roots) == 0 || is.identity.Remote == ""):
-		return Repo{}, &RepoError{folder, ReasonNoID}
+		return Repo{}, is.cut, &RepoError{folder, ReasonNoID}
+	case is.cut && is.id != "" && is.id == old.WorkingCopyID && len(old.Identity.Roots) > 0:
+		return Repo{}, true, &RepoError{folder, ReasonNoAnswer}
 	}
-	return Repo{Folder: folder, WorkingCopyID: is.id, Identity: is.identity}, nil
+	return Repo{Folder: folder, WorkingCopyID: is.id, Identity: is.identity}, is.cut, nil
 }
 
 // seen is what one look at a folder found.
 type seen struct {
+	cut      bool // the walk of the history failed or took too long, so its first commits are not known
 	answered bool // false: git or svn failed or took too long, or the folder changed meanwhile
 	id       string
 	worktree bool // a linked worktree, not a base working copy
@@ -178,7 +187,9 @@ func look(ctx context.Context, dir, vcs string, walk time.Duration) seen {
 		end, _ := ctx.Deadline()
 		latest, stopLatest := context.WithDeadline(ctx, end.Add(rootsTimeout-lookTimeout))
 		walking, stop := context.WithTimeout(latest, walk)
-		s.identity.Roots = gitRoots(walking, dir, f.head)
+		var walked bool
+		s.identity.Roots, walked = gitRoots(walking, dir, f.head)
+		s.cut = !walked
 		stopLatest()
 		stop()
 	}
@@ -235,13 +246,27 @@ const (
 // with a marker from being linked. A variable for the test only.
 var rootsTimeout = 12 * time.Second
 
-// walkShare is how long each of n folders of one request may walk its history. Together they
-// stay within rootsTimeout, so slow ones cannot use up the time of those that come after them.
-func walkShare(n int) time.Duration {
+// eachWalk runs f for 0 to n-1 like each, and shares rootsTimeout out as the time each may walk a
+// history. All get a short try first, in a quarter of the time, and those that were cut share the
+// rest: a slow history neither uses up the time of the others nor is held to an equal part of it.
+func eachWalk(n int, f func(i int, walk time.Duration) (cut bool)) {
 	if n <= lookers {
-		return rootsTimeout
+		each(n, func(i int) { f(i, rootsTimeout) })
+		return
 	}
-	return rootsTimeout * lookers / time.Duration(n)
+	cut := make([]bool, n)
+	each(n, func(i int) { cut[i] = f(i, rootsTimeout*lookers/time.Duration(4*n)) })
+	var again []int
+	for i := range cut {
+		if cut[i] {
+			again = append(again, i)
+		}
+	}
+	share := rootsTimeout // look ends it with the time of the request
+	if len(again) > lookers {
+		share = rootsTimeout * 3 * lookers / time.Duration(4*len(again))
+	}
+	each(len(again), func(i int) { f(again[i], share) })
 }
 
 // rootsCache remembers the first commits by folder and head commit. The walk reads every commit,
@@ -251,20 +276,24 @@ var rootsCache = struct {
 	m map[string][]string
 }{m: map[string][]string{}}
 
-func gitRoots(ctx context.Context, dir, head string) []string {
+// gitRoots returns no commits when there are too many, and walked is false when it could not tell.
+func gitRoots(ctx context.Context, dir, head string) (roots []string, walked bool) {
 	key := dir + "\x00" + head
 	rootsCache.Lock()
 	roots, ok := rootsCache.m[key]
 	rootsCache.Unlock()
 	if ok {
-		return roots
+		return roots, true
 	}
 	// The history as it was committed: a local replacement of a commit is not in another clone,
 	// and would change the answer for the same head.
 	out, err := gitOut(ctx, dir, "--no-replace-objects", "rev-list", "--max-parents=0", head)
 	roots = strings.Fields(out)
-	if err != nil || len(roots) == 0 || len(roots) > maxRoots {
-		return nil
+	if err != nil || len(roots) == 0 {
+		return nil, false
+	}
+	if len(roots) > maxRoots {
+		return nil, true
 	}
 	rootsCache.Lock()
 	defer rootsCache.Unlock()
@@ -272,7 +301,7 @@ func gitRoots(ctx context.Context, dir, head string) []string {
 		clear(rootsCache.m)
 	}
 	rootsCache.m[key] = roots
-	return roots
+	return roots, true
 }
 
 // gitOut returns git's output without the newline at its end.

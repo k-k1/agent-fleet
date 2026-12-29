@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +130,7 @@ func TestListJudgesEachLink(t *testing.T) {
 	h := home(t)
 	src := source(t, h, "api")
 	dir := clone(t, h, src, "api")
-	full, err := linkRepo(t.Context(), "api", rootsTimeout)
+	full, _, err := linkRepo(t.Context(), "api", Repo{}, rootsTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,10 +189,37 @@ func TestSlowRepositoriesLeaveTimeForTheOthers(t *testing.T) {
 	if len(fresh.Repos[0].Identity.Roots) != 0 || len(fresh.Repos[4].Identity.Roots) != 1 {
 		t.Errorf("roots: slow %v, fast %v", fresh.Repos[0].Identity.Roots, fresh.Repos[4].Identity.Roots)
 	}
+	// The history of the linked clone may have changed in place, so without reading it neither
+	// what was known nor nothing is right to save.
 	refs[0].Relink = true
-	again, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "p", Repos: refs})
-	if err != nil || len(again.Repos[0].Identity.Roots) != 1 {
-		t.Errorf("linking the same clone again lost its history: %+v %v", again.Repos, err)
+	var re *RepoError
+	if _, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "p", Repos: refs}); !errors.As(err, &re) || re.Reason != ReasonNoAnswer {
+		t.Errorf("linking the same clone again: %v", err)
+	}
+	if now, err := Get(p.ID); err != nil || len(now.Repos[0].Identity.Roots) != 1 {
+		t.Errorf("the stored link: %+v %v", now.Repos, err)
+	}
+}
+
+// One history that needs more than an equal part of the time gets what the others leave.
+func TestSlowHistoryGetsTheTimeLeft(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	var refs []RepoRef
+	for i := range 8 {
+		f := "r" + strconv.Itoa(i)
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	swapGit(t, h, `case "$PWD $*" in */repos/r0*rev-list*) sleep 4;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 7 * time.Second // an equal part is 3.5 s
+	t.Cleanup(func() { rootsTimeout = old })
+	p := mustCreate(t, Draft{Name: "p", Repos: refs})
+	for _, r := range p.Repos {
+		if len(r.Identity.Roots) != 1 {
+			t.Errorf("%s: %v", r.Folder, r.Identity.Roots)
+		}
 	}
 }
 
@@ -205,13 +233,17 @@ func TestLateWriteIsNotMade(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	done := make(chan error)
+	done := make(chan error, 1)
 	go func() { done <- Delete(ctx, p.ID, p.Revision) }()
-	<-ctx.Done()
-	unlock()
-	if err := <-done; !errors.Is(err, ErrBusy) {
-		t.Errorf("a late delete: %v", err)
+	select {
+	case err := <-done: // while the lock is still held
+		if !errors.Is(err, ErrBusy) {
+			t.Errorf("a late delete: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the delete waits for the lock past its deadline")
 	}
+	unlock()
 	if ps, err := List(); err != nil || len(ps) != 1 {
 		t.Errorf("after a late delete: %v %v", ps, err)
 	}
@@ -224,7 +256,7 @@ func TestDeadlineOfTheCallerLeavesTimeToLink(t *testing.T) {
 	swapGit(t, h, `case "$*" in *rev-list*) exec sleep 30;; esac`)
 	ctx, cancel := context.WithTimeout(t.Context(), lookTimeout-rootsTimeout)
 	defer cancel()
-	if r, err := linkRepo(ctx, "api", rootsTimeout); err != nil || r.WorkingCopyID == "" {
+	if r, _, err := linkRepo(ctx, "api", Repo{}, rootsTimeout); err != nil || r.WorkingCopyID == "" {
 		t.Errorf("%+v %v", r, err)
 	}
 }
