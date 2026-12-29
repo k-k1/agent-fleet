@@ -25,6 +25,10 @@ type museSession struct {
 	MirrorFrom int64 `json:"mirrorFrom,omitempty"`
 }
 
+// mirrorUnknown is a MirrorFrom that could not be read; it is asked for again before the next item
+// is written (settleMirrorFrom).
+const mirrorUnknown = -1
+
 // sessions maps a slot sid to its muse session. Keyed by the slot sid rather than the session
 // name so it shares the recreate/fork semantics every other kind's SidStore already has.
 var sessions = fstore.JSON[museSession](paths.AgentStateDir, "muse-sessions", ".json")

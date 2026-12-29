@@ -15,11 +15,15 @@ var _ agents.FinalAnswerReader = agentImpl{}
 // FinalAnswer reads the rollout's newest task_complete, which carries the turn's id, its error and
 // its last message in one record (measured 0.180.0), so end and text cannot be of two turns.
 func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
-	path := rolloutPath(sids.Read(session.UUID(m.Dir, m.Name)))
+	path := rolloutPath(agentImpl{}.Conversation(m))
 	if path == "" {
 		return agents.FinalAnswer{}, false
 	}
 	return rolloutFinalAnswer(rolloutTailLines(path))
+}
+
+func (agentImpl) Conversation(m session.Meta) string {
+	return sids.Read(session.UUID(m.Dir, m.Name))
 }
 
 func rolloutFinalAnswer(lines [][]byte) (agents.FinalAnswer, bool) {

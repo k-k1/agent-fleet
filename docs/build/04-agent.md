@@ -876,13 +876,14 @@ collection; nothing calls the route itself.
   |---|---|---|
   | claude | an `end_turn`, closed by a Stop summary that no hook blocked | that record |
   | codex | a `task_complete` without an error | its `last_agent_message` |
-  | opencode | an `idle` that `succeeded` | the assistant message before it, finish `stop` |
+  | opencode, managed only | an `idle` that `succeeded` | the assistant message before it, finish `stop` |
   | muse | the `completed` terminal that the Agent stores | the turn's last message, unless shortened |
 
   What a CLI writes beside its turns is passed over: a compaction by hand, a local command, a
   model switch. Only the conversation recorded for the session is read, never another one of the
   same directory. agy, copilot, cursor, grok, kiro, lcpp and pi have no answer extract: nothing
-  reads such a record for them. An interrupted, failed, running or overtaken turn gives none
+  reads such a record for them. Nor has opencode in a terminal, where the pane can show another
+  conversation than the recorded one (#7401). An interrupted, failed, running or overtaken turn gives none
   either, nor does one that claude wrapped up at the usage limit.
 - **The Agent's own turn records only take an answer away**, when they know of a later turn than
   the log; a fork needs a turn of its own. `missing` says why there is no text (`unproven`,

@@ -158,6 +158,8 @@ type Reads struct {
 	// Answer is the final text of the session's newest turn. has is false for a kind that cannot
 	// prove one, read is false when its log could not be read far enough to tell.
 	Answer func(m session.Meta) (ans agents.FinalAnswer, read, has bool)
+	// Conversation is the id of the conversation Answer reads.
+	Conversation func(m session.Meta) string
 	// Current reports that m still names a session of this workspace: not moved, archived, retired
 	// or replaced since m was read.
 	Current func(m session.Meta) bool

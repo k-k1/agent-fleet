@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,77 +23,23 @@ const finalAnswerTail = 20
 // ends and which says how, and the assistant message right before it.
 //
 // Only the conversation recorded for the slot is read. The fallback of v2Session, the newest one in
-// the directory, can be another session's.
+// the directory, can be another session's. In a terminal the record does not say what the pane
+// shows: the user can open another conversation there, and one that another session owns is never
+// recorded. So only a managed session has an answer.
 func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
-	sid := session.UUID(m.Dir, m.Name)
-	id := sids.Read(sid)
-	if id == "" {
+	id := agentImpl{}.Conversation(m)
+	if id == "" || m.Driver != session.DriverManaged {
 		return agents.FinalAnswer{}, true
 	}
-	t := v2TargetFor(m)
-	msgs, whole, err := t.newestMessages(id, finalAnswerTail)
+	msgs, whole, err := v2TargetFor(m).newestMessages(id, finalAnswerTail)
 	if err != nil {
 		return agents.FinalAnswer{}, false
 	}
-	ans, ok := finalAnswerV2(msgs, whole)
-	if ans.Text == "" {
-		return ans, ok
-	}
-	// In a terminal the user can open another conversation, and its first turn can run before the
-	// pane has recorded it for the slot.
-	if m.Driver != session.DriverManaged {
-		moved, err := t.unclaimedSince(m, id, ans.At)
-		if err != nil {
-			return agents.FinalAnswer{}, false
-		}
-		if moved {
-			return agents.FinalAnswer{}, true
-		}
-	}
-	if sids.Read(sid) != id {
-		return agents.FinalAnswer{}, true
-	}
-	return ans, ok
+	return finalAnswerV2(msgs, whole)
 }
 
-// unclaimedSince reports a root conversation of the slot's directory, other than id, that was made
-// after at and that no other session is known to own. The store does not say who owns one.
-func (t apiTarget) unclaimedSince(m session.Meta, id string, at time.Time) (bool, error) {
-	if !t.offline {
-		var w struct {
-			Data []struct {
-				v2SessionInfo
-				Metadata map[string]json.RawMessage `json:"metadata"`
-			} `json:"data"`
-		}
-		err := t.get("/api/session?limit=100&order=desc&directory="+url.QueryEscape(m.CWD()), &w)
-		if err != nil && !daemonGone(err) {
-			return false, err
-		}
-		if err == nil {
-			own, _ := json.Marshal(session.UUID(m.Dir, m.Name))
-			for _, s := range w.Data {
-				if s.ID == id || s.ParentID != "" || s.Time.Created < at.UnixMilli() {
-					continue
-				}
-				owner, tagged := s.Metadata[metaSID]
-				_, managed := s.Metadata[metaManaged]
-				if string(owner) == string(own) || !tagged && !managed {
-					return true, nil
-				}
-			}
-			return false, nil
-		}
-	}
-	db, err := openV2Store()
-	if err != nil {
-		return false, err
-	}
-	defer db.Close()
-	var n int
-	err = db.QueryRow(`SELECT COUNT(*) FROM session_v2 WHERE directory = ? AND id <> ?
-		AND (parent_id IS NULL OR parent_id = '') AND time_created >= ?`, m.CWD(), id, at.UnixMilli()).Scan(&n)
-	return n > 0, err
+func (agentImpl) Conversation(m session.Meta) string {
+	return sids.Read(session.UUID(m.Dir, m.Name))
 }
 
 // newestMessages is the last n messages of conversation id, oldest first; whole says that there are

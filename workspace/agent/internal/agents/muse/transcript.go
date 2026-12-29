@@ -25,7 +25,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -162,8 +161,7 @@ func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, err
 	return items, meta, err
 }
 
-// end is where the next line of the store will begin. A size that cannot be read counts as the
-// largest there is: then nothing in the store is taken for a later conversation's.
+// end is where the next line of the store will begin, or mirrorUnknown.
 func (s *store) end() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -174,7 +172,7 @@ func (s *store) end() int64 {
 	case os.IsNotExist(err):
 		return 0
 	}
-	return math.MaxInt64
+	return mirrorUnknown
 }
 
 // readItemsWhole is readItemsFile that also gives where the last line it could not decode ends, 0

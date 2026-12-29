@@ -1,7 +1,9 @@
 package muse
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -137,32 +139,100 @@ func TestFinalAnswerIsAsOldAsItsMessage(t *testing.T) {
 	}
 }
 
-// The host lost the conversation, so the slot starts a new one and says where in the mirror.
-func TestALostConversationsAnswerIsNotTheNewOnes(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	m := session.Meta{Name: "slost", Dir: "/w"}
-	h := &threadHandle{slotSid: slotSid(m)}
+// lostHost answers a resume with "no such session", a start with id, and a fork with forked.
+func lostHost(t *testing.T, h *threadHandle, id, forked string) {
+	t.Helper()
 	host := newTestHandle(t, h)
 	registerHandle(t, h.name, h)
-	writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000b1", Path: "/tmp/old.jsonl"})
-	for _, it := range []msp.Item{inTurn(userMsg("u1"), "t1"), inTurn(agentMsg("a1", "Old.", "", "2099-01-01T00:00:00Z"), "t1"), ended("t1", msp.TurnTerminalCompleted)} {
-		if err := openStore(h.slotSid).Append(it); err != nil {
-			t.Fatal(err)
+	opened := func(id string) func(msptest.Message) (any, *msp.Error) {
+		return func(msptest.Message) (any, *msp.Error) {
+			return map[string]any{"session": map[string]any{"sessionId": id, "path": "/tmp/s.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 0}, "viewCursor": "c1"}, nil
 		}
-	}
-	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "Old." {
-		t.Fatalf("%+v %v", ans, ok)
 	}
 	host.Handle(msp.MethodSessionResume, func(msptest.Message) (any, *msp.Error) {
 		return nil, &msp.Error{Code: msp.ErrCodeSessionNotFound, Message: "gone"}
 	})
-	host.Handle(msp.MethodSessionStart, func(msptest.Message) (any, *msp.Error) {
-		return map[string]any{"session": map[string]any{"sessionId": "01a0c1d6-0000-7000-8000-0000000000b2", "path": "/tmp/new.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 0}, "viewCursor": "c1"}, nil
-	})
+	host.Handle(msp.MethodSessionStart, opened(id))
+	host.Handle(msp.MethodSessionFork, opened(forked))
+}
+
+func storeAnswer(t *testing.T, sid, turn, text string) {
+	t.Helper()
+	for _, it := range []msp.Item{inTurn(userMsg("u"+turn), turn), inTurn(agentMsg("a"+turn, text, "", "2099-01-01T00:00:00Z"), turn), ended(turn, msp.TurnTerminalCompleted)} {
+		if err := openStore(sid).Append(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The host lost the conversation, so the slot starts a new one and says where in the mirror.
+func TestALostConversationsAnswerIsNotTheNewOnes(t *testing.T) {
+	const old, forked, fresh = "01a0c1d6-0000-7000-8000-0000000000b1", "01a0c1d6-0000-7000-8000-0000000000b2", "01a0c1d6-0000-7000-8000-0000000000b3"
+	settings := agents.ThreadSettings{Model: "muse-spark-1.3"}
+	for _, fork := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fork=%v", fork), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			m := session.Meta{Name: "slost", Dir: "/w"}
+			h := &threadHandle{slotSid: slotSid(m)}
+			lostHost(t, h, fresh, forked)
+			if fork {
+				h.forkFrom = "00000000-0000-5000-8000-0000000000b0"
+				writeSession(h.forkFrom, museSession{ID: old})
+				storeAnswer(t, h.forkFrom, "t0", "Of the source.")
+				if err := h.openSession(h.cl, settings); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeSession(h.slotSid, museSession{ID: old})
+			}
+			storeAnswer(t, h.slotSid, "t1", "Its own.")
+			if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "Its own." {
+				t.Fatalf("%+v %v", ans, ok)
+			}
+			before := agentImpl{}.Conversation(m)
+			if err := h.openSession(h.cl, settings); err != nil {
+				t.Fatal(err)
+			}
+			if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" {
+				t.Errorf("answered from the lost conversation: %+v %v", ans, ok)
+			}
+			if got := (agentImpl{}).Conversation(m); got != fresh || got == before {
+				t.Errorf("conversation %q after %q", got, before)
+			}
+		})
+	}
+}
+
+// A mirror that cannot be read when the conversation starts holds the answers back only until the
+// next item is written.
+func TestTheStartInTheMirrorIsSettledLater(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "sunsettled", Dir: "/w"}
+	h := &threadHandle{slotSid: slotSid(m)}
+	lostHost(t, h, "01a0c1d6-0000-7000-8000-0000000000c1", "")
+	if err := os.MkdirAll(filepath.Dir(storeDir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storeDir(), nil, 0o600); err != nil { // a file where the directory belongs
+		t.Fatal(err)
+	}
 	if err := h.openSession(h.cl, agents.ThreadSettings{Model: "muse-spark-1.3"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(storeDir()); err != nil {
+		t.Fatal(err)
+	}
+	storeAnswer(t, h.slotSid, "t0", "From before.")
+	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
+		t.Errorf("answered without knowing where the conversation begins: %+v", ans)
+	}
+	h.onItem(inTurn(userMsg("u1"), "t1"))
 	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" {
-		t.Errorf("answered from the lost conversation: %+v %v", ans, ok)
+		t.Errorf("%+v %v", ans, ok)
+	}
+	h.onItem(inTurn(agentMsg("a1", "New.", "", "2026-12-29T03:00:00Z"), "t1"))
+	h.onItem(ended("t1", msp.TurnTerminalCompleted))
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "New." {
+		t.Errorf("%+v %v", ans, ok)
 	}
 }

@@ -19,6 +19,9 @@ func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
 	if !ok {
 		return agents.FinalAnswer{}, true
 	}
+	if native.MirrorFrom == mirrorUnknown {
+		return agents.FinalAnswer{}, false
+	}
 	items, meta, torn, err := openStore(sid).readItemsWhole(true)
 	if err != nil {
 		return agents.FinalAnswer{}, false
@@ -37,6 +40,11 @@ func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
 		}
 	}
 	return ans, true
+}
+
+func (agentImpl) Conversation(m session.Meta) string {
+	native, _ := readSession(slotSid(m))
+	return native.ID
 }
 
 // finalAnswerOf is the verdict over the folded items, and the newest turn it is about.

@@ -39,6 +39,7 @@ type world struct {
 	ends       map[string]status.TurnEndRead
 	starts     map[string]string
 	forks      map[string]bool
+	convs      map[string]string
 	answers    map[string]answered
 	// onAnswer runs while a session's log is read.
 	onAnswer   func(name string)
@@ -65,7 +66,7 @@ type answered struct {
 
 func newWorld(t *testing.T) (*world, *Collector) {
 	w := &world{now: time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC), asks: map[string]sessionx.Ask{},
-		ends: map[string]status.TurnEndRead{}, starts: map[string]string{}, forks: map[string]bool{}, answers: map[string]answered{},
+		ends: map[string]status.TurnEndRead{}, starts: map[string]string{}, forks: map[string]bool{}, convs: map[string]string{}, answers: map[string]answered{},
 		away: map[string]bool{}, authEnded: map[string]bool{}, kinds: map[string]string{}, kindErr: map[string]error{},
 		copies: map[string]gitx.CopyFacts{}, copyErr: map[string]error{}, oauth: map[string]mcpreg.OAuthStatus{},
 		ledger: filepath.Join(t.TempDir(), "facts", "ledger.json")}
@@ -99,6 +100,7 @@ func (w *world) collector() *Collector {
 			a := w.answers[m.Name]
 			return a.FinalAnswer, !a.unread && !a.none, !a.none
 		},
+		Conversation: func(m session.Meta) string { return w.convs[m.Name] },
 		LinkReads: func(s session.Session, _ session.WorkItemLink, _ time.Time) sessionx.PRLinkRead {
 			return w.reads[s.Name]
 		},
@@ -1069,7 +1071,6 @@ func TestFinalAnswerExtracts(t *testing.T) {
 	when := func(d time.Duration) string { return stamp(w.now.Add(-d)) }
 	unproven := func(name string) Extract { return Extract{Session: name, Kind: "answer", Missing: MissingUnproven} }
 	want := []Extract{
-		unproven("ahead"),
 		{Session: "done", Kind: "answer", At: when(time.Hour), Text: "Done."},
 		{Session: "resumed", Kind: "answer", At: when(90 * time.Minute), Text: "Before the resume."},
 		{Session: "older", Kind: "answer", At: when(2 * time.Hour), Text: "Older."},
@@ -1078,7 +1079,7 @@ func TestFinalAnswerExtracts(t *testing.T) {
 		{Session: "leaks", Kind: "answer", At: when(5 * time.Hour), Missing: MissingWithheld},
 		unproven("no-log"),
 		{Session: "unread", Kind: "answer", Missing: MissingUnreadable},
-		unproven("empty"), unproven("failed"), unproven("behind"), unproven("forked"), unproven("fork-bare"), unproven("goes-on"),
+		unproven("empty"), unproven("failed"), unproven("behind"), unproven("forked"), unproven("fork-bare"), unproven("goes-on"), unproven("ahead"),
 		{Session: "fork-own", Kind: "answer", At: when(13 * time.Hour), Text: "Its own."},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -1107,7 +1108,7 @@ func TestKindsWithAFinalAnswer(t *testing.T) {
 func TestAnswersAreJudgedAfterTheLastRead(t *testing.T) {
 	w, c := newWorld(t)
 	at := func(d time.Duration) string { return w.now.Add(-d).Format(time.RFC3339) }
-	for i, name := range []string{"stays", "starts", "ends", "leaves", "last"} {
+	for i, name := range []string{"stays", "starts", "ends", "leaves", "replaced", "last"} {
 		d := time.Duration(i+1) * time.Hour
 		w.rows = append(w.rows, session.Session{Name: name, Kind: "claude", Alive: true, State: "idle", CreatedAt: at(48 * time.Hour)})
 		w.ends[name] = status.TurnEndRead{Rev: "r", At: at(d)}
@@ -1118,13 +1119,14 @@ func TestAnswersAreJudgedAfterTheLastRead(t *testing.T) {
 			w.starts["starts"] = at(3 * time.Hour) // before the answer, as after a clock set back
 			w.ends["ends"] = status.TurnEndRead{Rev: "r2"}
 			w.away["leaves"] = true
+			w.convs["replaced"] = "new"
 		}
 	}
 	got := map[string]string{}
 	for _, e := range collect(t, c).Extracts {
 		got[e.Session] = e.Text + e.Missing
 	}
-	want := map[string]string{"stays": "stays", "starts": MissingUnproven, "ends": MissingUnproven, "last": "last"}
+	want := map[string]string{"stays": "stays", "starts": MissingUnproven, "ends": MissingUnproven, "replaced": MissingUnproven, "last": "last"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -1156,6 +1158,14 @@ func TestAnswerExtractsAreLimitedByTheirAge(t *testing.T) {
 	if got := names(s); !slices.Equal(got, []string{"newest", "middle"}) || len(s.Extracts) != maxExtracts || s.ExtractsLeft != 1 {
 		t.Errorf("got %v of %d, %d left", got, len(s.Extracts), s.ExtractsLeft)
 	}
+
+	// One that is refused for its time does not take the place its time would give it.
+	add("future", "", -time.Hour)
+	w.starts["future"], w.rows[len(w.rows)-1].StoppedAt = ago(20*time.Hour), ago(10*time.Hour)
+	if got := names(collect(t, c)); !slices.Equal(got, []string{"newest", "middle"}) {
+		t.Errorf("with an answer from the future: %v", got)
+	}
+	w.rows = w.rows[:len(w.rows)-1]
 
 	add("asks-a", "question", 0)
 	add("asks-b", "question", 0)

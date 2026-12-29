@@ -115,7 +115,7 @@ func (v *view) answers(ctx context.Context, room int) (out []Extract, left int, 
 		}
 		got = append(got, v.read(d))
 	}
-	slices.SortStableFunc(got, func(a, b reading) int { return b.at().Compare(a.at()) })
+	slices.SortStableFunc(got, func(a, b reading) int { return b.at.Compare(a.at) })
 	for _, r := range got {
 		// Judged only now: the other logs took their time, and the session may have gone on.
 		e, ok := v.quote(r)
@@ -184,74 +184,67 @@ func (v *view) finished() []ended {
 
 // reading is what a session's log gave, with the Agent's records as they were before it was read.
 type reading struct {
-	ended
-	end       status.TurnEndRead
-	start     string
-	ans       agents.FinalAnswer
-	read, has bool
+	ended // at is the answer's time once there is one
+	end   status.TurnEndRead
+	start string
+	conv  string
+	e     Extract
 }
 
+// read quotes the turn that d ended with. The text is scanned and cut here, so that no more than an
+// extract of each log is held.
+//
+// End and text come from one read of the agent's own log (agents.FinalAnswerReader). The Agent's
+// records only take an answer away: they know of a turn that the log does not show yet.
 func (v *view) read(d ended) reading {
-	r := reading{ended: d, end: v.ends[d.m.Name], start: v.r.TurnStart(d.m), read: true, has: true}
-	if r.end.Reason == "" {
-		r.ans, r.read, r.has = v.r.Answer(d.m)
+	r := reading{ended: d, end: v.ends[d.m.Name], start: v.r.TurnStart(d.m), conv: v.r.Conversation(d.m)}
+	r.e = Extract{Session: d.m.Name, Kind: "answer", Missing: MissingUnproven}
+	if r.end.Reason != "" {
+		return r // failed or stopped, whatever an older turn said
+	}
+	ans, read, has := v.r.Answer(d.m)
+	switch {
+	case has && !read:
+		r.e.Missing = MissingUnreadable
+	case has && v.newest(r, ans):
+		r.at, r.e.Missing, r.e.At = ans.At, "", stamp(ans.At)
+		r.e = r.e.fill(ans.Text, v.r.Problem)
 	}
 	return r
 }
 
-// at is when the answer was given, or else what is known of the turn.
-func (r reading) at() time.Time {
-	if r.ans.Text != "" {
-		return r.ans.At
-	}
-	return r.ended.at
-}
-
-// quote is the extract of a reading; ok is false when there is nothing to tell.
-//
-// End and text come from one read of the agent's own log (agents.FinalAnswerReader). The Agent's
-// records only take an answer away: they know of a turn that the log does not show yet, and that
-// the session went away or took up another turn since the read.
+// quote is the extract of a reading, unless the session went away or on since; ok is false when
+// there is nothing to tell.
 func (v *view) quote(r reading) (e Extract, ok bool) {
 	if !v.r.Current(r.m) {
 		return Extract{}, false
 	}
-	e = Extract{Session: r.m.Name, Kind: "answer"}
-	switch {
-	case !r.has:
-		e.Missing = MissingUnproven
-	case !r.read:
-		e.Missing = MissingUnreadable
-	case !v.newest(r) || v.r.TurnEnd(r.m) != r.end || v.r.TurnStart(r.m) != r.start:
-		e.Missing = MissingUnproven
+	if v.r.TurnEnd(r.m) != r.end || v.r.TurnStart(r.m) != r.start || v.r.Conversation(r.m) != r.conv {
+		return Extract{Session: r.m.Name, Kind: "answer", Missing: MissingUnproven}, r.seen
 	}
-	if e.Missing != "" {
-		return e, r.seen
+	if r.e.At == "" {
+		return r.e, r.seen
 	}
-	if v.now.Sub(r.ans.At) >= recentTurn {
-		return Extract{}, false // stopped lately, at rest for longer
-	}
-	e.At = stamp(r.ans.At)
-	return e.fill(r.ans.Text, v.r.Problem), true
+	return r.e, v.now.Sub(r.at) < recentTurn // it may have stopped lately and be at rest for longer
 }
 
 // newest reports that there is an answer of this session's newest turn: not from before the
 // session, nor from before the newest start, nor from the future, where a clock that was set back
 // leaves it. A fork copies its source's log, and a turn of the source can end while the fork is
 // made, so a fork needs a start of its own.
-func (v *view) newest(r reading) bool {
-	if r.ans.Text == "" || r.start == "" && (r.m.ForkFrom != "" || r.m.SpendFrom != "") {
+func (v *view) newest(r reading, ans agents.FinalAnswer) bool {
+	if ans.Text == "" || r.start == "" && (r.m.ForkFrom != "" || r.m.SpendFrom != "") {
 		return false
 	}
 	for _, from := range []string{r.m.CreatedAt, r.start} {
 		if from == "" {
 			continue
 		}
-		if at, err := time.Parse(time.RFC3339, from); err != nil || r.ans.At.Before(at) {
+		if at, err := time.Parse(time.RFC3339, from); err != nil || ans.At.Before(at) {
 			return false
 		}
 	}
-	return !r.ans.At.After(v.now.Add(time.Minute))
+	return !ans.At.After(v.now.Add(time.Minute))
 }
 
 func (e Extract) fill(text string, problem func(string) string) Extract {

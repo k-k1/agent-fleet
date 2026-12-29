@@ -718,12 +718,13 @@ tmux 3.5a で実測: 素の OSC も tmux のパススルー包み（`ESC P tmux;
   |---|---|---|
   | claude | `end_turn` と、それを閉じる、フックに止められていない Stop の要約 | `end_turn` の記録 |
   | codex | エラーの無い `task_complete` | その `last_agent_message` |
-  | opencode | `succeeded` の `idle` | その直前の、finish が `stop` の assistant メッセージ |
+  | opencode（マネージドのみ） | `succeeded` の `idle` | その直前の、finish が `stop` の assistant メッセージ |
   | muse | Agent が保存した `completed` の終端 | そのターンの最後のメッセージ（短縮されていないもの） |
 
   CLI がターンの脇に書くもの（手動の圧縮、ローカルのコマンド、モデルの切り替え）は読み飛ばす。読むのは
   そのセッションに記録された会話だけで、同じディレクトリの別の会話は読まない。
   agy・copilot・cursor・grok・kiro・lcpp・pi には回答の抜粋が無い。そうした記録を読む処理が無いため。
+  ターミナルの opencode にも無い。画面が、記録とは別の会話を表示していることがあるため（#7401）。
   中断・失敗・実行中・次のターンに追い越されたターンと、claude が使用上限で畳んだターンも引用しない。
 - **Agent 自身のターンの記録は、回答を取り下げるためだけに使う。** ログより新しいターンを知っているときに
   取り下げ、フォークには自分のターンがあることを求める。本文が無い理由は `missing` が示す

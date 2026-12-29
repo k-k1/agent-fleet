@@ -28,12 +28,18 @@ const CollectTimeout = 90 * time.Second
 func sidOf(m session.Meta) string { return session.UUID(m.Dir, m.Name) }
 
 var agentCollector = New(Reads{
-	Now:         time.Now,
-	Sessions:    sessionx.SessionRowsChecked,
-	Ask:         sessionx.PendingAskOf,
-	TurnEnd:     func(m session.Meta) status.TurnEndRead { return status.LatestTurnEndExact(sidOf(m)) },
-	TurnStart:   func(m session.Meta) string { return status.LastTurnStart(sidOf(m)) },
-	Answer:      finalAnswer,
+	Now:       time.Now,
+	Sessions:  sessionx.SessionRowsChecked,
+	Ask:       sessionx.PendingAskOf,
+	TurnEnd:   func(m session.Meta) status.TurnEndRead { return status.LatestTurnEndExact(sidOf(m)) },
+	TurnStart: func(m session.Meta) string { return status.LastTurnStart(sidOf(m)) },
+	Answer:    finalAnswer,
+	Conversation: func(m session.Meta) string {
+		if r, ok := sessionx.AgentOf(m.Kind).(agents.FinalAnswerReader); ok {
+			return r.Conversation(m)
+		}
+		return ""
+	},
 	Current:     current,
 	SignInEnded: sessionx.SignInEnded,
 	LinkReads:   sessionx.PRLinkReads,

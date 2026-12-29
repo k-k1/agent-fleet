@@ -150,56 +150,14 @@ func TestFinalAnswerReadsOnlyTheNewestMessages(t *testing.T) {
 	}
 }
 
-// In a terminal the user can move on to a conversation that the slot does not know yet.
-func TestFinalAnswerWaitsForAnUnclaimedConversation(t *testing.T) {
+// The pane can show another conversation than the recorded one, and nothing here says so.
+func TestFinalAnswerIsForManagedSessionsOnly(t *testing.T) {
 	d, m := v2Slot(t, "")
 	d.messages["ses_a"] = []string{faUser, faSays("stop", "", `{"type":"text","text":"All done."}`), faIdle}
-	terminal := m
-	terminal.Driver = ""
 	useTarget(t, v2TargetFor(m)) // as for a pane on the shared daemon
-	sid := session.UUID(m.Dir, m.Name)
-	other := func(created int, parent, metadata string) {
-		d.sessions["ses_new"] = fmt.Sprintf(`{"data":{"id":"ses_new","parentID":%q,"metadata":{%s},"time":{"created":%d,"updated":%d},"location":{"directory":"/work"}}}`, parent, metadata, created, created)
-	}
-	const before, after = 1791931008999, 1791931009001
-	for _, c := range []struct {
-		name             string
-		created          int
-		parent, metadata string
-		want             string
-	}{
-		{"unclaimed", after, "", "", ""},
-		{"claimed for this slot, not recorded yet", after, "", `"af.sid":"` + sid + `"`, ""},
-		{"of another slot", after, "", `"af.sid":"other"`, "All done."},
-		{"of a managed session", after, "", `"af.managed":"1"`, "All done."},
-		{"a subagent's", after, "ses_a", "", "All done."},
-		{"from before the answer", before, "", "", "All done."},
-	} {
-		other(c.created, c.parent, c.metadata)
-		if ans, ok := (agentImpl{}).FinalAnswer(terminal); !ok || ans.Text != c.want {
-			t.Errorf("%s: %+v %v, want %q", c.name, ans, ok, c.want)
-		}
-	}
-	other(after, "", "")
-	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "All done." {
-		t.Errorf("a managed session has no pane to switch in: %+v %v", ans, ok)
-	}
-
-	// Without the daemon nothing says whose a conversation is.
-	db := openTestStore(t)
-	addStoreSession(t, db, "ses_a", "", 1791931000000, 1791931000000)
-	var raw []json.RawMessage
-	for _, s := range d.messages["ses_a"] {
-		raw = append(raw, json.RawMessage(s))
-	}
-	addStoreMessages(t, db, "ses_a", raw)
-	useTarget(t, deadDaemon(t))
-	if ans, ok := (agentImpl{}).FinalAnswer(terminal); !ok || ans.Text != "All done." {
-		t.Errorf("store: %+v %v", ans, ok)
-	}
-	addStoreSession(t, db, "ses_new", "", after, after)
-	if ans, ok := (agentImpl{}).FinalAnswer(terminal); !ok || ans.Text != "" {
-		t.Errorf("store with a newer conversation: %+v %v", ans, ok)
+	m.Driver = ""
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" || d.pages != 0 {
+		t.Errorf("%+v %v after %d pages", ans, ok, d.pages)
 	}
 }
 

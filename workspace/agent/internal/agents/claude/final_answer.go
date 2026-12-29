@@ -19,20 +19,23 @@ const finalAnswerWindow = 8 << 20
 // FinalAnswer reads the end of the newest turn in the transcript: an end_turn carries the text it
 // ends on, and the Stop summary after it says that no hook sent the turn on.
 func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
-	slot := session.UUID(m.Dir, m.Name)
-	id := slot
-	// Unlike LiveSID, no way back to the slot's own id: once claude moved on, that log is of an
-	// earlier conversation.
-	if live := sids.Read(slot); live != "" {
-		id = live
-	}
-	for _, p := range byMtime(rawJSONLPathsIn(id, session.CWDForUUID(slot))) {
+	for _, p := range byMtime(rawJSONLPathsIn(agentImpl{}.Conversation(m), session.CWDForUUID(session.UUID(m.Dir, m.Name)))) {
 		ans, ok, found := finalAnswerIn(p)
 		if found {
 			return ans, ok
 		}
 	}
 	return agents.FinalAnswer{}, false
+}
+
+// Conversation is the id claude writes under. Unlike LiveSID there is no way back to the slot's own
+// id: once claude moved on, that log is of an earlier conversation.
+func (agentImpl) Conversation(m session.Meta) string {
+	slot := session.UUID(m.Dir, m.Name)
+	if live := sids.Read(slot); live != "" {
+		return live
+	}
+	return slot
 }
 
 // finalAnswerIn answers from one log; found=false when it was read whole and is a stub.
