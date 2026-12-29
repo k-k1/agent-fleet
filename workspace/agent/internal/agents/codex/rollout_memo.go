@@ -2,18 +2,16 @@ package codex
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
 
-// rolloutPath finds a session's rollout by globbing sessions/*/*/*/rollout-*<id>.jsonl, and
-// Go's Glob answers that with one directory read per date level entry: (3 + number of day
-// directories) opens per call. ~/.codex lives on a network mount, and the notification outbox
+// rolloutPath finds a session's rollout by searching sessions/*/*/*/rollout-*<id>.jsonl, which
+// looks at every date directory (rollout_dirs.go keeps the listings of the unchanged ones). ~/.codex lives on a network mount, and the notification outbox
 // drain (GET /notifications → PendingQuestionID) calls through here for every codex session
-// every few seconds. Measured on one production box: 34 sessions × (12 directory opens + 1
-// rollout open) = 442 opens per drain.
+// every few seconds. Measured on one production box before both: 34 sessions × (12
+// directory opens + 1 rollout open) = 442 opens per drain.
 //
 // The id → rollout mapping is stable (codex writes a session's rollout into the date directory
 // of its start and leaves it), so a found path is remembered and confirmed with one Lstat.
@@ -65,8 +63,8 @@ const rolloutMemoTTL = time.Hour
 
 var rolloutPaths rolloutMemo
 
-// rolloutGlob is the search seam; tests count its calls.
-var rolloutGlob = filepath.Glob
+// rolloutSearch is the search seam; tests count its calls.
+var rolloutSearch = findRollouts
 
 func (m *rolloutMemo) lookup(key string, search func() string) string {
 	if p, ok := m.remembered(key); ok {
