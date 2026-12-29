@@ -63,7 +63,7 @@ The muse picker receives a list from the running session over its protocol. It i
 
 ⁹ lcpp (the Agent Fleet llama.cpp harness) and muse (Meta's Muse Code) are Managed only. lcpp runs in the Agent process and has no vendor CLI for a pane. Muse Code has a CLI, and Agent Fleet uses its session protocol to access more information than a terminal pane provides. Pi uses Managed execution. Its Gemini API, OpenAI API, and ChatGPT Subscription routes are available when the tenant policy and member settings allow them. Approve each Pi tool call in the Console, including file edits and shell commands. MCP servers, including Agent Fleet's own, are not available in Pi sessions ([Connect Pi](../user/agents/pi.md)). If the execution method is omitted, these kinds default to Managed.
 
-¹⁰ The lcpp harness applies the fleet, user, and project instruction layers to the system prompt for each turn. The lcpp entry under **Settings** → **Agent instructions** controls the user layer. It applies at the next turn, including in running sessions.
+¹⁰ The lcpp harness applies the fleet, user, and working-directory instruction layers to the system prompt for each turn. The lcpp entry under **Settings** → **Agent instructions** controls the user layer. It applies at the next turn, including in running sessions.
 
 ## Sign-in methods
 

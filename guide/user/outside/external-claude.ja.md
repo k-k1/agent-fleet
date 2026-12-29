@@ -53,14 +53,14 @@ source_of_truth: "Console の設定 >「MCP トークン・接続アプリ」の
 
 ## ローカルの Claude Code に登録する
 
-最も安全な登録方法はユーザースコープへの登録です。プロジェクトディレクトリにトークンが保存されません。
+最も安全な登録方法はユーザースコープへの登録です。リポジトリにトークンが保存されません。
 
 ```sh
 claude mcp add --transport http --scope user agent-fleet https://<Console のアドレス>/mcp \
   --header "Authorization: Bearer <トークン>"
 ```
 
-テンプレートの `.mcp.json` を使用する場合は、プロジェクトルートに保存するか、既存ファイルへ `agent-fleet` エントリを追記します。
+テンプレートの `.mcp.json` を使用する場合は、リポジトリ直下に保存するか、既存ファイルへ `agent-fleet` エントリを追記します。
 
 - テンプレートにはエンドポイント URL と `Authorization: Bearer <トークン>` ヘッダーが含まれます。
 - メモリ専用トークンの場合、サーバー名は `agent-fleet-memory`、URL は `/mcp/memory` になります。

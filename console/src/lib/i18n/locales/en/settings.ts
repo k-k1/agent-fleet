@@ -189,7 +189,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "tokens.issued_head": "Token issued (you can't see it again once you close this).",
   "tokens.copy_token": "Copy token",
   "tokens.mcp_json_head_1": "For Claude Code: ",
-  "tokens.mcp_json_head_2": " (save at the project root, or add ",
+  "tokens.mcp_json_head_2": " (save at the repository root, or add ",
   "tokens.mcp_json_head_3": " to an existing file)",
   "tokens.copy_mcp_json": "Copy .mcp.json",
   "tokens.name": "Name",

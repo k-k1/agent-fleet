@@ -45,7 +45,7 @@ export const sharing: Record<keyof typeof jaSharing, string> = {
   "share.proposal_answers": "Answers",
   "share.proposal_refused": "This proposal cannot be sent (it carries content that is not allowed). Reject it.",
   "share.session_scope": "Session",
-  "share.repo_scope": "Project",
+  "share.repo_scope": "Repository",
   "share.repo_scope_hint": "Sessions in the base working copy AND in its linked worktrees are shared.",
   "share.worktree_scope": "WT",
   "share.target": "Share target",

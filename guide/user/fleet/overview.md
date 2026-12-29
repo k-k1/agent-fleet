@@ -27,7 +27,7 @@ On a phone, open the left pane with **≡** to reach the activity bar.
 |---|---|
 | Top left | Colored agent icon and session name |
 | Top right | State, such as **Idle**, **Working…**, **Has a question**, or **Stopped** |
-| Second line | Project and branch, including status relative to the parent (for example, "parent +2 · FF ok" or "unmerged 3"), as in the repository entry in the left pane |
+| Second line | Repository and branch, including status relative to the parent (for example, "parent +2 · FF ok" or "unmerged 3"), as in the repository entry in the left pane |
 | Third line | Context usage and tokens per reply, using the same graph as the chat view |
 | Fourth line | Model, start time, waiting time, and last answer time where available |
 | Bottom | Start of the latest message, with the full text on hover |
@@ -39,7 +39,7 @@ On a phone, open the left pane with **≡** to reach the activity bar.
 
 ## Grouping and sort order
 
-- Repository headings follow project-name order and remain fixed. Base checkouts, Git worktrees, and clones in other folders share a heading when their remote URL matches.
+- Repository headings follow repository-name order and remain fixed. Base checkouts, Git worktrees, and clones in other folders share a heading when their remote URL matches.
 - Sessions outside a checkout appear last under **Other sessions**.
 - Within a heading, parent-child groups stay together. Sessions started by handoff or as child sessions appear directly below the parent in launch order. Stopped children remain under the parent.
 - Groups with sessions waiting for a user response appear first. Other running groups follow, newest first, then groups with only stopped sessions. Groups move only when they begin or finish waiting.
@@ -51,7 +51,7 @@ On a phone, open the left pane with **≡** to reach the activity bar.
 |---|---|
 | Include stopped sessions | Turn on **Show stopped** in the header. Stopped cards are dimmed. Each pane remembers the setting. |
 | Hide child sessions | Select **Collapse child sessions** on the parent card. The **+N** badge counts all hidden descendants. Select **Expand child sessions** to show them. |
-| Filter by project | Switch [working sets](working-sets.md) in the left pane. The overview uses the same filter. |
+| Filter by piece of work | Switch [working sets](working-sets.md) in the left pane. The overview uses the same filter. |
 | View the timeline | Select **Graph** in the header to open the [fleet graph](graph.md) in the same pane. |
 
 ## Card actions
@@ -107,9 +107,9 @@ Inside a lane, the most recently updated card comes first. The time is the track
 |---|---|
 | See the rest of **To do** | **To do** shows its first 12 cards. Select **Show N more** below them, and **Hide N again** to go back. |
 | Collapse a lane | Select its heading, and again to expand it. The heading keeps the count. |
-| Show one project | Choose it in the header. A project is the project of a Jira ticket, or the repository of any other item. A session with no work item belongs to the repository of its working copy. If you reload while the workspace is stopped, such a session is listed under its folder name. **All projects** removes the filter. |
+| Show one repository or Jira project | Choose it in the header. A Jira ticket belongs to its Jira project, and any other item to its repository. A session with no work item belongs to the repository of its working copy. If you reload while the workspace is stopped, such a session is listed under its folder name. **All cards** removes the filter. |
 
-Each pane remembers these. Counts, and the 12 cards of **To do**, are those of the chosen project.
+Each pane remembers these. Counts, and the 12 cards of **To do**, are those of the chosen repository or Jira project.
 
 The header switches also apply here. With **Show stopped** off, a stopped session that has no work item and nothing to answer is hidden. A working set hides a card whose driving sessions are all outside it. A card that no session drives stays, even when a session outside the set watches or reviews it.
 
@@ -141,7 +141,7 @@ The view includes running sessions and sessions that stopped within the last 24 
 - A parent card starts with children in the same group collapsed. **+N** counts hidden sessions. The question-mark count shows how many of those are running and awaiting a response. Use the left arrow to expand or collapse children. The browser remembers expanded parents.
 - Click to open the session in the current pane. Ctrl (⌘)-click or middle-click to open it in another pane. When the screen is split, select a pane number to focus the pane showing the session.
 - An expanded heading shows a count below its cards for sessions that stopped more than 24 hours ago or have no recorded stop time and are excluded from the view. Find them in **Sessions**.
-- Cards retain the same menu. The heading identifies the project, and these cards omit the token graph and start time.
+- Cards retain the same menu. The heading identifies the repository, and these cards omit the token graph and start time.
 
 ### Unattended runs
 

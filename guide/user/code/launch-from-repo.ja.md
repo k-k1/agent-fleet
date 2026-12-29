@@ -88,7 +88,7 @@ source_of_truth: "Console のセッションビュー「リポジトリ」の項
 | ブランチ切替・ブランチ名をコピー・ディレクトリ名をコピー | ブランチを切り替え、または名前をクリップボードにコピーします。 |
 | Fast-Forward | upstream へ fast-forward します。ワークツリーでは「origin/develop を Fast-Forward で取り込む」（upstream がない場合は「親を Fast-Forward で取り込む」）になります。 |
 | Git Flow を初期化… | [Git Flow を初期化する](git-flow.ja.md)を開きます。元の作業ディレクトリにのみ表示されます。 |
-| プロジェクト設定… | リポジトリにコミットされた MCP 定義を確認します（[セッションに MCP サーバーを追加する](../integrations/mcp-servers.ja.md#どのエージェントに渡るか)）。 |
+| リポジトリ設定… | リポジトリにコミットされた MCP 定義を確認します（[セッションに MCP サーバーを追加する](../integrations/mcp-servers.ja.md#どのエージェントに渡るか)）。 |
 | スキル… | リポジトリが各エージェントに渡すスキルを確認します（[手元の Claude Code の設定を持ち込む](../agents/bring-claude-setup.ja.md#スキルの確認)）。 |
 | 共有する… | この作業ディレクトリのセッションをほかのメンバーへ共有します（[会話を共有する](../team/share.ja.md)）。 |
 | Shell を起動 | その作業ディレクトリで shell セッションを起動します。 |

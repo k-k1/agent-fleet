@@ -42,7 +42,7 @@ export const sharing = {
   "share.proposal_answers": "回答",
   "share.proposal_refused": "この提案は送信できません（許可されていない内容を含んでいます）。却下してください。",
   "share.session_scope": "セッション",
-  "share.repo_scope": "プロジェクト",
+  "share.repo_scope": "リポジトリ",
   "share.repo_scope_hint": "ベースリポジトリ直下に加えて、その配下ワークツリーのセッションも共有されます。",
   "share.worktree_scope": "WT",
   "share.target": "共有対象",
