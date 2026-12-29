@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,9 +25,13 @@ type discFake struct {
 	slow    int  // the comments read of that discussion never answers
 	limited bool // comments reads answer a rate limit
 	delay   time.Duration
-	// oldCursors refuses the page cursors given out so far.
-	oldCursors bool
-	reads      map[string]int
+	// oldCursors refuses the page cursors given out so far, and slowOld never answers a page before
+	// the newest one.
+	oldCursors, slowOld bool
+	// hidden is left out of the answers: the id of a comment, or D<n> for a discussion in the list.
+	hidden    string
+	listDelay time.Duration
+	reads     map[string]int
 }
 
 type fakeDisc struct {
@@ -39,6 +44,7 @@ type fakeDisc struct {
 	comments     []*fakeComment
 	commentPages int  // so many newer pages without comments come before the one that has them
 	split        bool // the newest comment is on the newest of those pages
+	front        bool // the comments are on the newest page, and those pages come after it
 }
 
 type fakeComment struct {
@@ -134,9 +140,14 @@ func (f *discFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch req.Query {
 	case discListQuery:
 		f.reads["list"]++
+		select {
+		case <-time.After(f.listDelay):
+		case <-r.Context().Done():
+			return
+		}
 		nodes := []any{}
 		for _, x := range f.list {
-			if !f.off {
+			if !f.off && f.hidden != fmt.Sprintf("D%d", x.n) {
 				nodes = append(nodes, x.body())
 			}
 		}
@@ -156,7 +167,7 @@ func (f *discFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		if f.slow == d.n {
+		if f.slow == d.n || f.slowOld && req.Variables.Before != "" {
 			<-r.Context().Done()
 			return
 		}
@@ -183,9 +194,11 @@ func (f *discFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if d.split && page == 0 {
 			nodes = append(nodes, cs[len(cs)-1].body())
 		}
-		if page == d.commentPages {
+		if d.front && page == 0 || !d.front && page == d.commentPages {
 			for _, c := range cs {
-				nodes = append(nodes, c.body())
+				if c.id != f.hidden {
+					nodes = append(nodes, c.body())
+				}
 			}
 		}
 		answer(map[string]any{"discussion": map[string]any{"updatedAt": updated, "comments": map[string]any{
@@ -815,6 +828,118 @@ func TestDiscussionPostsAreBounded(t *testing.T) {
 	}
 }
 
+// A read that starts again from the newest page meets the posts it did not keep before: their loss
+// is not told a second time.
+func TestDiscussionLossIsNotToldAgainByAReadThatStartsAgain(t *testing.T) {
+	r := newDiscRig(t)
+	src := r.e.sources[DiscussionKind].(*GitHubDiscussions)
+	d := r.f.list[0]
+	d.commentPages, d.front = 1, true
+	r.watch("a", "o/r#1", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	src.readMax, r.f.slowOld = 500*time.Millisecond, true
+	for i := range discussionPosts + 20 {
+		r.c.add(time.Second)
+		r.comment(d, fmt.Sprint("n", i), "bob")
+	}
+	r.tick(1)
+	r.told("100 new comments and replies in discussion o/r#1. Some may be missing here")
+	src.readMax, r.f.slowOld, r.f.oldCursors = 0, false, true
+	reads := r.f.reads["comments"]
+	r.tick(discussionFailLimit + 3)
+	if n := r.f.reads["comments"] - reads; n <= discussionFailLimit {
+		t.Fatalf("%d reads: the pages did not start again", n)
+	}
+	r.told()
+}
+
+// A post GitHub leaves out of the first answer, written in the same second as the newest post that
+// was not kept, is found by the second read and said to be missing. The other posts of that second
+// are not counted again.
+func TestDiscussionPostLeftOutInTheSecondOfTheCutIsSaidToBeMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name, typ, ref, first, again string
+		hidden                       string
+	}{
+		{"comment", EventDiscussionCommented, "o/r#1",
+			"100 new comments and replies in discussion o/r#1. Some may be missing here",
+			"There were new comments and replies in discussion o/r#1. Some may be missing here", "n0"},
+		{"discussion", EventDiscussionCreated, "o/r:discussions",
+			"100 new discussions in o/r. Some may be missing here",
+			"There were new discussions in o/r. Some may be missing here", "D2"},
+		{"no comment left out", EventDiscussionCommented, "o/r#1", "100 new comments", "", ""},
+		{"no discussion left out", EventDiscussionCreated, "o/r:discussions", "100 new discussions", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDiscRig(t)
+			r.watch("a", tc.ref, UntilDeadline, tc.typ)
+			r.tick(2)
+			r.c.add(time.Second)
+			for i := range discussionPosts + 2 {
+				if tc.typ == EventDiscussionCreated {
+					r.open(2+i, "eve", "New")
+				} else {
+					r.comment(r.f.list[0], fmt.Sprint("n", i), "bob")
+				}
+			}
+			r.f.hidden = tc.hidden
+			r.tick(1)
+			r.told(tc.first)
+			r.f.hidden = ""
+			r.tick(3)
+			if tc.again == "" {
+				r.told()
+			} else {
+				r.told(tc.again)
+			}
+		})
+	}
+}
+
+// What is remembered of the posts not kept is what a later read cannot tell from their time, and no
+// more than discussionLost of it.
+func TestDiscCursorForget(t *testing.T) {
+	at := func(s int) time.Time { return time.Unix(int64(s), 0) }
+	c := discCursor{Top: at(50), Quiet: at(20), Read: map[int]discRead{1: {At: at(30)}}, Lost: []discLost{
+		{ID: "old-created", At: at(49)}, {ID: "created", At: at(50)},
+		{ID: "old-read", Num: 1, At: at(29)}, {ID: "read", Num: 1, At: at(30)},
+		{ID: "old-unread", Num: 2, At: at(19)}, {ID: "unread", Num: 2, At: at(20)},
+	}}
+	c.forget()
+	var got []string
+	for _, l := range c.Lost {
+		got = append(got, l.ID)
+	}
+	if want := []string{"created", "read", "unread"}; !slices.Equal(got, want) {
+		t.Errorf("kept %v, want %v", got, want)
+	}
+	c = discCursor{}
+	for i := range discussionLost + 5 {
+		c.lose(fmt.Sprint(i), RoleComment, 1, at(2000-i))
+	}
+	c.forget()
+	if n := len(c.Lost); n != discussionLost || c.Lost[0].ID != fmt.Sprint(discussionLost-1) {
+		t.Errorf("bounded to %d, oldest %s", n, c.Lost[0].ID)
+	}
+}
+
+// The second read of a poll has time left for it when the list was slow and the first one hangs.
+func TestFailedDiscussionHasTimeAfterASlowList(t *testing.T) {
+	r := newDiscRig(t)
+	other := r.open(2, discMe, "Other")
+	r.c.add(time.Minute)
+	r.watch("a", "o/r:discussions", UntilDeadline, EventDiscussionCommented)
+	r.tick(2)
+	r.f.fail = map[int]bool{1: true}
+	r.comment(r.f.list[0], "c2", "eve")
+	r.tick(1)
+	r.f.fail, r.f.slow = nil, 2
+	r.comment(other, "o1", "bob")
+	r.e.pollTimeout, r.f.listDelay = 2*time.Second, time.Second
+	r.tick(1)
+	r.told("comment by eve on #1")
+}
+
 // Comments do not push out a new discussion that waits, nor the other way round.
 func TestDiscussionTypesDoNotPushEachOtherOut(t *testing.T) {
 	r := newDiscRig(t)
@@ -905,18 +1030,31 @@ func TestDiscussionMissingIsNotSaidOfHistory(t *testing.T) {
 	r.told("watch=" + before)
 }
 
+// The losses of one poll are one record, so they do not use up the records and make two of
+// different polls into one, which would warn a watch made between them.
+func TestDiscCutMissFoldsWhatNobodyWasTold(t *testing.T) {
+	at := func(s int) time.Time { return time.Unix(int64(s), 0) }
+	c := discCut{}.miss(discMiss{5, at(100)}, 0)
+	for i := range discussionMisses + 5 {
+		c = c.miss(discMiss{11 + i, at(90 - i)}, 10)
+	}
+	if want := []discMiss{{5, at(100)}, {10 + discussionMisses + 5, at(90)}}; !slices.Equal(c.Missed, want) {
+		t.Errorf("kept %v, want %v", c.Missed, want)
+	}
+}
+
 func TestDiscCutMiss(t *testing.T) {
 	at := func(s int) time.Time { return time.Unix(int64(s), 0) }
 	var c discCut
 	for _, m := range []discMiss{{5, at(50)}, {4, at(40)}, {6, at(60)}, {7, at(10)}, {8, at(20)}, {7, at(5)}} {
-		c = c.miss(m)
+		c = c.miss(m, math.MaxInt) // every one told to some watch
 	}
 	if want := []discMiss{{6, at(60)}, {8, at(20)}}; !slices.Equal(c.Missed, want) {
 		t.Errorf("kept %v, want %v", c.Missed, want)
 	}
 	c = discCut{}
 	for i := range discussionMisses + 5 {
-		c = c.miss(discMiss{i, at(1000 - i)})
+		c = c.miss(discMiss{i, at(1000 - i)}, math.MaxInt)
 	}
 	if n := len(c.Missed); n != discussionMisses || c.Missed[n-1].N != discussionMisses+4 || !c.Missed[0].At.Equal(at(1000)) {
 		t.Errorf("bounded to %v", c.Missed)
