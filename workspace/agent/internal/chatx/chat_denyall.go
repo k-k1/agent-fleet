@@ -239,24 +239,35 @@ func DenyAllDestinationCached(feature string, tier OneShotTier) (d Destination, 
 	return Destination{Kind: kind, Route: route}, true
 }
 
-type onlyToKey struct{}
+type agreedKey struct{}
+
+// agreed is what a call for a told owner is held to as it is sent.
+type agreed struct {
+	to      Destination
+	allowed func() error
+}
 
 // OneShotDenyAllTo is OneShotDenyAll for a text whose owner was told where it goes: it is refused,
-// with nothing sent, when the call would reach any other destination than to.
-func OneShotDenyAllTo(ctx context.Context, to Destination, feature string, tier OneShotTier, persona, prompt string) (string, error) {
+// with nothing sent, when the call would reach any other destination than to, or when allowed says so.
+// allowed is asked last of all: the probe before it takes long enough for the owner to change their mind.
+func OneShotDenyAllTo(ctx context.Context, to Destination, allowed func() error, feature string, tier OneShotTier, persona, prompt string) (string, error) {
 	if !to.Whole() {
 		return "", fmt.Errorf("%w: no destination was agreed", ErrDenyAllUnavailable)
 	}
-	return OneShotDenyAll(context.WithValue(ctx, onlyToKey{}, to), feature, tier, persona, prompt)
+	return OneShotDenyAll(context.WithValue(ctx, agreedKey{}, agreed{to, allowed}), feature, tier, persona, prompt)
 }
 
-// destinationRefused is asked by each runner with the route it resolved for the call itself: one
-// resolved earlier could have changed since.
+// destinationRefused is asked by each runner right before it sends, with the route it resolved for the
+// call itself: one resolved earlier could have changed since.
 func destinationRefused(ctx context.Context, d Destination) error {
-	if to, bound := ctx.Value(onlyToKey{}).(Destination); bound && d != to {
+	a, bound := ctx.Value(agreedKey{}).(agreed)
+	if !bound {
+		return nil
+	}
+	if d != a.to {
 		return fmt.Errorf("%w: the call would go to another destination than the agreed one", ErrDenyAllUnavailable)
 	}
-	return nil
+	return a.allowed()
 }
 
 // PolicyRefusal is the status and code of a credential policy refusal or cancel carried by err

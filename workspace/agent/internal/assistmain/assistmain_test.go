@@ -32,6 +32,8 @@ type fixture struct {
 	known    bool
 	ask      func(ctx context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error)
 	problem  func(string) string
+	// probe runs before the call is allowed.
+	probe func()
 }
 
 func setup(t *testing.T) *fixture {
@@ -48,7 +50,13 @@ func (f *fixture) keeper(path string) *Keeper {
 		},
 		To:   func() (chatx.Destination, bool) { return f.to, f.known },
 		Lang: func() string { return "ja" },
-		Ask: func(ctx context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
+		Ask: func(ctx context.Context, to chatx.Destination, allowed func() error, trigger, persona, prompt string) (string, error) {
+			if f.probe != nil {
+				f.probe()
+			}
+			if err := allowed(); err != nil {
+				return "", err
+			}
 			return f.ask(ctx, to, trigger, persona, prompt)
 		},
 		Problem: func(s string) string {
@@ -64,7 +72,7 @@ func (f *fixture) keeper(path string) *Keeper {
 
 func (f *fixture) open(handed ...Fact) View {
 	f.Helper()
-	v, err := f.k.Open(context.Background(), Handed{Facts: handed})
+	v, err := f.k.Open(context.Background(), Handed{Facts: handed, signed: true})
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -190,12 +198,12 @@ func TestARequestThatWasGivenUpWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	path, asked := f.k.Path(), 0
 	f.k.Path = func() string {
-		if asked++; asked == 6 { // the write, after the voice, the answers, the lock and both reads
+		if asked++; asked == 7 { // the write, after the voice, the answers, the lock, the claims and both reads
 			cancel()
 		}
 		return path
 	}
-	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 6 {
+	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 7 {
 		t.Errorf("err = %v after %d paths", err, asked)
 	}
 	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {

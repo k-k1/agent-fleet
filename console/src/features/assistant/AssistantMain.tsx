@@ -77,9 +77,10 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
 
   const putVoice = useCallback((v: Voice) => {
     setView((now) => now && { ...now, voice: v });
-    // The same destination stays the same object: a new one would be reported as shown once more.
+    // The same destination stays the same object: a new one would be reported as shown once more. One
+    // that is no longer the destination goes: reporting it would take the place of the present one's.
     const { to } = v;
-    if (to && !v.seen) setFirst((now) => (now?.kind === to.kind && now.route === to.route ? now : to));
+    if (to) setFirst((now) => (now?.kind === to.kind && now.route === to.route ? now : v.seen ? null : to));
   }, []);
 
   const load = useCallback(async (refresh?: string) => {
@@ -95,7 +96,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     setFailed(false);
     setView(r);
     if (r.voice) putVoice(r.voice);
-    if (refresh ? r.workspace === "read" : r.messages?.some((m) => m.press === press.current)) press.current = "";
+    if (r.voice && !r.voice.seen) shownFor.current = null; // another tab can have been told of another one
+    // Without a message of its own the press waits for the summary that is being written, and after
+    // that it is sent again. With none being written it never gets one (an older Control Plane).
+    const waits = r.workspace !== "read" || !refresh || r.messages?.some((m) => m.said?.state === "writing");
+    if (r.messages?.some((m) => m.press === press.current) || !waits) press.current = "";
     const last = r.messages?.at(-1)?.id;
     if (r.messages && last && last !== newest.current) {
       newest.current = last;
@@ -121,8 +126,20 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const writing = view?.messages?.find((m) => m.said?.state === "writing")?.id;
   const checking = !!view?.voice?.checking;
   const [tick, setTick] = useState(0);
+  const looks = useRef(0);
+  useEffect(() => {
+    looks.current = 0;
+  }, [writing, checking]);
   useEffect(() => {
     if (!writing && !checking) return;
+    // The Agent ends both by itself. When it no longer answers, or no longer knows the message, the
+    // view ends them.
+    const giveUp = () =>
+      setView((now) => now && {
+        ...now,
+        voice: now.voice && { ...now.voice, checking: false },
+        messages: now.messages?.map((m) => (m.id === writing ? { ...m, said: { state: "failed" } } : m)),
+      });
     let gone = false;
     const timer = setTimeout(async () => {
       if (!document.hidden) {
@@ -131,6 +148,12 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
           checking ? assistantVoice().catch(() => null) : null,
         ]);
         if (gone || rev !== getFoldScopeRev()) return;
+        if (++looks.current >= MAX_LOOKS) return giveUp();
+        if (m && "error" in m && m.error.status === 404) {
+          giveUp();
+          void load();
+          return;
+        }
         if (m && "id" in m && m.said?.state !== "writing") {
           setView((now) => now && { ...now, messages: now.messages?.map((x) => (x.id === m.id ? m : x)) });
         }
@@ -142,7 +165,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       gone = true;
       clearTimeout(timer);
     };
-  }, [writing, checking, tick, rev, putVoice]);
+  }, [writing, checking, tick, rev, putVoice, load]);
 
   const changeVoice = async (change: Parameters<typeof setAssistantVoice>[0]) => {
     const v = await setAssistantVoice(change).catch(() => null);
@@ -260,7 +283,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       )}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
-        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage to={first} off={view.voice.off} turn={turn} />}>
+        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage key={`${first.kind} ${first.route}`} to={first} off={view.voice.off} turn={turn} />}>
             {view.workspace === "read" && view.voice && (
               <Foot voice={view.voice} pausedAbove={!!first} busy={loading || !!writing} onRefresh={refresh} turn={turn} />
             )}
@@ -275,6 +298,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
 
 const NONE: Thread[] = [];
 const POLL_MS = 3000;
+const MAX_LOOKS = 100; // longer than the Agent waits for a call
 
 /** The id of one press. randomUUID is missing on a page that is not served over TLS. */
 const newPress = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -341,6 +365,8 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload, first, children }:
   const body = useRef<HTMLDivElement>(null);
   const has = messages.length > 0;
   const atEnd = useRef(true);
+  // The lines of the first message that were on screen. Its end alone does not show where the text goes.
+  const lines = useRef(new WeakSet<Element>());
   // At the first message of all, which stands before the unread ones, at the first unread message, or at the end when there is none. A message that arrives later moves
   // only a reader who was at the end.
   useEffect(() => {
@@ -372,9 +398,16 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload, first, children }:
       const covered = (y: number) =>
         typeof document.elementFromPoint === "function" && !el.contains(document.elementFromPoint(left + el.clientWidth / 2, y));
       let hidden = false;
+      for (const li of el.querySelectorAll(`[data-msg="${FIRST}"] li`)) {
+        const r = li.getBoundingClientRect();
+        if (r.top < top - 1 || r.bottom > bottom + 1) continue;
+        if (covered(r.top + 1) || covered(r.bottom - 1)) hidden = true;
+        else lines.current.add(li);
+      }
       const shown = [...el.querySelectorAll<HTMLElement>("[data-msg]")].filter((m) => {
         const end = m.getBoundingClientRect().bottom;
         if (end <= top || end > bottom + 1) return false;
+        if (m.dataset.msg === FIRST && [...m.querySelectorAll("li")].some((li) => !lines.current.has(li))) return false;
         if (!covered(Math.min(end, bottom) - 1)) return true;
         hidden = true;
         return false;

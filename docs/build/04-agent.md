@@ -909,10 +909,15 @@ the member has read; it never goes back.
   message that names the destination (agent kind and model route), and reports it as shown through the
   signed `POST /assistant/voice`. Until then, for any other destination, while the member has it
   paused, and when a call fails, the summary has the fixed wording. `chatx.OneShotDenyAllTo` compares
-  the destination again with the route it resolved for the call itself.
+  the destination again with the route it resolved for the call itself, and asks for the member's choices
+  once more after its probe, right before the text goes out. The request has to carry the Control
+  Plane's member-origin mark: without it (an older Control Plane, a session of the workspace) the view is
+  answered, and no model writes.
 - **The message is the claim of its call.** It is stored in fixed wording (`said.state` `writing`)
-  before the call, which runs after the answer; `GET /assistant/messages/{id}` follows it without a
+  before the call, which runs beside the answer; `GET /assistant/messages/{id}` follows it without a
   collection. A call that failed, or whose Agent ended, reads `failed` and is never made again.
+  `assistant-main/claims.json` keeps the claims apart, because a damaged conversation starts over and an
+  older Agent saves it without the fields it does not know. While that file cannot be read, no model writes.
   "New summary" sends the id of its press as `refresh`, which writes one summary however often it
   arrives, also while the daily one is paused.
 - **The call has no tools and gets data, and its reply is data.** It gets the facts under ids made for

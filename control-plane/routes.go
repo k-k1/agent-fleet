@@ -679,7 +679,17 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
 		ctx, untrack := cfg.mgr.memberConns.track(r.Context(), mv.MembershipID)
 		defer untrack()
-		find := func(ctx context.Context) (runtime.Runtime, error) { return cfg.mgr.existingRuntime(ctx, ident, mv) }
+		var ws *resolved
+		find := func(ctx context.Context) (runtime.Runtime, error) {
+			var err error
+			if ws, err = cfg.mgr.existing(ctx, ident, mv); err != nil || ws == nil {
+				return nil, err
+			}
+			return ws.rt, nil
+		}
+		sign := func(body []byte) (string, string) {
+			return memberOriginHeader, cfg.mgr.signAssistantMain(r, ws, body)
+		}
 		audience := func(ctx context.Context, at assistfacts.Place) ([]string, error) {
 			res, aerr := cfg.mgr.resolveByMembership(ctx, ident.ID, mv.MembershipID)
 			if aerr != nil {
@@ -687,10 +697,28 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 			}
 			return handoff.launchAudience(r.WithContext(ctx), res, at)
 		}
-		c.HandleMain(w, r.WithContext(ctx), mv, find, audience, agentHTTPClient)
+		c.HandleMain(w, r.WithContext(ctx), mv, find, audience, sign, agentHTTPClient)
 	}))
 	mux.HandleFunc("POST /api/assistant/answer", handoff.withExisting(handoff.assistantAnswer))
 	mux.HandleFunc("POST /api/assistant/start", handoff.withExisting(handoff.assistantStart))
+}
+
+// signAssistantMain marks the Control Plane's facts and a press on "New summary" as the member's. "" is
+// no mark: another page than the Console sent the request, or signing is off. The view is answered all
+// the same.
+func (m *manager) signAssistantMain(r *http.Request, res *resolved, body []byte) string {
+	aerr := memberOriginRequestCheck(r)
+	if aerr == nil && res.ws.MembershipID != res.mv.MembershipID {
+		aerr = &apiError{http.StatusForbidden, "forbidden", "not the member's own workspace"}
+	}
+	mark := ""
+	if aerr == nil {
+		mark, aerr = m.memberOriginSign(res, http.MethodPost, "/assistant/main", "", body, time.Now())
+	}
+	if aerr != nil {
+		log.Printf("assistant: the request goes unmarked: %s", aerr.message)
+	}
+	return mark
 }
 
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {

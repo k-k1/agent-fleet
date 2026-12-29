@@ -26,7 +26,10 @@ vi.stubGlobal(
 // The first message is below the screen until `below` is false.
 let below = false;
 Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 100 });
+// The line that names the destination is above the pane while this is true.
+let above = false;
 HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+  if (above && this.tagName === "LI" && this.textContent?.includes("Sent to:")) return { top: -50, bottom: -20 } as DOMRect;
   return { top: 0, bottom: this.dataset.msg === "first" && below ? 500 : 100 } as DOMRect;
 };
 Element.prototype.scrollIntoView = () => {};
@@ -75,6 +78,7 @@ beforeEach(() => {
   localStorage.clear();
   calls.length = 0;
   below = false;
+  above = false;
   message = () => json({});
   voiceNow = () => json({ to, seen: true, off: false, extracts: true });
   setVoice = (b) => json({ to, seen: true, off: !!b.off, extracts: b.extracts ?? true });
@@ -107,6 +111,34 @@ describe("the first message", () => {
     await settle();
     expect(posted("voice")).toHaveLength(1);
     expect(posted("assistant/read")).toEqual([{ id: "m1" }]); // it is no message of the record
+  });
+
+  it("is not shown by its end alone", async () => {
+    main = () => json(view({ seen: false }));
+    above = true;
+    await show(<AssistantMain />);
+    expect(posted("voice")).toEqual([]);
+    above = false;
+    await act(async () => document.querySelector(".asstmain-body")!.dispatchEvent(new Event("scroll")));
+    await settle();
+    expect(posted("voice")).toEqual([{ seen: to }]);
+  });
+
+  it("follows the destination through changes in another tab", async () => {
+    const back = async () => {
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      await settle();
+    };
+    main = () => json(view({ seen: false }));
+    await show(<AssistantMain />);
+    main = () => json(view({ to: { kind: "claude", route: "bedrock" }, seen: true }));
+    await back();
+    expect(host.textContent).not.toContain("Sent to:");
+    main = () => json(view({ seen: false }));
+    await back();
+    expect(posted("voice")).toEqual([{ seen: to }, { seen: to }]);
+    await back(); // it was recorded, and lost again to another tab
+    expect(posted("voice")).toHaveLength(3);
   });
 
   it("is reported once, whatever the answer says", async () => {
@@ -168,6 +200,7 @@ describe("the first message", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     main = () => json(view({ to: undefined, checking: true, seen: false }));
     voiceNow = () => json({ to: { kind: "claude", route: "bedrock" }, seen: false, off: false, extracts: true });
+    setVoice = () => json({ to: { kind: "claude", route: "bedrock" }, seen: true, off: false, extracts: true });
     await show(<AssistantMain />);
     expect(host.textContent).not.toContain("Sent to:");
     await poll();
@@ -221,6 +254,29 @@ describe("a summary of a model's", () => {
     expect(posted("assistant/main")).toHaveLength(1);
   });
 
+  it("is followed no longer when the Agent does not know it, or does not answer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    main = () => json(view({}, [summary({ said: { state: "writing" } })]));
+    message = () => json({ error: { code: "x", message: "x" } }, 404);
+    await show(<AssistantMain />);
+    main = () => json(view({}, [summary({ id: "m2" })]));
+    await poll();
+    await settle();
+    expect(posted("assistant/main")).toHaveLength(2);
+    expect(button("New summary")!.disabled).toBe(false);
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    main = () => json(view({}, [summary({ said: { state: "writing" } })]));
+    message = () => json({ error: { code: "x", message: "x" } }, 502);
+    await show(<AssistantMain />);
+    for (let i = 0; i < 100; i++) await poll();
+    expect(button("New summary")!.disabled).toBe(false);
+    const n = calls.length;
+    await poll();
+    expect(calls).toHaveLength(n);
+  });
+
   it("falls back to the fixed wording", async () => {
     main = () => json(view({}, [summary({ said: { state: "failed" } })]));
     await show(<AssistantMain />);
@@ -258,6 +314,20 @@ describe("New summary", () => {
     await settle();
     await press("New summary");
     expect(new Set(presses()).size).toBe(2);
+  });
+
+  it("keeps a press that came while another summary was being written", async () => {
+    main = () => json(view({}));
+    await show(<AssistantMain />);
+    main = () => json(view({}, [summary({ said: { state: "writing" } })]));
+    await press("New summary");
+    main = () => json(view({}));
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    await press("New summary"); // answered without a message of its own and with none being written
+    await press("New summary");
+    expect(presses()[1]).toBe(presses()[0]);
+    expect(presses()[2]).not.toBe(presses()[0]);
   });
 
   it("works while the daily summary is paused", async () => {

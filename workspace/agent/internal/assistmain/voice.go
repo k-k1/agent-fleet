@@ -105,7 +105,9 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.Seen != nil {
+	// A tab can still show the message of a destination that has changed since. It must not take the
+	// place of what was shown for the present one.
+	if to, known := k.To(); c.Seen != nil && known && *c.Seen == to {
 		v.Seen = c.Seen
 	}
 	if c.Off != nil {

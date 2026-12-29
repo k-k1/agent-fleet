@@ -50,9 +50,9 @@ func TestExistingRuntimeCreatesNoWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := (&manager{store: st}).existingRuntime(ctx, ident, store.MembershipView{MembershipID: mem.ID, TenantID: res.ws.TenantID})
-	if rt != nil || err != nil {
-		t.Errorf("runtime = %v, err = %v", rt, err)
+	ws, err := (&manager{store: st}).existing(ctx, ident, store.MembershipView{MembershipID: mem.ID, TenantID: res.ws.TenantID})
+	if ws != nil || err != nil {
+		t.Errorf("workspace = %v, err = %v", ws, err)
 	}
 	if _, ok, err := st.GetWorkspaceByMembership(ctx, mem.ID); ok || err != nil {
 		t.Errorf("a workspace was made (%v, %v)", ok, err)
@@ -80,9 +80,9 @@ func TestExistingRuntimeOfAWorkspaceDeletedMeanwhile(t *testing.T) {
 	defer cleanup()
 	s := &deletedMeanwhile{Store: st}
 	m := &manager{store: s, rts: map[string]cachedRT{}}
-	rt, err := m.existingRuntime(context.Background(), res.ident, res.mv)
-	if rt != nil || err != nil || s.asked != 2 {
-		t.Errorf("runtime = %v, err = %v, asked %d times", rt, err, s.asked)
+	ws, err := m.existing(context.Background(), res.ident, res.mv)
+	if ws != nil || err != nil || s.asked != 2 {
+		t.Errorf("workspace = %v, err = %v, asked %d times", ws, err, s.asked)
 	}
 }
 

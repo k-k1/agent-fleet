@@ -49,6 +49,9 @@ type mainAnswer struct {
 // Audience answers who else will see a session started at a place, by name and in a fixed order.
 type Audience func(ctx context.Context, at Place) ([]string, error)
 
+// Sign answers the header that marks the body as sent for the member, and its value.
+type Sign func(body []byte) (header, mark string)
+
 // HandleMain is POST /api/assistant/main. It hands the Control Plane's facts down to a running Agent,
 // which joins them with its own and answers the conversation. Without that the answer is the
 // Control Plane's facts alone, and says so. It never starts the workspace.
@@ -56,8 +59,11 @@ type Audience func(ctx context.Context, at Place) ([]string, error)
 // find answers the member's workspace, nil when there is none. It is asked here and not before, so
 // that a workspace that cannot be resolved does not take the Control Plane's own facts with it.
 //
+// sign marks what goes to the Agent as the member's own request; without a mark ("") the Agent reads
+// and joins the same, but no model writes.
+//
 // A body {"refresh": id} is the member's press on "New summary", which the Agent claims by its id.
-func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.MembershipView, find func(context.Context) (runtime.Runtime, error), audience Audience, client *http.Client) {
+func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.MembershipView, find func(context.Context) (runtime.Runtime, error), audience Audience, sign Sign, client *http.Client) {
 	var asked struct {
 		Refresh string `json:"refresh"`
 	}
@@ -90,7 +96,7 @@ func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.
 		// A state that could not be read is not "stopped", which is what State would make of it.
 		var state string
 		if state, err = runtime.StateWithError(r.Context(), rt); err == nil && state == "running" {
-			if out, err = askAgent(r.Context(), rt, client, handed); err == nil {
+			if out, err = askAgent(r.Context(), rt, sign, client, handed); err == nil {
 				out.Offers, err = shownOffers(r.Context(), out.Offers, audience)
 			}
 		}
@@ -110,7 +116,7 @@ func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.
 	writeJSON(w, http.StatusOK, out)
 }
 
-func askAgent(ctx context.Context, rt runtime.Runtime, client *http.Client, handed []byte) (mainAnswer, error) {
+func askAgent(ctx context.Context, rt runtime.Runtime, sign Sign, client *http.Client, handed []byte) (mainAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, agentWait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rt.Endpoint()+"/assistant/main", bytes.NewReader(handed))
@@ -120,6 +126,9 @@ func askAgent(ctx context.Context, rt runtime.Runtime, client *http.Client, hand
 	req.Header.Set("Content-Type", "application/json")
 	if tok := rt.Token(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if header, mark := sign(handed); mark != "" {
+		req.Header.Set(header, mark)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

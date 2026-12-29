@@ -89,6 +89,9 @@ type Handed struct {
 	Facts   []Fact               `json:"facts"`
 	Sources []assistfacts.Source `json:"sources"`
 	Refresh string               `json:"refresh,omitempty"`
+	// signed: the member's own request, by the Control Plane's mark. Any other, from an older Control
+	// Plane or a session of the workspace, moves no model.
+	signed bool
 }
 
 // View is the answer: the conversation, and everything that waits now.
@@ -134,10 +137,10 @@ type Keeper struct {
 	// Over is assistfacts.Ledger.Over.
 	Over func(key, version string) bool
 	// To is where a model call would go now; ok is false while that is not known yet. Ask makes the
-	// one call, to that destination or not at all. Problem is the scanner of assistfacts.Clean, Lang
+	// one call, to that destination or not at all, and asks allowed right before the text goes out. Problem is the scanner of assistfacts.Clean, Lang
 	// the language the member reads.
 	To      func() (to chatx.Destination, ok bool)
-	Ask     func(ctx context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error)
+	Ask     func(ctx context.Context, to chatx.Destination, allowed func() error, trigger, persona, prompt string) (string, error)
 	Problem func(string) string
 	Lang    func() string
 
@@ -160,12 +163,16 @@ var ErrUnknownMessage = errors.New("no such message")
 // midnight speaks of the day before, and must not take the place of the new day's summary.
 //
 // A model writes the summary only when the member may be written to (Voice). Its message is stored
-// first, in fixed wording, and is the claim: whatever becomes of the call, it is not made again.
+// first, in fixed wording, then its claim: whatever becomes of the call, it is not made again.
 func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	asked := k.Now()
 	voice, voiceView := k.voiceNow()
-	speaks := voice.speaks(handed.Refresh != "") && voiceView.reaches(voice)
-	own, err := k.Collect(ctx, speaks && !voice.NoExtracts && k.due(asked, handed.Refresh))
+	press := handed.Refresh
+	if !handed.signed {
+		press = ""
+	}
+	may := func() bool { return handed.signed && voice.speaks(press != "") && voiceView.reaches(voice) }
+	own, err := k.Collect(ctx, may() && !voice.NoExtracts && k.due(asked, press))
 	if err != nil {
 		return View{}, err
 	}
@@ -198,12 +205,19 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		k.follow(&rec, own.Facts)
 		threadsChanged = !slices.Equal(was, rec.Threads)
 	}
+	claims, err := k.claims()
+	if err != nil {
+		log.Printf("assistant: %v", err) // the summary keeps its fixed wording
+	}
+	if claims.pressed(press) {
+		press = "" // sent again: no more than a look
+	}
 	var writing *Message
-	if day, due := rec.due(asked, k.Now(), handed.Refresh); due {
+	if day, due := rec.due(asked, k.Now(), press); due {
 		n := min(len(facts), maxProposals)
-		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: handed.Refresh,
+		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
 			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)}
-		if speaks && len(facts) > 0 {
+		if err == nil && len(facts) > 0 && may() && !(press == "" && claims.day(day)) {
 			m.Said, writing = &Said{State: SaidWriting}, &m
 		}
 		rec.say(m)
@@ -216,11 +230,14 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		}
 	}
 	if writing != nil {
+		if err := k.keepClaim(claims, claim{ID: writing.ID, Day: writing.Day, Press: press}); err != nil {
+			return View{}, err
+		}
 		told := rec.told(writing.ID)
 		k.writes.Add(1)
 		go func() {
 			defer k.writes.Done()
-			k.speak(writing.ID, *voice.Seen, handed.Refresh != "", material{facts: facts, offers: v.Offers, extracts: own.Extracts, unsure: writing.Unsure, told: told})
+			k.speak(writing.ID, *voice.Seen, press != "", material{facts: facts, offers: v.Offers, extracts: own.Extracts, unsure: writing.Unsure, told: told})
 		}()
 	}
 	// After the lines about them: the other way round, a request given up in between loses a line.
@@ -293,6 +310,9 @@ func mended(raws []json.RawMessage, readTo string) record {
 	for _, raw := range raws {
 		var m Message
 		err := json.Unmarshal(raw, &m) // a field of another type leaves the others, the id too
+		if err == nil && !m.Said.whole() {
+			m.Said = &Said{State: SaidFailed} // of a newer Agent: its facts still stand in fixed wording
+		}
 		if err != nil || !m.whole() || ids[m.ID] {
 			if readTo != "" && m.ID == readTo && !ids[m.ID] { // what is before it was read too
 				out.ReadTo = ""
@@ -312,7 +332,7 @@ func mended(raws []json.RawMessage, readTo string) record {
 }
 
 func (m Message) whole() bool {
-	return m.ID != "" && m.Kind != "" && m.At != "" && (m.Kind != KindThread || m.Thread.whole()) && m.Said.whole() &&
+	return m.ID != "" && m.Kind != "" && m.At != "" && (m.Kind != KindThread || m.Thread.whole()) &&
 		!slices.ContainsFunc(m.Facts, func(f Fact) bool {
 			return f.Key == "" || f.Version == "" || f.Kind == "" || f.Seen == "" || f.Since == "" || f.ObservedAt == "" || len(f.Reasons) == 0
 		}) &&

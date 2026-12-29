@@ -14,19 +14,27 @@ func TestOneShotDenyAllToSendsOnlyWhereItWasAgreed(t *testing.T) {
 	const route = "anthropic-subscription"
 	for name, c := range map[string]struct {
 		to   Destination
+		no   error
 		runs int // the probe, and the call
 		ok   bool
 	}{
-		"the agreed one": {Destination{session.KindClaude, route}, 2, true},
-		"another route":  {Destination{session.KindClaude, "anthropic-api"}, 1, false},
-		"another kind":   {Destination{session.KindCodex, route}, 1, false},
-		"none":           {Destination{}, 0, false},
+		"the agreed one":                {Destination{session.KindClaude, route}, nil, 2, true},
+		"another route":                 {Destination{session.KindClaude, "anthropic-api"}, nil, 1, false},
+		"another kind":                  {Destination{session.KindCodex, route}, nil, 1, false},
+		"none":                          {Destination{}, nil, 0, false},
+		"forbidden while the probe ran": {Destination{session.KindClaude, route}, ErrDenyAllUnavailable, 1, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			denyAllEnv(t)
 			launchesOn(t, map[string]string{session.KindClaude: route})
 			logDir := fakeDenyAllClaude(t, cleanProbe, cleanRun)
-			reply, err := OneShotDenyAllTo(context.Background(), c.to, usagex.FeatureAssistantSummary, OneShotProse, "persona", secretPrompt)
+			allowed := func() error {
+				if n := invocations(t, logDir); n != 1 {
+					t.Errorf("asked after %d runs, want it between the probe and the call", n)
+				}
+				return c.no
+			}
+			reply, err := OneShotDenyAllTo(context.Background(), c.to, allowed, usagex.FeatureAssistantSummary, OneShotProse, "persona", secretPrompt)
 			if (err == nil) != c.ok || (reply != "") != c.ok || !c.ok && !errors.Is(err, ErrDenyAllUnavailable) {
 				t.Errorf("reply %q, err %v", reply, err)
 			}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"time"
@@ -35,21 +36,25 @@ var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Colle
 		}
 		return to, ok
 	},
-	Ask: func(ctx context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
+	Ask: func(ctx context.Context, to chatx.Destination, allowed func() error, trigger, persona, prompt string) (string, error) {
 		ctx = usagex.WithTag(ctx, usagex.Tag{Feature: usagex.FeatureAssistantSummary, Trigger: trigger})
-		return chatx.OneShotDenyAllTo(ctx, to, usagex.FeatureAssistantSummary, chatx.OneShotProse, persona, prompt)
+		return chatx.OneShotDenyAllTo(ctx, to, allowed, usagex.FeatureAssistantSummary, chatx.OneShotProse, persona, prompt)
 	}}
 
 // HandleOpen is POST /assistant/main. Only the Control Plane calls it, with its own facts; a POST
-// because the first call of a day writes that day's summary.
+// because the first call of a day writes that day's summary. Only one with the member's mark can have
+// a model write it.
 func HandleOpen(w http.ResponseWriter, r *http.Request) { handleOpen(w, r, agentKeeper) }
 
 func handleOpen(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	var in Handed
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxHanded)).Decode(&in); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHanded))
+	if err != nil || json.Unmarshal(body, &in) != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
+	_, err = memberorigin.Verify(r, body)
+	in.signed = err == nil
 	if len(in.Refresh) > maxPress {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "refresh is too long")
 		return

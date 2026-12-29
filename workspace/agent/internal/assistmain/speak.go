@@ -24,8 +24,9 @@ const (
 	lostAfter = writeTimeout + time.Minute
 	maxReply  = 64 << 10
 	// The input of one call.
-	maxTold  = 60 // facts, most pressing first
-	maxField = 200
+	maxTold    = 60 // facts, most pressing first
+	maxField   = 200
+	maxReasons = 8
 	// The fields of the reply, in characters.
 	maxSentence   = 400
 	maxPromptPart = 800
@@ -103,20 +104,27 @@ func (k *Keeper) Message(id string) (Message, error) {
 // meanwhile: yesterday's summary has no place after it. A press writes nothing beside a summary that
 // is being written, nor twice.
 func (r record) due(asked, now time.Time, press string) (day string, due bool) {
+	if press != "" && slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Press == press }) {
+		press = ""
+	}
 	day, today := asked.Format(time.DateOnly), now.Format(time.DateOnly)
 	if !slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
 		return day, true
 	}
 	return "", press != "" && !slices.ContainsFunc(r.Messages, func(m Message) bool {
-		return m.Press == press || m.Said != nil && m.Said.State == SaidWriting && !m.lost(now)
+		return m.Said != nil && m.Said.State == SaidWriting && !m.lost(now)
 	})
 }
 
 // due is a first look without the lock, so that the extracts are read only for a summary.
 func (k *Keeper) due(asked time.Time, press string) bool {
 	rec, err := k.load()
-	if err != nil {
+	claims, err2 := k.claims()
+	if err != nil || err2 != nil {
 		return false
+	}
+	if claims.pressed(press) {
+		press = ""
 	}
 	_, due := rec.due(asked, k.Now(), press)
 	return due
@@ -198,11 +206,24 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 	if err != nil {
 		return Said{}, nil, false, err
 	}
+	// Under the lock of SetVoice: a change that was answered before this holds for the call.
+	allowed := func() error {
+		unlock, err := k.lock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		v, err := k.voice()
+		if err == nil && (!v.speaks(pressed) || *v.Seen != to || quoted && v.NoExtracts) {
+			err = errors.New("the member changed what the Assistant may send")
+		}
+		return err
+	}
 	trigger := usagex.TriggerAuto
 	if pressed {
 		trigger = usagex.TriggerManual
 	}
-	reply, err := k.Ask(ctx, to, trigger, SummaryPersona(lang), SummaryInstructions(lang)+"\n"+data)
+	reply, err := k.Ask(ctx, to, allowed, trigger, SummaryPersona(lang), SummaryInstructions(lang)+"\n"+data)
 	if err != nil {
 		return Said{}, nil, quoted, err
 	}
@@ -250,6 +271,13 @@ func (k *Keeper) input(in material) (data string, ids map[string]Fact, quoted bo
 		s, _, _ = assistfacts.Clean(s, k.Problem, maxField)
 		return s
 	}
+	all := func(list []string) []string {
+		out := []string{}
+		for _, s := range list[:min(len(list), maxReasons)] {
+			out = append(out, clean(s))
+		}
+		return out
+	}
 	out := toldInput{Now: k.Now().Format(time.RFC3339), Facts: []toldFact{}}
 	bySession := map[string][]toldQuotes{}
 	var order []string
@@ -269,8 +297,8 @@ func (k *Keeper) input(in material) (data string, ids map[string]Fact, quoted bo
 			out.NotTold = len(in.facts) - i
 			break
 		}
-		t := toldFact{ID: "f" + strconv.Itoa(i+1), Kind: f.Kind, Reasons: f.Reasons, Title: clean(f.Title), Item: clean(f.Item), Repo: clean(f.Repo),
-			Folder: clean(f.Folder), Branch: clean(f.Branch), Since: f.Since, Old: f.Seen != assistfacts.SeenNow, Told: in.told[f.Key+"\n"+f.Version],
+		t := toldFact{ID: "f" + strconv.Itoa(i+1), Kind: clean(f.Kind), Reasons: all(f.Reasons), Title: clean(f.Title), Item: clean(f.Item), Repo: clean(f.Repo),
+			Folder: clean(f.Folder), Branch: clean(f.Branch), Since: clean(f.Since), Old: f.Seen != assistfacts.SeenNow, Told: in.told[f.Key+"\n"+f.Version],
 			CanStart: offered(in.offers, f)}
 		for _, s := range f.Sessions {
 			if d := clean(s.Display); d != "" && len(t.Sessions) < 3 {
@@ -285,8 +313,8 @@ func (k *Keeper) input(in material) (data string, ids map[string]Fact, quoted bo
 	for _, name := range order {
 		out.Others = append(out.Others, bySession[name]...)
 	}
-	for _, u := range in.unsure {
-		out.Unsure = append(out.Unsure, u.Source)
+	for _, u := range in.unsure[:min(len(in.unsure), maxTold)] {
+		out.Unsure = append(out.Unsure, clean(u.Source))
 	}
 	b, err := json.Marshal(out)
 	if err != nil {

@@ -45,7 +45,7 @@ func (unreadable) StateWithError(context.Context) (string, error) {
 func TestAStateThatCouldNotBeReadIsNotStopped(t *testing.T) {
 	f := setup(t)
 	rec := httptest.NewRecorder()
-	f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(unreadable{fakeRuntime{state: "none"}}), nobody, http.DefaultClient)
+	f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(unreadable{fakeRuntime{state: "none"}}), nobody, unsigned, http.DefaultClient)
 	if body := rec.Body.String(); rec.Code != 200 || !strings.Contains(body, `"workspace":"failed"`) || strings.Contains(body, "inner") {
 		t.Errorf("%d %s", rec.Code, body)
 	}
@@ -67,6 +67,8 @@ func TestAnAnswerThatDroppedAFieldIsRefused(t *testing.T) {
 	}
 }
 
+func unsigned([]byte) (string, string) { return "X-Mark", "" }
+
 // Without a workspace, or with one that cannot be resolved, the Control Plane's facts are told.
 func TestHandleMainWithoutAWorkspace(t *testing.T) {
 	for want, err := range map[string]error{WorkspaceStopped: nil, WorkspaceFailed: errors.New("inner detail")} {
@@ -74,7 +76,7 @@ func TestHandleMainWithoutAWorkspace(t *testing.T) {
 		f.schedule(func(s *store.Schedule) { s.ApprovalPending = true })
 		rec := httptest.NewRecorder()
 		f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv,
-			func(context.Context) (runtime.Runtime, error) { return nil, err }, nobody, http.DefaultClient)
+			func(context.Context) (runtime.Runtime, error) { return nil, err }, nobody, unsigned, http.DefaultClient)
 		body := rec.Body.String()
 		if rec.Code != 200 || !strings.Contains(body, `"workspace":"`+want+`"`) || !strings.Contains(body, `"schedule:s1"`) || strings.Contains(body, "inner") {
 			t.Errorf("%s: %d %s", want, rec.Code, body)
@@ -166,7 +168,7 @@ func TestHandleMain(t *testing.T) {
 			}))
 			defer agent.Close()
 			rec := httptest.NewRecorder()
-			f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(fakeRuntime{state: c.state, endpoint: agent.URL}), nobody, agent.Client())
+			f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(fakeRuntime{state: c.state, endpoint: agent.URL}), nobody, unsigned, agent.Client())
 			var out struct {
 				Workspace, ReadTo string
 				Messages, Facts   []map[string]any
@@ -194,6 +196,22 @@ func TestHandleMain(t *testing.T) {
 	}
 }
 
+// The mark covers the very bytes that go out.
+func TestTheHandedBodyIsMarked(t *testing.T) {
+	f := setup(t)
+	var signed, got, mark string
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got, mark = string(b), r.Header.Get("X-Mark")
+	}))
+	defer agent.Close()
+	sign := func(body []byte) (string, string) { signed = string(body); return "X-Mark", "m" }
+	f.c.HandleMain(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(fakeRuntime{state: "running", endpoint: agent.URL}), nobody, sign, agent.Client())
+	if mark != "m" || got == "" || got != signed {
+		t.Errorf("mark %q, sent %q, signed %q", mark, got, signed)
+	}
+}
+
 // The press goes down as it came, and nothing else of the request does.
 func TestAPressOnNewSummaryIsHandedDown(t *testing.T) {
 	f := setup(t)
@@ -209,7 +227,7 @@ func TestAPressOnNewSummaryIsHandedDown(t *testing.T) {
 	defer agent.Close()
 	post := func(body string) int {
 		rec := httptest.NewRecorder()
-		f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", strings.NewReader(body)), f.mv, found(fakeRuntime{state: "running", endpoint: agent.URL}), nobody, agent.Client())
+		f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", strings.NewReader(body)), f.mv, found(fakeRuntime{state: "running", endpoint: agent.URL}), nobody, unsigned, agent.Client())
 		return rec.Code
 	}
 	if code := post(`{"refresh":"p1","facts":[{"key":"forged"}]}`); code != 200 || got.Refresh != "p1" || len(got.Facts) != 0 {
@@ -228,7 +246,7 @@ func TestHandleMainWithoutItsOwnFacts(t *testing.T) {
 	f := setup(t)
 	f.c = f.collector(&brokenStore{Store: f.st, ledger: errors.New("down")})
 	rec := httptest.NewRecorder()
-	f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(fakeRuntime{state: "stopped"}), nobody, http.DefaultClient)
+	f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", nil), f.mv, found(fakeRuntime{state: "stopped"}), nobody, unsigned, http.DefaultClient)
 	var out Snapshot
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 || len(out.Sources) != 3 {
 		t.Fatalf("%d %s %v", rec.Code, rec.Body, err)
