@@ -686,8 +686,10 @@ type CreateReq struct {
 	ProjectID    string `json:"project_id,omitempty"`
 	ProjectRepo  string `json:"project_repo,omitempty"`
 	ProjectFiles bool   `json:"project_files,omitempty"`
-	// projectID and projectPrompt are what that route checked and composed. Unexported like mcp.
+	// projectID, projectStill and projectPrompt are what that route checked and composed. Unexported
+	// like mcp.
 	projectID     string
+	projectStill  func() bool // projectx.Launch.Still
 	projectPrompt *projectPrompt
 }
 

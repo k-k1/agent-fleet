@@ -94,7 +94,7 @@ func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Dir = launch.Dir
-	req.projectID = req.ProjectID
+	req.projectID, req.projectStill = req.ProjectID, launch.Still
 	task := strings.TrimSpace(req.InitialPrompt)
 	req.InitialPrompt = ""
 	if task != "" || req.ProjectFiles {
@@ -138,7 +138,18 @@ func noteProjectPrompt(name string, p projectPrompt, text string) {
 	if p.Block != "" {
 		storeInjection(name, injectedPrompt{Text: strings.TrimSpace(text), Block: p.Block})
 	}
-	fleetgraph.RecordInstruct("user", name, "", p.Task)
+	if p.Task != "" {
+		fleetgraph.RecordInstruct("user", name, "", p.Task)
+	}
+}
+
+// placeReplaced refuses a launch whose repository is no longer the one that was checked: a
+// queue's, or the one of a project. It is nil for every other create.
+func (c *createRun) placeReplaced() *SpawnRefusal {
+	if c.req.projectStill != nil && !c.req.projectStill() {
+		return &SpawnRefusal{Status: http.StatusConflict, Code: "project_repo_not_usable", Message: projectx.ErrRepoNotUsable.Error()}
+	}
+	return c.queueDirReplaced()
 }
 
 // projectPromptWire is a first prompt that has not arrived as far as the Agent knows, nil when
@@ -171,6 +182,8 @@ type projectDeliverWire struct {
 	State   string `json:"state"`
 	// MayDuplicate: an earlier delivery's outcome was unknown, so this may be a second copy.
 	MayDuplicate bool `json:"mayDuplicate,omitempty"`
+	// Held: a Managed session has it behind a running turn, so it is not known to arrive.
+	Held bool `json:"held,omitempty"`
 }
 
 // HandleProjectDeliver is POST /projects/deliver: it sends a stored first prompt, once its
@@ -206,6 +219,11 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadRequest, "project_prompt_bad_file", err.Error())
 			return
 		}
+		if p.Task == "" && len(p.Files) == 0 {
+			// The block alone would start work nobody asked for.
+			httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "there is no task and no file to send")
+			return
+		}
 		// The prompt keeps the text it was composed from, unless the project is gone.
 		if _, err := projectx.Get(p.Project); errors.Is(err, projectx.ErrNotFound) {
 			p.Block = ""
@@ -234,11 +252,6 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	managed := m.DriverKind() == session.DriverManaged
 	text := p.prompt(m.Kind, managed)
-	if text == "" && len(p.Files) == 0 {
-		settleInitialPrompt(name, raised, session.InitialPromptFailed)
-		httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "there is no task and no file to send")
-		return
-	}
 	noteProjectPrompt(name, p, text)
 	if !managed {
 		deliverProjectPromptFn(name, text, raised)
@@ -252,18 +265,59 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lease.Release()
-	c := &captureWriter{header: http.Header{}}
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
-	handleManagedInputPrompt(lease, c, m, text, p.Files, fmt.Sprintf("%s_%d", p.ID, p.Attempts), "", "", "", agents.ScheduleRef{}, nil, true)
-	if c.status < 200 || c.status >= 300 {
+	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
+		ClientMessageID: fmt.Sprintf("%s_%d", p.ID, p.Attempts), Origin: turnOrigin("", "")})
+	if refuse != nil {
 		settleInitialPrompt(name, raised, session.InitialPromptFailed)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(c.status)
-		_, _ = w.Write(c.body.Bytes())
+		refuse(w)
 		return
 	}
-	settleInitialPrompt(name, raised, session.InitialPromptDelivered)
-	httpx.WriteJSON(w, http.StatusOK, projectDeliverWire{Session: name, State: session.InitialPromptDelivered, MayDuplicate: mayDuplicate})
+	if p.Task != "" {
+		mirrorUserInputAsync(name, p.Task)
+	}
+	state := session.InitialPromptDelivered
+	if held {
+		// It waits behind a running turn, and a stop can still drop it there. Nothing reports that
+		// drop to this record, so the prompt stays on offer.
+		state = session.InitialPromptUnknown
+	}
+	settleInitialPrompt(name, raised, state)
+	httpx.WriteJSON(w, http.StatusOK, projectDeliverWire{Session: name, State: state, MayDuplicate: mayDuplicate, Held: held})
+}
+
+// sendProjectPrompt gives a Managed session its first prompt as a create does: a stop-after-turn
+// armed at the launch is for this very turn, so it stays, which /input would take for new work.
+// refuse writes the answer when nothing was sent.
+func sendProjectPrompt(m session.Meta, in agents.TurnInput) (held bool, refuse func(http.ResponseWriter)) {
+	if st := promptBlocker(m.Name); st != "" {
+		return false, func(w http.ResponseWriter) { writeBlockedErr(w, st, m.Kind) }
+	}
+	d, ok := driverOf(m)
+	if !ok {
+		return false, func(w http.ResponseWriter) {
+			httpx.WriteErr(w, http.StatusNotImplemented, "driver_unavailable", msgDriverUnavailable)
+		}
+	}
+	h, err := resumeManagedAs(d, m, true, true)
+	if err == nil {
+		if qs, ok := h.(agents.QueueingSender); ok {
+			held, err = qs.SendQueued(in)
+		} else {
+			err = h.Send(in)
+		}
+	}
+	if errors.Is(err, agents.ErrQuestionPending) {
+		return false, func(w http.ResponseWriter) {
+			httpx.WriteErr(w, http.StatusConflict, "question_pending", "a question is awaiting an answer; answer it via the question card, not free text")
+		}
+	}
+	if err != nil {
+		return false, func(w http.ResponseWriter) { writeRuntimeErr(w, err) }
+	}
+	acceptedTurns.Add(m.Name, in.ClientMessageID)
+	markSessionWorking(m.Name)
+	return held, nil
 }
 
 // deliverProjectPromptFn types the prompt in the background, as a create does. A variable so
