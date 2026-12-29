@@ -323,18 +323,25 @@ func (c config) sessionAllowed(ctx context.Context, claims sessionClaims) (bool,
 // file, a failed roster lookup, a stale provider definition, a provider that offers no verdict —
 // answers true. "Unreadable" is judged on the reads the verdict itself made
 // (auth.WithEntryReadFault), not on a separate probe that a later read could contradict.
+//
+// A denial is judged a second time on reads that skip the caches: another replica may have admitted
+// the person less than a TTL ago. An allow, or an undecided first answer, costs no extra read.
 func (c config) identityStillAllowed(ctx context.Context, ident store.Identity) bool {
 	links, err := c.mgr.store.ListLinkedProviders(ctx, ident.ID)
 	if err != nil || len(links) == 0 {
 		return true
 	}
-	denied := false
+	return !c.linksDenied(ctx, ident, links) || !c.linksDenied(auth.WithFreshEntryReads(ctx), ident, links)
+}
+
+// linksDenied reports whether every one of links (at least one) gives a definitive "no".
+func (c config) linksDenied(ctx context.Context, ident store.Identity, links []store.LinkedProvider) bool {
 	for _, l := range links {
 		// Resolving the provider is part of the judgment: a tenant-defined one may come from a stale definition.
 		judgeCtx, readFailed := auth.WithEntryReadFault(ctx)
 		p, _ := c.providerFor(judgeCtx, l.Provider).(auth.EntryVerdictor)
 		if p == nil {
-			return true
+			return false
 		}
 		email := l.Email
 		if email == "" {
@@ -343,11 +350,10 @@ func (c config) identityStillAllowed(ctx context.Context, ident store.Identity) 
 		v := p.EntryVerdict(judgeCtx, auth.Principal{Provider: l.Provider, Subject: l.Subject, Email: email, Verified: true})
 		if v != auth.EntryDenied || readFailed.Load() {
 			// Not a definitive "no": either undecided, or a read behind the "no" failed.
-			return true
+			return false
 		}
-		denied = true
 	}
-	return !denied
+	return true
 }
 
 // --- carrying the IdP subject downstream (docs/log/61 §61.5) -------------------

@@ -29,6 +29,7 @@ import (
 type stubGitHubAPI struct {
 	*httptest.Server
 	apiDown bool // every API call answers 502
+	left    bool // the person is in no organization
 }
 
 func newStubGitHubAPI(t *testing.T) *stubGitHubAPI {
@@ -76,6 +77,10 @@ func newStubGitHubAPI(t *testing.T) *stubGitHubAPI {
 		}
 	})
 	mux.HandleFunc("/user/memberships/orgs/", func(w http.ResponseWriter, r *http.Request) {
+		if s.left {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if authed(w, r) {
 			writeJSON(w, map[string]any{"state": "active", "role": "member"})
 		}
@@ -125,5 +130,30 @@ func TestGitHubOutageHonorsTheLastPositiveAnswerForTheGraceWindow(t *testing.T) 
 	p.mu.Unlock()
 	if ok, _ := p.Allowed(t.Context(), pr); ok {
 		t.Fatal("still let through after the grace window expired")
+	}
+}
+
+// An organization "no" inside the TTL is asked again when the caller wants a fresh read, and an
+// unreachable GitHub does not confirm it.
+func TestGitHubEntryVerdictAsksAgainOnAFreshRead(t *testing.T) {
+	gh := newStubGitHubAPI(t)
+	p := stubGitHubAdapter(gh)
+	pr := Principal{Provider: GithubProviderID, Subject: "4242", Email: "yamada@acme.co.jp"}
+	fresh := WithFreshEntryReads(t.Context())
+	gh.left = true
+	p.Remember("4242", "gho_stub", false)
+	if v := p.EntryVerdict(fresh, pr); v != EntryDenied {
+		t.Fatalf("still outside the organization: %v, want denied", v)
+	}
+	gh.apiDown, gh.left = true, false
+	if v := p.EntryVerdict(fresh, pr); v != EntryUnknown {
+		t.Errorf("GitHub unreachable: %v, want unknown", v)
+	}
+	gh.apiDown = false
+	if v := p.EntryVerdict(t.Context(), pr); v != EntryDenied {
+		t.Errorf("without a fresh read: %v, want the cached denial", v)
+	}
+	if v := p.EntryVerdict(fresh, pr); v != EntryAllowed {
+		t.Errorf("rejoined: %v, want allowed", v)
 	}
 }

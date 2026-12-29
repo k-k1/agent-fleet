@@ -25,3 +25,20 @@ func NoteEntryReadFault(ctx context.Context) {
 		failed.Store(true)
 	}
 }
+
+// freshEntryReadsKey marks a judgment that must not answer from a cache entry still inside its TTL.
+type freshEntryReadsKey struct{}
+
+// WithFreshEntryReads returns a context whose entry-gate reads skip the caches (the tenant rules
+// snapshot, the roster lookup, the tenant provider definitions, a GitHub organization answer) and
+// ask the source. A caller that acts permanently on a "no" confirms it this way, because an admin
+// write drops only the caches of the replica that served it. The answers are cached as usual.
+func WithFreshEntryReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshEntryReadsKey{}, true)
+}
+
+// FreshEntryReads reports whether ctx came from WithFreshEntryReads.
+func FreshEntryReads(ctx context.Context) bool {
+	fresh, _ := ctx.Value(freshEntryReadsKey{}).(bool)
+	return fresh
+}
