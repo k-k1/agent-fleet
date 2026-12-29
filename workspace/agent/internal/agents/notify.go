@@ -281,23 +281,32 @@ const StateSpendLimit = "spend_limit"
 // excerpt so the operator report can say the turn errored and the chat bridge can post
 // the reason. Drivers that don't yet distinguish failures keep calling MarkTurnEnd.
 func MarkTurnEndErr(sid string, st TurnState, failure string) {
-	markTurnEnd(sid, st, failure, nil, nil)
+	markTurnEnd(sid, st, failure, nil, TurnLeft{})
 }
 
 // MarkPolledTurnCompleted reports an inferred turn end without recording a driver's completion. rev
 // is the working revision the end was read for: when the record moved on since, nothing is written
 // and nothing is notified (status.SettlePolledTurnEnd).
 func MarkPolledTurnCompleted(sid, rev string, exact bool) {
-	markTurnEnd(sid, TurnCompleted, "", func() bool { return status.SettlePolledTurnEnd(sid, rev, exact) }, nil)
+	markTurnEnd(sid, TurnCompleted, "", func() bool { return status.SettlePolledTurnEnd(sid, rev, exact) }, TurnLeft{})
 }
 
-// MarkTurnEndLeaving is MarkTurnEndErr for a turn that ended with question left open (nil for none).
-func MarkTurnEndLeaving(sid string, st TurnState, failure string, left *Interaction) {
+// TurnLeft is what a turn left open as it ended.
+type TurnLeft struct {
+	// Question is the one the member is told of with the end, nil for none.
+	Question *Interaction
+	// Waiting is the id of a question that waits on, one whose answer is on its way included. The
+	// work goes on in the turn that takes the answer (status.FirstWork).
+	Waiting string
+}
+
+// MarkTurnEndLeaving is MarkTurnEndErr for a turn that can leave a question open.
+func MarkTurnEndLeaving(sid string, st TurnState, failure string, left TurnLeft) {
 	markTurnEnd(sid, st, failure, nil, left)
 }
 
 // markTurnEnd is MarkTurnEndErr; settle, when set, writes the end instead and says whether it did.
-func markTurnEnd(sid string, st TurnState, failure string, settle func() bool, left *Interaction) {
+func markTurnEnd(sid string, st TurnState, failure string, settle func() bool, left TurnLeft) {
 	previous, _ := status.Read(sid)
 	if st == TurnUnknown {
 		// We only lost sight of the runtime. idle is written (so nothing sticks on "in
@@ -332,9 +341,9 @@ func markTurnEnd(sid string, st TurnState, failure string, settle func() bool, l
 			return
 		}
 	case st == TurnCompleted:
-		status.PersistManagedTurnCompleted(sid)
+		status.PersistEndedTurn(sid, "idle", status.EndedTurn{ManagedCompleted: true, Question: left.Waiting})
 	default:
-		status.PersistTurnEndReason(sid, "idle", reason)
+		status.PersistEndedTurn(sid, "idle", status.EndedTurn{Reason: reason, Question: left.Waiting})
 	}
 	recordTurnEnd(sid, time.Now(), reason, runOf(sid))
 	if st == TurnFailed {
@@ -346,5 +355,5 @@ func markTurnEnd(sid string, st TurnState, failure string, settle func() bool, l
 		return
 	}
 	at, _ := status.ReadCompletionKey(sid)
-	notifyWithTurnEnd(sid, previous.State, "idle", "", TurnEnd{At: at, Question: left})
+	notifyWithTurnEnd(sid, previous.State, "idle", "", TurnEnd{At: at, Question: left.Question})
 }

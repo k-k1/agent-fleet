@@ -640,6 +640,7 @@ type threadHandle struct {
 	asks          []*asyncAsk          // async questions waiting, oldest first (async_question.go); read the one shown through pending
 	askDone       map[string]bool      // async question ids answered or withdrawn
 	answering     map[string]*asyncAsk // ClientMessageID of an answer on its way -> its question
+	instead       string               // ClientMessageID of the member's input on its way in place of an answer (replaceAsks)
 	events        chan agents.Event
 	turnStartedAt time.Time   // when runTurn began the current/last turn (the failure's start for the login recovery)
 	lastErr       *codexError // failure detail of the last turn (errors.go); managedEnrich appends
@@ -771,7 +772,7 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 	h.mu.Lock()
 	_, dup := h.tq().AcceptOutside(in)
 	if !dup {
-		h.withdrawAsks("") // the member wrote this instead of an answer
+		h.replaceAsks(in)
 	}
 	h.mu.Unlock()
 	if dup {
@@ -789,7 +790,12 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 		if start {
 			go h.pump()
 		}
+		return nil
 	}
+	h.mu.Lock()
+	h.insteadOver(in.ClientMessageID)
+	h.noteIdleAsk() // the turn that took it can have ended before the reply came
+	h.mu.Unlock()
 	return nil
 }
 
@@ -816,7 +822,7 @@ func (h *threadHandle) accept(in agents.TurnInput) (queued bool, err error) {
 		h.mu.Unlock()
 		return false, nil // resend: the ledger makes it idempotent (§4)
 	}
-	h.withdrawAsks("") // the member wrote this instead of an answer
+	h.replaceAsks(in)
 	// An externally running turn taken over by Resume has no pump goroutine. In that case
 	// wait until the turn/completed dispatcher wakes the queue, so no second turn/start is
 	// issued.
@@ -877,13 +883,18 @@ func (h *threadHandle) pump() {
 
 		h.runTurn(t, gen, lease)
 
-		h.mu.Lock()
-		h.tq().Settle(t)
-		if h.gen == gen {
-			h.running = false
-		}
-		h.mu.Unlock()
+		h.turnSettled(t, gen)
 	}
+}
+
+func (h *threadHandle) turnSettled(t *agents.Taken, gen int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tq().Settle(t)
+	if h.gen == gen {
+		h.running = false
+	}
+	h.noteIdleAsk() // after a reconnect too: what this turn was to settle is settled nowhere else
 }
 
 // parkForMove stops a pump that a move refused, leaving its input queued for the move's
@@ -967,6 +978,8 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		}
 		alive := h.alive
 		h.reopenAsk(in.ClientMessageID)
+		h.insteadOver(in.ClientMessageID)
+		waiting := h.waitingAsk("")
 		h.mu.Unlock()
 		if !sameGen {
 			return // reconciliation already installed a new-generation snapshot
@@ -990,7 +1003,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 				failure = "[error] " + err.Error()
 			}
 		}
-		agents.MarkTurnEndErr(h.slotSid, st, failure)
+		agents.MarkTurnEndLeaving(h.slotSid, st, failure, agents.TurnLeft{Waiting: waiting})
 		h.setState(st)
 		return
 	}
@@ -1065,6 +1078,8 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	}
 	if err == nil {
 		h.reopenAsk(id) // the member took their answer back
+		h.insteadOver(id)
+		h.noteIdleAsk()
 		item.Text = readableReply(item.Text)
 	}
 	return item, err
@@ -1086,6 +1101,7 @@ func (h *threadHandle) interruptAll() error {
 
 func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agents.InterruptResult, error) {
 	h.mu.Lock()
+	queued := h.insteadQueued()
 	if teardown {
 		h.tq().DropAll()
 	}
@@ -1094,6 +1110,10 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	out := h.tq().Interrupt(opts, running)
 	h.withdrawAsks("")
 	h.withdrawDiscarded(out.Result.Discard)
+	if queued && !h.insteadQueued() {
+		h.instead = "" // one that was not queued is in a steer, which says itself what came of it
+	}
+	h.noteIdleAsk()
 	if d := out.Result.Discard; d != nil {
 		shown := readableDiscard(*d)
 		out.Result.Discard = &shown
@@ -1590,7 +1610,12 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			// counts as terminal.
 			h.mu.Lock()
 			mismatch := h.turnID != "" && p.Turn.ID != "" && h.turnID != p.Turn.ID
-			left := h.leftOpen(st)
+			left := agents.TurnLeft{Question: h.leftOpen(st)}
+			if st == agents.TurnCompleted {
+				left.Waiting = h.waitingAsk("")
+			} else {
+				left.Waiting = h.waitingAsk(p.Turn.ID)
+			}
 			h.mu.Unlock()
 			if mismatch {
 				return
@@ -1610,6 +1635,7 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			startQueued := false
 			if !pumpDriven {
 				h.running = false
+				h.noteIdleAsk()
 				startQueued = h.tq().Len() > 0 && !h.pumping && h.alive
 				if startQueued {
 					h.pumping = true

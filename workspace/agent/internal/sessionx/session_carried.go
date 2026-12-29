@@ -237,6 +237,9 @@ func HandleSessionCarriedAnswer(w http.ResponseWriter, r *http.Request) {
 	// Discarding does not wake the session; it only removes the card.
 	if req.Decision == "discard" {
 		status.RemoveCarried(sid)
+		if c.Kind == "question" {
+			status.DropQuestion(sid, c.AskID)
+		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"discarded": true})
 		return
 	}

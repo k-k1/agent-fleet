@@ -37,6 +37,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
@@ -121,6 +122,20 @@ func openQuestion(m session.Meta) (id string, known bool) {
 		return read(m)
 	}
 	return "", true
+}
+
+// openQuestionOf is openQuestion by sid, status.UnreadQuestion when it could not be read.
+func openQuestionOf(sid string) string {
+	for _, m := range session.ListMetas() {
+		if session.UUID(m.Dir, m.Name) == sid {
+			id, known := openQuestion(m)
+			if !known {
+				return status.UnreadQuestion
+			}
+			return id
+		}
+	}
+	return status.UnreadQuestion // the list leaves out a meta that cannot be read
 }
 
 // paneAsksMember reports that m's live pane may take typed text as the answer to a question put
