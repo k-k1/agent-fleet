@@ -5,7 +5,7 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { TOAST_ICONS, useToast } from "../../ui/ToastProvider.tsx";
 import { setSetting, useSettings } from "../../lib/settings.ts";
 import { useToastLog, type ToastLogItem } from "../../lib/toastLog.ts";
-import { openNotificationTarget, replayNotification, useNotificationStore, type FleetNotification } from "./store.ts";
+import { markPressed, openNotificationTarget, replayNotification, useNotificationStore, type FleetNotification } from "./store.ts";
 import { useOpenSignal } from "../../core/store/uiOpen.ts";
 import { relTime } from "../../lib/intl.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -85,7 +85,7 @@ export function NotificationCenter() {
     // for a handoff that is no longer pending (handoffClosed, also already toasted).
     if (!r.opened && !r.noDestination && !r.handoffClosed && r.missingConversation === undefined) toast(tr("noti.session_not_in_list"), { kind: "warn" });
     if (r.opened) setOpen(false);
-    void useNotificationStore.getState().markSeen(undefined, [n.id]);
+    markPressed(n);
   };
   // Merge server (fleet) notifications with the local toast log into one time-ordered list.
   const rows = [

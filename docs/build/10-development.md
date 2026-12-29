@@ -337,7 +337,8 @@ The product is **two Go modules**, run separately (`e2e/` and the release scanne
   child processes of the test binary instead (`internal/testshard`); each
   child has its own environment, globals, HOME and sessions dir, and its output is replayed in one piece, so
   `go test -json` still sees one test at a time. `AF_TEST_SHARDS=N` sets the count, and `1`
-  is the plain serial run. Coverage, profiles, `-test.list`, fuzzing, benchmarks and a
+  is the plain serial run. Without it, and outside CI, the runs on one host share three children
+  beyond each run's first, as locks in `/tmp/af-test-shards-<uid>` (`internal/testshard/slots.go`). Coverage, profiles, `-test.list`, fuzzing, benchmarks and a
   subtest `-run` / `-skip` pattern always run serially. A child passes only when it exits 0
   after its tests returned, and dies with the parent. `scripts/test-shard-smoke.sh` (CI's
   `workspace-agent` job) checks from outside that a failing child fails the run. Measured (#3102): 26 s sharded vs 90 s serial on

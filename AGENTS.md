@@ -130,9 +130,12 @@ packages in parallel, which is the usual way to exhaust memory on this host — 
 container is busy.
 
 ```
-(cd control-plane   && go test ./...)      # add -p 2 when memory is tight
-(cd workspace/agent && go test -timeout 20m ./...)
+(cd control-plane   && nice go test -p 2 ./...)
+(cd workspace/agent && nice go test -p 2 -timeout 20m ./...)
 ```
+
+`-p 2` and `nice` are for a workspace shared by several sessions: without `-p`, every run builds and
+tests as many packages at once as the host has threads. Leave them out on a machine of your own.
 
 `workspace/agent/internal/memoryx` spends its time in real git processes. Its tests use `t.Setenv`
 and cannot run in parallel, so its `TestMain` runs them in up to `min(4, GOMAXPROCS)` child
@@ -140,6 +143,8 @@ processes (`AF_TEST_SHARDS=1` for the plain serial run): about 30 s on an idle h
 minutes under load, against 1.5–3.5 minutes serially. A busy host can still stretch that
 past `go test`'s default 10-minute timeout, so keep `-timeout 20m` for the module.
 `internal/sessionx` and `internal/agents/opencode` run the same way, because their tests mostly wait.
+Runs on one host share three extra children between them: each always has its first, so runs
+beside each other slow down instead of overloading the host. Setting `AF_TEST_SHARDS` turns the sharing off, as `CI` does.
 
 Expect the `control-plane` root package to take about 180–270 s in CI (measured on
 2026-12-27). The `control-plane` job in `ci.yml` still passes `-timeout 20m`, since `go test`'s

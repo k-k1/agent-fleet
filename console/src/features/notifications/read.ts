@@ -1,5 +1,6 @@
 import type { FleetNotification } from "./store.ts";
 import type { View } from "../../layout/types.ts";
+import { wasMessageShown } from "../assistant/talk.ts";
 import { shownSession } from "../sessions/shown.ts";
 
 const unreadFor = (n: FleetNotification, sessionName: string): boolean =>
@@ -23,6 +24,14 @@ export function unseenConversationEventIDs(items: FleetNotification[], conversat
   if (!conversationId) return [];
   return items.filter((n) => !n.seen && opensConversation(n) && n.payload.conversation_id === conversationId).map((n) => n.id);
 }
+
+/** The Assistant's message that n is about: the Control Plane puts "agent:" before its id. */
+export const assistantMessageOf = (n: FleetNotification): string => (n.kind === "assistant-message" ? n.id.replace(/^agent:/, "") : "");
+
+/** The unseen events of the Assistant's messages that `shown` holds. The view marks them itself, once a
+ *  message was on screen: its pane can show "To do", or a conversation from before the message. */
+export const unseenAssistantEventIDs = (items: FleetNotification[], shown: (message: string) => boolean): string[] =>
+  items.filter((n) => !n.seen && n.kind === "assistant-message" && shown(assistantMessageOf(n))).map((n) => n.id);
 
 /** Does this one session still carry an unseen notification? A rail row subscribes to this
  *  rather than to the item list, so another session's notification does not re-render it. */
@@ -48,5 +57,6 @@ export const unreadSessionKey = (items: FleetNotification[]): string => unreadSe
  *  conversation; everything else aimed at a session is that session. */
 export function destinationShown(n: FleetNotification, view: View | null | undefined, sessions: { name: string; studio?: string }[]): boolean {
   if (opensConversation(n)) return view?.content.kind === "chat" && view.content.conversationId === n.payload.conversation_id;
+  if (n.kind === "assistant-message") return wasMessageShown(assistantMessageOf(n));
   return n.target.type === "session" && !!n.target.id && shownSession(view, sessions) === n.target.id;
 }

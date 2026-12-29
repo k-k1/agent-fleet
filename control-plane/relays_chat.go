@@ -31,6 +31,7 @@ var assistantRelays = []agentRelay{
 	{route: "DELETE /api/assistants/{id}"},
 	{route: "POST /api/assistant/read", passive: true},         // the newest message of the main conversation the member has seen (ADR 0159)
 	{route: "GET /api/assistant/messages/{id}", passive: true}, // a summary that is being written
+	{route: "POST /api/assistant/screen", passive: true},       // the sessions the member has on screen, so that no message is about them
 	{route: "GET /api/assistant/voice", passive: true},
 	// That the first message was shown, and when the Assistant writes. Signed, so that nothing in the workspace can turn it on.
 	{route: "POST /api/assistant/voice", passive: true, sign: signBody},

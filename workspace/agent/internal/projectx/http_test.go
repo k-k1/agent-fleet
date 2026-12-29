@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +130,7 @@ func TestListJudgesEachLink(t *testing.T) {
 	h := home(t)
 	src := source(t, h, "api")
 	dir := clone(t, h, src, "api")
-	full, err := linkRepo(t.Context(), "api", rootsTimeout)
+	full, _, err := linkRepo(t.Context(), "api", Repo{}, rootsTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,10 +189,37 @@ func TestSlowRepositoriesLeaveTimeForTheOthers(t *testing.T) {
 	if len(fresh.Repos[0].Identity.Roots) != 0 || len(fresh.Repos[4].Identity.Roots) != 1 {
 		t.Errorf("roots: slow %v, fast %v", fresh.Repos[0].Identity.Roots, fresh.Repos[4].Identity.Roots)
 	}
+	// The history of the linked clone may have changed in place, so without reading it neither
+	// what was known nor nothing is right to save.
 	refs[0].Relink = true
-	again, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "p", Repos: refs})
-	if err != nil || len(again.Repos[0].Identity.Roots) != 1 {
-		t.Errorf("linking the same clone again lost its history: %+v %v", again.Repos, err)
+	var re *RepoError
+	if _, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "p", Repos: refs}); !errors.As(err, &re) || re.Reason != ReasonNoAnswer {
+		t.Errorf("linking the same clone again: %v", err)
+	}
+	if now, err := Get(p.ID); err != nil || len(now.Repos[0].Identity.Roots) != 1 {
+		t.Errorf("the stored link: %+v %v", now.Repos, err)
+	}
+}
+
+// One history that needs more than an equal part of the time gets what the others leave.
+func TestSlowHistoryGetsTheTimeLeft(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	var refs []RepoRef
+	for i := range 8 {
+		f := "r" + strconv.Itoa(i)
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	swapGit(t, h, `case "$PWD $*" in */repos/r0*rev-list*) sleep 4;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 7 * time.Second // an equal part is 3.5 s
+	t.Cleanup(func() { rootsTimeout = old })
+	p := mustCreate(t, Draft{Name: "p", Repos: refs})
+	for _, r := range p.Repos {
+		if len(r.Identity.Roots) != 1 {
+			t.Errorf("%s: %v", r.Folder, r.Identity.Roots)
+		}
 	}
 }
 
@@ -205,13 +233,17 @@ func TestLateWriteIsNotMade(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	done := make(chan error)
+	done := make(chan error, 1)
 	go func() { done <- Delete(ctx, p.ID, p.Revision) }()
-	<-ctx.Done()
-	unlock()
-	if err := <-done; !errors.Is(err, ErrBusy) {
-		t.Errorf("a late delete: %v", err)
+	select {
+	case err := <-done: // while the lock is still held
+		if !errors.Is(err, ErrBusy) {
+			t.Errorf("a late delete: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the delete waits for the lock past its deadline")
 	}
+	unlock()
 	if ps, err := List(); err != nil || len(ps) != 1 {
 		t.Errorf("after a late delete: %v %v", ps, err)
 	}
@@ -224,7 +256,104 @@ func TestDeadlineOfTheCallerLeavesTimeToLink(t *testing.T) {
 	swapGit(t, h, `case "$*" in *rev-list*) exec sleep 30;; esac`)
 	ctx, cancel := context.WithTimeout(t.Context(), lookTimeout-rootsTimeout)
 	defer cancel()
-	if r, err := linkRepo(ctx, "api", rootsTimeout); err != nil || r.WorkingCopyID == "" {
+	if r, _, err := linkRepo(ctx, "api", Repo{}, rootsTimeout); err != nil || r.WorkingCopyID == "" {
 		t.Errorf("%+v %v", r, err)
+	}
+}
+
+// Histories that do not all fit in one request are recognised over the next ones, also behind
+// histories that never fit.
+func TestListGetsFurtherEachTime(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	var refs []RepoRef
+	for _, f := range []string{"never0", "never1", "never2", "never3", "slow0", "slow1", "slow2", "slow3"} {
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	p := mustCreate(t, Draft{Name: "p", Repos: refs})
+	for i := range p.Repos {
+		p.Repos[i].WorkingCopyID = "wc_before" // all were cloned again
+	}
+	clear(rootsCache.m)
+	clear(walkTried.m)
+	swapGit(t, h, `case "$PWD $*" in */never*rev-list*) exec sleep 30;; */slow*rev-list*) sleep 1.6;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 4 * time.Second // an equal part of what the first try leaves is 1.5 s
+	t.Cleanup(func() { rootsTimeout = old })
+	views(t.Context(), []Project{p})
+	vs := views(t.Context(), []Project{p})
+	for i, r := range vs[0].Repos {
+		if want := map[bool]RepoState{true: RepoOK, false: RepoUnconfirmed}[i >= 4]; r.State != want {
+			t.Errorf("%s: %s, want %s", r.Folder, r.State, want)
+		}
+	}
+}
+
+// A second look that runs out of time must not undo what the first one found.
+func TestRetryKeepsTheFirstAnswer(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	var refs []RepoRef
+	for i := range 5 {
+		f := "r" + strconv.Itoa(i)
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	// Each folder's git stops answering once its history has been asked for twice.
+	swapGit(t, h, `[ "$1" = -C ] || exit 1
+n="$2/.git/asked"
+case "$*" in *rev-list*) echo x >> "$n"; exec sleep 30;; esac
+[ "$(cat "$n" 2>/dev/null | wc -l)" -lt 2 ] || exit 1`)
+	old := rootsTimeout
+	rootsTimeout = time.Second
+	t.Cleanup(func() { rootsTimeout = old })
+	if p, err := Create(t.Context(), Draft{Name: "p", Repos: refs}); err != nil || len(p.Repos) != 5 {
+		t.Errorf("%+v %v", p, err)
+	}
+}
+
+// A clone made shallow in place no longer tells its first commits; linking it again must not
+// forget them.
+func TestShallowRelinkKeepsTheHistory(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	dir := clone(t, h, src, "api")
+	p := mustCreate(t, Draft{Name: "p", Repos: []RepoRef{{Folder: "api"}}})
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "next")
+	git(t, dir, "fetch", "-q", "--depth=1", "file://"+src)
+	if out, err := gitOut(t.Context(), dir, "rev-parse", "--is-shallow-repository"); err != nil || out != "true" {
+		t.Fatalf("not shallow: %q %v", out, err)
+	}
+	var re *RepoError
+	if _, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "p", Repos: []RepoRef{{Folder: "api", Relink: true}}}); !errors.As(err, &re) || re.Reason != ReasonNoAnswer {
+		t.Errorf("linking a clone made shallow: %v", err)
+	}
+}
+
+// One history that fits in a request, but not in what the short try or a slow folder leaves of it.
+func TestLongHistoryGetsAWholeRequest(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	var refs []RepoRef
+	for _, f := range []string{"long", "r1", "r2", "r3", "r4"} {
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	p := mustCreate(t, Draft{Name: "p", Repos: refs})
+	for i := range p.Repos {
+		p.Repos[i].WorkingCopyID = "wc_before"
+	}
+	clear(rootsCache.m)
+	clear(walkTried.m)
+	swapGit(t, h, `case "$*" in */long*rev-list*) sleep 5;; */r1*) sleep 0.3;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 6 * time.Second // the short try takes 1.2 s of it
+	t.Cleanup(func() { rootsTimeout = old })
+	views(t.Context(), []Project{p})
+	for _, r := range views(t.Context(), []Project{p})[0].Repos {
+		if r.State != RepoOK {
+			t.Errorf("%s: %s", r.Folder, r.State)
+		}
 	}
 }

@@ -45,9 +45,41 @@ const shardProbePidsEnv = "AF_TEST_SHARD_PROBE_PIDS"
 // 2-4 s of process start-up (measured on a CI runner and locally).
 const shardProbeHold = time.Minute
 
-func TestShardProbeA(t *testing.T) {}
+// shardProbeSlots is what every probe does in the modes of slots_test.go: "alone" logs when it
+// starts and ends, "together" waits until a second probe has started.
+func shardProbeSlots(t *testing.T) {
+	mode, file := os.Getenv(shardProbeEnv), os.Getenv(shardProbePidsEnv)
+	if mode != "alone" && mode != "together" {
+		return
+	}
+	log := func(s string) {
+		f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		fmt.Fprintln(f, s)
+	}
+	log("start")
+	if mode == "alone" {
+		time.Sleep(3 * slotPoll) // time for another worker to start one, if it may
+		log("end")
+		return
+	}
+	for end := time.Now().Add(shardProbeHold / 2); ; time.Sleep(10 * time.Millisecond) {
+		if b, _ := os.ReadFile(file); strings.Count(string(b), "start") > 1 {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("no second probe started")
+		}
+	}
+}
+
+func TestShardProbeA(t *testing.T) { shardProbeSlots(t) }
 
 func TestShardProbeB(t *testing.T) {
+	shardProbeSlots(t)
 	switch os.Getenv(shardProbeEnv) {
 	case "fail":
 		t.Fatal("shard probe failure")
@@ -89,7 +121,7 @@ func shardProbeStopSelf(delay time.Duration) {
 	time.Sleep(shardProbeHold)
 }
 
-func TestShardProbeC(t *testing.T) {}
+func TestShardProbeC(t *testing.T) { shardProbeSlots(t) }
 
 var shardProbes = []string{"TestShardProbeA", "TestShardProbeB", "TestShardProbeC"}
 

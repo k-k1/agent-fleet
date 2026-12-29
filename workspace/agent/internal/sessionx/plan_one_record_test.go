@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
@@ -198,7 +199,7 @@ func TestPendingPlanTokenOnThePoll(t *testing.T) {
 	_, sid := planFileEnv(t, "")
 	status.WritePendingPlanCall(sid, "# Plan", "toolu_1")
 	resp := map[string]any{}
-	surfacePendingPayloads(resp, sid, "plan", nil)
+	surfacePendingPayloads(resp, sid, "plan", claude.Settled{})
 	if resp["pendingPlan"] != "# Plan" || resp["pendingPlanToken"] != planButtonToken("call:toolu_1") {
 		t.Fatalf("resp %v", resp)
 	}

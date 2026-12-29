@@ -27,6 +27,7 @@ const (
 
 var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Collect: assistfacts.Collect,
 	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over,
+	Zone: memberZone, OnScreen: screens.shows, Notify: notify, Notified: notified, wake: make(chan struct{}, 1),
 	Reply: sessionx.AnswerAsk, Problem: memoryx.ReviewTextProblem,
 	Lang: func() string { return cmp.Or(uiprefs.ChatOutputLanguage(), uiprefs.Locale()) },
 	To: func() (chatx.Destination, bool) {
@@ -117,6 +118,9 @@ func handleVoiceNow(w http.ResponseWriter, _ *http.Request, k *Keeper) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the Assistant's settings could not be read")
 		return
 	}
+	if rec, err := k.load(); err == nil && len(rec.Messages) > 0 {
+		v.Latest = rec.Messages[len(rec.Messages)-1].ID
+	}
 	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
@@ -132,7 +136,7 @@ func handleVoice(w http.ResponseWriter, r *http.Request, k *Keeper) {
 		return
 	}
 	var in VoiceChange
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, VoiceMaxRequest)).Decode(&in); err != nil || in.Seen != nil && !in.Seen.Whole() {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, VoiceMaxRequest)).Decode(&in); err != nil || !in.whole() {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}

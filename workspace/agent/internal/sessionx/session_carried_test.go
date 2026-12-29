@@ -11,6 +11,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -172,7 +173,7 @@ func TestSurfaceCarriedYieldsToLivePending(t *testing.T) {
 	status.PromoteCarried(sid, "halt")
 
 	resp := map[string]any{}
-	surfacePendingPayloads(resp, sid, "question", nil)
+	surfacePendingPayloads(resp, sid, "question", claude.Settled{})
 	surfaceCarried(resp, sid)
 	if _, ok := resp["carried"]; ok {
 		t.Error("surfaced the carried interaction while a modal was still pending")
@@ -181,7 +182,7 @@ func TestSurfaceCarriedYieldsToLivePending(t *testing.T) {
 	// Once the pending modal is gone (i.e. after resume) only the carried one is surfaced.
 	status.RemovePendingQuestion(sid)
 	resp2 := map[string]any{}
-	surfacePendingPayloads(resp2, sid, "idle", nil)
+	surfacePendingPayloads(resp2, sid, "idle", claude.Settled{})
 	surfaceCarried(resp2, sid)
 	c, ok := resp2["carried"].(map[string]any)
 	if !ok {

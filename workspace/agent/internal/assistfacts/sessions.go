@@ -3,6 +3,7 @@ package assistfacts
 import (
 	"cmp"
 	"sort"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -83,6 +84,9 @@ func (v *view) sessionFacts() (waiting, signIns []Fact) {
 		}
 		if failed {
 			f.Reasons = []string{"turn_failed"}
+			if at, err := time.Parse(time.RFC3339Nano, end.At); err == nil {
+				f.EndedAt = at.UTC().Format(time.RFC3339)
+			}
 			f.mark = mark{State: "turn_failed", Detail: end.At}
 			waiting = append(waiting, f)
 		}

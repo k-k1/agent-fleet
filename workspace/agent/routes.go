@@ -5,6 +5,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistmain"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpuprof"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memconsol"
@@ -608,6 +609,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /assistant/main", assistmain.HandleOpen)
 	mux.HandleFunc("POST /assistant/read", assistmain.HandleRead)
 	mux.HandleFunc("GET /assistant/messages/{id}", assistmain.HandleMessage)
+	mux.HandleFunc("POST /assistant/screen", assistmain.HandleScreen)
 	mux.HandleFunc("GET /assistant/voice", assistmain.HandleVoiceNow)
 	mux.Handle("POST /assistant/voice", memberorigin.Require(assistmain.VoiceMaxRequest, http.HandlerFunc(assistmain.HandleVoice)))
 	mux.Handle("POST /assistant/answer", memberorigin.Require(assistmain.AnswerMaxRequest, http.HandlerFunc(assistmain.HandleAnswer)))
@@ -668,6 +670,8 @@ func buildMux() *http.ServeMux {
 	skillAPI := skillcurator.API{Roots: skillRoots}
 	mux.HandleFunc("GET /agents/skills/archive", skillAPI.HandleList)
 	mux.HandleFunc("POST /agents/skills/archive/restore", skillAPI.HandleRestore)
+	// `workspace-agent cpu-profile` calls this on loopback. Deliberately not relayed by the CP.
+	mux.HandleFunc("GET /agents/cpu-profile", cpuprof.Handle)
 	// The same operations for a client outside Agent Fleet (#1988), reached only through the
 	// CP's /mcp. They name the project themselves and answer to the externalMemory setting.
 	mux.HandleFunc("GET /agents/memory/external/projects", memoryx.HandleAgentMemoryExternalProjects)

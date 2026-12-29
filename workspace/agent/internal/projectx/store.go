@@ -57,8 +57,11 @@ func load() (file, error) {
 // tasks can overlap). A change whose turn comes after ctx ended is not made: its caller has
 // already been told that it failed, or has gone.
 func change(ctx context.Context, fn func(*file) error) error {
-	unlock, err := fstore.Lock(storePath() + ".lock")
+	unlock, err := fstore.LockContext(ctx, storePath()+".lock")
 	if err != nil {
+		if ctx.Err() != nil {
+			return ErrBusy
+		}
 		return fmt.Errorf("lock the projects: %w", err)
 	}
 	defer unlock()

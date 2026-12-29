@@ -13,12 +13,12 @@ import (
 // codex session (rollout_memo.go). These pin that the sweep stops, and that it never buys speed
 // with a wrong answer.
 
-func countGlobs(t *testing.T) *int {
+func countSearches(t *testing.T) *int {
 	t.Helper()
 	n := 0
-	orig := rolloutGlob
-	rolloutGlob = func(p string) ([]string, error) { n++; return orig(p) }
-	t.Cleanup(func() { rolloutGlob = orig })
+	orig := rolloutSearch
+	rolloutSearch = func(root, id string) []string { n++; return orig(root, id) }
+	t.Cleanup(func() { rolloutSearch = orig })
 	return &n
 }
 
@@ -37,24 +37,24 @@ func putRollout(t *testing.T, day, id string) string {
 
 const memoID = "01a0ee31-0000-7000-8000-0000000000aa"
 
-func TestRolloutPathGlobsOnceWhileTheAnswerHolds(t *testing.T) {
+func TestRolloutPathSearchesOnceWhileTheAnswerHolds(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	want := putRollout(t, "01", memoID)
-	n := countGlobs(t)
+	n := countSearches(t)
 	for range 5 {
 		if got := rolloutPath(memoID); got != want {
 			t.Fatalf("rolloutPath = %q, want %q", got, want)
 		}
 	}
 	if *n != 1 {
-		t.Fatalf("globbed %d times, want 1", *n)
+		t.Fatalf("searched %d times, want 1", *n)
 	}
 }
 
 func TestRolloutPathResearchesAMovedOrDeletedRollout(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	old := putRollout(t, "01", memoID)
-	n := countGlobs(t)
+	n := countSearches(t)
 	rolloutPath(memoID)
 	if err := os.Remove(old); err != nil {
 		t.Fatal(err)
@@ -67,13 +67,13 @@ func TestRolloutPathResearchesAMovedOrDeletedRollout(t *testing.T) {
 		t.Fatalf("moved rollout: got %q, want %q", got, moved)
 	}
 	if *n != 3 {
-		t.Fatalf("globbed %d times, want 3", *n)
+		t.Fatalf("searched %d times, want 3", *n)
 	}
 }
 
 func TestRolloutPathNeverRemembersAMiss(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	n := countGlobs(t)
+	n := countSearches(t)
 	if got := rolloutPath(memoID); got != "" {
 		t.Fatalf("got %q before any rollout exists", got)
 	}
@@ -82,7 +82,7 @@ func TestRolloutPathNeverRemembersAMiss(t *testing.T) {
 		t.Fatalf("rollout created after a miss: got %q, want %q", got, want)
 	}
 	if *n != 2 {
-		t.Fatalf("globbed %d times, want 2", *n)
+		t.Fatalf("searched %d times, want 2", *n)
 	}
 }
 
@@ -118,7 +118,7 @@ func TestRolloutPathResearchesAfterTheTTLAndKeepsTheNewest(t *testing.T) {
 func TestRolloutPathServesALstattingHitWellPastAMinute(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	want := putRollout(t, "01", memoID)
-	n := countGlobs(t)
+	n := countSearches(t)
 	rolloutPath(memoID)
 	key := filepath.Join(os.Getenv("HOME"), ".codex", "sessions") + "\x00" + memoID
 	rolloutPaths.mu.Lock()
@@ -130,7 +130,7 @@ func TestRolloutPathServesALstattingHitWellPastAMinute(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	if *n != 1 {
-		t.Fatalf("globbed %d times, want 1 (no re-glob while the path Lstats)", *n)
+		t.Fatalf("searched %d times, want 1 (no new search while the path Lstats)", *n)
 	}
 }
 

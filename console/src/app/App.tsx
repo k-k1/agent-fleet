@@ -21,6 +21,7 @@ import { wireKeys } from "../features/keys/dispatcher.ts";
 import { useLeftRail } from "../core/store/leftRail.ts";
 import { wireTerminalReconcile } from "../terminal/service.ts";
 import { wireAttentionBeacon } from "../lib/attention.ts";
+import { wireAssistantScreen } from "../features/assistant/screen.ts";
 import { disposeAllBrowsers, wireBrowserReconcile } from "../features/browser/service.ts";
 import {
   disposeAllBrowserAttachments,
@@ -248,6 +249,7 @@ export function App() {
     // once every 60s, so someone who is only reading does not look absent and get their
     // container stopped.
     const unAttention = wireAttentionBeacon();
+    const unAssistantScreen = wireAssistantScreen();
     const unBrowserReconcile = wireBrowserReconcile();
     const unBrowserAttachmentReconcile = wireBrowserAttachmentReconcile();
     const unWsRefresh = wireWorkspaceRefresh();
@@ -296,6 +298,7 @@ export function App() {
       alive = false;
       resetKindCatalog(); // stops a pending retry
       unAttention();
+      unAssistantScreen();
       document.removeEventListener("visibilitychange", onPrefsVisible);
       window.removeEventListener("focus", refreshPrefs);
       unHistory();

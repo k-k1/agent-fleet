@@ -34,10 +34,19 @@ type fixture struct {
 	problem  func(string) string
 	// probe runs before the call is allowed.
 	probe func()
+	// screen is the session on screen, noticed the messages that were notified.
+	screen  string
+	noticed []string
+	// unnotified fails the next notification.
+	unnotified error
 }
 
 func setup(t *testing.T) *fixture {
-	f := &fixture{T: t, now: time.Date(2026, 12, 27, 23, 30, 0, 0, time.FixedZone("JST", 9*3600))}
+	tokyo, err := time.LoadLocation("Asia/Tokyo") // a day is stored with the name of its zone
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{T: t, now: time.Date(2026, 12, 27, 23, 30, 0, 0, tokyo)}
 	f.k = f.keeper(filepath.Join(t.TempDir(), "assistant-main", "main.json"))
 	return f
 }
@@ -65,6 +74,17 @@ func (f *fixture) keeper(path string) *Keeper {
 			}
 			return f.problem(s)
 		},
+		Zone: func() *time.Location { return f.now.Location() }, OnScreen: func(n string) bool { return n == f.screen },
+		Notify: func(id string) error {
+			if err := f.unnotified; err != nil {
+				f.unnotified = nil
+				return err
+			}
+			f.noticed = append(f.noticed, id)
+			return nil
+		},
+		Notified: func(_ Fact, reason string) bool { return reason != "checks_failed" && reason != "sign_in_again" },
+
 		Over: func(string, string) bool { return f.over }}
 	f.Cleanup(k.writes.Wait)
 	return k
@@ -198,12 +218,12 @@ func TestARequestThatWasGivenUpWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	path, asked := f.k.Path(), 0
 	f.k.Path = func() string {
-		if asked++; asked == 7 { // the write, after the voice, the answers, the lock, the claims and both reads
+		if asked++; asked == 8 { // the write, after the voice, the claims of the day, the answers, the lock, the claims and both reads
 			cancel()
 		}
 		return path
 	}
-	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 7 {
+	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 8 {
 		t.Errorf("err = %v after %d paths", err, asked)
 	}
 	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {

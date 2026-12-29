@@ -15,53 +15,71 @@ import "encoding/json"
 // the mirror can tell it apart only once the next prompt is written. A session's very first
 // prompt has no parent and is never matched, so a stop of it stays on screen.
 func RewoundPrompts(lines [][]byte) map[int]int {
-	type node struct {
-		uuid, parent string
-		idx          int
+	f := newRewoundFold()
+	for i, ln := range lines {
+		f.add(i, ln)
 	}
+	return f.rewound()
+}
+
+type promptNode struct {
+	uuid, parent string
+	idx          int
+}
+
+// rewoundFold is RewoundPrompts one line at a time.
+type rewoundFold struct {
 	// owner maps a line's uuid to the prompt it descends from (through attachments, hook
 	// output and the like), so an assistant line marks its prompt answered.
-	owner := map[string]string{}
-	answered := map[string]bool{}
-	var prompts []node
-	for i, ln := range lines {
-		var ev struct {
-			Type             string          `json:"type"`
-			UUID             string          `json:"uuid"`
-			ParentUUID       string          `json:"parentUuid"`
-			IsMeta           bool            `json:"isMeta"`
-			IsSidechain      bool            `json:"isSidechain"`
-			IsCompactSummary bool            `json:"isCompactSummary"`
-			Message          json.RawMessage `json:"message"`
-		}
-		if json.Unmarshal(ln, &ev) != nil || ev.UUID == "" || ev.IsSidechain {
-			continue
-		}
-		if ev.Type == "user" && !ev.IsMeta && !ev.IsCompactSummary && isPromptMessage(ev.Message) {
-			owner[ev.UUID] = ev.UUID
-			prompts = append(prompts, node{uuid: ev.UUID, parent: ev.ParentUUID, idx: i})
-			continue
-		}
-		o, ok := owner[ev.ParentUUID]
-		if !ok {
-			continue
-		}
-		owner[ev.UUID] = o
-		if ev.Type == "assistant" {
-			answered[o] = true
-		}
+	owner    map[string]string
+	answered map[string]bool
+	prompts  []promptNode
+}
+
+func newRewoundFold() *rewoundFold {
+	return &rewoundFold{owner: map[string]string{}, answered: map[string]bool{}}
+}
+
+func (f *rewoundFold) add(i int, ln []byte) {
+	var ev struct {
+		Type             string          `json:"type"`
+		UUID             string          `json:"uuid"`
+		ParentUUID       string          `json:"parentUuid"`
+		IsMeta           bool            `json:"isMeta"`
+		IsSidechain      bool            `json:"isSidechain"`
+		IsCompactSummary bool            `json:"isCompactSummary"`
+		Message          json.RawMessage `json:"message"`
 	}
+	if json.Unmarshal(ln, &ev) != nil || ev.UUID == "" || ev.IsSidechain {
+		return
+	}
+	if ev.Type == "user" && !ev.IsMeta && !ev.IsCompactSummary && isPromptMessage(ev.Message) {
+		f.owner[ev.UUID] = ev.UUID
+		f.prompts = append(f.prompts, promptNode{uuid: ev.UUID, parent: ev.ParentUUID, idx: i})
+		return
+	}
+	o, ok := f.owner[ev.ParentUUID]
+	if !ok {
+		return
+	}
+	f.owner[ev.UUID] = o
+	if ev.Type == "assistant" {
+		f.answered[o] = true
+	}
+}
+
+func (f *rewoundFold) rewound() map[int]int {
 	out := map[int]int{}
 	// latest holds, per parent, the newest prompt seen so far under it.
-	latest := map[string]node{}
-	for _, p := range prompts {
+	latest := map[string]promptNode{}
+	for _, p := range f.prompts {
 		// A null parent is no evidence: every session's first prompt has one, and so does
 		// every line of a transcript written without the links. Matching on it would hide
 		// answered prompts whose answers cannot be traced back to them.
 		if p.parent == "" {
 			continue
 		}
-		if prev, ok := latest[p.parent]; ok && !answered[prev.uuid] {
+		if prev, ok := latest[p.parent]; ok && !f.answered[prev.uuid] {
 			out[prev.idx] = p.idx
 		}
 		latest[p.parent] = p
