@@ -141,7 +141,8 @@ type Snapshot struct {
 	Facts       []Fact    `json:"facts"`
 	Sources     []Source  `json:"sources"`
 	Extracts    []Extract `json:"extracts,omitempty"`
-	// ExtractsLeft counts the sessions that were left out because of the limit.
+	// ExtractsLeft counts the sessions left out because of the limits, some of them without
+	// knowing whether they had anything to quote.
 	ExtractsLeft int `json:"extractsLeft,omitempty"`
 }
 

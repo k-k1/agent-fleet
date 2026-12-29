@@ -120,6 +120,9 @@ type wrapUpRecord struct {
 	IsAPIError     bool       `json:"isApiErrorMessage"`
 	UsageLimitNote string     `json:"usageLimitNote"`
 	Origin         lineOrigin `json:"origin"`
+	// IsCompactSummary marks the user record a compaction leaves: nobody's input, and one that
+	// claude makes on its own stands inside a turn.
+	IsCompactSummary bool `json:"isCompactSummary"`
 }
 
 // wrapUpFrom is the pure verdict over one transcript's lines. found says the lines held a real
@@ -176,7 +179,9 @@ func wrapUpWalk(lines [][]byte) (w WrapUp, ok, found, whole bool) {
 		}
 		switch {
 		case r.summary():
-			if !blockedStopBefore(lines, i) {
+			blocked, sure := blockedStopBefore(lines, i)
+			torn = torn || !sure
+			if !blocked {
 				return WrapUp{}, false, true, !torn
 			}
 			continued = true
@@ -206,28 +211,34 @@ func wrapUpWalk(lines [][]byte) (w WrapUp, ok, found, whole bool) {
 }
 
 // blockedStopBefore reports whether the Stop summary at i was blocked by a hook: its blocking
-// evidence sits between it and the turn's end, the same reading stopContinuedFrom makes.
-func blockedStopBefore(lines [][]byte, i int) bool {
+// evidence sits between it and the turn's end, the same reading stopContinuedFrom makes. sure is
+// false when a broken line there could have been that evidence.
+func blockedStopBefore(lines [][]byte, i int) (blocked, sure bool) {
+	sure = true
 	for j := i - 1; j >= 0; j-- {
 		var b stopRecord
-		if json.Unmarshal(lines[j], &b) != nil || b.IsSidechain {
+		if json.Unmarshal(lines[j], &b) != nil {
+			sure = sure && len(bytes.TrimSpace(lines[j])) == 0
+			continue
+		}
+		if b.IsSidechain {
 			continue
 		}
 		if b.blocking() {
-			return true
+			return true, true
 		}
 		if b.Type == "assistant" || b.prompt() || b.summary() {
-			return false
+			return false, sure
 		}
 	}
-	return false
+	return false, sure
 }
 
 // userInput reports a user record someone typed or sent: not claude's own meta line, and not a
 // tool's result. Any content other than tool_result blocks counts, so an image-only prompt is
 // input too.
 func userInput(r wrapUpRecord) bool {
-	if r.IsMeta {
+	if r.IsMeta || r.IsCompactSummary {
 		return false
 	}
 	var m struct {

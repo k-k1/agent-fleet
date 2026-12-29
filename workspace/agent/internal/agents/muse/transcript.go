@@ -25,6 +25,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -144,8 +145,8 @@ type itemMeta struct {
 	// a later revision fill an empty stamp (right for the mirror's badge); an answer's model
 	// must not be filled by one that arrived after a switch (answer.go).
 	first string
-	// line is where the item was first seen in the file.
-	line int
+	// at is where the item's first line begins in the file.
+	at int64
 }
 
 // itemsWithMeta is Items plus AF's own stamps on each item, by item id.
@@ -161,9 +162,24 @@ func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, err
 	return items, meta, err
 }
 
-// readItemsWhole is readItemsFile that also gives the number of the last line it could not decode, 0
-// for none: whatever itemMeta.line says was there before it may have had a successor that is lost.
-func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta, torn int, _ error) {
+// end is where the next line of the store will begin. A size that cannot be read counts as the
+// largest there is: then nothing in the store is taken for a later conversation's.
+func (s *store) end() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fi, err := os.Stat(s.Path())
+	switch {
+	case err == nil:
+		return fi.Size()
+	case os.IsNotExist(err):
+		return 0
+	}
+	return math.MaxInt64
+}
+
+// readItemsWhole is readItemsFile that also gives where the last line it could not decode ends, 0
+// for none: an item whose itemMeta.at is before that may have had a successor that is lost.
+func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta, torn int64, _ error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := os.Open(s.Path())
@@ -182,10 +198,12 @@ func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta
 	// One item can carry a whole tool output, so the stock 64 KiB line limit would turn a
 	// large-but-legitimate record into a truncated conversation.
 	sc.Buffer(make([]byte, 0, 256*1024), 16*1024*1024)
-	for line := 1; sc.Scan(); line++ {
+	var at, next int64
+	for sc.Scan() {
+		at, next = next, next+int64(len(sc.Bytes()))+1
 		var r record
 		if json.Unmarshal(sc.Bytes(), &r) != nil {
-			torn = line
+			torn = next
 			continue // a torn last line after a crash must not lose the whole history
 		}
 		if r.Item.ItemID == "" {
@@ -209,7 +227,7 @@ func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta
 		// and only the first revision of a user message carries its images.
 		m := meta[r.Item.ItemID]
 		if !seen {
-			m.line = line
+			m.at = at
 			m.first = r.Model
 			if r.FirstModel != nil {
 				m.first = *r.FirstModel

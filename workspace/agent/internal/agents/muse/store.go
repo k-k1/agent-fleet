@@ -20,6 +20,9 @@ type museSession struct {
 	// Path is the session.jsonl `session/start` reported. Subagent records are interleaved
 	// into this same file under their own stream id; there is no per-child directory.
 	Path string `json:"path"`
+	// MirrorFrom is where this conversation begins in the slot's mirror (transcript.go), in bytes:
+	// a slot whose conversation the host lost goes on with a new one below the old one's items.
+	MirrorFrom int64 `json:"mirrorFrom,omitempty"`
 }
 
 // sessions maps a slot sid to its muse session. Keyed by the slot sid rather than the session

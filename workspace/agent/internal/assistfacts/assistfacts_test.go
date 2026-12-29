@@ -1013,6 +1013,7 @@ func TestFinalAnswerExtracts(t *testing.T) {
 	bare.CreatedAt = ago(12*time.Hour + time.Minute)
 	add(bare, at(12*time.Hour), says("Ended while the fork was made.", 12*time.Hour))
 	w.forks["fork-bare"] = true
+	add(idle("ahead"), at(12*time.Hour+30*time.Minute), says("From before the clock was set back.", -time.Hour))
 	own := idle("fork-own")
 	own.CreatedAt = ago(14 * time.Hour)
 	add(own, at(13*time.Hour), says("Its own.", 13*time.Hour))
@@ -1068,6 +1069,7 @@ func TestFinalAnswerExtracts(t *testing.T) {
 	when := func(d time.Duration) string { return stamp(w.now.Add(-d)) }
 	unproven := func(name string) Extract { return Extract{Session: name, Kind: "answer", Missing: MissingUnproven} }
 	want := []Extract{
+		unproven("ahead"),
 		{Session: "done", Kind: "answer", At: when(time.Hour), Text: "Done."},
 		{Session: "resumed", Kind: "answer", At: when(90 * time.Minute), Text: "Before the resume."},
 		{Session: "older", Kind: "answer", At: when(2 * time.Hour), Text: "Older."},
@@ -1097,6 +1099,33 @@ func TestKindsWithAFinalAnswer(t *testing.T) {
 	}
 	slices.Sort(got)
 	if want := []string{"claude", "codex", "muse", "opencode"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// What the reads of later logs give time for takes back an answer that was read before them.
+func TestAnswersAreJudgedAfterTheLastRead(t *testing.T) {
+	w, c := newWorld(t)
+	at := func(d time.Duration) string { return w.now.Add(-d).Format(time.RFC3339) }
+	for i, name := range []string{"stays", "starts", "ends", "leaves", "last"} {
+		d := time.Duration(i+1) * time.Hour
+		w.rows = append(w.rows, session.Session{Name: name, Kind: "claude", Alive: true, State: "idle", CreatedAt: at(48 * time.Hour)})
+		w.ends[name] = status.TurnEndRead{Rev: "r", At: at(d)}
+		w.answers[name] = answered{FinalAnswer: agents.FinalAnswer{Text: name, At: w.now.Add(-d)}}
+	}
+	w.onAnswer = func(name string) {
+		if name == "last" {
+			w.starts["starts"] = at(3 * time.Hour) // before the answer, as after a clock set back
+			w.ends["ends"] = status.TurnEndRead{Rev: "r2"}
+			w.away["leaves"] = true
+		}
+	}
+	got := map[string]string{}
+	for _, e := range collect(t, c).Extracts {
+		got[e.Session] = e.Text + e.Missing
+	}
+	want := map[string]string{"stays": "stays", "starts": MissingUnproven, "ends": MissingUnproven, "last": "last"}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
@@ -1140,8 +1169,11 @@ func TestAnswerExtractsAreLimitedByTheirAge(t *testing.T) {
 	for i := range maxAnswerReads + 3 {
 		add(fmt.Sprintf("silent%d", i), "", 48*time.Hour)
 	}
-	if s = collect(t, c); reads != maxAnswerReads || s.ExtractsLeft != 3 {
-		t.Errorf("%d logs read, %d left", reads, s.ExtractsLeft)
+	// Its turn is older than all the stops, and still it is read first.
+	add("spoke", "idle", 2*time.Hour)
+	w.ends["spoke"] = status.TurnEndRead{Rev: "r", At: ago(2 * time.Hour)}
+	if s = collect(t, c); !slices.Equal(names(s), []string{"spoke"}) || reads != maxAnswerReads || s.ExtractsLeft != 4 {
+		t.Errorf("%v, %d logs read, %d left", names(s), reads, s.ExtractsLeft)
 	}
 }
 

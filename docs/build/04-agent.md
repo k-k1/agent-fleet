@@ -864,8 +864,9 @@ collection; nothing calls the route itself.
   judged ends no occurrence.
 - **Extracts come only with `?extracts=1`**: the pending question or plan, then the final answers
   of the sessions at rest whose answer is less than a day old, newest first; at most 20 in all,
-  and `extracts_left` counts the rest. The whole
-  text is scanned first and cut afterwards, and a finding drops all of it. The
+  and `extractsLeft` counts the rest. At most 40 logs are read for answers, those of turns the
+  Agent saw first; a session beyond that is counted without knowing whether it has an answer. The
+  whole text is scanned first and cut afterwards, and a finding drops all of it. The
   strings of a fact (title, folder, branch, display name, URL) are not scanned: pass each
   through `assistfacts.Clean` before it reaches a model or a notification.
 - **A final answer is quoted only from the agent's own record that the turn completed**

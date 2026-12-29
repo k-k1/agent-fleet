@@ -1,12 +1,13 @@
 package muse
 
 import (
-	"fmt"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp/msptest"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -115,14 +116,13 @@ func TestFinalAnswerNeedsTheWholeTurn(t *testing.T) {
 	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "Second" {
 		t.Errorf("%+v %v", ans, ok)
 	}
-	// The host lost that conversation and the slot went on with a new one.
-	later := time.Date(2026, 12, 29, 4, 0, 0, 0, time.UTC).UnixMilli()
-	fresh := fmt.Sprintf("%08x-%04x-7000-8000-0000000000a2", later>>16, later&0xffff)
-	writeSession(slotSid(m), museSession{ID: fresh})
+	// The host lost that conversation and the slot went on with a new one. The clock was set back
+	// meanwhile, so the times say nothing.
+	writeSession(slotSid(m), museSession{ID: "01a0c1d6-0000-7000-8000-0000000000a2", MirrorFrom: st.end()})
 	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" {
 		t.Errorf("answered from the conversation before: %+v %v", ans, ok)
 	}
-	add(inTurn(userMsg("u3"), "t3"), inTurn(agentMsg("a3", "Third", "", "2026-12-29T04:00:01Z"), "t3"), ended("t3", msp.TurnTerminalCompleted))
+	add(inTurn(userMsg("u3"), "t3"), inTurn(agentMsg("a3", "Third", "", "2026-12-29T02:00:00Z"), "t3"), ended("t3", msp.TurnTerminalCompleted))
 	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "Third" {
 		t.Errorf("%+v %v", ans, ok)
 	}
@@ -134,5 +134,35 @@ func TestFinalAnswerIsAsOldAsItsMessage(t *testing.T) {
 		inTurn(agentMsg("a1", "Days ago.", "", "2026-12-20T03:00:00Z"), "t1"), turnEndItem("t1", msp.TurnTerminalCompleted)})
 	if want := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC); ans.Text == "" || !ans.At.Equal(want) {
 		t.Errorf("%+v, want it at %v", ans, want)
+	}
+}
+
+// The host lost the conversation, so the slot starts a new one and says where in the mirror.
+func TestALostConversationsAnswerIsNotTheNewOnes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "slost", Dir: "/w"}
+	h := &threadHandle{slotSid: slotSid(m)}
+	host := newTestHandle(t, h)
+	registerHandle(t, h.name, h)
+	writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000b1", Path: "/tmp/old.jsonl"})
+	for _, it := range []msp.Item{inTurn(userMsg("u1"), "t1"), inTurn(agentMsg("a1", "Old.", "", "2099-01-01T00:00:00Z"), "t1"), ended("t1", msp.TurnTerminalCompleted)} {
+		if err := openStore(h.slotSid).Append(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "Old." {
+		t.Fatalf("%+v %v", ans, ok)
+	}
+	host.Handle(msp.MethodSessionResume, func(msptest.Message) (any, *msp.Error) {
+		return nil, &msp.Error{Code: msp.ErrCodeSessionNotFound, Message: "gone"}
+	})
+	host.Handle(msp.MethodSessionStart, func(msptest.Message) (any, *msp.Error) {
+		return map[string]any{"session": map[string]any{"sessionId": "01a0c1d6-0000-7000-8000-0000000000b2", "path": "/tmp/new.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 0}, "viewCursor": "c1"}, nil
+	})
+	if err := h.openSession(h.cl, agents.ThreadSettings{Model: "muse-spark-1.3"}); err != nil {
+		t.Fatal(err)
+	}
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" {
+		t.Errorf("answered from the lost conversation: %+v %v", ans, ok)
 	}
 }

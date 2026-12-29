@@ -4,8 +4,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -27,31 +25,18 @@ func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
 	}
 	ans, turn := finalAnswerOf(items)
 	for _, it := range items {
-		// Something was lost after this turn began: its last message, or the next turn's start.
-		if turn != "" && str(it.TurnID) == turn && meta[it.ItemID].line < torn {
+		if turn == "" || str(it.TurnID) != turn {
+			continue
+		}
+		switch at := meta[it.ItemID].at; {
+		case at < native.MirrorFrom:
+			return agents.FinalAnswer{}, true // of the conversation before
+		case at < torn:
+			// Something was lost after this turn began: its last message, or the next turn's start.
 			return agents.FinalAnswer{}, false
 		}
 	}
-	// The store belongs to the slot. When the host lost the conversation the slot goes on with a
-	// new one, below the old one's items.
-	if from, ok := mintedAt(native.ID); ok && ans.At.Before(from) {
-		return agents.FinalAnswer{}, true
-	}
 	return ans, true
-}
-
-// mintedAt is the time inside a UUIDv7, which every id AF mints for a conversation is. A fork's id
-// is the host's own and may be of another version.
-func mintedAt(id string) (time.Time, bool) {
-	u, err := uuid.Parse(id)
-	if err != nil || u.Version() != 7 {
-		return time.Time{}, false
-	}
-	var ms int64
-	for _, b := range u[:6] {
-		ms = ms<<8 | int64(b)
-	}
-	return time.UnixMilli(ms), true
 }
 
 // finalAnswerOf is the verdict over the folded items, and the newest turn it is about.

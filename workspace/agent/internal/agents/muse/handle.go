@@ -434,7 +434,7 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 	h.sid, h.path = res.Session.SessionID, res.Session.Path
 	h.setModelLocked(res.Session.ModelID)
 	h.mu.Unlock()
-	writeSession(h.slotSid, museSession{ID: res.Session.SessionID, Path: res.Session.Path})
+	writeSession(h.slotSid, museSession{ID: res.Session.SessionID, Path: res.Session.Path, MirrorFrom: openStore(h.slotSid).end()})
 	return nil
 }
 

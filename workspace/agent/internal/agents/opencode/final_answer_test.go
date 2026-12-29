@@ -57,7 +57,7 @@ func TestFinalAnswerV2(t *testing.T) {
 			}
 			msgs = append(msgs, msg)
 		}
-		ans, _ := finalAnswerV2(msgs)
+		ans, _ := finalAnswerV2(msgs, true)
 		if ans.Text != c.want {
 			t.Errorf("%s: %q, want %q", c.name, ans.Text, c.want)
 		}
@@ -96,16 +96,9 @@ func TestFinalAnswerFromTheDaemonAndTheStore(t *testing.T) {
 }
 
 func TestFinalAnswerFromRecordedConversations(t *testing.T) {
-	for file, want := range map[string]string{
-		"compaction-ok.messages.json":     "working ok:hello OK",
-		"compaction-failed.messages.json": "",
-	} {
+	for _, file := range []string{"compaction-ok.messages.json", "compaction-failed.messages.json"} {
 		_, m := v2Slot(t, file)
-		ans, ok := (agentImpl{}).FinalAnswer(m)
-		if want == "" {
-			want = ans.Text // which text is the fixture's; that there is one is the point
-		}
-		if !ok || ans.Text == "" || ans.Text != want {
+		if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "working ok:hello OK" {
 			t.Errorf("%s: %+v %v", file, ans, ok)
 		}
 	}
@@ -154,5 +147,101 @@ func TestFinalAnswerReadsOnlyTheNewestMessages(t *testing.T) {
 	}
 	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
 		t.Errorf("answered without the end in sight: %+v", ans)
+	}
+}
+
+// In a terminal the user can move on to a conversation that the slot does not know yet.
+func TestFinalAnswerWaitsForAnUnclaimedConversation(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.messages["ses_a"] = []string{faUser, faSays("stop", "", `{"type":"text","text":"All done."}`), faIdle}
+	terminal := m
+	terminal.Driver = ""
+	useTarget(t, v2TargetFor(m)) // as for a pane on the shared daemon
+	sid := session.UUID(m.Dir, m.Name)
+	other := func(created int, parent, metadata string) {
+		d.sessions["ses_new"] = fmt.Sprintf(`{"data":{"id":"ses_new","parentID":%q,"metadata":{%s},"time":{"created":%d,"updated":%d},"location":{"directory":"/work"}}}`, parent, metadata, created, created)
+	}
+	const before, after = 1791931008999, 1791931009001
+	for _, c := range []struct {
+		name             string
+		created          int
+		parent, metadata string
+		want             string
+	}{
+		{"unclaimed", after, "", "", ""},
+		{"claimed for this slot, not recorded yet", after, "", `"af.sid":"` + sid + `"`, ""},
+		{"of another slot", after, "", `"af.sid":"other"`, "All done."},
+		{"of a managed session", after, "", `"af.managed":"1"`, "All done."},
+		{"a subagent's", after, "ses_a", "", "All done."},
+		{"from before the answer", before, "", "", "All done."},
+	} {
+		other(c.created, c.parent, c.metadata)
+		if ans, ok := (agentImpl{}).FinalAnswer(terminal); !ok || ans.Text != c.want {
+			t.Errorf("%s: %+v %v, want %q", c.name, ans, ok, c.want)
+		}
+	}
+	other(after, "", "")
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "All done." {
+		t.Errorf("a managed session has no pane to switch in: %+v %v", ans, ok)
+	}
+
+	// Without the daemon nothing says whose a conversation is.
+	db := openTestStore(t)
+	addStoreSession(t, db, "ses_a", "", 1791931000000, 1791931000000)
+	var raw []json.RawMessage
+	for _, s := range d.messages["ses_a"] {
+		raw = append(raw, json.RawMessage(s))
+	}
+	addStoreMessages(t, db, "ses_a", raw)
+	useTarget(t, deadDaemon(t))
+	if ans, ok := (agentImpl{}).FinalAnswer(terminal); !ok || ans.Text != "All done." {
+		t.Errorf("store: %+v %v", ans, ok)
+	}
+	addStoreSession(t, db, "ses_new", "", after, after)
+	if ans, ok := (agentImpl{}).FinalAnswer(terminal); !ok || ans.Text != "" {
+		t.Errorf("store with a newer conversation: %+v %v", ans, ok)
+	}
+}
+
+func TestFinalAnswerFromTheStoreReadsOnlyItsTail(t *testing.T) {
+	_, m := v2Slot(t, "")
+	db := openTestStore(t)
+	addStoreSession(t, db, "ses_a", "", 1791931000000, 1791931000000)
+	var raw []json.RawMessage
+	for i := range finalAnswerTail {
+		raw = append(raw, json.RawMessage(fmt.Sprintf(`{"id":"msg_0%d","type":"user","text":"old","time":{"created":1}}`, i)))
+	}
+	for _, s := range []string{faUser, faSays("stop", "", `{"type":"text","text":"All done."}`), faIdle} {
+		raw = append(raw, json.RawMessage(s))
+	}
+	addStoreMessages(t, db, "ses_a", raw)
+	useTarget(t, deadDaemon(t))
+	broken := func(id string) {
+		t.Helper()
+		if _, err := db.Exec(`UPDATE session_message SET data = '{' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken("msg_00")
+	broken(fmt.Sprintf("msg_0%d", finalAnswerTail-1)) // read, and before the answer
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "All done." {
+		t.Errorf("old broken rows: %+v %v", ans, ok)
+	}
+	for i := range finalAnswerTail {
+		if _, err := db.Exec(`INSERT INTO session_message VALUES (?, 'ses_a', 'model-switched', ?, 0, 0, '{}')`, fmt.Sprintf("msg_s%d", i), 1000+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
+		t.Errorf("answered without the end in sight: %+v", ans)
+	}
+	if _, err := db.Exec(`DELETE FROM session_message WHERE seq >= 1000`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE session_part SET data = '{' WHERE message_id = 'msg_5'`); err != nil {
+		t.Fatal(err)
+	}
+	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
+		t.Errorf("a broken part of the answer: %+v", ans)
 	}
 }

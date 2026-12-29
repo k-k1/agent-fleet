@@ -79,7 +79,7 @@ const (
 
 // finalAnswerFrom decides from the last lines of a log.
 func finalAnswerFrom(lines [][]byte, truncated bool) (agents.FinalAnswer, tailVerdict) {
-	stopped, local := false, false
+	stopped := false
 	for i := len(lines) - 1; i >= 0; i-- {
 		if len(bytes.TrimSpace(lines[i])) == 0 {
 			continue
@@ -96,11 +96,9 @@ func finalAnswerFrom(lines [][]byte, truncated bool) (agents.FinalAnswer, tailVe
 		if !real {
 			continue
 		}
-		if r.Type == "user" {
-			var skip bool
-			if skip, local = besideTheTurns(lines[i], s, local); skip {
-				continue
-			}
+		if first, ok := besideTheTurns(lines, i); ok {
+			i = first
+			continue
 		}
 		if r.Type != "assistant" || r.IsAPIError || r.Message.StopReason != "end_turn" ||
 			!stopped || turnGoesOnAfter(lines, i) {
@@ -138,25 +136,31 @@ func allValid(lines [][]byte) bool {
 	return true
 }
 
-// besideTheTurns reports a user record that claude wrote itself and that starts no turn: the
-// summary a compaction leaves, and the traces of a command that ran locally (/model). The name of
-// such a command is told from that of a prompt command, which does start a turn, by the output
-// right after it; local carries that from the later record to the earlier one.
-func besideTheTurns(line []byte, s stopRecord, local bool) (skip, nextLocal bool) {
-	var c struct {
-		IsCompactSummary bool `json:"isCompactSummary"`
+// besideTheTurns reports that the record at i is one claude wrote itself and that starts no turn, and
+// where what belongs to it begins: the summary a compaction leaves, or the traces of a command that
+// ran locally (/model), which are its name and then its output. Either alone is not enough: the
+// name of a prompt command does start a turn, and a prompt can quote an output.
+func besideTheTurns(lines [][]byte, i int) (first int, ok bool) {
+	var r wrapUpRecord
+	if json.Unmarshal(lines[i], &r) != nil || r.Type != "user" {
+		return i, false
 	}
-	if json.Unmarshal(line, &c) == nil && c.IsCompactSummary {
-		return true, false
-	}
-	text := userText(s.Message)
+	text := userText(r.Message)
 	switch {
+	case r.IsCompactSummary, r.IsMeta && strings.HasPrefix(text, "<local-command-caveat>"):
+		return i, true
 	case strings.HasPrefix(text, "<local-command-stdout>"), strings.HasPrefix(text, "<local-command-stderr>"):
-		return true, true
-	case strings.HasPrefix(text, "<command-name>"):
-		return local, false
-	case s.IsMeta && strings.HasPrefix(text, "<local-command-caveat>"):
-		return true, false
+		for j := i - 1; j >= 0; j-- {
+			if _, real := terminalRecord(lines[j]); !real {
+				if len(bytes.TrimSpace(lines[j])) > 0 && !json.Valid(lines[j]) {
+					return i, false
+				}
+				continue
+			}
+			var c wrapUpRecord
+			_ = json.Unmarshal(lines[j], &c) // terminalRecord read it
+			return j, c.Type == "user" && strings.HasPrefix(userText(c.Message), "<command-name>")
+		}
 	}
-	return false, false
+	return i, false
 }
