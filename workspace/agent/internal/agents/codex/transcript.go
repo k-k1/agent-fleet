@@ -84,6 +84,34 @@ func rolloutPath(codexID string) string {
 	})
 }
 
+// noRollout reports that codexID certainly has no rollout yet. filepath.Glob passes over a
+// directory it cannot read, so rolloutPath's "" alone does not say so.
+func noRollout(codexID string) bool {
+	if codexID == "" {
+		return true
+	}
+	dirs := []string{filepath.Join(paths.HomeDir(), ".codex", "sessions")}
+	for range 4 { // the root, then Y/M/D
+		var next []string
+		for _, d := range dirs {
+			entries, err := os.ReadDir(d)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+			for _, e := range entries {
+				if strings.HasSuffix(e.Name(), codexID+".jsonl") {
+					return false // the search missed it
+				}
+				if e.IsDir() {
+					next = append(next, filepath.Join(d, e.Name()))
+				}
+			}
+		}
+		dirs = next
+	}
+	return true
+}
+
 // wrapperPairs are injected context blocks that Codex may record with role=user.
 // Newer app-server versions can concatenate several of these blocks and the actual
 // prompt into ONE response_item, so parseResponseItem strips leading complete blocks
@@ -1723,28 +1751,19 @@ func tokenUsage(payload json.RawMessage) (in, out, read, window int, ok bool) {
 // conversation.
 func HasPendingQuestion(m session.Meta) bool { return PendingQuestionID(m) != "" }
 
-// OpenQuestion reports that a Terminal session waits on an async question. The pane shows no
+// OpenQuestion is the async question that a Terminal session waits on, "" for none. The pane shows no
 // dialog for one: the composer stays free, and a typed line is taken as the answer (measured
 // 0.180.0). So it is a state to show and never a reason to refuse the member's text.
 // known is false when a read failed that could have shown one.
-func OpenQuestion(m session.Meta) (open, known bool) {
+func OpenQuestion(m session.Meta) (id string, known bool) {
 	if m.DriverKind() == session.DriverManaged {
-		return false, true
+		return "", true
 	}
-	_, async, known := pendingQuestion(m)
-	return async, known
-}
-
-// OpenQuestionID is the async question that a Terminal session waits on, "" for none.
-func OpenQuestionID(m session.Meta) string {
-	if m.DriverKind() == session.DriverManaged {
-		return ""
-	}
-	id, async, _ := pendingQuestion(m)
+	id, async, known := pendingQuestion(m)
 	if !async {
-		return ""
+		return "", known
 	}
-	return id
+	return id, known
 }
 
 // TerminalModal is the modal a codex Terminal pane shows that typed text would decide:
@@ -1786,9 +1805,10 @@ func pendingQuestion(m session.Meta) (id string, async, known bool) {
 			}
 		}
 	}
-	path := rolloutPath(sids.Read(session.UUID(m.Dir, m.Name)))
+	cxid, err := sids.Lookup(session.UUID(m.Dir, m.Name))
+	path := rolloutPath(cxid)
 	if path == "" {
-		return "", false, true
+		return "", false, err == nil && noRollout(cxid)
 	}
 	open, err := openQuestions(path)
 	known = err == nil
@@ -1889,28 +1909,38 @@ func scanQuestions(path string) (askScan, error) {
 }
 
 // coldStart is the offset of the line to read a rollout from: the first one at or after tail, or
-// the start of the turn that put the first async question when that is earlier. It only searches
-// bytes, since a rollout can be very long and most hold no such question.
+// the start of the turn that put the first async question when that is earlier, since the end of
+// that turn can close the question. It only searches bytes, since a rollout can be very long and
+// most hold no such question.
 func coldStart(r io.Reader, tail int64) (int64, error) {
 	br := bufio.NewReaderSize(r, 256<<10)
 	var off, turn int64
-	for off < tail {
+	start := int64(-1)
+	for {
 		ln, err := br.ReadBytes('\n')
 		if err != nil && err != io.EOF {
 			return 0, err
+		}
+		if start < 0 && off >= tail {
+			start = off
 		}
 		if bytes.Contains(ln, []byte(`"task_started"`)) {
 			turn = off
 		}
 		if bytes.Contains(ln, []byte(askTool)) {
+			if start >= 0 {
+				return min(turn, start), nil
+			}
 			return turn, nil
 		}
-		if err == io.EOF {
-			break // a line codex is still writing
+		if err == io.EOF { // ln is a line codex is still writing
+			if start < 0 {
+				start = off
+			}
+			return start, nil
 		}
 		off += int64(len(ln))
 	}
-	return off, nil
 }
 
 // readTranscript reads a codex session's normalized chat turns plus the rollout

@@ -86,7 +86,7 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return st
 	}
 	if m.DriverKind() != session.DriverManaged {
-		if open, _ := openQuestion(m); open {
+		if id, _ := openQuestion(m); id != "" {
 			return "question"
 		}
 		return ""
@@ -114,19 +114,26 @@ var peerQueueBlocker = func(m session.Meta) string {
 }
 
 // openQuestion is TerminalTraits.OpenQuestion, for a kind that has none too.
-func openQuestion(m session.Meta) (open, known bool) {
+func openQuestion(m session.Meta) (id string, known bool) {
 	if read := terminalTraits(m.Kind).OpenQuestion; read != nil {
 		return read(m)
 	}
-	return false, true
+	return "", true
 }
 
 // paneAsksMember reports that m's live pane may take typed text as the answer to a question put
 // to the member: it has one open, or the read that would tell failed. No dialog is up, so
 // promptBlocker lets the member's own text through.
 func paneAsksMember(m session.Meta) bool {
-	open, known := openQuestion(m)
-	return open || !known
+	id, known := openQuestion(m)
+	return id != "" || !known
+}
+
+// holdsAutomaticText is paneAsksMember by name. A meta that cannot be read tells nothing about the
+// pane, so it holds the text too.
+func holdsAutomaticText(name string) bool {
+	m, st := session.ReadMetaState(name)
+	return st == session.MetaUnreadable || st == session.MetaOK && paneAsksMember(m)
 }
 
 // errPaneAsksMember refuses an automatic text on paneAsksMember, before anything is typed.
@@ -140,7 +147,7 @@ func beforeEnter(name, pane, plan string, byMember bool) error {
 	if err := dialogBeforeEnter(name, pane, plan); err != nil {
 		return err
 	}
-	if m, ok := session.ReadMeta(name); ok && !byMember && paneAsksMember(m) {
+	if !byMember && holdsAutomaticText(name) {
 		return enterBehindDialog(name, "question")
 	}
 	return nil

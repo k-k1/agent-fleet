@@ -74,6 +74,7 @@ type reportSignals struct {
 	MarkerReason string
 
 	PendingQuestion   bool // waiting on a question (interim — not a completion at all)
+	QuestionUnknown   bool // the read that would show an open question failed: holds a completion, proves no work
 	PendingPlan       bool // waiting on plan approval
 	PendingPermission bool // waiting on tool permission
 
@@ -186,6 +187,9 @@ func (s reportSignals) busyEvidence() []string {
 	}
 	if s.PendingQuestion {
 		ev = append(ev, "pending-question")
+	}
+	if s.QuestionUnknown {
+		ev = append(ev, "question-unknown")
 	}
 	if s.PendingPlan {
 		ev = append(ev, "pending-plan")
@@ -390,9 +394,11 @@ func collectReportSignals(m session.Meta, since, hintReason, selfAt string) repo
 		s.PendingQuestion = true
 	}
 	// A codex turn can end with its question still waiting: that end is no completion.
-	if managedCodexQuestion(m.Name) || terminalOpenQuestion(m) {
+	open, known := terminalOpenQuestion(m)
+	if open || managedCodexQuestion(m.Name) {
 		s.PendingQuestion = true
 	}
+	s.QuestionUnknown = !known
 	if p, ok := status.ReadPendingPlan(sid); ok && p != "" {
 		s.PendingPlan = true
 	}
@@ -521,21 +527,21 @@ var managedCodexQuestion = func(name string) bool {
 	return ok
 }
 
-// terminalOpenQuestion reports that a Terminal session waits on a question that outlasts its
-// turn. Variable for tests.
-var terminalOpenQuestion = func(m session.Meta) bool {
+// terminalOpenQuestion reports whether a Terminal session waits on a question that outlasts its
+// turn. known is false when that could not be read. Variable for tests.
+var terminalOpenQuestion = func(m session.Meta) (open, known bool) {
 	if m.DriverKind() == session.DriverManaged {
-		return false
+		return false, true
 	}
 	if a, ok := agentreg.Lookup(normalizeKind(m.Kind)); ok {
 		if t, ok := a.(agents.TerminalTraiter); ok {
 			if read := t.TerminalTraits().OpenQuestion; read != nil {
-				open, _ := read(m)
-				return open
+				id, known := read(m)
+				return id != "", known
 			}
 		}
 	}
-	return false
+	return false, true
 }
 
 // reportStopContinued asks the kind whether the Stop behind an idle marker was blocked by

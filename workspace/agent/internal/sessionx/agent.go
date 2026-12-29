@@ -140,7 +140,7 @@ func DriveState(m session.Meta, alive, heal bool) string {
 		return "question"
 	}
 	if state == "working" || state == "idle" {
-		if open, _ := openQuestion(m); open {
+		if id, _ := openQuestion(m); id != "" {
 			return "question"
 		}
 	}

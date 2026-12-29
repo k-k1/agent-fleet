@@ -303,6 +303,48 @@ func TestAutomaticInputIsRefusedWhenTheQuestionCannotBeRead(t *testing.T) {
 	}
 }
 
+// The last look before the Enter reads the meta again; one that fails is no "no question" either.
+func TestAutomaticInputIsHeldWhenTheMetaCannotBeRead(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	for name, byMember := range map[string]bool{"cxq_meta1": false, "cxq_meta2": true} {
+		ask, keys := askingPane(t, name, false)
+		prev := submitPause
+		t.Cleanup(func() { submitPause = prev })
+		submitPause = func(time.Duration) {
+			ask()
+			if err := os.Chmod(session.MetaPath(name), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		body, want := scheduledInput, "paste"
+		if byMember {
+			body, want = `{"prompt":"go on"}`, "paste keys"
+		}
+		rec := postInputTo(name, HandleSessionInput, body)
+		if got := keys(); got != want {
+			t.Errorf("by the member %v: %d %s, the pane got %q, want %q", byMember, rec.Code, rec.Body, got, want)
+		}
+	}
+}
+
+// The end is told later than it happened; the member can have archived the session by then.
+func TestAnArchivedSessionsEndIsNoQuestion(t *testing.T) {
+	withTempHome(t)
+	left := agents.TurnEnd{Question: &agents.Interaction{ID: "call_q"}}
+	m := session.Meta{Name: "cxq_arch", Kind: session.KindCodex, Driver: session.DriverManaged}
+	ended := notice.New("answer-ready", m.Name, m.Kind, m.Name)
+	m.Archived = true
+	if notifyTurnEndOnQuestion(m, left, "end", ended) || len(notice.List()) != 0 {
+		t.Error("an archived session asks")
+	}
+	m.Archived = false
+	if !notifyTurnEndOnQuestion(m, left, "end", ended) || len(notice.List()) != 1 {
+		t.Error("the question was not told")
+	}
+}
+
 // A reply from Discord or Slack is the member's.
 func TestAChatReplyAnswersTheCodexQuestion(t *testing.T) {
 	m, _ := codexAsking(t, "cxq_chat")

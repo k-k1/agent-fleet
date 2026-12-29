@@ -319,7 +319,7 @@ func injectRefusal(name string, origin agents.Origin) error {
 
 // askRefusal keeps an automatic text out of a pane that would take it as the member's answer.
 func askRefusal(name string, origin agents.Origin) error {
-	if m, ok := session.ReadMeta(name); ok && !origin.IsMember() && paneAsksMember(m) {
+	if !origin.IsMember() && holdsAutomaticText(name) {
 		return errInjectQuestionPending
 	}
 	return nil

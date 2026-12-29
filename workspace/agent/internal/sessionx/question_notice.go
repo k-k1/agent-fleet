@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -32,10 +31,10 @@ func CodexQuestionNotice(m session.Meta, id string, questions json.RawMessage) (
 // the member is not told twice that the session waits for them. ended is the turn's answer-ready
 // event and endKey the key it is told once under. false: no question is open, or nothing was told.
 func notifyTurnEndOnQuestion(m session.Meta, end agents.TurnEnd, endKey string, ended notice.Event) bool {
-	if m.Kind != session.KindCodex {
-		return false
+	if m.Archived {
+		return false // nobody is asked there any more, as the notification poll has it
 	}
-	id := codex.OpenQuestionID(m)
+	id, _ := openQuestion(m)
 	var questions json.RawMessage
 	if left := end.Question; left != nil {
 		id = left.ID

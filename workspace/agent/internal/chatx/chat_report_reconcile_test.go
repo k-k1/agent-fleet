@@ -795,9 +795,9 @@ func TestReportWaitsForAManagedCodexQuestion(t *testing.T) {
 
 // The same for a Terminal session, whose question is in its rollout.
 func TestReportWaitsForATerminalCodexQuestion(t *testing.T) {
-	waiting := true
+	waiting, known := true, true
 	old := terminalOpenQuestion
-	terminalOpenQuestion = func(m session.Meta) bool { return waiting && m.Name == "cxtui" }
+	terminalOpenQuestion = func(m session.Meta) (bool, bool) { return waiting && m.Name == "cxtui", known }
 	t.Cleanup(func() { terminalOpenQuestion = old })
 	m := session.Meta{Name: "cxtui", Dir: t.TempDir(), Kind: session.KindCodex}
 	sid := session.UUID(m.Dir, m.Name)
@@ -807,7 +807,21 @@ func TestReportWaitsForATerminalCodexQuestion(t *testing.T) {
 	if v := evalReportEvidence(collectReportSignals(m, since, "", "")); v.Quiet {
 		t.Fatalf("reported complete with a question waiting: %+v", v)
 	}
-	waiting = false
+	// Unread is not answered, and it is no sign of work after a report either.
+	waiting, known = false, false
+	s := collectReportSignals(m, since, "", "")
+	if v := evalReportEvidence(s); v.Quiet {
+		t.Fatalf("reported complete with the question unread: %+v", v)
+	}
+	s.MarkerState = ""
+	if ev := evalReportResumed(s); len(ev) != 0 {
+		t.Fatalf("an unread question corrects a report: %v", ev)
+	}
+	s.Exit = "crashed"
+	if v := evalReportEvidence(s); !v.Terminal {
+		t.Fatalf("a crash waits for the question: %+v", v)
+	}
+	known = true
 	if v := evalReportEvidence(collectReportSignals(m, since, "", "")); !v.Quiet {
 		t.Fatalf("still held after the answer: %+v", v)
 	}

@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -178,7 +180,8 @@ func TestTerminalAsyncQuestionIsAStateAndNoGate(t *testing.T) {
 		if got := TerminalModal(m); got != modal {
 			t.Errorf("%s: TerminalModal = %q, want %q", name, got, modal)
 		}
-		if got, want := OpenQuestionID(m) != "", qid != "" && modal == ""; got != want {
+		id, _ := OpenQuestion(m)
+		if got, want := id != "", qid != "" && modal == ""; got != want {
 			t.Errorf("%s: OpenQuestion = %v, want %v", name, got, want)
 		}
 	}
@@ -201,7 +204,7 @@ func TestTerminalAsyncQuestionIsAStateAndNoGate(t *testing.T) {
 
 	// Managed: the handle alone knows, so the rollout of a session without one says nothing.
 	m.Driver = session.DriverManaged
-	if got := PendingQuestionID(m); got != "" || OpenQuestionID(m) != "" {
+	if got := PendingQuestionID(m); got != "" {
 		t.Errorf("managed without a handle: PendingQuestionID = %q", got)
 	}
 }
@@ -304,12 +307,49 @@ func TestAFailedRolloutReadIsNoAnswer(t *testing.T) {
 		}
 		return old(f, off, n)
 	}
-	if open, known := OpenQuestion(m); open || known {
-		t.Fatalf("OpenQuestion = %v, known %v from a file that could not be read", open, known)
+	if id, known := OpenQuestion(m); id != "" || known {
+		t.Fatalf("OpenQuestion = %q, known %v from a file that could not be read", id, known)
 	}
 	fail = 1
 	if got := PendingQuestionID(m); got != "call_a" {
 		t.Fatalf("PendingQuestionID = %q with one read failed, want call_a", got)
+	}
+}
+
+// Neither a session id nor a rollout that cannot be looked up means that nothing was asked.
+func TestAFailedRolloutLookupIsNoAnswer(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	t.Setenv("HOME", t.TempDir())
+	asked, _ := time.Parse(time.RFC3339Nano, askedTS)
+	fakeTmuxSession(t, asked.Add(-time.Minute))
+	m := session.Meta{Name: "cx-lookup", Dir: t.TempDir(), Kind: session.KindCodex}
+	want := func(label, wantID string, wantKnown bool) {
+		t.Helper()
+		if id, known := OpenQuestion(m); id != wantID || known != wantKnown {
+			t.Errorf("%s: OpenQuestion = %q, known %v; want %q, %v", label, id, known, wantID, wantKnown)
+		}
+	}
+	const id = "01a0ee31-0000-7000-8000-000000000015"
+	slot := session.UUID(m.Dir, m.Name)
+	want("never started", "", true)
+	sids.Write(slot, id)
+	want("no rollout yet", "", true)
+	writeSlotRollout(t, m, id, askedLater("Pick a letter")...)
+	for label, path := range map[string]string{
+		"session id": sids.Path(slot),
+		"sessions":   filepath.Join(paths.HomeDir(), ".codex", "sessions"),
+	} {
+		rolloutPaths.forget(id)
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		want(label+" unreadable", "", false)
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		want(label+" readable again", "call_a", true)
 	}
 }
 
@@ -343,5 +383,9 @@ func TestAFirstReadFindsAQuestionFarBack(t *testing.T) {
 	check("far ahead of the tail", "call_a", append(with(300<<10, 300<<10), turnFailed("2026-12-29T02:26:01Z", "t9"))...)
 	check("the tail starts with it", "call_a", with(1000, tail-after)...)
 	check("the tail starts inside it", "call_a", with(1000, tail-after+question-20)...)
+	// The turn that asked began ahead of the tail: another turn's end is not its own.
+	other := [][]byte{taskStarted("2026-12-29T02:26:00Z", "t2"), turnAborted("2026-12-29T02:26:01Z", "t2")}
+	behind := after + len(other[0]) + len(other[1]) + 2
+	check("another turn was cut off", "call_a", ask[0], ask[1], fill(1000), ask[2], ask[3], other[0], other[1], fill(tail-behind-500))
 	check("answered", "", append(ask, userSays("2026-12-29T02:26:00Z", "B please"), fill(300<<10))...)
 }

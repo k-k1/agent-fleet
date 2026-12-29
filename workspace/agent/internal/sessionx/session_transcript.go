@@ -487,7 +487,7 @@ func lateAnswers(turns []transcript.Turn) map[string]claude.InteractionAnswer {
 // openQuestionTurnRuns reports that the turn of a session with an OpenQuestion is still running.
 func openQuestionTurnRuns(m session.Meta) bool {
 	t := terminalTraits(m.Kind)
-	if open, _ := openQuestion(m); !open || status.LiveState(session.UUID(m.Dir, m.Name)) != "working" {
+	if id, _ := openQuestion(m); id == "" || status.LiveState(session.UUID(m.Dir, m.Name)) != "working" {
 		return false
 	}
 	return t.MissedTurnEnd == nil || !t.MissedTurnEnd(m)
