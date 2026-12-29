@@ -3,11 +3,16 @@ package projectx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 )
 
 // call runs one handler and returns the status and the decoded answer.
@@ -124,7 +129,7 @@ func TestListJudgesEachLink(t *testing.T) {
 	h := home(t)
 	src := source(t, h, "api")
 	dir := clone(t, h, src, "api")
-	full, err := linkRepo(t.Context(), "api")
+	full, err := linkRepo(t.Context(), "api", rootsTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,26 +145,75 @@ func TestListJudgesEachLink(t *testing.T) {
 	}
 }
 
-// A listing nobody waits for asks git nothing more, and still knows the linked folder.
+// A listing nobody waits for asks git nothing and leaves no marker in a fresh clone.
 func TestListStopsWithItsCaller(t *testing.T) {
 	h := home(t)
-	clone(t, h, source(t, h, "api"), "api")
-	same, err := linkRepo(t.Context(), "api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := same
-	other.WorkingCopyID = "wc_other"
+	dir := clone(t, h, source(t, h, "api"), "api")
 	log := h + "/calls"
 	swapGit(t, h, `echo "$*" >> "`+log+`"`)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	vs := views(ctx, []Project{{Repos: []Repo{same, other}}})
-	if r := vs[0].Repos; r[0].State != RepoOK || r[1].State != RepoUnconfirmed {
-		t.Errorf("%+v", r)
-	}
+	views(ctx, []Project{{Repos: []Repo{{Folder: "api", WorkingCopyID: "wc_other", Identity: Identity{VCS: vcsGit}}}}})
 	if b, err := os.ReadFile(log); err == nil {
 		t.Errorf("git was asked:\n%s", b)
+	}
+	before, _ := os.ReadDir(dir + "/.git")
+	gitx.WorkingCopyID(dir) // writes the marker where there is none
+	if after, _ := os.ReadDir(dir + "/.git"); len(after) == len(before) {
+		t.Error("the listing left a marker")
+	}
+}
+
+// Slow histories in front must not cost a fast repository what it is recognised by later.
+func TestSlowRepositoriesLeaveTimeForTheOthers(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	var refs []RepoRef
+	for _, f := range []string{"s1", "s2", "s3", "s4", "fast"} {
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	// Every history is walked once at a normal pace, and is then forgotten.
+	p := mustCreate(t, Draft{Name: "p", Repos: refs})
+	clear(rootsCache.m)
+	swapGit(t, h, `case "$PWD $*" in */repos/s[1-4]*rev-list*) exec sleep 30;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 3 * time.Second
+	t.Cleanup(func() { rootsTimeout = old })
+
+	fresh, err := Create(t.Context(), Draft{Name: "q", Repos: refs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh.Repos[0].Identity.Roots) != 0 || len(fresh.Repos[4].Identity.Roots) != 1 {
+		t.Errorf("roots: slow %v, fast %v", fresh.Repos[0].Identity.Roots, fresh.Repos[4].Identity.Roots)
+	}
+	refs[0].Relink = true
+	again, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "p", Repos: refs})
+	if err != nil || len(again.Repos[0].Identity.Roots) != 1 {
+		t.Errorf("linking the same clone again lost its history: %+v %v", again.Repos, err)
+	}
+}
+
+// A write whose turn comes after its caller was told it failed is not made.
+func TestLateWriteIsNotMade(t *testing.T) {
+	home(t)
+	p := mustCreate(t, Draft{Name: "p"})
+	unlock, err := fstore.Lock(storePath() + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error)
+	go func() { done <- Delete(ctx, p.ID, p.Revision) }()
+	<-ctx.Done()
+	unlock()
+	if err := <-done; !errors.Is(err, ErrBusy) {
+		t.Errorf("a late delete: %v", err)
+	}
+	if ps, err := List(); err != nil || len(ps) != 1 {
+		t.Errorf("after a late delete: %v %v", ps, err)
 	}
 }
 
@@ -170,7 +224,7 @@ func TestDeadlineOfTheCallerLeavesTimeToLink(t *testing.T) {
 	swapGit(t, h, `case "$*" in *rev-list*) exec sleep 30;; esac`)
 	ctx, cancel := context.WithTimeout(t.Context(), lookTimeout-rootsTimeout)
 	defer cancel()
-	if r, err := linkRepo(ctx, "api"); err != nil || r.WorkingCopyID == "" {
+	if r, err := linkRepo(ctx, "api", rootsTimeout); err != nil || r.WorkingCopyID == "" {
 		t.Errorf("%+v %v", r, err)
 	}
 }

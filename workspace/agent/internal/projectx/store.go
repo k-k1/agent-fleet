@@ -1,6 +1,7 @@
 package projectx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,13 +54,23 @@ func load() (file, error) {
 
 // change runs fn on the stored projects and saves the result, unless fn fails. The file lock
 // keeps out this process's other requests and a second Agent on the same store (two Fargate
-// tasks can overlap).
-func change(fn func(*file) error) error {
+// tasks can overlap). A change whose turn comes after ctx ended is not made: its caller has
+// already been told that it failed, or has gone.
+func change(ctx context.Context, fn func(*file) error) error {
 	unlock, err := fstore.Lock(storePath() + ".lock")
 	if err != nil {
 		return fmt.Errorf("lock the projects: %w", err)
 	}
 	defer unlock()
+	inTime := func() error {
+		if ctx.Err() != nil {
+			return ErrBusy
+		}
+		return nil
+	}
+	if err := inTime(); err != nil {
+		return err
+	}
 	f, err := load()
 	if err != nil {
 		return err
@@ -71,7 +82,7 @@ func change(fn func(*file) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fstore.WriteFileAtomic(storePath(), append(b, '\n'), 0o600); err != nil {
+	if err := fstore.WriteFileAtomicChecked(storePath(), append(b, '\n'), 0o600, inTime); err != nil {
 		return fmt.Errorf("save the projects: %w", err)
 	}
 	return nil

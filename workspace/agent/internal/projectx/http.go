@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 )
@@ -12,6 +13,10 @@ import (
 // MaxRequest bounds a write. The instructions are at most 16 KiB, but JSON may take six bytes
 // for one of them, and the list of repositories comes on top.
 const MaxRequest = 256 << 10
+
+// writeTimeout is when a write that is not stored yet gives up. It ends before the 30 s the
+// Control Plane waits: a write stored after that would have no audit row.
+const writeTimeout = 25 * time.Second
 
 // View is a project as the routes answer it: what the member wrote and what is in the folders
 // now. How a repository is recognised stays in the store.
@@ -79,9 +84,10 @@ func draft(name, instructions string, repos []repoRequest) Draft {
 }
 
 // views answers the projects with the state of their repositories. Entries that are the same in
-// everything a verdict depends on are looked at once.
-func views(ctx context.Context, ps []Project) []View {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+// everything a verdict depends on are looked at once. Nothing more is looked at once the caller
+// has gone.
+func views(caller context.Context, ps []Project) []View {
+	ctx, cancel := context.WithTimeout(caller, requestTimeout)
 	defer cancel()
 	index := map[string]int{}
 	var entries []Repo
@@ -109,7 +115,23 @@ func views(ctx context.Context, ps []Project) []View {
 		out, where = append(out, v), append(where, is)
 	}
 	states := make([]RepoState, len(entries))
-	each(len(entries), func(i int) { states[i] = entries[i].State(ctx) })
+	var todo []int
+	for i, r := range entries {
+		if caller.Err() != nil {
+			return nil
+		}
+		state, known := r.quickState()
+		if states[i] = state; !known {
+			todo = append(todo, i)
+		}
+	}
+	each(len(todo), func(n int) {
+		i := todo[n]
+		states[i] = RepoUnconfirmed
+		if ctx.Err() == nil {
+			states[i] = entries[i].lookState(ctx, walkShare(len(todo)))
+		}
+	})
 	for p, is := range where {
 		for r, i := range is {
 			out[p].Repos[r].State = states[i]
@@ -137,7 +159,9 @@ func HandleCreate(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &q) {
 		return
 	}
-	p, err := Create(r.Context(), draft(q.Name, q.Instructions, q.Repos))
+	ctx, cancel := context.WithTimeout(r.Context(), writeTimeout)
+	defer cancel()
+	p, err := Create(ctx, draft(q.Name, q.Instructions, q.Repos))
 	answer(w, http.StatusCreated, p, err)
 }
 
@@ -151,7 +175,9 @@ func HandleUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "name, instructions and repos are all required")
 		return
 	}
-	p, err := Update(r.Context(), q.ID, q.Revision, draft(*q.Name, *q.Instructions, *q.Repos))
+	ctx, cancel := context.WithTimeout(r.Context(), writeTimeout)
+	defer cancel()
+	p, err := Update(ctx, q.ID, q.Revision, draft(*q.Name, *q.Instructions, *q.Repos))
 	answer(w, http.StatusOK, p, err)
 }
 
@@ -161,7 +187,9 @@ func HandleDelete(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &q) {
 		return
 	}
-	answer(w, http.StatusOK, Project{ID: q.ID}, Delete(q.ID, q.Revision))
+	ctx, cancel := context.WithTimeout(r.Context(), writeTimeout)
+	defer cancel()
+	answer(w, http.StatusOK, Project{ID: q.ID}, Delete(ctx, q.ID, q.Revision))
 }
 
 func answer(w http.ResponseWriter, status int, p Project, err error) {
@@ -209,6 +237,7 @@ func writeError(w http.ResponseWriter, err error) {
 		{ErrBadInstructions, http.StatusBadRequest, "project_bad_instructions"},
 		{ErrInstructionsTooLarge, http.StatusBadRequest, "project_instructions_too_large"},
 		{ErrTooManyRepos, http.StatusBadRequest, "project_too_many_repos"},
+		{ErrBusy, http.StatusServiceUnavailable, "projects_busy"},
 		{ErrTooManyProjects, http.StatusConflict, "too_many_projects"},
 	} {
 		if errors.Is(err, e.err) {

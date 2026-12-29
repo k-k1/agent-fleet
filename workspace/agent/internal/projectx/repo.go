@@ -47,21 +47,36 @@ const (
 // repositories come back by themselves once they are cloned again after a Recreate. Without an
 // answer before ctx ends that clone is RepoUnconfirmed.
 func (r Repo) State(ctx context.Context) RepoState {
+	if state, known := r.quickState(); known {
+		return state
+	}
+	return r.lookState(ctx, rootsTimeout)
+}
+
+// quickState is State as far as it can be told without git or svn.
+func (r Repo) quickState() (state RepoState, known bool) {
+	dir, ok := gitx.ResolveRepoDir(r.Folder)
+	if !ok {
+		return RepoMissing, true
+	}
+	switch vcsOf(dir) {
+	case "":
+		return RepoMissing, true
+	case r.Identity.VCS:
+	default:
+		return RepoReplaced, true
+	}
+	id := gitx.WorkingCopyID(dir)
+	return RepoOK, id != "" && id == r.WorkingCopyID
+}
+
+// lookState is State for a folder that is not the linked one, with walk as in look.
+func (r Repo) lookState(ctx context.Context, walk time.Duration) RepoState {
 	dir, ok := gitx.ResolveRepoDir(r.Folder)
 	if !ok {
 		return RepoMissing
 	}
-	vcs := vcsOf(dir)
-	if vcs == "" {
-		return RepoMissing
-	}
-	if vcs != r.Identity.VCS {
-		return RepoReplaced
-	}
-	if id := gitx.WorkingCopyID(dir); id != "" && id == r.WorkingCopyID {
-		return RepoOK
-	}
-	is := look(ctx, dir, vcs)
+	is := look(ctx, dir, r.Identity.VCS, walk)
 	switch {
 	case !is.answered:
 		return RepoUnconfirmed
@@ -108,8 +123,8 @@ func vcsOf(dir string) string {
 	return ""
 }
 
-// linkRepo records what is in the folder now.
-func linkRepo(ctx context.Context, folder string) (Repo, error) {
+// linkRepo records what is in the folder now, with walk as in look.
+func linkRepo(ctx context.Context, folder string, walk time.Duration) (Repo, error) {
 	dir, ok := gitx.ResolveRepoDir(folder)
 	if !ok {
 		return Repo{}, &RepoError{folder, ReasonBadFolder}
@@ -118,7 +133,7 @@ func linkRepo(ctx context.Context, folder string) (Repo, error) {
 	if vcs == "" {
 		return Repo{}, &RepoError{folder, ReasonMissing}
 	}
-	is := look(ctx, dir, vcs)
+	is := look(ctx, dir, vcs, walk)
 	switch {
 	case !is.answered:
 		return Repo{}, &RepoError{folder, ReasonNoAnswer}
@@ -141,7 +156,10 @@ type seen struct {
 // look asks git or svn about dir. The answers come from several processes, so they count only
 // when asking again gives the same: otherwise the commits of one state and the remote of the next
 // would pass for a repository that never existed.
-func look(ctx context.Context, dir, vcs string) seen {
+//
+// The history is walked for at most the given time, and never into the last part of ctx, which
+// asking again needs.
+func look(ctx context.Context, dir, vcs string, walk time.Duration) seen {
 	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
 	defer cancel()
 	before, err := os.Stat(dir)
@@ -158,8 +176,10 @@ func look(ctx context.Context, dir, vcs string) seen {
 		s.identity.Roots = []string{f.head}
 	case f.head != "" && !f.shallow: // in a shallow clone the walk ends at the cut, no first commit
 		end, _ := ctx.Deadline()
-		walk, stop := context.WithDeadline(ctx, end.Add(rootsTimeout-lookTimeout))
-		s.identity.Roots = gitRoots(walk, dir, f.head)
+		latest, stopLatest := context.WithDeadline(ctx, end.Add(rootsTimeout-lookTimeout))
+		walking, stop := context.WithTimeout(latest, walk)
+		s.identity.Roots = gitRoots(walking, dir, f.head)
+		stopLatest()
 		stop()
 	}
 	after, err := os.Stat(dir)
@@ -214,6 +234,15 @@ const (
 // of the caller, is for asking again after it: a history too long to walk must not keep a folder
 // with a marker from being linked. A variable for the test only.
 var rootsTimeout = 12 * time.Second
+
+// walkShare is how long each of n folders of one request may walk its history. Together they
+// stay within rootsTimeout, so slow ones cannot use up the time of those that come after them.
+func walkShare(n int) time.Duration {
+	if n <= lookers {
+		return rootsTimeout
+	}
+	return rootsTimeout * lookers / time.Duration(n)
+}
 
 // rootsCache remembers the first commits by folder and head commit. The walk reads every commit,
 // and a clone that stands in for the linked one is compared at every listing.
