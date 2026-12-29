@@ -38,6 +38,7 @@ export const NOTIFICATION_KIND_LABELS: Record<string, MsgKey> = {
   "member-boot-install": "noti.kind_member_boot_install",
   "member-agent-silent": "noti.kind_member_agent_silent",
   "arch-residue": "noti.kind_arch_residue",
+  "assistant-message": "noti.kind_assistant_message",
   "memory-sync": "noti.kind_memory_sync",
   "memory-review": "noti.kind_memory_review",
   "memory-consolidation": "noti.kind_memory_consolidation",
@@ -96,7 +97,7 @@ export function notificationRowSubtitle(n: NotificationWordingInput): string {
   // showing nothing but a timestamp — which is what a member saw. Clicking it opens nothing by
   // design (below), so the list of what has to be reinstalled has to be ON the row or it is
   // nowhere.
-  if (n.kind === "arch-residue" || n.kind === "start-deadline" || n.kind === "agent-silent-stop" || n.kind === "image-refresh" || n.kind === "member-home-full" || n.kind === "member-boot-install" || n.kind === "member-agent-silent" || n.kind === "mcp-catalog-version-deleted" || n.kind === "oauth-secret-expiry" || n.kind === "signin-secret-expiry" || n.kind === "memory-sync" || n.kind === "teams-signin-ended" || n.kind === "memory-review" || n.kind === "memory-consolidation") return notificationWording(n).body;
+  if (n.kind === "arch-residue" || n.kind === "assistant-message" || n.kind === "start-deadline" || n.kind === "agent-silent-stop" || n.kind === "image-refresh" || n.kind === "member-home-full" || n.kind === "member-boot-install" || n.kind === "member-agent-silent" || n.kind === "mcp-catalog-version-deleted" || n.kind === "oauth-secret-expiry" || n.kind === "signin-secret-expiry" || n.kind === "memory-sync" || n.kind === "teams-signin-ended" || n.kind === "memory-review" || n.kind === "memory-consolidation") return notificationWording(n).body;
   // The message is the point of a terminal notification; the kind label alone says nothing.
   if (n.kind === "terminal-notification") {
     const text = terminalNotificationText(n.payload);
@@ -520,6 +521,10 @@ export function notificationWording(n: NotificationWordingInput): { title: strin
       return { title: t("notif.memory_sync.catch_up.title"), body, speech: t("notif.memory_sync.catch_up.speech") };
     }
     return { title: t("notif.memory_sync.import.title"), body, speech: t("notif.memory_sync.import.speech") };
+  }
+  if (n.kind === "assistant-message") {
+    // The text stays in the main conversation, which the row opens.
+    return { title: t("notif.assistant_message.title"), body: t("notif.assistant_message.body"), speech: t("notif.assistant_message.speech") };
   }
   if (n.kind === "arch-residue") {
     // The CPU architecture changed and some artefacts could not be restored automatically

@@ -7,7 +7,7 @@ import { tMaybe, useT } from "../../lib/i18n/index.ts";
 import { kindLabel } from "../../lib/sessionkind.ts";
 import { useSettingsUI } from "../settings/store.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
-import type { Destination } from "./api.ts";
+import type { Destination, Voice } from "./api.ts";
 
 /** Its place among the messages whose end was on screen. */
 export const FIRST = "first";
@@ -23,20 +23,36 @@ export function destinationName(to: Destination): string {
   return `${vendor} (${tMaybe(`cred.route.${to.route}`) ?? to.route})`;
 }
 
-export function FirstMessage({ to, off, turn }: { to: Destination; off: boolean; turn(off: boolean): Promise<void> }) {
+export const clock = (hour: number): string => `${String(hour).padStart(2, "0")}:00`;
+
+export function FirstMessage({ to, voice, turn }: { /** Absent when no model can be used: what it writes has fixed wording then. */ to?: Destination; voice: Voice; turn(off: boolean): Promise<void> }) {
   const tr = useT();
   const alone = usePopoutMode() === "popout"; // no settings dialog there
+  const { off, limit, quiet, today } = voice;
+  const day = limit !== undefined && !!quiet;
+  const hours = (today === undefined ? "" : tr("asst.main.first.cost_today", { n: today })) + (!quiet || quiet.from === quiet.to ? "" : tr("asst.main.first.cost_quiet", { from: clock(quiet.from), to: clock(quiet.to) }));
+  const head = tr(to ? "asst.main.first.head" : "asst.main.first.head_day");
   return (
-    <section className="asstmain-msg asstmain-card" data-msg={FIRST} aria-label={tr("asst.main.first.head")}>
+    <section className="asstmain-msg asstmain-card" data-msg={FIRST} aria-label={head}>
       <div className="asstmain-fact">
         <Icon name="sparkle" />
         <div>
-          <div className="asstmain-title">{tr("asst.main.first.head")}</div>
-          <p>{tr("asst.main.first.what")}</p>
+          <div className="asstmain-title">{head}</div>
+          {to && <p>{tr("asst.main.first.what")}</p>}
+          {day && <p>{tr("asst.main.first.day")}</p>}
           <ul>
-            <li>{tr("asst.main.first.reads")}</li>
-            <li>{tr("asst.main.first.to", { to: destinationName(to) })}</li>
-            <li>{tr("asst.main.first.cost")}</li>
+            {to ? (
+              <>
+                <li>{tr("asst.main.first.reads")}</li>
+                <li>{tr("asst.main.first.to", { to: destinationName(to) })}</li>
+                <li>{day ? tr("asst.main.first.cost_day", { n: limit, quiet: hours }) : tr("asst.main.first.cost")}</li>
+              </>
+            ) : (
+              <>
+                <li>{tr("asst.main.first.nowhere")}</li>
+                <li>{tr("asst.main.first.most", { n: limit ?? 0, quiet: hours })}</li>
+              </>
+            )}
           </ul>
           {off && <p className="asstmain-faint">{tr("asst.main.voice.is_off")}</p>}
         </div>

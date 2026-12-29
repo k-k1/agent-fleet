@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
@@ -22,6 +23,71 @@ type Voice struct {
 	Off bool `json:"off,omitempty"`
 	// NoExtracts keeps the text of the member's sessions out of a call.
 	NoExtracts bool `json:"noExtracts,omitempty"`
+	// day is kept in a file of its own: an older Agent that saves this one drops what it does not know.
+	day dayVoice
+}
+
+// dayVoice is what the member was told and chose about the messages during the day.
+type dayVoice struct {
+	// Told: a first message that announces them was shown, For the destination it named. Without one the
+	// messages have fixed wording: the first message before dayTerms said that nothing but the summaries
+	// calls a model.
+	Told bool               `json:"told,omitempty"`
+	For  *chatx.Destination `json:"for,omitempty"`
+	// From is when they began. What happened before is not news, and each beginning has its own.
+	From string `json:"from,omitempty"`
+	// Limit is how many a day at most, Quiet the hours without any; nil is the default.
+	Limit *int   `json:"limit,omitempty"`
+	Quiet *Quiet `json:"quiet,omitempty"`
+}
+
+// dayTerms is the first message that tells of the messages during the day.
+const dayTerms = 2
+
+const (
+	defaultLimit = 5
+	maxLimit     = 20
+)
+
+var defaultQuiet = Quiet{From: 22, To: 8}
+
+// Quiet is a span of whole hours of the member's day, From up to but not including To. It can pass
+// midnight; the same hour twice is no span.
+type Quiet struct {
+	From int `json:"from"`
+	To   int `json:"to"`
+}
+
+func (q Quiet) whole() bool { return q.From >= 0 && q.From < 24 && q.To >= 0 && q.To < 24 }
+
+func (v Voice) speaksByDay() bool { return !v.Off && v.day.Told }
+
+// modelByDay reports whether a model may write a message during the day, by way of to.
+func (v Voice) modelByDay(to chatx.Destination) bool {
+	return v.speaksByDay() && v.speaks(false) && *v.Seen == to && v.day.For != nil && *v.day.For == to
+}
+
+func (v Voice) limit() int {
+	if v.day.Limit == nil {
+		return defaultLimit
+	}
+	return min(max(*v.day.Limit, 0), maxLimit)
+}
+
+func (v Voice) hours() Quiet {
+	if v.day.Quiet == nil || !v.day.Quiet.whole() {
+		return defaultQuiet
+	}
+	return *v.day.Quiet
+}
+
+// quiet reports whether local is in the quiet hours.
+func (v Voice) quiet(local time.Time) bool {
+	q, h := v.hours(), local.Hour()
+	if q.From <= q.To {
+		return h >= q.From && h < q.To
+	}
+	return h >= q.From || h < q.To
 }
 
 // speaks reports whether a model may be asked at all, pressed for a press of the member.
@@ -38,6 +104,16 @@ type VoiceView struct {
 	Seen     bool `json:"seen"`
 	Off      bool `json:"off"`
 	Extracts bool `json:"extracts"`
+	// Terms is the first message this Agent needs shown for the messages during the day, Shown the
+	// newest that was for To, or for none when no call can be made. Limit and Quiet are those of these messages.
+	Terms int   `json:"terms"`
+	Shown int   `json:"shown"`
+	Limit int   `json:"limit"`
+	Quiet Quiet `json:"quiet"`
+	// Today is the limit of the day that has begun, when that is another one.
+	Today *int `json:"today,omitempty"`
+	// Latest is the newest message, by which an open view knows that it is behind. Of GET alone.
+	Latest string `json:"latest,omitempty"`
 }
 
 // reaches is false when it is known that a call would not go where the member was told. One that is
@@ -51,16 +127,45 @@ type VoiceChange struct {
 	Seen     *chatx.Destination `json:"seen"`
 	Off      *bool              `json:"off"`
 	Extracts *bool              `json:"extracts"`
+	// Terms is which first message was shown, for Seen or, without it, for no destination at all. An
+	// older Console names none.
+	Terms int    `json:"terms"`
+	Limit *int   `json:"limit"`
+	Quiet *Quiet `json:"quiet"`
+}
+
+func (c VoiceChange) whole() bool {
+	return (c.Seen == nil || c.Seen.Whole()) && (c.Limit == nil || *c.Limit >= 0 && *c.Limit <= maxLimit) && (c.Quiet == nil || c.Quiet.whole())
 }
 
 func (k *Keeper) voicePath() string { return filepath.Join(filepath.Dir(k.Path()), "voice.json") }
+
+func (k *Keeper) dayVoicePath() string {
+	return filepath.Join(filepath.Dir(k.Path()), "day-voice.json")
+}
+
+// readDayVoice reads a damaged file as "not told yet": the first message is shown once more.
+func (k *Keeper) readDayVoice(out *dayVoice) error {
+	b, err := os.ReadFile(k.dayVoicePath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the voice of the day could not be read: %w", err)
+	}
+	if err := json.Unmarshal(b, out); err != nil {
+		log.Printf("assistant: the voice of the day is damaged and starts over: %v", err)
+		*out = dayVoice{}
+	}
+	return nil
+}
 
 // voice is the record. A damaged one is silent until the member says otherwise: what it said about
 // sending text out is not known.
 func (k *Keeper) voice() (Voice, error) {
 	b, err := os.ReadFile(k.voicePath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return Voice{}, nil
+		b, err = []byte(`{}`), nil
 	}
 	if err != nil {
 		return Voice{}, fmt.Errorf("the voice could not be read: %w", err)
@@ -68,9 +173,10 @@ func (k *Keeper) voice() (Voice, error) {
 	var v Voice
 	if err := json.Unmarshal(b, &v); err != nil {
 		log.Printf("assistant: the voice is damaged and is taken for off: %v", err)
-		return Voice{Off: true, NoExtracts: true}, nil
+		v = Voice{Off: true, NoExtracts: true}
 	}
-	return v, nil
+	err = k.readDayVoice(&v.day)
+	return v, err
 }
 
 // voiceNow is the voice for a view. When the record cannot be read the view has none, and the zero
@@ -82,14 +188,23 @@ func (k *Keeper) voiceNow() (Voice, *VoiceView) {
 		return Voice{}, nil
 	}
 	to, known := k.To()
-	return v, viewOf(v, to, known)
+	return v, k.viewOf(v, to, known)
 }
 
-func viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
-	out := &VoiceView{Checking: !known, Off: v.Off, Extracts: !v.NoExtracts}
+func (k *Keeper) viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
+	out := &VoiceView{Checking: !known, Off: v.Off, Extracts: !v.NoExtracts,
+		Terms: dayTerms, Limit: v.limit(), Quiet: v.hours()}
 	if known && to.Whole() {
 		out.To = &to
 		out.Seen = v.Seen != nil && *v.Seen == to
+	}
+	if v.day.Told && (out.To == nil || v.day.For != nil && *v.day.For == to) {
+		out.Shown = dayTerms
+	}
+	if d, err := k.dayBook(); err == nil {
+		if d = d.at(k.Now(), k.Zone(), v); d.Limit != out.Limit {
+			out.Today = &d.Limit
+		}
 	}
 	return out
 }
@@ -105,11 +220,23 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The day that has begun keeps what it began with.
+	if v.speaksByDay() {
+		if _, err := k.today(v, k.Now()); err != nil {
+			log.Printf("assistant: %v", err)
+		}
+	}
+	to, known := k.To() // once: the answer has to say what was compared
 	// A tab can still show the message of a destination that has changed since. It must not take the
 	// place of what was shown for the present one.
-	to, known := k.To() // once: the answer has to say what was compared
 	if c.Seen != nil && known && *c.Seen == to {
 		v.Seen = c.Seen
+		if c.Terms >= dayTerms {
+			v.day.Told, v.day.For = true, c.Seen
+		}
+	}
+	if c.Seen == nil && c.Terms >= dayTerms && known && !to.Whole() {
+		v.day.Told = true
 	}
 	if c.Off != nil {
 		v.Off = *c.Off
@@ -117,12 +244,36 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 	if c.Extracts != nil {
 		v.NoExtracts = !*c.Extracts
 	}
-	b, err := json.Marshal(v)
-	if err == nil {
-		err = fstore.WriteFileAtomic(k.voicePath(), b, 0o600)
+	if c.Limit != nil {
+		v.day.Limit = c.Limit
 	}
-	if err != nil {
-		return nil, fmt.Errorf("the voice could not be written: %w", err)
+	if c.Quiet != nil {
+		v.day.Quiet = c.Quiet
 	}
-	return viewOf(v, to, known), nil
+	switch {
+	case !v.speaksByDay():
+		v.day.From = ""
+	case v.day.From == "":
+		v.day.From = k.Now().UTC().Format(time.RFC3339Nano)
+		defer func() { // after the lock: what stands now is told apart from what comes next
+			select {
+			case k.wake <- struct{}{}:
+			default:
+			}
+		}()
+	}
+	// The day's file first: with it alone the switch still has its old value.
+	for _, f := range []struct {
+		path string
+		v    any
+	}{{k.dayVoicePath(), v.day}, {k.voicePath(), v}} {
+		b, err := json.Marshal(f.v)
+		if err == nil {
+			err = fstore.WriteFileAtomic(f.path, b, 0o600)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the voice could not be written: %w", err)
+		}
+	}
+	return k.viewOf(v, to, known), nil
 }

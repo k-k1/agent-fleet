@@ -1,9 +1,15 @@
 // Apart from the view, so that the command table and the rail do not pull it in.
+import { create } from "zustand";
 import { useLayoutStore } from "../../layout/store.ts";
 import type { OpenTarget } from "../../layout/types.ts";
 
 export const assistantTarget: OpenTarget = { content: { kind: "assistant" } };
 
-export function openAssistantMain(): void {
+/** `n` goes up when the conversation is asked for: a view that is open goes to it, to `message` if one
+ *  is named, and loads again. */
+export const useAssistantAsked = create<{ n: number; message: string }>(() => ({ n: 0, message: "" }));
+
+export function openAssistantMain(message = ""): void {
+  useAssistantAsked.setState((s) => ({ n: s.n + 1, message }));
   useLayoutStore.getState().openTarget(assistantTarget);
 }

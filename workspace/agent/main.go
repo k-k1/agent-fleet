@@ -21,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistmain"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/awsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/browserx"
@@ -439,6 +440,7 @@ func serve() {
 	sessionx.StartBackgroundWakeWatch()
 	sessionx.StartPRFeedbackWatch()
 	sessionx.StartWatchEngine()
+	go assistmain.RunDay(context.Background()) // the Assistant's messages during the day (ADR 0159 decision 5)
 	// A retire the previous process did not finish (marked, still running or not yet swept).
 	go func() {
 		time.Sleep(45 * time.Second) // after tmux and the drivers are up

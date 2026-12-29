@@ -87,6 +87,8 @@ type Fact struct {
 	ObservedAt string `json:"observedAt"`
 	Seen       string `json:"seen"`
 
+	// EndedAt is the end of the turn a "turn_failed" is about, in the form of status.WorkEnd.At.
+	EndedAt string `json:"-"`
 	// Work is where work on a pull request can start, nil when no single working copy follows from it.
 	Work *Work `json:"-"`
 	// Answer is the question of a session that one press can answer, nil when the session has to be opened.

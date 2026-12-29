@@ -25,6 +25,7 @@ export type NotifyRow =
   | "terminal"
   | "spend-budget"
   | "auto-run"
+  | "assistant"
   | "other";
 
 export type NotifyEffect = "unread" | "os" | "voice";
@@ -55,6 +56,7 @@ export const NOTIFY_ROWS: NotifyRowDef[] = [
   // A paused or waiting auto-run asks a person to act, and an overdue or unconfirmed run needs a look,
   // so the dot cannot be muted.
   { row: "auto-run", label: "noti.row_auto_run", hint: "noti.row_auto_run_hint", unreadFixed: true },
+  { row: "assistant", label: "noti.row_assistant", hint: "noti.row_assistant_hint" },
   { row: "other", label: "noti.row_other", hint: "noti.row_other_hint" },
 ];
 
@@ -90,6 +92,7 @@ const KIND_ROW: Record<string, NotifyRow> = {
   "gcp-login-required": "cloud-login",
   "terminal-notification": "terminal",
   "spend-budget": "spend-budget",
+  "assistant-message": "assistant",
   "memo-delivery-overdue": "auto-run",
   "turn-failed": "auto-run",
   "memo-queue-paused": "auto-run",
