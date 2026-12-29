@@ -9,10 +9,10 @@ package sessionx
 //
 //	measured (wiring replaced by one that only counts with `p(name)`, one full run of the
 //	sessionx tests) ->
-//	  SplitFrontmatter=22 / BrowseRoot=14 / FirstNonEmpty=13 / ToolchainShellPrefix=5 /
+//	  BrowseRoot=14 / FirstNonEmpty=13 / ToolchainShellPrefix=5 /
 //	  IsSvnRepo=2 / RepoJobsRunning=1 / ImageJobsActive=1, and 0 for the other 7
 //
-// The 7 that are reached copy main's implementation verbatim (below). The 7 that are not
+// The 6 that are reached copy main's implementation verbatim (below). The 7 that are not
 // panic: a fake return value would silently go green on a lie once a future test does reach
 // here, so this errs on the side of making noise (the same shape as
 // internal/gitx/deps_test.go).
@@ -29,7 +29,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -77,38 +76,6 @@ func testDeps() Deps {
 				}
 			}
 			return ""
-		},
-
-		// A copy of repo_prompts.go. Do not rewrite it approximately: unless the edge cases
-		// (an unterminated block, CRLF, stripping quotes off a value) behave identically too,
-		// only the coverage shrinks.
-		SplitFrontmatter: func(s string) (map[string]string, string) {
-			p("SplitFrontmatter")
-			meta := map[string]string{}
-			if !strings.HasPrefix(s, "---\n") && !strings.HasPrefix(s, "---\r\n") {
-				return meta, s
-			}
-			rest := s[strings.IndexByte(s, '\n')+1:]
-			end := strings.Index(rest, "\n---")
-			if end < 0 {
-				return meta, s // unterminated block — treat the whole file as body
-			}
-			fm := rest[:end]
-			body := rest[end+len("\n---"):]
-			if i := strings.IndexByte(body, '\n'); i >= 0 { // drop the rest of the closing --- line
-				body = body[i+1:]
-			} else {
-				body = ""
-			}
-			for _, ln := range strings.Split(fm, "\n") {
-				ln = strings.TrimRight(ln, "\r")
-				if i := strings.IndexByte(ln, ':'); i > 0 {
-					k := strings.ToLower(strings.TrimSpace(ln[:i]))
-					v := strings.Trim(strings.TrimSpace(ln[i+1:]), `"'`)
-					meta[k] = v
-				}
-			}
-			return meta, strings.TrimLeft(body, "\n")
 		},
 
 		// A copy of internal/fsx/fs.go. With no env set it falls back to homeDir() (the tests set a temp HOME).

@@ -37,9 +37,8 @@ func init() { sessionx.Configure(sessionDeps()) }
 // session_wiring_test.go compares each one against the real value.
 func sessionDeps() sessionx.Deps {
 	return sessionx.Deps{
-		EnvOr:            envOr,
-		FirstNonEmpty:    firstNonEmpty,
-		SplitFrontmatter: splitFrontmatter,
+		EnvOr:         envOr,
+		FirstNonEmpty: firstNonEmpty,
 
 		BrowseRoot:     fsx.BrowseRoot,
 		MaxUploadBytes: fsx.MaxUploadBytes,

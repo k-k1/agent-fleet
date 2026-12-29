@@ -1,4 +1,4 @@
-package sessionx
+package skillsx
 
 import (
 	"encoding/json"

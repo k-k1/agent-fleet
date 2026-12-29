@@ -41,9 +41,8 @@ type Deps struct {
 	// Each is the kind of function that exists exactly once somewhere in main; keeping a
 	// copy means the two drift silently the day one of them is fixed (README §0.5
 	// "original and copy").
-	EnvOr            func(key, def string) string
-	FirstNonEmpty    func(vals ...string) string
-	SplitFrontmatter func(s string) (map[string]string, string)
+	EnvOr         func(key, def string) string
+	FirstNonEmpty func(vals ...string) string
 
 	// --- Files (internal/fsx/fs.go) ---
 	//
@@ -219,8 +218,6 @@ var (
 func envOr(key, def string) string { return deps.EnvOr(key, def) }
 
 func firstNonEmpty(vals ...string) string { return deps.FirstNonEmpty(vals...) }
-
-func splitFrontmatter(s string) (map[string]string, string) { return deps.SplitFrontmatter(s) }
 
 func browseRoot() string { return deps.BrowseRoot() }
 

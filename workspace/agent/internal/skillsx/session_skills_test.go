@@ -1,4 +1,4 @@
-package sessionx
+package skillsx
 
 import (
 	"encoding/json"
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetskills"
@@ -611,16 +612,6 @@ func TestHandleRepoSkills(t *testing.T) {
 	}
 }
 
-// A missing registration on the CP side is caught by the control-plane test of the same
-// shape (session_skills_routes). This one pins the registration in the Agent's own route table.
-func TestSessionSkillsRouteRegistered(t *testing.T) {
-	mux := buildMux()
-	req := httptest.NewRequest(http.MethodGet, "/sessions/x/skills", nil)
-	if _, pattern := mux.Handler(req); pattern != "GET /sessions/{name}/skills" {
-		t.Errorf("resolved to %q", pattern)
-	}
-}
-
 // The native half for muse (ADR 0095 P2-23): rows come off MSP's `skill/list`, are invocable as
 // "/selector " (the driver turns that into a `skill` part), and take `.agents/skills` OUT of the
 // foreign entries — muse resolves that convention itself, so offering it twice would give the
@@ -849,7 +840,7 @@ func layoutOf(t *testing.T, kind string) agents.SkillsLayout {
 // Every agent kind declares where its skills come from; shell and ssm run no chat and declare
 // nothing.
 func TestSkillsLayoutCoversEveryAgentKind(t *testing.T) {
-	for _, k := range RegisteredKinds() {
+	for _, k := range agentreg.Kinds() {
 		_, ok := skillsLayoutOf(k)
 		if want := k != session.KindShell && k != session.KindSSM; ok != want {
 			t.Errorf("%s: has a SkillsLayout = %v, want %v", k, ok, want)
@@ -862,5 +853,15 @@ func TestSkillsLayoutCoversEveryAgentKind(t *testing.T) {
 	}
 	if got, want := strings.Join(shared, ", "), "claude .claude, codex .codex, grok .grok, muse .muse"; got != want {
 		t.Errorf("shared skill roots = %s, want %s", got, want)
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
