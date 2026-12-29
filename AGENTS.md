@@ -143,8 +143,8 @@ processes (`AF_TEST_SHARDS=1` for the plain serial run): about 30 s on an idle h
 minutes under load, against 1.5–3.5 minutes serially. A busy host can still stretch that
 past `go test`'s default 10-minute timeout, so keep `-timeout 20m` for the module.
 `internal/sessionx` and `internal/agents/opencode` run the same way, because their tests mostly wait.
-Runs on one host share three extra children between them: each always has its first, so a run beside
-others gets slower instead of the host. Setting `AF_TEST_SHARDS` turns the sharing off, as `CI` does.
+Runs on one host share three extra children between them: each always has its first, so runs
+beside each other slow down instead of overloading the host. Setting `AF_TEST_SHARDS` turns the sharing off, as `CI` does.
 
 Expect the `control-plane` root package to take about 180–270 s in CI (measured on
 2026-12-27). The `control-plane` job in `ci.yml` still passes `-timeout 20m`, since `go test`'s
