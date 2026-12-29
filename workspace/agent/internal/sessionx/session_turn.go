@@ -502,9 +502,21 @@ func HandleSessionRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// An answer resumes the turn, so mark working optimistically for the same reason tui does
-	// after sending Enter.
-	markSessionWorking(name)
+	// after sending Enter. Declining a question whose turn has ended (codex's async one) starts
+	// nothing, and the mark would stay.
+	if !declinedIdle(meta, reply.Decision) {
+		markSessionWorking(name)
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"responded": name, "id": reply.ID})
+}
+
+// declinedIdle reports that a declined interaction left a Managed session with no turn to run.
+func declinedIdle(m session.Meta, d agents.Decision) bool {
+	if m.DriverKind() != session.DriverManaged || (d != agents.DecisionCancel && d != agents.DecisionDeny) {
+		return false
+	}
+	rt, ok := managedRuntimeOf(m.Kind)
+	return ok && !rt.Busy(m.Name)
 }
 
 // settingsReq is the wire body of POST /sessions/{name}/settings — a dynamic ThreadSettings

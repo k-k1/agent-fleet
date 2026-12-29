@@ -42,7 +42,7 @@ func (h *queueFakeHandle) Send(in agents.TurnInput) error {
 	if h.fail != nil {
 		return h.fail
 	}
-	// opencode rewrites the id it is given (normalizeMsgID); the row must not depend on it.
+	// A driver that stored another id than the one it was given: the row must not depend on it.
 	in.ClientMessageID = "msg_af_" + agents.NormalizeMsgID(in.ClientMessageID)
 	h.q.Accept(in)
 	if h.discardOnSend {

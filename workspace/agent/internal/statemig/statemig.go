@@ -174,6 +174,9 @@ var Entries = []string{
 	// An open PreCompact on a Terminal codex session (codex.MarkCompacting). Introduced
 	// directly under AgentStateDir; it never existed under .config.
 	"codex-compacting",
+	// The newest async question of a Managed codex thread that no longer waits (codex askMarks).
+	// Introduced directly under AgentStateDir; it never existed under .config.
+	"codex-async-asked",
 	// Which files each Managed codex turn left changed (internal/turnchange store.go). Introduced
 	// directly under AgentStateDir; it never existed under .config.
 	"turn-changes",

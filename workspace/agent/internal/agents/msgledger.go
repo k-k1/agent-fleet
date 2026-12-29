@@ -107,8 +107,7 @@ type errQuestionPending struct{}
 func (errQuestionPending) Error() string { return "question pending" }
 
 // NormalizeMsgID fills in an AF-issued ClientMessageID when the wire didn't carry
-// one (§4: AF is the issuer). The opencode side layers an extra "msg"-prefix normalization on
-// top of this.
+// one (§4: AF is the issuer).
 func NormalizeMsgID(id string) string {
 	id = strings.TrimSpace(id)
 	if id != "" {

@@ -226,7 +226,7 @@ func TestDiscardBeforeCommitIsNeverSent(t *testing.T) {
 	if !ok || json.Unmarshal(raw, &p) != nil || p.TurnID != "turn_external" {
 		t.Fatalf("turn/interrupt = %s, want the taken-over turn stopped", raw)
 	}
-	dispatchNotification(rpcMsg{Method: "turn/completed", Params: json.RawMessage(
+	dispatchNotification(nil, rpcMsg{Method: "turn/completed", Params: json.RawMessage(
 		`{"threadId":"thr_test","turn":{"id":"turn_external","status":"interrupted"}}`)})
 	waitCodexState(t, h, agents.TurnCancelled)
 	waitPumpDone(t, h)
@@ -466,7 +466,7 @@ func TestFirstStopOnATakenOverTurnKeepsTheQueue(t *testing.T) {
 		t.Fatalf("stop = %+v, want a first stop discarding nothing", res)
 	}
 	waitCodexCalls(t, m, "turn/interrupt", 1)
-	dispatchNotification(rpcMsg{Method: "turn/completed", Params: json.RawMessage(
+	dispatchNotification(nil, rpcMsg{Method: "turn/completed", Params: json.RawMessage(
 		`{"threadId":"thr_test","turn":{"id":"turn_external","status":"interrupted"}}`)})
 	completeTurn(t, m, h, 1)
 	waitPumpDone(t, h)

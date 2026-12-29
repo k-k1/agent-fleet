@@ -130,6 +130,12 @@ func driveStateBefore(m session.Meta, alive, heal bool) string {
 			return st
 		}
 	}
+	// A Managed codex question, which only the live handle knows of while no turn runs.
+	if m.Kind == session.KindCodex {
+		if st := stubState(m); st != "" {
+			return st
+		}
+	}
 	sid := session.UUID(m.Dir, m.Name)
 	state := status.EffectiveModal(sid, status.LiveState(sid))
 	exact := terminalTraits(m.Kind)

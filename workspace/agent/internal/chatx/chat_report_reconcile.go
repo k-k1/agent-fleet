@@ -38,6 +38,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -388,6 +389,10 @@ func collectReportSignals(m session.Meta, since, hintReason, selfAt string) repo
 	if q, ok := status.ReadPendingQuestion(sid); ok && len(q) > 0 {
 		s.PendingQuestion = true
 	}
+	// A Managed codex turn can end with its question still waiting: that end is no completion.
+	if managedCodexQuestion(m.Name) {
+		s.PendingQuestion = true
+	}
 	if p, ok := status.ReadPendingPlan(sid); ok && p != "" {
 		s.PendingPlan = true
 	}
@@ -507,6 +512,13 @@ func reportTranscriptBusy(sid string, marker time.Time) bool {
 		return true // no end-of-turn marker: freshness is the only handle (the v1 waiter's position)
 	}
 	return at.After(marker.Add(reportMarkerGrace))
+}
+
+// managedCodexQuestion reports that a Managed codex session waits on a question. A variable so
+// tests need no app-server.
+var managedCodexQuestion = func(name string) bool {
+	_, ok := codex.PendingInteraction(name)
+	return ok
 }
 
 // reportStopContinued asks the kind whether the Stop behind an idle marker was blocked by

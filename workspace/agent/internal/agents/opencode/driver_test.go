@@ -21,19 +21,6 @@ import (
 
 // --- pure mapping helpers ---
 
-func TestNormalizeMsgID(t *testing.T) {
-	if got := normalizeMsgID("msg_abc"); got != "msg_abc" {
-		t.Errorf("msg_abc → %q", got)
-	}
-	if got := normalizeMsgID("abc-123"); got != "msg_af_abc-123" {
-		t.Errorf("abc-123 → %q", got)
-	}
-	a, b := normalizeMsgID(""), normalizeMsgID("")
-	if !strings.HasPrefix(a, "msg_af") || a == b {
-		t.Errorf("generated ids must be msg_af-prefixed and unique: %q %q", a, b)
-	}
-}
-
 func TestSplitModel(t *testing.T) {
 	if p, m, ok := splitModel("anthropic/claude-sonnet-5"); !ok || p != "anthropic" || m != "claude-sonnet-5" {
 		t.Errorf("got %q %q %v", p, m, ok)

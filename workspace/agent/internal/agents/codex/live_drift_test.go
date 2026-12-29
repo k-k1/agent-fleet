@@ -27,6 +27,7 @@ package codex
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -34,6 +35,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -583,6 +585,105 @@ checked:
 	}
 	logTurnCost(t, "managed", sids.Read(slot))
 	t.Log("ok: turn/completed -> status idle + TurnCompleted event")
+}
+
+// TestLiveDriftCodexManagedQuestion has a model of each kind ask the person, and answers through
+// the driver: one that sends the server request and one that uses request_user_input_async, whose
+// question, sleep and reply envelope no schema or mock settles. The async one is answered while the
+// turn sleeps, and after the turn ended on a handle that read the question back from the thread, as
+// a restarted Agent does.
+//
+// Cost: 4 turns (see this file's header for the measured range).
+func TestLiveDriftCodexManagedQuestion(t *testing.T) {
+	liveCodexBin(t)
+	liveHome(t)
+	prev := RememberLaunchDefaults
+	RememberLaunchDefaults = func() bool { return true } // a local run borrows the real config.toml
+	defer func() { RememberLaunchDefaults = prev }()
+	t.Setenv(appServerAddrEnv, fmt.Sprintf("ws://127.0.0.1:%d", freePort(t)))
+	defer Serve().Shutdown()
+
+	const ask = "Ask me one question with your user-question tool: pick a letter, options \"Letter A\" and \"Letter B\". "
+	const wait = ask + "Then wait for my answer (if the tool returns before I answer, call your sleep tool for 10 minutes; " +
+		"do not end your turn). When it arrives, reply with just: GOT <the option>."
+	const end = ask + "Then end your turn right away without waiting. When my answer arrives later, reply with just: GOT <the option>."
+	var wg sync.WaitGroup
+	for _, tc := range []struct {
+		name, model, prompt string
+		async, ended        bool
+	}{
+		{"live-ask-sync", "gpt-5.6-luna", wait, false, false},
+		{"live-ask-asleep", "gpt-6-luna", wait, true, false},
+		{"live-ask-ended", "gpt-6-luna", end, true, true},
+	} {
+		m := session.Meta{Name: tc.name, Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged, Model: tc.model, Effort: "low"}
+		dropTestHandle(t, m.Name)
+		wg.Go(func() {
+			fail := func(what string, err error) { t.Errorf("%s: %s: %v", tc.name, what, err) }
+			th, err := managedDriver{}.Resume(m)
+			if err != nil {
+				fail("resume", err)
+				return
+			}
+			h := th.(*threadHandle)
+			defer func() { _, _ = h.client.call("thread/delete", map[string]any{"threadId": h.tid}, 10*time.Second) }()
+			until := func(what string, ok func() bool) bool {
+				for deadline := time.Now().Add(80 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+					if ok() {
+						return true
+					}
+				}
+				fail(what, errors.New("not seen in time"))
+				return false
+			}
+			if err := h.Send(agents.TurnInput{Prompt: tc.prompt}); err != nil {
+				fail("send", err)
+				return
+			}
+			if !until("question", h.hasQuestion) {
+				return
+			}
+			if got := h.asyncQuestionID() != ""; got != tc.async {
+				t.Errorf("%s: async question = %v, want %v: %s asks another way now", tc.name, got, tc.async, tc.model)
+			}
+			if st := ManagedQuestionState(m); st != "question" {
+				t.Errorf("%s: state = %q", tc.name, st)
+			}
+			if tc.ended {
+				if !until("turn end", func() bool { return !h.Busy() }) {
+					return
+				}
+				handlesMu.Lock()
+				delete(handles, m.Name)
+				handlesMu.Unlock()
+				if th, err = (managedDriver{}).Resume(m); err != nil {
+					fail("resume again", err)
+					return
+				}
+				h = th.(*threadHandle)
+			}
+			snap, _ := h.Snapshot()
+			if snap.Interaction == nil || len(snap.Interaction.Questions) != 1 || len(snap.Interaction.Questions[0].Options) < 2 {
+				t.Errorf("%s: interaction = %+v", tc.name, snap.Interaction)
+				return
+			}
+			if err := h.Respond(pick(snap.Interaction.ID, 1)); err != nil {
+				fail("respond", err)
+				return
+			}
+			answered := time.Now()
+			said := func() bool {
+				td, _ := agentImpl{}.Transcript(m)
+				n := len(td.Turns)
+				return n > 0 && strings.Contains(td.Turns[n-1].Text, "GOT") && strings.Contains(td.Turns[n-1].Text, "Letter B")
+			}
+			if until("the answer in the model's reply", said) {
+				t.Logf("ok: %s: the model had the answer after %.1fs", tc.name, time.Since(answered).Seconds())
+			}
+			until("turn end", func() bool { return !h.Busy() && !h.hasQuestion() })
+		})
+	}
+	wg.Wait()
 }
 
 // ---- 5: forking at a past message (docs/log/55) — lastTurnId is inclusive ---------------

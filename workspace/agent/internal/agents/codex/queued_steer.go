@@ -27,7 +27,7 @@ func (h *threadHandle) childReport(origin agents.Origin, prompt string) bool {
 
 // steerableTurn is read under h.mu by both the queue view and the action.
 func (h *threadHandle) steerableTurn() string {
-	if !h.alive || !h.running || h.inter != nil || h.client == nil || h.tq().Steering() {
+	if !h.alive || !h.running || h.pending() != nil || h.client == nil || h.tq().Steering() {
 		return ""
 	}
 	switch h.state {
@@ -42,7 +42,7 @@ func (h *threadHandle) steerableTurn() string {
 // accept it. A refusal either restores ordinary queue delivery or leaves the report parked.
 func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 	h.mu.Lock()
-	if h.inter != nil {
+	if h.pending() != nil {
 		h.mu.Unlock()
 		return false, agents.ErrQuestionPending
 	}
