@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 const deleteMock = vi.fn(async (_id: string) => new Response(null, { status: 204 }));
 const createMock = vi.fn(async (_input: unknown): Promise<unknown> => ({ id: "stashed" }));
 const pasteMock = vi.fn(
-  async (f: File, _opts?: { hold?: boolean; tenant?: string }): Promise<{ status: number; path?: string; name?: string }> => ({
+  async (f: File, _opts?: { hold?: boolean; tenant?: string; user?: string }): Promise<{ status: number; path?: string; name?: string }> => ({
     status: 201,
     path: "/m/paste-1-" + f.name,
     name: "paste-1-" + f.name,
@@ -26,6 +26,9 @@ let createdIn: string[] = [];
 let holdFails = false;
 // The tenant picker's selection.
 let tenant = "";
+// The signed-in user this tab knows, and the one each memoCreate pinned.
+let user = "";
+let createdAs: string[] = [];
 // The tenant each memo-list read and stored-file read was pinned to, and what happens during it.
 let listedIn: string[] = [];
 let fetchedIn: string[] = [];
@@ -34,14 +37,16 @@ let onFetch = () => {};
 vi.mock("../../core/api/client.ts", () => ({
   apiJSON: async () => ({}),
   getTenant: () => tenant,
+  getUser: () => user,
   api: async () => ({}),
   isTransientErr: () => false,
   memoDelete: (id: string) => deleteMock(id),
-  memoCreate: (input: unknown, t?: string) => {
+  memoCreate: (input: unknown, t?: string, u?: string) => {
     createdIn.push(t ?? "");
+    createdAs.push(u ?? "");
     return createMock(input);
   },
-  memoPasteImage: (f: File, opts?: { hold?: boolean; tenant?: string }) => pasteMock(f, opts),
+  memoPasteImage: (f: File, opts?: { hold?: boolean; tenant?: string; user?: string }) => pasteMock(f, opts),
   memoImageHold: (names: string[], t: string, release?: boolean, opts?: HoldOpts) => {
     const res = holdMock(names, t, release, opts);
     return holdFails ? Promise.reject(new Error("offline")) : res;
@@ -116,7 +121,9 @@ beforeEach(() => {
   holdMock.mockClear();
   holdFails = false;
   createdIn = [];
+  createdAs = [];
   tenant = "";
+  user = "";
   listedIn = [];
   fetchedIn = [];
   onList = () => {};
@@ -442,8 +449,8 @@ describe("held uploads", () => {
     const p = stashLaunchDraft("app", "x", [new File(["A"], "a.png"), new File(["B"], "b.log")]);
     await vi.waitFor(() => expect(createMock).toHaveBeenCalled());
     expect(pasteMock.mock.calls.map(([, o]) => o)).toEqual([
-      { hold: true, tenant: "t1" },
-      { hold: true, tenant: "t1" },
+      { hold: true, tenant: "t1", user: "" },
+      { hold: true, tenant: "t1", user: "" },
     ]);
     expect(holdMock).not.toHaveBeenCalled();
     answer({ id: "stashed" });
@@ -473,10 +480,21 @@ describe("held uploads", () => {
     expect(holdMock.mock.calls).toEqual([released(["paste-1-a.png", "paste-1-b.png"], "t1")]);
   });
 
+  it("names the member the stash was made as on all of it, whoever signs in meanwhile", async () => {
+    user = "first";
+    pasteMock.mockImplementationOnce(async (f: File) => {
+      user = "second"; // this tab learns of the sign-in while the first upload is on the wire
+      return ok(f);
+    });
+    expect(await stashLaunchDraft("app", "x", [new File(["A"], "a.png"), new File(["B"], "b.png")])).toEqual({ ok: true });
+    expect(pasteMock.mock.calls.map(([, o]) => o?.user)).toEqual(["first", "first"]);
+    expect(createdAs).toEqual(["first"]);
+  });
+
   it("sends everything to the tenant the caller names, not the one selected now", async () => {
     tenant = "t2";
     expect(await stashLaunchDraft("app", "p", [new File(["x"], "a.png", { type: "image/png" })], "t1")).toEqual({ ok: true });
-    expect(pasteMock.mock.lastCall?.[1]).toEqual({ hold: true, tenant: "t1" });
+    expect(pasteMock.mock.lastCall?.[1]).toEqual({ hold: true, tenant: "t1", user: "" });
     expect(createdIn).toEqual(["t1"]);
     expect(holdMock.mock.lastCall?.slice(0, 3)).toEqual([["paste-1-a.png"], "t1", true]);
   });
@@ -680,6 +698,16 @@ describe("a tenant switch around a draft set-aside", () => {
     expect(await readAttachDraft(launchAttachKey("app"))).toHaveLength(1);
     expect(useLaunchTarget.getState().target).toBeNull();
     expect(useLaunchSeed.getState().prompt).toBe("");
+  });
+
+  it("saves as the member signed in at the start when that changes during the memo-list read", async () => {
+    user = "a@example.com";
+    onList = () => (user = "b@example.com");
+    await draft("本文");
+    served = { "paste-1.png": "OTHER" };
+    await startFromMemo(memo());
+    expect(pasteMock.mock.calls.map(([, o]) => o?.user)).toEqual(["a@example.com"]);
+    expect(createdAs).toEqual(["a@example.com"]);
   });
 
   // The draft box is shared by the same-named repository of every tenant, and the new screen is

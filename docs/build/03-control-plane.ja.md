@@ -95,6 +95,8 @@ CRUD・スケジュール・保存済みの作業項目クエリ — は `withMe
 2. **identity 解決** — email → identity（dev は固定の `DEV_USER`）。membership の無い人は、自動参加
    ドメインが合うテナントに入るか、既定テナントへ自動プロビジョン（`AF_PROVISION=auto`）されるか、
    拒否される（`invite`）。
+   サインイン中とは別のユーザーを名指しした書き込み（`X-AF-User`）は、これより前、認証ゲートのすぐ内側で
+   断っている（`writegate.CheckUser`、[05 §5.4](05-api.ja.md#54-横断規約)）。
 3. **membership 検証** — `X-AF-Tenant`、次に query のフォールバック。
 4. **Workspace runtime 解決** — membership → workspace 行（無ければ払い出し、§3.3）→ DEK の unwrap
    （§3.4）→ factory で Runtime を構築（メモリにキャッシュするが DB が正）。

@@ -6,6 +6,7 @@
 import { createElement, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { api, errDetail, getTenant, getUser, isTransientErr } from "../../core/api/client.ts";
+import { WRITE_REFUSED_CODE } from "../../core/auth/writeRefused.ts";
 import { pushHealthy, pushStamp } from "../../core/push/events.ts";
 import { foldScopeKey, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
@@ -215,7 +216,8 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
         // message: it is the only clue to why.
         const msg = typeof r.error.message === "string" ? r.error.message.trim() : "";
         // transcript_restore_failed: the catalogue says what failed, the message why (the I/O cause).
-        const head = r.error.code === "transcript_restore_failed" ? errDetail(r.error) : tMaybe("err." + r.error.code);
+        // signed_in_as_other: its line has the user's name in it, which errDetail fills in.
+        const head = r.error.code === "transcript_restore_failed" || r.error.code === WRITE_REFUSED_CODE ? errDetail(r.error) : tMaybe("err." + r.error.code);
         toast(head ?? (msg ? `${tr("srow.resume_failed")}: ${msg}` : tr("srow.resume_failed")), {
           kind: "error",
         });

@@ -22,6 +22,7 @@ package writegate
 import (
 	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -46,11 +47,7 @@ type Policy struct {
 
 // Check returns nil when the request may proceed.
 func (p Policy) Check(r *http.Request) *Rejection {
-	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return nil
-	}
-	if p.Exempt(r.URL.EscapedPath()) {
+	if isRead(r.Method) || p.Exempt(r.URL.EscapedPath()) {
 		return nil
 	}
 	if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" && s != "none" {
@@ -67,6 +64,40 @@ func (p Policy) Check(r *http.Request) *Rejection {
 		}
 	}
 	return nil
+}
+
+func isRead(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	return false
+}
+
+// UserHeader carries, on every write of the Console, the user the page was opened as: the email
+// whoami answered, percent-encoded (a header value cannot hold every address).
+const UserHeader = "X-AF-User"
+
+// CheckUser refuses a write that names another user than signedInAs, the email whoami answers for
+// this request. Tabs share one login cookie, so a sign-in in another tab changes whom this tab's
+// writes are stored as before the tab learns it.
+//
+// The header narrows what the session may do and proves nothing: never take an identity from it.
+// A write without it passes, because a script, an older Console and a Console with no user to name
+// (AUTH=dev) send none. One with nobody signed in passes too: the route behind answers it with the
+// 401 the Console turns into a sign-in dialog.
+//
+// 403, not 409: Console callers read a 409 as a conflict they may resolve or ignore.
+func (p Policy) CheckUser(r *http.Request, signedInAs string) *Rejection {
+	named := r.Header.Get(UserHeader)
+	if named == "" || signedInAs == "" || isRead(r.Method) || p.Exempt(r.URL.EscapedPath()) {
+		return nil
+	}
+	// The rune round trip replaces invalid UTF-8 the way whoami's JSON did before the Console read it.
+	if user, err := url.PathUnescape(named); err == nil && strings.EqualFold(user, string([]rune(signedInAs))) {
+		return nil
+	}
+	return &Rejection{http.StatusForbidden, "signed_in_as_other", "this write names another user than the one signed in; nothing was stored"}
 }
 
 // consoleCSP is the policy of every Console response. script-src 'self' holds because the shell

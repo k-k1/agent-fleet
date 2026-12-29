@@ -224,6 +224,19 @@ describe("the start of a proposal", () => {
     expect(buttons("Check the state")).toHaveLength(1);
   });
 
+  it("names the user when another one signed in", async () => {
+    const { setUser } = await import("../../core/api/client.ts");
+    setUser("first");
+    try {
+      start = () => json({ error: { code: "signed_in_as_other", message: "x" } }, 403);
+      await mount(view());
+      await press("Start");
+      expect(host.querySelector("[role=alert]")!.textContent).toContain("open as first,");
+    } finally {
+      setUser("");
+    }
+  });
+
   it("names the connection without the fingerprint of its login", async () => {
     const o = offer();
     o.offer.launch = { ...o.offer.launch, connection: "work@0123456789abcdef" };

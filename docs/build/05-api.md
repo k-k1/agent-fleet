@@ -233,6 +233,13 @@ That end (512 KiB at most) does not wait for acknowledgements.
   preview and new tabs. One membership resolves automatically. Several with none specified
   is `409 tenant_selection_required`. One you do not belong to is `403 forbidden_tenant`.
   A tenant whose network rule refuses the caller's address answers `403 ip_not_allowed`.
+- **Naming the user of a write**: the Console sends `X-AF-User` on every request that is not a
+  GET, HEAD or OPTIONS: the email `/api/whoami` gave the page, percent-encoded. When the login
+  is another user's by then (tabs share one cookie, and another tab signed in), the Control Plane
+  answers `403 signed_in_as_other` and stores nothing. The header only narrows: no identity is
+  ever taken from it. **A write without the header is accepted** as the signed-in user, as before:
+  scripts, a Console loaded before an upgrade, and a page whose user is not known (before
+  whoami answers, `AUTH=dev`) send none. Requests that cannot carry a header (WebSockets) are not checked.
 - **Inviting** (`POST /api/admin/memberships`): the invite never writes the email of an
   existing identity (emails come from the person's own login). A new identity takes the address;
   an existing one with an empty address that belongs to another tenant answers

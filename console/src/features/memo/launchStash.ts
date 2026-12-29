@@ -9,7 +9,7 @@
 // memo-image GC that runs after the memo is gone cannot break a chip that is already on
 // screen.
 import { memoCreate, memoDelete, memoImageHold, memoImageURL, memoList, memoPasteImage } from "./api.ts";
-import { getTenant, raw } from "../../core/api/client.ts";
+import { getTenant, getUser, raw } from "../../core/api/client.ts";
 import { useMemoStore } from "./store.ts";
 import { useLaunchSeed, useLaunchTarget, useReposStore } from "../repos/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -54,8 +54,10 @@ export const pendingMemoUploads = (): string[] => [...inFlight];
  *  selection can have moved since. An empty one means none is named yet: the name is waited
  *  for first, and a stash it does not reach in time fails with nothing sent. Without the wait
  *  the Control Plane would place each headerless request on its own, and a name arriving
- *  halfway would put the header on the rest. */
-export async function stashLaunchDraft(repo: string, prompt: string, files: File[], owner = getTenant()): Promise<StashResult> {
+ *  halfway would put the header on the rest. `user` is the member whose text it is, pinned the
+ *  same way: once this tab learns that another user signed in, the rest of the stash would
+ *  otherwise store it as theirs. */
+export async function stashLaunchDraft(repo: string, prompt: string, files: File[], owner = getTenant(), user = getUser()): Promise<StashResult> {
   if (!owner) {
     if (!(await tenantNamed(STASH_TENANT_WAIT_MS))) return { ok: false, reason: "failed" };
     owner = getTenant();
@@ -69,7 +71,7 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
   // none of its files.
   try {
     for (const f of files) {
-      const res = await memoPasteImage(f, { hold: true, tenant: owner });
+      const res = await memoPasteImage(f, { hold: true, tenant: owner, user });
       if (res.status !== 201 || !res.path || !res.name) return { ok: false, reason: res.status === 413 ? "too_large" : "failed" };
       inFlight.add(res.name);
       attachments.push({ path: res.path, name: res.name });
@@ -82,6 +84,7 @@ export async function stashLaunchDraft(repo: string, prompt: string, files: File
         ...(attachments.length ? { attachments } : {}),
       },
       owner,
+      user,
     );
     if (!created || (created as { error?: unknown }).error || !created.id) return { ok: false, reason: "failed" };
   } catch {
@@ -166,6 +169,7 @@ export async function stashStoredDraft(
   // Read before the next wait: a switch during the draft and memo-list reads must not send the
   // memo to the newly selected tenant.
   const owner = getTenant();
+  const user = getUser();
   const screen = useTenantStore.getState();
   const moved: DraftStashResult = { ok: false, reason: "moved", screen: screen.tenant };
   const before = await readStoredDraft(repo);
@@ -187,7 +191,7 @@ export async function stashStoredDraft(
   let saved = false;
   if (!copy) {
     const files = before.recs.flatMap((r) => (r.bytes ? [new File([r.bytes], r.name, { type: r.type })] : []));
-    const r = await stashLaunchDraft(repo, before.text, files, owner);
+    const r = await stashLaunchDraft(repo, before.text, files, owner, user);
     if (!r.ok) return r;
     saved = true;
   }

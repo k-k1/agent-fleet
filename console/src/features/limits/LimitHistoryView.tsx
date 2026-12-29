@@ -12,6 +12,7 @@
 //     logout's clearLocalState removes.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiJSON, errText } from "../../core/api/client.ts";
+import { WRITE_REFUSED_CODE } from "../../core/auth/writeRefused.ts";
 import { useTenantStore, identityScope } from "../../core/store/tenant.ts";
 import { fmtDateTime, TIME_HM, zonedDayKey } from "../../lib/intl.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -252,14 +253,16 @@ export function LimitHistoryView() {
       res = { error: { status: 0, message: "" } };
     }
     if (!aliveRef.current) return;
+    // A write refused because another user signed in says nothing about this member's history.
+    const shutOut = res?.error?.status === 403 && res.error.code !== WRITE_REFUSED_CODE;
     if (scopeRef.current !== at) {
-      if (res?.error?.status === 403) forgetScopeLabels(localStorage, at);
+      if (shutOut) forgetScopeLabels(localStorage, at);
       return;
     }
     if (res?.error) {
       // A refusal ends every read still in flight, so a 200 that was already on its way cannot
       // bring the history back.
-      if (res.error.status === 403) return hide("off");
+      if (shutOut) return hide("off");
       toast(res.error.status === 400 ? tr("limits.history.nick_failed") : errText(res.error));
       return;
     }
