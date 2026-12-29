@@ -133,6 +133,40 @@ func (e *relayEnv) startCall(body string, hdr map[string]string) <-chan callResu
 	return ch
 }
 
+// startHeldCall is startCall on an event stream; held closes once the CLI has read n of the relay's
+// keepalives. A fixed sleep is not enough for them: on a busy host none may come in 100 ms.
+func (e *relayEnv) startHeldCall(body string, n int) (ch <-chan callResult, held <-chan struct{}) {
+	out, seen := make(chan callResult, 1), make(chan struct{})
+	go func() {
+		resp := e.do(http.MethodPost, relayPath(), strings.NewReader(body), sseHeaders)
+		defer resp.Body.Close()
+		var got strings.Builder
+		for r := bufio.NewReader(resp.Body); ; {
+			line, err := r.ReadString('\n')
+			got.WriteString(line)
+			if strings.Contains(line, "a person to answer in the Agent Fleet Console") {
+				if n--; n == 0 {
+					close(seen)
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		out <- callResult{resp, got.String()}
+	}()
+	return out, seen
+}
+
+func waitHeld(t *testing.T, held <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-held:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the relay sent too few keepalives while the call was held")
+	}
+}
+
 func waitCall(t *testing.T, ch <-chan callResult) callResult {
 	t.Helper()
 	select {
@@ -610,9 +644,9 @@ func TestElicitRelaySendsGrowingProgressWhileHeld(t *testing.T) {
 	})
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
-	ch := e.startCall(elicitCallBody, sseHeaders)
+	ch, held := e.startHeldCall(elicitCallBody, 2)
 	p := waitPending(t, 1)[0]
-	time.Sleep(100 * time.Millisecond)
+	waitHeld(t, held)
 	if _, err := AnswerElicitation(p.ID, allowOnce); err != nil {
 		t.Fatal(err)
 	}
@@ -647,9 +681,9 @@ func TestElicitRelaySendsCommentsWithoutAToken(t *testing.T) {
 	up := newUpstream(t, jsonAnswer(askThenComplete))
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
-	ch := e.startCall(strings.Replace(elicitCallBody, `,"progressToken":3`, "", 1), sseHeaders)
+	ch, held := e.startHeldCall(strings.Replace(elicitCallBody, `,"progressToken":3`, "", 1), 1)
 	p := waitPending(t, 1)[0]
-	time.Sleep(60 * time.Millisecond)
+	waitHeld(t, held)
 	if _, err := AnswerElicitation(p.ID, allowOnce); err != nil {
 		t.Fatal(err)
 	}
