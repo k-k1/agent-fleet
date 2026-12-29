@@ -125,7 +125,7 @@ The Required parameters column lists the arguments each call must include. The t
 | `memory_patch` | Update part of a memory without resending the full body. | ✓ "Agent memory" | — | ✓ `write`, memory | Session: `name`, `revision`; Outside: `name`, `revision`, `scope` |
 | `memory_feedback` | Report a relied-on memory as incorrect or outdated. | ✓ "Agent memory" | — | ✓ `write`, memory | Session: `name`, `revision`, `verdict`; Outside: `name`, `revision`, `verdict`, `scope` |
 | `memory_forget` | Remove a memory from the published set and retain its history. | ✓ "Agent memory" | — | ✓ `write`, memory | Session: `name`, `revision`; Outside: `name`, `revision`, `scope` |
-| `memory_projects` | List the memory scopes with their ID and memory count: each repository cloned under ~/repos or already holding memory, with its address when it has one, and the scope all spaces share once it holds memory. | — | — | ✓ `read`, memory | — |
+| `memory_projects` | List the memory scopes with their ID and memory count: each repository with a working copy under ~/repos or already holding memory, with its address when it has one, and the scope all spaces share once it holds memory. | — | — | ✓ `read`, memory | — |
 
 ## Memory snapshots
 

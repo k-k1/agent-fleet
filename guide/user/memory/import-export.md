@@ -154,7 +154,7 @@ or after switching Claude Code's own memory back on.
 
 ## Move memories of a repository whose folder is gone
 
-A repository's memories are tied to its folder. A repository you renamed, moved or cloned again into another folder starts with none,
+A repository's memories are tied to its folder. When you rename or move the folder, or delete it and clone the repository into another one, the repository starts with none,
 and no session can read the old ones any more. This moves them into the repository that replaces it, into another repository, or into **Spaces**.
 
 1. Press **"Start"** on Move memories of a repository whose folder is gone.

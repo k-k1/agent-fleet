@@ -213,7 +213,7 @@ export const memory: Record<keyof typeof jaMemory, string> = {
   "mem.ci_reason_store_withheld": "the existing Agent Fleet copy is withheld",
   "mem.ci_reason_other_source": "a memory with this name came from a different source",
   "mem.pm_title": "Move memories of a repository whose folder is gone",
-  "mem.pm_intro": "A repository's memories are tied to its folder. If the folder was renamed or moved, or the repository was cloned again into another folder, the memories stay under the old folder and no session can reach them. Pick that repository and where its memories go: the repository that replaces it, another listed repository, or Spaces; nothing is written until you confirm. A memory whose name is taken in the target is skipped or renamed, never overwritten.",
+  "mem.pm_intro": "A repository's memories are tied to its folder. If the folder was renamed, moved, or deleted and the repository cloned into another one, the memories stay under the old folder and no session can reach them. Pick that repository and where its memories go: the repository that replaces it, another listed repository, or Spaces; nothing is written until you confirm. A memory whose name is taken in the target is skipped or renamed, never overwritten.",
   "mem.pm_none": "Every repository with memories still has its working copy.",
   "mem.pm_suggest": "{from} has memories but no working copy, and {to} is a checkout of the same repository. You can move them over.",
   "mem.pm_suggest_review": "Review the move",

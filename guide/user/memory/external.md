@@ -69,7 +69,7 @@ Use natural language to ask the client to search or save memories.
 
 | Tool | Purpose | Required access |
 |---|---|---|
-| `memory_projects` | Lists the memory scopes with their number of memories: each repository cloned under `~/repos` or already holding memory, with its address when it has one, and the scope all your spaces share once it holds memory | Read |
+| `memory_projects` | Lists the memory scopes with their number of memories: each repository with a working copy under `~/repos` or already holding memory, with its address when it has one, and the scope all your spaces share once it holds memory | Read |
 | `memory_index`, `memory_search`, `memory_read` | Show the index of memories, search, read | Read |
 | `memory_save`, `memory_patch` | Save a memory, change part of one | Read and write |
 | `memory_feedback` | Report a memory that failed you | Read and write |

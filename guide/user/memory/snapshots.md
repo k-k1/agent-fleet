@@ -48,7 +48,7 @@ History lists the snapshots newest first. Select one to see the diff of what cha
 
 1. In History, select the snapshot of the point you want back.
 2. Press **"Restore this point"**.
-3. Choose what to restore: "Everything", or "Pick what to restore" and pick all of Codex's or Muse Code's memory, or single folders of Claude Code's own memory (one per folder where Claude Code was started, so a worktree has its own).
+3. Choose what to restore: "Everything", or "Pick what to restore" and pick all of Codex's or Muse Code's memory, or single folders of Claude Code's own memory (those in the snapshot; a worktree can have a folder of its own).
 4. Press **"Restore"**, then **"Restore"** in the confirmation.
 
 - **A restore can be undone too.** The state just before it is snapshotted automatically (trigger pre-restore).
