@@ -26,7 +26,6 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // projectPrompt is the first prompt of a session started from a project.
@@ -72,37 +71,41 @@ const projectPromptIDPrefix = "pp_"
 // messageID names one attempt at sending the prompt to a Managed session.
 func (p projectPrompt) messageID() string { return fmt.Sprintf("%s_%d", p.ID, p.Attempts) }
 
-// WireProjectPrompts makes a first prompt count as delivered once a turn runs with it. Called once
-// at boot.
+// sentAs reports whether id names one of the attempts made so far.
+func (p projectPrompt) sentAs(id string) bool {
+	for p.Attempts > 0 {
+		if p.messageID() == id {
+			return true
+		}
+		p.Attempts--
+	}
+	return false
+}
+
+// WireProjectPrompts makes a first prompt count as delivered once the session's runtime has it.
+// Called once at boot.
 func WireProjectPrompts() {
-	status.OnInputStarted = func(key string) {
-		if strings.HasPrefix(key, projectPromptIDPrefix) {
-			go noteProjectPromptStarted(key) // the caller holds the status lock
+	agents.OnInputTaken = func(name, id string) {
+		if strings.HasPrefix(id, projectPromptIDPrefix) {
+			go noteProjectPromptTaken(name, id) // the caller can hold a driver's lock
 		}
 	}
 }
 
-// noteProjectPromptStarted settles the session whose first prompt was sent as key. Any attempt
-// counts: the task arrived, also when a later one is on its way.
-func noteProjectPromptStarted(key string) {
-	i := strings.LastIndexByte(key, '_')
-	for _, m := range session.ListMetas() {
-		if m.ProjectID == "" {
-			continue
-		}
-		if p, ok := projectPrompts.Read(m.Name); !ok || p.ID != key[:i] {
-			continue
-		}
-		UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
-			if m.InitialPromptState == session.InitialPromptDelivered {
-				return false
-			}
-			m.InitialPromptState = session.InitialPromptDelivered
-			m.InitialPromptReason, m.InitialPromptDetail = "", ""
-			return true
-		})
+// noteProjectPromptTaken settles the session name when id is an attempt at its own first prompt.
+// Any attempt counts: the task arrived, also when a later one is on its way.
+func noteProjectPromptTaken(name, id string) {
+	if p, ok := projectPrompts.Read(name); !ok || !p.sentAs(id) {
 		return
 	}
+	UpdateSessionMeta(name, func(m *session.Meta) bool {
+		if m.ProjectID == "" || m.InitialPromptState == session.InitialPromptDelivered {
+			return false
+		}
+		m.InitialPromptState = session.InitialPromptDelivered
+		m.InitialPromptReason, m.InitialPromptDetail = "", ""
+		return true
+	})
 }
 
 // HandleProjectLaunch is POST /projects/launch: a create in a repository of a project.
@@ -313,7 +316,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		mirrorUserInputAsync(name, p.Task)
 	}
 	// Accepted is not arrived: a stop can drop it from the queue, and the runtime can refuse the
-	// turn. noteProjectPromptStarted settles it once its turn runs.
+	// turn. noteProjectPromptTaken settles it once the runtime has it.
 	settleInitialPrompt(name, raised, session.InitialPromptUnknown)
 	state := session.InitialPromptUnknown
 	if m, ok := session.ReadMeta(name); ok && m.InitialPromptState != "" {

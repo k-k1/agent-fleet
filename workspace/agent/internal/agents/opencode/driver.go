@@ -962,6 +962,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 		return
 	}
 	defer res.Body.Close()
+	if res.StatusCode < 400 {
+		agents.NoteInputTaken(h.name, in)
+	}
 	// A 200 can still be a failure: opencode reports a provider-side failure in the
 	// assistant message's error field, not in the HTTP status (measured, errors.go).
 	// Judging by the status alone lets an exhausted balance or an auth error return to

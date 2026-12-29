@@ -1069,7 +1069,7 @@ func (c *createRun) launch(meta session.Meta) {
 				markSessionWorking(name)
 				meta.InitialPromptState = session.InitialPromptDelivered
 				if req.projectPrompt != nil {
-					meta.InitialPromptState = session.InitialPromptUnknown // until its turn runs (noteProjectPromptStarted)
+					meta.InitialPromptState = session.InitialPromptUnknown // until the runtime has it (noteProjectPromptTaken)
 				}
 			}
 			settleInitialPrompt(name, c.initialRaised, meta.InitialPromptState)

@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -51,6 +52,7 @@ func endForeignTurn(m *mockServe) {
 // An input the pump holds behind another client's turn is queued, not the turn being stopped
 // (ADR 0105 decision 1): a first stop ends what runs and the held input goes out after it.
 func TestFirstStopLetsHeldInputContinue(t *testing.T) {
+	had := inputsTaken(t)
 	m, srv := newMockServe(t)
 	m.turnDelay = 50 * time.Millisecond
 	h := newTestHandle(t, srv)
@@ -69,6 +71,9 @@ func TestFirstStopLetsHeldInputContinue(t *testing.T) {
 		t.Fatalf("turns sent after the stop = %q, want the held input", got)
 	}
 	waitState(t, h, agents.TurnCompleted)
+	if got := had(); len(got) != 1 || got[0] != "msg_own" {
+		t.Errorf("taken by serve = %v", got)
+	}
 }
 
 // A second stop reaches the held input, whoever sent it: it is never sent, and it comes back
@@ -115,6 +120,7 @@ func TestSecondStopDiscardsHeldInput(t *testing.T) {
 
 // The held input has not been sent, so it can still be removed (decision 5).
 func TestRemoveHeldInput(t *testing.T) {
+	had := inputsTaken(t)
 	m, srv := newMockServe(t)
 	h := newTestHandle(t, srv)
 	heldBehindAForeignTurn(t, m, h, memberInput("take it back", "msg_back"))
@@ -129,6 +135,9 @@ func TestRemoveHeldInput(t *testing.T) {
 	waitPumpIdle(t, h)
 	if got := sentTurns(m); len(got) != 0 {
 		t.Fatalf("turns sent after the removal = %q, want none", got)
+	}
+	if got := had(); len(got) != 0 {
+		t.Errorf("taken by serve = %v", got)
 	}
 }
 
@@ -204,5 +213,25 @@ func TestHeldOperatorInputIsFoundByItsRowAndNeverRunsOnceDropped(t *testing.T) {
 	waitPumpIdle(t, h)
 	if got := sentTurns(m); len(got) != 0 {
 		t.Fatalf("a prompt reported as not run was sent: %q", got)
+	}
+}
+
+// inputsTaken records the inputs the driver says its runtime has.
+func inputsTaken(t *testing.T) func() []string {
+	var mu sync.Mutex
+	var got []string
+	prev := agents.OnInputTaken
+	agents.OnInputTaken = func(_, id string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Contains(got, id) {
+			got = append(got, id)
+		}
+	}
+	t.Cleanup(func() { agents.OnInputTaken = prev })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
 	}
 }
