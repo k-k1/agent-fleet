@@ -8,6 +8,7 @@ package main
 //   GET/POST/DELETE /cleanup/archives*  → list / restore / purge the safety net
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -146,6 +147,7 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 	// What the archive is about to hold. Taken BEFORE reading, so the archive holds at least
 	// this much; anything beyond it at removal time was written after, and is not in the gz.
 	before := transcriptSizes(m)
+	_, prompt, _ := sessionx.UndeliveredProjectPrompt(m) // an error here refuses the archive below
 	arch, err := archiveSessionForDelete(m)
 	if err != nil {
 		return "", sessionx.TrashErrArchive, err
@@ -169,6 +171,8 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 			abort, code, why = true, errCodeLocked, "session is locked against deletion; unlock it first"
 		case sessionx.SessionAlive(cur) || transcriptGrew(m, before):
 			abort, code, why = true, sessionx.TrashErrResumed, "the session was resumed while it was being moved to the trash; nothing was deleted"
+		case projectPromptMoved(cur, prompt):
+			abort, code, why = true, sessionx.TrashErrResumed, "the session's first task was being sent while it was being moved to the trash; nothing was deleted"
 		default:
 			if err := sessionx.PreserveQueueMoveBeforeTrash(cur); err != nil {
 				abort, code, why = true, sessionx.TrashErrArchive, err.Error()
@@ -463,6 +467,14 @@ func transcriptGrew(m session.Meta, before map[string]int64) bool {
 	return false
 }
 
+// projectPromptMoved reports whether a delivery of the session's first task began or ended since
+// archived was read: a restore of the archive would offer a task that was sent. The caller holds the
+// meta lock, which such a delivery takes.
+func projectPromptMoved(m session.Meta, archived []byte) bool {
+	_, now, err := sessionx.UndeliveredProjectPrompt(m)
+	return err != nil || !bytes.Equal(now, archived)
+}
+
 // trashStoppedSession is trashSession for a session that must already be stopped (gitx's
 // TrashSession: the shell / ssm sessions of a deleted working copy). A named function rather
 // than a closure so git_wiring_test can check the wiring by identity. belongs: trashSessionIn.
@@ -475,7 +487,8 @@ func trashStoppedSession(m session.Meta, belongs func(session.Meta) bool) error 
 // handoff proposals (session-handoffs/), transcript marks (session-marks/), the cached
 // answer translations (session-translations/) and the throwaway ~/.af-work/<name>. They are
 // annotations about a conversation that is being deleted, or scratch made for it, not part of
-// it, so they do not go into the archive and a restore does not bring them back. (Names are never reused — they are random slugs — so the files
+// it, so they do not go into the archive and a restore does not bring them back. The exception is
+// a project's first prompt that has not arrived, which archiveSessionForDelete carries. (Names are never reused — they are random slugs — so the files
 // would not resurface on another session; they would only sit on disk for ever.)
 func removeSessionSideFiles(name string) {
 	sessionx.RemoveHandoffProposals(name)
@@ -596,6 +609,15 @@ func archiveSessionForDelete(m session.Meta) (string, error) {
 	// the tarball. Only handover-*.md travels; other throwaway files in the directory do not.
 	if err := addHandoverPayloads(m.Name, &as, payloads); err != nil {
 		return "", err
+	}
+	// A first task that has not arrived is in no conversation yet.
+	if src, b, err := sessionx.UndeliveredProjectPrompt(m); err != nil {
+		return "", err
+	} else if b != nil {
+		entry := "sessions/" + idSlug(m.Name) + "/project-prompt.json"
+		payloads[entry] = b
+		as.JSONLPaths = append(as.JSONLPaths, src)
+		as.JSONLNames = append(as.JSONLNames, entry)
 	}
 	addTerminalHistoryPayload(m, &as, payloads)
 	man := cleanupManifest{

@@ -167,6 +167,21 @@ func writeProjectLaunchErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// UndeliveredProjectPrompt is the stored first prompt of a session while it is not known to have
+// arrived: the only copy of what the member wrote, which a delete that can be undone has to keep.
+// data is nil when there is none.
+func UndeliveredProjectPrompt(m session.Meta) (path string, data []byte, err error) {
+	if m.ProjectID == "" || m.InitialPromptState == session.InitialPromptDelivered {
+		return "", nil, nil
+	}
+	path = projectPrompts.Path(m.Name)
+	data, err = os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil, nil
+	}
+	return path, data, err
+}
+
 // RemoveProjectPrompt drops a deleted session's stored first prompt.
 func RemoveProjectPrompt(name string) { projectPrompts.Remove(name) }
 
@@ -275,9 +290,17 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	prev, raised := raiseProjectPrompt(name, p.Attempts > 0, q.Again)
+	mayDuplicate := p.Attempts > 0
+	p.Attempts++
+	prev, raised, err := raiseProjectPrompt(name, p, q.Again)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "project_prompt_not_stored", err.Error())
+		return
+	}
 	if raised == 0 {
 		switch prev {
+		case metaGone:
+			httpx.WriteErr(w, http.StatusNotFound, "project_prompt_not_found", "this session has no such first prompt")
 		case session.InitialPromptPending, session.InitialPromptDelivered:
 			// A repeated request: the one delivery stands.
 			httpx.WriteJSON(w, http.StatusOK, projectDeliverWire{Session: name, State: prev})
@@ -286,13 +309,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	mayDuplicate := p.Attempts > 0 && prev == session.InitialPromptUnknown
-	p.Attempts++
-	if err := projectPrompts.Write(name, p); err != nil {
-		settleInitialPrompt(name, raised, session.InitialPromptFailed)
-		httpx.WriteErr(w, http.StatusInternalServerError, "project_prompt_not_stored", err.Error())
-		return
-	}
+	mayDuplicate = mayDuplicate && prev == session.InitialPromptUnknown
 	managed := m.DriverKind() == session.DriverManaged
 	text := p.prompt(m.Kind, managed)
 	noteProjectPrompt(name, p, text)
@@ -382,14 +399,22 @@ func (p *projectPrompt) attach(m session.Meta, files []string) error {
 	return nil
 }
 
-// raiseProjectPrompt raises the session's initial prompt to pending. sent says that this prompt
-// was sent before, and only then does the state found (prev) speak of it: it is raised again only
-// when again asks for it and it neither arrived nor is on its way. raised is 0 when nothing was
-// raised.
-func raiseProjectPrompt(name string, sent, again bool) (prev string, raised initialRaise) {
+// metaGone is raiseProjectPrompt's answer for a session deleted meanwhile.
+const metaGone = "gone"
+
+// raiseProjectPrompt raises the session's initial prompt to pending and stores p, whose attempt
+// this is. Both happen under the meta lock, which a delete takes to remove the meta: a prompt
+// stored after that would outlive its session. Only for a repeat does the state found (prev)
+// speak of this prompt: it is raised again only when again asks for it and it neither arrived nor
+// is on its way. raised is 0 when nothing was raised.
+func raiseProjectPrompt(name string, p projectPrompt, again bool) (prev string, raised initialRaise, err error) {
+	prev = metaGone
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		prev = m.InitialPromptState
-		if prev == session.InitialPromptPending || sent && (prev == session.InitialPromptDelivered || !again) {
+		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev == session.InitialPromptDelivered || !again) {
+			return false
+		}
+		if err = projectPrompts.Write(name, p); err != nil {
 			return false
 		}
 		m.InitialPromptState = session.InitialPromptPending
@@ -397,7 +422,7 @@ func raiseProjectPrompt(name string, sent, again bool) (prev string, raised init
 		raised = raiseInitialPromptLocked(name)
 		return true
 	})
-	return prev, raised
+	return prev, raised, err
 }
 
 // storeProjectPrompt keeps the prompt of a session about to be published. Without it nothing
