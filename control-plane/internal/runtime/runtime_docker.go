@@ -662,24 +662,8 @@ func (d *dockerRuntime) Destroy(ctx context.Context) ([]string, error) {
 	return nil, nil
 }
 
-// homeKeep are the top-level ~ entries preserved by a "clean home": connection
-// secrets and auth/identity. Everything else under home (repos, caches, dotfiles)
-// is removed. Claude login also survives because it lives outside home (a separate
-// claude-config mount, docs/17 P3-5). ecs-ec2 keeps the same seven on EFS instead of in
-// the home (workspace/entrypoint.sh, AF_WS_KEEP), which is why an administrator's Clean
-// home there can delete the whole home volume (ecsEC2Runtime.EraseHome).
-var homeKeep = map[string]bool{
-	".config":          true, // agent-fleet encrypted secrets store (git/agent connections)
-	".ssh":             true, // git over SSH
-	".git-credentials": true, // git over HTTPS
-	".gitconfig":       true, // git identity
-	".claude":          true, // Claude CLI state
-	".claude.json":     true,
-	".codex":           true, // Codex CLI auth
-}
-
-// cleanHomeContext removes everything under <dataDir>/home except the auth/connection
-// entries in homeKeep. The caller MUST stop the container first — we mutate the host
+// cleanHomeContext removes everything under <dataDir>/home except the
+// sign-ins and connections (home_keep.go). The caller MUST stop the container first — we mutate the host
 // bind-mount source, and deleting under a live mount risks inconsistency.
 //
 // Unexported so that only an adapter whose home IS <dataDir>/home can call it: from the
@@ -689,28 +673,19 @@ func cleanHomeContext(ctx context.Context, dataDir string) error {
 	return cleanHomeDir(ctx, filepath.Join(dataDir, "home"))
 }
 
-// cleanHomeDir removes every top-level entry of home except homeKeep. Shared by the local
-// adapters and the EFS home task (home_task.go), so the keep-list has one definition.
+// cleanHomeDir is the Clean home of a home on this host (cleanHomeRoot).
 func cleanHomeDir(ctx context.Context, home string) error {
-	entries, err := os.ReadDir(home)
+	r, err := os.OpenRoot(home)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	for _, e := range entries {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if homeKeep[e.Name()] {
-			continue
-		}
-		if err := RemoveAllContext(ctx, filepath.Join(home, e.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
+	defer r.Close()
+	return cleanHomeRoot(ctx, r, func(rel string) error {
+		return RemoveAllContext(ctx, filepath.Join(home, rel))
+	})
 }
 
 // RemoveAllContext is the cancellable lifecycle equivalent of os.RemoveAll.

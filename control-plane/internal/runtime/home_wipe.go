@@ -30,8 +30,8 @@ type HomeWipe string
 const (
 	// HomeWipeRepos removes ~/repos, the working copies: a member's Recreate.
 	HomeWipeRepos HomeWipe = "repos"
-	// HomeWipeClean removes everything in the home except homeKeep — the logins,
-	// connections and identity: a member's Clean home.
+	// HomeWipeClean removes everything in the home except the logins, connections and
+	// identity (home_keep.go): a member's Clean home.
 	HomeWipeClean HomeWipe = "clean"
 )
 
@@ -47,7 +47,7 @@ type homeWiper interface {
 }
 
 // homeEraser is the administrator's half, the offboarding step: remove everything in the
-// home except homeKeep now, and leave the workspace stopped. "Now" is the contract. The
+// home except the keep list (home_keep.go) now, and leave the workspace stopped. "Now" is the contract. The
 // member is leaving and nobody will start this workspace again, so a removal that waits
 // for the next start never happens. It may take as long as Destroy does.
 //
@@ -213,7 +213,7 @@ func CanEraseHome(rt Runtime) bool {
 	return ok && portsReady(rt)
 }
 
-// EraseHome removes everything but homeKeep from a stopped workspace's home, for an
+// EraseHome removes everything but the keep list from a stopped workspace's home, for an
 // administrator's Clean home.
 func EraseHome(ctx context.Context, rt Runtime) error {
 	e, ok := rt.(homeEraser)

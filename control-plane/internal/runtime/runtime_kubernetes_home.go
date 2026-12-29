@@ -4,8 +4,8 @@
 //
 // Nothing here runs as root and nothing here reaches the home from the CP: the removal
 // runs inside the cluster, in a container from the workspace image running as dev, under
-// the namespace's `restricted` level. The command is built here from homeKeep, as
-// homeWipeCommand builds ecs-ec2's, so the keep list has one source.
+// the namespace's `restricted` level. The command is built from the same keep list
+// as every other adapter's (home_keep.go).
 package runtime
 
 import (
@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -221,24 +220,16 @@ func (k *kubeRuntime) addHomeWipe(tmpl *kPodTemplateSpec, ann map[string]string)
 	})
 }
 
-// homeCleanCommand removes everything at the top of the home but the homeKeep names,
+// homeCleanCommand removes everything in the home but the keep list (homeCleanShell),
 // whatever each entry is: a keep file a tool replaced since the last boot is a plain file
 // in the home until the entrypoint moves it back, and it has to survive too.
 func homeCleanCommand(home string) string {
-	keep := make([]string, 0, len(homeKeep))
-	for name := range homeKeep {
-		keep = append(keep, name)
-	}
-	slices.Sort(keep)
-	var not []string
 	var paths []string
-	for _, name := range keep {
-		not = append(not, "! -name "+shellQuote(name))
-		paths = append(paths, "-path "+shellQuote(home+"/"+name))
+	for _, p := range homeKeepPaths() {
+		paths = append(paths, "-path "+shellQuote(home+"/"+p))
 	}
-	return fmt.Sprintf(`find %s -xdev \( %s \) -prune -o %s || true; find %s -mindepth 1 -maxdepth 1 %s -exec rm -rf --one-file-system -- {} +`,
-		shellQuote(home), strings.Join(paths, " -o "), homeWritableTest,
-		shellQuote(home), strings.Join(not, " "))
+	return fmt.Sprintf(`find %s -xdev \( %s \) -prune -o %s || true; %s`,
+		shellQuote(home), strings.Join(paths, " -o "), homeWritableTest, homeCleanShell(home))
 }
 
 // homeWritableTest is the find expression that gives the owner read, write and search on every directory it
@@ -313,7 +304,7 @@ func homeEraseScript(home, record string) string {
 // kubeErasePoll is how often EraseHome reads the erase pod while it waits.
 var kubeErasePoll = time.Second
 
-// EraseHome removes everything but homeKeep from the home now, and leaves the workspace
+// EraseHome removes everything but the keep list from the home now, and leaves the workspace
 // stopped. It checks the settled stop itself rather than trusting the caller's State
 // (`stopped` does not prove that nothing runs, ADR 0106 decision 3), runs a one-shot erase
 // pod from the workspace image that mounts the home claim, waits for it within the
