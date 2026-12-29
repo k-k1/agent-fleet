@@ -193,6 +193,7 @@ func noteTurnStart(sid string, s SessionStatus) {
 	}
 	if s.startConfirmed {
 		cur.ConfirmedAt, cur.ConfirmedStartAt = cur.At, cur.At
+		inputStarted(cur.StartKey)
 	}
 	if turnStarts.Write(sid, cur) == nil && settled != "" {
 		// Nothing reads the outcome of the start before the one just replaced any more.
@@ -261,7 +262,19 @@ func ConfirmTurnStart(sid, key string) {
 	}
 }
 
+// OnInputStarted is told the ClientMessageID of an input whose turn a runtime confirmed, which an
+// accepted input is not yet: a queue can drop it and a runtime can refuse it. It can be told twice.
+// Set once at boot. It runs under the sid's lock, so it must not block or read the status.
+var OnInputStarted func(key string)
+
+func inputStarted(key string) {
+	if f := OnInputStarted; f != nil && key != "" {
+		f(key)
+	}
+}
+
 func confirmTurnStart(sid string, cur TurnStart) {
+	inputStarted(cur.StartKey)
 	if confirmed, _ := lastConfirmed(sid, cur); cur.At == "" || confirmed == cur.At {
 		return
 	}

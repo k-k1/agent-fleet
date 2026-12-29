@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
@@ -17,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // projectProbe launches from a project that lists the probe's repository.
@@ -245,7 +247,7 @@ func TestDeliverToManaged(t *testing.T) {
 	}
 	f := p.upload(m)
 	req := map[string]any{"session": m.Name, "prompt": projectPromptWire(m).ID, "files": []string{f}}
-	if status, out := p.signed(HandleProjectDeliver, req); status != http.StatusOK || out["state"] != session.InitialPromptDelivered {
+	if status, out := p.signed(HandleProjectDeliver, req); status != http.StatusOK || out["state"] != session.InitialPromptUnknown {
 		t.Fatalf("deliver: %d %v", status, out)
 	}
 	if len(p.sent) != 1 || !strings.HasSuffix(p.sent[0].Prompt, "\n\nLook.") || len(p.sent[0].Attachments) != 1 || p.sent[0].Attachments[0] != f {
@@ -388,5 +390,71 @@ func TestLaunchChecksTheRepositoryAgain(t *testing.T) {
 		if m := p.createdMeta(); m.Name != "" {
 			t.Errorf("%s: it left %+v", when, m)
 		}
+	}
+}
+
+// An accepted prompt can still be dropped or refused by the runtime, so it stays on offer until a
+// turn runs with it, held behind another one or not.
+func TestManagedPromptArrivesWithItsTurn(t *testing.T) {
+	prev := status.OnInputStarted
+	WireProjectPrompts()
+	t.Cleanup(func() { status.OnInputStarted = prev })
+	for name, files := range map[string]bool{"inline": false, "with files": true} {
+		t.Run(name, func(t *testing.T) {
+			p := newProjectProbe(t)
+			m := p.launch(map[string]any{"kind": "codex", "driver": "managed", "initial_prompt": "Look.", "project_files": files})
+			req := map[string]any{"session": m.Name, "prompt": projectPromptWire(m).ID}
+			if files {
+				req["files"] = []string{p.upload(m)}
+				p.signed(HandleProjectDeliver, req)
+			}
+			if len(p.sent) != 1 || p.sent[0].ClientMessageID == "" {
+				t.Fatalf("sent %+v", p.sent)
+			}
+			sid := session.UUID(m.Dir, m.Name)
+			agents.MarkTurnStartingRun(sid, p.sent[0]) // the runtime has not answered
+			if w := projectPromptWire(mustMeta(t, m.Name)); w == nil || w.Waiting || mustMeta(t, m.Name).InitialPromptState != session.InitialPromptUnknown {
+				t.Fatalf("before its turn runs: %+v", w)
+			}
+			status.ConfirmTurnStart(sid, p.sent[0].ClientMessageID)
+			for end := time.Now().Add(5 * time.Second); projectPromptWire(mustMeta(t, m.Name)) != nil; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("still on offer after its turn started")
+				}
+			}
+			req["again"] = true
+			if code, out := p.signed(HandleProjectDeliver, req); code != http.StatusOK || out["state"] != session.InitialPromptDelivered || len(p.sent) != 1 {
+				t.Errorf("sent again: %d %v, %d inputs", code, out, len(p.sent))
+			}
+		})
+	}
+}
+
+// The directory can stay while its .git names other data, which no id tells apart when neither
+// could be marked.
+func TestLaunchSeesReplacedMetadata(t *testing.T) {
+	p := newProjectProbe(t)
+	launch, err := projectx.ForLaunch(context.Background(), p.project.ID, "app")
+	if err != nil || !launch.Still() {
+		t.Fatalf("the linked repository: %v", err)
+	}
+	id, err := os.ReadFile(filepath.Join(p.repo, ".git", "agent-fleet-working-copy-id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	gitInit(t, other)
+	// The same id on both sides stands for the case where neither has one.
+	if err := os.WriteFile(filepath.Join(other, ".git", "agent-fleet-working-copy-id"), id, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(p.repo, ".git"), filepath.Join(t.TempDir(), "was")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.repo, ".git"), []byte("gitdir: "+filepath.Join(other, ".git")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if launch.Still() {
+		t.Error("other version control data in the same directory passed")
 	}
 }

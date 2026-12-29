@@ -26,6 +26,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // projectPrompt is the first prompt of a session started from a project.
@@ -64,6 +65,44 @@ func (p projectPrompt) prompt(kind string, managed bool) string {
 		return task
 	}
 	return projectx.Compose("", p.Block, task).Text
+}
+
+const projectPromptIDPrefix = "pp_"
+
+// messageID names one attempt at sending the prompt to a Managed session.
+func (p projectPrompt) messageID() string { return fmt.Sprintf("%s_%d", p.ID, p.Attempts) }
+
+// WireProjectPrompts makes a first prompt count as delivered once a turn runs with it. Called once
+// at boot.
+func WireProjectPrompts() {
+	status.OnInputStarted = func(key string) {
+		if strings.HasPrefix(key, projectPromptIDPrefix) {
+			go noteProjectPromptStarted(key) // the caller holds the status lock
+		}
+	}
+}
+
+// noteProjectPromptStarted settles the session whose first prompt was sent as key. Any attempt
+// counts: the task arrived, also when a later one is on its way.
+func noteProjectPromptStarted(key string) {
+	i := strings.LastIndexByte(key, '_')
+	for _, m := range session.ListMetas() {
+		if m.ProjectID == "" {
+			continue
+		}
+		if p, ok := projectPrompts.Read(m.Name); !ok || p.ID != key[:i] {
+			continue
+		}
+		UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+			if m.InitialPromptState == session.InitialPromptDelivered {
+				return false
+			}
+			m.InitialPromptState = session.InitialPromptDelivered
+			m.InitialPromptReason, m.InitialPromptDetail = "", ""
+			return true
+		})
+		return
+	}
 }
 
 // HandleProjectLaunch is POST /projects/launch: a create in a repository of a project.
@@ -127,7 +166,7 @@ func writeProjectLaunchErr(w http.ResponseWriter, err error) {
 func newProjectPromptID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:]) // never fails (crypto/rand)
-	return "pp_" + hex.EncodeToString(b[:])
+	return projectPromptIDPrefix + hex.EncodeToString(b[:])
 }
 
 // noteProjectPrompt records the composed text for the mirror, before it is sent.
@@ -179,7 +218,7 @@ type projectDeliverWire struct {
 	State   string `json:"state"`
 	// MayDuplicate: an earlier delivery's outcome was unknown, so this may be a second copy.
 	MayDuplicate bool `json:"mayDuplicate,omitempty"`
-	// Held: a Managed session has it behind a running turn, so it is not known to arrive.
+	// Held: a Managed session has it behind a running turn.
 	Held bool `json:"held,omitempty"`
 }
 
@@ -264,7 +303,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	defer lease.Release()
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
 	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
-		ClientMessageID: fmt.Sprintf("%s_%d", p.ID, p.Attempts), Origin: turnOrigin("", "")})
+		ClientMessageID: p.messageID(), Origin: turnOrigin("", "")})
 	if refuse != nil {
 		settleInitialPrompt(name, raised, session.InitialPromptFailed)
 		refuse(w)
@@ -273,13 +312,13 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	if p.Task != "" {
 		mirrorUserInputAsync(name, p.Task)
 	}
-	state := session.InitialPromptDelivered
-	if held {
-		// It waits behind a running turn, and a stop can still drop it there. Nothing reports that
-		// drop to this record, so the prompt stays on offer.
-		state = session.InitialPromptUnknown
+	// Accepted is not arrived: a stop can drop it from the queue, and the runtime can refuse the
+	// turn. noteProjectPromptStarted settles it once its turn runs.
+	settleInitialPrompt(name, raised, session.InitialPromptUnknown)
+	state := session.InitialPromptUnknown
+	if m, ok := session.ReadMeta(name); ok && m.InitialPromptState != "" {
+		state = m.InitialPromptState
 	}
-	settleInitialPrompt(name, raised, state)
 	httpx.WriteJSON(w, http.StatusOK, projectDeliverWire{Session: name, State: state, MayDuplicate: mayDuplicate, Held: held})
 }
 

@@ -193,6 +193,19 @@ func workingCopyMarkerPath(dir string) (string, error) {
 	return "", fmt.Errorf("working-copy metadata not found")
 }
 
+// MetadataDir is where a working copy keeps its version control data, "" when there is none. The
+// copy's directory can stay the same while its .git names other data.
+func MetadataDir(dir string) string {
+	if fi, err := os.Stat(filepath.Join(dir, ".git")); err == nil && fi.IsDir() {
+		return filepath.Join(dir, ".git") // workingCopyMarkerPath does not follow a link
+	}
+	marker, err := workingCopyMarkerPath(dir)
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(marker)
+}
+
 // worktreeCreatorFile sits beside the working-copy id in the worktree's own git dir, so it
 // goes away with the worktree and is never shared with the parent.
 const worktreeCreatorFile = "agent-fleet-created-by"

@@ -1057,6 +1057,8 @@ func (c *createRun) launch(meta session.Meta) {
 				deliveryID = "q_" + req.QueueDelivery.ID
 			} else if req.followed != "" {
 				deliveryID = "t_" + req.followed
+			} else if req.projectPrompt != nil {
+				deliveryID = req.projectPrompt.messageID()
 			}
 			status.MarkFirstTurnDelivering(session.UUID(meta.Dir, name), deliveryID)
 			if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, Origin: createTurnOrigin(req, c.spawnParent),
@@ -1066,6 +1068,9 @@ func (c *createRun) launch(meta session.Meta) {
 			} else {
 				markSessionWorking(name)
 				meta.InitialPromptState = session.InitialPromptDelivered
+				if req.projectPrompt != nil {
+					meta.InitialPromptState = session.InitialPromptUnknown // until its turn runs (noteProjectPromptStarted)
+				}
 			}
 			settleInitialPrompt(name, c.initialRaised, meta.InitialPromptState)
 		}
