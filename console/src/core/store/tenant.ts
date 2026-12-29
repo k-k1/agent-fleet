@@ -81,6 +81,17 @@ function tenantHintFromURL(): string {
   }
 }
 
+// A refused storage write (quota, private mode) must not reject init(): `resolved` would stay false
+// for good and every launch is held on it. setTenant has moved the request side before it throws,
+// so the store follows it.
+function persistTenant(slug: string): void {
+  try {
+    setTenant(slug);
+  } catch {
+    /* not remembered for the next load */
+  }
+}
+
 // loadTenants reads GET /api/tenants and applies the membership state (superAdmin /
 // tenants / notProvisioned / selection). Returns true on a TERMINAL result (success or a
 // genuine app error — stop), false on a backend failure worth retrying.
@@ -124,7 +135,7 @@ const loadTenants = async (set: (p: Partial<TenantStore>) => void, boot: boolean
   set({ superAdmin: !!data.super_admin, tenants: list });
   if (list.length <= 1) {
     const slug = list[0] ? list[0].slug : "";
-    setTenant(slug);
+    persistTenant(slug);
     set({ tenant: slug, showPicker: false });
     return true;
   }
@@ -137,7 +148,7 @@ const loadTenants = async (set: (p: Partial<TenantStore>) => void, boot: boolean
   // regardless (ADR0043 decision 14).
   let cur = hint || getTenant();
   if (!list.some((t) => t.slug === cur)) cur = list[0].slug;
-  setTenant(cur);
+  persistTenant(cur);
   set({ tenant: cur, showPicker: true });
   return true;
 };

@@ -267,3 +267,27 @@ describe("tenant store not_provisioned", () => {
     expect(calls).toBeGreaterThan(1);
   });
 });
+
+describe("tenant store init with storage writes refused", () => {
+  it.each([
+    ["one membership", [{ slug: "a" }]],
+    ["several memberships", [{ slug: "a" }, { slug: "b" }]],
+  ])("still resolves and names the tenant with %s", async (_name, tenants) => {
+    fetchMock.mockReset();
+    fetchMock.mockImplementation((...args: unknown[]) =>
+      Promise.resolve(String(args[0]).includes("whoami") ? jsonRes({ user: "u1" }) : jsonRes({ tenants })),
+    );
+    setTenant("");
+    useTenantStore.setState({ resolved: false, tenant: "" });
+    const refused = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      await useTenantStore.getState().init();
+      expect(refused).toHaveBeenCalled();
+      expect(useTenantStore.getState()).toMatchObject({ resolved: true, tenant: "a" });
+    } finally {
+      refused.mockRestore();
+    }
+  });
+});

@@ -565,6 +565,21 @@ describe("partial draft delivery", () => {
     expect(stash).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["names no member", { whoami: null }],
+    ["is not provisioned", { notProvisioned: true }],
+  ])("holds a launch with attachments while the resolved store %s", async (_name, state) => {
+    apiJSON.mockImplementation((path: string) => created(path));
+    useTenantStore.setState(state);
+    try {
+      expect(await launch([file("b.png")])).toEqual({ ok: false });
+      expect(toasts()).toContain(t("rp.launch_identity_pending"));
+      expect(apiJSON).not.toHaveBeenCalled();
+    } finally {
+      useTenantStore.setState({ notProvisioned: false });
+    }
+  });
+
   it("cannot revive or send a draft another tab already cleared", async () => {
     apiJSON.mockImplementation((p: string) => created(p));
     pasteImage.mockResolvedValue({ status: 413 });
