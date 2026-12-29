@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +34,13 @@ func TestDeliveryFirstTurnIsSettledByItsOwnTurn(t *testing.T) {
 
 			// Holding the pump in its busy check keeps the driver's start behind the create's write.
 			gate := make(chan struct{})
+			release := sync.OnceFunc(func() {
+				m.mu.Lock()
+				m.statusGate = nil
+				m.mu.Unlock()
+				close(gate)
+			})
+			t.Cleanup(release) // runs before the pump wait, which a parked status call would hang
 			if tc.writeFirst {
 				m.mu.Lock()
 				m.statusGate = gate
@@ -47,10 +55,7 @@ func TestDeliveryFirstTurnIsSettledByItsOwnTurn(t *testing.T) {
 			}
 			status.PersistRev(h.ocSid, "working")
 			if tc.writeFirst {
-				m.mu.Lock()
-				m.statusGate = nil
-				m.mu.Unlock()
-				close(gate)
+				release()
 				waitTurns(t, m, 1)
 			}
 
