@@ -770,9 +770,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 
 # Grok Build ships a unified binary with per-architecture digests (ADR 0153).
 # Expose only grok so an install cannot shadow cursor-agent.
-ARG GROK_VERSION=2.0.25
-ARG GROK_SHA256_X64=beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f
-ARG GROK_SHA256_ARM64=c44083e5302bb9eae96ab6d2a8b6509d26e871dec356832dd3e60c4cbf7f4f0e
+ARG GROK_VERSION=2.0.31
+ARG GROK_SHA256_X64=096dcc26c625c745dc045761b5ca3025c2c95b954f049af1de4b4af6ec6287fc
+ARG GROK_SHA256_ARM64=a862c2ddf80a818b03730a5077725f46fbe5cc1d1869e0194ceececde086ffc1
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       case "$(dpkg --print-architecture)" in \
         amd64) asset=linux-x86_64; sha="${GROK_SHA256_X64}" ;; \

@@ -60,7 +60,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub's coding agent | `1.0.129` | [Vendor terms](https://github.com/github/copilot-cli/blob/v1.0.129/LICENSE.md) |
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google's coding agent | `1.6.4` | [Vendor terms](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor's coding agent | `2026.12.23-045d656` | [Vendor terms](https://cursor.com/terms-of-service) |
-| [Grok Build (`grok`)](https://grok.com/) | Grok Build's coding agent | `2.0.25` | [Vendor terms](https://x.ai/legal/terms-of-service) |
+| [Grok Build (`grok`)](https://grok.com/) | Grok Build's coding agent | `2.0.31` | [Vendor terms](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | Kiro's coding agent, from AWS | `3.14.0` | [Vendor terms](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta's coding agent | `1.5.5-R11585.1` | [Vendor terms](https://dev.meta.ai/legal) |
 | [Pi](https://github.com/earendil-works/pi) | Managed agent with Gemini API, OpenAI API and ChatGPT Subscription routes | `1.12.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE) |

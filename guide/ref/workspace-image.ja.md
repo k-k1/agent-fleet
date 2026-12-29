@@ -60,7 +60,7 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | [GitHub Copilot CLI (`copilot`)](https://github.com/github/copilot-cli) | GitHub のコーディングエージェント | `1.0.129` | [提供元の規約](https://github.com/github/copilot-cli/blob/v1.0.129/LICENSE.md) |
 | [Antigravity CLI (`agy`)](https://antigravity.google/) | Google のコーディングエージェント | `1.6.4` | [提供元の規約](https://antigravity.google/terms) |
 | [Cursor CLI (`cursor-agent`)](https://cursor.com/) | Cursor のコーディングエージェント | `2026.12.23-045d656` | [提供元の規約](https://cursor.com/terms-of-service) |
-| [Grok Build (`grok`)](https://grok.com/) | Grok Build のコーディングエージェント | `2.0.25` | [提供元の規約](https://x.ai/legal/terms-of-service) |
+| [Grok Build (`grok`)](https://grok.com/) | Grok Build のコーディングエージェント | `2.0.31` | [提供元の規約](https://x.ai/legal/terms-of-service) |
 | [Kiro CLI (`kiro-cli`)](https://kiro.dev/cli/) | AWS の Kiro のコーディングエージェント | `3.14.0` | [提供元の規約](https://kiro.dev/license/) |
 | [Muse Code (`muse`)](https://dev.meta.ai/) | Meta のコーディングエージェント | `1.5.5-R11585.1` | [提供元の規約](https://dev.meta.ai/legal) |
 | [Pi](https://github.com/earendil-works/pi) | Gemini API、OpenAI API、ChatGPT サブスクリプションに対応するマネージドエージェント | `1.12.0` | [MIT](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE) |
