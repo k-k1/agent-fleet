@@ -13,9 +13,9 @@ import (
 // date directory: 27 ms of CPU with 147 of them, about 11 times a second (#7430).
 //
 // A listing is reused only while the directory's inode and modification time are the ones it was
-// read at: adding, removing or renaming an entry moves that time, so an absence is still looked up
-// every time. A directory changed less than dirSettled before the read is not remembered, because
-// two changes in one clock tick leave the same time behind.
+// read at: adding, removing or renaming an entry moves that time, so a new rollout is seen
+// by the next look. A directory changed less than dirSettled before the read is not remembered,
+// because two changes in one clock tick leave the same time behind.
 type dateDirs struct {
 	mu   sync.Mutex
 	seen map[string]dirListing
@@ -33,7 +33,7 @@ var rolloutDirs dateDirs
 // rolloutReadDir is the read seam; tests count its calls.
 var rolloutReadDir = os.ReadDir
 
-// list returns the names in dir, nil when it is no directory or cannot be read.
+// list returns the names in dir, as far as it could be read; nil when it is no directory.
 func (d *dateDirs) list(dir string) []string {
 	fi, err := os.Stat(dir)
 	if err != nil || !fi.IsDir() {
@@ -75,7 +75,7 @@ func (d *dateDirs) keep(dir string, l *dirListing) {
 }
 
 // findRollouts returns root/<Y>/<M>/<D>/rollout-*<id>.jsonl, in name order. Like filepath.Glob it
-// passes over a directory it cannot read.
+// ignores a read error.
 func findRollouts(root, id string) (out []string) {
 	dirs := []string{root}
 	for range 3 {
