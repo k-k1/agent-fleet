@@ -495,3 +495,17 @@ func TestLaunchSeesReplacedMetadata(t *testing.T) {
 		t.Error("other version control data in the same directory passed")
 	}
 }
+
+// A delivery that loses the race with a delete must not store the prompt again: nothing would
+// remove it.
+func TestNoPromptIsStoredForADeletedSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
+	prev, raised, err := raiseProjectPrompt("sgone01", projectPrompt{ID: "pp_1", Task: "x", Attempts: 1}, false)
+	if prev != metaGone || raised != 0 || err != nil {
+		t.Fatalf("raise = %q, %v, %v", prev, raised, err)
+	}
+	if _, ok := projectPrompts.Read("sgone01"); ok {
+		t.Fatal("the prompt of a deleted session was stored")
+	}
+}
