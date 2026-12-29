@@ -29,6 +29,7 @@ func (h *threadHandle) reconcileQueuedStartLocked(sid string, items []msp.Item, 
 	h.unconfirmed = nil
 	t := h.tq().Head()
 	if received {
+		h.receiptLocked(start.CommandID)
 		h.tq().ResolveUnconfirmedStart(t)
 		h.tq().Settle(t)
 	} else if h.tq().RetryUnconfirmedStart(t) {
