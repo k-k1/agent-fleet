@@ -1420,7 +1420,8 @@ func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err erro
 	switch {
 	case errors.As(err, &refused):
 		delete(h.unreceipted, id)
-	case err == nil && disp != msp.TurnStartDispositionQueued:
+	case err == nil && (disp == msp.TurnStartDispositionStarted || disp == msp.TurnStartDispositionSteered):
+		// Not queued, and not an answer without a disposition: neither shows that the input ran.
 		h.receiptLocked(id)
 	}
 	var stop bool

@@ -106,3 +106,31 @@ func TestAQueuedStartIsReceiptedByItsOwnTurn(t *testing.T) {
 		}
 	}
 }
+
+// An older host's answer without a disposition says only that it accepted the command.
+func TestAnAnswerWithoutDispositionIsNoReceipt(t *testing.T) {
+	had := inputsTaken(t)
+	h := &threadHandle{}
+	host := newTestHandle(t, h)
+	command := make(chan string, 1)
+	host.Handle(msp.MethodTurnStart, func(m msptest.Message) (any, *msp.Error) {
+		var p msp.TurnStartParams
+		json.Unmarshal(m.Params, &p)
+		command <- p.CommandID
+		return map[string]string{"status": "accepted"}, nil
+	})
+	if err := h.Send(memberInput("go", "cm-old")); err != nil {
+		t.Fatal(err)
+	}
+	if had("cm-old") {
+		t.Fatal("an answer without a disposition counted as a receipt")
+	}
+	// The history read after a reconnect names it, although no start is unconfirmed.
+	id := <-command
+	h.mu.Lock()
+	h.reconcileQueuedStartLocked(h.sid, []msp.Item{{Kind: msp.ItemKindUserMessage, CommandID: &id}}, false)
+	h.mu.Unlock()
+	if !had("cm-old") {
+		t.Fatal("the history that names the input gave no receipt")
+	}
+}
