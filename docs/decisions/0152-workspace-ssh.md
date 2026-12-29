@@ -467,3 +467,15 @@ The Control Plane side of "Idle stop" and "Host key" as built. The Console's scr
 - **Shape.** The result or the reason, then details, then what to do next. A URL or a command is alone on its line. One layout type in the helper builds every such message, so none is spaced by hand.
 - **The program's name in a suggestion.** The bare name only when the `PATH` finds the running file (compared as a file, never executed); otherwise the full path, quoted for a POSIX shell or PowerShell. A command with a word, or a path, that cannot be pasted back is not printed at all. The installers choose the bare name the same way.
 - **Unchanged.** The block `config` prints without `--write`, `connect`'s stdout and its silent stderr on success, and the exit codes.
+
+## Addendum (2026-12-29) — no code signing for the Windows helper for now (#6594)
+
+**What happened.** On the first install of helper 0.1.0 on a Windows 11 PC, the attack surface reduction (ASR) rule "Use advanced protection against ransomware" blocked `af-ssh-helper.exe`. The installer had verified the file against the signed manifest, but that signature is made with our own ed25519 key, which Windows does not know: the binary has no Authenticode signature, and a new release has no reputation.
+
+**Options.** An OV certificate, an EV certificate or Azure Trusted Signing for the release workflow, or the documented ASR exclusion as the only path.
+
+**Decision (owner).** No code signing for now. The documented exclusion of the install folder is the supported path. The release workflow does not change.
+
+**What supports the path.** The guide describes the block and the exclusion ([troubleshooting](../../guide/user/troubleshooting/ssh.md#installing-on-windows), [for administrators](../../guide/admin/access/workspace-ssh.md#windows-pcs-that-block-the-helper)), and `install.ps1` says when the file it wrote could not be started. Checked on a Windows 11 PC joined to Microsoft Entra: it accepted a local exclusion for the install folder, the helper then ran, and `login` completed. **Not checked:** whether device management later overwrites that exclusion, and a PC whose ASR exclusions only an administrator can set.
+
+**Reopen** signing if members on PCs whose ASR rule an administrator manages cannot get an exclusion.
