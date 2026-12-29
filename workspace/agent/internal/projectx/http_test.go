@@ -276,6 +276,7 @@ func TestListGetsFurtherEachTime(t *testing.T) {
 		p.Repos[i].WorkingCopyID = "wc_before" // all were cloned again
 	}
 	clear(rootsCache.m)
+	clear(walkTried.m)
 	swapGit(t, h, `case "$PWD $*" in */never*rev-list*) exec sleep 30;; */slow*rev-list*) sleep 1.6;; esac`)
 	old := rootsTimeout
 	rootsTimeout = 4 * time.Second // an equal part of what the first try leaves is 1.5 s
@@ -300,7 +301,8 @@ func TestRetryKeepsTheFirstAnswer(t *testing.T) {
 		refs = append(refs, RepoRef{Folder: f})
 	}
 	// Each folder's git stops answering once its history has been asked for twice.
-	swapGit(t, h, `n="$PWD/.git/asked"
+	swapGit(t, h, `[ "$1" = -C ] || exit 1
+n="$2/.git/asked"
 case "$*" in *rev-list*) echo x >> "$n"; exec sleep 30;; esac
 [ "$(cat "$n" 2>/dev/null | wc -l)" -lt 2 ] || exit 1`)
 	old := rootsTimeout
@@ -326,5 +328,32 @@ func TestShallowRelinkKeepsTheHistory(t *testing.T) {
 	var re *RepoError
 	if _, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "p", Repos: []RepoRef{{Folder: "api", Relink: true}}}); !errors.As(err, &re) || re.Reason != ReasonNoAnswer {
 		t.Errorf("linking a clone made shallow: %v", err)
+	}
+}
+
+// One history that fits in a request, but not in what the short try leaves of it.
+func TestLongHistoryGetsAWholeRequest(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	var refs []RepoRef
+	for _, f := range []string{"long", "r1", "r2", "r3", "r4"} {
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	p := mustCreate(t, Draft{Name: "p", Repos: refs})
+	for i := range p.Repos {
+		p.Repos[i].WorkingCopyID = "wc_before"
+	}
+	clear(rootsCache.m)
+	clear(walkTried.m)
+	swapGit(t, h, `case "$*" in */long*rev-list*) sleep 5;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 6 * time.Second // the short try takes 1.2 s of it
+	t.Cleanup(func() { rootsTimeout = old })
+	views(t.Context(), []Project{p})
+	for _, r := range views(t.Context(), []Project{p})[0].Repos {
+		if r.State != RepoOK {
+			t.Errorf("%s: %s", r.Folder, r.State)
+		}
 	}
 }

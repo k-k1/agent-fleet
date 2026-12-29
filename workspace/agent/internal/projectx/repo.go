@@ -251,17 +251,29 @@ var rootsTimeout = 12 * time.Second
 // short try first, in a quarter of rootsTimeout, so slow histories do not use up the time of the
 // others. Those that were cut are run again with all that is left, and the ones a retry has cut
 // before come last: what is read is remembered, so each request gets further than the one before
-// it, and a history too long for any request does not keep the others from their turn.
+// it, and a history too long for any request does not keep the others from their turn. A folder
+// whose retry was cut has no short try the next time, which it would only lose time by.
 func eachWalk(folders []string, f func(i int, walk time.Duration) (cut bool)) {
 	n := len(folders)
 	if n <= lookers {
 		each(n, func(i int) { f(i, rootsTimeout) })
 		return
 	}
+	var first, again []int
+	walkTried.Lock()
+	for i, folder := range folders {
+		if _, tried := walkTried.m[folder]; tried {
+			again = append(again, i)
+		} else {
+			first = append(first, i)
+		}
+	}
+	walkTried.Unlock()
 	cut := make([]bool, n)
-	each(n, func(i int) { cut[i] = f(i, rootsTimeout*lookers/time.Duration(4*n)) })
-	var again []int
-	for i := range cut {
+	each(len(first), func(k int) {
+		cut[first[k]] = f(first[k], rootsTimeout*lookers/time.Duration(4*max(len(first), lookers)))
+	})
+	for _, i := range first {
 		if cut[i] {
 			again = append(again, i)
 		}
