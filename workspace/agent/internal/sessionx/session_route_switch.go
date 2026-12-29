@@ -38,7 +38,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -399,7 +398,7 @@ func runRouteSwitch(ctx context.Context, name, want string) (*routeSwitchWire, e
 	cur, _ := session.ReadMeta(name)
 	res := &routeSwitchWire{Session: wireSession(cur, routeSwitchAlive(cur)), From: routeNameOf(m.Route), To: to.Route}
 	if run.rec.Booking != "" {
-		_, res.BookingCancelPending = pendingRateLimitCleanups()[run.rec.Booking]
+		res.BookingCancelPending = bookingCancelPending(run.rec.Booking)
 	}
 	log.Printf("route-switch: %s: now on %s", name, to.Route)
 	return res, nil
@@ -453,41 +452,21 @@ func (r *routeSwitchRun) forward() error {
 // (as a move's commit does); a delete the CP did not confirm stays recorded for the sweep, and a
 // fire that arrives first is refused (refuseCancelledResume).
 func (r *routeSwitchRun) cancelBooking() error {
-	episodeMu := rateLimitEpisodeLock(r.name)
-	episodeMu.Lock()
-	st, has := RateLimitStates.Read(r.name)
-	episodeMu.Unlock()
-	if has {
+	held := readHeldBooking(r.name)
+	if held.has {
 		// The id goes into the switch record first: whatever happens after, a rollback knows which
 		// booking to make again.
-		r.rec.Booking = st.ScheduleID
-		if bookingUnknown(st) {
-			r.rec.Booking = bookingOpKey(st.BookingOp)
-		}
+		r.rec.Booking = held.key
 	}
 	if err := r.persist(rsBooking); err != nil {
 		return err
 	}
-	ids := append(cancelsLeavingPaused(r.name), unknownBookings(st)...)
-	if r.rec.Booking != "" && !slices.Contains(ids, r.rec.Booking) {
-		ids = append(ids, r.rec.Booking)
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	// One write for all, before the first delete: a failure here leaves every booking as it was.
-	if err := recordRateLimitCancelsKeep(r.name, ids, routeSwitchCancelKeep); err != nil {
+	if err := cancelHeldBooking(r.name, held, r.rec.Booking); err != nil {
 		return &routeSwitchError{Status: http.StatusInternalServerError, Code: routes.CodeSwitchBooking,
 			Message: "the usage-limit resume could not be recorded as cancelled, so nothing was changed: " + err.Error()}
 	}
-	finishRateLimitCancels(ids)
 	return nil
 }
-
-// routeSwitchCancelKeep is how long a cancelled booking stays refusable after its episode let
-// it go: a rolled-back switch rebooks under a new id, and a fire of the old one may still be
-// waiting on the gate. Far longer than any in-flight request.
-const routeSwitchCancelKeep = 24 * time.Hour
 
 // stopOld stops the old runtime and fixes the boundary instant.
 func (r *routeSwitchRun) stopOld() error {
@@ -561,15 +540,7 @@ func (r *routeSwitchRun) finish() error {
 }
 
 func finishRouteSwitch(name string, rec routeSwitchRecord) {
-	episodeMu := rateLimitEpisodeLock(name)
-	episodeMu.Lock()
-	if _, has := RateLimitStates.Read(name); has {
-		RateLimitStates.Remove(name)
-	}
-	episodeMu.Unlock()
-	if rec.Booking != "" {
-		finishRateLimitCancel(rec.Booking) // outside the lock: the CP may take its timeout
-	}
+	endEpisode(name, rec.Booking)
 	routeSwitchRecords.Remove(name)
 }
 
@@ -648,10 +619,7 @@ func rollbackRouteSwitch(name string, rec routeSwitchRecord) (relaunch, rollback
 		}
 	}
 	if rec.Booking != "" {
-		episodeMu := rateLimitEpisodeLock(name)
-		episodeMu.Lock()
-		repairRateLimitBookingAfterMove(name, time.Now())
-		episodeMu.Unlock()
+		_ = repairBookingThen(name, time.Now(), func() error { return nil })
 	}
 	if rec.WasAlive {
 		if m, ok := session.ReadMeta(name); ok && !routeSwitchAlive(m) {
@@ -750,51 +718,4 @@ func recoverRouteSwitch(name string, rec routeSwitchRecord) {
 			log.Printf("route-switch: %s: rollback incomplete, kept for the next start: %v", name, rerr)
 		}
 	}
-}
-
-// --- the cancelled booking -------------------------------------------------------------------
-
-// refuseScheduledResume is refuseCancelledResume for a delivery that says whether its row was a
-// usage-limit resume when the CP took it up to fire (booking, nil from a CP that does not say). The id
-// and the text cannot tell: an edit keeps the id and may keep the text, so both a fire of the booking
-// from before the edit and one of the schedule a person made of it can arrive (#6993).
-func refuseScheduledResume(name, source, prompt, scheduleID string, booking *bool) bool {
-	if booking != nil && !*booking {
-		return false
-	}
-	return refuseCancelledResume(name, source, prompt, scheduleID)
-}
-
-// refuseCancelledResume reports that a scheduled usage-limit resume must not be delivered
-// because its booking was cancelled: the Control Plane's delete may not have reached the
-// scheduler before it fired. Two things make a booking dead: its id is recorded for cancellation,
-// or the session has switched route and its episode no longer names the id. Without this a
-// "the limit has reset, carry on" that was in flight when a switch started would be typed into
-// the session on the metered route.
-func refuseCancelledResume(name, source, prompt, scheduleID string) bool {
-	if injectionSource(source) != TurnSourceSchedule || !isRateLimitResumePrompt(prompt) {
-		return false
-	}
-	// A retired, stopped session takes no resume at all, whatever became of its booking's
-	// cancel: that is what retire promised (ADR 0137 §6).
-	m, ok := session.ReadMeta(name)
-	st, has := RateLimitStates.Read(name)
-	booked := has && scheduleID != "" && st.ScheduleID == scheduleID
-	if ok && booked && hasNativeLimitResume(m) && claudeTurnAfterLimit(m, st) {
-		return true
-	}
-	if ok && (isRetired(m) || (hasNativeLimitResume(m) &&
-		(claudeOwnsLimitWait(m) || (!booked && !rateLimitBookingEnabled(m))))) {
-		return true
-	}
-	if scheduleID == "" {
-		return false
-	}
-	if rateLimitCancelRecorded(scheduleID) || (has && st.MovedFrom == scheduleID && !isLeftPaused(scheduleID)) {
-		return true
-	}
-	if !ok || len(m.RouteSwitches) == 0 {
-		return false
-	}
-	return !booked
 }
