@@ -1,12 +1,15 @@
 package opencode
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -55,7 +58,36 @@ func runFakeRouteServe() {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
-	_ = http.ListenAndServe("127.0.0.1:"+port, mux)
+	// As opencode does: say why on stderr and exit with a failure (a taken port, mostly).
+	fmt.Fprintln(os.Stderr, "stand-in route server:", http.ListenAndServe("127.0.0.1:"+port, mux))
+	os.Exit(1)
+}
+
+// withStderr is a start error with the server's stderr, which Error() leaves out.
+func withStderr(err error) string {
+	return fmt.Sprintf("%v; its stderr: %q", err, agents.StartErrStderr(err))
+}
+
+// takenPort is a loopback port another listener holds until the test ends.
+func takenPort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+}
+
+// useRoutePorts replaces freeLoopbackPort for the test; pick gets the number of the call, from 1.
+// It returns the count of calls so far.
+func useRoutePorts(t *testing.T, pick func(call int) (string, error)) *int {
+	t.Helper()
+	calls := new(int)
+	old := freeLoopbackPort
+	freeLoopbackPort = func() (string, error) { *calls++; return pick(*calls) }
+	t.Cleanup(func() { freeLoopbackPort = old })
+	return calls
 }
 
 // useFakeRouteServe puts an `opencode` on PATH that runs the stand-in, and returns the file its
@@ -127,7 +159,7 @@ func TestRouteServeIsTheSessionsOwn(t *testing.T) {
 
 	addr, gen, err := ensureRouteServe(m)
 	if err != nil {
-		t.Fatalf("ensureRouteServe: %v", err)
+		t.Fatalf("ensureRouteServe: %s", withStderr(err))
 	}
 	t.Cleanup(func() { stopRouteServe(m.Name, "test") })
 	if addr == serveAddr() || gen <= 0 {
@@ -214,7 +246,7 @@ func TestRouteServeIsReplacedAfterItDies(t *testing.T) {
 			m := managedBedrockMeta(t, tc.sessionID)
 			addr, gen, err := ensureRouteServe(m)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatal(withStderr(err))
 			}
 			t.Cleanup(func() { stopRouteServe(m.Name, "test") })
 			rs := routeServeOf(m.Name)
@@ -249,7 +281,7 @@ func TestRouteServeIsReplacedAfterItDies(t *testing.T) {
 			}
 			addr2, gen2, err := ensureRouteServe(m)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatal(withStderr(err))
 			}
 			if tc.samePort && addr2 != addr {
 				t.Fatalf("test setup: replacement at %q, want the dead server's %q", addr2, addr)
@@ -290,8 +322,12 @@ func TestRouteServeThatNeverAnswersLeavesNothing(t *testing.T) {
 	routeServeStartTimeout = time.Second
 	t.Cleanup(func() { routeServeStartTimeout = old })
 	m := managedBedrockMeta(t, "oc_route3")
-	if _, _, err := ensureRouteServe(m); err == nil {
+	_, _, err := ensureRouteServe(m)
+	if err == nil {
 		t.Fatal("a server that never answered was accepted")
+	}
+	if errors.Is(err, errRouteServeExited) || !strings.Contains(err.Error(), "did not start in time") {
+		t.Fatalf("a server that was still running is reported as %q", err)
 	}
 	if routeServeOf(m.Name) != nil {
 		t.Fatal("a failed server is still registered")
@@ -308,6 +344,138 @@ func TestRouteServeThatNeverAnswersLeavesNothing(t *testing.T) {
 	if pid == 0 || alive(pid) {
 		t.Fatalf("the failed server (pid %d) is still running", pid)
 	}
+}
+
+// Another process can take the port between its choice and the server's bind. The server then
+// exits, and the start goes on with another port, another password and the same bearer.
+func TestRouteServeStartsOnAnotherPortWhenItsPortIsTaken(t *testing.T) {
+	isolatedHome(t)
+	useMajor(t, 2)
+	log := useFakeRouteServe(t)
+	g := &fakeGateway{}
+	withGateway(t, g)
+	taken, free := takenPort(t), freeLoopbackPort
+	var firstPassword string
+	m := managedBedrockMeta(t, "oc_route13")
+	calls := useRoutePorts(t, func(call int) (string, error) {
+		if call == 1 {
+			return taken, nil
+		}
+		b, _ := os.ReadFile(log) // the first process's environment
+		firstPassword = passwordIn(string(b))
+		return free()
+	})
+	addr, _, err := ensureRouteServe(m)
+	if err != nil {
+		t.Fatal(withStderr(err))
+	}
+	t.Cleanup(func() { stopRouteServe(m.Name, "test") })
+	if *calls != 2 || strings.HasSuffix(addr, ":"+taken) || !healthy(addr) {
+		t.Fatalf("server at %q after %d port choices, want a second port that answers", addr, *calls)
+	}
+	if rs := routeServeOf(m.Name); rs == nil || rs.addr != addr {
+		t.Fatalf("registered server %+v, want the one at %q", rs, addr)
+	} else if firstPassword == "" || rs.password == firstPassword {
+		t.Fatal("the second attempt reuses the password whoever holds the first port was sent")
+	}
+	if len(g.loopback) != 1 || g.revokedCount() != 0 {
+		t.Fatalf("%d bearers issued, %d ended; want the first one still in use", len(g.loopback), g.revokedCount())
+	}
+}
+
+// A server that exits every time is given up after a bounded number of attempts, and the error
+// says that it exited, with its stderr, not that it was slow.
+func TestRouteServeThatKeepsExitingIsGivenUp(t *testing.T) {
+	isolatedHome(t)
+	useMajor(t, 2)
+	useFakeRouteServe(t)
+	g := &fakeGateway{}
+	withGateway(t, g)
+	taken := takenPort(t)
+	calls := useRoutePorts(t, func(int) (string, error) { return taken, nil })
+	m := managedBedrockMeta(t, "oc_route14")
+	_, _, err := ensureRouteServe(m)
+	if !errors.Is(err, errRouteServeExited) || !strings.Contains(err.Error(), "exit status 1") {
+		t.Fatalf("err = %v, want the early exit and its status", err)
+	}
+	if got := agents.StartErrStderr(err); !strings.Contains(got, "address already in use") {
+		t.Fatalf("stderr in the error = %q, want the bind error", got)
+	}
+	if *calls != routeServeStartAttempts {
+		t.Fatalf("%d attempts, want %d", *calls, routeServeStartAttempts)
+	}
+	if routeServeOf(m.Name) != nil {
+		t.Fatal("a failed server is still registered")
+	}
+	if g.revokedCount() == 0 {
+		t.Fatal("a failed start kept its route token")
+	}
+}
+
+// All attempts of one start share its deadline: a caller waits no longer than for one.
+func TestRouteServeAttemptsShareTheDeadline(t *testing.T) {
+	isolatedHome(t)
+	useMajor(t, 2)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\nsleep 1\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	withGateway(t, &fakeGateway{})
+	old := routeServeStartTimeout
+	routeServeStartTimeout = 1500 * time.Millisecond
+	t.Cleanup(func() { routeServeStartTimeout = old })
+	free := freeLoopbackPort
+	calls := useRoutePorts(t, func(int) (string, error) { return free() })
+	// The second process would exit by itself after the deadline, so it is stopped there instead.
+	if _, _, err := ensureRouteServe(managedBedrockMeta(t, "oc_route15")); err == nil || errors.Is(err, errRouteServeExited) {
+		t.Fatalf("err = %v, want the start's own deadline to end the second attempt", err)
+	}
+	if *calls >= routeServeStartAttempts {
+		t.Fatalf("%d attempts of 1 s each within 1.5 s", *calls)
+	}
+}
+
+// The workspace's stop can begin between two attempts: the next one is refused.
+func TestRouteServeIsNotRetriedAfterShutdown(t *testing.T) {
+	isolatedHome(t)
+	useMajor(t, 2)
+	useFakeRouteServe(t)
+	g := &fakeGateway{}
+	withGateway(t, g)
+	t.Cleanup(func() {
+		routeServes.mu.Lock()
+		routeServes.closed = false
+		routeServes.mu.Unlock()
+	})
+	taken, free := takenPort(t), freeLoopbackPort
+	calls := useRoutePorts(t, func(call int) (string, error) {
+		if call == 1 {
+			return taken, nil
+		}
+		routeServes.mu.Lock()
+		routeServes.closed = true
+		routeServes.mu.Unlock()
+		return free()
+	})
+	m := managedBedrockMeta(t, "oc_route16")
+	if _, _, err := ensureRouteServe(m); err == nil {
+		stopRouteServe(m.Name, "test")
+		t.Fatal("a server started after the shutdown began")
+	}
+	if *calls != 2 || routeServeOf(m.Name) != nil || g.revokedCount() == 0 {
+		t.Fatalf("%d port choices, registered %v, %d bearers ended", *calls, routeServeOf(m.Name), g.revokedCount())
+	}
+}
+
+// passwordIn is the server password in an environment written one variable per line.
+func passwordIn(env string) string {
+	for _, kv := range strings.Split(env, "\n") {
+		if v, ok := strings.CutPrefix(kv, "OPENCODE_SERVER_PASSWORD="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 // The route's refusals stop the start before any process: a session without a route, and one the
@@ -382,7 +550,7 @@ func TestRouteServeStopIsNoFailure(t *testing.T) {
 	m := managedBedrockMeta(t, "oc_route6")
 	addr, _, err := ensureRouteServe(m)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(withStderr(err))
 	}
 	h := &threadHandle{name: m.Name, routed: true, alive: true, addr: addr, events: make(chan agents.Event, 64)}
 	handlesMu.Lock()
@@ -391,7 +559,7 @@ func TestRouteServeStopIsNoFailure(t *testing.T) {
 	t.Cleanup(func() { forgetHandle(m.Name, h) })
 	for i := 0; i < 5; i++ {
 		if _, _, err := ensureRouteServe(m); err != nil {
-			t.Fatal(err)
+			t.Fatal(withStderr(err))
 		}
 		time.Sleep(300 * time.Millisecond) // the event stream is up
 		stopRouteServe(m.Name, "shutdown")
@@ -413,7 +581,7 @@ func TestDropHandleWithoutHandleStopsTheServer(t *testing.T) {
 	withGateway(t, &fakeGateway{})
 	m := managedBedrockMeta(t, "oc_route7")
 	if _, _, err := ensureRouteServe(m); err != nil {
-		t.Fatal(err)
+		t.Fatal(withStderr(err))
 	}
 	t.Cleanup(func() { stopRouteServe(m.Name, "test") })
 	before := dropEpochOf(m.Name)
@@ -480,7 +648,7 @@ func TestStopRouteServeGenSparesAnotherGeneration(t *testing.T) {
 	m := managedBedrockMeta(t, "oc_route10")
 	_, gen, err := ensureRouteServe(m)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(withStderr(err))
 	}
 	t.Cleanup(func() { stopRouteServe(m.Name, "test") })
 	stopRouteServeGen(m.Name, gen-1, "an older resume failed")
