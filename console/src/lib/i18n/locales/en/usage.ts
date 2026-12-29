@@ -116,6 +116,7 @@ export const usage: Record<keyof typeof jaUsage, string> = {
   "usage.val.feature.translate.mirror": "Answer translation (mirror)",
   "usage.val.feature.memory.review": "Background memory review",
   "usage.val.feature.memo.tidy": "Memo tidy before auto-run",
+  "usage.val.feature.assistant.summary": "Assistant summary",
   // Image generation (ADR 0069). The tokens shown are the driving model's only: the plan
   // quota the image itself consumes is not expressible in tokens and is left unrecorded.
   "usage.val.feature.tool.imagegen": "Image generation",

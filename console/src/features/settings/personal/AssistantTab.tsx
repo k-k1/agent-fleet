@@ -13,6 +13,7 @@ import { SwatchGrid } from "../../../ui/SwatchGrid.tsx";
 import { Choice, OnOff, OrderList, Row, Select, Slider } from "../parts/controls.tsx";
 import { AiModelRow } from "../parts/aiModelRow.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
+import { VoiceSettings } from "../../assistant/VoiceSettings.tsx";
 import { useHiddenModel, useModelOptions } from "../../../lib/agentModels.ts";
 
 // AutoTurnModelSelect — the model used only for the auto turn that answers a session report.
@@ -40,8 +41,8 @@ function AutoTurnModelSelect({ value, onChange }: { value: string; onChange: (v:
 // whose effect lands on sessions, the mirror or the File pane belongs in AiAssistTab, even
 // when it shares its implementation with the chat (docs/log/84).
 //
-// Everything is a client-side setting (the settings store), so it can be shown and changed
-// regardless of whether the workspace is running.
+// Everything but VoiceSettings is a client-side setting (the settings store), so it can be shown and
+// changed regardless of whether the workspace is running.
 export function AssistantTab() {
   const tr = useT();
   const s = useSettings();
@@ -50,6 +51,7 @@ export function AssistantTab() {
   const offered = useOfferedChatKinds();
   return (
     <>
+      <VoiceSettings />
       <section className="ds-group">
         <Row label={tr("assistant.output_language")}>
           <Choice

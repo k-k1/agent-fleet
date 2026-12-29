@@ -45,7 +45,9 @@ const UNSURE = ["assistant_start_in_progress", "assistant_start_unknown"];
 /** The connection without the fingerprint of its login. */
 const connectionName = (route: string, connection = "") => connection.split(route === "bedrock" ? "#" : "@")[0];
 
-export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: ShownOffer; thread?: Thread; opens(session: string): boolean; reload(): Promise<boolean> }) {
+/** `advice` is what a model adds to the first prompt. It is shown with it, and named as such to the
+ *  agent that reads it. */
+export function Start({ f, advice, shown, thread, opens, reload }: { f: Fact; advice?: string; shown?: ShownOffer; thread?: Thread; opens(session: string): boolean; reload(): Promise<boolean> }) {
   const tr = useT();
   const id = useId();
   const repos = useReposStore((s) => s.repos);
@@ -56,7 +58,8 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
   if (thread) return <ThreadState t={thread} opens={opens} />;
   // Started, but the view could not be read again.
   if (session) return <ThreadState t={{ id: "", key: f.key, version: f.version, item: f.item ?? "", state: "running", session }} opens={opens} />;
-  const prompt = startPrompt(f, tr);
+  const fixed = startPrompt(f, tr);
+  const prompt = fixed && advice ? `${fixed}\n\n${tr("asst.main.start.advice", { advice })}` : fixed;
   const check = async () => {
     put({ failed, unsure, busy: true });
     // Without a thread the press can still be under way. "Start" is safe then, because an occurrence

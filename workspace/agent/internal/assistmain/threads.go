@@ -164,7 +164,7 @@ func (k *Keeper) Start(ctx context.Context, p Press) (Pressed, error) {
 	if out, found, err := k.pressed(p.Offer); found || err != nil {
 		return out, err
 	}
-	own, err := k.Collect(ctx)
+	own, err := k.Collect(ctx, false)
 	if err != nil {
 		return Pressed{}, err
 	}

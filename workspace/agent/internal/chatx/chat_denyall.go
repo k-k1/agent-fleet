@@ -41,7 +41,7 @@ var ErrDenyAllUnavailable = errors.New("no backend that can run without tools is
 // posture with a probe first, then checks the real run's output, and returns an error wrapping
 // ErrDenyAllUnavailable when the probe could not show the posture. The runner writes the ledger
 // row itself, and only once the transcript is about to be sent: a refused probe reached no model
-// and must leave no row.
+// and must leave no row. It asks destinationRefused with the route it resolved for the call.
 type denyAllRunner func(ctx context.Context, persona, prompt, model string) (string, error)
 
 // denyAllBackends are the kinds with a deny-all one-shot that is verified at run time. This table
@@ -214,6 +214,51 @@ func OneShotDenyAllResult(ctx context.Context, feature string, tier OneShotTier,
 	return res, err
 }
 
+// Destination says whose model a deny-all call reaches: the agent kind and its model route. Which
+// account of that route is not part of it.
+type Destination struct {
+	Kind  string `json:"kind"`
+	Route string `json:"route"`
+}
+
+// Whole reports that d names a destination. A route that cannot be told is none.
+func (d Destination) Whole() bool { return d.Kind != "" && d.Route != "" }
+
+// DenyAllDestinationCached is where OneShotDenyAll would send feature's text now, from the
+// availability cache alone. ok is false while that cannot say yet; a zero Destination with ok true
+// means that no call can be made, and one that is not Whole that its route cannot be told.
+func DenyAllDestinationCached(feature string, tier OneShotTier) (d Destination, ok bool) {
+	kind, _, ok := ResolveDenyAllCached(feature)
+	if !ok || kind == "" {
+		return Destination{}, ok
+	}
+	route, _, err := chatLaunchChecked(kind, denyAllModel(feature, tier, kind))
+	if err != nil {
+		return Destination{}, true
+	}
+	return Destination{Kind: kind, Route: route}, true
+}
+
+type onlyToKey struct{}
+
+// OneShotDenyAllTo is OneShotDenyAll for a text whose owner was told where it goes: it is refused,
+// with nothing sent, when the call would reach any other destination than to.
+func OneShotDenyAllTo(ctx context.Context, to Destination, feature string, tier OneShotTier, persona, prompt string) (string, error) {
+	if !to.Whole() {
+		return "", fmt.Errorf("%w: no destination was agreed", ErrDenyAllUnavailable)
+	}
+	return OneShotDenyAll(context.WithValue(ctx, onlyToKey{}, to), feature, tier, persona, prompt)
+}
+
+// destinationRefused is asked by each runner with the route it resolved for the call itself: one
+// resolved earlier could have changed since.
+func destinationRefused(ctx context.Context, d Destination) error {
+	if to, bound := ctx.Value(onlyToKey{}).(Destination); bound && d != to {
+		return fmt.Errorf("%w: the call would go to another destination than the agreed one", ErrDenyAllUnavailable)
+	}
+	return nil
+}
+
 // PolicyRefusal is the status and code of a credential policy refusal or cancel carried by err
 // (route_forbidden, policy_unconfirmed, agent_disabled), with ok false for any other error.
 func PolicyRefusal(err error) (status int, code string, ok bool) {
@@ -231,6 +276,9 @@ func runClaudeDenyAll(ctx context.Context, persona, prompt, selected string) (_ 
 	var policyErr error
 	if call.Route, call.Connection, policyErr = chatLaunchChecked(session.KindClaude, selected); policyErr != nil {
 		return "", policyErr
+	}
+	if err := destinationRefused(ctx, Destination{Kind: session.KindClaude, Route: call.Route}); err != nil {
+		return "", err
 	}
 	ctx, done := trackCall(ctx, &call, time.Now())
 	defer done(&err)

@@ -12,6 +12,7 @@ package main
 // side IS Japanese - enough to catch the English version being handed to both.
 
 import (
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistmain"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"strings"
 	"testing"
@@ -60,6 +61,8 @@ func enPrompts() []langPrompt {
 	}
 	msgs := []chatx.ChatMessage{{Role: "user", Content: "使用量のグラフを作りたい"}}
 	return []langPrompt{
+		{"assistantSummaryPersona", assistmain.SummaryPersona},
+		{"assistantSummaryInstructions", assistmain.SummaryInstructions},
 		{"replySuggestPersona", sessionx.ReplySuggestPersona},
 		{"replySuggestInstructions/session", func(l string) string {
 			return sessionx.ReplySuggestInstructions(l, sessionx.ReplyCounterpartSession)

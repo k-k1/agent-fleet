@@ -69,6 +69,16 @@
   color: var(--muted);
   font-size: var(--fs-12);
 }
+.asstmain-msg ul {
+  margin: 0 0 8px;
+  padding-inline-start: 1.4em;
+}
+.asstmain-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
 .asstmain-new {
   margin: 4px 0 12px;
   border-bottom: 1px solid var(--accent);

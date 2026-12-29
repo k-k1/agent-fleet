@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 )
 
 type fixture struct {
@@ -24,6 +26,12 @@ type fixture struct {
 	own  assistfacts.Snapshot
 	fail error
 	over bool
+	// extracts: the last collection was asked for them.
+	extracts atomic.Bool
+	to       chatx.Destination
+	known    bool
+	ask      func(ctx context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error)
+	problem  func(string) string
 }
 
 func setup(t *testing.T) *fixture {
@@ -33,9 +41,25 @@ func setup(t *testing.T) *fixture {
 }
 
 func (f *fixture) keeper(path string) *Keeper {
-	return &Keeper{Path: func() string { return path }, Now: func() time.Time { return f.now },
-		Collect: func(context.Context) (assistfacts.Snapshot, error) { return f.own, f.fail },
-		Over:    func(string, string) bool { return f.over }}
+	k := &Keeper{Path: func() string { return path }, Now: func() time.Time { return f.now },
+		Collect: func(_ context.Context, extracts bool) (assistfacts.Snapshot, error) {
+			f.extracts.Store(extracts)
+			return f.own, f.fail
+		},
+		To:   func() (chatx.Destination, bool) { return f.to, f.known },
+		Lang: func() string { return "ja" },
+		Ask: func(ctx context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
+			return f.ask(ctx, to, trigger, persona, prompt)
+		},
+		Problem: func(s string) string {
+			if f.problem == nil {
+				return ""
+			}
+			return f.problem(s)
+		},
+		Over: func(string, string) bool { return f.over }}
+	f.Cleanup(k.writes.Wait)
+	return k
 }
 
 func (f *fixture) open(handed ...Fact) View {
@@ -134,9 +158,9 @@ func TestACollectionPastMidnightKeepsItsDay(t *testing.T) {
 	f := setup(t)
 	f.now = time.Date(2026, 12, 27, 23, 59, 0, 0, f.now.Location())
 	collect := f.k.Collect
-	past := func(ctx context.Context) (assistfacts.Snapshot, error) {
+	past := func(ctx context.Context, extracts bool) (assistfacts.Snapshot, error) {
 		f.now = f.now.Add(2 * time.Minute)
-		return collect(ctx)
+		return collect(ctx, extracts)
 	}
 	f.k.Collect = past
 	if m := f.open().Messages; len(m) != 1 || m[0].Day != "2026-12-27" || m[0].At != "2026-12-27T14:59:00Z" {
@@ -150,11 +174,11 @@ func TestACollectionPastMidnightKeepsItsDay(t *testing.T) {
 	g := setup(t)
 	g.now = time.Date(2026, 12, 27, 23, 59, 0, 0, g.now.Location())
 	collect = g.k.Collect
-	g.k.Collect = func(ctx context.Context) (assistfacts.Snapshot, error) {
+	g.k.Collect = func(ctx context.Context, extracts bool) (assistfacts.Snapshot, error) {
 		g.k.Collect = collect
 		g.now = g.now.Add(2 * time.Minute)
 		g.open() // the later request is the first to be done
-		return collect(ctx)
+		return collect(ctx, extracts)
 	}
 	if m := g.open().Messages; len(m) != 1 || m[0].Day != "2026-12-28" {
 		t.Errorf("yesterday's summary was put after today's: %+v", m)
@@ -166,12 +190,12 @@ func TestARequestThatWasGivenUpWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	path, asked := f.k.Path(), 0
 	f.k.Path = func() string {
-		if asked++; asked == 5 { // the write, after the answers, the lock and both reads
+		if asked++; asked == 6 { // the write, after the voice, the answers, the lock and both reads
 			cancel()
 		}
 		return path
 	}
-	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 5 {
+	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 6 {
 		t.Errorf("err = %v after %d paths", err, asked)
 	}
 	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {

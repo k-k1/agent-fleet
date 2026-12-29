@@ -3,7 +3,7 @@
 //
 // Opening the view collects the facts again. It never starts the workspace: while that is stopped,
 // only what the Control Plane holds is shown, and the view says so.
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from "react";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -27,8 +27,9 @@ import { ViewNav } from "../settings/parts/viewNav.tsx";
 import { chatCreate } from "../chat/api.ts";
 import { dropUnopened } from "../chat/dropUnopened.ts";
 import { openChatAsked } from "../chat/open.ts";
-import { assistantMain, assistantRead } from "./api.ts";
-import type { Fact, MainView, Message, Source, Thread, ThreadLine } from "./api.ts";
+import { assistantMain, assistantMessage, assistantRead, assistantVoice, setAssistantVoice } from "./api.ts";
+import type { Destination, Fact, MainView, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
+import { FIRST, FirstMessage } from "./FirstMessage.tsx";
 import { factActions } from "./actions.ts";
 import { Answer, questionFor } from "./Answer.tsx";
 import { offerFor, Start, startPrompt, threadFor, ThreadMessage } from "./Start.tsx";
@@ -49,6 +50,7 @@ export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) 
 
 function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode }) {
   const tr = useT();
+  const toast = useToast();
   const wsState = useWorkspaceStore((s) => s.state);
   const [view, setView] = useState<MainView | null>(null);
   const [failed, setFailed] = useState(false);
@@ -62,15 +64,28 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const told = useRef("");
   // The messages whose end has been on screen.
   const ends = useRef(new Set<string>());
+  // The destination the first message names. It stays on screen after it was recorded as shown.
+  const [first, setFirst] = useState<Destination | null>(null);
+  // The destination that was told as shown.
+  const shownFor = useRef<Destination | null>(null);
+  // The press on "New summary" whose outcome is not known yet: pressed again, it is the same one.
+  const press = useRef("");
   // Where the member was in the conversation. "To do" and a stopped workspace take it off the screen.
   const place = useRef<Place | null>(null);
   const prefix = useId();
   const panel = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(async () => {
+  const putVoice = useCallback((v: Voice) => {
+    setView((now) => now && { ...now, voice: v });
+    // The same destination stays the same object: a new one would be reported as shown once more.
+    const { to } = v;
+    if (to && !v.seen) setFirst((now) => (now?.kind === to.kind && now.route === to.route ? now : to));
+  }, []);
+
+  const load = useCallback(async (refresh?: string) => {
     const mine = ++seq.current;
     setLoading(true);
-    const r = await assistantMain().catch(() => null);
+    const r = await assistantMain(refresh).catch(() => null);
     if (mine !== seq.current || rev !== getFoldScopeRev()) return false;
     setLoading(false);
     if (!r || "error" in r || !Array.isArray(r.facts)) {
@@ -79,13 +94,15 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     }
     setFailed(false);
     setView(r);
+    if (r.voice) putVoice(r.voice);
+    if (refresh ? r.workspace === "read" : r.messages?.some((m) => m.press === press.current)) press.current = "";
     const last = r.messages?.at(-1)?.id;
     if (r.messages && last && last !== newest.current) {
       newest.current = last;
       setNewFrom(r.messages[readUpTo(r.messages, r.readTo, told.current) + 1]?.id ?? null);
     }
     return r.workspace === "read";
-  }, [rev]);
+  }, [rev, putVoice]);
 
   useEffect(() => {
     void load();
@@ -98,6 +115,50 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       document.removeEventListener("visibilitychange", seen);
     };
   }, [load, wsState]);
+
+  // A summary that is being written, and a destination that is being found out, are asked for alone:
+  // a load collects everything.
+  const writing = view?.messages?.find((m) => m.said?.state === "writing")?.id;
+  const checking = !!view?.voice?.checking;
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!writing && !checking) return;
+    let gone = false;
+    const timer = setTimeout(async () => {
+      if (!document.hidden) {
+        const [m, v] = await Promise.all([
+          writing ? assistantMessage(writing).catch(() => null) : null,
+          checking ? assistantVoice().catch(() => null) : null,
+        ]);
+        if (gone || rev !== getFoldScopeRev()) return;
+        if (m && "id" in m && m.said?.state !== "writing") {
+          setView((now) => now && { ...now, messages: now.messages?.map((x) => (x.id === m.id ? m : x)) });
+        }
+        if (v && "seen" in v) putVoice(v);
+      }
+      setTick((n) => n + 1);
+    }, POLL_MS);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+    };
+  }, [writing, checking, tick, rev, putVoice]);
+
+  const changeVoice = async (change: Parameters<typeof setAssistantVoice>[0]) => {
+    const v = await setAssistantVoice(change).catch(() => null);
+    if (rev !== getFoldScopeRev()) return false;
+    if (!v || "error" in v) return false;
+    putVoice(v);
+    return true;
+  };
+  const reload = useCallback(() => load(), [load]);
+  const turn = async (off: boolean) => {
+    if (!(await changeVoice({ off }))) toast(tr("asst.main.voice.failed"), { kind: "error" });
+  };
+  const refresh = () => {
+    press.current ||= newPress();
+    void load(press.current);
+  };
 
   // A thread that waits or ends gets a line at the next load, which the state of its session tells of.
   const threads = view?.threads ?? NONE;
@@ -128,6 +189,17 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const seen = useCallback(
     (ids: string[]) => {
       if (rev !== getFoldScopeRev()) return;
+      if (first && ids.includes(FIRST) && shownFor.current !== first) {
+        shownFor.current = first;
+        const again = () => {
+          if (shownFor.current === first) shownFor.current = null; // told again at the next look
+        };
+        setAssistantVoice({ seen: first }).then((v) => {
+          if (rev !== getFoldScopeRev()) return;
+          if (v && "seen" in v) putVoice(v);
+          else again();
+        }, again);
+      }
       for (const id of ids) ends.current.add(id);
       const messages = view?.messages ?? [];
       const from = readUpTo(messages, view?.readTo, told.current);
@@ -141,7 +213,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       };
       assistantRead(id).then((r) => r && typeof r === "object" && "error" in r && failed(), failed);
     },
-    [view, rev],
+    [view, rev, first, putVoice],
   );
 
   const toTodo = () => {
@@ -188,8 +260,12 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       )}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
-        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={load} />}
-        {view && tab === "todo" && <Todo view={view} reload={load} />}
+        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage to={first} off={view.voice.off} turn={turn} />}>
+            {view.workspace === "read" && view.voice && (
+              <Foot voice={view.voice} pausedAbove={!!first} busy={loading || !!writing} onRefresh={refresh} turn={turn} />
+            )}
+          </Talk>}
+        {view && tab === "todo" && <Todo view={view} reload={reload} />}
         {/* Mounted under both tabs: a press goes on while the member looks at the other one. */}
         <Ask hidden={tab !== "talk"} rev={rev} running={wsState === "running"} />
       </div>
@@ -198,6 +274,31 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
 }
 
 const NONE: Thread[] = [];
+const POLL_MS = 3000;
+
+/** The id of one press. randomUUID is missing on a page that is not served over TLS. */
+const newPress = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Below the messages: what the member can ask for. `pausedAbove`: the first message says so already. */
+function Foot({ voice, pausedAbove, busy, onRefresh, turn }: { voice: Voice; pausedAbove: boolean; busy: boolean; onRefresh(): void; turn(off: boolean): Promise<void> }) {
+  const tr = useT();
+  if (!voice.seen) return null;
+  return (
+    <div className="asstmain-foot">
+      <Button small icon="sparkle" disabled={busy} title={tr("asst.main.voice.refresh_hint")} onClick={onRefresh}>
+        {tr("asst.main.voice.refresh")}
+      </Button>
+      {voice.off && !pausedAbove && (
+        <>
+          <span className="asstmain-faint">{tr("asst.main.voice.is_off")}</span>
+          <button type="button" className="linklike" onClick={() => void turn(false)}>
+            {tr("asst.main.voice.resume")}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
 
 /** Whether a session can be opened. One can be deleted, or no longer be one that opens, after the
  *  facts were collected. */
@@ -229,7 +330,7 @@ function waitingFact(l: ThreadLine, view: MainView): Fact | undefined {
   return q && q.ask.created !== t.created ? undefined : f;
 }
 
-function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean> }) {
+function Talk({ view, newFrom, place, onTodo, onSeen, reload, first, children }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean>; first?: ReactNode; children?: ReactNode }) {
   const tr = useT();
   const messages = view.messages ?? [];
   const opens = useOpens();
@@ -240,7 +341,7 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView
   const body = useRef<HTMLDivElement>(null);
   const has = messages.length > 0;
   const atEnd = useRef(true);
-  // At the first unread message, or at the end when there is none. A message that arrives later moves
+  // At the first message of all, which stands before the unread ones, at the first unread message, or at the end when there is none. A message that arrives later moves
   // only a reader who was at the end.
   useEffect(() => {
     const el = body.current;
@@ -250,7 +351,7 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView
       return;
     }
     if (!atEnd.current) return;
-    const mark = el.querySelector("[data-new]");
+    const mark = el.querySelector(`[data-msg="${FIRST}"]`) ?? el.querySelector("[data-new]");
     if (mark) mark.scrollIntoView({ block: "start" });
     else el.scrollTop = el.scrollHeight;
   }, [has, newFrom, place]);
@@ -302,7 +403,10 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView
         </div>
       )}
       {messages.map((m, i) => (
-        <div key={m.id} data-msg={m.id} data-new={m.id === newFrom ? "" : undefined}>
+        <Fragment key={m.id}>
+        {m.id === newFrom && first}
+        {/* One that is being written has nothing to have read yet. */}
+        <div data-msg={m.said?.state === "writing" ? undefined : m.id} data-new={m.id === newFrom ? "" : undefined}>
           {m.id === newFrom && i > 0 && <div className="asstmain-new">{tr("asst.main.new")}</div>}
           {m.kind === "thread" && m.thread ? (
             <ThreadMessage m={m} view={view} opens={opens}>
@@ -312,7 +416,10 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView
             <Summary m={m} view={view} onTodo={onTodo} reload={reload} starts={(key) => latest.get(key) === m.id} />
           )}
         </div>
+        </Fragment>
       ))}
+      {!messages.some((m) => m.id === newFrom) && first}
+      {children}
     </div>
   );
 }
@@ -322,19 +429,25 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
   const facts = m.facts ?? [];
   const more = m.more ?? 0;
   const unsure = m.unsure ?? [];
+  const said = m.said?.state === "done" ? m.said : undefined;
   return (
     <article className="asstmain-msg">
       <time className="asstmain-time" dateTime={m.at}>
         {fmtDateTime(m.at)}
       </time>
       <p>
-        {facts.length
-          ? tCount("asst.main.opening", facts.length + more)
-          : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none")}
+        {said?.opening ||
+          (facts.length ? tCount("asst.main.opening", facts.length + more) : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none"))}
       </p>
+      {(m.said?.state === "writing" || m.said?.state === "failed") && (
+        <p className="asstmain-faint" role="status">
+          {tr(m.said.state === "writing" ? "asst.main.said.writing" : "asst.main.said.failed")}
+        </p>
+      )}
       {facts.map((f) => (
-        <Proposal key={f.key} f={f} view={view} reload={reload} starts={starts(f.key)} />
+        <Proposal key={f.key} f={f} said={said?.proposals?.find((p) => p.key === f.key)} view={view} reload={reload} starts={starts(f.key)} />
       ))}
+      {said && <p className="asstmain-faint">{tr("asst.main.said.by")}</p>}
       {unsure.length > 0 && (
         <p className="asstmain-faint">
           {tr("asst.main.gaps", {
@@ -352,13 +465,15 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
 }
 
 /** A fact of a message as it was then, with what became of it. The actions follow the present state. */
-function Proposal({ f, view, reload, starts }: { f: Fact; view: MainView; reload(): Promise<boolean>; starts: boolean }) {
+function Proposal({ f, said, view, reload, starts }: { f: Fact; said?: SaidOf; view: MainView; reload(): Promise<boolean>; starts: boolean }) {
   const tr = useT();
   const state = factState(f, view);
   const opens = useOpens();
   return (
     <div className={"asstmain-card" + (state.is === "gone" ? " asstmain-gone" : "")}>
       <FactText f={f} />
+      {said?.opinion && <p>{said.opinion}</p>}
+      {said?.result && <p className="asstmain-faint">{tr("asst.main.said.result", { result: said.result })}</p>}
       {state.is === "changed" && (
         <p className="asstmain-faint">{tr(!state.now ? "asst.main.changed_last" : state.gaps.length ? "asst.main.changed_partly" : "asst.main.changed", { why: factWhy(state.fact) })}</p>
       )}
@@ -369,7 +484,7 @@ function Proposal({ f, view, reload, starts }: { f: Fact; view: MainView; reload
       {state.is === "gone" && <p className="asstmain-faint">{tr("asst.main.gone")}</p>}
       {state.is === "unknown" && <p className="asstmain-faint">{tr("asst.main.unknown")}</p>}
       {"fact" in state && starts && (
-        <Start key={state.fact.key + state.fact.version} f={state.fact} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
+        <Start key={state.fact.key + state.fact.version} f={state.fact} advice={state.is === "same" ? said?.prompt : undefined} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
       )}
       {"fact" in state && starts && <Answer key={"answer" + state.fact.key + state.fact.version} f={state.fact} view={view} reload={reload} />}
       {"fact" in state && <Actions f={state.fact} main={!(starts && (offerFor(state.fact, view) || questionFor(state.fact, view)))} />}

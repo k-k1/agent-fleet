@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -70,6 +71,10 @@ type Message struct {
 	Unsure []Unsure `json:"unsure,omitempty"`
 	// Thread is set for KindThread alone.
 	Thread *Line `json:"thread,omitempty"`
+	// Said is what a model wrote for a summary, nil for one in fixed wording.
+	Said *Said `json:"said,omitempty"`
+	// Press names the press on "New summary" that asked for it: one press writes one.
+	Press string `json:"press,omitempty"`
 }
 
 // Unsure is a source that did not tell everything, and the reasons its gaps gave.
@@ -78,10 +83,12 @@ type Unsure struct {
 	Reasons []string `json:"reasons"`
 }
 
-// Handed is what the Control Plane sends: its half of the facts.
+// Handed is what the Control Plane sends: its half of the facts, and the member's press on
+// "New summary" when this is one.
 type Handed struct {
 	Facts   []Fact               `json:"facts"`
 	Sources []assistfacts.Source `json:"sources"`
+	Refresh string               `json:"refresh,omitempty"`
 }
 
 // View is the answer: the conversation, and everything that waits now.
@@ -97,6 +104,8 @@ type View struct {
 	// Questions are those one press can answer, Given what was pressed for the ones still waiting.
 	Questions []AnswerOffer `json:"questions"`
 	Given     []Given       `json:"given"`
+	// Voice is absent when its record could not be read.
+	Voice *VoiceView `json:"voice,omitempty"`
 }
 
 // record is what is kept: Messages and ReadTo, the newest message the member has seen, in one file,
@@ -115,7 +124,7 @@ type Keeper struct {
 	// Agent, which can still write while a deployment rolls, drops the lines about threads.
 	Seed    func() string
 	Now     func() time.Time
-	Collect func(ctx context.Context) (assistfacts.Snapshot, error)
+	Collect func(ctx context.Context, extracts bool) (assistfacts.Snapshot, error)
 	// Launch, Create and Sight are sessionx.LaunchLikeOf, CreateLike and ThreadOf.
 	Launch func(session string) (sessionx.LaunchLike, bool)
 	Create func(l sessionx.LaunchLike, id, title, prompt string) (code int, body []byte)
@@ -124,10 +133,18 @@ type Keeper struct {
 	Reply func(ctx context.Context, o sessionx.AskOffer, choice int) error
 	// Over is assistfacts.Ledger.Over.
 	Over func(key, version string) bool
+	// To is where a model call would go now; ok is false while that is not known yet. Ask makes the
+	// one call, to that destination or not at all. Problem is the scanner of assistfacts.Clean, Lang
+	// the language the member reads.
+	To      func() (to chatx.Destination, ok bool)
+	Ask     func(ctx context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error)
+	Problem func(string) string
+	Lang    func() string
 
 	mu sync.Mutex
 	// launching are the starts this process has under way.
 	launching map[string]bool
+	writes    sync.WaitGroup // the calls under way, for tests
 }
 
 func recordPath() string {
@@ -141,9 +158,14 @@ var ErrUnknownMessage = errors.New("no such message")
 // Open collects the facts and answers the conversation, with today's summary written if there is
 // none yet. The day is the workspace's local one at the time of asking: a collection that runs past
 // midnight speaks of the day before, and must not take the place of the new day's summary.
+//
+// A model writes the summary only when the member may be written to (Voice). Its message is stored
+// first, in fixed wording, and is the claim: whatever becomes of the call, it is not made again.
 func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	asked := k.Now()
-	own, err := k.Collect(ctx)
+	voice, voiceView := k.voiceNow()
+	speaks := voice.speaks(handed.Refresh != "") && voiceView.reaches(voice)
+	own, err := k.Collect(ctx, speaks && !voice.NoExtracts && k.due(asked, handed.Refresh))
 	if err != nil {
 		return View{}, err
 	}
@@ -153,7 +175,7 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	}
 	facts = append(facts, handed.Facts...)
 	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
-	v := View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Offers: k.offers(own.Facts)}
+	v := View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Offers: k.offers(own.Facts), Voice: voiceView}
 	v.Questions, v.Given = k.questions(own.Facts)
 
 	unlock, err := k.lock()
@@ -176,12 +198,15 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		k.follow(&rec, own.Facts)
 		threadsChanged = !slices.Equal(was, rec.Threads)
 	}
-	day, today := asked.Format(time.DateOnly), k.Now().Format(time.DateOnly)
-	// Today's counts too: yesterday's summary has no place after it.
-	if !slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
+	var writing *Message
+	if day, due := rec.due(asked, k.Now(), handed.Refresh); due {
 		n := min(len(facts), maxProposals)
-		rec.say(Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day,
-			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)})
+		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: handed.Refresh,
+			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)}
+		if speaks && len(facts) > 0 {
+			m.Said, writing = &Said{State: SaidWriting}, &m
+		}
+		rec.say(m)
 	}
 	if rec.said {
 		// Checked last thing before the record is replaced: a summary nobody was shown would stand
@@ -190,13 +215,21 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 			return View{}, err
 		}
 	}
+	if writing != nil {
+		told := rec.told(writing.ID)
+		k.writes.Add(1)
+		go func() {
+			defer k.writes.Done()
+			k.speak(writing.ID, *voice.Seen, handed.Refresh != "", material{facts: facts, offers: v.Offers, extracts: own.Extracts, unsure: writing.Unsure, told: told})
+		}()
+	}
 	// After the lines about them: the other way round, a request given up in between loses a line.
 	if threadsChanged {
 		if err := k.saveThreads(rec.Threads); err != nil {
 			return View{}, err
 		}
 	}
-	v.Messages, v.ReadTo, v.Threads = rec.Messages, rec.ReadTo, append([]Thread{}, rec.Threads...)
+	v.Messages, v.ReadTo, v.Threads = k.shown(rec.Messages), rec.ReadTo, append([]Thread{}, rec.Threads...)
 	return v, nil
 }
 
@@ -279,7 +312,7 @@ func mended(raws []json.RawMessage, readTo string) record {
 }
 
 func (m Message) whole() bool {
-	return m.ID != "" && m.Kind != "" && m.At != "" && (m.Kind != KindThread || m.Thread.whole()) &&
+	return m.ID != "" && m.Kind != "" && m.At != "" && (m.Kind != KindThread || m.Thread.whole()) && m.Said.whole() &&
 		!slices.ContainsFunc(m.Facts, func(f Fact) bool {
 			return f.Key == "" || f.Version == "" || f.Kind == "" || f.Seen == "" || f.Since == "" || f.ObservedAt == "" || len(f.Reasons) == 0
 		}) &&

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,6 +21,7 @@ const (
 	// agentWait stays under the idle timeout of an ingress, which would cut the answer off.
 	agentWait = 50 * time.Second
 	maxAnswer = 16 << 20
+	maxAsked  = 1 << 10
 )
 
 // What became of the Agent's half.
@@ -41,6 +43,7 @@ type mainAnswer struct {
 	Threads     json.RawMessage `json:"threads,omitempty"`
 	Questions   json.RawMessage `json:"questions,omitempty"`
 	Given       json.RawMessage `json:"given,omitempty"`
+	Voice       json.RawMessage `json:"voice,omitempty"`
 }
 
 // Audience answers who else will see a session started at a place, by name and in a fixed order.
@@ -52,7 +55,18 @@ type Audience func(ctx context.Context, at Place) ([]string, error)
 //
 // find answers the member's workspace, nil when there is none. It is asked here and not before, so
 // that a workspace that cannot be resolved does not take the Control Plane's own facts with it.
+//
+// A body {"refresh": id} is the member's press on "New summary", which the Agent claims by its id.
 func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.MembershipView, find func(context.Context) (runtime.Runtime, error), audience Audience, client *http.Client) {
+	var asked struct {
+		Refresh string `json:"refresh"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAsked)).Decode(&asked); err != nil && !errors.Is(err, io.EOF) {
+		var b errorBody
+		b.Error.Code, b.Error.Message = "bad_request", "invalid JSON body"
+		writeJSON(w, http.StatusBadRequest, b)
+		return
+	}
 	snap, err := c.Collect(r.Context(), mv)
 	if err != nil {
 		// The Agent's half can still be told; this one is named as unread.
@@ -62,7 +76,10 @@ func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.
 			snap.Sources = append(snap.Sources, Source{Name: name, ObservedAt: snap.CollectedAt})
 		}
 	}
-	handed, err := json.Marshal(snap)
+	handed, err := json.Marshal(struct {
+		Snapshot
+		Refresh string `json:"refresh,omitempty"`
+	}{snap, asked.Refresh})
 	if err != nil {
 		writeErr(w, "the facts could not be encoded")
 		return
@@ -150,6 +167,15 @@ type answerMessage struct {
 		Source  string
 		Reasons []string
 	}
+	Said *struct {
+		State, Opening string
+		Proposals      []struct{ Key, Opinion, Result, Prompt string }
+	}
+}
+
+type answerVoice struct {
+	To                            *struct{ Kind, Route string }
+	Checking, Seen, Off, Extracts bool
 }
 
 func (f answerFact) whole() bool {
@@ -175,6 +201,15 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 	}{{"facts", out.Facts, &facts}, {"facts", out.Facts, &whole}, {"sources", out.Sources, &sources}, {"messages", out.Messages, &messages}, {"handed", handed, &own}} {
 		if err := json.Unmarshal(x.raw, x.into); err != nil {
 			return fmt.Errorf("%s of the answer: %w", x.part, err)
+		}
+	}
+	if len(out.Voice) > 0 {
+		var v answerVoice
+		if err := json.Unmarshal(out.Voice, &v); err != nil {
+			return fmt.Errorf("voice of the answer: %w", err)
+		}
+		if v.To != nil && (v.To.Kind == "" || v.To.Route == "") {
+			return fmt.Errorf("a destination without its fields")
 		}
 	}
 	if err := checkThreads(out); err != nil {
@@ -213,6 +248,9 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		ids[m.ID] = true
 		if m.ID == "" || m.Kind == "" || m.At == "" || slices.ContainsFunc(m.Facts, func(f answerFact) bool { return !f.whole() }) {
 			return fmt.Errorf("a message without its fields")
+		}
+		if m.Said != nil && m.Said.State == "" {
+			return fmt.Errorf("a summary that does not say whether it was written")
 		}
 		for _, u := range m.Unsure {
 			if u.Source == "" || len(u.Reasons) == 0 {

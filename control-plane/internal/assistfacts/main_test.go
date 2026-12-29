@@ -140,6 +140,12 @@ func TestHandleMain(t *testing.T) {
 		{"threads of another type", "running", 200, with(`"readTo"`, `"threads":{},"readTo"`), WorkspaceFailed, true},
 		{"offers of another type", "running", 200, with(`"readTo"`, `"offers":{},"readTo"`), WorkspaceFailed, true},
 		{"an offer without its launch", "running", 200, with(`"readTo"`, `"offers":[{"key":"k","version":"1"}],"readTo"`), WorkspaceFailed, true},
+		{"what a model wrote", "running", 200, with(`"unsure":[`, `"said":{"state":"done","opening":"o","proposals":[{"key":"joined","opinion":"p"}]},"unsure":[`), WorkspaceRead, true},
+		{"said without a state", "running", 200, with(`"unsure":[`, `"said":{},"unsure":[`), WorkspaceFailed, true},
+		{"proposals of another type", "running", 200, with(`"unsure":[`, `"said":{"state":"done","proposals":{}},"unsure":[`), WorkspaceFailed, true},
+		{"a voice", "running", 200, with(`"readTo"`, `"voice":{"to":{"kind":"claude","route":"bedrock"},"seen":true,"off":false,"extracts":true},"readTo"`), WorkspaceRead, true},
+		{"a voice of another type", "running", 200, with(`"readTo"`, `"voice":[],"readTo"`), WorkspaceFailed, true},
+		{"a destination without its route", "running", 200, with(`"readTo"`, `"voice":{"to":{"kind":"claude"}},"readTo"`), WorkspaceFailed, true},
 		{"unsure of another type", "running", 200, with(`"unsure":[{"source":"sessions","reasons":["stale"]}]`, `"unsure":{}`), WorkspaceFailed, true},
 		{"unsure without reasons", "running", 200, with(`"reasons":["stale"]}]}`, `"reasons":[]}]}`), WorkspaceFailed, true},
 	} {
@@ -185,6 +191,35 @@ func TestHandleMain(t *testing.T) {
 				t.Errorf("answer = %s", rec.Body)
 			}
 		})
+	}
+}
+
+// The press goes down as it came, and nothing else of the request does.
+func TestAPressOnNewSummaryIsHandedDown(t *testing.T) {
+	f := setup(t)
+	var got struct {
+		Refresh string
+		Facts   []Fact
+	}
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer agent.Close()
+	post := func(body string) int {
+		rec := httptest.NewRecorder()
+		f.c.HandleMain(rec, httptest.NewRequest("POST", "/api/assistant/main", strings.NewReader(body)), f.mv, found(fakeRuntime{state: "running", endpoint: agent.URL}), nobody, agent.Client())
+		return rec.Code
+	}
+	if code := post(`{"refresh":"p1","facts":[{"key":"forged"}]}`); code != 200 || got.Refresh != "p1" || len(got.Facts) != 0 {
+		t.Errorf("%d, handed down %+v", code, got)
+	}
+	got.Refresh = ""
+	for body, want := range map[string]int{"": 200, "{}": 200, "{": 400, `{"refresh":1}`: 400, `{"refresh":"` + strings.Repeat("x", maxAsked) + `"}`: 400} {
+		if code := post(body); code != want || got.Refresh != "" {
+			t.Errorf("%.20q: %d, handed down %q", body, code, got.Refresh)
+		}
 	}
 }
 

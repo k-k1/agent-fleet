@@ -84,8 +84,10 @@ func copyKind(dir string) (string, error) {
 	return "", nil
 }
 
-// Collect is one collection of the Agent's facts, without extracts.
-func Collect(ctx context.Context) (Snapshot, error) { return agentCollector.Collect(ctx, false) }
+// Collect is one collection of the Agent's facts, with extracts only for a caller that will use them.
+func Collect(ctx context.Context, extracts bool) (Snapshot, error) {
+	return agentCollector.Collect(ctx, extracts)
+}
 
 // Handle is GET /assistant/facts. Extracts come only with ?extracts=1, so that a caller for which
 // they are switched off never holds them.

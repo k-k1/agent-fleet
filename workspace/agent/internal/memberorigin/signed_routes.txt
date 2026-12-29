@@ -42,6 +42,7 @@ POST /agents/memory/import relay
 POST /agents/memory/import/apply relay
 POST /agents/memory/snapshots relay
 POST /assistant/answer relay
+POST /assistant/voice relay
 POST /assistant/start relay
 POST /connections/teams/confirm relay
 POST /connections/teams/confirm direct teamssignin.API.useSignIn
