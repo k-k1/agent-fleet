@@ -20,7 +20,6 @@ package svnx
 import (
 	"context"
 	"fmt"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"net/http"
 	"os"
 	"os/exec"
@@ -576,7 +575,7 @@ func HandleUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if running := sessionx.LiveSessionsInDir(dir); len(running) > 0 {
+	if running := deps.LiveSessionsInDir(dir); len(running) > 0 {
 		httpx.WriteErr(w, http.StatusConflict, deps.ErrCodeSessionsRunning,
 			fmt.Sprintf("%d session(s) are running in this working copy (%s); finish or stop them before updating.",
 				len(running), strings.Join(running, ", ")))

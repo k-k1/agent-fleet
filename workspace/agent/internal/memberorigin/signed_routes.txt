@@ -58,4 +58,6 @@ POST /work-items/merge direct workitemsrv.API.Merge
 PUT /env/ui-prefs relay conditional
 POST /projects/create relay
 POST /projects/delete relay
+POST /projects/deliver relay
+POST /projects/launch relay
 POST /projects/update relay

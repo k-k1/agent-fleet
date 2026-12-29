@@ -623,6 +623,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 		h.finishTurn(agents.TurnFailed)
 		return
 	}
+	agents.NoteInputTaken(h.name, t.In) // it is in the conversation, whatever becomes of the turn
 	lease.Release()
 	before, err := st.Full()
 	if err != nil {

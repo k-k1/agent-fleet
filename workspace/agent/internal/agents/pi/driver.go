@@ -648,6 +648,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 		return agents.TurnUnknown
 	}
 	agents.MarkTurnStartRun(sid, t.In)
+	agents.NoteInputTaken(h.q.Name(), t.In)
 	h.mu.Lock()
 	stop := h.q.Received(t)
 	if !stop && ctx.Err() == nil {

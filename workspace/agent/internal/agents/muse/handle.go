@@ -101,6 +101,10 @@ type threadHandle struct {
 	// turn/started (measured on 1.4.0: ~30 ms apart), and a turn/start sent in that gap lands in
 	// the host's own queue (disposition "queued"), which this driver neither shows nor stops.
 	starting string
+	// unreceipted are the inputs sent under a command id that the host has not shown to have yet
+	// (agents.NoteInputTaken). Apart from starting, which a turn/started that names no command
+	// clears although it can be another turn's.
+	unreceipted map[string]agents.TurnInput
 	// startingPumped distinguishes a queued send whose caller already got an acknowledgement.
 	startingPumped bool
 	startingAt     time.Time // when the latest start was committed, zero after a restart
@@ -334,6 +338,9 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 	h.mu.Lock()
 	if h.unconfirmed == nil {
 		h.unconfirmed = h.tq().RestoreUnconfirmedStart()
+		if t := h.tq().Head(); h.unconfirmed != nil && t != nil {
+			h.awaitReceiptLocked(h.unconfirmed.CommandID, t.In)
+		}
 	}
 	h.mu.Unlock()
 	prev, stored, err := sessions.Load(h.slotSid)
@@ -598,6 +605,7 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 			return
 		}
 		h.mu.Lock()
+		h.receiptLocked(p.CommandID, p.TurnID)
 		h.turnID, h.running = p.TurnID, true
 		h.limit = nil // a turn that runs is past the limit, whatever happened before
 		h.lastTurn = p.TurnID
@@ -1034,6 +1042,7 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		h.onItem(turnEndItem(p.TurnID, p.Terminal))
 	}
 	h.mu.Lock()
+	h.receiptLocked(p.TurnID)
 	matched := h.unconfirmed != nil && p.SessionID == h.unconfirmed.SessionID && p.TurnID == h.unconfirmed.CommandID
 	if matched {
 		h.tq().ResolveUnconfirmedStart(h.tq().Head())
@@ -1380,12 +1389,41 @@ func (h *threadHandle) commitLocked(t *agents.Taken, fromPump bool) (string, boo
 	return h.starting, true
 }
 
+// awaitReceiptLocked keeps in, sent under the command id, until the host names it.
+func (h *threadHandle) awaitReceiptLocked(id string, in agents.TurnInput) {
+	if h.unreceipted == nil {
+		h.unreceipted = map[string]agents.TurnInput{}
+	}
+	h.unreceipted[id] = in
+}
+
+// receiptLocked reports the inputs sent under one of ids: the host named them, so it has them.
+func (h *threadHandle) receiptLocked(ids ...string) {
+	for _, id := range ids {
+		if in, ok := h.unreceipted[id]; ok {
+			delete(h.unreceipted, id)
+			agents.NoteInputTaken(h.name, in)
+		}
+	}
+}
+
 // launch sends the head's turn/start and records the host's answer. queued is the host's own
 // answer that the input waits behind a turn running there (disposition "queued"): one this
 // handle did not start, since its own turns keep it busy until turn/started.
 func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err error) {
+	h.mu.Lock()
+	h.awaitReceiptLocked(id, t.In)
+	h.mu.Unlock()
 	disp, err := h.startTurn(t.In, id)
 	h.mu.Lock()
+	var refused *msp.Error
+	switch {
+	case errors.As(err, &refused):
+		delete(h.unreceipted, id)
+	case err == nil && (disp == msp.TurnStartDispositionStarted || disp == msp.TurnStartDispositionSteered):
+		// Not queued, and not an answer without a disposition: neither shows that the input ran.
+		h.receiptLocked(id)
+	}
 	var stop bool
 	redirectTo, redirect := "", false
 	if err == nil && h.starting == id {

@@ -10,6 +10,15 @@ import (
 // reconcileQueuedStartLocked uses the original session's fold before the new pump can start.
 // Only a whole history can show absence. A partial history can still prove receipt.
 func (h *threadHandle) reconcileQueuedStartLocked(sid string, items []msp.Item, whole bool, terminals ...*msp.LastTurn) {
+	// Also without an unconfirmed start: an unnamed turn/started can have cleared it.
+	for _, it := range items {
+		h.receiptLocked(str(it.TurnID), str(it.CommandID))
+	}
+	for _, last := range terminals { // all there is when the items were over the host's budget
+		if last != nil {
+			h.receiptLocked(last.TurnID)
+		}
+	}
 	start := h.unconfirmed
 	if start == nil || start.SessionID != sid {
 		return
@@ -29,6 +38,7 @@ func (h *threadHandle) reconcileQueuedStartLocked(sid string, items []msp.Item, 
 	h.unconfirmed = nil
 	t := h.tq().Head()
 	if received {
+		h.receiptLocked(start.CommandID)
 		h.tq().ResolveUnconfirmedStart(t)
 		h.tq().Settle(t)
 	} else if h.tq().RetryUnconfirmedStart(t) {

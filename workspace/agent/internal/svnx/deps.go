@@ -26,6 +26,10 @@ type Deps struct {
 	RepoJobActive func(name string) bool
 	StartRepoJob  func(kind, name, dir, url string, run func(ctx context.Context, sink gitx.RepoJobSink) error) any
 
+	// LiveSessionsInDir names the running sessions in a working copy. Wired rather than imported:
+	// sessionx reaches svnx through projectx, which reads a repository's identity.
+	LiveSessionsInDir func(dir string) []string
+
 	// ErrCodeSessionsRunning is errcodes.go's machine token for "sessions are running in this
 	// working copy"; the Console keys its localized text on it.
 	ErrCodeSessionsRunning string

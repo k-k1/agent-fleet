@@ -29,6 +29,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
@@ -367,8 +368,9 @@ func titleRealTurns(turns []transcript.Turn) (real []transcript.Turn, queueRun b
 // words a member could type: queueEnvelopeForged and its spawn/peer/mcp counterparts refuse a
 // member prompt that opens with one. A queue delivery keeps only the items' quoted lines (the
 // envelope, standing instruction, data label and ref note are boilerplate shared by every run of
-// the queue); the others lose their envelope line. Any other text is returned unchanged.
+// the queue); the others lose their envelope line. A project's block is dropped. Any other text is returned unchanged.
 func envelopePayload(text string) (payload string, queue bool) {
+	text = projectx.WithoutBlock(text)
 	if strings.HasPrefix(text, queueEnvelopeOpen) {
 		return queueItemsPayload(text), true
 	}

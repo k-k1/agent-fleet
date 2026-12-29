@@ -680,6 +680,17 @@ type CreateReq struct {
 	// meta BEFORE the launch, so the first turn already sees the studio tools. Only the Console
 	// sends it; a session starting another session may not (see HandleCreateSession).
 	Studio string `json:"studio,omitempty"`
+	// ProjectID and ProjectRepo start the session from a project (ADR 0158), in the base working
+	// copy of that folder; ProjectFiles says that attachments follow, so the first prompt waits for
+	// them. Only POST /projects/launch takes them: every other create with a project is refused.
+	ProjectID    string `json:"project_id,omitempty"`
+	ProjectRepo  string `json:"project_repo,omitempty"`
+	ProjectFiles bool   `json:"project_files,omitempty"`
+	// projectID, projectStill and projectPrompt are what that route checked and composed. Unexported
+	// like mcp.
+	projectID     string
+	projectStill  func() bool // projectx.Launch.Still
+	projectPrompt *projectPrompt
 }
 
 // resolveLiveModel turns a picker label or a short, unambiguous family name into
@@ -987,7 +998,7 @@ func HandleCreateSession(w http.ResponseWriter, r *http.Request) {
 // in-process with the name it booked (CreateReq.name).
 func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 	c := &createRun{w: w, r: r, req: &req}
-	if !c.validateKind() || !c.validateQueue() || !c.validateRoute() || !c.claim() {
+	if !c.validateKind() || !c.validateProject() || !c.validateQueue() || !c.validateRoute() || !c.claim() {
 		return
 	}
 	defer c.settleClaim()
@@ -1063,6 +1074,10 @@ func (req *CreateReq) delivery() *chatx.ScheduleDelivery {
 func noteCreateOrigin(name string, req *CreateReq, spawnParent, origin string) {
 	hasPrompt := strings.TrimSpace(req.InitialPrompt) != ""
 	switch {
+	case req.projectPrompt != nil:
+		if hasPrompt {
+			noteProjectPrompt(name, *req.projectPrompt, req.InitialPrompt)
+		}
 	case req.mcp != nil:
 		// The same record /mcp-input makes: a badge, and nothing else. No ledger row, no
 		// Discord mirror and no fleet-graph arrow (fleetGraphActorFor drops TurnSourceMCP), and

@@ -43,6 +43,12 @@ type Place struct {
 	Parent string `json:"parent,omitempty"`
 }
 
+// ProjectPrompt is the Agent's session.ProjectPrompt.
+type ProjectPrompt struct {
+	ID      string `json:"id"`
+	Waiting bool   `json:"waiting,omitempty"`
+}
+
 // Session is the session shape exchanged with the Agent and the Console. The
 // CP mirrors it into the DB so it can be re-served while the container is down.
 type Session struct {
@@ -299,6 +305,12 @@ type Session struct {
 	// "queue". Absent here the Auto-run view files a run whose delivery has left its history
 	// window under "Other runs". The DB mirror keeps it, so the stopped list carries it too.
 	QueueCategoryID string `json:"queueCategoryId,omitempty"`
+	// ProjectID: the project the member started the session from (ADR 0158). Absent here the
+	// Console cannot name it. ProjectPrompt: its first prompt while that has not arrived; dropped
+	// here, the Console could neither send a prompt that waits for its files nor offer it again.
+	// No DB-mirror columns: the prompt only means something while the Agent answers.
+	ProjectID     string         `json:"projectId,omitempty"`
+	ProjectPrompt *ProjectPrompt `json:"projectPrompt,omitempty"`
 	// Origin: who raised the session (ADR 0073) — "session" marks a child another session
 	// spawned, the one thing originSession cannot say (a fork or a launched handoff proposal
 	// carries a lineage too). The Console's "don't notify when a child session is waiting for

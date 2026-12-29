@@ -119,6 +119,16 @@ func (c *createRun) validateKind() bool {
 	return true
 }
 
+// validateProject refuses a project named on any other route than the signed launch: a session
+// could otherwise put itself, or a child, into one.
+func (c *createRun) validateProject() bool {
+	if c.req.ProjectID != "" && c.req.projectID == "" {
+		httpx.WriteErr(c.w, http.StatusForbidden, "project_launch_only", "a session joins a project only through a launch by the member")
+		return false
+	}
+	return true
+}
+
 // claim is stage 2, the idempotency guard (session_idempotency.go): collapse a retried or
 // concurrent create onto the first one so a client that timed out mid-launch can't spawn a
 // duplicate. A duplicate is answered here from the ledger. When claim returns true and owns a
@@ -821,7 +831,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		Place:           place, Repo: repoName(place, req.Dir), Branch: gitx.GitCurrentBranch(req.Dir),
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: c.ssm,
 		Origin: c.origin, OriginConv: c.originConv, OriginSession: c.originSession,
-		Studio: c.studio, WorkItem: cleanWorkItemRef(req.WorkItem),
+		Studio: c.studio, WorkItem: cleanWorkItemRef(req.WorkItem), ProjectID: req.projectID,
 
 		// From the member's setting only, never the request: a session can call create_session,
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
@@ -837,7 +847,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	}
 	// After the place and the branch above were read: they are the checked directory's only while
 	// the path still leads to it.
-	if ref := c.queueDirReplaced(); ref != nil {
+	if ref := c.placeReplaced(); ref != nil {
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return session.Meta{}, false
 	}
@@ -891,11 +901,15 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 
 // publish writes the meta before the first prompt or releasing the folder reservation.
 func (c *createRun) publish(m session.Meta) bool {
+	if !c.storeProjectPrompt(m) {
+		return false
+	}
 	write := c.slot.publish
 	if c.req.name != "" {
 		write = writeMoveTargetMeta
 	}
 	if err := persistLaunchedMeta(m, write); err != nil {
+		projectPrompts.Remove(m.Name)
 		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return false
 	}
@@ -968,7 +982,7 @@ func (c *createRun) launch(meta session.Meta) {
 	defer releaseLaunch()
 	// The last look before the process starts, so a CLI is not started (and its project hooks not
 	// run) in a directory nobody checked. A replacement after this is caught once it is up.
-	if ref := c.queueDirReplaced(); ref != nil {
+	if ref := c.placeReplaced(); ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return
@@ -1007,7 +1021,7 @@ func (c *createRun) launch(meta session.Meta) {
 			writeRuntimeErr(c.w, err)
 			return
 		}
-		if ref := c.queueDirReplaced(); ref != nil {
+		if ref := c.placeReplaced(); ref != nil {
 			abandonLaunch(meta)
 			dropLedger()
 			unbindStudioAfterFailedLaunch(c.studio, name)
@@ -1043,6 +1057,8 @@ func (c *createRun) launch(meta session.Meta) {
 				deliveryID = "q_" + req.QueueDelivery.ID
 			} else if req.followed != "" {
 				deliveryID = "t_" + req.followed
+			} else if req.projectPrompt != nil {
+				deliveryID = req.projectPrompt.messageID()
 			}
 			status.MarkFirstTurnDelivering(session.UUID(meta.Dir, name), deliveryID)
 			if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, Origin: createTurnOrigin(req, c.spawnParent),
@@ -1052,6 +1068,9 @@ func (c *createRun) launch(meta session.Meta) {
 			} else {
 				markSessionWorking(name)
 				meta.InitialPromptState = session.InitialPromptDelivered
+				if req.projectPrompt != nil {
+					meta.InitialPromptState = session.InitialPromptUnknown // until the runtime has it (noteProjectPromptTaken)
+				}
 			}
 			settleInitialPrompt(name, c.initialRaised, meta.InitialPromptState)
 		}
@@ -1065,7 +1084,7 @@ func (c *createRun) launch(meta session.Meta) {
 		writeTmuxLaunchErr(c.w, err)
 		return
 	}
-	if ref := c.queueDirReplaced(); ref != nil {
+	if ref := c.placeReplaced(); ref != nil {
 		abandonLaunch(meta)
 		dropLedger()
 		unbindStudioAfterFailedLaunch(c.studio, name)

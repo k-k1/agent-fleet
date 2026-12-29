@@ -792,6 +792,7 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 		}
 		return nil
 	}
+	agents.NoteInputTaken(h.name, in)
 	h.mu.Lock()
 	h.insteadOver(in.ClientMessageID)
 	h.noteIdleAsk() // the turn that took it can have ended before the reply came
@@ -1013,6 +1014,10 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		} `json:"turn"`
 	}
 	_ = json.Unmarshal(res, &tr)
+	if tr.Turn.ID != "" {
+		// Only the answer names the input: a turn/started of the thread can be another one's.
+		agents.NoteInputTaken(h.name, in)
+	}
 	// Ahead of the generation check: a turn that started runs on after a reconnect, and its
 	// completion looks for the baseline.
 	bindTurnChanges(changes, tid, tr.Turn.ID)
