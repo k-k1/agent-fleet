@@ -186,6 +186,15 @@ describe("ProjectsModal", () => {
     expect(document.querySelector("textarea")).toBeNull();
   });
 
+  it("does not take another save for its own when the repository is still not linked", async () => {
+    await click(button(t("pjx.edit", { name: "Checkout" })));
+    await click(box(t("pjx.relink", { folder: "web" })));
+    calls.update.mockResolvedValue({ error: "unclear" });
+    calls.list.mockResolvedValue({ projects: [{ ...saved, revision: 4 }] });
+    await click(button(t("common.save")));
+    expect(text()).toContain(t("pjx.unknown_result"));
+  });
+
   it("keeps the draft when another account is on screen, and saves nothing", async () => {
     await click(button(t("pjx.edit", { name: "Checkout" })));
     await type(document.querySelector("textarea")!, "New text");

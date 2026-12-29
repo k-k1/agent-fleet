@@ -29,7 +29,9 @@ function landed(list: Project[], project: Project | null, others: string[], d: P
       (project ? p.id === project.id && p.revision > project.revision : !others.includes(p.id)) &&
       p.name === d.name &&
       p.instructions === d.instructions &&
-      p.repos.map((r) => r.folder).join("\n") === d.repos.map((r) => r.folder).join("\n"),
+      p.repos.map((r) => r.folder).join("\n") === d.repos.map((r) => r.folder).join("\n") &&
+      // Another save can have the same folders and still the old link.
+      d.repos.every((r, i) => !r.relink || p.repos[i]!.state === "ok"),
   );
 }
 

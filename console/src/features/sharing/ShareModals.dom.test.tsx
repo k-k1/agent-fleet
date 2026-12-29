@@ -20,6 +20,7 @@ vi.mock("../../core/api/client.ts", () => ({
   apiJSON: async () => ({}),
   errText: (e: unknown) => String((e as { message?: string })?.message ?? e),
   getTenant: () => "",
+  getUser: () => "",
 }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => true }));
 

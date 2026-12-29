@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api } from "../../core/api/client.ts";
+import { api, getTenant, getUser } from "../../core/api/client.ts";
 
 export interface SharedSession {
   id: string;
@@ -83,16 +83,34 @@ export interface MyShare {
 
 interface MySharesStore {
   shares: MyShare[];
-  /** Resolves true when the list was read. A failed read keeps what is there. */
+  /** Resolves true when `shares` is at least as new as this call. A failed read keeps the list, but
+   *  never one of another workspace or member. */
   refresh(): Promise<boolean>;
 }
+
+// Reads overlap (the poll, the dialogs), and one that began earlier can answer last: only a read
+// that began after the one on screen may replace it.
+let sharesAsked = 0;
+let sharesShown = 0;
+let sharesOwner = "";
+const sharesOwnerNow = () => getTenant() + "\n" + getUser();
 
 export const useMySharesStore = create<MySharesStore>((set) => ({
   shares: [],
   async refresh() {
+    const mine = ++sharesAsked;
+    const owner = sharesOwnerNow();
     const d = await api("api/session-shares").catch(() => null);
-    if (d?.error || !Array.isArray(d?.shares)) return false;
-    set({ shares: d.shares });
+    if (owner !== sharesOwnerNow()) return false;
+    if (d?.error || !Array.isArray(d?.shares)) {
+      if (sharesOwner !== owner) set({ shares: [] });
+      return false;
+    }
+    if (sharesOwner !== owner || mine > sharesShown) {
+      sharesOwner = owner;
+      sharesShown = mine;
+      set({ shares: d.shares });
+    }
     return true;
   },
 }));
