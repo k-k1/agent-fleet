@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -23,6 +24,7 @@ const (
 	agyLegacy  = ".gemini/antigravity-cli/antigravity-oauth-token"
 	agyUnified = ".gemini/antigravity-cli/antigravity-oauth-token-unified"
 	agySession = ".gemini/antigravity-cli/antigravity-oauth-token-unified-session"
+	agyState   = ".gemini/antigravity-cli/jetski_state.pbtxt"
 	agyOnboard = ".gemini/antigravity-cli/cache/onboarding.json"
 	grokAuth   = ".grok/auth.json"
 	kiroDB     = ".local/share/kiro-cli/data.sqlite3"
@@ -30,7 +32,7 @@ const (
 )
 
 // plainFiles are sign-in files a byte copy carries.
-var plainFiles = []string{awsToken, gcloudCred, gcloudConf, agyUnified, agySession, agyOnboard, grokAuth}
+var plainFiles = []string{awsToken, gcloudCred, gcloudConf, agyLegacy, agyUnified, agySession, agyState, agyOnboard, grokAuth}
 
 const kiroSchema = `
 CREATE TABLE migrations (id INTEGER PRIMARY KEY, version INTEGER NOT NULL);
@@ -224,7 +226,7 @@ func TestTheCopiesHoldNoHistory(t *testing.T) {
 func TestASignOutIsNotUndone(t *testing.T) {
 	keep, home := t.TempDir(), signedInHome(t)
 	mustSync(t, home, keep)
-	for _, f := range []string{awsToken, gcloudCred, agyUnified, agySession, grokAuth} {
+	for _, f := range []string{awsToken, gcloudCred, agyLegacy, agyUnified, agySession, grokAuth} {
 		if err := os.Remove(filepath.Join(home, f)); err != nil {
 			t.Fatal(err)
 		}
@@ -236,7 +238,7 @@ func TestASignOutIsNotUndone(t *testing.T) {
 	fresh := t.TempDir()
 	mustSync(t, fresh, keep)
 	for _, h := range []string{home, fresh} {
-		for _, f := range []string{awsToken, gcloudCred, agyUnified, agySession, grokAuth} {
+		for _, f := range []string{awsToken, gcloudCred, agyLegacy, agyUnified, agySession, grokAuth} {
 			if got := read(t, filepath.Join(h, f)); got != "(none)" {
 				t.Errorf("%s came back: %q", f, got)
 			}
@@ -350,6 +352,78 @@ func TestAFailedRestoreIsTriedAgainOnItsOwn(t *testing.T) {
 	}
 }
 
+// A restore cut off halfway by a kill is finished by the next start. Taking the half for a login
+// of the member's own would delete the other half from the copies.
+func TestAKilledRestoreIsFinished(t *testing.T) {
+	keep := t.TempDir()
+	mustSync(t, signedInHome(t), keep)
+	home := t.TempDir()
+	id := strings.TrimSpace(read(t, filepath.Join(keep, keepDir, keepIDName)))
+	if err := writeHomeState(home, homeState{ID: id, Pending: []string{"gcloud", "agy", "aws", "grok", "kiro", "opencode"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{gcloudCred, agyLegacy} {
+		put(t, filepath.Join(home, f), "mine "+f)
+	}
+	mustSync(t, home, keep)
+	assertSignedIn(t, home)
+	mustSync(t, home, keep)
+	third := t.TempDir()
+	mustSync(t, third, keep)
+	assertSignedIn(t, third)
+}
+
+// A restore that fails leaves nothing of the login in the home, whichever side failed.
+func TestAFailedRestoreLeavesNoHalfALogin(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores the file mode this relies on")
+	}
+	for name, breakIt := range map[string]func(t *testing.T, home, keep string) (mend func()){
+		"copy unreadable": func(t *testing.T, home, keep string) func() {
+			p := filepath.Join(keep, keepDir, gcloudCred)
+			if err := os.Chmod(p, 0); err != nil {
+				t.Fatal(err)
+			}
+			return func() { _ = os.Chmod(p, 0o600) }
+		},
+		"home not writable": func(t *testing.T, home, keep string) func() {
+			p := filepath.Join(home, gcloudCred)
+			if err := os.MkdirAll(p, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return func() { _ = os.Remove(p) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keep, home := t.TempDir(), t.TempDir()
+			mustSync(t, signedInHome(t), keep)
+			mend := breakIt(t, home, keep)
+			if err := Sync(home, keep); err == nil || !strings.Contains(err.Error(), "gcloud") {
+				t.Fatalf("err = %v, want one naming gcloud", err)
+			}
+			if got := read(t, filepath.Join(home, gcloudConf)); got != "(none)" {
+				t.Errorf("half a gcloud login was left: %q", got)
+			}
+			mend()
+			mustSync(t, home, keep)
+			assertSignedIn(t, home)
+		})
+	}
+}
+
+// Copies whose id is gone are restored, not deleted from a home that lacks them.
+func TestCopiesWithoutTheirIDAreRestored(t *testing.T) {
+	keep, home := t.TempDir(), t.TempDir()
+	mustSync(t, signedInHome(t), keep)
+	if err := os.Remove(filepath.Join(keep, keepDir, keepIDName)); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, home, keep)
+	assertSignedIn(t, home)
+	mustSync(t, home, keep)
+	assertSignedIn(t, home)
+}
+
 // A database that cannot be read does not cost the copy made of it before.
 func TestAnUnreadableDatabaseLeavesTheCopy(t *testing.T) {
 	keep, home := t.TempDir(), signedInHome(t)
@@ -413,9 +487,22 @@ func TestOnlyPlainFilesAreCopied(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(home, ".aws/sso/cache/link.json")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(filepath.Join(home, grokAuth)); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{".aws/sso/cache/pipe.json", grokAuth} {
+		if err := syscall.Mkfifo(filepath.Join(home, p), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	mustSync(t, home, keep)
 	if got := read(t, filepath.Join(keep, keepDir, ".aws/sso/cache/link.json")); got != "(none)" {
 		t.Errorf("a link was followed: %q", got)
+	}
+	for _, p := range []string{".aws/sso/cache/pipe.json", grokAuth} {
+		if _, err := os.Lstat(filepath.Join(keep, keepDir, p)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a pipe reached the keep volume as %s", p)
+		}
 	}
 }
 

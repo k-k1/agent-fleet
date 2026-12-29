@@ -101,5 +101,9 @@ EOF
 chmod +x "$WORK/agent"
 BI_AGENT_BIN="$WORK/agent" run_case "failing keep-sign-ins" "$S_HOME" "$S_KEEP"
 [ "$(cat "$WORK/agent.log" 2>/dev/null)" = "keep-sign-ins $S_KEEP" ] || fail "keep-sign-ins was not run after the links"
+# A binary that is missing does not stop it either, and one that succeeds is not reported.
+BI_AGENT_BIN="$WORK/none" run_case "no agent binary" "$S_HOME" "$S_KEEP"
+out="$(BI_AGENT_BIN=/bin/true run_case "working keep-sign-ins" "$S_HOME" "$S_KEEP")"
+case "$out" in *WARN*) fail "a keep-sign-ins that worked was reported as failed" ;; esac
 
 echo "PASS: keep relocation holds ~/.config usable on every path"

@@ -46,7 +46,7 @@ Everything in the home is erased except logins and connections.
 | Connections, git credentials, SSH keys, and the logins of the agents, AWS and Google Cloud (with the Kiro and opencode conversations, which share a file with the login) | `~/repos` (uncommitted changes too), caches, everything else in the home |
 
 - Logins and connections go only when the workspace is destroyed.
-- On an EC2 slot pool (`ecs-ec2`) the logins of Kiro and opencode are kept without their conversations. A login made in AWS, Google Cloud, agy, Grok, Kiro or opencode Console since the workspace last started is erased too.
+- On an EC2 slot pool (`ecs-ec2`) the logins of Kiro and opencode are kept without their conversations. A login made in AWS, Google Cloud, agy, Grok, Kiro or opencode Console since the workspace last started is erased too, and one signed out of since then comes back.
 - Some deployments do not offer "**Clean home**". There, the home is erased by "**Destroy workspace**", offered once the member is removed. Anything it could not delete is listed.
 
 ### 4. Delete the backups

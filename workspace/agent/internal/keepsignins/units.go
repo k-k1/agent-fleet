@@ -9,7 +9,11 @@
 // NFS.
 package keepsignins
 
-import "path/filepath"
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+)
 
 // unit is one sign-in: the files that are only valid together, restored together or not at all.
 type unit struct {
@@ -88,14 +92,29 @@ func (u unit) paths() []string {
 	return u.files
 }
 
-func (u unit) signedIn(home string) (bool, error) {
+// ownLogin reports a login in home that did not come from the copies. Login files equal to the
+// copied ones are what a restore that was killed halfway left, and the rest has to follow.
+func (u unit) ownLogin(home, copies string) (bool, error) {
 	if u.db != nil {
 		return u.db.signedIn(filepath.Join(home, u.db.path))
 	}
 	for _, p := range u.login {
 		files, err := regularFiles(filepath.Join(home, p))
-		if err != nil || len(files) > 0 {
-			return len(files) > 0, err
+		if err != nil {
+			return false, err
+		}
+		for _, f := range files {
+			mine, err := os.ReadFile(filepath.Join(home, p, f))
+			if err != nil {
+				return false, err
+			}
+			copied, err := os.ReadFile(filepath.Join(copies, p, f))
+			if err != nil && !missing(err) {
+				return false, err
+			}
+			if err != nil || !bytes.Equal(mine, copied) {
+				return true, nil
+			}
 		}
 	}
 	return false, nil

@@ -47,9 +47,10 @@ type homeState struct {
 //     login the member signed out of would come back.
 //   - They do not (a home built new, or from the golden snapshot, which carries the id of the
 //     home it was taken from): what the copies have and the home lacks is restored.
-//   - keep has no id: nothing was ever copied. The home gets a new id, never the one it came
-//     with: two members' homes from one golden snapshot would share it, and a later home from
-//     the same snapshot would pass for the member's own.
+//   - keep has no id: the home gets a new one, never the one it came with: two members' homes
+//     from one golden snapshot would share it, and a later home from the same snapshot would
+//     pass for the member's own. Normally nothing was ever copied. If copies are there without
+//     their id, whose home this is cannot be told, and they are restored rather than deleted.
 //
 // Units are independent: one that fails is reported and does not hold up the others.
 func Sync(home, keep string) error {
@@ -61,25 +62,30 @@ func Sync(home, keep string) error {
 	}
 	id := strings.TrimSpace(string(b))
 	st := readHomeState(home)
-	switch {
-	case id == "":
+	if id == "" || st.ID != id {
+		restore, adopt := true, id == ""
+		if adopt {
+			left, err := regularFiles(copies)
+			if err != nil {
+				return err
+			}
+			id, restore = newID(), len(left) > 0
+		}
+		st = homeState{ID: id}
+		if restore {
+			for _, u := range units {
+				st.Pending = append(st.Pending, u.name)
+			}
+		}
 		// The ids go before the first copy, so a run cut short is finished by the next one as an
 		// ordinary start instead of being taken for a new home.
-		id, st = newID(), homeState{}
-		st.ID = id
 		if err := writeHomeState(home, st); err != nil {
 			return err
 		}
-		if err := fstore.WriteFileAtomic(idPath, []byte(id+"\n"), 0o600); err != nil {
-			return err
-		}
-	case st.ID != id:
-		st = homeState{ID: id}
-		for _, u := range units {
-			st.Pending = append(st.Pending, u.name)
-		}
-		if err := writeHomeState(home, st); err != nil {
-			return err
+		if adopt {
+			if err := fstore.WriteFileAtomic(idPath, []byte(id+"\n"), 0o600); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -152,9 +158,13 @@ func (u unit) save(home, copies string) error {
 
 // restore puts the copy into a home that is not signed in. A home that is keeps its own login:
 // the member signed in there after the copy was made.
+//
+// All of the copy is read before the home is touched, and a write that fails takes back the ones
+// before it: a CLI may run before the next start, and half a login it has changed since could not
+// be told from one of the member's own.
 func (u unit) restore(home, copies string) error {
-	in, err := u.signedIn(home)
-	if err != nil || in {
+	own, err := u.ownLogin(home, copies)
+	if err != nil || own {
 		return err
 	}
 	if u.db != nil {
@@ -164,24 +174,59 @@ func (u unit) restore(home, copies string) error {
 		}
 		return err
 	}
-	restored := false
+	var files []file
 	for _, p := range u.paths() {
-		src := filepath.Join(copies, p)
-		files, err := regularFiles(src)
+		names, err := regularFiles(filepath.Join(copies, p))
 		if err != nil {
 			return err
 		}
-		for _, f := range files {
-			if err := copyFile(filepath.Join(src, f), filepath.Join(home, p, f)); err != nil {
+		for _, f := range names {
+			c, err := readFile(filepath.Join(copies, p, f))
+			if err != nil {
 				return err
 			}
-			restored = true
+			c.path = filepath.Join(home, p, f)
+			files = append(files, c)
 		}
 	}
-	if restored {
+	var undo []func() error
+	for _, c := range files {
+		old, err := readFile(c.path)
+		if err == nil {
+			undo = append(undo, func() error { return writeChanged(old.path, old.content, old.perm) })
+		} else if missing(err) {
+			undo = append(undo, func() error { return removeFile(c.path) })
+		}
+		if err := writeChanged(c.path, c.content, c.perm); err != nil {
+			errs := []error{err}
+			for _, f := range undo {
+				errs = append(errs, f())
+			}
+			return errors.Join(errs...)
+		}
+	}
+	if len(files) > 0 {
 		log.Printf("the %s sign-in was restored", u.name)
 	}
 	return nil
+}
+
+type file struct {
+	path    string
+	content []byte
+	perm    os.FileMode
+}
+
+func readFile(p string) (file, error) {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return file{}, err
+	}
+	if !fi.Mode().IsRegular() {
+		return file{}, fmt.Errorf("%s is not a file", p)
+	}
+	b, err := os.ReadFile(p)
+	return file{p, b, fi.Mode().Perm()}, err
 }
 
 // regularFiles lists the regular files at p, relative to it: "." when p is a file itself,
@@ -240,15 +285,11 @@ func mirror(src, dst string) error {
 }
 
 func copyFile(src, dst string) error {
-	fi, err := os.Stat(src)
+	f, err := readFile(src)
 	if err != nil {
 		return err
 	}
-	b, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	return writeChanged(dst, b, fi.Mode().Perm())
+	return writeChanged(dst, f.content, f.perm)
 }
 
 // writeChanged leaves an equal file alone: a start normally changes nothing, and the keep volume
