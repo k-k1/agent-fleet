@@ -394,7 +394,8 @@ func (a API) dispatchMCP(ctx context.Context, prin *mcpPrincipal, req rpcRequest
 // (sessions, shared agent memory, admin) so a model knows what to reach for.
 const mcpInstructions = "Agent Fleet operations MCP. It lets you observe and steer your own sessions, " +
 	"read the memory shared by every agent kind (memory_projects, memory_index, memory_search, memory_read), " +
-	"and, for administrators, manage workspaces."
+	"and, for administrators, manage workspaces. " +
+	"When a session has a consoleUrl, use it to link the session's display name in your reply."
 
 // mcpMemoryInstructions is mcpInstructions for the memory-only endpoint.
 const mcpMemoryInstructions = "Agent Fleet memory MCP. It serves only the memory shared by every agent kind " +
@@ -492,7 +493,7 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 	return []mcpTool{
 		{
 			name: "list_my_sessions", minScope: scopeRead,
-			desc:   "List the coding-agent sessions in your Workspace (every kind but the raw shell/ssm terminals). Each has a human-readable `display` name and an opaque `name` slug: refer to sessions by `display` when talking to the user (the slug means nothing to them); pass `name` to the other session tools.",
+			desc:   "List the coding-agent sessions in your Workspace (every kind but the raw shell/ssm terminals). Each has a human-readable `display` name and an opaque `name` slug: refer to sessions by `display` when talking to the user (the slug means nothing to them). Link `display` to `consoleUrl` when present and pass `name` to the other session tools.",
 			schema: map[string]any{"type": "object", "properties": map[string]any{}},
 			run: func(ctx context.Context, a API, res *Resolved, _ map[string]any) (string, error) {
 				return a.cp.AgentText(ctx, res.RT, "GET", "/sessions", nil)
@@ -739,7 +740,7 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 		},
 		{
 			name: "create_session", minScope: scopeWrite,
-			desc: "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the `space` field of a session in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree=true`. A space that does not exist or is being deleted is refused, and so is one where another AI session is running (a `shell` session is a person's terminal and may share it). Take the folder from the `space` field of a session in list_my_sessions. Before a model override (any kind), call list_models and use a returned model id; " + spaced(managedKindsSentence(hidden)) + "If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
+			desc: "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the `space` field of a session in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree=true`. A space that does not exist or is being deleted is refused, and so is one where another AI session is running (a `shell` session is a person's terminal and may share it). Take the folder from the `space` field of a session in list_my_sessions. Before a model override (any kind), call list_models and use a returned model id; " + spaced(managedKindsSentence(hidden)) + "If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session. Link to `consoleUrl` when present and use `name` for get_session_status / get_session_output.",
 			schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1088,6 +1089,9 @@ func (a API) mcpToolCall(ctx context.Context, prin *mcpPrincipal, req rpcRequest
 			return rpcOK(req.ID, toolError(aerr.Message))
 		}
 		text, err = tool.run(ctx, a, res, p.Args)
+		if err == nil {
+			text = a.withSessionLinks(ctx, res.MV.TenantSlug, tool.name, p.Args, text)
+		}
 	}
 	if err != nil {
 		return rpcOK(req.ID, toolError(err.Error()))
