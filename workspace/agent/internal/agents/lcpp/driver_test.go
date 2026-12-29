@@ -993,6 +993,9 @@ func TestAStopBesideAReply(t *testing.T) {
 			if !permission && (err != nil || reply.ID != "ask-1") {
 				t.Fatalf("the answer was lost: %+v %v", reply, err)
 			}
+			if permission && !errors.Is(err, context.Canceled) {
+				t.Fatalf("a tool was allowed after the stop: %+v %v", reply, err)
+			}
 		}
 	}
 }

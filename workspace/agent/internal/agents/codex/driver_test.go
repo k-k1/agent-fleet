@@ -662,6 +662,15 @@ func TestQuestionFlowAndCancel(t *testing.T) {
 		m.ask()
 		waitCodexState(t, h, agents.TurnWaitingInteraction)
 		reply := agents.InteractionReply{ID: "item_q1", Decision: agents.DecisionAnswer, Answers: []agents.InteractionAnswer{{Options: []int{0}}}}
+		h.mu.Lock()
+		h.dropped = true // a stop between the look at the question and the reply
+		h.mu.Unlock()
+		if err := h.Respond(reply); !errors.Is(err, agents.ErrInteractionNotPending) {
+			t.Fatalf("after a stop: %v", err)
+		}
+		h.mu.Lock()
+		h.dropped = false
+		h.mu.Unlock()
 		// Another caller's reply is on its way out.
 		h.mu.Lock()
 		h.interSent = h.inter

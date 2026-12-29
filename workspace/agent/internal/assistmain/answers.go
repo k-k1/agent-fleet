@@ -96,7 +96,6 @@ func (k *Keeper) questions(facts []assistfacts.Fact) ([]AnswerOffer, []Given) {
 		log.Printf("assistant: %v", err)
 		return offers, given // each question can still be answered in its session
 	}
-	var lost []string
 	for _, f := range facts {
 		if f.Answer == nil || f.Seen != assistfacts.SeenNow {
 			continue
@@ -104,24 +103,12 @@ func (k *Keeper) questions(facts []assistfacts.Fact) ([]AnswerOffer, []Given) {
 		if i := slices.IndexFunc(answers, func(a Answer) bool { return a.to(*f.Answer) }); i >= 0 {
 			state := answers[i].State
 			if at, err := time.Parse(time.RFC3339, answers[i].At); state == AnswerSent && (err != nil || k.Now().Sub(at) > answerSettles) {
-				state, lost = AnswerUnknown, append(lost, answers[i].ID) // it was sent, and the question waits still
+				state = AnswerUnknown // it was sent, and the question waits still
 			}
 			given = append(given, Given{Key: f.Key, Version: f.Version, Label: answers[i].Label, State: state})
 			continue
 		}
 		offers = append(offers, AnswerOffer{Key: f.Key, Version: f.Version, Ask: *f.Answer})
-	}
-	if len(lost) > 0 { // written down too: an unknown one is kept (claimAnswer)
-		if err := k.changeAnswers(func(all []Answer) ([]Answer, error) {
-			for i := range all {
-				if slices.Contains(lost, all[i].ID) {
-					all[i].State = AnswerUnknown
-				}
-			}
-			return all, nil
-		}); err != nil {
-			log.Printf("assistant: %v", err)
-		}
 	}
 	return offers, given
 }
@@ -172,12 +159,8 @@ func (k *Keeper) claimAnswer(a Answer, ask sessionx.AskOffer) error {
 		if slices.ContainsFunc(all, func(x Answer) bool { return x.to(ask) }) {
 			return nil, ErrGiven
 		}
-		// One whose outcome is not known stays: its asking may wait still, also in a session that comes
-		// back from the trash.
-		all = slices.DeleteFunc(all, func(x Answer) bool {
-			at, err := time.Parse(time.RFC3339, x.At)
-			return err == nil && k.Now().Sub(at) > keepThread && x.State == AnswerSent
-		})
+		// None is ever taken out: a runtime can put a question again that it lost the answer of, and a
+		// session can come back from the trash with it.
 		return append(all, a), nil
 	})
 }

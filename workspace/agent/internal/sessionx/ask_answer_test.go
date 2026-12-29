@@ -196,6 +196,13 @@ func TestAnswerAskBesideOthers(t *testing.T) {
 	if st, _ := status.Read(sid); !st.TurnEnd {
 		t.Errorf("an end from before the answer became %+v", st)
 	}
+	status.Remove(sid)
+	if err := AnswerAsk(context.Background(), o, 1); err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := status.Read(sid); ok {
+		t.Errorf("a stopped session got the state %+v", st)
+	}
 	// Neither the retire gate nor its wait is held while the runtime is written to.
 	managedDrivers[session.KindCodex] = askDriver{h: endsTurn{h, func() {
 		if !gate.TryLock() {

@@ -1208,9 +1208,10 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 		if cl == nil || !cl.alive() {
 			return agents.ReplyNotTaken(errors.New("質問の要求元接続が失われています（再開で再配送されます）"))
 		}
-		// Two callers can have read the same request above, and codex would get both replies.
+		// Two callers can have read the same request above, and codex would get both replies. A stop
+		// lets go of the handle and leaves its question and the shared connection as they are.
 		h.mu.Lock()
-		if h.inter != inter || h.interSent == inter {
+		if h.dropped || h.inter != inter || h.interSent == inter {
 			h.mu.Unlock()
 			return fmt.Errorf("interaction %s is not pending: %w", reply.ID, agents.ErrInteractionNotPending)
 		}

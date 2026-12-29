@@ -912,13 +912,16 @@ func (h *threadHandle) waitInteraction(ctx context.Context, inter *agents.Intera
 		h.mu.Lock()
 		h.inter, h.replyCh = nil, nil
 		h.mu.Unlock()
+		if inter.Permission && ctx.Err() != nil {
+			return agents.InteractionReply{}, ctx.Err() // the tool must not run after a stop
+		}
 		h.setState(agents.TurnRunning)
 		return reply, nil
 	case <-ctx.Done():
 		h.mu.Lock()
 		h.inter, h.replyCh = nil, nil
 		h.mu.Unlock()
-		// Respond has reported an answer that is here as taken. A tool must not run after the stop.
+		// Respond has reported an answer that is here as taken. For a tool the stop counts.
 		if !inter.Permission && len(ch) > 0 {
 			return <-ch, nil
 		}

@@ -172,24 +172,25 @@ func TestAnswerRefusesAPressThatDoesNotFit(t *testing.T) {
 	}
 }
 
-// A press whose outcome is not known keeps its asking from a second one however long that waits, and
-// also when the session is away meanwhile: the trash gives it back with the same asking.
-func TestAnUnknownAnswerStays(t *testing.T) {
-	a := asks(t)
-	p := a.press()
-	a.reply = func() error { return sessionx.ErrAskUnknown }
-	if _, err := a.k.Answer(context.Background(), p); err != nil {
-		t.Fatal(err)
-	}
-	a.k.Sight = func(string, string) sessionx.ThreadSight { return sessionx.ThreadSight{Read: true, Gone: true} }
-	a.later(keepThread + time.Hour)
-	other := p
-	other.Ask.Session, other.Ask.AskID = "s2", "ask-9"
-	if _, err := a.k.Answer(context.Background(), other); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.k.Answer(context.Background(), p); !errors.Is(err, ErrGiven) {
-		t.Error(err)
+// A press keeps its asking from a second one however long that waits, also when nobody has looked
+// meanwhile: a runtime can lose an answer that was sent and put the same question again.
+func TestAnAnsweredQuestionTakesNoSecondPressLater(t *testing.T) {
+	for _, reply := range []error{nil, sessionx.ErrAskUnknown} {
+		a := asks(t)
+		p := a.press()
+		a.reply = func() error { return reply }
+		if _, err := a.k.Answer(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+		a.later(365 * 24 * time.Hour)
+		other := p
+		other.Ask.Session, other.Ask.AskID = "s2", "ask-9"
+		if _, err := a.k.Answer(context.Background(), other); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.k.Answer(context.Background(), p); !errors.Is(err, ErrGiven) {
+			t.Errorf("after %v: %v", reply, err)
+		}
 	}
 }
 
@@ -198,7 +199,6 @@ func (a *asker) later(d time.Duration) {
 	a.k.Now = func() time.Time { return now }
 }
 
-// A runtime can lose an answer that was sent and put the same question again.
 func TestAnAnswerIsNotTakenAsGivenWhileItsQuestionWaits(t *testing.T) {
 	a := asks(t)
 	if _, err := a.k.Answer(context.Background(), a.press()); err != nil {
@@ -209,15 +209,5 @@ func TestAnAnswerIsNotTakenAsGivenWhileItsQuestionWaits(t *testing.T) {
 			t.Errorf("want %s: %+v", want, v.Given)
 		}
 		a.later(answerSettles + time.Second)
-	}
-	p := AnswerPress{Ask: *a.own.Facts[0].Answer, Choice: 1, Label: "B"}
-	a.later(keepThread + time.Hour)
-	other := p
-	other.Ask.Session, other.Ask.AskID = "s2", "ask-9"
-	if _, err := a.k.Answer(context.Background(), other); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.k.Answer(context.Background(), p); !errors.Is(err, ErrGiven) {
-		t.Errorf("months later: %v", err)
 	}
 }

@@ -135,8 +135,9 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 		log.Printf("assistant answer: %s: %v", m.Name, err)
 		return ErrAskUnknown
 	}
-	// The turn can have ended by now, or before the state was read, and its end must stand.
-	if !before.TurnEnd {
+	// The turn can have ended by now, or before the state was read, and its end must stand. A stopped
+	// session has no state, and gets none.
+	if had && !before.TurnEnd {
 		status.PersistIf(sid, "working", before.Rev, had)
 	}
 	return nil
