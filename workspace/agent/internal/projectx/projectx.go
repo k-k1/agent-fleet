@@ -11,12 +11,14 @@
 package projectx
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -43,6 +45,8 @@ var (
 	ErrInstructionsTooLarge = errors.New("the instructions are over 16 KiB")
 	ErrTooManyRepos         = errors.New("a project lists at most 50 repositories")
 	ErrTooManyProjects      = errors.New("there are too many projects")
+	// ErrBusy means the save did not get its turn in time. Nothing was stored.
+	ErrBusy = errors.New("another save took too long; nothing was stored")
 )
 
 // RepoError is a repository of the list that cannot be linked.
@@ -143,21 +147,69 @@ func notInText(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '
 
 // link resolves the draft's repositories against the entries the project has. It asks git, so it
 // runs outside the store's lock.
-func (d Draft) link(have []Repo) ([]Repo, error) {
-	var out []Repo
-	for _, ref := range d.Repos {
-		i := slices.IndexFunc(have, func(r Repo) bool { return r.Folder == ref.Folder })
-		if i >= 0 && !ref.Relink {
-			out = append(out, have[i])
-			continue
+func (d Draft) link(ctx context.Context, have []Repo) ([]Repo, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	out := make([]Repo, len(d.Repos))
+	errs := make([]error, len(d.Repos))
+	old := make([]Repo, len(d.Repos))
+	var todo []int
+	for i, ref := range d.Repos {
+		if at := slices.IndexFunc(have, func(r Repo) bool { return r.Folder == ref.Folder }); at >= 0 {
+			old[i] = have[at]
+			if !ref.Relink {
+				out[i] = have[at]
+				continue
+			}
 		}
-		r, err := linkRepo(ref.Folder)
+		todo = append(todo, i)
+	}
+	folders := make([]string, len(todo))
+	for n, i := range todo {
+		folders[n] = d.Repos[i].Folder
+	}
+	looked := make([]bool, len(todo))
+	eachWalk(folders, func(n int, walk time.Duration) (cut bool) {
+		i := todo[n]
+		r, cut, err := linkRepo(ctx, folders[n], old[i], walk)
+		// A second look is for the history only. When it brings none, the first answer stands: the
+		// time may have run out for what that had already found.
+		if !looked[n] || err == nil && !cut {
+			out[i], errs[i] = r, err
+		}
+		looked[n] = true
+		return cut
+	})
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, r)
 	}
 	return out, nil
+}
+
+const (
+	// requestTimeout bounds what one request asks git and svn, however many repositories it is
+	// about. The Control Plane waits 30 s for the answer to a write.
+	requestTimeout = 20 * time.Second
+	// lookers is how many folders one request looks at in parallel: each may run git.
+	lookers = 4
+)
+
+// each runs f for 0 to n-1, at most lookers at a time, and returns when all are done.
+func each(n int, f func(int)) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, lookers)
+	for i := range n {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			f(i)
+		}()
+	}
+	wg.Wait()
 }
 
 // List returns every project, in the order they were created.
@@ -180,12 +232,12 @@ func Get(id string) (Project, error) {
 }
 
 // Create stores a new project. Every repository of the draft has to be there.
-func Create(d Draft) (Project, error) {
+func Create(ctx context.Context, d Draft) (Project, error) {
 	d, err := d.clean()
 	if err != nil {
 		return Project{}, err
 	}
-	repos, err := d.link(nil)
+	repos, err := d.link(ctx, nil)
 	if err != nil {
 		return Project{}, err
 	}
@@ -195,7 +247,7 @@ func Create(d Draft) (Project, error) {
 	}
 	at := now().UTC().Format(time.RFC3339)
 	p := Project{ID: id, Name: d.Name, Instructions: d.Instructions, Repos: repos, Revision: 1, CreatedAt: at, UpdatedAt: at}
-	err = change(func(f *file) error {
+	err = change(ctx, func(f *file) error {
 		if len(f.Projects) >= MaxProjects {
 			return ErrTooManyProjects
 		}
@@ -210,7 +262,7 @@ func Create(d Draft) (Project, error) {
 
 // Update replaces what the member wrote in the project that is at revision. Any other revision
 // is ErrChanged: a Console tab opened before somebody else's edit must not undo it.
-func Update(id string, revision int64, d Draft) (Project, error) {
+func Update(ctx context.Context, id string, revision int64, d Draft) (Project, error) {
 	d, err := d.clean()
 	if err != nil {
 		return Project{}, err
@@ -222,12 +274,12 @@ func Update(id string, revision int64, d Draft) (Project, error) {
 	if old.Revision != revision {
 		return Project{}, ErrChanged
 	}
-	repos, err := d.link(old.Repos)
+	repos, err := d.link(ctx, old.Repos)
 	if err != nil {
 		return Project{}, err
 	}
 	var p Project
-	err = change(func(f *file) error {
+	err = change(ctx, func(f *file) error {
 		i := f.index(id)
 		if i < 0 {
 			return ErrNotFound
@@ -250,8 +302,8 @@ func Update(id string, revision int64, d Draft) (Project, error) {
 }
 
 // Delete removes the project that is at revision. It touches no session and no working copy.
-func Delete(id string, revision int64) error {
-	return change(func(f *file) error {
+func Delete(ctx context.Context, id string, revision int64) error {
+	return change(ctx, func(f *file) error {
 		i := f.index(id)
 		if i < 0 {
 			return ErrNotFound
