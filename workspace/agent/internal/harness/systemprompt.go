@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/frontmatter"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
 
@@ -77,7 +78,7 @@ var projectInstructionFiles = []string{"AGENTS.md", "CLAUDE.md"}
 
 // projectInstructions reads a working copy's own instructions, walking from cwd UP to the
 // nearest git root and no further — the same boundary codex's own project-skill scope uses
-// (internal/sessionx's codexSkillDirs/gitRoot in session_skills.go: "codex resolves
+// (internal/skillsx's codexSkillDirs/gitRoot in session_skills.go: "codex resolves
 // project skills from the CWD up to the GIT ROOT and no further … with no .git above the CWD
 // it reads the CWD alone"). lcpp drives no CLI of its own to crib a boundary from, and
 // AGENTS.md is itself the codex/opencode convention, so this reuses codex's own choice rather
@@ -156,7 +157,7 @@ func gitRootAbove(p string) (string, bool) {
 // foreignSkillConvs are the SKILL.md tree conventions lcpp has no native way to discover (it
 // drives no CLI at all), advertised instead the same "read Path and follow its instructions"
 // way the Console already offers other kinds' foreign entries (docs/log/50 §8). The three
-// names are duplicated from internal/sessionx's own foreignConvs (session_skills.go)
+// names are duplicated from internal/skillsx's own foreignConvs (session_skills.go)
 // rather than imported: this ADR's own layering has P2's kind wiring import internal/harness
 // (the managed driver wraps this package), not the other way round, and importing sessionx
 // from here for a 3-string slice is not worth risking that cycle later.
@@ -196,7 +197,7 @@ func foreignSkills(cwd string) []foreignSkill {
 			if err != nil {
 				continue
 			}
-			fm := skillFrontmatter(string(b))
+			fm, _ := frontmatter.Split(string(b))
 			if isDisabledSkill(fm["user-invocable"]) {
 				continue
 			}
@@ -237,32 +238,6 @@ func foreignSkillsPrompt(cwd string) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
-}
-
-// skillFrontmatter reads a SKILL.md's `---`-fenced frontmatter into a lowercased-key map — the
-// same shape package main's own splitFrontmatter (repo_prompts.go) produces, reimplemented
-// here rather than imported: that function lives in package main, which internal/harness
-// cannot import (main imports this package, not the other way round).
-func skillFrontmatter(s string) map[string]string {
-	meta := map[string]string{}
-	if !strings.HasPrefix(s, "---\n") && !strings.HasPrefix(s, "---\r\n") {
-		return meta
-	}
-	rest := s[strings.IndexByte(s, '\n')+1:]
-	end := strings.Index(rest, "\n---")
-	if end < 0 {
-		return meta
-	}
-	fm := rest[:end]
-	for _, ln := range strings.Split(fm, "\n") {
-		ln = strings.TrimRight(ln, "\r")
-		if i := strings.IndexByte(ln, ':'); i > 0 {
-			k := strings.ToLower(strings.TrimSpace(ln[:i]))
-			v := strings.Trim(strings.TrimSpace(ln[i+1:]), `"'`)
-			meta[k] = v
-		}
-	}
-	return meta
 }
 
 func isDisabledSkill(v string) bool {

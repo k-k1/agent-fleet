@@ -16,20 +16,6 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-func TestSplitFrontmatter(t *testing.T) {
-	meta, body := splitFrontmatter("---\ndescription: \"Do the thing\"\nname: thing\n---\nHello {{repo}}\n")
-	if meta["description"] != "Do the thing" || meta["name"] != "thing" {
-		t.Fatalf("meta = %#v", meta)
-	}
-	if body != "Hello {{repo}}\n" {
-		t.Fatalf("body = %q", body)
-	}
-	// No frontmatter → whole content is the body.
-	if m, b := splitFrontmatter("just text"); len(m) != 0 || b != "just text" {
-		t.Fatalf("no-fm: %#v %q", m, b)
-	}
-}
-
 func TestReadCommandTemplates(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, ".claude", "commands", "review.md"),

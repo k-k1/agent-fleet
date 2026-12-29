@@ -1,4 +1,4 @@
-package sessionx
+package skillsx
 
 import (
 	"io"
@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetskills"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/frontmatter"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/pathguard"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -253,7 +254,7 @@ func catalogSkillEntries(root catalogRoot) []catalogSkill {
 			}
 			continue
 		}
-		fm, _ := splitFrontmatter(string(b))
+		fm, _ := frontmatter.Split(string(b))
 		nm := fm["name"]
 		if nm == "" {
 			nm = e.Name()
@@ -303,7 +304,7 @@ func catalogCommandEntries(root catalogRoot) []catalogSkill {
 			}
 			return nil
 		}
-		meta, _ := splitFrontmatter(string(b))
+		meta, _ := frontmatter.Split(string(b))
 		out = append(out, catalogSkill{
 			Name:          name,
 			Description:   meta["description"],
@@ -394,7 +395,7 @@ func opencodeCatalogEntries(root catalogRoot) []catalogSkill {
 		if err != nil {
 			continue
 		}
-		fm, _ := splitFrontmatter(string(b))
+		fm, _ := frontmatter.Split(string(b))
 		dir := filepath.Dir(p)
 		id := filepath.Base(dir)
 		var files []string
@@ -441,7 +442,7 @@ func readCommandEntriesWithPath(root string) []sessionSkill {
 		if err != nil {
 			return nil
 		}
-		meta, _ := splitFrontmatter(string(b))
+		meta, _ := frontmatter.Split(string(b))
 		out = append(out, sessionSkill{
 			Name:         strings.TrimSuffix(d.Name(), ".md"),
 			Description:  meta["description"],

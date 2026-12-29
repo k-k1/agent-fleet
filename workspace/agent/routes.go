@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionsearch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillcurator"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sshx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
@@ -380,11 +381,11 @@ func buildMux() *http.ServeMux {
 	// Mirror skill picker (docs/log/50 / ADR0034): lists the session's worktree plus the
 	// user-level .claude/skills and commands.
 	// control-plane/routes.go needs the same path registered: the CP is an explicit allowlist.
-	mux.HandleFunc("GET /sessions/{name}/skills", sessionx.HandleSessionSkills)
+	mux.HandleFunc("GET /sessions/{name}/skills", skillsx.HandleSessionSkills)
 	// Settings "Skills" view (#2792): every kind's personal skill roots, and one file from them.
 	// The file route serves only what lies inside those roots; registered in control-plane too.
-	mux.HandleFunc("GET /skills/catalog", sessionx.HandleSkillCatalog)
-	mux.HandleFunc("GET /skills/file", sessionx.HandleSkillFile)
+	mux.HandleFunc("GET /skills/catalog", skillsx.HandleSkillCatalog)
+	mux.HandleFunc("GET /skills/file", skillsx.HandleSkillFile)
 	// The "committed" verdict for the changed-files bar (docs/log/68 P2). Separate from the
 	// transcript's own list: it returns only paths that appeared in a commit made since the
 	// session started.
@@ -522,7 +523,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /repos/{name}/autorun-file/instruction", gitx.HandleAutorunInstruction)
 	// The launch modal's skill picker: the mirror's list for a session not started yet
 	// (?kind=, ?subdir=). Registered in control-plane/routes.go too.
-	mux.HandleFunc("GET /repos/{name}/skills", sessionx.HandleRepoSkills)
+	mux.HandleFunc("GET /repos/{name}/skills", skillsx.HandleRepoSkills)
 	// Branch naming resolver (ADR 0103 decision 7): the effective rule, a name for an item or
 	// a session, and the advisory check of a typed name.
 	mux.HandleFunc("GET /repos/{name}/branch-rule", handleGetBranchRule)
