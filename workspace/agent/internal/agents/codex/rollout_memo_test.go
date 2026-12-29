@@ -16,9 +16,9 @@ import (
 func countGlobs(t *testing.T) *int {
 	t.Helper()
 	n := 0
-	orig := rolloutGlob
-	rolloutGlob = func(p string) ([]string, error) { n++; return orig(p) }
-	t.Cleanup(func() { rolloutGlob = orig })
+	orig := rolloutSearch
+	rolloutSearch = func(root, id string) []string { n++; return orig(root, id) }
+	t.Cleanup(func() { rolloutSearch = orig })
 	return &n
 }
 
