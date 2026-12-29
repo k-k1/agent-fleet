@@ -881,6 +881,7 @@ func (h *threadHandle) pump() {
 		h.tq().Settle(t)
 		if h.gen == gen {
 			h.running = false
+			h.noteIdleAsk()
 		}
 		h.mu.Unlock()
 	}
@@ -967,6 +968,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		}
 		alive := h.alive
 		h.reopenAsk(in.ClientMessageID)
+		waiting := h.waitingAsk("")
 		h.mu.Unlock()
 		if !sameGen {
 			return // reconciliation already installed a new-generation snapshot
@@ -990,7 +992,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 				failure = "[error] " + err.Error()
 			}
 		}
-		agents.MarkTurnEndErr(h.slotSid, st, failure)
+		agents.MarkTurnEndLeaving(h.slotSid, st, failure, agents.TurnLeft{Waiting: waiting})
 		h.setState(st)
 		return
 	}
@@ -1065,6 +1067,7 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	}
 	if err == nil {
 		h.reopenAsk(id) // the member took their answer back
+		h.noteIdleAsk()
 		item.Text = readableReply(item.Text)
 	}
 	return item, err
@@ -1094,6 +1097,7 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	out := h.tq().Interrupt(opts, running)
 	h.withdrawAsks("")
 	h.withdrawDiscarded(out.Result.Discard)
+	h.noteIdleAsk()
 	if d := out.Result.Discard; d != nil {
 		shown := readableDiscard(*d)
 		out.Result.Discard = &shown
@@ -1590,7 +1594,12 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			// counts as terminal.
 			h.mu.Lock()
 			mismatch := h.turnID != "" && p.Turn.ID != "" && h.turnID != p.Turn.ID
-			left := h.leftOpen(st)
+			left := agents.TurnLeft{Question: h.leftOpen(st)}
+			if st == agents.TurnCompleted {
+				left.Waiting = h.waitingAsk("")
+			} else {
+				left.Waiting = h.waitingAsk(p.Turn.ID)
+			}
 			h.mu.Unlock()
 			if mismatch {
 				return
@@ -1610,6 +1619,7 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			startQueued := false
 			if !pumpDriven {
 				h.running = false
+				h.noteIdleAsk()
 				startQueued = h.tq().Len() > 0 && !h.pumping && h.alive
 				if startQueued {
 					h.pumping = true

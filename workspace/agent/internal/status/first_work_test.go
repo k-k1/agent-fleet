@@ -1,0 +1,96 @@
+package status
+
+import "testing"
+
+const asks = "call_1"
+
+// asked is a session whose first turn ended with a question open.
+func asked(t *testing.T, sid string) {
+	t.Helper()
+	armed(t, sid, false)
+	PersistTurnStart(sid, "task")
+	PersistEndedTurn(sid, "idle", EndedTurn{ManagedCompleted: true, Question: asks})
+	if w := FirstWork(sid); !w.Asking || w.Ended {
+		t.Fatalf("a question is open: %+v", w)
+	}
+	if ft, ok := ReadFirstTurn(sid); !ok || ft.Outcome != TurnOutcomeClean {
+		t.Fatalf("the first turn's own end: %+v %v", ft, ok)
+	}
+}
+
+func TestFirstWorkEndsWithTheTurnThatTakesTheAnswer(t *testing.T) {
+	const sid = "work-answer"
+	asked(t, sid)
+	PersistTurnEnd(sid, "idle") // the end of the turn that asked, told twice
+	if w := FirstWork(sid); !w.Asking {
+		t.Errorf("after a repeated end: %+v", w)
+	}
+	for _, leaves := range []string{"call_2", ""} {
+		PersistTurnStart(sid, "answer"+leaves)
+		PersistRev(sid, "working")
+		if w := FirstWork(sid); !w.Asking {
+			t.Errorf("the answer is being worked on: %+v", w)
+		}
+		PersistEndedTurn(sid, "idle", EndedTurn{Reason: TurnEndReasonFailed, Question: leaves})
+		if w := FirstWork(sid); w.Asking != (leaves != "") {
+			t.Errorf("a turn that left %q: %+v", leaves, w)
+		}
+	}
+	w := FirstWork(sid)
+	if !w.Ended || w.Unseen || w.Outcome != TurnEndReasonFailed || w.At == "" {
+		t.Errorf("the end is the last turn's: %+v", w)
+	}
+	PersistTurnStart(sid, "later")
+	PersistTurnEnd(sid, "idle")
+	Remove(sid)
+	if got := FirstWork(sid); got != w {
+		t.Errorf("a later turn changed it: %+v, was %+v", got, w)
+	}
+	if ft, _ := ReadFirstTurn(sid); ft.Outcome != TurnOutcomeClean {
+		t.Errorf("a delivery is judged by its first turn alone: %+v", ft)
+	}
+}
+
+func TestFirstWorkEndsWithoutAnAnswer(t *testing.T) {
+	start := func(sid string) { PersistTurnStart(sid, "a") }
+	for name, c := range map[string]struct {
+		do   func(sid string)
+		want WorkEnd
+	}{
+		"skipped":                     {func(sid string) { NoteIdleQuestion(sid, "") }, WorkEnd{Ended: true, Outcome: TurnOutcomeClean}},
+		"another waits":               {func(sid string) { NoteIdleQuestion(sid, "call_2") }, WorkEnd{Asking: true}},
+		"the answer did not arrive":   {func(sid string) { start(sid); NoteIdleQuestion(sid, asks); NoteIdleQuestion(sid, "") }, WorkEnd{Ended: true, Outcome: TurnOutcomeClean}},
+		"its turn ended out of sight": {func(sid string) { start(sid); NoteIdleQuestion(sid, "") }, WorkEnd{Ended: true, Unseen: true}},
+		"stopped":                     {Remove, WorkEnd{Ended: true, Unseen: true}},
+		"its turn was interrupted": {func(sid string) {
+			start(sid)
+			NoteFirstTurnCancelled(sid)
+			PersistTurnEnd(sid, "idle")
+		}, WorkEnd{Ended: true, Outcome: TurnEndReasonAborted}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked(t, "work-none")
+			c.do("work-none")
+			got := FirstWork("work-none")
+			if (got.At != "") != (c.want.Ended && !c.want.Unseen) {
+				t.Errorf("at %q", got.At)
+			}
+			got.At = ""
+			if got != c.want {
+				t.Errorf("%+v, want %+v", got, c.want)
+			}
+		})
+	}
+	const sid = "work-plain"
+	armed(t, sid, false)
+	PersistTurnStart(sid, "task")
+	NoteIdleQuestion(sid, asks)
+	if w := FirstWork(sid); w != (WorkEnd{}) {
+		t.Errorf("a first turn without an end: %+v", w)
+	}
+	PersistTurnEnd(sid, "idle")
+	NoteIdleQuestion(sid, asks)
+	if w := FirstWork(sid); !w.Ended {
+		t.Errorf("a question of a later turn reopened it: %+v", w)
+	}
+}

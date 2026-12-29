@@ -123,6 +123,17 @@ func openQuestion(m session.Meta) (id string, known bool) {
 	return "", true
 }
 
+// openQuestionOf is openQuestion by sid, "" when nothing tells of one.
+func openQuestionOf(sid string) string {
+	for _, m := range session.ListMetas() {
+		if session.UUID(m.Dir, m.Name) == sid {
+			id, _ := openQuestion(m)
+			return id
+		}
+	}
+	return ""
+}
+
 // paneAsksMember reports that m's live pane may take typed text as the answer to a question put
 // to the member: it has one open, or the read that would tell failed. No dialog is up, so
 // promptBlocker lets the member's own text through.

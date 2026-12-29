@@ -206,7 +206,11 @@ func RunSessionStatusHook(args []string) {
 		if h.agentID == "" {
 			status.ResetCalls(sid)
 		}
-		status.PersistTurnEndFor(sid, state, turnEndReasonFor(notifyState), turnPromptID(sid, h))
+		end := status.EndedTurn{Reason: turnEndReasonFor(notifyState), PromptID: turnPromptID(sid, h)}
+		if codexMarker && h.agentID == "" && end.Reason == "" {
+			end.Question = openQuestionOf(sid)
+		}
+		status.PersistEndedTurn(sid, state, end)
 		if !codexMarker {
 			// A finished turn means the transcript has real content; a later missing jsonl is
 			// then a deletion, not a session that never talked (claude.ErrTranscriptLost).

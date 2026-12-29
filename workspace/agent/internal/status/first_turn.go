@@ -64,6 +64,13 @@ type FirstTurn struct {
 	Outcome string `json:"outcome,omitempty"`
 	EndedAt string `json:"endedAt,omitempty"`
 	Ms      int64  `json:"ms,omitempty"`
+	// What follows a first turn that ended with a question open (first_work.go). The fields above
+	// stay the first turn's own.
+	Question  string `json:"question,omitempty"`  // the question left open, "" once nothing is followed
+	Answering bool   `json:"answering,omitempty"` // a turn started since the question was left
+	Unseen    bool   `json:"unseen,omitempty"`    // that turn's end, or the question's, went unseen
+	LastEnd   string `json:"lastEnd,omitempty"`   // the end of the turn that took the answer
+	LastWay   string `json:"lastWay,omitempty"`   // and its outcome
 }
 
 var firstTurns = fstore.JSON[FirstTurn](paths.AgentStateDir, "session-first-turn", ".json")
@@ -111,10 +118,16 @@ func UnmarkFirstTurnDelivering(sid string) {
 // stop, a heal): a turn still open is one whose end may now go unseen. A settled ledger stays.
 func voidOpenFirstTurn(sid string) {
 	for _, ledger := range turnLedgers {
-		if t, ok := ledger.Read(sid); ok && !t.Done && !t.Void && t.Starts > 0 {
+		t, ok := ledger.Read(sid)
+		switch {
+		case ok && !t.Done && !t.Void && t.Starts > 0:
 			t.Void = true
-			_ = ledger.Write(sid, t)
+		case ok && t.Question != "":
+			t.Question, t.Unseen = "", true
+		default:
+			continue
 		}
+		_ = ledger.Write(sid, t)
 	}
 }
 
@@ -126,7 +139,7 @@ func NoteFirstTurnCancelled(sid string) {
 	unlock, _ := lockSid(sid)
 	defer unlock()
 	t, ok := firstTurns.Read(sid)
-	if !ok || t.Done || t.Void || t.Starts != 1 {
+	if !ok || t.Void || t.Starts != 1 || t.Done && !t.Answering {
 		return
 	}
 	t.Interrupted = true
@@ -246,6 +259,10 @@ func noteFirstTurnWrite(sid string, s SessionStatus) {
 
 func noteTurnWrite(ledger fstore.Store[FirstTurn], sid string, s SessionStatus) {
 	t, ok := ledger.Read(sid)
+	if ok && t.Question != "" {
+		followAnswer(ledger, sid, t, s)
+		return
+	}
 	if !ok || t.Done || t.Void {
 		return
 	}
@@ -306,6 +323,9 @@ func noteTurnWrite(ledger fstore.Store[FirstTurn], sid string, s SessionStatus) 
 			break
 		}
 		settleFirstTurn(&t, s.TurnEndAt, s.TurnEndReason)
+		if t.Done {
+			t.Question = s.leaves
+		}
 	default:
 		return
 	}
@@ -327,16 +347,19 @@ func settleFirstTurn(t *FirstTurn, endedAt, reason string) {
 	}
 	t.Done, t.EndedAt = true, end.UTC().Format(time.RFC3339)
 	t.Ms = max(end.Sub(start).Milliseconds(), 0)
+	t.Outcome = t.outcomeOf(reason)
+}
+
+func (t FirstTurn) outcomeOf(reason string) string {
 	switch {
 	case t.NoReason:
-		t.Outcome = ""
+		return ""
 	case reason == "" && t.Interrupted:
-		t.Outcome = TurnEndReasonAborted
+		return TurnEndReasonAborted
 	case reason == "":
-		t.Outcome = TurnOutcomeClean
-	default:
-		t.Outcome = reason
+		return TurnOutcomeClean
 	}
+	return reason
 }
 
 // noteObservedFirstTurnEnd is RecordTurnEnd's half: a poll saw the running turn end, for a kind

@@ -34,6 +34,7 @@ type SessionStatus struct {
 	startRanFrom     time.Time // when a turn recorded late first showed on the host, zero when not known
 	input            bool      // a working write for a prompt just sent, against an answer or a key press
 	managedCompleted bool
+	leaves           string // EndedTurn.Question
 	State            string `json:"state"` // "working" | "idle"
 	TS               string `json:"ts"`    // RFC3339
 	// TurnEnd marks an idle that was written by a turn's ACTUAL end (Stop hook /
@@ -302,7 +303,7 @@ func PersistTurnEndReason(sid, state, reason string) {
 // PersistTurnEndFor is PersistTurnEndReason that also closes turn promptID in the ledger
 // (SessionStatus.PromptID). An empty promptID writes no ledger entry.
 func PersistTurnEndFor(sid, state, reason, promptID string) {
-	persistTurnEnd(sid, state, reason, promptID, false)
+	PersistEndedTurn(sid, state, EndedTurn{Reason: reason, PromptID: promptID})
 }
 
 // SettlePolledTurnEnd is PersistTurnEnd for an end a poll inferred for the working revision rev.
@@ -340,12 +341,22 @@ func SettlePolledTurnEnd(sid, rev string, exact bool) bool {
 // PersistManagedTurnCompleted records a driver's positive completion event. Other idle writes
 // include inferred poll results and cancellations whose wire reason is also empty.
 func PersistManagedTurnCompleted(sid string) {
-	persistTurnEnd(sid, "idle", "", "", true)
+	PersistEndedTurn(sid, "idle", EndedTurn{ManagedCompleted: true})
 }
 
-// persistTurnEnd writes an end its caller was told of (a hook, or the driver that ran the turn), so
+// EndedTurn is what the caller of PersistEndedTurn knows of the turn.
+type EndedTurn struct {
+	Reason   string // PersistTurnEndReason
+	PromptID string // PersistTurnEndFor
+	// ManagedCompleted: PersistManagedTurnCompleted.
+	ManagedCompleted bool
+	// Question is the id of a question that still waits although the turn ended (FirstWork).
+	Question string
+}
+
+// PersistEndedTurn writes an end its caller was told of (a hook, or the driver that ran the turn), so
 // it is always exact; an end a poll inferred goes through SettlePolledTurnEnd.
-func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) {
+func PersistEndedTurn(sid, state string, end EndedTurn) {
 	cur, _ := Read(sid)
 	observed := observedTurnEnd(sid, cur.Rev)
 	// Taken here, before any wait for the lock: a duplicate Stop that reached this point in the
@@ -368,8 +379,8 @@ func persistTurnEnd(sid, state, reason, promptID string, managedCompleted bool) 
 	// this end back: nobody reports it a second time.
 	_ = WriteCompletionKey(sid, at)
 	persistLocked(sid, SessionStatus{
-		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: reason, TurnEndExact: true, PromptID: promptID,
-		managedCompleted: managedCompleted,
+		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: end.Reason, TurnEndExact: true, PromptID: end.PromptID,
+		managedCompleted: end.ManagedCompleted, leaves: end.Question,
 	})
 }
 

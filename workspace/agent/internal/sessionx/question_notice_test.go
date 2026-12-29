@@ -398,3 +398,59 @@ func TestAChatReplyAnswersTheCodexQuestion(t *testing.T) {
 		}
 	}
 }
+
+// A thread the assistant started ends with the turn that takes the answer, not with the one that asked.
+func TestAThreadGoesOnThroughACodexQuestion(t *testing.T) {
+	m, sid := codexAsking(t, "cxq_thread")
+	fakeModalTmux(t, time.Date(2026, 9, 30, 2, 24, 47, 0, time.UTC), "")
+	m.CreatedAt = "c1"
+	session.WriteMeta(m)
+	hook := func(state, turn string) {
+		t.Helper()
+		feedCodexStatusHook(t, state, sid, `{"session_id":"01a0ee31-0000-7000-8000-000000000021","turn_id":"`+turn+`"}`)
+	}
+	see := func(when string, ended bool) {
+		t.Helper()
+		if s := ThreadOf(m.Name, "c1"); !s.Read || s.Gone || s.Ended != ended || ended && (s.Outcome != status.TurnOutcomeClean || s.EndedAt == "") {
+			t.Errorf("%s: %+v", when, s)
+		}
+	}
+	status.ArmFirstTurn(sid, false)
+	status.MarkFirstTurnDelivering(sid, "")
+	hook("working", "t1")
+	hook("idle", "t1")
+	see("the turn left a question", false)
+	hook("idle", "t1")
+	see("its end was told twice", false)
+	hook("working", "t2")
+	see("the answer is being worked on", false)
+	writeCodexRollout(t, "01a0ee31-0000-7000-8000-000000000021", cxTurnStart, cxAsk, cxAskOut, cxTurnEnd,
+		strings.ReplaceAll(cxTurnStart, "t1", "t2"),
+		`{"timestamp":"2026-09-30T02:26:47Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Cat"}]}}`,
+		strings.ReplaceAll(cxTurnEnd, "t1", "t2"))
+	hook("idle", "t2")
+	see("the answer's turn ended", true)
+}
+
+func TestADiscardedQuestionEndsItsThread(t *testing.T) {
+	m, sid := codexAsking(t, "cxq_discard")
+	m.CreatedAt = "c1"
+	session.WriteMeta(m)
+	status.ArmFirstTurn(sid, false)
+	status.MarkFirstTurnDelivering(sid, "k")
+	status.PersistTurnStart(sid, "k")
+	status.PersistEndedTurn(sid, "idle", status.EndedTurn{Question: "call_q"})
+	status.WritePendingQuestionCall(sid, json.RawMessage(`[{"question":"Which animal?"}]`), "call_q")
+	if !status.PromoteCarried(sid, "stopped") {
+		t.Fatal("the question was not carried")
+	}
+	if s := ThreadOf(m.Name, "c1"); s.Ended {
+		t.Errorf("the carried question can still be answered: %+v", s)
+	}
+	if w := callHandler(HandleSessionCarriedAnswer, http.MethodPost, m.Name, `{"decision":"discard"}`); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if s := ThreadOf(m.Name, "c1"); !s.Ended || s.Outcome != status.TurnOutcomeClean {
+		t.Errorf("discarded: %+v", s)
+	}
+}

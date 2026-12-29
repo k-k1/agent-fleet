@@ -154,7 +154,8 @@ type ThreadSight struct {
 	Display  string
 	// MovedTo is the session that took its place, with MovedAt as its CreatedAt.
 	MovedTo, MovedAt string
-	// Ended: the turn of the first instruction has an outcome, or can no longer get one.
+	// Ended: the work of the first instruction has an outcome, or can no longer get one. A turn that
+	// left a question open does not end it (status.FirstWork).
 	Ended   bool
 	Outcome string
 	EndedAt string
@@ -184,10 +185,13 @@ func ThreadOf(name, created string) ThreadSight {
 		}
 	}
 	sid := session.UUID(m.Dir, m.Name)
-	t, done := status.ReadFirstTurn(sid)
+	work := status.FirstWork(sid)
 	switch {
-	case done:
-		s.Ended, s.Outcome, s.EndedAt = true, t.Outcome, t.EndedAt
+	case work.Unseen:
+		s.Ended, s.Outcome = true, ThreadUnseen
+	case work.Ended:
+		s.Ended, s.Outcome, s.EndedAt = true, work.Outcome, work.At
+	case work.Asking && s.MovedTo == "":
 	case m.InitialPromptState == session.InitialPromptFailed:
 		s.Ended, s.Outcome = true, ThreadNotDelivered
 	case m.InitialPromptState == session.InitialPromptUnknown || status.FirstTurnOver(sid) || s.MovedTo != "":

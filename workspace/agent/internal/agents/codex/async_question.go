@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -163,6 +164,33 @@ func (h *threadHandle) leftOpen(st agents.TurnState) *agents.Interaction {
 	return nil
 }
 
+// waitingAsk is the id of a question that is not settled, one whose answer is on its way included,
+// "" for none. except is a turn whose own questions end with it. Caller holds h.mu.
+func (h *threadHandle) waitingAsk(except string) string {
+	for _, a := range h.asks {
+		if except == "" || a.turnID != except {
+			return a.inter.ID
+		}
+	}
+	for _, a := range h.answering {
+		return a.inter.ID
+	}
+	return ""
+}
+
+// noteIdleAsk tells the session's first work which question waits while nothing runs. With a turn
+// running or input queued the turn's end tells it. Caller holds h.mu.
+func (h *threadHandle) noteIdleAsk() {
+	if !h.alive || h.running || h.turnID != "" || h.tq().Len() > 0 {
+		return
+	}
+	id := h.waitingAsk("")
+	if c, ok := status.ReadCarried(h.slotSid); ok && id == "" && c.Kind == "question" {
+		id = cmp.Or(c.AskID, "carried") // answered or discarded on its own route
+	}
+	status.NoteIdleQuestion(h.slotSid, id)
+}
+
 // noteItem takes a started or completed item of the thread. The same question arrives with both.
 func (h *threadHandle) noteItem(cl *appClient, turnID string, it wireItem) {
 	if it.Type == "userMessage" {
@@ -275,6 +303,7 @@ func (h *threadHandle) restoreAsks(cl *appClient, open []*asyncAsk) {
 		}
 	}
 	h.asks = open
+	h.noteIdleAsk()
 }
 
 // memberSteersPastAsk reports that in should join the running turn instead of queueing behind it.
@@ -312,6 +341,7 @@ func (h *threadHandle) respondAsync(reply agents.InteractionReply) (handled bool
 		asking := h.turnID != "" && h.turnID == ask.turnID
 		if !asking {
 			h.withdrawAsk(ask.inter.ID)
+			h.noteIdleAsk()
 		}
 		st := h.shownState()
 		h.mu.Unlock()
@@ -365,6 +395,7 @@ func (h *threadHandle) respondAsync(reply agents.InteractionReply) (handled bool
 	case err == nil:
 		h.mu.Lock()
 		h.answerDelivered(in)
+		h.noteIdleAsk() // the turn that took it can have ended before the reply came
 		st := h.shownState()
 		h.mu.Unlock()
 		h.emit(agents.Event{Kind: "turn_state", TurnState: st})
