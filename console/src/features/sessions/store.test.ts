@@ -232,6 +232,18 @@ describe("sessions store", () => {
     expect(useSessionsStore.getState().sessions.map((s) => s.alive)).toEqual([false]);
   });
 
+  it("names the user in the reason when another one signed in", async () => {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: { code: "signed_in_as_other", message: "x" } }), { status: 403 }));
+    const { setUser } = await import("../../core/api/client.ts");
+    setUser("first");
+    try {
+      await expect(useSessionsStore.getState().start("ssko6g5")).resolves.toBe(false);
+    } finally {
+      setUser("");
+    }
+    expect(toastMock.mock.calls[0][0]).toBe(tMaybe("err.signed_in_as_other", { user: "first" }));
+  });
+
   it("reports a failed resume instead of swallowing it", async () => {
     fetchMock
       .mockRejectedValueOnce(new Error("502")) // POST …/start

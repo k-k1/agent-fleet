@@ -660,5 +660,6 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.catalog_pin_unconfirmed": "Agent Fleet's server could not confirm where this server signs in now, so its sign-in is not used. Try again shortly.",
   "err.catalog_pin_moved": "Your administrator changed where this server signs in. Refresh the tenant's servers, then sign in again.",
   "err.not_catalog_server": "This server was not added from the MCP catalog.",
+  "err.signed_in_as_other": "This page is open as {user}, but this browser is now signed in as someone else, so nothing was saved. Sign in as {user} again to save it, or copy what you need and reload the page.",
   "err.catalog_ref_lost": "This server's catalog record was lost. Remove the server and add it from the catalog again.",
 };

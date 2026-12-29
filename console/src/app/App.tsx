@@ -13,6 +13,7 @@ import { useT } from "../lib/i18n/index.ts";
 import { startPushChannel, restartPush } from "../core/push/events.ts";
 import { forgetProvidedRev } from "../features/settings/tenant/providedRevision.ts";
 import { wirePushApply } from "../core/push/wire.ts";
+import { wireWriteRefusedToast } from "../features/auth/writeRefusedToast.ts";
 import { PushPausedNote } from "./PushPausedNote.tsx";
 import { useWorkspaceStore, startWorkspacePolling } from "../core/store/workspace.ts";
 import { useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
@@ -260,6 +261,7 @@ export function App() {
     // so the first snapshot frame is not dropped. The pollers still start as the fallback
     // and skip their tick while pushHealthy.
     const unPushApply = wirePushApply();
+    const unWriteRefused = wireWriteRefusedToast();
     const stopPush = startPushChannel();
     const stopWsPoll = startWorkspacePolling();
     const stopSessPoll = startSessionsPolling();
@@ -298,6 +300,7 @@ export function App() {
       window.removeEventListener("focus", refreshPrefs);
       unHistory();
       unKeys();
+      unWriteRefused();
       unRailReveals();
       unReconcile();
       unBrowserReconcile();

@@ -119,6 +119,8 @@ its own (`withPreviewResolved`), because a new tab cannot carry the tenant heade
 2. **Resolve the identity** — email → identity (`dev` uses the fixed `DEV_USER`). A
    person with no membership joins a tenant whose auto-join domain matches, or is
    provisioned into the default tenant (`AF_PROVISION=auto`) or refused (`invite`).
+   A write that names another user than the signed-in one (`X-AF-User`) was refused before
+   this, right behind the auth gate (`writegate.CheckUser`, [05 §5.4](05-api.md#54-cross-cutting-rules)).
 3. **Check the membership** — `X-AF-Tenant`, then the query fallback.
 4. **Resolve the workspace runtime** — membership → workspace row (allocating one if
    needed, §3.3) → unwrap the DEK (§3.4) → build the Runtime through the factory,

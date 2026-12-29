@@ -14,7 +14,8 @@ import { useLaunchSeed, useLaunchTarget, useReposStore } from "../repos/store.ts
 import { useSessionUI } from "../sessions/ui.ts";
 import { openSessionByName } from "../sessions/open.ts";
 import { workItemPageURL } from "../workitems/pageUrl.ts";
-import { isTransientErr } from "../../core/api/client.ts";
+import { errText, isTransientErr } from "../../core/api/client.ts";
+import { WRITE_REFUSED_CODE } from "../../core/auth/writeRefused.ts";
 import { assistantStart } from "./api.ts";
 import type { Fact, MainView, Message, ShownOffer, Thread } from "./api.ts";
 import { factWhy } from "./facts.ts";
@@ -90,7 +91,7 @@ export function Start({ f, shown, thread, opens, reload }: { f: Fact; shown?: Sh
       // Without an answer of the Agent's own the session can have been started.
       const e = r && "error" in r && !isTransientErr(r) ? r.error : undefined;
       next = {
-        failed: !e ? tr("asst.main.start.no_answer") : (tMaybe(`err.${e.code}`) ?? tr("asst.main.start.failed", { why: e.message || e.code || "" })),
+        failed: !e ? tr("asst.main.start.no_answer") : e.code === WRITE_REFUSED_CODE ? errText(e) : (tMaybe(`err.${e.code}`) ?? tr("asst.main.start.failed", { why: e.message || e.code || "" })),
         unsure: !e || UNSURE.includes(e.code ?? ""),
         sent,
       };

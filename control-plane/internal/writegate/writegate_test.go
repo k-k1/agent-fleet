@@ -127,3 +127,42 @@ func TestConsoleFrameHeaders(t *testing.T) {
 		t.Errorf("the user's preview app keeps its own framing policy")
 	}
 }
+
+func TestPolicyCheckUser(t *testing.T) {
+	p := Policy{Exempt: func(path string) bool { return strings.HasPrefix(path, "/internal/") }}
+	const me = "a.b+c@example.com"
+	cases := []struct {
+		name, method, path, named, signedInAs string
+		refused                               bool
+	}{
+		{"the same user", "PUT", "/api/fs/file", url.PathEscape(me), me, false},
+		{"fully percent-encoded, as encodeURIComponent writes it", "PUT", "/api/fs/file", "a.b%2Bc%40example.com", me, false},
+		{"the same address in another case", "PUT", "/api/fs/file", "A.B%2BC%40Example.com", me, false},
+		{"a non-ASCII address", "PUT", "/api/fs/file", "%E5%B1%B1@example.com", "山@example.com", false},
+		{"an address whoami could only answer with replacement characters", "PUT", "/api/fs/file", "%EF%BF%BD%EF%BF%BD@example.com", "\xe9\xe8@example.com", false},
+		{"no user named", "PUT", "/api/fs/file", "", me, false},
+		{"nobody signed in", "PUT", "/api/fs/file", "other@example.com", "", false},
+		{"another user, a read", "GET", "/api/fs/file", "other@example.com", me, false},
+		{"another user, an exempt path", "POST", "/internal/x", "other@example.com", me, false},
+		{"another user, PUT", "PUT", "/api/fs/file", "other@example.com", me, true},
+		{"another user, POST", "POST", "/api/memos", "other@example.com", me, true},
+		{"another user, PATCH", "PATCH", "/api/memos/1", "other@example.com", me, true},
+		{"another user, DELETE", "DELETE", "/api/memos/1", "other@example.com", me, true},
+		{"a malformed name", "PUT", "/api/fs/file", "%zz", me, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := httptest.NewRequest(c.method, "https://console.test"+c.path, nil)
+			if c.named != "" {
+				r.Header.Set(UserHeader, c.named)
+			}
+			rej := p.CheckUser(r, c.signedInAs)
+			if (rej != nil) != c.refused {
+				t.Fatalf("rejection = %+v, want refused %v", rej, c.refused)
+			}
+			if rej != nil && (rej.Status != http.StatusForbidden || rej.Code != "signed_in_as_other") {
+				t.Errorf("rejection = %d %s, want 403 signed_in_as_other", rej.Status, rej.Code)
+			}
+		})
+	}
+}

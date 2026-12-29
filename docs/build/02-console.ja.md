@@ -119,7 +119,9 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
   セッション（shell・SSM）や Agent Fleet の外での変更を拾う唯一の道でもある。自動の読み直しで
   **増えた行**は数秒だけ強調される（`.fs-new`）。
 - **ネットワークへの扉は `core/api/client.ts` だけ。** これが `window.fetch` を差し替えるので、素の
-  `fetch` を含む全リクエストが `X-AF-Tenant` ヘッダを運ぶ。WebSocket・新しいタブ・ダウンロードは
+  `fetch` を含む全リクエストが `X-AF-Tenant` ヘッダを運び、Control Plane への書き込みはさらに
+  `X-AF-User`（そのページを開いているユーザー）を運ぶ。後から送る書き込みは、作った時点の両方を
+  固定して持つ。WebSocket・新しいタブ・ダウンロードは
   ヘッダを運べないので `?tenant=` を付ける（[05 §5.4](05-api.ja.md#54-横断規約)）。呼び出し側が
   頼ってよい規則:
   - `api()` は **HTTP エラーで reject しない**。`{error: {code, …}}` で resolve する。reject するのは

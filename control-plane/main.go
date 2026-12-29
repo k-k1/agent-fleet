@@ -709,9 +709,7 @@ func main() {
 	// In oauth mode the CP is the edge (behind Funnel): gate every request on a
 	// verified session. dev/proxy modes keep the prior behavior (no gate; proxy
 	// trusts the upstream oauth2-proxy header).
-	// Invalidation of the shared sessions read sits on the mux itself (agent_sessions_share.go).
-	invalidating := cfg.mgr.invalidatesSessionsOnWrite(mux)
-	guarded := cfg.mgr.ssh().Gate(browserWriteGate(invalidating))
+	guarded := cfg.guard(mux)
 	var handler http.Handler = guarded
 	if cfg.mgr.authMode == "oauth" {
 		if provErr != nil {
@@ -1104,6 +1102,27 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // come from the authGate registry (routes.go) so a newly exempted route is never also CSRF-checked
 // by a stale copy of the list, and no cookie-authenticated route can be exempt by omission.
 var writeGatePolicy = writegate.Policy{Exempt: isAuthExempt, SameOrigin: checkWSOrigin, Multipart: multipartUploadRoute}
+
+// guard puts the write checks in front of the mux. authGate goes around it, never inside: the user
+// check compares with the identity header authGate sets.
+func (c config) guard(mux http.Handler) http.Handler {
+	// Invalidation of the shared sessions read sits on the mux itself (agent_sessions_share.go).
+	return c.mgr.ssh().Gate(browserWriteGate(c.mgr.writeUserGate(c.mgr.invalidatesSessionsOnWrite(mux))))
+}
+
+// writeUserGate refuses a write made as another user than the one signed in (writegate.CheckUser).
+func (m *manager) writeUserGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The raw header, as whoami reports it: resolveIdentity has no email under AUTH=dev.
+		if rej := writeGatePolicy.CheckUser(r, r.Header.Get(m.emailHeader)); rej != nil {
+			writeAPIErr(w, &apiError{rej.Status, rej.Code, rej.Message})
+			return
+		}
+		// Checked, so nothing behind this (a relay to the Agent included) has a use for the address.
+		r.Header.Del(writegate.UserHeader)
+		next.ServeHTTP(w, r)
+	})
+}
 
 // browserWriteGate refuses cross-origin cookie-authenticated writes (see internal/writegate).
 func browserWriteGate(next http.Handler) http.Handler {

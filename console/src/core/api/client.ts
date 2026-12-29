@@ -8,6 +8,7 @@ import { isScopedFold, setFoldScope } from "../../lib/foldStore.ts";
 import { isKeptOnLogout } from "../../lib/keptStorageKeys.ts";
 import { signalAuthExpired } from "../auth/authExpired.ts";
 import { signalProviderRequired } from "../auth/providerRequired.ts";
+import { signalWriteRefused, WRITE_REFUSED_CODE, writeRefusedAs } from "../auth/writeRefused.ts";
 import { t, tMaybe } from "../../lib/i18n/index.ts";
 import { parseSearchQuery } from "../../lib/searchQuery.ts";
 import type { FleetGraphPage } from "../../types/fleetgraph.ts";
@@ -101,6 +102,37 @@ export function clearLocalState(): void {
   setFoldScope({ user: "", tenant: "" });
 }
 
+// Every write names the user this page is open as, next to the tenant, and the Control Plane refuses
+// it when the login cookie is another user's by now (control-plane/internal/writegate). Nothing is
+// sent while no user is known (before whoami answers, or without a login): such a write is accepted
+// as it always was. A caller that holds a write back pins the user it was made as by setting the
+// header itself, as with the tenant.
+const USER_HEADER = "X-AF-User";
+/** Percent-encoded: Headers throws on a character past U+00FF, which would fail the write here. */
+export const userHeader = (user: string): Record<string, string> => (user ? { [USER_HEADER]: encodeURIComponent(user) } : {});
+
+function isWrite(input: RequestInfo | URL, init: RequestInit): boolean {
+  const method = init.method ?? (typeof input === "object" && "method" in input ? input.method : "GET");
+  return !/^(GET|HEAD|OPTIONS)$/i.test(method);
+}
+
+/** The address of a signed-in person goes to the Control Plane only. */
+function isOwnOrigin(input: RequestInfo | URL): boolean {
+  const url = typeof input === "object" && "url" in input ? input.url : String(input);
+  return new URL(url, document.baseURI).origin === new URL(document.baseURI).origin;
+}
+
+/** Tells whether the answer to a write naming a user is the refusal. Waited for before the caller
+ *  gets the answer, so that errText can name the user when the caller shows it. */
+async function noteWriteRefused(res: Response, named: string): Promise<void> {
+  const code = await res
+    .clone()
+    .json()
+    .then((b) => b?.error?.code)
+    .catch(() => undefined);
+  if (code === WRITE_REFUSED_CODE) signalWriteRefused(decodeURIComponent(named));
+}
+
 const _fetch = window.fetch.bind(window);
 // When AUTH=oauth the Control Plane gates every request on a verified Google
 // session and answers an expired/absent one with 401 on XHR. Rather than silently
@@ -114,8 +146,16 @@ window.fetch = (input: RequestInfo | URL, init: RequestInit = {}): Promise<Respo
     if (!h.has("X-AF-Tenant")) h.set("X-AF-Tenant", selectedTenant);
     init = { ...init, headers: h };
   }
-  return _fetch(input, init).then((res) => {
+  const write = isWrite(input, init);
+  if (write && currentUser && isOwnOrigin(input)) {
+    const h = new Headers(init.headers || {});
+    if (!h.has(USER_HEADER)) h.set(USER_HEADER, encodeURIComponent(currentUser));
+    init = { ...init, headers: h };
+  }
+  const named = write ? new Headers(init.headers || {}).get(USER_HEADER) : null;
+  return _fetch(input, init).then(async (res) => {
     if (res.status === 401) signalAuthExpired();
+    if (res.status === 403 && named) await noteWriteRefused(res, named);
     return res;
   });
 };
@@ -177,6 +217,7 @@ const MODEL_LOAD_FAILED_RE = /cannot load its models/;
 // errText turns a `res.error` ({code, message}) into a user-facing string.
 export const errText = (error: ApiError | string | null | undefined): string => {
   if (error && typeof error === "object") {
+    if (error.code === WRITE_REFUSED_CODE) return t("err.signed_in_as_other", { user: writeRefusedAs() || currentUser });
     const localized = error.code ? tMaybe("err." + error.code) : undefined;
     if (localized && error.code === "prompt_left_in_box" && MODEL_LOAD_FAILED_RE.test(error.message ?? "")) {
       return t("err.prompt_left_in_box_model_failed");
@@ -208,6 +249,8 @@ const BILINGUAL_MESSAGE_CODES = new Set([
   "terminal_busy",
   // The Agent's refusal of input to a session it retired: its message only repeats the line.
   "session_retired",
+  // Its message is a developer's line; the catalogue one says it with the user's name.
+  WRITE_REFUSED_CODE,
   // The invite refusals whose English message only repeats the catalogue line.
   "identity_in_other_tenant",
   "identity_bound_to_other_tenant",
@@ -1486,9 +1529,10 @@ import type {
 export const memoList = (tenant?: string): Promise<Memo[]> =>
   api("api/memos", tenant ? { headers: { "X-AF-Tenant": tenant } } : undefined);
 // `tenant`, when given, pins the memo to that tenant's queue instead of the one selected when
-// the request goes out (a stash that uploaded its files there).
-export const memoCreate = (input: MemoInput, tenant?: string): Promise<MemoCreated> =>
-  apiJSON("api/memos", "POST", input, tenant ? { "X-AF-Tenant": tenant } : undefined);
+// the request goes out (a stash that uploaded its files there). `user` pins the member it is made as
+// in the same way.
+export const memoCreate = (input: MemoInput, tenant?: string, user = ""): Promise<MemoCreated> =>
+  apiJSON("api/memos", "POST", input, tenant || user ? { ...(tenant ? { "X-AF-Tenant": tenant } : {}), ...userHeader(user) } : undefined);
 export const memoUpdate = (id: string, patch: MemoPatch): Promise<Memo> =>
   apiJSON(`api/memos/${encodeURIComponent(id)}`, "PATCH", patch);
 export const memoDelete = (id: string): Promise<Response> =>
@@ -1501,17 +1545,18 @@ export const memoDelete = (id: string): Promise<Response> =>
 // opens it with its Read tool) and the Console previews the basename via memoImageURL.
 // `hold` stores it already held for an unsent draft (memoImageHold), so no sweep can take it
 // before the caller has read the answer; the caller then owes the release.
-// `tenant` names the workspace to store it in when a draft outlives a tenant switch.
+// `tenant` names the workspace to store it in when a draft outlives a tenant switch, `user` the
+// member it is stored as when one outlives a change of the signed-in user.
 export function memoPasteImage(
   file: File,
-  opts?: { hold?: boolean; tenant?: string },
+  opts?: { hold?: boolean; tenant?: string; user?: string },
 ): Promise<{ status: number; path?: string; name?: string; error?: unknown }> {
   const fd = new FormData();
   fd.append("file", file, file.name || "pasted.png");
   return statusJSON(`api/memos/paste-image${opts?.hold ? "?hold=1" : ""}`, {
     method: "POST",
     body: fd,
-    ...(opts?.tenant ? { headers: { "X-AF-Tenant": opts.tenant } } : {}),
+    headers: { ...(opts?.tenant ? { "X-AF-Tenant": opts.tenant } : {}), ...userHeader(opts?.user ?? "") },
   });
 }
 

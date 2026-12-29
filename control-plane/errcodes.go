@@ -7,6 +7,9 @@ package main
 const (
 	errCodeQuotaSessions = "quota_sessions"
 
+	// A write that names another user than the one signed in (internal/writegate emits the literal).
+	errCodeSignedInAsOther = "signed_in_as_other"
+
 	// The owner's workspace is running but its session catalog could not be read
 	// (catalogSyncAPIError). Distinct from workspace_not_running, which sends the owner to
 	// start a workspace that is already up.

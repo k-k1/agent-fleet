@@ -134,7 +134,9 @@ Two conventions recur in them:
   outside Agent Fleet. Rows an automatic re-read added are highlighted for a few seconds
   (`.fs-new`).
 - **`core/api/client.ts` is the only door to the network.** It replaces `window.fetch`, so
-  every request — including a bare `fetch` — carries the `X-AF-Tenant` header. WebSockets,
+  every request — including a bare `fetch` — carries the `X-AF-Tenant` header, and every write to
+  the Control Plane also `X-AF-User`, the user the page is open as. A write that is held back
+  and sent later pins both as they were when it was made. WebSockets,
   new tabs and downloads cannot, and pass `?tenant=` instead
   ([05 §5.4](05-api.md#54-cross-cutting-rules)). The rules a caller relies on:
   - `api()` **does not reject on an HTTP error**; it resolves with `{error: {code, …}}`.
