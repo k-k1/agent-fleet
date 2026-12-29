@@ -175,6 +175,21 @@
 /* Mobile: icon + state dot only (decision 10) — topbar-right is already tight enough that
    the brand wraps to two lines (see the brand-stacked note in topbar.css). Everything else
    moves to the popover, opened by the same tap. */
+/* The pill only lives in the top bar. Below the whole bar and still right-aligned to the pill
+   (see the same rule in topbar.css). */
+@media (min-width: 761px) {
+  .engine-pill-wrap {
+    position: static;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .engine-popover {
+    top: calc(100% + 1px);
+    right: auto;
+    max-height: calc(100vh - 100% - 12px);
+    overflow-y: auto;
+  }
+}
 @media (max-width: 760px) {
   .engine-pill-wrap .engine-pill {
     padding: 4px 7px;
@@ -184,12 +199,17 @@
   .engine-pill-queue {
     display: none;
   }
+  /* Below the whole top bar, whichever row the pill is on (the bar is the containing block;
+     see topbar.css). */
+  .engine-pill-wrap {
+    position: static;
+  }
   .engine-popover {
-    position: fixed;
-    top: 48px;
+    top: calc(100% + 1px);
     right: 8px;
-    left: auto;
     max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 100% - 12px);
+    overflow-y: auto;
   }
 }
 

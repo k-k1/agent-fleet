@@ -1,5 +1,6 @@
-// The top bar fits a narrow phone instead of scrolling the page sideways (#7367). jsdom has no
-// layout, so the rule text is checked; widths were measured in headless Chromium.
+// The top bar fits its window instead of scrolling the page sideways, and its popovers do not
+// cover a wrapped second row (#7367, #7377). jsdom has no layout, so the rule text is checked;
+// widths and popover positions were measured in headless Chromium.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,9 +11,9 @@ const read = (f: string) =>
 const topbar = read("topbar.css");
 const engines = read("../features/engines/engines.css");
 
-/** Rules inside every `@media (max-width: <px>px)` block, keyed by whitespace-collapsed selector. */
-function narrowRules(px: number, css = topbar): Record<string, string> {
-  const head = `@media (max-width: ${px}px) {`;
+/** Rules inside every `@media (<query>)` block, keyed by whitespace-collapsed selector. */
+function mediaRules(query: string, css: string): Record<string, string> {
+  const head = `@media (${query}) {`;
   const out: Record<string, string> = {};
   expect(css, head).toContain(head);
   for (let at = css.indexOf(head); at >= 0; at = css.indexOf(head, at + head.length)) {
@@ -26,6 +27,8 @@ function narrowRules(px: number, css = topbar): Record<string, string> {
   }
   return out;
 }
+const narrowRules = (px: number, css = topbar) => mediaRules(`max-width: ${px}px`, css);
+const wideRules = (css = topbar) => mediaRules("min-width: 761px", css);
 
 describe("top bar on a phone", () => {
   it("wraps the buttons instead of running past the screen", () => {
@@ -55,5 +58,69 @@ describe("top bar on a phone", () => {
     expect(r[".topbar-right"]).toMatch(/gap:\s*4px;/);
     expect(r[".topbar-right :is(.ui-btn.tts-status, .ui-btn.reload-toggle)"]).toMatch(/padding-inline:\s*4px;/);
     expect(narrowRules(480, engines)[".engine-pill-wrap .engine-pill"]).toMatch(/padding-inline:\s*4px;/);
+  });
+});
+
+describe("top bar just above the phone breakpoint", () => {
+  it("wraps the buttons and sizes the left group as on a phone", () => {
+    const r = wideRules();
+    expect(r[".topbar-right"]).toMatch(/flex-wrap:\s*wrap;/);
+    expect(r[".topbar-left"]).toMatch(/flex:\s*1 0 auto;/);
+    expect(r[".topbar-left"]).toMatch(/width:\s*min-content;/);
+  });
+
+  // The account item's basis is what counts when the line is broken, so the email gives way
+  // before a button moves to a second row.
+  it("lets the account name ellipsise before wrapping", () => {
+    const r = wideRules();
+    const acct = r[".topbar-right > .acct:not(.appr)"];
+    expect(acct).toMatch(/flex:\s*1 1 56px;/);
+    expect(acct).toMatch(/min-width:\s*0;/);
+    expect(acct).toMatch(/max-width:\s*max-content;/);
+    expect(r[".topbar-right .acct-btn"]).toMatch(/max-width:\s*100%;/);
+    expect(r[".topbar-right .acct-name"]).toMatch(/min-width:\s*0;/);
+  });
+});
+
+describe("top bar popovers", () => {
+  const wraps = ".topbar-right > :is(.notification-wrap, .appr)";
+
+  it("hangs them below the whole bar on a phone", () => {
+    const r = narrowRules(760);
+    const e = narrowRules(760, engines);
+    expect(r[".topbar"]).toMatch(/position:\s*relative;/);
+    expect(r[wraps]).toMatch(/position:\s*static;/);
+    expect(e[".engine-pill-wrap"]).toMatch(/position:\s*static;/);
+    for (const body of [r[".notification-panel"], r[".appr-menu"], e[".engine-popover"]]) {
+      expect(body).toMatch(/top:\s*calc\(100% \+ 1px\);/);
+      expect(body).toMatch(/right:\s*8px;/);
+      expect(body).toMatch(/max-height:[^;]*100% - /);
+    }
+  });
+
+  // A fixed top cannot know how many rows the bar has.
+  it("pins none of them to the viewport", () => {
+    expect(topbar + engines).not.toMatch(/position:\s*fixed/);
+  });
+
+  it("hangs them below the whole bar above the breakpoint, right-aligned to their button", () => {
+    const r = wideRules();
+    const e = wideRules(engines);
+    expect(r[".topbar"]).toMatch(/position:\s*relative;/);
+    for (const wrap of [r[wraps], e[".engine-pill-wrap"]]) {
+      expect(wrap).toMatch(/position:\s*static;/);
+      expect(wrap).toMatch(/display:\s*flex;/);
+      expect(wrap).toMatch(/justify-content:\s*flex-end;/);
+    }
+    for (const body of [
+      r[`${wraps} > :is(.notification-panel, .appr-menu)`],
+      e[".engine-popover"],
+    ]) {
+      expect(body).toMatch(/top:\s*calc\(100% \+ 1px\);/);
+      expect(body).toMatch(/right:\s*auto;/);
+    }
+    expect(r[".topbar-right > .notification-wrap > .notification-panel"]).toMatch(/max-height:[^;]*100% - /);
+    expect(r[".topbar-right > .appr > .appr-menu"]).toMatch(/max-height:[^;]*100% - /);
+    expect(e[".engine-popover"]).toMatch(/max-height:[^;]*100% - /);
   });
 });

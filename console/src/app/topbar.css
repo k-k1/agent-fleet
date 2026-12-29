@@ -459,6 +459,51 @@
     width: var(--actbar-w);
     padding: 4px 0;
   }
+  /* The bar never scrolls the page sideways here either. The account name is what gives way:
+     it counts as 56px when the line is broken and then grows back into what is left, so the
+     email ellipsises before anything moves to a second row. */
+  .topbar-left {
+    flex: 1 0 auto;
+    width: min-content;
+  }
+  .topbar-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .topbar-right > .acct:not(.appr) {
+    flex: 1 1 56px;
+    min-width: 0;
+    max-width: max-content;
+  }
+  .topbar-right .acct-btn {
+    max-width: 100%;
+  }
+  .topbar-right .acct-name {
+    min-width: 0;
+  }
+  /* A popover hangs below the whole bar, so it never covers a second row: the bar is its
+     containing block (top: 100% = the bar's height). It stays right-aligned to its button
+     through the static position a flex container gives an absolute child, which is why the
+     wrapper is a flex box and the popover sets neither left nor right. */
+  .topbar {
+    position: relative;
+  }
+  .topbar-right > :is(.notification-wrap, .appr) {
+    position: static;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .topbar-right > :is(.notification-wrap, .appr) > :is(.notification-panel, .appr-menu) {
+    top: calc(100% + 1px);
+    right: auto;
+  }
+  .topbar-right > .notification-wrap > .notification-panel {
+    max-height: min(560px, calc(100vh - 100% - 16px));
+  }
+  .topbar-right > .appr > .appr-menu {
+    max-height: calc(100vh - 100% - 12px);
+    overflow-y: auto;
+  }
 }
 
 /* Mobile (≤760px): hamburger in, secondary chrome trimmed to fit a phone. */
@@ -528,17 +573,26 @@
   .whoami {
     max-width: 96px;
   }
-  .notification-panel { position: fixed; top: 48px; right: 8px; }
-  /* Appearance popover: the paint button sits mid-bar, so the default right:0 anchoring
-     (relative to the button) pushes its fixed 232px menu off-screen on a phone. Pin
-     it to the viewport top-right and clamp its width/height instead. */
-  .appr-menu {
-    position: fixed;
-    top: 48px;
+  /* Popovers opened from mid-bar buttons hang below the whole bar at its right edge: the
+     button-relative anchor pushes them off a phone screen, and a fixed top would cover the
+     second row the buttons wrap onto. So the bar is their containing block (100% = its
+     height) and the button wrappers are not. */
+  .topbar {
+    position: relative;
+  }
+  .topbar-right > :is(.notification-wrap, .appr) {
+    position: static;
+  }
+  .notification-panel {
+    top: calc(100% + 1px);
     right: 8px;
-    left: auto;
+    max-height: min(560px, calc(100vh - 100% - 16px));
+  }
+  .appr-menu {
+    top: calc(100% + 1px);
+    right: 8px;
     max-width: calc(100vw - 16px);
-    max-height: calc(100vh - 60px);
+    max-height: calc(100vh - 100% - 12px);
     overflow-y: auto;
   }
 
