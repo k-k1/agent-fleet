@@ -58,7 +58,7 @@ func agentNotice(origin agents.Origin) bool {
 
 // injectSessionPrompt delivers a free-text prompt into a running session with no HTTP layer —
 // the in-process entry point behind chat-bridge inbound (docs/log/37 P2a). It mirrors
-// HandleSessionInput's {prompt} branch (session_io.go) but returns errors instead of writing
+// HandleSessionInput's {prompt} branch (session_input.go) but returns errors instead of writing
 // an HTTP response, and reuses the same primitives (typeLineAndSubmit / driver Send /
 // markSessionWorking) so behavior can't drift. It refuses to free-text a session with a
 // pending interaction — typed text mis-answers an AUQ, and in the plan / permission
