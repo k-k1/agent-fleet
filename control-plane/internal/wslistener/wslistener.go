@@ -32,6 +32,8 @@ var Routes = map[string]bool{
 	"GET /internal/docs": true,
 	// Branch naming rules (AF_BRANCH_RULES_TOKEN).
 	"GET /internal/branch-rules": true,
+	// The facts of the Assistant's morning summary (AF_ASSISTANT_TOKEN).
+	"GET /internal/assistant-facts": true,
 	// Credential policy (AF_ROUTE_POLICY_TOKEN, ADR 0138 D12).
 	"GET /internal/route-policy": true,
 	// Tenant MCP registry and the OAuth relay for its servers (AF_MCP_TOKEN).

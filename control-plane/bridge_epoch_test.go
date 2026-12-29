@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routegateway"
@@ -41,6 +42,7 @@ func bridgeFamilies() []struct {
 		{"AF_AWS_PROFILES_TOKEN", awsProfilesSignKey, verifyAWSProfilesToken},
 		{"AF_GCP_PROFILES_TOKEN", gcpProfilesSignKey, verifyGCPProfilesToken},
 		{"AF_BRANCH_RULES_TOKEN", branchRulesSignKey, verifyBranchRulesToken},
+		{assistfacts.EnvToken, assistfacts.SignKey, assistfacts.VerifyToken},
 		{"AF_WATCH_TOKEN", watchingress.SignKey, watchingress.VerifyToken},
 		{"AF_ROUTE_POLICY_TOKEN", routepolicysrv.SignKey, routepolicysrv.VerifyToken},
 		// Only injected with AF_PROVIDED_ROUTES=1; the rotation test switches it on.

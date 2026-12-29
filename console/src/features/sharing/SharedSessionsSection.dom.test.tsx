@@ -49,7 +49,7 @@ describe("SharedSessionsSection in its own view", () => {
 
   it("still says nothing is shared with the member when they only own one share", async () => {
     useSharedSessionsStore.setState({ sessions: [], refresh: () => Promise.resolve() });
-    useMySharesStore.setState({ shares: [{ id: "m1" }] as never, refresh: () => Promise.resolve() }); // mount-time polling must not wipe the seed
+    useMySharesStore.setState({ shares: [{ id: "m1" }] as never, refresh: () => Promise.resolve(true) }); // mount-time polling must not wipe the seed
     try {
       await act(async () => root.render(<SharedSessionsSection />));
       expect(host.querySelector("button")).not.toBeNull(); // the section head (reload / gear) is shown
