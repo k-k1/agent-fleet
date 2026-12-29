@@ -1,9 +1,10 @@
 package projectx
 
 import (
+	"context"
 	"errors"
 	"net/http"
-	"sync"
+	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 )
@@ -34,21 +35,29 @@ type listResponse struct {
 	Projects []View `json:"projects"`
 }
 
-type projectResponse struct {
-	Project View `json:"project"`
+// writeResponse is the answer to every write. The id is what the Control Plane audits, and
+// nothing in it takes time to find out: the write is done, and an answer that waited for git
+// could be given up on.
+type writeResponse struct {
+	ID string `json:"id"`
+	// Revision is the one stored now, 0 after a delete.
+	Revision int64 `json:"revision"`
 }
 
-type deleteResponse struct {
-	Deleted string `json:"deleted"`
-}
-
-// writeRequest is the body of a create, and with id and revision of an update.
-type writeRequest struct {
-	ID           string        `json:"id,omitempty"`
-	Revision     int64         `json:"revision,omitempty"`
+type createRequest struct {
 	Name         string        `json:"name"`
 	Instructions string        `json:"instructions"`
 	Repos        []repoRequest `json:"repos"`
+}
+
+// updateRequest replaces everything the member wrote, so each part has to be there: a part left
+// out by mistake would otherwise be erased.
+type updateRequest struct {
+	ID           string         `json:"id"`
+	Revision     int64          `json:"revision"`
+	Name         *string        `json:"name"`
+	Instructions *string        `json:"instructions"`
+	Repos        *[]repoRequest `json:"repos"`
 }
 
 type repoRequest struct {
@@ -61,50 +70,50 @@ type deleteRequest struct {
 	Revision int64  `json:"revision"`
 }
 
-func (q writeRequest) draft() Draft {
-	d := Draft{Name: q.Name, Instructions: q.Instructions}
-	for _, r := range q.Repos {
+func draft(name, instructions string, repos []repoRequest) Draft {
+	d := Draft{Name: name, Instructions: instructions}
+	for _, r := range repos {
 		d.Repos = append(d.Repos, RepoRef(r))
 	}
 	return d
 }
 
-// lookers is how many folders are looked at in parallel for one answer: each may run git.
-const lookers = 4
-
-// views answers the projects with the state of their repositories. An entry several projects
-// share is looked at once.
-func views(ps []Project) []View {
-	type key struct{ folder, id, remote string }
-	keyOf := func(r Repo) key { return key{r.Folder, r.WorkingCopyID, r.Identity.Remote} }
-	states := map[key]*RepoState{}
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, lookers)
-	for _, p := range ps {
-		for _, r := range p.Repos {
-			if states[keyOf(r)] != nil {
-				continue
-			}
-			state := new(RepoState)
-			states[keyOf(r)] = state
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				*state = r.State()
-			}()
+// views answers the projects with the state of their repositories. Entries that are the same in
+// everything a verdict depends on are looked at once.
+func views(ctx context.Context, ps []Project) []View {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	index := map[string]int{}
+	var entries []Repo
+	at := func(r Repo) int {
+		id := r.Identity
+		key := strings.Join(append([]string{r.Folder, r.WorkingCopyID, id.VCS, id.Remote}, id.Roots...), "\x00")
+		i, ok := index[key]
+		if !ok {
+			i = len(entries)
+			index[key] = i
+			entries = append(entries, r)
 		}
+		return i
 	}
-	wg.Wait()
 	out := make([]View, 0, len(ps))
+	var where [][]int
 	for _, p := range ps {
 		v := View{ID: p.ID, Name: p.Name, Instructions: p.Instructions, Repos: []RepoView{},
 			Revision: p.Revision, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}
+		var is []int
 		for _, r := range p.Repos {
-			v.Repos = append(v.Repos, RepoView{Folder: r.Folder, State: *states[keyOf(r)]})
+			v.Repos = append(v.Repos, RepoView{Folder: r.Folder})
+			is = append(is, at(r))
 		}
-		out = append(out, v)
+		out, where = append(out, v), append(where, is)
+	}
+	states := make([]RepoState, len(entries))
+	each(len(entries), func(i int) { states[i] = entries[i].State(ctx) })
+	for p, is := range where {
+		for r, i := range is {
+			out[p].Repos[r].State = states[i]
+		}
 	}
 	return out
 }
@@ -116,7 +125,7 @@ func HandleList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, listResponse{Projects: views(ps)})
+	httpx.WriteJSON(w, http.StatusOK, listResponse{Projects: views(r.Context(), ps)})
 }
 
 // HandleCreate is POST /projects/create. Like the other two writes it is the member's own act:
@@ -124,24 +133,26 @@ func HandleList(w http.ResponseWriter, r *http.Request) {
 // must not be able to write it. The route is registered behind memberorigin.Require, and the id
 // is in the body because a signed path has to be literal.
 func HandleCreate(w http.ResponseWriter, r *http.Request) {
-	var q writeRequest
+	var q createRequest
 	if !decode(w, r, &q) {
 		return
 	}
-	if q.ID != "" || q.Revision != 0 {
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "a new project has no id and no revision")
-		return
-	}
-	answer(w, http.StatusCreated)(Create(q.draft()))
+	p, err := Create(r.Context(), draft(q.Name, q.Instructions, q.Repos))
+	answer(w, http.StatusCreated, p, err)
 }
 
 // HandleUpdate is POST /projects/update.
 func HandleUpdate(w http.ResponseWriter, r *http.Request) {
-	var q writeRequest
+	var q updateRequest
 	if !decode(w, r, &q) {
 		return
 	}
-	answer(w, http.StatusOK)(Update(q.ID, q.Revision, q.draft()))
+	if q.Name == nil || q.Instructions == nil || q.Repos == nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "name, instructions and repos are all required")
+		return
+	}
+	p, err := Update(r.Context(), q.ID, q.Revision, draft(*q.Name, *q.Instructions, *q.Repos))
+	answer(w, http.StatusOK, p, err)
 }
 
 // HandleDelete is POST /projects/delete.
@@ -150,21 +161,15 @@ func HandleDelete(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &q) {
 		return
 	}
-	if err := Delete(q.ID, q.Revision); err != nil {
+	answer(w, http.StatusOK, Project{ID: q.ID}, Delete(q.ID, q.Revision))
+}
+
+func answer(w http.ResponseWriter, status int, p Project, err error) {
+	if err != nil {
 		writeError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, deleteResponse{Deleted: q.ID})
-}
-
-func answer(w http.ResponseWriter, status int) func(Project, error) {
-	return func(p Project, err error) {
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		httpx.WriteJSON(w, status, projectResponse{Project: views([]Project{p})[0]})
-	}
+	httpx.WriteJSON(w, status, writeResponse{ID: p.ID, Revision: p.Revision})
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

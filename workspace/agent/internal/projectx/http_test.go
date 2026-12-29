@@ -1,6 +1,7 @@
 package projectx
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -45,15 +46,18 @@ func TestRoutes(t *testing.T) {
 	if status != http.StatusCreated {
 		t.Fatalf("create: %d %v", status, out)
 	}
-	p := out["project"].(map[string]any)
-	id := p["id"].(string)
-	repo := p["repos"].([]any)[0].(map[string]any)
+	id := out["id"].(string)
+	if len(out) != 2 || out["revision"] != 1.0 {
+		t.Errorf("create answers %v", out)
+	}
+	_, out = call(t, HandleList, nil)
+	repo := out["projects"].([]any)[0].(map[string]any)["repos"].([]any)[0].(map[string]any)
 	if repo["folder"] != "api" || repo["state"] != "ok" || len(repo) != 2 {
 		t.Errorf("the repository is answered as %v", repo)
 	}
 
 	status, out = call(t, HandleUpdate, map[string]any{"id": id, "revision": 1, "name": "Checkout 2", "instructions": "", "repos": []any{map[string]any{"folder": "api"}}})
-	if status != http.StatusOK || out["project"].(map[string]any)["revision"] != 2.0 {
+	if status != http.StatusOK || out["revision"] != 2.0 {
 		t.Errorf("update: %d %v", status, out)
 	}
 	if err := os.RemoveAll(dir); err != nil {
@@ -72,8 +76,10 @@ func TestRoutes(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"an old revision", HandleUpdate, map[string]any{"id": id, "revision": 1, "name": "x"}, 409, "project_changed"},
-		{"an unknown id", HandleUpdate, map[string]any{"id": "prj_0", "revision": 1, "name": "x"}, 404, "project_not_found"},
+		{"an old revision", HandleUpdate, map[string]any{"id": id, "revision": 1, "name": "x", "instructions": "", "repos": []any{}}, 409, "project_changed"},
+		{"an unknown id", HandleUpdate, map[string]any{"id": "prj_0", "revision": 1, "name": "x", "instructions": "", "repos": []any{}}, 404, "project_not_found"},
+		{"an update without a list", HandleUpdate, map[string]any{"id": id, "revision": 2, "name": "x", "instructions": ""}, 400, "bad_request"},
+		{"an update without instructions", HandleUpdate, map[string]any{"id": id, "revision": 2, "name": "x", "repos": []any{}}, 400, "bad_request"},
 		{"a create with an id", HandleCreate, map[string]any{"id": id, "name": "x"}, 400, "bad_request"},
 		{"an unknown field", HandleCreate, map[string]any{"name": "x", "color": "red"}, 400, "bad_request"},
 		{"no name", HandleCreate, map[string]any{"name": " "}, 400, "project_bad_name"},
@@ -91,7 +97,7 @@ func TestRoutes(t *testing.T) {
 		t.Errorf("the refusal does not name the folder: %v", out)
 	}
 
-	if status, out := call(t, HandleDelete, map[string]any{"id": id, "revision": 2}); status != 200 || out["deleted"] != id {
+	if status, out := call(t, HandleDelete, map[string]any{"id": id, "revision": 2}); status != 200 || out["id"] != id {
 		t.Errorf("delete: %d %v", status, out)
 	}
 
@@ -109,5 +115,62 @@ func TestLargestInstructionsFit(t *testing.T) {
 	status, out := call(t, HandleCreate, map[string]any{"name": "x", "instructions": strings.Repeat("\t", MaxInstructions-1) + "a"})
 	if status != http.StatusCreated {
 		t.Errorf("%d %v", status, out)
+	}
+}
+
+// Two projects may have linked one folder at different times: what one knows says nothing about
+// the other's entry.
+func TestListJudgesEachLink(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	dir := clone(t, h, src, "api")
+	full, err := linkRepo(t.Context(), "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	early := full
+	early.Identity.Roots = nil // linked while the clone was shallow
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	clone(t, h, src, "api")
+	vs := views(t.Context(), []Project{{Repos: []Repo{full}}, {Repos: []Repo{early}}, {}})
+	if vs[0].Repos[0].State != RepoOK || vs[1].Repos[0].State != RepoUnconfirmed {
+		t.Errorf("%+v", vs)
+	}
+}
+
+// A listing nobody waits for asks git nothing more, and still knows the linked folder.
+func TestListStopsWithItsCaller(t *testing.T) {
+	h := home(t)
+	clone(t, h, source(t, h, "api"), "api")
+	same, err := linkRepo(t.Context(), "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := same
+	other.WorkingCopyID = "wc_other"
+	log := h + "/calls"
+	swapGit(t, h, `echo "$*" >> "`+log+`"`)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	vs := views(ctx, []Project{{Repos: []Repo{same, other}}})
+	if r := vs[0].Repos; r[0].State != RepoOK || r[1].State != RepoUnconfirmed {
+		t.Errorf("%+v", r)
+	}
+	if b, err := os.ReadFile(log); err == nil {
+		t.Errorf("git was asked:\n%s", b)
+	}
+}
+
+// A second wave of slow histories still links by the marker, within the time of one request.
+func TestDeadlineOfTheCallerLeavesTimeToLink(t *testing.T) {
+	h := home(t)
+	clone(t, h, source(t, h, "api"), "api")
+	swapGit(t, h, `case "$*" in *rev-list*) exec sleep 30;; esac`)
+	ctx, cancel := context.WithTimeout(t.Context(), lookTimeout-rootsTimeout)
+	defer cancel()
+	if r, err := linkRepo(ctx, "api"); err != nil || r.WorkingCopyID == "" {
+		t.Errorf("%+v %v", r, err)
 	}
 }

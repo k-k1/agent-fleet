@@ -57,7 +57,7 @@ func clone(t *testing.T, h, src, folder string, args ...string) string {
 
 func mustCreate(t *testing.T, d Draft) Project {
 	t.Helper()
-	p, err := Create(d)
+	p, err := Create(t.Context(), d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,14 +75,14 @@ func TestCreateEditDelete(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("store file: %v %v", fi, err)
 	}
-	q, err := Update(p.ID, 1, Draft{Name: "Billing 2"})
+	q, err := Update(t.Context(), p.ID, 1, Draft{Name: "Billing 2"})
 	if err != nil || q.Revision != 2 || q.Name != "Billing 2" || len(q.Repos) != 0 || q.CreatedAt != p.CreatedAt {
 		t.Fatalf("updated %+v, %v", q, err)
 	}
 	if got, err := Get(p.ID); err != nil || got.Name != "Billing 2" {
 		t.Fatalf("read back %+v, %v", got, err)
 	}
-	if _, err := Update(p.ID, 1, Draft{Name: "old tab"}); !errors.Is(err, ErrChanged) {
+	if _, err := Update(t.Context(), p.ID, 1, Draft{Name: "old tab"}); !errors.Is(err, ErrChanged) {
 		t.Errorf("an edit of an old revision: %v", err)
 	}
 	if err := Delete(p.ID, 1); !errors.Is(err, ErrChanged) {
@@ -126,7 +126,7 @@ func TestDraftRules(t *testing.T) {
 		string(ReasonWorktree):  {Draft{Name: "a", Repos: []RepoRef{{Folder: "api@wt"}}}, &RepoError{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Create(c.d)
+			_, err := Create(t.Context(), c.d)
 			if _, repo := c.want.(*RepoError); repo {
 				var re *RepoError
 				if !errors.As(err, &re) || string(re.Reason) != name {
@@ -151,7 +151,7 @@ func TestRepoState(t *testing.T) {
 	r := p.Repos[0]
 	check := func(what string, want RepoState) {
 		t.Helper()
-		if got := r.State(); got != want {
+		if got := r.State(t.Context()); got != want {
 			t.Errorf("%s: %s, want %s", what, got, want)
 		}
 	}
@@ -205,18 +205,18 @@ func TestEditKeepsTheLink(t *testing.T) {
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	p, err := Update(p.ID, p.Revision, Draft{Name: "missing", Repos: []RepoRef{{Folder: "api"}}})
+	p, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "missing", Repos: []RepoRef{{Folder: "api"}}})
 	if err != nil {
 		t.Fatalf("a project with a missing repository cannot be edited: %v", err)
 	}
 	clone(t, h, source(t, h, "other"), "api")
-	p, err = Update(p.ID, p.Revision, Draft{Name: "replaced", Repos: []RepoRef{{Folder: "api"}}})
-	if err != nil || p.Repos[0].State() != RepoReplaced {
-		t.Fatalf("after an edit: %v, %v", p.Repos[0].State(), err)
+	p, err = Update(t.Context(), p.ID, p.Revision, Draft{Name: "replaced", Repos: []RepoRef{{Folder: "api"}}})
+	if err != nil || p.Repos[0].State(t.Context()) != RepoReplaced {
+		t.Fatalf("after an edit: %v, %v", p.Repos[0].State(t.Context()), err)
 	}
-	p, err = Update(p.ID, p.Revision, Draft{Name: "linked", Repos: []RepoRef{{Folder: "api", Relink: true}}})
-	if err != nil || p.Repos[0].State() != RepoOK {
-		t.Fatalf("after linking again: %v, %v", p.Repos[0].State(), err)
+	p, err = Update(t.Context(), p.ID, p.Revision, Draft{Name: "linked", Repos: []RepoRef{{Folder: "api", Relink: true}}})
+	if err != nil || p.Repos[0].State(t.Context()) != RepoOK {
+		t.Fatalf("after linking again: %v, %v", p.Repos[0].State(t.Context()), err)
 	}
 }
 
@@ -232,7 +232,7 @@ func TestUnreadableStoreIsNotReplaced(t *testing.T) {
 		if _, err := List(); err == nil {
 			t.Errorf("%s: listed as if it were empty", body)
 		}
-		if _, err := Create(Draft{Name: "a"}); err == nil {
+		if _, err := Create(t.Context(), Draft{Name: "a"}); err == nil {
 			t.Errorf("%s: a create went through", body)
 		}
 		if b, _ := os.ReadFile(storePath()); string(b) != body {
@@ -248,10 +248,10 @@ func TestConcurrentSaves(t *testing.T) {
 	won := make(chan struct{}, 8)
 	for range 8 {
 		wg.Go(func() {
-			if _, err := Create(Draft{Name: "new"}); err != nil {
+			if _, err := Create(t.Context(), Draft{Name: "new"}); err != nil {
 				t.Error(err)
 			}
-			switch _, err := Update(p.ID, p.Revision, Draft{Name: "edit"}); {
+			switch _, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "edit"}); {
 			case err == nil:
 				won <- struct{}{}
 			case !errors.Is(err, ErrChanged):
@@ -332,14 +332,14 @@ func TestLeftoversAreNoWorkingCopy(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, ".git", "HEAD")); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.State(); got != RepoMissing {
+	if got := r.State(t.Context()); got != RepoMissing {
 		t.Errorf("without HEAD: %s", got)
 	}
 	for _, meta := range []string{".git", ".svn"} {
 		if err := os.MkdirAll(filepath.Join(h, "repos", "empty"+meta, meta), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := linkRepo("empty" + meta); err == nil {
+		if _, err := linkRepo(t.Context(), "empty"+meta); err == nil {
 			t.Errorf("an empty %s was linked", meta)
 		}
 	}
@@ -350,11 +350,11 @@ func TestWorktreeOfASeparateGitDir(t *testing.T) {
 	dir := clone(t, h, source(t, h, "api"), "api")
 	git(t, dir, "init", "-q", "--separate-git-dir", filepath.Join(h, "git-data"))
 	git(t, dir, "worktree", "add", "-q", dir+"-wt", "-b", "wt")
-	if _, err := linkRepo("api"); err != nil {
+	if _, err := linkRepo(t.Context(), "api"); err != nil {
 		t.Errorf("the base copy: %v", err)
 	}
 	var re *RepoError
-	if _, err := linkRepo("api-wt"); !errors.As(err, &re) || re.Reason != ReasonWorktree {
+	if _, err := linkRepo(t.Context(), "api-wt"); !errors.As(err, &re) || re.Reason != ReasonWorktree {
 		t.Errorf("the worktree: %v", err)
 	}
 }
@@ -389,11 +389,11 @@ func TestSwapDuringALook(t *testing.T) {
 	git(t, dir, "remote", "set-url", "origin", src)
 	next := clone(t, h, src, "next")
 	git(t, next, "remote", "set-url", "origin", other)
-	if got := r.State(); got != RepoReplaced {
+	if got := r.State(t.Context()); got != RepoReplaced {
 		t.Fatalf("before the swap: %s", got)
 	}
 	swapGit(t, h, `case "$*" in *"--verify"*) if [ -d "`+next+`" ]; then mv "`+dir+`" "`+dir+`.old"; mv "`+next+`" "`+dir+`"; fi;; esac`)
-	if got := r.State(); got != RepoUnconfirmed {
+	if got := r.State(t.Context()); got != RepoUnconfirmed {
 		t.Errorf("during the swap: %s", got)
 	}
 }
@@ -408,12 +408,12 @@ func TestChangeInPlaceDuringALook(t *testing.T) {
 	r.WorkingCopyID = "wc_other"
 	tree := git(t, dir, "rev-parse", "HEAD^{tree}")
 	git(t, dir, "reset", "-q", "--soft", git(t, dir, "commit-tree", tree, "-m", "unrelated"))
-	if got := r.State(); got != RepoReplaced {
+	if got := r.State(t.Context()); got != RepoReplaced {
 		t.Fatalf("before the change: %s", got)
 	}
 	real, _ := exec.LookPath("git")
 	swapGit(t, h, `case "$*" in *"--verify"*) `+real+` -C "`+dir+`" remote set-url origin /elsewhere; `+real+` -C "`+dir+`" reset -q --soft `+mine+`;; esac`)
-	if got := r.State(); got != RepoUnconfirmed {
+	if got := r.State(t.Context()); got != RepoUnconfirmed {
 		t.Errorf("during the change: %s", got)
 	}
 }
@@ -427,7 +427,7 @@ func TestReplacedCommitsAreIgnored(t *testing.T) {
 	tree := git(t, dir, "rev-parse", "HEAD^{tree}")
 	git(t, dir, "replace", "--graft", "HEAD", git(t, dir, "commit-tree", tree, "-m", "unrelated"))
 	clear(rootsCache.m)
-	if got := r.State(); got != RepoOK {
+	if got := r.State(t.Context()); got != RepoOK {
 		t.Errorf("with a local replacement: %s", got)
 	}
 }
@@ -442,13 +442,13 @@ func TestNothingToRecogniseItBy(t *testing.T) {
 	if err := os.Symlink(filepath.Join(h, "meta\ndir"), filepath.Join(dir, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	r, err := linkRepo("api")
-	if err != nil || r.State() != RepoOK {
+	r, err := linkRepo(t.Context(), "api")
+	if err != nil || r.State(t.Context()) != RepoOK {
 		t.Errorf("with a remote: %+v %v", r, err)
 	}
 	git(t, dir, "remote", "remove", "origin")
 	var re *RepoError
-	if _, err := linkRepo("api"); !errors.As(err, &re) || re.Reason != ReasonNoID {
+	if _, err := linkRepo(t.Context(), "api"); !errors.As(err, &re) || re.Reason != ReasonNoID {
 		t.Errorf("without a remote: %v", err)
 	}
 }
@@ -460,11 +460,11 @@ func TestSlowWalkStillLinks(t *testing.T) {
 	old := rootsTimeout
 	rootsTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { rootsTimeout = old })
-	r, err := linkRepo("api")
+	r, err := linkRepo(t.Context(), "api")
 	if err != nil || r.WorkingCopyID == "" || len(r.Identity.Roots) != 0 {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if got := r.State(); got != RepoOK {
+	if got := r.State(t.Context()); got != RepoOK {
 		t.Errorf("the linked folder: %s", got)
 	}
 }
@@ -479,7 +479,7 @@ func TestVeryManyRootsAreNotCut(t *testing.T) {
 	}
 	git(t, src, "reset", "-q", "--soft", git(t, src, args...))
 	clone(t, h, src, "api")
-	r, err := linkRepo("api")
+	r, err := linkRepo(t.Context(), "api")
 	if err != nil || len(r.Identity.Roots) != 0 || r.Identity.Remote == "" {
 		t.Errorf("%d roots stored, %v", len(r.Identity.Roots), err)
 	}
@@ -513,11 +513,11 @@ func TestSVNState(t *testing.T) {
 	checkout("one")
 	r := mustCreate(t, Draft{Name: "p", Repos: []RepoRef{{Folder: "docs"}}}).Repos[0]
 	checkout("one")
-	if got := r.State(); got != RepoOK {
+	if got := r.State(t.Context()); got != RepoOK {
 		t.Errorf("checked out again: %s", got)
 	}
 	checkout("two")
-	if got := r.State(); got != RepoReplaced {
+	if got := r.State(t.Context()); got != RepoReplaced {
 		t.Errorf("another repository: %s", got)
 	}
 }
