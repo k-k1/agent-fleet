@@ -630,6 +630,7 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 		st := h.state
 		h.mu.Unlock()
 		if run != nil {
+			agents.NoteInputTaken(h.name, *run)
 			agents.MarkTurnStartRun(h.slotSid, *run) // our head's turn: its input is the run
 		} else {
 			agents.MarkTurnStart(h.slotSid)
@@ -1087,6 +1088,7 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 			at = ahead
 		}
 		ranFrom := earliestSince(sentAt, firstRecorded, turnBegan(p, readAt))
+		agents.NoteInputTaken(h.name, *unseen)
 		agents.MarkTurnStartRunAt(h.slotSid, *unseen, at, ranFrom)
 	}
 	agents.MarkTurnEndErr(h.slotSid, st, failure)
@@ -1396,6 +1398,7 @@ func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err erro
 			h.starting = ""
 			stop = h.tq().Received(t)
 			h.tq().Settle(t)
+			agents.NoteInputTaken(h.name, t.In)
 		case msp.TurnStartDispositionQueued:
 			// Held in the host's queue behind a turn this handle did not start: queued, not the
 			// turn being stopped, so a first stop lets it continue (decision 1). A first stop that

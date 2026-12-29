@@ -8,6 +8,7 @@ package lcpp
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -330,6 +331,12 @@ func holdAtCommit(h *threadHandle) (taken <-chan struct{}, release func()) {
 }
 
 func TestTakenBeforeCommitIsNeverSent(t *testing.T) {
+	had := inputsTaken(t)
+	t.Cleanup(func() {
+		if got := had(); len(got) != 0 {
+			t.Errorf("reported as taken by the runtime: %v", got)
+		}
+	})
 	t.Run("discard_queue", func(t *testing.T) {
 		h, c, _ := startHandle(t, "sess-q-take-discard")
 		taken, release := holdAtCommit(h)
@@ -385,6 +392,7 @@ func TestTakenBeforeCommitIsNeverSent(t *testing.T) {
 }
 
 func TestRemoveQueued(t *testing.T) {
+	had := inputsTaken(t)
 	h, c, _ := startHandle(t, "sess-q-remove")
 	mustSend(t, h, member("m1", "one"))
 	expectStarted(t, c, "one")
@@ -405,6 +413,9 @@ func TestRemoveQueued(t *testing.T) {
 	expectStarted(t, c, "three")
 	c.answer(t)
 	items, discards, _ := settled(t, h)
+	if got := had(); !equal(got, []string{"m1", "m3"}) {
+		t.Errorf("taken by the runtime = %v", got)
+	}
 	if got := c.seen(); !equal(got, []string{"one", "three"}) {
 		t.Errorf("engine round trips = %q, want the removed two skipped", got)
 	}
@@ -683,4 +694,24 @@ func TestHeldPeerIsTheFirstTurnOfTheNextResume(t *testing.T) {
 		t.Fatalf("Resume: %v", err)
 	}
 	expectNoStart(t, h2, c)
+}
+
+// inputsTaken records the inputs the driver says its runtime has.
+func inputsTaken(t *testing.T) func() []string {
+	var mu sync.Mutex
+	var got []string
+	prev := agents.OnInputTaken
+	agents.OnInputTaken = func(_, id string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Contains(got, id) {
+			got = append(got, id)
+		}
+	}
+	t.Cleanup(func() { agents.OnInputTaken = prev })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
 }

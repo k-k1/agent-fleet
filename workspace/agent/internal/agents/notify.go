@@ -138,6 +138,20 @@ func MarkTurnStart(sid string) {
 	status.PersistTurnStart(sid, "")
 }
 
+// OnInputTaken is told that the runtime of the session name has the input with the
+// ClientMessageID id. Set once at boot. It can be told twice, and under a driver's lock, so it
+// must not block or call back into a driver.
+var OnInputTaken func(name, id string)
+
+// NoteInputTaken is called by a driver once its runtime shows that it has the input. An accepted
+// or started one is not there yet: a stop can drop it before it goes out, and the runtime can
+// refuse it.
+func NoteInputTaken(name string, in TurnInput) {
+	if f := OnInputTaken; f != nil && in.ClientMessageID != "" {
+		f(name, in.ClientMessageID)
+	}
+}
+
 // MarkTurnStartRun is MarkTurnStart for a turn whose input the driver has in hand: the turn's
 // end is then attributed to that input's run by identity rather than by timing.
 func MarkTurnStartRun(sid string, in TurnInput) {

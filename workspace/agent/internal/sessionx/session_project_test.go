@@ -18,7 +18,6 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // projectProbe launches from a project that lists the probe's repository.
@@ -429,11 +428,11 @@ func TestLaunchChecksTheRepositoryAgain(t *testing.T) {
 }
 
 // An accepted prompt can still be dropped or refused by the runtime, so it stays on offer until a
-// turn runs with it, held behind another one or not.
-func TestManagedPromptArrivesWithItsTurn(t *testing.T) {
-	prev := status.OnInputStarted
+// runtime has it, held behind a turn or not.
+func TestManagedPromptArrivesWithTheRuntime(t *testing.T) {
+	prev := agents.OnInputTaken
 	WireProjectPrompts()
-	t.Cleanup(func() { status.OnInputStarted = prev })
+	t.Cleanup(func() { agents.OnInputTaken = prev })
 	for name, files := range map[string]bool{"inline": false, "with files": true} {
 		t.Run(name, func(t *testing.T) {
 			p := newProjectProbe(t)
@@ -447,14 +446,17 @@ func TestManagedPromptArrivesWithItsTurn(t *testing.T) {
 				t.Fatalf("sent %+v", p.sent)
 			}
 			sid := session.UUID(m.Dir, m.Name)
-			agents.MarkTurnStartingRun(sid, p.sent[0]) // the runtime has not answered
+			agents.MarkTurnStartRun(sid, p.sent[0]) // some drivers mark it before the input goes out
+			noteProjectPromptTaken(m.Name, "pp_0000000000000000_1")
+			noteProjectPromptTaken(m.Name, projectPromptWire(m).ID+"_2") // no such attempt
+			noteProjectPromptTaken("other", p.sent[0].ClientMessageID)   // another session's input
 			if w := projectPromptWire(mustMeta(t, m.Name)); w == nil || w.Waiting || mustMeta(t, m.Name).InitialPromptState != session.InitialPromptUnknown {
-				t.Fatalf("before its turn runs: %+v", w)
+				t.Fatalf("before the runtime has it: %+v", w)
 			}
-			status.ConfirmTurnStart(sid, p.sent[0].ClientMessageID)
+			agents.NoteInputTaken(m.Name, p.sent[0])
 			for end := time.Now().Add(5 * time.Second); projectPromptWire(mustMeta(t, m.Name)) != nil; time.Sleep(5 * time.Millisecond) {
 				if time.Now().After(end) {
-					t.Fatal("still on offer after its turn started")
+					t.Fatal("still on offer after the runtime took it")
 				}
 			}
 			req["again"] = true
