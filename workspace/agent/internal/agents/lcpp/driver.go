@@ -399,6 +399,7 @@ type threadHandle struct {
 	runningSince time.Time
 	inter        *agents.Interaction
 	replyCh      chan agents.InteractionReply
+	replyCtx     context.Context // of the one waiting on replyCh: once done, nobody reads a reply
 	events       chan agents.Event
 
 	// act and turns are the sign of life ManagedProgress reports (progress_managed.go).
@@ -849,7 +850,7 @@ func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
 func (h *threadHandle) approve(ctx context.Context, call harness.ToolCall, tool harness.Tool, summary string) (bool, error) {
 	id := "perm-" + call.ID
 	inter := &agents.Interaction{
-		ID: id, Kind: "question", Prompt: summary,
+		ID: id, Kind: "question", Permission: true, Prompt: summary,
 		Questions: []transcript.Question{{
 			ID: id, Header: "承認", Question: summary,
 			Options: []transcript.Option{{Label: "許可"}, {Label: "拒否"}},
@@ -903,7 +904,7 @@ func (h *threadHandle) askUser(ctx context.Context, question string, options []s
 func (h *threadHandle) waitInteraction(ctx context.Context, inter *agents.Interaction) (agents.InteractionReply, error) {
 	ch := make(chan agents.InteractionReply, 1)
 	h.mu.Lock()
-	h.inter, h.replyCh = inter, ch
+	h.inter, h.replyCh, h.replyCtx = inter, ch, ctx
 	h.mu.Unlock()
 	h.setState(agents.TurnWaitingInteraction)
 	select {
@@ -911,12 +912,19 @@ func (h *threadHandle) waitInteraction(ctx context.Context, inter *agents.Intera
 		h.mu.Lock()
 		h.inter, h.replyCh = nil, nil
 		h.mu.Unlock()
+		if inter.Permission && ctx.Err() != nil {
+			return agents.InteractionReply{}, ctx.Err() // the tool must not run after a stop
+		}
 		h.setState(agents.TurnRunning)
 		return reply, nil
 	case <-ctx.Done():
 		h.mu.Lock()
 		h.inter, h.replyCh = nil, nil
 		h.mu.Unlock()
+		// Respond has reported an answer that is here as taken. For a tool the stop counts.
+		if !inter.Permission && len(ch) > 0 {
+			return <-ch, nil
+		}
 		return agents.InteractionReply{}, ctx.Err()
 	}
 }
@@ -925,15 +933,12 @@ func (h *threadHandle) waitInteraction(ctx context.Context, inter *agents.Intera
 // both go through waitInteraction above, so this one method serves both).
 func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 	h.mu.Lock()
-	inter, ch := h.inter, h.replyCh
-	h.mu.Unlock()
-	if inter == nil || inter.ID != reply.ID || ch == nil {
+	defer h.mu.Unlock()
+	if h.inter == nil || h.inter.ID != reply.ID || h.replyCh == nil || h.replyCtx.Err() != nil {
 		return fmt.Errorf("interaction %s is not pending: %w", reply.ID, agents.ErrInteractionNotPending)
 	}
-	select {
-	case ch <- reply:
-	default: // already answered/cancelled concurrently — drop, not an error
-	}
+	h.replyCh <- reply // room for one, and the channel goes with it
+	h.replyCh = nil
 	return nil
 }
 

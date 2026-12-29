@@ -300,6 +300,22 @@ func catalogIssuerConfirmed(body []byte) (target, detail string) {
 // control characters.
 var catalogIssuerRe = regexp.MustCompile(`^https://[!-~]{1,400}$`)
 
+// assistantAnswered names the session a press on an option answered, and says when it is not known
+// whether the answer arrived. The words of the question and the answer stay out of the audit.
+func assistantAnswered(body []byte) (target, detail string) {
+	var out struct {
+		Session string `json:"session"`
+		State   string `json:"state"`
+	}
+	if json.Unmarshal(body, &out) != nil || !assistfacts.SessionName.MatchString(out.Session) {
+		return "", "assistant"
+	}
+	if out.State != "sent" {
+		return out.Session, "assistant (outcome unknown)"
+	}
+	return out.Session, "assistant"
+}
+
 // assistantStarted names the session a press on the Assistant's "Start" made.
 func assistantStarted(body []byte) (target, detail string) {
 	var out struct {

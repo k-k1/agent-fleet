@@ -368,6 +368,17 @@ func (a sessionHandoffAPI) assistantStart(w http.ResponseWriter, r *http.Request
 	a.ws.proxy.rest(w, r, res)
 }
 
+// assistantAnswer (POST /api/assistant/answer) is the member's press on an option of a session's
+// question. The Agent compares the asking where it delivers the answer. A stopped workspace is not
+// started: a press never resumes a session.
+func (a sessionHandoffAPI) assistantAnswer(w http.ResponseWriter, r *http.Request, res *resolved) {
+	if res.rt.State(r.Context()) != "running" {
+		writeAPIErr(w, &apiError{http.StatusConflict, "assistant_answer_stopped", "the workspace must be running to answer"})
+		return
+	}
+	a.ws.proxy.rest(w, r, res)
+}
+
 func (a sessionHandoffAPI) assistantStartRefusal(r *http.Request, res *resolved, p assistfacts.Press) *apiError {
 	ctx := r.Context()
 	if err := agentkinds.CheckCreateKind(p.Kind); err != nil {

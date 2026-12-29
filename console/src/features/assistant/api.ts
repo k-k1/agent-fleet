@@ -66,6 +66,8 @@ export interface ThreadLine {
   item: string;
   reason?: string;
   outcome?: string;
+  /** The version of the wait this line tells of. */
+  waits?: string;
 }
 
 /** Work the member started from a fact: an ordinary session. */
@@ -80,6 +82,8 @@ export interface Thread {
   /** On the shelf: it can be restored. */
   archived?: boolean;
   gone?: boolean;
+  /** The session's birth: a later one of the same name is another. */
+  created?: string;
 }
 
 /** A start the Agent offers for a fact. It is sent back unchanged with the press, which the Agent
@@ -115,6 +119,29 @@ export interface ShownOffer {
   audience: string[] | null;
 }
 
+/** A question of a session that one press can answer. `ask` is sent back unchanged with the press. */
+export interface Question {
+  key: string;
+  version: string;
+  ask: {
+    session: string;
+    created: string;
+    askId: string;
+    header?: string;
+    question: string;
+    choices: { label: string; description?: string }[];
+  };
+}
+
+/** What the member pressed for a question that still counts as waiting. */
+export interface Given {
+  key: string;
+  version: string;
+  label: string;
+  /** "sent", or "unknown" when it cannot be told whether it arrived. */
+  state: string;
+}
+
 export interface MainView {
   /** "read", "stopped" (the Agent was not asked) or "failed" (it gave no usable answer). In the last
    *  two the facts are the Control Plane's alone and there are no messages. */
@@ -126,6 +153,8 @@ export interface MainView {
   sources: Source[];
   offers?: ShownOffer[];
   threads?: Thread[] | null;
+  questions?: Question[];
+  given?: Given[];
 }
 
 export const assistantMain = (): Promise<MainView | { error: ApiError }> => apiJSON("api/assistant/main", "POST", {});
@@ -133,3 +162,6 @@ export const assistantRead = (id: string): Promise<unknown> => apiJSON("api/assi
 /** The member's press on "Start": what stood on the screen, whole. */
 export const assistantStart = (o: ShownOffer, prompt: string): Promise<{ session: string } | { error: ApiError }> =>
   apiJSON("api/assistant/start", "POST", { prompt, offer: o.offer, audience: o.audience });
+/** The member's press on an option: the question as it stood on the screen, and the option's place and label. */
+export const assistantAnswer = (q: Question, choice: number): Promise<{ session: string; state: string } | { error: ApiError }> =>
+  apiJSON("api/assistant/answer", "POST", { ask: q.ask, choice, label: q.ask.choices[choice].label });

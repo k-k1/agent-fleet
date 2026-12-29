@@ -59,6 +59,8 @@ type Line struct {
 	// Reason is why it waits, Outcome how the turn ended (sessionx.ThreadSight).
 	Reason  string `json:"reason,omitempty"`
 	Outcome string `json:"outcome,omitempty"`
+	// Waits is the version of the wait this line tells of.
+	Waits string `json:"waits,omitempty"`
 }
 
 // Thread is work the member started by a press. Key and Version name the occurrence of the fact it
@@ -331,7 +333,7 @@ func (k *Keeper) look(rec *record, t *Thread, facts []assistfacts.Fact) {
 		}); at >= 0 && facts[at].Version != t.Waits {
 			t.Waits = facts[at].Version
 			m := t.message(EventWaits, facts[at].Since)
-			m.Thread.Reason = facts[at].Reasons[0]
+			m.Thread.Reason, m.Thread.Waits = facts[at].Reasons[0], t.Waits
 			rec.say(m)
 		}
 	}

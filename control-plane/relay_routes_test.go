@@ -161,6 +161,8 @@ func relayProbeRequest(t *testing.T, ctx context.Context, base, method, pattern,
 	switch method + " " + pattern {
 	case "PUT /api/fs/file":
 		body = []byte(cpPutBody("repos/app/a.txt", "x\n"))
+	case "POST /api/assistant/answer":
+		body = []byte(`{"ask":{"session":"s1"},"choice":0}`)
 	case "POST /api/assistant/start":
 		body = []byte(`{"offer":{"launch":{"from":"s1","kind":"claude"}},"audience":[]}`)
 	case "POST /api/agents/memory/import":
@@ -210,7 +212,8 @@ var agentProbeAnswers = map[string]string{
 	// A bulk archive is audited only when the answer says a session was archived.
 	"POST /sessions/archive-stopped": `{"results":[{"name":"s1","outcome":"archived"}],"archived":1}`,
 	// The start's receipt names its audit row.
-	"POST /assistant/start": `{"session":"s1","audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`,
+	"POST /assistant/answer": `{"session":"s1","state":"sent","audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f683"}`,
+	"POST /assistant/start":  `{"session":"s1","audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`,
 	// A sign-in step is audited only when the Agent says it stored the credential.
 	"POST /connections/agy/complete":        `{"connected":true,"stored":true}`,
 	"POST /connections/claude/complete":     `{"connected":true,"stored":true}`,

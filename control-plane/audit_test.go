@@ -33,6 +33,7 @@ func TestAuditActionTarget(t *testing.T) {
 		{"POST", "/api/repos/foo/ff", "foo", "git.ff", "foo", true},
 		{"POST", "/api/repos/foo/parent-ff", "foo", "git.parent_ff", "foo", true},
 		{"POST", "/api/sessions", "", "session.create", "", true},
+		{"POST", "/api/assistant/answer", "", "session.answer", "", true},
 		{"POST", "/api/assistant/start", "", "session.create", "", true},
 		{"POST", "/api/sessions/s1/fork", "s1", "session.fork", "s1", true},
 		{"POST", "/api/sessions/s1/move", "s1", "session.move", "s1", true},

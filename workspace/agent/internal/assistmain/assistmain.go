@@ -94,6 +94,9 @@ type View struct {
 	// Offers are the starts the facts allow now, Threads what was started.
 	Offers  []Offer  `json:"offers"`
 	Threads []Thread `json:"threads"`
+	// Questions are those one press can answer, Given what was pressed for the ones still waiting.
+	Questions []AnswerOffer `json:"questions"`
+	Given     []Given       `json:"given"`
 }
 
 // record is what is kept: Messages and ReadTo, the newest message the member has seen, in one file,
@@ -117,6 +120,8 @@ type Keeper struct {
 	Launch func(session string) (sessionx.LaunchLike, bool)
 	Create func(l sessionx.LaunchLike, id, title, prompt string) (code int, body []byte)
 	Sight  func(session, created string) sessionx.ThreadSight
+	// Reply is sessionx.AnswerAsk.
+	Reply func(ctx context.Context, o sessionx.AskOffer, choice int) error
 	// Over is assistfacts.Ledger.Over.
 	Over func(key, version string) bool
 
@@ -149,6 +154,7 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	facts = append(facts, handed.Facts...)
 	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
 	v := View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Offers: k.offers(own.Facts)}
+	v.Questions, v.Given = k.questions(own.Facts)
 
 	unlock, err := k.lock()
 	if err != nil {

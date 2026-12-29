@@ -252,14 +252,14 @@ func respondForm(addr, ses string, reply agents.InteractionReply) error {
 			if errors.Is(err, statusError(http.StatusNotFound)) {
 				return errFormSettled // the daemon forgot it (restart) or it never was
 			}
-			return fmt.Errorf("質問を読めません / cannot read the question: %w", err)
+			return agents.ReplyNotTaken(fmt.Errorf("質問を読めません / cannot read the question: %w", err))
 		}
 		if w.Data.State.Status != "pending" {
 			return fmt.Errorf("%w (%s)", errFormSettled, w.Data.State.Status)
 		}
 		ans, err := w.Data.answer(reply.Answers)
 		if err != nil {
-			return err
+			return agents.ReplyNotTaken(err)
 		}
 		body, _ := json.Marshal(map[string]any{"answer": ans})
 		req, err := http.NewRequest(http.MethodPost, addr+path+"/reply", bytes.NewReader(body))
@@ -282,7 +282,11 @@ func doForm(req *http.Request, whatJa, whatEn string) error {
 		return errFormSettled // already settled (409) or forgotten (404): somebody else got there first
 	}
 	if res.StatusCode >= 400 {
-		return fmt.Errorf("%sが拒否されました (HTTP %d) / %s was rejected (HTTP %[2]d)", whatJa, res.StatusCode, whatEn)
+		err := fmt.Errorf("%sが拒否されました (HTTP %d) / %s was rejected (HTTP %[2]d)", whatJa, res.StatusCode, whatEn)
+		if res.StatusCode < 500 {
+			return agents.ReplyNotTaken(err)
+		}
+		return err
 	}
 	return nil
 }

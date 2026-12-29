@@ -300,8 +300,8 @@ func TestDriverApprovalGateBlocksAndAnswers(t *testing.T) {
 		t.Fatalf("Send: %v", err)
 	}
 	snap := waitState(t, h, agents.TurnWaitingInteraction)
-	if snap.Interaction == nil || snap.Interaction.Kind != "question" {
-		t.Fatalf("Interaction = %+v, want a pending question", snap.Interaction)
+	if snap.Interaction == nil || snap.Interaction.Kind != "question" || !snap.Interaction.Permission {
+		t.Fatalf("Interaction = %+v, want a pending question about a permission", snap.Interaction)
 	}
 	id := snap.Interaction.ID
 
@@ -947,5 +947,55 @@ func noStartOnceIdle(t *testing.T, h agents.ThreadHandle, started <-chan struct{
 	case <-started:
 		t.Error(msg)
 	default:
+	}
+}
+
+func TestRespondTakesOneReply(t *testing.T) {
+	ch := make(chan agents.InteractionReply, 1)
+	ctx, stop := context.WithCancel(context.Background())
+	h := &threadHandle{inter: &agents.Interaction{ID: "ask-1"}, replyCh: ch, replyCtx: ctx}
+	if err := h.Respond(agents.InteractionReply{ID: "ask-1"}); err != nil {
+		t.Fatal(err)
+	}
+	<-ch // read, and the question not taken down yet
+	if err := h.Respond(agents.InteractionReply{ID: "ask-1"}); !errors.Is(err, agents.ErrInteractionNotPending) {
+		t.Errorf("the second: %v", err)
+	}
+	h.replyCh = ch
+	stop() // the one that waited is about to go
+	if err := h.Respond(agents.InteractionReply{ID: "ask-1"}); !errors.Is(err, agents.ErrInteractionNotPending) {
+		t.Errorf("after a stop: %v", err)
+	}
+}
+
+// doneCtx runs onDone when the wait begins, so that a reply and a stop are both there for it.
+type doneCtx struct {
+	context.Context
+	onDone func()
+}
+
+func (c doneCtx) Done() <-chan struct{} { c.onDone(); return c.Context.Done() }
+
+// An answer that Respond took is used although a stop came right after it; a tool's approval is not.
+func TestAStopBesideAReply(t *testing.T) {
+	for _, permission := range []bool{false, true} {
+		for range 20 { // select takes either when both are ready
+			h := &threadHandle{events: make(chan agents.Event, 8)}
+			inner, stop := context.WithCancel(context.Background())
+			inter := &agents.Interaction{ID: "ask-1", Permission: permission}
+			ctx := doneCtx{inner, func() {
+				if err := h.Respond(agents.InteractionReply{ID: "ask-1", Decision: agents.DecisionAnswer}); err != nil {
+					t.Error(err)
+				}
+				stop()
+			}}
+			reply, err := h.waitInteraction(ctx, inter)
+			if !permission && (err != nil || reply.ID != "ask-1") {
+				t.Fatalf("the answer was lost: %+v %v", reply, err)
+			}
+			if permission && !errors.Is(err, context.Canceled) {
+				t.Fatalf("a tool was allowed after the stop: %+v %v", reply, err)
+			}
+		}
 	}
 }

@@ -39,6 +39,8 @@ type mainAnswer struct {
 	Sources     json.RawMessage `json:"sources"`
 	Offers      json.RawMessage `json:"offers,omitempty"`
 	Threads     json.RawMessage `json:"threads,omitempty"`
+	Questions   json.RawMessage `json:"questions,omitempty"`
+	Given       json.RawMessage `json:"given,omitempty"`
 }
 
 // Audience answers who else will see a session started at a place, by name and in a fixed order.
@@ -176,6 +178,9 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		}
 	}
 	if err := checkThreads(out); err != nil {
+		return err
+	}
+	if err := checkQuestions(out); err != nil {
 		return err
 	}
 	if facts == nil || len(messages) == 0 { // null decodes too

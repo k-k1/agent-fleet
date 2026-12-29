@@ -2,6 +2,7 @@ package muse
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -925,5 +926,33 @@ func TestPendingCardFollowsTheSelectionMode(t *testing.T) {
 	inter := waitInteraction(t, h)
 	if inter.Questions[0].MultiSelect || !inter.Questions[1].MultiSelect {
 		t.Errorf("multiSelect = %v, %v; want false, true", inter.Questions[0].MultiSelect, inter.Questions[1].MultiSelect)
+	}
+}
+
+// A caller that records which answer was given has to know whether the host took this one.
+func TestWhatTheHostSaysOfAReply(t *testing.T) {
+	for name, c := range map[string]struct {
+		code   int
+		strict bool
+		want   error
+	}{
+		"settled by another":           {msp.ErrCodeUserInputAlreadySettled, false, nil},
+		"settled by another, recorded": {msp.ErrCodeUserInputAlreadySettled, true, agents.ErrInteractionNotPending},
+		"refused":                      {-32602, true, agents.ErrReplyNotTaken},
+	} {
+		h := &threadHandle{}
+		host := newTestHandle(t, h)
+		host.Handle(msp.MethodUserInputAnswer, func(msptest.Message) (any, *msp.Error) {
+			return nil, &msp.Error{Code: c.code, Message: "no"}
+		})
+		host.Notify(msp.NotificationUserInputRequested, msp.UserInputRequestParams{
+			UserInputID: "ui-s", SessionID: h.sid,
+			Questions: []msp.UserInputQuestion{{ID: "q1", Options: []msp.UserInputOption{{Label: "a"}}}},
+		})
+		inter := waitInteraction(t, h)
+		err := h.Respond(agents.InteractionReply{ID: inter.ID, Decision: agents.DecisionAnswer, Strict: c.strict, Answers: []agents.InteractionAnswer{{Options: []int{0}}}})
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
 	}
 }

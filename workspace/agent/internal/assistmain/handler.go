@@ -18,7 +18,8 @@ import (
 const maxHanded = 4 << 20
 
 var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Collect: assistfacts.Collect,
-	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over}
+	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over,
+	Reply: sessionx.AnswerAsk}
 
 // HandleOpen is POST /assistant/main. Only the Control Plane calls it, with its own facts; a POST
 // because the first call of a day writes that day's summary.
@@ -100,5 +101,39 @@ func handleStart(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	default:
 		log.Printf("assistant: start: %v", err)
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the work could not be started")
+	}
+}
+
+// AnswerMaxRequest bounds a press on an option, which carries the whole question.
+const AnswerMaxRequest = 64 << 10
+
+// HandleAnswer is POST /assistant/answer: the member's press on an option of a question, signed by the
+// Control Plane.
+func HandleAnswer(w http.ResponseWriter, r *http.Request) { handleAnswer(w, r, agentKeeper) }
+
+func handleAnswer(w http.ResponseWriter, r *http.Request, k *Keeper) {
+	if !memberorigin.RefuseUnverified(w, r) {
+		return
+	}
+	var in AnswerPress
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, AnswerMaxRequest)).Decode(&in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	out, err := k.Answer(r.Context(), in)
+	switch {
+	case err == nil:
+		httpx.WriteJSON(w, http.StatusOK, out)
+	case errors.Is(err, ErrBadAnswer):
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", err.Error())
+	case errors.Is(err, ErrGiven):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_answer_given", err.Error())
+	case errors.Is(err, sessionx.ErrAskStale):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_answer_stale", err.Error())
+	case errors.Is(err, sessionx.ErrAskRefused):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_answer_refused", err.Error())
+	default:
+		log.Printf("assistant: answer: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the answer could not be sent")
 	}
 }

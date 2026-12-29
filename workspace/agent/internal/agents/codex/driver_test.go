@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -648,6 +649,53 @@ func TestQuestionFlowAndCancel(t *testing.T) {
 		waitCodexState(t, h, agents.TurnRunning)
 		m.complete("completed")
 		waitCodexState(t, h, agents.TurnCompleted)
+	})
+
+	t.Run("one reply for one request", func(t *testing.T) {
+		m, cl := newMockCodexServer(t)
+		h := newCodexTestHandle(t, cl, "codex-question-once")
+		registerCodexTestHandle(t, h)
+		if err := h.Send(agents.TurnInput{Prompt: "ask", ClientMessageID: "af_once"}); err != nil {
+			t.Fatal(err)
+		}
+		waitCodexState(t, h, agents.TurnRunning)
+		m.ask()
+		waitCodexState(t, h, agents.TurnWaitingInteraction)
+		reply := agents.InteractionReply{ID: "item_q1", Decision: agents.DecisionAnswer, Answers: []agents.InteractionAnswer{{Options: []int{0}}}}
+		h.mu.Lock()
+		h.dropped = true // a stop between the look at the question and the reply
+		h.mu.Unlock()
+		if err := h.Respond(reply); !errors.Is(err, agents.ErrInteractionNotPending) {
+			t.Fatalf("after a stop: %v", err)
+		}
+		h.mu.Lock()
+		h.dropped = false
+		h.mu.Unlock()
+		// Another caller's reply is on its way out.
+		h.mu.Lock()
+		h.interSent = h.inter
+		h.mu.Unlock()
+		if err := h.Respond(reply); !errors.Is(err, agents.ErrInteractionNotPending) {
+			t.Fatalf("beside another reply: %v", err)
+		}
+		h.mu.Lock()
+		h.interSent = nil
+		h.mu.Unlock()
+		var took atomic.Int32
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				if err := h.Respond(reply); err == nil {
+					took.Add(1)
+				} else if !errors.Is(err, agents.ErrInteractionNotPending) {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if took.Load() != 1 {
+			t.Errorf("%d replies were taken", took.Load())
+		}
 	})
 
 	t.Run("cancel interrupts", func(t *testing.T) {

@@ -380,7 +380,7 @@ func TestPermissionInteractionRoundTrip(t *testing.T) {
 	}})
 	waitState(t, h, agents.TurnWaitingInteraction)
 	snap, _ := h.Snapshot()
-	if snap.Interaction == nil || snap.Interaction.ID != "t9" ||
+	if snap.Interaction == nil || snap.Interaction.ID != "t9" || !snap.Interaction.Permission ||
 		len(snap.Interaction.Questions) != 1 || len(snap.Interaction.Questions[0].Options) != 3 {
 		t.Fatalf("interaction wrong: %+v", snap.Interaction)
 	}

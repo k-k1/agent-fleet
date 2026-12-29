@@ -30,6 +30,9 @@ var assistantRelays = []agentRelay{
 	{route: "PUT /api/assistants/{id}"},
 	{route: "DELETE /api/assistants/{id}"},
 	{route: "POST /api/assistant/read", passive: true}, // the newest message of the main conversation the member has seen (ADR 0159)
+	// The member's press on an option of a session's question. Its receipt is the answer's own.
+	{route: "POST /api/assistant/answer", audit: auditAs("session.answer", nil), auditAnswer: assistantAnswered, auditReceipt: true,
+		auditAnswerBudget: time.Minute, sign: signBody, wrapped: true},
 	// The member's one press on a proposed start. A replay of the answer is one row: the receipt is the start's own.
 	{route: "POST /api/assistant/start", audit: auditAs("session.create", nil), auditAnswer: assistantStarted, auditReceipt: true,
 		auditAnswerBudget: 3 * time.Minute, sign: signBody, wrapped: true},
