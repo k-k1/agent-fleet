@@ -35,6 +35,7 @@ func TestMCPSessionLinks(t *testing.T) {
 		{"stop_session", `{"name":"s_1","alive":false}`},
 		{"stop_session_after_turn", `{"ok":true}`},
 		{"resume_session", `{"ok":true}`},
+		{"restore_session", `{"name":"s_1","alive":false}`},
 	} {
 		args := map[string]any{"name": "s_1"}
 		if tc.tool == "create_session" {
