@@ -108,12 +108,12 @@ func TestWhatHappensTogetherIsOneMessage(t *testing.T) {
 	f, calls := byDay(t)
 	f.own.Facts = []assistfacts.Fact{
 		f.happened("pull_request", "ready", "old", 4*time.Minute), f.happened("pull_request", "checks_failed", "young", time.Minute),
-		f.happened("session", "question", "waits", time.Minute)}
+		f.happened("session", "question", "waits", 13*time.Minute)}
 	ms := f.day()
 	if len(ms) != 1 || ms[0].More != 1 || keys(ms[0].Facts) != "pull_request:young" {
 		t.Fatalf("messages = %+v", ms)
 	}
-	f.now = f.now.Add(5 * time.Minute)
+	f.now = f.now.Add(time.Minute)
 	if f.day(); len(*calls) != 1 {
 		t.Error("the one that went along was told again")
 	}
@@ -271,5 +271,29 @@ func TestScreens(t *testing.T) {
 			b, _ := json.Marshal(c)
 			t.Errorf("accepted %s", b)
 		}
+	}
+}
+
+// A member who travels gets no second allowance out of the same day.
+func TestADayKeepsItsZone(t *testing.T) {
+	zone := func(name string) *time.Location {
+		l, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	tokyo, west, east := zone("Asia/Tokyo"), zone("America/Los_Angeles"), zone("Pacific/Kiritimati")
+	evening := time.Date(2026, 12, 28, 21, 30, 0, 0, tokyo)
+	d := dayBook{}.at(evening, tokyo, Voice{})
+	d.Used = 5
+	if got := d.at(evening, east, Voice{}); got.Used != 5 || got.Date != "2026-12-28" {
+		t.Errorf("where the next day has begun: %+v", got)
+	}
+	if got := d.at(evening.Add(3*time.Hour), west, Voice{}); got.Used != 5 {
+		t.Errorf("where the same date goes on: %+v", got)
+	}
+	if got := d.at(evening.Add(3*time.Hour), tokyo, Voice{}); got.Used != 0 || got.Date != "2026-12-29" || got.Limit != defaultLimit {
+		t.Errorf("the next day: %+v", got)
 	}
 }

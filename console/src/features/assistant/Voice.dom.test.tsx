@@ -502,7 +502,7 @@ describe("messages during the day", () => {
   it("words a message in fixed wording as news", async () => {
     main = () => json(view({ ...day, shown: 2 }, [summary({ kind: "day" })]));
     await show(<AssistantMain />);
-    expect(host.textContent).toContain("Something happened that you may want to know.");
+    expect(host.textContent).toContain("1 thing happened that you may want to know.");
   });
 
   it("changes the limit and the hours in the settings", async () => {

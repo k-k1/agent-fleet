@@ -321,7 +321,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.main.why.work_item.open": "Is open",
   "asst.main.why.work_item.in_progress": "Is in progress",
   "asst.main.why.work_item.other": "Its state is not known",
-  "asst.main.opening_day_one": "Something happened that you may want to know.",
+  "asst.main.opening_day_one": "{count} thing happened that you may want to know.",
   "asst.main.opening_day_other": "{count} things happened that you may want to know.",
   "asst.main.opening_one": "{count} thing is waiting for you.",
   "asst.main.opening_other": "{count} things are waiting for you. These come first.",
