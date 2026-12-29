@@ -122,9 +122,11 @@ func TestToolTextsWithEveryKindHidden(t *testing.T) {
 	}
 }
 
-// notAKind are the places a kind's name is an ordinary word: get_session_output's pagination
+// notAKind are the places a kind's name is an ordinary word: a pagination
 // cursor. Each is stripped, exactly, before a text is searched for a hidden kind.
 var notAKind = []string{
+	"Pass nextCursor back as cursor",
+	`"cursor":{"description":"Opaque nextCursor`,
 	"assistant output since an optional cursor",
 	"{output, cursor, status}",
 	"pass the returned cursor as since",

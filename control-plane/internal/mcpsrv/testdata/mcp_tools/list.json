@@ -1018,9 +1018,26 @@
       "name": "list_allowlist"
     },
     "list_archived_sessions": {
-      "description": "List archived sessions in your Workspace, newest first. Show `display` to the user and pass `name` to restore_session. For deleted sessions, use list_cleanup_archives.",
+      "description": "List archived sessions newest first. Pass nextCursor back as cursor until nextCursor is absent. Show `display` to the user and pass `name` to restore_session. For deleted sessions, use list_cleanup_archives.",
       "inputSchema": {
-        "properties": {},
+        "properties": {
+          "cursor": {
+            "description": "Opaque nextCursor from the previous page. Omit for a new search.",
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum sessions per page (default 20, maximum 50).",
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "Case-insensitive substring of name, display title, repository or branch. Omit when continuing the same search.",
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "name": "list_archived_sessions"

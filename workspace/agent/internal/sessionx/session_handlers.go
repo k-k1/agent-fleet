@@ -1934,23 +1934,29 @@ func restoreSessionLocked(lock func() (*lifegate.Exclusive, error), name string,
 // back in gather order, which differs between polls.
 func sortSessionsNewestFirst(sessions []session.Session) {
 	sort.SliceStable(sessions, func(i, j int) bool {
-		if sessions[i].CreatedAt != sessions[j].CreatedAt {
-			return sessions[i].CreatedAt > sessions[j].CreatedAt
-		}
-		return sessions[i].Name < sessions[j].Name
+		return sessionBefore(sessions[i].CreatedAt, sessions[i].Name, sessions[j].CreatedAt, sessions[j].Name)
 	})
 }
 
-// HandleListArchived returns archived sessions (for the restore modal) as slim rows built from
-// the meta (wireArchivedRow), not the full live wire.
-func HandleListArchived(w http.ResponseWriter, r *http.Request) {
-	sessions := []session.Session{}
-	for _, m := range session.ListMetas() {
-		if m.Archived {
-			sessions = append(sessions, wireArchivedRow(m))
-		}
+func sessionBefore(created, name, otherCreated, otherName string) bool {
+	if created != otherCreated {
+		return created > otherCreated
 	}
-	sortSessionsNewestFirst(sessions)
+	return name < otherName
+}
+
+// HandleListArchived keeps the Console's unpaged restore list when no limit or cursor is supplied.
+func HandleListArchived(w http.ResponseWriter, r *http.Request) {
+	after, limit, err := archivePageArgs(r.URL.Query())
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	sessions, next := archivedRows(after, limit)
+	if next != "" {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": sessions, "nextCursor": next})
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
 }
 

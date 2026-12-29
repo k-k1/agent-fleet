@@ -501,11 +501,13 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 		},
 		{
 			name: "list_archived_sessions", minScope: scopeRead,
-			desc:   "List archived sessions in your Workspace, newest first. Show `display` to the user and pass `name` to restore_session. For deleted sessions, use list_cleanup_archives.",
-			schema: map[string]any{"type": "object", "properties": map[string]any{}},
-			run: func(ctx context.Context, a API, res *Resolved, _ map[string]any) (string, error) {
-				return a.cp.AgentText(ctx, res.RT, "GET", "/sessions/archived", nil)
-			},
+			desc: "List archived sessions newest first. Pass nextCursor back as cursor until nextCursor is absent. Show `display` to the user and pass `name` to restore_session. For deleted sessions, use list_cleanup_archives.",
+			schema: map[string]any{"type": "object", "properties": map[string]any{
+				"query":  map[string]any{"type": "string", "maxLength": 256, "description": "Case-insensitive substring of name, display title, repository or branch. Omit when continuing the same search."},
+				"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 20, "description": "Maximum sessions per page (default 20, maximum 50)."},
+				"cursor": map[string]any{"type": "string", "description": "Opaque nextCursor from the previous page. Omit for a new search."},
+			}},
+			run: listArchivedSessions,
 		},
 		{
 			name: "get_session_status", minScope: scopeRead,
