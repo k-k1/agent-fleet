@@ -102,8 +102,8 @@ var planDriftWarned sync.Map
 // notePlanVerdict is the runtime canary: a plan that resolved to text we cannot read as
 // either verdict is the exact signature of the CLI changing its wording again. The
 // Console degrades to a neutral "decided" badge, which is safe but SILENT — so say it once,
-// with the text, in the Agent log. qid makes it per-plan, not per-poll (this runs on
-// every /messages poll for the whole transcript).
+// with the text, in the Agent log. qid makes it once per plan: this runs again
+// whenever a reader parses the line again, as ReadAggregates does when it starts over.
 func notePlanVerdict(qid, result string, errored bool) {
 	head := planAnswerHead(result)
 	if head == "" || PlanVerdict(head, errored) != PlanUnknown {
