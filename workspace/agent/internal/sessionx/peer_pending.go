@@ -86,7 +86,9 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return st
 	}
 	if m.DriverKind() != session.DriverManaged {
-		if id, _ := openQuestion(m); id != "" {
+		// Unknown in a running session waits as a question does: /input would refuse the message,
+		// and the queue looks again. A stopped one has no pane to ask, and /input says it is stopped.
+		if id, known := openQuestion(m); id != "" || !known && SessionAlive(m) {
 			return "question"
 		}
 		return ""

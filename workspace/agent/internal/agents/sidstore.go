@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -26,13 +27,11 @@ func (s SidStore) Read(sid string) string {
 
 // Lookup is Read that tells "none" from a value that could not be read.
 func (s SidStore) Lookup(sid string) (string, error) {
-	if v := s.Read(sid); v != "" {
-		return v, nil
-	}
-	if _, err := os.ReadFile(s.Path(sid)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	b, err := os.ReadFile(s.Path(sid)) // one read: a second one that succeeds would hide the first's error
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	return "", nil
+	return strings.TrimSpace(string(b)), nil
 }
 
 func (s SidStore) Write(sid, val string) { _ = s.files.Write(sid, val) }

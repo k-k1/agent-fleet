@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -292,11 +293,18 @@ func TestAutomaticInputIsRefusedWhenTheQuestionCannotBeRead(t *testing.T) {
 	if rec := postInputTo(name, HandleSessionInput, scheduledInput); rec.Code != http.StatusConflict || keys() != "" {
 		t.Errorf("unreadable: %d %s, pane got %q", rec.Code, rec.Body, keys())
 	}
-	if m, _ := session.ReadMeta(name); peerQueueBlocker(m) == "question" {
+	m, _ := session.ReadMeta(name)
+	if DriveState(m, true, true) == "question" {
 		t.Error("the session reads as asking")
+	}
+	if got := peerQueueBlocker(m); got != "question" {
+		t.Errorf("a peer message waits on %q, want question", got)
 	}
 	if err := os.Chmod(rollout[0], 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if got := peerQueueBlocker(m); got != "" {
+		t.Errorf("readable again: a peer message waits on %q", got)
 	}
 	if rec := postInputTo(name, HandleSessionInput, scheduledInput); rec.Code != http.StatusOK || keys() != "paste keys" {
 		t.Errorf("readable again: %d %s, pane got %q", rec.Code, rec.Body, keys())
@@ -325,6 +333,41 @@ func TestAutomaticInputIsHeldWhenTheMetaCannotBeRead(t *testing.T) {
 		rec := postInputTo(name, HandleSessionInput, body)
 		if got := keys(); got != want {
 			t.Errorf("by the member %v: %d %s, the pane got %q, want %q", byMember, rec.Code, rec.Body, got, want)
+		}
+	}
+}
+
+// The looks before the paste read the meta by name too, not the copy the send began with.
+func TestAutomaticInputIsRefusedWhenTheMetaIsLostBeforeThePaste(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	for name, at := range map[string]string{"cxq_meta3": "list-panes*)", "cxq_meta4": "load-buffer*)"} {
+		ask, keys := askingPane(t, name, false)
+		ask()
+		tmux, err := exec.LookPath("tmux")
+		if err != nil {
+			t.Fatal(err)
+		}
+		script, err := os.ReadFile(tmux)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at == "load-buffer*)" { // the question opens there as well, so that the first look passes
+			rollout, _ := filepath.Glob(filepath.Join(paths.HomeDir(), ".codex", "sessions", "*", "*", "*", "*.jsonl"))
+			b, _ := os.ReadFile(rollout[0])
+			writeFile(t, rollout[0], strings.SplitAfter(string(b), "\n")[0])
+		}
+		lost := strings.Replace(string(script), at, at+` /bin/chmod 0 "`+session.MetaPath(name)+`";`, 1)
+		if err := os.WriteFile(tmux, []byte(lost), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rec := postInputTo(name, HandleSessionInput, scheduledInput)
+		if fi, err := os.Stat(session.MetaPath(name)); err != nil || fi.Mode().Perm() != 0 {
+			t.Fatalf("%s: the meta was never lost: %v %v", at, fi, err)
+		}
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "question_pending") || keys() != "" {
+			t.Errorf("%s: %d %s, the pane got %q", at, rec.Code, rec.Body, keys())
 		}
 	}
 }

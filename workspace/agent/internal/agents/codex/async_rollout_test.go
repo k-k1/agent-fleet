@@ -3,6 +3,7 @@ package codex
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -350,6 +351,24 @@ func TestAFailedRolloutLookupIsNoAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 		want(label+" readable again", "call_a", true)
+	}
+	// The year moved to another disk, with a link in its place.
+	years, _ := filepath.Glob(filepath.Join(paths.HomeDir(), ".codex", "sessions", "*"))
+	disk := filepath.Join(t.TempDir(), "disk")
+	if err := errors.Join(os.Mkdir(disk, 0o700), os.Rename(years[0], filepath.Join(disk, "year")), os.Symlink(filepath.Join(disk, "year"), years[0])); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{disk, filepath.Join(disk, "year")} { // the link's target cannot be looked up, or not be read
+		rolloutPaths.forget(id)
+		want("behind a link", "call_a", true)
+		rolloutPaths.forget(id)
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		want("behind a link, unreadable", "", false)
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

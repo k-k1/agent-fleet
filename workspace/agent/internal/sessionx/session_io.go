@@ -986,7 +986,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeBlockedErr(w, st, blockedKind)
 		return typedSend{}, false
 	}
-	if !byMember && paneAsksMember(meta) {
+	if !byMember && holdsAutomaticText(name) {
 		writeSendRefusal(w, errPaneAsksMember, meta.Kind)
 		return typedSend{}, false
 	}
@@ -1034,7 +1034,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 				return err
 			}
 		}
-		if !byMember && paneAsksMember(meta) {
+		if !byMember && holdsAutomaticText(name) {
 			return errPaneAsksMember
 		}
 		return nil

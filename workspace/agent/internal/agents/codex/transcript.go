@@ -102,8 +102,16 @@ func noRollout(codexID string) bool {
 				if strings.HasSuffix(e.Name(), codexID+".jsonl") {
 					return false // the search missed it
 				}
-				if e.IsDir() {
-					next = append(next, filepath.Join(d, e.Name()))
+				p := filepath.Join(d, e.Name())
+				if e.Type()&fs.ModeSymlink != 0 { // Glob follows a link, so its target counts too
+					switch fi, err := os.Stat(p); {
+					case err == nil && fi.IsDir():
+						next = append(next, p)
+					case err != nil && !errors.Is(err, fs.ErrNotExist):
+						return false
+					}
+				} else if e.IsDir() {
+					next = append(next, p)
 				}
 			}
 		}
