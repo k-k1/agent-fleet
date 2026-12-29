@@ -399,6 +399,23 @@ describe("New summary", () => {
     expect(presses()[2]).not.toBe(presses()[0]);
   });
 
+  it("is sent after a summary that was followed no longer, once that has ended", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    main = () => json(view({}));
+    await show(<AssistantMain />);
+    main = () => json(view({}, [summary({ said: { state: "writing" } })]));
+    message = () => json({ error: { code: "x", message: "x" } }, 404);
+    await press("New summary");
+    await poll();
+    await settle();
+    expect(presses()).toHaveLength(1);
+    main = (b) => json(view({}, [summary({ said: { state: "done", opening: "Done." } }), ...(b.refresh ? [summary({ id: "m2", press: b.refresh })] : [])]));
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    expect(presses()).toHaveLength(2);
+    expect(presses()[1]).toBe(presses()[0]);
+  });
+
   it("is not sent as another tenant's", async () => {
     main = () => json(view({}));
     await show(<AssistantMain />);

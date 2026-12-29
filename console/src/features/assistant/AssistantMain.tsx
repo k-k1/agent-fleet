@@ -183,11 +183,13 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     };
   }, [writing, checking, tick, rev, putVoice, load]);
 
+  // One the view stopped following still holds the press back, until a load says that it ended.
+  const holding = view?.messages?.find(unfinished)?.id;
   useEffect(() => {
-    if (writing || !queued.current) return;
+    if (holding || !queued.current) return;
     queued.current = false;
     if (press.current) void load(press.current);
-  }, [writing, load]);
+  }, [holding, load]);
 
   const changeVoice = async (change: Parameters<typeof setAssistantVoice>[0]) => {
     const v = await setAssistantVoice(change).catch(() => null);
