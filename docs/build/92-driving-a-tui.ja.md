@@ -201,7 +201,7 @@ cursor の Terminal の 2 つのメニュー——コマンドの承認（「Run
   の `PendingModal` は別の継ぎ目で、セッションが止まるときに保留のまま残ったモーダルを持ち越す
   （意図した停止の前か、セッション一覧が pane の消滅に初めて気づいたときに問う）——生きた
   モーダルの形をここから読まないこと。
-- **配送** — `workspace/agent/internal/sessionx/session_io.go` の
+- **配送** — `workspace/agent/internal/sessionx/session_input.go`（段階）と `session_io.go`（打鍵）の
   `POST /sessions/{name}/input`: `{keys}`（`sendNamedKeys`）、`{seq}`（キー手順とテキスト
   手順）、`{prompt}`（`submitPromptTUI` → `typeLineAndSubmit`）、`allowedKey` の whitelist、
   `promptBlocker` のゲート。

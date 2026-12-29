@@ -229,9 +229,10 @@ What to re-read when this playbook finds a change:
   or when the session list first notices a pane that has gone) — do not read the live
   modal shapes from it.
 - **The delivery** — `POST /sessions/{name}/input` in
-  `workspace/agent/internal/sessionx/session_io.go`: `{keys}` (`sendNamedKeys`), `{seq}`
-  (key and text steps), `{prompt}` (`submitPromptTUI` → `typeLineAndSubmit`), the
-  `allowedKey` whitelist and the `promptBlocker` gate.
+  `workspace/agent/internal/sessionx/session_input.go` (the stages) and `session_io.go` (the
+  typing): `{keys}` (`sendNamedKeys`), `{seq}` (key and text steps), `{prompt}`
+  (`submitPromptTUI` → `typeLineAndSubmit`), the `allowedKey` whitelist and the
+  `promptBlocker` gate.
 - **What pins it** — `questionKeys.test.ts` pins each builder's output and reads
   `allowedKey` from the Go source so that every `{k}` a builder emits is one the Agent
   accepts. These are unit tests: they never meet a real CLI. The manually dispatched
