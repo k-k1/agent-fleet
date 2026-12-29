@@ -8,6 +8,7 @@ package sessionx
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -171,12 +172,13 @@ func writeProjectLaunchErr(w http.ResponseWriter, err error) {
 // arrived: the only copy of what the member wrote, which a delete that can be undone has to keep.
 // data is nil when there is none.
 func UndeliveredProjectPrompt(m session.Meta) (path string, data []byte, err error) {
-	if m.ProjectID == "" || m.InitialPromptState == session.InitialPromptDelivered {
+	if m.ProjectID == "" {
 		return "", nil, nil
 	}
 	path = projectPrompts.Path(m.Name)
 	data, err = os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	var p projectPrompt
+	if errors.Is(err, os.ErrNotExist) || err == nil && json.Unmarshal(data, &p) == nil && p.arrived(m) {
 		return "", nil, nil
 	}
 	return path, data, err
@@ -210,6 +212,12 @@ func (c *createRun) placeReplaced() *SpawnRefusal {
 	return c.queueDirReplaced()
 }
 
+// arrived reports whether m's runtime has the prompt. Before the first attempt the session's state
+// speaks of some other input (a carried-on turn of a route switch), never of this prompt.
+func (p projectPrompt) arrived(m session.Meta) bool {
+	return p.Attempts > 0 && m.InitialPromptState == session.InitialPromptDelivered
+}
+
 // projectPromptWire is a first prompt that has not arrived as far as the Agent knows, nil when
 // there is nothing to send.
 func projectPromptWire(m session.Meta) *session.ProjectPrompt {
@@ -217,7 +225,7 @@ func projectPromptWire(m session.Meta) *session.ProjectPrompt {
 		return nil
 	}
 	p, ok := projectPrompts.Read(m.Name)
-	if !ok || p.Attempts > 0 && m.InitialPromptState == session.InitialPromptDelivered {
+	if !ok || p.arrived(m) {
 		return nil
 	}
 	return &session.ProjectPrompt{ID: p.ID, Waiting: p.Attempts == 0}
