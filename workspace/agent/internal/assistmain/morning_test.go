@@ -1,0 +1,234 @@
+package assistmain
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+)
+
+// atEight is byDay's fixture on the next morning at 08:01, with a summary of the day before.
+func atEight(t *testing.T) (*fixture, *[]asked) {
+	f, calls := byDay(t)
+	f.open()
+	f.k.writes.Wait()
+	*calls = nil
+	f.now = time.Date(2026, 12, 29, 8, 1, 0, 0, f.now.Location())
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "night", 5*time.Hour)}
+	f.handed = Handed{Facts: []Fact{{Fact: fact("schedule", "failed")}}, Sources: []assistfacts.Source{{Name: "schedules", Read: true}}}
+	return f, calls
+}
+
+// morning runs it once and answers the messages after the first, which is of the day before.
+func (f *fixture) morning() []Message {
+	f.Helper()
+	if err := f.k.Morning(context.Background()); err != nil {
+		f.Fatal(err)
+	}
+	f.k.writes.Wait()
+	rec, err := f.k.load()
+	if err != nil || len(rec.Messages) == 0 {
+		f.Fatalf("messages = %+v, %v", rec.Messages, err)
+	}
+	return rec.Messages[1:]
+}
+
+func TestTheSummaryOfTheMorningNeedsNoView(t *testing.T) {
+	f, calls := atEight(t)
+	ms := f.morning()
+	if len(ms) != 1 || ms[0].Kind != KindSummary || ms[0].Day != "2026-12-29" || ms[0].Said == nil || ms[0].Said.State != SaidDone {
+		t.Fatalf("messages = %+v", ms)
+	}
+	if len(*calls) != 1 || (*calls)[0].trigger != "auto" || !strings.Contains((*calls)[0].prompt, `"kind":"schedule"`) || !f.extracts.Load() {
+		t.Errorf("calls = %+v", *calls)
+	}
+	if len(f.noticed) != 1 || f.noticed[0] != ms[0].ID {
+		t.Errorf("notified = %v", f.noticed)
+	}
+	f.k = f.keeper(f.k.Path()) // a restarted Agent
+	f.now = f.now.Add(2 * time.Minute)
+	f.morning()
+	if v := f.open(); len(v.Messages) != 2 || len(*calls) != 1 || len(f.noticed) != 1 {
+		t.Errorf("written again: %+v", v.Messages)
+	}
+	if ms := f.day(); len(ms) != 2 {
+		t.Errorf("the night is told a second time: %+v", ms)
+	}
+}
+
+func TestWhenTheMorningIsWritten(t *testing.T) {
+	yes := true
+	for name, c := range map[string]struct {
+		change         func(f *fixture)
+		written, model bool
+		noted          int
+	}{
+		"at its hour":        {func(*fixture) {}, true, true, 1},
+		"before it":          {func(f *fixture) { f.now = f.now.Add(-2 * time.Minute) }, false, false, 0},
+		"within the hour":    {func(f *fixture) { f.now = f.now.Add(58 * time.Minute) }, true, true, 1},
+		"long after it":      {func(f *fixture) { f.now = f.now.Add(59 * time.Minute) }, false, false, 0},
+		"while it is paused": {func(f *fixture) { f.change(VoiceChange{Off: &yes}) }, false, false, 0},
+		"paused meanwhile": {func(f *fixture) {
+			collect := f.k.Collect
+			f.k.Collect = func(ctx context.Context, x bool) (assistfacts.Snapshot, error) {
+				f.change(VoiceChange{Off: &yes})
+				return collect(ctx, x)
+			}
+		}, false, false, 0},
+		"never told of it":    {func(f *fixture) { _ = os.Remove(f.k.dayVoicePath()) }, false, false, 0},
+		"no bridge":           {func(f *fixture) { f.unhanded = errNoBridge }, false, false, 0},
+		"without a model":     {func(f *fixture) { f.to = chatx.Destination{} }, true, false, 1},
+		"another destination": {func(f *fixture) { f.to = chatx.Destination{Kind: "claude", Route: "bedrock"} }, true, false, 1},
+		"one it did not name": {func(f *fixture) {
+			f.to = chatx.Destination{Kind: "claude", Route: "bedrock"}
+			f.change(VoiceChange{Seen: &f.to}) // an older Console shows the message of the summaries alone
+		}, true, false, 1},
+		"not known where":      {func(f *fixture) { f.known = false }, true, true, 1},
+		"nothing waits":        {func(f *fixture) { f.own.Facts, f.handed.Facts = nil, nil }, true, false, 0},
+		"in the quiet hours":   {func(f *fixture) { f.change(VoiceChange{Quiet: &Quiet{From: 22, To: 10}}) }, true, true, 0},
+		"a summary of its own": {func(f *fixture) { f.open(); f.k.writes.Wait() }, true, true, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := atEight(t)
+			c.change(f)
+			if ms := f.morning(); (len(ms) == 1) != c.written || (len(*calls) == 1) != c.model || len(f.noticed) != c.noted {
+				t.Errorf("messages = %+v, %d calls, notified = %v", ms, len(*calls), f.noticed)
+			}
+		})
+	}
+}
+
+// A summary of one half would take the day's place.
+func TestTheMorningWaitsForTheControlPlane(t *testing.T) {
+	f, _ := atEight(t)
+	f.unhanded = errors.New("down")
+	if err := f.k.Morning(context.Background()); err == nil {
+		t.Error("the failure is not told")
+	}
+	f.unhanded, f.now = nil, f.now.Add(2*time.Minute)
+	if ms := f.morning(); len(ms) != 1 {
+		t.Errorf("not tried again: %+v", ms)
+	}
+}
+
+func TestANotificationWaitsForTheEndOfTheQuietHours(t *testing.T) {
+	f, _ := atEight(t)
+	f.change(VoiceChange{Quiet: &Quiet{From: 22, To: 10}})
+	id := f.morning()[0].ID
+	if f.day(); len(f.noticed) != 0 {
+		t.Errorf("notified = %v", f.noticed)
+	}
+	f.now = f.now.Add(2 * time.Hour)
+	if f.day(); len(f.noticed) != 1 || f.noticed[0] != id {
+		t.Errorf("notified = %v", f.noticed)
+	}
+}
+
+func TestAFailedNotificationOfTheMorningIsTriedAgain(t *testing.T) {
+	f, _ := atEight(t)
+	f.unnotified = errors.New("full")
+	if err := f.k.Morning(context.Background()); err == nil {
+		t.Error("the failure is not told")
+	}
+	f.k.writes.Wait()
+	if f.day(); len(f.noticed) != 1 {
+		t.Errorf("notified = %v", f.noticed)
+	}
+}
+
+// What the summary covers is old enough to be told; the rest can still become a message.
+func TestAnEventBesideTheSummaryIsStillTold(t *testing.T) {
+	f, _ := atEight(t)
+	f.own.Facts = nil
+	for _, v := range []string{"a", "b", "c"} {
+		f.own.Facts = append(f.own.Facts, f.happened("session", "question", v, time.Hour))
+	}
+	f.own.Facts = append(f.own.Facts, f.happened("pull_request", "checks_failed", "old", time.Hour), f.happened("pull_request", "checks_failed", "young", time.Minute))
+	f.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) {
+		return "", errors.New("down")
+	}
+	f.morning()
+	f.now = f.now.Add(3 * time.Minute)
+	if ms := f.day(); len(ms) != 3 || keys(ms[2].Facts) != "pull_request:young" {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+// A member who travels west lives the same date twice, and one whose summary was pressed for early
+// still gets the day's.
+func TestTheDaysPlaceIsItsOwn(t *testing.T) {
+	f, _ := atEight(t)
+	_ = os.Remove(f.k.Path())
+	f.now = f.now.Add(-2 * time.Minute) // nor does the first summary there ever is come before its hour
+	if err := f.k.Morning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("written early: %v", err)
+	}
+	f.now = f.now.Add(2 * time.Minute)
+	if v := f.open(); len(v.Messages) != 1 || v.Messages[0].Day != "2026-12-29" {
+		t.Fatalf("messages = %+v", v.Messages)
+	}
+	f.k.writes.Wait()
+	_ = os.Remove(f.k.dayPath()) // without the day's own zone
+	honolulu, err := time.LoadLocation("Pacific/Honolulu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = time.Date(2026, 12, 28, 13, 30, 0, 0, honolulu)
+	if v := f.open(); len(v.Messages) != 1 {
+		t.Errorf("a second summary: %+v", v.Messages)
+	}
+
+	f, _ = atEight(t)
+	f.now = f.now.Add(-time.Hour)
+	if v := f.refresh("early"); len(v.Messages) != 2 || v.Messages[1].Day != "" {
+		t.Errorf("messages = %+v", v.Messages)
+	}
+	f.k.writes.Wait()
+	f.now = f.now.Add(time.Hour)
+	if ms := f.morning(); len(ms) != 2 || ms[1].Day != "2026-12-29" {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+func TestTheControlPlanesAnswer(t *testing.T) {
+	status, body := http.StatusOK, `{"facts":[],"sources":[{"name":"queues","read":true}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/internal/assistant-facts" || r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("%s %s", r.Method, r.URL)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	t.Setenv("AF_CP_INTERNAL_URL", "")
+	t.Setenv("AF_CP_BASE_URL", srv.URL)
+	t.Setenv("AF_ASSISTANT_TOKEN", "")
+	if _, err := fromCP(context.Background()); !errors.Is(err, errNoBridge) {
+		t.Errorf("without a token: %v", err)
+	}
+	t.Setenv("AF_ASSISTANT_TOKEN", "tok")
+	if h, err := fromCP(context.Background()); err != nil || len(h.Sources) != 1 {
+		t.Errorf("%+v %v", h, err)
+	}
+	for _, b := range []string{`{}`, `<html>`, `{"facts":null,"sources":[{"name":"queues"}]}`, `{"facts":[],"sources":[]}`} {
+		if body = b; true {
+			if _, err := fromCP(context.Background()); err == nil {
+				t.Errorf("%s is taken for an answer", b)
+			}
+		}
+	}
+	status, body = http.StatusUnauthorized, `{"facts":[],"sources":[{"name":"queues"}]}`
+	if _, err := fromCP(context.Background()); err == nil {
+		t.Error("a refusal is taken for an answer")
+	}
+}

@@ -676,6 +676,23 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff sessionHandoffAPI) {
 	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: schedsrv.NotifyStatus, Hidden: schedsrv.IsWake})
 	mux.HandleFunc("GET /api/assistant/facts", memberAuth{cfg.mgr}.withMembership(c.Handle))
+	mux.HandleFunc("GET /internal/assistant-facts", func(w http.ResponseWriter, r *http.Request) {
+		tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		mid, ok := cfg.mgr.verifyBridge(r.Context(), assistfacts.SignKey(cfg.mgr.tokenSigningRoot()), tok, assistfacts.VerifyToken)
+		var mv store.MembershipView
+		if ok {
+			var err error
+			if mv, ok, err = cfg.mgr.store.GetMembershipByID(r.Context(), mid); err != nil {
+				writeAPIErr(w, internalErr(err))
+				return
+			}
+		}
+		if !ok {
+			writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid assistant token"})
+			return
+		}
+		c.Handle(w, r, store.Identity{}, mv)
+	})
 	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
 		ctx, untrack := cfg.mgr.memberConns.track(r.Context(), mv.MembershipID)
 		defer untrack()

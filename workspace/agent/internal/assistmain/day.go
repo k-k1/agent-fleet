@@ -192,7 +192,7 @@ func (k *Keeper) attended(f assistfacts.Fact, threads []Thread) bool {
 	})
 }
 
-// RunDay speaks during the day for the life of the Agent. It counts as no activity of the workspace.
+// RunDay writes the summary of the morning and speaks during the day for the life of the Agent. It counts as no activity of the workspace.
 func RunDay(ctx context.Context) {
 	t := time.NewTicker(dayEvery)
 	defer t.Stop()
@@ -202,6 +202,9 @@ func RunDay(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-agentKeeper.wake:
+		}
+		if err := agentKeeper.Morning(ctx); err != nil {
+			log.Printf("assistant: the summary of the morning: %v", err)
 		}
 		if err := agentKeeper.Day(ctx); err != nil {
 			log.Printf("assistant: the day: %v", err)
@@ -226,7 +229,11 @@ type draft struct {
 // message is stored only after it, so whatever ends the Agent in between costs a message and never
 // writes one twice.
 func (k *Keeper) Day(ctx context.Context) error {
-	k.unsent = slices.DeleteFunc(k.unsent, func(id string) bool { return k.Notify(id) == nil })
+	if len(k.unsent) > 0 {
+		if v, err := k.voice(); err == nil && !v.quiet(k.localOf(k.Now(), v)) {
+			k.unsent = slices.DeleteFunc(k.unsent, func(id string) bool { return k.Notify(id) == nil })
+		}
+	}
 	if k.draft != nil {
 		return k.finish(ctx) // no second call for it
 	}

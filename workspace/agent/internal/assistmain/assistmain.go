@@ -96,6 +96,8 @@ type Handed struct {
 	// signed: the member's own request, by the Control Plane's mark. Any other, from an older Control
 	// Plane or a session of the workspace, moves no model.
 	signed bool
+	// morning: the Agent's own run at summaryHour, which nobody asked for.
+	morning bool
 }
 
 // View is the answer: the conversation, and everything that waits now.
@@ -148,6 +150,9 @@ type Keeper struct {
 	Problem func(string) string
 	Lang    func() string
 
+	// FromCP asks the Control Plane for its half, for the summary that nobody opened the view for.
+	FromCP func(ctx context.Context) (Handed, error)
+
 	// Zone is the member's time zone, OnScreen whether they look at a session now, and Notify puts the
 	// notification of a message during the day.
 	Zone     func() *time.Location
@@ -178,14 +183,21 @@ func seedPath() string { return filepath.Join(paths.AgentStateDir(), "assistant-
 var ErrUnknownMessage = errors.New("no such message")
 
 // Open collects the facts and answers the conversation, with today's summary written if there is
-// none yet. The day is the workspace's local one at the time of asking: a collection that runs past
-// midnight speaks of the day before, and must not take the place of the new day's summary.
+// none yet and summaryHour has passed. The day is the member's at the time of asking: a collection
+// that runs past midnight speaks of the day before, and must not take the place of the new day's summary.
 //
 // A model writes the summary only when the member may be written to (Voice). Its claim is stored
 // first, then its message in fixed wording: whatever becomes of the call, it is not made again.
 func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
+	v, _, err := k.open(ctx, handed)
+	return v, err
+}
+
+// open is Open. daily is the day's summary when this call wrote it.
+func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Message, err error) {
 	asked := k.Now()
 	voice, voiceView := k.voiceNow()
+	at := k.localOf(asked, voice)
 	press, look := handed.Refresh, handed.Refresh == lookPress
 	if look {
 		press = ""
@@ -193,10 +205,15 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	if !handed.signed {
 		press = ""
 	}
-	may := func() bool { return handed.signed && voice.speaks(press != "") && voiceView.reaches(voice) }
-	own, err := k.Collect(ctx, may() && !voice.NoExtracts && !look && k.due(asked, press))
+	may := func() bool {
+		if handed.morning { // only the first message that tells of it allows a call without the member
+			return voice.Seen != nil && voice.modelByDay(*voice.Seen) && voiceView.reaches(voice)
+		}
+		return handed.signed && voice.speaks(press != "") && voiceView.reaches(voice)
+	}
+	own, err := k.Collect(ctx, may() && !voice.NoExtracts && !look && k.due(at, press))
 	if err != nil {
-		return View{}, err
+		return View{}, nil, err
 	}
 	facts := make([]Fact, 0, len(own.Facts)+len(handed.Facts))
 	for _, f := range own.Facts {
@@ -204,17 +221,22 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	}
 	facts = append(facts, handed.Facts...)
 	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
-	v := View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Offers: k.offers(own.Facts), Voice: voiceView}
+	v = View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Offers: k.offers(own.Facts), Voice: voiceView}
 	v.Questions, v.Given = k.questions(own.Facts)
 
 	unlock, err := k.lock()
 	if err != nil {
-		return View{}, err
+		return View{}, nil, err
 	}
 	defer unlock()
+	if handed.morning { // it can have been turned off during the collection
+		if now, err := k.voice(); err != nil || !now.speaksByDay() {
+			return View{}, nil, err
+		}
+	}
 	rec, err := k.load()
 	if err != nil {
-		return View{}, err
+		return View{}, nil, err
 	}
 	// Before the summary: what a thread did came first.
 	threadsChanged := false
@@ -236,11 +258,11 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	}
 	// Checked here too: a claim of a request that was given up would cost the day its summary.
 	if err := ctx.Err(); err != nil {
-		return View{}, fmt.Errorf("the main conversation could not be written: %w", err)
+		return View{}, nil, fmt.Errorf("the main conversation could not be written: %w", err)
 	}
 	var writing *Message
 	claimed := false
-	if day, due := rec.due(asked, k.Now(), press); due && !look {
+	if day, due := rec.due(at, k.Now().In(at.Location()), press); due && !look {
 		n := min(len(facts), maxProposals)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
 			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)}
@@ -258,6 +280,9 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 			}
 		}
 		rec.say(m)
+		if day != "" {
+			daily = &m
+		}
 	}
 	if rec.said {
 		// Checked last thing before the record is replaced: a summary nobody was shown would stand
@@ -268,7 +293,12 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 					log.Printf("assistant: %v", err)
 				}
 			}
-			return View{}, err
+			return View{}, nil, err
+		}
+	}
+	if daily != nil {
+		if err := k.cover(facts); err != nil {
+			log.Printf("assistant: %v", err)
 		}
 	}
 	if writing != nil {
@@ -282,11 +312,11 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	// After the lines about them: the other way round, a request given up in between loses a line.
 	if threadsChanged {
 		if err := k.saveThreads(rec.Threads); err != nil {
-			return View{}, err
+			return View{}, nil, err
 		}
 	}
 	v.Messages, v.ReadTo, v.Threads = k.shown(rec.Messages), rec.ReadTo, append([]Thread{}, rec.Threads...)
-	return v, nil
+	return v, daily, nil
 }
 
 // Read records that the member has seen the conversation up to id. It never goes back, because two

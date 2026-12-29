@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
@@ -671,6 +672,10 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 			// Branch rules bridge (ADR 0103 decision 10): the agent polls its tenant's branch
 			// naming rules. Its own credential; a leak reads those rules and nothing else.
 			"AF_BRANCH_RULES_TOKEN="+mintBranchRulesToken(at(branchRulesSignKey(root)), ws.MembershipID),
+			// Assistant facts bridge (ADR 0159 decision 5): the agent asks for what waits for its
+			// member when it writes the summary of the morning. Its own credential; a leak reads
+			// those facts and nothing else.
+			assistfacts.EnvToken+"="+assistfacts.MintToken(at(assistfacts.SignKey(root)), ws.MembershipID),
 			// Watch ingress bridge (ADR 0133 step 4): the agent registers the subjects it
 			// wants poked about and creates tenant hooks. Its own credential; a leak does
 			// that for this member and nothing else.

@@ -37,6 +37,9 @@ type fixture struct {
 	// screen is the session on screen, noticed the messages that were notified.
 	screen  string
 	noticed []string
+	// handed is what the Control Plane answers the Agent, unhanded its failure.
+	handed   Handed
+	unhanded error
 	// unnotified fails the next notification.
 	unnotified error
 }
@@ -83,6 +86,7 @@ func (f *fixture) keeper(path string) *Keeper {
 			f.noticed = append(f.noticed, id)
 			return nil
 		},
+		FromCP:   func(context.Context) (Handed, error) { return f.handed, f.unhanded },
 		Notified: func(_ Fact, reason string) bool { return reason != "checks_failed" && reason != "sign_in_again" },
 
 		Over: func(string, string) bool { return f.over }}
@@ -154,7 +158,11 @@ func TestOneSummaryADay(t *testing.T) {
 	if len(v.Messages) != 1 || v.Messages[0].ID != first.Messages[0].ID || len(v.Messages[0].Facts) != 0 || len(v.Facts) != 1 {
 		t.Fatalf("the same day: %+v", v)
 	}
-	f.now = f.now.Add(30 * time.Minute) // past the local midnight, the same day in UTC
+	f.now = f.now.Add(8*time.Hour + 19*time.Minute) // past the local midnight, 07:59
+	if v = f.open(); len(v.Messages) != 1 {
+		t.Fatalf("before its hour the view shows the last: %+v", v.Messages)
+	}
+	f.now = f.now.Add(time.Minute) // the same day in UTC
 	if v = f.open(); len(v.Messages) != 2 || v.Messages[1].Day != "2026-12-28" {
 		t.Fatalf("the next day: %+v", v.Messages)
 	}
@@ -195,6 +203,7 @@ func TestACollectionPastMidnightKeepsItsDay(t *testing.T) {
 		t.Fatalf("asked before midnight: %+v", m)
 	}
 	f.k.Collect = collect
+	f.now = f.now.Add(8 * time.Hour)
 	if m := f.open().Messages; len(m) != 2 || m[1].Day != "2026-12-28" {
 		t.Fatalf("asked after midnight: %+v", m)
 	}
@@ -218,12 +227,12 @@ func TestARequestThatWasGivenUpWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	path, asked := f.k.Path(), 0
 	f.k.Path = func() string {
-		if asked++; asked == 8 { // the write, after the voice, the claims of the day, the answers, the lock, the claims and both reads
+		if asked++; asked == 9 { // the write, after the voice, the claims of the day twice, the answers, the lock, the claims and both reads
 			cancel()
 		}
 		return path
 	}
-	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 8 {
+	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 9 {
 		t.Errorf("err = %v after %d paths", err, asked)
 	}
 	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {

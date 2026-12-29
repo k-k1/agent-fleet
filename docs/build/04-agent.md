@@ -902,9 +902,15 @@ Control Plane's facts, joins them with the Agent's own, and answers the messages
 waits in one fixed order, and the sources of both sides. `POST /assistant/read` records how far
 the member has read; it never goes back.
 
-- **One summary a day, by the workspace's local date, written when the member first opens the
-  view.** It names at most three facts and counts the rest. The day is the one the
+- **One summary a day, by the member's local date, from 08:00 on.** It names at most three facts and
+  counts the rest. `RunDay` writes it in the hour after that without an open view, once the member was shown the first
+  message of version `dayTerms`, and unless they paused it. For that the Agent asks for the Control Plane's facts itself
+  (`GET /internal/assistant-facts`); while it cannot get them it writes none, because a summary of one half would
+  take the day's place. In every other case the first opening of the view after 08:00 writes it. An earlier one shows
+  the last summary. The day is the one the
   request came in on, so a collection that runs past midnight does not take the new day's place.
+  The run is notified, after the quiet hours if it falls into them, unless nothing waits. The events that a summary was
+  written with are not told again during the day, also those it left to "To do".
 - **A model writes it only where the member was told it would.** The Console shows a fixed first
   message that names the destination (agent kind and model route), and reports it as shown through the
   signed `POST /assistant/voice`. Until then, for any other destination, while the member has it
