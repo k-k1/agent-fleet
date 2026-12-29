@@ -1,6 +1,6 @@
 package main
 
-// mcp_wiring.go carries only the wiring for the MCP family (`internal/mcpsrv`): the 26
+// mcp_wiring.go carries only the wiring for the MCP family (`internal/mcpsrv`): the
 // `mcpsrv.CP` implementations and the one error repack that form the mcpsrv -> main seam.
 // mcpsrv cannot import main, so this is the only way across. The MCP catalog's seam
 // (`internal/mcpcatalogsrv`) and the /mcp authorization server's (`internal/mcpoauth`) are here too.
@@ -148,6 +148,10 @@ func (d cpDeps) AgentSessions(ctx context.Context, rt runtime.Runtime) ([]mcpsrv
 
 func (d cpDeps) AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, error) {
 	return agentsession.Text(ctx, agentHTTPClient, rt, method, path, body)
+}
+
+func (d cpDeps) AgentTextWhole(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error) {
+	return agentsession.TextWhole(ctx, agentHTTPClient, rt, method, path, body)
 }
 
 func (d cpDeps) ProvidedRouteErr(ctx context.Context, membershipID, route string) error {

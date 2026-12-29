@@ -43,7 +43,7 @@ The Required parameters column lists the arguments each call must include. The t
 | Tool | Description | Session | Assistant | Outside | Required parameters |
 |---|---|---|---|---|---|
 | `list_my_sessions` | List workspace sessions with their kind, state and working directory. | — | ✓ AF read | ✓ `read` | — |
-| `list_archived_sessions` | List archived sessions in your workspace. Use the returned `name` to restore a session. | — | — | ✓ `read` | — |
+| `list_archived_sessions` | List archived sessions newest first (`limit` defaults to 20, maximum 50). Filter by name, display title, repository or branch with `query`. Pass `nextCursor` as `cursor` until it is absent. Use the returned `name` to restore a session. | — | — | ✓ `read` | — |
 | `get_session_status` | Return the session state (working, idle, awaiting an answer or awaiting plan approval) and any pending question. | ✓ | ✓ AF read | ✓ `read` | Session: —; Assistant, Outside: `name` |
 | `get_session_output` | Read recent output. In a session or assistant chat, resume from the previous read. On outside connections, pass the returned cursor as `since` to resume, or omit it for the latest output. Sessions can read only their own children. | ✓ "Starting sessions from sessions" | ✓ AF read | ✓ `read` | `name` |
 | `get_session_usage` | Show each session's context use and cumulative token use. | ✓ | ✓ AF read | ✓ `read` | — |

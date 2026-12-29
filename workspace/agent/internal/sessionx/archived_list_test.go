@@ -234,3 +234,69 @@ func TestHandleListArchived_ArchivedAtRoundTrips(t *testing.T) {
 		t.Errorf("an unstamped row carries archivedAt: %v", got["arch_at_b"]["archivedAt"])
 	}
 }
+
+func TestHandleListArchived_Pages(t *testing.T) {
+	const prefix = "arch_page_"
+	tiedMetas(prefix, t.TempDir(), true)
+	tiedMetas(prefix+"live_", t.TempDir(), false)
+	read := func(params string, status int, want string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		HandleListArchived(rec, httptest.NewRequest("GET", "/sessions/archived?"+params, nil))
+		if rec.Code != status {
+			t.Fatalf("%s: status %d, body %s", params, rec.Code, rec.Body.String())
+		}
+		if status != 200 {
+			return ""
+		}
+		var page struct {
+			Sessions   []session.Session `json:"sessions"`
+			NextCursor string            `json:"nextCursor"`
+			Limit      int               `json:"limit"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || page.Sessions == nil {
+			t.Fatalf("bad page: %s", rec.Body.String())
+		}
+		if strings.Contains(params, "limit=2") && page.Limit != 2 {
+			t.Fatalf("missing page limit: %s", rec.Body.String())
+		}
+		var got string
+		for _, s := range page.Sessions {
+			got += strings.TrimPrefix(s.Name, prefix)
+		}
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		if page.NextCursor == "" && strings.Contains(rec.Body.String(), `"nextCursor"`) {
+			t.Fatal("final page must omit nextCursor")
+		}
+		return page.NextCursor
+	}
+	token := read("query=ARCH_PAGE_&limit=2", 200, "ca")
+	if token == "" {
+		t.Fatal("missing nextCursor")
+	}
+	// Restoring the boundary row must not skip the other session created in the same second.
+	m, ok := session.ReadMeta(prefix + "a")
+	if !ok {
+		t.Fatal("missing boundary")
+	}
+	m.Archived = false
+	session.WriteMeta(m)
+	if read("limit=2&cursor="+token, 200, "bd") != "" {
+		t.Fatal("extra page")
+	}
+	read("query=no_arch_page_match", 200, "")
+	for _, params := range []string{"cursor=" + token + "&query=other", "cursor=bad", "cursor=", "limit=0", "limit=51", "limit=abc"} {
+		read(params, 400, "")
+	}
+}
+
+func TestArchiveQueryFields(t *testing.T) {
+	m := session.Meta{Name: "arch_alpha", Title: "Build Docs", Repo: "Example", Branch: "fix/Issue"}
+	for _, q := range []string{"alpha", "ild do", "exam", "/iss"} {
+		if !matchesArchive(m, q) {
+			t.Errorf("did not match %q", q)
+		}
+	}
+}
