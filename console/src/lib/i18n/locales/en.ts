@@ -17,6 +17,7 @@ import { errors } from "./en/errors.ts";
 import { fleetgraph } from "./en/fleetgraph.ts";
 import { gallery } from "./en/gallery.ts";
 import { imggen } from "./en/imggen.ts";
+import { projects } from "./en/projects.ts";
 import { limits } from "./en/limits.ts";
 import { inbox } from "./en/inbox.ts";
 import { memo } from "./en/memo.ts";
@@ -59,6 +60,7 @@ export const en: Record<keyof typeof ja, string> = {
   ...memo,
   ...gallery,
   ...imggen,
+  ...projects,
   ...engines,
   ...fleetgraph,
   ...inbox,
