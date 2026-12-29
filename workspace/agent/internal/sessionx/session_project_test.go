@@ -14,6 +14,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -282,5 +283,110 @@ func TestLaunchNeedsTheStore(t *testing.T) {
 	}
 	if m := p.createdMeta(); m.Name != "" {
 		t.Errorf("it left %+v", m)
+	}
+}
+
+// heldHandle keeps every input behind a running turn.
+type heldHandle struct{ promptProbeHandle }
+
+func (h heldHandle) SendQueued(in agents.TurnInput) (bool, error) { return true, h.Send(in) }
+
+type heldDriver struct {
+	agents.Driver
+	h heldHandle
+}
+
+func (d heldDriver) Resume(session.Meta) (agents.ThreadHandle, error) { return d.h, nil }
+
+// A held input can still be dropped by a stop, so it is not reported as arrived.
+func TestHeldFirstPromptStaysOnOffer(t *testing.T) {
+	p := newProjectProbe(t)
+	m := p.launch(map[string]any{"kind": "codex", "driver": "managed", "initial_prompt": "Look.", "project_files": true})
+	managedDrivers["codex"] = heldDriver{h: heldHandle{promptProbeHandle{sent: &p.sent}}}
+	req := map[string]any{"session": m.Name, "prompt": projectPromptWire(m).ID, "files": []string{p.upload(m)}}
+	if status, out := p.signed(HandleProjectDeliver, req); status != http.StatusOK || out["held"] != true || out["state"] != session.InitialPromptUnknown {
+		t.Fatalf("deliver: %d %v", status, out)
+	}
+	if projectPromptWire(mustMeta(t, m.Name)) == nil {
+		t.Error("a held prompt is no longer offered")
+	}
+	req["again"] = true
+	if status, out := p.signed(HandleProjectDeliver, req); status != http.StatusOK || out["mayDuplicate"] != true || len(p.sent) != 2 {
+		t.Errorf("sent again: %d %v, %d inputs", status, out, len(p.sent))
+	}
+	if len(p.sent) == 2 && p.sent[0].ClientMessageID == p.sent[1].ClientMessageID {
+		t.Error("the driver would take the second one for a repeat of the first")
+	}
+}
+
+// The stop that was asked for with the launch is for the turn of this very prompt.
+func TestDeferredPromptKeepsTheStop(t *testing.T) {
+	p := newProjectProbe(t)
+	m := p.launch(map[string]any{"kind": "codex", "driver": "managed", "initial_prompt": "Look.", "project_files": true, "stop_after_turn": true})
+	if m.StopAfterTurnAt == "" {
+		t.Fatal("the launch armed no stop")
+	}
+	p.signed(HandleProjectDeliver, map[string]any{"session": m.Name, "prompt": projectPromptWire(m).ID, "files": []string{p.upload(m)}})
+	if len(p.sent) != 1 || mustMeta(t, m.Name).StopAfterTurnAt == "" {
+		t.Errorf("after %d inputs the stop is %q", len(p.sent), mustMeta(t, m.Name).StopAfterTurnAt)
+	}
+	// One arrow in the session graph, with the task and not the block.
+	files, _ := filepath.Glob(filepath.Join(paths.AgentStateDir(), "fleet-graph", "activity-*.jsonl"))
+	var graph string
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		graph += string(b)
+	}
+	if strings.Count(graph, "Look.") != 1 || strings.Contains(graph, "agent-fleet:project") {
+		t.Errorf("the session graph holds %s", graph)
+	}
+}
+
+func TestNothingToDeliver(t *testing.T) {
+	p := newProjectProbe(t)
+	m := p.launch(map[string]any{"project_files": true})
+	req := map[string]any{"session": m.Name, "prompt": projectPromptWire(m).ID}
+	if _, out := p.signed(HandleProjectDeliver, req); errCode(out) != "empty_prompt" || len(p.typed) != 0 {
+		t.Errorf("no task and no file: %v, typed %q", out, p.typed)
+	}
+	req["files"] = []string{p.upload(m)} // and it can still be sent once there is one
+	if status, _ := p.signed(HandleProjectDeliver, req); status != http.StatusAccepted || len(p.typed) != 1 {
+		t.Errorf("with a file: %d, typed %q", status, p.typed)
+	}
+}
+
+// The repository is checked again around the start: the checks of the other ones, or a worktree,
+// take long enough for it to be replaced.
+func TestLaunchChecksTheRepositoryAgain(t *testing.T) {
+	for _, when := range []string{"before the start", "during the start"} {
+		p := newProjectProbe(t)
+		replace := func() {
+			if err := os.RemoveAll(p.repo); err != nil {
+				t.Fatal(err)
+			}
+			gitInit(t, p.repo)
+		}
+		started := false
+		launchTmuxFn = func(session.Meta, bool) error {
+			started = true
+			replace()
+			return nil
+		}
+		launch, err := projectx.ForLaunch(context.Background(), p.project.ID, "app")
+		if err != nil || !launch.Still() {
+			t.Fatalf("the linked repository: %v", err)
+		}
+		if when == "before the start" {
+			replace()
+		}
+		rec := httptest.NewRecorder()
+		createSession(rec, httptest.NewRequest(http.MethodPost, "/projects/launch", nil),
+			CreateReq{Kind: session.KindClaude, Dir: launch.Dir, ProjectID: p.project.ID, projectID: p.project.ID, projectStill: launch.Still})
+		if !strings.Contains(rec.Body.String(), "project_repo_not_usable") || started != (when == "during the start") {
+			t.Errorf("%s: %d %s, started %v", when, rec.Code, rec.Body, started)
+		}
+		if m := p.createdMeta(); m.Name != "" {
+			t.Errorf("%s: it left %+v", when, m)
+		}
 	}
 }

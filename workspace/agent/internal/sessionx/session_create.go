@@ -847,7 +847,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	}
 	// After the place and the branch above were read: they are the checked directory's only while
 	// the path still leads to it.
-	if ref := c.queueDirReplaced(); ref != nil {
+	if ref := c.placeReplaced(); ref != nil {
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return session.Meta{}, false
 	}
@@ -982,7 +982,7 @@ func (c *createRun) launch(meta session.Meta) {
 	defer releaseLaunch()
 	// The last look before the process starts, so a CLI is not started (and its project hooks not
 	// run) in a directory nobody checked. A replacement after this is caught once it is up.
-	if ref := c.queueDirReplaced(); ref != nil {
+	if ref := c.placeReplaced(); ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return
@@ -1021,7 +1021,7 @@ func (c *createRun) launch(meta session.Meta) {
 			writeRuntimeErr(c.w, err)
 			return
 		}
-		if ref := c.queueDirReplaced(); ref != nil {
+		if ref := c.placeReplaced(); ref != nil {
 			abandonLaunch(meta)
 			dropLedger()
 			unbindStudioAfterFailedLaunch(c.studio, name)
@@ -1079,7 +1079,7 @@ func (c *createRun) launch(meta session.Meta) {
 		writeTmuxLaunchErr(c.w, err)
 		return
 	}
-	if ref := c.queueDirReplaced(); ref != nil {
+	if ref := c.placeReplaced(); ref != nil {
 		abandonLaunch(meta)
 		dropLedger()
 		unbindStudioAfterFailedLaunch(c.studio, name)

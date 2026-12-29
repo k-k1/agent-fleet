@@ -3,6 +3,7 @@ package projectx
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -21,6 +22,16 @@ var (
 type Launch struct {
 	Dir   string // the base working copy
 	Block string
+
+	was os.FileInfo
+	id  string
+}
+
+// Still says whether Dir holds the very working copy that was checked. A launch asks again around
+// the start of the process: checking the other repositories and making a worktree take time.
+func (l Launch) Still() bool {
+	is, err := os.Stat(l.Dir)
+	return err == nil && os.SameFile(l.was, is) && gitx.WorkingCopyID(l.Dir) == l.id
 }
 
 // ForLaunch checks that a session can start from the project in the listed repository, and
@@ -29,6 +40,13 @@ func ForLaunch(ctx context.Context, id, folder string) (Launch, error) {
 	p, err := Get(id)
 	if err != nil {
 		return Launch{}, err
+	}
+	// Before the repositories are judged, so that one replaced meanwhile is not the one noted.
+	var l Launch
+	if dir, ok := gitx.ResolveRepoDir(folder); ok {
+		if l.was, err = os.Stat(dir); err == nil {
+			l.Dir, l.id = dir, gitx.WorkingCopyID(dir)
+		}
 	}
 	vs := views(ctx, []Project{p})
 	if len(vs) == 0 {
@@ -49,10 +67,11 @@ func ForLaunch(ctx context.Context, id, folder string) (Launch, error) {
 	switch {
 	case at < 0:
 		return Launch{}, ErrNotListed
-	case repos[at].State != RepoOK:
+	case repos[at].State != RepoOK || l.Dir == "" || !l.Still():
 		return Launch{}, ErrRepoNotUsable
 	}
-	return Launch{Dir: repos[at].Path, Block: Block(p, repos)}, nil
+	l.Block = Block(p, repos)
+	return l, nil
 }
 
 // WithoutBlock is a first prompt without the block it starts with, for what is derived from the
