@@ -321,6 +321,8 @@ func (e *ecsEC2Runtime) Destroy(ctx context.Context) ([]string, error) {
 // connections and identity survive. They survive as of the workspace's last start: a keep
 // file that a tool replaced since then, instead of writing through its link, sits on the
 // volume until the entrypoint moves it back at the next boot, and goes with the volume.
+// homeKeepSignIns are on the volume only and go with it as well, unlike on every other
+// adapter.
 //
 // The hibernation snapshots have to go as well, because createHomeVolume restores the
 // member's own snapshot before anything else; one left behind would hand the erased home

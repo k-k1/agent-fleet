@@ -78,7 +78,7 @@ func keepNames() []string {
 	return out
 }
 
-// Clean home keeps exactly the seven homeKeep names, whatever each one is; the record
+// Clean home keeps exactly the homeKeep names, whatever each one is; the record
 // makes a restarted pod remove nothing; a newer Recreate removes ~/repos alone.
 func TestHomeWipeScriptCarriesOutEachGenerationOnce(t *testing.T) {
 	home, record := homeFixture(t)
@@ -732,7 +732,7 @@ func TestKubeEraseScriptOnAnEarlierLayout(t *testing.T) {
 	if got := topLevel(t, vol); !reflect.DeepEqual(got, []string{kubeHomeSubPath, "lost+found"}) {
 		t.Fatalf("the claim's root holds %v", got)
 	}
-	if got := topLevel(t, home); !reflect.DeepEqual(got, []string{".config", ".ssh"}) {
+	if got := topLevel(t, home); !reflect.DeepEqual(got, []string{".config", ".local", ".ssh"}) {
 		t.Fatalf("the home after Clean home holds %v", got)
 	}
 
@@ -742,7 +742,7 @@ func TestKubeEraseScriptOnAnEarlierLayout(t *testing.T) {
 	if err := runScript(t, sh, "AF_WIPE_CLEAN=2", "AF_WIPE_REPOS=0"); err == nil {
 		t.Fatal("the erase went ahead on an ambiguous claim")
 	}
-	if got := topLevel(t, home); !reflect.DeepEqual(got, []string{".config", ".ssh"}) {
+	if got := topLevel(t, home); !reflect.DeepEqual(got, []string{".config", ".local", ".ssh"}) {
 		t.Fatalf("a refused erase changed the home: %v", got)
 	}
 }

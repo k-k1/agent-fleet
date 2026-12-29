@@ -251,15 +251,17 @@ declare.
   service that trusts that address (a git host's IP allowlist, for example) trusts
   every member's workload, not just the CP.
 
-- **Clean home does not remove all of a member's data.** It keeps the member's
-  logins, connections and Claude state, which on `ecs` / `ecs-ec2` live on the file
-  system; **Destroy workspace** removes those, and its outcome is written to the audit
-  log once the removal task has finished. On `ecs-ec2` Clean home also keeps the backup
-  copies of the home; deleting those is a separate action in the member's detail. With
-  `Persistence=retain`, the file system's AWS Backup recovery points stay until their
-  retention ends
-  ([deploy-targets ⁷–⁹](guide/ref/deploy-targets.md#capability-differences)). To remove
-  a departing member's data, account for all three.
+- **Clean home does not remove all of a member's data.** It keeps the member's logins,
+  connections and Claude state, which on `ecs` / `ecs-ec2` live on the file system,
+  and the Kiro and opencode databases, which hold a login and the member's
+  conversations in one file (an administrator's Clean home on `ecs-ec2` removes those
+  two); **Destroy workspace** removes those, and its outcome is written to the audit
+  log once the removal task has finished. On `ecs-ec2` Clean home also keeps the
+  backup copies of the home; deleting those is a separate action in the member's
+  detail. With `Persistence=retain`, the file system's AWS Backup recovery points stay
+  until their retention ends ([deploy-targets
+  ⁷–⁹](guide/ref/deploy-targets.md#capability-differences)). To remove a departing
+  member's data, account for all three.
 
 ### `kubernetes` (preview)
 

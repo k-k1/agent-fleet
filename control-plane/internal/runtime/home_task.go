@@ -57,7 +57,8 @@ var homeOpOpened = func() {}
 // root as the task mounts it.
 //
 //   - repos:   remove /home/<id>/repos
-//   - clean:   remove everything at the top of /home/<id> except homeKeep
+//   - clean:   remove everything in /home/<id> except the sign-ins and connections
+//     (home_keep.go)
 //   - destroy: remove /home/<id>, /claude-config/<id> and /home-keep/<id> themselves
 //     (ecs-ec2 keeps the home on EBS and the keep-list in /home-keep; Fargate has no
 //     /home-keep, and a missing directory is success)
@@ -144,11 +145,16 @@ func RunEFSHomeOp(ctx context.Context, root, op, membership string) error {
 				return fmt.Errorf("remove repos: %w", err)
 			}
 		case HomeWipeClean:
-			if err := emptyDir(d.member, homeKeep); err != nil {
+			if err := cleanHomeRoot(ctx, d.member, func(rel string) error {
+				if err := d.member.RemoveAll(rel); err != nil {
+					return fmt.Errorf("remove %s: %w", rel, err)
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
 		case homeWipeDestroy:
-			if err := emptyDir(d.member, nil); err != nil {
+			if err := emptyDir(d.member); err != nil {
 				return err
 			}
 			// Empty now; Remove on the name. Were it swapped for a link meanwhile, what goes
@@ -188,8 +194,8 @@ func openDir(r *os.Root, name string) (*os.Root, bool, error) {
 	return sub, true, nil
 }
 
-// emptyDir removes every top-level entry of r whose name keep does not hold, through r.
-func emptyDir(r *os.Root, keep map[string]bool) error {
+// emptyDir removes every entry of r, through r.
+func emptyDir(r *os.Root) error {
 	d, err := r.Open(".")
 	if err != nil {
 		return err
@@ -200,9 +206,6 @@ func emptyDir(r *os.Root, keep map[string]bool) error {
 		return err
 	}
 	for _, e := range entries {
-		if keep[e.Name()] {
-			continue
-		}
 		if err := r.RemoveAll(e.Name()); err != nil {
 			return fmt.Errorf("remove %s: %w", e.Name(), err)
 		}
