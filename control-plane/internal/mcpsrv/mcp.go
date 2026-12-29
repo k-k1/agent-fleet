@@ -499,6 +499,14 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 			},
 		},
 		{
+			name: "list_archived_sessions", minScope: scopeRead,
+			desc:   "List archived sessions in your Workspace, newest first. Show `display` to the user and pass `name` to restore_session. For deleted sessions, use list_cleanup_archives.",
+			schema: map[string]any{"type": "object", "properties": map[string]any{}},
+			run: func(ctx context.Context, a API, res *Resolved, _ map[string]any) (string, error) {
+				return a.cp.AgentText(ctx, res.RT, "GET", "/sessions/archived", nil)
+			},
+		},
+		{
 			name: "get_session_status", minScope: scopeRead,
 			desc:   "Get a session's live state: working | idle (awaiting input) | question (AskUserQuestion).",
 			schema: nameArg,
@@ -599,10 +607,22 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 		},
 		{
 			name: "archive_session", minScope: scopeWrite,
-			desc:   "Archive a finished session, hiding it from the active list (its conversation is kept; restorable from the Console — reversible). Acts on a list_cleanup_candidates action=archive_session item. Interrupts any running work, so confirm it is finished with the user first.",
+			desc:   "Archive a finished session to hide it from the active list and keep its conversation. Use restore_session to bring it back. Acts on a list_cleanup_candidates action=archive_session item. Interrupts any running work, so confirm it is finished with the user first.",
 			schema: nameArg,
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
 				return a.cp.AgentText(ctx, res.RT, "POST", "/sessions/"+url.PathEscape(argStr(args, "name"))+"/archive", nil)
+			},
+		},
+		{
+			name: "restore_session", minScope: scopeWrite,
+			desc:   "Return an archived session to your Workspace’s session list without starting it. Pass the `name` from list_archived_sessions. Use resume_session separately to start it.",
+			schema: nameArg,
+			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
+				name := argStr(args, "name")
+				if strings.TrimSpace(name) == "" || name == "." || name == ".." {
+					return "", errors.New("a session name from list_archived_sessions is required")
+				}
+				return a.cp.AgentText(ctx, res.RT, "POST", "/sessions/"+url.PathEscape(name)+"/restore", nil)
 			},
 		},
 		{
