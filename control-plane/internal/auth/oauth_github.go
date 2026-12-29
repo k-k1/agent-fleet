@@ -474,7 +474,7 @@ func (p *GitHubProvider) Allowed(ctx context.Context, pr Principal) (bool, error
 
 // EntryVerdict is Allowed with the outcomes kept apart: only the email gate, or an organization
 // answer GitHub itself gave, is a denial. A restart, a stale snapshot, a missing token or an
-// unreachable API is EntryUnknown.
+// unreachable API is EntryUnknown. WithFreshEntryReads asks GitHub again inside the TTL too.
 func (p *GitHubProvider) EntryVerdict(ctx context.Context, pr Principal) EntryVerdict {
 	if !p.emailAllowed(ctx, pr.Email) {
 		return EntryDenied
@@ -498,7 +498,7 @@ func (p *GitHubProvider) EntryVerdict(ctx context.Context, pr Principal) EntryVe
 	switch {
 	case e == nil:
 		return EntryUnknown
-	case time.Since(snapshot.at) < p.TTL:
+	case time.Since(snapshot.at) < p.TTL && !FreshEntryReads(ctx):
 		return verdict(snapshot.ok)
 	case snapshot.token == "":
 		return EntryUnknown

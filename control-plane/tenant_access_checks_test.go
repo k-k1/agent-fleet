@@ -884,6 +884,134 @@ func TestIdentityStillAllowedKeepsCredentialsWhenTheProviderRefreshFails(t *test
 	})
 }
 
+// entryInputs is what the entry gate reads through its caches: it counts the reads and fails them
+// while `fail` is set.
+type entryInputs struct {
+	*store.SQL
+	idp   store.TenantIdP
+	reads int
+	fail  bool
+}
+
+func (f *entryInputs) read() error {
+	f.reads++
+	if f.fail {
+		return errors.New("transient")
+	}
+	return nil
+}
+
+func (f *entryInputs) ListTenantLoginRules(ctx context.Context) ([]store.TenantLoginRules, error) {
+	if err := f.read(); err != nil {
+		return nil, err
+	}
+	return f.SQL.ListTenantLoginRules(ctx)
+}
+
+func (f *entryInputs) EmailHasActiveMembership(ctx context.Context, email string) (bool, error) {
+	if err := f.read(); err != nil {
+		return false, err
+	}
+	return f.SQL.EmailHasActiveMembership(ctx, email)
+}
+
+func (f *entryInputs) ListActiveTenantIdPs(context.Context) ([]store.TenantIdP, map[string]store.TenantRef, error) {
+	if err := f.read(); err != nil {
+		return nil, nil, err
+	}
+	return []store.TenantIdP{f.idp}, map[string]store.TenantRef{f.idp.TenantID: {Slug: "acme"}}, nil
+}
+
+// A cached "no" is confirmed on a fresh read before it revokes: another replica's write does not
+// drop this process's caches.
+func TestCachedDenialIsConfirmedBeforeItRevokes(t *testing.T) {
+	t.Parallel()
+	const email = "dev@new.example"
+	// admit is what the other replica writes. It goes straight to the store, so no cache here is dropped.
+	for name, input := range map[string]struct {
+		provider string
+		admit    func(t *testing.T, e *mcpOAuthEnv, in *entryInputs)
+	}{
+		"roster row": {"entra", func(t *testing.T, e *mcpOAuthEnv, _ *entryInputs) {
+			ident, err := e.mgr.store.UpsertIdentity(context.Background(), email, "invited", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.mgr.store.EnsureMembership(context.Background(), ident.ID, e.Tenant.ID, "member"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"auto-join domain": {"entra", func(t *testing.T, e *mcpOAuthEnv, _ *entryInputs) {
+			if err := e.mgr.store.SetTenantLogin(context.Background(), e.Tenant.ID, "", "new.example", "", ""); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"tenant provider definition": {auth.TenantProviderID("acme", "sso"), func(_ *testing.T, _ *mcpOAuthEnv, in *entryInputs) {
+			in.idp.AllowedDomains, in.idp.UpdatedAt = "new.example", "2"
+		}},
+	} {
+		for _, tc := range []struct {
+			name             string
+			admitted, failed bool
+			want             int
+		}{
+			{"fresh read allows", true, false, http.StatusOK},
+			{"fresh read denies", false, false, http.StatusUnauthorized},
+			{"fresh read fails", false, true, http.StatusOK},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				e := newMCPOAuthEnv(t)
+				ctx := context.Background()
+				if err := e.mgr.store.AttachProvider(ctx, e.Ident.ID, store.IdentityLink{Provider: input.provider, Subject: "s1", Email: email}); err != nil {
+					t.Fatal(err)
+				}
+				in := &entryInputs{SQL: e.mgr.store.(*store.SQL), idp: store.TenantIdP{ID: "i1", TenantID: "t1", Name: "sso",
+					Issuer: "https://idp.example.com", ClientID: "c", Trust: auth.TrustIssuer, AllowedDomains: "old.example", UpdatedAt: "1"}}
+				e.mgr.tenantLogin = newTenantLoginCache(in)
+				e.mgr.tenantIdP = auth.NewTenantIdPRegistry(in, func(context.Context, string, string) (string, error) { return "secret", nil })
+				c := config{mgr: e.mgr, allowEmails: envx.EmailSet(""), allowDomains: envx.DomainSet("")}
+				c.setProviders([]auth.LoginProvider{&auth.OIDCProvider{ProviderID: "entra", DBAllowed: c.tenantEmailAllowed}})
+
+				// Fill the caches with the "no" before the other replica's write.
+				if c.identityStillAllowed(ctx, e.Ident) {
+					t.Fatal("the address must be denied before it is admitted")
+				}
+				if tc.admitted {
+					input.admit(t, e, in)
+				}
+				in.fail = tc.failed
+				patTok, patHash := newPATToken()
+				if err := e.mgr.store.CreatePAT(ctx, store.PAT{ID: "p1", IdentityID: e.Ident.ID, MembershipID: e.MembershipID(), Scope: "read", Name: "t", CreatedAt: store.NowTS()}, patHash); err != nil {
+					t.Fatal(err)
+				}
+				tk := e.Connect(e.RegisterClient(loopbackCB), loopbackCB, "read")
+				e.mgr.bearerEntryAllowed = c.identityStillAllowed
+
+				for name, tok := range map[string]string{"pat": patTok, "oauth": tk.Access} {
+					if rec := e.MCPCall(tok, "tools/list"); rec.Code != tc.want {
+						t.Errorf("%s: %d, want %d", name, rec.Code, tc.want)
+					}
+				}
+				pats, err := e.mgr.store.ListPATsByIdentity(ctx, e.Ident.ID)
+				if err != nil || len(pats) != 1 {
+					t.Fatalf("PATs: %+v, %v", pats, err)
+				}
+				if revoked := pats[0].RevokedAt != ""; revoked != (tc.want != http.StatusOK) {
+					t.Errorf("PAT revoked = %v", revoked)
+				}
+				if tc.admitted {
+					// The fresh answer went into the caches, so an allow costs no further read.
+					before := in.reads
+					if !c.identityStillAllowed(ctx, e.Ident) || in.reads != before {
+						t.Errorf("a cached allow made %d reads, want 0", in.reads-before)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestCodeAndConsentRowsAreIssuedUnderTheMembershipLock(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)

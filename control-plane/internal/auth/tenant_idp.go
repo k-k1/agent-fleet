@@ -155,7 +155,8 @@ func (r *TenantIdPRegistry) Invalidate() {
 	r.mu.Unlock()
 }
 
-// snapshot returns the active tenant providers, refreshing when stale.
+// snapshot returns the active tenant providers, refreshing when stale or when ctx asks for a
+// fresh read (WithFreshEntryReads).
 //
 // The failure policy is tenant_login.go's, for the same reason: a database blip
 // must not silently log every subsidiary out (their sessions are re-checked on
@@ -167,7 +168,7 @@ func (r *TenantIdPRegistry) snapshot(ctx context.Context) *tenantProviderSnapsho
 		return nil
 	}
 	r.mu.Lock()
-	if r.snap != nil && time.Now().Before(r.exp) {
+	if r.snap != nil && time.Now().Before(r.exp) && !FreshEntryReads(ctx) {
 		s := r.snap
 		r.mu.Unlock()
 		return s
