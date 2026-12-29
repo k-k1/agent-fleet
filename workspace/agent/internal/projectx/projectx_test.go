@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -519,5 +520,24 @@ func TestSVNState(t *testing.T) {
 	checkout("two")
 	if got := r.State(t.Context()); got != RepoReplaced {
 		t.Errorf("another repository: %s", got)
+	}
+}
+
+func TestListedDirs(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "src")
+	web, api := clone(t, h, src, "web"), clone(t, h, source(t, h, "other"), "api")
+	p := mustCreate(t, Draft{Name: "P", Repos: []RepoRef{{Folder: "web"}, {Folder: "api"}}})
+	if got := ListedDirs(t.Context(), p.ID); !slices.Equal(got, []string{web, api}) {
+		t.Fatalf("listed = %v", got)
+	}
+	if err := os.RemoveAll(web); err != nil {
+		t.Fatal(err)
+	}
+	if got := ListedDirs(t.Context(), p.ID); !slices.Equal(got, []string{api}) {
+		t.Fatalf("with a missing folder = %v", got)
+	}
+	if got := ListedDirs(t.Context(), "prj_gone"); got != nil {
+		t.Fatalf("of a deleted project = %v", got)
 	}
 }

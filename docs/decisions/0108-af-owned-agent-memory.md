@@ -1012,3 +1012,13 @@ paths instead of three, which was the larger cost per clone once the stores were
   never sets the run's error, so it cannot keep the phase in `importing`.
 - Switching off still writes nothing into muse's stores. The project store is inside the repository and
   may be committed; whether and how to write back is open until measured on a live muse.
+
+## Note (2026-12-30): [0158](0158-projects.md) adds the memory of listed repositories (#7059)
+
+- Decision 2 (scope): a session of a project also reaches the memory of every repository the project
+  lists, by the project id of decision 2. The session's own scope still follows its folder.
+- Decision 4 (tools): `memory_search` covers those repositories and names each hit's repository and id.
+  `memory_read`, `memory_save`, `memory_patch`, `memory_feedback` and `memory_forget` take the id as
+  `repository`. A read without it tries them after the session's own scopes and refuses an ambiguous
+  name. `memory_index` lists only which repositories a search adds.
+- Sessions without a project, and clients outside Fleet, are unchanged.

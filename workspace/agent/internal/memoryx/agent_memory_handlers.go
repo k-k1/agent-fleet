@@ -135,6 +135,14 @@ func HandleAgentMemorySearch(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, agentMemSearchWire{Project: c.Project, Hits: hits, Fallback: fallback})
 }
 
+// agentMemReadWire is the answer to a read.
+type agentMemReadWire struct {
+	agentMemEntry
+	// Repository is set for a session of a project, on a memory of a repository. A write to that
+	// memory names its id.
+	Repository *agentMemRepoRef `json:"repository,omitempty"`
+}
+
 // HandleAgentMemoryRead returns one memory with its body.
 func HandleAgentMemoryRead(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -142,12 +150,12 @@ func HandleAgentMemoryRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	e, err := agentMemRead(c, q.Get("scope"), q.Get("name"))
+	e, repo, err := agentMemReadListed(c, q.Get("scope"), q.Get("repository"), q.Get("name"))
 	if err != nil {
 		agentMemWriteErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, e)
+	httpx.WriteJSON(w, http.StatusOK, agentMemReadWire{agentMemEntry: e, Repository: repo})
 }
 
 // HandleAgentMemorySave creates or updates a memory and publishes it at once.
@@ -161,6 +169,12 @@ func HandleAgentMemorySave(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	c, scope, err := c.atWrite(req.Scope, req.Repository)
+	if err != nil {
+		agentMemWriteErr(w, err)
+		return
+	}
+	req.Scope = scope
 	res, err := agentMemSave(c, req, time.Now())
 	if err != nil {
 		agentMemWriteErr(w, err)
@@ -180,6 +194,12 @@ func HandleAgentMemoryPatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	c, scope, err := c.atWrite(req.Scope, req.Repository)
+	if err != nil {
+		agentMemWriteErr(w, err)
+		return
+	}
+	req.Scope = scope
 	res, err := agentMemPatch(c, req, time.Now())
 	if err != nil {
 		agentMemWriteErr(w, err)
@@ -199,6 +219,12 @@ func HandleAgentMemoryFeedback(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	c, scope, err := c.atWrite(req.Scope, req.Repository)
+	if err != nil {
+		agentMemWriteErr(w, err)
+		return
+	}
+	req.Scope = scope
 	res, err := agentMemFeedback(c, req, time.Now())
 	if err != nil {
 		agentMemWriteErr(w, err)
@@ -217,6 +243,12 @@ func HandleAgentMemoryForget(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	c, scope, err := c.atWrite(req.Scope, req.Repository)
+	if err != nil {
+		agentMemWriteErr(w, err)
+		return
+	}
+	req.Scope = scope
 	res, err := agentMemForget(c, req, time.Now())
 	if err != nil {
 		agentMemWriteErr(w, err)

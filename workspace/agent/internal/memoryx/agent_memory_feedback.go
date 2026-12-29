@@ -29,12 +29,14 @@ const (
 
 // agentMemFeedbackReq is one report. Revision is the one the reader relied on.
 type agentMemFeedbackReq struct {
-	Session  string `json:"session"`
-	Scope    string `json:"scope"`
-	Name     string `json:"name"`
-	Revision int    `json:"revision"`
-	Verdict  string `json:"verdict"`
-	Note     string `json:"note,omitempty"`
+	Session string `json:"session"`
+	// Repository is the id of a repository the session's project lists, "" for its own one.
+	Repository string `json:"repository,omitempty"`
+	Scope      string `json:"scope"`
+	Name       string `json:"name"`
+	Revision   int    `json:"revision"`
+	Verdict    string `json:"verdict"`
+	Note       string `json:"note,omitempty"`
 }
 
 // agentMemFeedbackRecord is one line of the record file.
