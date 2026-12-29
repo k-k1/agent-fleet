@@ -241,6 +241,8 @@ var (
 	auditHostRe = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$`)
 	// spaceFolderRe is the shape of a space's folder name (spacex.ValidFolder's alphabet and its 48-character limit).
 	spaceFolderRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+	// workProjectIDRe is the shape of a project's id (projectx.newID).
+	workProjectIDRe = regexp.MustCompile(`^prj_[0-9a-f]{16}$`)
 	// auditEnvNameRe is the Agent's own shape for a provider key's environment variable name.
 	auditEnvNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
 	// auditOpsConnIDRe is the Agent's own shape for the id of one of several ops connections
@@ -257,6 +259,15 @@ func pathShaped(key string, re *regexp.Regexp) func(*http.Request) string {
 		}
 		return ""
 	}
+}
+
+// auditWorkProjectHint keeps the id of a project (ADR 0158). auditProjectHint is for the ids of
+// memory scopes.
+func auditWorkProjectHint(s string) string {
+	if workProjectIDRe.MatchString(s) {
+		return s
+	}
+	return ""
 }
 
 // auditMCPServer records a change to an MCP server registered under the id in the URL (the

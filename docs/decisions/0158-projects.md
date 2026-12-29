@@ -2,7 +2,7 @@
 
 English | [日本語](0158-projects.ja.md)
 
-- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions are answered by measurements in step 2. Step 1 is being built: the store of the definitions is there (`internal/projectx`), nothing uses it yet
+- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions are answered by measurements in step 2. Step 1 is being built: the definitions are stored and served (`internal/projectx`), nothing shows them yet
 - Tracking: #7059
 - Related: [0036](0036-working-sets.md) (working sets) / [0073](0073-session-spawned-sessions.md) (child sessions) /
   [0108](0108-af-owned-agent-memory.md) (memory per repository) / [0113](0113-member-origin-mark.md) (telling a member's write from a session's) /

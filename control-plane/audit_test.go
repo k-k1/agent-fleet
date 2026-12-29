@@ -81,6 +81,12 @@ func TestAuditActionTarget(t *testing.T) {
 		{"DELETE", "/api/spaces/q3-abc123", "", "space.delete", "q3-abc123", true},
 		{"DELETE", "/api/spaces/Not-A-Folder", "", "space.delete", "", true},
 		{"GET", "/api/spaces", "", "", "", false},
+		// ADR 0158: a project's id is repeated in the query, and only its own shape is kept.
+		{"POST", "/api/projects/create", "", "project.create", "", true},
+		{"POST", "/api/projects/update?project=prj_0123456789abcdef", "", "project.update", "prj_0123456789abcdef", true},
+		{"POST", "/api/projects/delete?project=prj_0123456789abcdef", "", "project.delete", "prj_0123456789abcdef", true},
+		{"POST", "/api/projects/delete?project=Checkout", "", "project.delete", "", true},
+		{"GET", "/api/projects", "", "", "", false},
 		{"GET", "/api/aws-login", "", "", "", false},
 		// ADR 0107 decision 3: the presses, the cancel and the code; the code route names the
 		// attempt by its reference only. Polls and lists are reads.
