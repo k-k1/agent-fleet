@@ -87,13 +87,25 @@ func Put(e Event) error {
 	}
 	f := outboxFile{Event: e, Payload: payload}
 	bridged := !e.NoBridge && bridge.Bridged(e.Kind)
+	var m bridge.Message
 	if bridged {
-		f.Bridge = &bridge.Message{ID: e.bridgeID, QuestionID: e.questionID, Kind: e.Kind,
+		m = bridge.Message{ID: e.bridgeID, QuestionID: e.questionID, Kind: e.Kind,
 			SessionName: e.SessionName, SessionKind: e.SessionKind, DisplayName: e.DisplayName,
 			CreatedAt: e.CreatedAt, PlanToken: e.PlanToken, OnQuestion: e.OnQuestion}
-		if f.Bridge.ID == "" {
-			f.Bridge.ID = e.ID
+		if m.ID == "" {
+			m.ID = e.ID
 		}
+		stored := m
+		m.Body, _ = e.Payload["body"].(string) // full-text bridge: the answer body (a turn's end only)
+		// P2b: the pending AskUserQuestion payload rides the "question" event so an
+		// interact-capable provider can render option buttons. Stored as raw JSON.
+		if q, ok := e.Payload["questions"].(json.RawMessage); ok {
+			m.Questions = q
+		}
+		if cut {
+			stored = m
+		}
+		f.Bridge = &stored
 	}
 	b, err := json.Marshal(f)
 	if err != nil {
@@ -113,15 +125,8 @@ func Put(e Event) error {
 	if !bridged {
 		return nil
 	}
-	m := *f.Bridge
-	m.Body, _ = e.Payload["body"].(string) // full-text bridge: the answer body (a turn's end only)
-	// P2b: the pending AskUserQuestion payload rides the "question" event so an
-	// interact-capable provider can render option buttons. Stored as raw JSON.
-	if q, ok := e.Payload["questions"].(json.RawMessage); ok {
-		m.Questions = q
-	}
 	if err := bridge.Enqueue(m); err != nil {
-		if herr := hold(m, outbox, cut); herr != nil {
+		if herr := hold(m, outbox); herr != nil {
 			err = errors.Join(err, herr)
 			if e.BridgeOnly {
 				return err
@@ -132,9 +137,8 @@ func Put(e Event) error {
 	return nil
 }
 
-// outboxFile is an event on disk. Bridge is its chat message, for RequeueHeld; Body and Questions are
-// left out of it, being in the payload. List does not return it. A held event that is no link to its
-// outbox file has the whole message in Bridge and no payload.
+// outboxFile is an event on disk. Bridge is its chat message, for RequeueHeld; List does not return
+// it. Body and Questions are left out of it while the payload has them whole.
 type outboxFile struct {
 	Event
 	Payload json.RawMessage `json:"payload,omitempty"` // shadows Event.Payload
@@ -145,30 +149,19 @@ type outboxFile struct {
 // not look at it, so it outlives the Control Plane's ack.
 const heldExt = ".bridge"
 
-// hold keeps m for RequeueHeld. outbox is the event's outbox file, "" without one; cut says that its
-// payload was shrunk. A link to it needs no space, and a full disk is what mostly fails the queue's
-// write; only a shrunk payload is worth trying for a file of its own first.
-func hold(m bridge.Message, outbox string, cut bool) error {
+// hold keeps m for RequeueHeld. outbox is the event's outbox file, "" without one. A link to it comes
+// first because it needs no space: a full disk is what mostly fails the queue's write.
+func hold(m bridge.Message, outbox string) error {
 	sum := sha256.Sum256([]byte(m.ID))
 	held := filepath.Join(dir(), hex.EncodeToString(sum[:])+heldExt)
-	link := func() error {
-		if outbox == "" {
-			return errors.New("no outbox file")
-		}
-		return os.Link(outbox, held)
-	}
-	if !cut && link() == nil {
+	if outbox != "" && os.Link(outbox, held) == nil {
 		return nil
 	}
 	b, err := json.Marshal(outboxFile{Bridge: &m})
 	if err != nil {
 		return err
 	}
-	err = fstore.WriteFileAtomic(held, b, 0o600)
-	if err != nil && cut {
-		return link()
-	}
-	return err
+	return fstore.WriteFileAtomic(held, b, 0o600)
 }
 
 // maxHeld bounds the held events, oldest dropped first, as the bridge bounds its queue.
@@ -210,17 +203,14 @@ func RequeueHeld() {
 			continue
 		}
 		m := *f.Bridge
-		if f.Payload != nil {
+		if m.Body == "" && m.Questions == nil {
 			var p struct {
 				Body      any             `json:"body"`
 				Questions json.RawMessage `json:"questions"`
-				Truncated bool            `json:"payloadTruncated"`
 			}
 			_ = json.Unmarshal(f.Payload, &p)
 			m.Body, _ = p.Body.(string)
-			if !p.Truncated { // a shrunk list has no options to make buttons of
-				m.Questions = p.Questions
-			}
+			m.Questions = p.Questions
 		}
 		if bridge.Enqueue(m) != nil {
 			return // the next one would fail as well
@@ -254,7 +244,7 @@ func PutOnce(key string, e Event) error {
 // not told under questionKey yet, q tells both; otherwise the notification center has it and only
 // the chat bridge gets ended, for the turn's text. Both markers are looked at and written under one
 // lock with the event between them, so PutOnce's rule holds here too: a duplicate at worst, never a
-// lost event. An error means that nothing was told.
+// lost event. An error means that nothing was told, not even the question.
 func PutTurnEnd(endKey, questionKey string, q, ended Event) error {
 	return withMarker(endKey, func() error {
 		told := marked(questionKey)
@@ -267,7 +257,13 @@ func PutTurnEnd(endKey, questionKey string, q, ended Event) error {
 		}
 		e.bridgeID, e.BridgeOnly, e.OnQuestion = endKey, told, true
 		if err := Put(e); err != nil {
-			return err
+			if !told {
+				return err
+			}
+			// The caller must not tell the end in other words beside the question. Without a marker,
+			// the next call for this end tells it.
+			log.Printf("turn end of %s is not told on the chat bridge: %v", e.SessionName, err)
+			return nil
 		}
 		// Told: a marker that cannot be written must not make the caller tell it in other words.
 		err := mark(endKey, e)

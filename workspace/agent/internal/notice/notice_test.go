@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -208,8 +209,11 @@ func TestPutBoundsTheOutboxPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b) > maxPayloadBytes+1024 {
-		t.Fatalf("outbox entry is %d bytes, want about %d at most", len(b), maxPayloadBytes)
+	var file struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(b, &file); err != nil || len(file.Payload) > maxPayloadBytes {
+		t.Fatalf("outbox payload is %d bytes (%v), want %d at most", len(file.Payload), err, maxPayloadBytes)
 	}
 	got := List()
 	if len(got) != 1 {
@@ -500,7 +504,7 @@ func TestAnEventTheBridgeMissedIsQueuedLater(t *testing.T) {
 func TestHoldWithoutTheOutboxFile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	m := bridge.Message{ID: "x", Kind: "answer-ready", Body: "text"}
-	if err := hold(m, filepath.Join(dir(), "gone.json"), false); err != nil {
+	if err := hold(m, filepath.Join(dir(), "gone.json")); err != nil {
 		t.Fatal(err)
 	}
 	RequeueHeld()
@@ -523,6 +527,16 @@ func TestALargeEventIsHeldWhole(t *testing.T) {
 		if err := Put(e); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// On a full disk only the link works, so the outbox file has to have the message whole.
+	for _, e := range []Event{answer, ask} {
+		a, _ := os.Stat(filepath.Join(dir(), e.ID+".json"))
+		if !slices.ContainsFunc(heldFiles(), func(f string) bool { b, _ := os.Stat(f); return os.SameFile(a, b) }) {
+			t.Errorf("the held %s is not the outbox file", e.Kind)
+		}
+	}
+	if b, _ := json.Marshal(List()); len(b) > 2*maxPayloadBytes {
+		t.Errorf("List grew to %d bytes", len(b))
 	}
 	unblock()
 	RequeueHeld()
@@ -654,8 +668,8 @@ func TestPutTurnEndWithOneFailedWrite(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
 		}
-		if err := PutTurnEnd("end", "q", q(), ended()); err == nil {
-			t.Error("PutTurnEnd = nil with nothing told")
+		if err := PutTurnEnd("end", "q", q(), ended()); err != nil {
+			t.Errorf("PutTurnEnd = %v after the question was told", err)
 		}
 		_, _ = os.Chmod(queue, 0o700), os.Chmod(dir(), 0o700)
 		if err := PutTurnEnd("end", "q", q(), ended()); err != nil {
