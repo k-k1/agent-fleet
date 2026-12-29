@@ -2,6 +2,7 @@
   "audiences": {
     "mcp memory=false member admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -10,6 +11,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -29,6 +31,7 @@
     ],
     "mcp memory=false member read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -41,6 +44,7 @@
     ],
     "mcp memory=false member write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -49,6 +53,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -68,6 +73,7 @@
     ],
     "mcp memory=false super_admin admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -76,6 +82,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -105,6 +112,7 @@
     ],
     "mcp memory=false super_admin read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -123,6 +131,7 @@
     ],
     "mcp memory=false super_admin write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -131,6 +140,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -160,6 +170,7 @@
     ],
     "mcp memory=false tenant_admin admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -168,6 +179,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -197,6 +209,7 @@
     ],
     "mcp memory=false tenant_admin read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -215,6 +228,7 @@
     ],
     "mcp memory=false tenant_admin write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -223,6 +237,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -252,6 +267,7 @@
     ],
     "mcp memory=true member admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -260,6 +276,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -287,6 +304,7 @@
     ],
     "mcp memory=true member read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -303,6 +321,7 @@
     ],
     "mcp memory=true member write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -311,6 +330,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -338,6 +358,7 @@
     ],
     "mcp memory=true super_admin admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -346,6 +367,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -383,6 +405,7 @@
     ],
     "mcp memory=true super_admin read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -405,6 +428,7 @@
     ],
     "mcp memory=true super_admin write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -413,6 +437,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -450,6 +475,7 @@
     ],
     "mcp memory=true tenant_admin admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -458,6 +484,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -495,6 +522,7 @@
     ],
     "mcp memory=true tenant_admin read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -517,6 +545,7 @@
     ],
     "mcp memory=true tenant_admin write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -525,6 +554,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -731,7 +761,7 @@
       "name": "add_memo"
     },
     "archive_session": {
-      "description": "Archive a finished session, hiding it from the active list (its conversation is kept; restorable from the Console — reversible). Acts on a list_cleanup_candidates action=archive_session item. Interrupts any running work, so confirm it is finished with the user first.",
+      "description": "Archive a finished session to hide it from the active list and keep its conversation. Use restore_session to bring it back. Acts on a list_cleanup_candidates action=archive_session item. Interrupts any running work, so confirm it is finished with the user first.",
       "inputSchema": {
         "properties": {
           "name": {
@@ -986,6 +1016,14 @@
         "type": "object"
       },
       "name": "list_allowlist"
+    },
+    "list_archived_sessions": {
+      "description": "List archived sessions in your Workspace, newest first. Show `display` to the user and pass `name` to restore_session. For deleted sessions, use list_cleanup_archives.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_archived_sessions"
     },
     "list_cleanup_archives": {
       "description": "List the cleanup archives (the gz safety net that delete_session / delete_branch write before removing anything). Each has an id, timestamp, reason and the sessions/branches/spaces it holds (for a space the archive is only a manifest; the member's own files wait in a sibling <id>.space folder). Use to find an archive to restore_cleanup_archive (undo) or purge_cleanup_archive (reclaim for good).",
@@ -1440,6 +1478,22 @@
         "type": "object"
       },
       "name": "restore_cleanup_archive"
+    },
+    "restore_session": {
+      "description": "Return an archived session to your Workspace’s session list without starting it. Pass the `name` from list_archived_sessions. Use resume_session separately to start it.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "description": "session name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "restore_session"
     },
     "resume_session": {
       "description": "Resume a stopped session (relaunches it from its saved state; the conversation history is kept; a live session is left as-is). Drive it afterwards with send_to_session.",

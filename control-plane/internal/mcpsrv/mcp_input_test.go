@@ -213,3 +213,26 @@ func TestResumeSessionOverMCPIsADeliberateStart(t *testing.T) {
 		t.Fatalf("Agent call = %s %s body %q, want POST /sessions/s1/start with no body or origin parameter", cp.gotMethod, cp.gotPath, cp.gotBody)
 	}
 }
+
+func TestArchivedSessionsOverMCP(t *testing.T) {
+	cp := newMemCP(t, memStore(t), "running")
+	cp.answer = `{"sessions":[{"name":"s1","display":"Build","archived":true}]}`
+	text, isErr := memCall(t, cp, scopeRead, "list_archived_sessions", nil)
+	if isErr || text != cp.answer || cp.calls != 1 || cp.gotMethod != "GET" || cp.gotPath != "/sessions/archived" {
+		t.Fatalf("list: got %s %s, reply %s", cp.gotMethod, cp.gotPath, text)
+	}
+
+	args := map[string]any{"name": "s1"}
+	if _, isErr := memCall(t, cp, scopeRead, "restore_session", args); !isErr || cp.calls != 1 {
+		t.Fatal("read-only restore must fail before contacting the Agent")
+	}
+	if _, isErr := memCall(t, cp, scopeWrite, "restore_session", nil); !isErr || cp.calls != 1 {
+		t.Fatal("restore without a name must fail before contacting the Agent")
+	}
+
+	cp.answer = `{"name":"s1","alive":false}`
+	text, isErr = memCall(t, cp, scopeWrite, "restore_session", args)
+	if isErr || text != cp.answer || cp.calls != 2 || cp.gotMethod != "POST" || cp.gotPath != "/sessions/s1/restore" || cp.gotBody != "" {
+		t.Fatalf("want only a restore after listing, got %d calls, last %s %s body %q, reply %s", cp.calls, cp.gotMethod, cp.gotPath, cp.gotBody, text)
+	}
+}

@@ -141,6 +141,11 @@
 ## read get_session_usage full {"name":"v"}
 -> AGENT ["GET","/sessions/usage?name=v",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## read list_archived_sessions absent
+-> AGENT ["GET","/sessions/archived",""]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## read list_archived_sessions unknown {"zz_unknown":1}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_archived_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_cleanup_archives absent
 -> AGENT ["GET","/cleanup/archives",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -284,6 +289,12 @@
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: restore_cleanup_archive"}}
 ## read restore_cleanup_archive full {"id":"v"}
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: restore_cleanup_archive"}}
+## read restore_session absent
+<- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: restore_session"}}
+## read restore_session unknown {"zz_unknown":1}
+<- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: restore_session"}}
+## read restore_session full {"name":"v"}
+<- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: restore_session"}}
 ## read resume_session absent
 <- {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown or unauthorized tool: resume_session"}}
 ## read resume_session unknown {"zz_unknown":1}
@@ -506,6 +517,11 @@
 ## write get_session_usage full {"name":"v"}
 -> AGENT ["GET","/sessions/usage?name=v",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## write list_archived_sessions absent
+-> AGENT ["GET","/sessions/archived",""]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## write list_archived_sessions unknown {"zz_unknown":1}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_archived_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_cleanup_archives absent
 -> AGENT ["GET","/cleanup/archives",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -660,6 +676,13 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for restore_cleanup_archive","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write restore_cleanup_archive full {"id":"v"}
 -> AGENT ["POST","/cleanup/archives/v/restore",""]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## write restore_session absent
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"a session name from list_archived_sessions is required","type":"text"}],"isError":true,"resultType":"complete"}}
+## write restore_session unknown {"zz_unknown":1}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for restore_session","type":"text"}],"isError":true,"resultType":"complete"}}
+## write restore_session full {"name":"v"}
+-> AGENT ["POST","/sessions/v/restore",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write resume_session absent
 -> AGENT ["POST","/sessions//start",""]
@@ -893,6 +916,11 @@
 ## admin:dangerous get_session_usage full {"name":"v"}
 -> AGENT ["GET","/sessions/usage?name=v",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## admin:dangerous list_archived_sessions absent
+-> AGENT ["GET","/sessions/archived",""]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## admin:dangerous list_archived_sessions unknown {"zz_unknown":1}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_archived_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_cleanup_archives absent
 -> AGENT ["GET","/cleanup/archives",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -1047,6 +1075,13 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for restore_cleanup_archive","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous restore_cleanup_archive full {"id":"v"}
 -> AGENT ["POST","/cleanup/archives/v/restore",""]
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+## admin:dangerous restore_session absent
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"a session name from list_archived_sessions is required","type":"text"}],"isError":true,"resultType":"complete"}}
+## admin:dangerous restore_session unknown {"zz_unknown":1}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for restore_session","type":"text"}],"isError":true,"resultType":"complete"}}
+## admin:dangerous restore_session full {"name":"v"}
+-> AGENT ["POST","/sessions/v/restore",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous resume_session absent
 -> AGENT ["POST","/sessions//start",""]
