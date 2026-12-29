@@ -80,6 +80,8 @@ async function openMirrorWithPendingPlan(page: Page, calls: { path: string; body
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
+    // The report of the sessions on screen goes out by itself, whenever they change.
+    if (url.pathname === "/api/assistant/screen") return route.fulfill({ status: 204 });
     if (method === "POST") calls.push({ path: url.pathname, body: route.request().postDataJSON() });
     if (url.pathname === "/api/whoami") return route.fulfill({ json: { auth_mode: "dev" } });
     if (url.pathname === "/api/tenants") return route.fulfill({ json: { tenants: [] } });

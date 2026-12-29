@@ -927,7 +927,27 @@ the member has read; it never goes back.
   the fact alone. A first prompt is kept only for a fact that has an offer, and the Console shows it whole
   under the fixed one. Pausing, turning the extracts off or a new destination during the call discards
   its text.
-- **What the member was told and chose is `assistant-main/voice.json`.** A damaged file reads as
+- **During the day `RunDay` looks every two minutes and writes at most one message** about what is
+  new: failed checks, a conflict, a pull request that is ready, a sign-in that ended, a failed turn (after three
+  minutes, so that what happens together is one message), or a session that has waited 15 minutes. It collects
+  nothing unless the member was shown the first message of version `dayTerms`; the one before it said that only
+  summaries call a model. A model writes only for the destination which that message named; otherwise, and where no
+  model can be used at all, the message has fixed wording. `assistant-main/day.json` claims the events (key and version) and a place in the
+  day's limit before the call; the message is stored only after it, once its facts were collected again, so an Agent
+  that ends in between costs a message and never repeats one. When one of the facts the model was given has
+  changed, its text goes and the rest has fixed wording. They are also collected again after the probe, right
+  before the text goes out. A collection or a notification that failed, or a source that could not be read again, is
+  tried again at the next look, without a second call. What stood at the first look after the member turned these
+  messages on is no news. Events beyond the limit stand in "To do" alone, on later days too. The
+  date, zone and limit of a day are fixed as it begins. Nothing is written in quiet hours, nor about a session on screen, which the Console reports to
+  `POST /assistant/screen` while somebody uses it (kept in memory for 90 seconds), nor about what a line of a thread tells of.
+- **A message during the day is notified (`assistant-message`) only when one of its events has no
+  notification of its own**: a blocked session, a sign-in other than AWS and Google Cloud, and failed checks and
+  conflicts while the pull request feedback is off. The notification holds no text of it, and the Console marks it
+  read once the message was on screen. An open view learns of the other messages by `latest` of
+  `GET /assistant/voice`, and reads again with the `refresh` `look`, for which no summary is written.
+- **What the member was told and chose is `assistant-main/voice.json`**, and for the messages during the day
+  `day-voice.json` beside it, because an older Agent saves the former without the fields it does not know. A damaged file reads as
   paused, one that cannot be read sends nothing.
 - **Apart from what a model wrote, a message holds facts, not sentences.** The Console words them (`features/assistant/facts.ts`)
   in the display language, and compares each with the present one by `key` and `version`.

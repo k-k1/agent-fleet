@@ -15,6 +15,7 @@ import type { Session } from "../../types/session.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { openSessionChat, openSessionChatSplit, openSessionTerminal, openSessionTerminalSplit } from "../sessions/open.ts";
 import { openChat } from "../chat/open.ts";
+import { openAssistantMain } from "../assistant/open.ts";
 import { openRepoScm } from "../scm/open.ts";
 import { openSharedSession } from "../sharing/open.ts";
 import { useSharedReveal } from "../sharing/store.ts";
@@ -25,7 +26,7 @@ import { openMemoryView } from "../memory/open.ts";
 import { useLeftRail } from "../../core/store/leftRail.ts";
 import { useMemoryStore } from "../memory/store.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
-import { destinationShown, opensConversation, unseenConversationEventIDs, unseenSessionEventIDs } from "./read.ts";
+import { assistantMessageOf, destinationShown, opensConversation, unseenConversationEventIDs, unseenSessionEventIDs } from "./read.ts";
 import { isMemoQueueKind, notificationWording } from "./wording.ts";
 import { useMemoStore } from "../memo/store.ts";
 import { notificationEffectOn, notificationRow } from "./effects.ts";
@@ -69,6 +70,12 @@ export function replayNotification(n: FleetNotification): void {
   announce(text.speech, n.displayName || text.body, voice, n.target.type === "session" ? n.target.id : "", "manual");
 }
 
+/** A press marks what it opens. The Assistant's view does that itself, once the message is on screen: it
+ *  can fail to load, and the workspace can be stopped. */
+export function markPressed(n: FleetNotification): void {
+  if (n.kind !== "assistant-message") void useNotificationStore.getState().markSeen(undefined, [n.id]);
+}
+
 async function deliver(n: FleetNotification): Promise<void> {
   if (n.seen) return;
   // Narrower on purpose than the read marking below (which covers every visible pane):
@@ -91,7 +98,7 @@ async function deliver(n: FleetNotification): Promise<void> {
       osn.onclick = () => {
         window.focus();
         void openNotificationTarget(n, false);
-        void useNotificationStore.getState().markSeen(undefined, [n.id]);
+        markPressed(n);
         osn.close();
       };
     } catch {}
@@ -197,6 +204,10 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
   // profile name is read, and the modal opens only if the Agent lists that profile as expiring.
   if (n.kind === "aws-sso-expiring" && typeof n.payload.profile === "string" && n.payload.profile) {
     void useAwsLoginStore.getState().openProfile(n.payload.profile);
+    return { opened: true };
+  }
+  if (n.kind === "assistant-message") {
+    openAssistantMain(assistantMessageOf(n));
     return { opened: true };
   }
   // A Teams post that may or may not have arrived (ADR 0154): the channel or chat is where to look.

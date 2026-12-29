@@ -5,6 +5,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistmain"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpuprof"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memconsol"
@@ -12,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memotidy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memreview"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionsearch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -468,6 +470,12 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /spaces", spacex.HandleCreate)
 	mux.HandleFunc("PATCH /spaces/{folder}", spacex.HandleRename)
 	mux.HandleFunc("DELETE /spaces/{folder}", handleDeleteSpace)
+	// Projects (ADR 0158): one piece of work across repositories. The writes are the member's own,
+	// because what they say goes into the first prompt of the sessions started from the project.
+	mux.HandleFunc("GET /projects", projectx.HandleList)
+	mux.Handle("POST /projects/create", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleCreate)))
+	mux.Handle("POST /projects/update", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleUpdate)))
+	mux.Handle("POST /projects/delete", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleDelete)))
 	// Repository import jobs (docs/log/78). clone / svn checkout answer 202 and move here;
 	// progress and outcome are observed through this list. DELETE aborts a running job and
 	// marks a finished one as read.
@@ -601,6 +609,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /assistant/main", assistmain.HandleOpen)
 	mux.HandleFunc("POST /assistant/read", assistmain.HandleRead)
 	mux.HandleFunc("GET /assistant/messages/{id}", assistmain.HandleMessage)
+	mux.HandleFunc("POST /assistant/screen", assistmain.HandleScreen)
 	mux.HandleFunc("GET /assistant/voice", assistmain.HandleVoiceNow)
 	mux.Handle("POST /assistant/voice", memberorigin.Require(assistmain.VoiceMaxRequest, http.HandlerFunc(assistmain.HandleVoice)))
 	mux.Handle("POST /assistant/answer", memberorigin.Require(assistmain.AnswerMaxRequest, http.HandlerFunc(assistmain.HandleAnswer)))
@@ -661,6 +670,8 @@ func buildMux() *http.ServeMux {
 	skillAPI := skillcurator.API{Roots: skillRoots}
 	mux.HandleFunc("GET /agents/skills/archive", skillAPI.HandleList)
 	mux.HandleFunc("POST /agents/skills/archive/restore", skillAPI.HandleRestore)
+	// `workspace-agent cpu-profile` calls this on loopback. Deliberately not relayed by the CP.
+	mux.HandleFunc("GET /agents/cpu-profile", cpuprof.Handle)
 	// The same operations for a client outside Agent Fleet (#1988), reached only through the
 	// CP's /mcp. They name the project themselves and answer to the externalMemory setting.
 	mux.HandleFunc("GET /agents/memory/external/projects", memoryx.HandleAgentMemoryExternalProjects)

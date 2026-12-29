@@ -83,6 +83,10 @@ type Unsure struct {
 	Reasons []string `json:"reasons"`
 }
 
+// lookPress is the refresh of a view that reads again by itself: only a member who opens it, or presses,
+// gets a summary. It takes the place of a press because an older Control Plane hands that down too.
+const lookPress = "look"
+
 // Handed is what the Control Plane sends: its half of the facts, and the member's press on
 // "New summary" when this is one.
 type Handed struct {
@@ -144,10 +148,25 @@ type Keeper struct {
 	Problem func(string) string
 	Lang    func() string
 
+	// Zone is the member's time zone, OnScreen whether they look at a session now, and Notify puts the
+	// notification of a message during the day.
+	Zone     func() *time.Location
+	OnScreen func(session string) bool
+	Notify   func(id string) error
+	// Notified reports whether the event of f by reason has a notification of its own: a second one
+	// would tell it twice.
+	Notified func(f Fact, reason string) bool
+
 	mu sync.Mutex
 	// launching are the starts this process has under way.
 	launching map[string]bool
 	writes    sync.WaitGroup // the calls under way, for tests
+	// Of Day alone, which runs once at a time: a message that waits to be checked and stored, and the
+	// ids whose notification could not be put.
+	draft *draft
+	// wake has RunDay look at once.
+	wake   chan struct{}
+	unsent []string
 }
 
 func recordPath() string {
@@ -167,12 +186,15 @@ var ErrUnknownMessage = errors.New("no such message")
 func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	asked := k.Now()
 	voice, voiceView := k.voiceNow()
-	press := handed.Refresh
+	press, look := handed.Refresh, handed.Refresh == lookPress
+	if look {
+		press = ""
+	}
 	if !handed.signed {
 		press = ""
 	}
 	may := func() bool { return handed.signed && voice.speaks(press != "") && voiceView.reaches(voice) }
-	own, err := k.Collect(ctx, may() && !voice.NoExtracts && k.due(asked, press))
+	own, err := k.Collect(ctx, may() && !voice.NoExtracts && !look && k.due(asked, press))
 	if err != nil {
 		return View{}, err
 	}
@@ -218,7 +240,7 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	}
 	var writing *Message
 	claimed := false
-	if day, due := rec.due(asked, k.Now(), press); due {
+	if day, due := rec.due(asked, k.Now(), press); due && !look {
 		n := min(len(facts), maxProposals)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
 			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)}

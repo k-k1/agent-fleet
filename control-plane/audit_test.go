@@ -81,6 +81,11 @@ func TestAuditActionTarget(t *testing.T) {
 		{"DELETE", "/api/spaces/q3-abc123", "", "space.delete", "q3-abc123", true},
 		{"DELETE", "/api/spaces/Not-A-Folder", "", "space.delete", "", true},
 		{"GET", "/api/spaces", "", "", "", false},
+		// ADR 0158: the target comes from the Agent's answer (TestWorkProjectWritten).
+		{"POST", "/api/projects/create", "", "project.create", "", true},
+		{"POST", "/api/projects/update?project=prj_0123456789abcdef", "", "project.update", "", true},
+		{"POST", "/api/projects/delete", "", "project.delete", "", true},
+		{"GET", "/api/projects", "", "", "", false},
 		{"GET", "/api/aws-login", "", "", "", false},
 		// ADR 0107 decision 3: the presses, the cancel and the code; the code route names the
 		// attempt by its reference only. Polls and lists are reads.
@@ -267,5 +272,17 @@ func TestArchiveStoppedAuditReadsTheAnswer(t *testing.T) {
 	}
 	if target, detail := archivedStoppedAudit([]byte("not json")); target != "" || detail != "unknown" {
 		t.Errorf("unreadable answer: %q / %q", target, detail)
+	}
+}
+
+func TestWorkProjectWritten(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"id":"prj_0123456789abcdef","revision":2}`: "prj_0123456789abcdef",
+		`{"id":"Checkout"}`:                          "",
+		`{`:                                          "",
+	} {
+		if target, detail := workProjectWritten([]byte(body)); target != want || detail != "" {
+			t.Errorf("%s: %q %q", body, target, detail)
+		}
 	}
 }

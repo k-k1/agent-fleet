@@ -389,3 +389,23 @@ func TestStepIndexedWindowsPageWithinTheBudget(t *testing.T) {
 		}
 	}
 }
+
+// The mirror polls about every second, so a poll that finds nothing new must not parse the whole
+// transcript again: with 70 MB of it that was most of the Agent's CPU (#7430). A scan over all lines
+// added to the handler shows here as allocations per line; it belongs in claude.ReadAggregates.
+func TestAnUnchangedPollDoesNotParseTheTranscriptAgain(t *testing.T) {
+	lines := []string{budgetPrompt}
+	for i := range 3000 {
+		id := itoa(i)
+		lines = append(lines,
+			`{"type":"assistant","uuid":"a`+id+`","parentUuid":"u`+id+`","message":{"content":[{"type":"tool_use","id":"b`+id+`","name":"Bash","input":{"command":"ls"}}]}}`,
+			`{"type":"user","uuid":"r`+id+`","parentUuid":"a`+id+`","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"b`+id+`","content":"ok"}]}}`)
+	}
+	_, poll := newBudgetSession(t, lines)
+	since := "since=" + itoa(len(lines))
+	poll(since)
+	perLine := testing.AllocsPerRun(3, func() { poll(since) }) / float64(len(lines))
+	if perLine > 2 { // reading the file takes one
+		t.Errorf("a poll without news allocates %.1f times per line of the transcript", perLine)
+	}
+}

@@ -17,6 +17,13 @@ var repoRelays = []agentRelay{
 	{route: "PATCH /api/spaces/{folder}", audit: auditAs("space.rename", pathShaped("folder", spaceFolderRe))},
 	// Moves the folder to the trash with its sessions (ADR 0142 decision 2); destructive, so audited.
 	{route: "DELETE /api/spaces/{folder}", audit: auditAs("space.delete", pathShaped("folder", spaceFolderRe))},
+	// Projects (ADR 0158): what the member writes goes into the first prompt of the sessions
+	// started from one, so the writes are signed. The body is never read for the audit: the
+	// target is the id the Agent answers.
+	{route: "GET /api/projects"},
+	{route: "POST /api/projects/create", audit: auditAs("project.create", nil), auditAnswer: workProjectWritten, sign: signBody},
+	{route: "POST /api/projects/update", audit: auditAs("project.update", nil), auditAnswer: workProjectWritten, sign: signBody},
+	{route: "POST /api/projects/delete", audit: auditAs("project.delete", nil), auditAnswer: workProjectWritten, sign: signBody},
 	{route: "GET /api/repos/{name}/delete-sessions"}, // what deleting the copy would settle or be refused for
 	{route: "GET /api/repos/{name}/recreate"},        // deleted worktree back at its path (#1040)
 	{route: "POST /api/repos/{name}/recreate", audit: auditByName("repo.recreate")},

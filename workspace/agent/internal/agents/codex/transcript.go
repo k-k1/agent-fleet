@@ -60,16 +60,15 @@ func jsonlMtime(p string) time.Time {
 
 // rolloutPath returns the rollout jsonl for a codex session id, or "" if none is
 // found yet (the file only exists once codex has started a conversation). The layout is
-// ~/.codex/sessions/<Y>/<M>/<D>/rollout-<ts>-<id>.jsonl; we glob the date levels.
+// ~/.codex/sessions/<Y>/<M>/<D>/rollout-<ts>-<id>.jsonl; findRollouts walks the date levels.
 func rolloutPath(codexID string) string {
 	if codexID == "" {
 		return ""
 	}
 	root := filepath.Join(paths.HomeDir(), ".codex", "sessions")
-	// Y/M/D are three glob levels; the filename ends with the session id.
 	return rolloutPaths.lookup(root+"\x00"+codexID, func() string {
-		matches, err := rolloutGlob(filepath.Join(root, "*", "*", "*", "rollout-*"+codexID+".jsonl"))
-		if err != nil || len(matches) == 0 {
+		matches := rolloutSearch(root, codexID)
+		if len(matches) == 0 {
 			return ""
 		}
 		// Normally exactly one; if several matched (id collision is astronomically unlikely),
@@ -84,7 +83,7 @@ func rolloutPath(codexID string) string {
 	})
 }
 
-// noRollout reports that codexID certainly has no rollout yet. filepath.Glob passes over a
+// noRollout reports that codexID certainly has no rollout yet. findRollouts passes over a
 // directory it cannot read, so rolloutPath's "" alone does not say so.
 func noRollout(codexID string) bool {
 	if codexID == "" {
@@ -103,7 +102,7 @@ func noRollout(codexID string) bool {
 					return false // the search missed it
 				}
 				p := filepath.Join(d, e.Name())
-				if e.Type()&fs.ModeSymlink != 0 { // Glob follows a link, so its target counts too
+				if e.Type()&fs.ModeSymlink != 0 { // the search follows a link, so its target counts too
 					switch fi, err := os.Stat(p); {
 					case err == nil && fi.IsDir():
 						next = append(next, p)
