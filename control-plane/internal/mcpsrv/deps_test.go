@@ -144,6 +144,11 @@ func (c testCP) TenantAdminFor(http.ResponseWriter, *http.Request, string) (stor
 	return store.Identity{}, store.Tenant{}, false
 }
 
+func (c testCP) AgentTextWhole(context.Context, runtime.Runtime, string, string, []byte) (string, bool, error) {
+	unwired("AgentTextWhole")
+	return "", false, nil
+}
+
 func (c testCP) AgentText(context.Context, runtime.Runtime, string, string, []byte) (string, error) {
 	unwired("AgentText")
 	return "", nil

@@ -252,9 +252,13 @@ func TestHandleListArchived_Pages(t *testing.T) {
 		var page struct {
 			Sessions   []session.Session `json:"sessions"`
 			NextCursor string            `json:"nextCursor"`
+			Limit      int               `json:"limit"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || page.Sessions == nil {
 			t.Fatalf("bad page: %s", rec.Body.String())
+		}
+		if strings.Contains(params, "limit=2") && page.Limit != 2 {
+			t.Fatalf("missing page limit: %s", rec.Body.String())
 		}
 		var got string
 		for _, s := range page.Sessions {

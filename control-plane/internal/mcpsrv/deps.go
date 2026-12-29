@@ -101,6 +101,8 @@ type CP interface {
 	TenantSel(r *http.Request) string
 
 	// --- CP→Agent ---------------------------------------------------------------
+	// AgentTextWhole also reports whether the complete response arrived within the relay cap.
+	AgentTextWhole(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error)
 	// AgentText performs an authenticated CP→Agent request and returns the body.
 	AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, error)
 

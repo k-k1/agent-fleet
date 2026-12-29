@@ -143,12 +143,12 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## read list_archived_sessions absent
 -> AGENT ["GET","/sessions/archived?limit=20",""]
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"sessions\":[],\"limit\":20}","type":"text"}],"resultType":"complete"}}
 ## read list_archived_sessions unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_archived_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
 ## read list_archived_sessions full {"cursor":"v","limit":2,"query":"v"}
 -> AGENT ["GET","/sessions/archived?cursor=v\u0026limit=2\u0026query=v",""]
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"sessions\":[],\"limit\":2}","type":"text"}],"resultType":"complete"}}
 ## read list_cleanup_archives absent
 -> AGENT ["GET","/cleanup/archives",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -522,12 +522,12 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write list_archived_sessions absent
 -> AGENT ["GET","/sessions/archived?limit=20",""]
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"sessions\":[],\"limit\":20}","type":"text"}],"resultType":"complete"}}
 ## write list_archived_sessions unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_archived_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write list_archived_sessions full {"cursor":"v","limit":2,"query":"v"}
 -> AGENT ["GET","/sessions/archived?cursor=v\u0026limit=2\u0026query=v",""]
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"sessions\":[],\"limit\":2}","type":"text"}],"resultType":"complete"}}
 ## write list_cleanup_archives absent
 -> AGENT ["GET","/cleanup/archives",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
@@ -924,12 +924,12 @@
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous list_archived_sessions absent
 -> AGENT ["GET","/sessions/archived?limit=20",""]
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"sessions\":[],\"limit\":20}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous list_archived_sessions unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for list_archived_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous list_archived_sessions full {"cursor":"v","limit":2,"query":"v"}
 -> AGENT ["GET","/sessions/archived?cursor=v\u0026limit=2\u0026query=v",""]
-<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
+<- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"sessions\":[],\"limit\":2}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous list_cleanup_archives absent
 -> AGENT ["GET","/cleanup/archives",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}

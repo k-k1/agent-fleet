@@ -1953,8 +1953,14 @@ func HandleListArchived(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessions, next := archivedRows(after, limit)
+	// Echo the limit even on the last page so the caller can distinguish an
+	// older Agent that silently ignored the search and pagination parameters.
 	if next != "" {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": sessions, "nextCursor": next})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": sessions, "limit": limit, "nextCursor": next})
+		return
+	}
+	if limit > 0 {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": sessions, "limit": limit})
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": sessions})

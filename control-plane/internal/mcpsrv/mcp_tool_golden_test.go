@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -37,6 +38,12 @@ type goldenCP struct {
 func (c goldenCP) record(op string, args ...any) {
 	b, _ := json.Marshal(args)
 	*c.log = append(*c.log, op+" "+string(b))
+}
+
+func (c goldenCP) AgentTextWhole(_ context.Context, _ runtime.Runtime, method, path string, body []byte) (string, bool, error) {
+	c.record("AGENT", method, path, string(body))
+	u, _ := url.Parse(path)
+	return `{"sessions":[],"limit":` + u.Query().Get("limit") + `}`, true, nil
 }
 
 func (c goldenCP) AgentText(_ context.Context, _ runtime.Runtime, method, path string, body []byte) (string, error) {

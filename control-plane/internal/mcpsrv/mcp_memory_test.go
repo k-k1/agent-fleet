@@ -31,7 +31,8 @@ type memCP struct {
 	gotBody   string
 	calls     int
 	// answer is the Agent's reply; empty means {"ok":true}.
-	answer string
+	answer     string
+	incomplete bool
 	// prin and tenantID are the seeded member and tenant behind the PAT (newMemCP).
 	prin       mcpPrincipal
 	tenantID   string
@@ -40,6 +41,11 @@ type memCP struct {
 
 func (c *memCP) ResolveByMembership(context.Context, string, string) (*Resolved, *APIError) {
 	return &Resolved{RT: memRT{state: c.state}, MV: store.MembershipView{MembershipID: c.prin.membershipID, TenantID: c.tenantID, TenantSlug: c.tenantSlug}}, nil
+}
+
+func (c *memCP) AgentTextWhole(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error) {
+	text, err := c.AgentText(ctx, rt, method, path, body)
+	return text, !c.incomplete, err
 }
 
 func (c *memCP) AgentText(_ context.Context, _ runtime.Runtime, method, path string, body []byte) (string, error) {

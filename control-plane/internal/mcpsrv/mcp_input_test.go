@@ -239,12 +239,12 @@ func TestArchivedSessionsOverMCP(t *testing.T) {
 
 func TestArchivedSessionsPagesOverMCP(t *testing.T) {
 	cp := newMemCP(t, memStore(t), "running")
-	cp.answer = `{"sessions":[{"name":"s1"}],"nextCursor":"opaque"}`
+	cp.answer = `{"sessions":[{"name":"s1"}],"limit":1,"nextCursor":"opaque"}`
 	text, failed := memCall(t, cp, scopeRead, "list_archived_sessions", map[string]any{"limit": 1, "query": "a & b"})
-	if failed || text != cp.answer || cp.gotPath != "/sessions/archived?limit=1&query=a+%26+b" {
+	if failed || !strings.Contains(text, `"nextCursor":"opaque"`) || !strings.Contains(text, "nextCursor as cursor") || cp.gotPath != "/sessions/archived?limit=1&query=a+%26+b" {
 		t.Fatalf("first page: %s %s", cp.gotPath, text)
 	}
-	cp.answer = `{"sessions":[{"name":"s2"}]}`
+	cp.answer = `{"sessions":[{"name":"s2"}],"limit":20}`
 	text, failed = memCall(t, cp, scopeRead, "list_archived_sessions", map[string]any{"cursor": "opaque"})
 	if failed || text != cp.answer || cp.gotPath != "/sessions/archived?cursor=opaque&limit=20" {
 		t.Fatalf("next page: %s %s", cp.gotPath, text)
@@ -253,5 +253,30 @@ func TestArchivedSessionsPagesOverMCP(t *testing.T) {
 		if _, failed := memCall(t, cp, scopeRead, "list_archived_sessions", args); !failed || cp.calls != 2 {
 			t.Fatalf("invalid arguments reached agent: %v", args)
 		}
+	}
+}
+
+func TestArchivedSessionsLegacyAgent(t *testing.T) {
+	cp := newMemCP(t, memStore(t), "running")
+	cp.answer = `{"sessions":[{"name":"unrelated"},{"name":"another"}]}`
+	for _, args := range []map[string]any{{"query": "billing"}, {"cursor": "previous"}, {"limit": 1}} {
+		text, failed := memCall(t, cp, scopeRead, "list_archived_sessions", args)
+		if !failed || !strings.Contains(text, "update the Workspace Agent") || strings.Contains(text, "unrelated") {
+			t.Fatalf("%v: %s", args, text)
+		}
+	}
+	// A response cut off at the relay cap can still be valid JSON.
+	cp.incomplete = true
+	if text, failed := memCall(t, cp, scopeRead, "list_archived_sessions", nil); !failed || !strings.Contains(text, "incomplete") {
+		t.Fatalf("clipped response: %s", text)
+	}
+}
+
+func TestArchivedSessionsCachedSchema(t *testing.T) {
+	cp := newMemCP(t, memStore(t), "running")
+	cp.answer = `{"sessions":[{"name":"s1"}],"limit":20,"nextCursor":"more"}`
+	text, failed := memCall(t, cp, scopeRead, "list_archived_sessions", nil)
+	if failed || !strings.Contains(text, "nextCursor as cursor") || !strings.Contains(text, "Refresh the tool list") {
+		t.Fatalf("no continuation instructions: %s", text)
 	}
 }
