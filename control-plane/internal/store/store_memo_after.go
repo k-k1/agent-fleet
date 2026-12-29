@@ -12,16 +12,26 @@ package store
 const MemoQuickTurnMs = 60_000
 
 // TurnBad reports whether a delivery's first turn counts as bad: it failed or was aborted, or it
-// ended within a minute without a clean end. A turn with no recorded outcome counts by the minute
-// alone. It says nothing about a delivery whose first turn is not recorded (TurnEndedAt "").
+// ended within a minute without a clean end. A quick turn with no recorded outcome (a kind that
+// records none) is not bad when the run's last answer says Done:, the only sign of success such a
+// kind gives; until that answer is read it is bad only for now (TurnAwaitsAnswer). It says nothing
+// about a delivery whose first turn is not recorded (TurnEndedAt "").
 func TurnBad(d MemoDelivery) bool {
 	switch d.TurnOutcome {
 	case "turn-failed", "turn-aborted":
 		return true
 	case "clean":
 		return false
+	case "":
+		return d.TurnMs < MemoQuickTurnMs && d.AnswerClass != AnswerDone
 	}
 	return d.TurnMs < MemoQuickTurnMs
+}
+
+// TurnAwaitsAnswer reports whether a first turn is bad only for want of an answer not read yet: a
+// Done: answer would still clear it. How long to wait for that read is the caller's to bound.
+func TurnAwaitsAnswer(d MemoDelivery) bool {
+	return d.TurnOutcome == "" && d.AnswerClass == "" && TurnBad(d)
 }
 
 // RetiredOverdue reports whether a delivery's tree was retired as overdue: it passed its
@@ -52,13 +62,15 @@ func (t memoTx) ConfirmMemoDelivery(id, deliveryID string) (bool, error) {
 		deliveryID, id, t.mid, MemoStateDelivered, deliveryID))
 }
 
-// memoPrereqSatisfiedSQL mirrors memoafter.prereq for eligible prerequisite rows.
+// memoPrereqSatisfiedSQL mirrors memoafter.prereq for eligible prerequisite rows. A quick turn with
+// no recorded outcome passes the turn's part because answer_class='done' is required beside it
+// (TurnBad).
 const memoPrereqSatisfiedSQL = `p.state='delivered' AND p.delivery_id<>'' AND EXISTS (SELECT 1 FROM memo_delivery d
 	  WHERE d.id=p.delivery_id AND d.membership_id=p.membership_id AND d.state='closed'
 	    AND ((p.confirmed_delivery_id=d.id AND d.outcome NOT IN ('deferred','wake'))
 	      OR (d.outcome='clean' AND NOT (d.overdue_at<>'' AND d.retire_gen<>0)
 	        AND (d.pr_state='merged'
-	          OR (d.turn_ended_at<>'' AND d.turn_outcome NOT IN ('turn-failed','turn-aborted') AND (d.turn_outcome='clean' OR d.turn_ms>=60000)
+	          OR (d.turn_ended_at<>'' AND d.turn_outcome NOT IN ('turn-failed','turn-aborted') AND (d.turn_outcome IN ('','clean') OR d.turn_ms>=60000)
 	            AND d.pr_state='none' AND d.answer_class='done')))))`
 
 // memoEligibleSQL holds for a pending row m whose prerequisites are all satisfied. after_ids is a

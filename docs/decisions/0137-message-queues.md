@@ -1306,3 +1306,30 @@ the old values back. The client cannot see the server's commit order, so the ser
 
 Rejected: an approval-status endpoint keyed by a client-made id. It answers for approvals only and leaves the general
 lost update of the `PUT`.
+
+## Addendum 2026-12-29: a `Done:` answer clears a quick first turn with no recorded outcome (#7243)
+
+Section 7 counts a first turn with no recorded outcome (a hook-less kind) by the one-minute rule alone, so every quick,
+successful run of such a kind held its dependents, and two in a row paused the queue. Observed with agy: a first turn of
+56.6 s, a clean close and a last answer that starts with `Done:` still read `bad_first_turn`.
+
+- **The rule.** When no outcome is recorded, a first turn that ended within a minute is not bad if the run's last answer
+  starts with `Done:` (`answer_class` `done`, addendum 2026-11-23, #4876). It holds for `after` and for the breaker
+  (`store.TurnBad`). A recorded `turn-failed` or `turn-aborted` stays bad whatever the answer says, and a quick turn
+  whose answer says anything else, or cannot be read, stays bad.
+- **`after` waits for the answer.** A clean run without a PR whose quick turn has no outcome keeps its dependent waiting
+  (reason `answer`) until the answer is read, where it was held at once. Any other answer, or none within 24 hours of
+  the close, holds it as `bad_first_turn`.
+- **The breaker waits for the first try of the read.** The answer is read only after the close, so such a turn is
+  undecided while its delivery is open, and after the close until the read was tried once. The settle pass tries it in the
+  tick of the close, before the breaker looks. An undecided delivery is passed over: it does not count as bad, the bad
+  ones on its two sides are not in a row, and it does not hide two bad ones behind it. The runs that can start meanwhile
+  are bounded by the queue's slots, since an open run keeps its own.
+- **After a first try that decided nothing the turn counts as bad**, as it did before this addendum, until a later read
+  finds `Done:`. A run that failed at its start may leave a transcript that never decides, and waiting the 24 hours for
+  it would let such runs go on starting. The cost: two quick runs whose answers could not be read at the first try (the
+  workspace stopped before it) pause the queue, and a person resumes it.
+- **Rejected.** The override for `after` only: two successful quick runs would still pause the queue. Keeping the rule
+  and explaining it on the held item: every quick run would still need a person.
+- **Decided by the owner, 2026-12-29:** a `Done:` answer overrides the one-minute rule for both `after` and the breaker,
+  for kinds that record no turn outcome only.

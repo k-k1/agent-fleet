@@ -468,11 +468,13 @@ func DeliveryState(d store.MemoDelivery, found bool, now time.Time) (state, reas
 		return Failed, WhyPRClosed
 	case store.PRStateMerged:
 	case store.PRStateNone:
-		if d.TurnEndedAt != "" && store.TurnBad(d) {
-			return Failed, WhyBadFirstTurn
-		}
 		closed, err := time.Parse("2006-01-02T15:04:05.000000Z", d.ClosedAt)
 		late := err == nil && now.Sub(closed) > ClosedTurnWindow
+		// A quick turn of a kind that records no outcome waits for the answer below: failing it here
+		// would send the dependent to held before a Done: could be read.
+		if d.TurnEndedAt != "" && store.TurnBad(d) && (late || !store.TurnAwaitsAnswer(d)) {
+			return Failed, WhyBadFirstTurn
+		}
 		if d.TurnEndedAt == "" {
 			// No PR cannot stand in for a first turn: it satisfies only once the turn is recorded,
 			// and never when the window closes without one.

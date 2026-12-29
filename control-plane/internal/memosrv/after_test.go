@@ -312,7 +312,12 @@ func TestMemoAfterSQLAgreesWithGo(t *testing.T) {
 			{"clean, no turn, no PR", func(_ DTO, q string) { e.closeWithPRs(e.fired(q).ID, "", 0, now, store.PRStateNone) }, false},
 			{"clean, no turn, no PR, answer done", func(_ DTO, q string) { e.closeNoPR(e.fired(q).ID, "", 0, now, store.AnswerDone) }, false},
 			{"clean, quiet kind, long turn", func(_ DTO, q string) { e.closeNoPR(e.fired(q).ID, "none", 120_000, now, store.AnswerDone) }, true},
-			{"clean, quiet kind, quick turn", func(_ DTO, q string) { e.closeDeliveryAs(e.fired(q).ID, "clean", "none", 30_000, now) }, false},
+			{"clean, quiet kind, quick turn, no snapshot", func(_ DTO, q string) { e.closeDeliveryAs(e.fired(q).ID, "clean", "none", 30_000, now) }, false},
+			// A Done: answer clears a quick turn only when no outcome was recorded (issue #7243).
+			{"clean, quiet kind, quick turn, answer done", func(_ DTO, q string) { e.closeNoPR(e.fired(q).ID, "none", 30_000, now, store.AnswerDone) }, true},
+			{"clean, quiet kind, quick turn, answer not read", func(_ DTO, q string) { e.closeNoPR(e.fired(q).ID, "none", 30_000, now, "") }, false},
+			{"clean, quiet kind, quick turn, answer other", func(_ DTO, q string) { e.closeNoPR(e.fired(q).ID, "none", 30_000, now, store.AnswerOther) }, false},
+			{"clean, quick aborted turn, answer done", func(_ DTO, q string) { e.closeNoPR(e.fired(q).ID, "turn-aborted", 30_000, now, store.AnswerDone) }, false},
 			{"clean, failed turn", func(_ DTO, q string) { e.closeDeliveryAs(e.fired(q).ID, "clean", "turn-failed", 120_000, now) }, false},
 			// The duration alone never stands in for a first turn that was not recorded.
 			{"clean, no turn yet", func(_ DTO, q string) { e.closeDeliveryAs(e.fired(q).ID, "clean", "", 120_000, now) }, false},

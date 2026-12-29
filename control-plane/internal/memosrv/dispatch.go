@@ -42,10 +42,12 @@ const (
 	// memoThresholdQuiet is how long nothing may have been added to a threshold queue before it
 	// opens, so that ten messages added in one go start together.
 	memoThresholdQuiet = time.Minute
-	// memoBreakerRun is how many deliveries in a row must end badly to pause a queue, and
+	// memoBreakerRun is how many deliveries in a row must end badly to pause a queue, memoBreakerLook
+	// how many of the newest are looked at for them (undecided ones may lie in front), and
 	// memoQuickTurn what counts as "within a minute".
-	memoBreakerRun = 2
-	memoQuickTurn  = store.MemoQuickTurnMs * time.Millisecond
+	memoBreakerRun  = 2
+	memoBreakerLook = 20
+	memoQuickTurn   = store.MemoQuickTurnMs * time.Millisecond
 	// memoSettleWakeEvery is the least time between two wakes of one queue made only to settle:
 	// the workspace needs its time to start, and every wake counts against the day.
 	memoSettleWakeEvery = 10 * time.Minute
@@ -368,13 +370,46 @@ func (r *QueueRunner) checkAfter(ctx context.Context, q store.MemoQueue, now tim
 	}
 }
 
-// turnBad reports whether a delivery's first turn counts against the queue: it failed or was
-// aborted, or it ended within a minute without a clean end. A turn with no recorded outcome (a
-// kind that records none) counts by the minute alone.
+// turnBad reports whether a delivery's first turn counts against the queue (store.TurnBad).
 func turnBad(d store.MemoDelivery) bool { return store.TurnBad(d) }
 
+// turnUndecided reports whether the breaker cannot judge a first turn yet: it is bad only for want
+// of the run's last answer, which is read once the delivery closed. Only the first try of that read
+// is waited for: a run that failed at its start may leave a transcript that never decides, and
+// waiting out the window for it would let such runs go on starting. The settle pass tries the read
+// in the tick of the close, before the breaker looks, so a closed run frees no slot undecided
+// unless that pass ran out of budget. A Done: read later still clears the turn.
+func turnUndecided(d store.MemoDelivery, now time.Time) bool {
+	if !store.TurnAwaitsAnswer(d) {
+		return false
+	}
+	return d.State != store.DeliveryClosed ||
+		(d.AnswerTriedAt == "" && d.ClosedAt >= store.DeliveryTS(now.Add(-memoAnswerWindow)))
+}
+
+// breakerRun finds the newest memoBreakerRun deliveries in a row that ended badly, in ds (newest
+// first), with no good one after them. An undecided delivery is passed over but joins nothing: the
+// bad ones on its two sides are not in a row while it may still turn out good, and a queue that
+// always has one in front must not hide the bad ones behind it.
+func breakerRun(ds []store.MemoDelivery, now time.Time) []store.MemoDelivery {
+	var run []store.MemoDelivery
+	for _, d := range ds {
+		switch {
+		case turnUndecided(d, now):
+			run = nil
+		case !turnBad(d):
+			return nil
+		default:
+			if run = append(run, d); len(run) == memoBreakerRun {
+				return run
+			}
+		}
+	}
+	return nil
+}
+
 // checkBreaker pauses a queue whose last two deliveries with a recorded first turn, created
-// since it was last resumed, both ended badly, and tells the member once. The decision is made
+// since it was last resumed, both ended badly (breakerRun), and tells the member once. The decision is made
 // again behind the membership lock, from the stored queue and deliveries, where a resume made
 // since this tick began has already moved breaker_after: failures from before it are not
 // counted again.
@@ -385,15 +420,16 @@ func (r *QueueRunner) checkBreaker(ctx context.Context, q store.MemoQueue, now t
 		if err != nil || !ok || cur.Paused {
 			return err
 		}
-		ds, err := tx.RecentTurnDeliveries(q.CategoryID, cur.BreakerAfter, memoBreakerRun)
-		if err != nil || len(ds) < memoBreakerRun {
+		ds, err := tx.RecentTurnDeliveries(q.CategoryID, cur.BreakerAfter, memoBreakerLook)
+		if err != nil {
 			return err
 		}
+		run := breakerRun(ds, now)
+		if run == nil {
+			return nil
+		}
 		var outcomes []string
-		for _, d := range ds {
-			if !turnBad(d) {
-				return nil
-			}
+		for _, d := range run {
 			o := d.TurnOutcome
 			if o == "" {
 				o = "ended within a minute"
@@ -405,7 +441,7 @@ func (r *QueueRunner) checkBreaker(ctx context.Context, q store.MemoQueue, now t
 		if err != nil || !won {
 			return err
 		}
-		reason, eventID = why, "memo-paused-"+q.CategoryID+"-"+ds[0].ID
+		reason, eventID = why, "memo-paused-"+q.CategoryID+"-"+run[0].ID
 		return nil
 	})
 	if err != nil {
