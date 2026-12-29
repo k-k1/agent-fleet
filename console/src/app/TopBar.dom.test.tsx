@@ -223,8 +223,7 @@ describe("TopBar version zone", () => {
     });
     expect(host!.querySelector(".brand")!.className).toContain("brand-stacked");
     expect(host!.querySelector(".brand-env")!.textContent).toBe("staging");
-    // The wordmark is its own element so it can ellipsise instead of pushing the buttons
-    // off the bar.
+    // The wordmark is its own element so topbar.css can keep it on one line under the chip.
     expect(host!.querySelector(".brand-name")).not.toBeNull();
   });
 });

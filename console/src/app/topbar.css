@@ -478,6 +478,14 @@
     gap: 8px;
     padding: 8px 10px;
   }
+  /* The bar never scrolls the page sideways. The left group is sized to its narrowest (the
+     wordmark folds, a labelled one stays whole) and only grows into what the buttons leave;
+     when the two do not fit, the buttons wrap onto a second row. Letting both shrink instead
+     takes a fraction of a pixel off the button row too, which is enough to wrap it. */
+  .topbar-left {
+    flex: 1 0 auto;
+    width: min-content;
+  }
   .brand {
     font-size: 14px;
   }
@@ -490,11 +498,8 @@
      the height of the round buttons next to it, so the bar keeps exactly the height it has
      with no label (measured at 390px: 26px stack vs 27.5px buttons). */
   /* Direct-child :has, never the descendant form — panes.css records that a descendant
-     :has() re-tests the subject on any subtree change and is pathologically slow in Chrome.
-     Without this the left group keeps its min-width:auto, the nowrap wordmark cannot
-     shrink, and the buttons get pushed off the right edge instead. */
+     :has() re-tests the subject on any subtree change and is pathologically slow in Chrome. */
   .topbar-left:has(> .brand-stacked) {
-    min-width: 0;
     gap: 4px; /* the pixels the wordmark needs to stay whole at 390px (measured) */
   }
   .brand-stacked {
@@ -504,17 +509,9 @@
     justify-content: center;
     font-size: var(--fs-11);
     line-height: 12px;
-    /* min-width:0 + the ellipsis below: with nowrap and the default min-width:auto a long
-       label would refuse to shrink and push the buttons off the bar instead of truncating.
-       The floor keeps the wordmark from being squeezed to nothing on a very narrow phone. */
-    min-width: 3.5rem;
-    flex: 0 1 auto;
   }
   .brand-stacked .brand-name {
-    max-width: 100%;
-    overflow: hidden;
     white-space: nowrap;
-    text-overflow: ellipsis;
   }
   .brand-stacked .brand-env {
     margin-right: 0;
@@ -524,6 +521,8 @@
     max-width: 9ch;
   }
   .topbar-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 8px;
   }
   .whoami {
@@ -545,7 +544,19 @@
 
 }
 
+/* Narrow phones: the buttons fit 360px on one row, an installed app's reload button included
+   (a deployment label beside it, or a narrower screen, takes the second row). */
 @media (max-width: 480px) {
-  .acct-name, .acct-caret { display: none; }
+  .acct-name { display: none; }
+  /* Outranks codicon.css's `.codicon[class*='codicon-'] { display: inline-block }`; a lone
+     class loses to it and the chevron stays on screen. */
+  .acct-btn .codicon.acct-caret { display: none; }
   .fs-toggle, .topbar-right > .appr { display: none; }
+  .topbar-right {
+    gap: 4px;
+  }
+  /* The engine pills are tightened the same way in engines.css. */
+  .topbar-right :is(.ui-btn.tts-status, .ui-btn.reload-toggle) {
+    padding-inline: 4px;
+  }
 }
