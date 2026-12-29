@@ -2,14 +2,15 @@
 // decisions 4 and 12). Kept by the Agent and not with the other settings, because it decides what
 // leaves the workspace: nothing but the member's signed request changes it.
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { OnOff, Row } from "../settings/parts/controls.tsx";
+import { OnOff, Row, Select } from "../settings/parts/controls.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { assistantVoice, setAssistantVoice } from "./api.ts";
-import type { Voice } from "./api.ts";
-import { destinationName } from "./FirstMessage.tsx";
+import { wasTold } from "./api.ts";
+import type { Quiet, Voice } from "./api.ts";
+import { clock, destinationName } from "./FirstMessage.tsx";
 
 export function VoiceSettings() {
   const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
@@ -33,7 +34,7 @@ function Of({ running }: { running: boolean }) {
       gone = true;
     };
   }, [running]);
-  const change = async (c: { off?: boolean; extracts?: boolean }) => {
+  const change = async (c: { off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet }) => {
     if (busy) return;
     setBusy(true);
     const v = await setAssistantVoice(c).catch(() => null);
@@ -48,21 +49,44 @@ function Of({ running }: { running: boolean }) {
         <p className="muted ds-note">{tr(!running ? "asst.main.voice.stopped" : voice === null ? "asst.main.voice.unreadable" : "common.loading")}</p>
       ) : (
         <>
-          <Row label={tr("asst.main.voice.daily")}>
+          <Row label={tr(voice.limit === undefined ? "asst.main.voice.daily" : "asst.main.voice.writes")}>
             <OnOff value={!voice.off} onChange={(v) => void change({ off: !v })} />
           </Row>
-          <p className="muted ds-note">{tr("asst.main.voice.note_daily")}</p>
+          <p className="muted ds-note">{tr(voice.limit === undefined ? "asst.main.voice.note_daily" : "asst.main.voice.note_writes")}</p>
+          {voice.limit !== undefined && voice.quiet && <Day limit={voice.limit} quiet={voice.quiet} change={change} />}
           <Row label={tr("asst.main.voice.extracts")}>
             <OnOff value={voice.extracts} onChange={(v) => void change({ extracts: v })} />
           </Row>
           <p className="muted ds-note">{tr("asst.main.voice.note_extracts")}</p>
           <p className="muted ds-note">
             {voice.to
-              ? tr(voice.seen ? "asst.main.voice.to" : "asst.main.voice.to_unseen", { to: destinationName(voice.to) })
+              ? tr(wasTold(voice) ? "asst.main.voice.to" : "asst.main.voice.to_unseen", { to: destinationName(voice.to) })
               : tr(voice.checking ? "asst.main.voice.checking" : "asst.main.voice.nowhere")}
           </p>
         </>
       )}
     </section>
+  );
+}
+
+const LIMITS = [0, 1, 3, 5, 10, 20];
+const HOURS = Array.from({ length: 24 }, (_, h) => [h, clock(h)] as const);
+
+function Day({ limit, quiet, change }: { limit: number; quiet: Quiet; change(c: { limit?: number; quiet?: Quiet }): Promise<void> }) {
+  const tr = useT();
+  const limits = [...new Set([...LIMITS, limit])].sort((a, b) => a - b);
+  return (
+    <>
+      <Row label={tr("asst.main.voice.limit")}>
+        <Select value={limit} options={limits.map((n) => [n, n ? String(n) : tr("asst.main.voice.limit_none")] as const)} onChange={(n) => void change({ limit: n })} />
+      </Row>
+      <Row label={tr("asst.main.voice.quiet_from")}>
+        <Select value={quiet.from} options={HOURS} onChange={(from) => void change({ quiet: { ...quiet, from } })} />
+      </Row>
+      <Row label={tr("asst.main.voice.quiet_to")}>
+        <Select value={quiet.to} options={HOURS} onChange={(to) => void change({ quiet: { ...quiet, to } })} />
+      </Row>
+      <p className="muted ds-note">{tr("asst.main.voice.note_day")}</p>
+    </>
   );
 }

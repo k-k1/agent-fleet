@@ -927,6 +927,17 @@ the member has read; it never goes back.
   the fact alone. A first prompt is kept only for a fact that has an offer, and the Console shows it whole
   under the fixed one. Pausing, turning the extracts off or a new destination during the call discards
   its text.
+- **During the day `RunDay` looks every two minutes and writes at most one message** about what is
+  new: failed checks, a conflict, a pull request that is ready, a sign-in that ended, a failed turn (after three
+  minutes, so that what happens together is one message), or a session that has waited 15 minutes. It collects
+  nothing unless the member was shown the first message of version `dayTerms`; the one before it said that only
+  summaries call a model. `assistant-main/day.json` claims the events (key and version) and a place in the
+  day's limit before the call; the message is stored only after it, once its facts were collected again, so an Agent
+  that ends in between costs a message and never repeats one. The date, zone and limit of a day are fixed as it
+  begins. Nothing is written in quiet hours, nor about a session on screen, which the Console reports to
+  `POST /assistant/screen` while somebody uses it (kept in memory for 90 seconds), nor about a thread, whose lines tell of it.
+- **A message during the day is notified (`assistant-message`) only when one of its events has no
+  notification of its own**: failed checks, a sign-in, a blocked session. The notification holds no text of it.
 - **What the member was told and chose is `assistant-main/voice.json`.** A damaged file reads as
   paused, one that cannot be read sends nothing.
 - **Apart from what a model wrote, a message holds facts, not sentences.** The Console words them (`features/assistant/facts.ts`)

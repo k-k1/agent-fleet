@@ -93,7 +93,27 @@ export interface Voice {
   seen: boolean;
   off: boolean;
   extracts: boolean;
+  /** The first message the Agent needs shown before it writes during the day, and the newest that was.
+   *  Absent, like the next two, from an Agent that writes only summaries. */
+  terms?: number;
+  shown?: number;
+  /** The most messages a day, and the hours without any. */
+  limit?: number;
+  quiet?: Quiet;
 }
+
+/** Whole hours of the member's day, `from` up to but not including `to`. The same hour twice is none. */
+export interface Quiet {
+  from: number;
+  to: number;
+}
+
+/** The first message this Console shows (FirstMessage.tsx). It goes up when that says something new
+ *  about what is sent or what it costs. */
+export const TERMS = 2;
+
+/** Whether the member was shown the first message that this Agent and this Console know. */
+export const wasTold = (v: Voice): boolean => v.seen && (v.shown ?? 0) >= Math.min(v.terms ?? 0, TERMS);
 
 /** What a line says of a thread, as it was then. */
 export interface ThreadLine {
@@ -205,7 +225,7 @@ export const assistantMain = (refresh?: string): Promise<MainView | { error: Api
 export const assistantMessage = (id: string, signal?: AbortSignal): Promise<Message | { error: ApiError }> =>
   apiJSON(`api/assistant/messages/${encodeURIComponent(id)}`, "GET", undefined, undefined, { signal });
 export const assistantVoice = (signal?: AbortSignal): Promise<Voice | { error: ApiError }> => apiJSON("api/assistant/voice", "GET", undefined, undefined, { signal });
-export const setAssistantVoice = (change: { seen?: Destination; off?: boolean; extracts?: boolean }): Promise<Voice | { error: ApiError }> =>
+export const setAssistantVoice = (change: { seen?: Destination; terms?: number; off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet }): Promise<Voice | { error: ApiError }> =>
   apiJSON("api/assistant/voice", "POST", change);
 export const assistantRead = (id: string): Promise<unknown> => apiJSON("api/assistant/read", "POST", { id });
 /** The member's press on "Start": what stood on the screen, whole. */

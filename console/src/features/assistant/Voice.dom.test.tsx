@@ -220,10 +220,10 @@ describe("the first message", () => {
   it("has a button to stop and one for the settings", async () => {
     main = () => json(view({ seen: false }));
     await show(<AssistantMain />);
-    await press("Pause the daily summary");
+    await press("Pause what it writes");
     expect(posted("voice").at(-1)).toEqual({ off: true });
-    expect(host.textContent).toContain("The daily summary is paused.");
-    await press("Resume the daily summary");
+    expect(host.textContent).toContain("What it writes by itself is paused.");
+    await press("Resume");
     expect(posted("voice").at(-1)).toEqual({ off: false });
     await press("Settings");
     expect(useSettingsUI.getState().settingsOpen).toBeTruthy();
@@ -433,9 +433,9 @@ describe("New summary", () => {
   it("works while the daily summary is paused", async () => {
     main = () => json(view({ off: true }));
     await show(<AssistantMain />);
-    expect(host.textContent).toContain("The daily summary is paused.");
+    expect(host.textContent).toContain("What it writes by itself is paused.");
     expect(button("New summary")!.disabled).toBe(false);
-    await press("Resume the daily summary");
+    await press("Resume");
     expect(posted("voice")).toEqual([{ off: false }]);
     expect(host.textContent).not.toContain("is paused");
   });
@@ -463,5 +463,63 @@ describe("the settings", () => {
     await act(async () => useWorkspaceStore.setState({ state: "running" }));
     await settle();
     expect(host.textContent).toContain("could not be read");
+  });
+});
+
+describe("messages during the day", () => {
+  const day = { terms: 2, limit: 5, quiet: { from: 22, to: 8 } };
+
+  it("shows the first message again to a member who saw the one before, and records which", async () => {
+    main = () => json(view({ ...day, seen: true, shown: 0 }));
+    setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("at most 5 a day, none from 22:00 to 08:00");
+    expect(posted("voice")).toEqual([{ seen: to, terms: 2 }]);
+  });
+
+  it("does not show it once more", async () => {
+    main = () => json(view({ ...day, shown: 2 }));
+    await show(<AssistantMain />);
+    expect(host.textContent).not.toContain("at most 5 a day");
+    expect(posted("voice")).toEqual([]);
+  });
+
+  it("promises nothing that an older Agent does not do", async () => {
+    main = () => json(view({ seen: false }));
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("Nothing else is called.");
+    expect(host.textContent).not.toContain("at most");
+    expect(posted("voice")).toEqual([{ seen: to }]);
+  });
+
+  it("leaves the hours out when there are none", async () => {
+    main = () => json(view({ ...day, seen: false, quiet: { from: 0, to: 0 } }));
+    setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, quiet: { from: 0, to: 0 } });
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("(at most 5 a day)");
+  });
+
+  it("words a message in fixed wording as news", async () => {
+    main = () => json(view({ ...day, shown: 2 }, [summary({ kind: "day" })]));
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("Something happened that you may want to know.");
+  });
+
+  it("changes the limit and the hours in the settings", async () => {
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
+    setVoice = (b) => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, ...b });
+    await show(<VoiceSettings />);
+    const pick = async (n: number, v: string) => {
+      const el = host.querySelectorAll("select")[n];
+      const option = [...el.options].findIndex((o) => o.textContent === v);
+      await act(async () => {
+        el.selectedIndex = option;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await settle();
+    };
+    await pick(0, "None");
+    await pick(1, "21:00");
+    expect(posted("voice")).toEqual([{ limit: 0 }, { quiet: { from: 21, to: 8 } }]);
   });
 });

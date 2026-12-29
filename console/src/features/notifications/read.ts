@@ -24,6 +24,9 @@ export function unseenConversationEventIDs(items: FleetNotification[], conversat
   return items.filter((n) => !n.seen && opensConversation(n) && n.payload.conversation_id === conversationId).map((n) => n.id);
 }
 
+/** Unseen events whose destination is the Assistant's main conversation. */
+export const unseenAssistantEventIDs = (items: FleetNotification[]): string[] => items.filter((n) => !n.seen && n.kind === "assistant-message").map((n) => n.id);
+
 /** Does this one session still carry an unseen notification? A rail row subscribes to this
  *  rather than to the item list, so another session's notification does not re-render it. */
 export const hasUnreadFor = (items: FleetNotification[], sessionName: string): boolean =>
@@ -48,5 +51,6 @@ export const unreadSessionKey = (items: FleetNotification[]): string => unreadSe
  *  conversation; everything else aimed at a session is that session. */
 export function destinationShown(n: FleetNotification, view: View | null | undefined, sessions: { name: string; studio?: string }[]): boolean {
   if (opensConversation(n)) return view?.content.kind === "chat" && view.content.conversationId === n.payload.conversation_id;
+  if (n.kind === "assistant-message") return view?.content.kind === "assistant";
   return n.target.type === "session" && !!n.target.id && shownSession(view, sessions) === n.target.id;
 }

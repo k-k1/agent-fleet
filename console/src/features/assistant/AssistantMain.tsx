@@ -27,7 +27,7 @@ import { ViewNav } from "../settings/parts/viewNav.tsx";
 import { chatCreate } from "../chat/api.ts";
 import { dropUnopened } from "../chat/dropUnopened.ts";
 import { openChatAsked } from "../chat/open.ts";
-import { assistantMain, assistantMessage, assistantRead, assistantVoice, setAssistantVoice } from "./api.ts";
+import { assistantMain, assistantMessage, assistantRead, assistantVoice, setAssistantVoice, TERMS, wasTold } from "./api.ts";
 import type { Destination, Fact, MainView, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
 import { FIRST, FirstMessage } from "./FirstMessage.tsx";
 import { factActions } from "./actions.ts";
@@ -84,7 +84,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     // The same destination stays the same object: a new one would be reported as shown once more. One
     // that is no longer the destination goes: reporting it would take the place of the present one's.
     const { to } = v;
-    if (to) setFirst((now) => (now?.kind === to.kind && now.route === to.route ? now : v.seen ? null : to));
+    if (to) setFirst((now) => (now?.kind === to.kind && now.route === to.route ? now : wasTold(v) ? null : to));
   }, []);
 
   const load = useCallback(async (refresh?: string) => {
@@ -101,7 +101,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     setFailed(false);
     setView({ ...r, messages: r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? drop(m) : m)) });
     if (r.voice) putVoice(r.voice);
-    if (r.voice && !r.voice.seen) shownFor.current = null; // another tab can have been told of another one
+    if (r.voice && !wasTold(r.voice)) shownFor.current = null; // another tab can have been told of another one
     // Without a message of its own the press waits for the summary that is being written. With none
     // being written it never gets one (an older Control Plane).
     const other = r.messages?.some((m) => m.said?.state === "writing");
@@ -170,7 +170,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
         }
         if (v && "seen" in v) {
           // What was reported while the destination was not known was not recorded.
-          if (v.to && !v.seen) shownFor.current = null;
+          if (v.to && !wasTold(v)) shownFor.current = null;
           putVoice(v);
         }
       }
@@ -241,7 +241,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
         const again = () => {
           if (shownFor.current === first) shownFor.current = null; // told again at the next look
         };
-        setAssistantVoice({ seen: first }).then((v) => {
+        setAssistantVoice({ seen: first, ...(view?.voice?.terms && { terms: TERMS }) }).then((v) => {
           if (rev !== getFoldScopeRev()) return;
           if (v && "seen" in v) putVoice(v);
           else again();
@@ -307,7 +307,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       )}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
-        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage key={`${first.kind} ${first.route}`} to={first} off={view.voice.off} turn={turn} />}>
+        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage key={`${first.kind} ${first.route}`} to={first} voice={view.voice} turn={turn} />}>
             {view.workspace === "read" && view.voice && (
               <Foot voice={view.voice} pausedAbove={!!first} busy={loading || !!writing} onRefresh={refresh} turn={turn} />
             )}
@@ -502,6 +502,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
   const more = m.more ?? 0;
   const unsure = m.unsure ?? [];
   const said = m.said?.state === "done" ? m.said : undefined;
+  const opening = m.kind === "day" ? "asst.main.opening_day" : "asst.main.opening";
   return (
     <article className="asstmain-msg">
       <time className="asstmain-time" dateTime={m.at}>
@@ -509,7 +510,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
       </time>
       <p>
         {said?.opening ||
-          (facts.length ? tCount("asst.main.opening", facts.length + more) : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none"))}
+          (facts.length ? tCount(opening, facts.length + more) : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none"))}
       </p>
       {m.said && !said && (
         <p className="asstmain-faint" role="status">
