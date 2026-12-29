@@ -67,6 +67,8 @@ func (p Policy) Check(r *http.Request) *Rejection {
 		if r.ContentLength < 0 && r.Header.Get("Content-Type") == "" && r.Body != nil {
 			var probe [1]byte
 			if n, err := r.Body.Read(probe[:]); n == 0 && err == io.EOF {
+				// Handlers use ContentLength != 0 to decide whether to decode an optional body.
+				r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, 0, nil
 				return nil
 			}
 		}

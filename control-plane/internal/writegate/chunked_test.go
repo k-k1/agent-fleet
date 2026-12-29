@@ -56,6 +56,9 @@ func TestChunkedAPIWrite(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("got %d want %d", got, tc.want)
 			}
+			if tc.name == "empty" && (r.Body != http.NoBody || r.ContentLength != 0 || r.TransferEncoding != nil) {
+				t.Fatalf("empty request after check: Body = %T, ContentLength = %d, TransferEncoding = %#v", r.Body, r.ContentLength, r.TransferEncoding)
+			}
 			if got == 200 {
 				b, err := io.ReadAll(r.Body)
 				if err != nil || string(b) != tc.body {
