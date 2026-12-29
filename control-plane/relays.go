@@ -261,13 +261,15 @@ func pathShaped(key string, re *regexp.Regexp) func(*http.Request) string {
 	}
 }
 
-// auditWorkProjectHint keeps the id of a project (ADR 0158). auditProjectHint is for the ids of
-// memory scopes.
-func auditWorkProjectHint(s string) string {
-	if workProjectIDRe.MatchString(s) {
-		return s
+// workProjectWritten reads the id of the project (ADR 0158) from the Agent's answer to a write.
+func workProjectWritten(body []byte) (target, detail string) {
+	var out struct {
+		ID string `json:"id"`
 	}
-	return ""
+	if json.Unmarshal(body, &out) == nil && workProjectIDRe.MatchString(out.ID) {
+		target = out.ID
+	}
+	return target, ""
 }
 
 // auditMCPServer records a change to an MCP server registered under the id in the URL (the

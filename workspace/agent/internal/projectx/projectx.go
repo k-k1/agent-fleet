@@ -11,12 +11,14 @@
 package projectx
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -143,21 +145,50 @@ func notInText(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '
 
 // link resolves the draft's repositories against the entries the project has. It asks git, so it
 // runs outside the store's lock.
-func (d Draft) link(have []Repo) ([]Repo, error) {
-	var out []Repo
-	for _, ref := range d.Repos {
-		i := slices.IndexFunc(have, func(r Repo) bool { return r.Folder == ref.Folder })
-		if i >= 0 && !ref.Relink {
-			out = append(out, have[i])
-			continue
+func (d Draft) link(ctx context.Context, have []Repo) ([]Repo, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	out := make([]Repo, len(d.Repos))
+	errs := make([]error, len(d.Repos))
+	each(len(d.Repos), func(i int) {
+		ref := d.Repos[i]
+		old := slices.IndexFunc(have, func(r Repo) bool { return r.Folder == ref.Folder })
+		if old >= 0 && !ref.Relink {
+			out[i] = have[old]
+			return
 		}
-		r, err := linkRepo(ref.Folder)
+		out[i], errs[i] = linkRepo(ctx, ref.Folder)
+	})
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, r)
 	}
 	return out, nil
+}
+
+const (
+	// requestTimeout bounds what one request asks git and svn, however many repositories it is
+	// about. The Control Plane waits 30 s for the answer to a write.
+	requestTimeout = 20 * time.Second
+	// lookers is how many folders one request looks at in parallel: each may run git.
+	lookers = 4
+)
+
+// each runs f for 0 to n-1, at most lookers at a time, and returns when all are done.
+func each(n int, f func(int)) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, lookers)
+	for i := range n {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			f(i)
+		}()
+	}
+	wg.Wait()
 }
 
 // List returns every project, in the order they were created.
@@ -180,12 +211,12 @@ func Get(id string) (Project, error) {
 }
 
 // Create stores a new project. Every repository of the draft has to be there.
-func Create(d Draft) (Project, error) {
+func Create(ctx context.Context, d Draft) (Project, error) {
 	d, err := d.clean()
 	if err != nil {
 		return Project{}, err
 	}
-	repos, err := d.link(nil)
+	repos, err := d.link(ctx, nil)
 	if err != nil {
 		return Project{}, err
 	}
@@ -210,7 +241,7 @@ func Create(d Draft) (Project, error) {
 
 // Update replaces what the member wrote in the project that is at revision. Any other revision
 // is ErrChanged: a Console tab opened before somebody else's edit must not undo it.
-func Update(id string, revision int64, d Draft) (Project, error) {
+func Update(ctx context.Context, id string, revision int64, d Draft) (Project, error) {
 	d, err := d.clean()
 	if err != nil {
 		return Project{}, err
@@ -222,7 +253,7 @@ func Update(id string, revision int64, d Draft) (Project, error) {
 	if old.Revision != revision {
 		return Project{}, ErrChanged
 	}
-	repos, err := d.link(old.Repos)
+	repos, err := d.link(ctx, old.Repos)
 	if err != nil {
 		return Project{}, err
 	}

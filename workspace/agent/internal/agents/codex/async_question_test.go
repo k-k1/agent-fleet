@@ -60,6 +60,8 @@ func startAsking(t *testing.T, name string) (*mockCodexServer, *threadHandle) {
 	m, cl := newMockCodexServer(t)
 	h := newCodexTestHandle(t, cl, name)
 	registerCodexTestHandle(t, h)
+	status.ArmFirstTurn(h.slotSid, false)
+	status.MarkFirstTurnDelivering(h.slotSid, "af_"+name)
 	if err := h.Send(agents.TurnInput{Prompt: "ask", ClientMessageID: "af_" + name}); err != nil {
 		t.Fatal(err)
 	}

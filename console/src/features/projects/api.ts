@@ -38,12 +38,13 @@ type Failed = { error: ProjectError };
 
 export const listProjects = (): Promise<{ projects: Project[]; error?: undefined } | Failed> => api("api/projects");
 
-export const createProject = (d: ProjectDraft): Promise<{ project: Project; error?: undefined } | Failed> =>
-  apiJSON("api/projects/create", "POST", d);
+/** What every write answers: the project's id and the revision stored now (0 after a delete). */
+type Written = { id: string; revision: number; error?: undefined } | Failed;
 
-// The id is repeated in the query for the audit log, which never reads a body.
-export const updateProject = (p: Project, d: ProjectDraft): Promise<{ project: Project; error?: undefined } | Failed> =>
-  apiJSON("api/projects/update?project=" + encodeURIComponent(p.id), "POST", { id: p.id, revision: p.revision, ...d });
+export const createProject = (d: ProjectDraft): Promise<Written> => apiJSON("api/projects/create", "POST", d);
 
-export const deleteProject = (p: Project): Promise<{ deleted: string; error?: undefined } | Failed> =>
-  apiJSON("api/projects/delete?project=" + encodeURIComponent(p.id), "POST", { id: p.id, revision: p.revision });
+export const updateProject = (p: Project, d: ProjectDraft): Promise<Written> =>
+  apiJSON("api/projects/update", "POST", { id: p.id, revision: p.revision, ...d });
+
+export const deleteProject = (p: Project): Promise<Written> =>
+  apiJSON("api/projects/delete", "POST", { id: p.id, revision: p.revision });

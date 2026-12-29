@@ -92,7 +92,7 @@ describe("ProjectsModal", () => {
     expect(text()).not.toContain(t("pjx.shared_warning", { folders: "docs" }));
     await click(box("docs"));
     expect(text()).toContain(t("pjx.shared_warning", { folders: "docs" }));
-    calls.create.mockResolvedValue({ project: saved });
+    calls.create.mockResolvedValue({ id: saved.id, revision: 4 });
     await click(button(t("common.save")));
     expect(calls.create).toHaveBeenCalledWith({ name: "Docs", instructions: "", repos: [{ folder: "api" }, { folder: "docs" }] });
     expect(calls.list).toHaveBeenCalledTimes(2);
@@ -103,7 +103,7 @@ describe("ProjectsModal", () => {
     expect(text()).toContain(t("pjx.row_broken", { folders: "web" }));
     await click(button(t("pjx.edit", { name: "Checkout" })));
     expect(text()).toContain(t("pjx.state_replaced"));
-    calls.update.mockResolvedValue({ project: saved });
+    calls.update.mockResolvedValue({ id: saved.id, revision: 4 });
     await click(button(t("common.save")));
     expect(calls.update).toHaveBeenLastCalledWith(saved, expect.objectContaining({ repos: [{ folder: "api" }, { folder: "web" }] }));
     await click(button(t("pjx.edit", { name: "Checkout" })));
@@ -145,7 +145,7 @@ describe("ProjectsModal", () => {
   });
 
   it("deletes only after a yes, and shows the list as it is then", async () => {
-    calls.del.mockResolvedValue({ deleted: saved.id });
+    calls.del.mockResolvedValue({ id: saved.id, revision: 0 });
     await click(button(t("pjx.delete", { name: "Checkout" })));
     expect(calls.del).not.toHaveBeenCalled();
     calls.list.mockResolvedValue({ projects: [] });

@@ -198,6 +198,7 @@ func sessionRows(ctx context.Context, metas map[string]session.Meta, live map[st
 	now := time.Now()
 	ttl, autoArchive := session.StoppedTTL()
 	sessions := []session.Session{}
+	tmuxSays := true
 	for name, m := range metas {
 		if m.Archived {
 			continue // hidden from the active list; restorable via the archive modal
@@ -240,6 +241,7 @@ func sessionRows(ctx context.Context, metas map[string]session.Meta, live map[st
 		}
 		// Stopped (exited): stamp when first noticed, auto-archive once older than the TTL,
 		// otherwise keep it listed as resumable.
+		tmuxSays = tmuxSays && loseQuestionWithPane(m) // each look can wait for tmux's timeout
 		if m.StoppedAt == "" {
 			// This is the ONLY point where af first notices the pane is gone, and it covers
 			// a workspace stop, a container SIGKILL, a claude crash and a user /exit alike.

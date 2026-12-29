@@ -44,8 +44,9 @@ const (
 // The folder that was linked is known by its id, which asks git nothing: whether git still can
 // work in it is for the launch to find out. A new clone has a new id and is accepted when it is a
 // base working copy with the same remote and a first commit in common, so that listed
-// repositories come back by themselves once they are cloned again after a Recreate.
-func (r Repo) State() RepoState {
+// repositories come back by themselves once they are cloned again after a Recreate. Without an
+// answer before ctx ends that clone is RepoUnconfirmed.
+func (r Repo) State(ctx context.Context) RepoState {
 	dir, ok := gitx.ResolveRepoDir(r.Folder)
 	if !ok {
 		return RepoMissing
@@ -60,7 +61,7 @@ func (r Repo) State() RepoState {
 	if id := gitx.WorkingCopyID(dir); id != "" && id == r.WorkingCopyID {
 		return RepoOK
 	}
-	is := look(dir, vcs)
+	is := look(ctx, dir, vcs)
 	switch {
 	case !is.answered:
 		return RepoUnconfirmed
@@ -108,7 +109,7 @@ func vcsOf(dir string) string {
 }
 
 // linkRepo records what is in the folder now.
-func linkRepo(folder string) (Repo, error) {
+func linkRepo(ctx context.Context, folder string) (Repo, error) {
 	dir, ok := gitx.ResolveRepoDir(folder)
 	if !ok {
 		return Repo{}, &RepoError{folder, ReasonBadFolder}
@@ -117,7 +118,7 @@ func linkRepo(folder string) (Repo, error) {
 	if vcs == "" {
 		return Repo{}, &RepoError{folder, ReasonMissing}
 	}
-	is := look(dir, vcs)
+	is := look(ctx, dir, vcs)
 	switch {
 	case !is.answered:
 		return Repo{}, &RepoError{folder, ReasonNoAnswer}
@@ -140,8 +141,8 @@ type seen struct {
 // look asks git or svn about dir. The answers come from several processes, so they count only
 // when asking again gives the same: otherwise the commits of one state and the remote of the next
 // would pass for a repository that never existed.
-func look(dir, vcs string) seen {
-	ctx, cancel := context.WithTimeout(context.Background(), lookTimeout)
+func look(ctx context.Context, dir, vcs string) seen {
+	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
 	defer cancel()
 	before, err := os.Stat(dir)
 	if err != nil {
@@ -156,7 +157,8 @@ func look(dir, vcs string) seen {
 	case vcs == vcsSVN:
 		s.identity.Roots = []string{f.head}
 	case f.head != "" && !f.shallow: // in a shallow clone the walk ends at the cut, no first commit
-		walk, stop := context.WithTimeout(ctx, rootsTimeout)
+		end, _ := ctx.Deadline()
+		walk, stop := context.WithDeadline(ctx, end.Add(rootsTimeout-lookTimeout))
 		s.identity.Roots = gitRoots(walk, dir, f.head)
 		stop()
 	}
@@ -208,9 +210,9 @@ const (
 	rootsCacheMax = 512
 )
 
-// rootsTimeout is the part of lookTimeout the walk may take. The rest is for asking again after it:
-// a history too long to walk must not keep a folder with a marker from being linked. A variable
-// for the test only.
+// rootsTimeout is the part of lookTimeout the walk may take. The rest, also of a shorter deadline
+// of the caller, is for asking again after it: a history too long to walk must not keep a folder
+// with a marker from being linked. A variable for the test only.
 var rootsTimeout = 12 * time.Second
 
 // rootsCache remembers the first commits by folder and head commit. The walk reads every commit,
