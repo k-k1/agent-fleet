@@ -64,7 +64,7 @@ The limit applies only to the wait for response headers. A streamed answer that 
 
 The limit is 10 minutes because a shorter one could cut off and fail a slow but valid call.
 
-A claude session on this route starts with Claude Code's wait limits raised to 20 minutes (`API_TIMEOUT_MS`, `CLAUDE_STREAM_IDLE_TIMEOUT_MS`, `CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS` and `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`), so the gateway's 10-minute wait ends a silent call first. These values take priority over the same variables in your user and project settings files. The limits also cover a streamed answer that stops partway, which the gateway does not end, so Claude Code takes longer to give up on it. Interrupt the turn to stop waiting.
+A claude session on this route starts with Claude Code's wait limits raised to 20 minutes (`API_TIMEOUT_MS`, `CLAUDE_STREAM_IDLE_TIMEOUT_MS`, `CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS` and `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`), so the gateway's 10-minute wait ends a silent call first. These values take priority over the same variables in your user, project and local settings files. An organization's managed settings still override them. The limits also cover a streamed answer that stops partway, which the gateway does not end, so Claude Code takes longer to give up on it. Interrupt the turn to stop waiting.
 
 opencode's own wait limits are not changed, and they have not been measured.
 

@@ -417,6 +417,6 @@ func awsConnPart(s string) bool {
 }
 
 // ProfileHeaderWait is how long the Agent's gateway waits for Bedrock's response headers on a
-// member's profile route. It is here so that the gateway and a harness's own wait limits, which
-// have to be above it, read one value.
+// member's profile route. A harness's own wait limits have to stay above it, so it is here, where
+// their tests can read it.
 const ProfileHeaderWait = 10 * time.Minute

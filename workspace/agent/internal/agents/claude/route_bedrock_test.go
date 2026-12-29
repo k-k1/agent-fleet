@@ -91,7 +91,8 @@ func TestBedrockLaunch(t *testing.T) {
 		"ANTHROPIC_MODEL=" + testBedrockModel, "ANTHROPIC_DEFAULT_OPUS_MODEL=" + testBedrockModel, "ANTHROPIC_DEFAULT_SONNET_MODEL=" + testBedrockModel,
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL=" + testBedrockModel, "ANTHROPIC_DEFAULT_FABLE_MODEL=" + testBedrockModel,
 		"ANTHROPIC_SMALL_FAST_MODEL=" + testBedrockModel, "CLAUDE_CODE_SUBAGENT_MODEL=" + testBedrockModel}
-	wantEnv = append(wantEnv, bedrockWaitLimits()...)
+	wantEnv = append(wantEnv, "API_TIMEOUT_MS=1200000", "CLAUDE_STREAM_IDLE_TIMEOUT_MS=1200000",
+		"CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS=1200000", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS=1200000")
 	if !slices.Equal(plan.Env, wantEnv) {
 		t.Errorf("env = %v\nwant %v", plan.Env, wantEnv)
 	}
@@ -104,7 +105,8 @@ func TestBedrockLaunch(t *testing.T) {
 			t.Errorf("%s is not removed: %q", u, plan.Program)
 		}
 	}
-	for _, kept := range []string{"CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_UNIX_SOCKET", "ANTHROPIC_BEDROCK_BASE_URL", "AWS_REGION", "AWS_BEARER_TOKEN_BEDROCK"} {
+	for _, kept := range []string{"CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_UNIX_SOCKET", "ANTHROPIC_BEDROCK_BASE_URL", "AWS_REGION", "AWS_BEARER_TOKEN_BEDROCK",
+		"API_TIMEOUT_MS", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS"} {
 		if strings.Contains(plan.Program, "-u "+kept+" ") {
 			t.Errorf("%s is set by the route and removed by the launch: %q", kept, plan.Program)
 		}

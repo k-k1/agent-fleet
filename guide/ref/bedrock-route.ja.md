@@ -64,7 +64,7 @@ Opus、Sonnet、Haiku などのティア名、`claude-…` の ID、ARN は起�
 
 上限を 10 分にしているのは、短くすると、時間がかかっていても正常な呼び出しが打ち切られて失敗する可能性があるためです。
 
-このルートの claude セッションは、Claude Code の待ち時間の上限（`API_TIMEOUT_MS`、`CLAUDE_STREAM_IDLE_TIMEOUT_MS`、`CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS`、`CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`）を 20 分に引き上げて起動します。このため、応答のない呼び出しはゲートウェイの 10 分の上限が先に終わらせます。これらの値は、ユーザーやプロジェクトの設定ファイルにある同じ変数より優先されます。この上限は、途中で止まったストリーミング応答にも適用されます。ゲートウェイはこうした応答を打ち切らないため、Claude Code があきらめるまでの時間は長くなります。待つのをやめるには、ターンを中断してください。
+このルートの claude セッションは、Claude Code の待ち時間の上限（`API_TIMEOUT_MS`、`CLAUDE_STREAM_IDLE_TIMEOUT_MS`、`CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS`、`CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`）を 20 分に引き上げて起動します。このため、応答のない呼び出しはゲートウェイの 10 分の上限が先に終わらせます。これらの値は、ユーザー・プロジェクト・ローカルの設定ファイルにある同じ変数より優先されます。組織の管理設定（managed settings）で指定した値は、引き続きこちらより優先されます。この上限は、途中で止まったストリーミング応答にも適用されます。ゲートウェイはこうした応答を打ち切らないため、Claude Code があきらめるまでの時間は長くなります。待つのをやめるには、ターンを中断してください。
 
 opencode 側の待ち時間の上限は変更しておらず、計測もしていません。
 
