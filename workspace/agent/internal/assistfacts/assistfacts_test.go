@@ -10,11 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudlogin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
@@ -34,6 +37,10 @@ type world struct {
 	metasErr   error
 	asks       map[string]sessionx.Ask
 	ends       map[string]status.TurnEndRead
+	starts     map[string]string
+	answers    map[string]answered
+	// onAnswer runs while a session's log is read.
+	onAnswer   func(name string)
 	away       map[string]bool
 	authEnded  map[string]bool
 	kinds      map[string]string
@@ -49,9 +56,15 @@ type world struct {
 	reads      map[string]sessionx.PRLinkRead // by session
 }
 
+// answered is what the log of a session's agent gives.
+type answered struct {
+	agents.FinalAnswer
+	unread, none bool
+}
+
 func newWorld(t *testing.T) (*world, *Collector) {
 	w := &world{now: time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC), asks: map[string]sessionx.Ask{},
-		ends: map[string]status.TurnEndRead{},
+		ends: map[string]status.TurnEndRead{}, starts: map[string]string{}, answers: map[string]answered{},
 		away: map[string]bool{}, authEnded: map[string]bool{}, kinds: map[string]string{}, kindErr: map[string]error{},
 		copies: map[string]gitx.CopyFacts{}, copyErr: map[string]error{}, oauth: map[string]mcpreg.OAuthStatus{},
 		ledger: filepath.Join(t.TempDir(), "facts", "ledger.json")}
@@ -71,8 +84,16 @@ func (w *world) collector() *Collector {
 			}
 			return l, nil
 		},
-		Ask:     func(m session.Meta, _ bool) (sessionx.Ask, bool) { a, ok := w.asks[m.Name]; return a, ok },
-		TurnEnd: func(m session.Meta) status.TurnEndRead { return w.ends[m.Name] },
+		Ask:       func(m session.Meta, _ bool) (sessionx.Ask, bool) { a, ok := w.asks[m.Name]; return a, ok },
+		TurnEnd:   func(m session.Meta) status.TurnEndRead { return w.ends[m.Name] },
+		TurnStart: func(m session.Meta) string { return w.starts[m.Name] },
+		Answer: func(m session.Meta) (agents.FinalAnswer, bool, bool) {
+			if w.onAnswer != nil {
+				w.onAnswer(m.Name)
+			}
+			a := w.answers[m.Name]
+			return a.FinalAnswer, !a.unread && !a.none, !a.none
+		},
 		LinkReads: func(s session.Session, _ session.WorkItemLink, _ time.Time) sessionx.PRLinkRead {
 			return w.reads[s.Name]
 		},
@@ -942,6 +963,121 @@ func TestExtracts(t *testing.T) {
 	plain, err := c.Collect(context.Background(), false)
 	if err != nil || plain.Extracts != nil {
 		t.Errorf("extracts without being asked: %v %+v", err, plain.Extracts)
+	}
+}
+
+func TestFinalAnswerExtracts(t *testing.T) {
+	secret := "gh" + "p_" + strings.Repeat("aB3dE5", 6)
+	w, c := newWorld(t)
+	ago := func(d time.Duration) string { return w.now.Add(-d).Format(time.RFC3339) }
+	add := func(s session.Session, end status.TurnEndRead, a answered) {
+		w.rows = append(w.rows, s)
+		w.ends[s.Name], w.answers[s.Name] = end, a
+	}
+	idle := func(name string) session.Session {
+		return session.Session{Name: name, Kind: "claude", Alive: true, State: "idle", CreatedAt: ago(48 * time.Hour)}
+	}
+	says := func(text string, d time.Duration) answered {
+		return answered{FinalAnswer: agents.FinalAnswer{Text: text, At: w.now.Add(-d)}}
+	}
+	at := func(d time.Duration) status.TurnEndRead { return status.TurnEndRead{Rev: "r", At: ago(d)} }
+	stopped := func(name string, d time.Duration) session.Session {
+		s := idle(name)
+		s.Alive, s.State, s.StoppedAt = false, "", ago(d)
+		return s
+	}
+
+	add(idle("older"), at(2*time.Hour), says("Older.", 2*time.Hour))
+	add(idle("done"), at(time.Hour), says("  Done. ", time.Hour))
+	add(stopped("stopped", 3*time.Hour), status.TurnEndRead{}, says("Stopped.", 4*time.Hour))
+	add(idle("leaks"), at(5*time.Hour), says(strings.Repeat("x ", extractRunes)+secret, 5*time.Hour))
+	add(idle("no-log"), at(6*time.Hour), answered{none: true})
+	add(idle("unread"), at(7*time.Hour), answered{unread: true})
+	add(idle("empty"), at(8*time.Hour), answered{})
+	failed := at(9 * time.Hour)
+	failed.Reason = status.TurnEndReasonFailed
+	add(idle("failed"), failed, says("Of the turn before.", 10*time.Hour))
+	// The record knows of a turn that the log does not show yet.
+	add(idle("behind"), at(10*time.Hour), says("Of the turn before.", 11*time.Hour))
+	w.starts["behind"] = ago(10*time.Hour + time.Minute)
+	fork := idle("forked")
+	fork.CreatedAt = ago(11 * time.Hour)
+	add(fork, at(11*time.Hour), says("Of the session it was forked from.", 12*time.Hour))
+	add(idle("settling"), at(0), says("Just now.", answerSettle-time.Second))
+	add(idle("goes-on"), at(12*time.Hour), says("Overtaken.", 12*time.Hour))
+	add(idle("leaves"), at(13*time.Hour), says("Moved away.", 13*time.Hour))
+	w.onAnswer = func(name string) {
+		switch name {
+		case "goes-on":
+			w.ends[name] = status.TurnEndRead{Rev: "r2"}
+		case "leaves":
+			w.away[name] = true
+		case "works", "background", "asks", "carried", "shell", "old", "long-stopped", "no-end":
+			t.Errorf("read the log of %s", name)
+		}
+	}
+	// Nothing to quote, and nothing to say about it.
+	works := idle("works")
+	works.State = "working"
+	add(works, at(time.Hour), says("On the way.", time.Hour))
+	background := idle("background")
+	background.BackgroundBusy = true
+	add(background, at(time.Hour), says("I will wait.", time.Hour))
+	asks := idle("asks")
+	asks.State = "question"
+	add(asks, at(time.Hour), says("On the way.", time.Hour))
+	carried := stopped("carried", time.Hour)
+	carried.Resumable, carried.Carried = true, "question"
+	add(carried, at(time.Hour), says("On the way.", time.Hour))
+	shell := idle("shell")
+	shell.Kind = session.KindShell
+	add(shell, at(time.Hour), answered{none: true})
+	add(idle("old"), at(recentTurn), says("Yesterday.", recentTurn))
+	noEnd := idle("no-end")
+	noEnd.StoppedAt = ago(time.Hour) // of the run before this one
+	add(noEnd, status.TurnEndRead{}, says("When?", time.Hour))
+	add(stopped("long-stopped", recentTurn), status.TurnEndRead{}, says("Long ago.", recentTurn))
+	add(stopped("stopped-later", time.Hour), status.TurnEndRead{}, says("Long ago.", recentTurn))
+	add(stopped("stopped-empty", time.Hour), status.TurnEndRead{}, answered{unread: true})
+
+	s := collect(t, c)
+	var got []Extract
+	for _, e := range s.Extracts {
+		if e.Kind == "answer" {
+			got = append(got, e)
+		}
+	}
+	when := func(d time.Duration) string { return stamp(w.now.Add(-d)) }
+	unproven := func(name string) Extract { return Extract{Session: name, Kind: "answer", Missing: MissingUnproven} }
+	want := []Extract{
+		unproven("settling"),
+		{Session: "done", Kind: "answer", At: when(time.Hour), Text: "Done."},
+		{Session: "older", Kind: "answer", At: when(2 * time.Hour), Text: "Older."},
+		{Session: "stopped", Kind: "answer", At: when(4 * time.Hour), Text: "Stopped."},
+		{Session: "leaks", Kind: "answer", At: when(5 * time.Hour), Missing: MissingWithheld},
+		unproven("no-log"),
+		{Session: "unread", Kind: "answer", Missing: MissingUnreadable},
+		unproven("empty"), unproven("failed"), unproven("behind"), unproven("forked"), unproven("goes-on"),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+	if s.Extracts[0].Session != "asks" {
+		t.Errorf("a question does not come first: %+v", s.Extracts[0])
+	}
+}
+
+// The kinds docs/build/04-agent.md names, through the lookup the Agent uses.
+func TestKindsWithAFinalAnswer(t *testing.T) {
+	var got []string
+	for _, kind := range agentreg.Kinds() {
+		if _, _, has := finalAnswer(session.Meta{Name: "none", Dir: t.TempDir(), Kind: kind}); has {
+			got = append(got, kind)
+		}
+	}
+	slices.Sort(got)
+	if want := []string{"claude", "codex", "muse", "opencode"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 

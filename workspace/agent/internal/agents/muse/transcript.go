@@ -155,14 +155,21 @@ func (s *store) itemsWithMeta() ([]msp.Item, map[string]itemMeta, error) {
 // conversation, for a reader (the overview's answer) that must not publish "never spoke" for a
 // store that went missing between its own checks and the open.
 func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, error) {
+	items, meta, _, err := s.readItemsWhole(strict)
+	return items, meta, err
+}
+
+// readItemsWhole is readItemsFile that also says whether a line it could not decode stands after
+// the newest user message: the items of the turn since then may lack one.
+func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta, torn bool, _ error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := os.Open(s.Path())
 	if err != nil {
 		if os.IsNotExist(err) && !strict {
-			return nil, nil, nil // a session that has not spoken yet is not an error
+			return nil, nil, false, nil // a session that has not spoken yet is not an error
 		}
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	defer f.Close()
 
@@ -176,6 +183,7 @@ func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, err
 	for sc.Scan() {
 		var r record
 		if json.Unmarshal(sc.Bytes(), &r) != nil {
+			torn = true
 			continue // a torn last line after a crash must not lose the whole history
 		}
 		if r.Item.ItemID == "" {
@@ -190,6 +198,9 @@ func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, err
 		prev, seen := byID[r.Item.ItemID]
 		if !seen {
 			order = append(order, r.Item.ItemID)
+			if r.Item.Kind == msp.ItemKindUserMessage && !isSidechain(r.Item) && (r.Item.Steered == nil || !*r.Item.Steered) {
+				torn = false
+			}
 		}
 		if seen && r.Item.Revision < prev.Revision {
 			continue
@@ -217,7 +228,7 @@ func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, err
 	for _, id := range order {
 		items = append(items, byID[id])
 	}
-	return items, meta, sc.Err()
+	return items, meta, torn, sc.Err()
 }
 
 // mergeOrder puts the items in the host's order where the host has spoken, and keeps every

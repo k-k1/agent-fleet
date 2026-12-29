@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/awsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
@@ -31,6 +32,8 @@ var agentCollector = New(Reads{
 	Sessions:    sessionx.SessionRowsChecked,
 	Ask:         sessionx.PendingAskOf,
 	TurnEnd:     func(m session.Meta) status.TurnEndRead { return status.LatestTurnEndExact(sidOf(m)) },
+	TurnStart:   func(m session.Meta) string { return status.LastTurnStart(sidOf(m)) },
+	Answer:      finalAnswer,
 	Current:     current,
 	SignInEnded: sessionx.SignInEnded,
 	LinkReads:   sessionx.PRLinkReads,
@@ -46,6 +49,15 @@ var agentCollector = New(Reads{
 	Problem: memoryx.ReviewTextProblem,
 	Ledger:  NewLedger(),
 })
+
+func finalAnswer(m session.Meta) (ans agents.FinalAnswer, read, has bool) {
+	r, has := sessionx.AgentOf(m.Kind).(agents.FinalAnswerReader)
+	if !has {
+		return ans, false, false
+	}
+	ans, read = r.FinalAnswer(m)
+	return ans, read, true
+}
 
 func current(m session.Meta) bool {
 	now, ok := session.ReadMeta(m.Name)

@@ -1,10 +1,15 @@
 package assistfacts
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
@@ -14,12 +19,20 @@ const (
 	extractRunes = 800
 	// maxExtracts caps the sessions of one collection.
 	maxExtracts = 20
+	// recentTurn is how long ago a turn may have ended for its answer to be worth an extract.
+	recentTurn = 24 * time.Hour
+	// answerSettle is how long after its turn's end an answer is quoted: a Stop hook of the member's
+	// can send the agent on, and the log shows that only a moment later.
+	answerSettle = 10 * time.Second
 )
 
 // Why an extract has no text.
 const (
 	MissingUnreadable = "unreadable"
 	MissingWithheld   = "withheld" // the scan found a secret, or could not vouch for the text
+	// MissingUnproven: a turn ended, and the agent's log does not prove that it completed with a
+	// final text, or the kind has no such log.
+	MissingUnproven = "unproven"
 )
 
 // Extract is a short piece of one of the member's own sessions. Its text passed Clean.
@@ -28,7 +41,9 @@ const (
 // recognised here and left out (decision 3). No session is given one today.
 type Extract struct {
 	Session string `json:"session"`
-	Kind    string `json:"kind"` // "question" | "plan"
+	Kind    string `json:"kind"` // "question" | "plan" | "answer"
+	// At is when the turn of an answer completed.
+	At      string `json:"at,omitempty"`
 	Text    string `json:"text,omitempty"`
 	Cut     bool   `json:"cut,omitempty"`
 	Missing string `json:"missing,omitempty"`
@@ -48,7 +63,8 @@ func Clean(s string, problem func(string) string, max int) (text string, cut, ok
 	return s, false, true
 }
 
-// extracts answers what each waiting session asks, in the order of the facts.
+// extracts answers what each waiting session asks, in the order of the facts, then the final answer
+// of each session whose turn ended lately, newest first.
 func (c *Collector) extracts(ctx context.Context, v *view, facts []Fact) (out []Extract, left int) {
 	for _, f := range facts {
 		if f.Kind != KindSession || (f.Reasons[0] != "question" && f.Reasons[0] != "plan") {
@@ -75,7 +91,110 @@ func (c *Collector) extracts(ctx context.Context, v *view, facts []Fact) (out []
 		}
 		out = append(out, e)
 	}
+	for _, d := range v.finished() {
+		if ctx.Err() != nil {
+			return nil, 0
+		}
+		if len(out) == maxExtracts {
+			left++
+			continue
+		}
+		if e, ok := v.answer(d); ok {
+			out = append(out, e)
+		}
+	}
 	return out, left
+}
+
+// ended is a session at rest whose newest turn may have ended lately.
+type ended struct {
+	m  session.Meta
+	at time.Time
+	// seen: the end is on the status record. A stop deletes that record, and then at is the stop.
+	seen bool
+}
+
+// finished lists the sessions at rest that may have an answer to quote. One that waits is quoted by
+// what it asks, and what one at work says is not final.
+func (v *view) finished() []ended {
+	var out []ended
+	for _, s := range v.rows {
+		m, known := v.metas[s.Name]
+		if !known || gone(s) || stateless(s) || busy(s) || waitReason(s) != "" {
+			continue
+		}
+		d := ended{m: m, seen: true}
+		var err error
+		if d.at, err = time.Parse(time.RFC3339, v.ends[s.Name].At); err != nil {
+			d.seen = false
+			if d.at, err = time.Parse(time.RFC3339, s.StoppedAt); err != nil || s.Alive {
+				continue
+			}
+		}
+		if v.now.Sub(d.at) < recentTurn {
+			out = append(out, d)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b ended) int { return cmp.Compare(b.at.UnixNano(), a.at.UnixNano()) })
+	return out
+}
+
+// answer quotes the turn that d ended with; ok is false when nothing is known to have ended.
+//
+// End and text come from one read of the agent's own log (agents.FinalAnswerReader). The Agent's
+// records only take an answer away: they know of a turn that the log does not show yet.
+func (v *view) answer(d ended) (e Extract, ok bool) {
+	e = Extract{Session: d.m.Name, Kind: "answer"}
+	end := v.ends[d.m.Name]
+	var ans agents.FinalAnswer
+	switch {
+	case end.Reason != "":
+		e.Missing = MissingUnproven // failed or stopped, whatever an older turn said
+	default:
+		var read, has bool
+		ans, read, has = v.r.Answer(d.m)
+		switch {
+		case !has:
+			e.Missing = MissingUnproven
+		case !read:
+			e.Missing = MissingUnreadable
+		case !v.newest(d.m, ans):
+			e.Missing = MissingUnproven
+		}
+	}
+	// Asked after the read: a session that went away meanwhile is no longer this workspace's to
+	// quote, and one that took up another turn has no last answer.
+	if !v.r.Current(d.m) {
+		return Extract{}, false
+	}
+	if e.Missing == "" && v.r.TurnEnd(d.m) != end {
+		e.Missing = MissingUnproven
+	}
+	if e.Missing != "" {
+		return e, d.seen
+	}
+	if v.now.Sub(ans.At) >= recentTurn {
+		return Extract{}, false // stopped lately, at rest for longer
+	}
+	e.At = stamp(ans.At)
+	return e.fill(ans.Text, v.r.Problem), true
+}
+
+// newest reports that ans is there, has settled, and is of this session's newest turn: not from
+// before the session, which a fork copies into its log, nor from before the newest start.
+func (v *view) newest(m session.Meta, ans agents.FinalAnswer) bool {
+	if ans.Text == "" || v.now.Sub(ans.At) < answerSettle {
+		return false
+	}
+	for _, from := range []string{m.CreatedAt, v.r.TurnStart(m)} {
+		if from == "" {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, from); err != nil || ans.At.Before(at) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e Extract) fill(text string, problem func(string) string) Extract {

@@ -419,6 +419,25 @@ type Answer struct {
 	Spends []int
 }
 
+// FinalAnswerReader is an optional Agent capability: the whole final text of the session's newest
+// turn, proven by the CLI's own log. Unlike AnswerReader it never falls back to an older turn or to
+// the session's state, because its reader quotes the text as what the work came to.
+//
+// The log must hold its own record that the turn completed, and that record must name the text or
+// stand right behind it. A turn that was interrupted, failed, still runs or was overtaken by
+// another one answers a zero FinalAnswer. ok=false says that the log could not be read far enough
+// to tell. A kind whose log has no such record does not implement it.
+type FinalAnswerReader interface {
+	FinalAnswer(m session.Meta) (ans FinalAnswer, ok bool)
+}
+
+// FinalAnswer is a completed turn's final text; the zero value says that there is none.
+type FinalAnswer struct {
+	Text string
+	// At is when the log says the turn completed, by this host's clock.
+	At time.Time
+}
+
 // SayMax caps the utterance a card shows in RUNES, here rather than in the Console: a card
 // shows one ellipsized line whatever the number, so anything longer is payload nobody reads, on
 // every poll, for every session. 120 fills a wide card and truncates a narrow one.

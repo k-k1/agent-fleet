@@ -16,6 +16,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudlogin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
@@ -140,7 +141,7 @@ type Snapshot struct {
 	Facts       []Fact    `json:"facts"`
 	Sources     []Source  `json:"sources"`
 	Extracts    []Extract `json:"extracts,omitempty"`
-	// ExtractsLeft counts the sessions that would have had an extract but for the limit.
+	// ExtractsLeft counts the sessions that were not looked at because of the limit.
 	ExtractsLeft int `json:"extractsLeft,omitempty"`
 }
 
@@ -151,6 +152,11 @@ type Reads struct {
 	Ask      func(m session.Meta, alive bool) (sessionx.Ask, bool)
 	// TurnEnd is the end of the session's newest turn as recorded or observed.
 	TurnEnd func(m session.Meta) status.TurnEndRead
+	// TurnStart is when the session's newest turn started, "" when none was seen.
+	TurnStart func(m session.Meta) string
+	// Answer is the final text of the session's newest turn. has is false for a kind that cannot
+	// prove one, read is false when its log could not be read far enough to tell.
+	Answer func(m session.Meta) (ans agents.FinalAnswer, read, has bool)
 	// Current reports that m still names a session of this workspace: not moved, archived, retired
 	// or replaced since m was read.
 	Current func(m session.Meta) bool
