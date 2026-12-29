@@ -235,7 +235,7 @@ func fleetGraphActorFor(source, reportTo, spawnParent string) string {
 
 // recordFleetGraphInstruct appends the graph's instruct line for a prompt about to be
 // delivered (ADR 0096 write site ⑦). Peer sends are recorded separately by
-// RecordPeer (session_io.go, where peer_intent is still in scope) — this only ever
+// RecordPeer (session_input.go, where peer_intent is still in scope) — this only ever
 // fires for source != "peer".
 func recordFleetGraphInstruct(to, source, reportTo, spawnParent, excerpt string) {
 	from := fleetGraphActorFor(source, reportTo, spawnParent)

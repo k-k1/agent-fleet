@@ -335,7 +335,7 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 	// Misdelivery: if the prompt landed in a background agent's transcript, the pane's input
 	// box was bound to that agent rather than to the main conversation (the agents view).
 	// Self-healing from here would only fire the same interruption at the agent again, so fail
-	// without resending. The pre-typing guard (agents_view in session_io.go) normally catches
+	// without resending. The pre-typing guard (agents_view in session_input.go) normally catches
 	// this; the check here is the last line of defence when a changed rail rendering lets the
 	// guard through.
 	if claude.SubagentReceivedSince(session.UUID(m.Dir, m.Name), base.subagents, prompt) {
