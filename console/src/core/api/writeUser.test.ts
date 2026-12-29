@@ -113,4 +113,16 @@ describe("a write refused because another user signed in", () => {
     stop();
     expect(seen).toEqual([]);
   });
+
+  it("does not hold back the status of a 403 whose body never ends", async () => {
+    vi.useFakeTimers();
+    try {
+      answer = () => new Response(new ReadableStream(), { status: 403 });
+      const res = client.raw("api/x", { method: "DELETE" });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect((await res).status).toBe(403);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

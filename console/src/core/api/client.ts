@@ -122,14 +122,22 @@ function isOwnOrigin(input: RequestInfo | URL): boolean {
   return new URL(url, document.baseURI).origin === new URL(document.baseURI).origin;
 }
 
+const REFUSAL_BODY_WAIT_MS = 2000;
+
 /** Tells whether the answer to a write naming a user is the refusal. Waited for before the caller
- *  gets the answer, so that errText can name the user when the caller shows it. */
+ *  gets the answer, so that errText can name the user when the caller shows it; not for long, since
+ *  a body that never ends would hold back a caller that only looks at the status. */
 async function noteWriteRefused(res: Response, named: string): Promise<void> {
-  const code = await res
-    .clone()
-    .json()
-    .then((b) => b?.error?.code)
-    .catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const code = await Promise.race([
+    res
+      .clone()
+      .json()
+      .then((b) => b?.error?.code)
+      .catch(() => undefined),
+    new Promise<undefined>((done) => (timer = setTimeout(() => done(undefined), REFUSAL_BODY_WAIT_MS))),
+  ]);
+  clearTimeout(timer);
   if (code === WRITE_REFUSED_CODE) signalWriteRefused(decodeURIComponent(named));
 }
 

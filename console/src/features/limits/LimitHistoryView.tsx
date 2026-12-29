@@ -254,15 +254,15 @@ export function LimitHistoryView() {
     }
     if (!aliveRef.current) return;
     // A write refused because another user signed in says nothing about this member's history.
-    const refused = res?.error?.status === 403 && res.error.code !== WRITE_REFUSED_CODE;
+    const shutOut = res?.error?.status === 403 && res.error.code !== WRITE_REFUSED_CODE;
     if (scopeRef.current !== at) {
-      if (refused) forgetScopeLabels(localStorage, at);
+      if (shutOut) forgetScopeLabels(localStorage, at);
       return;
     }
     if (res?.error) {
       // A refusal ends every read still in flight, so a 200 that was already on its way cannot
       // bring the history back.
-      if (refused) return hide("off");
+      if (shutOut) return hide("off");
       toast(res.error.status === 400 ? tr("limits.history.nick_failed") : errText(res.error));
       return;
     }
