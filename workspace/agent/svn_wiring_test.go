@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
 )
 
@@ -15,6 +16,7 @@ func TestSvnWiringIsLive(t *testing.T) {
 	checks := map[string]func(t *testing.T){
 		"RepoJobActive":          func(t *testing.T) { sameGitFunc(t, w.RepoJobActive, repoJobActive) },
 		"StartRepoJob":           func(t *testing.T) { sameGitFunc(t, w.StartRepoJob, startGitRepoJob) },
+		"LiveSessionsInDir":      func(t *testing.T) { sameGitFunc(t, w.LiveSessionsInDir, sessionx.LiveSessionsInDir) },
 		"ErrCodeSessionsRunning": func(t *testing.T) { sameGitCode(t, w.ErrCodeSessionsRunning, errCodeSessionsRunning) },
 	}
 	typ := reflect.TypeOf(w)

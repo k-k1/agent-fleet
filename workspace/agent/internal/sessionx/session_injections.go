@@ -138,6 +138,8 @@ type injectedPrompt struct {
 	// Notice is what an Agent notice says, as data (transcript.Notice). A record an older Agent
 	// wrote has none, and the mirror shows the turn's text.
 	Notice *transcript.Notice `json:"notice,omitempty"`
+	// Block is the part of Text that a project put in front of the task (session_project.go).
+	Block string `json:"block,omitempty"`
 }
 
 // injectionStore holds, per session, the distinct prompt texts injected into it and their

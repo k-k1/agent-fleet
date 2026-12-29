@@ -115,6 +115,8 @@ var sessionWireBinding = map[string]string{
 	"OriginSession":        "originSession",
 	"ScheduleID":           "scheduleId",
 	"QueueCategoryID":      "queueCategoryId",
+	"ProjectID":            "projectId",
+	"ProjectPrompt":        "projectPrompt",
 	"Origin":               "origin",
 	"InboxOrigin":          "inboxOrigin",
 	"LastSay":              "lastSay",

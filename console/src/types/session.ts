@@ -162,6 +162,10 @@ export interface Session {
   // for any other session and for one started before the field existed. The Auto-run view groups
   // a run by it once its delivery has left the history window.
   queueCategoryId?: string;
+  /** The project the member started it from (ADR 0158). */
+  projectId?: string;
+  /** Its first prompt while that has not arrived. `waiting`: never sent, its files were to follow. */
+  projectPrompt?: { id: string; waiting?: boolean };
   // The image studio this session is bound to (ADR 0100 decision 2); such a session opens in
   // the studio pane, not the mirror. Absent for an ordinary session.
   studio?: string;

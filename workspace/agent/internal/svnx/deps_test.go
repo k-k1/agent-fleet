@@ -23,6 +23,7 @@ func testDeps() Deps {
 		StartRepoJob: func(string, string, string, string, func(context.Context, gitx.RepoJobSink) error) any {
 			panic("svnx test deps: StartRepoJob reached; test it in package main")
 		},
+		LiveSessionsInDir:      func(string) []string { return nil }, // the update handler asks; no session runs here
 		ErrCodeSessionsRunning: "sessions_running",
 	}
 }

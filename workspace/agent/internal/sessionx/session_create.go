@@ -119,6 +119,16 @@ func (c *createRun) validateKind() bool {
 	return true
 }
 
+// validateProject refuses a project named on any other route than the signed launch: a session
+// could otherwise put itself, or a child, into one.
+func (c *createRun) validateProject() bool {
+	if c.req.ProjectID != "" && c.req.projectID == "" {
+		httpx.WriteErr(c.w, http.StatusForbidden, "project_launch_only", "a session joins a project only through a launch by the member")
+		return false
+	}
+	return true
+}
+
 // claim is stage 2, the idempotency guard (session_idempotency.go): collapse a retried or
 // concurrent create onto the first one so a client that timed out mid-launch can't spawn a
 // duplicate. A duplicate is answered here from the ledger. When claim returns true and owns a
@@ -821,7 +831,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		Place:           place, Repo: repoName(place, req.Dir), Branch: gitx.GitCurrentBranch(req.Dir),
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: c.ssm,
 		Origin: c.origin, OriginConv: c.originConv, OriginSession: c.originSession,
-		Studio: c.studio, WorkItem: cleanWorkItemRef(req.WorkItem),
+		Studio: c.studio, WorkItem: cleanWorkItemRef(req.WorkItem), ProjectID: req.projectID,
 
 		// From the member's setting only, never the request: a session can call create_session,
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
@@ -891,11 +901,15 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 
 // publish writes the meta before the first prompt or releasing the folder reservation.
 func (c *createRun) publish(m session.Meta) bool {
+	if !c.storeProjectPrompt(m) {
+		return false
+	}
 	write := c.slot.publish
 	if c.req.name != "" {
 		write = writeMoveTargetMeta
 	}
 	if err := persistLaunchedMeta(m, write); err != nil {
+		projectPrompts.Remove(m.Name)
 		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return false
 	}

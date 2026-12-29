@@ -475,6 +475,8 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /projects", projectx.HandleList)
 	mux.Handle("POST /projects/create", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleCreate)))
 	mux.Handle("POST /projects/update", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleUpdate)))
+	mux.Handle("POST /projects/launch", memberorigin.Require(1<<20, http.HandlerFunc(sessionx.HandleProjectLaunch)))
+	mux.Handle("POST /projects/deliver", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectDeliver)))
 	mux.Handle("POST /projects/delete", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleDelete)))
 	// Repository import jobs (docs/log/78). clone / svn checkout answer 202 and move here;
 	// progress and outcome are observed through this list. DELETE aborts a running job and

@@ -292,6 +292,11 @@ type Session struct {
 	// started the session, set only under origin=queue. The Auto-run view groups a run whose
 	// delivery has left its history window under that category by it.
 	QueueCategoryID string `json:"queueCategoryId,omitempty"`
+	// ProjectID mirrors Meta.ProjectID. ProjectPrompt is the session's first prompt while it has not
+	// arrived as far as the Agent knows (ADR 0158 decision 6). The Control Plane's sessionWire has
+	// to carry them too.
+	ProjectID     string         `json:"projectId,omitempty"`
+	ProjectPrompt *ProjectPrompt `json:"projectPrompt,omitempty"`
 	// Studio / InitialPromptState mirror Meta's (ADR 0100 decision 2): which image studio this
 	// session is bound to, and how far its initial prompt got. The studio pane reads both off
 	// the list; the Control Plane's sessionWire has to carry them too or they vanish there.
@@ -786,6 +791,14 @@ func (p *Place) Clone() *Place {
 	return &c
 }
 
+// ProjectPrompt names a stored first prompt that can be sent (POST /projects/deliver).
+type ProjectPrompt struct {
+	ID string `json:"id"`
+	// Waiting: it was never sent, because its attachments were to follow. Otherwise
+	// InitialPromptState says how the last delivery ended.
+	Waiting bool `json:"waiting,omitempty"`
+}
+
 type Meta struct {
 	Name string `json:"name"`
 	Dir  string `json:"dir"`
@@ -1007,6 +1020,9 @@ type Meta struct {
 	// create's queue_delivery.queue), set only under origin=queue and "" otherwise or for a
 	// session created before the field. Never inherited by fork or recreate.
 	QueueCategoryID string `json:"queueCategoryId,omitempty"`
+	// ProjectID is the project this session belongs to (ADR 0158), "" for none. Written when the
+	// member starts it from the project, never derived from the repository.
+	ProjectID string `json:"projectId,omitempty"`
 	// Studio is the image studio this session is bound to (ADR 0100 decision 2), "" for none.
 	// It is a COPY kept for advertising the studio tools: the truth of the binding is the
 	// studio's own `session`, and the two cannot be written atomically, so every studio tool
