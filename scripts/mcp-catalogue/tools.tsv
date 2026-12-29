@@ -55,7 +55,7 @@ memory_save	memory	Create or update a shared memory and publish it immediately. 
 memory_patch	memory	Update part of a memory without resending the full body.	共有メモリの全文を再送せず、一部を更新します。
 memory_feedback	memory	Report a relied-on memory as incorrect or outdated.	参照したメモリの誤りや情報の古さを報告します。
 memory_forget	memory	Remove a memory from the published set and retain its history.	共有メモリを公開対象から外し、履歴を保持します。
-memory_projects	memory	List the memory scopes with their ID and memory count: each repository, with its address when it has one, and the scope all spaces share once it holds memory.	メモリの範囲について、ID と件数を一覧表示します。各リポジトリ（あればアドレスも）と、メモリがあれば全スペース共通の範囲です。
+memory_projects	memory	List the memory scopes with their ID and memory count: each repository cloned under ~/repos or already holding memory, with its address when it has one, and the scope all spaces share once it holds memory.	メモリの範囲について、ID と件数を一覧表示します。~/repos にクローンしたか、すでにメモリのある各リポジトリ（あればアドレスも）と、メモリがあれば全スペース共通の範囲です。
 list_memory_snapshots	snapshot	List the snapshots of the agents' own memory, newest first.	エージェント自身のメモリの変更履歴（スナップショット）を新しい順に返します。
 get_memory_snapshot	snapshot	Show the agents' own memory as of a snapshot, with the difference.	指定した時点のエージェント自身のメモリの中身と差分を返します。
 restore_memory_snapshot	snapshot	Restore the agents’ own memory to the selected point in time. A scope is required.	エージェント自身のメモリを指定時点に復元します。復元範囲の指定が必要です。

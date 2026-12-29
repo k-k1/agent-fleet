@@ -48,7 +48,7 @@ History lists the snapshots newest first. Select one to see the diff of what cha
 
 1. In History, select the snapshot of the point you want back.
 2. Press **"Restore this point"**.
-3. Choose what to restore: "Everything", or "Pick what to restore" and pick all of Codex's or Muse Code's memory, or single folders of Claude Code's own memory (one per repository or space).
+3. Choose what to restore: "Everything", or "Pick what to restore" and pick all of Codex's or Muse Code's memory, or single folders of Claude Code's own memory (one per folder where Claude Code was started, so a worktree has its own).
 4. Press **"Restore"**, then **"Restore"** in the confirmation.
 
 - **A restore can be undone too.** The state just before it is snapshotted automatically (trigger pre-restore).
@@ -101,7 +101,7 @@ Import a file exported from another environment. Selecting a file alone changes 
 
    | Import mode | Result |
    |---|---|
-   | Replace only the selected scope (keep this environment's history) | The folders of Claude Code's own memory, or the whole Codex or Muse Code memory, that you select is replaced with the imported contents. |
+   | Replace only the selected scope (keep this environment's history) | The memory you select (folders of Claude Code's own memory, or all of Codex's or Muse Code's) is replaced with the imported contents. |
    | Migrate with history (replace this environment's history) | The imported snapshots become this environment's history, so you can roll back to any of them. The scope is always everything. |
 
 4. Select what to replace and press **"Import"** (**"Migrate"** for a migration).
