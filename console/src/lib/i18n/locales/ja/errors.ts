@@ -407,7 +407,7 @@ export const errors = {
   "err.memory_too_large": "ファイルが大きすぎます",
   "err.memory_not_found": "そのメモリはありません",
   "err.memory_conflict": "メモリが先に更新されています。読み直してからやり直してください",
-  "err.memory_no_project": "このセッションには作業ディレクトリがないため、プロジェクトのメモリを使えません",
+  "err.memory_no_project": "このセッションには作業ディレクトリがないため、リポジトリのメモリを使えません",
   "err.memory_disabled": "Agent Fleet のメモリは設定でオフになっています（設定 → エージェントメモリ → 設定）",
   "err.tenant_idp_link_claim_required":
     "このデプロイメントには、同じ発行元のサインイン方法がすでにあります。この発行元はアプリ登録ごとに同じ人へ違う subject を割り当てるため、" +

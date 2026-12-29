@@ -53,14 +53,14 @@ For memory-only tokens and memory configuration, see [Use memory from an externa
 
 ## Register in local Claude Code
 
-Registering the server at user scope is the safest approach because no token is stored inside any project directory.
+Registering the server at user scope is the safest approach because no token is stored inside any repository.
 
 ```sh
 claude mcp add --transport http --scope user agent-fleet https://<your Console address>/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
-To use the `.mcp.json` template instead, save it at the project root or add the `agent-fleet` entry to an existing file.
+To use the `.mcp.json` template instead, save it at the repository root or add the `agent-fleet` entry to an existing file.
 
 - The template includes the endpoint URL and the `Authorization: Bearer <token>` header.
 - For a memory-only token, the server name is `agent-fleet-memory` and the endpoint path is `/mcp/memory`.

@@ -249,7 +249,7 @@ The Git menu can include the following items. The groups follow the menu's separ
 
 | Menu group | Items |
 |---|---|
-| Repository | Open commit graph, Open the folder, Commit changes, Switch branch, Copy the branch name, Copy the directory name, Fast-Forward, Initialize Git Flow, Project settings…, Skills…, Share… |
+| Repository | Open commit graph, Open the folder, Commit changes, Switch branch, Copy the branch name, Copy the directory name, Fast-Forward, Initialize Git Flow, Repository settings…, Skills…, Share… |
 | Shell | Launch Shell |
 | Image studio | Start an image studio |
 | Working sets (menu heading) | One toggle per working set |

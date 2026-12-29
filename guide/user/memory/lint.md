@@ -20,7 +20,7 @@ Write its findings into the memories and agents read them as suspect.
 
 1. Open **⚙ Settings → Agent memory → Import & export**.
 2. Under Maintenance, press **Start** on **Memory lint report**.
-3. In **Scope**, pick a project or **User memory**.
+3. In **Scope**, pick a repository or **User memory**.
 
 ![The Memory lint report: the scope picker, the summary, the findings per memory, the Document targets section with one renamed file to re-point, the Retired terms box and Proposed retired terms](../../assets/memory-lint-en-light.webp)
 
@@ -37,7 +37,7 @@ The report only checks: it writes nothing, no memory changes, and reading is not
 | Bodies a document they anchor already says | Most of the text is already in a document the memory names (a Markdown or text file on the default branch): a candidate to supersede by that document. Advice only, never written as a reason |
 
 - The repository is read from `origin`'s default branch, not from a working copy. It does not fetch, so a stale clone gives a stale answer. The report says which ref and commit it read.
-- A project without git, a project whose working copy is gone, and user memory get the link, term and size checks only.
+- A scope without git, a repository whose working copy is gone, and user memory get the link, term and size checks only.
 - A path or symbol that was renamed is reported as missing too. Treat a finding as a prompt to check, not a verdict.
 
 ### Register retired terms
@@ -61,7 +61,7 @@ Run `af-memory lint --apply` in a terminal (the scope flags are the same as for 
 
 ## Configure automatic lint marks
 
-Turn on **Automatic lint marks** in **⚙ Settings → Agent memory → Settings** and the same thing as `af-memory lint --apply` runs by itself over user memory and every project that holds memory.
+Turn on **Automatic lint marks** in **⚙ Settings → Agent memory → Settings** and the same thing as `af-memory lint --apply` runs by itself over user memory and every repository that holds memory.
 
 - It is **off by default**. "Let sessions use Agent Fleet memory" must be on too.
 - It uses no model and spends no tokens. It is separate from the Memory tidy-up (suggestions) switch.
@@ -80,7 +80,7 @@ When a memory it read turned out stale or wrong, an agent reports it with `memor
 
 ## Memories superseded by a document
 
-A memory you promoted into the repository's documents (see below) is superseded by that document: agents no longer see it, and it points at the file, the heading and the merge commit instead. The lint report of the project keeps checking that target, under **Document targets**.
+A memory you promoted into the repository's documents (see below) is superseded by that document: agents no longer see it, and it points at the file, the heading and the merge commit instead. The lint report of the repository keeps checking that target, under **Document targets**.
 
 | Shown | Meaning |
 |---|---|
@@ -89,7 +89,7 @@ A memory you promoted into the repository's documents (see below) is superseded 
 | "the heading is gone" | The file is there, the heading is not |
 | "the merge was reverted by …" | A commit on the default branch reverts the merge (a revert of that revert brings it back) |
 | "its merge commit is not on the default branch" | The history was rewritten, or the commit was never fetched |
-| "names another repository than this project's" | The target cannot be checked from this project |
+| "names a repository other than its own" | The target cannot be checked from this memory's repository |
 
 Repair each one yourself; nothing changes until you choose:
 
@@ -99,12 +99,12 @@ Repair each one yourself; nothing changes until you choose:
 
 Each repair quotes the revision the report showed, so a memory that changed since is refused; press **Run again** and repair it from the new report. Each is one change in [Changes](changes.md) and can be reverted there. The body never comes back by itself.
 
-## Promote memories to project documents
+## Promote memories to repository documents
 
 A memory that several sessions confirmed is worth putting into the repository's own documents, where every member and every agent reads it.
 
 1. Open **⚙ Settings → Agent memory → Import & export**.
-2. Under Maintenance, press **Start** on **Promote to project documents**, and pick the project.
+2. Under Maintenance, press **Start** on **Promote to repository documents**, and pick the repository.
 3. The candidates are listed with how many sessions confirmed them. **Not yet** lists the others with what they miss.
 4. **Propose** builds the change: the document and section, the text, and a patch. The secret scan and the repository's own pre-commit hook run in a temporary clone. The proposal is ready when both checks pass.
 5. Copy the patch and open the pull request yourself, or ask a session to. Agent Fleet never commits, pushes or opens one.

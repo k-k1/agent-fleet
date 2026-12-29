@@ -23,7 +23,7 @@ Open the **Changes** tab of the [Memory view](overview.md#open-the-memory-view).
 | Field | Description |
 |---|---|
 | Operation | **created**, **updated**, **forgotten**, **reverted**, **imported**, **pin changed**, **replaced** or **retired**. Changes written by lint show as `lint` (`lint-rename` for a renamed path). |
-| Memory and scope | The memory's name, and its project or **User-wide (shared with every project)**. When one change affects multiple memories, "+ names" follows. |
+| Memory and scope | The memory's name, and its repository or **User-wide (shared with every session)**. When one change affects multiple memories, "+ names" follows. |
 | Author | The agent kind and session. Your own actions show as **You (Console)**. |
 
 - Pick a row to see its diff on the right. A diff that holds what looks like a secret is not shown.

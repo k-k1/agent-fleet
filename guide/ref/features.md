@@ -110,7 +110,7 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 | Cleanup and the trash | member | Clean up | [Clear away finished sessions](../user/sessions/cleanup.md#tidy-up-in-bulk-cleanup) |
 | Keyboard system | member | Settings → Keyboard | [Use the keyboard and the command palette](../user/start/shortcuts.md) |
 | Text-to-speech | member | Settings → Read aloud | [Use read-aloud](../user/settings/read-aloud.md) |
-| Skills views — each agent's skills, read-only: personal (Settings) and a repository's (project tree → Skills…) | member | Settings → Skills; repository row menu → Skills… | [Bring your Claude Code setup](../user/agents/bring-claude-setup.md#inspect-skills) |
+| Skills views — each agent's skills, read-only: personal (Settings) and a repository's (left pane → Skills…) | member | Settings → Skills; repository row menu → Skills… | [Bring your Claude Code setup](../user/agents/bring-claude-setup.md#inspect-skills) |
 
 ## Personal settings
 

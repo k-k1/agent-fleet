@@ -7,7 +7,7 @@ source_of_truth: "The Console's working-set bar at the top of the Sessions, Assi
 
 English | [日本語](working-sets.ja.md)
 
-Group repositories, conversations, sessions, and schedules by project to filter the left pane and the sessions overview. Grouping changes only what is displayed.
+Group repositories, conversations, sessions, and schedules by piece of work to filter the left pane and the sessions overview. Grouping changes only what is displayed.
 
 ## Create a working set
 
@@ -42,7 +42,7 @@ Right-click the item or open its ⋯ menu and select a group under **Working set
 ## Visibility and persistence
 
 - Working sets are private to the member who created them and are available across that member's devices.
-- Each browser remembers its selected set, so different devices can show different projects.
+- Each browser remembers its selected set, so different devices can show different sets.
 - The [sessions overview](overview.md) uses the same filter as the left pane.
 
 ## Related

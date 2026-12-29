@@ -95,7 +95,7 @@ export const repos = {
   "repo.svn_cleanup": "ロックを解除（svn）",
   "repo.svn_reauth": "再認証（svn）",
   "repo.revision": "リビジョン {rev}",
-  "repo.project_settings": "プロジェクト設定…",
+  "repo.project_settings": "リポジトリ設定…",
   "repo.share": "共有する…",
   "repo.shared_badge": "共有中（他のユーザーに公開しています）",
 

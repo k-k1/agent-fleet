@@ -355,7 +355,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "wset.delete": "Delete group",
   "wset.delete_title": "Delete working set",
   "wset.delete_confirm": "Delete the group \"{name}\"? Its members (repos, chats, sessions) are not touched.",
-  "wset.empty_hint": "No working sets yet. Create one to assign repos, chats and sessions per project and switch what the left pane shows.",
+  "wset.empty_hint": "No working sets yet. Create one to assign repos, chats and sessions per piece of work and switch what the left pane shows.",
   "wset.no_repos": "No repositories in this group (assign from a row's right-click menu)",
   "wset.name_aria": "Group name",
   "wset.row_counts": "Repos {repos} / chats {convs} / sessions {sessions} / schedules {schedules}",

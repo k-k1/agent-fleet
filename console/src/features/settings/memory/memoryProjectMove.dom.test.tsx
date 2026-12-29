@@ -208,7 +208,7 @@ describe("ProjectMovePanel", () => {
     expect(apiJSON).toHaveBeenCalledTimes(1);
   });
 
-  it("counts the batches not sent as not tried, and says a partial memory is in both projects", async () => {
+  it("counts the batches not sent as not tried, and says a partial memory is in both repositories", async () => {
     // 120 previewed: the first batch of 50 stops at mem-1 (48 left in it), 70 are never sent.
     apiJSON.mockResolvedValueOnce({
       error: { code: "snapshot_failed", message: "the move stopped" },
@@ -228,7 +228,7 @@ describe("ProjectMovePanel", () => {
     expect(text).toContain("stopped at mem-1");
     expect(text).toContain("after moving 1 memories");
     expect(text).toContain("118 were not tried");
-    expect(text).toContain("mem-1 is now in both projects");
+    expect(text).toContain("mem-1 is now in both repositories");
   });
 
   it("says a failed memory was not moved, and keeps the count of earlier batches", async () => {
@@ -248,8 +248,8 @@ describe("ProjectMovePanel", () => {
     const text = document.body.textContent ?? "";
     expect(text).toContain("after moving 50 memories");
     expect(text).toContain("69 were not tried"); // 49 in the batch + 20 never sent
-    expect(text).toContain("mem-50 was not moved and is still in the old project");
-    expect(text).not.toContain("in both projects");
+    expect(text).toContain("mem-50 was not moved and is still in the old repository");
+    expect(text).not.toContain("in both repositories");
   });
 
   it("ignores a slow preview for a choice that was replaced", async () => {

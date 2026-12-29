@@ -29,7 +29,7 @@ Open **⚙ Settings → Agent memory → Settings**. This view works even while 
 | Memory tidy-up (suggestions) | Whether a model drafts fixes ([Use memory tidy-up](tidy-up.md)) | Off |
 | Automatic lint marks | Whether stale memories are marked automatically ([Find stale memories](lint.md#configure-automatic-lint-marks)) | Off |
 
-- The line at the top shows whether memory is on, how many memories in how many projects, and when it last changed. When the sync with Claude Code needs you, "**Syncing with Claude Code needs your attention.**" and **Review in Settings** appear.
+- The line at the top shows whether memory is on, how many memories in how many scopes, and when it last changed. When the sync with Claude Code needs you, "**Syncing with Claude Code needs your attention.**" and **Review in Settings** appear.
 - "Use Agent Fleet memory from outside Agent Fleet" is independent of the switch above. **How to connect** opens how to connect.
 
 ## Session behavior
@@ -37,7 +37,7 @@ Open **⚙ Settings → Agent memory → Settings**. This view works even while 
 - On takes effect **from the next session started**. Off refuses running sessions' reads and writes at once.
 - Each agent's instruction file gets a short fixed note that the memory tools exist and when to call them. It never holds memories. Turning the switch off removes that part only, without touching your own text.
 - Cursor has no place for an instruction file, so the same guidance is in the tool descriptions.
-- Local-model (lcpp) sessions start with the project's memory index in their system prompt.
+- Local-model (lcpp) sessions start with the index of their repository's memory in their system prompt.
 - The Memories and Changes tabs work even with the switch off.
 
 ## Synchronize Claude Code memory
@@ -70,9 +70,9 @@ Turning the switch on runs the same import as [Import from muse](import-export.m
 
 | Muse store | On turning the switch on |
 |---|---|
-| Project notes (`.agents/memory` in a working copy) | Imported into that working copy's project. They sit inside the repository and may be committed to git. |
-| Personal project notes | Imported into the project of the matching working copy. |
-| Personal notes | **Not imported.** They would be visible to every project, so the page lists them as "needs your confirmation". Import them yourself with **Import from muse** and the user-wide option. |
+| Project notes (`.agents/memory` in a working copy) | Imported into the memory of that working copy's repository or of your spaces. They sit inside the repository and may be committed to git. |
+| Personal project notes | Imported into the memory of the matching repository or of your spaces. |
+| Personal notes | **Not imported.** They would be visible to every session, so the page lists them as "needs your confirmation". Import them yourself with **Import from muse** and the user-wide option. |
 
 - The dialog also counts the Muse notes it leaves alone and the personal notes that are waiting. Under the switch, a Muse note whose Agent Fleet version differs is listed as "Agent Fleet has its own version, left as is".
 - Enabling the setting again does not duplicate imports. Unreadable Muse folders are counted and skipped without blocking the setting.
