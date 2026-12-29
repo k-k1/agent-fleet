@@ -70,6 +70,10 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const shownFor = useRef<Destination | null>(null);
   // The press on "New summary" whose outcome is not known yet: pressed again, it is the same one.
   const press = useRef("");
+  // It was answered while another summary was being written, and is sent again after that one.
+  const queued = useRef(false);
+  // The summaries that are followed no longer although the Agent may still say they are being written.
+  const dropped = useRef(new Set<string>());
   // Where the member was in the conversation. "To do" and a stopped workspace take it off the screen.
   const place = useRef<Place | null>(null);
   const prefix = useId();
@@ -94,13 +98,14 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       return false;
     }
     setFailed(false);
-    setView(r);
+    setView({ ...r, messages: r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? notWritten(m) : m)) });
     if (r.voice) putVoice(r.voice);
     if (r.voice && !r.voice.seen) shownFor.current = null; // another tab can have been told of another one
-    // Without a message of its own the press waits for the summary that is being written, and after
-    // that it is sent again. With none being written it never gets one (an older Control Plane).
-    const waits = r.workspace !== "read" || !refresh || r.messages?.some((m) => m.said?.state === "writing");
-    if (r.messages?.some((m) => m.press === press.current) || !waits) press.current = "";
+    // Without a message of its own the press waits for the summary that is being written. With none
+    // being written it never gets one (an older Control Plane).
+    const other = r.messages?.some((m) => m.said?.state === "writing" && !dropped.current.has(m.id));
+    if (r.messages?.some((m) => m.press === press.current) || (refresh && r.workspace === "read" && !other)) press.current = "";
+    if (refresh) queued.current = !!press.current && r.workspace === "read";
     const last = r.messages?.at(-1)?.id;
     if (r.messages && last && last !== newest.current) {
       newest.current = last;
@@ -134,22 +139,24 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     if (!writing && !checking) return;
     // The Agent ends both by itself. When it no longer answers, or no longer knows the message, the
     // view ends them.
-    const giveUp = () =>
+    const giveUp = () => {
+      if (writing) dropped.current.add(writing);
       setView((now) => now && {
         ...now,
         voice: now.voice && { ...now.voice, checking: false },
-        messages: now.messages?.map((m) => (m.id === writing ? { ...m, said: { state: "failed" } } : m)),
+        messages: now.messages?.map((m) => (m.id === writing ? notWritten(m) : m)),
       });
+    };
     let gone = false;
     const timer = setTimeout(async () => {
       if (!document.hidden) {
         const [m, v] = await Promise.all([
-          writing ? assistantMessage(writing).catch(() => null) : null,
-          checking ? assistantVoice().catch(() => null) : null,
+          writing ? answered(assistantMessage(writing)) : null,
+          checking ? answered(assistantVoice()) : null,
         ]);
         if (gone || rev !== getFoldScopeRev()) return;
         if (++looks.current >= MAX_LOOKS) return giveUp();
-        if (m && "error" in m && m.error.status === 404) {
+        if (m && "error" in m && (m.error.status === 404 || m.error.code === "http_404")) {
           giveUp();
           void load();
           return;
@@ -157,7 +164,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
         if (m && "id" in m && m.said?.state !== "writing") {
           setView((now) => now && { ...now, messages: now.messages?.map((x) => (x.id === m.id ? m : x)) });
         }
-        if (v && "seen" in v) putVoice(v);
+        if (v && "seen" in v) {
+          // What was reported while the destination was not known was not recorded.
+          if (v.to && !v.seen) shownFor.current = null;
+          putVoice(v);
+        }
       }
       setTick((n) => n + 1);
     }, POLL_MS);
@@ -166,6 +177,12 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       clearTimeout(timer);
     };
   }, [writing, checking, tick, rev, putVoice, load]);
+
+  useEffect(() => {
+    if (writing || !queued.current) return;
+    queued.current = false;
+    if (press.current) void load(press.current);
+  }, [writing, load]);
 
   const changeVoice = async (change: Parameters<typeof setAssistantVoice>[0]) => {
     const v = await setAssistantVoice(change).catch(() => null);
@@ -299,6 +316,23 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
 const NONE: Thread[] = [];
 const POLL_MS = 3000;
 const MAX_LOOKS = 100; // longer than the Agent waits for a call
+const MAX_WAIT_MS = 10_000;
+
+/** The answer, or null when there is none in time. */
+const answered = <T,>(p: Promise<T>): Promise<T | null> =>
+  Promise.race([p.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), MAX_WAIT_MS))]);
+
+const notWritten = (m: Message): Message => ({ ...m, said: { state: "failed" } });
+
+/** Whether something lies over the text of el, or cuts it off at a side. */
+function textCovered(el: Element): boolean {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  if (typeof range.getClientRects !== "function" || typeof document.elementFromPoint !== "function") return false;
+  return [...range.getClientRects()].some((b) =>
+    [b.left + 1, (b.left + b.right) / 2, b.right - 1].some((x) => !el.contains(document.elementFromPoint(x, (b.top + b.bottom) / 2))),
+  );
+}
 
 /** The id of one press. randomUUID is missing on a page that is not served over TLS. */
 const newPress = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -401,7 +435,7 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload, first, children }:
       for (const li of el.querySelectorAll(`[data-msg="${FIRST}"] li`)) {
         const r = li.getBoundingClientRect();
         if (r.top < top - 1 || r.bottom > bottom + 1) continue;
-        if (covered(r.top + 1) || covered(r.bottom - 1)) hidden = true;
+        if (textCovered(li)) hidden = true;
         else lines.current.add(li);
       }
       const shown = [...el.querySelectorAll<HTMLElement>("[data-msg]")].filter((m) => {

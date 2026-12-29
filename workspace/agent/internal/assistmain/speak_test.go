@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,6 +256,76 @@ func TestAPressSentAgainTheNextDayIsOnlyALook(t *testing.T) {
 	}
 }
 
+// Taken in fixed wording while nothing waited, it is no press of the next day.
+func TestAPressTakenInFixedWordingIsSpent(t *testing.T) {
+	for name, spoil := range map[string]func(f *fixture){
+		"kept":      func(*fixture) {},
+		"no claims": func(f *fixture) { _ = os.Remove(f.k.claimsPath()) },
+		"an older Agent": func(f *fixture) {
+			rec, _ := f.k.load()
+			for i := range rec.Messages {
+				rec.Messages[i].Press = ""
+			}
+			_ = f.k.save(rec, nil)
+		},
+	} {
+		f, calls := speaking(t, good)
+		off := true
+		f.change(VoiceChange{Off: &off})
+		facts := f.own.Facts
+		f.own.Facts = nil
+		if v := f.refresh("p1"); len(v.Messages) != 1 || v.Messages[0].Press != "p1" || v.Messages[0].Said != nil {
+			t.Fatalf("messages = %+v", v.Messages)
+		}
+		spoil(f)
+		f.own.Facts, f.now = facts, f.now.Add(24*time.Hour)
+		if v := f.refresh("p1"); len(v.Messages) != 2 || v.Messages[1].Press != "" || v.Messages[1].Said != nil {
+			t.Errorf("%s: messages = %+v", name, v.Messages)
+		}
+		f.k.writes.Wait()
+		if len(*calls) != 0 {
+			t.Errorf("%s: %d calls", name, len(*calls))
+		}
+	}
+}
+
+// Whichever of the files fails, and at whichever step, no summary stands as being written without a
+// call for it.
+func TestWithoutItsClaimASummaryIsNotBeingWritten(t *testing.T) {
+	fixed := false
+	for n := int64(1); n <= 12; n++ {
+		f, calls := speaking(t, good)
+		path := f.k.Path()
+		var asked atomic.Int64
+		f.k.Path = func() string {
+			if asked.Add(1) == n {
+				return "/dev/null/none/main.json"
+			}
+			return path
+		}
+		_, err := f.k.Open(context.Background(), Handed{signed: true})
+		f.k.writes.Wait()
+		asked.Store(1000)
+		rec, err2 := f.k.load()
+		if err2 != nil {
+			t.Fatal(err2)
+		}
+		if _, err := os.Stat(f.k.claimsPath()); err != nil && len(*calls) > 0 {
+			t.Errorf("path %d: a call without its claim", n)
+		}
+		for _, m := range rec.Messages {
+			if m.Said != nil && m.Said.State == SaidWriting && len(*calls) == 0 {
+				t.Errorf("path %d (%v): it stands as being written without a call", n, err)
+			}
+			_, claimed := os.Stat(f.k.claimsPath())
+			fixed = fixed || err == nil && m.Said == nil && claimed != nil
+		}
+	}
+	if !fixed {
+		t.Error("the claim was never the one that failed")
+	}
+}
+
 // The conversation can lose what it says of a call: an older Agent saves it without the fields it
 // does not know, and a damaged one starts over.
 func TestAClaimOutlivesTheConversation(t *testing.T) {
@@ -290,7 +361,7 @@ func TestAClaimOutlivesTheConversation(t *testing.T) {
 }
 
 func TestNoModelWritesWhileTheClaimsCannotBeRead(t *testing.T) {
-	for _, body := range []string{"{", `[{"day":"2026-12-27"}]`} {
+	for _, body := range []string{"{", `[{"day":"2026-12-27"}]`, "null", `[{"id":"m1"}]`} {
 		f, calls := speaking(t, good)
 		_ = os.WriteFile(f.k.claimsPath(), []byte(body), 0o600)
 		if v := f.open(); len(v.Messages) != 1 || v.Messages[0].Said != nil {

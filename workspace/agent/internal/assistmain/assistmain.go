@@ -162,8 +162,8 @@ var ErrUnknownMessage = errors.New("no such message")
 // none yet. The day is the workspace's local one at the time of asking: a collection that runs past
 // midnight speaks of the day before, and must not take the place of the new day's summary.
 //
-// A model writes the summary only when the member may be written to (Voice). Its message is stored
-// first, in fixed wording, then its claim: whatever becomes of the call, it is not made again.
+// A model writes the summary only when the member may be written to (Voice). Its claim is stored
+// first, then its message in fixed wording: whatever becomes of the call, it is not made again.
 func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	asked := k.Now()
 	voice, voiceView := k.voiceNow()
@@ -209,8 +209,12 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	if err != nil {
 		log.Printf("assistant: %v", err) // the summary keeps its fixed wording
 	}
-	if claims.pressed(press) {
+	if rec.pressed(press) || claims.pressed(press) {
 		press = "" // sent again: no more than a look
+	}
+	// Checked here too: a claim of a request that was given up would cost the day its summary.
+	if err := ctx.Err(); err != nil {
+		return View{}, fmt.Errorf("the main conversation could not be written: %w", err)
 	}
 	var writing *Message
 	if day, due := rec.due(asked, k.Now(), press); due {
@@ -219,6 +223,14 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)}
 		if err == nil && len(facts) > 0 && may() && !(press == "" && claims.day(day)) {
 			m.Said, writing = &Said{State: SaidWriting}, &m
+		}
+		// Before the message: without its claim nothing may be shown as being written. A press is
+		// claimed in fixed wording too, or it would count as a new one on another day.
+		if err == nil && (writing != nil || press != "") {
+			if err := k.keepClaim(claims, claim{ID: m.ID, Day: day, Press: press}); err != nil {
+				log.Printf("assistant: %v", err)
+				m.Said, writing = nil, nil
+			}
 		}
 		rec.say(m)
 	}
@@ -230,9 +242,6 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		}
 	}
 	if writing != nil {
-		if err := k.keepClaim(claims, claim{ID: writing.ID, Day: writing.Day, Press: press}); err != nil {
-			return View{}, err
-		}
 		told := rec.told(writing.ID)
 		k.writes.Add(1)
 		go func() {

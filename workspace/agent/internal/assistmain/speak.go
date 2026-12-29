@@ -102,11 +102,8 @@ func (k *Keeper) Message(id string) (Message, error) {
 // due says whether a summary is to be written: the day's own, or the one press asks for. day is set
 // for the first alone, and a press before it takes its place. Today's counts for a day that ended
 // meanwhile: yesterday's summary has no place after it. A press writes nothing beside a summary that
-// is being written, nor twice.
+// is being written.
 func (r record) due(asked, now time.Time, press string) (day string, due bool) {
-	if press != "" && slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Press == press }) {
-		press = ""
-	}
 	day, today := asked.Format(time.DateOnly), now.Format(time.DateOnly)
 	if !slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
 		return day, true
@@ -116,6 +113,11 @@ func (r record) due(asked, now time.Time, press string) (day string, due bool) {
 	})
 }
 
+// pressed: the message of this press is there.
+func (r record) pressed(press string) bool {
+	return press != "" && slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Press == press })
+}
+
 // due is a first look without the lock, so that the extracts are read only for a summary.
 func (k *Keeper) due(asked time.Time, press string) bool {
 	rec, err := k.load()
@@ -123,7 +125,7 @@ func (k *Keeper) due(asked time.Time, press string) bool {
 	if err != nil || err2 != nil {
 		return false
 	}
-	if claims.pressed(press) {
+	if rec.pressed(press) || claims.pressed(press) {
 		press = ""
 	}
 	_, due := rec.due(asked, k.Now(), press)

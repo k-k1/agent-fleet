@@ -7,7 +7,7 @@ import type { Fact, MainView, Message, Voice } from "./api.ts";
 
 const calls: { url: string; method?: string; body: unknown }[] = [];
 let main: (body: { refresh?: string }) => Response | Promise<Response>;
-let message: () => Response;
+let message: () => Response | Promise<Response>;
 let voiceNow: () => Response;
 let setVoice: (body: Partial<Voice>) => Response;
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
@@ -122,6 +122,45 @@ describe("the first message", () => {
     await act(async () => document.querySelector(".asstmain-body")!.dispatchEvent(new Event("scroll")));
     await settle();
     expect(posted("voice")).toEqual([{ seen: to }]);
+  });
+
+  it("is not shown while something lies over the destination alone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    main = () => json(view({ seen: false }));
+    let veiled = true;
+    let line: Node | null = null;
+    Range.prototype.getClientRects = function (this: Range) {
+      line = this.startContainer;
+      return [{ left: 10, right: 90, top: 0, bottom: 10 }] as unknown as DOMRectList;
+    };
+    // Points of a line come right after its boxes; the pane's own point is in the middle, and free.
+    document.elementFromPoint = (x) =>
+      Number.isNaN(x) ? document.querySelector(".asstmain-body") : veiled && x < 30 && line?.textContent?.includes("Sent to:") ? document.body : (line as Element);
+    try {
+      await show(<AssistantMain />);
+      expect(posted("voice")).toEqual([]);
+      veiled = false;
+      await act(async () => await vi.advanceTimersByTimeAsync(500));
+      await settle();
+      expect(posted("voice")).toEqual([{ seen: to }]);
+    } finally {
+      delete (Range.prototype as { getClientRects?: unknown }).getClientRects;
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+    }
+  });
+
+  it("is reported again when the destination was not known at the first time", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    main = () => json(view({ seen: false }));
+    setVoice = () => json({ checking: true, seen: false, off: false, extracts: true });
+    voiceNow = () => json({ to, seen: false, off: false, extracts: true });
+    await show(<AssistantMain />);
+    expect(posted("voice")).toHaveLength(1);
+    setVoice = () => json({ to, seen: true, off: false, extracts: true });
+    await poll();
+    await settle();
+    expect(posted("voice")).toEqual([{ seen: to }, { seen: to }]);
+    expect(button("New summary")).toBeTruthy();
   });
 
   it("follows the destination through changes in another tab", async () => {
@@ -257,10 +296,11 @@ describe("a summary of a model's", () => {
   it("is followed no longer when the Agent does not know it, or does not answer", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     main = () => json(view({}, [summary({ said: { state: "writing" } })]));
-    message = () => json({ error: { code: "x", message: "x" } }, 404);
+    message = () => new Response("404 page not found", { status: 404 });
     await show(<AssistantMain />);
-    main = () => json(view({}, [summary({ id: "m2" })]));
     await poll();
+    await settle();
+    await poll(); // the conversation says "writing" still
     await settle();
     expect(posted("assistant/main")).toHaveLength(2);
     expect(button("New summary")!.disabled).toBe(false);
@@ -275,6 +315,19 @@ describe("a summary of a model's", () => {
     const n = calls.length;
     await poll();
     expect(calls).toHaveLength(n);
+  });
+
+  it("is asked for again when an answer never comes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    main = () => json(view({}, [summary({ said: { state: "writing" } })]));
+    message = () => new Promise<Response>(() => {});
+    await show(<AssistantMain />);
+    await poll();
+    message = () => json(summary({ said }));
+    await act(async () => await vi.advanceTimersByTimeAsync(10_000));
+    await poll();
+    await settle();
+    expect(host.textContent).toContain("I would look at the log.");
   });
 
   it("falls back to the fixed wording", async () => {
@@ -321,12 +374,13 @@ describe("New summary", () => {
     await show(<AssistantMain />);
     main = () => json(view({}, [summary({ said: { state: "writing" } })]));
     await press("New summary");
-    main = () => json(view({}));
+    expect(presses()).toHaveLength(1);
+    main = () => json(view({})); // that one is done
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     await settle();
-    await press("New summary"); // answered without a message of its own and with none being written
-    await press("New summary");
+    expect(presses()).toHaveLength(2);
     expect(presses()[1]).toBe(presses()[0]);
+    await press("New summary"); // the last was answered without a message of its own and with none being written
     expect(presses()[2]).not.toBe(presses()[0]);
   });
 

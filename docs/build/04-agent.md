@@ -913,10 +913,10 @@ the member has read; it never goes back.
   once more after its probe, right before the text goes out. The request has to carry the Control
   Plane's member-origin mark: without it (an older Control Plane, a session of the workspace) the view is
   answered, and no model writes.
-- **The message is the claim of its call.** It is stored in fixed wording (`said.state` `writing`)
+- **A call is claimed before it is made.** Its message is stored in fixed wording (`said.state` `writing`)
   before the call, which runs beside the answer; `GET /assistant/messages/{id}` follows it without a
   collection. A call that failed, or whose Agent ended, reads `failed` and is never made again.
-  `assistant-main/claims.json` keeps the claims apart, because a damaged conversation starts over and an
+  `assistant-main/claims.json` keeps the claims, of a press in fixed wording too, apart from the conversation, because a damaged one starts over and an
   older Agent saves it without the fields it does not know. While that file cannot be read, no model writes.
   "New summary" sends the id of its press as `refresh`, which writes one summary however often it
   arrives, also while the daily one is paused.

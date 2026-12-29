@@ -14,7 +14,7 @@ import (
 
 const maxClaims = 1000
 
-// claim says that the model call for a message was made or may have been.
+// claim says that the model call for a message was made or may have been, or that a press was taken.
 type claim struct {
 	ID    string `json:"id"`
 	Day   string `json:"day,omitempty"`
@@ -45,8 +45,8 @@ func (k *Keeper) claims() (claims, error) {
 	if err == nil {
 		err = json.Unmarshal(b, &out)
 	}
-	if err == nil && slices.ContainsFunc(out, func(c claim) bool { return c.ID == "" }) {
-		err = errors.New("one lacks its id")
+	if err == nil && (out == nil || slices.ContainsFunc(out, func(c claim) bool { return c.ID == "" || c.Day == "" && c.Press == "" })) {
+		err = errors.New("a claim is missing or does not say what it is for")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the claims of the summaries could not be read, so no model writes one: %w", err)
