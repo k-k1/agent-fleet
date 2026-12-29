@@ -107,7 +107,8 @@ export const useMySharesStore = create<MySharesStore>((set) => ({
       set({ shares: [] });
     }
     const d = await api("api/session-shares").catch(() => null);
-    if (owner !== sharesOwnerNow()) return false;
+    // Both: after a switch away and back, the list is the other workspace's until it is read again.
+    if (owner !== sharesOwnerNow() || owner !== sharesOwner) return false;
     if (!d?.error && Array.isArray(d?.shares) && mine > sharesShown) {
       sharesShown = mine;
       set({ shares: d.shares });

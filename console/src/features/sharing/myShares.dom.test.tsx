@@ -83,3 +83,20 @@ it("answers true for a failed read when a newer one is already shown", async () 
   replies[0]!.fail();
   expect(await older).toBe(true);
 });
+
+it("does not put a late answer among another workspace's shares after a switch away and back", async () => {
+  const late = refresh();
+  setTenant("b");
+  const other = refresh();
+  replies[1]!.ok(["b1"]);
+  await other;
+  setTenant("a"); // and nothing has read the list since
+  replies[0]!.ok(["s1"]);
+  expect(await late).toBe(false);
+  expect(shown()).toEqual(["b1"]);
+  const back = refresh();
+  expect(shown()).toEqual([]);
+  replies[2]!.ok(["s1"]);
+  expect(await back).toBe(true);
+  expect(shown()).toEqual(["s1"]);
+});
