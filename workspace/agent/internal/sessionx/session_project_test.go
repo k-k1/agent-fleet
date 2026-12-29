@@ -509,3 +509,46 @@ func TestNoPromptIsStoredForADeletedSession(t *testing.T) {
 		t.Fatal("the prompt of a deleted session was stored")
 	}
 }
+
+// Another input to the session (a route switch's carry-on) that arrives says nothing about the
+// first prompt: the task stays on offer and in the trash.
+func TestAnotherInputDoesNotSettleTheProjectPrompt(t *testing.T) {
+	for name, c := range map[string]struct {
+		state    string
+		attempts int
+	}{
+		"oc_prompt_waiting": {"", 0},
+		"oc_prompt_unknown": {session.InitialPromptUnknown, 1},
+		"oc_prompt_failed":  {session.InitialPromptFailed, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, m, _, db := ocSession(t, name)
+			prev := initialNudgePause
+			t.Cleanup(func() { initialNudgePause = prev })
+			t.Cleanup(WaitInitialDeliveries)
+			UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+				m.ProjectID, m.InitialPromptState = "prj_1", c.state
+				return true
+			})
+			if err := projectPrompts.Write(m.Name, projectPrompt{ID: "pp_1", Project: "prj_1", Task: "first task", Attempts: c.attempts}); err != nil {
+				t.Fatal(err)
+			}
+			typed := false
+			initialNudgePause = func() { typed = true; ocAccept(t, db, m.CWD(), "carry on") }
+			if rec := postInput(t, m.Name, `{"prompt":"carry on","when_ready":true}`); rec.Code != http.StatusAccepted {
+				t.Fatalf("status = %d", rec.Code)
+			}
+			WaitInitialDeliveries()
+			if !typed {
+				t.Fatal("the input was not typed")
+			}
+			now := mustMeta(t, m.Name)
+			if now.InitialPromptState != c.state || projectPromptWire(now) == nil {
+				t.Errorf("state = %q, offered %+v", now.InitialPromptState, projectPromptWire(now))
+			}
+			if _, data, err := UndeliveredProjectPrompt(now); data == nil || err != nil {
+				t.Errorf("the trash would drop the task: %v", err)
+			}
+		})
+	}
+}
