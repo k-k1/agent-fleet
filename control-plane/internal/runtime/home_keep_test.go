@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -175,6 +176,82 @@ func TestCleanHomeDoesNotFollowALinkOnTheWayToASignIn(t *testing.T) {
 				t.Errorf("Clean home reached through a link: %v", got)
 			}
 		})
+	}
+}
+
+// A sign-in file that is itself a link is kept by name, and what it points at is not touched.
+func TestCleanHomeKeepsASignInThatIsALink(t *testing.T) {
+	for name, clean := range homeCleaners(t) {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			home, outside := filepath.Join(dir, "home"), filepath.Join(dir, "outside")
+			mustWrite(t, filepath.Join(outside, "auth.json"))
+			mustWrite(t, filepath.Join(outside, "cache", "0a1b.json"))
+			mustWrite(t, filepath.Join(home, ".grok", "sessions", "s1"))
+			mustWrite(t, filepath.Join(home, ".aws", "sso", "other"))
+			for link, target := range map[string]string{".grok/auth.json": "auth.json", ".aws/sso/cache": "cache"} {
+				if err := os.Symlink(filepath.Join(outside, target), filepath.Join(home, link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := clean(t, home); err != nil {
+				t.Fatal(err)
+			}
+			if got := homeFiles(t, home); !slices.Equal(got, []string{".aws/sso/cache", ".grok/auth.json"}) {
+				t.Errorf("after Clean home = %v, want the two links alone", got)
+			}
+			if got := homeFiles(t, outside); !slices.Equal(got, []string{"auth.json", "cache/0a1b.json"}) {
+				t.Errorf("Clean home reached through a kept link: %v", got)
+			}
+		})
+	}
+}
+
+// The modes of what is kept do not change: a token stays 0600, and a directory kept whole
+// is left alone by the step that makes the rest writable for rm.
+func TestCleanHomeLeavesTheModesOfASignIn(t *testing.T) {
+	for name, clean := range homeCleaners(t) {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "home")
+			token, cache := filepath.Join(home, ".grok", "auth.json"), filepath.Join(home, ".aws", "sso", "cache")
+			mustWrite(t, token)
+			mustWrite(t, filepath.Join(cache, "0a1b.json"))
+			if err := os.Chmod(token, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(cache, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(cache, 0o700) })
+			if err := clean(t, home); err != nil {
+				t.Fatal(err)
+			}
+			for p, want := range map[string]os.FileMode{token: 0o600, cache: 0o500} {
+				if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+					t.Errorf("%s after Clean home: %v, %v, want mode %o", p, fi, err, want)
+				}
+			}
+		})
+	}
+}
+
+// No keep path lies inside another. newKeepTree would turn the outer one from kept whole
+// into a directory of which only the inner one is kept.
+func TestKeepPathsDoNotNest(t *testing.T) {
+	all := slices.Concat(keepNames(), homeKeepSignIns)
+	for _, outer := range all {
+		for _, inner := range all {
+			if strings.HasPrefix(inner, outer+"/") {
+				t.Errorf("%s is listed inside %s, which is kept whole", inner, outer)
+			}
+		}
+	}
+	want := slices.Clone(all)
+	slices.Sort(want)
+	got := homeKeepPaths()
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("the keep tree holds %v, want %v", got, want)
 	}
 }
 
