@@ -331,7 +331,7 @@ func TestAsyncReplyEnvelope(t *testing.T) {
 	if r := readableReply(got); r != "> Run $deploy for @ops? Now\n\n<yes>\n\n> Why?\n\nask $me \"now\"" {
 		t.Errorf("readable = %q", r)
 	}
-	for _, s := range []string{"hello", replyOpen, replyOpen + " x " + replyClose, "see " + got} {
+	for _, s := range []string{"hello", replyOpen, replyOpen + " x " + replyClose, replyOpen + "{}" + replyClose, "see " + got} {
 		if readableReply(s) != s || repliedAsks(s) != nil {
 			t.Errorf("%q was read as a reply", s)
 		}
@@ -375,6 +375,8 @@ func TestAsyncQuestionsComeBackWithTheThread(t *testing.T) {
 		{name: "one of two answered", turns: []any{turn("t1", "completed", asyncItem("call_1"), asyncItem("b"), userItem("u2", letterB))}, want: "b"},
 		{name: "written past", turns: []any{turn("t1", "completed", asyncItem("a")), turn("t2", "completed", userItem("u2", "no"))}},
 		{name: "interrupted", turns: []any{turn("t1", "interrupted", asyncItem("a"))}},
+		{name: "one cancelled, the next answered", turns: []any{turn("t1", "completed", asyncItem("a"), asyncItem("call_1")), turn("t2", "completed", userItem("u2", letterB))}, mark: "a"},
+		{name: "two withdrawn", turns: []any{turn("t1", "completed", asyncItem("a"), asyncItem("b"), asyncItem("c"))}, mark: "a\nc", want: "b"},
 		{name: "withdrawn", turns: []any{turn("t1", "completed", asyncItem("a"))}, mark: "a"},
 		{name: "asked after a withdrawn one", turns: []any{turn("t1", "completed", asyncItem("a"), asyncItem("b"))}, mark: "a", want: "b"},
 		{name: "carried over", turns: []any{turn("t1", "completed", asyncItem("a"))}, carried: "a"},
@@ -416,8 +418,11 @@ func TestRestoreAsksKeepsWhatIsNewer(t *testing.T) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.running = true
+	in := memberInput("the answer", "af_x")
+	h.tq().Accept(in)
 	h.asks = []*asyncAsk{ask("old", nil), ask("new", cl)}
-	h.answering = map[string]*asyncAsk{"af_x": ask("queued", nil)}
+	h.answering = map[string]*asyncAsk{"af_x": ask("queued", nil), "af_lost": ask("open", nil), "af_landed": ask("landed", nil)}
 	h.restoreAsks(cl, []*asyncAsk{ask("queued", nil), ask("open", nil)})
 	var got []string
 	for _, a := range h.asks {
@@ -426,12 +431,101 @@ func TestRestoreAsksKeepsWhatIsNewer(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"open", "new"}) {
 		t.Fatalf("asks = %v", got)
 	}
+	// The calls of the old connection fail only now.
+	h.reopenAsk("af_lost")
+	h.reopenAsk("af_landed")
+	if len(h.asks) != 2 || len(h.answering) != 1 {
+		t.Fatalf("a late failure changed the questions: %d waiting, %d on their way", len(h.asks), len(h.answering))
+	}
+}
+
+// holdAnswer sends an answer whose steer stays unanswered until release is called.
+func holdAnswer(t *testing.T, m *mockCodexServer, h *threadHandle) (release func(), result <-chan error) {
+	t.Helper()
+	gate := make(chan struct{})
+	m.mu.Lock()
+	m.steerReplyGate = gate
+	m.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- h.Respond(pick("call_1", 1)) }()
+	waitCodexCalls(t, m, "turn/steer", 1)
+	return sync.OnceFunc(func() { close(gate) }), done
+}
+
+// The question's own completion can arrive while its answer is on the way.
+func TestAsyncQuestionIsNotAskedAgainWhileItsAnswerIsOut(t *testing.T) {
+	m, h := startAsking(t, "codex-async-out")
+	release, result := holdAnswer(t, m, h)
+	defer release()
+	dispatchNotification(h.client, rpcMsg{Method: "item/completed", Params: json.RawMessage(
+		`{"threadId":"thr_test","turnId":"turn_1","item":{"type":"agentMessage","id":"call_1","delivery":"async","questions":[{"title":"q"}]}}`)})
+	if err := h.Respond(pick("call_1", 0)); !errors.Is(err, agents.ErrInteractionNotPending) {
+		t.Fatalf("second reply = %v", err)
+	}
+	release()
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	waitQuestion(t, h, "")
+}
+
+func TestAsyncAnswerRefusedAfterAStopIsNotReportedTaken(t *testing.T) {
+	m, h := startAsking(t, "codex-async-stopped")
+	m.mu.Lock()
+	m.failNextSteer = true
+	m.mu.Unlock()
+	release, result := holdAnswer(t, m, h)
+	h.mu.Lock() // what DropHandle does first; its own calls would wait behind the held steer
+	h.alive, h.dropped = false, true
+	h.mu.Unlock()
+	release()
+	if err := <-result; !errors.Is(err, agents.ErrReplyNotTaken) {
+		t.Fatalf("reply = %v, want not taken: the answer went nowhere", err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := h.tq().Len(); n != 0 {
+		t.Errorf("%d inputs queued on a stopped handle", n)
+	}
+}
+
+func TestStopThatDiscardsAnAsyncAnswerWithdrawsItsQuestion(t *testing.T) {
+	m, h := startAsking(t, "codex-async-discard")
+	m.mu.Lock()
+	m.failNextSteer = true
+	m.mu.Unlock()
+	if err := h.Respond(pick("call_1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.Interrupt(agents.InterruptOpts{DiscardQueue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Discard == nil || len(res.Discard.Items) != 1 || res.Discard.Items[0].Text != "> Pick a letter\n\nLetter B" {
+		t.Fatalf("discard = %+v", res.Discard)
+	}
+	if got := askMarks.Read(h.slotSid); got != "call_1" {
+		t.Errorf("marks = %q: the question would come back when the thread is resumed", got)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.answering) != 0 {
+		t.Error("the discarded answer is still taken to be on its way")
+	}
 }
 
 func TestDropHandleSettlesTheAsyncQuestion(t *testing.T) {
-	_, h := startAsking(t, "codex-async-drop")
+	m, h := startAsking(t, "codex-async-drop")
+	h.mu.Lock()
+	h.asks[0].turnID = "turn_0" // an earlier turn's, so its cancel stops nothing
+	h.mu.Unlock()
+	m.askAsync("call_2")
+	if err := h.Respond(agents.InteractionReply{ID: "call_1", Decision: agents.DecisionCancel}); err != nil {
+		t.Fatal(err)
+	}
+	waitQuestion(t, h, "call_2")
 	DropHandle(h.name)
-	if got := askMarks.Read(h.slotSid); got != "call_1" {
+	if got := askMarks.Read(h.slotSid); got != "call_1\ncall_2" {
 		t.Fatalf("mark = %q: the carried question would also wait on the resumed thread", got)
 	}
 	if err := h.Respond(pick("call_1", 0)); !errors.Is(err, agents.ErrInteractionNotPending) {

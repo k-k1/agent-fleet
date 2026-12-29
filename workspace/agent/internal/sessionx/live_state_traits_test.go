@@ -39,6 +39,8 @@ func TestLiveStateTraitsMatchOldConditions(t *testing.T) {
 		session.KindCursor:   cursor.LiveState,
 		session.KindKiro:     kiro.LiveState,
 		session.KindMuse:     muse.LiveState,
+		// Newer than the old lines: only the handle knows of a question that outlasts its turn.
+		session.KindCodex: codex.ManagedQuestionState,
 	}
 	// DriveState's notifyPolledTurnEnd lines and recordPolledTurnEnd's
 	// `case session.KindAgy, session.KindCopilot, session.KindCursor, session.KindKiro:`.

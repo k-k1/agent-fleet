@@ -28,9 +28,10 @@ type asyncAsk struct {
 	cl     *appClient // the connection it arrived on; nil when it was read back from the thread
 }
 
-// askMarks holds, per slot sid, the id of the newest async question that no longer waits. The
-// thread keeps the question itself, so without the mark one that was cancelled, or carried over by
-// a stop, would come back when the thread is resumed.
+// askMarks holds, per slot sid, the ids of the async questions that were withdrawn, one per line.
+// The thread keeps the question and not that, so without the mark one that was cancelled, or
+// carried over by a stop, would come back when the thread is resumed. An answered one needs no
+// mark: its reply is in the thread.
 var askMarks = agents.NewSidStore("codex-async-asked")
 
 // wireItem is the part of a thread item that says a question was put or answered.
@@ -173,6 +174,9 @@ func (h *threadHandle) noteItem(cl *appClient, turnID string, it wireItem) {
 	}
 	h.mu.Lock()
 	known := h.dropped || h.askDone[inter.ID] || slices.ContainsFunc(h.asks, func(a *asyncAsk) bool { return a.inter.ID == inter.ID })
+	for _, a := range h.answering {
+		known = known || a.inter.ID == inter.ID
+	}
 	if !known {
 		h.asks = append(h.asks, &asyncAsk{inter: inter, turnID: turnID, cl: cl})
 	}
@@ -182,43 +186,77 @@ func (h *threadHandle) noteItem(cl *appClient, turnID string, it wireItem) {
 	}
 }
 
-// settleAsk records that the question id no longer waits. Caller holds h.mu.
+// settleAsk records that the question id no longer waits in this process. Caller holds h.mu.
 func (h *threadHandle) settleAsk(id string) {
 	h.asks = withoutAsks(h.asks, []string{id})
 	if h.askDone == nil {
 		h.askDone = map[string]bool{}
 	}
-	if !h.askDone[id] {
-		h.askDone[id] = true
-		askMarks.Write(h.slotSid, id)
+	h.askDone[id] = true
+}
+
+// withdrawAsk settles a question without an answer, for good. Caller holds h.mu.
+func (h *threadHandle) withdrawAsk(id string) {
+	h.settleAsk(id)
+	if ids := strings.Fields(askMarks.Read(h.slotSid)); !slices.Contains(ids, id) {
+		askMarks.Write(h.slotSid, strings.Join(append(ids, id), "\n"))
 	}
 }
 
-// withdrawAsks settles the waiting async questions that turnID asked, or all for "". Caller holds
+// withdrawAsks withdraws the waiting async questions that turnID asked, or all for "". Caller holds
 // h.mu.
 func (h *threadHandle) withdrawAsks(turnID string) {
 	for _, a := range slices.Clone(h.asks) {
 		if turnID == "" || a.turnID == turnID {
-			h.settleAsk(a.inter.ID)
+			h.withdrawAsk(a.inter.ID)
+		}
+	}
+}
+
+// withdrawDiscarded withdraws the questions whose answers a stop threw out of the queue. Caller
+// holds h.mu.
+func (h *threadHandle) withdrawDiscarded(d *agents.Discard) {
+	if d == nil {
+		return
+	}
+	for _, item := range d.Items {
+		if a := h.answering[item.ID]; a != nil {
+			delete(h.answering, item.ID)
+			h.withdrawAsk(a.inter.ID)
 		}
 	}
 }
 
 // restoreAsks installs the questions a thread response still shows open. Caller holds h.mu.
 func (h *threadHandle) restoreAsks(cl *appClient, open []*asyncAsk) {
-	settledThrough := func(id string) {
-		if i := slices.IndexFunc(open, func(a *asyncAsk) bool { return a.inter.ID == id }); id != "" && i >= 0 {
-			open = open[i+1:]
+	if marks := strings.Fields(askMarks.Read(h.slotSid)); len(marks) > 0 {
+		// A mark is of no use once the thread itself closes its question.
+		kept := slices.DeleteFunc(slices.Clone(marks), func(id string) bool {
+			return !slices.ContainsFunc(open, func(a *asyncAsk) bool { return a.inter.ID == id })
+		})
+		if len(kept) < len(marks) {
+			askMarks.Write(h.slotSid, strings.Join(kept, "\n"))
 		}
+		open = withoutAsks(open, marks)
 	}
-	settledThrough(askMarks.Read(h.slotSid))
 	// A shutdown carries the question over without telling this handle. The carried card is
 	// answered on its own route, so the question must not wait here as well.
 	if c, ok := status.ReadCarried(h.slotSid); ok {
-		settledThrough(c.AskID)
+		open = withoutAsks(open, []string{c.AskID})
 	}
-	for _, a := range h.answering { // its answer waits in the queue
-		open = withoutAsks(open, []string{a.inter.ID})
+	// An answer still queued goes out on the new connection. One that was on its way on the old one
+	// arrived if the thread shows it and is lost if not, whatever its call reports later: forgotten
+	// here, that report finds nothing to put back or to queue.
+	queued := map[string]bool{}
+	for _, item := range h.tq().Items() {
+		queued[item.ID] = item.State == agents.EntryQueued
+	}
+	for msgID, a := range h.answering {
+		if queued[msgID] {
+			open = withoutAsks(open, []string{a.inter.ID})
+		} else {
+			delete(h.answering, msgID)
+		}
 	}
 	open = slices.DeleteFunc(open, func(a *asyncAsk) bool { return h.askDone[a.inter.ID] })
 	// The new connection can have delivered a question after the response was made. One from an
@@ -265,9 +303,9 @@ func (h *threadHandle) respondAsync(reply agents.InteractionReply) (handled bool
 		// server request. A turn that has nothing to do with the question goes on.
 		asking := h.turnID != "" && h.turnID == ask.turnID
 		if !asking {
-			h.settleAsk(ask.inter.ID)
+			h.withdrawAsk(ask.inter.ID)
 		}
-		st := h.state
+		st := h.shownState()
 		h.mu.Unlock()
 		if asking {
 			_, err := h.Interrupt(agents.InterruptOpts{})
@@ -318,14 +356,20 @@ func (h *threadHandle) respondAsync(reply agents.InteractionReply) (handled bool
 	switch {
 	case err == nil:
 		h.mu.Lock()
-		h.answerDelivered(in.ClientMessageID)
-		st := h.state
+		h.answerDelivered(in)
+		st := h.shownState()
 		h.mu.Unlock()
 		h.emit(agents.Event{Kind: "turn_state", TurnState: st})
 		return true, nil
 	case errors.As(err, &rejection):
-		// The turn ended just now: the answer starts the next one.
+		// The turn ended just now: the answer starts the next one, unless a stop took the handle
+		// or a reconnect read the question back while the call was out.
 		h.mu.Lock()
+		if h.dropped || h.answering[in.ClientMessageID] == nil {
+			delete(h.answering, in.ClientMessageID)
+			h.mu.Unlock()
+			return true, agents.ReplyNotTaken(err)
+		}
 		h.tq().AcceptRecorded(in)
 		h.mu.Unlock()
 		h.resumePump()
@@ -340,12 +384,26 @@ func (h *threadHandle) respondAsync(reply agents.InteractionReply) (handled bool
 	return true, fmt.Errorf("%w: %w", agents.ErrDeliveryUnconfirmed, err)
 }
 
-// answerDelivered settles the question whose answer msgID the runtime took. Caller holds h.mu.
-func (h *threadHandle) answerDelivered(msgID string) {
-	if a := h.answering[msgID]; a != nil {
-		delete(h.answering, msgID)
+// answerDelivered settles the question that in answers, if any: the runtime took it. Caller holds
+// h.mu.
+func (h *threadHandle) answerDelivered(in agents.TurnInput) {
+	if a := h.answering[in.ClientMessageID]; a != nil {
+		delete(h.answering, in.ClientMessageID)
 		h.settleAsk(a.inter.ID)
 	}
+	// A reconnect while the call was out forgot the entry and may show the question again.
+	for _, id := range repliedAsks(in.Prompt) {
+		h.settleAsk(id)
+	}
+}
+
+// shownState is the turn state a member sees: an async question can wait while the turn runs and
+// after it ended. Caller holds h.mu.
+func (h *threadHandle) shownState() agents.TurnState {
+	if h.pending() != nil {
+		return agents.TurnWaitingInteraction
+	}
+	return h.state
 }
 
 // reopenAsk puts the question back whose answer msgID did not reach the runtime. Caller holds
@@ -406,7 +464,7 @@ func asyncReply(inter *agents.Interaction, labels [][]string) string {
 		title := q.Question
 		if len(title) > replyFieldMax {
 			end := replyFieldMax
-			for !utf8.RuneStart(title[end]) {
+			for end > 0 && !utf8.RuneStart(title[end]) {
 				end--
 			}
 			title = title[:end]
@@ -453,7 +511,7 @@ func parseReply(text string) []askReply {
 		return many
 	}
 	var one askReply
-	if json.Unmarshal([]byte(body), &one) != nil {
+	if json.Unmarshal([]byte(body), &one) != nil || one.QuestionItemID == "" {
 		return nil
 	}
 	return []askReply{one}
@@ -467,7 +525,7 @@ func repliedAsks(text string) []string {
 		if json.Unmarshal([]byte(r.QuestionItemID), &key) != nil || len(key) != 3 || key[0] != askTool {
 			continue
 		}
-		if id, ok := key[1].(string); ok && !slices.Contains(ids, id) {
+		if id, ok := key[1].(string); ok && id != "" && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
@@ -486,4 +544,13 @@ func readableReply(text string) string {
 		parts[i] = quotedReply(r.Question, r.Answer)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// readableDiscard is d with its texts through readableReply. The queue keeps its own items.
+func readableDiscard(d agents.Discard) agents.Discard {
+	d.Items = slices.Clone(d.Items)
+	for i := range d.Items {
+		d.Items[i].Text = readableReply(d.Items[i].Text)
+	}
+	return d
 }

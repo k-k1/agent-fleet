@@ -40,7 +40,6 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1005,7 +1004,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	// completion looks for the baseline.
 	bindTurnChanges(changes, tid, tr.Turn.ID)
 	h.mu.Lock()
-	h.answerDelivered(in.ClientMessageID)
+	h.answerDelivered(in)
 	if h.gen != gen {
 		if h.turnEnd == end {
 			h.turnEnd = nil
@@ -1094,6 +1093,11 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	running := h.running || turnID != "" // turnID only: a running turn taken over after an agent restart
 	out := h.tq().Interrupt(opts, running)
 	h.withdrawAsks("")
+	h.withdrawDiscarded(out.Result.Discard)
+	if d := out.Result.Discard; d != nil {
+		shown := readableDiscard(*d)
+		out.Result.Discard = &shown
+	}
 	switch {
 	case out.Head == agents.HeadCancelled:
 		// Accepted into an idle thread but not yet taken by the pump: the input was the turn
@@ -1264,13 +1268,9 @@ func (h *threadHandle) Events() <-chan agents.Event { return h.events }
 func (h *threadHandle) Snapshot() (agents.ThreadSnapshot, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	st, inter := h.state, h.pending()
-	if inter != nil {
-		st = agents.TurnWaitingInteraction // the turn that asked an async question may have ended
-	}
 	return agents.ThreadSnapshot{
-		TurnState:   st,
-		Interaction: inter,
+		TurnState:   h.shownState(),
+		Interaction: h.pending(),
 		Settings:    h.settings,
 	}, nil
 }
@@ -1296,10 +1296,10 @@ func (h *threadHandle) hasQuestion() bool {
 	return h.pending() != nil
 }
 
-// managedQuestionState is "question" while a Managed session waits on one, "" otherwise. The status
+// ManagedQuestionState is "question" while a Managed session waits on one, "" otherwise. The status
 // store cannot say it: the driver writes turn boundaries there, and an async question waits both
 // while the turn runs and after it ended.
-func managedQuestionState(m session.Meta) string {
+func ManagedQuestionState(m session.Meta) string {
 	if m.DriverKind() != session.DriverManaged {
 		return ""
 	}
@@ -1367,10 +1367,7 @@ func managedEnrich(m session.Meta, td *agents.TranscriptData) {
 		td.QueuedItems[i].Text = readableReply(td.QueuedItems[i].Text)
 	}
 	for i, d := range td.Discards {
-		td.Discards[i].Items = slices.Clone(d.Items) // the queue keeps its own
-		for j := range d.Items {
-			td.Discards[i].Items[j].Text = readableReply(d.Items[j].Text)
-		}
+		td.Discards[i] = readableDiscard(d)
 	}
 	if inter != nil {
 		qs := make([]transcript.Question, len(inter.Questions))

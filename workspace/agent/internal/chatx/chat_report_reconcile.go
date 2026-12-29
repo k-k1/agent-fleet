@@ -390,7 +390,7 @@ func collectReportSignals(m session.Meta, since, hintReason, selfAt string) repo
 		s.PendingQuestion = true
 	}
 	// A Managed codex turn can end with its question still waiting: that end is no completion.
-	if m.Kind == session.KindCodex && managedCodexQuestion(m.Name) {
+	if managedCodexQuestion(m.Name) {
 		s.PendingQuestion = true
 	}
 	if p, ok := status.ReadPendingPlan(sid); ok && p != "" {

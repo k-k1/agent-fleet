@@ -87,7 +87,7 @@ func (agentImpl) ConnectionStatus(agents.StatusInputs) map[string]any { return S
 // failed with usageLimitExceeded (IsRateLimited), and the rollout read that settles a Terminal
 // create's initial prompt (PromptSeenSince).
 func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
-	return agents.LiveStateTraits{State: managedQuestionState, RateLimited: IsRateLimited, RateLimitedManagedOnly: true, InitialPromptSeen: PromptSeenSince, InitialPromptMark: PromptMark}
+	return agents.LiveStateTraits{State: ManagedQuestionState, RateLimited: IsRateLimited, RateLimitedManagedOnly: true, InitialPromptSeen: PromptSeenSince, InitialPromptMark: PromptMark}
 }
 
 // UsageLimitTraits is agents.UsageLimiter: Managed only, since a TUI codex leaves nothing that

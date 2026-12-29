@@ -646,7 +646,7 @@ func TestLiveDriftCodexManagedQuestion(t *testing.T) {
 			if got := h.asyncQuestionID() != ""; got != tc.async {
 				t.Errorf("%s: async question = %v, want %v: %s asks another way now", tc.name, got, tc.async, tc.model)
 			}
-			if st := managedQuestionState(m); st != "question" {
+			if st := ManagedQuestionState(m); st != "question" {
 				t.Errorf("%s: state = %q", tc.name, st)
 			}
 			if tc.ended {
