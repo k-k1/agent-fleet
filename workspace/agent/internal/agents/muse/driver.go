@@ -10,6 +10,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -148,7 +149,7 @@ func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 	// The pending fork, carried until the slot actually opens a session. Cleared by the same
 	// stored-session check openSession makes, so a slot that has already lived never re-forks
 	// even though its meta keeps the provenance forever.
-	if _, opened := readSession(h.slotSid); !opened {
+	if _, opened, err := sessions.Load(h.slotSid); !opened && (err == nil || errors.Is(err, fstore.ErrDamaged)) {
 		h.forkFrom, h.forkAt = m.ForkFrom, m.ForkAt
 	}
 	// Whether to skip the permission prompt is resolved from meta and ui-prefs on every

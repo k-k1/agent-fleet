@@ -144,6 +144,8 @@ type itemMeta struct {
 	// a later revision fill an empty stamp (right for the mirror's badge); an answer's model
 	// must not be filled by one that arrived after a switch (answer.go).
 	first string
+	// at is where the item's first line begins in the file.
+	at int64
 }
 
 // itemsWithMeta is Items plus AF's own stamps on each item, by item id.
@@ -155,14 +157,35 @@ func (s *store) itemsWithMeta() ([]msp.Item, map[string]itemMeta, error) {
 // conversation, for a reader (the overview's answer) that must not publish "never spoke" for a
 // store that went missing between its own checks and the open.
 func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, error) {
+	items, meta, _, err := s.readItemsWhole(strict)
+	return items, meta, err
+}
+
+// end is where the next line of the store will begin, or mirrorUnknown.
+func (s *store) end() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fi, err := os.Stat(s.Path())
+	switch {
+	case err == nil:
+		return fi.Size()
+	case os.IsNotExist(err):
+		return 0
+	}
+	return mirrorUnknown
+}
+
+// readItemsWhole is readItemsFile that also gives where the last line it could not decode ends, 0
+// for none: an item whose itemMeta.at is before that may have had a successor that is lost.
+func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta, torn int64, _ error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := os.Open(s.Path())
 	if err != nil {
 		if os.IsNotExist(err) && !strict {
-			return nil, nil, nil // a session that has not spoken yet is not an error
+			return nil, nil, 0, nil // a session that has not spoken yet is not an error
 		}
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	defer f.Close()
 
@@ -173,9 +196,12 @@ func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, err
 	// One item can carry a whole tool output, so the stock 64 KiB line limit would turn a
 	// large-but-legitimate record into a truncated conversation.
 	sc.Buffer(make([]byte, 0, 256*1024), 16*1024*1024)
+	var at, next int64
 	for sc.Scan() {
+		at, next = next, next+int64(len(sc.Bytes()))+1
 		var r record
 		if json.Unmarshal(sc.Bytes(), &r) != nil {
+			torn = next
 			continue // a torn last line after a crash must not lose the whole history
 		}
 		if r.Item.ItemID == "" {
@@ -199,6 +225,7 @@ func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, err
 		// and only the first revision of a user message carries its images.
 		m := meta[r.Item.ItemID]
 		if !seen {
+			m.at = at
 			m.first = r.Model
 			if r.FirstModel != nil {
 				m.first = *r.FirstModel
@@ -217,7 +244,7 @@ func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, err
 	for _, id := range order {
 		items = append(items, byID[id])
 	}
-	return items, meta, sc.Err()
+	return items, meta, torn, sc.Err()
 }
 
 // mergeOrder puts the items in the host's order where the host has spoken, and keeps every

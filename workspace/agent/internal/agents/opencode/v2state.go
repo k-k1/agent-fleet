@@ -289,6 +289,7 @@ type v2Msg struct {
 	Cost    float64     `json:"cost"`
 	Tokens  v2Tokens    `json:"tokens"`
 	Error   *v2Err      `json:"error"`
+	Finish  string      `json:"finish"`  // assistant: why the model stopped
 	Outcome string      `json:"outcome"` // idle
 	Status  string      `json:"status"`  // compaction
 }
