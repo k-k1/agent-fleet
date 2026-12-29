@@ -6,6 +6,7 @@ import type { Settings } from "../../../lib/settings.ts";
 import { isQuickReplyPinned } from "../../../lib/quickReplies.ts";
 import { t as tr } from "../../../lib/i18n/index.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { InsertInstructions } from "../../projects/InsertInstructions.tsx";
 import { SuggestChipMenu } from "../SuggestChipMenu.tsx";
 import { AttachChips } from "./AttachChips.tsx";
 import { HistoryNav, HistorySearchButton } from "./HistoryNav.tsx";
@@ -26,6 +27,7 @@ import type { useSkillPicker } from "./useSkillPicker.ts";
 /** MirrorComposer is the live composer: suggestions, attachments, history, skills, input, send. */
 export function MirrorComposer({
   session,
+  projectId,
   settings,
   agent,
   managed,
@@ -45,6 +47,8 @@ export function MirrorComposer({
   sendQueue,
 }: {
   session: string;
+  /** The project the session was started from. */
+  projectId?: string;
   settings: Settings;
   agent: AgentDescriptor;
   managed: boolean;
@@ -173,6 +177,17 @@ export function MirrorComposer({
           disabled={composerLocked}
           trigger={skillPicker.trigger}
           onToggle={skillPicker.toggleFromButton}
+        />
+      )}
+      {projectId && (
+        <InsertInstructions
+          session={session}
+          projectId={projectId}
+          disabled={composerLocked}
+          onInsert={(text) => {
+            setDraft((d) => (d.trim() ? `${text}\n\n${d}` : `${text}\n\n`));
+            setHistIdx(null);
+          }}
         />
       )}
       {/* + attach: the drag&drop-less path (phones foremost, handy everywhere).

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
+import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Project } from "./api.ts";
 
@@ -11,6 +12,18 @@ vi.mock("./api.ts", async (orig) => ({
   updateProject: (p: unknown, d: unknown) => calls.update(p, d),
   deleteProject: (p: unknown) => calls.del(p),
 }));
+
+const startWork = vi.fn();
+vi.mock("../repos/useStartWork.ts", () => ({ useStartWork: () => startWork }));
+interface LaunchProps { repo: string; notice: ReactNode; onBack: () => void; onLaunch: (o: unknown) => Promise<{ ok: boolean }> }
+let launch: LaunchProps;
+vi.mock("../repos/LaunchModal.tsx", () => ({
+  LaunchModal: (p: LaunchProps) => {
+    launch = p;
+    return <div role="dialog" data-launch>{p.notice}</div>;
+  },
+}));
+vi.mock("../repos/useRepoRail.ts", () => ({ useRepoRailContext: () => ({ launchKinds: [], access: {}, claudeExpired: false, connsSettling: false }) }));
 
 const { ProjectsModal } = await import("./ProjectsModal.tsx");
 const { useReposStore } = await import("../repos/store.ts");
@@ -37,6 +50,7 @@ let shareRead: () => Promise<boolean>;
 let root: Root;
 let host: HTMLDivElement;
 const onClose = vi.fn();
+const onLaunched = vi.fn();
 const text = () => document.body.textContent ?? "";
 const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent === label || b.getAttribute("aria-label") === label).at(-1)!;
@@ -53,7 +67,7 @@ const show = () =>
     root.render(
       <ToastProvider>
         <ConfirmProvider>
-          <ProjectsModal onClose={onClose} />
+          <ProjectsModal onClose={onClose} onLaunched={onLaunched} />
         </ConfirmProvider>
       </ToastProvider>,
     ),
@@ -244,4 +258,23 @@ it("does not take a failed load for an empty list", async () => {
   expect(text()).toContain(t("err.projects_unavailable"));
   expect(text()).not.toContain(t("pjx.empty"));
   expect(button(t("pjx.new")).disabled).toBe(true);
+});
+
+it("starts a session in a listed repository that is still the linked one", async () => {
+  expect(button(t("pjx.start_in", { name: "Checkout", folder: "web" }))).toBeUndefined(); // it was replaced
+  await click(button(t("pjx.start_in", { name: "Checkout", folder: "api" })));
+  expect(document.querySelector("[data-launch]")!.textContent).toContain(t("pjx.launch_notice", { name: "Checkout" }));
+  startWork.mockResolvedValue({ ok: true, name: "s1" });
+  await act(async () => launch.onLaunch({ kind: "codex" }));
+  expect(startWork).toHaveBeenCalledWith(expect.objectContaining({ seedless: true, project: { id: saved.id, folder: "api" } }), { kind: "codex" });
+  expect(onLaunched).toHaveBeenCalled();
+});
+
+it("does not start a session in another workspace", async () => {
+  startWork.mockClear();
+  await click(button(t("pjx.start_in", { name: "Checkout", folder: "api" })));
+  setUser("somebody@example.com");
+  await act(async () => launch.onLaunch({ kind: "codex" }));
+  expect(startWork).not.toHaveBeenCalled();
+  setUser("");
 });

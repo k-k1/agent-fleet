@@ -61,6 +61,8 @@ interface StartModalProps {
   /** "Launch an agent at home" was picked — the host opens the start-work dialog in its
    * repo-less (home) form on top of this hub. */
   onPickHome: () => void;
+  /** Opens the projects, stacked on the hub. */
+  onPickProjects: () => void;
   /** A launch targeted at an existing space opens on its locked space form. For a continuation,
    *  this keeps the seed's text, lineage and completion callback with the space it was written for. */
   seedSpace?: string;
@@ -87,7 +89,7 @@ function HubSection({ open, icon, label, disabled, onOpen, children }: { open: b
   );
 }
 
-export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, pickPending = false, seedSpace = "", seedKind, seedTitle = "" }: StartModalProps) {
+export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "" }: StartModalProps) {
   useKindCatalogVersion(); // effort / start-mode rows and the driver sent depend on the catalog's facts
   const toast = useToast();
   const tr = useT();
@@ -322,6 +324,14 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
           <HubSection open={section === "other"} disabled={pickPending || !!seedSpace} icon="ellipsis" label={tr("start.sec_other")} onOpen={() => openSection("other")}>
             <HubComposer draft={draft} busy={busy} note={tr("start.draft_note_other")} />
             <div className="start-list">
+              <button type="button" className="start-row" onClick={onPickProjects}>
+                <Icon name="project" className="start-row-ic" />
+                <span className="start-row-body">
+                  <span className="start-row-title">{tr("pjx.open")}</span>
+                  <span className="start-row-desc">{tr("pjx.open_desc")}</span>
+                </span>
+                <Icon name="chevron-right" className="start-row-chev" />
+              </button>
               {/* Also with a used-up route and nothing else: the dialog is where that is said. */}
               {(kinds.length > 0 || usedUpKinds(access.kinds).length > 0) && (
                 <button type="button" className="start-row" onClick={onPickHome}>

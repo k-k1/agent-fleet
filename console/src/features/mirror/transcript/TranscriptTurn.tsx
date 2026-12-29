@@ -22,7 +22,7 @@ import { textOfParts, workSplit, type WorkSplit } from "../mirrorParts.ts";
 import { looksForeign, translatableTexts, turnTranslateKey } from "../translate.ts";
 import { authResolved, footTime } from "../turnTime.ts";
 import { canBranchFrom } from "../forkAt.ts";
-import { foldParts, mcpViaOf, noticeKindOf, peerIntentOf, peerSenderOf, spawnParentOf, spendOf, splitSessionEnvelope } from "./model.ts";
+import { foldParts, mcpViaOf, noticeKindOf, peerIntentOf, peerSenderOf, spawnParentOf, spendOf, splitProjectBlock, splitSessionEnvelope } from "./model.ts";
 import { paintTurnMarks } from "./markPaint.ts";
 import { chipPart, comparedFiles, turnFiles } from "./turnFiles.ts";
 import { ComparedFiles } from "./ComparedFiles.tsx";
@@ -238,7 +238,9 @@ function TranscriptTurnImpl({
   const copyParts = visibleParts;
   // A session message shown translated: the envelope as it was, then the translated body.
   const envelopeTx = envelope && txShown ? tx?.get(envelope.body) : undefined;
-  const userText = envelopeTx !== undefined ? (envelope!.head ? envelope!.head + "\n\n" : "") + envelopeTx : turn.text || "";
+  // The project's text is shown apart, and copying takes the task alone.
+  const project = isUser ? splitProjectBlock(turn.text || "") : { block: "", task: turn.text || "" };
+  const userText = envelopeTx !== undefined ? (envelope!.head ? envelope!.head + "\n\n" : "") + envelopeTx : project.task;
   const copyText = isUser
     ? userText
     : txShown
@@ -722,6 +724,12 @@ function TranscriptTurnImpl({
               );
             return (
               <>
+                {project.block && (
+                  <details className="mt-project">
+                    <summary>{tr("mirror.project_block")}</summary>
+                    <div className="mt-project-text">{project.block}</div>
+                  </details>
+                )}
                 {body && <FoldedUserText key={workId}>{body}</FoldedUserText>}
                 {renderAttachments(images, files)}
               </>

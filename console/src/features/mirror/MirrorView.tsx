@@ -18,6 +18,7 @@ import { prettyModel } from "../../lib/modelName.ts";
 import { MirrorToggle } from "./MirrorToggle.tsx";
 import { MirrorBanners } from "./parts/MirrorBanners.tsx";
 import { MoveLimitBanner } from "./parts/MoveLimitBanner.tsx";
+import { FirstPromptBand } from "../projects/FirstPromptBand.tsx";
 import { RouteSwitchBanner } from "./parts/RouteSwitchBanner.tsx";
 import { useMirrorTts } from "./parts/useMirrorTts.tsx";
 import { useMirrorScroll } from "./parts/useMirrorScroll.ts";
@@ -669,6 +670,7 @@ function MirrorViewBody({
         state={status || sessionRow?.state || sessionMeta?.state}
         running={running}
       />
+      <FirstPromptBand session={sessionRow ?? sessionMeta} />
       <RouteSwitchBanner session={sessionRow ?? sessionMeta} state={status || sessionRow?.state || sessionMeta?.state} />
 
       <div
@@ -742,6 +744,9 @@ function MirrorViewBody({
             {readOnly
               ? tr("mirror.no_history")
               : tr("mirror.no_conversation")}
+            {!readOnly && (sessionRow ?? sessionMeta)?.projectId && !(sessionRow ?? sessionMeta)?.projectPrompt && (
+              <p>{tr("pjx.insert_hint")}</p>
+            )}
           </div>
         ) : (
           <TranscriptView
@@ -850,6 +855,7 @@ function MirrorViewBody({
       ) : (
         <MirrorComposer
           session={session}
+          projectId={(sessionRow ?? sessionMeta)?.projectId}
           settings={settings}
           agent={agent}
           managed={managed}

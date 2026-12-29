@@ -14,7 +14,7 @@ const apiJSON = vi.fn();
 const pasteImage = vi.fn();
 vi.mock("../../core/api/client.ts", async (orig) => {
   const real = (await orig()) as Record<string, unknown>;
-  return { ...real, apiJSON: (...a: unknown[]) => apiJSON(...a), pasteImage: (...a: unknown[]) => pasteImage(...a) };
+  return { ...real, apiJSON: (...a: unknown[]) => apiJSON(...a), pasteImage: (...a: unknown[]) => pasteImage(...a), apiJSONStatus: vi.fn() };
 });
 const stash = vi.fn();
 vi.mock("../memo/launchStash.ts", () => ({ stashLaunchDraft: (...a: unknown[]) => stash(...a) }));
@@ -22,7 +22,8 @@ const openSessionChat = vi.fn();
 vi.mock("../sessions/open.ts", () => ({ openSessionChat: (...args: unknown[]) => openSessionChat(...args), openSessionTerminal: vi.fn() }));
 
 const { useStartWork } = await import("./useStartWork.ts");
-const { setTenant } = await import("../../core/api/client.ts");
+const { setTenant, apiJSONStatus: statusCall } = await import("../../core/api/client.ts");
+const { useFirstPrompts } = await import("../projects/firstPrompt.ts");
 const { LaunchDeliveryRecovery } = await import("./LaunchDeliveryRetry.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
@@ -960,5 +961,52 @@ describe("after a switch that moved only the request side", () => {
     await launch([file("b.png")]);
     expect(stash).toHaveBeenCalledExactlyOnceWith("x", "look at these", [], "first");
     expect(toasts()).not.toContain(t("rp.delivery_text_backup"));
+  });
+});
+
+// A project's launch stores the first prompt on the Agent, which sends it by itself or, with files,
+// when it is told that they are there.
+describe("a launch from a project", () => {
+  const apiJSONStatus = vi.mocked(statusCall);
+  const fromProject = async (images: File[]) => {
+    let r!: Awaited<ReturnType<NonNullable<typeof start>>>;
+    await act(async () => {
+      r = await start!(
+        { dir: "/repos/x", repo: "x", seedless: true, project: { id: "prj_1", folder: "x" } },
+        { kind: "claude", driver: "", model: "", effort: "", startMode: "normal", prompt: "look", title: "", images, subdir: "", base: "", newBranch: "", worktree: false },
+      );
+    });
+    return r;
+  };
+  beforeEach(() => {
+    apiJSONStatus.mockReset();
+    apiJSON.mockResolvedValue({ name: "s1", projectPrompt: { id: "pp_1", waiting: true } });
+  });
+
+  it("names the project and leaves the directory to the Agent", async () => {
+    expect(await fromProject([])).toEqual({ ok: true, name: "s1" });
+    const [path, , body] = apiJSON.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect(path).toBe("api/projects/launch");
+    expect(body).toMatchObject({ project_id: "prj_1", project_repo: "x", initial_prompt: "look" });
+    expect(body).not.toHaveProperty("dir");
+    expect(body).not.toHaveProperty("project_files");
+    expect(apiJSONStatus).not.toHaveBeenCalled();
+  });
+
+  it("sends the stored prompt once its files are uploaded", async () => {
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/a.png" });
+    apiJSONStatus.mockResolvedValue({ status: 202, res: { session: "s1", state: "pending" } });
+    expect(await fromProject([file("a.png")])).toEqual({ ok: true, name: "s1" });
+    expect(apiJSON.mock.calls[0][2]).toMatchObject({ initial_prompt: "look", project_files: true });
+    expect(apiJSONStatus.mock.calls).toEqual([["api/projects/deliver", "POST", { session: "s1", prompt: "pp_1", files: ["/p/a.png"] }]]);
+  });
+
+  it("keeps the prompt on the Agent and the files here when an upload fails", async () => {
+    pasteImage.mockResolvedValue({ status: 413, error: { code: "paste_too_large" } });
+    expect((await fromProject([file("a.png")])).incomplete).toMatchObject({ prompt: true, held: true });
+    expect(apiJSONStatus).not.toHaveBeenCalled();
+    expect(useFirstPrompts.getState().files.s1.map((f) => f.file.name)).toEqual(["a.png"]);
+    expect(useHeldLaunchDrafts.getState().drafts).toEqual({}); // or the prompt could be sent twice
+    expect(stash).not.toHaveBeenCalled();
   });
 });

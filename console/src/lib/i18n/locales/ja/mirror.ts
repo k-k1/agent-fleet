@@ -578,6 +578,7 @@ export const mirror = {
   "mirror.from_mcp_named": "MCP 経由: {name}",
   "mirror.from_mcp_title":
     "外部のアシスタントやクライアントが MCP 接続（send_to_session）から送った入力です。ユーザーもこの画面のアシスタントも入力していません。エージェントには「利用者の指示ではない」と伝えてあり、ユーザーの承認の代わりにはならず、これを根拠に権限設定や設定ファイルを変えることもしません。",
+  "mirror.project_block": "プロジェクトから渡した指示とリポジトリの一覧",
   "mirror.from_spawn": "別のセッションが起動",
   "mirror.from_spawn_named": "{name} が起動",
   "mirror.from_spawn_title":

@@ -686,4 +686,13 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.project_repo_no_id": "Nothing would identify this repository later. Commit something and set its remote first.",
   "err.projects_unavailable": "The saved projects could not be read. Nothing was changed.",
   "err.projects_busy": "Another save took too long. Nothing was changed. Try again.",
+  "err.project_launch_only": "Start a session of a project from the project itself.",
+  "err.project_kind_refused": "A shell cannot be started from a project.",
+  "err.project_repo_not_listed": "The project does not list this repository.",
+  "err.project_repo_not_usable": "This folder does not hold the repository the project was linked to. Edit the project to link it again.",
+  "err.project_prompt_not_stored": "The first task could not be stored, so nothing was sent.",
+  "err.project_prompt_not_found": "There is no such first task to send.",
+  "err.project_prompt_sent": "The first task was already sent once.",
+  "err.project_prompt_busy": "The first task is being sent, or the session is being moved.",
+  "err.project_prompt_bad_file": "An attached file is gone. Add it again.",
 };

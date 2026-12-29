@@ -48,15 +48,26 @@ type Written = { id: string; revision: number; error?: undefined } | Failed | { 
 
 /** "unclear" is every answer that leaves open whether the write happened: a gateway's error, a page
  *  that is not the Agent's, no answer at all. Only the Agent's own refusal says that it did not. */
-const write = async (path: string, body: unknown): Promise<Written> => {
+const post = async <T,>(path: string, body: unknown, ok: (r: Partial<T>) => boolean): Promise<(T & { error?: undefined }) | Failed | { error: "unclear" }> => {
   const { status, res } = await apiJSONStatus(path, "POST", body).catch(() => ({ status: 0, res: null }));
-  const r = res as Partial<{ id: string; revision: number; error: ProjectError }> | null;
+  const r = res as (Partial<T> & { error?: ProjectError }) | null;
   if (r?.error) {
     const refused = (status >= 400 && status < 500) || r.error.code === "projects_busy";
     return refused ? { error: r.error } : { error: "unclear" };
   }
-  return typeof r?.id === "string" && typeof r.revision === "number" ? { id: r.id, revision: r.revision } : { error: "unclear" };
+  return r && ok(r) ? (r as T & { error?: undefined }) : { error: "unclear" };
 };
+
+const write = (path: string, body: unknown): Promise<Written> =>
+  post<{ id: string; revision: number }>(path, body, (r) => typeof r.id === "string" && typeof r.revision === "number");
+
+/** Sends a session's stored first prompt: once its files are uploaded, or `again` on the member's word. */
+export const deliverProjectPrompt = (session: string, prompt: string, opts: { files?: string[]; again?: boolean }) =>
+  post<{ session: string; state: string; mayDuplicate?: boolean; held?: boolean }>(
+    "api/projects/deliver",
+    { session, prompt, ...opts },
+    (r) => r.session === session && typeof r.state === "string",
+  );
 
 export const createProject = (d: ProjectDraft): Promise<Written> => write("api/projects/create", d);
 
