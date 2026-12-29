@@ -74,6 +74,7 @@ func (m Message) lost(now time.Time) bool {
 func (k *Keeper) shown(messages []Message) []Message {
 	out := slices.Clone(messages)
 	for i := range out {
+		out[i].Zone, out[i].Covers = "", nil
 		if out[i].lost(k.Now()) {
 			out[i].Said = &Said{State: SaidFailed}
 		}
@@ -109,9 +110,11 @@ func (r record) due(asked, now time.Time, press string) (day string, due bool) {
 	taken := []string{day, now.Format(time.DateOnly), asked.AddDate(0, 0, 1).Format(time.DateOnly)}
 	summary := func(m Message) bool { return m.Kind == KindSummary }
 	ofDay := func(m Message) bool {
-		// An Agent from before this one named the day by the workspace's zone.
-		at, err := time.Parse(time.RFC3339, m.At)
-		return slices.Contains(taken, m.Day) || m.Day != "" && err == nil && at.In(asked.Location()).Format(time.DateOnly) == day
+		day := m.Day
+		if at, err := time.Parse(time.RFC3339, m.At); day != "" && m.Zone == "" && err == nil {
+			day = at.In(asked.Location()).Format(time.DateOnly) // its own is the workspace's
+		}
+		return slices.Contains(taken, day)
 	}
 	if (asked.Hour() >= summaryHour || !slices.ContainsFunc(r.Messages, summary)) &&
 		!slices.ContainsFunc(r.Messages, func(m Message) bool { return summary(m) && ofDay(m) }) {
@@ -122,14 +125,15 @@ func (r record) due(asked, now time.Time, press string) (day string, due bool) {
 	})
 }
 
-// daily is the id of the newest summary of a day.
-func (r record) daily() string {
-	for _, m := range slices.Backward(r.Messages) {
-		if m.Kind == KindSummary && m.Day != "" {
-			return m.ID
+// covered are the occurrences that need no message any more.
+func (r record) covered() map[string]bool {
+	out := r.told("")
+	for _, m := range r.Messages {
+		for _, e := range m.Covers {
+			out[e] = true
 		}
 	}
-	return ""
+	return out
 }
 
 // pressed: the message of this press is there.
@@ -171,12 +175,11 @@ type material struct {
 	extracts []assistfacts.Extract
 	unsure   []Unsure
 	told     map[string]bool
-	// day is set for a message during the day: from is the beginning (dayVoice.From), zone the place of
-	// the day it was claimed in, and after the last summary of a day before it.
-	day   bool
-	from  string
-	zone  *time.Location
-	after string
+	// day is set for a message during the day: from is the beginning (dayVoice.From) and zone the place
+	// of the day it was claimed in.
+	day  bool
+	from string
+	zone *time.Location
 	// morning is set for the summary that nobody asked for.
 	morning bool
 }
@@ -250,7 +253,11 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 			if err != nil {
 				return err
 			}
-			if _, whole, _ := k.left(in.facts, own.Facts, nil); !whole {
+			rec, err := k.load()
+			if err != nil {
+				return err
+			}
+			if _, whole, _ := k.left(in.facts, own.Facts, rec); !whole {
 				return errors.New("what it is about has changed")
 			}
 			if now, known := k.To(); !known || now != to { // the collection can take long too

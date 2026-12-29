@@ -910,7 +910,8 @@ the member has read; it never goes back.
   the last summary. The day is the one the
   request came in on, so a collection that runs past midnight does not take the new day's place.
   The run is notified, after the quiet hours if it falls into them, unless nothing waits. The events that a summary was
-  written with are not told again during the day, also those it left to "To do".
+  written with are not told again during the day, also those it left to "To do". They are stored with the summary, as is
+  the time zone of its day, which a change of the zone leaves as it is until that day ends.
 - **A model writes it only where the member was told it would.** The Console shows a fixed first
   message that names the destination (agent kind and model route), and reports it as shown through the
   signed `POST /assistant/voice`. Until then, for any other destination, while the member has it

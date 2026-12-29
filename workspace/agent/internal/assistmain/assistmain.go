@@ -62,6 +62,11 @@ type Message struct {
 	At   string `json:"at"`
 	// Day is the local date a summary is of. There is one summary a day.
 	Day string `json:"day,omitempty"`
+	// Zone is the one that Day is of, absent from an Agent that took the workspace's. Covers are the
+	// events the summary of a day was written with, also those it left to "To do": they make no message of
+	// their own. Kept with the summary, so that both are stored or neither. Neither is shown.
+	Zone   string   `json:"zone,omitempty"`
+	Covers []string `json:"covers,omitempty"`
 	// Facts are what it proposes, as they were then, most pressing first.
 	Facts []Fact `json:"facts"`
 	// More counts the facts it left to "To do".
@@ -171,7 +176,7 @@ type Keeper struct {
 	draft *draft
 	// wake has RunDay look at once.
 	wake   chan struct{}
-	unsent []string
+	unsent []unsent
 }
 
 func recordPath() string {
@@ -197,7 +202,7 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Message, err error) {
 	asked := k.Now()
 	voice, voiceView := k.voiceNow()
-	at := k.localOf(asked, voice)
+	at := k.localOf(asked)
 	press, look := handed.Refresh, handed.Refresh == lookPress
 	if look {
 		press = ""
@@ -279,16 +284,11 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 				claimed = true
 			}
 		}
-		rec.say(m)
 		if day != "" {
+			m.Zone, m.Covers = at.Location().String(), covers(own.Facts, k.Now())
 			daily = &m
 		}
-	}
-	if daily != nil {
-		// Before the summary: one that was not stored after all is written at the next look, with these.
-		if err := k.cover(own.Facts); err != nil {
-			log.Printf("assistant: %v", err)
-		}
+		rec.say(m)
 	}
 	if rec.said {
 		// Checked last thing before the record is replaced: a summary nobody was shown would stand

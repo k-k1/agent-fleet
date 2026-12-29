@@ -162,7 +162,7 @@ func (d dayBook) place() *time.Location {
 // news are the events of facts to tell now, none until the first of them is old enough: then those of
 // the last minutes go along, but not a wait that may still be a short one.
 func (k *Keeper) news(facts []assistfacts.Fact, rec record, told []string, from, now time.Time) (out []Fact) {
-	before := rec.told("")
+	before := rec.covered()
 	ripe := false
 	for _, f := range facts {
 		x := Fact{Fact: f}
@@ -335,7 +335,7 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 	if err := k.saveDayBook(book); err != nil || !place {
 		return in, v, err
 	}
-	in.facts, in.offers, in.day, in.from, in.after = facts, k.offers(own.Facts), true, v.day.From, rec.daily()
+	in.facts, in.offers, in.day, in.from = facts, k.offers(own.Facts), true, v.day.From
 	for _, e := range own.Extracts { // of the sessions it is about: the others are the summary's
 		if slices.ContainsFunc(facts, func(f Fact) bool {
 			return slices.ContainsFunc(f.Sessions, func(s assistfacts.SessionRef) bool { return s.Name == e.Session })
@@ -389,10 +389,9 @@ func (k *Keeper) finish(ctx context.Context) error {
 		return err
 	}
 	d, now := k.draft, k.Now()
-	left, whole, unsure := k.left(d.in.facts, own.Facts, rec.Threads)
+	left, whole, unsure := k.left(d.in.facts, own.Facts, rec)
 	unsure = unsure && now.Sub(d.at) < unsureFor
-	covered := rec.daily() != d.in.after // by a summary written since
-	if covered || len(left) == 0 && !unsure || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {
+	if len(left) == 0 && !unsure || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {
 		k.draft = nil
 		return nil
 	}
@@ -413,7 +412,7 @@ func (k *Keeper) finish(ctx context.Context) error {
 	k.draft = nil
 	if k.unheard(m) {
 		if err := k.Notify(m.ID); err != nil {
-			k.unsent = append(k.unsent, m.ID)
+			k.unsent = append(k.unsent, unsent{m.ID, d.in.from})
 			return fmt.Errorf("message %s has no notification yet: %w", m.ID, err)
 		}
 	}
@@ -422,12 +421,17 @@ func (k *Keeper) finish(ctx context.Context) error {
 
 // left are the facts of told that still hold and that nobody attends to, as they are now. whole: all of
 // them, for the same reasons. unsure: one could not be read again, and is not known to be over.
-func (k *Keeper) left(told []Fact, facts []assistfacts.Fact, threads []Thread) (out []Fact, whole, unsure bool) {
+func (k *Keeper) left(told []Fact, facts []assistfacts.Fact, rec record) (out []Fact, whole, unsure bool) {
 	whole = true
+	covered := rec.covered()
 	for _, t := range told {
+		if covered[event(t)] { // by a summary that was written since
+			whole = false
+			continue
+		}
 		i := slices.IndexFunc(facts, func(f assistfacts.Fact) bool { return f.Key == t.Key && f.Version == t.Version })
 		if i >= 0 {
-			if _, is := ageOf(facts[i]); is && facts[i].Seen == assistfacts.SeenNow && !k.attended(facts[i], threads) {
+			if _, is := ageOf(facts[i]); is && facts[i].Seen == assistfacts.SeenNow && !k.attended(facts[i], rec.Threads) {
 				out = append(out, Fact{Fact: facts[i]})
 				whole = whole && slices.Equal(t.Reasons, facts[i].Reasons)
 				continue

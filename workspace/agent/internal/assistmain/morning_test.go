@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -160,6 +161,9 @@ func TestAnEventBesideTheSummaryIsStillTold(t *testing.T) {
 	if ms := f.day(); len(ms) != 3 || keys(ms[2].Facts) != "pull_request:young" {
 		t.Errorf("messages = %+v", ms)
 	}
+	if b, _ := f.k.dayBook(); slices.Contains(b.Told, "pull_request:old\nold") {
+		t.Errorf("a covered event was claimed: %q", b.Told)
+	}
 }
 
 // A member who travels west lives the same date twice, and one whose summary was pressed for early
@@ -239,10 +243,10 @@ func TestAPauseDropsTheNotificationThatWaits(t *testing.T) {
 	f, _ := atEight(t)
 	f.change(VoiceChange{Quiet: &Quiet{From: 22, To: 10}})
 	f.morning()
+	f.now = f.now.Add(time.Hour)
 	f.change(VoiceChange{Off: &yes})
-	f.now = f.now.Add(2 * time.Hour)
-	f.day()
-	f.change(VoiceChange{Off: &no})
+	f.change(VoiceChange{Off: &no}) // before the next look
+	f.now = f.now.Add(time.Hour)
 	if f.day(); len(f.noticed) != 0 {
 		t.Errorf("notified = %v", f.noticed)
 	}
@@ -356,4 +360,93 @@ func TestAStoredSummaryIsNotifiedWhateverFailsAfterIt(t *testing.T) {
 		t.Errorf("err = %v, notified = %v", err, f.noticed)
 	}
 	f.k.writes.Wait()
+}
+
+// The coverage is stored with the summary or not at all.
+func TestASummaryThatWasNotStoredCoversNothing(t *testing.T) {
+	f, _ := atEight(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	path := f.k.Path()
+	saved := func() string { cancel(); return path }
+	collect := f.k.Collect
+	f.k.Collect = func(ctx context.Context, x bool) (assistfacts.Snapshot, error) {
+		own, err := collect(ctx, x)
+		f.k.Collect = collect
+		f.k.Path = saved // the member closes the view
+		return own, err
+	}
+	if _, err := f.k.Open(ctx, Handed{signed: true}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	f.k.Path = func() string { return path }
+	if ms := f.day(); len(ms) != 2 || ms[1].Kind != KindDay {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+func TestASummaryTakesOnlyWhatItCovers(t *testing.T) {
+	f, _ := atEight(t)
+	f.own.Facts = nil
+	for _, v := range []string{"a", "b", "c"} {
+		f.own.Facts = append(f.own.Facts, f.happened("session", "question", v, time.Hour))
+	}
+	f.own.Facts = append(f.own.Facts, f.happened("pull_request", "checks_failed", "old", time.Hour), f.happened("pull_request", "checks_failed", "young", time.Minute))
+	f.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) {
+		return "", errors.New("down")
+	}
+	f.probe = func() {
+		f.probe = nil
+		f.open()
+		f.k.writes.Wait()
+	}
+	ms := f.day()
+	if len(ms) != 3 || ms[1].Kind != KindSummary || keys(ms[2].Facts) != "pull_request:young" || ms[2].Said != nil {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+func TestTheDayOfASummaryIsThatOfItsZone(t *testing.T) {
+	zone := func(name string) *time.Location {
+		l, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	at := func(l *time.Location, day, hour, minute int) time.Time {
+		return time.Date(2026, 12, day, hour, minute, 0, 0, l)
+	}
+	newYork, london, honolulu, tokyo := zone("America/New_York"), zone("Europe/London"), zone("Pacific/Honolulu"), zone("Asia/Tokyo")
+	for name, c := range map[string]struct {
+		now  time.Time
+		old  bool // without its zone, by an earlier Agent of a workspace in UTC
+		next time.Time
+		due  bool
+	}{
+		"the next day further east":              {at(newYork, 28, 22, 0), false, at(london, 29, 8, 1), true},
+		"before its day has ended":               {at(newYork, 28, 8, 1), false, at(tokyo, 29, 8, 30), false},
+		"an earlier Agent's of the evening":      {at(honolulu, 28, 18, 0), true, at(honolulu, 29, 8, 1), true},
+		"an earlier Agent's of the same morning": {at(tokyo, 29, 8, 0), true, at(tokyo, 29, 8, 1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, no := setup(t), true
+			f.change(VoiceChange{Off: &no}) // the messages of the day hold no zone
+			f.now = c.now
+			f.open()
+			if c.old {
+				rec, err := f.k.load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec.Messages[0].Zone, rec.Messages[0].Day = "", c.now.UTC().Format(time.DateOnly)
+				if err := f.k.save(rec, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.now = c.next
+			if v := f.open(); (len(v.Messages) == 2) != c.due || v.Messages[0].Zone != "" || v.Messages[0].Covers != nil {
+				t.Errorf("messages = %+v", v.Messages)
+			}
+		})
+	}
 }

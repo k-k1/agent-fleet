@@ -29,17 +29,27 @@ const (
 // errNoBridge: this deployment gives the Agent no way to ask, which is a normal state.
 var errNoBridge = errors.New("the Control Plane's facts are not offered to the Agent")
 
-// localOf is t in the zone of the member's day, which a change of the zone leaves as it is until the next.
-func (k *Keeper) localOf(t time.Time, v Voice) time.Time {
-	book, err := k.dayBook()
-	if err != nil {
-		return t.In(k.Zone())
+// localOf is t in the zone of the member's day. A change of the zone leaves the day that has begun as it
+// is, by the last summary or by the book of the messages.
+func (k *Keeper) localOf(t time.Time) time.Time {
+	var days [][2]string // date and zone
+	if rec, err := k.load(); err == nil {
+		for _, m := range slices.Backward(rec.Messages) {
+			if m.Day != "" && m.Zone != "" {
+				days = append(days, [2]string{m.Day, m.Zone})
+				break
+			}
+		}
 	}
-	book = book.at(t, k.Zone(), v)
-	if local := t.In(book.place()); local.Format(time.DateOnly) <= book.Date {
-		return local
+	if book, err := k.dayBook(); err == nil && book.Date != "" {
+		days = append(days, [2]string{book.Date, book.Zone})
 	}
-	return t.In(k.Zone()) // over in the zone it began in, and not yet in the one of now
+	for _, d := range days {
+		if zone, err := time.LoadLocation(d[1]); err == nil && t.In(zone).Format(time.DateOnly) <= d[0] {
+			return t.In(zone)
+		}
+	}
+	return t.In(k.Zone())
 }
 
 // Morning writes the day's summary at summaryHour without an open view, once the member was told of it.
@@ -50,7 +60,7 @@ func (k *Keeper) Morning(ctx context.Context) error {
 	if err != nil || !v.speaksByDay() {
 		return err
 	}
-	at := k.localOf(k.Now(), v)
+	at := k.localOf(k.Now())
 	if start := time.Date(at.Year(), at.Month(), at.Day(), summaryHour, 0, 0, 0, at.Location()); at.Before(start) || at.Sub(start) >= morningFor || !k.due(at, "") {
 		return nil
 	}
@@ -68,14 +78,17 @@ func (k *Keeper) Morning(ctx context.Context) error {
 	defer cancel()
 	_, m, err := k.open(ctx, handed)
 	if m != nil && len(m.Facts) > 0 { // nothing waits: that is no reason to call the member
-		k.unsent = append(k.unsent, m.ID)
+		k.unsent = append(k.unsent, unsent{m.ID, v.day.From})
 		err = errors.Join(err, k.notifyUnsent())
 	}
 	return err
 }
 
+// unsent is a message whose notification waits, and the beginning (dayVoice.From) it is of.
+type unsent struct{ id, from string }
+
 // notifyUnsent puts the notifications that wait, by the voice of now: in the quiet hours they go on
-// waiting, and once the member paused the messages they are dropped. Of RunDay's goroutine alone.
+// waiting, and once the member paused the messages they are dropped, also when they are on again. Of RunDay's goroutine alone.
 func (k *Keeper) notifyUnsent() error {
 	if len(k.unsent) == 0 {
 		return nil
@@ -89,48 +102,32 @@ func (k *Keeper) notifyUnsent() error {
 	switch {
 	case err != nil:
 		return err
-	case !v.speaksByDay():
-		k.unsent = nil
-		return nil
-	case v.quiet(k.localOf(k.Now(), v)):
+	case v.speaksByDay() && v.quiet(k.localOf(k.Now())):
 		return nil
 	}
-	k.unsent = slices.DeleteFunc(k.unsent, func(id string) bool {
-		e := k.Notify(id)
+	k.unsent = slices.DeleteFunc(k.unsent, func(u unsent) bool {
+		if u.from != v.day.From {
+			return true
+		}
+		e := k.Notify(u.id)
 		if e != nil {
-			err = fmt.Errorf("message %s has no notification yet: %w", id, e)
+			err = fmt.Errorf("message %s has no notification yet: %w", u.id, e)
 		}
 		return e == nil
 	})
 	return err
 }
 
-// cover takes the events that a summary of the day was written with for told, also those it left to
-// "To do": otherwise the night's would follow it at once as a message of their own. Under lock.
-func (k *Keeper) cover(facts []assistfacts.Fact) error {
-	v, err := k.voice()
-	if err != nil || !v.speaksByDay() {
-		return err
-	}
-	now := k.Now()
-	book, err := k.today(v, now)
-	if err != nil || book.From != v.day.From { // the first look settles what stood before it
-		return err
-	}
-	was := len(book.Told)
-	for _, x := range facts {
-		f := Fact{Fact: x}
-		age, is := ageOf(x)
+// covers are the events of facts that are old enough to be told: a younger one can still become a message.
+func covers(facts []assistfacts.Fact, now time.Time) (out []string) {
+	for _, f := range facts {
+		age, is := ageOf(f)
 		since, err := time.Parse(time.RFC3339, f.Since)
-		// One that is not old enough yet can still become a message.
-		if is && err == nil && f.Seen == assistfacts.SeenNow && now.Sub(since) >= age && !slices.Contains(book.Told, event(f)) {
-			book.Told = append(book.Told, event(f))
+		if is && err == nil && f.Seen == assistfacts.SeenNow && now.Sub(since) >= age {
+			out = append(out, event(Fact{Fact: f}))
 		}
 	}
-	if len(book.Told) == was {
-		return nil
-	}
-	return k.saveDayBook(book)
+	return out
 }
 
 // fromCP is GET /internal/assistant-facts of the Control Plane.
