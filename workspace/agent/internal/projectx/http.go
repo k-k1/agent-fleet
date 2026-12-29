@@ -125,7 +125,11 @@ func views(caller context.Context, ps []Project) []View {
 			todo = append(todo, i)
 		}
 	}
-	eachWalk(len(todo), func(n int, walk time.Duration) (cut bool) {
+	folders := make([]string, len(todo))
+	for n, i := range todo {
+		folders[n] = entries[i].Folder
+	}
+	eachWalk(folders, func(n int, walk time.Duration) (cut bool) {
 		i := todo[n]
 		states[i] = RepoUnconfirmed
 		if ctx.Err() == nil {

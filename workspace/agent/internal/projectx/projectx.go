@@ -164,9 +164,20 @@ func (d Draft) link(ctx context.Context, have []Repo) ([]Repo, error) {
 		}
 		todo = append(todo, i)
 	}
-	eachWalk(len(todo), func(n int, walk time.Duration) (cut bool) {
+	folders := make([]string, len(todo))
+	for n, i := range todo {
+		folders[n] = d.Repos[i].Folder
+	}
+	looked := make([]bool, len(todo))
+	eachWalk(folders, func(n int, walk time.Duration) (cut bool) {
 		i := todo[n]
-		out[i], cut, errs[i] = linkRepo(ctx, d.Repos[i].Folder, old[i], walk)
+		r, cut, err := linkRepo(ctx, folders[n], old[i], walk)
+		// A second look is for the history only. When it brings none, the first answer stands: the
+		// time may have run out for what that had already found.
+		if !looked[n] || err == nil && !cut {
+			out[i], errs[i] = r, err
+		}
+		looked[n] = true
 		return cut
 	})
 	for _, err := range errs {

@@ -1,6 +1,7 @@
 package projectx
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -127,9 +128,9 @@ func vcsOf(dir string) string {
 
 // linkRepo records what is in the folder now, with walk as in look and cut as in lookState. old
 // is the entry it replaces, if any: when that knows the first commits of this very clone and they
-// cannot be read now, the link fails. Saving none would lose them, and keeping them could pair
-// them with a remote they do not belong to, since a fetch and a reset can change the history of a
-// clone in place.
+// cannot be told now (a fetch can make it shallow, too), the link fails. Saving none would lose
+// them, and keeping them could pair them with a remote they do not belong to, since a fetch and a
+// reset can change the history of a clone in place.
 func linkRepo(ctx context.Context, folder string, old Repo, walk time.Duration) (r Repo, cut bool, err error) {
 	dir, ok := gitx.ResolveRepoDir(folder)
 	if !ok {
@@ -147,8 +148,8 @@ func linkRepo(ctx context.Context, folder string, old Repo, walk time.Duration) 
 		return Repo{}, false, &RepoError{folder, ReasonWorktree}
 	case is.id == "" && (len(is.identity.Roots) == 0 || is.identity.Remote == ""):
 		return Repo{}, is.cut, &RepoError{folder, ReasonNoID}
-	case is.cut && is.id != "" && is.id == old.WorkingCopyID && len(old.Identity.Roots) > 0:
-		return Repo{}, true, &RepoError{folder, ReasonNoAnswer}
+	case len(is.identity.Roots) == 0 && is.id != "" && is.id == old.WorkingCopyID && len(old.Identity.Roots) > 0:
+		return Repo{}, is.cut, &RepoError{folder, ReasonNoAnswer}
 	}
 	return Repo{Folder: folder, WorkingCopyID: is.id, Identity: is.identity}, is.cut, nil
 }
@@ -246,10 +247,13 @@ const (
 // with a marker from being linked. A variable for the test only.
 var rootsTimeout = 12 * time.Second
 
-// eachWalk runs f for 0 to n-1 like each, and shares rootsTimeout out as the time each may walk a
-// history. All get a short try first, in a quarter of the time, and those that were cut share the
-// rest: a slow history neither uses up the time of the others nor is held to an equal part of it.
-func eachWalk(n int, f func(i int, walk time.Duration) (cut bool)) {
+// eachWalk runs f for every folder like each, with the time it may walk the history. All get a
+// short try first, in a quarter of rootsTimeout, so slow histories do not use up the time of the
+// others. Those that were cut are run again with all that is left, and the ones a retry has cut
+// before come last: what is read is remembered, so each request gets further than the one before
+// it, and a history too long for any request does not keep the others from their turn.
+func eachWalk(folders []string, f func(i int, walk time.Duration) (cut bool)) {
+	n := len(folders)
 	if n <= lookers {
 		each(n, func(i int) { f(i, rootsTimeout) })
 		return
@@ -262,12 +266,33 @@ func eachWalk(n int, f func(i int, walk time.Duration) (cut bool)) {
 			again = append(again, i)
 		}
 	}
-	share := rootsTimeout // look ends it with the time of the request
-	if len(again) > lookers {
-		share = rootsTimeout * 3 * lookers / time.Duration(4*len(again))
-	}
-	each(len(again), func(i int) { f(again[i], share) })
+	walkTried.Lock()
+	slices.SortStableFunc(again, func(a, b int) int {
+		return cmp.Compare(walkTried.m[folders[a]], walkTried.m[folders[b]])
+	})
+	walkTried.Unlock()
+	each(len(again), func(k int) {
+		i := again[k]
+		start := time.Now()
+		cut := f(i, rootsTimeout) // look ends it with the time of the request
+		walkTried.Lock()
+		defer walkTried.Unlock()
+		if !cut {
+			delete(walkTried.m, folders[i])
+			return
+		}
+		if len(walkTried.m) >= rootsCacheMax {
+			clear(walkTried.m)
+		}
+		walkTried.m[folders[i]] = max(walkTried.m[folders[i]], time.Since(start))
+	})
 }
+
+// walkTried remembers how long a retry ran, by folder, when it was cut.
+var walkTried = struct {
+	sync.Mutex
+	m map[string]time.Duration
+}{m: map[string]time.Duration{}}
 
 // rootsCache remembers the first commits by folder and head commit. The walk reads every commit,
 // and a clone that stands in for the linked one is compared at every listing.

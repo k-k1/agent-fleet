@@ -260,3 +260,71 @@ func TestDeadlineOfTheCallerLeavesTimeToLink(t *testing.T) {
 		t.Errorf("%+v %v", r, err)
 	}
 }
+
+// Histories that do not all fit in one request are recognised over the next ones, also behind
+// histories that never fit.
+func TestListGetsFurtherEachTime(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	var refs []RepoRef
+	for _, f := range []string{"never0", "never1", "never2", "never3", "slow0", "slow1", "slow2", "slow3"} {
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	p := mustCreate(t, Draft{Name: "p", Repos: refs})
+	for i := range p.Repos {
+		p.Repos[i].WorkingCopyID = "wc_before" // all were cloned again
+	}
+	clear(rootsCache.m)
+	swapGit(t, h, `case "$PWD $*" in */never*rev-list*) exec sleep 30;; */slow*rev-list*) sleep 1.6;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 4 * time.Second // an equal part of what the first try leaves is 1.5 s
+	t.Cleanup(func() { rootsTimeout = old })
+	views(t.Context(), []Project{p})
+	vs := views(t.Context(), []Project{p})
+	for i, r := range vs[0].Repos {
+		if want := map[bool]RepoState{true: RepoOK, false: RepoUnconfirmed}[i >= 4]; r.State != want {
+			t.Errorf("%s: %s, want %s", r.Folder, r.State, want)
+		}
+	}
+}
+
+// A second look that runs out of time must not undo what the first one found.
+func TestRetryKeepsTheFirstAnswer(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	var refs []RepoRef
+	for i := range 5 {
+		f := "r" + strconv.Itoa(i)
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	// Each folder's git stops answering once its history has been asked for twice.
+	swapGit(t, h, `n="$PWD/.git/asked"
+case "$*" in *rev-list*) echo x >> "$n"; exec sleep 30;; esac
+[ "$(cat "$n" 2>/dev/null | wc -l)" -lt 2 ] || exit 1`)
+	old := rootsTimeout
+	rootsTimeout = time.Second
+	t.Cleanup(func() { rootsTimeout = old })
+	if p, err := Create(t.Context(), Draft{Name: "p", Repos: refs}); err != nil || len(p.Repos) != 5 {
+		t.Errorf("%+v %v", p, err)
+	}
+}
+
+// A clone made shallow in place no longer tells its first commits; linking it again must not
+// forget them.
+func TestShallowRelinkKeepsTheHistory(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	dir := clone(t, h, src, "api")
+	p := mustCreate(t, Draft{Name: "p", Repos: []RepoRef{{Folder: "api"}}})
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "next")
+	git(t, dir, "fetch", "-q", "--depth=1", "file://"+src)
+	if out, err := gitOut(t.Context(), dir, "rev-parse", "--is-shallow-repository"); err != nil || out != "true" {
+		t.Fatalf("not shallow: %q %v", out, err)
+	}
+	var re *RepoError
+	if _, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "p", Repos: []RepoRef{{Folder: "api", Relink: true}}}); !errors.As(err, &re) || re.Reason != ReasonNoAnswer {
+		t.Errorf("linking a clone made shallow: %v", err)
+	}
+}
