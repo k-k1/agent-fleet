@@ -1335,99 +1335,113 @@ func toolUseResultPlan(ln []byte) string {
 // result has no text is listed with an empty one: hidePendingInteraction reads presence as "the
 // dialog is closed", and the Console skips an empty text.
 func CollectInteractionAnswers(lines [][]byte) map[string]InteractionAnswer {
-	interactive := map[string]bool{} // qid the Console may need to patch later
-	delegation := map[string]bool{}  // subset whose value is a (capped) delegation output
-	question := map[string]bool{}    // subset that can be Declined (AskUserQuestion only)
-	plan := map[string]bool{}        // subset whose result embeds the approved plan body
-	bodiless := map[string]bool{}    // subset of plan recorded with no plan in its input
-	out := map[string]InteractionAnswer{}
+	f := newAnswersFold()
 	for _, ln := range lines {
-		var ev struct {
-			Message struct {
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
+		f.add(ln)
+	}
+	return f.out
+}
+
+// answersFold is CollectInteractionAnswers one line at a time.
+type answersFold struct {
+	interactive map[string]bool // qid the Console may need to patch later
+	delegation  map[string]bool // subset whose value is a (capped) delegation output
+	question    map[string]bool // subset that can be Declined (AskUserQuestion only)
+	plan        map[string]bool // subset whose result embeds the approved plan body
+	bodiless    map[string]bool // subset of plan recorded with no plan in its input
+	out         map[string]InteractionAnswer
+}
+
+func newAnswersFold() *answersFold {
+	return &answersFold{interactive: map[string]bool{}, delegation: map[string]bool{}, question: map[string]bool{},
+		plan: map[string]bool{}, bodiless: map[string]bool{}, out: map[string]InteractionAnswer{}}
+}
+
+func (f *answersFold) add(ln []byte) {
+	var ev struct {
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(ln, &ev) != nil || len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
+		return
+	}
+	var blocks []struct {
+		Type      string          `json:"type"`
+		Name      string          `json:"name"`
+		ID        string          `json:"id"`
+		ToolUseID string          `json:"tool_use_id"`
+		IsError   bool            `json:"is_error"`
+		Input     json.RawMessage `json:"input"`
+		Content   json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(ev.Message.Content, &blocks) != nil {
+		return
+	}
+	results := 0
+	for _, b := range blocks {
+		if b.Type == "tool_result" {
+			results++
 		}
-		if json.Unmarshal(ln, &ev) != nil || len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
-			continue
-		}
-		var blocks []struct {
-			Type      string          `json:"type"`
-			Name      string          `json:"name"`
-			ID        string          `json:"id"`
-			ToolUseID string          `json:"tool_use_id"`
-			IsError   bool            `json:"is_error"`
-			Input     json.RawMessage `json:"input"`
-			Content   json.RawMessage `json:"content"`
-		}
-		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
-			continue
-		}
-		results := 0
-		for _, b := range blocks {
-			if b.Type == "tool_result" {
-				results++
-			}
-		}
-		// tool_use precedes its tool_result in the transcript, so a single in-order pass
-		// registers the interaction qid before its answer line is reached.
-		for _, b := range blocks {
-			switch b.Type {
-			case "tool_use":
-				switch b.Name {
-				case "AskUserQuestion", "ExitPlanMode":
-					if b.ID != "" {
-						interactive[b.ID] = true
-						if b.Name == "AskUserQuestion" {
-							question[b.ID] = true
-						} else {
-							plan[b.ID] = true
-							var in struct {
-								Plan string `json:"plan"`
-							}
-							if json.Unmarshal(b.Input, &in) != nil || in.Plan == "" {
-								bodiless[b.ID] = true
-							}
+	}
+	// tool_use precedes its tool_result in the transcript, so a single in-order pass
+	// registers the interaction qid before its answer line is reached.
+	for _, b := range blocks {
+		switch b.Type {
+		case "tool_use":
+			switch b.Name {
+			case "AskUserQuestion", "ExitPlanMode":
+				if b.ID != "" {
+					f.interactive[b.ID] = true
+					if b.Name == "AskUserQuestion" {
+						f.question[b.ID] = true
+					} else {
+						f.plan[b.ID] = true
+						var in struct {
+							Plan string `json:"plan"`
 						}
-					}
-				case "Agent", "Task":
-					// Only foreground delegations get a final tool_result (a background one
-					// returns just a launch ack); mirror assistantParts' QID gating.
-					var in struct {
-						RunInBackground bool `json:"run_in_background"`
-					}
-					if b.ID != "" && json.Unmarshal(b.Input, &in) == nil && !in.RunInBackground {
-						interactive[b.ID] = true
-						delegation[b.ID] = true
+						if json.Unmarshal(b.Input, &in) != nil || in.Plan == "" {
+							f.bodiless[b.ID] = true
+						}
 					}
 				}
-			case "tool_result":
-				if b.ToolUseID != "" && interactive[b.ToolUseID] {
-					if t := contentText(b.Content); t != "" {
-						if delegation[b.ToolUseID] {
-							t = transcript.CapOutput(t)
-						}
-						edited := ""
-						if plan[b.ToolUseID] {
-							notePlanVerdict(b.ToolUseID, t, b.IsError) // drift canary (plan_verdict.go)
-							if bodiless[b.ToolUseID] && planWasEdited(t) {
-								edited = resultPlan(recordResultPlan(ln, results), t)
-							}
-							t = planAnswerHead(t) // drop the plan body the approval result repeats in full
-						}
-						out[b.ToolUseID] = InteractionAnswer{
-							Text:       t,
-							Declined:   question[b.ToolUseID] && isDeclinedAnswer(t, b.IsError),
-							Errored:    plan[b.ToolUseID] && b.IsError,
-							EditedPlan: edited,
-						}
-					} else if plan[b.ToolUseID] {
-						out[b.ToolUseID] = InteractionAnswer{}
+			case "Agent", "Task":
+				// Only foreground delegations get a final tool_result (a background one
+				// returns just a launch ack); mirror assistantParts' QID gating.
+				var in struct {
+					RunInBackground bool `json:"run_in_background"`
+				}
+				if b.ID != "" && json.Unmarshal(b.Input, &in) == nil && !in.RunInBackground {
+					f.interactive[b.ID] = true
+					f.delegation[b.ID] = true
+				}
+			}
+		case "tool_result":
+			if b.ToolUseID != "" && f.interactive[b.ToolUseID] {
+				if t := contentText(b.Content); t != "" {
+					if f.delegation[b.ToolUseID] {
+						t = transcript.CapOutput(t)
 					}
+					edited := ""
+					if f.plan[b.ToolUseID] {
+						notePlanVerdict(b.ToolUseID, t, b.IsError) // drift canary (plan_verdict.go)
+						if f.bodiless[b.ToolUseID] && planWasEdited(t) {
+							edited = resultPlan(recordResultPlan(ln, results), t)
+						}
+						t = planAnswerHead(t) // drop the plan body the approval result repeats in full
+					}
+					f.out[b.ToolUseID] = InteractionAnswer{
+						Text:       t,
+						Declined:   f.question[b.ToolUseID] && isDeclinedAnswer(t, b.IsError),
+						Errored:    f.plan[b.ToolUseID] && b.IsError,
+						EditedPlan: edited,
+					}
+				} else if f.plan[b.ToolUseID] {
+					f.out[b.ToolUseID] = InteractionAnswer{}
 				}
 			}
 		}
 	}
-	return out
 }
 
 // SettledAt reports WHEN the most recent AskUserQuestion / ExitPlanMode DECISION landed
@@ -1439,63 +1453,80 @@ func CollectInteractionAnswers(lines [][]byte) map[string]InteractionAnswer {
 // (sweepSettledPending) must be able to tell that a modal is gone even when its line left
 // the emitted window long ago — that is exactly the case the windowed de-duplication
 // cannot see.
-func SettledAt(lines [][]byte) (question, plan time.Time) {
-	qids, pids := map[string]bool{}, map[string]bool{}
+func SettledAt(lines [][]byte) Settled {
+	f := newSettledFold()
 	for _, ln := range lines {
-		// Cheap prefilter: only an interaction tool_use line or a tool_result line can
-		// move either watermark, and this runs over the whole transcript on every poll.
-		asks := bytes.Contains(ln, []byte(`"AskUserQuestion"`)) || bytes.Contains(ln, []byte(`"ExitPlanMode"`))
-		if !asks && !bytes.Contains(ln, []byte(`"tool_result"`)) {
-			continue
-		}
-		var ev struct {
-			Timestamp string `json:"timestamp"`
-			Message   struct {
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(ln, &ev) != nil || len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
-			continue
-		}
-		var blocks []struct {
-			Type      string `json:"type"`
-			Name      string `json:"name"`
-			ID        string `json:"id"`
-			ToolUseID string `json:"tool_use_id"`
-		}
-		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
-			continue
-		}
-		for _, b := range blocks {
-			switch b.Type {
-			case "tool_use":
-				if b.ID == "" {
-					continue
-				}
-				switch b.Name {
-				case "AskUserQuestion":
-					qids[b.ID] = true
-				case "ExitPlanMode":
-					pids[b.ID] = true
-				}
-			case "tool_result":
-				if !qids[b.ToolUseID] && !pids[b.ToolUseID] {
-					continue
-				}
-				ts, err := time.Parse(time.RFC3339, ev.Timestamp)
-				if err != nil {
-					continue // no usable clock on this line: leave the watermark alone
-				}
-				if qids[b.ToolUseID] && ts.After(question) {
-					question = ts
-				}
-				if pids[b.ToolUseID] && ts.After(plan) {
-					plan = ts
-				}
+		f.add(ln)
+	}
+	return f.at
+}
+
+// Settled is when the last decision of each kind landed; zero for none.
+type Settled struct{ Question, Plan time.Time }
+
+// settledFold is SettledAt one line at a time.
+type settledFold struct {
+	qids, pids map[string]bool
+	at         Settled
+}
+
+func newSettledFold() *settledFold {
+	return &settledFold{qids: map[string]bool{}, pids: map[string]bool{}}
+}
+
+func (f *settledFold) add(ln []byte) {
+	// Cheap prefilter: only an interaction tool_use line or a tool_result line can
+	// move either watermark, and this runs over the whole transcript on every poll.
+	asks := bytes.Contains(ln, []byte(`"AskUserQuestion"`)) || bytes.Contains(ln, []byte(`"ExitPlanMode"`))
+	if !asks && !bytes.Contains(ln, []byte(`"tool_result"`)) {
+		return
+	}
+	var ev struct {
+		Timestamp string `json:"timestamp"`
+		Message   struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(ln, &ev) != nil || len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
+		return
+	}
+	var blocks []struct {
+		Type      string `json:"type"`
+		Name      string `json:"name"`
+		ID        string `json:"id"`
+		ToolUseID string `json:"tool_use_id"`
+	}
+	if json.Unmarshal(ev.Message.Content, &blocks) != nil {
+		return
+	}
+	for _, b := range blocks {
+		switch b.Type {
+		case "tool_use":
+			if b.ID == "" {
+				continue
+			}
+			switch b.Name {
+			case "AskUserQuestion":
+				f.qids[b.ID] = true
+			case "ExitPlanMode":
+				f.pids[b.ID] = true
+			}
+		case "tool_result":
+			if !f.qids[b.ToolUseID] && !f.pids[b.ToolUseID] {
+				continue
+			}
+			ts, err := time.Parse(time.RFC3339, ev.Timestamp)
+			if err != nil {
+				continue // no usable clock on this line: leave the watermark alone
+			}
+			if f.qids[b.ToolUseID] && ts.After(f.at.Question) {
+				f.at.Question = ts
+			}
+			if f.pids[b.ToolUseID] && ts.After(f.at.Plan) {
+				f.at.Plan = ts
 			}
 		}
 	}
-	return question, plan
 }
 
 // ToolResultWindow reports whether the transcript holds a result and the time interval
@@ -1838,64 +1869,79 @@ func CollectFileEdits(lines [][]byte, from int) []transcript.FileEdit {
 // TaskStop (a background-agent stop, a hash id in a different space) and TaskList/TaskGet
 // (reads) don't change the list and are ignored. Returns tasks in creation order.
 func CollectTasks(lines [][]byte) []transcript.Task {
-	order := []string{}
-	m := map[string]*transcript.Task{}
-	next := 1
+	f := newTasksFold()
 	for _, ln := range lines {
-		// Cheap prefilter so this stays a light full-scan (kept whole-transcript for an
-		// accurate ToDo list even when turns are windowed — see docs/decisions/0009).
-		if !bytesContains(ln, "TaskCreate") && !bytesContains(ln, "TaskUpdate") {
-			continue
-		}
-		var ev struct {
-			Type    string `json:"type"`
-			Message struct {
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(ln, &ev) != nil || ev.Type != "assistant" {
-			continue
-		}
-		if len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
-			continue
-		}
-		var blocks []struct {
-			Type  string          `json:"type"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
-		}
-		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
-			continue
-		}
-		for _, b := range blocks {
-			if b.Type != "tool_use" {
-				continue
-			}
-			switch b.Name {
-			case "TaskCreate":
-				for _, tc := range parseTaskCreate(b.Input) {
-					id := strconv.Itoa(next)
-					next++
-					tc.ID = id
-					if tc.Status == "" {
-						tc.Status = "pending"
-					}
-					cp := tc
-					m[id] = &cp
-					order = append(order, id)
-				}
-			case "TaskUpdate":
-				applyTaskUpdate(m, b.Input)
-			}
-		}
+		f.add(ln)
 	}
-	out := make([]transcript.Task, 0, len(order))
-	for _, id := range order {
-		if it, ok := m[id]; ok {
+	return f.list()
+}
+
+// tasksFold is CollectTasks one line at a time.
+type tasksFold struct {
+	order []string
+	byID  map[string]*transcript.Task
+	next  int
+}
+
+func newTasksFold() *tasksFold { return &tasksFold{byID: map[string]*transcript.Task{}, next: 1} }
+
+func (f *tasksFold) list() []transcript.Task {
+	out := make([]transcript.Task, 0, len(f.order))
+	for _, id := range f.order {
+		if it, ok := f.byID[id]; ok {
 			out = append(out, *it)
 		}
 	}
 	return out
+}
+
+func (f *tasksFold) add(ln []byte) {
+	// Cheap prefilter so this stays a light full-scan (kept whole-transcript for an
+	// accurate ToDo list even when turns are windowed — see docs/decisions/0009).
+	if !bytesContains(ln, "TaskCreate") && !bytesContains(ln, "TaskUpdate") {
+		return
+	}
+	var ev struct {
+		Type    string `json:"type"`
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(ln, &ev) != nil || ev.Type != "assistant" {
+		return
+	}
+	if len(ev.Message.Content) == 0 || ev.Message.Content[0] != '[' {
+		return
+	}
+	var blocks []struct {
+		Type  string          `json:"type"`
+		Name  string          `json:"name"`
+		Input json.RawMessage `json:"input"`
+	}
+	if json.Unmarshal(ev.Message.Content, &blocks) != nil {
+		return
+	}
+	for _, b := range blocks {
+		if b.Type != "tool_use" {
+			continue
+		}
+		switch b.Name {
+		case "TaskCreate":
+			for _, tc := range parseTaskCreate(b.Input) {
+				id := strconv.Itoa(f.next)
+				f.next++
+				tc.ID = id
+				if tc.Status == "" {
+					tc.Status = "pending"
+				}
+				cp := tc
+				f.byID[id] = &cp
+				f.order = append(f.order, id)
+			}
+		case "TaskUpdate":
+			applyTaskUpdate(f.byID, b.Input)
+		}
+	}
 }
 
 // CollectQueued reconstructs the prompts currently sitting in claude's mid-run queue
@@ -1907,42 +1953,49 @@ func CollectTasks(lines [][]byte) []transcript.Task {
 // tracked at that point is a stale leftover (e.g. a run killed mid-queue), not a live
 // queue. Returns queued prompts in enqueue order; the caller gates on run state.
 func CollectQueued(lines [][]byte) []string {
-	var queue []string
+	var f queuedFold
 	for _, ln := range lines {
-		if bytesContains(ln, `"queue-operation"`) {
-			var ev struct {
-				Type      string `json:"type"`
-				Operation string `json:"operation"`
-				Content   string `json:"content"`
-			}
-			if json.Unmarshal(ln, &ev) != nil || ev.Type != "queue-operation" {
-				continue
-			}
-			ev.Content = unwrapPasted(ev.Content)
-			switch {
-			case ev.Operation == "enqueue" && ev.Content != "":
-				queue = append(queue, ev.Content)
-			case ev.Content != "":
-				for i, q := range queue {
-					if q == ev.Content {
-						queue = append(queue[:i], queue[i+1:]...)
-						break
-					}
-				}
-			default:
-				queue = nil
-			}
-			continue
+		f.add(ln)
+	}
+	return f.queue
+}
+
+// queuedFold is CollectQueued one line at a time.
+type queuedFold struct{ queue []string }
+
+func (f *queuedFold) add(ln []byte) {
+	if bytesContains(ln, `"queue-operation"`) {
+		var ev struct {
+			Type      string `json:"type"`
+			Operation string `json:"operation"`
+			Content   string `json:"content"`
 		}
-		// Cheap prefilter for the clearing rule; parseTurn does the real classification
-		// (drops meta lines and tool_result-only turns).
-		if len(queue) > 0 && bytesContains(ln, `"type":"user"`) && !bytesContains(ln, `"tool_result"`) {
-			if t, ok := parseTurn(ln, 0); ok && t.Role == "user" {
-				queue = nil
+		if json.Unmarshal(ln, &ev) != nil || ev.Type != "queue-operation" {
+			return
+		}
+		ev.Content = unwrapPasted(ev.Content)
+		switch {
+		case ev.Operation == "enqueue" && ev.Content != "":
+			f.queue = append(f.queue, ev.Content)
+		case ev.Content != "":
+			for i, q := range f.queue {
+				if q == ev.Content {
+					f.queue = append(f.queue[:i], f.queue[i+1:]...)
+					break
+				}
 			}
+		default:
+			f.queue = nil
+		}
+		return
+	}
+	// Cheap prefilter for the clearing rule; parseTurn does the real classification
+	// (drops meta lines and tool_result-only turns).
+	if len(f.queue) > 0 && bytesContains(ln, `"type":"user"`) && !bytesContains(ln, `"tool_result"`) {
+		if t, ok := parseTurn(ln, 0); ok && t.Role == "user" {
+			f.queue = nil
 		}
 	}
-	return queue
 }
 
 // parseTaskCreate returns the tasks one TaskCreate call adds — normally one (the subject

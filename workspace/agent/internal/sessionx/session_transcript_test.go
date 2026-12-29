@@ -385,7 +385,7 @@ func TestSweepSettledPending(t *testing.T) {
 		// path), so the surfacing side is called here too, pinning at once that the payload
 		// is removed and that it is not surfaced.
 		resp := map[string]any{}
-		surfacePendingPayloads(resp, sid, "question", [][]byte{ask, decided})
+		surfacePendingPayloads(resp, sid, "question", claude.SettledAt([][]byte{ask, decided}))
 
 		if _, ok := resp["pendingQuestions"]; ok {
 			t.Error("a settled question was surfaced — the Console shows it as a live, unanswerable card")
@@ -407,7 +407,7 @@ func TestSweepSettledPending(t *testing.T) {
 		backdate(t, filepath.Join(paths.AgentStateDir(), "pending-question", sid+".json"), "2026-08-31T12:05:00.100Z")
 
 		resp := map[string]any{}
-		surfacePendingPayloads(resp, sid, "question", [][]byte{ask, decided})
+		surfacePendingPayloads(resp, sid, "question", claude.SettledAt([][]byte{ask, decided}))
 
 		if _, ok := resp["pendingQuestions"]; !ok {
 			t.Error("a live question was not surfaced")
@@ -430,7 +430,7 @@ func TestSweepSettledPending(t *testing.T) {
 		backdate(t, filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".txt"), "2026-08-31T12:00:06.000Z")
 
 		resp := map[string]any{}
-		surfacePendingPayloads(resp, sid, "permission", [][]byte{ask, decided})
+		surfacePendingPayloads(resp, sid, "permission", claude.SettledAt([][]byte{ask, decided}))
 
 		if _, ok := resp["pendingPermission"]; ok {
 			t.Error("a permission prompt for an already-decided tool was surfaced — the dialog pops right after a cancel")
@@ -448,7 +448,7 @@ func TestSweepSettledPending(t *testing.T) {
 		backdate(t, filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".txt"), "2026-08-31T12:09:00.000Z")
 
 		resp := map[string]any{}
-		surfacePendingPayloads(resp, sid, "permission", [][]byte{ask, decided})
+		surfacePendingPayloads(resp, sid, "permission", claude.SettledAt([][]byte{ask, decided}))
 
 		if _, ok := resp["pendingPermission"]; !ok {
 			t.Error("a live permission prompt was swept — it was captured after the last decision")
@@ -470,7 +470,7 @@ func TestSweepSettledPending(t *testing.T) {
 		backdate(t, filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".txt"), "2026-08-31T12:00:06.000Z")
 		backdate(t, filepath.Join(paths.AgentStateDir(), "session-status", sid+".json"), "2026-08-31T12:00:06.000Z")
 
-		surfacePendingPayloads(map[string]any{}, sid, "permission", [][]byte{ask, decided})
+		surfacePendingPayloads(map[string]any{}, sid, "permission", claude.SettledAt([][]byte{ask, decided}))
 
 		if st, ok := status.Read(sid); ok {
 			t.Errorf("state %q survived the sweep — sending is refused with permission_pending while no card is left to decide on", st.State)
@@ -490,7 +490,7 @@ func TestSweepSettledPending(t *testing.T) {
 		backdate(t, filepath.Join(paths.AgentStateDir(), "pending-perm", sid+".txt"), "2026-08-31T12:09:00.000Z")
 		backdate(t, filepath.Join(paths.AgentStateDir(), "session-status", sid+".json"), "2026-08-31T12:00:06.000Z")
 
-		surfacePendingPayloads(map[string]any{}, sid, "permission", [][]byte{ask, decided})
+		surfacePendingPayloads(map[string]any{}, sid, "permission", claude.SettledAt([][]byte{ask, decided}))
 
 		if st, ok := status.Read(sid); !ok || st.State != "permission" {
 			t.Errorf("state = %q/%v, want permission (sending must not be let through in front of a live approval dialog)", st.State, ok)
@@ -504,7 +504,7 @@ func TestSweepSettledPending(t *testing.T) {
 		status.Persist(sid, "permission")
 		backdate(t, filepath.Join(paths.AgentStateDir(), "session-status", sid+".json"), "2026-08-31T12:05:00.100Z")
 
-		surfacePendingPayloads(map[string]any{}, sid, "permission", [][]byte{ask, decided})
+		surfacePendingPayloads(map[string]any{}, sid, "permission", claude.SettledAt([][]byte{ask, decided}))
 
 		if st, ok := status.Read(sid); !ok || st.State != "permission" {
 			t.Errorf("state = %q/%v, want permission (a modal raised after the decision)", st.State, ok)
@@ -519,7 +519,7 @@ func TestSweepSettledPending(t *testing.T) {
 		status.Persist(sid, "working")
 		backdate(t, filepath.Join(paths.AgentStateDir(), "session-status", sid+".json"), "2026-08-31T12:00:06.000Z")
 
-		surfacePendingPayloads(map[string]any{}, sid, "working", [][]byte{ask, decided})
+		surfacePendingPayloads(map[string]any{}, sid, "working", claude.SettledAt([][]byte{ask, decided}))
 
 		if st, ok := status.Read(sid); !ok || st.State != "working" {
 			t.Errorf("state = %q/%v, want working", st.State, ok)
@@ -531,7 +531,7 @@ func TestSweepSettledPending(t *testing.T) {
 		status.WritePendingQuestion(sid, raw)
 		backdate(t, filepath.Join(paths.AgentStateDir(), "pending-question", sid+".json"), "2026-08-31T12:00:00.100Z")
 
-		surfacePendingPayloads(map[string]any{}, sid, "question", [][]byte{ask})
+		surfacePendingPayloads(map[string]any{}, sid, "question", claude.SettledAt([][]byte{ask}))
 
 		if _, ok := status.ReadPendingQuestion(sid); !ok {
 			t.Error("pending question swept with no tool_result in the transcript")
@@ -570,7 +570,7 @@ func TestCancelledInteractionFreesComposer(t *testing.T) {
 	}
 
 	resp := map[string]any{}
-	surfacePendingPayloads(resp, sid, "permission", [][]byte{ask, cancelled})
+	surfacePendingPayloads(resp, sid, "permission", claude.SettledAt([][]byte{ask, cancelled}))
 
 	if len(resp) != 0 {
 		t.Fatalf("an already-decided modal was surfaced: %v", resp)
