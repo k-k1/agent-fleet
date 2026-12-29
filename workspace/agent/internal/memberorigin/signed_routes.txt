@@ -56,3 +56,6 @@ POST /sessions/{name}/handoff-push direct sessionHandoffAPI.pushThenRecheck
 POST /work-items/comment direct workitemsrv.API.Comment
 POST /work-items/merge direct workitemsrv.API.Merge
 PUT /env/ui-prefs relay conditional
+POST /projects/create relay
+POST /projects/delete relay
+POST /projects/update relay
