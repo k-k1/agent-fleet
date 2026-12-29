@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/frontmatter"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
 
@@ -196,7 +197,7 @@ func foreignSkills(cwd string) []foreignSkill {
 			if err != nil {
 				continue
 			}
-			fm := skillFrontmatter(string(b))
+			fm, _ := frontmatter.Split(string(b))
 			if isDisabledSkill(fm["user-invocable"]) {
 				continue
 			}
@@ -237,32 +238,6 @@ func foreignSkillsPrompt(cwd string) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
-}
-
-// skillFrontmatter reads a SKILL.md's `---`-fenced frontmatter into a lowercased-key map — the
-// same shape package main's own splitFrontmatter (repo_prompts.go) produces, reimplemented
-// here rather than imported: that function lives in package main, which internal/harness
-// cannot import (main imports this package, not the other way round).
-func skillFrontmatter(s string) map[string]string {
-	meta := map[string]string{}
-	if !strings.HasPrefix(s, "---\n") && !strings.HasPrefix(s, "---\r\n") {
-		return meta
-	}
-	rest := s[strings.IndexByte(s, '\n')+1:]
-	end := strings.Index(rest, "\n---")
-	if end < 0 {
-		return meta
-	}
-	fm := rest[:end]
-	for _, ln := range strings.Split(fm, "\n") {
-		ln = strings.TrimRight(ln, "\r")
-		if i := strings.IndexByte(ln, ':'); i > 0 {
-			k := strings.ToLower(strings.TrimSpace(ln[:i]))
-			v := strings.Trim(strings.TrimSpace(ln[i+1:]), `"'`)
-			meta[k] = v
-		}
-	}
-	return meta
 }
 
 func isDisabledSkill(v string) bool {
