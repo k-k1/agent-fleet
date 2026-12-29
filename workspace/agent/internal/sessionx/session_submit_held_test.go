@@ -131,7 +131,7 @@ func TestHeldSubmitIsEnteredAgain(t *testing.T) {
 
 func TestHeldSubmitIsErasedAndRefused(t *testing.T) {
 	p := newHeldPane(t, "held-refused", heldUntil(t, 0))
-	submitCheckWindow = 400 * time.Millisecond
+	roomForASlowHost()
 	w := p.input(heldPrompt)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "session_starting") {
 		t.Errorf("/input = %d %s, want 409 session_starting", w.Code, w.Body.String())
@@ -211,7 +211,7 @@ func TestHeldSubmitIsNotEnteredAfterAStop(t *testing.T) {
 
 func TestHeldNoticeIsReportedAsNotSubmitted(t *testing.T) {
 	p := newHeldPane(t, "held-notice", heldUntil(t, 0))
-	submitCheckWindow = 200 * time.Millisecond
+	roomForASlowHost()
 	err := injectSessionPrompt(p.name, heldPrompt, agents.Origin{Kind: agents.OriginNotice})
 	if !errors.Is(err, errStillBooting) {
 		t.Errorf("inject = %v, want the still-starting refusal", err)
@@ -365,11 +365,11 @@ func initialState(t *testing.T, name string) (string, string) {
 	return m.InitialPromptState, m.InitialPromptReason
 }
 
-// roomForASlowHost widens the watch and the erase for a test whose first attempt has to see the
-// prompt held and erase it: behind a window of 100-200 ms and the 600 ms erase budget, a stall of a
-// few hundred milliseconds after the Enter leaves no erase, so no further attempt. The watch presses
-// no further Enter: each would be one more tmux command that, failing, ends the attempt with nothing
-// erased. Call it after newHeldPane.
+// roomForASlowHost widens the watch and the erase for a test that needs a held prompt seen and
+// erased: behind a window of a few hundred milliseconds and the 600 ms erase budget, a stall of a
+// few hundred milliseconds after the Enter leaves no erase, so prompt_left_in_box and no further
+// attempt. The watch presses no further Enter: each would be one more tmux command that, failing,
+// ends the attempt with nothing erased. Call it after newHeldPane.
 func roomForASlowHost() {
 	submitCheckWindow, submitSettle = time.Second, time.Second
 	eraseBudget, keyTimeout = 10*time.Second, 10*time.Second
@@ -412,7 +412,8 @@ func TestHeldInitialPromptIsTypedAgain(t *testing.T) {
 
 func TestHeldInitialPromptGivesUpWithAReason(t *testing.T) {
 	p := newHeldPane(t, "held-initial-out", heldUntil(t, 0))
-	submitCheckWindow, initialHeldPause, initialHeldBudget = 100*time.Millisecond, 10*time.Millisecond, 300*time.Millisecond
+	roomForASlowHost()
+	initialHeldPause, initialHeldBudget = 10*time.Millisecond, 2*time.Second
 	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "session_starting" {
 		t.Errorf("initial prompt = %q / %q, want failed / session_starting", state, reason)
