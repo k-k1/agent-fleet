@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bootinstall"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/browserx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpuprof"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/ghrun"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
@@ -85,6 +86,13 @@ var subcommands = []subcommand{
 		operands: "<verb>",
 		summary:  "AF agent memory: changes|import-sources|import --project <slug> [--dry-run]",
 		run:      afmemory.Run,
+	},
+	{
+		// What the resident Agent spends its CPU on, for a report about a busy host (#7430).
+		name:     "cpu-profile",
+		operands: "[--seconds N] [-o FILE]",
+		summary:  "record a CPU profile of this workspace's running Agent (function names only)",
+		run:      cpuprof.Run,
 	},
 	{
 		// Behind the af-watch-hook PATH shim (ADR 0133 step 4): a webhook hook for a private
