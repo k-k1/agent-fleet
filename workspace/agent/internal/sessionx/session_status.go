@@ -207,8 +207,11 @@ func RunSessionStatusHook(args []string) {
 			status.ResetCalls(sid)
 		}
 		end := status.EndedTurn{Reason: turnEndReasonFor(notifyState), PromptID: turnPromptID(sid, h)}
-		if codexMarker && h.agentID == "" && end.Reason == "" {
-			end.Question = openQuestionOf(sid)
+		if codexTurn != "" { // "" for a subagent's hook
+			end.Turn = codexTurn
+			if end.Reason == "" && status.FirstWorkOpen(sid) {
+				end.Question = openQuestionOf(sid)
+			}
 		}
 		status.PersistEndedTurn(sid, state, end)
 		if !codexMarker {

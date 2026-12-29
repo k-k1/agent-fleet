@@ -69,8 +69,12 @@ type FirstTurn struct {
 	Question  string `json:"question,omitempty"`  // the question left open, "" once nothing is followed
 	Answering bool   `json:"answering,omitempty"` // a turn started since the question was left
 	Unseen    bool   `json:"unseen,omitempty"`    // that turn's end, or the question's, went unseen
-	LastEnd   string `json:"lastEnd,omitempty"`   // the end of the turn that took the answer
+	LastEnd   string `json:"lastEnd,omitempty"`   // the end of the last turn that took an answer
 	LastWay   string `json:"lastWay,omitempty"`   // and its outcome
+	// The native ids of the turn that asked and of the one that took the answer, where the kind's
+	// hooks tell them.
+	AskedTurn  string `json:"askedTurn,omitempty"`
+	AnswerTurn string `json:"answerTurn,omitempty"`
 }
 
 var firstTurns = fstore.JSON[FirstTurn](paths.AgentStateDir, "session-first-turn", ".json")
@@ -324,7 +328,7 @@ func noteTurnWrite(ledger fstore.Store[FirstTurn], sid string, s SessionStatus) 
 		}
 		settleFirstTurn(&t, s.TurnEndAt, s.TurnEndReason)
 		if t.Done {
-			t.Question = s.leaves
+			t.Question, t.AskedTurn = s.leaves, s.endTurn
 		}
 	default:
 		return

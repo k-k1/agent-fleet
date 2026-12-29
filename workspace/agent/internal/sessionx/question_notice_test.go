@@ -428,6 +428,10 @@ func TestAThreadGoesOnThroughACodexQuestion(t *testing.T) {
 		strings.ReplaceAll(cxTurnStart, "t1", "t2"),
 		`{"timestamp":"2026-09-30T02:26:47Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Cat"}]}}`,
 		strings.ReplaceAll(cxTurnEnd, "t1", "t2"))
+	hook("idle", "t1")
+	see("the turn that asked was told as ended once more", false)
+	feedCodexStatusHook(t, "idle", sid, `{"session_id":"01a0ee31-0000-7000-8000-000000000021","turn_id":"t3","agent_id":"a"}`)
+	see("a subagent ended", false)
 	hook("idle", "t2")
 	see("the answer's turn ended", true)
 }
@@ -452,5 +456,24 @@ func TestADiscardedQuestionEndsItsThread(t *testing.T) {
 	}
 	if s := ThreadOf(m.Name, "c1"); !s.Ended || s.Outcome != status.TurnOutcomeClean {
 		t.Errorf("discarded: %+v", s)
+	}
+}
+
+func TestAQuestionIsLostWithItsPane(t *testing.T) {
+	m, _ := codexAsking(t, "cxq_exit")
+	fakeModalTmux(t, time.Date(2026, 9, 30, 2, 24, 47, 0, time.UTC), "")
+	m.Name, m.CreatedAt = "cxq_gone", "c1" // the fake tmux has no pane of this name
+	sid := session.UUID(m.Dir, m.Name)
+	session.WriteMeta(m)
+	status.ArmFirstTurn(sid, false)
+	status.MarkFirstTurnDelivering(sid, "k")
+	status.PersistTurnStart(sid, "k")
+	status.PersistEndedTurn(sid, "idle", status.EndedTurn{Question: "call_q"})
+	if s := ThreadOf(m.Name, "c1"); s.Ended {
+		t.Fatalf("asking: %+v", s)
+	}
+	HandleListSessions(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/sessions", nil))
+	if s := ThreadOf(m.Name, "c1"); !s.Ended || s.Outcome != ThreadUnseen {
+		t.Errorf("the member left the CLI: %+v", s)
 	}
 }

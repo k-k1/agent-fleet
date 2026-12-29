@@ -1,6 +1,9 @@
 package status
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 const asks = "call_1"
 
@@ -85,12 +88,58 @@ func TestFirstWorkEndsWithoutAnAnswer(t *testing.T) {
 	armed(t, sid, false)
 	PersistTurnStart(sid, "task")
 	NoteIdleQuestion(sid, asks)
-	if w := FirstWork(sid); w != (WorkEnd{}) {
+	if w := FirstWork(sid); w != (WorkEnd{}) || !FirstWorkOpen(sid) {
 		t.Errorf("a first turn without an end: %+v", w)
 	}
 	PersistTurnEnd(sid, "idle")
 	NoteIdleQuestion(sid, asks)
-	if w := FirstWork(sid); !w.Ended {
+	if w := FirstWork(sid); !w.Ended || FirstWorkOpen(sid) {
 		t.Errorf("a question of a later turn reopened it: %+v", w)
+	}
+}
+
+// A question skipped after a second turn: the work ended as that turn did, not as the first.
+func TestFirstWorkEndsAsItsLastTurnWhenTheNextQuestionIsSkipped(t *testing.T) {
+	const sid = "work-second"
+	asked(t, sid)
+	first, _ := ReadFirstTurn(sid)
+	time.Sleep(1100 * time.Millisecond) // ends are told in seconds
+	PersistTurnStart(sid, "a")
+	PersistEndedTurn(sid, "idle", EndedTurn{Reason: TurnEndReasonAborted, Question: "call_2"})
+	NoteIdleQuestion(sid, "")
+	if w := FirstWork(sid); !w.Ended || w.Unseen || w.Outcome != TurnEndReasonAborted || w.At <= first.EndedAt {
+		t.Errorf("%+v, the first turn ended at %s", w, first.EndedAt)
+	}
+}
+
+func TestFirstWorkTellsTheTurnsApart(t *testing.T) {
+	const sid = "work-ids"
+	armed(t, sid, false)
+	PersistOpen(sid, "working", "t1")
+	PersistEndedTurn(sid, "idle", EndedTurn{Question: asks, Turn: "t1"})
+	PersistRev(sid, "working") // the sender's own write
+	PersistEndedTurn(sid, "idle", EndedTurn{Turn: "t1"})
+	if w := FirstWork(sid); !w.Asking {
+		t.Errorf("the turn that asked ended again: %+v", w)
+	}
+	PersistOpen(sid, "working", "t2")
+	for _, turn := range []string{"t1", "t0", ""} {
+		PersistEndedTurn(sid, "idle", EndedTurn{Turn: turn})
+		if w := FirstWork(sid); !w.Asking {
+			t.Errorf("the end of turn %q: %+v", turn, w)
+		}
+	}
+	DropQuestion(sid)
+	if w := FirstWork(sid); !w.Asking {
+		t.Errorf("a card discarded after its answer: %+v", w)
+	}
+	PersistEndedTurn(sid, "idle", EndedTurn{Turn: "t2"})
+	if w := FirstWork(sid); !w.Ended || w.Unseen {
+		t.Errorf("the end of its turn: %+v", w)
+	}
+	asked(t, "work-lost")
+	LoseQuestion("work-lost")
+	if w := FirstWork("work-lost"); !w.Unseen {
+		t.Errorf("its process is gone: %+v", w)
 	}
 }

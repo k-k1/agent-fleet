@@ -187,14 +187,12 @@ func ThreadOf(name, created string) ThreadSight {
 	sid := session.UUID(m.Dir, m.Name)
 	work := status.FirstWork(sid)
 	switch {
-	case work.Unseen:
-		s.Ended, s.Outcome = true, ThreadUnseen
-	case work.Ended:
+	case work.Ended && !work.Unseen:
 		s.Ended, s.Outcome, s.EndedAt = true, work.Outcome, work.At
 	case work.Asking && s.MovedTo == "":
 	case m.InitialPromptState == session.InitialPromptFailed:
 		s.Ended, s.Outcome = true, ThreadNotDelivered
-	case m.InitialPromptState == session.InitialPromptUnknown || status.FirstTurnOver(sid) || s.MovedTo != "":
+	case m.InitialPromptState == session.InitialPromptUnknown || work.Unseen || s.MovedTo != "":
 		s.Ended, s.Outcome = true, ThreadUnseen
 	}
 	return s

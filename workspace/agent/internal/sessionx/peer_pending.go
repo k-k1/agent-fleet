@@ -123,11 +123,15 @@ func openQuestion(m session.Meta) (id string, known bool) {
 	return "", true
 }
 
-// openQuestionOf is openQuestion by sid, "" when nothing tells of one.
+// openQuestionOf is openQuestion by sid, "" when nothing tells of one. A failed read is tried once
+// more: nothing asks again later.
 func openQuestionOf(sid string) string {
 	for _, m := range session.ListMetas() {
 		if session.UUID(m.Dir, m.Name) == sid {
-			id, _ := openQuestion(m)
+			id, known := openQuestion(m)
+			if !known {
+				id, _ = openQuestion(m)
+			}
 			return id
 		}
 	}

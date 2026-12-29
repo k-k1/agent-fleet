@@ -177,28 +177,106 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 		}
 	})
 	// The end of a turn whose start was not recorded settles nothing by itself.
-	for name, pumped := range map[string]bool{"pumped": true, "taken over": false} {
-		t.Run("a turn without a recorded start, "+name, func(t *testing.T) {
-			m, h := begin(t, "codex-work-nostart", true)
-			answer(t, h)
-			waitCodexCalls(t, m, "turn/start", 2)
-			waitCodexState(t, h, agents.TurnRunning)
-			waitQuestion(t, h, "")
-			status.NoteIdleQuestion(h.slotSid, "call_1")
-			if !pumped {
-				h.mu.Lock()
-				h.turnEnd = nil
-				h.mu.Unlock()
-			}
+	t.Run("a turn without a recorded start", func(t *testing.T) {
+		m, h := begin(t, "codex-work-nostart", true)
+		answer(t, h)
+		waitCodexCalls(t, m, "turn/start", 2)
+		waitCodexState(t, h, agents.TurnRunning)
+		status.NoteIdleQuestion(h.slotSid, "call_1")
+		m.complete("completed")
+		waitWork(t, h, workEnded, "nothing waits any more")
+	})
+	t.Run("a turn taken over without a recorded start", func(t *testing.T) {
+		_, h := begin(t, "codex-work-taken", true)
+		h.mu.Lock()
+		h.asks, h.running, h.turnID = nil, true, "turn_9" // no pump, as after a restart of the Agent
+		h.mu.Unlock()
+		dispatchNotification(h.client, rpcMsg{Method: "turn/completed", Params: json.RawMessage(`{"threadId":"thr_test","turn":{"id":"turn_9","status":"completed"}}`)})
+		waitWork(t, h, workEnded, "nothing waits any more")
+	})
+	for name, refused := range map[string]bool{"refused": true, "taken": false} {
+		t.Run("the member's own words as the turn ends, "+name, func(t *testing.T) {
+			m, h := begin(t, "codex-work-words", false)
+			gate := make(chan struct{})
+			m.mu.Lock()
+			m.failNextSteer, m.steerReplyGate = refused, gate
+			m.mu.Unlock()
+			sent := make(chan error, 1)
+			go func() { sent <- h.Steer(memberInput("never mind", "af_nm")) }()
+			waitCodexCalls(t, m, "turn/steer", 1)
 			m.complete("completed")
-			waitWork(t, h, workEnded, "nothing waits any more")
+			waitWork(t, h, workAsking, "the words are on their way")
+			waitSettled(t, h)
+			close(gate)
+			if err := <-sent; err != nil {
+				t.Fatal(err)
+			}
+			if refused {
+				waitCodexCalls(t, m, "turn/start", 2)
+				waitCodexState(t, h, agents.TurnRunning)
+				still(t, h, "they became a turn")
+				m.complete("completed")
+			}
+			waitWork(t, h, workEnded, "nothing follows")
 		})
 	}
+	t.Run("the words were discarded by a stop", func(t *testing.T) {
+		m, h := begin(t, "codex-work-words-stop", false)
+		m.mu.Lock()
+		m.failNextSteer, m.holdInterrupt = true, true
+		m.mu.Unlock()
+		if err := h.Steer(memberInput("never mind", "af_nm")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Interrupt(agents.InterruptOpts{DiscardQueue: true}); err != nil {
+			t.Fatal(err)
+		}
+		h.mu.Lock()
+		if h.instead != "" {
+			t.Error("the discarded words are still waited for")
+		}
+		h.instead = "af_other"
+		h.tq().Accept(agents.TurnInput{Prompt: "next", ClientMessageID: "af_next"})
+		h.mu.Unlock()
+		if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		h.mu.Lock()
+		if h.instead != "" {
+			t.Error("another input in the queue was taken for them")
+		}
+		h.mu.Unlock()
+		m.complete("interrupted")
+		waitWork(t, h, func(w status.WorkEnd) bool { return !w.Asking && w.Ended }, "nothing follows")
+	})
+	t.Run("the thread showed the answer before the call failed", func(t *testing.T) {
+		m, h := begin(t, "codex-work-shown", false)
+		release, result := holdAnswer(t, m, h)
+		h.noteItem(h.client, "turn_1", wireItem{Type: "userMessage", Content: []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{{Type: "text", Text: letterB}}})
+		m.complete("completed")
+		waitWork(t, h, workEnded, "the turn that took the answer ended")
+		select {
+		case <-result:
+			t.Error("it was told only once the call was over")
+			return
+		default:
+		}
+		release()
+		<-result
+	})
 	t.Run("the member's own words taken back", func(t *testing.T) {
 		_, h := begin(t, "codex-work-unqueue", true)
-		h.mu.Lock()
-		h.pumping = true // held, as for a move
-		h.mu.Unlock()
+		for held := false; !held; { // the pump of the first turn has to be gone before it is held, as for a move
+			h.mu.Lock()
+			if held = !h.pumping; held {
+				h.pumping = true
+			}
+			h.mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
 		if err := h.Send(memberInput("never mind", "af_nm")); err != nil {
 			t.Fatal(err)
 		}

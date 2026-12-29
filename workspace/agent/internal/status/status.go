@@ -35,6 +35,7 @@ type SessionStatus struct {
 	input            bool      // a working write for a prompt just sent, against an answer or a key press
 	managedCompleted bool
 	leaves           string // EndedTurn.Question
+	endTurn          string // EndedTurn.Turn
 	State            string `json:"state"` // "working" | "idle"
 	TS               string `json:"ts"`    // RFC3339
 	// TurnEnd marks an idle that was written by a turn's ACTUAL end (Stop hook /
@@ -352,6 +353,8 @@ type EndedTurn struct {
 	ManagedCompleted bool
 	// Question is the id of a question that still waits although the turn ended (FirstWork).
 	Question string
+	// Turn is the native id of the turn that ended, "" when the caller has none.
+	Turn string
 }
 
 // PersistEndedTurn writes an end its caller was told of (a hook, or the driver that ran the turn), so
@@ -380,7 +383,7 @@ func PersistEndedTurn(sid, state string, end EndedTurn) {
 	_ = WriteCompletionKey(sid, at)
 	persistLocked(sid, SessionStatus{
 		State: state, TurnEnd: true, TurnEndAt: at, TurnEndReason: end.Reason, TurnEndExact: true, PromptID: end.PromptID,
-		managedCompleted: end.ManagedCompleted, leaves: end.Question,
+		managedCompleted: end.ManagedCompleted, leaves: end.Question, endTurn: end.Turn,
 	})
 }
 

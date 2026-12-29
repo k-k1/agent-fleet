@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -640,6 +641,7 @@ type threadHandle struct {
 	asks          []*asyncAsk          // async questions waiting, oldest first (async_question.go); read the one shown through pending
 	askDone       map[string]bool      // async question ids answered or withdrawn
 	answering     map[string]*asyncAsk // ClientMessageID of an answer on its way -> its question
+	instead       string               // ClientMessageID of the member's input on its way in place of an answer (replaceAsks)
 	events        chan agents.Event
 	turnStartedAt time.Time   // when runTurn began the current/last turn (the failure's start for the login recovery)
 	lastErr       *codexError // failure detail of the last turn (errors.go); managedEnrich appends
@@ -771,7 +773,7 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 	h.mu.Lock()
 	_, dup := h.tq().AcceptOutside(in)
 	if !dup {
-		h.withdrawAsks("") // the member wrote this instead of an answer
+		h.replaceAsks(in)
 	}
 	h.mu.Unlock()
 	if dup {
@@ -789,7 +791,12 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 		if start {
 			go h.pump()
 		}
+		return nil
 	}
+	h.mu.Lock()
+	h.insteadOver(in.ClientMessageID)
+	h.noteIdleAsk() // the turn that took it can have ended before the reply came
+	h.mu.Unlock()
 	return nil
 }
 
@@ -816,7 +823,7 @@ func (h *threadHandle) accept(in agents.TurnInput) (queued bool, err error) {
 		h.mu.Unlock()
 		return false, nil // resend: the ledger makes it idempotent (§4)
 	}
-	h.withdrawAsks("") // the member wrote this instead of an answer
+	h.replaceAsks(in)
 	// An externally running turn taken over by Resume has no pump goroutine. In that case
 	// wait until the turn/completed dispatcher wakes the queue, so no second turn/start is
 	// issued.
@@ -968,6 +975,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		}
 		alive := h.alive
 		h.reopenAsk(in.ClientMessageID)
+		h.insteadOver(in.ClientMessageID)
 		waiting := h.waitingAsk("")
 		h.mu.Unlock()
 		if !sameGen {
@@ -1067,6 +1075,7 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	}
 	if err == nil {
 		h.reopenAsk(id) // the member took their answer back
+		h.insteadOver(id)
 		h.noteIdleAsk()
 		item.Text = readableReply(item.Text)
 	}
@@ -1097,6 +1106,9 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	out := h.tq().Interrupt(opts, running)
 	h.withdrawAsks("")
 	h.withdrawDiscarded(out.Result.Discard)
+	if !slices.ContainsFunc(h.tq().Items(), func(i agents.QueueItem) bool { return i.ID == h.instead }) {
+		h.instead = ""
+	}
 	h.noteIdleAsk()
 	if d := out.Result.Discard; d != nil {
 		shown := readableDiscard(*d)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -175,7 +176,24 @@ func (h *threadHandle) waitingAsk(except string) string {
 	for _, a := range h.answering {
 		return a.inter.ID
 	}
-	return ""
+	return h.instead
+}
+
+// replaceAsks withdraws the waiting questions for in, which the member wrote instead of an answer.
+// Caller holds h.mu.
+func (h *threadHandle) replaceAsks(in agents.TurnInput) {
+	if len(h.asks) > 0 {
+		h.instead = in.ClientMessageID
+	}
+	h.withdrawAsks("")
+}
+
+// insteadOver forgets the input msgID of replaceAsks: a turn has it, or it will reach none. Caller
+// holds h.mu.
+func (h *threadHandle) insteadOver(msgID string) {
+	if h.instead == msgID {
+		h.instead = ""
+	}
 }
 
 // noteIdleAsk tells the session's first work which question waits while nothing runs. With a turn
@@ -199,7 +217,9 @@ func (h *threadHandle) noteItem(cl *appClient, turnID string, it wireItem) {
 			h.mu.Lock()
 			for _, id := range ids {
 				h.settleAsk(id)
+				maps.DeleteFunc(h.answering, func(_ string, a *asyncAsk) bool { return a.inter.ID == id })
 			}
+			h.noteIdleAsk()
 			h.mu.Unlock()
 		}
 		return
@@ -416,6 +436,7 @@ func (h *threadHandle) respondAsync(reply agents.InteractionReply) (handled bool
 	}
 	h.mu.Lock()
 	h.reopenAsk(in.ClientMessageID)
+	h.noteIdleAsk()
 	h.mu.Unlock()
 	if errors.Is(err, errWriterClosed) {
 		return true, agents.ReplyNotTaken(err)
@@ -426,6 +447,7 @@ func (h *threadHandle) respondAsync(reply agents.InteractionReply) (handled bool
 // answerDelivered settles the question that in answers, if any: the runtime took it. Caller holds
 // h.mu.
 func (h *threadHandle) answerDelivered(in agents.TurnInput) {
+	h.insteadOver(in.ClientMessageID)
 	if a := h.answering[in.ClientMessageID]; a != nil {
 		delete(h.answering, in.ClientMessageID)
 		h.settleAsk(a.inter.ID)
