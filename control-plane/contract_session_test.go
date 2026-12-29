@@ -223,7 +223,7 @@ func sessionContractFamily() contractFamily {
 			"backgroundBusyReason", "backgroundSince", "backgroundAgeSec", "progressAt", "progressAgeSec", "stateSince", "rateLimitResumeAt", "stoppedLimit", "authOkAt", "forkAtTerminal", "createdAt", "stoppedAt", "model", "context", "branch",
 			"currentBranch", "branchDrift", "worktree", "exitReason", "exitCode", "exitSignal",
 			"carried", "handoffPending", "locked", "keepAwakeUntil", "stopAfterTurnAt",
-			"spendCapUsd", "spendCapHitAt", "originSession", "origin", "scheduleId", "queueCategoryId", "lastSay", "lastAnswerAt", "lastTurnEndAt", "lastAnswerModel", "selectedModel", "tokenSpends", "pr", "ports", "links", "generatedImages", "generatedImagesPath",
+			"spendCapUsd", "spendCapHitAt", "originSession", "origin", "scheduleId", "queueCategoryId", "projectId", "projectPrompt", "lastSay", "lastAnswerAt", "lastTurnEndAt", "lastAnswerModel", "selectedModel", "tokenSpends", "pr", "ports", "links", "generatedImages", "generatedImagesPath",
 			"studio", "initialPromptState", "initialPromptReason", "initialPromptDetail", "moving", "movedTo", "retired", "queueReplaces", "queueSuccessor", "inboxOrigin", "inputNotDelivered"),
 		tsOnly: consoleOnlyExempt,
 		goOnly: goOnlyExempt,
