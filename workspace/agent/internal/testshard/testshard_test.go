@@ -393,7 +393,12 @@ func TestShardFinished(t *testing.T) {
 		{"PASS\n\n" + done + "\n", "PASS\n", true},
 		{"partial\n" + done + "\n", "partial", true},
 		{"PASS\n", "PASS\n", false},
-		{"\n" + done + "\nlater\n", "\n" + done + "\nlater\n", false},
+		// A goroutine that outlives the tests logs after the marker: the
+		// shard still finished, and the late line is kept.
+		{"PASS\n\n" + done + "\nlate log\n", "PASS\nlate log\n", true},
+		{"\n" + done + "\nlater\n", "later\n", true},
+		{done + "\nlater\n", "later\n", true},
+		{"PASS " + done + "\n", "PASS " + done + "\n", false},
 		{"\ntest-shard-done 01\n", "\ntest-shard-done 01\n", false},
 	} {
 		got, ok := shardFinished([]byte(c.in), done)
