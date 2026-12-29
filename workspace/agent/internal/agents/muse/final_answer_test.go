@@ -1,8 +1,10 @@
 package muse
 
 import (
+	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -15,6 +17,11 @@ func TestFinalAnswerOf(t *testing.T) {
 	cut := say("a2", "t1", "Half", "")
 	cut.CutOff = new(bool)
 	*cut.CutOff = true
+	short := say("a1", "t1", "The first part of", "")
+	short.Truncated = new(bool)
+	*short.Truncated = true
+	untimed := say("a1", "t1", "When?", "")
+	untimed.RecordedAt = nil
 	steer := inTurn(userMsg("u1b"), "t1")
 	steer.Steered = new(bool)
 	*steer.Steered = true
@@ -35,7 +42,7 @@ func TestFinalAnswerOf(t *testing.T) {
 	}{
 		{"completed", done, "All done."},
 		{"a child speaks after the end", with(child), "All done."},
-		{"an old turn's item arrives late", with(inTurn(answerToolItem("x0"), "t1")), ""},
+		{"a tool call of the turn arrives after its end", with(inTurn(answerToolItem("x0"), "t1")), ""},
 		{"the next turn runs", with(inTurn(userMsg("u2"), "t2")), ""},
 		{"the next turn was cancelled", with(inTurn(userMsg("u2"), "t2"), say("a3", "t2", "I will", ""), ended("t2", msp.TurnTerminalCancelled)), ""},
 		{"the next turn's late items", append(turn(say("a1", "t1", "Old", "")), inTurn(userMsg("u2"), "t2"), completed), ""},
@@ -47,10 +54,12 @@ func TestFinalAnswerOf(t *testing.T) {
 		{"ended on work handed to a child", turn(say("a1", "t1", "I will", ""), delegated, completed), ""},
 		{"steered after it spoke", turn(say("a1", "t1", "Old", ""), steer, completed), ""},
 		{"cut off", turn(say("a1", "t1", "Old", ""), cut, completed), ""},
+		{"shortened by the host", turn(short, completed), ""},
+		{"without a time", turn(untimed, completed), ""},
 		{"items lost after the end", with(item(msp.ItemKindDamagedRange, "dr", 1)), ""},
 		{"nothing", nil, ""},
 	} {
-		if got := finalAnswerOf(c.items); got.Text != c.want || (c.want != "") == got.At.IsZero() {
+		if got, _ := finalAnswerOf(c.items); got.Text != c.want || (c.want != "") == got.At.IsZero() {
 			t.Errorf("%s: %+v, want %q", c.name, got, c.want)
 		}
 	}
@@ -59,8 +68,12 @@ func TestFinalAnswerOf(t *testing.T) {
 func TestFinalAnswerNeedsTheWholeTurn(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	m := session.Meta{Name: "sfinal", Dir: "/w"}
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" {
+		t.Errorf("a session that never started: %+v %v", ans, ok)
+	}
+	writeSession(slotSid(m), museSession{ID: "01a0c1d6-0000-7000-8000-0000000000a1"})
 	if _, ok := (agentImpl{}).FinalAnswer(m); ok {
-		t.Error("a session without a store was read")
+		t.Error("a conversation without a store was read")
 	}
 	st := openStore(slotSid(m))
 	add := func(items ...msp.Item) {
@@ -82,15 +95,44 @@ func TestFinalAnswerNeedsTheWholeTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	add(inTurn(userMsg("u1"), "t1"), inTurn(agentMsg("a1", "First", "", ""), "t1"))
+	const at = "2026-12-29T03:00:00Z"
+	add(inTurn(userMsg("u1"), "t1"), inTurn(agentMsg("a1", "First", "", at), "t1"))
 	tear() // the answer that followed
 	add(ended("t1", msp.TurnTerminalCompleted))
 	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
 		t.Errorf("answered over a lost item: %+v", ans)
 	}
+	// An older turn that a backfill brings back says nothing about where the loss was.
+	add(inTurn(userMsg("u0"), "t0"))
+	if err := st.appendRecord(record{Order: []string{"u0", "u1", "a1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
+		t.Errorf("answered over a lost item after a backfill: %+v", ans)
+	}
 	// What was lost in an older turn takes nothing from this one.
-	add(inTurn(userMsg("u2"), "t2"), inTurn(agentMsg("a2", "Second", "", ""), "t2"), ended("t2", msp.TurnTerminalCompleted))
+	add(inTurn(userMsg("u2"), "t2"), inTurn(agentMsg("a2", "Second", "", at), "t2"), ended("t2", msp.TurnTerminalCompleted))
 	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "Second" {
 		t.Errorf("%+v %v", ans, ok)
+	}
+	// The host lost that conversation and the slot went on with a new one.
+	later := time.Date(2026, 12, 29, 4, 0, 0, 0, time.UTC).UnixMilli()
+	fresh := fmt.Sprintf("%08x-%04x-7000-8000-0000000000a2", later>>16, later&0xffff)
+	writeSession(slotSid(m), museSession{ID: fresh})
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" {
+		t.Errorf("answered from the conversation before: %+v %v", ans, ok)
+	}
+	add(inTurn(userMsg("u3"), "t3"), inTurn(agentMsg("a3", "Third", "", "2026-12-29T04:00:01Z"), "t3"), ended("t3", msp.TurnTerminalCompleted))
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "Third" {
+		t.Errorf("%+v %v", ans, ok)
+	}
+}
+
+// A resume records the terminal of a turn that ended unseen with the time of the resume.
+func TestFinalAnswerIsAsOldAsItsMessage(t *testing.T) {
+	ans, _ := finalAnswerOf([]msp.Item{inTurn(userMsg("u1"), "t1"),
+		inTurn(agentMsg("a1", "Days ago.", "", "2026-12-20T03:00:00Z"), "t1"), turnEndItem("t1", msp.TurnTerminalCompleted)})
+	if want := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC); ans.Text == "" || !ans.At.Equal(want) {
+		t.Errorf("%+v, want it at %v", ans, want)
 	}
 }

@@ -1,7 +1,6 @@
 package assistfacts
 
 import (
-	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -21,9 +20,9 @@ const (
 	maxExtracts = 20
 	// recentTurn is how long ago a turn may have ended for its answer to be worth an extract.
 	recentTurn = 24 * time.Hour
-	// answerSettle is how long after its turn's end an answer is quoted: a Stop hook of the member's
-	// can send the agent on, and the log shows that only a moment later.
-	answerSettle = 10 * time.Second
+	// maxAnswerReads bounds the logs read for answers in one collection. More than maxExtracts,
+	// because a log may have nothing to quote.
+	maxAnswerReads = 2 * maxExtracts
 )
 
 // Why an extract has no text.
@@ -91,51 +90,87 @@ func (c *Collector) extracts(ctx context.Context, v *view, facts []Fact) (out []
 		}
 		out = append(out, e)
 	}
-	for _, d := range v.finished() {
+	answers, unread, ok := v.answers(ctx, maxExtracts-len(out))
+	if !ok {
+		return nil, 0
+	}
+	return append(out, answers...), left + unread
+}
+
+// answers quotes the sessions at rest, newest answer first, at most room of them; left counts the
+// ones left out. ok is false when ctx ended first.
+func (v *view) answers(ctx context.Context, room int) (out []Extract, left int, ok bool) {
+	type dated struct {
+		Extract
+		at time.Time
+	}
+	var got []dated
+	todo := v.finished()
+	if room == 0 {
+		return nil, len(todo), true
+	}
+	for i, d := range todo {
 		if ctx.Err() != nil {
-			return nil, 0
+			return nil, 0, false
 		}
-		if len(out) == maxExtracts {
-			left++
-			continue
+		if i == maxAnswerReads {
+			left = len(todo) - i
+			break
 		}
-		if e, ok := v.answer(d); ok {
-			out = append(out, e)
+		if e, at, ok := v.answer(d); ok {
+			got = append(got, dated{e, at})
 		}
 	}
-	return out, left
+	slices.SortStableFunc(got, func(a, b dated) int { return b.at.Compare(a.at) })
+	for i, e := range got {
+		if i == room {
+			left += len(got) - i
+			break
+		}
+		out = append(out, e.Extract)
+	}
+	return out, left, true
 }
 
 // ended is a session at rest whose newest turn may have ended lately.
 type ended struct {
-	m  session.Meta
+	m session.Meta
+	// at orders the reads: the turn's end on the status record, or else the stop or the turn's
+	// start. A stop deletes that record, and a resume writes one without an end.
 	at time.Time
-	// seen: the end is on the status record. A stop deletes that record, and then at is the stop.
+	// seen: the Agent's records show a turn of the last day, so a missing answer is told.
 	seen bool
 }
 
 // finished lists the sessions at rest that may have an answer to quote. One that waits is quoted by
 // what it asks, and what one at work says is not final.
 func (v *view) finished() []ended {
+	recent := func(s string) (time.Time, bool) {
+		at, err := time.Parse(time.RFC3339, s)
+		return at, err == nil && v.now.Sub(at) < recentTurn
+	}
 	var out []ended
 	for _, s := range v.rows {
 		m, known := v.metas[s.Name]
 		if !known || gone(s) || stateless(s) || busy(s) || waitReason(s) != "" {
 			continue
 		}
-		d := ended{m: m, seen: true}
-		var err error
-		if d.at, err = time.Parse(time.RFC3339, v.ends[s.Name].At); err != nil {
-			d.seen = false
-			if d.at, err = time.Parse(time.RFC3339, s.StoppedAt); err != nil || s.Alive {
-				continue
+		if end := v.ends[s.Name].At; end != "" {
+			if at, ok := recent(end); ok {
+				out = append(out, ended{m: m, at: at, seen: true})
 			}
+			continue
 		}
-		if v.now.Sub(d.at) < recentTurn {
-			out = append(out, d)
+		at, started := recent(v.r.TurnStart(m))
+		stop, stopped := recent(s.StoppedAt)
+		if stopped = stopped && !s.Alive; stopped {
+			at = stop
+		}
+		if started || stopped {
+			out = append(out, ended{m: m, at: at, seen: started})
 		}
 	}
-	slices.SortStableFunc(out, func(a, b ended) int { return cmp.Compare(b.at.UnixNano(), a.at.UnixNano()) })
+	slices.SortStableFunc(out, func(a, b ended) int { return b.at.Compare(a.at) })
 	return out
 }
 
@@ -143,7 +178,7 @@ func (v *view) finished() []ended {
 //
 // End and text come from one read of the agent's own log (agents.FinalAnswerReader). The Agent's
 // records only take an answer away: they know of a turn that the log does not show yet.
-func (v *view) answer(d ended) (e Extract, ok bool) {
+func (v *view) answer(d ended) (e Extract, at time.Time, ok bool) {
 	e = Extract{Session: d.m.Name, Kind: "answer"}
 	end := v.ends[d.m.Name]
 	var ans agents.FinalAnswer
@@ -165,28 +200,30 @@ func (v *view) answer(d ended) (e Extract, ok bool) {
 	// Asked after the read: a session that went away meanwhile is no longer this workspace's to
 	// quote, and one that took up another turn has no last answer.
 	if !v.r.Current(d.m) {
-		return Extract{}, false
+		return Extract{}, at, false
 	}
 	if e.Missing == "" && v.r.TurnEnd(d.m) != end {
 		e.Missing = MissingUnproven
 	}
 	if e.Missing != "" {
-		return e, d.seen
+		return e, d.at, d.seen
 	}
 	if v.now.Sub(ans.At) >= recentTurn {
-		return Extract{}, false // stopped lately, at rest for longer
+		return Extract{}, at, false // stopped lately, at rest for longer
 	}
 	e.At = stamp(ans.At)
-	return e.fill(ans.Text, v.r.Problem), true
+	return e.fill(ans.Text, v.r.Problem), ans.At, true
 }
 
-// newest reports that ans is there, has settled, and is of this session's newest turn: not from
-// before the session, which a fork copies into its log, nor from before the newest start.
+// newest reports that ans is there and is of this session's newest turn: not from before the
+// session, nor from before the newest start. A fork copies its source's log, and a turn of the
+// source can end while the fork is made, so a fork needs a start of its own.
 func (v *view) newest(m session.Meta, ans agents.FinalAnswer) bool {
-	if ans.Text == "" || v.now.Sub(ans.At) < answerSettle {
+	start := v.r.TurnStart(m)
+	if ans.Text == "" || start == "" && (m.ForkFrom != "" || m.SpendFrom != "") {
 		return false
 	}
-	for _, from := range []string{m.CreatedAt, v.r.TurnStart(m)} {
+	for _, from := range []string{m.CreatedAt, start} {
 		if from == "" {
 			continue
 		}

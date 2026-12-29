@@ -35,7 +35,12 @@ import (
 // the chat then freezes on stale content. The live log is the most recently written
 // one, so we sort by mtime and read that.
 func jsonlByMtime(sid string) []string {
-	paths := jsonlPaths(sid)
+	return byMtime(jsonlPaths(sid))
+}
+
+// byMtime sorts a session's logs, newest first.
+func byMtime(paths []string) []string {
+	paths = slices.Clone(paths) // shared with the memo
 	sort.SliceStable(paths, func(i, j int) bool {
 		return jsonlMtime(paths[i]).After(jsonlMtime(paths[j]))
 	})

@@ -434,7 +434,7 @@ type FinalAnswerReader interface {
 // FinalAnswer is a completed turn's final text; the zero value says that there is none.
 type FinalAnswer struct {
 	Text string
-	// At is when the log says the turn completed, by this host's clock.
+	// At is when the log says the text or the turn's end was written, by this host's clock.
 	At time.Time
 }
 

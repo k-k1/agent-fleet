@@ -15,6 +15,7 @@ package claude
 // finished queue runs and send needless resumes.
 
 import (
+	"bytes"
 	"encoding/json"
 	"time"
 
@@ -133,27 +134,39 @@ type wrapUpRecord struct {
 // session as limited, holds its queue run and books a resume onto finished work; a false false
 // only leaves it as before this change.
 func wrapUpFrom(lines [][]byte) (w WrapUp, ok, found bool) {
+	w, ok, found, _ = wrapUpWalk(lines)
+	return w, ok, found
+}
+
+// wrapUpWalk is wrapUpFrom that also says whether it saw the turn whole: it met what bounds the
+// turn, and no line on the way was broken. ok=false proves only then that the turn has no note.
+func wrapUpWalk(lines [][]byte) (w WrapUp, ok, found, whole bool) {
+	torn := false
 	ended := false
 	// continued is set by a Stop summary that a Stop hook blocked: the end_turn just before it
 	// is not a turn boundary, the turn went on after the hook's feedback.
 	continued := false
 	for i := len(lines) - 1; i >= 0; i-- {
 		var r wrapUpRecord
-		if json.Unmarshal(lines[i], &r) != nil || r.IsSidechain {
+		if json.Unmarshal(lines[i], &r) != nil {
+			torn = torn || len(bytes.TrimSpace(lines[i])) > 0
+			continue
+		}
+		if r.IsSidechain {
 			continue
 		}
 		if !ended {
 			if (r.Type == "attachment" && r.Attachment.Type == "queued_command") || r.blocking() {
 				// A new input is being consumed after the stop, or a hook blocked the Stop and
 				// the turn goes on.
-				return WrapUp{}, false, true
+				return WrapUp{}, false, true, !torn
 			}
 			if r.Type != "user" && r.Type != "assistant" {
 				continue
 			}
 			found = true
 			if r.Type != "assistant" || r.IsAPIError || stopReasonOf(r.Message) != "end_turn" {
-				return WrapUp{}, false, true
+				return WrapUp{}, false, true, !torn
 			}
 			ended = true
 			if at, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil {
@@ -164,32 +177,32 @@ func wrapUpFrom(lines [][]byte) (w WrapUp, ok, found bool) {
 		switch {
 		case r.summary():
 			if !blockedStopBefore(lines, i) {
-				return WrapUp{}, false, true
+				return WrapUp{}, false, true, !torn
 			}
 			continued = true
 		case r.blocking():
 			// The blocked Stop's own evidence (the hook's error, its "Stop hook feedback:" line).
 		case r.Type == "attachment":
 			if r.Attachment.Type == "queued_command" {
-				return WrapUp{}, false, true
+				return WrapUp{}, false, true, !torn
 			}
 		case r.Type == "assistant":
 			if stopReasonOf(r.Message) == "end_turn" {
 				if !continued {
-					return WrapUp{}, false, true
+					return WrapUp{}, false, true, !torn
 				}
 				continued = false
 			}
 		case r.Type == "user":
 			switch {
 			case r.UsageLimitNote == wrapUpNoteGrace:
-				return w, true, true
+				return w, true, true, !torn
 			case r.UsageLimitNote == wrapUpNoteLift, r.Origin.peer(), userInput(r):
-				return WrapUp{}, false, true
+				return WrapUp{}, false, true, !torn
 			}
 		}
 	}
-	return WrapUp{}, false, found
+	return WrapUp{}, false, found, false
 }
 
 // blockedStopBefore reports whether the Stop summary at i was blocked by a hook: its blocking

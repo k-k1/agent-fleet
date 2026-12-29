@@ -862,26 +862,31 @@ collection; nothing calls the route itself.
   `assistant-facts/versions.json` under `AgentStateDir` gives a state that went away and
   came back another version. A gap, a failed read or a condition that could not be
   judged ends no occurrence.
-- **Extracts come only with `?extracts=1`**: the pending question or plan, then the final answer
-  of each session at rest whose turn ended within a day, at most 20 sessions in all. The whole
+- **Extracts come only with `?extracts=1`**: the pending question or plan, then the final answers
+  of the sessions at rest whose answer is less than a day old, newest first; at most 20 in all,
+  and `extracts_left` counts the rest. The whole
   text is scanned first and cut afterwards, and a finding drops all of it. The
   strings of a fact (title, folder, branch, display name, URL) are not scanned: pass each
   through `assistfacts.Clean` before it reaches a model or a notification.
 - **A final answer is quoted only from the agent's own record that the turn completed**
   (`agents.FinalAnswerReader`), read together with the text:
 
-  | Kind | Record | Text |
+  | Kind | Record of the newest turn | Text |
   |---|---|---|
-  | claude | the transcript's newest record is an `end_turn` | that record |
-  | codex | the rollout's newest lifecycle event is a `task_complete` without an error | its `last_agent_message` |
-  | opencode | the newest message is an `idle` that `succeeded` | the assistant message before it, finish `stop` |
-  | muse | the `completed` terminal the Agent stores for the newest turn | the turn's last message |
+  | claude | an `end_turn`, closed by a Stop summary that no hook blocked | that record |
+  | codex | a `task_complete` without an error | its `last_agent_message` |
+  | opencode | an `idle` that `succeeded` | the assistant message before it, finish `stop` |
+  | muse | the `completed` terminal that the Agent stores | the turn's last message, unless shortened |
 
-  agy, copilot, cursor, grok, kiro, lcpp and pi have no answer extract: nothing reads such a record
-  for them. An interrupted, failed, running or overtaken turn gives none either, nor does one
-  that claude wrapped up at the usage limit. The Agent's own turn records only take an answer
-  away, when they know of a later turn than the log. `missing` says why a turn that
-  ended has no text: `unproven`, `unreadable` or `withheld`.
+  What a CLI writes beside its turns is passed over: a compaction by hand, a local command, a
+  model switch. Only the conversation recorded for the session is read, never another one of the
+  same directory. agy, copilot, cursor, grok, kiro, lcpp and pi have no answer extract: nothing
+  reads such a record for them. An interrupted, failed, running or overtaken turn gives none
+  either, nor does one that claude wrapped up at the usage limit.
+- **The Agent's own turn records only take an answer away**, when they know of a later turn than
+  the log; a fork needs a turn of its own. `missing` says why there is no text (`unproven`,
+  `unreadable` or `withheld`), for a session whose turn the Agent saw start or end within the
+  day. A session without such a record is left out when it has nothing to quote.
 - **It is also a poll of the session list**, with the effects of `GET /sessions`: stopped
   sessions are stamped, a turn end seen first here is told, and pull requests are
   refreshed in the background. When tmux or the session records cannot be listed it stops

@@ -144,6 +144,8 @@ type itemMeta struct {
 	// a later revision fill an empty stamp (right for the mirror's badge); an answer's model
 	// must not be filled by one that arrived after a switch (answer.go).
 	first string
+	// line is where the item was first seen in the file.
+	line int
 }
 
 // itemsWithMeta is Items plus AF's own stamps on each item, by item id.
@@ -159,17 +161,17 @@ func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, err
 	return items, meta, err
 }
 
-// readItemsWhole is readItemsFile that also says whether a line it could not decode stands after
-// the newest user message: the items of the turn since then may lack one.
-func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta, torn bool, _ error) {
+// readItemsWhole is readItemsFile that also gives the number of the last line it could not decode, 0
+// for none: whatever itemMeta.line says was there before it may have had a successor that is lost.
+func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta, torn int, _ error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := os.Open(s.Path())
 	if err != nil {
 		if os.IsNotExist(err) && !strict {
-			return nil, nil, false, nil // a session that has not spoken yet is not an error
+			return nil, nil, 0, nil // a session that has not spoken yet is not an error
 		}
-		return nil, nil, false, err
+		return nil, nil, 0, err
 	}
 	defer f.Close()
 
@@ -180,10 +182,10 @@ func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta
 	// One item can carry a whole tool output, so the stock 64 KiB line limit would turn a
 	// large-but-legitimate record into a truncated conversation.
 	sc.Buffer(make([]byte, 0, 256*1024), 16*1024*1024)
-	for sc.Scan() {
+	for line := 1; sc.Scan(); line++ {
 		var r record
 		if json.Unmarshal(sc.Bytes(), &r) != nil {
-			torn = true
+			torn = line
 			continue // a torn last line after a crash must not lose the whole history
 		}
 		if r.Item.ItemID == "" {
@@ -198,9 +200,6 @@ func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta
 		prev, seen := byID[r.Item.ItemID]
 		if !seen {
 			order = append(order, r.Item.ItemID)
-			if r.Item.Kind == msp.ItemKindUserMessage && !isSidechain(r.Item) && (r.Item.Steered == nil || !*r.Item.Steered) {
-				torn = false
-			}
 		}
 		if seen && r.Item.Revision < prev.Revision {
 			continue
@@ -210,6 +209,7 @@ func (s *store) readItemsWhole(strict bool) (_ []msp.Item, _ map[string]itemMeta
 		// and only the first revision of a user message carries its images.
 		m := meta[r.Item.ItemID]
 		if !seen {
+			m.line = line
 			m.first = r.Model
 			if r.FirstModel != nil {
 				m.first = *r.FirstModel

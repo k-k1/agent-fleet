@@ -3,6 +3,7 @@ package claude
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"strings"
 	"time"
 
@@ -12,50 +13,150 @@ import (
 
 var _ agents.FinalAnswerReader = agentImpl{}
 
-// FinalAnswer reads the newest real record of the transcript: an end_turn carries the text it ends
-// on. The file is chosen as the limit reading chooses it, so both judge the same turn.
+// finalAnswerWindow bounds the second look at a turn that is longer than the tail window.
+const finalAnswerWindow = 8 << 20
+
+// FinalAnswer reads the end of the newest turn in the transcript: an end_turn carries the text it
+// ends on, and the Stop summary after it says that no hook sent the turn on.
 func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
-	for _, p := range jsonlByMtime(session.UUID(m.Dir, m.Name)) {
-		lines, truncated := tailLines(p)
-		if ans, ok, found := finalAnswerFrom(lines); found {
+	slot := session.UUID(m.Dir, m.Name)
+	id := slot
+	// Unlike LiveSID, no way back to the slot's own id: once claude moved on, that log is of an
+	// earlier conversation.
+	if live := sids.Read(slot); live != "" {
+		id = live
+	}
+	for _, p := range byMtime(rawJSONLPathsIn(id, session.CWDForUUID(slot))) {
+		ans, ok, found := finalAnswerIn(p)
+		if found {
 			return ans, ok
-		}
-		if truncated {
-			return agents.FinalAnswer{}, false
 		}
 	}
 	return agents.FinalAnswer{}, false
 }
 
-// finalAnswerFrom decides from one window of lines; found=false when it holds no real record.
-func finalAnswerFrom(lines [][]byte) (ans agents.FinalAnswer, ok, found bool) {
+// finalAnswerIn answers from one log; found=false when it was read whole and is a stub.
+func finalAnswerIn(p string) (ans agents.FinalAnswer, ok, found bool) {
+	for _, w := range []int64{transcriptTailWindow, finalAnswerWindow} {
+		lines, truncated, read := lastLines(p, w)
+		if !read {
+			return agents.FinalAnswer{}, false, true
+		}
+		ans, v := finalAnswerFrom(lines, truncated)
+		switch {
+		case v == tailDecides:
+			return ans, true, true
+		case v == tailBroken:
+			return agents.FinalAnswer{}, false, true
+		case !truncated:
+			return agents.FinalAnswer{}, false, false
+		}
+	}
+	return agents.FinalAnswer{}, false, true
+}
+
+func lastLines(p string, w int64) (lines [][]byte, truncated, ok bool) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, false, false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, false, false
+	}
+	lines, ok = windowLines(f, fi.Size(), w)
+	return lines, fi.Size() > w, ok
+}
+
+type tailVerdict int
+
+const (
+	tailTooShort tailVerdict = iota // what decides is not in these lines
+	tailDecides
+	tailBroken // a line that matters cannot be read
+)
+
+// finalAnswerFrom decides from the last lines of a log.
+func finalAnswerFrom(lines [][]byte, truncated bool) (agents.FinalAnswer, tailVerdict) {
+	stopped, local := false, false
 	for i := len(lines) - 1; i >= 0; i-- {
 		if len(bytes.TrimSpace(lines[i])) == 0 {
 			continue
 		}
-		if !json.Valid(lines[i]) {
-			return agents.FinalAnswer{}, false, true // half written: it may be the next prompt
+		var s stopRecord
+		if json.Unmarshal(lines[i], &s) != nil {
+			return agents.FinalAnswer{}, tailBroken // half written: it may be the next prompt
+		}
+		if s.summary() && !s.IsSidechain {
+			stopped = true
+			continue
 		}
 		r, real := terminalRecord(lines[i])
 		if !real {
 			continue
 		}
-		if r.Type != "assistant" || r.IsAPIError || r.Message.StopReason != "end_turn" || turnGoesOnAfter(lines, i) {
-			return agents.FinalAnswer{}, true, true
+		if r.Type == "user" {
+			var skip bool
+			if skip, local = besideTheTurns(lines[i], s, local); skip {
+				continue
+			}
 		}
-		// A turn wrapped up at the usage limit ends like any other, with its work left undone.
-		if _, wrapped, _ := wrapUpFrom(lines); wrapped {
-			return agents.FinalAnswer{}, true, true
+		if r.Type != "assistant" || r.IsAPIError || r.Message.StopReason != "end_turn" ||
+			!stopped || turnGoesOnAfter(lines, i) {
+			return agents.FinalAnswer{}, tailDecides
+		}
+		// A turn wrapped up at the usage limit ends like any other, with its work left undone. The
+		// note may stand anywhere in the turn.
+		switch _, wrapped, _, whole := wrapUpWalk(lines[:i+1]); {
+		case wrapped:
+			return agents.FinalAnswer{}, tailDecides
+		case !whole && truncated:
+			return agents.FinalAnswer{}, tailTooShort
+		case !whole && !allValid(lines[:i]):
+			return agents.FinalAnswer{}, tailBroken
 		}
 		at, err := time.Parse(time.RFC3339Nano, r.Timestamp)
 		if err != nil {
-			return agents.FinalAnswer{}, false, true
+			return agents.FinalAnswer{}, tailBroken
 		}
 		text := AssistantText(lines[i])
 		if strings.TrimSpace(text) == "" {
-			return agents.FinalAnswer{}, true, true
+			return agents.FinalAnswer{}, tailDecides
 		}
-		return agents.FinalAnswer{Text: text, At: at}, true, true
+		return agents.FinalAnswer{Text: text, At: at}, tailDecides
 	}
-	return agents.FinalAnswer{}, false, false
+	return agents.FinalAnswer{}, tailTooShort
+}
+
+func allValid(lines [][]byte) bool {
+	for _, l := range lines {
+		if len(bytes.TrimSpace(l)) > 0 && !json.Valid(l) {
+			return false
+		}
+	}
+	return true
+}
+
+// besideTheTurns reports a user record that claude wrote itself and that starts no turn: the
+// summary a compaction leaves, and the traces of a command that ran locally (/model). The name of
+// such a command is told from that of a prompt command, which does start a turn, by the output
+// right after it; local carries that from the later record to the earlier one.
+func besideTheTurns(line []byte, s stopRecord, local bool) (skip, nextLocal bool) {
+	var c struct {
+		IsCompactSummary bool `json:"isCompactSummary"`
+	}
+	if json.Unmarshal(line, &c) == nil && c.IsCompactSummary {
+		return true, false
+	}
+	text := userText(s.Message)
+	switch {
+	case strings.HasPrefix(text, "<local-command-stdout>"), strings.HasPrefix(text, "<local-command-stderr>"):
+		return true, true
+	case strings.HasPrefix(text, "<command-name>"):
+		return local, false
+	case s.IsMeta && strings.HasPrefix(text, "<local-command-caveat>"):
+		return true, false
+	}
+	return false, false
 }

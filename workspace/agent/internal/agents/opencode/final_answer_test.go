@@ -19,6 +19,10 @@ func faSays(finish, more string, content string) string {
 	return fmt.Sprintf(`{"id":"msg_5","type":"assistant","finish":%q,"time":{"created":1791931000002,"completed":1791931008000}%s,"content":[%s]}`, finish, more, content)
 }
 
+func faCompact(reason, status string) string {
+	return fmt.Sprintf(`{"id":"msg_c","type":"compaction","reason":%q,"status":%q,"time":{"created":1791931009500}}`, reason, status)
+}
+
 func TestFinalAnswerV2(t *testing.T) {
 	const text = `{"type":"text","text":"All done."}`
 	done := faSays("stop", "", `{"type":"reasoning","text":"hm"},`+text)
@@ -39,6 +43,10 @@ func TestFinalAnswerV2(t *testing.T) {
 		{"overtaken", []string{faUser, done, faIdle, `{"id":"msg_b","type":"user","text":"more","time":{"created":1791931010000}}`}, ""},
 		{"the turn after it said nothing", []string{faUser, done, faIdle, `{"id":"msg_b","type":"user","text":"more","time":{"created":1791931010000}}`, faIdle}, ""},
 		{"two ends in a row", []string{faUser, done, faIdle, faIdle}, ""},
+		{"compacted by hand after it", []string{faUser, done, faIdle, faCompact("manual", "completed"), faIdle}, "All done."},
+		{"a failed compaction by hand after it", []string{faUser, done, faIdle, faCompact("manual", "failed"), faIdle}, "All done."},
+		{"a compaction by hand runs", []string{faUser, done, faIdle, faCompact("manual", "running")}, ""},
+		{"compacted on its own", []string{faUser, done, faCompact("auto", "completed"), faIdle}, ""},
 		{"nothing", nil, ""},
 	} {
 		var msgs []v2Msg
@@ -49,7 +57,7 @@ func TestFinalAnswerV2(t *testing.T) {
 			}
 			msgs = append(msgs, msg)
 		}
-		ans := finalAnswerV2(msgs)
+		ans, _ := finalAnswerV2(msgs)
 		if ans.Text != c.want {
 			t.Errorf("%s: %q, want %q", c.name, ans.Text, c.want)
 		}
@@ -84,5 +92,67 @@ func TestFinalAnswerFromTheDaemonAndTheStore(t *testing.T) {
 	}
 	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
 		t.Errorf("answered over a row it could not read: %+v", ans)
+	}
+}
+
+func TestFinalAnswerFromRecordedConversations(t *testing.T) {
+	for file, want := range map[string]string{
+		"compaction-ok.messages.json":     "working ok:hello OK",
+		"compaction-failed.messages.json": "",
+	} {
+		_, m := v2Slot(t, file)
+		ans, ok := (agentImpl{}).FinalAnswer(m)
+		if want == "" {
+			want = ans.Text // which text is the fixture's; that there is one is the point
+		}
+		if !ok || ans.Text == "" || ans.Text != want {
+			t.Errorf("%s: %+v %v", file, ans, ok)
+		}
+	}
+}
+
+// Another session of the same directory has the newer conversation.
+func TestFinalAnswerIsOfTheSlotsOwnConversation(t *testing.T) {
+	d, m := v2Slot(t, "")
+	d.addSession(t, "ses_other", "", "1791931000500", "")
+	d.messages["ses_other"] = []string{faUser, faSays("stop", "", `{"type":"text","text":"Of the other."}`), faIdle}
+	sid := session.UUID(m.Dir, m.Name)
+
+	sids.Remove(sid)
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" {
+		t.Errorf("no conversation recorded: %+v %v", ans, ok)
+	}
+	sids.Write(sid, "ses_gone")
+	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
+		t.Errorf("the recorded conversation is gone: %+v", ans)
+	}
+
+	db := openTestStore(t)
+	addStoreSession(t, db, "ses_other", "", 1791931000500, 1791931000500)
+	var raw []json.RawMessage
+	for _, s := range d.messages["ses_other"] {
+		raw = append(raw, json.RawMessage(s))
+	}
+	addStoreMessages(t, db, "ses_other", raw)
+	useTarget(t, deadDaemon(t))
+	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
+		t.Errorf("gone from the store as well: %+v", ans)
+	}
+}
+
+func TestFinalAnswerReadsOnlyTheNewestMessages(t *testing.T) {
+	d, m := v2Slot(t, "")
+	for i := range v2PageSize + 5 {
+		d.messages["ses_a"] = append(d.messages["ses_a"], fmt.Sprintf(`{"id":"msg_0%d","type":"user","text":"old","time":{"created":1791931000001}}`, i))
+	}
+	d.messages["ses_a"] = append(d.messages["ses_a"], faUser, faSays("stop", "", `{"type":"text","text":"All done."}`), faIdle)
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "All done." || d.pages != 1 {
+		t.Errorf("%+v %v after %d pages", ans, ok, d.pages)
+	}
+	for range finalAnswerTail {
+		d.messages["ses_a"] = append(d.messages["ses_a"], faSwitch)
+	}
+	if ans, ok := (agentImpl{}).FinalAnswer(m); ok {
+		t.Errorf("answered without the end in sight: %+v", ans)
 	}
 }
