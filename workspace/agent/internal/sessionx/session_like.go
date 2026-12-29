@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 // LaunchLike is a launch in the working copy of an earlier session and with its settings, every one
@@ -154,7 +155,8 @@ type ThreadSight struct {
 	Display  string
 	// MovedTo is the session that took its place, with MovedAt as its CreatedAt.
 	MovedTo, MovedAt string
-	// Ended: the turn of the first instruction has an outcome, or can no longer get one.
+	// Ended: the work of the first instruction has an outcome, or can no longer get one. A turn that
+	// left a question open does not end it (status.FirstWork).
 	Ended   bool
 	Outcome string
 	EndedAt string
@@ -184,13 +186,20 @@ func ThreadOf(name, created string) ThreadSight {
 		}
 	}
 	sid := session.UUID(m.Dir, m.Name)
-	t, done := status.ReadFirstTurn(sid)
+	work := status.FirstWork(sid)
+	if work.Unread {
+		if id, known := openQuestion(m); known {
+			status.SettleUnread(sid, work.Turn, id)
+			work = status.FirstWork(sid)
+		}
+	}
 	switch {
-	case done:
-		s.Ended, s.Outcome, s.EndedAt = true, t.Outcome, t.EndedAt
+	case work.Ended && !work.Unseen:
+		s.Ended, s.Outcome, s.EndedAt = true, work.Outcome, work.At
+	case work.Asking && s.MovedTo == "":
 	case m.InitialPromptState == session.InitialPromptFailed:
 		s.Ended, s.Outcome = true, ThreadNotDelivered
-	case m.InitialPromptState == session.InitialPromptUnknown || status.FirstTurnOver(sid) || s.MovedTo != "":
+	case m.InitialPromptState == session.InitialPromptUnknown || work.Unseen || s.MovedTo != "":
 		s.Ended, s.Outcome = true, ThreadUnseen
 	}
 	return s
@@ -203,4 +212,25 @@ func CreatedLike(body []byte) (name, created, display string, err error) {
 		err = fmt.Errorf("an answer without a session")
 	}
 	return made.Name, made.CreatedAt, made.Display, err
+}
+
+// loseQuestionWithPane ends the wait for a question of a Terminal session whose pane is gone. A
+// Managed one comes back with its thread. tmux is asked again, because the list takes a failed probe
+// for "nothing runs", and what is lost here stays lost.
+//
+// It reports false when tmux could not say.
+func loseQuestionWithPane(m session.Meta) bool {
+	sid := session.UUID(m.Dir, m.Name)
+	if m.DriverKind() == session.DriverManaged {
+		return true
+	}
+	work := status.FirstWork(sid) // before the look at tmux: a question put after it is not lost
+	if !work.Asking {
+		return true
+	}
+	live, err := tmuxx.LiveSessionNamesChecked()
+	if err == nil && !live[m.Name] {
+		status.LoseQuestion(sid, work.Question)
+	}
+	return err == nil
 }

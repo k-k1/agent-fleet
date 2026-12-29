@@ -96,8 +96,8 @@ type inputReq struct {
 // the caller then returns at once. The order is the contract
 // (session_input_answers_test.go pins it), not the layout.
 type inputRun struct {
-	// w is the response writer. Once admitPeer counted a peer message it is a statusRecorder, so
-	// settlePeer can tell whether the message was taken.
+	// w is the response writer. From the point where admitPeer counts a peer message it is a
+	// statusRecorder, so settlePeer can tell whether the message was taken.
 	w    http.ResponseWriter
 	r    *http.Request
 	name string
@@ -410,7 +410,7 @@ func (c *inputRun) deliver() {
 	case len(req.Seq) > 0:
 		c.sendSeq()
 	default:
-		if c.reachComposer() && c.typePrompt() {
+		if reachComposer(c.w, c.name) && c.typePrompt() {
 			c.recordPrompt()
 			c.answerPrompt()
 		}
@@ -476,23 +476,29 @@ func (c *inputRun) deliverWhenReady() {
 }
 
 // resolvePane finds the running Terminal session's pane.
-func (c *inputRun) resolvePane() bool {
-	w, name := c.w, c.name
-	c.tn = session.TmuxName(name)
-	if !tmuxx.HasSession(c.tn) {
+func (c *inputRun) resolvePane() (ok bool) {
+	c.tn, c.pane, ok = terminalPane(c.w, c.name)
+	return ok
+}
+
+// terminalPane is the tmux name and active pane an input to a Terminal session goes to, for /input
+// and /turn. It answers the request when there is none.
+func terminalPane(w http.ResponseWriter, name string) (tn, pane string, ok bool) {
+	tn = session.TmuxName(name)
+	if !tmuxx.HasSession(tn) {
 		m, ok := session.ReadMeta(name)
 		writeStoppedInput(w, m, ok)
-		return false
+		return "", "", false
 	}
 	// Resolve the active pane id. send-keys takes a target-PANE, where tmux's "="
 	// exact-session prefix is read literally ("can't find pane: =claude_x"); a
 	// globally-unique pane id (%N) is unambiguous and avoids tmux's prefix matching.
-	c.pane = tmuxx.SessionPaneID(c.tn)
-	if c.pane == "" {
+	pane = tmuxx.SessionPaneID(tn)
+	if pane == "" {
 		httpx.WriteErr(w, http.StatusInternalServerError, "no_pane", "could not resolve session pane")
-		return false
+		return "", "", false
 	}
-	return true
+	return tn, pane, true
 }
 
 // sendKeys sends the named keys of a {keys} body.
@@ -633,9 +639,9 @@ func (c *inputRun) sendSeq() {
 }
 
 // reachComposer refuses a pane whose input box is not the conversation's: text typed there would
-// be taken as something else.
-func (c *inputRun) reachComposer() bool {
-	w, name := c.w, c.name
+// be taken as something else. Every prompt a member or another sender types through /input or /turn
+// passes it before submitPromptTUI.
+func reachComposer(w http.ResponseWriter, name string) bool {
 	// While the usage-limit menu (/rate-limit-options) is up, typed characters become MENU
 	// SELECTIONS — the same misdelivery class as the agents view below, so refuse here.
 	// Unlike the agents view we do NOT recover in place (as LeaveAgentsView does), because

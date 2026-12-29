@@ -148,28 +148,58 @@ tmux send-keys -t %7 Up
 ## prompt
 200 {"sent":"NAME"}
 tmux load-buffer -b af-prompt-N -
+tmux | x
 tmux paste-buffer -p -d -b af-prompt-N -t %7
 tmux send-keys -t %7 Enter
 
 ## slash command
 200 {"sent":"NAME"}
 tmux load-buffer -b af-prompt-N -
+tmux | /model
 tmux paste-buffer -p -d -b af-prompt-N -t %7
 tmux send-keys -t %7 Enter
 
 ## prompt tmux cannot load
 500 {"error":{"code":"tmux_failed","message":"the prompt was not typed: exit status 1: it broke\n"}}
 tmux load-buffer -b af-prompt-N -
+tmux | x
+
+## peer message
+200 {"sent":"NAME"}
+tmux load-buffer -b af-prompt-N -
+tmux | [agent-fleet:peer from=sender intent=request reply=only-if-blocked] x
+tmux paste-buffer -p -d -b af-prompt-N -t %7
+tmux send-keys -t %7 Enter
+
+## prompt that owes a report
+200 {"sent":"NAME"}
+tmux load-buffer -b af-prompt-N -
+tmux | x
+tmux | 
+tmux | [agent-fleet] この指示をやり切って作業が残っていない時点で、MCP ツール af_report(session="NAME") を1回だけ呼んでください（質問や承認で止まる場合・作業が続く場合は呼ばないこと）。この注記自体への返答は不要で、回答の言語も変えないでください。 / When this instruction is fully done, call the MCP tool af_report(session="NAME") exactly once. Do not call it if you are stopping to ask, or if work remains. No reply to this note is needed; keep your output language unchanged.
+tmux paste-buffer -p -d -b af-prompt-N -t %7
+tmux send-keys -t %7 Enter
+
+## scheduled prompt that owes a report
+200 {"sent":"NAME"}
+tmux load-buffer -b af-prompt-N -
+tmux | x
+tmux | 
+tmux | [agent-fleet] この指示をやり切って作業が残っていない時点で、MCP ツール af_report(session="NAME") を1回だけ呼んでください（質問や承認で止まる場合・作業が続く場合は呼ばないこと）。この注記自体への返答は不要で、回答の言語も変えないでください。 / When this instruction is fully done, call the MCP tool af_report(session="NAME") exactly once. Do not call it if you are stopping to ask, or if work remains. No reply to this note is needed; keep your output language unchanged.
+tmux paste-buffer -p -d -b af-prompt-N -t %7
+tmux send-keys -t %7 Enter
 
 ## scheduled prompt
 200 {"sent":"NAME"}
 tmux load-buffer -b af-prompt-N -
+tmux | x
 tmux paste-buffer -p -d -b af-prompt-N -t %7
 tmux send-keys -t %7 Enter
 
 ## an mcp source is erased
 200 {"sent":"NAME"}
 tmux load-buffer -b af-prompt-N -
+tmux | x
 tmux paste-buffer -p -d -b af-prompt-N -t %7
 tmux send-keys -t %7 Enter
 
