@@ -35,7 +35,11 @@ func (k *Keeper) localOf(t time.Time, v Voice) time.Time {
 	if err != nil {
 		return t.In(k.Zone())
 	}
-	return t.In(book.at(t, k.Zone(), v).place())
+	book = book.at(t, k.Zone(), v)
+	if local := t.In(book.place()); local.Format(time.DateOnly) <= book.Date {
+		return local
+	}
+	return t.In(k.Zone()) // over in the zone it began in, and not yet in the one of now
 }
 
 // Morning writes the day's summary at summaryHour without an open view, once the member was told of it.
@@ -63,23 +67,47 @@ func (k *Keeper) Morning(ctx context.Context) error {
 	ctx, cancel = context.WithTimeout(ctx, assistfacts.CollectTimeout)
 	defer cancel()
 	_, m, err := k.open(ctx, handed)
-	if err != nil || m == nil || len(m.Facts) == 0 { // nothing waits: that is no reason to call the member
-		return err
+	if m != nil && len(m.Facts) > 0 { // nothing waits: that is no reason to call the member
+		k.unsent = append(k.unsent, m.ID)
+		err = errors.Join(err, k.notifyUnsent())
 	}
-	if v.quiet(at) {
-		k.unsent = append(k.unsent, m.ID) // Day puts it once they are over
+	return err
+}
+
+// notifyUnsent puts the notifications that wait, by the voice of now: in the quiet hours they go on
+// waiting, and once the member paused the messages they are dropped. Of RunDay's goroutine alone.
+func (k *Keeper) notifyUnsent() error {
+	if len(k.unsent) == 0 {
 		return nil
 	}
-	if err := k.Notify(m.ID); err != nil {
-		k.unsent = append(k.unsent, m.ID)
-		return fmt.Errorf("message %s has no notification yet: %w", m.ID, err)
+	unlock, err := k.lock()
+	if err != nil {
+		return err
 	}
-	return nil
+	defer unlock()
+	v, err := k.voice()
+	switch {
+	case err != nil:
+		return err
+	case !v.speaksByDay():
+		k.unsent = nil
+		return nil
+	case v.quiet(k.localOf(k.Now(), v)):
+		return nil
+	}
+	k.unsent = slices.DeleteFunc(k.unsent, func(id string) bool {
+		e := k.Notify(id)
+		if e != nil {
+			err = fmt.Errorf("message %s has no notification yet: %w", id, e)
+		}
+		return e == nil
+	})
+	return err
 }
 
 // cover takes the events that a summary of the day was written with for told, also those it left to
 // "To do": otherwise the night's would follow it at once as a message of their own. Under lock.
-func (k *Keeper) cover(facts []Fact) error {
+func (k *Keeper) cover(facts []assistfacts.Fact) error {
 	v, err := k.voice()
 	if err != nil || !v.speaksByDay() {
 		return err
@@ -90,8 +118,9 @@ func (k *Keeper) cover(facts []Fact) error {
 		return err
 	}
 	was := len(book.Told)
-	for _, f := range facts {
-		age, is := ageOf(f.Fact)
+	for _, x := range facts {
+		f := Fact{Fact: x}
+		age, is := ageOf(x)
 		since, err := time.Parse(time.RFC3339, f.Since)
 		// One that is not old enough yet can still become a message.
 		if is && err == nil && f.Seen == assistfacts.SeenNow && now.Sub(since) >= age && !slices.Contains(book.Told, event(f)) {
@@ -127,7 +156,8 @@ func fromCP(ctx context.Context) (Handed, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxHanded)).Decode(&out); err != nil {
 		return Handed{}, fmt.Errorf("the Control Plane's facts: %w", err)
 	}
-	if out.Facts == nil || len(out.Sources) == 0 { // some other JSON is not "nothing waits"
+	// Some other JSON is not "nothing waits", and nor is an answer that could read nothing.
+	if out.Facts == nil || !slices.ContainsFunc(out.Sources, func(s assistfacts.Source) bool { return s.Read }) {
 		return Handed{}, errors.New("the Control Plane's answer holds no facts")
 	}
 	return out, nil

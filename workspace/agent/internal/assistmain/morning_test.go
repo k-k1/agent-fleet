@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -220,15 +221,139 @@ func TestTheControlPlanesAnswer(t *testing.T) {
 	if h, err := fromCP(context.Background()); err != nil || len(h.Sources) != 1 {
 		t.Errorf("%+v %v", h, err)
 	}
-	for _, b := range []string{`{}`, `<html>`, `{"facts":null,"sources":[{"name":"queues"}]}`, `{"facts":[],"sources":[]}`} {
+	for _, b := range []string{`{}`, `<html>`, `{"facts":null,"sources":[{"name":"queues","read":true}]}`, `{"facts":[],"sources":[]}`, `{"facts":[],"sources":[{"name":"queues","read":false}]}`} {
 		if body = b; true {
 			if _, err := fromCP(context.Background()); err == nil {
 				t.Errorf("%s is taken for an answer", b)
 			}
 		}
 	}
-	status, body = http.StatusUnauthorized, `{"facts":[],"sources":[{"name":"queues"}]}`
+	status, body = http.StatusUnauthorized, `{"facts":[],"sources":[{"name":"queues","read":true}]}`
 	if _, err := fromCP(context.Background()); err == nil {
 		t.Error("a refusal is taken for an answer")
 	}
+}
+
+func TestAPauseDropsTheNotificationThatWaits(t *testing.T) {
+	yes, no := true, false
+	f, _ := atEight(t)
+	f.change(VoiceChange{Quiet: &Quiet{From: 22, To: 10}})
+	f.morning()
+	f.change(VoiceChange{Off: &yes})
+	f.now = f.now.Add(2 * time.Hour)
+	f.day()
+	f.change(VoiceChange{Off: &no})
+	if f.day(); len(f.noticed) != 0 {
+		t.Errorf("notified = %v", f.noticed)
+	}
+
+	f, _ = atEight(t) // the quiet hours change during the collection
+	collect := f.k.Collect
+	f.k.Collect = func(ctx context.Context, x bool) (assistfacts.Snapshot, error) {
+		f.change(VoiceChange{Quiet: &Quiet{From: 22, To: 10}})
+		return collect(ctx, x)
+	}
+	if ms := f.morning(); len(ms) != 1 || len(f.noticed) != 0 {
+		t.Errorf("messages = %+v, notified = %v", ms, f.noticed)
+	}
+}
+
+// The text of the morning goes only where the message that tells of it said, up to the call.
+func TestTheMorningAsksForItsOwnConsentAgain(t *testing.T) {
+	other := chatx.Destination{Kind: "claude", Route: "bedrock"}
+	f, calls := atEight(t)
+	f.probe = func() {
+		f.to = other
+		f.change(VoiceChange{Seen: &other, Terms: dayTerms})
+		f.to = home
+		f.change(VoiceChange{Seen: &home}) // an older Console
+	}
+	if ms := f.morning(); len(ms) != 1 || ms[0].Said.State != SaidFailed || len(*calls) != 0 {
+		t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+	}
+}
+
+func TestADayOfAMemberWhoWentWest(t *testing.T) {
+	f, _ := atEight(t)
+	honolulu, err := time.LoadLocation("Pacific/Honolulu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.k.Zone = func() *time.Location { return honolulu }
+	if ms := f.morning(); len(ms) != 0 { // 08:01 in Tokyo, where the day of the 28th began
+		t.Errorf("the 29th is written on the 28th: %+v", ms)
+	}
+	f.now = time.Date(2026, 12, 29, 8, 1, 0, 0, honolulu)
+	if ms := f.morning(); len(ms) != 1 || ms[0].Day != "2026-12-29" {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+// Such an Agent can have written today's under the date of the workspace, before or beside this one.
+func TestASummaryOfAnEarlierAgentCounts(t *testing.T) {
+	f, _ := atEight(t)
+	rec, err := f.k.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Messages = append(rec.Messages, Message{ID: "old", Kind: KindSummary, Day: "2026-12-28", At: f.now.UTC().Format(time.RFC3339)})
+	if err := f.k.save(rec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ms := f.morning(); len(ms) != 1 || ms[0].ID != "old" {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+// What the view's summary holds is not told by a message that was under way beside it.
+func TestASummaryTakesThePlaceOfTheMessageUnderWay(t *testing.T) {
+	f, _ := atEight(t)
+	f.probe = func() {
+		f.probe = nil
+		f.now = f.now.Add(time.Second)
+		f.open()
+		f.k.writes.Wait()
+	}
+	ms := f.day()
+	if len(ms) != 2 || ms[1].Kind != KindSummary || len(f.noticed) != 0 {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+// A caller in the workspace can hand down what it likes. It silences no event.
+func TestOnlyTheAgentsOwnFactsAreCovered(t *testing.T) {
+	f, _ := atEight(t)
+	event := f.own.Facts[0]
+	f.own.Facts = []assistfacts.Fact{f.happened("session", "question", "a", time.Hour), f.happened("session", "question", "b", time.Hour), f.happened("session", "question", "c", time.Hour)}
+	if _, err := f.k.Open(context.Background(), Handed{Facts: []Fact{{Fact: event}}}); err != nil {
+		t.Fatal(err)
+	}
+	f.own.Facts = append(f.own.Facts, event)
+	if ms := f.day(); len(ms) != 3 || keys(ms[2].Facts) != event.Key {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+func TestAStoredSummaryIsNotifiedWhateverFailsAfterIt(t *testing.T) {
+	f, _ := atEight(t)
+	if err := f.k.saveThreads([]Thread{{ID: "t1", Key: "k", Version: "v", State: ThreadStarting, At: f.now.UTC().Format(time.RFC3339)}}); err != nil {
+		t.Fatal(err)
+	}
+	path := f.k.threadsPath()
+	var broken sync.Once // the model's call asks for the path too
+	f.k.Path = func(p string) func() string {
+		return func() string {
+			if b, err := os.ReadFile(p); err == nil && strings.Contains(string(b), `"2026-12-29"`) { // the summary is stored
+				broken.Do(func() {
+					_ = os.Remove(path)
+					_ = os.MkdirAll(path+"/x", 0o700)
+				})
+			}
+			return p
+		}
+	}(f.k.Path())
+	if err := f.k.Morning(context.Background()); err == nil || len(f.noticed) != 1 {
+		t.Errorf("err = %v, notified = %v", err, f.noticed)
+	}
+	f.k.writes.Wait()
 }

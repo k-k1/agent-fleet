@@ -193,7 +193,7 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	return v, err
 }
 
-// open is Open. daily is the day's summary when this call wrote it.
+// open is Open. daily is the day's summary when this call wrote it, also beside an error that came after.
 func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Message, err error) {
 	asked := k.Now()
 	voice, voiceView := k.voiceNow()
@@ -284,6 +284,12 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 			daily = &m
 		}
 	}
+	if daily != nil {
+		// Before the summary: one that was not stored after all is written at the next look, with these.
+		if err := k.cover(own.Facts); err != nil {
+			log.Printf("assistant: %v", err)
+		}
+	}
 	if rec.said {
 		// Checked last thing before the record is replaced: a summary nobody was shown would stand
 		// for the whole day, and the waits before it (the collection, the lock, the disk) are long.
@@ -296,23 +302,19 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 			return View{}, nil, err
 		}
 	}
-	if daily != nil {
-		if err := k.cover(facts); err != nil {
-			log.Printf("assistant: %v", err)
-		}
-	}
 	if writing != nil {
-		told := rec.told(writing.ID)
+		// Taken here: v is the result, which a return below replaces.
+		in := material{facts: facts, offers: v.Offers, extracts: own.Extracts, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning}
 		k.writes.Add(1)
 		go func() {
 			defer k.writes.Done()
-			k.speak(writing.ID, *voice.Seen, press != "", material{facts: facts, offers: v.Offers, extracts: own.Extracts, unsure: writing.Unsure, told: told})
+			k.speak(writing.ID, *voice.Seen, press != "", in)
 		}()
 	}
 	// After the lines about them: the other way round, a request given up in between loses a line.
 	if threadsChanged {
 		if err := k.saveThreads(rec.Threads); err != nil {
-			return View{}, nil, err
+			return View{}, daily, err
 		}
 	}
 	v.Messages, v.ReadTo, v.Threads = k.shown(rec.Messages), rec.ReadTo, append([]Thread{}, rec.Threads...)

@@ -229,10 +229,8 @@ type draft struct {
 // message is stored only after it, so whatever ends the Agent in between costs a message and never
 // writes one twice.
 func (k *Keeper) Day(ctx context.Context) error {
-	if len(k.unsent) > 0 {
-		if v, err := k.voice(); err == nil && !v.quiet(k.localOf(k.Now(), v)) {
-			k.unsent = slices.DeleteFunc(k.unsent, func(id string) bool { return k.Notify(id) == nil })
-		}
+	if err := k.notifyUnsent(); err != nil {
+		log.Printf("assistant: %v", err)
 	}
 	if k.draft != nil {
 		return k.finish(ctx) // no second call for it
@@ -337,7 +335,7 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 	if err := k.saveDayBook(book); err != nil || !place {
 		return in, v, err
 	}
-	in.facts, in.offers, in.day, in.from = facts, k.offers(own.Facts), true, v.day.From
+	in.facts, in.offers, in.day, in.from, in.after = facts, k.offers(own.Facts), true, v.day.From, rec.daily()
 	for _, e := range own.Extracts { // of the sessions it is about: the others are the summary's
 		if slices.ContainsFunc(facts, func(f Fact) bool {
 			return slices.ContainsFunc(f.Sessions, func(s assistfacts.SessionRef) bool { return s.Name == e.Session })
@@ -393,7 +391,8 @@ func (k *Keeper) finish(ctx context.Context) error {
 	d, now := k.draft, k.Now()
 	left, whole, unsure := k.left(d.in.facts, own.Facts, rec.Threads)
 	unsure = unsure && now.Sub(d.at) < unsureFor
-	if len(left) == 0 && !unsure || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {
+	covered := rec.daily() != d.in.after // by a summary written since
+	if covered || len(left) == 0 && !unsure || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {
 		k.draft = nil
 		return nil
 	}

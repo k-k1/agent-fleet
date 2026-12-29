@@ -108,13 +108,28 @@ func (r record) due(asked, now time.Time, press string) (day string, due bool) {
 	day = asked.Format(time.DateOnly)
 	taken := []string{day, now.Format(time.DateOnly), asked.AddDate(0, 0, 1).Format(time.DateOnly)}
 	summary := func(m Message) bool { return m.Kind == KindSummary }
+	ofDay := func(m Message) bool {
+		// An Agent from before this one named the day by the workspace's zone.
+		at, err := time.Parse(time.RFC3339, m.At)
+		return slices.Contains(taken, m.Day) || m.Day != "" && err == nil && at.In(asked.Location()).Format(time.DateOnly) == day
+	}
 	if (asked.Hour() >= summaryHour || !slices.ContainsFunc(r.Messages, summary)) &&
-		!slices.ContainsFunc(r.Messages, func(m Message) bool { return summary(m) && slices.Contains(taken, m.Day) }) {
+		!slices.ContainsFunc(r.Messages, func(m Message) bool { return summary(m) && ofDay(m) }) {
 		return day, true
 	}
 	return "", press != "" && !slices.ContainsFunc(r.Messages, func(m Message) bool {
 		return m.Said != nil && m.Said.State == SaidWriting && !m.lost(now)
 	})
+}
+
+// daily is the id of the newest summary of a day.
+func (r record) daily() string {
+	for _, m := range slices.Backward(r.Messages) {
+		if m.Kind == KindSummary && m.Day != "" {
+			return m.ID
+		}
+	}
+	return ""
 }
 
 // pressed: the message of this press is there.
@@ -156,11 +171,14 @@ type material struct {
 	extracts []assistfacts.Extract
 	unsure   []Unsure
 	told     map[string]bool
-	// day is set for a message during the day: from is the beginning (dayVoice.From) and zone the place
-	// of the day it was claimed in.
-	day  bool
-	from string
-	zone *time.Location
+	// day is set for a message during the day: from is the beginning (dayVoice.From), zone the place of
+	// the day it was claimed in, and after the last summary of a day before it.
+	day   bool
+	from  string
+	zone  *time.Location
+	after string
+	// morning is set for the summary that nobody asked for.
+	morning bool
 }
 
 // allowed reports whether v lets this call go to to.
@@ -168,7 +186,7 @@ func (k *Keeper) allowed(v Voice, to chatx.Destination, pressed bool, in materia
 	if in.day {
 		return v.modelByDay(to) && v.day.From == in.from && !v.quiet(k.Now().In(in.zone))
 	}
-	return v.speaks(pressed) && *v.Seen == to
+	return v.speaks(pressed) && *v.Seen == to && (!in.morning || v.modelByDay(to))
 }
 
 var errMalformed = errors.New("the reply does not have the agreed form") // without a word of it
@@ -198,7 +216,7 @@ func (k *Keeper) speak(id string, to chatx.Destination, pressed bool, in materia
 	if m.Said == nil || m.Said.State != SaidWriting {
 		return
 	}
-	if v, verr := k.voice(); err != nil || verr != nil || !v.speaks(pressed) || *v.Seen != to || quoted && v.NoExtracts {
+	if v, verr := k.voice(); err != nil || verr != nil || !k.allowed(v, to, pressed, in) || quoted && v.NoExtracts {
 		m.Said = &Said{State: SaidFailed}
 	} else {
 		m.Said, m.Facts, m.More = &said, chosen, len(in.facts)-len(chosen)
