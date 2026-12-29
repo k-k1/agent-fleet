@@ -175,8 +175,19 @@ func ensureRouteServe(m session.Meta) (string, int, error) {
 	return startRouteServe(m)
 }
 
-// routeServeStartTimeout bounds the wait for a new private server's probe; a var for tests.
+// routeServeStartTimeout bounds the wait for a new private server's probe, all attempts of one
+// start together; a var for tests.
 var routeServeStartTimeout = 20 * time.Second
+
+// routeServeStartAttempts is how many processes one start may run. A server that exits before it
+// answers is started again on another port, because another process can take the port between
+// freeLoopbackPort and the server's bind (measured: opencode 2.7.0 then exits with status 1).
+// Any early exit counts, since only opencode's own wording tells a taken port from another
+// failure; the bound keeps a server that can never start from being tried on and on.
+const routeServeStartAttempts = 3
+
+// errRouteServeExited marks an attempt whose process ended before it answered.
+var errRouteServeExited = errors.New("opencode: the session's server exited before answering")
 
 // startRouteServe starts m's private server. The caller holds the session's lock.
 func startRouteServe(m session.Meta) (string, int, error) {
@@ -205,13 +216,34 @@ func startRouteServe(m session.Meta) (string, int, error) {
 	if err := PrepareStart(spec); err != nil {
 		return "", 0, err
 	}
+	deadline := time.Now().Add(routeServeStartTimeout)
+	for attempt := 1; ; attempt++ {
+		rs, err := launchRouteServe(m, spec, plan, token, deadline)
+		if err == nil {
+			started = true
+			return rs.addr, rs.gen, nil
+		}
+		if !errors.Is(err, errRouteServeExited) || attempt >= routeServeStartAttempts || !time.Now().Before(deadline) {
+			return "", 0, err
+		}
+		log.Printf("opencode: session %s: route server start %d of %d failed, trying another port: %v", m.Name, attempt, routeServeStartAttempts, err)
+	}
+}
+
+// launchRouteServe is one attempt of startRouteServe: one process on a port of its own, answering
+// by deadline. After an error nothing of the attempt is left running or registered. The error is
+// errRouteServeExited when the process ended by itself: token is then still valid for another
+// attempt, while a server that had to be stopped took it along.
+func launchRouteServe(m session.Meta, spec LaunchSpec, plan agents.RoutePlan, token string, deadline time.Time) (*routeServe, error) {
 	port, err := freeLoopbackPort()
 	if err != nil {
-		return "", 0, fmt.Errorf("opencode: no loopback port for the session's server: %w", err)
+		return nil, fmt.Errorf("opencode: no loopback port for the session's server: %w", err)
 	}
+	// A new password for every attempt: when another process holds the port, the probes below have
+	// sent it this one.
 	password, err := genServePassword()
 	if err != nil {
-		return "", 0, fmt.Errorf("opencode: cannot prepare the session server's password: %w", err)
+		return nil, fmt.Errorf("opencode: cannot prepare the session server's password: %w", err)
 	}
 	rs := &routeServe{name: m.Name, addr: "http://127.0.0.1:" + port, password: password, token: token, done: make(chan struct{})}
 	cmd := exec.Command(spec.Bin, "serve", "--hostname", "127.0.0.1", "--port", port)
@@ -224,7 +256,7 @@ func startRouteServe(m session.Meta) (string, int, error) {
 	routeServes.mu.Lock()
 	if routeServes.closed {
 		routeServes.mu.Unlock()
-		return "", 0, errors.New("opencode: the workspace is stopping; no session server starts now")
+		return nil, errors.New("opencode: the workspace is stopping; no session server starts now")
 	}
 	routeServes.byName[m.Name] = rs
 	routeServes.mu.Unlock()
@@ -235,15 +267,14 @@ func startRouteServe(m session.Meta) (string, int, error) {
 			delete(routeServes.byName, m.Name)
 		}
 		routeServes.mu.Unlock()
-		return "", 0, fmt.Errorf("opencode: failed to start the session's server: %w", err)
+		return nil, fmt.Errorf("opencode: failed to start the session's server: %w", err)
 	}
 	defer tail.Settle()
-	deadline := time.Now().Add(routeServeStartTimeout)
 	for time.Now().Before(deadline) {
 		select {
 		case <-rs.done:
-			deadline = time.Now() // exited before answering; the error below carries its stderr
-			continue
+			// Reaped and unregistered by waitRouteServe, so there is nothing to stop.
+			return nil, tail.Wrap(fmt.Errorf("%w (%v)", errRouteServeExited, cmd.ProcessState))
 		case <-time.After(200 * time.Millisecond):
 		}
 		if healthy(rs.addr) {
@@ -251,15 +282,14 @@ func startRouteServe(m session.Meta) (string, int, error) {
 			routeServes.gen++
 			rs.gen, rs.up = routeServes.gen, true
 			routeServes.mu.Unlock()
-			started = true
 			go monitorRouteEvents(rs)
 			log.Printf("opencode: session %s: route server started (gen %d, pid %d, %s)", m.Name, rs.gen, cmd.Process.Pid, rs.addr)
-			return rs.addr, rs.gen, nil
+			return rs, nil
 		}
 	}
 	err = tail.Wrap(errors.New("opencode: the session's server did not start in time"))
 	stopRouteServeLocked(rs, "start failed")
-	return "", 0, err
+	return nil, err
 }
 
 // startPinned starts rs's process from a goroutine that holds its OS thread until the process
@@ -461,8 +491,8 @@ func routeServeSecretEnv() []string {
 }
 
 // freeLoopbackPort asks the kernel for a free loopback port. Another process can take it before
-// the server binds; the server then fails to start and the probe, which needs this server's
-// password, cannot mistake the other one for it.
+// the server binds; the server then exits and startRouteServe tries another port; the probe, which
+// needs this server's password, cannot mistake the other one for it.
 //
 // A var so a test can make the replacement of a dead server get the very port that server freed.
 var freeLoopbackPort = func() (string, error) {
