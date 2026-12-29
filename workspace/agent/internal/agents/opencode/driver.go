@@ -21,8 +21,6 @@ package opencode
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -720,7 +718,9 @@ func (h *threadHandle) accept(in agents.TurnInput) (queued bool, err error) {
 	if strings.TrimSpace(in.Prompt) == "" && len(in.Attachments) == 0 {
 		return false, errors.New("empty prompt")
 	}
-	in.ClientMessageID = normalizeMsgID(in.ClientMessageID)
+	// Kept as given: the create's first-turn ledger and the Console match the turn and the queue
+	// entry by this id, so a rewritten one reads as somebody else's input.
+	in.ClientMessageID = agents.NormalizeMsgID(in.ClientMessageID)
 	h.mu.Lock()
 	if !h.alive {
 		h.mu.Unlock()
@@ -732,6 +732,10 @@ func (h *threadHandle) accept(in agents.TurnInput) (queued bool, err error) {
 		// structured reply (Respond).
 		h.mu.Unlock()
 		return false, errQuestionPending
+	}
+	if acceptedUnderPrefixedID(h.name, in.ClientMessageID) {
+		h.mu.Unlock()
+		return false, nil
 	}
 	if _, dup := h.tq().Accept(in); dup {
 		h.mu.Unlock()
@@ -1280,19 +1284,11 @@ func serveAbort(addr, ses string) error {
 
 // --- pure mapping helpers (unit-tested) ---------------------------------------
 
-// normalizeMsgID gives a ClientMessageID opencode's message id shape (the msg prefix). An empty
-// id is assigned here, by AF (§4).
-func normalizeMsgID(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		b := make([]byte, 12)
-		_, _ = rand.Read(b)
-		return "msg_af" + hex.EncodeToString(b)
-	}
-	if strings.HasPrefix(id, "msg") {
-		return id
-	}
-	return "msg_af_" + id
+// acceptedUnderPrefixedID reports a resend of an input the persisted ledger holds as
+// "msg_af_"+id: earlier Agents prefixed every id that did not start with "msg", and an update
+// must not let such a resend run twice.
+func acceptedUnderPrefixedID(name, id string) bool {
+	return !strings.HasPrefix(id, "msg") && ledger.Seen(name, "msg_af_"+id)
 }
 
 // agentForMode maps the ThreadSettings.Mode vocabulary (the same vocabulary as

@@ -30,7 +30,8 @@ export interface PendingEcho {
   messageID?: string;
 }
 
-// The "msg" prefix is the one opencode leaves alone (normalizeMsgID), so the id comes back as sent.
+// The "msg" prefix is opencode's own id shape: an Agent that still rewrites other ids leaves these
+// alone, so the id comes back as sent.
 const CONSOLE_MESSAGE_ID = "msg_console_";
 export const newMessageID = (): string =>
   CONSOLE_MESSAGE_ID + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);

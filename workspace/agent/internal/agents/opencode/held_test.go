@@ -180,9 +180,9 @@ func TestFirstStopDuringTheBusyCheckKeepsTheInput(t *testing.T) {
 	waitState(t, h, agents.TurnCompleted)
 }
 
-// #1257 on a real driver: opencode rewrites the ClientMessageID it is given (normalizeMsgID),
-// so an operator prompt is found by its instruction row, not by an id the caller minted. An
-// archive that drops it while it waits reports that row, and the pump then never sends it.
+// #1257 on a real driver: an operator prompt carries no id of the caller's, so it is found by its
+// instruction row. An archive that drops it while it waits reports that row, and the pump then
+// never sends it.
 func TestHeldOperatorInputIsFoundByItsRowAndNeverRunsOnceDropped(t *testing.T) {
 	m, srv := newMockServe(t)
 	h := newTestHandle(t, srv)
