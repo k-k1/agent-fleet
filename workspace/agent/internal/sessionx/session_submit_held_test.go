@@ -900,8 +900,9 @@ func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
 	answer := captureBootPane
 	// A pause as long as the window: the watch's first read is its last.
 	submitCheckWindow, submitCheckEvery = 100*time.Millisecond, 100*time.Millisecond
-	// What a late watch read may take of this before no look is started at all.
-	eraseBudget = 2 * time.Second
+	// Room on both sides: about a second for a late watch read before no look is started at all,
+	// and about a second under sendLockWait.
+	eraseBudget = 1500 * time.Millisecond
 	prevPause := submitPause
 	t.Cleanup(func() { submitPause = prevPause })
 	entered := false // submitPause comes right before the Enter
@@ -919,7 +920,7 @@ func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
 			// Late on purpose: an erase given a whole budget from its own start would end
 			// past the bound below.
 			watched = time.Now()
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 			return held, nil
 		}
 		by, _ = ctx.Deadline()
@@ -930,8 +931,12 @@ func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
 			return held, nil
 		}
 	}
+	start := time.Now()
 	if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
 		t.Errorf("err = %v, want the text reported as left", err)
+	}
+	if took := time.Since(start); took > sendLockWait {
+		t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
 	}
 	if looks != 2 {
 		t.Fatalf("%d reads after the Enter, want the watch's one and the erase's look ahead", looks)
@@ -943,10 +948,6 @@ func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
 	}
 	if latest := watched.Add(eraseBudget); by.After(latest) {
 		t.Errorf("the look's deadline is %v past the budget", by.Sub(latest))
-	}
-	// Loose: only that nothing waits on after the look's deadline.
-	if past := time.Since(by); past > 2*time.Second {
-		t.Errorf("held the pane %v past the erase's deadline", past)
 	}
 	if got, want := p.keys(), heldPrompt+keyEnter; got != want {
 		t.Errorf("keys = %q, want %q", got, want)
