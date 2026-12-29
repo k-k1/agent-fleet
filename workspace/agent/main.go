@@ -350,6 +350,7 @@ func serve() {
 	// (#1255): a crash can leave them behind a deleted or archived session. The drop hook goes
 	// in first, so an operator or scheduled prompt swept here is reported (#1257).
 	sessionx.InstallHeldDropHook()
+	sessionx.WireProjectPrompts()
 	agents.SweepHeld()
 	// Peer messages waiting for a user's answer (#1031) get their delivery loops back.
 	sessionx.ResumePendingPeers()

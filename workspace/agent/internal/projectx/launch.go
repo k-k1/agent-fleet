@@ -23,15 +23,20 @@ type Launch struct {
 	Dir   string // the base working copy
 	Block string
 
-	was os.FileInfo
-	id  string
+	was, meta os.FileInfo // the copy and its version control data
+	id        string
 }
 
 // Still says whether Dir holds the very working copy that was checked. A launch asks again around
 // the start of the process: checking the other repositories and making a worktree take time.
 func (l Launch) Still() bool {
 	is, err := os.Stat(l.Dir)
-	return err == nil && os.SameFile(l.was, is) && gitx.WorkingCopyID(l.Dir) == l.id
+	if err != nil || !os.SameFile(l.was, is) {
+		return false
+	}
+	// The id is empty for data that could not be marked, so the data itself is compared too.
+	meta, err := os.Stat(gitx.MetadataDir(l.Dir))
+	return err == nil && os.SameFile(l.meta, meta) && gitx.WorkingCopyID(l.Dir) == l.id
 }
 
 // ForLaunch checks that a session can start from the project in the listed repository, and
@@ -44,7 +49,10 @@ func ForLaunch(ctx context.Context, id, folder string) (Launch, error) {
 	// Before the repositories are judged, so that one replaced meanwhile is not the one noted.
 	var l Launch
 	if dir, ok := gitx.ResolveRepoDir(folder); ok {
-		if l.was, err = os.Stat(dir); err == nil {
+		var gone error
+		l.was, err = os.Stat(dir)
+		l.meta, gone = os.Stat(gitx.MetadataDir(dir))
+		if err == nil && gone == nil {
 			l.Dir, l.id = dir, gitx.WorkingCopyID(dir)
 		}
 	}
