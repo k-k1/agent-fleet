@@ -17,6 +17,7 @@ package main
 
 import (
 	"errors"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fsx"
 	"io/fs"
 	"net/http"
@@ -32,7 +33,6 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/rmtree"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"golang.org/x/sys/unix"
 )
 
@@ -46,15 +46,15 @@ import (
 func handleDeleteCacheOrphans(w http.ResponseWriter, r *http.Request) {
 	feature := r.PathValue("feature")
 	valid := false
-	for _, f := range sessionx.CacheOrphanFeatures {
+	for _, f := range cleanupx.CacheOrphanFeatures {
 		valid = valid || f == feature
 	}
 	if !valid {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_feature", "unknown cache: "+feature)
 		return
 	}
-	removed, err := sessionx.RemoveCacheOrphans(feature, time.Now())
-	if errors.Is(err, sessionx.ErrCacheScanUnsafe) {
+	removed, err := cleanupx.RemoveCacheOrphans(feature, time.Now())
+	if errors.Is(err, cleanupx.ErrCacheScanUnsafe) {
 		httpx.WriteErr(w, http.StatusConflict, "cache_scan_unsafe", err.Error())
 		return
 	}
@@ -121,7 +121,7 @@ func placeOf(abs string) usagePlace {
 }
 
 // usageOrphans is the part of the cache a delete_cache can take. OK false = the scan could
-// not prove reachability (sessionx.ErrCacheScanUnsafe) and nothing is offered.
+// not prove reachability (cleanupx.ErrCacheScanUnsafe) and nothing is offered.
 type usageOrphans struct {
 	OK    bool  `json:"ok"`
 	Bytes int64 `json:"bytes"`
@@ -192,7 +192,7 @@ func measureCleanupUsage(now time.Time) *cleanupUsage {
 	u := &cleanupUsage{MeasuredAt: now.UTC().Format(time.RFC3339)}
 	budget := cleanupUsageMaxEntries
 
-	root := sessionx.CacheRoot()
+	root := cleanupx.CacheRoot()
 	ents, _ := os.ReadDir(root)
 	loose := usagePart{usagePlace: placeOf(root)} // files directly under the root: its place is the root
 	for _, e := range ents {
@@ -225,8 +225,8 @@ func measureCleanupUsage(now time.Time) *cleanupUsage {
 	// it holds the cleanup lock. A feature that cannot be judged makes the figure unknown
 	// rather than a lower bound mixed with a zero.
 	u.Orphans.OK = true
-	for _, feature := range sessionx.CacheOrphanFeatures {
-		found, err := sessionx.ScanCacheOrphans(feature, now, nil)
+	for _, feature := range cleanupx.CacheOrphanFeatures {
+		found, err := cleanupx.ScanCacheOrphans(feature, now, nil)
 		if err != nil || found.Stalled || found.Stuck {
 			u.Orphans = usageOrphans{}
 			break
@@ -394,7 +394,7 @@ func homeRoots(home string) map[string]homeusage.Root {
 		at(".af-work"):                 {Cat: homeusage.CatAfWork, Part: ".af-work"},
 		at("spaces"):                   {Cat: homeusage.CatSpaces, Part: "spaces"},
 		paths.AgentDataDir():           {Cat: homeusage.CatAgent, Part: ".local/share/agent-fleet"},
-		sessionx.CacheRoot():           {Cat: homeusage.CatAgent, Part: ".cache/agent-fleet"},
+		cleanupx.CacheRoot():           {Cat: homeusage.CatAgent, Part: ".cache/agent-fleet"},
 		cleanupStoreDir():              {Cat: homeusage.CatTrash, Part: "trash", Reclaimable: true},
 		// No part: the copies are listed one by one, and a "repos" line would only hold the
 		// folder itself and loose files beside the copies (it read as "60 KB of source").

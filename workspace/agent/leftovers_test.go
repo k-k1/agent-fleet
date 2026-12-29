@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/installx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 // isolateLeftovers points home, /proc, the session store, versions.json and the hostname
@@ -136,8 +136,8 @@ func TestLeftoversAfWorkKeepsSessionsTrashAndWorkingCopies(t *testing.T) {
 	writeMeta(t, home, "slive01", filepath.Join(home, "elsewhere", "proj@wip-slive01"))
 	man := cleanupManifest{ID: "20260927-000000-strash1", Sessions: []cleanupArchivedSession{{Name: "strash1"}}}
 	b, _ := json.Marshal(man)
-	writeSized(t, filepath.Join(sessionx.CleanupArchiveDir(), "x"), 0)
-	if err := os.WriteFile(filepath.Join(sessionx.CleanupArchiveDir(), man.ID+".json"), b, 0o600); err != nil {
+	writeSized(t, filepath.Join(cleanupx.CleanupArchiveDir(), "x"), 0)
+	if err := os.WriteFile(filepath.Join(cleanupx.CleanupArchiveDir(), man.ID+".json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(home, "repos", "app@feature-1"), 0o755); err != nil {
@@ -364,7 +364,7 @@ func TestLeftoversAfWorkFailsClosedOnAnUnreadableRecord(t *testing.T) {
 	assertEntries(t, filepath.Join(home, ".af-work"), "shalf01")
 
 	writeMeta(t, home, "shalf01", "")
-	writeSized(t, filepath.Join(sessionx.CleanupArchiveDir(), "20260927-000000-sx.json"), 0)
+	writeSized(t, filepath.Join(cleanupx.CleanupArchiveDir(), "20260927-000000-sx.json"), 0)
 	pruneKind(t, "af-work")
 	assertEntries(t, filepath.Join(home, ".af-work"), "shalf01")
 }

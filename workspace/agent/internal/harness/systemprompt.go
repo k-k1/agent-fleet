@@ -159,7 +159,7 @@ func gitRootAbove(p string) (string, bool) {
 // way the Console already offers other kinds' foreign entries (docs/log/50 §8). The three
 // names are duplicated from internal/skillsx's own foreignConvs (session_skills.go)
 // rather than imported: this ADR's own layering has P2's kind wiring import internal/harness
-// (the managed driver wraps this package), not the other way round, and importing sessionx
+// (the managed driver wraps this package), not the other way round, and importing skillsx
 // from here for a 3-string slice is not worth risking that cycle later.
 var foreignSkillConvs = []string{".claude/skills", ".codex/skills", ".agents/skills"}
 

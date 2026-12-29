@@ -15,3 +15,13 @@ func TestSplit(t *testing.T) {
 		t.Fatalf("no-fm: %#v %q", m, b)
 	}
 }
+
+func TestSplitEdges(t *testing.T) {
+	open := "---\nname: thing\nno end\n"
+	if m, b := Split(open); len(m) != 0 || b != open {
+		t.Errorf("a block without an end: %#v %q, want the whole file as the body", m, b)
+	}
+	if m, b := Split("---\r\nName: 'thing'\r\n---\r\nHello\r\n"); m["name"] != "thing" || b != "Hello\r\n" {
+		t.Errorf("CRLF: %#v %q", m, b)
+	}
+}

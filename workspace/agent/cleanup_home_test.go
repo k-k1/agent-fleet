@@ -11,9 +11,9 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/homeusage"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 // allocated sums the allocated blocks of p and everything under it, links not followed — the
@@ -102,8 +102,8 @@ func buildHome(t *testing.T) string {
 	writeSized(t, filepath.Join(home, ".cache", "misc", "blob"), 3000)
 	writeSized(t, filepath.Join(home, ".gradle", "caches", "8.5", "x.jar"), 60000)
 	writeSized(t, filepath.Join(home, ".local", "bin", "tool"), 11000)
-	writeSized(t, filepath.Join(sessionx.CleanupArchiveDir(), "20260101-000000-s.tar.gz"), 13000)
-	writeSized(t, filepath.Join(sessionx.CacheRoot(), "images", "i.png"), 4000)
+	writeSized(t, filepath.Join(cleanupx.CleanupArchiveDir(), "20260101-000000-s.tar.gz"), 13000)
+	writeSized(t, filepath.Join(cleanupx.CacheRoot(), "images", "i.png"), 4000)
 	writeSized(t, filepath.Join(home, "notes.txt"), 2000)
 	// A space: the member's own work, with its marker and an attachment.
 	writeSized(t, filepath.Join(home, "spaces", "q3-abc123", ".af-space.json"), 100)
@@ -176,14 +176,14 @@ func TestMeasureHomeClassifiesEveryByteOnce(t *testing.T) {
 	// inside ~/.cache, its data inside ~/.local) shows here even though the total still adds up.
 	below := func(p, nested string) int64 { return allocated(t, p) - allocated(t, nested) }
 	if got, want := homeCat(u, homeusage.CatToolCache).Bytes,
-		below(filepath.Join(home, ".cache"), sessionx.CacheRoot())+allocated(t, filepath.Join(home, ".gradle"))+allocated(t, filepath.Join(home, ".npm")); got != want {
+		below(filepath.Join(home, ".cache"), cleanupx.CacheRoot())+allocated(t, filepath.Join(home, ".gradle"))+allocated(t, filepath.Join(home, ".npm")); got != want {
 		t.Fatalf("tool_cache = %d, want %d", got, want)
 	}
 	if got, want := homeCat(u, homeusage.CatTools).Bytes, below(filepath.Join(home, ".local"), paths.AgentDataDir()); got != want {
 		t.Fatalf("tools = %d, want %d", got, want)
 	}
 	if got, want := homeCat(u, homeusage.CatAgent).Bytes,
-		below(paths.AgentDataDir(), sessionx.CleanupArchiveDir())+allocated(t, sessionx.CacheRoot()); got != want {
+		below(paths.AgentDataDir(), cleanupx.CleanupArchiveDir())+allocated(t, cleanupx.CacheRoot()); got != want {
 		t.Fatalf("agent = %d, want %d", got, want)
 	}
 	// ~/spaces is its own category and nothing in it is reclaimable: no cleanup touches a space.
