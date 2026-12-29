@@ -84,6 +84,7 @@ async function pressLaunch() {
 }
 
 beforeEach(async () => {
+  useTenantStore.setState({ resolved: true }); // booted: a launch waits for the tenant
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
   useLaunchSeed.getState().set("carry on", "Carry on", "", "", "offer-1");

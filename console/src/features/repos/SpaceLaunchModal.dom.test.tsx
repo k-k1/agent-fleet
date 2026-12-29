@@ -41,6 +41,7 @@ const { useSpacesStore } = await import("../spaces/store.ts");
 const { useInboxStore } = await import("../inbox/store.ts");
 const { useUIStateStore } = await import("../../core/store/uiState.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -78,6 +79,7 @@ async function open(): Promise<void> {
 }
 
 beforeEach(() => {
+  useTenantStore.setState({ resolved: true }); // booted: a launch waits for the tenant
   localStorage.clear();
   onClose.mockReset();
   onLaunched.mockReset();

@@ -51,6 +51,7 @@ vi.mock("./LaunchModal.tsx", () => ({
 const { StartHost } = await import("./StartHost.tsx");
 const { useLaunchSeed, useLaunchTarget, useSpaceHandoff } = await import("./store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -90,6 +91,7 @@ async function mount() {
 }
 
 beforeEach(() => {
+  useTenantStore.setState({ resolved: true }); // booted: a launch waits for the tenant
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
   (globalThis as { __spaceMounts?: number }).__spaceMounts = 0;
@@ -243,7 +245,6 @@ describe("launching from a handoff that came from a space", () => {
 
   // The offer names the previous tenant's; its launch would send that id to the new one.
   it("drops the handoff when the tenant or account changes", async () => {
-    const { useTenantStore } = await import("../../core/store/tenant.ts");
     useTenantStore.setState({ tenant: "a", whoami: { email: "a@example.com", resolved_user: "a" } as never });
     useSpaceHandoff.getState().open("offer-1", "carry on", "Carry on");
     await mount();

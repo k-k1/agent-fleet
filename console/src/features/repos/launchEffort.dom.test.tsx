@@ -25,6 +25,7 @@ vi.mock("./RepoRow.tsx", () => ({
 const { RepoRowConnected } = await import("./RepoRowConnected.tsx");
 const { getSettings, setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 const repo = { name: "app", path: "/repos/app" };
 const effortKey = "af.repo-effort.codex.app";
@@ -42,6 +43,7 @@ let root: Root;
 let host: HTMLDivElement;
 let launchDefaults: ReturnType<typeof getSettings>["agentLaunchDefaults"];
 beforeEach(async () => {
+  useTenantStore.setState({ resolved: true }); // booted: a launch waits for the tenant
   localStorage.clear();
   launchDefaults = getSettings().agentLaunchDefaults;
   apiJSON.mockReset().mockResolvedValue({ name: "s1" });

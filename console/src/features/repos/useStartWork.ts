@@ -80,9 +80,11 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     const withImages = !!(images?.length && agentOf(kind).caps.imagePaste);
     const tenant = useTenantStore.getState();
     const owner = launchDraftOwner(tenant);
-    // A refused upload must have a known owner before the launch form can hand it off.
-    if (withImages && (!tenant.resolved || !owner.identified || tenant.notProvisioned)) {
-      toast(t("rp.delivery_identity_pending"), { kind: "warn" });
+    // No launch before init() has answered: with no saved tenant the create goes out without
+    // X-AF-Tenant and the Control Plane places it, maybe not where the screen settles. A refused
+    // upload must also have a known owner before the launch form can hand it off.
+    if (!tenant.resolved || (withImages && (!owner.identified || tenant.notProvisioned))) {
+      toast(t("rp.launch_identity_pending"), { kind: "warn" });
       return { ok: false };
     }
     // The tenant the create is stamped with, and so where the session lives: the API client's
@@ -90,9 +92,9 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     const sentTo = getTenant();
     // With the two already apart the session would live in a tenant the screen does not show, and
     // a held draft, filed under the store's tenant, would be offered for it. Nothing is launched.
-    // Without attachments only a resolved, named store tenant counts: until then the store holds
-    // whatever storage said at load, while a pinned pop-out tab's requests already follow its pin.
-    if (sentTo !== tenant.tenant && (withImages || (tenant.resolved && !!tenant.tenant))) {
+    // Without attachments only a named store tenant counts: an unnamed one says nothing about
+    // what the screen shows.
+    if (sentTo !== tenant.tenant && (withImages || !!tenant.tenant)) {
       toast(t("handoff.scope_mismatch"), { kind: "warn" });
       return { ok: false };
     }
