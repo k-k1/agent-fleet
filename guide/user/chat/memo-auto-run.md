@@ -161,7 +161,7 @@ If a prerequisite can no longer succeed, waiting memos revert to **Waits for app
 | Reason shown | Cause |
 |---|---|
 | `its run was cut off`, `how its run ended is unknown`, `its run did not end cleanly` | The prerequisite run ended as **Stopped**, **Needs a look**, or **Ended by you**. |
-| `its run's first turn failed` | No PRs were opened and the first turn failed, stopped, or ended within 1 minute without finishing. |
+| `its run's first turn failed` | No PRs were opened and the first turn failed, stopped, or ended within 1 minute without finishing. An agent that does not record how a turn ended is held only when its last answer does not start with `Done:` either. |
 | `its run went overdue and was stopped` | The prerequisite run was stopped for being overdue. |
 | `a pull request of its run was closed without merging` | A PR from the run was closed unmerged. |
 | `its run's session was deleted before its pull requests could be read` | The session was deleted before PR state could be read. |
@@ -411,6 +411,8 @@ The initial prompt is assembled in this order:
 ## Pause and resume
 
 If the last two runs both fail on their first turn (failed, stopped, or ended within 1 minute without completing cleanly), the category **pauses** automatic runs.
+
+Some agents, such as Antigravity in Terminal (CLI), do not record how a turn ended. For them, a run that ended within 1 minute does not count as failed if its last answer starts with `Done:`. The answer is read after the run finishes, so the pause can come a little later than the end of the turn.
 
 ![A paused category: the "Paused" badge on its header, with the pause notice and the "Resume" button below](../../assets/chatpages-autorun-paused-en-light.webp)
 

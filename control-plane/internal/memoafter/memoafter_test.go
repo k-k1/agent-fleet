@@ -32,7 +32,18 @@ func TestDeliveryState(t *testing.T) {
 		{"overdue retire", with(func(d *store.MemoDelivery) { d.OverdueAt, d.RetireGen = closed(2*time.Hour), 4 }), true, Failed, WhyOverdue},
 		{"overdue, no retire", with(func(d *store.MemoDelivery) { d.OverdueAt = closed(2 * time.Hour) }), true, Satisfied, ""},
 		{"failed turn", with(func(d *store.MemoDelivery) { d.TurnOutcome = "turn-failed" }), true, Failed, WhyBadFirstTurn},
-		{"quick turn of a quiet kind", with(func(d *store.MemoDelivery) { d.TurnOutcome = "" }), true, Failed, WhyBadFirstTurn},
+		// A kind that records no outcome: a Done: answer clears a quick turn (issue #7243), and the
+		// dependent waits for that answer instead of going to held before it is read.
+		{"quick turn of a quiet kind, done", with(func(d *store.MemoDelivery) { d.TurnOutcome = "" }), true, Satisfied, ""},
+		{"quick turn of a quiet kind, answer not read", with(func(d *store.MemoDelivery) { d.TurnOutcome, d.AnswerClass = "", "" }), true, Waiting, WhyAnswer},
+		{"quick turn of a quiet kind, answer not read after the window", with(func(d *store.MemoDelivery) {
+			d.TurnOutcome, d.AnswerClass, d.ClosedAt = "", "", closed(25*time.Hour)
+		}), true, Failed, WhyBadFirstTurn},
+		{"quick turn of a quiet kind, partial", with(func(d *store.MemoDelivery) { d.TurnOutcome, d.AnswerClass = "", store.AnswerPartial }), true, Failed, WhyBadFirstTurn},
+		{"quick turn of a quiet kind, other", with(func(d *store.MemoDelivery) { d.TurnOutcome, d.AnswerClass = "", store.AnswerOther }), true, Failed, WhyBadFirstTurn},
+		{"quick turn of a quiet kind, unknown", with(func(d *store.MemoDelivery) { d.TurnOutcome, d.AnswerClass = "", store.AnswerUnknown }), true, Failed, WhyBadFirstTurn},
+		{"aborted turn, done", with(func(d *store.MemoDelivery) { d.TurnOutcome = "turn-aborted" }), true, Failed, WhyBadFirstTurn},
+		{"failed turn, answer not read", with(func(d *store.MemoDelivery) { d.TurnOutcome, d.AnswerClass = "turn-failed", "" }), true, Failed, WhyBadFirstTurn},
 		{"a bad turn with a merged PR", with(func(d *store.MemoDelivery) { d.TurnOutcome, d.PRState = "turn-failed", store.PRStateMerged }), true, Satisfied, ""},
 		{"a short turn with a merged PR", with(func(d *store.MemoDelivery) { d.TurnOutcome, d.PRState = "", store.PRStateMerged }), true, Satisfied, ""},
 		{"a bad turn without a snapshot", with(func(d *store.MemoDelivery) { d.TurnOutcome, d.PRState = "turn-failed", "" }), true, Waiting, WhyPR},

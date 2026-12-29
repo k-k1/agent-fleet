@@ -285,7 +285,7 @@ func TestMemoDispatchBreaker(t *testing.T) {
 		e.autoTick(time.Now())
 		live := e.liveDeliveries(q)
 		agent.setRow(live[0].Session, map[string]any{"queueTurn": map[string]any{"outcome": "turn-failed", "ms": 120000, "endedAt": "2026-11-15T01:00:00Z"}})
-		agent.setRow(live[1].Session, map[string]any{"queueTurn": map[string]any{"outcome": "", "ms": 1000, "endedAt": "2026-11-15T01:00:01Z"}})
+		agent.setRow(live[1].Session, map[string]any{"queueTurn": map[string]any{"outcome": "turn-aborted", "ms": 1000, "endedAt": "2026-11-15T01:00:01Z"}})
 		for i := 0; i < 3; i++ {
 			e.autoTick(time.Now())
 		}
@@ -346,19 +346,120 @@ func TestMemoDispatchBreakerCountsInterruptedFirstTurns(t *testing.T) {
 	})
 }
 
-// A turn counts as bad by its outcome, or by ending inside a minute without a clean end.
+// A turn counts as bad by its outcome, or by ending inside a minute without a clean end. A Done:
+// answer clears the second only, and only when no outcome was recorded.
 func TestMemoDispatchTurnBad(t *testing.T) {
 	for _, c := range []struct {
 		outcome string
 		ms      int64
+		answer  string
 		bad     bool
 	}{
-		{"turn-failed", 600000, true}, {"turn-aborted", 600000, true}, {"clean", 100, false},
-		{"", 100, true}, {"", 600000, false}, {"", 59999, true}, {"", 60000, false},
+		{"turn-failed", 600000, "", true}, {"turn-aborted", 600000, "", true}, {"clean", 100, "", false},
+		{"", 100, "", true}, {"", 600000, "", false}, {"", 59999, "", true}, {"", 60000, "", false},
+		{"", 100, store.AnswerDone, false}, {"", 100, store.AnswerPartial, true}, {"", 100, store.AnswerOther, true},
+		{"", 100, store.AnswerUnknown, true}, {"turn-failed", 100, store.AnswerDone, true}, {"turn-aborted", 100, store.AnswerDone, true},
 	} {
-		if got := turnBad(store.MemoDelivery{TurnOutcome: c.outcome, TurnMs: c.ms}); got != c.bad {
+		if got := turnBad(store.MemoDelivery{TurnOutcome: c.outcome, TurnMs: c.ms, AnswerClass: c.answer}); got != c.bad {
 			t.Fatalf("%+v: %v", c, got)
 		}
+	}
+}
+
+// The breaker's run of two: an undecided quick turn neither counts nor joins the bad ones around
+// it, does not hide the ones behind it, and is undecided only until the first try of its answer.
+func TestMemoBreakerRun(t *testing.T) {
+	now := time.Now()
+	bad := store.MemoDelivery{State: store.DeliveryClosed, TurnOutcome: "turn-failed"}
+	good := store.MemoDelivery{State: store.DeliveryClosed, TurnOutcome: "clean"}
+	quick := func(state, class, tried string, closed time.Time) store.MemoDelivery {
+		return store.MemoDelivery{State: state, TurnMs: 1000, AnswerClass: class, AnswerTriedAt: tried, ClosedAt: store.DeliveryTS(closed)}
+	}
+	open := store.MemoDelivery{State: store.DeliveryOpen, TurnMs: 1000}
+	untried := quick(store.DeliveryClosed, "", "", now)
+	tried := quick(store.DeliveryClosed, "", store.DeliveryTS(now), now)
+	expired := quick(store.DeliveryClosed, "", "", now.Add(-25*time.Hour))
+	done := quick(store.DeliveryClosed, store.AnswerDone, store.DeliveryTS(now), now)
+	other := quick(store.DeliveryClosed, store.AnswerOther, store.DeliveryTS(now), now)
+	for _, c := range []struct {
+		name  string
+		ds    []store.MemoDelivery // newest first
+		pause bool
+	}{
+		{"none", nil, false},
+		{"one bad", []store.MemoDelivery{bad}, false},
+		{"two bad", []store.MemoDelivery{bad, bad}, true},
+		{"two quick, not done", []store.MemoDelivery{other, other}, true},
+		{"two quick, done", []store.MemoDelivery{done, done}, false},
+		{"a done one between", []store.MemoDelivery{bad, done, bad}, false},
+		{"a done one in front", []store.MemoDelivery{done, bad, bad}, false},
+		{"a good one in front", []store.MemoDelivery{good, bad, bad}, false},
+		{"two open", []store.MemoDelivery{open, open}, false},
+		{"two closed, answers not tried", []store.MemoDelivery{untried, untried}, false},
+		{"two closed, answers tried in vain", []store.MemoDelivery{tried, tried}, true},
+		{"two closed, never tried in the window", []store.MemoDelivery{expired, expired}, true},
+		{"an undecided one between", []store.MemoDelivery{bad, open, bad}, false},
+		{"an undecided one in front", []store.MemoDelivery{open, bad, bad}, true},
+		{"an undecided one before a good one", []store.MemoDelivery{open, good, bad, bad}, false},
+	} {
+		run := breakerRun(c.ds, now)
+		if (run != nil) != c.pause || (run != nil && len(run) != memoBreakerRun) {
+			t.Errorf("%s: %d in the run, want pause %v", c.name, len(run), c.pause)
+		}
+	}
+}
+
+// Two quick runs of a kind that records no outcome: the queue is not paused while they are open,
+// nor once their answers say Done:, and goes on firing; without Done: it is paused in the tick of
+// the close, before a freed slot is filled (issue #7243).
+func TestMemoDispatchBreakerReadsDone(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		paused     bool
+	}{
+		{"done", "Done: nothing to fix", false},
+		{"not done", "I could not sign in.", true},
+	} {
+		eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+			agent, q := e.autoQueue("app", "impl", nil, 4)
+			e.autoTick(time.Now())
+			live := e.liveDeliveries(q)
+			if len(live) != 2 {
+				t.Fatalf("%s: %d live", c.name, len(live))
+			}
+			for _, d := range live {
+				agent.setRow(d.Session, map[string]any{"queueTurn": map[string]any{"outcome": "", "ms": 5000, "endedAt": "2026-11-15T01:00:00Z"}})
+				agent.setAnswer(d.Session, func() (int, any) {
+					code, body := transcriptReply("idle", true, c.text)()
+					body.(map[string]any)["name"] = d.Session
+					return code, body
+				})
+			}
+			for i := 0; i < 3; i++ {
+				e.autoTick(time.Now())
+			}
+			if e.queueRow(q).Paused {
+				t.Fatalf("%s: paused before the runs closed", c.name)
+			}
+			before := agent.createCount()
+			for _, d := range live {
+				agent.setRow(d.Session, map[string]any{"state": "idle"})
+			}
+			for i := 0; i < 4; i++ {
+				e.autoTick(time.Now())
+			}
+			for _, d := range live {
+				if got := e.delivery(d.ID); got.State != store.DeliveryClosed || got.AnswerClass == "" {
+					t.Fatalf("%s: run %s answer %q", c.name, got.State, got.AnswerClass)
+				}
+			}
+			if got := e.queueRow(q).Paused; got != c.paused || e.notificationsOf(memoPausedKind) != map[bool]int{true: 1}[c.paused] {
+				t.Fatalf("%s: paused %v, notifications %d", c.name, got, e.notificationsOf(memoPausedKind))
+			}
+			if fired := agent.createCount() > before; fired == c.paused {
+				t.Fatalf("%s: fired %v after the close", c.name, fired)
+			}
+		})
 	}
 }
 

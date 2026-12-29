@@ -472,7 +472,7 @@ Workspace を起こさない。
   入らない。メッセージが待つスナップショットが 24 時間変わらなければ 1 回通知する（`memo-queue-pr-stale`）。dispatcher の
   `ListQueuePendingStats` は同じ規則を SQL で書いて（`store.memoEligibleSQL`）`Count` の横に `Eligible` を数える。`Eligible` が
   しきい値を開き claim が取る数で、`Count` は drain を続ける。待っているメッセージは枠を使わず、claim（押した場合も）は飛ばす。
-  毎 tick、前提がもう満たされえない pending のメッセージ（aborted・unknown などの clean でない閉じ方、悪い最初のターン、期限超過の
+  毎 tick、前提がもう満たされえない pending のメッセージ（aborted・unknown などの clean でない閉じ方、悪い最初のターン（結果の記録がない短いものは先に答えを待つ）、期限超過の
   retire、マージされずにクローズされた PR（`pr_closed`）、スナップショット前にセッションが消えた（`session_gone`）、閉じてから
   24 時間たっても最初のターンも PR もない（`no_pr`）、`unconfirmed`、削除、移動、superseded、手動送信）は `held` に戻り、
   `memo.held_reason`（`{"after","reason","at"}`、`held` を出る書き込みで消える）を持つ。pending になってから `max_task_hours` を
@@ -582,7 +582,8 @@ Workspace を起こさない。
   上限に当たった）があるとキューは待つ。5 分から始め、続くたびに倍にして 4 時間まで。キューの新しい
   配信から読む。**サーキットブレーカー**: 最初のターンが
   記録されていて、最後の再開（`breaker_after`）より後に作られた直近 2 つの配信が、どちらも失敗・
-  中断・クリーンな終わりなしの 1 分以内の終了だったとき、キューを止め（`paused`・`paused_reason`）、
+  中断・クリーンな終わりなしの 1 分以内の終了だったとき（結果の記録がない短いターンは、最後の答えが `Done:` なら
+  悪いと数えない（`store.TurnBad`）。閉じて答えの読み取りを 1 回試すまでは未確定として読み飛ばす（`breakerRun`））、キューを止め（`paused`・`paused_reason`）、
   1 回だけ通知する（`memo-queue-paused`）。`POST /api/memo-queues/{id}/resume` で戻す。一時停止が止める
   のは自動の発火で、「今すぐ送る」は止めない。**`queueReport` を送らない Agent** には自動では
   発火しない: 動いている Workspace は読んで `no_report_at` を立て（キューの DTO に出る）、止まって

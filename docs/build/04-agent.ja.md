@@ -331,7 +331,7 @@ source_of_truth: "コード（本書は地図と設計意図）"
   cancelled の終了は開いている台帳に印を付ける（`status.NoteFirstTurnCancelled`。status の終了理由は
   空のまま）。Esc で Stop フックが走らない Terminal の claude は、ペインの自己修復（`claude.HealIdle`）が
   transcript の `[Request interrupted by user…]` から確定する（ターン開始より古い記録は使わない）。
-  そのような根拠がない kind は項目が無いか outcome が空のままで、ブレーカーの 1 分の規則が受け持つ。
+  そのような根拠がない kind は項目が無いか outcome が空のままで、ブレーカーの 1 分の規則が受け持つ（実行の最後の答えが `Done:` なら悪いと数えない）。
 
 ### 再開
 

@@ -603,7 +603,7 @@ Memos you accumulate and send to a session in one go (the tables are
   with the same rule in SQL (`store.memoEligibleSQL`): `Eligible` opens a threshold and is what a claim takes,
   `Count` keeps a drain going. A blocked message holds no slot and is skipped by the claim, a press included. Each
   tick, a pending message whose prerequisite can no longer be satisfied (closed aborted, unknown or another non-clean
-  outcome, a bad first turn, an overdue retire, a PR closed unmerged (`pr_closed`), the session gone before any
+  outcome, a bad first turn (a quick one with no recorded outcome waits for the answer first), an overdue retire, a PR closed unmerged (`pr_closed`), the session gone before any
   snapshot (`session_gone`), no first turn and no PR 24 hours after the close (`no_pr`), `unconfirmed`, deleted,
   moved, superseded, sent by hand) goes to `held` with `memo.held_reason` (`{"after","reason","at"}`, cleared by any
   write that leaves `held`); one blocked longer than `max_task_hours` since it became pending is notified once
@@ -738,7 +738,9 @@ disables.
   refused, the wake failed, a quota held) make the queue wait, 5 minutes doubling with each
   one in a row up to 4 hours, read from the queue's newest deliveries. **Circuit breaker**: the last two deliveries with a
   recorded first turn, created since the queue was last resumed (`breaker_after`), that
-  both failed, were aborted, or ended within a minute without a clean end pause the queue
+  both failed, were aborted, or ended within a minute without a clean end (a quick turn with no recorded
+  outcome is cleared by a `Done:` last answer, `store.TurnBad`, and is passed over as undecided until the run
+  closed and that answer was tried once, `breakerRun`) pause the queue
   (`paused`, `paused_reason`) and notify once (`memo-queue-paused`);
   `POST /api/memo-queues/{id}/resume` lifts it. A pause stops fires by themselves, not
   "fire now". **An Agent that does not send `queueReport`** is not fired into by itself: a
