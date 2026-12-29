@@ -77,14 +77,19 @@ func memberZone() *time.Location {
 	return time.Local
 }
 
+// feedback is replaced in tests.
+var feedback = uiprefs.PRFeedback
+
 // notified: a pull request's checks and conflict are told, to its session or to the member, only while
-// the member has the feedback on. A cloud sign-in is told with its request.
+// the member has the feedback on. A failure whose head was replaced
+// before all its checks ended is told by neither, and stands in the conversation alone. A cloud sign-in is
+// told with its request.
 func notified(f Fact, reason string) bool {
 	switch f.Kind + ":" + reason {
 	case "session:question", "session:plan", "session:permission", "session:spend_limit", "session:turn_failed", "pull_request:ready":
 		return true
 	case "pull_request:conflict", "pull_request:checks_failed":
-		return uiprefs.PRFeedback()
+		return feedback()
 	}
 	return f.Kind == assistfacts.KindSignIn && (f.Provider == "aws" || f.Provider == "gcp")
 }

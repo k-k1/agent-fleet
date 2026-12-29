@@ -110,6 +110,10 @@ type VoiceView struct {
 	Shown int   `json:"shown"`
 	Limit int   `json:"limit"`
 	Quiet Quiet `json:"quiet"`
+	// Today is the limit of the day that has begun, when that is another one.
+	Today *int `json:"today,omitempty"`
+	// Latest is the newest message, by which an open view knows that it is behind. Of GET alone.
+	Latest string `json:"latest,omitempty"`
 }
 
 // reaches is false when it is known that a call would not go where the member was told. One that is
@@ -184,10 +188,10 @@ func (k *Keeper) voiceNow() (Voice, *VoiceView) {
 		return Voice{}, nil
 	}
 	to, known := k.To()
-	return v, viewOf(v, to, known)
+	return v, k.viewOf(v, to, known)
 }
 
-func viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
+func (k *Keeper) viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 	out := &VoiceView{Checking: !known, Off: v.Off, Extracts: !v.NoExtracts,
 		Terms: dayTerms, Limit: v.limit(), Quiet: v.hours()}
 	if known && to.Whole() {
@@ -196,6 +200,11 @@ func viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 	}
 	if v.day.Told && (out.To == nil || v.day.For != nil && *v.day.For == to) {
 		out.Shown = dayTerms
+	}
+	if d, err := k.dayBook(); err == nil {
+		if d = d.at(k.Now(), k.Zone(), v); d.Limit != out.Limit {
+			out.Today = &d.Limit
+		}
 	}
 	return out
 }
@@ -260,5 +269,5 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 			return nil, fmt.Errorf("the voice could not be written: %w", err)
 		}
 	}
-	return viewOf(v, to, known), nil
+	return k.viewOf(v, to, known), nil
 }

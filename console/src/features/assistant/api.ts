@@ -100,6 +100,10 @@ export interface Voice {
   /** The most messages a day, and the hours without any. */
   limit?: number;
   quiet?: Quiet;
+  /** The limit of the day that has begun, when that is another one. */
+  today?: number;
+  /** The newest message there is. Of assistantVoice alone. */
+  latest?: string;
 }
 
 /** Whole hours of the member's day, `from` up to but not including `to`. The same hour twice is none. */
@@ -219,9 +223,10 @@ export interface MainView {
   voice?: Voice;
 }
 
-/** `refresh` is the id of a press on "New summary": one id writes one, however often it is sent. */
-export const assistantMain = (refresh?: string): Promise<MainView | { error: ApiError }> =>
-  apiJSON("api/assistant/main", "POST", refresh ? { refresh } : {});
+/** `refresh` is the id of a press on "New summary": one id writes one, however often it is sent. `look`: the view
+ *  reads again by itself, for which no summary is written. */
+export const assistantMain = (refresh?: string, look?: boolean): Promise<MainView | { error: ApiError }> =>
+  apiJSON("api/assistant/main", "POST", { ...(refresh && { refresh }), ...(look && { look }) });
 /** One message, to follow a summary that is being written. Nothing is collected. */
 export const assistantMessage = (id: string, signal?: AbortSignal): Promise<Message | { error: ApiError }> =>
   apiJSON(`api/assistant/messages/${encodeURIComponent(id)}`, "GET", undefined, undefined, { signal });

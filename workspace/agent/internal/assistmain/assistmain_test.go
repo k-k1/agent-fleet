@@ -42,7 +42,11 @@ type fixture struct {
 }
 
 func setup(t *testing.T) *fixture {
-	f := &fixture{T: t, now: time.Date(2026, 12, 27, 23, 30, 0, 0, time.FixedZone("JST", 9*3600))}
+	tokyo, err := time.LoadLocation("Asia/Tokyo") // a day is stored with the name of its zone
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{T: t, now: time.Date(2026, 12, 27, 23, 30, 0, 0, tokyo)}
 	f.k = f.keeper(filepath.Join(t.TempDir(), "assistant-main", "main.json"))
 	return f
 }
@@ -214,12 +218,12 @@ func TestARequestThatWasGivenUpWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	path, asked := f.k.Path(), 0
 	f.k.Path = func() string {
-		if asked++; asked == 7 { // the write, after the voice, the answers, the lock, the claims and both reads
+		if asked++; asked == 8 { // the write, after the voice, the claims of the day, the answers, the lock, the claims and both reads
 			cancel()
 		}
 		return path
 	}
-	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 7 {
+	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 8 {
 		t.Errorf("err = %v after %d paths", err, asked)
 	}
 	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {

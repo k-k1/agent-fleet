@@ -29,6 +29,8 @@ const (
 	waited = 15 * time.Minute
 	// maxDayEvents is how many told events are remembered before those that are over go.
 	maxDayEvents = 2000
+	// unsureFor is how long a message waits for a source that cannot be read again.
+	unsureFor = 10 * time.Minute
 )
 
 // dayEvents are the reasons the Assistant speaks about by itself, and how old each has to be.
@@ -46,9 +48,6 @@ var dayEvents = map[string]time.Duration{
 
 // ageOf is how old f has to be to be told, false when it is no event.
 func ageOf(f assistfacts.Fact) (age time.Duration, ok bool) {
-	if f.Seen != assistfacts.SeenNow {
-		return 0, false
-	}
 	for _, r := range f.Reasons {
 		if a, is := dayEvents[f.Kind+":"+r]; is && (!ok || a < age) {
 			age, ok = a, true
@@ -80,6 +79,9 @@ type dayBook struct {
 	// Told are the events a message was claimed for, or that had no place left and stand in "To do"
 	// alone, as key and version, of earlier days too.
 	Told []string `json:"told"`
+	// From is the beginning (dayVoice.From) whose first look was taken. What stood then is no news,
+	// however new it is to the facts: they know when they first saw a thing, not when it happened.
+	From string `json:"from,omitempty"`
 }
 
 func event(f Fact) string { return f.Key + "\n" + f.Version }
@@ -166,7 +168,7 @@ func (k *Keeper) news(facts []assistfacts.Fact, rec record, told []string, from,
 		x := Fact{Fact: f}
 		age, is := ageOf(f)
 		since, err := time.Parse(time.RFC3339, f.Since)
-		if !is || err != nil || since.Before(from.Truncate(time.Second)) || before[event(x)] || slices.Contains(told, event(x)) || k.attended(f, rec.Threads) {
+		if !is || f.Seen != assistfacts.SeenNow || err != nil || since.Before(from.Truncate(time.Second)) || before[event(x)] || slices.Contains(told, event(x)) || k.attended(f, rec.Threads) {
 			continue
 		}
 		old := now.Sub(since) >= age
@@ -208,6 +210,7 @@ func RunDay(ctx context.Context) {
 
 // draft is a message whose events are claimed and whose call, if any, was made.
 type draft struct {
+	at     time.Time
 	in     material
 	to     chatx.Destination
 	said   *Said
@@ -230,7 +233,7 @@ func (k *Keeper) Day(ctx context.Context) error {
 	if err != nil || len(in.facts) == 0 {
 		return err
 	}
-	d := &draft{in: in}
+	d := &draft{at: k.Now(), in: in}
 	if to, known := k.To(); v.Seen != nil && (!known || to == *v.Seen) { // compose asks the voice
 		d.to = *v.Seen
 		cctx, cancel := context.WithTimeout(ctx, writeTimeout)
@@ -291,9 +294,19 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 	if err != nil {
 		return in, v, err
 	}
+	now = k.Now() // the collection can have passed midnight, or the start of the quiet hours
 	book, err := k.today(v, now)
-	if err != nil {
+	if in.zone = book.place(); err != nil || v.quiet(now.In(in.zone)) {
 		return in, v, err
+	}
+	if book.From != v.day.From {
+		for _, f := range own.Facts {
+			if _, is := ageOf(f); is {
+				book.Told = append(book.Told, event(Fact{Fact: f}))
+			}
+		}
+		book.From = v.day.From
+		return in, v, k.saveDayBook(book)
 	}
 	facts := k.news(own.Facts, rec, book.Told, from, now)
 	if len(facts) == 0 {
@@ -309,7 +322,7 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 	if err := k.saveDayBook(book); err != nil || !place {
 		return in, v, err
 	}
-	in.facts, in.offers, in.day, in.from, in.zone = facts, k.offers(own.Facts), true, v.day.From, book.place()
+	in.facts, in.offers, in.day, in.from = facts, k.offers(own.Facts), true, v.day.From
 	for _, e := range own.Extracts { // of the sessions it is about: the others are the summary's
 		if slices.ContainsFunc(facts, func(f Fact) bool {
 			return slices.ContainsFunc(f.Sessions, func(s assistfacts.SessionRef) bool { return s.Name == e.Session })
@@ -363,9 +376,13 @@ func (k *Keeper) finish(ctx context.Context) error {
 		return err
 	}
 	d, now := k.draft, k.Now()
-	left, whole := k.left(d.in.facts, own.Facts, rec.Threads)
-	if len(left) == 0 || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {
+	left, whole, unsure := k.left(d.in.facts, own.Facts, rec.Threads)
+	unsure = unsure && now.Sub(d.at) < unsureFor
+	if len(left) == 0 && !unsure || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {
 		k.draft = nil
+		return nil
+	}
+	if unsure {
 		return nil
 	}
 	m := Message{ID: newID(), Kind: KindDay, At: now.UTC().Format(time.RFC3339), Facts: left[:min(len(left), maxProposals)]}
@@ -390,19 +407,20 @@ func (k *Keeper) finish(ctx context.Context) error {
 }
 
 // left are the facts of told that still hold and that nobody attends to, as they are now. whole: all of
-// them, for the same reasons.
-func (k *Keeper) left(told []Fact, facts []assistfacts.Fact, threads []Thread) (out []Fact, whole bool) {
+// them, for the same reasons. unsure: one could not be read again, and is not known to be over.
+func (k *Keeper) left(told []Fact, facts []assistfacts.Fact, threads []Thread) (out []Fact, whole, unsure bool) {
 	whole = true
 	for _, t := range told {
 		i := slices.IndexFunc(facts, func(f assistfacts.Fact) bool { return f.Key == t.Key && f.Version == t.Version })
 		if i >= 0 {
-			if _, is := ageOf(facts[i]); is && !k.attended(facts[i], threads) {
+			if _, is := ageOf(facts[i]); is && facts[i].Seen == assistfacts.SeenNow && !k.attended(facts[i], threads) {
 				out = append(out, Fact{Fact: facts[i]})
 				whole = whole && slices.Equal(t.Reasons, facts[i].Reasons)
 				continue
 			}
 		}
 		whole = false
+		unsure = unsure || (i < 0 || facts[i].Seen != assistfacts.SeenNow) && !k.Over(t.Key, t.Version)
 	}
-	return out, whole
+	return out, whole, unsure
 }

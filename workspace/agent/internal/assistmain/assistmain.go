@@ -89,6 +89,8 @@ type Handed struct {
 	Facts   []Fact               `json:"facts"`
 	Sources []assistfacts.Source `json:"sources"`
 	Refresh string               `json:"refresh,omitempty"`
+	// Look: the view reads again by itself. Only a member who opens it, or presses, gets a summary.
+	Look bool `json:"look,omitempty"`
 	// signed: the member's own request, by the Control Plane's mark. Any other, from an older Control
 	// Plane or a session of the workspace, moves no model.
 	signed bool
@@ -185,7 +187,7 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		press = ""
 	}
 	may := func() bool { return handed.signed && voice.speaks(press != "") && voiceView.reaches(voice) }
-	own, err := k.Collect(ctx, may() && !voice.NoExtracts && k.due(asked, press))
+	own, err := k.Collect(ctx, may() && !voice.NoExtracts && !handed.Look && k.due(asked, press))
 	if err != nil {
 		return View{}, err
 	}
@@ -231,7 +233,7 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 	}
 	var writing *Message
 	claimed := false
-	if day, due := rec.due(asked, k.Now(), press); due {
+	if day, due := rec.due(asked, k.Now(), press); due && !handed.Look {
 		n := min(len(facts), maxProposals)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
 			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)}

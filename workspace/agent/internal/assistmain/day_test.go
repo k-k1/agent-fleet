@@ -22,7 +22,7 @@ const aboutOne = `{"opening":"A check failed.","proposals":[{"id":"f1","opinion"
 // byDay is a fixture at noon whose member was told of the messages during the day an hour ago.
 func byDay(t *testing.T) (*fixture, *[]asked) {
 	f, calls := speaking(t, aboutOne)
-	f.own.Facts = nil
+	f.own.Facts, f.over = nil, true
 	f.now = time.Date(2026, 12, 28, 11, 0, 0, 0, f.now.Location())
 	f.change(VoiceChange{Seen: &home, Terms: dayTerms})
 	f.now = f.now.Add(time.Hour)
@@ -104,6 +104,9 @@ func TestWhatIsAnEvent(t *testing.T) {
 			if ms := f.day(); (len(ms) == 1) != c.told || len(*calls) != len(ms) || (len(f.noticed) == 1) != c.noted {
 				t.Errorf("messages = %+v, notified = %v", ms, f.noticed)
 			}
+			if b, _ := f.k.dayBook(); (b.Used == 1) != c.told {
+				t.Errorf("claims = %+v", b)
+			}
 		})
 	}
 }
@@ -112,9 +115,9 @@ func TestWhatHappensTogetherIsOneMessage(t *testing.T) {
 	f, calls := byDay(t)
 	f.own.Facts = []assistfacts.Fact{
 		f.happened("pull_request", "ready", "old", 4*time.Minute), f.happened("pull_request", "checks_failed", "young", time.Minute),
-		f.happened("session", "question", "waits", 13*time.Minute)}
+		f.happened("session", "question", "waits", 13*time.Minute), f.happened("session", "turn_failed", "failed", time.Minute)}
 	ms := f.day()
-	if len(ms) != 1 || ms[0].More != 1 || keys(ms[0].Facts) != "pull_request:young" {
+	if len(ms) != 1 || ms[0].More != 2 || !strings.Contains((*calls)[0].prompt, `"turn_failed"`) {
 		t.Fatalf("messages = %+v", ms)
 	}
 	f.now = f.now.Add(time.Minute)
@@ -147,7 +150,11 @@ func TestTheDayHasALimit(t *testing.T) {
 	f.change(VoiceChange{Limit: &five})
 	tell("b", 2)
 	tell("c", 2)
-	f.now = f.now.In(time.FixedZone("east", 14*3600)) // where the next day has begun already or not
+	east, err := time.LoadLocation("Pacific/Kiritimati")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.In(east) // where the next day has begun already or not
 	tell("d", 2)
 	f.now = f.now.AddDate(0, 0, 1)
 	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "d", 4*time.Minute)}
@@ -346,6 +353,7 @@ func TestWithoutAModel(t *testing.T) {
 	if v := f.change(VoiceChange{Terms: dayTerms}); v.Shown != dayTerms || v.Seen {
 		t.Errorf("view = %+v", v)
 	}
+	f.day()
 	f.now = f.now.Add(10 * time.Minute)
 	f.own.Facts = []assistfacts.Fact{f.happened("sign_in", "sign_in_again", "v1", 4*time.Minute)}
 	if ms := f.day(); len(ms) != 1 || ms[0].Said != nil || len(*calls) != 0 || len(f.noticed) != 1 {
@@ -552,10 +560,152 @@ func TestWhatHasANotificationOfItsOwn(t *testing.T) {
 	}{
 		{x("sign_in", "aws"), "sign_in_again", true}, {x("sign_in", "gcp"), "sign_in_again", true}, {x("sign_in", "mcp"), "sign_in_again", false},
 		{x("session", ""), "question", true}, {x("session", ""), "blocked", false}, {x("pull_request", "github"), "ready", true},
-		{x("pull_request", "github"), "conflict", uiprefs.PRFeedback()}, {x("pull_request", "github"), "checks_failed", uiprefs.PRFeedback()},
+		{x("pull_request", "github"), "conflict", false}, {x("pull_request", "github"), "checks_failed", false},
 	} {
 		if got := notified(c.f, c.reason); got != c.want {
 			t.Errorf("%s %s %s: %v", c.f.Kind, c.f.Provider, c.reason, got)
 		}
 	}
+}
+
+// The facts know when they first saw a thing. What stood at the first look after a beginning can be old.
+func TestWhatStoodWhenItBeganIsNoNews(t *testing.T) {
+	yes, no := true, false
+	f, calls := byDay(t)
+	f.change(VoiceChange{Off: &yes})
+	f.now = f.now.Add(time.Hour)
+	f.change(VoiceChange{Off: &no})
+	f.now = f.now.Add(time.Minute)
+	f.own.Facts = []assistfacts.Fact{f.happened("session", "turn_failed", "a", 0)}
+	f.day()
+	f.now = f.now.Add(10 * time.Minute)
+	if ms := f.day(); len(ms) != 0 || len(*calls) != 0 {
+		t.Errorf("messages = %+v", ms)
+	}
+	f.own.Facts = append(f.own.Facts, f.happened("session", "turn_failed", "b", 4*time.Minute))
+	if ms := f.day(); len(ms) != 1 || keys(ms[0].Facts) != "session:b" {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+func TestTheCallIsNotMadeForWhatChangedBeforeIt(t *testing.T) {
+	for name, probe := range map[string]func(f *fixture){
+		"opened":     func(f *fixture) { f.screen = "s-a" },
+		"dealt with": func(f *fixture) { f.own.Facts = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := byDay(t)
+			f.own.Facts = []assistfacts.Fact{f.happened("session", "turn_failed", "a", 4*time.Minute)}
+			f.probe = func() { probe(f) }
+			if ms := f.day(); len(ms) != 0 || len(*calls) != 0 {
+				t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+			}
+		})
+	}
+}
+
+// A source that could not be read says nothing about its facts.
+func TestAnUnreadableSourceKeepsTheMessageWaiting(t *testing.T) {
+	for name, gap := range map[string]func(x assistfacts.Fact) []assistfacts.Fact{
+		"missing": func(assistfacts.Fact) []assistfacts.Fact { return nil },
+		"seen last": func(x assistfacts.Fact) []assistfacts.Fact {
+			x.Seen = assistfacts.SeenLast
+			return []assistfacts.Fact{x}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := byDay(t)
+			f.over = false
+			x := f.happened("pull_request", "checks_failed", "a", 4*time.Minute)
+			f.own.Facts = []assistfacts.Fact{x}
+			ask := f.ask
+			f.ask = func(ctx context.Context, to chatx.Destination, a, b, c string) (string, error) {
+				f.own.Facts = gap(x)
+				return ask(ctx, to, a, b, c)
+			}
+			if ms := f.day(); len(ms) != 0 {
+				t.Fatalf("messages = %+v", ms)
+			}
+			f.now = f.now.Add(2 * time.Minute)
+			f.own.Facts = []assistfacts.Fact{x}
+			if ms := f.day(); len(ms) != 1 || ms[0].Said == nil || len(*calls) != 1 {
+				t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+			}
+			f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "b", 4*time.Minute)}
+			x = f.own.Facts[0]
+			f.day()
+			f.now = f.now.Add(unsureFor)
+			if f.day(); f.k.draft != nil {
+				t.Error("it waits for ever")
+			}
+		})
+	}
+}
+
+// The claim is of the time it is made at, not of the start of a slow collection.
+func TestTheClaimIsOfItsOwnTime(t *testing.T) {
+	f, calls := byDay(t)
+	f.change(VoiceChange{Quiet: &Quiet{From: 5, To: 5}})
+	f.now = time.Date(2026, 12, 28, 23, 59, 0, 0, f.now.Location())
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
+	collect, slow := f.k.Collect, func() { f.now = f.now.Add(2 * time.Minute) }
+	f.k.Collect = func(ctx context.Context, x bool) (assistfacts.Snapshot, error) {
+		if slow != nil {
+			slow()
+			slow = nil
+		}
+		return collect(ctx, x)
+	}
+	f.day()
+	if b, _ := f.k.dayBook(); b.Date != "2026-12-29" || b.Used != 1 || len(*calls) != 1 {
+		t.Errorf("claims = %+v", b)
+	}
+	slow = func() { f.change(VoiceChange{Quiet: &Quiet{From: 0, To: 1}}) }
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "b", 4*time.Minute)}
+	f.day()
+	if b, _ := f.k.dayBook(); b.Used != 1 || len(b.Told) != 1 {
+		t.Errorf("claimed in the quiet hours: %+v", b)
+	}
+}
+
+func TestTheVoiceSaysWhatHoldsToday(t *testing.T) {
+	f, _ := byDay(t)
+	one := 1
+	if v := f.change(VoiceChange{Limit: &one}); v.Limit != 1 || v.Today == nil || *v.Today != defaultLimit {
+		t.Errorf("view = %+v", v)
+	}
+	f.now = f.now.AddDate(0, 0, 1)
+	if v := f.change(VoiceChange{}); v.Today != nil {
+		t.Errorf("today = %d", *v.Today)
+	}
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
+	id := f.day()[0].ID
+	w := httptest.NewRecorder()
+	if handleVoiceNow(w, nil, f.k); !strings.Contains(w.Body.String(), `"latest":"`+id+`"`) {
+		t.Errorf("voice = %s", w.Body)
+	}
+}
+
+// A view that reads again by itself writes no summary.
+func TestALookWritesNoSummary(t *testing.T) {
+	f, calls := speaking(t, aboutOne)
+	v, err := f.k.Open(context.Background(), Handed{Look: true, signed: true})
+	if err != nil || len(v.Messages) != 0 || len(v.Facts) != 2 || f.extracts.Load() {
+		t.Errorf("view = %+v, %v", v, err)
+	}
+	f.open()
+	if f.last(); len(*calls) != 1 {
+		t.Errorf("%d calls", len(*calls))
+	}
+}
+
+func TestThePullRequestFeedbackTellsItsOwn(t *testing.T) {
+	x := Fact{Fact: assistfacts.Fact{Kind: "pull_request"}}
+	for _, on := range []bool{true, false} {
+		feedback = func() bool { return on }
+		if notified(x, "conflict") != on || notified(x, "checks_failed") != on || !notified(x, "ready") {
+			t.Errorf("feedback %v", on)
+		}
+	}
+	feedback = uiprefs.PRFeedback
 }

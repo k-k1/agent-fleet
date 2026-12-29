@@ -1,10 +1,5 @@
-// Whether the Assistant's conversation is on screen. Without imports, for the notification rules.
-let talks = 0;
-/** A conversation is on screen, not only "To do", until the returned function is called. */
-export function talkMounted(): () => void {
-  talks++;
-  return () => {
-    talks--;
-  };
-}
-export const talkOnScreen = (): boolean => talks > 0 && !document.hidden;
+// The Assistant's messages whose end was on screen in this tab. Without imports, for the notification rules.
+const shown = new Set<string>();
+
+export const messageShown = (id: string): void => void shown.add(id);
+export const wasMessageShown = (id: string): boolean => shown.has(id);

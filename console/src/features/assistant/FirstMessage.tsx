@@ -28,9 +28,9 @@ export const clock = (hour: number): string => `${String(hour).padStart(2, "0")}
 export function FirstMessage({ to, voice, turn }: { /** Absent when no model can be used: what it writes has fixed wording then. */ to?: Destination; voice: Voice; turn(off: boolean): Promise<void> }) {
   const tr = useT();
   const alone = usePopoutMode() === "popout"; // no settings dialog there
-  const { off, limit, quiet } = voice;
+  const { off, limit, quiet, today } = voice;
   const day = limit !== undefined && !!quiet;
-  const hours = !quiet || quiet.from === quiet.to ? "" : tr("asst.main.first.cost_quiet", { from: clock(quiet.from), to: clock(quiet.to) });
+  const hours = (today === undefined ? "" : tr("asst.main.first.cost_today", { n: today })) + (!quiet || quiet.from === quiet.to ? "" : tr("asst.main.first.cost_quiet", { from: clock(quiet.from), to: clock(quiet.to) }));
   const head = tr(to ? "asst.main.first.head" : "asst.main.first.head_day");
   return (
     <section className="asstmain-msg asstmain-card" data-msg={FIRST} aria-label={head}>

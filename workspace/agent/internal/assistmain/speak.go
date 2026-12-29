@@ -223,6 +223,15 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 	}
 	// Under the lock of SetVoice: a change that was answered before this holds for the call.
 	allowed := func() error {
+		if in.day { // the probe before this can take long
+			own, err := k.collectFor(ctx, false)
+			if err != nil {
+				return err
+			}
+			if _, whole, _ := k.left(in.facts, own.Facts, nil); !whole {
+				return errors.New("what it is about has changed")
+			}
+		}
 		unlock, err := k.lock()
 		if err != nil {
 			return err

@@ -29,7 +29,7 @@ import { dropUnopened } from "../chat/dropUnopened.ts";
 import { openChatAsked } from "../chat/open.ts";
 import { assistantMain, assistantMessage, assistantRead, assistantVoice, setAssistantVoice, TERMS, wasTold } from "./api.ts";
 import { useAssistantAsked } from "./open.ts";
-import { talkMounted } from "./talk.ts";
+import { messageShown } from "./talk.ts";
 import { useNotificationStore } from "../notifications/store.ts";
 import { unseenAssistantEventIDs } from "../notifications/read.ts";
 import type { Destination, Fact, MainView, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
@@ -80,6 +80,10 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const dropped = useRef(new Set<string>());
   // Where the member was in the conversation. "To do" and a stopped workspace take it off the screen.
   const place = useRef<Place | null>(null);
+  // A load of the member's is under way, and a look that waits for its end.
+  const asking = useRef(false);
+  const lookAfter = useRef(false);
+  const [lookNow, setLookNow] = useState(0);
   const prefix = useId();
   const panel = useRef<HTMLDivElement>(null);
 
@@ -95,13 +99,25 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     });
   }, []);
 
-  const load = useCallback(async (refresh?: string) => {
+  const load = useCallback(async (refresh?: string, look?: boolean) => {
     if (rev !== getFoldScopeRev()) return false; // it would go out as the other user's or tenant's
+    // A look takes the place of no load of the member's: that one's answer would be thrown away.
+    if (look && asking.current) {
+      lookAfter.current = true;
+      return false;
+    }
+    asking.current = !look;
+    const notices = unseenAssistantEventIDs(useNotificationStore.getState().items, () => true);
     const mine = ++seq.current;
     setLoading(true);
-    const r = await assistantMain(refresh).catch(() => null);
+    const r = await assistantMain(refresh, look).catch(() => null);
     if (mine !== seq.current || rev !== getFoldScopeRev()) return false;
     setLoading(false);
+    asking.current = false;
+    if (lookAfter.current) {
+      lookAfter.current = false;
+      setLookNow((n) => n + 1);
+    }
     if (!r || "error" in r || !Array.isArray(r.facts)) {
       setFailed(true); // what is on screen stays, with its time
       return false;
@@ -115,6 +131,9 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     const other = r.messages?.some((m) => m.said?.state === "writing");
     if (r.messages?.some((m) => m.press === press.current) || (refresh && r.workspace === "read" && !other)) press.current = "";
     if (refresh) queued.current = !!press.current && r.workspace === "read";
+    // A message that is there no longer can never be on screen.
+    const lost = r.workspace === "read" ? notices.filter((id) => !r.messages?.some((m) => `agent:${m.id}` === id)) : [];
+    if (lost.length) void useNotificationStore.getState().markSeen(undefined, lost);
     const last = r.messages?.at(-1)?.id;
     if (r.messages && last && last !== newest.current) {
       newest.current = last;
@@ -122,6 +141,10 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     }
     return r.workspace === "read";
   }, [rev, putVoice]);
+
+  useEffect(() => {
+    if (lookNow) void load(undefined, true);
+  }, [lookNow, load]);
 
   useEffect(() => {
     void load();
@@ -236,7 +259,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   useEffect(() => {
     const was = before.current;
     before.current = { names, states };
-    if (was.names === names && was.states !== null && states !== null && was.states !== states && !document.hidden) void load();
+    if (was.names === names && was.states !== null && states !== null && was.states !== states && !document.hidden) void load(undefined, true);
   }, [names, states, load]);
 
   // A notification of a message goes with the message's end on screen, whichever of the two came first.
@@ -249,6 +272,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   // conversation is drawn anew, so that it goes to what is new.
   const noticed = useNotificationStore((s) => unseenAssistantEventIDs(s.items, () => true).join());
   const asked = useAssistantAsked((s) => s.n);
+  const goTo = useRef(useAssistantAsked.getState().message);
   const had = useRef({ noticed, asked });
   useEffect(() => {
     const was = had.current;
@@ -256,12 +280,30 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     if (was.asked !== asked) {
       setTab("talk");
       place.current = null;
+      goTo.current = useAssistantAsked.getState().message;
     }
     markNotices();
-    if (was.asked !== asked || (noticed && was.noticed !== noticed && !document.hidden)) void load();
+    if (was.asked !== asked) void load();
+    else if (noticed && was.noticed !== noticed && !document.hidden) void load(undefined, true);
   }, [noticed, asked, load, markNotices]);
-  const talking = tab === "talk" && !!view;
-  useEffect(() => (talking ? talkMounted() : undefined), [talking]);
+
+  // Not every message has a notification of the Assistant's. The voice says which is the newest.
+  const known = useRef<Message[]>([]);
+  known.current = view?.messages ?? [];
+  const follows = view?.workspace === "read" && view.voice?.terms !== undefined;
+  useEffect(() => {
+    if (!follows) return;
+    let gone = false;
+    const timer = setInterval(async () => {
+      if (document.hidden || rev !== getFoldScopeRev()) return;
+      const v = await assistantVoice().catch(() => null);
+      if (!gone && v && "seen" in v && v.latest && !known.current.some((m) => m.id === v.latest)) void load(undefined, true);
+    }, LATEST_MS);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, [follows, rev, load]);
 
   // The ends of these messages are on screen. The record keeps one place, so it moves only over
   // messages that were all seen: one the member jumped over stays unread, and so do those after it.
@@ -279,7 +321,10 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
           else again();
         }, again);
       }
-      for (const id of ids) ends.current.add(id);
+      for (const id of ids) {
+        ends.current.add(id);
+        messageShown(id);
+      }
       markNotices();
       const messages = view?.messages ?? [];
       const from = readUpTo(messages, view?.readTo, told.current);
@@ -340,7 +385,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       )}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
-        {view && tab === "talk" && <Talk key={asked} view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage key={first === NOWHERE ? first : `${first.kind} ${first.route}`} to={first === NOWHERE ? undefined : first} voice={view.voice} turn={turn} />}>
+        {view && tab === "talk" && <Talk key={asked} goTo={goTo} view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage key={first === NOWHERE ? first : `${first.kind} ${first.route}`} to={first === NOWHERE ? undefined : first} voice={view.voice} turn={turn} />}>
             {view.workspace === "read" && view.voice && (
               <Foot voice={view.voice} pausedAbove={!!first} busy={loading || !!writing} onRefresh={refresh} turn={turn} />
             )}
@@ -357,6 +402,7 @@ const NONE: Thread[] = [];
 /** No model can be used: the first message tells of the messages in fixed wording. */
 const NOWHERE = "nowhere";
 const POLL_MS = 3000;
+const LATEST_MS = 60_000;
 const MAX_LOOKS = 100; // longer than the Agent waits for a call
 const MAX_WAIT_MS = 10_000;
 
@@ -428,7 +474,7 @@ function waitingFact(l: ThreadLine, view: MainView): Fact | undefined {
   return q && q.ask.created !== t.created ? undefined : f;
 }
 
-function Talk({ view, newFrom, place, onTodo, onSeen, reload, first, children }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean>; first?: ReactNode; children?: ReactNode }) {
+function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, first, children }: { view: MainView; newFrom: string | null; goTo: RefObject<string>; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean>; first?: ReactNode; children?: ReactNode }) {
   const tr = useT();
   const messages = view.messages ?? [];
   const opens = useOpens();
@@ -439,6 +485,8 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload, first, children }:
   const body = useRef<HTMLDivElement>(null);
   const has = messages.length > 0;
   const atEnd = useRef(true);
+  // The message that the member asked for by its notification, once it is here.
+  const there = messages.some((m) => m.id === goTo.current);
   // The lines of the first message that were on screen. Its end alone does not show where the text goes.
   const lines = useRef(new WeakSet<Element>());
   // At the first message of all, which stands before the unread ones, at the first unread message, or at the end when there is none. A message that arrives later moves
@@ -446,6 +494,14 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload, first, children }:
   useEffect(() => {
     const el = body.current;
     if (!el || !has) return;
+    if (there) {
+      const at = [...el.querySelectorAll<HTMLElement>("[data-msg]")].find((m) => m.dataset.msg === goTo.current);
+      goTo.current = "";
+      useAssistantAsked.setState({ message: "" }); // not again by a view that opens later
+      at?.scrollIntoView({ block: "start" });
+      place.current = { top: el.scrollTop, newFrom };
+      return;
+    }
     if (place.current && place.current.newFrom === newFrom) {
       el.scrollTop = place.current.top;
       return;
@@ -454,7 +510,7 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload, first, children }:
     const mark = el.querySelector(`[data-msg="${FIRST}"]`) ?? el.querySelector("[data-new]");
     if (mark) mark.scrollIntoView({ block: "start" });
     else el.scrollTop = el.scrollHeight;
-  }, [has, newFrom, place]);
+  }, [has, newFrom, place, goTo, there]);
   // A message is read once its end has been on screen: opening shows only the first unread ones. A
   // hidden tab or a pane behind another shows nothing (the latter has no height), and neither does
   // what the phone's drawer or a dialog covers. Nothing tells when a cover goes, so it is looked at

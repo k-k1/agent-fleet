@@ -44,7 +44,7 @@ const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useSettingsUI } = await import("../settings/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { setFoldScope } = await import("../../lib/foldStore.ts");
-const { useNotificationStore } = await import("../notifications/store.ts");
+const { useNotificationStore, openNotificationTarget, markPressed } = await import("../notifications/store.ts");
 const { destinationShown } = await import("../notifications/read.ts");
 const { openAssistantMain } = await import("./open.ts");
 const { setLocale } = await import("../../lib/i18n/index.ts");
@@ -541,7 +541,7 @@ describe("messages during the day", () => {
       main = () => json(view({ ...day, shown: 2 }));
       await show(<AssistantMain />);
       main = () => json(view({ ...day, shown: 2 }, [summary(), summary({ id: "d1", kind: "day" })]));
-      await act(async () => useNotificationStore.setState({ items: [notice("d1"), notice("d2")] }));
+      await act(async () => useNotificationStore.setState({ items: [notice("d1")] }));
       await settle();
       expect(host.textContent).toContain("1 thing happened");
       expect(marked()).toEqual(["agent:d1"]);
@@ -550,16 +550,56 @@ describe("messages during the day", () => {
     it("stays unread and is announced while \u201cTo do\u201d is shown, and its press goes to the conversation", async () => {
       main = () => json(view({ ...day, shown: 2 }));
       await show(<AssistantMain />);
-      expect(destinationShown(notice("d1"), pane, [])).toBe(true);
       await press("To do");
-      main = () => json(view({ ...day, shown: 2 }, [summary(), summary({ id: "d1", kind: "day" })]));
-      await act(async () => useNotificationStore.setState({ items: [notice("d1")] }));
+      main = () => json(view({ ...day, shown: 2 }, [summary(), summary({ id: "d7", kind: "day" })]));
+      await act(async () => useNotificationStore.setState({ items: [notice("d7")] }));
       await settle();
       expect(marked()).toEqual([]);
-      expect(destinationShown(notice("d1"), pane, [])).toBe(false);
+      expect(destinationShown(notice("d7"), pane, [])).toBe(false);
+      expect(host.textContent).not.toContain("1 thing happened");
+      const went = vi.spyOn(Element.prototype, "scrollIntoView");
+      await act(async () => void openNotificationTarget(notice("d7"), false));
+      await settle();
+      expect((went.mock.contexts.at(-1) as HTMLElement).dataset.msg).toBe("d7");
+      expect(marked()).toEqual(["agent:d7"]);
+      expect(destinationShown(notice("d7"), pane, [])).toBe(true);
+    });
+
+    it("asks for no summary by itself, and the member's opening does", async () => {
+      main = () => json(view({ ...day, shown: 2 }));
+      await show(<AssistantMain />);
+      await act(async () => useNotificationStore.setState({ items: [notice("d3")] }));
+      await settle();
+      expect(posted("assistant/main")).toEqual([{}, { look: true }]);
       await act(async () => openAssistantMain());
       await settle();
-      expect(marked()).toEqual(["agent:d1"]);
+      expect(posted("assistant/main")).toEqual([{}, { look: true }, {}]);
+    });
+
+    it("does not take the place of a load of the member's", async () => {
+      main = () => json(view({ ...day, shown: 2 }));
+      await show(<AssistantMain />);
+      let answer: (r: Response) => void = () => {};
+      main = (b) => (b.refresh ? new Promise<Response>((r) => (answer = r)) : json(view({ ...day, shown: 2 })));
+      await press("New summary");
+      await act(async () => useNotificationStore.setState({ items: [notice("d4")] }));
+      await settle();
+      expect(posted("assistant/main")).toHaveLength(2);
+      answer(json(view({ ...day, shown: 2 }, [summary({ id: "n1" })])));
+      await settle();
+      expect(posted("assistant/main")[2]).toEqual({ look: true });
+    });
+
+    it("is not read by its press, and goes when its message is there no longer", async () => {
+      useNotificationStore.setState({ items: [notice("d5")] });
+      markPressed(notice("d5"));
+      main = () => json(view({ ...day, shown: 2 }, [], { workspace: "stopped" }));
+      await show(<AssistantMain />);
+      expect(marked()).toEqual([]);
+      main = () => json(view({ ...day, shown: 2 }));
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      await settle();
+      expect(marked()).toEqual(["agent:d5"]);
     });
 
     it("that comes after its message was read is read at once", async () => {
@@ -569,6 +609,33 @@ describe("messages during the day", () => {
       await settle();
       expect(marked()).toEqual(["agent:d1"]);
     });
+  });
+
+  it("finds a message that has no notification of the Assistant's", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    main = () => json(view({ ...day, shown: 2 }));
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, latest: "m1" });
+    await show(<AssistantMain />);
+    const minute = async () => {
+      await act(async () => await vi.advanceTimersByTimeAsync(60_000));
+      await settle();
+    };
+    await minute();
+    expect(posted("assistant/main")).toHaveLength(1);
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, latest: "d9" });
+    main = () => json(view({ ...day, shown: 2 }, [summary(), summary({ id: "d9", kind: "day" })]));
+    await minute();
+    expect(posted("assistant/main")).toEqual([{}, { look: true }]);
+    expect(host.textContent).toContain("1 thing happened");
+    await minute();
+    expect(posted("assistant/main")).toHaveLength(2);
+  });
+
+  it("names the limit of today when that is another one", async () => {
+    main = () => json(view({ ...day, limit: 1, today: 5, seen: false, shown: 0 }));
+    setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, limit: 1, today: 5, shown: 2 });
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("(at most 1 a day, 5 today, none from 22:00 to 08:00)");
   });
 
   it("says when an older Agent did not keep the limit", async () => {

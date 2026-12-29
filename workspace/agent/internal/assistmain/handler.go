@@ -118,6 +118,9 @@ func handleVoiceNow(w http.ResponseWriter, _ *http.Request, k *Keeper) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the Assistant's settings could not be read")
 		return
 	}
+	if rec, err := k.load(); err == nil && len(rec.Messages) > 0 {
+		v.Latest = rec.Messages[len(rec.Messages)-1].ID
+	}
 	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
