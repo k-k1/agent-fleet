@@ -226,4 +226,15 @@ describe("TopBar version zone", () => {
     // The wordmark is its own element so topbar.css can keep it on one line under the chip.
     expect(host!.querySelector(".brand-name")).not.toBeNull();
   });
+
+  // Two things topbar.css relies on above the phone breakpoint. The space inside .brand-sub is
+  // where a narrow wordmark may break. The account item comes last, so when the buttons wrap
+  // it is on the last row and its menu, anchored to the button, covers no other row.
+  it("keeps the markup the wrapped bar relies on", async () => {
+    api.mockResolvedValue({ version: "9.9.9", runtime: "local" });
+    await mount();
+    expect(host!.querySelector(".brand-sub")!.textContent).toBe(" Console");
+    expect(host!.querySelector(".brand-name")!.textContent).toBe("Agent Fleet Console");
+    expect(host!.querySelector(".topbar-right")!.lastElementChild!.matches(".acct:not(.appr)")).toBe(true);
+  });
 });
