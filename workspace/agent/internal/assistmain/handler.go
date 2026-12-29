@@ -130,8 +130,8 @@ func handleAnswer(w http.ResponseWriter, r *http.Request, k *Keeper) {
 		httpx.WriteErr(w, http.StatusConflict, "assistant_answer_given", err.Error())
 	case errors.Is(err, sessionx.ErrAskStale):
 		httpx.WriteErr(w, http.StatusConflict, "assistant_answer_stale", err.Error())
-	case errors.Is(err, sessionx.ErrAskScreen):
-		httpx.WriteErr(w, http.StatusConflict, "assistant_answer_screen", err.Error())
+	case errors.Is(err, sessionx.ErrAskRefused):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_answer_refused", err.Error())
 	default:
 		log.Printf("assistant: answer: %v", err)
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the answer could not be sent")

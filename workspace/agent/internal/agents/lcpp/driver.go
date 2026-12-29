@@ -925,15 +925,12 @@ func (h *threadHandle) waitInteraction(ctx context.Context, inter *agents.Intera
 // both go through waitInteraction above, so this one method serves both).
 func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 	h.mu.Lock()
-	inter, ch := h.inter, h.replyCh
-	h.mu.Unlock()
-	if inter == nil || inter.ID != reply.ID || ch == nil {
+	defer h.mu.Unlock()
+	if h.inter == nil || h.inter.ID != reply.ID || h.replyCh == nil {
 		return fmt.Errorf("interaction %s is not pending: %w", reply.ID, agents.ErrInteractionNotPending)
 	}
-	select {
-	case ch <- reply:
-	default: // already answered/cancelled concurrently — drop, not an error
-	}
+	h.replyCh <- reply // room for one, and the channel goes with it
+	h.replyCh = nil
 	return nil
 }
 

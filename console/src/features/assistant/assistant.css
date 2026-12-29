@@ -154,6 +154,7 @@
 .asstmain-start h4 {
   margin: 0 0 4px;
   font-size: var(--fs-12);
+  overflow-wrap: anywhere;
 }
 /* The prompt goes out exactly as shown, so its lines stay and nothing is cut off. */
 .asstmain-start .asstmain-prompt {
@@ -209,6 +210,10 @@
   text-align: start;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+.asstmain-choices .ui-btn[aria-disabled] {
+  opacity: 0.5;
+  cursor: default;
 }
 .asstmain-choices span {
   flex: 1 1 12em;

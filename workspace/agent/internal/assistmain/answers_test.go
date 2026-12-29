@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -86,7 +87,7 @@ func TestAnAnswerGoesOutOnce(t *testing.T) {
 }
 
 func TestAnAnswerThatDidNotGoOutCanBePressedAgain(t *testing.T) {
-	for _, refused := range []error{sessionx.ErrAskStale, sessionx.ErrAskScreen} {
+	for _, refused := range []error{sessionx.ErrAskStale, sessionx.ErrAskRefused} {
 		a := asks(t)
 		p := a.press()
 		a.reply = func() error { return refused }
@@ -168,5 +169,31 @@ func TestAnswerRefusesAPressThatDoesNotFit(t *testing.T) {
 	handleAnswer(rec, httptest.NewRequest(http.MethodPost, "/assistant/answer", strings.NewReader(`{}`)), a.k)
 	if rec.Code != http.StatusForbidden || len(a.replied) != 0 {
 		t.Errorf("without a signature: %d %s, %v", rec.Code, rec.Body, a.replied)
+	}
+}
+
+// A press whose outcome is not known keeps its asking from a second one for as long as the session is
+// there, however long that waits.
+func TestAnUnknownAnswerStaysWithItsSession(t *testing.T) {
+	for gone, want := range map[bool]error{false: ErrGiven, true: nil} {
+		a := asks(t)
+		p := a.press()
+		a.reply = func() error { return sessionx.ErrAskUnknown }
+		if _, err := a.k.Answer(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+		a.k.Sight = func(name, created string) sessionx.ThreadSight {
+			return sessionx.ThreadSight{Read: true, Gone: gone && name+created == "s1c1"}
+		}
+		now := a.k.Now().Add(keepThread + time.Hour)
+		a.k.Now = func() time.Time { return now }
+		other := p
+		other.Ask.Session, other.Ask.AskID = "s2", "ask-9"
+		if _, err := a.k.Answer(context.Background(), other); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.k.Answer(context.Background(), p); !errors.Is(err, want) {
+			t.Errorf("gone %v: %v", gone, err)
+		}
 	}
 }

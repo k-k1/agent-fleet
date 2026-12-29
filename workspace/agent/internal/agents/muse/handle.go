@@ -1966,7 +1966,7 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 	cl, sid, ask, inter := h.cl, h.sid, h.pending, h.inter
 	h.mu.Unlock()
 	if cl == nil {
-		return errors.New("Muse Code のホストが起動していません")
+		return agents.ReplyNotTaken(errors.New("Muse Code のホストが起動していません"))
 	}
 	if ask == nil || inter == nil {
 		return fmt.Errorf("応答を待っている質問がありません: %w", agents.ErrInteractionNotPending)
@@ -1995,9 +1995,16 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 		err = h.answerUserInput(cl, sid, ask, reply)
 	}
 	if err != nil && !msp.Settled(err) {
-		return err
+		if errors.Is(err, msp.ErrAckLost) {
+			return err
+		}
+		return agents.ReplyNotTaken(err)
 	}
-	h.clearAsk(func(*pendingAsk) bool { return true })
+	// The next prompt may be here already.
+	h.clearAsk(func(p *pendingAsk) bool { return p.userInputID == ask.userInputID && p.approvalID == ask.approvalID })
+	if err != nil && reply.Strict {
+		return fmt.Errorf("%w: %w", err, agents.ErrInteractionNotPending)
+	}
 	return nil
 }
 

@@ -219,10 +219,12 @@ interface Place {
   newFrom: string | null;
 }
 
-/** The fact of the session a thread's line is about, wherever that has moved. */
+/** The wait a thread's line is about, in the session wherever that has moved. Not one of a later
+ *  session of the same name: the Agent compares its birth and then says the thread's is gone. */
 function waitingFact(l: ThreadLine, view: MainView): Fact | undefined {
-  const name = view.threads?.find((t) => t.id === l.id)?.session ?? l.session;
-  return view.facts.find((f) => f.kind === "session" && f.sessions?.[0]?.name === name);
+  const t = view.threads?.find((x) => x.id === l.id);
+  if (!t?.session || t.gone) return undefined;
+  return view.facts.find((f) => f.kind === "session" && f.version === t.waits && f.sessions?.[0]?.name === t.session);
 }
 
 function Talk({ view, newFrom, place, onTodo, onSeen, reload }: { view: MainView; newFrom: string | null; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean> }) {

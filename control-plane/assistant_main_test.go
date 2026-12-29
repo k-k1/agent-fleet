@@ -264,7 +264,7 @@ func TestAssistantAnswer(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(memberOriginConsoleHeader, "1")
 		f.api.assistantAnswer(rec, req, f.res)
-		if f.agentHits.get("/assistant/answer") != passed || (passed == 0) != strings.Contains(rec.Body.String(), "workspace_starting") {
+		if f.agentHits.get("/assistant/answer") != passed || (passed == 0) != strings.Contains(rec.Body.String(), "assistant_answer_stopped") {
 			t.Errorf("%s: %d %s", state, rec.Code, rec.Body)
 		}
 	}

@@ -898,12 +898,11 @@ the member has read; it never goes back.
   the launch: only a refusal gives it back, and an outcome that is not known is never repeated.
 - **An answer button gives one answer to one asking.** A question (`questions`) can be answered in the
   conversation when it is the only one, takes one choice, and its text can be shown whole
-  (`sessionx.AskOfferOf`). The session has to be running and either managed or a claude terminal. A
-  question that asks whether a tool may run, one with previews and a form are answered in the session.
+  (`sessionx.AskOfferOf`). The session has to be managed and running: in a terminal the answer
+  would be keys, which go to whatever is on the screen when they arrive. A question that asks whether a tool may run, one with previews and a form are answered in the session.
   `POST /assistant/answer` is a member-origin signed route. The Agent compares the session's identity,
   the id of the asking and every word where it delivers the answer, and never resumes a session
-  (`sessionx.AnswerAsk`). In a terminal it reads the dialog off the pane and presses Enter only while
-  the chosen option is highlighted there (`claude.QuestionRow`). The press is written to
+  (`sessionx.AnswerAsk`). The runtime's driver takes one reply for an asking. The press is written to
   `assistant-main/answers.json` before it is sent: one that was refused is taken back, and one whose
   outcome is not known is never sent again (`given`).
 - **A thread is an ordinary session.** The conversation gets a line when it starts, waits and ends,

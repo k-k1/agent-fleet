@@ -373,7 +373,7 @@ func (a sessionHandoffAPI) assistantStart(w http.ResponseWriter, r *http.Request
 // started: a press never resumes a session.
 func (a sessionHandoffAPI) assistantAnswer(w http.ResponseWriter, r *http.Request, res *resolved) {
 	if res.rt.State(r.Context()) != "running" {
-		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_starting", "the workspace must be running to answer"})
+		writeAPIErr(w, &apiError{http.StatusConflict, "assistant_answer_stopped", "the workspace must be running to answer"})
 		return
 	}
 	a.ws.proxy.rest(w, r, res)

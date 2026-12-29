@@ -949,3 +949,15 @@ func noStartOnceIdle(t *testing.T, h agents.ThreadHandle, started <-chan struct{
 	default:
 	}
 }
+
+func TestRespondTakesOneReply(t *testing.T) {
+	ch := make(chan agents.InteractionReply, 1)
+	h := &threadHandle{inter: &agents.Interaction{ID: "ask-1"}, replyCh: ch}
+	if err := h.Respond(agents.InteractionReply{ID: "ask-1"}); err != nil {
+		t.Fatal(err)
+	}
+	<-ch // read, and the question not taken down yet
+	if err := h.Respond(agents.InteractionReply{ID: "ask-1"}); !errors.Is(err, agents.ErrInteractionNotPending) {
+		t.Errorf("the second: %v", err)
+	}
+}

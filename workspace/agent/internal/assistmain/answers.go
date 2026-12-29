@@ -152,10 +152,10 @@ func (k *Keeper) claimAnswer(a Answer, ask sessionx.AskOffer) error {
 		if slices.ContainsFunc(all, func(x Answer) bool { return x.to(ask) }) {
 			return nil, ErrGiven
 		}
-		// The asking itself is compared again before anything is sent, so an old answer may go.
+		// One whose outcome is not known stays for as long as its session, because its asking may wait still.
 		all = slices.DeleteFunc(all, func(x Answer) bool {
 			at, err := time.Parse(time.RFC3339, x.At)
-			return err == nil && k.Now().Sub(at) > keepThread
+			return err == nil && k.Now().Sub(at) > keepThread && (x.State == AnswerSent || k.Sight(x.Session, x.Created).Gone)
 		})
 		return append(all, a), nil
 	})

@@ -84,6 +84,7 @@ describe("the answer buttons", () => {
     expect(host.querySelector(".asstmain-prompt")!.textContent).toBe("Which **store**?\n<b>One</b> only.");
     expect(host.querySelector(".asstmain-choices")!.textContent).toContain("One file");
     expect(buttons("Postgres")[0].getAttribute("aria-label")).toBe('Answer "Postgres": Fix the store');
+    expect(document.getElementById(buttons("Postgres")[0].getAttribute("aria-describedby")!)!.textContent).toContain("Which **store**?");
     expect(buttons("Open session")).toHaveLength(1);
     expect(buttons("Open session")[0].className).not.toContain("primary");
     answer = () => {
@@ -106,7 +107,8 @@ describe("the answer buttons", () => {
       buttons("Postgres")[0].click();
     });
     expect(answers()).toHaveLength(1);
-    expect(buttons("Postgres")[0].disabled).toBe(true);
+    expect(buttons("Postgres")[0].getAttribute("aria-disabled")).toBe("true");
+    expect(host.querySelector('.asstmain-start [role="status"]')!.textContent).toContain("Sending");
     await act(async () => done(json({ session: "s1", state: "sent" })));
     await settle();
   });
@@ -118,7 +120,7 @@ describe("the answer buttons", () => {
       return json({ session: "s1", state: "unknown" });
     };
     await press("SQLite");
-    expect(host.textContent).toContain('"SQLite" was sent, but it is not known whether it arrived.');
+    expect(host.textContent).toContain('It is not known whether the answer "SQLite" was given.');
     expect(buttons("SQLite")).toHaveLength(0);
   });
 
@@ -141,7 +143,7 @@ describe("the answer buttons", () => {
     answer = () => Promise.reject(new TypeError("offline"));
     await press("SQLite");
     expect(document.body.textContent).toContain("it is not known whether the answer arrived");
-    expect(buttons("SQLite")[0].disabled).toBe(false);
+    expect(buttons("SQLite")[0].getAttribute("aria-disabled")).toBeNull();
   });
 
   it("are not there for a question of another occurrence, nor from an older Agent", async () => {
@@ -154,7 +156,7 @@ describe("the answer buttons", () => {
 
   it("stand at the newest message alone, a thread's line too, and in To do", async () => {
     const line: Message = { id: "m2", kind: "thread", at, facts: null, thread: { id: "t1", event: "waits", session: "s0", item: "acme/web#7", reason: "question" } };
-    const t = { id: "t1", key: "pr", version: "1", item: "acme/web#7", state: "running", session: "s1" }; // moved since the line
+    const t = { id: "t1", key: "pr", version: "1", item: "acme/web#7", state: "running", session: "s1", waits: "1" }; // moved since the line
     await mount(view({ messages: [summary("m1"), line], threads: [t] }));
     expect(buttons("SQLite")).toHaveLength(1);
     expect(host.querySelector('[data-msg="m2"]')!.contains(buttons("SQLite")[0])).toBe(true);
@@ -162,5 +164,15 @@ describe("the answer buttons", () => {
     expect(buttons("SQLite")).toHaveLength(1);
     await press("SQLite");
     expect(answers()).toHaveLength(1);
+  });
+
+  it("do not stand at a thread whose session went, or that has no line for this wait", async () => {
+    const line: Message = { id: "m2", kind: "thread", at, facts: null, thread: { id: "t1", event: "waits", session: "s1", item: "acme/web#7", reason: "question" } };
+    const t = { id: "t1", key: "pr", version: "1", item: "acme/web#7", state: "running", session: "s1", waits: "1" };
+    for (const threads of [[{ ...t, gone: true }], [{ ...t, waits: "0" }], []]) {
+      await mount(view({ messages: [line], threads }));
+      expect(host.querySelector('[data-msg="m2"]')).not.toBeNull();
+      expect(buttons("SQLite")).toHaveLength(0);
+    }
   });
 });

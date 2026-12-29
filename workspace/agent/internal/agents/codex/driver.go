@@ -634,6 +634,7 @@ type threadHandle struct {
 	interQ        []string            // question ids (keys of the answer map, same order as Interaction.Questions)
 	interReq      json.RawMessage     // JSON-RPC id of the server request (scoped to the interCl connection)
 	interCl       *appClient
+	interSent     *agents.Interaction // the pending one that a reply is out for: it takes no second
 	events        chan agents.Event
 	turnStartedAt time.Time   // when runTurn began the current/last turn (the failure's start for the login recovery)
 	lastErr       *codexError // failure detail of the last turn (errors.go); managedEnrich appends
@@ -1205,16 +1206,33 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 			answers[qids[i]] = map[string]any{"answers": labels}
 		}
 		if cl == nil || !cl.alive() {
-			return errors.New("質問の要求元接続が失われています（再開で再配送されます）")
+			return agents.ReplyNotTaken(errors.New("質問の要求元接続が失われています（再開で再配送されます）"))
 		}
+		// Two callers can have read the same request above, and codex would get both replies.
+		h.mu.Lock()
+		if h.inter != inter || h.interSent == inter {
+			h.mu.Unlock()
+			return fmt.Errorf("interaction %s is not pending: %w", reply.ID, agents.ErrInteractionNotPending)
+		}
+		h.interSent = inter
+		h.mu.Unlock()
 		if err := cl.respond(reqID, map[string]any{"answers": answers}); err != nil {
+			h.mu.Lock()
+			if h.interSent == inter {
+				h.interSent = nil
+			}
+			h.mu.Unlock()
 			return err
 		}
 	default:
 		return fmt.Errorf("unsupported decision: %s", reply.Decision)
 	}
 	h.mu.Lock()
-	h.inter = nil
+	if h.inter != inter { // the turn ended, or its next question is already here
+		h.mu.Unlock()
+		return nil
+	}
+	h.inter, h.interSent = nil, nil
 	if h.running {
 		h.state = agents.TurnRunning
 	}

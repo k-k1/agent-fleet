@@ -41,7 +41,7 @@ export function Answer({ f, view, reload }: { f: Fact; view: MainView; reload():
   if (!q) return null;
 
   const answer = async (choice: number) => {
-    if (useAnswered.getState()[at]?.busy) return; // a second press can come before the buttons are drawn as busy
+    if (useAnswered.getState()[at]?.busy) return; // the buttons stay focusable meanwhile
     put({ busy: true });
     const label = q.ask.choices[choice].label;
     const r = await assistantAnswer(q, choice).catch(() => null);
@@ -49,7 +49,7 @@ export function Answer({ f, view, reload }: { f: Fact; view: MainView; reload():
     if (r && !("error" in r) && r.state) next = { label, state: r.state };
     else {
       const e = r && "error" in r && !isTransientErr(r) ? r.error : undefined;
-      toast(!e ? tr("asst.main.answer.no_answer") : (tMaybe(`err.${e.code}`) ?? tr("asst.main.answer.failed", { why: e.message || e.code || "" })));
+      toast(!e ? tr("asst.main.answer.no_answer") : (tMaybe(`err.${e.code}`) ?? tr("asst.main.answer.failed", { why: e.message || e.code || "" })), { kind: "error" });
     }
     // Pressing again is safe whatever became of it: the Agent sends one answer for an asking.
     put({ ...next, busy: true });
@@ -59,18 +59,20 @@ export function Answer({ f, view, reload }: { f: Fact; view: MainView; reload():
   return (
     <section className="asstmain-start" aria-labelledby={id}>
       <h4 id={id}>{q.ask.header || tr("asst.main.answer.head")}</h4>
-      <p className="asstmain-prompt">{q.ask.question}</p>
+      <p className="asstmain-prompt" id={`${id}-q`}>
+        {q.ask.question}
+      </p>
       <ul className="asstmain-choices">
         {q.ask.choices.map((c, i) => (
           <li key={i}>
-            <Button small disabled={mine?.busy} aria-label={`${tr("asst.main.answer.do", { label: c.label })}: ${factTitle(f)}`} aria-describedby={c.description ? `${id}-${i}` : undefined} onClick={() => void answer(i)}>
+            <Button small aria-disabled={mine?.busy || undefined} aria-label={`${tr("asst.main.answer.do", { label: c.label })}: ${factTitle(f)}`} aria-describedby={c.description ? `${id}-q ${id}-${i}` : `${id}-q`} onClick={() => void answer(i)}>
               {c.label}
             </Button>
             {c.description && <span id={`${id}-${i}`}>{c.description}</span>}
           </li>
         ))}
       </ul>
-      <p className="asstmain-faint">{tr(mine?.busy ? "asst.main.answer.busy" : "asst.main.answer.hint")}</p>
+      <p className="asstmain-faint" role="status">{tr(mine?.busy ? "asst.main.answer.busy" : "asst.main.answer.hint")}</p>
     </section>
   );
 }

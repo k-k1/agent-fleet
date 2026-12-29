@@ -80,6 +80,8 @@ export interface Thread {
   /** On the shelf: it can be restored. */
   archived?: boolean;
   gone?: boolean;
+  /** The version of the newest wait that has a line. */
+  waits?: string;
 }
 
 /** A start the Agent offers for a fact. It is sent back unchanged with the press, which the Agent

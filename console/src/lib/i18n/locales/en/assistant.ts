@@ -217,7 +217,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.main.answer.hint": "A press gives that option to the session as your answer. To answer in other words, open the session.",
   "asst.main.answer.busy": "Sending the answer…",
   "asst.main.answer.sent": "You answered \"{label}\".",
-  "asst.main.answer.unknown": "\"{label}\" was sent, but it is not known whether it arrived. Open the session to check.",
+  "asst.main.answer.unknown": "It is not known whether the answer \"{label}\" was given. Open the session to check.",
   "asst.main.answer.failed": "It could not be answered: {why}",
   "asst.main.answer.no_answer": "There was no reply, so it is not known whether the answer arrived. Check what is shown now.",
   "asst.main.thread.starting": "Starting…",

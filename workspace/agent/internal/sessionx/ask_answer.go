@@ -6,15 +6,12 @@ import (
 	"log"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 // AskChoice is one option of a question, whole as the member reads it.
@@ -51,10 +48,11 @@ const (
 
 // AskOfferOf is the offer of a, false when the member has to open the session instead: a form, a
 // question with several choices, one whose asking has no id or whose words cannot be shown whole, a
-// tool approval, and a session that would have to be resumed or that takes no answer bound to an id.
+// tool approval, and a session that would have to be resumed. So does one in a terminal: keys go to
+// whatever is on the screen when they arrive, which nothing read before can prove.
 func AskOfferOf(m session.Meta, alive bool, a Ask) (AskOffer, bool) {
 	if !alive || a.Kind != "question" || a.ID == "" || a.Permission || len(a.Questions) != 1 || m.CreatedAt == "" ||
-		m.DriverKind() != session.DriverManaged && !answersPendingQuestion(m.Kind) {
+		m.DriverKind() != session.DriverManaged {
 		return AskOffer{}, false
 	}
 	q := a.Questions[0]
@@ -90,12 +88,9 @@ func showable(s string, limit int) bool {
 // Errors of AnswerAsk. After the first two nothing was answered.
 var (
 	ErrAskStale   = errors.New("the question no longer waits as it was shown")
-	ErrAskScreen  = errors.New("the question could not be found on the session's screen")
+	ErrAskRefused = errors.New("the session took no answer")
 	ErrAskUnknown = errors.New("it is not known whether the answer arrived")
 )
-
-// askAnswerWait bounds one answer to a terminal. It holds what keeps other keys out meanwhile.
-const askAnswerWait = 6 * time.Second
 
 // AnswerAsk gives the option choice (from 0) to the asking o, if that still waits exactly as o says.
 // The comparison is made where the answer is delivered. It never resumes a session.
@@ -103,34 +98,34 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 	if !session.ValidName(o.Session) || o.AskID == "" || choice < 0 || choice >= len(o.Choices) {
 		return ErrAskStale
 	}
+	refused := func(err error) error {
+		log.Printf("assistant answer: %s: %v", o.Session, err)
+		return ErrAskRefused
+	}
 	lease, err := lifegate.Enter(ctx, o.Session)
 	if err != nil {
-		log.Printf("assistant answer: %s takes no input: %v", o.Session, err)
-		return ErrAskStale
+		return refused(err)
 	}
 	defer lease.Release()
 	m, ok := session.ReadMeta(o.Session)
-	if !ok || m.Archived || isRetired(m) {
+	if !ok {
 		return ErrAskStale
 	}
-	if m.DriverKind() == session.DriverManaged {
-		err = answerManagedAsk(m, o, choice)
-	} else {
-		err = answerTerminalAsk(ctx, m, o, choice)
-	}
+	release, err := reserveLiveInput(m)
 	if err != nil {
-		if errors.Is(err, ErrAskUnknown) {
-			notePersonAct(m.Name)
-		}
-		return err
+		return refused(err)
 	}
-	notePersonAct(m.Name)
-	markSessionWorking(m.Name)
-	clearBridgeAnswer(m.Name)
-	return nil
-}
-
-func answerManagedAsk(m session.Meta, o AskOffer, choice int) error {
+	defer release()
+	// Held until the act is recorded, so that a retire comes before the answer or sees it.
+	gate := retireGate(m.Name)
+	gate.RLock()
+	defer gate.RUnlock()
+	if m, ok = session.ReadMeta(o.Session); !ok || m.Archived || isRetired(m) || !managedAlive(m) {
+		return ErrAskStale
+	}
+	if err := liveInputRefusal(m); err != nil {
+		return refused(err)
+	}
 	h, ok := liveHandleOf(m)
 	if !ok {
 		return ErrAskStale
@@ -142,111 +137,23 @@ func answerManagedAsk(m session.Meta, o AskOffer, choice int) error {
 	if now, ok := AskOfferOf(m, true, a); !ok || !now.Same(o) {
 		return ErrAskStale
 	}
-	// The runtime compares the id once more.
-	err := h.Respond(agents.InteractionReply{ID: o.AskID, Decision: agents.DecisionAnswer,
+	// The runtime compares the id once more, and takes one reply for it.
+	err = h.Respond(agents.InteractionReply{ID: o.AskID, Decision: agents.DecisionAnswer, Strict: true,
 		Answers: []agents.InteractionAnswer{{Options: []int{choice}}}})
 	switch {
-	case err == nil:
-		return nil
 	case errors.Is(err, agents.ErrInteractionNotPending):
 		return ErrAskStale
+	case errors.Is(err, agents.ErrReplyNotTaken):
+		return refused(err)
 	}
-	log.Printf("assistant answer: %s: %v", m.Name, err)
-	return ErrAskUnknown
-}
-
-// answerTerminalAsk types the answer into claude's dialog. The recorded question alone does not prove
-// that its dialog is still up, and a key too many would go to the composer or to another dialog. So
-// Enter goes out only while the screen shows this question with the chosen option highlighted.
-func answerTerminalAsk(ctx context.Context, m session.Meta, o AskOffer, choice int) error {
-	defer planRespondLock(m.Name)()
-	release, ok := holdPlanKeysOut(m.Name)
-	if !ok {
-		return ErrAskScreen
+	if rerr := recordPersonAct(m.Name); rerr != nil {
+		log.Printf("act mark: %s: the act could not be recorded: %v", m.Name, rerr)
 	}
-	defer release()
-	bridgeAnswerMu.Lock() // a click in the chat types into the same dialog
-	defer bridgeAnswerMu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, askAnswerWait)
-	defer cancel()
-
-	labels := make([]string, len(o.Choices))
-	for i, c := range o.Choices {
-		labels[i] = c.Label
-	}
-	pane, ok := tmuxx.FindLaunchPane(ctx, m.Name)
-	if !ok || pane.InMode { // keys go to tmux's copy mode, not to claude
-		return ErrAskScreen
-	}
-	row := func() (int, bool) {
-		screen, err := tmuxx.CapturePaneIDContext(ctx, pane.ID)
-		if err != nil {
-			return 0, false
-		}
-		return claude.QuestionRow(screen, o.Question, labels)
-	}
-	waits := func() bool {
-		a, ok := hookAsk(session.UUID(m.Dir, m.Name))
-		if !ok {
-			return false
-		}
-		now, ok := AskOfferOf(m, true, a)
-		return ok && now.Same(o)
-	}
-
-	at, ok := row()
-	if !waits() {
-		return ErrAskStale
-	}
-	if !ok {
-		return ErrAskScreen
-	}
-	if at != choice {
-		key := "Down"
-		if at > choice {
-			key = "Up"
-		}
-		if err := sendNamedKeys(pane.ID, slices.Repeat([]string{key}, max(at-choice, choice-at))); err != nil {
-			return ErrAskScreen
-		}
-		if !until(ctx, time.Second, func() bool { at, ok = row(); return ok && at == choice }) {
-			return ErrAskScreen
-		}
-		if !waits() {
-			return ErrAskStale
-		}
-	}
-	if err := sendNamedKeys(pane.ID, []string{"Enter"}); err != nil {
-		if errors.Is(err, tmuxx.ErrNotStarted) {
-			return ErrAskScreen
-		}
+	if err != nil {
 		log.Printf("assistant answer: %s: %v", m.Name, err)
 		return ErrAskUnknown
 	}
-	// A dialog that stays did not take the key, or has not read it yet. The screen has to be readable:
-	// a failed look is no evidence that the dialog went.
-	if !until(ctx, 2*time.Second, func() bool {
-		screen, err := tmuxx.CapturePaneIDContext(ctx, pane.ID)
-		if err != nil {
-			return false
-		}
-		_, up := claude.QuestionRow(screen, o.Question, labels)
-		return !up
-	}) {
-		return ErrAskUnknown
-	}
+	markSessionWorking(m.Name)
+	clearBridgeAnswer(m.Name)
 	return nil
-}
-
-// until looks again every 50 ms for as long as wait and ctx allow.
-func until(ctx context.Context, wait time.Duration, done func() bool) bool {
-	for end := time.Now().Add(wait); ; {
-		if done() {
-			return true
-		}
-		if ctx.Err() != nil || time.Now().After(end) {
-			return false
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }

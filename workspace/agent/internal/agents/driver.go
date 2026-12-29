@@ -191,6 +191,9 @@ type InteractionReply struct {
 	Decision Decision            `json:"decision"`
 	Scope    Scope               `json:"scope,omitempty"`
 	Answers  []InteractionAnswer `json:"answers,omitempty"`
+	// Strict: a prompt that somebody else settled first is ErrInteractionNotPending also where the
+	// driver otherwise reports success, for a caller that records which answer was given.
+	Strict bool `json:"-"`
 }
 
 // TurnState is a state of the turn state machine (§4). It is projected onto the existing
@@ -286,6 +289,18 @@ type TerminalResponder interface {
 // answered, cancelled, or forgotten by the runtime). Drivers wrap it with the id; the respond
 // handler maps it to the interaction_not_pending code, which the Console words per language.
 var ErrInteractionNotPending = errors.New("interaction is not pending")
+
+// ErrReplyNotTaken: the reply did not reach the runtime, or the runtime refused it, so nothing was
+// answered. An error with neither this nor ErrInteractionNotPending says nothing about that.
+var ErrReplyNotTaken = errors.New("the runtime did not take the reply")
+
+type replyNotTaken struct{ error }
+
+func (e replyNotTaken) Unwrap() error        { return e.error }
+func (e replyNotTaken) Is(target error) bool { return target == ErrReplyNotTaken }
+
+// ReplyNotTaken marks err as ErrReplyNotTaken and keeps its message, which the member reads.
+func ReplyNotTaken(err error) error { return replyNotTaken{err} }
 
 // ErrTerminalRespond: this Terminal slot has no API route for its pending Interaction.
 var ErrTerminalRespond = errors.New("this terminal session cannot be answered by id")
