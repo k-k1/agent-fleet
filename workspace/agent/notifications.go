@@ -18,7 +18,8 @@ func handleNotifications(w http.ResponseWriter, _ *http.Request) {
 			continue
 		}
 		if callID := codex.PendingQuestionID(m); callID != "" {
-			key, ev := sessionx.CodexQuestionNotice(m, callID)
+			questions, _ := codex.PendingInteraction(m.Name) // the live driver handle's, no resume
+			key, ev := sessionx.CodexQuestionNotice(m, callID, questions)
 			_ = notice.PutOnce(key, ev)
 		}
 	}

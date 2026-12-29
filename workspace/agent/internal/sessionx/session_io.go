@@ -986,10 +986,8 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeBlockedErr(w, st, blockedKind)
 		return typedSend{}, false
 	}
-	if !byMember && metaOK && paneAsksMember(meta) {
-		httpx.WriteErr(w, http.StatusConflict, "question_pending",
-			"the session waits for its user's answer to a question, and text typed now would be taken as that answer; "+
-				"send again once the user has answered in the session")
+	if !byMember && paneAsksMember(meta) {
+		writeSendRefusal(w, errPaneAsksMember, meta.Kind)
 		return typedSend{}, false
 	}
 	marks := &promptMarks{name: name, prompt: prompt}
@@ -1029,8 +1027,20 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			return nil
 		}
 	}
+	bootGuard := guard
+	guard = func() error { // the question can open during any wait above
+		if bootGuard != nil {
+			if err := bootGuard(); err != nil {
+				return err
+			}
+		}
+		if !byMember && paneAsksMember(meta) {
+			return errPaneAsksMember
+		}
+		return nil
+	}
 	teamsx.CloseRun(name)
-	if err := typeLineAndSubmitGuarded(marks, pane, lastLookThen(guard, marks.take), func() error { return dialogBeforeEnter(name, pane, plan) }); err != nil {
+	if err := typeLineAndSubmitGuarded(marks, pane, lastLookThen(guard, marks.take), func() error { return beforeEnter(name, pane, plan, byMember) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)

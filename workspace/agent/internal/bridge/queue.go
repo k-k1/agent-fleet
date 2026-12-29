@@ -36,19 +36,22 @@ type queued struct {
 	Message
 	Attempts  int            `json:"attempts,omitempty"`
 	Delivered map[string]int `json:"delivered,omitempty"`
+	// Kinds is the kind each provider gets the message as (messageFor), fixed by the first attempt:
+	// Delivered counts the parts of that form, and the member can change the events in between.
+	Kinds map[string]string `json:"kinds,omitempty"`
 }
 
 // Enqueue drops a message into the delivery queue. Safe from ANY process
 // (daemon or dying hook shell): one small file write, no locking, no network.
-// Errors are swallowed — bridge delivery must never affect the caller (the
+// The error is for information — bridge delivery must never affect the caller (the
 // notification outbox especially). Kinds outside the bridged set are ignored
 // here so unconfigured deployments accumulate nothing they'd never send.
-func Enqueue(m Message) {
+func Enqueue(m Message) error {
 	if eventKeyFor(m.Kind) == "" {
-		return
+		return nil
 	}
 	m.Target = ""
-	enqueue(m)
+	return enqueueErr(m)
 }
 
 // EnqueueToOnce queues m for the provider named target alone, whatever its event toggles say

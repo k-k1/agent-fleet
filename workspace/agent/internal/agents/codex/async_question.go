@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
@@ -153,6 +154,40 @@ func (h *threadHandle) asyncQuestionID() string {
 		return h.asks[0].inter.ID
 	}
 	return ""
+}
+
+// noteAskLeft notes the question a turn leaves open as it ends. Taken with the end, because the
+// notifier runs later, when the next turn may already have asked. Caller holds h.mu.
+func (h *threadHandle) noteAskLeft(st agents.TurnState) {
+	h.askLeft = ""
+	if st == agents.TurnCompleted && h.inter == nil && len(h.asks) > 0 {
+		h.askLeft = h.asks[0].inter.ID
+	}
+}
+
+// QuestionLeftByTurn is the async question that the session's last turn left open and that still
+// waits, "" for none, with its questions when the live driver handle has them.
+func QuestionLeftByTurn(m session.Meta) (id string, questions json.RawMessage) {
+	if m.DriverKind() != session.DriverManaged {
+		id, async := pendingQuestion(m)
+		if !async {
+			return "", nil
+		}
+		return id, nil
+	}
+	h := handleFor(m.Name)
+	if h == nil {
+		return "", nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, a := range h.asks {
+		if a.inter.ID == h.askLeft {
+			questions, _ = json.Marshal(a.inter.Questions)
+			return h.askLeft, questions
+		}
+	}
+	return "", nil
 }
 
 // noteItem takes a started or completed item of the thread. The same question arrives with both.

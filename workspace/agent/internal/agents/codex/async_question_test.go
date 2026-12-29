@@ -552,25 +552,74 @@ func TestManagedAsyncQuestionKeepsItsRunningTurnBusy(t *testing.T) {
 	check("a question that holds the turn", "working", false)
 }
 
-// The notifier runs beside the event loop and reads whether a question is open.
-func TestCutOffTurnWithdrawsItsQuestionBeforeItsEndIsTold(t *testing.T) {
-	m, h := startAsking(t, "codex-async-told")
-	m.complete("interrupted")
-	for deadline := time.Now().Add(waitBackstop); ; {
-		if time.Now().After(deadline) {
-			t.Fatal("the turn's end was not recorded")
-		}
-		// Held across both looks, so that a withdrawal that comes after the record has to wait.
-		h.mu.Lock()
-		st, _ := status.Read(h.slotSid)
-		asks := len(h.asks)
-		h.mu.Unlock()
-		if st.State == "working" || st.State == "" {
-			continue
-		}
-		if asks != 0 {
-			t.Fatal("the turn's end was recorded with its question still open")
-		}
-		return
+// The notifier runs beside the event loop: by the time it reads, the next turn may have asked.
+func TestQuestionLeftByTurnIsTheEndedTurns(t *testing.T) {
+	metaOf := func(h *threadHandle) session.Meta {
+		return session.Meta{Kind: session.KindCodex, Name: h.name, Dir: h.dir, Driver: session.DriverManaged}
 	}
+	// completeAndRead ends the turn and reads what it left after meanwhile has run.
+	completeAndRead := func(t *testing.T, m *mockCodexServer, h *threadHandle, end string, meanwhile func()) (string, json.RawMessage) {
+		t.Helper()
+		told, release := make(chan struct{}, 4), make(chan struct{})
+		type left struct {
+			id        string
+			questions json.RawMessage
+		}
+		got := make(chan left, 4)
+		agents.SetStateNotifier(func(sid, _, _, _ string) {
+			if sid != h.slotSid {
+				return
+			}
+			told <- struct{}{}
+			<-release
+			id, questions := QuestionLeftByTurn(metaOf(h))
+			got <- left{id, questions}
+		})
+		t.Cleanup(func() { agents.SetStateNotifier(nil) })
+		m.complete(end)
+		select {
+		case <-told:
+		case <-time.After(waitBackstop):
+			t.Fatal("the turn's end was not told")
+		}
+		meanwhile()
+		close(release)
+		l := <-got
+		return l.id, l.questions
+	}
+
+	t.Run("the turn left one", func(t *testing.T) {
+		m, h := startAsking(t, "codex-left-one")
+		id, questions := completeAndRead(t, m, h, "completed", func() { m.askAsync("call_2") })
+		if id != "call_1" || !strings.Contains(string(questions), "Letter A") {
+			t.Errorf("left %q %s, want call_1 with its options", id, questions)
+		}
+	})
+	t.Run("the next turn asked", func(t *testing.T) {
+		m, cl := newMockCodexServer(t)
+		h := newCodexTestHandle(t, cl, "codex-left-none")
+		registerCodexTestHandle(t, h)
+		if err := h.Send(agents.TurnInput{Prompt: "one", ClientMessageID: "af_one"}); err != nil {
+			t.Fatal(err)
+		}
+		waitCodexState(t, h, agents.TurnRunning)
+		id, _ := completeAndRead(t, m, h, "completed", func() {
+			waitCodexState(t, h, agents.TurnCompleted)
+			if err := h.Send(agents.TurnInput{Prompt: "two", ClientMessageID: "af_two"}); err != nil {
+				t.Fatal(err)
+			}
+			waitCodexState(t, h, agents.TurnRunning)
+			m.askAsync("call_1")
+			waitQuestion(t, h, "call_1")
+		})
+		if id != "" {
+			t.Errorf("left %q, want none: the turn that ended asked nothing", id)
+		}
+	})
+	t.Run("the turn was stopped", func(t *testing.T) {
+		m, h := startAsking(t, "codex-left-stopped")
+		if id, _ := completeAndRead(t, m, h, "interrupted", func() {}); id != "" {
+			t.Errorf("left %q, want none", id)
+		}
+	})
 }

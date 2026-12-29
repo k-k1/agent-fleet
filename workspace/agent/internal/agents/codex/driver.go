@@ -638,6 +638,7 @@ type threadHandle struct {
 	interCl       *appClient
 	interSent     *agents.Interaction  // the pending one that a reply is out for: it takes no second
 	asks          []*asyncAsk          // async questions waiting, oldest first (async_question.go); read the one shown through pending
+	askLeft       string               // the async question the last turn that ended left open (noteAskLeft)
 	askDone       map[string]bool      // async question ids answered or withdrawn
 	answering     map[string]*asyncAsk // ClientMessageID of an answer on its way -> its question
 	events        chan agents.Event
@@ -990,6 +991,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 				failure = "[error] " + err.Error()
 			}
 		}
+		h.mu.Lock()
+		h.noteAskLeft(st)
+		h.mu.Unlock()
 		agents.MarkTurnEndErr(h.slotSid, st, failure)
 		h.setState(st)
 		return
@@ -1590,15 +1594,12 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			// counts as terminal.
 			h.mu.Lock()
 			mismatch := h.turnID != "" && p.Turn.ID != "" && h.turnID != p.Turn.ID
+			if !mismatch {
+				h.noteAskLeft(st)
+			}
 			h.mu.Unlock()
 			if mismatch {
 				return
-			}
-			if st != agents.TurnCompleted {
-				// Before the end is told: the notifier reads whether a question is still open.
-				h.mu.Lock()
-				h.withdrawAsks(p.Turn.ID)
-				h.mu.Unlock()
 			}
 			agents.MarkTurnEndErr(h.slotSid, st, failure)
 			h.kickBg()
@@ -1608,6 +1609,9 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 				h.turnID = ""
 			}
 			h.inter = nil
+			if st != agents.TurnCompleted {
+				h.withdrawAsks(p.Turn.ID)
+			}
 			pumpDriven := end != nil
 			startQueued := false
 			if !pumpDriven {

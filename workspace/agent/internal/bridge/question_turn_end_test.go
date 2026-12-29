@@ -70,3 +70,16 @@ func TestQuestionKeepsItsHeadlineAboveTheTurnsText(t *testing.T) {
 		}
 	}
 }
+
+// A connection's delivery cursor counts the parts of one form of the message.
+func TestTurnEndKeepsItsFormAcrossRetries(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	Enqueue(Message{Kind: "question", Body: "text", OnQuestion: true})
+	p := &fullTextProvider{flakyProvider{events: []string{"answer-ready"}, failLeft: 1}, false}
+	drainWith([]Provider{p})
+	p.events = []string{"question", "answer-ready"} // the member turns questions on before the retry
+	drainWith([]Provider{p})
+	if len(p.got) != 1 || p.got[0].Kind != "answer-ready" {
+		t.Fatalf("sent %+v, want the answer-ready the first attempt started", p.got)
+	}
+}

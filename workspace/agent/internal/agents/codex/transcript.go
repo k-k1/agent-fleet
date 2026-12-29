@@ -1728,7 +1728,8 @@ func OpenQuestion(m session.Meta) bool {
 	if m.DriverKind() == session.DriverManaged {
 		return false
 	}
-	return AsyncQuestionID(m) != ""
+	_, async := pendingQuestion(m)
+	return async
 }
 
 // TerminalModal is the modal a codex Terminal pane shows that typed text would decide:
@@ -1758,14 +1759,6 @@ func TerminalModal(m session.Meta) string {
 func PendingQuestionID(m session.Meta) string {
 	id, _ := pendingQuestion(m)
 	return id
-}
-
-// AsyncQuestionID is PendingQuestionID for a question that does not hold its turn, "" for none.
-func AsyncQuestionID(m session.Meta) string {
-	if id, async := pendingQuestion(m); async {
-		return id
-	}
-	return ""
 }
 
 // pendingQuestion is PendingQuestionID, and whether the question is an async one. A dialog comes
@@ -1815,23 +1808,32 @@ func pendingQuestion(m session.Meta) (id string, async bool) {
 // rolloutSection reads n bytes of a rollout from off. A test seam.
 var rolloutSection = func(f *os.File, off, n int64) io.Reader { return io.NewSectionReader(f, off, n) }
 
-// openQuestions returns the questions the rollout leaves open. The caller gets its own copy.
-// The first read of a file takes its tail only: a question further back is known when this
-// process saw it asked.
+// openQuestions returns the questions the rollout leaves open. The caller gets its own copy. A read
+// that failed is tried once more: "no question" lets automatic text into a pane that may have one.
 func openQuestions(path string) askScan {
+	open, err := scanQuestions(path)
+	if err != nil {
+		open, _ = scanQuestions(path)
+	}
+	return open
+}
+
+// scanQuestions reads on from the last scan of the file. The first one takes the tail, and also
+// what is ahead of it from the first async question on, which can be open from any distance.
+func scanQuestions(path string) (askScan, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
-		return askScan{}
+		return askScan{}, err
 	}
 	questionScansMu.Lock()
 	c, ok := questionScans[path]
 	questionScansMu.Unlock()
 	if ok && c.size == fi.Size() && c.mtime.Equal(fi.ModTime()) {
-		return c.open.clone() // a copy: the cached one must stay the cache's own
+		return c.open.clone(), nil // a copy: the cached one must stay the cache's own
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return askScan{}
+		return askScan{}, err
 	}
 	defer f.Close()
 	head := make([]byte, rolloutHeadLen)
@@ -1844,6 +1846,13 @@ func openQuestions(path string) askScan {
 		next.off, next.open = c.off, c.open.clone()
 	case fi.Size() > tail:
 		next.off, partial = fi.Size()-tail, true
+		at, found, err := firstAsyncAsk(rolloutSection(f, 0, next.off))
+		if err != nil {
+			return askScan{}, err
+		}
+		if found {
+			next.off, partial = at, false
+		}
 	}
 	// Bounded by the size read above, so that the cached entry is the file at that size.
 	r := bufio.NewReaderSize(rolloutSection(f, next.off, fi.Size()-next.off), 64<<10)
@@ -1853,7 +1862,7 @@ func openQuestions(path string) askScan {
 			break // a line codex is still writing: the next read takes it whole
 		}
 		if err != nil {
-			return next.open // not cached, or the lines not read stay unseen until the file changes
+			return next.open, err // not cached, or the lines not read stay unseen until the file changes
 		}
 		next.off += int64(len(ln))
 		if partial {
@@ -1867,7 +1876,31 @@ func openQuestions(path string) askScan {
 	questionScansMu.Lock()
 	questionScans[path] = questionScan{size: next.size, mtime: next.mtime, head: next.head, off: next.off, open: next.open.clone()}
 	questionScansMu.Unlock()
-	return next.open
+	return next.open, nil
+}
+
+// firstAsyncAsk is the offset to read a rollout from so as to see its first async question: the
+// start of the turn that asked it. It only searches bytes, since a rollout can be very long and
+// most hold no such question.
+func firstAsyncAsk(r io.Reader) (at int64, found bool, err error) {
+	br := bufio.NewReaderSize(r, 256<<10)
+	var off int64
+	for {
+		ln, err := br.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return 0, false, err
+		}
+		if bytes.Contains(ln, []byte(`"task_started"`)) {
+			at = off
+		}
+		if bytes.Contains(ln, []byte(askTool)) {
+			return at, true, nil
+		}
+		if err == io.EOF {
+			return 0, false, nil
+		}
+		off += int64(len(ln))
+	}
 }
 
 // readTranscript reads a codex session's normalized chat turns plus the rollout

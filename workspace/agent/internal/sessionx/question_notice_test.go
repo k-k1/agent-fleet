@@ -75,7 +75,7 @@ func TestTurnEndOnAQuestionIsOneNotification(t *testing.T) {
 		fakeModalTmux(t, asked.Add(-time.Minute), "")
 		end(sid, "idle")
 		end(sid, "idle") // a second idle hook of the same turn
-		key, ev := CodexQuestionNotice(m, "call_q")
+		key, ev := CodexQuestionNotice(m, "call_q", nil)
 		if err := notice.PutOnce(key, ev); err != nil { // the notification poll, afterwards
 			t.Fatal(err)
 		}
@@ -91,7 +91,7 @@ func TestTurnEndOnAQuestionIsOneNotification(t *testing.T) {
 	t.Run("the question was told while the turn ran", func(t *testing.T) {
 		m, sid := codexAsking(t, "cxq_later")
 		fakeModalTmux(t, asked.Add(-time.Minute), "")
-		key, ev := CodexQuestionNotice(m, "call_q")
+		key, ev := CodexQuestionNotice(m, "call_q", nil)
 		if err := notice.PutOnce(key, ev); err != nil {
 			t.Fatal(err)
 		}
@@ -128,49 +128,86 @@ func TestTurnEndOnAQuestionIsOneNotification(t *testing.T) {
 	}
 }
 
-// Text typed into the pane is taken as the member's answer, so only the member's goes in.
-func TestAutomaticInputIsRefusedWhileACodexQuestionWaits(t *testing.T) {
-	const name = "cxq_input"
-	post := func(route http.HandlerFunc, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/sessions/"+name, strings.NewReader(body))
-		req.SetPathValue("name", name)
-		rec := httptest.NewRecorder()
-		route(rec, req)
-		return rec
-	}
+// askingPane is a Terminal codex session behind a fake tmux. ask puts the question into its rollout;
+// with askOnLoad it is put while tmux loads the text to paste. keys is what went to the pane.
+func askingPane(t *testing.T, name string, askOnLoad bool) (ask func(), keys func() string) {
+	t.Helper()
 	logPath := fakeTmux(t)
 	bin := filepath.Dir(logPath)
+	const id = "01a0ee31-0000-7000-8000-000000000022"
+	m := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex}
+	session.WriteMeta(m)
+	agents.NewSidStore("codex-sid").Write(session.UUID(m.Dir, m.Name), id)
+	writeCodexRollout(t, id, cxTurnStart)
+	rollout, _ := filepath.Glob(filepath.Join(paths.HomeDir(), ".codex", "sessions", "*", "*", "*", "*.jsonl"))
+	question := cxAsk + "\n" + cxAskOut + "\n"
+	writeFile(t, filepath.Join(bin, "question"), question)
+	onLoad := ""
+	if askOnLoad {
+		onLoad = `/bin/cat "` + filepath.Join(bin, "question") + `" >> "` + rollout[0] + `"`
+	}
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
 case "$*" in
   *session_created*) printf '1790735000\n' ;;
   list-panes*) printf '1 %%7\n' ;;
-  load-buffer*) /bin/cat > /dev/null ;;
+  load-buffer*) /bin/cat > /dev/null
+    ` + onLoad + ` ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	m := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex}
-	session.WriteMeta(m)
-	const id = "01a0ee31-0000-7000-8000-000000000022"
-	agents.NewSidStore("codex-sid").Write(session.UUID(m.Dir, m.Name), id)
-	writeCodexRollout(t, id, cxTurnStart, cxAsk, cxAskOut, cxTurnEnd)
 	t.Cleanup(WaitInputMirrors)
-
-	pasted := func() bool {
-		b, _ := os.ReadFile(logPath)
-		return strings.Contains(string(b), "paste-buffer")
+	ask = func() {
+		f, err := os.OpenFile(rollout[0], os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString(question); err != nil {
+			t.Fatal(err)
+		}
 	}
+	keys = func() string {
+		b, _ := os.ReadFile(logPath)
+		var out []string
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(l, "paste-buffer") {
+				out = append(out, "paste")
+			} else if strings.HasPrefix(l, "send-keys") {
+				out = append(out, "keys")
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	return ask, keys
+}
+
+func postInputTo(name string, route http.HandlerFunc, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/sessions/"+name, strings.NewReader(body))
+	req.SetPathValue("name", name)
+	rec := httptest.NewRecorder()
+	route(rec, req)
+	return rec
+}
+
+const scheduledInput = `{"prompt":"nightly","schedule_id":"sch_1","schedule_slot":"2026-10-03T09:00:00Z"}`
+
+// Text typed into the pane is taken as the member's answer, so only the member's goes in.
+func TestAutomaticInputIsRefusedWhileACodexQuestionWaits(t *testing.T) {
+	const name = "cxq_input"
+	ask, keys := askingPane(t, name, false)
+	ask()
 	for label, c := range map[string]struct {
 		route http.HandlerFunc
 		body  string
 	}{
-		"schedule": {HandleSessionInput, `{"prompt":"nightly","schedule_id":"sch_1","schedule_slot":"2026-10-03T09:00:00Z"}`},
+		"schedule": {HandleSessionInput, scheduledInput},
 		"mcp":      {HandleSessionMCPInput, `{"prompt":"go on","via":"pat","connection":"ci"}`},
 		"operator": {HandleSessionInput, `{"prompt":"go on","report_to":"conv1"}`},
 	} {
-		rec := post(c.route, c.body)
+		rec := postInputTo(name, c.route, c.body)
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"question_pending"`) {
 			t.Errorf("%s: %d %s, want 409 question_pending", label, rec.Code, rec.Body)
 		}
@@ -178,11 +215,54 @@ esac
 	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != errInjectQuestionPending {
 		t.Errorf("notice = %v, want errInjectQuestionPending", err)
 	}
-	if pasted() {
-		t.Fatal("an automatic text reached the pane")
+	if got := keys(); got != "" {
+		t.Fatalf("an automatic text reached the pane: %s", got)
 	}
-	if rec := post(HandleSessionInput, `{"prompt":"Cat"}`); rec.Code != http.StatusOK || !pasted() {
-		t.Errorf("the member's answer: %d %s", rec.Code, rec.Body)
+	if rec := postInputTo(name, HandleSessionInput, `{"prompt":"Cat"}`); rec.Code != http.StatusOK || keys() != "paste keys" {
+		t.Errorf("the member's answer: %d %s, pane got %q", rec.Code, rec.Body, keys())
+	}
+}
+
+// The question can open on any of a send's waits.
+func TestAutomaticInputIsHeldWhenTheQuestionOpensDuringTheSend(t *testing.T) {
+	notice := func(name string) string {
+		if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
+			return err.Error()
+		}
+		return ""
+	}
+	schedule := func(name string) string { return postInputTo(name, HandleSessionInput, scheduledInput).Body.String() }
+	member := func(name string) string {
+		return postInputTo(name, HandleSessionInput, `{"prompt":"go on"}`).Body.String()
+	}
+	for _, c := range []struct {
+		label, name string
+		onLoad      bool
+		send        func(name string) string
+		answer, got string
+	}{
+		{"schedule, before the paste", "cxq_w1", true, schedule, "question_pending", ""},
+		{"notice, before the paste", "cxq_w2", true, notice, errInjectQuestionPending.Error(), ""},
+		{"schedule, before the Enter", "cxq_w3", false, schedule, "prompt_left_in_box", "paste"},
+		{"notice, before the Enter", "cxq_w4", false, notice, "", "paste"}, // counted as sent, never typed twice
+		{"the member, before the Enter", "cxq_w5", false, member, `"sent"`, "paste keys"},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			ask, keys := askingPane(t, c.name, c.onLoad)
+			prev := submitPause
+			t.Cleanup(func() { submitPause = prev })
+			submitPause = func(time.Duration) {
+				if !c.onLoad {
+					ask()
+				}
+			}
+			if answer := c.send(c.name); !strings.Contains(answer, c.answer) || c.answer == "" && answer != "" {
+				t.Errorf("answer = %q, want %q", answer, c.answer)
+			}
+			if got := keys(); got != c.got {
+				t.Errorf("the pane got %q, want %q", got, c.got)
+			}
+		})
 	}
 }
 

@@ -69,7 +69,7 @@ func drainWith(provs []Provider) {
 		allOK := true
 		progressed := false
 		for _, p := range provs {
-			m, ok := messageFor(p, q.Message)
+			m, ok := q.messageFor(p)
 			if !ok {
 				continue
 			}
@@ -110,22 +110,35 @@ func drainWith(provs []Provider) {
 	}
 }
 
-// messageFor is m as p gets it, false when p gets nothing. A turn that ends on a question is one
+// messageFor is the message as p gets it, false when p gets nothing. A turn that ends on a question is one
 // event of two groups: a provider that turned questions off still hears of the turn's end, and one
 // that was told of the question gets no more than the turn's text.
-func messageFor(p Provider, m Message) (Message, bool) {
+func (q *queued) messageFor(p Provider) (Message, bool) {
+	m := q.Message
 	if m.Target != "" {
 		return m, p.Name() == m.Target
 	}
-	if m.OnQuestion {
-		switch asks := p.Wants("question"); {
-		case m.Kind == "question" && !asks:
-			m.Kind, m.Questions = "answer-ready", nil
-		case m.Kind == "answer-ready" && asks && (m.Body == "" || !p.Caps().FullText):
-			return m, false
-		}
+	if !m.OnQuestion {
+		return m, p.Wants(eventKeyFor(m.Kind))
 	}
-	return m, p.Wants(eventKeyFor(m.Kind))
+	kind, fixed := q.Kinds[p.Name()]
+	if !fixed {
+		switch asks := p.Wants("question"); {
+		case m.Kind == "question" && asks:
+			kind = m.Kind
+		case asks && (m.Kind == "question" || m.Body == "" || !p.Caps().FullText):
+		case p.Wants("answer-ready"):
+			kind = "answer-ready"
+		}
+		if q.Kinds == nil {
+			q.Kinds = map[string]string{}
+		}
+		q.Kinds[p.Name()] = kind
+	}
+	if kind != m.Kind {
+		m.Kind, m.Questions = kind, nil
+	}
+	return m, kind != ""
 }
 
 // TargetReady reports whether a scheduled run may post to the named provider (#1560): the

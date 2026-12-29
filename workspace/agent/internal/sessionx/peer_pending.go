@@ -120,6 +120,23 @@ func paneAsksMember(m session.Meta) bool {
 	return open != nil && open(m)
 }
 
+// errPaneAsksMember refuses an automatic text on paneAsksMember, before anything is typed.
+var errPaneAsksMember = &sendRefused{status: http.StatusConflict, code: "question_pending",
+	msg: "the session waits for its user's answer to a question, and text typed now would be taken as that answer; " +
+		"send again once the user has answered in the session"}
+
+// beforeEnter is dialogBeforeEnter, and for an automatic text paneAsksMember too: the question can
+// open between the text and its Enter.
+func beforeEnter(name, pane, plan string, byMember bool) error {
+	if err := dialogBeforeEnter(name, pane, plan); err != nil {
+		return err
+	}
+	if m, ok := session.ReadMeta(name); ok && !byMember && paneAsksMember(m) {
+		return enterBehindDialog(name, "question")
+	}
+	return nil
+}
+
 // peerDeliveryReady reports whether the target can take a queued message now (alive, nothing
 // to answer, the turn ended) and whether it runs at all. A variable so tests stub it.
 var peerDeliveryReady = func(m session.Meta) (ready, alive bool) {

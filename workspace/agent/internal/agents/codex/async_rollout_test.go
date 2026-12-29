@@ -242,9 +242,9 @@ func TestAsyncQuestionOutlivesTheTail(t *testing.T) {
 	want("answered", "")
 
 	// Another file under the same name, longer than the one read before.
-	other := append([][]byte{[]byte(`{"type":"session_meta","payload":{"id":"other"}}`)}, lines...)
-	writeSlotRollout(t, m, id, append(other, callOutput("2026-12-29T02:26:00Z", "call_x", strings.Repeat("x", 310<<10)),
-		askLater("2026-12-29T02:28:00Z", "call_b", "Pick again"))...)
+	other := []byte(`{"type":"session_meta","payload":{"id":"other"}}`)
+	writeSlotRollout(t, m, id, other, askLater("2026-12-29T02:28:00Z", "call_b", "Pick again"),
+		callOutput("2026-12-29T02:28:01Z", "call_x", strings.Repeat("x", 310<<10)))
 	want("replaced", "call_b")
 }
 
@@ -287,7 +287,7 @@ func TestForkCompletesACallAnsweredOnBothSides(t *testing.T) {
 }
 
 // A read that failed says nothing about the question, and the file may not change again.
-func TestAFailedRolloutReadIsNotRemembered(t *testing.T) {
+func TestAFailedRolloutReadIsNoAnswer(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	m := session.Meta{Name: "cx-eio", Dir: t.TempDir(), Kind: session.KindCodex}
 	writeSlotRollout(t, m, "01a0ee31-0000-7000-8000-000000000014", askedLater("Pick a letter")...)
@@ -295,12 +295,38 @@ func TestAFailedRolloutReadIsNotRemembered(t *testing.T) {
 	fakeTmuxSession(t, asked.Add(-time.Minute))
 	old := rolloutSection
 	t.Cleanup(func() { rolloutSection = old })
-	rolloutSection = func(*os.File, int64, int64) io.Reader { return iotest.ErrReader(syscall.EIO) }
+	fail := 2
+	rolloutSection = func(f *os.File, off, n int64) io.Reader {
+		if fail > 0 {
+			fail--
+			return iotest.ErrReader(syscall.EIO)
+		}
+		return old(f, off, n)
+	}
 	if got := PendingQuestionID(m); got != "" {
 		t.Fatalf("PendingQuestionID = %q from a file that could not be read", got)
 	}
-	rolloutSection = old
+	fail = 1
 	if got := PendingQuestionID(m); got != "call_a" {
-		t.Fatalf("PendingQuestionID = %q after the read recovered, want call_a", got)
+		t.Fatalf("PendingQuestionID = %q with one read failed, want call_a", got)
+	}
+}
+
+// A process that starts later (the Stop hook's, a restarted Agent's) still finds the question.
+func TestAFirstReadFindsAQuestionFarBack(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "cx-cold", Dir: t.TempDir(), Kind: session.KindCodex}
+	asked, _ := time.Parse(time.RFC3339Nano, askedTS)
+	fakeTmuxSession(t, asked.Add(-time.Minute))
+	long := callOutput("2026-12-29T02:26:00Z", "call_x", strings.Repeat("x", 300<<10))
+	id := "01a0ee31-0000-7000-8000-000000000015"
+	writeSlotRollout(t, m, id, append(append([][]byte{long}, askedLater("Pick a letter")...), long, turnFailed("2026-12-29T02:26:01Z", "t9"))...)
+	if got := PendingQuestionID(m); got != "call_a" {
+		t.Errorf("PendingQuestionID = %q, want call_a", got)
+	}
+	id = "01a0ee31-0000-7000-8000-000000000016"
+	writeSlotRollout(t, m, id, append(askedLater("Pick a letter"), userSays("2026-12-29T02:26:00Z", "B please"), long)...)
+	if got := PendingQuestionID(m); got != "" {
+		t.Errorf("PendingQuestionID = %q after the answer", got)
 	}
 }

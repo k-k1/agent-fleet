@@ -227,7 +227,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 		return nil
 	}
 	teamsx.CloseRun(name)
-	err = typeLineAndSubmitGuarded(marks, pane, guard, func() error { return dialogBeforeEnter(name, pane, plan) })
+	err = typeLineAndSubmitGuarded(marks, pane, guard, func() error { return beforeEnter(name, pane, plan, origin.IsMember()) })
 	if err == nil || !errors.Is(err, errPromptNotTyped) {
 		lift()
 	}
