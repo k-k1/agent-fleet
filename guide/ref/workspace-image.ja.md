@@ -40,13 +40,13 @@ source_of_truth: "workspace/Dockerfile と scripts/workspace-image/ の TSV フ�
 | ツール | 用途 | バージョン | ライセンス |
 |---|---|---|---|
 | [GitHub CLI (`gh`)](https://github.com/cli/cli) | Git ホスティング接続による GitHub のコマンドライン操作 | `2.108.0` | [MIT](https://github.com/cli/cli/blob/v2.108.0/LICENSE) |
-| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.47.0` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.47.0/LICENSE) |
+| [Bitbucket CLI (`bkt`)](https://github.com/avivsinai/bitbucket-cli) | Git ホスティング接続による Bitbucket のプルリクエストとパイプラインの操作 | `0.47.1` | [MIT](https://github.com/avivsinai/bitbucket-cli/blob/v0.47.1/LICENSE) |
 | [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) | Git ホスティング接続による GitLab のマージリクエストとパイプラインの操作 | `1.141.0` | [MIT](https://gitlab.com/gitlab-org/cli/-/blob/v1.141.0/LICENSE) |
 | [Gitea CLI (`tea`)](https://gitea.com/gitea/tea) | Git ホスティング接続による Gitea と Forgejo のプルリクエストと Issue の操作 | `0.16.0` | [MIT](https://gitea.com/gitea/tea/src/tag/v0.16.0/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | 課題管理の接続による Jira の課題操作 | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Jira と同じ Atlassian 接続による Confluence ページの操作 | `2.31.7` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.7/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | 接続の認証情報による Subversion リポジトリへのアクセス | Debian 13 (trixie) のパッケージ | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
-| [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | `af-aws-exec` 経由での AWS のコマンドライン操作 | `2.44.8` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.44.8/LICENSE.txt) |
+| [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | `af-aws-exec` 経由での AWS のコマンドライン操作 | `2.44.9` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.44.9/LICENSE.txt) |
 | [Session Manager plugin](https://github.com/aws/session-manager-plugin) | AWS CLI からの SSM セッションの開始 | `1.2.835.0` | [Apache-2.0](https://github.com/aws/session-manager-plugin/blob/1.2.835.0/LICENSE) |
 | [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | `af-gcloud-exec` 経由での Google Cloud のコマンドライン操作 | `596.0.2` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-596.0.2-linux-x86_64.tar.gz) |
 
