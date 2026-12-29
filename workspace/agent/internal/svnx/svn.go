@@ -232,9 +232,16 @@ func svnInfo(dir string) (revision, url string) {
 }
 
 // RepoIdentity returns the UUID of the repository a working copy was checked out from and the
-// URL it follows, both read locally. Either is "" when svn cannot say.
-func RepoIdentity(dir string) (uuid, url string) {
-	return svnInfoItem(dir, "repos-uuid"), svnInfoItem(dir, "url")
+// URL it follows, both read locally. Either is "" when svn cannot say before ctx ends.
+func RepoIdentity(ctx context.Context, dir string) (uuid, url string) {
+	item := func(name string) string {
+		out, err := runSvnCtx(ctx, "info", "--show-item", name, svnWCPath(dir))
+		if err != nil {
+			return ""
+		}
+		return out
+	}
+	return item("repos-uuid"), item("url")
 }
 
 // svnDirtyTimeout bounds the list view's `svn status`. Unlike info (one wc.db read),

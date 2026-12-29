@@ -59,6 +59,7 @@ const (
 	ReasonTwice     RepoReason = "twice"      // listed twice
 	ReasonMissing   RepoReason = "missing"    // no working copy there
 	ReasonWorktree  RepoReason = "worktree"   // a linked worktree, not a base working copy
+	ReasonNoAnswer  RepoReason = "no_answer"  // git or svn could not read it, or took too long
 	ReasonNoID      RepoReason = "no_id"      // nothing to recognise it by later
 )
 

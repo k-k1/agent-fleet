@@ -2,6 +2,8 @@ package projectx
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,11 +16,11 @@ import (
 // Identity is what a repository is recognised by after its folder was deleted and cloned again.
 type Identity struct {
 	VCS string `json:"vcs"` // "git" or "svn"
-	// Remote is git's origin or the svn URL, normalised and without credentials. "" for none.
+	// Remote is remoteKey of git's origin or of the svn URL. "" for none, or not known.
 	Remote string `json:"remote,omitempty"`
 	// Roots are the first commits of git's current branch (several when histories were merged),
 	// or the svn repository's UUID. Empty when it is not known: no commit yet, a shallow clone,
-	// or git did not answer.
+	// more than maxRoots of them, or git did not answer.
 	Roots []string `json:"roots,omitempty"`
 }
 
@@ -27,7 +29,7 @@ type RepoState string
 
 const (
 	RepoOK RepoState = "ok"
-	// RepoMissing: no working copy in the folder.
+	// RepoMissing: no working copy in the folder, or only what is left of one.
 	RepoMissing RepoState = "missing"
 	// RepoReplaced: the folder holds something else than what was linked.
 	RepoReplaced RepoState = "replaced"
@@ -39,8 +41,9 @@ const (
 // State compares the entry with what is in its folder now. Only RepoOK may be launched from; the
 // other states last until the member links the folder again, or the repository is back.
 //
-// The folder that was linked is known by its id. A new clone has a new id and is accepted when it
-// is a base working copy with the same remote and a first commit in common, so that listed
+// The folder that was linked is known by its id, which asks git nothing: whether git still can
+// work in it is for the launch to find out. A new clone has a new id and is accepted when it is a
+// base working copy with the same remote and a first commit in common, so that listed
 // repositories come back by themselves once they are cloned again after a Recreate.
 func (r Repo) State() RepoState {
 	dir, ok := gitx.ResolveRepoDir(r.Folder)
@@ -57,16 +60,21 @@ func (r Repo) State() RepoState {
 	if id := gitx.WorkingCopyID(dir); id != "" && id == r.WorkingCopyID {
 		return RepoOK
 	}
-	if vcs == vcsGit && gitx.IsLinkedWorktree(dir) {
+	is := look(dir, vcs)
+	switch {
+	case !is.answered:
+		return RepoUnconfirmed
+	case is.worktree:
 		return RepoReplaced
 	}
-	return r.Identity.compare(identify(dir, vcs))
+	return r.Identity.compare(is.identity)
 }
 
-// compare says what a folder now holds, from its identity when linked and the one read now.
+// compare says what a folder now holds, from its identity when linked and the one read now. It
+// answers RepoOK or RepoReplaced only from facts known on both sides.
 func (was Identity) compare(is Identity) RepoState {
-	// A remote that could not be read is empty, so only two known ones can differ for sure.
-	if was.Remote != "" && is.Remote != "" && was.Remote != is.Remote {
+	remotes := was.Remote != "" && is.Remote != ""
+	if remotes && was.Remote != is.Remote {
 		return RepoReplaced
 	}
 	if len(was.Roots) == 0 || len(is.Roots) == 0 {
@@ -75,7 +83,7 @@ func (was Identity) compare(is Identity) RepoState {
 	if !slices.ContainsFunc(was.Roots, func(c string) bool { return slices.Contains(is.Roots, c) }) {
 		return RepoReplaced
 	}
-	if was.Remote != is.Remote {
+	if !remotes {
 		return RepoUnconfirmed
 	}
 	return RepoOK
@@ -86,11 +94,17 @@ const (
 	vcsSVN = "svn"
 )
 
+// vcsOf says which working copy is in dir, "" for none. An empty .git or .svn is none: a deleted
+// or half-made copy leaves one behind.
 func vcsOf(dir string) string {
+	has := func(name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
 	switch {
 	case gitx.IsGitRepo(dir):
+		if fi, err := os.Stat(filepath.Join(dir, ".git")); err == nil && fi.IsDir() && !has(".git/HEAD") {
+			return ""
+		}
 		return vcsGit
-	case svnx.IsRepo(dir):
+	case svnx.IsRepo(dir) && has(".svn/wc.db"):
 		return vcsSVN
 	}
 	return ""
@@ -106,37 +120,74 @@ func linkRepo(folder string) (Repo, error) {
 	if vcs == "" {
 		return Repo{}, &RepoError{folder, ReasonMissing}
 	}
-	if vcs == vcsGit && gitx.IsLinkedWorktree(dir) {
+	is := look(dir, vcs)
+	switch {
+	case !is.answered:
+		return Repo{}, &RepoError{folder, ReasonNoAnswer}
+	case is.worktree:
 		return Repo{}, &RepoError{folder, ReasonWorktree}
-	}
-	r := Repo{Folder: folder, WorkingCopyID: gitx.WorkingCopyID(dir), Identity: identify(dir, vcs)}
-	if r.WorkingCopyID == "" && len(r.Identity.Roots) == 0 {
+	case is.id == "" && len(is.identity.Roots) == 0:
 		return Repo{}, &RepoError{folder, ReasonNoID}
 	}
-	return r, nil
+	return Repo{Folder: folder, WorkingCopyID: is.id, Identity: is.identity}, nil
 }
 
-func identify(dir, vcs string) Identity {
+// seen is what one look at a folder found.
+type seen struct {
+	answered bool // false: git or svn failed or took too long, or the folder changed meanwhile
+	id       string
+	worktree bool // a linked worktree, not a base working copy
+	identity Identity
+}
+
+// look asks git or svn about dir. The answers come from several processes, so they count only
+// when the same folder was there before and after: otherwise the commits of one clone and the
+// remote of the next would pass for a repository that never existed.
+func look(dir, vcs string) seen {
+	ctx, cancel := context.WithTimeout(context.Background(), lookTimeout)
+	defer cancel()
+	before, err := os.Stat(dir)
+	if err != nil {
+		return seen{}
+	}
+	s := seen{id: gitx.WorkingCopyID(dir), identity: Identity{VCS: vcs}}
 	if vcs == vcsSVN {
-		uuid, url := svnx.RepoIdentity(dir)
-		id := Identity{VCS: vcs, Remote: gitx.RemoteKey(url)}
-		if uuid != "" {
-			id.Roots = []string{uuid}
-		}
-		return id
+		uuid, url := svnx.RepoIdentity(ctx, dir)
+		s.answered = uuid != ""
+		s.identity.Remote, s.identity.Roots = remoteKey(url), []string{uuid}
+	} else {
+		s.lookGit(ctx, dir)
 	}
-	id := Identity{VCS: vcs, Roots: gitRoots(dir)}
-	if origin, ok := gitx.GitOriginURL(dir); ok {
-		id.Remote = gitx.RemoteKey(origin)
+	after, err := os.Stat(dir)
+	if !s.answered || err != nil || !os.SameFile(before, after) || gitx.WorkingCopyID(dir) != s.id {
+		return seen{}
 	}
-	return id
+	return s
+}
+
+func (s *seen) lookGit(ctx context.Context, dir string) {
+	// The git directory and the shared one differ in a linked worktree only. Where they are says
+	// nothing: --separate-git-dir puts them anywhere.
+	out, err := gitLines(ctx, dir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--is-shallow-repository")
+	if err != nil || len(out) != 3 {
+		return
+	}
+	s.answered, s.worktree = true, out[0] != out[1]
+	if origin, err := gitLines(ctx, dir, "remote", "get-url", "origin"); err == nil && len(origin) == 1 {
+		s.identity.Remote = remoteKey(origin[0])
+	}
+	// In a shallow clone the walk ends at the cut, which is no first commit.
+	if out[2] == "false" {
+		s.identity.Roots = gitRoots(ctx, dir)
+	}
 }
 
 const (
-	// rootsTimeout bounds the walk of a whole history. Without an answer the entry is
-	// unconfirmed, which the member can settle by linking it again.
-	rootsTimeout = 20 * time.Second
-	// maxRoots bounds what is stored of a history merged from very many.
+	// lookTimeout bounds everything git or svn is asked about one folder, the walk of a whole
+	// history included. Without an answer the entry is unconfirmed.
+	lookTimeout = 20 * time.Second
+	// maxRoots bounds what is stored of a history merged from very many. Past it none is: a cut
+	// list can lack the very commit the two sides have in common.
 	maxRoots = 64
 	// rootsCacheMax bounds the cache; past it everything is forgotten.
 	rootsCacheMax = 512
@@ -149,27 +200,22 @@ var rootsCache = struct {
 	m map[string][]string
 }{m: map[string][]string{}}
 
-func gitRoots(dir string) []string {
-	ctx, cancel := context.WithTimeout(context.Background(), rootsTimeout)
-	defer cancel()
-	// In a shallow clone the walk ends at the cut, which is no first commit.
-	out, err := gitLines(ctx, dir, "rev-parse", "--is-shallow-repository", "HEAD")
-	if err != nil || len(out) != 2 || out[0] != "false" {
+func gitRoots(ctx context.Context, dir string) []string {
+	head, err := gitLines(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil || len(head) != 1 {
 		return nil
 	}
-	key := dir + "\x00" + out[1]
+	key := dir + "\x00" + head[0]
 	rootsCache.Lock()
 	roots, ok := rootsCache.m[key]
 	rootsCache.Unlock()
 	if ok {
 		return roots
 	}
-	roots, err = gitLines(ctx, dir, "rev-list", "--max-parents=0", out[1])
-	if err != nil || len(roots) == 0 {
+	roots, err = gitLines(ctx, dir, "rev-list", "--max-parents=0", head[0])
+	if err != nil || len(roots) > maxRoots {
 		return nil
 	}
-	slices.Sort(roots)
-	roots = roots[:min(len(roots), maxRoots)]
 	rootsCache.Lock()
 	defer rootsCache.Unlock()
 	if len(rootsCache.m) >= rootsCacheMax {
@@ -186,5 +232,5 @@ func gitLines(ctx context.Context, dir string, args ...string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	return strings.Fields(string(out)), nil
+	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"), nil
 }

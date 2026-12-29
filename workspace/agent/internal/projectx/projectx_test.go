@@ -9,7 +9,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
 )
 
@@ -187,6 +186,9 @@ func TestRepoState(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, ".svn"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, ".svn", "wc.db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	check("an svn working copy", RepoReplaced)
 	remove()
 	git(t, fork, "worktree", "add", "-q", dir, "-b", "wt")
@@ -267,16 +269,155 @@ func TestRemoteIsStoredWithoutCredentials(t *testing.T) {
 	h := home(t)
 	dir := clone(t, h, source(t, h, "api"), "api")
 	pass := strings.Repeat("s", 12)
-	git(t, dir, "remote", "set-url", "origin", "https://user:"+pass+"@Example.com/Team/App.git?x="+pass)
-	p := mustCreate(t, Draft{Name: "p", Repos: []RepoRef{{Folder: "api"}}})
-	if got := p.Repos[0].Identity.Remote; got != "https://example.com/team/app" {
-		t.Errorf("remote %q", got)
+	for _, remote := range []string{
+		"https://user:" + pass + "@example.com/team/app.git?x=" + pass,
+		"ext::ssh -o SetEnv=TOKEN=" + pass + " git@example.com %S app",
+	} {
+		git(t, dir, "remote", "set-url", "origin", remote)
+		if p := mustCreate(t, Draft{Name: "p", Repos: []RepoRef{{Folder: "api"}}}); p.Repos[0].Identity.Remote == "" {
+			t.Errorf("%s: no remote stored", remote)
+		}
+		if b, _ := os.ReadFile(storePath()); strings.Contains(string(b), pass) {
+			t.Errorf("the credential of %s is in the store", remote)
+		}
 	}
-	if b, _ := os.ReadFile(storePath()); strings.Contains(string(b), pass) {
-		t.Error("the password is in the store")
+}
+
+func TestRemoteKey(t *testing.T) {
+	same := []string{
+		"git@example.com:team/app.git", "ssh://git@Example.com/team/app", "ssh://git@example.com:22/team/app.git",
+		"https://example.com/team/app.git/", "https://user:x@example.com:443/team/app",
 	}
-	if a, b := gitx.RemoteKey("git@example.com:team/app.git"), gitx.RemoteKey("https://example.com/team/app"); a != b {
-		t.Errorf("ssh %q and https %q differ", a, b)
+	for _, r := range same {
+		if remoteKey(r) != remoteKey(same[0]) {
+			t.Errorf("%s is another repository than %s", r, same[0])
+		}
+	}
+	apart := []string{
+		same[0], "git@example.com:team/App.git", "ssh://git@example.com:2222/team/app.git",
+		"ssh://git@example.com:2223/team/app.git", "alice@example.com:team/app", "https://example.com/team/app?r=1",
+		"/src/App", "/src/app", "file:///src/app", "ext::ssh a", "ext::ssh b",
+	}
+	seen := map[string]string{}
+	for _, r := range apart {
+		if other, ok := seen[remoteKey(r)]; ok {
+			t.Errorf("%s and %s are taken for one repository", r, other)
+		}
+		seen[remoteKey(r)] = r
+	}
+	if remoteKey(" ") != "" {
+		t.Error("no remote has a key")
+	}
+}
+
+// Facts missing on both sides are no match.
+func TestCompareNeedsBothSides(t *testing.T) {
+	a, b := []string{"1", "2"}, []string{"2", "3"}
+	for _, c := range []struct {
+		was, is Identity
+		want    RepoState
+	}{
+		{Identity{Remote: "r", Roots: a}, Identity{Remote: "r", Roots: b}, RepoOK},
+		{Identity{Roots: a}, Identity{Roots: a}, RepoUnconfirmed},
+		{Identity{Remote: "r"}, Identity{Remote: "r"}, RepoUnconfirmed},
+		{Identity{Remote: "r", Roots: a}, Identity{Remote: "s"}, RepoReplaced},
+		{Identity{Roots: a}, Identity{Remote: "r", Roots: []string{"9"}}, RepoReplaced},
+	} {
+		if got := c.was.compare(c.is); got != c.want {
+			t.Errorf("%+v against %+v: %s, want %s", c.was, c.is, got, c.want)
+		}
+	}
+}
+
+func TestLeftoversAreNoWorkingCopy(t *testing.T) {
+	h := home(t)
+	dir := clone(t, h, source(t, h, "api"), "api")
+	r := mustCreate(t, Draft{Name: "p", Repos: []RepoRef{{Folder: "api"}}}).Repos[0]
+	if err := os.Remove(filepath.Join(dir, ".git", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.State(); got != RepoMissing {
+		t.Errorf("without HEAD: %s", got)
+	}
+	for _, meta := range []string{".git", ".svn"} {
+		if err := os.MkdirAll(filepath.Join(h, "repos", "empty"+meta, meta), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := linkRepo("empty" + meta); err == nil {
+			t.Errorf("an empty %s was linked", meta)
+		}
+	}
+}
+
+func TestWorktreeOfASeparateGitDir(t *testing.T) {
+	h := home(t)
+	dir := clone(t, h, source(t, h, "api"), "api")
+	git(t, dir, "init", "-q", "--separate-git-dir", filepath.Join(h, "git-data"))
+	git(t, dir, "worktree", "add", "-q", dir+"-wt", "-b", "wt")
+	if _, err := linkRepo("api"); err != nil {
+		t.Errorf("the base copy: %v", err)
+	}
+	var re *RepoError
+	if _, err := linkRepo("api-wt"); !errors.As(err, &re) || re.Reason != ReasonWorktree {
+		t.Errorf("the worktree: %v", err)
+	}
+}
+
+// swapGit puts a git first on PATH that runs script before the real one.
+func swapGit(t *testing.T, h, script string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(h, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+script+"\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// The remote of one clone and the commits of the next must not add up to the linked repository.
+func TestSwapDuringALook(t *testing.T) {
+	h := home(t)
+	src, other := source(t, h, "api"), source(t, h, "other")
+	dir := clone(t, h, src, "api")
+	r := mustCreate(t, Draft{Name: "p", Repos: []RepoRef{{Folder: "api"}}}).Repos[0]
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	clone(t, h, other, "api")
+	git(t, dir, "remote", "set-url", "origin", src)
+	next := clone(t, h, src, "next")
+	git(t, next, "remote", "set-url", "origin", other)
+	if got := r.State(); got != RepoReplaced {
+		t.Fatalf("before the swap: %s", got)
+	}
+	swapGit(t, h, `case "$*" in *"--verify"*) if [ -d "`+next+`" ]; then mv "`+dir+`" "`+dir+`.old"; mv "`+next+`" "`+dir+`"; fi;; esac`)
+	if got := r.State(); got != RepoUnconfirmed {
+		t.Errorf("during the swap: %s", got)
+	}
+	if got := r.State(); got != RepoReplaced {
+		t.Errorf("after the swap: %s", got)
+	}
+}
+
+func TestVeryManyRootsAreNotCut(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	tree := git(t, src, "rev-parse", "HEAD^{tree}")
+	args := []string{"commit-tree", tree, "-m", "all"}
+	for i := range maxRoots + 1 {
+		args = append(args, "-p", git(t, src, "commit-tree", tree, "-m", strings.Repeat("r", i+1)))
+	}
+	git(t, src, "reset", "-q", "--soft", git(t, src, args...))
+	clone(t, h, src, "api")
+	r, err := linkRepo("api")
+	if err != nil || len(r.Identity.Roots) != 0 || r.Identity.Remote == "" {
+		t.Errorf("%d roots stored, %v", len(r.Identity.Roots), err)
 	}
 }
 
