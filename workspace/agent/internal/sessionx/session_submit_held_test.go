@@ -132,6 +132,8 @@ func TestHeldSubmitIsEnteredAgain(t *testing.T) {
 func TestHeldSubmitIsErasedAndRefused(t *testing.T) {
 	p := newHeldPane(t, "held-refused", heldUntil(t, 0))
 	roomForASlowHost()
+	// Further Enters stay on: a prompt still held after them is erased too.
+	heldEnterEvery = 100 * time.Millisecond
 	w := p.input(heldPrompt)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "session_starting") {
 		t.Errorf("/input = %d %s, want 409 session_starting", w.Code, w.Body.String())
