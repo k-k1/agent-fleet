@@ -27,7 +27,7 @@ const (
 
 var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Collect: assistfacts.Collect,
 	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over,
-	Zone: memberZone, OnScreen: screens.shows, Notify: notify,
+	Zone: memberZone, OnScreen: screens.shows, Notify: notify, Notified: notified,
 	Reply: sessionx.AnswerAsk, Problem: memoryx.ReviewTextProblem,
 	Lang: func() string { return cmp.Or(uiprefs.ChatOutputLanguage(), uiprefs.Locale()) },
 	To: func() (chatx.Destination, bool) {

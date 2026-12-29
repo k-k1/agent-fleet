@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
@@ -74,6 +75,18 @@ func memberZone() *time.Location {
 		}
 	}
 	return time.Local
+}
+
+// notified: a pull request's checks and conflict are told, to its session or to the member, only while
+// the member has the feedback on. A cloud sign-in is told with its request.
+func notified(f Fact, reason string) bool {
+	switch f.Kind + ":" + reason {
+	case "session:question", "session:plan", "session:permission", "session:spend_limit", "session:turn_failed", "pull_request:ready":
+		return true
+	case "pull_request:conflict", "pull_request:checks_failed":
+		return uiprefs.PRFeedback()
+	}
+	return f.Kind == assistfacts.KindSignIn && (f.Provider == "aws" || f.Provider == "gcp")
 }
 
 // notify tells the notification center that there is a message. It holds none of its text, which stays

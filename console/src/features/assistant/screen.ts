@@ -20,19 +20,31 @@ export function sessionsOnScreen(): string[] {
 
 export function wireAssistantScreen(): () => void {
   let acted = Date.now();
-  const onGesture = () => {
-    acted = Date.now();
-  };
+  let told: { at: number; names: string[] } = { at: 0, names: [] };
   const tell = () => {
     if (document.hidden || Date.now() - acted > PRESENT_MS || useWorkspaceStore.getState().state !== "running") return;
     const sessions = sessionsOnScreen();
     // A lost report costs at most a message too many, and an older Agent has no such route.
+    if (sessions.length) told = { at: Date.now(), names: sessions };
     if (sessions.length) void apiJSON("api/assistant/screen", "POST", { sessions }).catch(() => null);
   };
+  // One that comes on screen is told at once: the Agent may be about to write of it.
+  const changed = () => {
+    if (Date.now() - told.at >= EVERY_MS || sessionsOnScreen().some((n) => !told.names.includes(n))) tell();
+  };
+  const onGesture = () => {
+    const away = Date.now() - acted > PRESENT_MS;
+    acted = Date.now();
+    if (away) changed();
+  };
+  const offs = [useLayoutStore.subscribe(changed), useSessionsStore.subscribe(changed), useWorkspaceStore.subscribe(changed)];
+  document.addEventListener("visibilitychange", changed);
   for (const g of GESTURES) window.addEventListener(g, onGesture, { capture: true, passive: true });
   const timer = setInterval(tell, EVERY_MS);
   return () => {
     clearInterval(timer);
+    offs.forEach((off) => off());
+    document.removeEventListener("visibilitychange", changed);
     for (const g of GESTURES) window.removeEventListener(g, onGesture, { capture: true });
   };
 }

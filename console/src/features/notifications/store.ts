@@ -26,7 +26,7 @@ import { openMemoryView } from "../memory/open.ts";
 import { useLeftRail } from "../../core/store/leftRail.ts";
 import { useMemoryStore } from "../memory/store.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
-import { destinationShown, opensConversation, unseenAssistantEventIDs, unseenConversationEventIDs, unseenSessionEventIDs } from "./read.ts";
+import { destinationShown, opensConversation, unseenConversationEventIDs, unseenSessionEventIDs } from "./read.ts";
 import { isMemoQueueKind, notificationWording } from "./wording.ts";
 import { useMemoStore } from "../memo/store.ts";
 import { notificationEffectOn, notificationRow } from "./effects.ts";
@@ -412,7 +412,6 @@ export function wireNotificationReadOnVisibleSessions(): () => void {
       ...allPanes(useLayoutStore.getState().layout).flatMap((p) => [
         ...unseenSessionEventIDs(items, shownSession(p, sessions)),
         ...(p.content.kind === "chat" ? unseenConversationEventIDs(items, p.content.conversationId || "") : []),
-        ...(p.content.kind === "assistant" ? unseenAssistantEventIDs(items) : []),
       ]),
       // A row whose unread cell is off is acknowledged on arrival, so it raises no dot and no
       // count. Here rather than in deliver(): deliver sees only rows newer than the first load,

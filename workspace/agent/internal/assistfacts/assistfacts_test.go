@@ -160,7 +160,7 @@ func (s Snapshot) extract(name string) *Extract {
 }
 
 func TestSessionsThatWait(t *testing.T) {
-	failed := status.TurnEndRead{At: "2026-12-26T02:00:00Z", Reason: status.TurnEndReasonFailed}
+	failed := status.TurnEndRead{At: "2026-12-26T02:00:00.123456789Z", Reason: status.TurnEndReasonFailed}
 	refused := failed
 	refused.Limit = true
 	for name, tc := range map[string]struct {
@@ -196,6 +196,9 @@ func TestSessionsThatWait(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Fatalf("reason %q, want %q", got, tc.want)
+			}
+			if got == "turn_failed" && f.EndedAt != "2026-12-26T02:00:00Z" { // as the end of a thread has it
+				t.Errorf("ended at %q", f.EndedAt)
 			}
 		})
 	}

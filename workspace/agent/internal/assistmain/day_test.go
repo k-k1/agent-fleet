@@ -3,6 +3,8 @@ package assistmain
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
 
 const aboutOne = `{"opening":"A check failed.","proposals":[{"id":"f1","opinion":"I would look.","result":"It is green."}]}`
@@ -23,6 +26,7 @@ func byDay(t *testing.T) (*fixture, *[]asked) {
 	f.now = time.Date(2026, 12, 28, 11, 0, 0, 0, f.now.Location())
 	f.change(VoiceChange{Seen: &home, Terms: dayTerms})
 	f.now = f.now.Add(time.Hour)
+	f.day() // the day begins
 	return f, calls
 }
 
@@ -126,7 +130,11 @@ func TestWhatHappensTogetherIsOneMessage(t *testing.T) {
 func TestTheDayHasALimit(t *testing.T) {
 	f, calls := byDay(t)
 	two := 2
-	f.change(VoiceChange{Limit: &two})
+	f.change(VoiceChange{Limit: &two}) // holds from the next day
+	if b, _ := f.k.dayBook(); b.Limit != defaultLimit {
+		t.Fatalf("the day that has begun: %+v", b)
+	}
+	f.now = f.now.AddDate(0, 0, 1)
 	tell := func(version string, want int) {
 		t.Helper()
 		f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", version, 4*time.Minute)}
@@ -136,12 +144,16 @@ func TestTheDayHasALimit(t *testing.T) {
 	}
 	tell("a", 1)
 	five := 5
-	f.change(VoiceChange{Limit: &five}) // holds from the next day
+	f.change(VoiceChange{Limit: &five})
 	tell("b", 2)
 	tell("c", 2)
 	f.now = f.now.In(time.FixedZone("east", 14*3600)) // where the next day has begun already or not
 	tell("d", 2)
 	f.now = f.now.AddDate(0, 0, 1)
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "d", 4*time.Minute)}
+	if f.day(); len(*calls) != 2 {
+		t.Error("what had no place yesterday was told today")
+	}
 	for i, v := range []string{"e", "f", "g"} {
 		tell(v, 3+i)
 	}
@@ -171,7 +183,7 @@ func TestQuietHours(t *testing.T) {
 	if f.day(); len(*calls) != 1 {
 		t.Error("what happened at night is told in the morning")
 	}
-	if (Voice{Quiet: &Quiet{From: 9, To: 9}}).quiet(noon) || !(Voice{Quiet: &Quiet{From: 12, To: 13}}).quiet(noon) {
+	if (Voice{day: dayVoice{Quiet: &Quiet{From: 9, To: 9}}}).quiet(noon) || !(Voice{day: dayVoice{Quiet: &Quiet{From: 12, To: 13}}}).quiet(noon) {
 		t.Error("a span of the member's")
 	}
 }
@@ -181,10 +193,11 @@ func TestTheDayNeedsTheNewFirstMessage(t *testing.T) {
 	other := chatx.Destination{Kind: "claude", Route: "anthropic-api"}
 	for name, set := range map[string]func(f *fixture){
 		"the earlier first message": func(f *fixture) {
-			_ = os.Remove(f.k.voicePath())
+			_ = os.Remove(f.k.dayVoicePath())
 			f.change(VoiceChange{Seen: &home})
 		},
-		"never shown":       func(f *fixture) { _ = os.Remove(f.k.voicePath()) },
+		"never shown":       func(f *fixture) { _ = os.Remove(f.k.voicePath()); _ = os.Remove(f.k.dayVoicePath()) },
+		"damaged voice":     func(f *fixture) { _ = os.WriteFile(f.k.dayVoicePath(), []byte(`{`), 0o600) },
 		"switched off":      func(f *fixture) { f.change(VoiceChange{Off: &yes}) },
 		"on again just now": func(f *fixture) { f.change(VoiceChange{Off: &yes}); f.change(VoiceChange{Off: &no}) },
 		"damaged claims":    func(f *fixture) { _ = os.WriteFile(f.k.dayPath(), []byte(`{`), 0o600) },
@@ -211,7 +224,7 @@ func TestTheDayNeedsTheNewFirstMessage(t *testing.T) {
 	if v := f.change(VoiceChange{}); !v.Seen || v.Terms != dayTerms || v.Shown != dayTerms || v.Limit != defaultLimit || v.Quiet != defaultQuiet {
 		t.Errorf("view = %+v", v)
 	}
-	_ = os.Remove(f.k.voicePath())
+	_ = os.Remove(f.k.dayVoicePath())
 	if v := f.change(VoiceChange{Seen: &home}); !v.Seen || v.Shown >= v.Terms {
 		t.Errorf("an older Console showed the earlier first message: %+v", v)
 	}
@@ -265,6 +278,9 @@ func TestScreens(t *testing.T) {
 			t.Errorf("%s: %d", body, w.Code)
 		}
 	}
+	if !screens.shows("x") {
+		t.Error("a report did not arrive")
+	}
 	bad := 99
 	for _, c := range []VoiceChange{{Limit: &bad}, {Quiet: &Quiet{From: 24}}} {
 		if c.whole() {
@@ -295,5 +311,251 @@ func TestADayKeepsItsZone(t *testing.T) {
 	}
 	if got := d.at(evening.Add(3*time.Hour), tokyo, Voice{}); got.Used != 0 || got.Date != "2026-12-29" || got.Limit != defaultLimit {
 		t.Errorf("the next day: %+v", got)
+	}
+}
+
+func TestTheMembersWordsReachTheirOwnDestination(t *testing.T) {
+	other := chatx.Destination{Kind: "claude", Route: "anthropic-api"}
+	f, calls := byDay(t)
+	f.to = other
+	if v := f.change(VoiceChange{Seen: &other}); !v.Seen || v.Shown != 0 { // an older Console
+		t.Errorf("view = %+v", v)
+	}
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)}
+	if ms := f.day(); len(ms) != 1 || ms[0].Said != nil || len(*calls) != 0 {
+		t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+	}
+	if v := f.change(VoiceChange{Seen: &other, Terms: dayTerms}); v.Shown != dayTerms {
+		t.Errorf("view = %+v", v)
+	}
+}
+
+func TestWithoutAModel(t *testing.T) {
+	f, calls := byDay(t)
+	_ = os.Remove(f.k.voicePath())
+	_ = os.Remove(f.k.dayVoicePath())
+	if v := f.change(VoiceChange{Terms: dayTerms}); v.Shown != 0 {
+		t.Errorf("there is a destination, which it did not name: %+v", v)
+	}
+	f.to = chatx.Destination{}
+	f.known = false
+	if v := f.change(VoiceChange{Terms: dayTerms}); v.Shown != 0 {
+		t.Errorf("not known yet: %+v", v)
+	}
+	f.known = true
+	if v := f.change(VoiceChange{Terms: dayTerms}); v.Shown != dayTerms || v.Seen {
+		t.Errorf("view = %+v", v)
+	}
+	f.now = f.now.Add(10 * time.Minute)
+	f.own.Facts = []assistfacts.Fact{f.happened("sign_in", "sign_in_again", "v1", 4*time.Minute)}
+	if ms := f.day(); len(ms) != 1 || ms[0].Said != nil || len(*calls) != 0 || len(f.noticed) != 1 {
+		t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+	}
+	f.to = home
+	if v := f.change(VoiceChange{}); v.Shown != 0 || v.Seen {
+		t.Errorf("a model can be used now, and was never named: %+v", v)
+	}
+}
+
+// An older Agent saves voice.json without what it does not know.
+func TestAnOlderAgentKeepsTheDay(t *testing.T) {
+	f, _ := byDay(t)
+	none := 0
+	f.change(VoiceChange{Limit: &none, Quiet: &Quiet{From: 1, To: 2}})
+	b, _ := os.ReadFile(f.k.voicePath())
+	var old struct {
+		Seen            *chatx.Destination `json:"seen"`
+		Off, NoExtracts bool
+	}
+	if err := json.Unmarshal(b, &old); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = json.Marshal(map[string]any{"seen": old.Seen, "noExtracts": true})
+	_ = os.WriteFile(f.k.voicePath(), b, 0o600)
+	if v := f.change(VoiceChange{}); v.Limit != 0 || v.Quiet != (Quiet{From: 1, To: 2}) || v.Shown != dayTerms || v.Extracts {
+		t.Errorf("view = %+v", v)
+	}
+	_ = os.WriteFile(f.k.voicePath(), []byte(`{`), 0o600)
+	if v := f.change(VoiceChange{}); v.Limit != 0 || !v.Off {
+		t.Errorf("beside a damaged voice: %+v", v)
+	}
+}
+
+// The opening can speak of every fact the model was given.
+func TestAPartThatNoLongerHoldsTakesTheText(t *testing.T) {
+	yes, no := true, false
+	other := chatx.Destination{Kind: "claude", Route: "anthropic-api"}
+	for name, c := range map[string]struct {
+		during func(f *fixture)
+		keys   string
+		said   bool
+	}{
+		"nothing":        {func(*fixture) {}, "sign_in:b", true},
+		"the other one":  {func(f *fixture) { f.own.Facts = f.own.Facts[:1] }, "pull_request:a", false},
+		"the chosen one": {func(f *fixture) { f.own.Facts = f.own.Facts[1:] }, "sign_in:b", false},
+		"another reason": {func(f *fixture) { f.own.Facts[0].Reasons = []string{"conflict"} }, "sign_in:b pull_request:a", false},
+		"not read again": {func(f *fixture) { f.own.Facts[1].Seen = assistfacts.SeenLast }, "pull_request:a", false},
+		"another route":  {func(f *fixture) { f.to = other }, "sign_in:b pull_request:a", false},
+		"off and on again": {func(f *fixture) {
+			f.change(VoiceChange{Off: &yes})
+			f.now = f.now.Add(time.Second)
+			f.change(VoiceChange{Off: &no})
+		}, "", false},
+		"extracts were sent": {func(f *fixture) { f.change(VoiceChange{Extracts: &no}) }, "sign_in:b", true}, // none was quoted
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := byDay(t)
+			f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute), f.happened("sign_in", "sign_in_again", "b", 4*time.Minute)}
+			f.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) {
+				f.own.Facts = []assistfacts.Fact{f.own.Facts[0], f.own.Facts[1]}
+				c.during(f)
+				return aboutOne, nil
+			}
+			ms := f.day()
+			if c.keys == "" {
+				if len(ms) != 0 {
+					t.Errorf("messages = %+v", ms)
+				}
+				return
+			}
+			if len(ms) != 1 || keys(ms[0].Facts) != c.keys || (ms[0].Said != nil) != c.said {
+				t.Errorf("messages = %+v", ms)
+			}
+		})
+	}
+}
+
+// What the call was given is asked about right before it, and again before the message is stored.
+func TestQuotedTextGoesWithTheConsent(t *testing.T) {
+	no := false
+	for name, late := range map[string]bool{"before the call": false, "after it": true} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := byDay(t)
+			x := f.happened("session", "turn_failed", "a", 4*time.Minute)
+			f.own.Facts = []assistfacts.Fact{x}
+			f.own.Extracts = []assistfacts.Extract{{Session: x.Sessions[0].Name, Text: "the words"}}
+			f.probe = func() { f.change(VoiceChange{Extracts: &no}) }
+			if late {
+				f.probe = nil
+				ask := f.ask
+				f.ask = func(ctx context.Context, to chatx.Destination, a, b, c string) (string, error) {
+					defer f.change(VoiceChange{Extracts: &no})
+					return ask(ctx, to, a, b, c)
+				}
+			}
+			if ms := f.day(); len(ms) != 1 || ms[0].Said != nil || (len(*calls) == 1) != late {
+				t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+			}
+		})
+	}
+}
+
+func TestQuietHoursBeginBeforeTheCall(t *testing.T) {
+	f, calls := byDay(t)
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
+	f.probe = func() { f.now = f.now.Add(11 * time.Hour) }
+	if ms := f.day(); len(ms) != 0 || len(*calls) != 0 {
+		t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+	}
+}
+
+func TestQuietHoursAreThoseOfTheDaysZone(t *testing.T) {
+	f, calls := byDay(t)
+	tokyo, _ := time.LoadLocation("Asia/Tokyo")
+	york, _ := time.LoadLocation("America/New_York")
+	f.k.Zone = func() *time.Location { return tokyo }
+	f.now = time.Date(2026, 12, 30, 12, 0, 0, 0, tokyo)
+	f.day()
+	f.now = time.Date(2026, 12, 30, 23, 0, 0, 0, tokyo)
+	f.k.Zone = func() *time.Location { return york }
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
+	if f.day(); len(*calls) != 0 {
+		t.Error("it spoke in the night of the day that has begun")
+	}
+	if b, _ := f.k.dayBook(); b.Used != 0 || len(b.Told) != 0 {
+		t.Errorf("claimed at night: %+v", b)
+	}
+}
+
+func TestWhatFailedOnceIsTriedAgainWithoutASecondCall(t *testing.T) {
+	f, calls := byDay(t)
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
+	ask := f.ask
+	f.ask = func(ctx context.Context, to chatx.Destination, a, b, c string) (string, error) {
+		f.fail = errors.New("too slow")
+		return ask(ctx, to, a, b, c)
+	}
+	if err := f.k.Day(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	f.fail, f.unnotified = nil, errors.New("no room")
+	if err := f.k.Day(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	ms := f.day()
+	if len(ms) != 1 || ms[0].Said == nil || len(*calls) != 1 || len(f.noticed) != 1 || f.noticed[0] != ms[0].ID {
+		t.Errorf("messages = %+v, %d calls, notified = %v", ms, len(*calls), f.noticed)
+	}
+	if f.day(); len(f.noticed) != 1 {
+		t.Errorf("notified = %v", f.noticed)
+	}
+}
+
+// A line of a thread tells of its first work. What its session does later is news.
+func TestAThreadSilencesOnlyWhatItsLineTells(t *testing.T) {
+	x := assistfacts.Fact{Key: "session:s", Version: "v", Kind: "session", Sessions: []assistfacts.SessionRef{{Name: "s"}}, EndedAt: "t2"}
+	f, _ := byDay(t)
+	for name, c := range map[string]struct {
+		th   Thread
+		want bool
+	}{
+		"while it runs":       {Thread{Session: "s", State: ThreadRunning}, true},
+		"the end it told of":  {Thread{Session: "s", State: ThreadEnded, EndedAt: "t2"}, true},
+		"a later turn":        {Thread{Session: "s", State: ThreadEnded, EndedAt: "t1"}, false},
+		"an end without time": {Thread{Session: "s", State: ThreadEnded}, false},
+		"the wait it told of": {Thread{Session: "s", State: ThreadEnded, EndedAt: "t1", Waits: "v"}, true},
+		"another session":     {Thread{Session: "o", State: ThreadRunning}, false},
+		"a session that went": {Thread{Session: "s", State: ThreadRunning, Gone: true}, false},
+	} {
+		if got := f.k.attended(x, []Thread{c.th}); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	x.EndedAt = "" // a question
+	if f.k.attended(x, []Thread{{Session: "s", State: ThreadEnded}}) {
+		t.Error("a question after an end without time")
+	}
+}
+
+func TestClaimsThatAreOverGoFirst(t *testing.T) {
+	f, _ := byDay(t)
+	d, _ := f.k.dayBook()
+	for i := range maxDayEvents + 1 {
+		d.Told = append(d.Told, fmt.Sprintf("k%d\nv", i))
+	}
+	f.k.Over = func(key, version string) bool { return key != "k0" && version == "v" }
+	if err := f.k.saveDayBook(d); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = f.k.dayBook(); len(d.Told) != 1 || d.Told[0] != "k0\nv" {
+		t.Errorf("%d are left", len(d.Told))
+	}
+}
+
+func TestWhatHasANotificationOfItsOwn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	x := func(kind, provider string) Fact { return Fact{Fact: assistfacts.Fact{Kind: kind, Provider: provider}} }
+	for _, c := range []struct {
+		f      Fact
+		reason string
+		want   bool
+	}{
+		{x("sign_in", "aws"), "sign_in_again", true}, {x("sign_in", "gcp"), "sign_in_again", true}, {x("sign_in", "mcp"), "sign_in_again", false},
+		{x("session", ""), "question", true}, {x("session", ""), "blocked", false}, {x("pull_request", "github"), "ready", true},
+		{x("pull_request", "github"), "conflict", uiprefs.PRFeedback()}, {x("pull_request", "github"), "checks_failed", uiprefs.PRFeedback()},
+	} {
+		if got := notified(c.f, c.reason); got != c.want {
+			t.Errorf("%s %s %s: %v", c.f.Kind, c.f.Provider, c.reason, got)
+		}
 	}
 }

@@ -152,7 +152,19 @@ type material struct {
 	extracts []assistfacts.Extract
 	unsure   []Unsure
 	told     map[string]bool
-	day      bool // for a message during the day
+	// day is set for a message during the day: from is the beginning (dayVoice.From) and zone the place
+	// of the day it was claimed in.
+	day  bool
+	from string
+	zone *time.Location
+}
+
+// allowed reports whether v lets this call go to to.
+func (k *Keeper) allowed(v Voice, to chatx.Destination, pressed bool, in material) bool {
+	if in.day {
+		return v.modelByDay(to) && v.day.From == in.from && !v.quiet(k.Now().In(in.zone))
+	}
+	return v.speaks(pressed) && *v.Seen == to
 }
 
 var errMalformed = errors.New("the reply does not have the agreed form") // without a word of it
@@ -198,7 +210,7 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 	if err != nil {
 		return Said{}, nil, false, err
 	}
-	if !v.speaks(pressed) || *v.Seen != to {
+	if !k.allowed(v, to, pressed, in) {
 		return Said{}, nil, false, errors.New("the member changed when the Assistant writes")
 	}
 	if v.NoExtracts {
@@ -217,7 +229,7 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 		}
 		defer unlock()
 		v, err := k.voice()
-		if err == nil && (!v.speaks(pressed) || *v.Seen != to || quoted && v.NoExtracts) {
+		if err == nil && (!k.allowed(v, to, pressed, in) || quoted && v.NoExtracts) {
 			err = errors.New("the member changed what the Assistant may send")
 		}
 		return err

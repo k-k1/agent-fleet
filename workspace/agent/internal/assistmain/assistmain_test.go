@@ -37,6 +37,8 @@ type fixture struct {
 	// screen is the session on screen, noticed the messages that were notified.
 	screen  string
 	noticed []string
+	// unnotified fails the next notification.
+	unnotified error
 }
 
 func setup(t *testing.T) *fixture {
@@ -69,8 +71,17 @@ func (f *fixture) keeper(path string) *Keeper {
 			return f.problem(s)
 		},
 		Zone: func() *time.Location { return f.now.Location() }, OnScreen: func(n string) bool { return n == f.screen },
-		Notify: func(id string) error { f.noticed = append(f.noticed, id); return nil },
-		Over:   func(string, string) bool { return f.over }}
+		Notify: func(id string) error {
+			if err := f.unnotified; err != nil {
+				f.unnotified = nil
+				return err
+			}
+			f.noticed = append(f.noticed, id)
+			return nil
+		},
+		Notified: func(_ Fact, reason string) bool { return reason != "checks_failed" && reason != "sign_in_again" },
+
+		Over: func(string, string) bool { return f.over }}
 	f.Cleanup(k.writes.Wait)
 	return k
 }

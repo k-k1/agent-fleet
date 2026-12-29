@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 )
 
@@ -25,7 +27,7 @@ const (
 	settle = 3 * time.Minute
 	// waited is how long a session waits for the member before that is an event.
 	waited = 15 * time.Minute
-	// maxDayEvents bounds the events that are remembered as told.
+	// maxDayEvents is how many told events are remembered before those that are over go.
 	maxDayEvents = 2000
 )
 
@@ -42,29 +44,29 @@ var dayEvents = map[string]time.Duration{
 	"pull_request:ready":         settle,
 }
 
-// notified are the events that have a notification of their own. A second one would tell the same
-// event twice, so a message about these alone only stands in the conversation.
-var notified = []string{"session:question", "session:plan", "session:permission", "session:spend_limit", "session:turn_failed",
-	"pull_request:conflict", "pull_request:ready"}
-
-// ripe reports whether f is an event since from that is old enough to be told.
-func ripe(f assistfacts.Fact, from, now time.Time) bool {
-	since, err := time.Parse(time.RFC3339, f.Since)
-	if err != nil || f.Seen != assistfacts.SeenNow || since.Before(from) {
-		return false
+// ageOf is how old f has to be to be told, false when it is no event.
+func ageOf(f assistfacts.Fact) (age time.Duration, ok bool) {
+	if f.Seen != assistfacts.SeenNow {
+		return 0, false
 	}
-	return slices.ContainsFunc(f.Reasons, func(r string) bool {
-		age, ok := dayEvents[f.Kind+":"+r]
-		if f.Kind == assistfacts.KindSignIn {
-			age, ok = settle, true
+	for _, r := range f.Reasons {
+		if a, is := dayEvents[f.Kind+":"+r]; is && (!ok || a < age) {
+			age, ok = a, true
 		}
-		return ok && now.Sub(since) >= age
-	})
+	}
+	if f.Kind == assistfacts.KindSignIn {
+		return settle, true
+	}
+	return age, ok
 }
 
-func (m Message) unheard() bool {
+// unheard reports whether an event of m has no notification of its own.
+func (k *Keeper) unheard(m Message) bool {
 	return slices.ContainsFunc(m.Facts, func(f Fact) bool {
-		return slices.ContainsFunc(f.Reasons, func(r string) bool { return !slices.Contains(notified, f.Kind+":"+r) })
+		return slices.ContainsFunc(f.Reasons, func(r string) bool {
+			_, is := dayEvents[f.Kind+":"+r]
+			return (is || f.Kind == assistfacts.KindSignIn) && !k.Notified(f, r)
+		})
 	})
 }
 
@@ -75,7 +77,8 @@ type dayBook struct {
 	Zone  string `json:"zone"`
 	Limit int    `json:"limit"`
 	Used  int    `json:"used"`
-	// Told are the events a message was claimed for, as key and version, of earlier days too.
+	// Told are the events a message was claimed for, or that had no place left and stand in "To do"
+	// alone, as key and version, of earlier days too.
 	Told []string `json:"told"`
 }
 
@@ -103,7 +106,12 @@ func (k *Keeper) dayBook() (dayBook, error) {
 }
 
 func (k *Keeper) saveDayBook(d dayBook) error {
-	d.Told = d.Told[max(0, len(d.Told)-maxDayEvents):]
+	if len(d.Told) > maxDayEvents { // one that is not over could be told again
+		d.Told = slices.DeleteFunc(slices.Clone(d.Told), func(e string) bool {
+			key, version, _ := strings.Cut(e, "\n")
+			return k.Over(key, version)
+		})
+	}
 	b, err := json.Marshal(d)
 	if err == nil {
 		err = fstore.WriteFileAtomic(k.dayPath(), b, 0o600)
@@ -128,46 +136,56 @@ func (d dayBook) at(now time.Time, zone *time.Location, v Voice) dayBook {
 	return d
 }
 
-// news are the events of facts to tell now, none until the first of them is ripe: then those that
-// happened meanwhile go along. A wait goes along only once it is long enough itself.
+// today is the book for now, with the day stored as soon as it begins. Under lock.
+func (k *Keeper) today(v Voice, now time.Time) (dayBook, error) {
+	was, err := k.dayBook()
+	if err != nil {
+		return was, err
+	}
+	d := was.at(now, k.Zone(), v)
+	if d.Date != was.Date {
+		err = k.saveDayBook(d)
+	}
+	return d, err
+}
+
+// place is the zone of the day.
+func (d dayBook) place() *time.Location {
+	if l, err := time.LoadLocation(d.Zone); err == nil {
+		return l
+	}
+	return time.Local
+}
+
+// news are the events of facts to tell now, none until the first of them is old enough: then those of
+// the last minutes go along, but not a wait that may still be a short one.
 func (k *Keeper) news(facts []assistfacts.Fact, rec record, told []string, from, now time.Time) (out []Fact) {
 	before := rec.told("")
+	ripe := false
 	for _, f := range facts {
 		x := Fact{Fact: f}
-		if before[event(x)] || slices.Contains(told, event(x)) || !ripe(f, from, now) || k.attended(f, rec.Threads) {
+		age, is := ageOf(f)
+		since, err := time.Parse(time.RFC3339, f.Since)
+		if !is || err != nil || since.Before(from.Truncate(time.Second)) || before[event(x)] || slices.Contains(told, event(x)) || k.attended(f, rec.Threads) {
 			continue
 		}
-		out = append(out, x)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	for _, f := range facts {
-		x := Fact{Fact: f}
-		young := f.Kind != assistfacts.KindSession && !ripe(f, from, now) && ripe(f, from, now.Add(settle))
-		if young && !before[event(x)] && !slices.Contains(told, event(x)) {
-			out = append(out, x)
+		old := now.Sub(since) >= age
+		if old || age == settle {
+			ripe, out = ripe || old, append(out, x)
 		}
+	}
+	if !ripe {
+		return nil
 	}
 	slices.SortStableFunc(out, func(a, b Fact) int { return rank(a) - rank(b) })
 	return out
 }
 
-// attended: the member has the session of f on screen, or a thread's line tells of it.
+// attended: the member has the session of f on screen, or a line of a thread tells of this very event.
 func (k *Keeper) attended(f assistfacts.Fact, threads []Thread) bool {
-	if f.Kind != assistfacts.KindSession {
-		return false
-	}
-	return slices.ContainsFunc(f.Sessions, func(s assistfacts.SessionRef) bool {
-		return k.OnScreen(s.Name) || slices.ContainsFunc(threads, func(t Thread) bool { return t.Session == s.Name && !t.Gone })
-	})
-}
-
-// still are the facts of chosen that hold in the same version and are not on screen now.
-func (k *Keeper) still(chosen []Fact, facts []assistfacts.Fact) []Fact {
-	return slices.DeleteFunc(slices.Clone(chosen), func(c Fact) bool {
-		return !slices.ContainsFunc(facts, func(f assistfacts.Fact) bool {
-			return f.Key == c.Key && f.Version == c.Version && f.Seen == assistfacts.SeenNow && !k.attended(f, nil)
+	return f.Kind == assistfacts.KindSession && slices.ContainsFunc(f.Sessions, func(s assistfacts.SessionRef) bool {
+		return k.OnScreen(s.Name) || slices.ContainsFunc(threads, func(t Thread) bool {
+			return t.Session == s.Name && !t.Gone && (t.State == ThreadRunning || t.Waits == f.Version || f.EndedAt != "" && t.EndedAt == f.EndedAt)
 		})
 	})
 }
@@ -188,6 +206,15 @@ func RunDay(ctx context.Context) {
 	}
 }
 
+// draft is a message whose events are claimed and whose call, if any, was made.
+type draft struct {
+	in     material
+	to     chatx.Destination
+	said   *Said
+	chosen []Fact
+	quoted bool
+}
+
 // Day looks once for events and writes at most one message about them. Nothing is collected unless the
 // member was told about these messages and wants them now.
 //
@@ -195,84 +222,94 @@ func RunDay(ctx context.Context) {
 // message is stored only after it, so whatever ends the Agent in between costs a message and never
 // writes one twice.
 func (k *Keeper) Day(ctx context.Context) error {
-	v, err := k.voice()
-	if err != nil {
-		return err
+	k.unsent = slices.DeleteFunc(k.unsent, func(id string) bool { return k.Notify(id) == nil })
+	if k.draft != nil {
+		return k.finish(ctx) // no second call for it
 	}
-	now, zone := k.Now(), k.Zone()
-	from, err := time.Parse(time.RFC3339, v.DayFrom)
-	if err != nil || !v.speaksByDay() || v.quiet(now.In(zone)) {
-		return nil
-	}
-	look := func(extracts bool) (assistfacts.Snapshot, error) {
-		ctx, cancel := context.WithTimeout(ctx, assistfacts.CollectTimeout)
-		defer cancel()
-		return k.Collect(ctx, extracts)
-	}
-	own, err := look(!v.NoExtracts)
-	if err != nil {
-		return err
-	}
-	in, err := k.claimDay(own, from, now, zone)
+	in, v, err := k.claimDay(ctx)
 	if err != nil || len(in.facts) == 0 {
 		return err
 	}
-	m := Message{ID: newID(), Kind: KindDay, Facts: in.facts[:min(len(in.facts), maxProposals)]}
-	if to, known := k.To(); !known || to == *v.Seen { // fixed wording for a destination nobody was told of
+	d := &draft{in: in}
+	if to, known := k.To(); v.Seen != nil && (!known || to == *v.Seen) { // compose asks the voice
+		d.to = *v.Seen
 		cctx, cancel := context.WithTimeout(ctx, writeTimeout)
-		said, chosen, quoted, err := k.compose(cctx, *v.Seen, false, in)
+		said, chosen, quoted, err := k.compose(cctx, d.to, false, in)
 		cancel()
 		if err != nil {
 			log.Printf("assistant: a message of the day stays in fixed wording: %v", err)
 		} else {
-			m.Said, m.Facts = &said, chosen
-		}
-		if now, verr := k.voice(); quoted && (verr != nil || now.NoExtracts) {
-			m.Said = nil
+			d.said, d.chosen, d.quoted = &said, chosen, quoted
 		}
 	}
-	if own, err = look(false); err != nil {
-		return err
-	}
-	all := len(k.still(in.facts, own.Facts))
-	return k.tellDay(m, own.Facts, all)
+	k.draft = d
+	return k.finish(ctx)
 }
 
-// claimDay takes a place of the day for the events there are. No facts: there is nothing to tell, or
-// no place left, and the events stand in "To do".
-func (k *Keeper) claimDay(own assistfacts.Snapshot, from, now time.Time, zone *time.Location) (material, error) {
+func (k *Keeper) collectFor(ctx context.Context, extracts bool) (assistfacts.Snapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, assistfacts.CollectTimeout)
+	defer cancel()
+	return k.Collect(ctx, extracts)
+}
+
+// claimDay takes a place of the day for the events there are. No facts: there is nothing to tell now, or
+// no place was left, and the events stand in "To do" for good.
+func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error) {
 	unlock, err := k.lock()
 	if err != nil {
-		return material{}, err
+		return in, v, err
+	}
+	now := k.Now()
+	if v, err = k.voice(); err == nil && v.speaksByDay() {
+		var book dayBook
+		book, err = k.today(v, now)
+		in.zone = book.place()
+	}
+	unlock()
+	if err != nil || !v.speaksByDay() || v.quiet(now.In(in.zone)) {
+		return in, v, err
+	}
+	own, err := k.collectFor(ctx, !v.NoExtracts)
+	if err != nil {
+		return in, v, err
+	}
+	if unlock, err = k.lock(); err != nil {
+		return in, v, err
 	}
 	defer unlock()
 	rec, err := k.load()
 	if err != nil {
-		return material{}, err
+		return in, v, err
 	}
-	if rec.Threads, err = k.loadThreads(); err != nil {
-		return material{}, err
+	if err := k.followNow(&rec, own.Facts); err != nil {
+		return in, v, err
 	}
-	book, err := k.dayBook()
+	if v, err = k.voice(); err != nil || !v.speaksByDay() {
+		return in, v, err
+	}
+	from, err := time.Parse(time.RFC3339, v.day.From)
 	if err != nil {
-		return material{}, err
+		return in, v, err
+	}
+	book, err := k.today(v, now)
+	if err != nil {
+		return in, v, err
 	}
 	facts := k.news(own.Facts, rec, book.Told, from, now)
-	v, err := k.voice()
-	if err != nil || len(facts) == 0 || !v.speaksByDay() {
-		return material{}, err
+	if len(facts) == 0 {
+		return in, v, nil
 	}
-	if book = book.at(now, zone, v); book.Used >= book.Limit {
-		return material{}, nil
-	}
-	book.Used++
 	for _, f := range facts {
 		book.Told = append(book.Told, event(f))
 	}
-	if err := k.saveDayBook(book); err != nil {
-		return material{}, err
+	place := book.Used < book.Limit
+	if place {
+		book.Used++
 	}
-	in := material{facts: facts, offers: k.offers(own.Facts), day: true}
+	if err := k.saveDayBook(book); err != nil || !place {
+		return in, v, err
+	}
+	in.facts, in.offers, in.day, in.from, in.zone = facts, k.offers(own.Facts), true, v.day.From, book.place()
 	for _, e := range own.Extracts { // of the sessions it is about: the others are the summary's
 		if slices.ContainsFunc(facts, func(f Fact) bool {
 			return slices.ContainsFunc(f.Sessions, func(s assistfacts.SessionRef) bool { return s.Name == e.Session })
@@ -280,41 +317,92 @@ func (k *Keeper) claimDay(own assistfacts.Snapshot, from, now time.Time, zone *t
 			in.extracts = append(in.extracts, e)
 		}
 	}
-	return in, nil
+	return in, v, nil
 }
 
-// tellDay stores m with what of it still holds, all of its events counted, and notifies the member.
-func (k *Keeper) tellDay(m Message, facts []assistfacts.Fact, all int) error {
+// followNow tells what the threads did, as Open does, so that an event is not told beside its line.
+func (k *Keeper) followNow(rec *record, facts []assistfacts.Fact) (err error) {
+	if rec.Threads, err = k.loadThreads(); err != nil {
+		return err
+	}
+	was := slices.Clone(rec.Threads)
+	k.follow(rec, facts)
+	if rec.said {
+		if err := k.save(*rec, nil); err != nil {
+			return err
+		}
+		rec.said = false
+	}
+	if slices.Equal(was, rec.Threads) {
+		return nil
+	}
+	return k.saveThreads(rec.Threads)
+}
+
+// finish checks the draft against the facts of now and stores what still holds. It stays when that
+// could not be done, for the next look.
+func (k *Keeper) finish(ctx context.Context) error {
+	own, err := k.collectFor(ctx, false)
+	if err != nil {
+		return err
+	}
 	unlock, err := k.lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	v, err := k.voice()
-	now := k.Now()
-	if err != nil || !v.speaksByDay() || v.quiet(now.In(k.Zone())) {
-		return err
-	}
-	had := len(m.Facts)
-	if m.Facts = k.still(m.Facts, facts); len(m.Facts) == 0 {
-		return nil
-	}
-	if m.Said != nil && len(m.Facts) < had {
-		m.Said = nil // its opening speaks of what no longer holds
-	}
-	m.At, m.More = now.UTC().Format(time.RFC3339), max(0, all-len(m.Facts))
 	rec, err := k.load()
 	if err != nil {
 		return err
 	}
+	if rec.Threads, err = k.loadThreads(); err != nil {
+		return err
+	}
+	v, err := k.voice()
+	if err != nil {
+		return err
+	}
+	d, now := k.draft, k.Now()
+	left, whole := k.left(d.in.facts, own.Facts, rec.Threads)
+	if len(left) == 0 || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {
+		k.draft = nil
+		return nil
+	}
+	m := Message{ID: newID(), Kind: KindDay, At: now.UTC().Format(time.RFC3339), Facts: left[:min(len(left), maxProposals)]}
+	// The opening can speak of every fact the model was given, so its text goes with the first that changed.
+	to, known := k.To()
+	if d.said != nil && whole && v.modelByDay(d.to) && (!known || to == d.to) && !(d.quoted && v.NoExtracts) {
+		m.Said, m.Facts = d.said, d.chosen
+	}
+	m.More = len(left) - len(m.Facts)
 	rec.say(m)
 	if err := k.save(rec, nil); err != nil {
 		return err
 	}
-	if m.unheard() {
+	k.draft = nil
+	if k.unheard(m) {
 		if err := k.Notify(m.ID); err != nil {
-			log.Printf("assistant: message %s has no notification: %v", m.ID, err)
+			k.unsent = append(k.unsent, m.ID)
+			return fmt.Errorf("message %s has no notification yet: %w", m.ID, err)
 		}
 	}
 	return nil
+}
+
+// left are the facts of told that still hold and that nobody attends to, as they are now. whole: all of
+// them, for the same reasons.
+func (k *Keeper) left(told []Fact, facts []assistfacts.Fact, threads []Thread) (out []Fact, whole bool) {
+	whole = true
+	for _, t := range told {
+		i := slices.IndexFunc(facts, func(f assistfacts.Fact) bool { return f.Key == t.Key && f.Version == t.Version })
+		if i >= 0 {
+			if _, is := ageOf(facts[i]); is && !k.attended(facts[i], threads) {
+				out = append(out, Fact{Fact: facts[i]})
+				whole = whole && slices.Equal(t.Reasons, facts[i].Reasons)
+				continue
+			}
+		}
+		whole = false
+	}
+	return out, whole
 }

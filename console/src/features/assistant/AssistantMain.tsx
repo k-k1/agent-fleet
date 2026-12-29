@@ -28,6 +28,10 @@ import { chatCreate } from "../chat/api.ts";
 import { dropUnopened } from "../chat/dropUnopened.ts";
 import { openChatAsked } from "../chat/open.ts";
 import { assistantMain, assistantMessage, assistantRead, assistantVoice, setAssistantVoice, TERMS, wasTold } from "./api.ts";
+import { useAssistantAsked } from "./open.ts";
+import { talkMounted } from "./talk.ts";
+import { useNotificationStore } from "../notifications/store.ts";
+import { unseenAssistantEventIDs } from "../notifications/read.ts";
 import type { Destination, Fact, MainView, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
 import { FIRST, FirstMessage } from "./FirstMessage.tsx";
 import { factActions } from "./actions.ts";
@@ -64,10 +68,10 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const told = useRef("");
   // The messages whose end has been on screen.
   const ends = useRef(new Set<string>());
-  // The destination the first message names. It stays on screen after it was recorded as shown.
-  const [first, setFirst] = useState<Destination | null>(null);
+  // The destination the first message names, or NOWHERE. It stays on screen after it was recorded as shown.
+  const [first, setFirst] = useState<Destination | typeof NOWHERE | null>(null);
   // The destination that was told as shown.
-  const shownFor = useRef<Destination | null>(null);
+  const shownFor = useRef<typeof first>(null);
   // The press on "New summary" whose outcome is not known yet: pressed again, it is the same one.
   const press = useRef("");
   // It was answered while another summary was being written, and is sent again after that one.
@@ -84,7 +88,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     // The same destination stays the same object: a new one would be reported as shown once more. One
     // that is no longer the destination goes: reporting it would take the place of the present one's.
     const { to } = v;
-    if (to) setFirst((now) => (now?.kind === to.kind && now.route === to.route ? now : wasTold(v) ? null : to));
+    if (v.checking) return;
+    setFirst((now) => {
+      const same = to ? now !== NOWHERE && now?.kind === to.kind && now.route === to.route : now === NOWHERE;
+      return same ? now : wasTold(v) ? null : (to ?? NOWHERE);
+    });
   }, []);
 
   const load = useCallback(async (refresh?: string) => {
@@ -170,7 +178,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
         }
         if (v && "seen" in v) {
           // What was reported while the destination was not known was not recorded.
-          if (v.to && !wasTold(v)) shownFor.current = null;
+          if (!v.checking && !wasTold(v)) shownFor.current = null;
           putVoice(v);
         }
       }
@@ -231,6 +239,30 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     if (was.names === names && was.states !== null && states !== null && was.states !== states && !document.hidden) void load();
   }, [names, states, load]);
 
+  // A notification of a message goes with the message's end on screen, whichever of the two came first.
+  const markNotices = useCallback(() => {
+    const { items, markSeen } = useNotificationStore.getState();
+    const ids = rev === getFoldScopeRev() ? unseenAssistantEventIDs(items, (id) => ends.current.has(id)) : [];
+    if (ids.length) void markSeen(undefined, ids);
+  }, [rev]);
+  // A message during the day has no other sign here than its notification. Asked for by the member, the
+  // conversation is drawn anew, so that it goes to what is new.
+  const noticed = useNotificationStore((s) => unseenAssistantEventIDs(s.items, () => true).join());
+  const asked = useAssistantAsked((s) => s.n);
+  const had = useRef({ noticed, asked });
+  useEffect(() => {
+    const was = had.current;
+    had.current = { noticed, asked };
+    if (was.asked !== asked) {
+      setTab("talk");
+      place.current = null;
+    }
+    markNotices();
+    if (was.asked !== asked || (noticed && was.noticed !== noticed && !document.hidden)) void load();
+  }, [noticed, asked, load, markNotices]);
+  const talking = tab === "talk" && !!view;
+  useEffect(() => (talking ? talkMounted() : undefined), [talking]);
+
   // The ends of these messages are on screen. The record keeps one place, so it moves only over
   // messages that were all seen: one the member jumped over stays unread, and so do those after it.
   const seen = useCallback(
@@ -241,13 +273,14 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
         const again = () => {
           if (shownFor.current === first) shownFor.current = null; // told again at the next look
         };
-        setAssistantVoice({ seen: first, ...(view?.voice?.terms && { terms: TERMS }) }).then((v) => {
+        setAssistantVoice({ ...(first !== NOWHERE && { seen: first }), ...(view?.voice?.terms && { terms: TERMS }) }).then((v) => {
           if (rev !== getFoldScopeRev()) return;
           if (v && "seen" in v) putVoice(v);
           else again();
         }, again);
       }
       for (const id of ids) ends.current.add(id);
+      markNotices();
       const messages = view?.messages ?? [];
       const from = readUpTo(messages, view?.readTo, told.current);
       let to = from;
@@ -260,7 +293,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       };
       assistantRead(id).then((r) => r && typeof r === "object" && "error" in r && failed(), failed);
     },
-    [view, rev, first, putVoice],
+    [view, rev, first, putVoice, markNotices],
   );
 
   const toTodo = () => {
@@ -307,7 +340,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       )}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
-        {view && tab === "talk" && <Talk view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage key={`${first.kind} ${first.route}`} to={first} voice={view.voice} turn={turn} />}>
+        {view && tab === "talk" && <Talk key={asked} view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage key={first === NOWHERE ? first : `${first.kind} ${first.route}`} to={first === NOWHERE ? undefined : first} voice={view.voice} turn={turn} />}>
             {view.workspace === "read" && view.voice && (
               <Foot voice={view.voice} pausedAbove={!!first} busy={loading || !!writing} onRefresh={refresh} turn={turn} />
             )}
@@ -321,6 +354,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
 }
 
 const NONE: Thread[] = [];
+/** No model can be used: the first message tells of the messages in fixed wording. */
+const NOWHERE = "nowhere";
 const POLL_MS = 3000;
 const MAX_LOOKS = 100; // longer than the Agent waits for a call
 const MAX_WAIT_MS = 10_000;

@@ -44,6 +44,9 @@ const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useSettingsUI } = await import("../settings/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { setFoldScope } = await import("../../lib/foldStore.ts");
+const { useNotificationStore } = await import("../notifications/store.ts");
+const { destinationShown } = await import("../notifications/read.ts");
+const { openAssistantMain } = await import("./open.ts");
 const { setLocale } = await import("../../lib/i18n/index.ts");
 
 const at = "2026-12-29T00:00:00Z";
@@ -503,6 +506,82 @@ describe("messages during the day", () => {
     main = () => json(view({ ...day, shown: 2 }, [summary({ kind: "day" })]));
     await show(<AssistantMain />);
     expect(host.textContent).toContain("1 thing happened that you may want to know.");
+  });
+
+  it("tells a member without a model of the messages in fixed wording", async () => {
+    main = () => json(view({ ...day, to: undefined, seen: false, shown: 0 }));
+    setVoice = () => json({ seen: false, off: false, extracts: true, ...day, shown: 2 });
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("nothing is sent");
+    expect(host.textContent).toContain("At most 5 messages a day, none from 22:00 to 08:00.");
+    expect(host.textContent).not.toContain("Sent to:");
+    expect(posted("voice")).toEqual([{ terms: 2 }]);
+    main = () => json(view({ ...day, seen: false, shown: 0 })); // a model can be used now
+    setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    expect(host.textContent).toContain("Sent to: Anthropic");
+    expect(posted("voice")[1]).toEqual({ seen: to, terms: 2 });
+  });
+
+  it("does not take a destination that is being found out for none", async () => {
+    main = () => json(view({ ...day, to: undefined, checking: true, seen: false, shown: 0 }));
+    await show(<AssistantMain />);
+    expect(host.textContent).not.toContain("nothing is sent");
+    expect(posted("voice")).toEqual([]);
+  });
+
+  describe("their notification", () => {
+    const notice = (id: string) => ({ id: `agent:${id}`, seq: 1, seen: false, kind: "assistant-message", target: { type: "assistant", id: "" }, payload: {} }) as never;
+    const marked = () => (posted("notifications/seen") as { eventIds: string[] }[]).flatMap((b) => b.eventIds);
+    const pane = { content: { kind: "assistant" } } as never;
+    afterEach(() => useNotificationStore.setState({ items: [] }));
+
+    it("loads the message, and is read once that was on screen", async () => {
+      main = () => json(view({ ...day, shown: 2 }));
+      await show(<AssistantMain />);
+      main = () => json(view({ ...day, shown: 2 }, [summary(), summary({ id: "d1", kind: "day" })]));
+      await act(async () => useNotificationStore.setState({ items: [notice("d1"), notice("d2")] }));
+      await settle();
+      expect(host.textContent).toContain("1 thing happened");
+      expect(marked()).toEqual(["agent:d1"]);
+    });
+
+    it("stays unread and is announced while \u201cTo do\u201d is shown, and its press goes to the conversation", async () => {
+      main = () => json(view({ ...day, shown: 2 }));
+      await show(<AssistantMain />);
+      expect(destinationShown(notice("d1"), pane, [])).toBe(true);
+      await press("To do");
+      main = () => json(view({ ...day, shown: 2 }, [summary(), summary({ id: "d1", kind: "day" })]));
+      await act(async () => useNotificationStore.setState({ items: [notice("d1")] }));
+      await settle();
+      expect(marked()).toEqual([]);
+      expect(destinationShown(notice("d1"), pane, [])).toBe(false);
+      await act(async () => openAssistantMain());
+      await settle();
+      expect(marked()).toEqual(["agent:d1"]);
+    });
+
+    it("that comes after its message was read is read at once", async () => {
+      main = () => json(view({ ...day, shown: 2 }, [summary({ id: "d1", kind: "day" })]));
+      await show(<AssistantMain />);
+      await act(async () => useNotificationStore.setState({ items: [notice("d1")] }));
+      await settle();
+      expect(marked()).toEqual(["agent:d1"]);
+    });
+  });
+
+  it("says when an older Agent did not keep the limit", async () => {
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
+    setVoice = () => json({ to, seen: true, off: false, extracts: true });
+    await show(<VoiceSettings />);
+    const el = host.querySelectorAll("select")[0];
+    await act(async () => {
+      el.selectedIndex = 0;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await settle();
+    expect(document.body.textContent).toContain("could not be saved");
   });
 
   it("changes the limit and the hours in the settings", async () => {

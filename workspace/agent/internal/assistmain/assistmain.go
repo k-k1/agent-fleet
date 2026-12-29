@@ -149,11 +149,18 @@ type Keeper struct {
 	Zone     func() *time.Location
 	OnScreen func(session string) bool
 	Notify   func(id string) error
+	// Notified reports whether the event of f by reason has a notification of its own: a second one
+	// would tell it twice.
+	Notified func(f Fact, reason string) bool
 
 	mu sync.Mutex
 	// launching are the starts this process has under way.
 	launching map[string]bool
 	writes    sync.WaitGroup // the calls under way, for tests
+	// Of Day alone, which runs once at a time: a message that waits to be checked and stored, and the
+	// ids whose notification could not be put.
+	draft  *draft
+	unsent []string
 }
 
 func recordPath() string {

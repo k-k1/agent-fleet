@@ -112,8 +112,9 @@ export interface Quiet {
  *  about what is sent or what it costs. */
 export const TERMS = 2;
 
-/** Whether the member was shown the first message that this Agent and this Console know. */
-export const wasTold = (v: Voice): boolean => v.seen && (v.shown ?? 0) >= Math.min(v.terms ?? 0, TERMS);
+/** Whether the member was shown the first message that this Agent and this Console know, for where a
+ *  call would go now. With no destination it tells of the messages in fixed wording alone. */
+export const wasTold = (v: Voice): boolean => (v.seen || !v.to) && (v.shown ?? 0) >= Math.min(v.terms ?? 0, TERMS);
 
 /** What a line says of a thread, as it was then. */
 export interface ThreadLine {

@@ -39,7 +39,9 @@ function Of({ running }: { running: boolean }) {
     setBusy(true);
     const v = await setAssistantVoice(c).catch(() => null);
     if (v && "seen" in v) setVoice(v);
-    else toast(tr("asst.main.voice.failed"), { kind: "error" });
+    // An Agent that was replaced by an older one ignores what it does not know.
+    const kept = v && "seen" in v && (c.limit === undefined || v.limit === c.limit) && (!c.quiet || (v.quiet?.from === c.quiet.from && v.quiet.to === c.quiet.to));
+    if (!kept) toast(tr("asst.main.voice.failed"), { kind: "error" });
     setBusy(false);
   };
   return (
@@ -60,7 +62,7 @@ function Of({ running }: { running: boolean }) {
           <p className="muted ds-note">{tr("asst.main.voice.note_extracts")}</p>
           <p className="muted ds-note">
             {voice.to
-              ? tr(wasTold(voice) ? "asst.main.voice.to" : "asst.main.voice.to_unseen", { to: destinationName(voice.to) })
+              ? tr(wasTold(voice) ? "asst.main.voice.to" : voice.seen ? "asst.main.voice.to_day_unseen" : "asst.main.voice.to_unseen", { to: destinationName(voice.to) })
               : tr(voice.checking ? "asst.main.voice.checking" : "asst.main.voice.nowhere")}
           </p>
         </>
