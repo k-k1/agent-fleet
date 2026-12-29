@@ -28,6 +28,7 @@ const { setLaunchSeed } = await import("../../lib/launchSeed.ts");
 const { useReposStore } = await import("./store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useFilesStore } = await import("../files/store.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const refreshRepos = vi.fn();
 const refreshSessions = vi.fn();
 const bumpFiles = vi.fn();
@@ -43,6 +44,7 @@ function Probe() {
 const opts = { kind: "claude", driver: "", model: "", effort: "", startMode: "normal", prompt: "", title: "", images: [], subdir: "", base: "", newBranch: "", worktree: false } as never;
 
 beforeEach(async () => {
+  useTenantStore.setState({ resolved: true }); // booted: a launch waits for the tenant
   apiJSON.mockReset();
   vi.mocked(openSessionChat).mockClear();
   vi.mocked(openSessionTerminal).mockClear();

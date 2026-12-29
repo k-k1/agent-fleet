@@ -560,9 +560,24 @@ describe("partial draft delivery", () => {
   it("keeps the original form draft until the launch has a resolved owner", async () => {
     await act(async () => useTenantStore.setState({ resolved: false, whoami: null }));
     expect(await launch([file("b.png")])).toEqual({ ok: false });
-    expect(toasts()).toContain(t("rp.delivery_identity_pending"));
+    expect(toasts()).toContain(t("rp.launch_identity_pending"));
     expect(apiJSON).not.toHaveBeenCalled();
     expect(stash).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["names no member", { whoami: null }],
+    ["is not provisioned", { notProvisioned: true }],
+  ])("holds a launch with attachments while the resolved store %s", async (_name, state) => {
+    apiJSON.mockImplementation((path: string) => created(path));
+    useTenantStore.setState(state);
+    try {
+      expect(await launch([file("b.png")])).toEqual({ ok: false });
+      expect(toasts()).toContain(t("rp.launch_identity_pending"));
+      expect(apiJSON).not.toHaveBeenCalled();
+    } finally {
+      useTenantStore.setState({ notProvisioned: false });
+    }
   });
 
   it("cannot revive or send a draft another tab already cleared", async () => {
@@ -830,14 +845,35 @@ describe("after a switch that moved only the request side", () => {
     expect(toasts()).toContain(t("handoff.scope_mismatch"));
   });
 
-  // Until the store has resolved a named tenant it says nothing about what the screen shows.
-  it.each([
-    ["is not resolved yet", { resolved: false }],
-    ["names no tenant", { tenant: "" }],
-  ])("still launches without attachments while the store %s", async (_name, state) => {
+  // An unnamed store tenant says nothing about what the screen shows.
+  it("still launches without attachments while the resolved store names no tenant", async () => {
     apiJSON.mockImplementation((path: string) => created(path));
-    useTenantStore.setState(state);
+    useTenantStore.setState({ tenant: "" });
     setTenant("second");
+    expect(await launch([])).toEqual({ ok: true, name: "s1" });
+  });
+
+  it.each([
+    ["no tenant is saved", ""],
+    ["the saved tenant is unconfirmed", "first"],
+  ])("holds a text-only launch while the tenants are unresolved and %s", async (_name, saved) => {
+    apiJSON.mockImplementation((path: string) => created(path));
+    setTenant(saved);
+    useTenantStore.setState({ tenant: saved, resolved: false, whoami: null });
+    expect(await launch([])).toEqual({ ok: false });
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(toasts()).toContain(t("rp.launch_identity_pending"));
+
+    setTenant(owner.tenant);
+    await act(async () => useTenantStore.setState(owner));
+    expect(await launch([])).toEqual({ ok: true, name: "s1" });
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+  });
+
+  // A whoami that failed for good leaves the member unnamed: only the held files need one.
+  it("launches without attachments while the resolved store names no member", async () => {
+    apiJSON.mockImplementation((path: string) => created(path));
+    useTenantStore.setState({ whoami: null });
     expect(await launch([])).toEqual({ ok: true, name: "s1" });
   });
 

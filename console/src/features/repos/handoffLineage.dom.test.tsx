@@ -22,6 +22,7 @@ vi.mock("../sessions/open.ts", () => ({ openSessionChat: vi.fn(), openSessionTer
 const { useStartWork } = await import("./useStartWork.ts");
 const { useLaunchSeed } = await import("./store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -33,6 +34,7 @@ function Probe() {
 }
 
 beforeEach(async () => {
+  useTenantStore.setState({ resolved: true }); // booted: a launch waits for the tenant
   apiJSON.mockReset();
   apiJSON.mockResolvedValue({ name: "s9abcde" });
   useLaunchSeed.getState().clear();

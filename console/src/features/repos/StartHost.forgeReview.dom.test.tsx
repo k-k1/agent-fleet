@@ -27,6 +27,7 @@ vi.mock("./LaunchModal.tsx", () => ({
 const { StartHost } = await import("./StartHost.tsx");
 const { useLaunchSeed, useLaunchTarget } = await import("./store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -49,6 +50,7 @@ const start = async (workItem: typeof item | (Omit<typeof item, "provider"> & { 
 };
 
 beforeEach(async () => {
+  useTenantStore.setState({ resolved: true }); // booted: a launch waits for the tenant
   fetchMock.mockReset().mockImplementation(async (url: string, init?: RequestInit) => {
     const create = init?.method === "POST" && new URL(url, "http://c.test/").pathname.endsWith("/api/sessions");
     return new Response(JSON.stringify(create ? { name: "reviewer" } : {}), { status: create ? 201 : 200, headers: { "Content-Type": "application/json" } });

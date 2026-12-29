@@ -39,6 +39,7 @@ const { useLaunchSeed, useLaunchTarget } = await import("./store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { discardCarriedAfterReview } = await import("../mirror/carriedPlanReview.ts");
 const { t } = await import("../../lib/i18n/index.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -64,6 +65,7 @@ const press = async (id: string) => {
 };
 
 beforeEach(async () => {
+  useTenantStore.setState({ resolved: true }); // booted: a launch waits for the tenant
   fetchMock.mockReset();
   setCarried.mockReset();
   toasts.length = 0;
