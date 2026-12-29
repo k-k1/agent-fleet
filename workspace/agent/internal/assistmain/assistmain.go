@@ -107,7 +107,10 @@ type record struct {
 
 // Keeper owns the record.
 type Keeper struct {
-	Path    func() string
+	Path func() string
+	// Seed is the record of an Agent from before the threads, read while there is none at Path. Such an
+	// Agent, which can still write while a deployment rolls, drops the lines about threads.
+	Seed    func() string
 	Now     func() time.Time
 	Collect func(ctx context.Context) (assistfacts.Snapshot, error)
 	// Launch, Create and Sight are sessionx.LaunchLikeOf, CreateLike and ThreadOf.
@@ -122,7 +125,10 @@ type Keeper struct {
 	launching map[string]bool
 }
 
-func recordPath() string { return filepath.Join(paths.AgentStateDir(), "assistant-main", "main.json") }
+func recordPath() string {
+	return filepath.Join(paths.AgentStateDir(), "assistant-main", "conversation.json")
+}
+func seedPath() string { return filepath.Join(paths.AgentStateDir(), "assistant-main", "main.json") }
 
 // ErrUnknownMessage: the message to mark as read is not in the record.
 var ErrUnknownMessage = errors.New("no such message")
@@ -214,6 +220,9 @@ func (k *Keeper) Read(id string) error {
 
 func (k *Keeper) load() (record, error) {
 	b, err := os.ReadFile(k.Path())
+	if errors.Is(err, fs.ErrNotExist) && k.Seed != nil {
+		b, err = os.ReadFile(k.Seed())
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return record{}, nil
 	}

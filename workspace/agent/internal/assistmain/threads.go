@@ -358,8 +358,8 @@ func (k *Keeper) lock() (unlock func(), err error) {
 	return func() { release(); k.mu.Unlock() }, nil
 }
 
-// threadsPath is a file of its own, because an Agent from before the threads, which shares the
-// directory while a deployment rolls, writes the conversation back without what it does not know.
+// threadsPath is a file of its own, because a damaged conversation starts over and the threads must not:
+// see loadThreads.
 func (k *Keeper) threadsPath() string { return filepath.Join(filepath.Dir(k.Path()), "threads.json") }
 
 // loadThreads fails on a file or a thread it cannot read: without its thread, work that was started

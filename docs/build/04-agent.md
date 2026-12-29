@@ -899,13 +899,14 @@ the member has read; it never goes back.
 - **A thread is an ordinary session.** The conversation gets a line when it starts, waits and ends,
   written when the view is opened. The end is that of the first instruction's turn
   (`status.ReadFirstTurn`). A moved session is followed to the one that took its place.
-- **The record is `assistant-main/main.json` under `AgentStateDir`**, limited to the newest 200
+- **The record is `assistant-main/conversation.json` under `AgentStateDir`**, limited to the newest 200
   messages. A damaged message is left out, and a file that is no JSON starts over; a file that cannot be read is an error, not an empty record.
-- **The threads are in `threads.json` beside it**, kept for 90 days and
-  as long as the occurrence it was started from stands. An older Agent, which can share the
-  directory while a deployment rolls, writes `main.json` back without what it does not know. When this file or
-  one thread in it cannot be read, the conversation is still shown and nothing can be started. Both
-  files, and each collection of facts, are held by a file lock against a second Agent (`fstore.Lock`).
+- **The threads are in `threads.json` beside it**, kept for 90 days and as long as the occurrence they
+  were started from stands. When this file or one thread in it cannot be read, the conversation is
+  still shown and nothing can be started.
+- **Two Agents can share the directory while a deployment rolls.** A file lock holds both files and
+  each collection of facts against the other one (`fstore.Lock`). An Agent from before the lock keeps
+  writing `main.json` and `ledger.json`; those are only read while the new files do not exist.
 
 ### Which language a prompt is written in
 

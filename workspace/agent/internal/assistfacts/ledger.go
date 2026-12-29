@@ -175,7 +175,10 @@ func (l *Ledger) version(facts []Fact, sources []Source, now time.Time) error {
 		return err
 	}
 	next, told := make(map[string]entry, len(facts)), map[string]bool{}
-	changed := false
+	// Written at once when there is none, also without a change: until then the seed is read again,
+	// with what the earlier Agent wrote to it since.
+	_, err = os.Stat(l.Path())
+	changed := l.Seed != nil && errors.Is(err, fs.ErrNotExist)
 	for i := range facts {
 		f := &facts[i]
 		e, ok := old[f.Key]

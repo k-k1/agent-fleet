@@ -1003,9 +1003,7 @@ func TestAnEarlierAgentsLedgerIsOnlyTheStart(t *testing.T) {
 	if got := collect(t, now).Facts[0]; got.Version != old.Version {
 		t.Errorf("version = %q, want the earlier %q", got.Version, old.Version)
 	}
-	w.now = w.now.Add(time.Minute)
-	w.rows[0].Links[0].Facts.Head = "h2" // recorded, so there is a file of its own
-	kept := collect(t, now).Facts[0].Version
+	kept := old.Version
 	if err := os.WriteFile(seed, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}

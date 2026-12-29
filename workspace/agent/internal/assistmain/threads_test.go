@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -352,15 +353,27 @@ func TestAThreadOutlivesItsFact(t *testing.T) {
 	}
 }
 
-// An Agent from before the threads writes the conversation back with the fields it knows.
-func TestAnEarlierAgentLeavesTheThreads(t *testing.T) {
+// An Agent from before the threads writes its record back while a deployment rolls.
+func TestAnEarlierAgentsRecordIsOnlyTheStart(t *testing.T) {
 	s := starts(t)
+	first := s.open().Messages[0].ID
+	seed := s.k.Path()
+	path := filepath.Join(filepath.Dir(seed), "conversation.json")
+	s.k = s.keeper(path)
+	s.k.Seed = func() string { return seed }
+	s.wire()
 	p := s.press()
 	if _, err := s.k.Start(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(s.k.Path(), []byte(`{"messages":[]}`), 0o600); err != nil {
+	if v := s.open(); v.Messages[0].ID != first || lines(v) != "started:snew" {
+		t.Errorf("first message %q, lines %q", v.Messages[0].ID, lines(v))
+	}
+	if err := os.WriteFile(seed, []byte(`{"messages":[]}`), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if v := s.open(); v.Messages[0].ID != first || lines(v) != "started:snew" {
+		t.Errorf("after a write of the earlier Agent: first message %q, lines %q", v.Messages[0].ID, lines(v))
 	}
 	if out, err := s.k.Start(context.Background(), p); err != nil || out.Session != "snew" || len(s.created) != 1 {
 		t.Errorf("%+v %v, created %v", out, err, s.created)

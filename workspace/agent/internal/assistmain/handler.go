@@ -17,7 +17,7 @@ import (
 // maxHanded bounds the Control Plane's half of the facts.
 const maxHanded = 4 << 20
 
-var agentKeeper = &Keeper{Path: recordPath, Now: time.Now, Collect: assistfacts.Collect,
+var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Collect: assistfacts.Collect,
 	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over}
 
 // HandleOpen is POST /assistant/main. Only the Control Plane calls it, with its own facts; a POST
