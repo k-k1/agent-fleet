@@ -5,8 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
@@ -99,14 +101,18 @@ func TestBedrockDeploymentLaunch(t *testing.T) {
 		}
 	}
 	// The CLI waits longer than the CP's deadline, in the environment and pinned in the flag layer.
+	// 15 minutes is the Control Plane's default upstream deadline, which this module cannot import.
+	if ms, err := strconv.ParseInt(bedrockWaitMS, 10, 64); err != nil || time.Duration(ms)*time.Millisecond <= 15*time.Minute {
+		t.Errorf("bedrockWaitMS = %q, want above the Control Plane's 15-minute deadline", bedrockWaitMS)
+	}
 	doc := launchSettingsOf(t, plan.Program)
 	flagEnv, _ := doc["env"].(map[string]any)
 	for _, name := range []string{"API_TIMEOUT_MS", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS"} {
-		if !slices.Contains(plan.Env, name+"="+providedWaitMS) {
-			t.Errorf("env lacks %s=%s: %v", name, providedWaitMS, plan.Env)
+		if !slices.Contains(plan.Env, name+"="+bedrockWaitMS) {
+			t.Errorf("env lacks %s=%s: %v", name, bedrockWaitMS, plan.Env)
 		}
-		if flagEnv[name] != providedWaitMS {
-			t.Errorf("flag layer %s = %v, want %s", name, flagEnv[name], providedWaitMS)
+		if flagEnv[name] != bedrockWaitMS {
+			t.Errorf("flag layer %s = %v, want %s", name, flagEnv[name], bedrockWaitMS)
 		}
 	}
 	// A tier alias is refused before the gateway is asked, as on the member route.

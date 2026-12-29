@@ -14,6 +14,7 @@ package routes
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Wire is the protocol a route speaks.
@@ -414,3 +415,8 @@ func awsConnPart(s string) bool {
 	}
 	return true
 }
+
+// ProfileHeaderWait is how long the Agent's gateway waits for Bedrock's response headers on a
+// member's profile route. A harness's own wait limits have to stay above it, so it is here, where
+// their tests can read it.
+const ProfileHeaderWait = 10 * time.Minute
