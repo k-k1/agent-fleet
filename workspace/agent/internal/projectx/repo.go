@@ -249,42 +249,19 @@ var rootsTimeout = 12 * time.Second
 
 // eachWalk runs f for every folder like each, with the time it may walk the history. All get a
 // short try first, in a quarter of rootsTimeout, so slow histories do not use up the time of the
-// others. Those that were cut are run again with all that is left, and the ones a retry has cut
-// before come last: what is read is remembered, so each request gets further than the one before
-// it, and a history too long for any request does not keep the others from their turn. A folder
-// whose retry was cut has no short try the next time, which it would only lose time by.
+// others, and those that were cut are run again with all that is left.
+//
+// A folder whose retry was cut has no short try the next time. One of these, the one cut
+// soonest, runs beside the others from the start, so whatever they take, every request gives one
+// long history all the time there is. What is read is remembered, and one cut again goes behind
+// the rest: each that fits in a request gets its turn.
 func eachWalk(folders []string, f func(i int, walk time.Duration) (cut bool)) {
 	n := len(folders)
 	if n <= lookers {
 		each(n, func(i int) { f(i, rootsTimeout) })
 		return
 	}
-	var first, again []int
-	walkTried.Lock()
-	for i, folder := range folders {
-		if _, tried := walkTried.m[folder]; tried {
-			again = append(again, i)
-		} else {
-			first = append(first, i)
-		}
-	}
-	walkTried.Unlock()
-	cut := make([]bool, n)
-	each(len(first), func(k int) {
-		cut[first[k]] = f(first[k], rootsTimeout*lookers/time.Duration(4*max(len(first), lookers)))
-	})
-	for _, i := range first {
-		if cut[i] {
-			again = append(again, i)
-		}
-	}
-	walkTried.Lock()
-	slices.SortStableFunc(again, func(a, b int) int {
-		return cmp.Compare(walkTried.m[folders[a]], walkTried.m[folders[b]])
-	})
-	walkTried.Unlock()
-	each(len(again), func(k int) {
-		i := again[k]
+	retry := func(i int) {
 		start := time.Now()
 		cut := f(i, rootsTimeout) // look ends it with the time of the request
 		walkTried.Lock()
@@ -297,7 +274,43 @@ func eachWalk(folders []string, f func(i int, walk time.Duration) (cut bool)) {
 			clear(walkTried.m)
 		}
 		walkTried.m[folders[i]] = max(walkTried.m[folders[i]], time.Since(start))
+	}
+	var first, again []int
+	walkTried.Lock()
+	for i, folder := range folders {
+		if _, tried := walkTried.m[folder]; tried {
+			again = append(again, i)
+		} else {
+			first = append(first, i)
+		}
+	}
+	slices.SortStableFunc(again, func(a, b int) int {
+		return cmp.Compare(walkTried.m[folders[a]], walkTried.m[folders[b]])
 	})
+	walkTried.Unlock()
+	var beside sync.WaitGroup
+	defer beside.Wait()
+	if len(again) > 0 {
+		i := again[0]
+		again = again[1:]
+		beside.Add(1)
+		go func() {
+			defer beside.Done()
+			retry(i)
+		}()
+	}
+	cut := make([]bool, n)
+	each(len(first), func(k int) {
+		cut[first[k]] = f(first[k], rootsTimeout*lookers/time.Duration(4*max(len(first), lookers)))
+	})
+	var fresh []int
+	for _, i := range first {
+		if cut[i] {
+			fresh = append(fresh, i)
+		}
+	}
+	again = append(fresh, again...)
+	each(len(again), func(k int) { retry(again[k]) })
 }
 
 // walkTried remembers how long a retry ran, by folder, when it was cut.

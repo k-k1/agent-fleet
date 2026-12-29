@@ -331,7 +331,7 @@ func TestShallowRelinkKeepsTheHistory(t *testing.T) {
 	}
 }
 
-// One history that fits in a request, but not in what the short try leaves of it.
+// One history that fits in a request, but not in what the short try or a slow folder leaves of it.
 func TestLongHistoryGetsAWholeRequest(t *testing.T) {
 	h := home(t)
 	src := source(t, h, "api")
@@ -346,7 +346,7 @@ func TestLongHistoryGetsAWholeRequest(t *testing.T) {
 	}
 	clear(rootsCache.m)
 	clear(walkTried.m)
-	swapGit(t, h, `case "$*" in */long*rev-list*) sleep 5;; esac`)
+	swapGit(t, h, `case "$*" in */long*rev-list*) sleep 5;; */r1*) sleep 0.3;; esac`)
 	old := rootsTimeout
 	rootsTimeout = 6 * time.Second // the short try takes 1.2 s of it
 	t.Cleanup(func() { rootsTimeout = old })
