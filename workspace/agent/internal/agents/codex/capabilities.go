@@ -83,11 +83,11 @@ func (agentImpl) ManagedLifecycle() agents.ManagedLifecycle {
 // ConnectionStatus is agents.ConnectionStatuser: this package's Status().
 func (agentImpl) ConnectionStatus(agents.StatusInputs) map[string]any { return Status() }
 
-// LiveStateTraits is agents.LiveStater: a Managed turn that failed with usageLimitExceeded
-// (IsRateLimited), and the rollout read that settles a Terminal create's initial prompt
-// (PromptSeenSince).
+// LiveStateTraits is agents.LiveStater: a question a Managed session waits on, a Managed turn that
+// failed with usageLimitExceeded (IsRateLimited), and the rollout read that settles a Terminal
+// create's initial prompt (PromptSeenSince).
 func (agentImpl) LiveStateTraits() agents.LiveStateTraits {
-	return agents.LiveStateTraits{RateLimited: IsRateLimited, RateLimitedManagedOnly: true, InitialPromptSeen: PromptSeenSince, InitialPromptMark: PromptMark}
+	return agents.LiveStateTraits{State: ManagedQuestionState, RateLimited: IsRateLimited, RateLimitedManagedOnly: true, InitialPromptSeen: PromptSeenSince, InitialPromptMark: PromptMark}
 }
 
 // UsageLimitTraits is agents.UsageLimiter: Managed only, since a TUI codex leaves nothing that

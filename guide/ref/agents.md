@@ -156,6 +156,11 @@ See [stopping a turn with queued messages](../user/sessions/queue.md#stop-a-turn
   first step before it stops.
 - **Cancelling a question** stops the turn on codex only. The other kinds answer the question as
   declined and leave the queue alone.
+- **A codex question can outlast its turn.** Newer models ask without holding the turn: they sleep,
+  work on, or end the turn while the question waits. The session shows **Question** until you
+  answer, and the answer wakes the sleeping turn or starts the next one. Sending a message instead
+  withdraws the question, and so does **Stop**. Older models hold the turn until you answer or
+  cancel, and take no message meanwhile.
 
 ### Terminal (CLI)
 

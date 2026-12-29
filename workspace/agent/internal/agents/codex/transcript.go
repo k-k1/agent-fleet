@@ -756,7 +756,7 @@ func parseResponseItem(payload json.RawMessage, ts string, idx int, cwd, branch 
 			return transcript.Turn{}, "", false
 		}
 		if p.Role == "user" {
-			text = cleanUserText(text)
+			text = readableReply(cleanUserText(text))
 			if text == "" && !hasAttachment {
 				return transcript.Turn{}, "", false // injected context only, not a prompt
 			}
@@ -1720,7 +1720,16 @@ func TerminalModal(m session.Meta) string {
 // It applies the same two closures as snapshot, or a SIGKILLed question would stay pending
 // forever: a turn that ended leaves no question open, and on the Terminal route a question
 // older than the pane's codex process is not on anyone's screen (terminalSince).
+//
+// A Managed session's async question is on no open call in the rollout, so the handle names it.
 func PendingQuestionID(m session.Meta) string {
+	if m.DriverKind() == session.DriverManaged {
+		if h := handleFor(m.Name); h != nil {
+			if id := h.asyncQuestionID(); id != "" {
+				return id
+			}
+		}
+	}
 	path := rolloutPath(sids.Read(session.UUID(m.Dir, m.Name)))
 	if path == "" {
 		return ""

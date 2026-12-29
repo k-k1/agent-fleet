@@ -448,6 +448,7 @@ func rolloutTailLines(path string) [][]byte {
 func (agentImpl) ClearResume(sid string) {
 	sids.Remove(sid)
 	compactMarks.Remove(sid)
+	askMarks.Remove(sid)
 }
 
 // IsRateLimited reports whether a managed codex session's last turn failed with a

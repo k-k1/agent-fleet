@@ -537,7 +537,7 @@ func TestResumedActiveTurnQueuesUntilCompletion(t *testing.T) {
 	if got := m.callCount("turn/start"); got != 0 {
 		t.Fatalf("queued input started alongside resumed active turn: %d calls", got)
 	}
-	dispatchNotification(rpcMsg{Method: "turn/completed", Params: json.RawMessage(
+	dispatchNotification(nil, rpcMsg{Method: "turn/completed", Params: json.RawMessage(
 		`{"threadId":"thr_test","turn":{"id":"turn_external","status":"completed"}}`)})
 	waitCodexCalls(t, m, "turn/start", 1)
 	if got := m.callCount("turn/start"); got != 1 {
@@ -596,7 +596,7 @@ func TestUpdateSettingsAndNotification(t *testing.T) {
 		t.Fatalf("settings snapshot = %+v", snap.Settings)
 	}
 
-	dispatchNotification(rpcMsg{Method: "thread/settings/updated", Params: json.RawMessage(
+	dispatchNotification(nil, rpcMsg{Method: "thread/settings/updated", Params: json.RawMessage(
 		`{"threadId":"thr_test","threadSettings":{"model":"gpt-next","effort":"low","collaborationMode":{"mode":"default"}}}`)})
 	snap, _ = h.Snapshot()
 	if snap.Settings.Model != "gpt-next" || snap.Settings.Effort != "low" || snap.Settings.Mode != "normal" {
