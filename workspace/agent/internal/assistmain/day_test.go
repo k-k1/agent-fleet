@@ -715,6 +715,7 @@ func TestTheNightAfterTheFirstMessageIsToldInTheMorning(t *testing.T) {
 	f, _ := byDay(t)
 	f.change(VoiceChange{Off: &yes})
 	f.now = time.Date(2026, 12, 28, 23, 0, 0, 0, f.now.Location())
+	f.now = f.now.Add(100 * time.Millisecond)
 	f.k.wake = make(chan struct{}, 1)
 	f.change(VoiceChange{Off: &no})
 	if len(f.k.wake) != 1 {
@@ -723,7 +724,7 @@ func TestTheNightAfterTheFirstMessageIsToldInTheMorning(t *testing.T) {
 	f.change(VoiceChange{Off: &no}) // and never waits
 	old := f.happened("pull_request", "checks_failed", "old", 0)
 	during := f.happened("session", "turn_failed", "during", 0)
-	during.EndedAt = f.now.UTC().Add(time.Second).Format(time.RFC3339)
+	during.EndedAt = f.now.UTC().Format(time.RFC3339) // which has no part of a second
 	f.own.Facts = []assistfacts.Fact{old, during}
 	f.now = f.now.Add(2 * time.Second)
 	if ms := f.day(); len(ms) != 0 {
@@ -741,10 +742,50 @@ func TestTheNightAfterTheFirstMessageIsToldInTheMorning(t *testing.T) {
 }
 
 func TestTheRouteIsAskedAgainAfterTheCollection(t *testing.T) {
-	f, calls := byDay(t)
-	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
-	f.probe = func() { f.to = chatx.Destination{} } // Claude Code was switched off
-	if ms := f.day(); len(ms) != 1 || ms[0].Said != nil || len(*calls) != 0 {
-		t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+	for name, change := range map[string]func(f *fixture){
+		"switched off":     func(f *fixture) { f.to = chatx.Destination{} },
+		"no longer known":  func(f *fixture) { f.known = false },
+		"as it was before": func(*fixture) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := byDay(t)
+			f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
+			collect := f.k.Collect
+			f.probe = func() {
+				f.k.Collect = func(ctx context.Context, x bool) (assistfacts.Snapshot, error) {
+					change(f)
+					return collect(ctx, x)
+				}
+			}
+			want := 0
+			if name == "as it was before" {
+				want = 1
+			}
+			if ms := f.day(); len(ms) != 1 || (ms[0].Said != nil) != (want == 1) || len(*calls) != want {
+				t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+			}
+		})
+	}
+}
+
+// Facts that were collected before a pause say nothing of what stands when it ends.
+func TestAPauseDuringTheCollection(t *testing.T) {
+	yes, no := true, false
+	f, _ := byDay(t)
+	collect := f.k.Collect
+	f.k.Collect = func(ctx context.Context, x bool) (assistfacts.Snapshot, error) {
+		f.k.Collect = collect
+		own, err := collect(ctx, x)
+		f.change(VoiceChange{Off: &yes})
+		f.now = f.now.Add(time.Minute)
+		f.change(VoiceChange{Off: &no})
+		f.own.Facts = []assistfacts.Fact{f.happened("session", "turn_failed", "paused", 0)}
+		return own, err
+	}
+	f.day()
+	f.day()
+	f.now = f.now.Add(10 * time.Minute)
+	if ms := f.day(); len(ms) != 0 {
+		t.Errorf("messages = %+v", ms)
 	}
 }

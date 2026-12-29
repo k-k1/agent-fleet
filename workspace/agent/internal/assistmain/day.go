@@ -273,6 +273,7 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 	if err != nil || !v.speaksByDay() || book.From == v.day.From && v.quiet(now.In(book.place())) {
 		return in, v, err
 	}
+	began := v.day.From
 	own, err := k.collectFor(ctx, !v.NoExtracts)
 	if err != nil {
 		return in, v, err
@@ -291,6 +292,9 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 	if v, err = k.voice(); err != nil || !v.speaksByDay() {
 		return in, v, err
 	}
+	if v.day.From != began { // these facts are of the time before; RunDay was woken for the present one
+		return in, v, nil
+	}
 	from, err := time.Parse(time.RFC3339, v.day.From)
 	if err != nil {
 		return in, v, err
@@ -302,7 +306,7 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 	if book.From != v.day.From {
 		for _, f := range own.Facts {
 			ended, err := time.Parse(time.RFC3339, f.EndedAt)
-			if _, is := ageOf(f); is && (err != nil || ended.Before(from)) {
+			if _, is := ageOf(f); is && (err != nil || ended.Before(from.Truncate(time.Second))) {
 				book.Told = append(book.Told, event(Fact{Fact: f}))
 			}
 		}
