@@ -37,6 +37,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
@@ -123,14 +124,13 @@ func openQuestion(m session.Meta) (id string, known bool) {
 	return "", true
 }
 
-// openQuestionOf is openQuestion by sid, "" when nothing tells of one. A failed read is tried once
-// more: nothing asks again later.
+// openQuestionOf is openQuestion by sid, "" when nothing tells of one.
 func openQuestionOf(sid string) string {
 	for _, m := range session.ListMetas() {
 		if session.UUID(m.Dir, m.Name) == sid {
 			id, known := openQuestion(m)
 			if !known {
-				id, _ = openQuestion(m)
+				return status.UnreadQuestion
 			}
 			return id
 		}

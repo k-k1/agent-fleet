@@ -17,6 +17,8 @@ type WorkEnd struct {
 	// Unseen: it is over and how it ended is not known.
 	Unseen      bool
 	Outcome, At string
+	// Unread: Asking, but whether there is a question could not be read (UnreadQuestion).
+	Unread bool
 	// Asking: the last of its turns left a question, and the answer or its turn is still to end.
 	Asking bool
 }
@@ -31,7 +33,7 @@ func FirstWork(sid string) WorkEnd {
 	case !t.Done:
 		return WorkEnd{}
 	case t.Question != "":
-		return WorkEnd{Asking: true}
+		return WorkEnd{Asking: true, Unread: t.Question == UnreadQuestion && !t.Answering}
 	case t.LastEnd != "":
 		return WorkEnd{Ended: true, Outcome: t.LastWay, At: t.LastEnd}
 	}
@@ -54,10 +56,23 @@ func followAnswer(ledger fstore.Store[FirstTurn], sid string, t FirstTurn, s Ses
 			return
 		}
 		t.Answering, t.AnswerTurn = true, s.PromptID
-	case s.State == "working" && t.AnswerTurn == "" && s.PromptID != "":
-		t.AnswerTurn = s.PromptID // the start before it was the sender's own, without an id
-	case s.TurnEnd && t.Answering:
-		if s.endTurn != "" && s.endTurn == t.AskedTurn || t.AnswerTurn != "" && s.endTurn != t.AnswerTurn {
+	case s.State == "working" && s.PromptID != "" && s.PromptID != t.AnswerTurn:
+		// The start before it was the sender's own, without an id, or of a turn whose end nobody
+		// saw (Esc fires no Stop).
+		t.AnswerTurn = s.PromptID
+	case s.TurnEnd:
+		switch {
+		case t.AnswerTurn != "":
+			if s.endTurn != t.AnswerTurn {
+				return
+			}
+		case s.endTurn != "" && s.endTurn == t.AskedTurn:
+			// Told again. Without its question the turn went on behind a Stop that another hook
+			// blocked, and has ended now.
+			if t.Answering || s.leaves != "" {
+				return
+			}
+		case !t.Answering:
 			return
 		}
 		t.LastWay, t.LastEnd = t.outcomeOf(s.TurnEndReason), s.TurnEndAt
@@ -86,11 +101,26 @@ func NoteIdleQuestion(sid, question string) {
 	})
 }
 
-// DropQuestion records that the question sid was stopped with is not going to be answered. A turn
-// that already took an answer goes on.
-func DropQuestion(sid string) {
+// UnreadQuestion is EndedTurn.Question when it could not be read whether the turn left one.
+// SettleUnread replaces it once it can.
+const UnreadQuestion = "unread"
+
+func SettleUnread(sid, question string) {
 	noteQuestion(sid, func(t *FirstTurn) bool {
-		if t.Answering {
+		if t.Question != UnreadQuestion || t.Answering {
+			return false
+		}
+		t.Question = question
+		return true
+	})
+}
+
+// DropQuestion records that question, which sid was stopped with, is not going to be answered. A
+// turn that already took an answer goes on, and so does the wait for another question. "": the id is
+// not known.
+func DropQuestion(sid, question string) {
+	noteQuestion(sid, func(t *FirstTurn) bool {
+		if t.Answering || question != "" && t.Question != question {
 			return false
 		}
 		t.Question = ""

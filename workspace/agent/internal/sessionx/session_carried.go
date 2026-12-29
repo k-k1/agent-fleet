@@ -238,7 +238,7 @@ func HandleSessionCarriedAnswer(w http.ResponseWriter, r *http.Request) {
 	if req.Decision == "discard" {
 		status.RemoveCarried(sid)
 		if c.Kind == "question" {
-			status.DropQuestion(sid)
+			status.DropQuestion(sid, c.AskID)
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"discarded": true})
 		return

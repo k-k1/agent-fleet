@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 // LaunchLike is a launch in the working copy of an earlier session and with its settings, every one
@@ -186,6 +187,12 @@ func ThreadOf(name, created string) ThreadSight {
 	}
 	sid := session.UUID(m.Dir, m.Name)
 	work := status.FirstWork(sid)
+	if work.Unread {
+		if id, known := openQuestion(m); known {
+			status.SettleUnread(sid, id)
+			work = status.FirstWork(sid)
+		}
+	}
 	switch {
 	case work.Ended && !work.Unseen:
 		s.Ended, s.Outcome, s.EndedAt = true, work.Outcome, work.At
@@ -205,4 +212,17 @@ func CreatedLike(body []byte) (name, created, display string, err error) {
 		err = fmt.Errorf("an answer without a session")
 	}
 	return made.Name, made.CreatedAt, made.Display, err
+}
+
+// loseQuestionWithPane ends the wait for a question of a Terminal session whose pane is gone. A
+// Managed one comes back with its thread. tmux is asked again, because the list takes a failed probe
+// for "nothing runs", and what is lost here stays lost.
+func loseQuestionWithPane(m session.Meta) {
+	sid := session.UUID(m.Dir, m.Name)
+	if m.DriverKind() == session.DriverManaged || !status.FirstWork(sid).Asking {
+		return
+	}
+	if live, err := tmuxx.LiveSessionNamesChecked(); err == nil && !live[m.Name] {
+		status.LoseQuestion(sid)
+	}
 }

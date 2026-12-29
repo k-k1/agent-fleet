@@ -25,6 +25,7 @@ const (
 	cxAsk       = `{"timestamp":"2026-09-30T02:25:47.331Z","type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_q","arguments":"{\"questions\":[{\"title\":\"Which animal?\",\"options\":[\"Cat\"]}]}"}}`
 	cxAskOut    = `{"timestamp":"2026-09-30T02:25:47.400Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_q","output":"{\"accepted\":true}"}}`
 	cxTurnEnd   = `{"timestamp":"2026-09-30T02:25:50Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}`
+	cxAnswer    = `{"timestamp":"2026-09-30T02:26:47Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Cat"}]}}`
 )
 
 // codexAsking is a Terminal codex session whose finished turn left a question open.
@@ -426,12 +427,13 @@ func TestAThreadGoesOnThroughACodexQuestion(t *testing.T) {
 	see("the answer is being worked on", false)
 	writeCodexRollout(t, "01a0ee31-0000-7000-8000-000000000021", cxTurnStart, cxAsk, cxAskOut, cxTurnEnd,
 		strings.ReplaceAll(cxTurnStart, "t1", "t2"),
-		`{"timestamp":"2026-09-30T02:26:47Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Cat"}]}}`,
+		cxAnswer,
 		strings.ReplaceAll(cxTurnEnd, "t1", "t2"))
-	hook("idle", "t1")
-	see("the turn that asked was told as ended once more", false)
 	feedCodexStatusHook(t, "idle", sid, `{"session_id":"01a0ee31-0000-7000-8000-000000000021","turn_id":"t3","agent_id":"a"}`)
 	see("a subagent ended", false)
+	if st, _ := status.Read(sid); st.State != "working" {
+		t.Errorf("a subagent's end is not the session's: %q", st.State)
+	}
 	hook("idle", "t2")
 	see("the answer's turn ended", true)
 }
@@ -443,7 +445,7 @@ func TestADiscardedQuestionEndsItsThread(t *testing.T) {
 	status.ArmFirstTurn(sid, false)
 	status.MarkFirstTurnDelivering(sid, "k")
 	status.PersistTurnStart(sid, "k")
-	status.PersistEndedTurn(sid, "idle", status.EndedTurn{Question: "call_q"})
+	status.PersistEndedTurn(sid, "idle", status.EndedTurn{Question: "call:call_q"})
 	status.WritePendingQuestionCall(sid, json.RawMessage(`[{"question":"Which animal?"}]`), "call_q")
 	if !status.PromoteCarried(sid, "stopped") {
 		t.Fatal("the question was not carried")
@@ -472,8 +474,59 @@ func TestAQuestionIsLostWithItsPane(t *testing.T) {
 	if s := ThreadOf(m.Name, "c1"); s.Ended {
 		t.Fatalf("asking: %+v", s)
 	}
-	HandleListSessions(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/sessions", nil))
+	list := func() {
+		HandleListSessions(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/sessions", nil))
+	}
+	path := os.Getenv("PATH")
+	broken := t.TempDir()
+	writeFile(t, filepath.Join(broken, "tmux"), "#!/bin/sh\necho 'lost server' >&2\nexit 1\n")
+	if err := os.Chmod(filepath.Join(broken, "tmux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", broken)
+	list()
+	if s := ThreadOf(m.Name, "c1"); s.Ended {
+		t.Errorf("tmux could not say: %+v", s)
+	}
+	t.Setenv("PATH", path)
+	list()
 	if s := ThreadOf(m.Name, "c1"); !s.Ended || s.Outcome != ThreadUnseen {
 		t.Errorf("the member left the CLI: %+v", s)
+	}
+}
+
+func TestAQuestionThatCouldNotBeReadIsReadLater(t *testing.T) {
+	for name, asking := range map[string]bool{"cxq_unread_open": true, "cxq_unread_none": false} {
+		t.Run(name, func(t *testing.T) {
+			m, sid := codexAsking(t, name)
+			fakeModalTmux(t, time.Date(2026, 9, 30, 2, 24, 47, 0, time.UTC), "")
+			m.CreatedAt = "c1"
+			session.WriteMeta(m)
+			rollout, _ := filepath.Glob(filepath.Join(paths.HomeDir(), ".codex", "sessions", "*", "*", "*", "*.jsonl"))
+			readable := func(mode os.FileMode) {
+				t.Helper()
+				if err := os.Chmod(rollout[0], mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !asking {
+				writeFile(t, rollout[0], strings.TrimRight(readFile(t, rollout[0]), "\n")+"\n"+cxAnswer+"\n")
+			}
+			status.ArmFirstTurn(sid, false)
+			status.MarkFirstTurnDelivering(sid, "")
+			hook := func(state string) {
+				feedCodexStatusHook(t, state, sid, `{"session_id":"01a0ee31-0000-7000-8000-000000000021","turn_id":"t1"}`)
+			}
+			hook("working")
+			readable(0)
+			hook("idle")
+			if s := ThreadOf(m.Name, "c1"); s.Ended {
+				t.Errorf("not known yet: %+v", s)
+			}
+			readable(0o600)
+			if s := ThreadOf(m.Name, "c1"); s.Ended == asking {
+				t.Errorf("a question is open: %v, %+v", asking, s)
+			}
+		})
 	}
 }

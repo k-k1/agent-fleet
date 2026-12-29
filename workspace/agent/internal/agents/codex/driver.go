@@ -40,7 +40,6 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -884,14 +883,18 @@ func (h *threadHandle) pump() {
 
 		h.runTurn(t, gen, lease)
 
-		h.mu.Lock()
-		h.tq().Settle(t)
-		if h.gen == gen {
-			h.running = false
-			h.noteIdleAsk()
-		}
-		h.mu.Unlock()
+		h.turnSettled(t, gen)
 	}
+}
+
+func (h *threadHandle) turnSettled(t *agents.Taken, gen int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tq().Settle(t)
+	if h.gen == gen {
+		h.running = false
+	}
+	h.noteIdleAsk() // after a reconnect too: what this turn was to settle is settled nowhere else
 }
 
 // parkForMove stops a pump that a move refused, leaving its input queued for the move's
@@ -1103,11 +1106,12 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	}
 	cl, tid, turnID := h.client, h.tid, h.turnID
 	running := h.running || turnID != "" // turnID only: a running turn taken over after an agent restart
+	queued := h.insteadQueued()
 	out := h.tq().Interrupt(opts, running)
 	h.withdrawAsks("")
 	h.withdrawDiscarded(out.Result.Discard)
-	if !slices.ContainsFunc(h.tq().Items(), func(i agents.QueueItem) bool { return i.ID == h.instead }) {
-		h.instead = ""
+	if queued && !h.insteadQueued() {
+		h.instead = "" // one that was not queued is in a steer, which says itself what came of it
 	}
 	h.noteIdleAsk()
 	if d := out.Result.Discard; d != nil {

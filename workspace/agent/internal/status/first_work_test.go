@@ -129,17 +129,50 @@ func TestFirstWorkTellsTheTurnsApart(t *testing.T) {
 			t.Errorf("the end of turn %q: %+v", turn, w)
 		}
 	}
-	DropQuestion(sid)
+	DropQuestion(sid, asks)
 	if w := FirstWork(sid); !w.Asking {
 		t.Errorf("a card discarded after its answer: %+v", w)
 	}
-	PersistEndedTurn(sid, "idle", EndedTurn{Turn: "t2"})
+	PersistOpen(sid, "working", "t3") // t2 was cut short, which no hook told
+	PersistEndedTurn(sid, "idle", EndedTurn{Turn: "t3"})
 	if w := FirstWork(sid); !w.Ended || w.Unseen {
-		t.Errorf("the end of its turn: %+v", w)
+		t.Errorf("the end of the next turn: %+v", w)
+	}
+	asked(t, "work-drop")
+	DropQuestion("work-drop", "call_0")
+	if w := FirstWork("work-drop"); !w.Asking {
+		t.Errorf("another question was discarded: %+v", w)
+	}
+	DropQuestion("work-drop", asks)
+	if w := FirstWork("work-drop"); !w.Ended {
+		t.Errorf("discarded: %+v", w)
 	}
 	asked(t, "work-lost")
 	LoseQuestion("work-lost")
 	if w := FirstWork("work-lost"); !w.Unseen {
 		t.Errorf("its process is gone: %+v", w)
+	}
+}
+
+// Another Stop hook can block the end of the turn that asked: the same turn then goes on.
+func TestFirstWorkOfATurnThatWentOnBehindItsStop(t *testing.T) {
+	for name, answered := range map[string]bool{"it took the answer": true, "it dropped the question": false} {
+		t.Run(name, func(t *testing.T) {
+			const sid = "work-blocked"
+			armed(t, sid, false)
+			PersistOpen(sid, "working", "t1")
+			PersistEndedTurn(sid, "idle", EndedTurn{Question: asks, Turn: "t1"})
+			PersistEndedTurn(sid, "idle", EndedTurn{Question: asks, Turn: "t1"})
+			if w := FirstWork(sid); !w.Asking {
+				t.Errorf("told twice: %+v", w)
+			}
+			if answered {
+				PersistOpen(sid, "working", "t1")
+			}
+			PersistEndedTurn(sid, "idle", EndedTurn{Turn: "t1"})
+			if w := FirstWork(sid); !w.Ended || w.Unseen {
+				t.Errorf("its last end: %+v", w)
+			}
+		})
 	}
 }

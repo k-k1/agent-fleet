@@ -188,6 +188,11 @@ func (h *threadHandle) replaceAsks(in agents.TurnInput) {
 	h.withdrawAsks("")
 }
 
+// insteadQueued reports whether the input of replaceAsks waits in the queue. Caller holds h.mu.
+func (h *threadHandle) insteadQueued() bool {
+	return slices.ContainsFunc(h.tq().Items(), func(i agents.QueueItem) bool { return i.ID == h.instead })
+}
+
 // insteadOver forgets the input msgID of replaceAsks: a turn has it, or it will reach none. Caller
 // holds h.mu.
 func (h *threadHandle) insteadOver(msgID string) {

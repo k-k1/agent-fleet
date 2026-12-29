@@ -73,6 +73,9 @@ func RunSessionStatusHook(args []string) {
 	var codexTurn string
 	if sid == "" || codexMarker {
 		in := decodeHookStdin()
+		if codexMarker && in.agentID != "" && state == "idle" {
+			return // a subagent stopped: the session's own turn goes on
+		}
 		if codexMarker {
 			// codex: status stays keyed by the baked-in slot sid; only capture codex's
 			// own session id for `codex resume`. The question/plan/permission payloads

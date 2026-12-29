@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
@@ -220,6 +221,56 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 			waitWork(t, h, workEnded, "nothing follows")
 		})
 	}
+	t.Run("a stop while the words are on their way", func(t *testing.T) {
+		m, h := begin(t, "codex-work-words-out", false)
+		gate := make(chan struct{})
+		m.mu.Lock()
+		m.failNextSteer, m.steerReplyGate, m.holdInterrupt = true, gate, true
+		m.mu.Unlock()
+		sent, stopped := make(chan error, 1), make(chan error, 1)
+		go func() { sent <- h.Steer(memberInput("never mind", "af_nm")) }()
+		waitCodexCalls(t, m, "turn/steer", 1)
+		go func() { _, err := h.Interrupt(agents.InterruptOpts{}); stopped <- err }()
+		waitCodexState(t, h, agents.TurnInterrupting)
+		m.complete("interrupted")
+		waitWork(t, h, workAsking, "the words are on their way")
+		close(gate)
+		if err := <-sent; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		waitCodexCalls(t, m, "turn/start", 2)
+		still(t, h, "they became a turn")
+		waitCodexState(t, h, agents.TurnRunning)
+		m.complete("completed")
+		waitWork(t, h, workEnded, "their turn ended")
+	})
+	t.Run("the words were lost with the connection", func(t *testing.T) {
+		m, h := begin(t, "codex-work-words-lost", true)
+		m.mu.Lock()
+		m.failNextStart = json.RawMessage(`{"code":-32000,"message":"gone"}`)
+		m.mu.Unlock()
+		lease, err := lifegate.Enter(t.Context(), h.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.mu.Lock()
+		in := memberInput("never mind", "af_nm")
+		h.replaceAsks(in)
+		h.tq().Accept(in)
+		taken := h.tq().Take()
+		h.tq().Commit(taken)
+		old := h.gen
+		h.gen++ // the new connection is up, and its thread shows neither question nor input
+		h.restoreAsks(h.client, nil)
+		h.mu.Unlock()
+		still(t, h, "the old call has not failed yet")
+		h.runTurn(taken, old, lease)
+		h.turnSettled(taken, old)
+		waitWork(t, h, func(w status.WorkEnd) bool { return w.Ended }, "nothing follows")
+	})
 	t.Run("the words were discarded by a stop", func(t *testing.T) {
 		m, h := begin(t, "codex-work-words-stop", false)
 		m.mu.Lock()
@@ -235,19 +286,9 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 		if h.instead != "" {
 			t.Error("the discarded words are still waited for")
 		}
-		h.instead = "af_other"
-		h.tq().Accept(agents.TurnInput{Prompt: "next", ClientMessageID: "af_next"})
-		h.mu.Unlock()
-		if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
-			t.Fatal(err)
-		}
-		h.mu.Lock()
-		if h.instead != "" {
-			t.Error("another input in the queue was taken for them")
-		}
 		h.mu.Unlock()
 		m.complete("interrupted")
-		waitWork(t, h, func(w status.WorkEnd) bool { return !w.Asking && w.Ended }, "nothing follows")
+		waitWork(t, h, func(w status.WorkEnd) bool { return w.Ended }, "nothing follows")
 	})
 	t.Run("the thread showed the answer before the call failed", func(t *testing.T) {
 		m, h := begin(t, "codex-work-shown", false)
@@ -269,12 +310,16 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 	})
 	t.Run("the member's own words taken back", func(t *testing.T) {
 		_, h := begin(t, "codex-work-unqueue", true)
+		deadline := time.Now().Add(waitBackstop)
 		for held := false; !held; { // the pump of the first turn has to be gone before it is held, as for a move
 			h.mu.Lock()
 			if held = !h.pumping; held {
 				h.pumping = true
 			}
 			h.mu.Unlock()
+			if time.Now().After(deadline) {
+				t.Fatal("the pump did not stop")
+			}
 			time.Sleep(time.Millisecond)
 		}
 		if err := h.Send(memberInput("never mind", "af_nm")); err != nil {

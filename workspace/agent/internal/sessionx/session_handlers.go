@@ -240,6 +240,7 @@ func sessionRows(ctx context.Context, metas map[string]session.Meta, live map[st
 		}
 		// Stopped (exited): stamp when first noticed, auto-archive once older than the TTL,
 		// otherwise keep it listed as resumable.
+		loseQuestionWithPane(m)
 		if m.StoppedAt == "" {
 			// This is the ONLY point where af first notices the pane is gone, and it covers
 			// a workspace stop, a container SIGKILL, a claude crash and a user /exit alike.
@@ -247,9 +248,6 @@ func sessionRows(ctx context.Context, metas map[string]session.Meta, live map[st
 			// (docs/log/75 §75.6.3, trigger 2). It runs before the resume boot hook clears
 			// the payload: listing a stopped session always reaches this first.
 			PromoteCarriedFor(m)
-			if m.DriverKind() != session.DriverManaged {
-				status.LoseQuestion(session.UUID(m.Dir, name)) // a Managed one comes back with its thread
-			}
 			cur, ok := UpdateSessionMeta(name, func(cur *session.Meta) bool {
 				if cur.Archived {
 					return false
