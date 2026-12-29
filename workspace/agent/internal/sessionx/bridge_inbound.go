@@ -209,6 +209,9 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 				return injectBootRefusal(err)
 			}
 		}
+		if err := askRefusal(name, origin); err != nil {
+			return err
+		}
 		if err := armRefusal(name, origin); err != nil {
 			return err
 		}
@@ -224,7 +227,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 		return nil
 	}
 	teamsx.CloseRun(name)
-	err = typeLineAndSubmitGuarded(marks, pane, guard, func() error { return dialogBeforeEnter(name, pane, plan) })
+	err = typeLineAndSubmitGuarded(marks, pane, guard, func() error { return beforeEnter(name, pane, plan, origin.IsMember()) })
 	if err == nil || !errors.Is(err, errPromptNotTyped) {
 		lift()
 	}
@@ -300,14 +303,26 @@ func unwrapRefusal(err error) error {
 }
 
 // injectRefusal is the state injectSessionPrompt refuses on: a pending interaction (typed text
-// mis-answers it), and for an Agent notice a live stop-after-turn arm. It is read once before the
-// pane is resolved, and its two halves again immediately before the send, because a wait in between
+// mis-answers it), for an automatic text also a question that waits without a dialog, and for an
+// Agent notice a live stop-after-turn arm. It is read once before the
+// pane is resolved, and its parts again immediately before the send, because a wait in between
 // (the boot, the terminal lock and the turn mark, a Managed resume) can outlast the first reading.
 func injectRefusal(name string, origin agents.Origin) error {
 	if err := blockedRefusal(promptBlocker(name)); err != nil {
 		return err
 	}
+	if err := askRefusal(name, origin); err != nil {
+		return err
+	}
 	return armRefusal(name, origin)
+}
+
+// askRefusal keeps an automatic text out of a pane that would take it as the member's answer.
+func askRefusal(name string, origin agents.Origin) error {
+	if !origin.IsMember() && holdsAutomaticText(name) {
+		return errInjectQuestionPending
+	}
+	return nil
 }
 
 // blockedRefusal is the refusal for promptBlocker's state st, nil when nothing is pending.

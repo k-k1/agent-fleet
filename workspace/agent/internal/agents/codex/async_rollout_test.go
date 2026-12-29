@@ -3,11 +3,18 @@ package codex
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -174,7 +181,8 @@ func TestTerminalAsyncQuestionIsAStateAndNoGate(t *testing.T) {
 		if got := TerminalModal(m); got != modal {
 			t.Errorf("%s: TerminalModal = %q, want %q", name, got, modal)
 		}
-		if got, want := OpenQuestion(m), qid != "" && modal == ""; got != want {
+		id, _ := OpenQuestion(m)
+		if got, want := id != "", qid != "" && modal == ""; got != want {
 			t.Errorf("%s: OpenQuestion = %v, want %v", name, got, want)
 		}
 	}
@@ -197,7 +205,7 @@ func TestTerminalAsyncQuestionIsAStateAndNoGate(t *testing.T) {
 
 	// Managed: the handle alone knows, so the rollout of a session without one says nothing.
 	m.Driver = session.DriverManaged
-	if got := PendingQuestionID(m); got != "" || OpenQuestion(m) {
+	if got := PendingQuestionID(m); got != "" {
 		t.Errorf("managed without a handle: PendingQuestionID = %q", got)
 	}
 }
@@ -239,9 +247,9 @@ func TestAsyncQuestionOutlivesTheTail(t *testing.T) {
 	want("answered", "")
 
 	// Another file under the same name, longer than the one read before.
-	other := append([][]byte{[]byte(`{"type":"session_meta","payload":{"id":"other"}}`)}, lines...)
-	writeSlotRollout(t, m, id, append(other, callOutput("2026-12-29T02:26:00Z", "call_x", strings.Repeat("x", 310<<10)),
-		askLater("2026-12-29T02:28:00Z", "call_b", "Pick again"))...)
+	other := []byte(`{"type":"session_meta","payload":{"id":"other"}}`)
+	writeSlotRollout(t, m, id, other, askLater("2026-12-29T02:28:00Z", "call_b", "Pick again"),
+		callOutput("2026-12-29T02:28:01Z", "call_x", strings.Repeat("x", 310<<10)))
 	want("replaced", "call_b")
 }
 
@@ -262,4 +270,141 @@ func TestForkAnswersAnInheritedAsyncQuestion(t *testing.T) {
 	if len(parts) != 2 || parts[0].Answer != "Letter A" || parts[1].Answer != "Letter B" {
 		t.Fatalf("inherited questions = %+v", parts)
 	}
+}
+
+func TestForkCompletesACallAnsweredOnBothSides(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Dir: t.TempDir(), Name: "fork", Kind: session.KindCodex, Driver: session.DriverManaged}
+	end := func(lines [][]byte) int { return len(bytes.Join(lines, []byte("\n"))) + 1 }
+	root := append([][]byte{[]byte(`{"type":"session_meta","payload":{"id":"` + historyRoot + `"}}`)},
+		taskStarted("", "A"), askLater("", "call_1", "One", "Two", "Three"), replies("", "call_1", 0, "Letter A"), taskComplete("", "A"))
+	child := [][]byte{historyHeader(historyChild, historyRoot, len(root), end(root)),
+		taskStarted("", "B"), replies("", "call_1", 1, "Letter B"), taskComplete("", "B")}
+	writeSlotRollout(t, m, historyRoot, root...)
+	writeSlotRollout(t, m, historyChild, child...)
+	writeSlotRollout(t, m, historyLeaf, historyHeader(historyLeaf, historyChild, len(root)+len(child), end(child)),
+		taskStarted("", "C"), replies("", "call_1", 2, "Letter A"))
+	td, _ := readTranscript(m)
+	parts := questionParts(td.Turns)
+	if want := `"One"="Letter A", "Two"="Letter B", "Three"="Letter A"`; len(parts) != 1 || parts[0].Answer != want {
+		t.Fatalf("question = %+v, want the answer %s", parts, want)
+	}
+}
+
+// A read that failed says nothing about the question, and the file may not change again.
+func TestAFailedRolloutReadIsNoAnswer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "cx-eio", Dir: t.TempDir(), Kind: session.KindCodex}
+	writeSlotRollout(t, m, "01a0ee31-0000-7000-8000-000000000014", askedLater("Pick a letter")...)
+	asked, _ := time.Parse(time.RFC3339Nano, askedTS)
+	fakeTmuxSession(t, asked.Add(-time.Minute))
+	old := rolloutSection
+	t.Cleanup(func() { rolloutSection = old })
+	fail := 2
+	rolloutSection = func(f *os.File, off, n int64) io.Reader {
+		if fail > 0 {
+			fail--
+			return iotest.ErrReader(syscall.EIO)
+		}
+		return old(f, off, n)
+	}
+	if id, known := OpenQuestion(m); id != "" || known {
+		t.Fatalf("OpenQuestion = %q, known %v from a file that could not be read", id, known)
+	}
+	fail = 1
+	if got := PendingQuestionID(m); got != "call_a" {
+		t.Fatalf("PendingQuestionID = %q with one read failed, want call_a", got)
+	}
+}
+
+// Neither a session id nor a rollout that cannot be looked up means that nothing was asked.
+func TestAFailedRolloutLookupIsNoAnswer(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	t.Setenv("HOME", t.TempDir())
+	asked, _ := time.Parse(time.RFC3339Nano, askedTS)
+	fakeTmuxSession(t, asked.Add(-time.Minute))
+	m := session.Meta{Name: "cx-lookup", Dir: t.TempDir(), Kind: session.KindCodex}
+	want := func(label, wantID string, wantKnown bool) {
+		t.Helper()
+		if id, known := OpenQuestion(m); id != wantID || known != wantKnown {
+			t.Errorf("%s: OpenQuestion = %q, known %v; want %q, %v", label, id, known, wantID, wantKnown)
+		}
+	}
+	const id = "01a0ee31-0000-7000-8000-000000000015"
+	slot := session.UUID(m.Dir, m.Name)
+	want("never started", "", true)
+	sids.Write(slot, id)
+	want("no rollout yet", "", true)
+	writeSlotRollout(t, m, id, askedLater("Pick a letter")...)
+	for label, path := range map[string]string{
+		"session id": sids.Path(slot),
+		"sessions":   filepath.Join(paths.HomeDir(), ".codex", "sessions"),
+	} {
+		rolloutPaths.forget(id)
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		want(label+" unreadable", "", false)
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		want(label+" readable again", "call_a", true)
+	}
+	// The year moved to another disk, with a link in its place.
+	years, _ := filepath.Glob(filepath.Join(paths.HomeDir(), ".codex", "sessions", "*"))
+	disk := filepath.Join(t.TempDir(), "disk")
+	if err := errors.Join(os.Mkdir(disk, 0o700), os.Rename(years[0], filepath.Join(disk, "year")), os.Symlink(filepath.Join(disk, "year"), years[0])); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{disk, filepath.Join(disk, "year")} { // the link's target cannot be looked up, or not be read
+		rolloutPaths.forget(id)
+		want("behind a link", "call_a", true)
+		rolloutPaths.forget(id)
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		want("behind a link, unreadable", "", false)
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A process that starts later (the Stop hook's, a restarted Agent's) still finds the question.
+func TestAFirstReadFindsAQuestionFarBack(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "cx-cold", Dir: t.TempDir(), Kind: session.KindCodex}
+	asked, _ := time.Parse(time.RFC3339Nano, askedTS)
+	fakeTmuxSession(t, asked.Add(-time.Minute))
+	const tail = 256 << 10
+	// fill is one line of n bytes, its line break included.
+	fill := func(n int) []byte {
+		ln := callOutput("2026-12-29T02:26:00Z", "call_x", "")
+		return callOutput("2026-12-29T02:26:00Z", "call_x", strings.Repeat("x", n-len(ln)-1))
+	}
+	ask := askedLater("Pick a letter")
+	question := len(ask[2]) + 1
+	after := question + len(ask[3]) + 1 // the question and the lines behind it
+	n := 0
+	check := func(name, want string, lines ...[]byte) {
+		t.Helper()
+		n++
+		writeSlotRollout(t, m, fmt.Sprintf("01a0ee31-0000-7000-8000-0000000001%02d", n), lines...)
+		if got := PendingQuestionID(m); got != want {
+			t.Errorf("%s: PendingQuestionID = %q, want %q", name, got, want)
+		}
+	}
+	with := func(before, behind int) [][]byte {
+		return append(append([][]byte{fill(before)}, ask...), fill(behind))
+	}
+	check("far ahead of the tail", "call_a", append(with(300<<10, 300<<10), turnFailed("2026-12-29T02:26:01Z", "t9"))...)
+	check("the tail starts with it", "call_a", with(1000, tail-after)...)
+	check("the tail starts inside it", "call_a", with(1000, tail-after+question-20)...)
+	// The turn that asked began ahead of the tail: another turn's end is not its own.
+	other := [][]byte{taskStarted("2026-12-29T02:26:00Z", "t2"), turnAborted("2026-12-29T02:26:01Z", "t2")}
+	behind := after + len(other[0]) + len(other[1]) + 2
+	check("another turn was cut off", "call_a", ask[0], ask[1], fill(1000), ask[2], ask[3], other[0], other[1], fill(tail-behind-500))
+	check("answered", "", append(ask, userSays("2026-12-29T02:26:00Z", "B please"), fill(300<<10))...)
 }

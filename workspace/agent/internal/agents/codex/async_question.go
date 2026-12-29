@@ -155,6 +155,14 @@ func (h *threadHandle) asyncQuestionID() string {
 	return ""
 }
 
+// leftOpen is the question a turn that ends as st leaves open, nil for none. Caller holds h.mu.
+func (h *threadHandle) leftOpen(st agents.TurnState) *agents.Interaction {
+	if st == agents.TurnCompleted && h.inter == nil && len(h.asks) > 0 {
+		return h.asks[0].inter
+	}
+	return nil
+}
+
 // noteItem takes a started or completed item of the thread. The same question arrives with both.
 func (h *threadHandle) noteItem(cl *appClient, turnID string, it wireItem) {
 	if it.Type == "userMessage" {

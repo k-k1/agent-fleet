@@ -233,7 +233,8 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "prompt is required for start/steer")
 		return
 	}
-	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, req.Prompt, req.ConfirmSubmit)
+	// /turn carries no origin: what it sends counts as the member's own, as on the Managed route.
+	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, req.Prompt, req.ConfirmSubmit, true)
 	if !ok {
 		return
 	}

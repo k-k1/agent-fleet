@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
 func TestOutboxPersistsListsAndAcknowledges(t *testing.T) {
@@ -391,4 +393,89 @@ func TestListBoundsARepairedPayload(t *testing.T) {
 	if b, _ := json.Marshal(got[0].Payload); len(b) > maxPayloadBytes || got[0].Payload[payloadTruncatedKey] != true {
 		t.Fatalf("payload encodes in %d bytes, bound %d", len(b), maxPayloadBytes)
 	}
+}
+
+// One local write that fails must neither lose the question on the chat bridge nor have the turn's
+// end told in other words beside it.
+func TestPutTurnEndWithOneFailedWrite(t *testing.T) {
+	queue := func() (kinds []string) {
+		files, _ := filepath.Glob(filepath.Join(paths.AgentStateDir(), "bridge-queue", "*.json"))
+		sort.Strings(files)
+		for _, f := range files {
+			var m struct{ Kind string }
+			b, _ := os.ReadFile(f)
+			_ = json.Unmarshal(b, &m)
+			kinds = append(kinds, m.Kind)
+		}
+		return kinds
+	}
+	// block puts a file where dir goes, and returns what takes it away again.
+	block := func(t *testing.T, dir string) func() {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return func() { _ = os.Remove(dir) }
+	}
+	q := func() Event { return New("question", "s1", "codex", "P") }
+	ended := func() Event { return New("answer-ready", "s1", "codex", "P") }
+
+	t.Run("the bridge missed the question", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		unblock := block(t, filepath.Join(paths.AgentStateDir(), "bridge-queue"))
+		if err := PutOnce("q", q()); err != nil {
+			t.Fatal(err)
+		}
+		unblock()
+		if err := PutTurnEnd("end", "q", q(), ended()); err != nil {
+			t.Fatal(err)
+		}
+		if got := queue(); len(got) != 1 || got[0] != "question" {
+			t.Errorf("bridge = %v, want the question", got)
+		}
+		if got := List(); len(got) != 1 {
+			t.Errorf("center = %+v, want the question once", got)
+		}
+	})
+	t.Run("the bridge missed the end that told the question", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		unblock := block(t, filepath.Join(paths.AgentStateDir(), "bridge-queue"))
+		if err := PutTurnEnd("end", "q", q(), ended()); err != nil {
+			t.Fatal(err)
+		}
+		unblock()
+		for range 2 { // the notification poll
+			if err := PutOnce("q", q()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := queue(); len(got) != 1 || got[0] != "question" {
+			t.Errorf("bridge = %v, want the question once", got)
+		}
+		if got := List(); len(got) != 1 {
+			t.Errorf("center = %+v, want the question once", got)
+		}
+	})
+	t.Run("a marker was not written", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		if err := os.MkdirAll(markerPath("q")+"/x", 0o700); err != nil { // a directory in its place
+			t.Fatal(err)
+		}
+		if err := PutTurnEnd("end", "q", q(), ended()); err != nil {
+			t.Fatalf("PutTurnEnd = %v after the question was told", err)
+		}
+		if got := List(); len(got) != 1 || got[0].Kind != "question" {
+			t.Errorf("center = %+v, want the question alone", got)
+		}
+	})
+	t.Run("the outbox was not written", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		defer block(t, dir())()
+		if err := PutTurnEnd("end", "q", q(), ended()); err == nil {
+			t.Error("PutTurnEnd = nil with nothing told")
+		}
+	})
 }

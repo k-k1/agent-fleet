@@ -80,10 +80,11 @@ type TerminalTraits struct {
 	// TerminalQuestion is a question dialog the hooks never report (they say working/idle at
 	// most), so a "working" live state reads "question".
 	TerminalQuestion func(m session.Meta) string
-	// OpenQuestion reports a question that waits without a dialog, while the turn runs or after it
+	// OpenQuestion is the id of a question that waits without a dialog, while the turn runs or after it
 	// ended: the state reads "question", and text typed into the pane is taken as the answer. So
-	// the member's own input is let through and another session's waits.
-	OpenQuestion func(m session.Meta) bool
+	// the member's own input is let through, another session's waits, and an automatic one is refused.
+	// known is false when a read failed that could have shown one.
+	OpenQuestion func(m session.Meta) (id string, known bool)
 	// InterruptedPrompt is the exact text of the prompt a stop just interrupted. Set for a kind
 	// that puts a prompt stopped before its first streamed byte back into its input box (claude
 	// 2.1.316, issue #3290): the chat's stop takes it back out and hands it to the Console, or

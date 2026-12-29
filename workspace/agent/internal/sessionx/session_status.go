@@ -332,10 +332,11 @@ func RecordTurnOutcome(sid string, endedAt time.Time, reason string, run agents.
 }
 
 func RecordSessionNotification(sid, previous, state, turnText string) {
-	RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, "")
+	RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, agents.TurnEnd{})
 }
 
-func RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, endedAt string) {
+func RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText string, end agents.TurnEnd) {
+	endedAt := end.At
 	kind := ""
 	reason := ""
 	switch {
@@ -488,7 +489,12 @@ func RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, endedA
 					key = ev.CreatedAt
 				}
 			}
-			_ = notice.PutOnce("answer-ready:"+m.Name+":"+key, ev)
+			key = "answer-ready:" + m.Name + ":" + key
+			// A turn that failed or was cut off closes the questions it asked.
+			if reason == "" && notifyTurnEndOnQuestion(m, end, key, ev) {
+				break
+			}
+			_ = notice.PutOnce(key, ev)
 		default:
 			_ = notice.Put(ev)
 		}

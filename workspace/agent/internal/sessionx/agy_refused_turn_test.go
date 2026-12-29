@@ -44,9 +44,9 @@ func TestAgyRefusedTurnIsReportedAsFailed(t *testing.T) {
 			agyFakePane(t, agyQuotaFrame)
 			type told struct{ state, text, at string }
 			got := make(chan told, 4)
-			agents.SetStateNotifierWithTurnEnd(func(sid, prev, state, text, at string) {
-				RecordSessionNotificationWithTurnEnd(sid, prev, state, text, at)
-				got <- told{state, text, at}
+			agents.SetStateNotifierWithTurnEnd(func(sid, prev, state, text string, end agents.TurnEnd) {
+				RecordSessionNotificationWithTurnEnd(sid, prev, state, text, end)
+				got <- told{state, text, end.At}
 			})
 			t.Cleanup(func() { agents.SetStateNotifier(nil) })
 

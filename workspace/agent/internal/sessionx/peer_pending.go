@@ -86,8 +86,9 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return st
 	}
 	if m.DriverKind() != session.DriverManaged {
-		// The pane would take the message as the answer to a question put to the member.
-		if open := terminalTraits(m.Kind).OpenQuestion; open != nil && open(m) {
+		// Unknown in a running session waits as a question does: /input would refuse the message,
+		// and the queue looks again. A stopped one has no pane to ask, and /input says it is stopped.
+		if id, known := openQuestion(m); id != "" || !known && SessionAlive(m) {
 			return "question"
 		}
 		return ""
@@ -112,6 +113,46 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return "permission"
 	}
 	return "question"
+}
+
+// openQuestion is TerminalTraits.OpenQuestion, for a kind that has none too.
+func openQuestion(m session.Meta) (id string, known bool) {
+	if read := terminalTraits(m.Kind).OpenQuestion; read != nil {
+		return read(m)
+	}
+	return "", true
+}
+
+// paneAsksMember reports that m's live pane may take typed text as the answer to a question put
+// to the member: it has one open, or the read that would tell failed. No dialog is up, so
+// promptBlocker lets the member's own text through.
+func paneAsksMember(m session.Meta) bool {
+	id, known := openQuestion(m)
+	return id != "" || !known
+}
+
+// holdsAutomaticText is paneAsksMember by name. A meta that cannot be read tells nothing about the
+// pane, so it holds the text too.
+func holdsAutomaticText(name string) bool {
+	m, st := session.ReadMetaState(name)
+	return st == session.MetaUnreadable || st == session.MetaOK && paneAsksMember(m)
+}
+
+// errPaneAsksMember refuses an automatic text on paneAsksMember, before anything is typed.
+var errPaneAsksMember = &sendRefused{status: http.StatusConflict, code: "question_pending",
+	msg: "the session waits for its user's answer to a question, and text typed now would be taken as that answer; " +
+		"send again once the user has answered in the session"}
+
+// beforeEnter is dialogBeforeEnter, and for an automatic text paneAsksMember too: the question can
+// open between the text and its Enter.
+func beforeEnter(name, pane, plan string, byMember bool) error {
+	if err := dialogBeforeEnter(name, pane, plan); err != nil {
+		return err
+	}
+	if !byMember && holdsAutomaticText(name) {
+		return enterBehindDialog(name, "question")
+	}
+	return nil
 }
 
 // peerDeliveryReady reports whether the target can take a queued message now (alive, nothing

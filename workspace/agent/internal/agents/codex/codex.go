@@ -322,6 +322,9 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 			// recovers through redelivery of the server request, §12.3) — more accurate
 			// and cheaper than probing the rollout tail.
 			if h := handleFor(m.Name); h != nil && h.hasQuestion() {
+				// An async question does not hold the turn: the row goes on counting as work, or
+				// idle stop takes it for a wait on the member and ends the turn in the middle.
+				li.BackgroundBusy = h.asyncQuestionID() != "" && (li.State == "working" || li.State == "compacting")
 				li.State = "question"
 			}
 			// A managed session whose turn failed on a usage limit looks like it is waiting
@@ -344,7 +347,7 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 			// after it ended. Probe the rollout tail so the sessions list shows a pending
 			// question (and notifies) like claude. A stored "idle" outranks a dialog, which
 			// cannot outlast its turn.
-			if id, async := pendingQuestion(m); id != "" && (async || li.State == "working") {
+			if id, async, _ := pendingQuestion(m); id != "" && (async || li.State == "working") {
 				// The question does not hold the turn: the row must go on counting as work, or
 				// idle stop takes it for a wait on the member and ends it in the middle.
 				li.BackgroundBusy = async && li.State == "working"

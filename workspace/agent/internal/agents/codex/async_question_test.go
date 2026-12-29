@@ -532,3 +532,86 @@ func TestDropHandleSettlesTheAsyncQuestion(t *testing.T) {
 		t.Fatalf("reply after the stop = %v", err)
 	}
 }
+
+// Idle stop reads a "question" row as a wait on the member unless the row also says that work goes on.
+func TestManagedAsyncQuestionKeepsItsRunningTurnBusy(t *testing.T) {
+	_, h := startAsking(t, "codex-async-busy")
+	meta := session.Meta{Kind: session.KindCodex, Name: h.name, Dir: h.dir, Driver: session.DriverManaged}
+	check := func(when, stored string, busy bool) {
+		t.Helper()
+		status.Persist(session.UUID(meta.Dir, meta.Name), stored)
+		if li := New().WireLive(meta, true); li.State != "question" || li.BackgroundBusy != busy {
+			t.Errorf("%s: state %q busy %v, want question and busy %v", when, li.State, li.BackgroundBusy, busy)
+		}
+	}
+	check("turn running", "working", true)
+	check("turn ended", "idle", false)
+	h.mu.Lock()
+	h.inter = &agents.Interaction{ID: "item_q", Kind: agents.InteractionQuestion}
+	h.mu.Unlock()
+	check("a question that holds the turn", "working", false)
+}
+
+// The notifier runs beside the event loop, so what a turn left open comes with its end: by the time
+// the notifier looks, a later turn can have asked and ended too.
+func TestTheEndOfATurnCarriesTheQuestionItLeft(t *testing.T) {
+	ends := func(t *testing.T, h *threadHandle) func() agents.TurnEnd {
+		t.Helper()
+		got := make(chan agents.TurnEnd, 4)
+		agents.SetStateNotifierWithTurnEnd(func(sid, _, _, _ string, end agents.TurnEnd) {
+			if sid == h.slotSid {
+				got <- end
+			}
+		})
+		t.Cleanup(func() { agents.SetStateNotifier(nil) })
+		return func() agents.TurnEnd {
+			t.Helper()
+			select {
+			case end := <-got:
+				return end
+			case <-time.After(waitBackstop):
+				t.Fatal("the turn's end was not told")
+				return agents.TurnEnd{}
+			}
+		}
+	}
+	t.Run("two turns", func(t *testing.T) {
+		m, cl := newMockCodexServer(t)
+		h := newCodexTestHandle(t, cl, "codex-left-two")
+		registerCodexTestHandle(t, h)
+		next := ends(t, h)
+		send := func(id string) {
+			t.Helper()
+			if err := h.Send(agents.TurnInput{Prompt: id, ClientMessageID: "af_" + id}); err != nil {
+				t.Fatal(err)
+			}
+			waitCodexState(t, h, agents.TurnRunning)
+		}
+		send("one")
+		m.complete("completed")
+		first := next()
+		waitCodexState(t, h, agents.TurnCompleted)
+		send("two")
+		m.askAsync("call_1")
+		waitQuestion(t, h, "call_1")
+		m.complete("completed")
+		second := next()
+		if first.Question != nil {
+			t.Errorf("the turn that asked nothing left %+v", first.Question)
+		}
+		if q := second.Question; q == nil || q.ID != "call_1" || len(q.Questions) != 1 {
+			t.Errorf("the turn that asked left %+v, want call_1", q)
+		}
+		if first.At == "" || first.At == second.At {
+			t.Errorf("completion keys %q and %q, want one for each end", first.At, second.At)
+		}
+	})
+	t.Run("the turn was stopped", func(t *testing.T) {
+		m, h := startAsking(t, "codex-left-stopped")
+		next := ends(t, h)
+		m.complete("interrupted")
+		if end := next(); end.Question != nil {
+			t.Errorf("left %+v, want none", end.Question)
+		}
+	})
+}

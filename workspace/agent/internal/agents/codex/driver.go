@@ -1590,11 +1590,12 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			// counts as terminal.
 			h.mu.Lock()
 			mismatch := h.turnID != "" && p.Turn.ID != "" && h.turnID != p.Turn.ID
+			left := h.leftOpen(st)
 			h.mu.Unlock()
 			if mismatch {
 				return
 			}
-			agents.MarkTurnEndErr(h.slotSid, st, failure)
+			agents.MarkTurnEndLeaving(h.slotSid, st, failure, left)
 			h.kickBg()
 			h.mu.Lock()
 			end := h.turnEnd

@@ -715,7 +715,7 @@ func TestQueuedPolledFailuresAfterContinuationHaveDistinctOutboxIDs(t *testing.T
 		status.RecordTurnEnd(sid)
 		status.RecordTurnEndFailure(sid, rev, "executor failure")
 		at, _ := status.SettleObservedFailure(sid, rev)
-		RecordSessionNotificationWithTurnEnd(sid, "working", agents.StateFailed, "executor failure", at)
+		RecordSessionNotificationWithTurnEnd(sid, "working", agents.StateFailed, "executor failure", agents.TurnEnd{At: at})
 	}
 	events := notice.List()
 	if len(events) != 2 || events[0].Kind != "turn-failed" || events[1].Kind != "turn-failed" || events[0].ID == events[1].ID {
@@ -735,7 +735,7 @@ func TestQueuedManagedFailureDoesNotUseTerminalFailureID(t *testing.T) {
 	m := session.Meta{Name: "managed-failure", Dir: t.TempDir(), Kind: session.KindAgy, Driver: session.DriverManaged, QueueDelivery: "delivery"}
 	session.WriteMeta(m)
 	sid := session.UUID(m.Dir, m.Name)
-	RecordSessionNotificationWithTurnEnd(sid, "working", agents.StateFailed, "failure", "2026-11-27T11:00:00Z")
+	RecordSessionNotificationWithTurnEnd(sid, "working", agents.StateFailed, "failure", agents.TurnEnd{At: "2026-11-27T11:00:00Z"})
 	events := notice.List()
 	if len(events) != 1 || events[0].Kind != "answer-ready" {
 		t.Fatalf("events = %+v", events)

@@ -78,7 +78,7 @@ func Providers(s *secrets.Data, cacheDiscordDM, cacheSlackDM func(channelID stri
 
 func (d *discordProvider) Name() string { return "discord" }
 
-func (d *discordProvider) Caps() Caps { return Caps{CanSend: true} }
+func (d *discordProvider) Caps() Caps { return Caps{CanSend: true, FullText: d.creds.FullText} }
 
 func (d *discordProvider) Wants(eventKey string) bool {
 	return EventEnabled(d.creds.Events, eventKey)
@@ -134,14 +134,15 @@ func (d *discordProvider) buildMessages(m Message) []outMsg {
 	// the message — drop the headline/display-name/link preface and post the scrubbed,
 	// Discord-formatted body alone (the thread name already names the session, and
 	// the deep link is usually dead in the local-only setup full-text targets). Only
-	// answer-ready carries a body; every other kind keeps its headline.
+	// the end of a turn carries a body; every other event keeps its headline.
 	if d.creds.FullText && m.Body != "" {
 		// A trailing divider (docs/log/37 Fix ⑤) so a run of answers doesn't visually merge.
 		content = withDivider(renderBodyForDiscord(m.Body))
 	}
 	// A scheduled run's result keeps its headline (which schedule, whether it failed) above the
-	// answer, in either mode: the member named this connection for it (#1560).
-	if m.Kind == KindScheduleResult && m.Body != "" {
+	// answer, in either mode: the member named this connection for it (#1560). So does a turn that
+	// ended on a question, or its text alone would not say that an answer is awaited.
+	if m.Body != "" && (m.Kind == KindScheduleResult || m.Kind == "question" && d.creds.FullText) {
 		content = withDivider(m.Text(d.creds.Lang) + "\n\n" + renderBodyForDiscord(m.Body))
 	}
 	// Mention makes mobile push deterministic: Discord's default notification level

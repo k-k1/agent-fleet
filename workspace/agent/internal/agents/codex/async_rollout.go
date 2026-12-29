@@ -206,6 +206,9 @@ func (p *rolloutParser) fillAskAnswers(turns []transcript.Turn) {
 			var given []string
 			for i, q := range part.Questions {
 				reply, ok := p.askReplies[askRef{part.QID, i}]
+				if !ok && p.prefix != nil {
+					reply, ok = p.prefix.askReplies[askRef{part.QID, i}]
+				}
 				if !ok {
 					break
 				}

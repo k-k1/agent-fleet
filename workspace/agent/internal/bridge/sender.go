@@ -66,20 +66,16 @@ func drainWith(provs []Provider) {
 		if q.Delivered == nil {
 			q.Delivered = map[string]int{}
 		}
-		key := eventKeyFor(q.Kind)
 		allOK := true
 		progressed := false
 		for _, p := range provs {
-			if q.Target != "" {
-				if p.Name() != q.Target {
-					continue
-				}
-			} else if !p.Wants(key) {
+			m, ok := q.messageFor(p)
+			if !ok {
 				continue
 			}
 			if rs, ok := p.(ResumableSender); ok {
 				from := q.Delivered[p.Name()]
-				delivered, err := rs.SendFrom(q.Message, from)
+				delivered, err := rs.SendFrom(m, from)
 				if delivered > from {
 					progressed = true
 				}
@@ -92,7 +88,7 @@ func drainWith(provs []Provider) {
 			}
 			// Whole-message fallback for a non-resumable provider (a partial failure
 			// may duplicate on the provider that succeeded).
-			if err := p.Send(q.Message); err != nil {
+			if err := p.Send(m); err != nil {
 				log.Printf("bridge: %s send %s failed (attempt %d): %v", p.Name(), q.Kind, q.Attempts+1, err)
 				allOK = false
 			}
@@ -112,6 +108,40 @@ func drainWith(provs []Provider) {
 		}
 		rewriteQueued(path, q)
 	}
+}
+
+// messageFor is the message as p gets it, false when p gets nothing. A turn that ends on a question is one
+// event of two groups: a provider that turned questions off still hears of the turn's end, and one
+// that was told of the question gets no more than the turn's text.
+func (q *queued) messageFor(p Provider) (Message, bool) {
+	m := q.Message
+	if m.Target != "" {
+		return m, p.Name() == m.Target
+	}
+	if !m.OnQuestion {
+		return m, p.Wants(eventKeyFor(m.Kind))
+	}
+	kind := q.Kinds[p.Name()]
+	if q.Delivered[p.Name()] == 0 { // chosen anew until a part of the message is out
+		kind = ""
+		switch asks := p.Wants("question"); {
+		case m.Kind == "question" && asks:
+			kind = m.Kind
+		case asks && (m.Kind == "question" || m.Body == "" || !p.Caps().FullText):
+		case p.Wants("answer-ready"):
+			kind = "answer-ready"
+		}
+		if q.Kinds == nil {
+			q.Kinds = map[string]string{}
+		}
+		q.Kinds[p.Name()] = kind
+	} else if !p.Wants(eventKeyFor(kind)) {
+		return m, false
+	}
+	if kind != m.Kind {
+		m.Kind, m.Questions = kind, nil
+	}
+	return m, kind != ""
 }
 
 // TargetReady reports whether a scheduled run may post to the named provider (#1560): the

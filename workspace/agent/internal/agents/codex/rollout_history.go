@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 
@@ -19,8 +20,9 @@ type historyBase struct {
 }
 
 type rolloutHistory struct {
-	turns   []transcript.Turn
-	turnIDs []string
+	turns      []transcript.Turn
+	turnIDs    []string
+	askReplies map[askRef]string // a call's questions can be answered on both sides of a fork
 }
 
 var historyThreadID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -129,7 +131,12 @@ func (h *rolloutHistory) load(base *historyBase, files historyFiles) bool {
 		return false
 	}
 	h.turns = append(h.turns, part.turns...)
+	part.prefix = h
 	part.fillAskAnswers(h.turns)
+	if h.askReplies == nil {
+		h.askReplies = map[askRef]string{}
+	}
+	maps.Copy(h.askReplies, part.askReplies)
 	h.turnIDs = append(h.turnIDs, part.turnIDs...)
 	return true
 }

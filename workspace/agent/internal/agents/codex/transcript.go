@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -80,6 +82,42 @@ func rolloutPath(codexID string) string {
 		}
 		return best
 	})
+}
+
+// noRollout reports that codexID certainly has no rollout yet. filepath.Glob passes over a
+// directory it cannot read, so rolloutPath's "" alone does not say so.
+func noRollout(codexID string) bool {
+	if codexID == "" {
+		return true
+	}
+	dirs := []string{filepath.Join(paths.HomeDir(), ".codex", "sessions")}
+	for range 4 { // the root, then Y/M/D
+		var next []string
+		for _, d := range dirs {
+			entries, err := os.ReadDir(d)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+			for _, e := range entries {
+				if strings.HasSuffix(e.Name(), codexID+".jsonl") {
+					return false // the search missed it
+				}
+				p := filepath.Join(d, e.Name())
+				if e.Type()&fs.ModeSymlink != 0 { // Glob follows a link, so its target counts too
+					switch fi, err := os.Stat(p); {
+					case err == nil && fi.IsDir():
+						next = append(next, p)
+					case err != nil && !errors.Is(err, fs.ErrNotExist):
+						return false
+					}
+				} else if e.IsDir() {
+					next = append(next, p)
+				}
+			}
+		}
+		dirs = next
+	}
+	return true
 }
 
 // wrapperPairs are injected context blocks that Codex may record with role=user.
@@ -1721,15 +1759,19 @@ func tokenUsage(payload json.RawMessage) (in, out, read, window int, ok bool) {
 // conversation.
 func HasPendingQuestion(m session.Meta) bool { return PendingQuestionID(m) != "" }
 
-// OpenQuestion reports that a Terminal session waits on an async question. The pane shows no
+// OpenQuestion is the async question that a Terminal session waits on, "" for none. The pane shows no
 // dialog for one: the composer stays free, and a typed line is taken as the answer (measured
 // 0.180.0). So it is a state to show and never a reason to refuse the member's text.
-func OpenQuestion(m session.Meta) bool {
+// known is false when a read failed that could have shown one.
+func OpenQuestion(m session.Meta) (id string, known bool) {
 	if m.DriverKind() == session.DriverManaged {
-		return false
+		return "", true
 	}
-	_, async := pendingQuestion(m)
-	return async
+	id, async, known := pendingQuestion(m)
+	if !async {
+		return "", known
+	}
+	return id, known
 }
 
 // TerminalModal is the modal a codex Terminal pane shows that typed text would decide:
@@ -1741,7 +1783,7 @@ func TerminalModal(m session.Meta) string {
 	if m.DriverKind() == session.DriverManaged {
 		return ""
 	}
-	if id, async := pendingQuestion(m); id != "" && !async {
+	if id, async, _ := pendingQuestion(m); id != "" && !async {
 		return "question"
 	}
 	return ""
@@ -1757,96 +1799,113 @@ func TerminalModal(m session.Meta) string {
 // An async question outlasts its turn (askScan). The handle names a Managed session's, because
 // only it knows of one that was withdrawn.
 func PendingQuestionID(m session.Meta) string {
-	id, _ := pendingQuestion(m)
+	id, _, _ := pendingQuestion(m)
 	return id
 }
 
 // pendingQuestion is PendingQuestionID, and whether the question is an async one. A dialog comes
-// first: it is the one that takes the keys.
-func pendingQuestion(m session.Meta) (id string, async bool) {
+// first: it is the one that takes the keys. known is false when a read failed that could have shown one.
+func pendingQuestion(m session.Meta) (id string, async, known bool) {
 	if m.DriverKind() == session.DriverManaged {
 		if h := handleFor(m.Name); h != nil {
 			if id := h.asyncQuestionID(); id != "" {
-				return id, true
+				return id, true, true
 			}
 		}
 	}
-	path := rolloutPath(sids.Read(session.UUID(m.Dir, m.Name)))
+	cxid, err := sids.Lookup(session.UUID(m.Dir, m.Name))
+	path := rolloutPath(cxid)
 	if path == "" {
-		return "", false
+		return "", false, err == nil && noRollout(cxid)
 	}
-	open := openQuestions(path)
+	open, err := openQuestions(path)
+	known = err == nil
 	if m.DriverKind() == session.DriverManaged {
 		open.async = nil
 	}
 	if len(open.dialogs) == 0 && len(open.async) == 0 {
-		return "", false
+		return "", false, known
 	}
 	// Asked only now, so the tmux round trip is paid only when a question is open.
 	var since time.Time
 	if m.DriverKind() != session.DriverManaged {
 		t, ok := tmuxx.CLIRecordsSince(session.TmuxName(m.Name))
 		if !ok {
-			return "", false // no pane, no dialog
+			return "", false, false // no pane, or tmux did not answer
 		}
 		since = t
 	}
 	for id, ts := range open.dialogs {
 		if askedSince(ts, since) {
-			return id, false
+			return id, false, true
 		}
 	}
 	// The oldest, as a Managed session shows them.
 	for _, a := range open.async {
 		if askedSince(a.at, since) {
-			return a.id, true
+			return a.id, true, true
 		}
 	}
-	return "", false
+	return "", false, known
 }
 
-// openQuestions returns the questions the rollout leaves open. The caller gets its own copy.
-// The first read of a file takes its tail only: a question further back is known when this
-// process saw it asked.
-func openQuestions(path string) askScan {
-	fi, err := os.Stat(path)
+// rolloutSection reads n bytes of a rollout from off. A test seam.
+var rolloutSection = func(f *os.File, off, n int64) io.Reader { return io.NewSectionReader(f, off, n) }
+
+// openQuestions returns the questions the rollout leaves open. The caller gets its own copy. A read
+// that failed is tried once more: without the answer no automatic text may go to the pane.
+func openQuestions(path string) (askScan, error) {
+	open, err := scanQuestions(path)
 	if err != nil {
-		return askScan{}
+		open, err = scanQuestions(path)
+	}
+	return open, err
+}
+
+// scanQuestions reads on from the last scan of the file. The first one takes the tail, and also
+// what is ahead of it from the first async question on, which can be open from any distance.
+func scanQuestions(path string) (askScan, error) {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return askScan{}, nil // nothing was recorded, so nothing was asked
+	}
+	if err != nil {
+		return askScan{}, err
 	}
 	questionScansMu.Lock()
 	c, ok := questionScans[path]
 	questionScansMu.Unlock()
 	if ok && c.size == fi.Size() && c.mtime.Equal(fi.ModTime()) {
-		return c.open.clone() // a copy: the cached one must stay the cache's own
+		return c.open.clone(), nil // a copy: the cached one must stay the cache's own
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return askScan{}
+		return askScan{}, err
 	}
 	defer f.Close()
 	head := make([]byte, rolloutHeadLen)
 	n, _ := f.ReadAt(head, 0)
 	next := questionScan{size: fi.Size(), mtime: fi.ModTime(), head: head[:n], open: askScan{dialogs: map[string]string{}}}
 	const tail = 256 << 10
-	partial := false
 	switch {
 	case ok && fi.Size() > c.size && sameHead(c.head, next.head):
 		next.off, next.open = c.off, c.open.clone()
 	case fi.Size() > tail:
-		next.off, partial = fi.Size()-tail, true
+		if next.off, err = coldStart(rolloutSection(f, 0, fi.Size()), fi.Size()-tail); err != nil {
+			return askScan{}, err
+		}
 	}
 	// Bounded by the size read above, so that the cached entry is the file at that size.
-	r := bufio.NewReaderSize(io.NewSectionReader(f, next.off, fi.Size()-next.off), 64<<10)
+	r := bufio.NewReaderSize(rolloutSection(f, next.off, fi.Size()-next.off), 64<<10)
 	for {
 		ln, err := r.ReadBytes('\n')
-		if err != nil {
+		if err == io.EOF {
 			break // a line codex is still writing: the next read takes it whole
 		}
-		next.off += int64(len(ln))
-		if partial {
-			partial = false // a read from the middle starts inside a line
-			continue
+		if err != nil {
+			return next.open, err // not cached, or the lines not read stay unseen until the file changes
 		}
+		next.off += int64(len(ln))
 		if ln = bytes.TrimSpace(ln); len(ln) > 0 {
 			next.open.feed(ln)
 		}
@@ -1854,7 +1913,42 @@ func openQuestions(path string) askScan {
 	questionScansMu.Lock()
 	questionScans[path] = questionScan{size: next.size, mtime: next.mtime, head: next.head, off: next.off, open: next.open.clone()}
 	questionScansMu.Unlock()
-	return next.open
+	return next.open, nil
+}
+
+// coldStart is the offset of the line to read a rollout from: the first one at or after tail, or
+// the start of the turn that put the first async question when that is earlier, since the end of
+// that turn can close the question. It only searches bytes, since a rollout can be very long and
+// most hold no such question.
+func coldStart(r io.Reader, tail int64) (int64, error) {
+	br := bufio.NewReaderSize(r, 256<<10)
+	var off, turn int64
+	start := int64(-1)
+	for {
+		ln, err := br.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return 0, err
+		}
+		if start < 0 && off >= tail {
+			start = off
+		}
+		if bytes.Contains(ln, []byte(`"task_started"`)) {
+			turn = off
+		}
+		if bytes.Contains(ln, []byte(askTool)) {
+			if start >= 0 {
+				return min(turn, start), nil
+			}
+			return turn, nil
+		}
+		if err == io.EOF { // ln is a line codex is still writing
+			if start < 0 {
+				start = off
+			}
+			return start, nil
+		}
+		off += int64(len(ln))
+	}
 }
 
 // readTranscript reads a codex session's normalized chat turns plus the rollout

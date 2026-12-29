@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,6 +47,12 @@ type Event struct {
 	// For an event whose chat delivery is decided elsewhere (a scheduled run that named its own
 	// targets, #1560). Not persisted: it only steers Put.
 	NoBridge bool `json:"-"`
+	// BridgeOnly is the reverse: the chat bridge gets the event and the notification center does
+	// not, because it was told in other words. Not persisted either.
+	BridgeOnly bool `json:"-"`
+	// OnQuestion marks the end of a turn that left a question open (bridge.Message.OnQuestion). Not
+	// persisted: only the bridge uses it.
+	OnQuestion bool `json:"-"`
 	// PlanToken names the plan presentation of a "plan-approval" event for the chat bridge's
 	// buttons (bridge.Message.PlanToken). Not persisted: only the bridge uses it.
 	PlanToken string `json:"-"`
@@ -61,15 +69,21 @@ func New(kind, sessionName, sessionKind, displayName string) Event {
 }
 
 func Put(e Event) error {
+	_, err := put(e)
+	return err
+}
+
+// put is Put, and whether the chat bridge has the event as well (true when it is not meant to).
+func put(e Event) (bridged bool, err error) {
 	if e.ID == "" {
-		return nil
+		return true, nil
 	}
 	if err := os.MkdirAll(dir(), 0o700); err != nil {
-		return err
+		return false, err
 	}
 	payload, err := boundPayload(e.Payload)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if e.OriginRoot == "" && (e.TargetType == "" || e.TargetType == "session") && e.SessionName != "" {
 		e.OriginRoot, e.OriginChild = OriginOf(e.SessionName)
@@ -79,29 +93,31 @@ func Put(e Event) error {
 		Payload json.RawMessage `json:"payload"` // shadows Event.Payload
 	}{e, payload})
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := fstore.WriteFileAtomic(filepath.Join(dir(), e.ID+".json"), b, 0o600); err != nil {
-		return err
+	if !e.BridgeOnly {
+		if err := fstore.WriteFileAtomic(filepath.Join(dir(), e.ID+".json"), b, 0o600); err != nil {
+			return false, err
+		}
 	}
 	// docs/log/37 contract 4: as soon as the outbox write lands, also queue the event for
 	// the chat bridge. Enqueue writes a single file (the network side is the daemon's
-	// sender) and swallows its error, so a bridge outage structurally cannot take the
+	// sender) and its error is not returned, so a bridge outage structurally cannot take the
 	// Console notification down with it.
 	if e.NoBridge {
-		return nil
+		return true, nil
 	}
-	body, _ := e.Payload["body"].(string) // full-text bridge: the answer body (answer-ready only)
+	body, _ := e.Payload["body"].(string) // full-text bridge: the answer body (a turn's end only)
 	// P2b: the pending AskUserQuestion payload rides the "question" event so an
 	// interact-capable provider can render option buttons. Stored as raw JSON.
 	var questions json.RawMessage
 	if q, ok := e.Payload["questions"].(json.RawMessage); ok {
 		questions = q
 	}
-	bridge.Enqueue(bridge.Message{Kind: e.Kind, SessionName: e.SessionName,
+	err = bridge.Enqueue(bridge.Message{Kind: e.Kind, SessionName: e.SessionName,
 		SessionKind: e.SessionKind, DisplayName: e.DisplayName, CreatedAt: e.CreatedAt,
-		Body: body, Questions: questions, PlanToken: e.PlanToken})
-	return nil
+		Body: body, Questions: questions, PlanToken: e.PlanToken, OnQuestion: e.OnQuestion})
+	return err == nil, nil
 }
 
 // PutOnce persists an event only once for a stable source key. The marker is
@@ -113,16 +129,81 @@ func Put(e Event) error {
 // The marker is written only after the Put, so a process killed in between leaves no
 // marker and the next call delivers — a duplicate at worst, never a lost event. The
 // kernel drops the lock with the process, so a kill cannot wedge later calls.
+//
+// An event that the chat bridge could not queue is queued by a later call for its key.
 func PutOnce(key string, e Event) error {
+	return withMarker(key, func(told bool) error {
+		e.BridgeOnly = e.BridgeOnly || told
+		bridged, err := put(e)
+		if err != nil {
+			return err
+		}
+		return mark(key, e, bridged)
+	})
+}
+
+// PutTurnEnd tells, once per endKey, a turn that ended with a question open. If the question was
+// not told under questionKey yet, q tells both; otherwise the notification center has it and only
+// the chat bridge gets ended, for the turn's text. Both markers are looked at and written under one
+// lock with the event between them, so PutOnce's rule holds here too: a duplicate at worst, never a
+// lost event. An error means that nothing was told.
+func PutTurnEnd(endKey, questionKey string, q, ended Event) error {
+	return withMarker(endKey, func(bool) error {
+		told, bridged := readMarker(questionKey)
+		e := q
+		if told && bridged {
+			e = ended
+		}
+		e.BridgeOnly, e.OnQuestion = told, true
+		queued, err := put(e)
+		if err != nil {
+			return err
+		}
+		// Told: a marker that cannot be written must not make the caller tell it in other words.
+		if told && bridged {
+			err = mark(endKey, e, queued)
+		} else {
+			err = errors.Join(mark(questionKey, e, queued), mark(endKey, e, true)) // PutOnce(questionKey) queues it later
+		}
+		if err != nil {
+			log.Printf("notification marker for %s: %v", e.SessionName, err)
+		}
+		return nil
+	})
+}
+
+// unbridged ends the marker of an event that could not be queued for the chat bridge.
+const unbridged = " unbridged"
+
+func markerPath(key string) string {
 	sum := sha256.Sum256([]byte(key))
-	markerDir := filepath.Join(paths.AgentStateDir(), "notification-markers")
+	return filepath.Join(paths.AgentStateDir(), "notification-markers", hex.EncodeToString(sum[:])+".seen")
+}
+
+func mark(key string, e Event, bridged bool) error {
+	s := e.CreatedAt
+	if !bridged {
+		s += unbridged
+	}
+	return os.WriteFile(markerPath(key), []byte(s), 0o600)
+}
+
+// readMarker reports whether key's event was told, and whether the chat bridge has it too.
+func readMarker(key string) (told, bridged bool) {
+	b, err := os.ReadFile(markerPath(key))
+	return err == nil, err == nil && !strings.HasSuffix(string(b), unbridged)
+}
+
+// withMarker runs tell under the markers' lock unless key's event was told and bridged. told says
+// that only the bridge still misses it.
+func withMarker(key string, tell func(told bool) error) error {
+	markerDir := filepath.Dir(markerPath(key))
 	if err := os.MkdirAll(markerDir, 0o700); err != nil {
 		return err
 	}
 	pruneMarkers(markerDir)
-	marker := filepath.Join(markerDir, hex.EncodeToString(sum[:])+".seen")
 	// A poll repeats a delivered key; it must not wait for another key's sync to disk.
-	if _, err := os.Stat(marker); err == nil {
+	if _, bridged := readMarker(key); bridged {
 		return nil
 	}
 	unlock, err := lockMarkers(markerDir)
@@ -130,16 +211,14 @@ func PutOnce(key string, e Event) error {
 		return err
 	}
 	defer unlock()
-	if _, err := os.Stat(marker); err == nil {
+	told, bridged := readMarker(key)
+	if bridged {
 		return nil
 	}
 	if beforePutOnce != nil {
 		beforePutOnce()
 	}
-	if err := Put(e); err != nil {
-		return err
-	}
-	return os.WriteFile(marker, []byte(e.CreatedAt), 0o600)
+	return tell(told)
 }
 
 // beforePutOnce is a test seam: it runs after the marker check, before the Put.
