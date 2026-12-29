@@ -107,30 +107,38 @@ func TestAQueuedStartIsReceiptedByItsOwnTurn(t *testing.T) {
 	}
 }
 
-// An older host's answer without a disposition says only that it accepted the command.
+// An older host's answer without a disposition says only that it accepted the command. The history
+// read after a reconnect names the input, in its items or, without items, in its last turn.
 func TestAnAnswerWithoutDispositionIsNoReceipt(t *testing.T) {
 	had := inputsTaken(t)
-	h := &threadHandle{}
-	host := newTestHandle(t, h)
-	command := make(chan string, 1)
-	host.Handle(msp.MethodTurnStart, func(m msptest.Message) (any, *msp.Error) {
-		var p msp.TurnStartParams
-		json.Unmarshal(m.Params, &p)
-		command <- p.CommandID
-		return map[string]string{"status": "accepted"}, nil
-	})
-	if err := h.Send(memberInput("go", "cm-old")); err != nil {
-		t.Fatal(err)
-	}
-	if had("cm-old") {
-		t.Fatal("an answer without a disposition counted as a receipt")
-	}
-	// The history read after a reconnect names it, although no start is unconfirmed.
-	id := <-command
-	h.mu.Lock()
-	h.reconcileQueuedStartLocked(h.sid, []msp.Item{{Kind: msp.ItemKindUserMessage, CommandID: &id}}, false)
-	h.mu.Unlock()
-	if !had("cm-old") {
-		t.Fatal("the history that names the input gave no receipt")
+	for id, reload := range map[string]func(h *threadHandle, command string){
+		"cm-items": func(h *threadHandle, command string) {
+			h.reconcileQueuedStartLocked(h.sid, []msp.Item{{Kind: msp.ItemKindUserMessage, CommandID: &command}}, false)
+		},
+		"cm-last": func(h *threadHandle, command string) {
+			h.reconcileQueuedStartLocked(h.sid, nil, false, nil, &msp.LastTurn{TurnID: command})
+		},
+	} {
+		h := &threadHandle{}
+		host := newTestHandle(t, h)
+		command := make(chan string, 1)
+		host.Handle(msp.MethodTurnStart, func(m msptest.Message) (any, *msp.Error) {
+			var p msp.TurnStartParams
+			json.Unmarshal(m.Params, &p)
+			command <- p.CommandID
+			return map[string]string{"status": "accepted"}, nil
+		})
+		if err := h.Send(memberInput("go", id)); err != nil {
+			t.Fatal(err)
+		}
+		if had(id) {
+			t.Errorf("%s: an answer without a disposition counted as a receipt", id)
+		}
+		h.mu.Lock()
+		reload(h, <-command)
+		h.mu.Unlock()
+		if !had(id) {
+			t.Errorf("%s: the history that names the input gave no receipt", id)
+		}
 	}
 }

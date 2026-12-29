@@ -14,6 +14,11 @@ func (h *threadHandle) reconcileQueuedStartLocked(sid string, items []msp.Item, 
 	for _, it := range items {
 		h.receiptLocked(str(it.TurnID), str(it.CommandID))
 	}
+	for _, last := range terminals { // all there is when the items were over the host's budget
+		if last != nil {
+			h.receiptLocked(last.TurnID)
+		}
+	}
 	start := h.unconfirmed
 	if start == nil || start.SessionID != sid {
 		return
