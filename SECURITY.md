@@ -254,8 +254,9 @@ declare.
 - **Clean home does not remove all of a member's data.** It keeps the member's logins,
   connections and Claude state, which on `ecs` / `ecs-ec2` live on the file system,
   and the Kiro and opencode databases, which hold a login and the member's
-  conversations in one file (an administrator's Clean home on `ecs-ec2` removes those
-  two); **Destroy workspace** removes those, and its outcome is written to the audit
+  conversations in one file (an administrator's Clean home on `ecs-ec2` removes the
+  conversations and keeps the logins, from the copies each start makes on the file
+  system); **Destroy workspace** removes those, and its outcome is written to the audit
   log once the removal task has finished. On `ecs-ec2` Clean home also keeps the
   backup copies of the home; deleting those is a separate action in the member's
   detail. With `Persistence=retain`, the file system's AWS Backup recovery points stay

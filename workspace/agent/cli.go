@@ -21,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/ghrun"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/keepsignins"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
@@ -196,6 +197,15 @@ var subcommands = []subcommand{
 		summary:  "install one pinned agent CLI into ~/.local and record the outcome",
 		hidden:   true,
 		run:      bootinstall.Run,
+	},
+	{
+		// The entrypoint runs it before any agent CLI, where a volume outlives the home
+		// (AF_WS_KEEP): copies the sign-ins the entrypoint cannot link there, or puts them back
+		// into a home built new.
+		name:    "keep-sign-ins",
+		summary: "copy the sign-ins to the volume that outlives the home, or back from it",
+		hidden:  true,
+		run:     keepsignins.Run,
 	},
 	{
 		// Removes superseded copilot / cursor versions from home. The entrypoint runs it ahead of

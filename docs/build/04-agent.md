@@ -1144,6 +1144,10 @@ the split ([09](09-deploy.md)).
   - opencode's `permission=allow`;
   - cursor's update channel;
   - kiro's auto-update switch.
+- **Where a keep volume outlives the home** (`AF_WS_KEEP`: ecs-ec2, kubernetes), the entrypoint
+  first links the top-level credentials into it, then runs `workspace-agent keep-sign-ins`
+  (`internal/keepsignins`) for the sign-ins that cannot be a link. Add a new one there and to
+  `homeKeepSignIns` in the CP; a test compares the two.
 - **The workspace guide is distributed by the agent, not the entrypoint**
   ([decisions/0042](../decisions/0042-user-instructions.md)).
   - claude reads the image's managed policy, `/etc/claude-code/CLAUDE.md`.
