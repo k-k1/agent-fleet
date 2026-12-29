@@ -399,6 +399,7 @@ type threadHandle struct {
 	runningSince time.Time
 	inter        *agents.Interaction
 	replyCh      chan agents.InteractionReply
+	replyCtx     context.Context // of the one waiting on replyCh: once done, nobody reads a reply
 	events       chan agents.Event
 
 	// act and turns are the sign of life ManagedProgress reports (progress_managed.go).
@@ -903,7 +904,7 @@ func (h *threadHandle) askUser(ctx context.Context, question string, options []s
 func (h *threadHandle) waitInteraction(ctx context.Context, inter *agents.Interaction) (agents.InteractionReply, error) {
 	ch := make(chan agents.InteractionReply, 1)
 	h.mu.Lock()
-	h.inter, h.replyCh = inter, ch
+	h.inter, h.replyCh, h.replyCtx = inter, ch, ctx
 	h.mu.Unlock()
 	h.setState(agents.TurnWaitingInteraction)
 	select {
@@ -926,7 +927,7 @@ func (h *threadHandle) waitInteraction(ctx context.Context, inter *agents.Intera
 func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.inter == nil || h.inter.ID != reply.ID || h.replyCh == nil {
+	if h.inter == nil || h.inter.ID != reply.ID || h.replyCh == nil || h.replyCtx.Err() != nil {
 		return fmt.Errorf("interaction %s is not pending: %w", reply.ID, agents.ErrInteractionNotPending)
 	}
 	h.replyCh <- reply // room for one, and the channel goes with it

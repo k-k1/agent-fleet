@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -135,5 +137,54 @@ func TestAnswerManagedAsk(t *testing.T) {
 				t.Errorf("sent = %+v", h.responded)
 			}
 		})
+	}
+}
+
+// endsTurn is a runtime whose turn ends before its Respond returns.
+type endsTurn struct {
+	*fakeHandle
+	end func()
+}
+
+func (h endsTurn) Respond(r agents.InteractionReply) error { h.end(); return h.fakeHandle.Respond(r) }
+
+func TestAnswerAskBesideOthers(t *testing.T) {
+	withTempHome(t)
+	m := session.Meta{Name: "asker", CreatedAt: "c1", Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged}
+	session.WriteMeta(m)
+	sid := session.UUID(m.Dir, m.Name)
+	h := &fakeHandle{snap: agents.ThreadSnapshot{Interaction: &agents.Interaction{ID: "ask-1", Kind: agents.InteractionQuestion, Questions: []transcript.Question{pickOne("A", "B")}}}}
+	o := AskOffer{Session: m.Name, Created: "c1", AskID: "ask-1", Header: "Pick one", Question: "Pick one", Choices: []AskChoice{{"A", "Option A"}, {"B", "Option B"}}}
+	wasAlive, prev := managedAlive, managedDrivers[session.KindCodex]
+	managedAlive = func(session.Meta) bool { return true }
+	t.Cleanup(func() { managedAlive, managedDrivers[session.KindCodex] = wasAlive, prev })
+
+	managedDrivers[session.KindCodex] = askDriver{h: h}
+	gate := retireGate(m.Name)
+	gate.Lock()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	err := AnswerAsk(ctx, o, 1)
+	cancel()
+	gate.Unlock()
+	if !errors.Is(err, ErrAskRefused) || h.responded != nil {
+		t.Errorf("beside a retire: %v, sent %+v", err, h.responded)
+	}
+	if err := AnswerAsk(ctx, o, 1); !errors.Is(err, ErrAskRefused) || h.responded != nil {
+		t.Errorf("after the wait: %v, sent %+v", err, h.responded)
+	}
+
+	for end, want := range map[string]string{"": "working", "idle": "idle"} {
+		status.Persist(sid, "question")
+		managedDrivers[session.KindCodex] = askDriver{h: endsTurn{h, func() {
+			if end != "" {
+				status.Persist(sid, end)
+			}
+		}}}
+		if err := AnswerAsk(context.Background(), o, 1); err != nil {
+			t.Fatal(err)
+		}
+		if st, _ := status.Read(sid); st.State != want {
+			t.Errorf("the turn's end %q left %q, want %q", end, st.State, want)
+		}
 	}
 }

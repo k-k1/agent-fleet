@@ -6,12 +6,14 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 // AskChoice is one option of a question, whole as the member reads it.
@@ -118,8 +120,16 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 	defer release()
 	// Held until the act is recorded, so that a retire comes before the answer or sees it.
 	gate := retireGate(m.Name)
-	gate.RLock()
+	for !gate.TryRLock() {
+		if ctx.Err() != nil {
+			return refused(ctx.Err())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	defer gate.RUnlock()
+	if ctx.Err() != nil { // the member has long stopped waiting for this one
+		return refused(ctx.Err())
+	}
 	if m, ok = session.ReadMeta(o.Session); !ok || m.Archived || isRetired(m) || !managedAlive(m) {
 		return ErrAskStale
 	}
@@ -137,6 +147,8 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 	if now, ok := AskOfferOf(m, true, a); !ok || !now.Same(o) {
 		return ErrAskStale
 	}
+	sid := session.UUID(m.Dir, m.Name)
+	before, had := status.Read(sid)
 	// The runtime compares the id once more, and takes one reply for it.
 	err = h.Respond(agents.InteractionReply{ID: o.AskID, Decision: agents.DecisionAnswer, Strict: true,
 		Answers: []agents.InteractionAnswer{{Options: []int{choice}}}})
@@ -153,7 +165,8 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 		log.Printf("assistant answer: %s: %v", m.Name, err)
 		return ErrAskUnknown
 	}
-	markSessionWorking(m.Name)
+	// The turn can have ended by now, and its end must stand.
+	status.PersistIf(sid, "working", before.Rev, had)
 	clearBridgeAnswer(m.Name)
 	return nil
 }

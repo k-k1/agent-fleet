@@ -66,6 +66,8 @@ export interface ThreadLine {
   item: string;
   reason?: string;
   outcome?: string;
+  /** The version of the wait this line tells of. */
+  waits?: string;
 }
 
 /** Work the member started from a fact: an ordinary session. */
@@ -80,8 +82,8 @@ export interface Thread {
   /** On the shelf: it can be restored. */
   archived?: boolean;
   gone?: boolean;
-  /** The version of the newest wait that has a line. */
-  waits?: string;
+  /** The session's birth: a later one of the same name is another. */
+  created?: string;
 }
 
 /** A start the Agent offers for a fact. It is sent back unchanged with the press, which the Agent

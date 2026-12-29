@@ -172,28 +172,42 @@ func TestAnswerRefusesAPressThatDoesNotFit(t *testing.T) {
 	}
 }
 
-// A press whose outcome is not known keeps its asking from a second one for as long as the session is
-// there, however long that waits.
-func TestAnUnknownAnswerStaysWithItsSession(t *testing.T) {
-	for gone, want := range map[bool]error{false: ErrGiven, true: nil} {
-		a := asks(t)
-		p := a.press()
-		a.reply = func() error { return sessionx.ErrAskUnknown }
-		if _, err := a.k.Answer(context.Background(), p); err != nil {
-			t.Fatal(err)
+// A press whose outcome is not known keeps its asking from a second one however long that waits, and
+// also when the session is away meanwhile: the trash gives it back with the same asking.
+func TestAnUnknownAnswerStays(t *testing.T) {
+	a := asks(t)
+	p := a.press()
+	a.reply = func() error { return sessionx.ErrAskUnknown }
+	if _, err := a.k.Answer(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	a.k.Sight = func(string, string) sessionx.ThreadSight { return sessionx.ThreadSight{Read: true, Gone: true} }
+	a.later(keepThread + time.Hour)
+	other := p
+	other.Ask.Session, other.Ask.AskID = "s2", "ask-9"
+	if _, err := a.k.Answer(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.k.Answer(context.Background(), p); !errors.Is(err, ErrGiven) {
+		t.Error(err)
+	}
+}
+
+func (a *asker) later(d time.Duration) {
+	now := a.k.Now().Add(d)
+	a.k.Now = func() time.Time { return now }
+}
+
+// A runtime can lose an answer that was sent and put the same question again.
+func TestAnAnswerIsNotTakenAsGivenWhileItsQuestionWaits(t *testing.T) {
+	a := asks(t)
+	if _, err := a.k.Answer(context.Background(), a.press()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{AnswerSent, AnswerUnknown} {
+		if v := a.open(); len(v.Questions) != 0 || len(v.Given) != 1 || v.Given[0].State != want {
+			t.Errorf("want %s: %+v", want, v.Given)
 		}
-		a.k.Sight = func(name, created string) sessionx.ThreadSight {
-			return sessionx.ThreadSight{Read: true, Gone: gone && name+created == "s1c1"}
-		}
-		now := a.k.Now().Add(keepThread + time.Hour)
-		a.k.Now = func() time.Time { return now }
-		other := p
-		other.Ask.Session, other.Ask.AskID = "s2", "ask-9"
-		if _, err := a.k.Answer(context.Background(), other); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := a.k.Answer(context.Background(), p); !errors.Is(err, want) {
-			t.Errorf("gone %v: %v", gone, err)
-		}
+		a.later(answerSettles + time.Second)
 	}
 }

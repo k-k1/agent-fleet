@@ -29,6 +29,9 @@ type AnswerOffer struct {
 // answerWait bounds the wait for a session that is being moved or stopped.
 const answerWait = 30 * time.Second
 
+// answerSettles is how long a question may count as waiting after its answer was sent.
+const answerSettles = time.Minute
+
 // States of an answer.
 const (
 	AnswerSent    = "sent"
@@ -98,7 +101,11 @@ func (k *Keeper) questions(facts []assistfacts.Fact) ([]AnswerOffer, []Given) {
 			continue
 		}
 		if i := slices.IndexFunc(answers, func(a Answer) bool { return a.to(*f.Answer) }); i >= 0 {
-			given = append(given, Given{Key: f.Key, Version: f.Version, Label: answers[i].Label, State: answers[i].State})
+			state := answers[i].State
+			if at, err := time.Parse(time.RFC3339, answers[i].At); err != nil || k.Now().Sub(at) > answerSettles {
+				state = AnswerUnknown // it was sent, and the question waits still
+			}
+			given = append(given, Given{Key: f.Key, Version: f.Version, Label: answers[i].Label, State: state})
 			continue
 		}
 		offers = append(offers, AnswerOffer{Key: f.Key, Version: f.Version, Ask: *f.Answer})
@@ -152,10 +159,11 @@ func (k *Keeper) claimAnswer(a Answer, ask sessionx.AskOffer) error {
 		if slices.ContainsFunc(all, func(x Answer) bool { return x.to(ask) }) {
 			return nil, ErrGiven
 		}
-		// One whose outcome is not known stays for as long as its session, because its asking may wait still.
+		// One whose outcome is not known stays: its asking may wait still, also in a session that comes
+		// back from the trash.
 		all = slices.DeleteFunc(all, func(x Answer) bool {
 			at, err := time.Parse(time.RFC3339, x.At)
-			return err == nil && k.Now().Sub(at) > keepThread && (x.State == AnswerSent || k.Sight(x.Session, x.Created).Gone)
+			return err == nil && k.Now().Sub(at) > keepThread && x.State == AnswerSent
 		})
 		return append(all, a), nil
 	})

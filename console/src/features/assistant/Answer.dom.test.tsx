@@ -155,8 +155,8 @@ describe("the answer buttons", () => {
   });
 
   it("stand at the newest message alone, a thread's line too, and in To do", async () => {
-    const line: Message = { id: "m2", kind: "thread", at, facts: null, thread: { id: "t1", event: "waits", session: "s0", item: "acme/web#7", reason: "question" } };
-    const t = { id: "t1", key: "pr", version: "1", item: "acme/web#7", state: "running", session: "s1", waits: "1" }; // moved since the line
+    const line: Message = { id: "m2", kind: "thread", at, facts: null, thread: { id: "t1", event: "waits", session: "s0", item: "acme/web#7", reason: "question", waits: "1" } };
+    const t = { id: "t1", key: "pr", version: "1", item: "acme/web#7", state: "running", session: "s1", created: "c1" }; // moved since the line
     await mount(view({ messages: [summary("m1"), line], threads: [t] }));
     expect(buttons("SQLite")).toHaveLength(1);
     expect(host.querySelector('[data-msg="m2"]')!.contains(buttons("SQLite")[0])).toBe(true);
@@ -167,10 +167,11 @@ describe("the answer buttons", () => {
   });
 
   it("do not stand at a thread whose session went, or that has no line for this wait", async () => {
-    const line: Message = { id: "m2", kind: "thread", at, facts: null, thread: { id: "t1", event: "waits", session: "s1", item: "acme/web#7", reason: "question" } };
-    const t = { id: "t1", key: "pr", version: "1", item: "acme/web#7", state: "running", session: "s1", waits: "1" };
-    for (const threads of [[{ ...t, gone: true }], [{ ...t, waits: "0" }], []]) {
-      await mount(view({ messages: [line], threads }));
+    const line: Message = { id: "m2", kind: "thread", at, facts: null, thread: { id: "t1", event: "waits", session: "s1", item: "acme/web#7", reason: "question", waits: "1" } };
+    const t = { id: "t1", key: "pr", version: "1", item: "acme/web#7", state: "running", session: "s1", created: "c1" };
+    const other: Message = { ...line, thread: { ...line.thread!, waits: "0" } };
+    for (const [m, threads] of [[line, [{ ...t, gone: true }]], [line, [{ ...t, created: "c0" }]], [other, [t]], [line, []]] as const) {
+      await mount(view({ messages: [m], threads: [...threads] }));
       expect(host.querySelector('[data-msg="m2"]')).not.toBeNull();
       expect(buttons("SQLite")).toHaveLength(0);
     }
