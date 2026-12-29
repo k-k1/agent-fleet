@@ -103,7 +103,9 @@ func (m *rolloutMemo) remember(key, path string) {
 }
 
 // questionScan is the file-derived half of PendingQuestionID: the questions
-// still open at the end of the rollout's tail, valid while the file's size and mtime hold.
+// still open at the end of the rollout, valid while the file's size and mtime hold. An append is
+// folded into it: an async question stays open while codex writes on, and rereading the tail
+// alone would lose it behind one inline image.
 // Only this half is cached. The route-dependent half (the pane's start time) is applied on
 // every call, so no input other than the file can make the cached part stale. The design errs
 // toward nothing: an append changes the size, so a new question or its answer is seen on the
@@ -112,6 +114,8 @@ func (m *rolloutMemo) remember(key, path string) {
 type questionScan struct {
 	size  int64
 	mtime time.Time
+	head  []byte // the file's identity (sameHead)
+	off   int64  // bytes folded into open; always ends on a line boundary
 	open  askScan
 }
 

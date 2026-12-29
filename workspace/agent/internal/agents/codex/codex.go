@@ -345,6 +345,9 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 			// question (and notifies) like claude. A stored "idle" outranks a dialog, which
 			// cannot outlast its turn.
 			if id, async := pendingQuestion(m); id != "" && (async || li.State == "working") {
+				// The question does not hold the turn: the row must go on counting as work, or
+				// idle stop takes it for a wait on the member and ends it in the middle.
+				li.BackgroundBusy = async && li.State == "working"
 				li.State = "question"
 			}
 		}

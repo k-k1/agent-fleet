@@ -547,6 +547,12 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	if len(td.Tasks) > 0 {
 		resp["tasks"] = td.Tasks
 	}
+	// A question that does not hold its turn is answered after its turn was delivered, and the
+	// cursor is past it: the Console patches the answer in by the question's id.
+	answers := lateAnswers(all)
+	if len(answers) > 0 {
+		resp["answers"] = answers
+	}
 	// Files this session edited (docs/log/68), from the same whole parse. The LAST turn is
 	// held back from the fold: these agents keep appending parts to an already-counted
 	// message (genericMutableTail above), so folding it into the cache would double-count
@@ -580,12 +586,13 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 			resp["files"] = files
 		}
 		if len(turnChanges) > 0 {
-			sig := aggDigest(td.Tasks, files, turnChanges)
+			sig := aggDigest(td.Tasks, files, turnChanges, answers)
 			resp["aggSig"] = sig
 			if aggHeldIsCurrent(r, reset, sig) {
 				resp["aggSame"] = true
 				delete(resp, "tasks")
 				delete(resp, "files")
+				delete(resp, "answers")
 			} else {
 				resp["turnChanges"] = turnChanges
 			}
@@ -596,11 +603,6 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	// is live (a stopped session can't be answered).
 	if alive && len(td.Pending) > 0 {
 		resp["pendingQuestions"] = td.Pending
-	}
-	// A question that does not hold its turn is answered after its turn was delivered, and the
-	// cursor is past it: the Console patches the answer in by the question's id.
-	if answers := lateAnswers(all); len(answers) > 0 {
-		resp["answers"] = answers
 	}
 	// The state says "question", which reads as a turn that is held. The mirror keeps its stop
 	// button and progress for one that still runs.

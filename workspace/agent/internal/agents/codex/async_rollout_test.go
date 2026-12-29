@@ -1,7 +1,9 @@
 package codex
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +98,13 @@ func TestAsyncQuestionIsAQuestionInTheConversation(t *testing.T) {
 		}
 	}
 
+	// codex can write injected context and the message into one item.
+	wrapped := bytes.Replace(replies(at, "call_a", 0, "Letter B"), []byte(`"text":"`), []byte(`"text":"<environment_context>\n</environment_context>\n`), 1)
+	turns, _, _, _ = parseRolloutFull(append(askedLater("Pick a letter"), wrapped))
+	if parts := questionParts(turns); len(parts) != 1 || parts[0].Answer != "Letter B" {
+		t.Errorf("reply behind injected context: %+v", parts)
+	}
+
 	// A refused call put nothing in front of anyone: it stays a tool trace that shows why.
 	turns, _, _, _ = parseRolloutFull([][]byte{askLater(askedTS, "call_a", "Pick"), callOutput(at, "call_a", "unsupported call")})
 	if len(questionParts(turns)) != 0 || len(turns) != 1 || turns[0].Parts[0].Kind != "tool" || turns[0].Parts[0].Output != "unsupported call" {
@@ -110,14 +119,18 @@ func TestAsyncQuestionStaysOpenUntilItIsAnswered(t *testing.T) {
 		more   [][]byte
 		open   bool
 	}{
-		"just asked":               {nil, nil, true},
-		"its turn completed":       {nil, [][]byte{taskComplete(at, "t1")}, true},
-		"injected context":         {nil, [][]byte{taskComplete(at, "t1"), taskStarted(at, "t2"), userSays(at, "<environment_context>\\n<cwd>/w</cwd>\\n</environment_context>")}, true},
-		"answered":                 {nil, [][]byte{replies(at, "call_a", 0, "Letter B")}, false},
-		"answered in words":        {nil, [][]byte{taskComplete(at, "t1"), taskStarted(at, "t2"), userSays(at, "B please")}, false},
-		"another call's answer":    {nil, [][]byte{replies(at, "call_z", 0, "Letter B")}, true},
-		"one of two answered":      {[]string{"First", "Second"}, [][]byte{replies(at, "call_a", 0, "Letter A")}, true},
-		"both of two answered":     {[]string{"First", "Second"}, [][]byte{replies(at, "call_a", 0, "Letter A"), replies(at, "call_a", 1, "Letter B")}, false},
+		"just asked":            {nil, nil, true},
+		"its turn completed":    {nil, [][]byte{taskComplete(at, "t1")}, true},
+		"injected context":      {nil, [][]byte{taskComplete(at, "t1"), taskStarted(at, "t2"), userSays(at, "<environment_context>\\n<cwd>/w</cwd>\\n</environment_context>")}, true},
+		"answered":              {nil, [][]byte{replies(at, "call_a", 0, "Letter B")}, false},
+		"answered in words":     {nil, [][]byte{taskComplete(at, "t1"), taskStarted(at, "t2"), userSays(at, "B please")}, false},
+		"another call's answer": {nil, [][]byte{replies(at, "call_z", 0, "Letter B")}, true},
+		"one of two answered":   {[]string{"First", "Second"}, [][]byte{replies(at, "call_a", 0, "Letter A")}, true},
+		"both of two answered":  {[]string{"First", "Second"}, [][]byte{replies(at, "call_a", 0, "Letter A"), replies(at, "call_a", 1, "Letter B")}, false},
+		"one of two, behind injected context": {[]string{"First", "Second"}, [][]byte{bytes.Replace(replies(at, "call_a", 0, "Letter A"),
+			[]byte(`"text":"`), []byte(`"text":"<environment_context>\n</environment_context>\n`), 1)}, true},
+		"a later turn interrupted": {[]string{"First", "Second"}, [][]byte{taskComplete(at, "t1"), taskStarted(at, "t2"), replies(at, "call_a", 0, "Letter A"), turnAborted(at, "t2")}, true},
+		"a later turn failed":      {[]string{"First", "Second"}, [][]byte{taskComplete(at, "t1"), taskStarted(at, "t2"), replies(at, "call_a", 0, "Letter A"), turnFailed(at, "t2")}, true},
 		"interrupted":              {nil, [][]byte{turnAborted(at, "t1")}, false},
 		"its turn failed":          {nil, [][]byte{turnFailed(at, "t1")}, false},
 		"the call was turned down": {nil, [][]byte{callOutput(at, "call_a", "unsupported call")}, false},
@@ -150,8 +163,13 @@ func TestTerminalAsyncQuestionIsAStateAndNoGate(t *testing.T) {
 		if got := PendingQuestionID(m); got != qid {
 			t.Errorf("%s: PendingQuestionID = %q, want %q", name, got, qid)
 		}
-		if got := (agentImpl{}).WireLive(m, true).State; got != state {
-			t.Errorf("%s: badge = %q, want %q", name, got, state)
+		li := (agentImpl{}).WireLive(m, true)
+		if li.State != state {
+			t.Errorf("%s: badge = %q, want %q", name, li.State, state)
+		}
+		// Without it the reaper reads a wait on the member and stops the turn in the middle.
+		if want := stored == "working" && modal == ""; li.BackgroundBusy != want {
+			t.Errorf("%s: BackgroundBusy = %v, want %v", name, li.BackgroundBusy, want)
 		}
 		if got := TerminalModal(m); got != modal {
 			t.Errorf("%s: TerminalModal = %q, want %q", name, got, modal)
@@ -169,6 +187,7 @@ func TestTerminalAsyncQuestionIsAStateAndNoGate(t *testing.T) {
 	check("turn ended", "idle", "call_a", "question", "")
 	writeSlotRollout(t, m, id, append(done[:len(done):len(done)], userSays("2026-12-29T02:27:00Z", "B please"))...)
 	check("answered", "idle", "", "idle", "")
+	id = "01a0ee31-0000-7000-8000-000000000013" // a rollout is only ever appended to
 	writeSlotRollout(t, m, id, append(lines[:len(lines):len(lines)], askUser("2026-12-29T02:25:50Z", "call_q", "Which?"))...)
 	check("a dialog on top", "working", "call_q", "question", "question")
 
@@ -180,5 +199,67 @@ func TestTerminalAsyncQuestionIsAStateAndNoGate(t *testing.T) {
 	m.Driver = session.DriverManaged
 	if got := PendingQuestionID(m); got != "" || OpenQuestion(m) {
 		t.Errorf("managed without a handle: PendingQuestionID = %q", got)
+	}
+}
+
+// The turn that asked goes on writing, and the question must not scroll out of the probe.
+func TestAsyncQuestionOutlivesTheTail(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "cx-long", Dir: t.TempDir(), Kind: session.KindCodex}
+	id := "01a0ee31-0000-7000-8000-000000000012"
+	lines := askedLater("Pick a letter")
+	writeSlotRollout(t, m, id, lines...)
+	asked, _ := time.Parse(time.RFC3339Nano, askedTS)
+	fakeTmuxSession(t, asked.Add(-time.Minute))
+	want := func(when, qid string) {
+		t.Helper()
+		if got := PendingQuestionID(m); got != qid {
+			t.Fatalf("%s: PendingQuestionID = %q, want %q", when, got, qid)
+		}
+	}
+	want("asked", "call_a")
+	p := rolloutPath(id)
+	add := func(b []byte) {
+		t.Helper()
+		f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(append(callOutput("2026-12-29T02:26:00Z", "call_x", strings.Repeat("x", 300<<10)), '\n'))
+	want("300 KiB later", "call_a")
+	reply := append(replies("2026-12-29T02:27:00Z", "call_a", 0, "Letter B"), '\n')
+	add(reply[:40])
+	want("half a line written", "call_a")
+	add(reply[40:])
+	want("answered", "")
+
+	// Another file under the same name, longer than the one read before.
+	other := append([][]byte{[]byte(`{"type":"session_meta","payload":{"id":"other"}}`)}, lines...)
+	writeSlotRollout(t, m, id, append(other, callOutput("2026-12-29T02:26:00Z", "call_x", strings.Repeat("x", 310<<10)),
+		askLater("2026-12-29T02:28:00Z", "call_b", "Pick again"))...)
+	want("replaced", "call_b")
+}
+
+func TestForkAnswersAnInheritedAsyncQuestion(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Dir: t.TempDir(), Name: "fork", Kind: session.KindCodex, Driver: session.DriverManaged}
+	end := func(lines [][]byte) int { return len(bytes.Join(lines, []byte("\n"))) + 1 }
+	root := append([][]byte{[]byte(`{"type":"session_meta","payload":{"id":"` + historyRoot + `"}}`)},
+		taskStarted("", "A"), askLater("", "call_1", "One"), askLater("", "call_2", "Two"), taskComplete("", "A"))
+	child := [][]byte{historyHeader(historyChild, historyRoot, len(root), end(root)),
+		taskStarted("", "B"), replies("", "call_1", 0, "Letter A"), taskComplete("", "B")}
+	writeSlotRollout(t, m, historyRoot, root...)
+	writeSlotRollout(t, m, historyChild, child...)
+	writeSlotRollout(t, m, historyLeaf, historyHeader(historyLeaf, historyChild, len(root)+len(child), end(child)),
+		taskStarted("", "C"), replies("", "call_2", 0, "Letter B"))
+	td, _ := readTranscript(m)
+	parts := questionParts(td.Turns)
+	if len(parts) != 2 || parts[0].Answer != "Letter A" || parts[1].Answer != "Letter B" {
+		t.Fatalf("inherited questions = %+v", parts)
 	}
 }

@@ -66,6 +66,10 @@ const INTERACT_HOLD_MS = 600;
 // How long scrolling must be quiet before the reading position is recorded.
 const MARK_SETTLE_MS = 150;
 
+// A codex question can leave its turn running: the status then says "question".
+const runs = (d: { status?: string; turnRunning?: boolean } | null | undefined): boolean =>
+  d?.status === "working" || d?.turnRunning === true;
+
 interface SharedTurn extends Turn {
   status?: string;
 }
@@ -241,7 +245,7 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
         if (typeof d.cursor === "number") cursor.current = d.cursor;
         if (typeof d.firstLine === "number") firstLine.current = d.firstLine;
         if (typeof d.hasMore === "boolean") setHasMore(d.hasMore);
-        setWorking(d.status === "working");
+        setWorking(runs(d));
         // The server returns the current pending state on every poll, independent of the window
         // even for incremental fetches, so "absent" means "no longer open". Keeping the previous
         // value would leave a settled modal on screen for the recipient only.
@@ -262,7 +266,7 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
         if (d.reset) setTurns(patchAnswers(incoming, answers));
         else setTurns((old) => patchAnswers(incoming.length ? mergeTurns(old, incoming) : old, answers));
       }
-      timer = window.setTimeout(tick, pollDelay({ working: d?.status === "working", unchanged: unchanged.current }));
+      timer = window.setTimeout(tick, pollDelay({ working: runs(d), unchanged: unchanged.current }));
     };
     void tick();
     return () => {

@@ -884,6 +884,24 @@ describe("SharedSessionView pending question", () => {
     expect(el.querySelectorAll(".mt-question")).toHaveLength(1);
   });
 
+  it("keeps the work open while the question's turn runs on, and folds it after", async () => {
+    const turn = {
+      role: "assistant", idx: 90,
+      parts: [{ kind: "tool", tool: "exec_command", info: "ls -la" }, { kind: "text", text: "a final answer" }],
+    };
+    const folded = async (id: string, turnRunning: boolean) => {
+      api.mockImplementation(async (path: string) => {
+        if (path.includes("/handoff-proposals")) return { proposals: [] };
+        if (path.includes("/messages")) return { ...MESSAGES, status: "question", turnRunning, messages: [turn] };
+        return { sessions: [] };
+      });
+      const el = await render(id);
+      return !!el.querySelector(".mt-work");
+    };
+    expect(await folded("runs-on", true)).toBe(false);
+    expect(await folded("ended", false)).toBe(true);
+  });
+
   it("offers no way to answer (the owner answers)", async () => {
     withPending();
     const el = await render();

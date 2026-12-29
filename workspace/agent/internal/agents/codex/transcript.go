@@ -1,9 +1,11 @@
 package codex
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -149,7 +151,7 @@ type rolloutParser struct {
 	// output line at all, and neither `codex resume` nor any later turn writes one (measured
 	// 0.159.0): without this, that question stays "pending" for the rest of the rollout.
 	askOpenFrom int
-	askReplies  map[askRef]string // answers to async questions so far
+	askReplies  map[askRef]string // answers to async questions, a fork's inherited ones included
 
 	// Last turn lifecycle event seen, for the missed-Stop heal (rolloutCompletedAfter).
 	// Folded in on the way past so that check costs nothing of its own.
@@ -456,6 +458,7 @@ func (p *rolloutParser) snapshot(since time.Time) ([]transcript.Turn, []transcri
 
 func (p *rolloutParser) snapshotWithPrefix(since time.Time, prefix []transcript.Turn) ([]transcript.Turn, []transcript.Task, []transcript.Question, string) {
 	turns := cloneTurns(prefix, p.turns)
+	p.fillAskAnswers(turns)
 	if len(prefix) != 0 {
 		for i := len(prefix); i < len(turns); i++ {
 			turns[i].Idx += p.base.EndOrdinal
@@ -1802,8 +1805,9 @@ func pendingQuestion(m session.Meta) (id string, async bool) {
 	return "", false
 }
 
-// openQuestions returns the questions still open at the end of the rollout's tail. The caller
-// gets its own copy.
+// openQuestions returns the questions the rollout leaves open. The caller gets its own copy.
+// The first read of a file takes its tail only: a question further back is known when this
+// process saw it asked.
 func openQuestions(path string) askScan {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -1820,28 +1824,37 @@ func openQuestions(path string) askScan {
 		return askScan{}
 	}
 	defer f.Close()
+	head := make([]byte, rolloutHeadLen)
+	n, _ := f.ReadAt(head, 0)
+	next := questionScan{size: fi.Size(), mtime: fi.ModTime(), head: head[:n], open: askScan{dialogs: map[string]string{}}}
 	const tail = 256 << 10
-	off := int64(0)
-	if fi.Size() > tail {
-		off = fi.Size() - tail
+	partial := false
+	switch {
+	case ok && fi.Size() > c.size && sameHead(c.head, next.head):
+		next.off, next.open = c.off, c.open.clone()
+	case fi.Size() > tail:
+		next.off, partial = fi.Size()-tail, true
 	}
-	b := make([]byte, tail)
-	n, _ := f.ReadAt(b, off)
-	b = b[:n]
-	lines := strings.Split(string(b), "\n")
-	if off > 0 && len(lines) > 0 {
-		lines = lines[1:] // drop the first, likely partial, line of a mid-file read
-	}
-	open := askScan{dialogs: map[string]string{}}
-	for _, ln := range lines {
-		if strings.TrimSpace(ln) != "" {
-			open.feed([]byte(ln))
+	// Bounded by the size read above, so that the cached entry is the file at that size.
+	r := bufio.NewReaderSize(io.NewSectionReader(f, next.off, fi.Size()-next.off), 64<<10)
+	for {
+		ln, err := r.ReadBytes('\n')
+		if err != nil {
+			break // a line codex is still writing: the next read takes it whole
+		}
+		next.off += int64(len(ln))
+		if partial {
+			partial = false // a read from the middle starts inside a line
+			continue
+		}
+		if ln = bytes.TrimSpace(ln); len(ln) > 0 {
+			next.open.feed(ln)
 		}
 	}
 	questionScansMu.Lock()
-	questionScans[path] = questionScan{size: fi.Size(), mtime: fi.ModTime(), open: open.clone()}
+	questionScans[path] = questionScan{size: next.size, mtime: next.mtime, head: next.head, off: next.off, open: next.open.clone()}
 	questionScansMu.Unlock()
-	return open
+	return next.open
 }
 
 // readTranscript reads a codex session's normalized chat turns plus the rollout

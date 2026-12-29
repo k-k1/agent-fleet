@@ -38,6 +38,7 @@ export function hidePendingQuestionDup(turns: Turn[], pending: Question[] | null
   const none = { turns, hidden: false };
   if (!pending || pending.length === 0) return none;
   const want = sig(pending);
+  const id = pending[0].id;
   let ti = -1;
   let pi = -1;
   for (let i = 0; i < turns.length; i++) {
@@ -53,7 +54,6 @@ export function hidePendingQuestionDup(turns: Turn[], pending: Question[] | null
       }
     }
   }
-  const id = pending[0].id;
   const byId = id
     ? turns.findIndex((t) => t.parts?.some((p) => p.kind === "question" && p.qid === id))
     : -1;

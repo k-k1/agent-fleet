@@ -50,20 +50,21 @@ func askAccepted(output string) bool {
 type askScan struct {
 	dialogs map[string]string // request_user_input: call id -> timestamp of its function_call
 	async   []openAsync       // request_user_input_async, oldest first
+	turn    string            // the turn the lines are in
 }
 
 type openAsync struct {
-	id, at string
-	left   []int // indexes of its questions that have no reply yet
+	id, at, turn string
+	left         []int // indexes of its questions that have no reply yet
 }
 
 func (s askScan) clone() askScan {
-	return askScan{dialogs: maps.Clone(s.dialogs), async: slices.Clone(s.async)}
+	return askScan{dialogs: maps.Clone(s.dialogs), async: slices.Clone(s.async), turn: s.turn}
 }
 
 // feed folds one rollout line in. A dialog closes with its output or its turn. An async question
 // outlasts a turn that completed and closes as openAsks closes a thread's: by its reply, by any
-// other message from the user, and by a turn that was cut off or failed.
+// other message from the user, and when the turn that asked it was cut off or failed.
 func (s *askScan) feed(ln []byte) {
 	var ev struct {
 		Type      string `json:"type"`
@@ -75,6 +76,7 @@ func (s *askScan) feed(ln []byte) {
 			Role      string          `json:"role"`
 			Arguments json.RawMessage `json:"arguments"`
 			Error     json.RawMessage `json:"error"`
+			TurnID    string          `json:"turn_id"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(ln, &ev) != nil {
@@ -90,7 +92,7 @@ func (s *askScan) feed(ln []byte) {
 		case p.Name == askTool:
 			var arguments string
 			_ = json.Unmarshal(p.Arguments, &arguments)
-			a := openAsync{id: p.CallID, at: ev.Timestamp}
+			a := openAsync{id: p.CallID, at: ev.Timestamp, turn: s.turn}
 			for i := range parseAsyncQuestions(arguments) {
 				a.left = append(a.left, i)
 			}
@@ -111,18 +113,26 @@ func (s *askScan) feed(ln []byte) {
 		}
 	case "event_msg/task_started":
 		clear(s.dialogs)
+		s.turn = p.TurnID
 	case "event_msg/task_complete":
 		clear(s.dialogs)
 		if _, failed := decodeRolloutError(p.Error); failed {
-			s.async = nil
+			s.dropAsked(p.TurnID)
 		}
 	case "event_msg/turn_aborted":
 		clear(s.dialogs)
-		s.async = nil
+		s.dropAsked(p.TurnID)
 	}
 }
 
-// userMessage is the text of a user message, and whether anything but text came with it.
+// dropAsked closes the async questions of a turn, and those of a turn that is not known.
+func (s *askScan) dropAsked(turn string) {
+	s.async = slices.DeleteFunc(s.async, func(a openAsync) bool { return turn == "" || a.turn == "" || a.turn == turn })
+}
+
+// userMessage is what the user wrote in a user message, and whether anything but text came with
+// it. codex writes the instructions and the environment as user messages too, alone or in front of
+// the text.
 func userMessage(payload json.RawMessage) (text string, attached bool) {
 	var msg struct {
 		Content []struct {
@@ -136,17 +146,16 @@ func userMessage(payload json.RawMessage) (text string, attached bool) {
 	var sb strings.Builder
 	for _, c := range msg.Content {
 		sb.WriteString(c.Text)
-		attached = attached || (c.Text == "" && c.Type != "input_text" && c.Type != "text")
+		attached = attached || (c.Text == "" && c.Type != "" && c.Type != "input_text" && c.Type != "text")
 	}
-	return sb.String(), attached
+	return cleanUserText(sb.String()), attached
 }
 
 func (s *askScan) userSays(payload json.RawMessage) {
 	text, attached := userMessage(payload)
 	answers := askAnswers(text)
 	if len(answers) == 0 {
-		// codex writes the instructions and the environment as user messages too.
-		if attached || cleanUserText(strings.TrimSpace(text)) != "" {
+		if attached || text != "" {
 			s.async = nil
 		}
 		return
@@ -160,42 +169,54 @@ func (s *askScan) userSays(payload json.RawMessage) {
 			}
 		}
 		if len(left) > 0 {
-			open = append(open, openAsync{id: a.id, at: a.at, left: left})
+			a.left = left
+			open = append(open, a)
 		}
 	}
 	s.async = open
 }
 
-// noteReply sets the answers a user message gives on the questions it answers. A question part
-// counts as answered as a whole, so it gets its answer once every one of its questions has one.
+// noteReply keeps the answers a user message gives. The question can be in the history a fork
+// inherited, so they reach its part only in fillAskAnswers.
 func (p *rolloutParser) noteReply(payload json.RawMessage) {
 	if !bytes.Contains(payload, []byte(askTool)) {
 		return
 	}
 	text, _ := userMessage(payload)
 	for _, a := range askAnswers(text) {
-		ti, ok := p.callTurn[a.id]
-		if !ok || len(p.turns[ti].Parts) == 0 || p.turns[ti].Parts[0].Tool != askTool {
-			continue
-		}
 		if p.askReplies == nil {
 			p.askReplies = map[askRef]string{}
 		}
 		p.askReplies[a.askRef] = a.text
-		part := &p.turns[ti].Parts[0]
-		var given []string
-		for i, q := range part.Questions {
-			reply, ok := p.askReplies[askRef{a.id, i}]
-			if !ok {
-				break
+	}
+}
+
+// fillAskAnswers sets the answers on the async questions in turns. A part counts as answered as a
+// whole, so it gets its answer once every one of its questions has one.
+func (p *rolloutParser) fillAskAnswers(turns []transcript.Turn) {
+	if len(p.askReplies) == 0 {
+		return
+	}
+	for ti := range turns {
+		for pi := range turns[ti].Parts {
+			part := &turns[ti].Parts[pi]
+			if part.Kind != "question" || part.Tool != askTool || part.Answer != "" {
+				continue
 			}
-			if len(part.Questions) > 1 {
-				reply = `"` + q.Question + `"="` + reply + `"` // the form answerText uses
+			var given []string
+			for i, q := range part.Questions {
+				reply, ok := p.askReplies[askRef{part.QID, i}]
+				if !ok {
+					break
+				}
+				if len(part.Questions) > 1 {
+					reply = `"` + q.Question + `"="` + reply + `"` // the form answerText uses
+				}
+				given = append(given, reply)
 			}
-			given = append(given, reply)
-		}
-		if len(given) > 0 && len(given) == len(part.Questions) {
-			part.Answer = strings.Join(given, ", ")
+			if len(given) == len(part.Questions) {
+				part.Answer = strings.Join(given, ", ")
+			}
 		}
 	}
 }

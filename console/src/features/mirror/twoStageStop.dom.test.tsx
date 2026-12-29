@@ -1040,3 +1040,19 @@ describe("the pre-send queue under a terminal screen", () => {
     await until(() => turnBodies.length === 1, "the held item's send");
   });
 });
+
+// A codex question on the Terminal route has no card and does not lock the composer: the next
+// message is its answer, so the queue must not provide one.
+describe("the pre-send queue under a question without a card", () => {
+  it("waits, and drains once it is answered", async () => {
+    useSendQueueStore.getState().add(SESSION, "held text", []);
+    messages = { status: "question", messages: [] };
+    turn = () => answer({ status: 200, response: {} });
+    await mount("tui");
+    expect(turnBodies).toEqual([]);
+    expect(useSendQueueStore.getState().bySession[SESSION]).toHaveLength(1);
+    messages = { status: "idle", messages: [] };
+    await repoll();
+    await until(() => turnBodies.length === 1, "the held item's send");
+  }, 15_000);
+});

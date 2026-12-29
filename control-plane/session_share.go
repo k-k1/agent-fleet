@@ -637,7 +637,7 @@ func (a sessionShareAPI) ownerGET(ctx context.Context, res *resolved, path strin
 // tool summaries/output and edit text are conversation content and remain visible.
 func sharedTranscriptDTO(payload map[string]any) map[string]any {
 	out := map[string]any{}
-	copyAllowed(out, payload, "cursor", "reset", "status", "alive", "firstLine", "hasMore")
+	copyAllowed(out, payload, "cursor", "reset", "status", "turnRunning", "alive", "firstLine", "hasMore")
 	messages, _ := payload["messages"].([]any)
 	shared := make([]any, 0, len(messages))
 	for _, raw := range messages {

@@ -124,6 +124,7 @@ type turnChangesPage struct {
 	Tasks       []transcript.Task
 	AggSig      string
 	AggSame     bool
+	Answers     map[string]struct{ Text string }
 	Cursor      int
 }
 
@@ -322,5 +323,29 @@ func TestTurnChangesAreBounded(t *testing.T) {
 	// The changes of the call before must not have stayed in the cached fold.
 	if rows, turns := sessionFilesWithChanges(t.Name(), "/h/repos/r", "/t.jsonl", "head", 1, 1, s.fn, changes[:1], nil); len(rows) != 1 || len(turns) != 1 || !turns[0].Partial {
 		t.Errorf("%d rows and %+v, want mine.txt alone and the turn with missing paths", len(rows), turns)
+	}
+}
+
+// An answer lands without a file change or a new turn, so it has to move the digest by itself: a
+// client that is told "same" keeps the answers it holds.
+func TestLateAnswerMovesTheAggregateDigest(t *testing.T) {
+	s := newTurnChangesSession(t)
+	s.turn("t1", func() {
+		s.write("b.txt", "two\n") // named by no edit: what makes the reader send a digest
+		s.line("response_item", `{"type":"function_call","name":"request_user_input_async","call_id":"call_q","arguments":"{\"questions\":[{\"title\":\"Which?\"}]}"}`)
+	})
+	before := s.read("since=2")
+	if before.AggSig == "" || len(before.Answers) != 0 {
+		t.Fatalf("before the answer: %+v", before)
+	}
+	s.line("event_msg", `{"type":"task_started","turn_id":"t2"}`) // or the reply would move t1's row
+	s.say("user", "input_text", "<send_user_message_question_reply>\n"+
+		`[{"answer":"Cat","questionItemId":"[\"request_user_input_async\",\"call_q\",0]"}]`+"\n</send_user_message_question_reply>")
+	after := s.read("since=2&agg=" + before.AggSig)
+	if after.AggSame || after.Answers["call_q"].Text != "Cat" {
+		t.Fatalf("after the answer: %+v", after)
+	}
+	if held := s.read("since=2&agg=" + after.AggSig); !held.AggSame || len(held.Answers) != 0 {
+		t.Fatalf("held: %+v", held)
 	}
 }
