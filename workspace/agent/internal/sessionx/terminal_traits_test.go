@@ -52,6 +52,8 @@ func TestTerminalTraitsBelongToTheirKinds(t *testing.T) {
 			func(k string) any { return exact(k).MissedTurnEnd }, codex.MissedTurnEnd},
 		{"DriveState terminal question", func(k string) bool { return k == session.KindCodex },
 			func(k string) any { return exact(k).TerminalQuestion }, codex.TerminalModal},
+		{"DriveState open question", func(k string) bool { return k == session.KindCodex },
+			func(k string) any { return exact(k).OpenQuestion }, codex.OpenQuestion},
 		{"typePromptText LF", func(k string) bool { return k == session.KindClaude },
 			func(k string) any { return exact(k).PasteLF }, nil},
 		{"inputSubmitDelay", func(k string) bool { return k == session.KindClaude },

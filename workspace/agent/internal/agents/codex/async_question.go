@@ -517,16 +517,41 @@ func parseReply(text string) []askReply {
 	return []askReply{one}
 }
 
-// repliedAsks is the item ids of the async questions text answers, nil when it is no reply.
-func repliedAsks(text string) []string {
-	var ids []string
+// askRef names one question of a request_user_input_async call.
+type askRef struct {
+	id    string
+	index int
+}
+
+// askAnswer is the answer to one of them.
+type askAnswer struct {
+	askRef
+	text string
+}
+
+// askAnswers is the answers text gives to async questions, nil when it is no reply.
+func askAnswers(text string) []askAnswer {
+	var answers []askAnswer
 	for _, r := range parseReply(text) {
 		var key []any
 		if json.Unmarshal([]byte(r.QuestionItemID), &key) != nil || len(key) != 3 || key[0] != askTool {
 			continue
 		}
-		if id, ok := key[1].(string); ok && id != "" && !slices.Contains(ids, id) {
-			ids = append(ids, id)
+		id, _ := key[1].(string)
+		index, ok := key[2].(float64)
+		if ok && id != "" {
+			answers = append(answers, askAnswer{askRef{id, int(index)}, r.Answer})
+		}
+	}
+	return answers
+}
+
+// repliedAsks is the item ids of the async questions text answers, nil when it is no reply.
+func repliedAsks(text string) []string {
+	var ids []string
+	for _, r := range askAnswers(text) {
+		if !slices.Contains(ids, r.id) {
+			ids = append(ids, r.id)
 		}
 	}
 	return ids

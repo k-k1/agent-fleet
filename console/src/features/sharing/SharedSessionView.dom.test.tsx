@@ -863,6 +863,27 @@ describe("SharedSessionView pending question", () => {
     expect(el.textContent).toContain("方式が2つあります");
   });
 
+  it("shows a question that is in the transcript as well once", async () => {
+    const question = PENDING.pendingQuestions[0];
+    api.mockImplementation(async (path: string) => {
+      if (path.includes("/handoff-proposals")) return { proposals: [] };
+      if (path.includes("/messages")) {
+        return {
+          ...PENDING,
+          messages: [
+            { role: "assistant", idx: 90, parts: [{ kind: "question", qid: "call_a", questions: [question] }] },
+            { role: "assistant", idx: 91, parts: [{ kind: "text", text: "meanwhile" }] },
+          ],
+          pendingQuestions: [{ ...question, id: "call_a" }],
+        };
+      }
+      return { sessions: [] };
+    });
+    const el = await render("question-in-both");
+    expect(el.textContent).toContain("meanwhile");
+    expect(el.querySelectorAll(".mt-question")).toHaveLength(1);
+  });
+
   it("offers no way to answer (the owner answers)", async () => {
     withPending();
     const el = await render();

@@ -20,6 +20,7 @@ import type { Question, Turn } from "../mirror/transcript/types.ts";
 import { coalesceUserActions, groupTurns, mergeTurns } from "../mirror/transcript/model.ts";
 import { useStableBlockIds } from "../mirror/transcript/blockIdentity.ts";
 import { type InteractionAnswerWire, pageAnswers, patchAnswers } from "../mirror/interactionAnswers.ts";
+import { hidePendingQuestionDup } from "../mirror/pendingQuestionDup.ts";
 import { ownerLabel, useSharedSessionsStore } from "./store.ts";
 import { HandoffInboxModal } from "./HandoffInboxModal.tsx";
 import { senderLabel, startHandoffPolling, useHandoffStore } from "./handoffStore.ts";
@@ -523,7 +524,9 @@ function SharedSession({ sharedSessionId, headerActions }: SharedSessionViewProp
 
   // Same reason as the mirror's: the recipient's view pages backwards too, and a block whose key
   // moves is a block that unmounts (blockIdentity.ts).
-  const groups = useStableBlockIds(groupTurns(coalesceUserActions(turns)), sharedSessionId);
+  // The pending card below is the one copy of a question that is still open.
+  const shownTurns = hidePendingQuestionDup(turns, pendingQuestions).turns;
+  const groups = useStableBlockIds(groupTurns(coalesceUserActions(shownTurns)), sharedSessionId);
 
 
   // A recipient can read, and nothing else. Every capability the mirror fills in is

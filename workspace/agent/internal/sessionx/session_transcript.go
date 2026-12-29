@@ -471,6 +471,28 @@ func genericMessageWindow(all []transcript.Turn, query url.Values, alive bool) (
 	return turns, cursor, firstLine, reset, firstLine > 0
 }
 
+// lateAnswers is the answers of the questions that carry an id, by that id.
+func lateAnswers(turns []transcript.Turn) map[string]claude.InteractionAnswer {
+	out := map[string]claude.InteractionAnswer{}
+	for _, t := range turns {
+		for _, p := range t.Parts {
+			if p.Kind == "question" && p.QID != "" && p.Answer != "" {
+				out[p.QID] = claude.InteractionAnswer{Text: p.Answer, Declined: p.Declined}
+			}
+		}
+	}
+	return out
+}
+
+// openQuestionTurnRuns reports that the turn of a session with an OpenQuestion is still running.
+func openQuestionTurnRuns(m session.Meta) bool {
+	t := terminalTraits(m.Kind)
+	if t.OpenQuestion == nil || !t.OpenQuestion(m) || status.LiveState(session.UUID(m.Dir, m.Name)) != "working" {
+		return false
+	}
+	return t.MissedTurnEnd == nil || !t.MissedTurnEnd(m)
+}
+
 // handleGenericMessages windows the normalized transcript of a non-Claude agent.
 func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.Meta, alive bool, state string) {
 	td, _ := AgentOf(meta.Kind).Transcript(meta)
@@ -574,6 +596,16 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	// is live (a stopped session can't be answered).
 	if alive && len(td.Pending) > 0 {
 		resp["pendingQuestions"] = td.Pending
+	}
+	// A question that does not hold its turn is answered after its turn was delivered, and the
+	// cursor is past it: the Console patches the answer in by the question's id.
+	if answers := lateAnswers(all); len(answers) > 0 {
+		resp["answers"] = answers
+	}
+	// The state says "question", which reads as a turn that is held. The mirror keeps its stop
+	// button and progress for one that still runs.
+	if alive && state == "question" && openQuestionTurnRuns(meta) {
+		resp["turnRunning"] = true
 	}
 	// A tool approval awaiting allow/deny. It is deliberately a separate key from
 	// `pendingPermission`, which is the TUI route's message string and is answered by driving

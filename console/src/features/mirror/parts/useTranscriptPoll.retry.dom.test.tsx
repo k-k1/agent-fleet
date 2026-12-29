@@ -94,6 +94,22 @@ it("keeps a preferred context sample and the empty sample after compaction", asy
   }
 });
 
+it("reads a session whose open question leaves the turn running as working", async () => {
+  const { st, fns, refs } = fakeState();
+  const root = createRoot(document.createElement("div"));
+  vi.mocked(api)
+    .mockResolvedValueOnce({ messages: [], status: "question", turnRunning: true })
+    .mockResolvedValueOnce({ messages: [], status: "question" });
+  try {
+    await act(async () => root.render(<Probe session="cx" st={st} />));
+    expect(fns.setStatus).toHaveBeenLastCalledWith("working");
+    await act(async () => (refs.tickRef.current as () => void)());
+    expect(fns.setStatus).toHaveBeenLastCalledWith("question");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it("keeps the spend trend and action when the current context is unknown", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);

@@ -166,6 +166,8 @@ See [stopping a turn with queued messages](../user/sessions/queue.md#stop-a-turn
 
 **Stop** sends the CLI interrupt key. Most CLIs receive Esc. opencode receives Esc twice, and cursor, grok, and copilot receive Ctrl+C during an active turn. For these three agents, **Stop** reports that no turn is running when the session is idle.
 
+A codex question can outlast its turn here too. The session shows **Question** while the turn runs on and after it ends, the question is in the conversation, and the next message you send is the answer. **Stop** during the turn withdraws the question. A message from another session waits until you have answered.
+
 The following results were measured once per CLI with a prompt entered during a turn. Behavior may change with CLI updates.
 
 | CLI | Stop while a prompt is queued | The pane is closed while a prompt is queued |

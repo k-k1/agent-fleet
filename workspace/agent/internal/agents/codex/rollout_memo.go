@@ -102,7 +102,7 @@ func (m *rolloutMemo) remember(key, path string) {
 	m.mu.Unlock()
 }
 
-// questionScan is the file-derived half of PendingQuestionID: the request_user_input calls
+// questionScan is the file-derived half of PendingQuestionID: the questions
 // still open at the end of the rollout's tail, valid while the file's size and mtime hold.
 // Only this half is cached. The route-dependent half (the pane's start time) is applied on
 // every call, so no input other than the file can make the cached part stale. The design errs
@@ -110,9 +110,9 @@ func (m *rolloutMemo) remember(key, path string) {
 // next call; the one blind spot is a same-size, same-mtime rewrite, which an append-only
 // rollout does not do.
 type questionScan struct {
-	size    int64
-	mtime   time.Time
-	askedAt map[string]string
+	size  int64
+	mtime time.Time
+	open  askScan
 }
 
 var (

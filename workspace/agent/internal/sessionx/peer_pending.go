@@ -86,6 +86,10 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return st
 	}
 	if m.DriverKind() != session.DriverManaged {
+		// The pane would take the message as the answer to a question put to the member.
+		if open := terminalTraits(m.Kind).OpenQuestion; open != nil && open(m) {
+			return "question"
+		}
 		return ""
 	}
 	d, ok := driverOf(m)

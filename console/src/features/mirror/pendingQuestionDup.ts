@@ -12,6 +12,9 @@ import type { Question, Turn } from "./transcript/types.ts";
 // tool_use id, so parts match by content, and only the LAST unanswered match is hidden — a
 // question asked again with identical content leaves the older, decided card in the history,
 // and an answered part is never hidden (a stale payload must not erase history).
+//
+// A codex async question does not hold its turn, so turns land after it while its card is up. Its
+// part carries the id the card has, which decides by itself.
 type Sig = [string, string, boolean, [string, string, string][]][];
 
 function sig(qs: Question[]): string {
@@ -50,12 +53,20 @@ export function hidePendingQuestionDup(turns: Turn[], pending: Question[] | null
       }
     }
   }
+  const id = pending[0].id;
+  const byId = id
+    ? turns.findIndex((t) => t.parts?.some((p) => p.kind === "question" && p.qid === id))
+    : -1;
+  if (byId >= 0) {
+    ti = byId;
+    pi = turns[ti].parts!.findIndex((p) => p.kind === "question" && p.qid === id);
+  }
   if (ti < 0 || turns[ti].parts![pi].answer) return none;
   // The modal blocks the turn, so no landed turn can follow the pending question's own line.
   // Any later turn, assistant or user, means the match is an older ask (a user turn after an
   // interrupted ask is the follow-up instruction) and the real one was hidden by the Agent in
   // its own poll. Leaving a duplicate visible is the safe failure; erasing history is not.
-  for (let i = ti + 1; i < turns.length; i++) {
+  for (let i = ti + 1; byId < 0 && i < turns.length; i++) {
     if (turns[i].pending || turns[i].queued) continue;
     if (turns[i].parts?.length || turns[i].text) return none;
   }
