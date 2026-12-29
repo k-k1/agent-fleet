@@ -892,30 +892,44 @@ func TestHeldSubmitRemembersARefusalSeenWithoutItsText(t *testing.T) {
 }
 
 // The looks before the erase share its budget: a slow one does not keep the pane past it.
+// Which read gets which answer goes by order: a clock cannot tell the watch's last read from the
+// erase's look ahead on a slow host.
 func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
-	screen := heldUntil(t, 0)
-	p := newHeldPane(t, "held-slow-look", nil)
-	answer := paneScreen(p, screen)
-	submitCheckWindow, heldEnterEvery = 200*time.Millisecond, time.Hour
-	slow := false
-	var reached time.Time
+	held := startupFrame(t, "held")
+	p := newHeldPane(t, "held-slow-look", heldUntil(t, 0))
+	answer := captureBootPane
+	// A pause as long as the window: the watch's first read is its last.
+	submitCheckWindow, submitCheckEvery = 100*time.Millisecond, 100*time.Millisecond
+	// Room on both sides: about a second for a late watch read before no look is started at all,
+	// and about a second under sendLockWait.
+	eraseBudget = 1500 * time.Millisecond
+	prevPause := submitPause
+	t.Cleanup(func() { submitPause = prevPause })
+	entered := false // submitPause comes right before the Enter
+	submitPause = func(d time.Duration) {
+		prevPause(d)
+		entered = true
+	}
+	looks := 0 // reads after the Enter
+	var watched, by time.Time
 	captureBootPane = func(ctx context.Context, pane string) (string, error) {
-		s, err := answer(ctx, pane)
-		// The read after the watch's last one is the erase's look ahead.
-		if slow {
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-time.After(10 * time.Second):
-			}
+		if !entered {
+			return answer(ctx, pane)
 		}
-		if b, _ := os.ReadFile(p.got); strings.Contains(string(b), keyEnter) {
-			if reached.IsZero() {
-				reached = time.Now()
-			}
-			slow = time.Since(reached) >= submitCheckWindow-submitCheckEvery
+		if looks++; looks == 1 {
+			// Late on purpose: an erase given a whole budget from its own start would end
+			// past the bound below.
+			watched = time.Now()
+			time.Sleep(100 * time.Millisecond)
+			return held, nil
 		}
-		return s, err
+		by, _ = ctx.Deadline()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(10 * time.Second):
+			return held, nil
+		}
 	}
 	start := time.Now()
 	if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
@@ -923,6 +937,20 @@ func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
 	}
 	if took := time.Since(start); took > sendLockWait {
 		t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
+	}
+	if looks != 2 {
+		t.Fatalf("%d reads after the Enter, want the watch's one and the erase's look ahead", looks)
+	}
+	// The erase ends eraseBudget after the watch's window at the latest, and the watch's read
+	// comes after that window: a bound no slow host can break.
+	if by.IsZero() {
+		t.Fatal("the look ahead has no deadline")
+	}
+	if latest := watched.Add(eraseBudget); by.After(latest) {
+		t.Errorf("the look's deadline is %v past the budget", by.Sub(latest))
+	}
+	if got, want := p.keys(), heldPrompt+keyEnter; got != want {
+		t.Errorf("keys = %q, want %q", got, want)
 	}
 }
 
