@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
@@ -46,8 +47,8 @@ func bedrockEndpoint(region string) string {
 // in guide/ref/bedrock-route.md. Do not shorten it unless a silent upstream is seen on a real
 // deployment (#6399): invoke and converse send their headers only with the finished answer, so a
 // shorter wait could cut a valid slow call, and that fails it: the refusal tells the CLI not to
-// retry.
-func upstreamClient() *http.Client { return newUpstreamClient(10 * time.Minute) }
+// retry. A harness on this route has to wait longer than this for the same reason.
+func upstreamClient() *http.Client { return newUpstreamClient(routes.ProfileHeaderWait) }
 
 // cpClient is the client for calls forwarded to the Control Plane's route gateway. Its wait for
 // response headers is above the CP's upstream deadline (15 minutes by default), so the CP ends a

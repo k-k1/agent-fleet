@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,8 @@ func TestBedrockLaunch(t *testing.T) {
 		"ANTHROPIC_MODEL=" + testBedrockModel, "ANTHROPIC_DEFAULT_OPUS_MODEL=" + testBedrockModel, "ANTHROPIC_DEFAULT_SONNET_MODEL=" + testBedrockModel,
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL=" + testBedrockModel, "ANTHROPIC_DEFAULT_FABLE_MODEL=" + testBedrockModel,
 		"ANTHROPIC_SMALL_FAST_MODEL=" + testBedrockModel, "CLAUDE_CODE_SUBAGENT_MODEL=" + testBedrockModel}
+	wantEnv = append(wantEnv, "API_TIMEOUT_MS=1200000", "CLAUDE_STREAM_IDLE_TIMEOUT_MS=1200000",
+		"CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS=1200000", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS=1200000")
 	if !slices.Equal(plan.Env, wantEnv) {
 		t.Errorf("env = %v\nwant %v", plan.Env, wantEnv)
 	}
@@ -102,7 +105,8 @@ func TestBedrockLaunch(t *testing.T) {
 			t.Errorf("%s is not removed: %q", u, plan.Program)
 		}
 	}
-	for _, kept := range []string{"CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_UNIX_SOCKET", "ANTHROPIC_BEDROCK_BASE_URL", "AWS_REGION", "AWS_BEARER_TOKEN_BEDROCK"} {
+	for _, kept := range []string{"CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_UNIX_SOCKET", "ANTHROPIC_BEDROCK_BASE_URL", "AWS_REGION", "AWS_BEARER_TOKEN_BEDROCK",
+		"API_TIMEOUT_MS", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS"} {
 		if strings.Contains(plan.Program, "-u "+kept+" ") {
 			t.Errorf("%s is set by the route and removed by the launch: %q", kept, plan.Program)
 		}
@@ -123,6 +127,34 @@ func TestBedrockLaunch(t *testing.T) {
 	}
 	if h, ok := doc["apiKeyHelper"]; !ok || h != "" {
 		t.Errorf("apiKeyHelper = %v, want pinned empty", h)
+	}
+}
+
+// The gateway on the member's route waits ProfileHeaderWait for Bedrock's response headers, so
+// every one of the CLI's four limits has to be above it, in the environment and in the flag
+// layer: a shorter one cuts a slow but valid call at the client and sends it again (#7015).
+func TestBedrockLaunchOutwaitsTheGateway(t *testing.T) {
+	isolateSlot(t)
+	isolateClaudeConfig(t)
+	withGateway(t, &fakeGateway{})
+	plan, err := launchOf(t, bedrockMeta(t, "bed-wait"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flagEnv, _ := launchSettingsOf(t, plan.Program)["env"].(map[string]any)
+	longEnough := func(v any) bool {
+		s, _ := v.(string)
+		ms, err := strconv.ParseInt(s, 10, 64)
+		return err == nil && time.Duration(ms)*time.Millisecond > routes.ProfileHeaderWait
+	}
+	for _, name := range []string{"API_TIMEOUT_MS", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS"} {
+		i := slices.IndexFunc(plan.Env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+		if i < 0 || !longEnough(strings.TrimPrefix(plan.Env[i], name+"=")) {
+			t.Errorf("env does not hold %s above %s: %v", name, routes.ProfileHeaderWait, plan.Env)
+		}
+		if !longEnough(flagEnv[name]) {
+			t.Errorf("flag layer %s = %v, want above %s", name, flagEnv[name], routes.ProfileHeaderWait)
+		}
 	}
 }
 
