@@ -685,4 +685,5 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.project_repo_no_answer": "The repository could not be read, or took too long. Try again.",
   "err.project_repo_no_id": "Nothing would identify this repository later. Commit something and set its remote first.",
   "err.projects_unavailable": "The saved projects could not be read. Nothing was changed.",
+  "err.projects_busy": "Another save took too long. Nothing was changed. Try again.",
 };
