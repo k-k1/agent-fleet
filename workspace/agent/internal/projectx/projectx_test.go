@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
 )
@@ -287,13 +288,15 @@ func TestRemoteKey(t *testing.T) {
 	if remoteKey("https://user:x@example.com/team/app.git") != remoteKey("https://example.com/team/app.git") {
 		t.Error("a login makes another repository")
 	}
-	if remoteKey(" ") != "" {
-		t.Error("no remote has a key")
+	for _, r := range []string{"", "../upstream", "upstream", "./a:b"} {
+		if remoteKey(r) != "" {
+			t.Errorf("%q has a key", r)
+		}
 	}
 	seen := map[string]string{}
 	for _, r := range []string{
 		"https://example.com/team/app", "https://example.com/team/app.git", "https://example.com:8443/team/app",
-		"git@example.com:team/app", "ssh://git@example.com/team/app", "/src/App", "/src/app", "ext::ssh a", "ext::ssh b",
+		"git@example.com:team/app", "ssh://git@example.com/team/app", "/src/App", "/src/app", "/src/app ", "ext::ssh a", "ext::ssh b",
 	} {
 		if other, ok := seen[remoteKey(r)]; ok {
 			t.Errorf("%s and %s are taken for one address", r, other)
@@ -447,6 +450,22 @@ func TestNothingToRecogniseItBy(t *testing.T) {
 	var re *RepoError
 	if _, err := linkRepo("api"); !errors.As(err, &re) || re.Reason != ReasonNoID {
 		t.Errorf("without a remote: %v", err)
+	}
+}
+
+func TestSlowWalkStillLinks(t *testing.T) {
+	h := home(t)
+	clone(t, h, source(t, h, "api"), "api")
+	swapGit(t, h, `case "$*" in *rev-list*) exec sleep 30;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { rootsTimeout = old })
+	r, err := linkRepo("api")
+	if err != nil || r.WorkingCopyID == "" || len(r.Identity.Roots) != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if got := r.State(); got != RepoOK {
+		t.Errorf("the linked folder: %s", got)
 	}
 }
 

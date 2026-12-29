@@ -156,7 +156,9 @@ func look(dir, vcs string) seen {
 	case vcs == vcsSVN:
 		s.identity.Roots = []string{f.head}
 	case f.head != "" && !f.shallow: // in a shallow clone the walk ends at the cut, no first commit
-		s.identity.Roots = gitRoots(ctx, dir, f.head)
+		walk, stop := context.WithTimeout(ctx, rootsTimeout)
+		s.identity.Roots = gitRoots(walk, dir, f.head)
+		stop()
 	}
 	after, err := os.Stat(dir)
 	if err != nil || !os.SameFile(before, after) || gitx.WorkingCopyID(dir) != id || readFacts(ctx, dir, vcs) != f {
@@ -205,6 +207,11 @@ const (
 	// rootsCacheMax bounds the cache; past it everything is forgotten.
 	rootsCacheMax = 512
 )
+
+// rootsTimeout is the part of lookTimeout the walk may take. The rest is for asking again after it:
+// a history too long to walk must not keep a folder with a marker from being linked. A variable
+// for the test only.
+var rootsTimeout = 12 * time.Second
 
 // rootsCache remembers the first commits by folder and head commit. The walk reads every commit,
 // and a clone that stands in for the linked one is compared at every listing.
