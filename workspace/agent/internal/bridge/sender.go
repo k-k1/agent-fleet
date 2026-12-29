@@ -15,10 +15,12 @@ import (
 // ticker, sequential sends — the WSS/network side of the bridge must stay in
 // the "goroutine + a few MB" budget (docs/log/37 §memory). Providers are rebuilt
 // from the secrets store every drain, so connect/disconnect in the Console
-// takes effect on the next tick without any registry.
-func StartSender() {
+// takes effect on the next tick without any registry. requeue runs before each drain and queues what
+// could not be queued before (notice.RequeueHeld).
+func StartSender(requeue func()) {
 	go func() {
 		for range time.Tick(3 * time.Second) {
+			requeue()
 			DrainOnce()
 		}
 	}()
@@ -55,14 +57,28 @@ func DrainOnce() {
 // failure never re-posts what already landed. An attempt that made ANY progress
 // resets the retry counter (a long message that advances every tick can't be dropped
 // mid-stream); only a fully-stuck tick counts against maxAttempts.
+//
+// One event can be queued more than once: whoever tells it repeats it while the marker that it was
+// told cannot be written. Only the first copy goes out.
 func drainWith(provs []Provider) {
 	dir := queueDir()
+	seen := map[string]bool{} // of this pass: a copy must not overtake the entry that is being retried
+	told := func(id string) bool { return id != "" && (seen[id] || isDone(id)) }
 	for _, n := range queueFiles(dir) {
 		path := filepath.Join(dir, n)
 		q, ok := readQueued(path)
 		if !ok {
 			continue
 		}
+		if told(q.ID) {
+			_ = os.Remove(path)
+			continue
+		}
+		if q.Kind == "question" && told(q.QuestionID) {
+			// The question went out alone before, so what is new is the turn's end.
+			q.Kind, q.Questions = "answer-ready", nil
+		}
+		seen[q.ID], seen[q.QuestionID] = true, true
 		if q.Delivered == nil {
 			q.Delivered = map[string]int{}
 		}
@@ -94,7 +110,7 @@ func drainWith(provs []Provider) {
 			}
 		}
 		if allOK {
-			_ = os.Remove(path)
+			finish(path, q)
 			continue
 		}
 		if progressed {
@@ -103,11 +119,19 @@ func drainWith(provs []Provider) {
 		q.Attempts++
 		if q.Attempts >= maxAttempts {
 			log.Printf("bridge: dropping %s after %d attempts", q.Kind, q.Attempts)
-			_ = os.Remove(path)
+			finish(path, q)
 			continue
 		}
 		rewriteQueued(path, q)
 	}
+}
+
+// finish removes an entry the sender is done with. The markers come first: an entry that cannot be
+// removed is then dropped by the next pass, not sent again.
+func finish(path string, q queued) {
+	setDone(q.ID)
+	setDone(q.QuestionID)
+	_ = os.Remove(path)
 }
 
 // messageFor is the message as p gets it, false when p gets nothing. A turn that ends on a question is one

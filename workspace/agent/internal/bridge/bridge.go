@@ -54,6 +54,11 @@ type ResumableSender interface {
 // Message is the provider-independent notification payload. It carries only
 // display data — never tokens, keys, or raw logs (docs/log/37 §secret exposure).
 type Message struct {
+	// ID is the same for every copy of one event: the sender delivers the first copy and drops the
+	// rest (drainWith). Empty = there is only one copy.
+	ID string `json:"id,omitempty"`
+	// QuestionID is, on an OnQuestion "question", the ID under which that question alone is told.
+	QuestionID  string `json:"questionId,omitempty"`
 	Kind        string `json:"kind"`        // notice kind or "exit"
 	SessionName string `json:"sessionName"` // slug ("" for chat-scoped events)
 	SessionKind string `json:"sessionKind"` // claude / codex / ...
