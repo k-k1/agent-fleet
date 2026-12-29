@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -199,6 +200,8 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 		t.Run("the member's own words as the turn ends, "+name, func(t *testing.T) {
 			m, h := begin(t, "codex-work-words", false)
 			gate := make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			t.Cleanup(release)
 			m.mu.Lock()
 			m.failNextSteer, m.steerReplyGate = refused, gate
 			m.mu.Unlock()
@@ -208,7 +211,7 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 			m.complete("completed")
 			waitWork(t, h, workAsking, "the words are on their way")
 			waitSettled(t, h)
-			close(gate)
+			release()
 			if err := <-sent; err != nil {
 				t.Fatal(err)
 			}
@@ -224,6 +227,8 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 	t.Run("a stop while the words are on their way", func(t *testing.T) {
 		m, h := begin(t, "codex-work-words-out", false)
 		gate := make(chan struct{})
+		release := sync.OnceFunc(func() { close(gate) })
+		t.Cleanup(release)
 		m.mu.Lock()
 		m.failNextSteer, m.steerReplyGate, m.holdInterrupt = true, gate, true
 		m.mu.Unlock()
@@ -234,7 +239,7 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 		waitCodexState(t, h, agents.TurnInterrupting)
 		m.complete("interrupted")
 		waitWork(t, h, workAsking, "the words are on their way")
-		close(gate)
+		release()
 		if err := <-sent; err != nil {
 			t.Fatal(err)
 		}
@@ -271,25 +276,33 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 		h.turnSettled(taken, old)
 		waitWork(t, h, func(w status.WorkEnd) bool { return w.Ended }, "nothing follows")
 	})
-	t.Run("the words were discarded by a stop", func(t *testing.T) {
-		m, h := begin(t, "codex-work-words-stop", false)
-		m.mu.Lock()
-		m.failNextSteer, m.holdInterrupt = true, true
-		m.mu.Unlock()
-		if err := h.Steer(memberInput("never mind", "af_nm")); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := h.Interrupt(agents.InterruptOpts{DiscardQueue: true}); err != nil {
-			t.Fatal(err)
-		}
-		h.mu.Lock()
-		if h.instead != "" {
-			t.Error("the discarded words are still waited for")
-		}
-		h.mu.Unlock()
-		m.complete("interrupted")
-		waitWork(t, h, func(w status.WorkEnd) bool { return w.Ended }, "nothing follows")
-	})
+	for name, stop := range map[string]func(h *threadHandle) error{
+		"a stop": func(h *threadHandle) error {
+			_, err := h.Interrupt(agents.InterruptOpts{DiscardQueue: true})
+			return err
+		},
+		"a teardown": (*threadHandle).interruptAll,
+	} {
+		t.Run("the words were discarded by "+name, func(t *testing.T) {
+			m, h := begin(t, "codex-work-words-stop", false)
+			m.mu.Lock()
+			m.failNextSteer, m.holdInterrupt = true, true
+			m.mu.Unlock()
+			if err := h.Steer(memberInput("never mind", "af_nm")); err != nil {
+				t.Fatal(err)
+			}
+			if err := stop(h); err != nil {
+				t.Fatal(err)
+			}
+			h.mu.Lock()
+			if h.instead != "" {
+				t.Error("the discarded words are still waited for")
+			}
+			h.mu.Unlock()
+			m.complete("interrupted")
+			waitWork(t, h, func(w status.WorkEnd) bool { return w.Ended }, "nothing follows")
+		})
+	}
 	t.Run("the thread showed the answer before the call failed", func(t *testing.T) {
 		m, h := begin(t, "codex-work-shown", false)
 		release, result := holdAnswer(t, m, h)

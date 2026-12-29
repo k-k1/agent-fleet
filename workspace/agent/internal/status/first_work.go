@@ -17,6 +17,8 @@ type WorkEnd struct {
 	// Unseen: it is over and how it ended is not known.
 	Unseen      bool
 	Outcome, At string
+	// Question is the one Asking waits on, Turn the native id of the turn that left it.
+	Question, Turn string
 	// Unread: Asking, but whether there is a question could not be read (UnreadQuestion).
 	Unread bool
 	// Asking: the last of its turns left a question, and the answer or its turn is still to end.
@@ -33,7 +35,7 @@ func FirstWork(sid string) WorkEnd {
 	case !t.Done:
 		return WorkEnd{}
 	case t.Question != "":
-		return WorkEnd{Asking: true, Unread: t.Question == UnreadQuestion && !t.Answering}
+		return WorkEnd{Asking: true, Question: t.Question, Turn: t.AskedTurn, Unread: t.Question == UnreadQuestion && !t.Answering}
 	case t.LastEnd != "":
 		return WorkEnd{Ended: true, Outcome: t.LastWay, At: t.LastEnd}
 	}
@@ -102,12 +104,12 @@ func NoteIdleQuestion(sid, question string) {
 }
 
 // UnreadQuestion is EndedTurn.Question when it could not be read whether the turn left one.
-// SettleUnread replaces it once it can.
+// SettleUnread replaces it, as turn left it, once it can.
 const UnreadQuestion = "unread"
 
-func SettleUnread(sid, question string) {
+func SettleUnread(sid, turn, question string) {
 	noteQuestion(sid, func(t *FirstTurn) bool {
-		if t.Question != UnreadQuestion || t.Answering {
+		if t.Question != UnreadQuestion || t.AskedTurn != turn || t.Answering {
 			return false
 		}
 		t.Question = question
@@ -129,8 +131,11 @@ func DropQuestion(sid, question string) {
 }
 
 // LoseQuestion records that the process sid's question waited in is gone, and the question with it.
-func LoseQuestion(sid string) {
+func LoseQuestion(sid, question string) {
 	noteQuestion(sid, func(t *FirstTurn) bool {
+		if t.Question != question {
+			return false
+		}
 		t.Question, t.Unseen = "", true
 		return true
 	})

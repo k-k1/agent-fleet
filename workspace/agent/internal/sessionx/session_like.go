@@ -189,7 +189,7 @@ func ThreadOf(name, created string) ThreadSight {
 	work := status.FirstWork(sid)
 	if work.Unread {
 		if id, known := openQuestion(m); known {
-			status.SettleUnread(sid, id)
+			status.SettleUnread(sid, work.Turn, id)
 			work = status.FirstWork(sid)
 		}
 	}
@@ -217,12 +217,20 @@ func CreatedLike(body []byte) (name, created, display string, err error) {
 // loseQuestionWithPane ends the wait for a question of a Terminal session whose pane is gone. A
 // Managed one comes back with its thread. tmux is asked again, because the list takes a failed probe
 // for "nothing runs", and what is lost here stays lost.
-func loseQuestionWithPane(m session.Meta) {
+//
+// It reports false when tmux could not say.
+func loseQuestionWithPane(m session.Meta) bool {
 	sid := session.UUID(m.Dir, m.Name)
-	if m.DriverKind() == session.DriverManaged || !status.FirstWork(sid).Asking {
-		return
+	if m.DriverKind() == session.DriverManaged {
+		return true
 	}
-	if live, err := tmuxx.LiveSessionNamesChecked(); err == nil && !live[m.Name] {
-		status.LoseQuestion(sid)
+	work := status.FirstWork(sid) // before the look at tmux: a question put after it is not lost
+	if !work.Asking {
+		return true
 	}
+	live, err := tmuxx.LiveSessionNamesChecked()
+	if err == nil && !live[m.Name] {
+		status.LoseQuestion(sid, work.Question)
+	}
+	return err == nil
 }

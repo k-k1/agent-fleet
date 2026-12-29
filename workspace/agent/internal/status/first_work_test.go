@@ -61,7 +61,7 @@ func TestFirstWorkEndsWithoutAnAnswer(t *testing.T) {
 		want WorkEnd
 	}{
 		"skipped":                     {func(sid string) { NoteIdleQuestion(sid, "") }, WorkEnd{Ended: true, Outcome: TurnOutcomeClean}},
-		"another waits":               {func(sid string) { NoteIdleQuestion(sid, "call_2") }, WorkEnd{Asking: true}},
+		"another waits":               {func(sid string) { NoteIdleQuestion(sid, "call_2") }, WorkEnd{Asking: true, Question: "call_2"}},
 		"the answer did not arrive":   {func(sid string) { start(sid); NoteIdleQuestion(sid, asks); NoteIdleQuestion(sid, "") }, WorkEnd{Ended: true, Outcome: TurnOutcomeClean}},
 		"its turn ended out of sight": {func(sid string) { start(sid); NoteIdleQuestion(sid, "") }, WorkEnd{Ended: true, Unseen: true}},
 		"stopped":                     {Remove, WorkEnd{Ended: true, Unseen: true}},
@@ -148,7 +148,11 @@ func TestFirstWorkTellsTheTurnsApart(t *testing.T) {
 		t.Errorf("discarded: %+v", w)
 	}
 	asked(t, "work-lost")
-	LoseQuestion("work-lost")
+	LoseQuestion("work-lost", "call_0")
+	if w := FirstWork("work-lost"); !w.Asking {
+		t.Errorf("an earlier question went with its process: %+v", w)
+	}
+	LoseQuestion("work-lost", asks)
 	if w := FirstWork("work-lost"); !w.Unseen {
 		t.Errorf("its process is gone: %+v", w)
 	}
@@ -174,5 +178,20 @@ func TestFirstWorkOfATurnThatWentOnBehindItsStop(t *testing.T) {
 				t.Errorf("its last end: %+v", w)
 			}
 		})
+	}
+}
+
+func TestSettleUnreadIsForTheTurnThatWasRead(t *testing.T) {
+	const sid = "work-unread"
+	armed(t, sid, false)
+	PersistOpen(sid, "working", "t1")
+	PersistEndedTurn(sid, "idle", EndedTurn{Question: UnreadQuestion, Turn: "t1"})
+	SettleUnread(sid, "t0", "")
+	if w := FirstWork(sid); !w.Unread {
+		t.Errorf("read for another turn: %+v", w)
+	}
+	SettleUnread(sid, "t1", "")
+	if w := FirstWork(sid); !w.Ended {
+		t.Errorf("no question: %+v", w)
 	}
 }

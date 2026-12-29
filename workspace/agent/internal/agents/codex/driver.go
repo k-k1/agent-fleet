@@ -1101,12 +1101,12 @@ func (h *threadHandle) interruptAll() error {
 
 func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agents.InterruptResult, error) {
 	h.mu.Lock()
+	queued := h.insteadQueued()
 	if teardown {
 		h.tq().DropAll()
 	}
 	cl, tid, turnID := h.client, h.tid, h.turnID
 	running := h.running || turnID != "" // turnID only: a running turn taken over after an agent restart
-	queued := h.insteadQueued()
 	out := h.tq().Interrupt(opts, running)
 	h.withdrawAsks("")
 	h.withdrawDiscarded(out.Result.Discard)
