@@ -412,18 +412,18 @@ func TestRouteServeThatKeepsExitingIsGivenUp(t *testing.T) {
 	}
 }
 
-// All attempts of one start share its deadline: a caller waits no longer than for one.
+// All attempts of one start share its deadline: the waits of several do not add up.
 func TestRouteServeAttemptsShareTheDeadline(t *testing.T) {
 	isolatedHome(t)
 	useMajor(t, 2)
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\nsleep 1\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\nsleep 2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	withGateway(t, &fakeGateway{})
 	old := routeServeStartTimeout
-	routeServeStartTimeout = 1500 * time.Millisecond
+	routeServeStartTimeout = 3 * time.Second
 	t.Cleanup(func() { routeServeStartTimeout = old })
 	free := freeLoopbackPort
 	calls := useRoutePorts(t, func(int) (string, error) { return free() })
@@ -431,8 +431,8 @@ func TestRouteServeAttemptsShareTheDeadline(t *testing.T) {
 	if _, _, err := ensureRouteServe(managedBedrockMeta(t, "oc_route15")); err == nil || errors.Is(err, errRouteServeExited) {
 		t.Fatalf("err = %v, want the start's own deadline to end the second attempt", err)
 	}
-	if *calls >= routeServeStartAttempts {
-		t.Fatalf("%d attempts of 1 s each within 1.5 s", *calls)
+	if *calls != 2 {
+		t.Fatalf("%d attempts of 2 s each within 3 s, want 2", *calls)
 	}
 }
 
@@ -627,9 +627,15 @@ func TestRouteServeStartFailureEndsItsToken(t *testing.T) {
 	g := &fakeGateway{}
 	withGateway(t, g)
 	m := managedBedrockMeta(t, "oc_route9")
-	if _, _, err := ensureRouteServe(m); err == nil {
+	free := freeLoopbackPort
+	calls := useRoutePorts(t, func(int) (string, error) { return free() })
+	_, _, err := ensureRouteServe(m)
+	if err == nil {
 		stopRouteServe(m.Name, "test")
 		t.Fatal("a server that cannot be executed was started")
+	}
+	if errors.Is(err, errRouteServeExited) || *calls != 1 {
+		t.Fatalf("%d attempts, err = %v; another port cannot help a file that does not execute", *calls, err)
 	}
 	if len(g.loopback) == 0 {
 		t.Fatal("the start failed before the route issued a token; the test checks nothing")
