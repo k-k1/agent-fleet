@@ -231,6 +231,9 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 			if _, whole, _ := k.left(in.facts, own.Facts, nil); !whole {
 				return errors.New("what it is about has changed")
 			}
+			if now, known := k.To(); known && now != to { // the collection can take long too
+				return errors.New("it would go somewhere else now")
+			}
 		}
 		unlock, err := k.lock()
 		if err != nil {

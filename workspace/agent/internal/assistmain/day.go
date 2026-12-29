@@ -201,9 +201,10 @@ func RunDay(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := agentKeeper.Day(ctx); err != nil {
-				log.Printf("assistant: the day: %v", err)
-			}
+		case <-agentKeeper.wake:
+		}
+		if err := agentKeeper.Day(ctx); err != nil {
+			log.Printf("assistant: the day: %v", err)
 		}
 	}
 }
@@ -263,13 +264,13 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 		return in, v, err
 	}
 	now := k.Now()
+	var book dayBook
 	if v, err = k.voice(); err == nil && v.speaksByDay() {
-		var book dayBook
 		book, err = k.today(v, now)
-		in.zone = book.place()
 	}
 	unlock()
-	if err != nil || !v.speaksByDay() || v.quiet(now.In(in.zone)) {
+	// The first look is taken in the quiet hours too: what happens in them is told in the morning.
+	if err != nil || !v.speaksByDay() || book.From == v.day.From && v.quiet(now.In(book.place())) {
 		return in, v, err
 	}
 	own, err := k.collectFor(ctx, !v.NoExtracts)
@@ -295,18 +296,21 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 		return in, v, err
 	}
 	now = k.Now() // the collection can have passed midnight, or the start of the quiet hours
-	book, err := k.today(v, now)
-	if in.zone = book.place(); err != nil || v.quiet(now.In(in.zone)) {
+	if book, err = k.today(v, now); err != nil {
 		return in, v, err
 	}
 	if book.From != v.day.From {
 		for _, f := range own.Facts {
-			if _, is := ageOf(f); is {
+			ended, err := time.Parse(time.RFC3339, f.EndedAt)
+			if _, is := ageOf(f); is && (err != nil || ended.Before(from)) {
 				book.Told = append(book.Told, event(Fact{Fact: f}))
 			}
 		}
 		book.From = v.day.From
 		return in, v, k.saveDayBook(book)
+	}
+	if in.zone = book.place(); v.quiet(now.In(in.zone)) {
+		return in, v, nil
 	}
 	facts := k.news(own.Facts, rec, book.Told, from, now)
 	if len(facts) == 0 {

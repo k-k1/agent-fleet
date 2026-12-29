@@ -945,7 +945,7 @@ the member has read; it never goes back.
   notification of its own**: a blocked session, a sign-in other than AWS and Google Cloud, and failed checks and
   conflicts while the pull request feedback is off. The notification holds no text of it, and the Console marks it
   read once the message was on screen. An open view learns of the other messages by `latest` of
-  `GET /assistant/voice`, and reads again with `look`, for which no summary is written.
+  `GET /assistant/voice`, and reads again with the `refresh` `look`, for which no summary is written.
 - **What the member was told and chose is `assistant-main/voice.json`**, and for the messages during the day
   `day-voice.json` beside it, because an older Agent saves the former without the fields it does not know. A damaged file reads as
   paused, one that cannot be read sends nothing.

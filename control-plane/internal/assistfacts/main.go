@@ -63,11 +63,9 @@ type Sign func(body []byte) (header, mark string)
 // and joins the same, but no model writes.
 //
 // A body {"refresh": id} is the member's press on "New summary", which the Agent claims by its id.
-// {"look": true} is a view that reads again by itself, for which no summary is written.
 func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.MembershipView, find func(context.Context) (runtime.Runtime, error), audience Audience, sign Sign, client *http.Client) {
 	var asked struct {
 		Refresh string `json:"refresh"`
-		Look    bool   `json:"look"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAsked)).Decode(&asked); err != nil && !errors.Is(err, io.EOF) {
 		var b errorBody
@@ -87,8 +85,7 @@ func (c *Collector) HandleMain(w http.ResponseWriter, r *http.Request, mv store.
 	handed, err := json.Marshal(struct {
 		Snapshot
 		Refresh string `json:"refresh,omitempty"`
-		Look    bool   `json:"look,omitempty"`
-	}{snap, asked.Refresh, asked.Look})
+	}{snap, asked.Refresh})
 	if err != nil {
 		writeErr(w, "the facts could not be encoded")
 		return

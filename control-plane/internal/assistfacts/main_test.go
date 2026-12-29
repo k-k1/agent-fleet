@@ -217,7 +217,6 @@ func TestAPressOnNewSummaryIsHandedDown(t *testing.T) {
 	f := setup(t)
 	var got struct {
 		Refresh string
-		Look    bool
 		Facts   []Fact
 	}
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -235,9 +234,6 @@ func TestAPressOnNewSummaryIsHandedDown(t *testing.T) {
 		t.Errorf("%d, handed down %+v", code, got)
 	}
 	got.Refresh = ""
-	if code := post(`{"look":true}`); code != 200 || !got.Look {
-		t.Errorf("a look: %d, handed down %v", code, got.Look)
-	}
 	for body, want := range map[string]int{"": 200, "{}": 200, "{": 400, `{"refresh":1}`: 400, `{"refresh":"` + strings.Repeat("x", maxAsked) + `"}`: 400} {
 		if code := post(body); code != want || got.Refresh != "" {
 			t.Errorf("%.20q: %d, handed down %q", body, code, got.Refresh)

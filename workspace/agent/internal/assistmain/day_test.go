@@ -689,7 +689,7 @@ func TestTheVoiceSaysWhatHoldsToday(t *testing.T) {
 // A view that reads again by itself writes no summary.
 func TestALookWritesNoSummary(t *testing.T) {
 	f, calls := speaking(t, aboutOne)
-	v, err := f.k.Open(context.Background(), Handed{Look: true, signed: true})
+	v, err := f.k.Open(context.Background(), Handed{Refresh: lookPress, signed: true})
 	if err != nil || len(v.Messages) != 0 || len(v.Facts) != 2 || f.extracts.Load() {
 		t.Errorf("view = %+v, %v", v, err)
 	}
@@ -708,4 +708,43 @@ func TestThePullRequestFeedbackTellsItsOwn(t *testing.T) {
 		}
 	}
 	feedback = uiprefs.PRFeedback
+}
+
+func TestTheNightAfterTheFirstMessageIsToldInTheMorning(t *testing.T) {
+	yes, no := true, false
+	f, _ := byDay(t)
+	f.change(VoiceChange{Off: &yes})
+	f.now = time.Date(2026, 12, 28, 23, 0, 0, 0, f.now.Location())
+	f.k.wake = make(chan struct{}, 1)
+	f.change(VoiceChange{Off: &no})
+	if len(f.k.wake) != 1 {
+		t.Error("the first look is not taken at once")
+	}
+	f.change(VoiceChange{Off: &no}) // and never waits
+	old := f.happened("pull_request", "checks_failed", "old", 0)
+	during := f.happened("session", "turn_failed", "during", 0)
+	during.EndedAt = f.now.UTC().Add(time.Second).Format(time.RFC3339)
+	f.own.Facts = []assistfacts.Fact{old, during}
+	f.now = f.now.Add(2 * time.Second)
+	if ms := f.day(); len(ms) != 0 {
+		t.Fatalf("it spoke at night: %+v", ms)
+	}
+	f.now = f.now.Add(2 * time.Hour)
+	f.own.Facts = append(f.own.Facts, f.happened("sign_in", "sign_in_again", "night", 0))
+	if ms := f.day(); len(ms) != 0 {
+		t.Fatalf("it spoke at night: %+v", ms)
+	}
+	f.now = f.now.Add(8 * time.Hour)
+	if ms := f.day(); len(ms) != 1 || ms[0].More+len(ms[0].Facts) != 2 || strings.Contains(keys(ms[0].Facts), "old") {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+func TestTheRouteIsAskedAgainAfterTheCollection(t *testing.T) {
+	f, calls := byDay(t)
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
+	f.probe = func() { f.to = chatx.Destination{} } // Claude Code was switched off
+	if ms := f.day(); len(ms) != 1 || ms[0].Said != nil || len(*calls) != 0 {
+		t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+	}
 }

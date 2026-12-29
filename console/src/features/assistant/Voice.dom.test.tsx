@@ -570,10 +570,10 @@ describe("messages during the day", () => {
       await show(<AssistantMain />);
       await act(async () => useNotificationStore.setState({ items: [notice("d3")] }));
       await settle();
-      expect(posted("assistant/main")).toEqual([{}, { look: true }]);
+      expect(posted("assistant/main")).toEqual([{}, { refresh: "look" }]);
       await act(async () => openAssistantMain());
       await settle();
-      expect(posted("assistant/main")).toEqual([{}, { look: true }, {}]);
+      expect(posted("assistant/main")).toEqual([{}, { refresh: "look" }, {}]);
     });
 
     it("does not take the place of a load of the member's", async () => {
@@ -587,7 +587,7 @@ describe("messages during the day", () => {
       expect(posted("assistant/main")).toHaveLength(2);
       answer(json(view({ ...day, shown: 2 }, [summary({ id: "n1" })])));
       await settle();
-      expect(posted("assistant/main")[2]).toEqual({ look: true });
+      expect(posted("assistant/main")[2]).toEqual({ refresh: "look" });
     });
 
     it("is not read by its press, and goes when its message is there no longer", async () => {
@@ -625,10 +625,24 @@ describe("messages during the day", () => {
     voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, latest: "d9" });
     main = () => json(view({ ...day, shown: 2 }, [summary(), summary({ id: "d9", kind: "day" })]));
     await minute();
-    expect(posted("assistant/main")).toEqual([{}, { look: true }]);
+    expect(posted("assistant/main")).toEqual([{}, { refresh: "look" }]);
     expect(host.textContent).toContain("1 thing happened");
     await minute();
     expect(posted("assistant/main")).toHaveLength(2);
+  });
+
+  it("keeps the conversation when a look fails, and looks again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    main = () => json(view({ ...day, shown: 2 }));
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, latest: "d8" });
+    await show(<AssistantMain />);
+    main = () => json(view(undefined, undefined, { workspace: "failed", messages: undefined }));
+    for (let i = 0; i < 2; i++) {
+      await act(async () => await vi.advanceTimersByTimeAsync(60_000));
+      await settle();
+    }
+    expect(posted("assistant/main")).toEqual([{}, { refresh: "look" }, { refresh: "look" }]);
+    expect(host.textContent).toContain("Fix login");
   });
 
   it("names the limit of today when that is another one", async () => {

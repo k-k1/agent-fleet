@@ -255,6 +255,12 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 		v.day.From = ""
 	case v.day.From == "":
 		v.day.From = k.Now().UTC().Format(time.RFC3339Nano)
+		defer func() { // after the lock: what stands now is told apart from what comes next
+			select {
+			case k.wake <- struct{}{}:
+			default:
+			}
+		}()
 	}
 	// The day's file first: with it alone the switch still has its old value.
 	for _, f := range []struct {

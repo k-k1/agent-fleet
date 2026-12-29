@@ -223,10 +223,11 @@ export interface MainView {
   voice?: Voice;
 }
 
-/** `refresh` is the id of a press on "New summary": one id writes one, however often it is sent. `look`: the view
- *  reads again by itself, for which no summary is written. */
-export const assistantMain = (refresh?: string, look?: boolean): Promise<MainView | { error: ApiError }> =>
-  apiJSON("api/assistant/main", "POST", { ...(refresh && { refresh }), ...(look && { look }) });
+/** `refresh` is the id of a press on "New summary": one id writes one, however often it is sent. "look"
+ *  is a view that reads again by itself, for which an Agent that knows it writes none. */
+export const LOOK = "look";
+export const assistantMain = (refresh?: string): Promise<MainView | { error: ApiError }> =>
+  apiJSON("api/assistant/main", "POST", refresh ? { refresh } : {});
 /** One message, to follow a summary that is being written. Nothing is collected. */
 export const assistantMessage = (id: string, signal?: AbortSignal): Promise<Message | { error: ApiError }> =>
   apiJSON(`api/assistant/messages/${encodeURIComponent(id)}`, "GET", undefined, undefined, { signal });

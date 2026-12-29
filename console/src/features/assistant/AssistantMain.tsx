@@ -27,7 +27,7 @@ import { ViewNav } from "../settings/parts/viewNav.tsx";
 import { chatCreate } from "../chat/api.ts";
 import { dropUnopened } from "../chat/dropUnopened.ts";
 import { openChatAsked } from "../chat/open.ts";
-import { assistantMain, assistantMessage, assistantRead, assistantVoice, setAssistantVoice, TERMS, wasTold } from "./api.ts";
+import { assistantMain, assistantMessage, assistantRead, assistantVoice, LOOK, setAssistantVoice, TERMS, wasTold } from "./api.ts";
 import { useAssistantAsked } from "./open.ts";
 import { messageShown } from "./talk.ts";
 import { useNotificationStore } from "../notifications/store.ts";
@@ -84,6 +84,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const asking = useRef(false);
   const lookAfter = useRef(false);
   const [lookNow, setLookNow] = useState(0);
+  // The Agent writes no summary for a look. An older one would take it for a press.
+  const knowsLook = useRef(false);
   const prefix = useId();
   const panel = useRef<HTMLDivElement>(null);
 
@@ -110,7 +112,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     const notices = unseenAssistantEventIDs(useNotificationStore.getState().items, () => true);
     const mine = ++seq.current;
     setLoading(true);
-    const r = await assistantMain(refresh, look).catch(() => null);
+    const r = await assistantMain(look && knowsLook.current ? LOOK : refresh).catch(() => null);
     if (mine !== seq.current || rev !== getFoldScopeRev()) return false;
     setLoading(false);
     asking.current = false;
@@ -122,6 +124,9 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       setFailed(true); // what is on screen stays, with its time
       return false;
     }
+    // The Control Plane's half alone would take the conversation away; the next look tries again.
+    if (look && r.workspace !== "read") return false;
+    knowsLook.current = r.voice?.terms !== undefined;
     setFailed(false);
     setView({ ...r, messages: r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? drop(m) : m)) });
     if (r.voice) putVoice(r.voice);
