@@ -458,11 +458,13 @@ func (c *inputRun) deliverWhenReady() {
 	// follow-up when_ready (a route switch's carry-on) must not turn it back into a failure,
 	// and a give-up of that one is then only in the log. A state already pending belongs to the delivery in
 	// flight. A create still in flight has no meta yet, so it has no state either; its
-	// give-up is only in the log too.
+	// give-up is only in the log too. The state of a session with a project's first prompt speaks
+	// of that prompt alone: this input's receipt would pass for the task's, and hide the only copy
+	// of a task that never arrived.
 	var raised initialRaise
 	if strings.TrimSpace(req.Prompt) != "" {
 		UpdateSessionMeta(name, func(m *session.Meta) bool {
-			if m.InitialPromptState == session.InitialPromptDelivered || m.InitialPromptState == session.InitialPromptPending {
+			if m.InitialPromptState == session.InitialPromptDelivered || m.InitialPromptState == session.InitialPromptPending || hasProjectPrompt(*m) {
 				return false
 			}
 			m.InitialPromptState = session.InitialPromptPending

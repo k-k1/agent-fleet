@@ -54,7 +54,7 @@ func promptSession(t *testing.T, name, state string, attempts int) (file string,
 }
 
 // A first task that waits for its files is stored nowhere else, so the trash carries it. Whatever
-// the session's state says then is about another input.
+// the session's state says, a prompt never attempted has not arrived.
 func TestTrashCarriesAnUnsentProjectPrompt(t *testing.T) {
 	for name, state := range map[string]string{"sprompt1": "", "sprompt4": session.InitialPromptDelivered} {
 		file, body := promptSession(t, name, state, 0)

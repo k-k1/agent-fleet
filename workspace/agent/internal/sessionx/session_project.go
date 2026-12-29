@@ -212,8 +212,18 @@ func (c *createRun) placeReplaced() *SpawnRefusal {
 	return c.queueDirReplaced()
 }
 
-// arrived reports whether m's runtime has the prompt. Before the first attempt the session's state
-// speaks of some other input (a carried-on turn of a route switch), never of this prompt.
+// hasProjectPrompt reports whether m has a stored first prompt, whose state its
+// InitialPromptState then is.
+func hasProjectPrompt(m session.Meta) bool {
+	if m.ProjectID == "" {
+		return false
+	}
+	_, err := os.Stat(projectPrompts.Path(m.Name))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+// arrived reports whether m's runtime has the prompt. Nothing that was not attempted has arrived,
+// whatever the session's state says.
 func (p projectPrompt) arrived(m session.Meta) bool {
 	return p.Attempts > 0 && m.InitialPromptState == session.InitialPromptDelivered
 }
