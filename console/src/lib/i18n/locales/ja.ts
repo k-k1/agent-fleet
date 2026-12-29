@@ -21,6 +21,7 @@ import { errors } from "./ja/errors.ts";
 import { fleetgraph } from "./ja/fleetgraph.ts";
 import { gallery } from "./ja/gallery.ts";
 import { imggen } from "./ja/imggen.ts";
+import { projects } from "./ja/projects.ts";
 import { limits } from "./ja/limits.ts";
 import { inbox } from "./ja/inbox.ts";
 import { memo } from "./ja/memo.ts";
@@ -63,6 +64,7 @@ export const ja = {
   ...memo,
   ...gallery,
   ...imggen,
+  ...projects,
   ...engines,
   ...fleetgraph,
   ...inbox,
