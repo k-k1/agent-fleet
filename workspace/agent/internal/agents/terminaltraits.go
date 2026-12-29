@@ -82,7 +82,7 @@ type TerminalTraits struct {
 	TerminalQuestion func(m session.Meta) string
 	// OpenQuestion reports a question that waits without a dialog, while the turn runs or after it
 	// ended: the state reads "question", and text typed into the pane is taken as the answer. So
-	// the member's own input is let through and another session's waits.
+	// the member's own input is let through, another session's waits, and an automatic one is refused.
 	OpenQuestion func(m session.Meta) bool
 	// InterruptedPrompt is the exact text of the prompt a stop just interrupted. Set for a kind
 	// that puts a prompt stopped before its first streamed byte back into its input box (claude

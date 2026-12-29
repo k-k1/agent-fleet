@@ -45,6 +45,12 @@ type Event struct {
 	// For an event whose chat delivery is decided elsewhere (a scheduled run that named its own
 	// targets, #1560). Not persisted: it only steers Put.
 	NoBridge bool `json:"-"`
+	// BridgeOnly is the reverse: the chat bridge gets the event and the notification center does
+	// not, because it was told in other words. Not persisted either.
+	BridgeOnly bool `json:"-"`
+	// OnQuestion marks the end of a turn that left a question open (bridge.Message.OnQuestion). Not
+	// persisted: only the bridge uses it.
+	OnQuestion bool `json:"-"`
 	// PlanToken names the plan presentation of a "plan-approval" event for the chat bridge's
 	// buttons (bridge.Message.PlanToken). Not persisted: only the bridge uses it.
 	PlanToken string `json:"-"`
@@ -81,8 +87,10 @@ func Put(e Event) error {
 	if err != nil {
 		return err
 	}
-	if err := fstore.WriteFileAtomic(filepath.Join(dir(), e.ID+".json"), b, 0o600); err != nil {
-		return err
+	if !e.BridgeOnly {
+		if err := fstore.WriteFileAtomic(filepath.Join(dir(), e.ID+".json"), b, 0o600); err != nil {
+			return err
+		}
 	}
 	// docs/log/37 contract 4: as soon as the outbox write lands, also queue the event for
 	// the chat bridge. Enqueue writes a single file (the network side is the daemon's
@@ -91,7 +99,7 @@ func Put(e Event) error {
 	if e.NoBridge {
 		return nil
 	}
-	body, _ := e.Payload["body"].(string) // full-text bridge: the answer body (answer-ready only)
+	body, _ := e.Payload["body"].(string) // full-text bridge: the answer body (a turn's end only)
 	// P2b: the pending AskUserQuestion payload rides the "question" event so an
 	// interact-capable provider can render option buttons. Stored as raw JSON.
 	var questions json.RawMessage
@@ -100,7 +108,7 @@ func Put(e Event) error {
 	}
 	bridge.Enqueue(bridge.Message{Kind: e.Kind, SessionName: e.SessionName,
 		SessionKind: e.SessionKind, DisplayName: e.DisplayName, CreatedAt: e.CreatedAt,
-		Body: body, Questions: questions, PlanToken: e.PlanToken})
+		Body: body, Questions: questions, PlanToken: e.PlanToken, OnQuestion: e.OnQuestion})
 	return nil
 }
 
@@ -114,32 +122,38 @@ func Put(e Event) error {
 // marker and the next call delivers — a duplicate at worst, never a lost event. The
 // kernel drops the lock with the process, so a kill cannot wedge later calls.
 func PutOnce(key string, e Event) error {
+	_, err := PutFirst(key, e)
+	return err
+}
+
+// PutFirst is PutOnce, and whether this call was the one that persisted the event.
+func PutFirst(key string, e Event) (first bool, err error) {
 	sum := sha256.Sum256([]byte(key))
 	markerDir := filepath.Join(paths.AgentStateDir(), "notification-markers")
 	if err := os.MkdirAll(markerDir, 0o700); err != nil {
-		return err
+		return false, err
 	}
 	pruneMarkers(markerDir)
 	marker := filepath.Join(markerDir, hex.EncodeToString(sum[:])+".seen")
 	// A poll repeats a delivered key; it must not wait for another key's sync to disk.
 	if _, err := os.Stat(marker); err == nil {
-		return nil
+		return false, nil
 	}
 	unlock, err := lockMarkers(markerDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 	if _, err := os.Stat(marker); err == nil {
-		return nil
+		return false, nil
 	}
 	if beforePutOnce != nil {
 		beforePutOnce()
 	}
 	if err := Put(e); err != nil {
-		return err
+		return false, err
 	}
-	return os.WriteFile(marker, []byte(e.CreatedAt), 0o600)
+	return true, os.WriteFile(marker, []byte(e.CreatedAt), 0o600)
 }
 
 // beforePutOnce is a test seam: it runs after the marker check, before the Put.

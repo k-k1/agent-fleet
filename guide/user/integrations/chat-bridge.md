@@ -71,6 +71,7 @@ Each notification type can be toggled individually; all are on by default.
 - Thread, mention, reply, and input-mirror settings apply only to channel posts. DMs do not support threads.
 - With "**Thread per session**" enabled, session reports are omitted from the thread because the "awaiting input" notification already appears there.
 - Questions, plans, permissions, and abnormal exits always mention you. Other notifications mention you only after the thread has been idle for 10 minutes or more.
+- When a codex turn ends with a question still open, you get one notification, the question, instead of an "awaiting input" one as well. If you turned questions off, the "awaiting input" notification comes instead.
 - Full-text mode automatically masks strings resembling secrets and splits long replies across multiple posts. Enable it only when you own both the chat server and workspace, as it is intended for setups where the Console cannot be accessed externally.
 
 ## Answer from chat

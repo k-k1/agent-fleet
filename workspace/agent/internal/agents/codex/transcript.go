@@ -1728,8 +1728,7 @@ func OpenQuestion(m session.Meta) bool {
 	if m.DriverKind() == session.DriverManaged {
 		return false
 	}
-	_, async := pendingQuestion(m)
-	return async
+	return AsyncQuestionID(m) != ""
 }
 
 // TerminalModal is the modal a codex Terminal pane shows that typed text would decide:
@@ -1759,6 +1758,14 @@ func TerminalModal(m session.Meta) string {
 func PendingQuestionID(m session.Meta) string {
 	id, _ := pendingQuestion(m)
 	return id
+}
+
+// AsyncQuestionID is PendingQuestionID for a question that does not hold its turn, "" for none.
+func AsyncQuestionID(m session.Meta) string {
+	if id, async := pendingQuestion(m); async {
+		return id
+	}
+	return ""
 }
 
 // pendingQuestion is PendingQuestionID, and whether the question is an async one. A dialog comes
@@ -1805,6 +1812,9 @@ func pendingQuestion(m session.Meta) (id string, async bool) {
 	return "", false
 }
 
+// rolloutSection reads n bytes of a rollout from off. A test seam.
+var rolloutSection = func(f *os.File, off, n int64) io.Reader { return io.NewSectionReader(f, off, n) }
+
 // openQuestions returns the questions the rollout leaves open. The caller gets its own copy.
 // The first read of a file takes its tail only: a question further back is known when this
 // process saw it asked.
@@ -1836,11 +1846,14 @@ func openQuestions(path string) askScan {
 		next.off, partial = fi.Size()-tail, true
 	}
 	// Bounded by the size read above, so that the cached entry is the file at that size.
-	r := bufio.NewReaderSize(io.NewSectionReader(f, next.off, fi.Size()-next.off), 64<<10)
+	r := bufio.NewReaderSize(rolloutSection(f, next.off, fi.Size()-next.off), 64<<10)
 	for {
 		ln, err := r.ReadBytes('\n')
-		if err != nil {
+		if err == io.EOF {
 			break // a line codex is still writing: the next read takes it whole
+		}
+		if err != nil {
+			return next.open // not cached, or the lines not read stay unseen until the file changes
 		}
 		next.off += int64(len(ln))
 		if partial {

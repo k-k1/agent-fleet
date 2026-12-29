@@ -389,8 +389,8 @@ func collectReportSignals(m session.Meta, since, hintReason, selfAt string) repo
 	if q, ok := status.ReadPendingQuestion(sid); ok && len(q) > 0 {
 		s.PendingQuestion = true
 	}
-	// A Managed codex turn can end with its question still waiting: that end is no completion.
-	if managedCodexQuestion(m.Name) {
+	// A codex turn can end with its question still waiting: that end is no completion.
+	if managedCodexQuestion(m.Name) || terminalOpenQuestion(m) {
 		s.PendingQuestion = true
 	}
 	if p, ok := status.ReadPendingPlan(sid); ok && p != "" {
@@ -519,6 +519,21 @@ func reportTranscriptBusy(sid string, marker time.Time) bool {
 var managedCodexQuestion = func(name string) bool {
 	_, ok := codex.PendingInteraction(name)
 	return ok
+}
+
+// terminalOpenQuestion reports that a Terminal session waits on a question that outlasts its
+// turn. Variable for tests.
+var terminalOpenQuestion = func(m session.Meta) bool {
+	if m.DriverKind() == session.DriverManaged {
+		return false
+	}
+	if a, ok := agentreg.Lookup(normalizeKind(m.Kind)); ok {
+		if t, ok := a.(agents.TerminalTraiter); ok {
+			open := t.TerminalTraits().OpenQuestion
+			return open != nil && open(m)
+		}
+	}
+	return false
 }
 
 // reportStopContinued asks the kind whether the Stop behind an idle marker was blocked by

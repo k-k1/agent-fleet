@@ -608,7 +608,8 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	}
 	// workingRev names the optimistic "working" this send wrote, the one write an unconfirmed
 	// delivery may take back: a record read back afterwards could already be a hook's.
-	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, body.Prompt, false)
+	byMember := !inputCarriesOrigin(body.Source, body.PeerFrom, body.PeerIntent, body.ReportTo, body.ScheduleID, body.ScheduleSlot, body.ScheduleDelivery != nil)
+	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, body.Prompt, false, byMember)
 	if !ok {
 		return
 	}
@@ -918,8 +919,9 @@ type typedSend struct {
 	plan string
 }
 
-// submitPromptTUI shares the Terminal guards between /input and /turn.
-func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit bool) (sent typedSend, ok bool) {
+// submitPromptTUI shares the Terminal guards between /input and /turn. byMember: the member typed
+// the prompt, so it may go in as the answer to a question that waits without a dialog.
+func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit, byMember bool) (sent typedSend, ok bool) {
 	if err := lease.Check(name); err != nil {
 		writeGateErr(w, err)
 		return typedSend{}, false
@@ -982,6 +984,12 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			blockedKind = bm.Kind
 		}
 		writeBlockedErr(w, st, blockedKind)
+		return typedSend{}, false
+	}
+	if !byMember && metaOK && paneAsksMember(meta) {
+		httpx.WriteErr(w, http.StatusConflict, "question_pending",
+			"the session waits for its user's answer to a question, and text typed now would be taken as that answer; "+
+				"send again once the user has answered in the session")
 		return typedSend{}, false
 	}
 	marks := &promptMarks{name: name, prompt: prompt}

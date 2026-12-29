@@ -532,3 +532,45 @@ func TestDropHandleSettlesTheAsyncQuestion(t *testing.T) {
 		t.Fatalf("reply after the stop = %v", err)
 	}
 }
+
+// Idle stop reads a "question" row as a wait on the member unless the row also says that work goes on.
+func TestManagedAsyncQuestionKeepsItsRunningTurnBusy(t *testing.T) {
+	_, h := startAsking(t, "codex-async-busy")
+	meta := session.Meta{Kind: session.KindCodex, Name: h.name, Dir: h.dir, Driver: session.DriverManaged}
+	check := func(when, stored string, busy bool) {
+		t.Helper()
+		status.Persist(session.UUID(meta.Dir, meta.Name), stored)
+		if li := New().WireLive(meta, true); li.State != "question" || li.BackgroundBusy != busy {
+			t.Errorf("%s: state %q busy %v, want question and busy %v", when, li.State, li.BackgroundBusy, busy)
+		}
+	}
+	check("turn running", "working", true)
+	check("turn ended", "idle", false)
+	h.mu.Lock()
+	h.inter = &agents.Interaction{ID: "item_q", Kind: agents.InteractionQuestion}
+	h.mu.Unlock()
+	check("a question that holds the turn", "working", false)
+}
+
+// The notifier runs beside the event loop and reads whether a question is open.
+func TestCutOffTurnWithdrawsItsQuestionBeforeItsEndIsTold(t *testing.T) {
+	m, h := startAsking(t, "codex-async-told")
+	m.complete("interrupted")
+	for deadline := time.Now().Add(waitBackstop); ; {
+		if time.Now().After(deadline) {
+			t.Fatal("the turn's end was not recorded")
+		}
+		// Held across both looks, so that a withdrawal that comes after the record has to wait.
+		h.mu.Lock()
+		st, _ := status.Read(h.slotSid)
+		asks := len(h.asks)
+		h.mu.Unlock()
+		if st.State == "working" || st.State == "" {
+			continue
+		}
+		if asks != 0 {
+			t.Fatal("the turn's end was recorded with its question still open")
+		}
+		return
+	}
+}

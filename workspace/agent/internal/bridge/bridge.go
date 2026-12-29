@@ -23,6 +23,7 @@ type Caps struct {
 	CanSend     bool
 	CanReceive  bool
 	CanInteract bool
+	FullText    bool // posts Message.Body (the connection opted into the full-text bridge)
 }
 
 // Provider is one configured chat destination. Implementations are constructed
@@ -60,7 +61,7 @@ type Message struct {
 	Detail      string `json:"detail,omitempty"` // e.g. exit reason (oom/crashed/killed)
 	CreatedAt   string `json:"createdAt"`
 	// Body is the final assistant turn prose for the full-text bridge (docs/log/37
-	// §future direction). Populated only for answer-ready; rendered only when the
+	// §future direction). Populated only for the end of a turn; rendered only when the
 	// provider's creds opt into full-text mode. Still display data — never tool logs,
 	// thinking, or raw transcripts, and secret-scrubbed before it reaches a wire.
 	Body string `json:"body,omitempty"`
@@ -73,6 +74,10 @@ type Message struct {
 	// can decide only that one. Empty (another kind, or an entry queued by an Agent that did
 	// not set it) renders no plan buttons.
 	PlanToken string `json:"planToken,omitempty"`
+	// OnQuestion marks the end of a turn that left a question open. A "question" is then the
+	// turn's end as well, and an "answer-ready" is the end of one whose question was told before
+	// (messageFor).
+	OnQuestion bool `json:"onQuestion,omitempty"`
 	// Target names the one provider a message is for (a scheduled run's chosen connection,
 	// #1560). Empty = every provider that wants the event group, as for any notification.
 	Target string `json:"target,omitempty"`

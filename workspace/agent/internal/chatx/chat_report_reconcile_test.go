@@ -792,3 +792,23 @@ func TestReportWaitsForAManagedCodexQuestion(t *testing.T) {
 		t.Fatalf("still held after the answer: %+v", v)
 	}
 }
+
+// The same for a Terminal session, whose question is in its rollout.
+func TestReportWaitsForATerminalCodexQuestion(t *testing.T) {
+	waiting := true
+	old := terminalOpenQuestion
+	terminalOpenQuestion = func(m session.Meta) bool { return waiting && m.Name == "cxtui" }
+	t.Cleanup(func() { terminalOpenQuestion = old })
+	m := session.Meta{Name: "cxtui", Dir: t.TempDir(), Kind: session.KindCodex}
+	sid := session.UUID(m.Dir, m.Name)
+	status.PersistTurnEnd(sid, "idle")
+	t.Cleanup(func() { status.Remove(sid) })
+	since := time.Now().Add(-time.Minute).Format(time.RFC3339)
+	if v := evalReportEvidence(collectReportSignals(m, since, "", "")); v.Quiet {
+		t.Fatalf("reported complete with a question waiting: %+v", v)
+	}
+	waiting = false
+	if v := evalReportEvidence(collectReportSignals(m, since, "", "")); !v.Quiet {
+		t.Fatalf("still held after the answer: %+v", v)
+	}
+}

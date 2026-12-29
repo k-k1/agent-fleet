@@ -1,0 +1,198 @@
+package sessionx
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+)
+
+const (
+	cxTurnStart = `{"timestamp":"2026-09-30T02:25:41.600Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`
+	cxAsk       = `{"timestamp":"2026-09-30T02:25:47.331Z","type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_q","arguments":"{\"questions\":[{\"title\":\"Which animal?\",\"options\":[\"Cat\"]}]}"}}`
+	cxAskOut    = `{"timestamp":"2026-09-30T02:25:47.400Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_q","output":"{\"accepted\":true}"}}`
+	cxTurnEnd   = `{"timestamp":"2026-09-30T02:25:50Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}`
+)
+
+// codexAsking is a Terminal codex session whose finished turn left a question open.
+func codexAsking(t *testing.T, name string) (m session.Meta, sid string) {
+	t.Helper()
+	isolateAgentConfigDirs(t)
+	m = writeModalMeta(t, name, session.KindCodex)
+	sid = session.UUID(m.Dir, m.Name)
+	const id = "01a0ee31-0000-7000-8000-000000000021"
+	agents.NewSidStore("codex-sid").Write(sid, id)
+	writeCodexRollout(t, id, cxTurnStart, cxAsk, cxAskOut, cxTurnEnd)
+	return m, sid
+}
+
+func centerKinds() (kinds []string) {
+	for _, e := range notice.List() {
+		kinds = append(kinds, e.Kind)
+	}
+	return kinds
+}
+
+func bridgeQueue(t *testing.T) (msgs []bridge.Message) {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(paths.AgentStateDir(), "bridge-queue", "*.json"))
+	slices.Sort(files)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m bridge.Message
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		msgs = append(msgs, m)
+	}
+	return msgs
+}
+
+func TestTurnEndOnAQuestionIsOneNotification(t *testing.T) {
+	asked := time.Date(2026, 9, 30, 2, 25, 47, 0, time.UTC)
+	end := func(sid, state string) {
+		status.PersistTurnEndFor(sid, state, "", "")
+		RecordSessionNotification(sid, "working", state, "Two ways to do it.")
+	}
+
+	t.Run("the turn's end tells the question", func(t *testing.T) {
+		m, sid := codexAsking(t, "cxq_first")
+		fakeModalTmux(t, asked.Add(-time.Minute), "")
+		end(sid, "idle")
+		end(sid, "idle") // a second idle hook of the same turn
+		key, ev := CodexQuestionNotice(m, "call_q")
+		if err := notice.PutOnce(key, ev); err != nil { // the notification poll, afterwards
+			t.Fatal(err)
+		}
+		if got := centerKinds(); !slices.Equal(got, []string{"question"}) {
+			t.Errorf("center = %v, want the question alone", got)
+		}
+		q := bridgeQueue(t)
+		if len(q) != 1 || q[0].Kind != "question" || !q[0].OnQuestion || q[0].Body != "Two ways to do it." {
+			t.Errorf("bridge = %+v, want one question with the turn's text", q)
+		}
+	})
+
+	t.Run("the question was told while the turn ran", func(t *testing.T) {
+		m, sid := codexAsking(t, "cxq_later")
+		fakeModalTmux(t, asked.Add(-time.Minute), "")
+		key, ev := CodexQuestionNotice(m, "call_q")
+		if err := notice.PutOnce(key, ev); err != nil {
+			t.Fatal(err)
+		}
+		end(sid, "idle")
+		end(sid, "idle")
+		if got := centerKinds(); !slices.Equal(got, []string{"question"}) {
+			t.Errorf("center = %v, want the question alone", got)
+		}
+		q := bridgeQueue(t)
+		if len(q) != 2 || q[0].Kind != "question" || q[0].OnQuestion ||
+			q[1].Kind != "answer-ready" || !q[1].OnQuestion || q[1].Body != "Two ways to do it." {
+			t.Errorf("bridge = %+v, want the question and then the turn's text", q)
+		}
+	})
+
+	for name, c := range map[string]struct {
+		state   string
+		created time.Time
+	}{
+		"the question belongs to a process that is gone": {"idle", asked.Add(time.Minute)},
+		"the turn failed": {agents.StateFailed, asked.Add(-time.Minute)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, sid := codexAsking(t, "cxq_none")
+			fakeModalTmux(t, c.created, "")
+			end(sid, c.state)
+			if got := centerKinds(); len(got) != 1 || got[0] == "question" {
+				t.Errorf("center = %v, want the turn's end alone", got)
+			}
+			if q := bridgeQueue(t); len(q) != 1 || q[0].OnQuestion {
+				t.Errorf("bridge = %+v, want the turn's end as usual", q)
+			}
+		})
+	}
+}
+
+// Text typed into the pane is taken as the member's answer, so only the member's goes in.
+func TestAutomaticInputIsRefusedWhileACodexQuestionWaits(t *testing.T) {
+	const name = "cxq_input"
+	post := func(route http.HandlerFunc, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/sessions/"+name, strings.NewReader(body))
+		req.SetPathValue("name", name)
+		rec := httptest.NewRecorder()
+		route(rec, req)
+		return rec
+	}
+	logPath := fakeTmux(t)
+	bin := filepath.Dir(logPath)
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
+case "$*" in
+  *session_created*) printf '1790735000\n' ;;
+  list-panes*) printf '1 %%7\n' ;;
+  load-buffer*) /bin/cat > /dev/null ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex}
+	session.WriteMeta(m)
+	const id = "01a0ee31-0000-7000-8000-000000000022"
+	agents.NewSidStore("codex-sid").Write(session.UUID(m.Dir, m.Name), id)
+	writeCodexRollout(t, id, cxTurnStart, cxAsk, cxAskOut, cxTurnEnd)
+	t.Cleanup(WaitInputMirrors)
+
+	pasted := func() bool {
+		b, _ := os.ReadFile(logPath)
+		return strings.Contains(string(b), "paste-buffer")
+	}
+	for label, c := range map[string]struct {
+		route http.HandlerFunc
+		body  string
+	}{
+		"schedule": {HandleSessionInput, `{"prompt":"nightly","schedule_id":"sch_1","schedule_slot":"2026-10-03T09:00:00Z"}`},
+		"mcp":      {HandleSessionMCPInput, `{"prompt":"go on","via":"pat","connection":"ci"}`},
+		"operator": {HandleSessionInput, `{"prompt":"go on","report_to":"conv1"}`},
+	} {
+		rec := post(c.route, c.body)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"question_pending"`) {
+			t.Errorf("%s: %d %s, want 409 question_pending", label, rec.Code, rec.Body)
+		}
+	}
+	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != errInjectQuestionPending {
+		t.Errorf("notice = %v, want errInjectQuestionPending", err)
+	}
+	if pasted() {
+		t.Fatal("an automatic text reached the pane")
+	}
+	if rec := post(HandleSessionInput, `{"prompt":"Cat"}`); rec.Code != http.StatusOK || !pasted() {
+		t.Errorf("the member's answer: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A reply from Discord or Slack is the member's.
+func TestAChatReplyAnswersTheCodexQuestion(t *testing.T) {
+	m, _ := codexAsking(t, "cxq_chat")
+	fakeModalTmux(t, time.Date(2026, 9, 30, 2, 24, 0, 0, time.UTC), "")
+	for source, want := range map[string]error{TurnSourceDiscord: nil, TurnSourceSlack: nil, TurnSourceAutoResume: errInjectQuestionPending} {
+		if got := injectRefusal(m.Name, turnOrigin(source, "")); got != want {
+			t.Errorf("%s: %v, want %v", source, got, want)
+		}
+	}
+}

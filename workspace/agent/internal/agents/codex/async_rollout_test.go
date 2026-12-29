@@ -3,9 +3,12 @@ package codex
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -261,5 +264,43 @@ func TestForkAnswersAnInheritedAsyncQuestion(t *testing.T) {
 	parts := questionParts(td.Turns)
 	if len(parts) != 2 || parts[0].Answer != "Letter A" || parts[1].Answer != "Letter B" {
 		t.Fatalf("inherited questions = %+v", parts)
+	}
+}
+
+func TestForkCompletesACallAnsweredOnBothSides(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Dir: t.TempDir(), Name: "fork", Kind: session.KindCodex, Driver: session.DriverManaged}
+	end := func(lines [][]byte) int { return len(bytes.Join(lines, []byte("\n"))) + 1 }
+	root := append([][]byte{[]byte(`{"type":"session_meta","payload":{"id":"` + historyRoot + `"}}`)},
+		taskStarted("", "A"), askLater("", "call_1", "One", "Two", "Three"), replies("", "call_1", 0, "Letter A"), taskComplete("", "A"))
+	child := [][]byte{historyHeader(historyChild, historyRoot, len(root), end(root)),
+		taskStarted("", "B"), replies("", "call_1", 1, "Letter B"), taskComplete("", "B")}
+	writeSlotRollout(t, m, historyRoot, root...)
+	writeSlotRollout(t, m, historyChild, child...)
+	writeSlotRollout(t, m, historyLeaf, historyHeader(historyLeaf, historyChild, len(root)+len(child), end(child)),
+		taskStarted("", "C"), replies("", "call_1", 2, "Letter A"))
+	td, _ := readTranscript(m)
+	parts := questionParts(td.Turns)
+	if want := `"One"="Letter A", "Two"="Letter B", "Three"="Letter A"`; len(parts) != 1 || parts[0].Answer != want {
+		t.Fatalf("question = %+v, want the answer %s", parts, want)
+	}
+}
+
+// A read that failed says nothing about the question, and the file may not change again.
+func TestAFailedRolloutReadIsNotRemembered(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "cx-eio", Dir: t.TempDir(), Kind: session.KindCodex}
+	writeSlotRollout(t, m, "01a0ee31-0000-7000-8000-000000000014", askedLater("Pick a letter")...)
+	asked, _ := time.Parse(time.RFC3339Nano, askedTS)
+	fakeTmuxSession(t, asked.Add(-time.Minute))
+	old := rolloutSection
+	t.Cleanup(func() { rolloutSection = old })
+	rolloutSection = func(*os.File, int64, int64) io.Reader { return iotest.ErrReader(syscall.EIO) }
+	if got := PendingQuestionID(m); got != "" {
+		t.Fatalf("PendingQuestionID = %q from a file that could not be read", got)
+	}
+	rolloutSection = old
+	if got := PendingQuestionID(m); got != "call_a" {
+		t.Fatalf("PendingQuestionID = %q after the read recovered, want call_a", got)
 	}
 }

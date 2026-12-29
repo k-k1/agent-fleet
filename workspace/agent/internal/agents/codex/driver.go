@@ -1594,6 +1594,12 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			if mismatch {
 				return
 			}
+			if st != agents.TurnCompleted {
+				// Before the end is told: the notifier reads whether a question is still open.
+				h.mu.Lock()
+				h.withdrawAsks(p.Turn.ID)
+				h.mu.Unlock()
+			}
 			agents.MarkTurnEndErr(h.slotSid, st, failure)
 			h.kickBg()
 			h.mu.Lock()
@@ -1602,9 +1608,6 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 				h.turnID = ""
 			}
 			h.inter = nil
-			if st != agents.TurnCompleted {
-				h.withdrawAsks(p.Turn.ID)
-			}
 			pumpDriven := end != nil
 			startQueued := false
 			if !pumpDriven {

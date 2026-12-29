@@ -280,7 +280,7 @@ type slackProvider struct {
 
 func (sp *slackProvider) Name() string { return "slack" }
 
-func (sp *slackProvider) Caps() Caps { return Caps{CanSend: true} }
+func (sp *slackProvider) Caps() Caps { return Caps{CanSend: true, FullText: sp.creds.FullText} }
 
 func (sp *slackProvider) Wants(eventKey string) bool { return EventEnabled(sp.creds.Events, eventKey) }
 
@@ -330,7 +330,7 @@ func (sp *slackProvider) buildSlackMessages(m Message) []slackMsg {
 	if sp.creds.FullText && m.Body != "" {
 		content = withDivider(renderBodyForSlack(m.Body))
 	}
-	if m.Kind == KindScheduleResult && m.Body != "" {
+	if m.Body != "" && (m.Kind == KindScheduleResult || m.Kind == "question" && sp.creds.FullText) {
 		content = withDivider(m.textSlack(sp.creds.Lang) + "\n\n" + renderBodyForSlack(m.Body))
 	}
 	prefix := ""

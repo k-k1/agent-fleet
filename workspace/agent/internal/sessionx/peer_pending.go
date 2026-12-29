@@ -86,8 +86,7 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return st
 	}
 	if m.DriverKind() != session.DriverManaged {
-		// The pane would take the message as the answer to a question put to the member.
-		if open := terminalTraits(m.Kind).OpenQuestion; open != nil && open(m) {
+		if paneAsksMember(m) {
 			return "question"
 		}
 		return ""
@@ -112,6 +111,13 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return "permission"
 	}
 	return "question"
+}
+
+// paneAsksMember reports that m's pane would take typed text as the answer to a question put to
+// the member. No dialog is up, so promptBlocker lets the member's own text through.
+func paneAsksMember(m session.Meta) bool {
+	open := terminalTraits(m.Kind).OpenQuestion
+	return open != nil && open(m)
 }
 
 // peerDeliveryReady reports whether the target can take a queued message now (alive, nothing
