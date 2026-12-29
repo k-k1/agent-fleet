@@ -38,11 +38,32 @@ func TestCommandWritesAProfile(t *testing.T) {
 	if err != nil || !bytes.HasPrefix(b, []byte{0x1f, 0x8b}) { // pprof's format is gzipped
 		t.Fatalf("no profile written: %d bytes, %v", len(b), err)
 	}
-	if rc := run(server(t), "tok", []string{"--seconds", "1", "-o", file}, &out, &errw); rc != 1 {
-		t.Errorf("an existing file: rc = %d, want 1", rc)
+	// Nothing listens there: a file that cannot be used is refused before the Agent is asked.
+	for _, f := range []string{file, filepath.Join(t.TempDir(), "no", "such", "dir")} {
+		errw.Reset()
+		if rc := run("http://127.0.0.1:1", "tok", []string{"-o", f}, &out, &errw); rc != 1 || !strings.Contains(errw.String(), "open "+f) {
+			t.Errorf("%s: rc = %d, %s", f, rc, errw.String())
+		}
 	}
 	if after, _ := os.ReadFile(file); !bytes.Equal(after, b) {
 		t.Error("the existing file was changed")
+	}
+}
+
+// A profile that broke off must not stay behind as if it were one, nor block the next try.
+func TestAFailedDownloadLeavesNoFile(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("half"))
+	}))
+	defer s.Close()
+	file := filepath.Join(t.TempDir(), "p")
+	var out, errw bytes.Buffer
+	if rc := run(s.URL, "tok", []string{"-o", file}, &out, &errw); rc != 1 || out.Len() > 0 {
+		t.Errorf("rc = %d, %s%s", rc, out.String(), errw.String())
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Error("the broken file was left behind")
 	}
 }
 

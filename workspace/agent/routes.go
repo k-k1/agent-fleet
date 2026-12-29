@@ -662,7 +662,7 @@ func buildMux() *http.ServeMux {
 	skillAPI := skillcurator.API{Roots: skillRoots}
 	mux.HandleFunc("GET /agents/skills/archive", skillAPI.HandleList)
 	mux.HandleFunc("POST /agents/skills/archive/restore", skillAPI.HandleRestore)
-	// `workspace-agent cpu-profile` calls this on loopback.
+	// `workspace-agent cpu-profile` calls this on loopback. Deliberately not relayed by the CP.
 	mux.HandleFunc("GET /agents/cpu-profile", cpuprof.Handle)
 	// The same operations for a client outside Agent Fleet (#1988), reached only through the
 	// CP's /mcp. They name the project themselves and answer to the externalMemory setting.

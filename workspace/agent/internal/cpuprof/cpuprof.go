@@ -94,39 +94,44 @@ func run(base, token string, args []string, out, errw io.Writer) int {
 		fs.Usage()
 		return 2
 	}
-	fail := func(err error) int {
+	if err := record(base, token, *secs, *file); err != nil {
 		fmt.Fprintln(errw, "cpu-profile:", err)
 		return 1
 	}
-	req, err := http.NewRequest(http.MethodGet, base+"/agents/cpu-profile?"+url.Values{"seconds": {strconv.Itoa(*secs)}}.Encode(), nil)
-	if err != nil {
-		return fail(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	client := &http.Client{Timeout: time.Duration(*secs)*time.Second + 30*time.Second}
-	res, err := client.Do(req)
-	if err != nil {
-		return fail(err)
-	}
-	defer res.Body.Close()
-	b, err := io.ReadAll(res.Body)
-	if err != nil {
-		return fail(err)
-	}
-	if res.StatusCode != http.StatusOK {
-		return fail(fmt.Errorf("the Agent answered %d: %s", res.StatusCode, bytes.TrimSpace(b)))
-	}
-	f, err := os.OpenFile(*file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fail(err)
-	}
-	_, err = f.Write(b)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return fail(err)
-	}
 	fmt.Fprintf(out, "wrote %s; read it with: go tool pprof -top -cum %s\n", *file, *file)
 	return 0
+}
+
+// record creates the file before it asks, so that a name it cannot use is refused at once and not
+// after the wait, and removes it again when anything fails.
+func record(base, token string, secs int, file string) (err error) {
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			_ = os.Remove(file)
+		}
+	}()
+	req, err := http.NewRequest(http.MethodGet, base+"/agents/cpu-profile?"+url.Values{"seconds": {strconv.Itoa(secs)}}.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Timeout: time.Duration(secs)*time.Second + 30*time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return fmt.Errorf("the Agent answered %d: %s", res.StatusCode, bytes.TrimSpace(b))
+	}
+	_, err = io.Copy(f, res.Body)
+	return err
 }
