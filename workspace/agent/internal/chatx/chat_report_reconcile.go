@@ -529,8 +529,10 @@ var terminalOpenQuestion = func(m session.Meta) bool {
 	}
 	if a, ok := agentreg.Lookup(normalizeKind(m.Kind)); ok {
 		if t, ok := a.(agents.TerminalTraiter); ok {
-			open := t.TerminalTraits().OpenQuestion
-			return open != nil && open(m)
+			if read := t.TerminalTraits().OpenQuestion; read != nil {
+				open, _ := read(m)
+				return open
+			}
 		}
 	}
 	return false

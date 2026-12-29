@@ -36,7 +36,7 @@ type queued struct {
 	Message
 	Attempts  int            `json:"attempts,omitempty"`
 	Delivered map[string]int `json:"delivered,omitempty"`
-	// Kinds is the kind each provider gets the message as (messageFor), fixed by the first attempt:
+	// Kinds is the kind each provider gets the message as (messageFor), fixed once a part is out:
 	// Delivered counts the parts of that form, and the member can change the events in between.
 	Kinds map[string]string `json:"kinds,omitempty"`
 }

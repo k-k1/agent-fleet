@@ -266,6 +266,43 @@ func TestAutomaticInputIsHeldWhenTheQuestionOpensDuringTheSend(t *testing.T) {
 	}
 }
 
+// The marker of the question can be missing after the event was written.
+func TestTheQuestionNoticeHasOneID(t *testing.T) {
+	withTempHome(t)
+	m := session.Meta{Name: "cxq_id", Kind: session.KindCodex}
+	_, a := CodexQuestionNotice(m, "call_q", nil)
+	_, b := CodexQuestionNotice(m, "call_q", nil)
+	_, c := CodexQuestionNotice(m, "call_r", nil)
+	if a.ID != b.ID || a.ID == c.ID {
+		t.Errorf("ids %q %q and, for another question, %q", a.ID, b.ID, c.ID)
+	}
+}
+
+// "No question" and "could not tell" differ: only the first lets an automatic text go.
+func TestAutomaticInputIsRefusedWhenTheQuestionCannotBeRead(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	const name = "cxq_unread"
+	_, keys := askingPane(t, name, false)
+	rollout, _ := filepath.Glob(filepath.Join(paths.HomeDir(), ".codex", "sessions", "*", "*", "*", "*.jsonl"))
+	if err := os.Chmod(rollout[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	if rec := postInputTo(name, HandleSessionInput, scheduledInput); rec.Code != http.StatusConflict || keys() != "" {
+		t.Errorf("unreadable: %d %s, pane got %q", rec.Code, rec.Body, keys())
+	}
+	if m, _ := session.ReadMeta(name); peerQueueBlocker(m) == "question" {
+		t.Error("the session reads as asking")
+	}
+	if err := os.Chmod(rollout[0], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := postInputTo(name, HandleSessionInput, scheduledInput); rec.Code != http.StatusOK || keys() != "paste keys" {
+		t.Errorf("readable again: %d %s, pane got %q", rec.Code, rec.Body, keys())
+	}
+}
+
 // A reply from Discord or Slack is the member's.
 func TestAChatReplyAnswersTheCodexQuestion(t *testing.T) {
 	m, _ := codexAsking(t, "cxq_chat")

@@ -440,6 +440,25 @@ func TestPutTurnEndWithOneFailedWrite(t *testing.T) {
 			t.Errorf("center = %+v, want the question once", got)
 		}
 	})
+	t.Run("the bridge missed the end that told the question", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		unblock := block(t, filepath.Join(paths.AgentStateDir(), "bridge-queue"))
+		if err := PutTurnEnd("end", "q", q(), ended()); err != nil {
+			t.Fatal(err)
+		}
+		unblock()
+		for range 2 { // the notification poll
+			if err := PutOnce("q", q()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := queue(); len(got) != 1 || got[0] != "question" {
+			t.Errorf("bridge = %v, want the question once", got)
+		}
+		if got := List(); len(got) != 1 {
+			t.Errorf("center = %+v, want the question once", got)
+		}
+	})
 	t.Run("a marker was not written", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		if err := os.MkdirAll(markerPath("q")+"/x", 0o700); err != nil { // a directory in its place

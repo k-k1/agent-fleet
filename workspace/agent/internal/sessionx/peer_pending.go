@@ -86,7 +86,7 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return st
 	}
 	if m.DriverKind() != session.DriverManaged {
-		if paneAsksMember(m) {
+		if open, _ := openQuestion(m); open {
 			return "question"
 		}
 		return ""
@@ -113,11 +113,20 @@ var peerQueueBlocker = func(m session.Meta) string {
 	return "question"
 }
 
-// paneAsksMember reports that m's pane would take typed text as the answer to a question put to
-// the member. No dialog is up, so promptBlocker lets the member's own text through.
+// openQuestion is TerminalTraits.OpenQuestion, for a kind that has none too.
+func openQuestion(m session.Meta) (open, known bool) {
+	if read := terminalTraits(m.Kind).OpenQuestion; read != nil {
+		return read(m)
+	}
+	return false, true
+}
+
+// paneAsksMember reports that m's live pane may take typed text as the answer to a question put
+// to the member: it has one open, or the read that would tell failed. No dialog is up, so
+// promptBlocker lets the member's own text through.
 func paneAsksMember(m session.Meta) bool {
-	open := terminalTraits(m.Kind).OpenQuestion
-	return open != nil && open(m)
+	open, known := openQuestion(m)
+	return open || !known
 }
 
 // errPaneAsksMember refuses an automatic text on paneAsksMember, before anything is typed.

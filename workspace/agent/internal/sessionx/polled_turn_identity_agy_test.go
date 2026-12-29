@@ -216,8 +216,8 @@ func TestAgyQueueFailureNotifiesAfterEveryFailureWithItsObservedText(t *testing.
 	defer db.Close()
 
 	notified := make(chan struct{}, 2)
-	agents.SetStateNotifierWithTurnEnd(func(sid, prev, state, text, at string) {
-		RecordSessionNotificationWithTurnEnd(sid, prev, state, text, at)
+	agents.SetStateNotifierWithTurnEnd(func(sid, prev, state, text string, end agents.TurnEnd) {
+		RecordSessionNotificationWithTurnEnd(sid, prev, state, text, end)
 		notified <- struct{}{}
 	})
 	t.Cleanup(func() { agents.SetStateNotifier(nil) })

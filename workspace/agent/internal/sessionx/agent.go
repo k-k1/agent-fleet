@@ -139,8 +139,10 @@ func DriveState(m session.Meta, alive, heal bool) string {
 	if exact.TerminalQuestion != nil && state == "working" && exact.TerminalQuestion(m) != "" {
 		return "question"
 	}
-	if exact.OpenQuestion != nil && (state == "working" || state == "idle") && exact.OpenQuestion(m) {
-		return "question"
+	if state == "working" || state == "idle" {
+		if open, _ := openQuestion(m); open {
+			return "question"
+		}
 	}
 	// claude's traits (an empty kind reads as claude): the usage-limit menu, the expired login
 	// and the heal that reports a turn that died on an API error.

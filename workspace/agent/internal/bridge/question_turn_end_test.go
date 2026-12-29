@@ -71,15 +71,42 @@ func TestQuestionKeepsItsHeadlineAboveTheTurnsText(t *testing.T) {
 	}
 }
 
-// A connection's delivery cursor counts the parts of one form of the message.
-func TestTurnEndKeepsItsFormAcrossRetries(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	Enqueue(Message{Kind: "question", Body: "text", OnQuestion: true})
-	p := &fullTextProvider{flakyProvider{events: []string{"answer-ready"}, failLeft: 1}, false}
-	drainWith([]Provider{p})
-	p.events = []string{"question", "answer-ready"} // the member turns questions on before the retry
-	drainWith([]Provider{p})
-	if len(p.got) != 1 || p.got[0].Kind != "answer-ready" {
-		t.Fatalf("sent %+v, want the answer-ready the first attempt started", p.got)
+// A connection's delivery cursor counts the parts of one form of the message, so the form stays once
+// a part is out. The settings of the moment still decide whether anything goes out.
+func TestTurnEndRetriesFollowTheSettings(t *testing.T) {
+	for _, c := range []struct {
+		name, before, after string
+		landed              int
+		want                string
+	}{
+		{"questions on, a part is out", "answer-ready", "question,answer-ready", 1, "answer-ready"},
+		{"questions on, nothing is out", "answer-ready", "question,answer-ready", 0, "question"},
+		{"questions off, a part is out", "question,answer-ready", "answer-ready", 1, ""},
+		{"questions off, nothing is out", "question,answer-ready", "answer-ready", 0, "answer-ready"},
+		{"all off", "question", "exit", 0, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			Enqueue(Message{Kind: "question", Body: "text", OnQuestion: true})
+			p := &partProvider{resumableFake: resumableFake{total: 2, failAt: c.landed}, events: strings.Split(c.before, ",")}
+			drainWith([]Provider{p})
+			p.events, p.kind = strings.Split(c.after, ","), ""
+			drainWith([]Provider{p})
+			if p.kind != c.want {
+				t.Errorf("the retry went out as %q, want %q", p.kind, c.want)
+			}
+		})
 	}
+}
+
+type partProvider struct {
+	resumableFake
+	events []string
+	kind   string
+}
+
+func (p *partProvider) Wants(key string) bool { return EventEnabled(p.events, key) }
+func (p *partProvider) SendFrom(m Message, from int) (int, error) {
+	p.kind = m.Kind
+	return p.resumableFake.SendFrom(m, from)
 }

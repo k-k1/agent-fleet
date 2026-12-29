@@ -121,8 +121,9 @@ func (q *queued) messageFor(p Provider) (Message, bool) {
 	if !m.OnQuestion {
 		return m, p.Wants(eventKeyFor(m.Kind))
 	}
-	kind, fixed := q.Kinds[p.Name()]
-	if !fixed {
+	kind := q.Kinds[p.Name()]
+	if q.Delivered[p.Name()] == 0 { // chosen anew until a part of the message is out
+		kind = ""
 		switch asks := p.Wants("question"); {
 		case m.Kind == "question" && asks:
 			kind = m.Kind
@@ -134,6 +135,8 @@ func (q *queued) messageFor(p Provider) (Message, bool) {
 			q.Kinds = map[string]string{}
 		}
 		q.Kinds[p.Name()] = kind
+	} else if !p.Wants(eventKeyFor(kind)) {
+		return m, false
 	}
 	if kind != m.Kind {
 		m.Kind, m.Questions = kind, nil

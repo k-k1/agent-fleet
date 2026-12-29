@@ -129,8 +129,11 @@ func put(e Event) (bridged bool, err error) {
 // The marker is written only after the Put, so a process killed in between leaves no
 // marker and the next call delivers — a duplicate at worst, never a lost event. The
 // kernel drops the lock with the process, so a kill cannot wedge later calls.
+//
+// An event that the chat bridge could not queue is queued by a later call for its key.
 func PutOnce(key string, e Event) error {
-	return withMarker(key, func() error {
+	return withMarker(key, func(told bool) error {
+		e.BridgeOnly = e.BridgeOnly || told
 		bridged, err := put(e)
 		if err != nil {
 			return err
@@ -145,21 +148,24 @@ func PutOnce(key string, e Event) error {
 // lock with the event between them, so PutOnce's rule holds here too: a duplicate at worst, never a
 // lost event. An error means that nothing was told.
 func PutTurnEnd(endKey, questionKey string, q, ended Event) error {
-	return withMarker(endKey, func() error {
+	return withMarker(endKey, func(bool) error {
+		told, bridged := readMarker(questionKey)
 		e := q
-		if b, err := os.ReadFile(markerPath(questionKey)); err == nil {
-			if !strings.HasSuffix(string(b), unbridged) {
-				e = ended
-			}
-			e.BridgeOnly = true
+		if told && bridged {
+			e = ended
 		}
-		e.OnQuestion = true
-		bridged, err := put(e)
+		e.BridgeOnly, e.OnQuestion = told, true
+		queued, err := put(e)
 		if err != nil {
 			return err
 		}
 		// Told: a marker that cannot be written must not make the caller tell it in other words.
-		if err := errors.Join(mark(questionKey, e, bridged), mark(endKey, e, bridged)); err != nil {
+		if told && bridged {
+			err = mark(endKey, e, queued)
+		} else {
+			err = errors.Join(mark(questionKey, e, queued), mark(endKey, e, true)) // PutOnce(questionKey) queues it later
+		}
+		if err != nil {
 			log.Printf("notification marker for %s: %v", e.SessionName, err)
 		}
 		return nil
@@ -182,16 +188,22 @@ func mark(key string, e Event, bridged bool) error {
 	return os.WriteFile(markerPath(key), []byte(s), 0o600)
 }
 
-// withMarker runs tell under the markers' lock unless key has its marker.
-func withMarker(key string, tell func() error) error {
-	marker := markerPath(key)
-	markerDir := filepath.Dir(marker)
+// readMarker reports whether key's event was told, and whether the chat bridge has it too.
+func readMarker(key string) (told, bridged bool) {
+	b, err := os.ReadFile(markerPath(key))
+	return err == nil, err == nil && !strings.HasSuffix(string(b), unbridged)
+}
+
+// withMarker runs tell under the markers' lock unless key's event was told and bridged. told says
+// that only the bridge still misses it.
+func withMarker(key string, tell func(told bool) error) error {
+	markerDir := filepath.Dir(markerPath(key))
 	if err := os.MkdirAll(markerDir, 0o700); err != nil {
 		return err
 	}
 	pruneMarkers(markerDir)
 	// A poll repeats a delivered key; it must not wait for another key's sync to disk.
-	if _, err := os.Stat(marker); err == nil {
+	if _, bridged := readMarker(key); bridged {
 		return nil
 	}
 	unlock, err := lockMarkers(markerDir)
@@ -199,13 +211,14 @@ func withMarker(key string, tell func() error) error {
 		return err
 	}
 	defer unlock()
-	if _, err := os.Stat(marker); err == nil {
+	told, bridged := readMarker(key)
+	if bridged {
 		return nil
 	}
 	if beforePutOnce != nil {
 		beforePutOnce()
 	}
-	return tell()
+	return tell(told)
 }
 
 // beforePutOnce is a test seam: it runs after the marker check, before the Put.

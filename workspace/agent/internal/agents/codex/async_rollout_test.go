@@ -3,6 +3,7 @@ package codex
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -177,7 +178,7 @@ func TestTerminalAsyncQuestionIsAStateAndNoGate(t *testing.T) {
 		if got := TerminalModal(m); got != modal {
 			t.Errorf("%s: TerminalModal = %q, want %q", name, got, modal)
 		}
-		if got, want := OpenQuestion(m), qid != "" && modal == ""; got != want {
+		if got, want := OpenQuestionID(m) != "", qid != "" && modal == ""; got != want {
 			t.Errorf("%s: OpenQuestion = %v, want %v", name, got, want)
 		}
 	}
@@ -200,7 +201,7 @@ func TestTerminalAsyncQuestionIsAStateAndNoGate(t *testing.T) {
 
 	// Managed: the handle alone knows, so the rollout of a session without one says nothing.
 	m.Driver = session.DriverManaged
-	if got := PendingQuestionID(m); got != "" || OpenQuestion(m) {
+	if got := PendingQuestionID(m); got != "" || OpenQuestionID(m) != "" {
 		t.Errorf("managed without a handle: PendingQuestionID = %q", got)
 	}
 }
@@ -303,8 +304,8 @@ func TestAFailedRolloutReadIsNoAnswer(t *testing.T) {
 		}
 		return old(f, off, n)
 	}
-	if got := PendingQuestionID(m); got != "" {
-		t.Fatalf("PendingQuestionID = %q from a file that could not be read", got)
+	if open, known := OpenQuestion(m); open || known {
+		t.Fatalf("OpenQuestion = %v, known %v from a file that could not be read", open, known)
 	}
 	fail = 1
 	if got := PendingQuestionID(m); got != "call_a" {
@@ -318,15 +319,29 @@ func TestAFirstReadFindsAQuestionFarBack(t *testing.T) {
 	m := session.Meta{Name: "cx-cold", Dir: t.TempDir(), Kind: session.KindCodex}
 	asked, _ := time.Parse(time.RFC3339Nano, askedTS)
 	fakeTmuxSession(t, asked.Add(-time.Minute))
-	long := callOutput("2026-12-29T02:26:00Z", "call_x", strings.Repeat("x", 300<<10))
-	id := "01a0ee31-0000-7000-8000-000000000015"
-	writeSlotRollout(t, m, id, append(append([][]byte{long}, askedLater("Pick a letter")...), long, turnFailed("2026-12-29T02:26:01Z", "t9"))...)
-	if got := PendingQuestionID(m); got != "call_a" {
-		t.Errorf("PendingQuestionID = %q, want call_a", got)
+	const tail = 256 << 10
+	// fill is one line of n bytes, its line break included.
+	fill := func(n int) []byte {
+		ln := callOutput("2026-12-29T02:26:00Z", "call_x", "")
+		return callOutput("2026-12-29T02:26:00Z", "call_x", strings.Repeat("x", n-len(ln)-1))
 	}
-	id = "01a0ee31-0000-7000-8000-000000000016"
-	writeSlotRollout(t, m, id, append(askedLater("Pick a letter"), userSays("2026-12-29T02:26:00Z", "B please"), long)...)
-	if got := PendingQuestionID(m); got != "" {
-		t.Errorf("PendingQuestionID = %q after the answer", got)
+	ask := askedLater("Pick a letter")
+	question := len(ask[2]) + 1
+	after := question + len(ask[3]) + 1 // the question and the lines behind it
+	n := 0
+	check := func(name, want string, lines ...[]byte) {
+		t.Helper()
+		n++
+		writeSlotRollout(t, m, fmt.Sprintf("01a0ee31-0000-7000-8000-0000000001%02d", n), lines...)
+		if got := PendingQuestionID(m); got != want {
+			t.Errorf("%s: PendingQuestionID = %q, want %q", name, got, want)
+		}
 	}
+	with := func(before, behind int) [][]byte {
+		return append(append([][]byte{fill(before)}, ask...), fill(behind))
+	}
+	check("far ahead of the tail", "call_a", append(with(300<<10, 300<<10), turnFailed("2026-12-29T02:26:01Z", "t9"))...)
+	check("the tail starts with it", "call_a", with(1000, tail-after)...)
+	check("the tail starts inside it", "call_a", with(1000, tail-after+question-20)...)
+	check("answered", "", append(ask, userSays("2026-12-29T02:26:00Z", "B please"), fill(300<<10))...)
 }
