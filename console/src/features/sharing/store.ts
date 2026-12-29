@@ -83,14 +83,17 @@ export interface MyShare {
 
 interface MySharesStore {
   shares: MyShare[];
-  refresh(): Promise<void>;
+  /** Resolves true when the list was read. A failed read keeps what is there. */
+  refresh(): Promise<boolean>;
 }
 
 export const useMySharesStore = create<MySharesStore>((set) => ({
   shares: [],
   async refresh() {
-    const d = await api("api/session-shares").catch(() => ({ shares: [] }));
-    if (!d?.error) set({ shares: Array.isArray(d.shares) ? d.shares : [] });
+    const d = await api("api/session-shares").catch(() => null);
+    if (d?.error || !Array.isArray(d?.shares)) return false;
+    set({ shares: d.shares });
+    return true;
   },
 }));
 

@@ -13,12 +13,16 @@ import { useReposStore } from "../repos/store.ts";
 import { useMySharesStore } from "../sharing/store.ts";
 import { ProjectForm } from "./ProjectForm.tsx";
 import { sharedFolders } from "./shared.ts";
+import type { SharingCheck } from "./shared.ts";
 import { deleteProject, listProjects } from "./api.ts";
 import type { Project } from "./api.ts";
 import "./projects.css";
 
 /** The workspace the dialog talks to: a project of one must not be written into another. */
 const workspace = () => getTenant() + "\n" + getUser();
+
+/** How long the sharing check may keep a save waiting. */
+const SHARING_TIMEOUT_MS = 15_000;
 
 export function ProjectsModal({ onClose }: { onClose: () => void }) {
   const tr = useT();
@@ -31,37 +35,48 @@ export function ProjectsModal({ onClose }: { onClose: () => void }) {
   const repos = useReposStore((s) => s.repos);
   const shares = useMySharesStore((s) => s.shares);
   const shared = sharedFolders(repos, shares);
+  const [sharing, setSharing] = useState<SharingCheck>("checking");
   const owner = useRef(workspace());
   const live = useRef(true);
 
   const load = useCallback(async () => {
-    const res = await listProjects().catch(() => ({ error: { message: tr("pjx.load_failed") } }));
+    const res = await listProjects();
     if (!live.current) return;
     if (res.error) {
-      setLoadErr(errText(res.error));
+      setLoadErr(res.error === "unclear" ? tr("pjx.load_failed") : errText(res.error));
       return;
     }
     setLoadErr("");
     setProjects(res.projects);
   }, [tr]);
 
+  const checkSharing = useCallback(async () => {
+    setSharing("checking");
+    let timer = 0;
+    const late = new Promise<boolean>((done) => {
+      timer = window.setTimeout(() => done(false), SHARING_TIMEOUT_MS);
+    });
+    const both = Promise.all([useReposStore.getState().refresh(), useMySharesStore.getState().refresh()]).then(
+      // The repositories' refresh answers false when a later one replaced it, so its state is read.
+      ([, read]) => read && useReposStore.getState().loadState === "ok",
+      () => false,
+    );
+    const known = await Promise.race([both, late]);
+    window.clearTimeout(timer);
+    if (live.current) setSharing(known ? "known" : "failed");
+  }, []);
+
   useEffect(() => {
     live.current = true;
     void load();
-    // The warnings below are only as good as these two lists.
-    void useReposStore.getState().refresh();
-    void useMySharesStore.getState().refresh();
+    void checkSharing();
     return () => {
       live.current = false;
     };
-  }, [load]);
+  }, [load, checkSharing]);
 
   /** True when the workspace on screen is no longer the one this dialog was opened in. */
-  const moved = () => {
-    if (workspace() === owner.current) return false;
-    onClose();
-    return true;
-  };
+  const moved = () => workspace() !== owner.current;
 
   const remove = async (p: Project) => {
     if (busy) return;
@@ -71,12 +86,13 @@ export function ProjectsModal({ onClose }: { onClose: () => void }) {
       confirmLabel: tr("common.delete"),
       danger: true,
     });
-    if (!ok || !live.current || moved()) return;
+    if (!ok || !live.current) return;
+    if (moved()) return onClose();
     setBusy(true);
-    const res = await deleteProject(p).catch(() => ({ error: { message: tr("pjx.unknown_result") } }));
+    const res = await deleteProject(p);
     if (!live.current) return;
     setBusy(false);
-    if (res.error) toast(errText(res.error), { kind: "error" });
+    if (res.error) toast(res.error === "unclear" ? tr("pjx.unknown_delete") : errText(res.error), { kind: "error" });
     await load();
   };
 
@@ -85,9 +101,13 @@ export function ProjectsModal({ onClose }: { onClose: () => void }) {
       <ProjectForm
         project={editing === "new" ? null : editing}
         repos={repos}
+        others={(projects ?? []).map((p) => p.id)}
         shared={shared}
+        sharing={sharing}
+        onCheckSharing={() => void checkSharing()}
         moved={moved}
         onDone={() => {
+          if (moved()) return onClose();
           setEditing(null);
           void load();
         }}
@@ -102,6 +122,11 @@ export function ProjectsModal({ onClose }: { onClose: () => void }) {
         {loadErr && (
           <p className="pjx-error" role="alert">
             {loadErr} <Button small onClick={() => void load()}>{tr("pjx.retry")}</Button>
+          </p>
+        )}
+        {sharing === "failed" && (
+          <p className="pjx-warn" role="status">
+            {tr("pjx.sharing_failed")} <Button small onClick={() => void checkSharing()}>{tr("pjx.retry")}</Button>
           </p>
         )}
         {projects === null ? (

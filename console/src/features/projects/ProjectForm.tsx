@@ -7,8 +7,9 @@ import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import type { Repo } from "../repos/store.ts";
-import { createProject, PROJECT_INSTRUCTIONS_MAX, PROJECT_NAME_MAX, updateProject } from "./api.ts";
-import type { Project, ProjectError, ProjectRepoState } from "./api.ts";
+import { createProject, listProjects, PROJECT_INSTRUCTIONS_MAX, PROJECT_NAME_MAX, updateProject } from "./api.ts";
+import type { Project, ProjectDraft, ProjectRepoState } from "./api.ts";
+import type { SharingCheck } from "./shared.ts";
 
 const STATE_TEXT = {
   missing: "pjx.state_missing",
@@ -21,18 +22,36 @@ interface Entry {
   relink: boolean;
 }
 
+/** The project a draft became, when a save whose answer was lost did happen. */
+function landed(list: Project[], project: Project | null, others: string[], d: ProjectDraft): boolean {
+  return list.some(
+    (p) =>
+      (project ? p.id === project.id && p.revision > project.revision : !others.includes(p.id)) &&
+      p.name === d.name &&
+      p.instructions === d.instructions &&
+      p.repos.map((r) => r.folder).join("\n") === d.repos.map((r) => r.folder).join("\n"),
+  );
+}
+
 export function ProjectForm({
   project,
+  others,
   repos,
   shared,
+  sharing,
+  onCheckSharing,
   moved,
   onDone,
 }: {
   /** null makes a new one. */
   project: Project | null;
+  /** The ids that existed when the form was opened. */
+  others: string[];
   repos: Repo[];
   shared: Set<string>;
-  /** True, closing the dialog, once another workspace is on screen. */
+  sharing: SharingCheck;
+  onCheckSharing: () => void;
+  /** True once another workspace, or another member, is on screen. */
   moved: () => boolean;
   onDone: () => void;
 }) {
@@ -43,6 +62,8 @@ export function ProjectForm({
   const [entries, setEntries] = useState<Entry[]>((project?.repos ?? []).map((r) => ({ folder: r.folder, relink: false })));
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
+  // A save without a clear answer: sending a new project again could make a second one.
+  const [unclear, setUnclear] = useState(false);
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -69,6 +90,9 @@ export function ProjectForm({
     listed.join("\n") !== known.join("\n") ||
     entries.some((e) => e.relink);
   const warn = listed.filter((f) => shared.has(f));
+  // The member must have seen the warning, so a save waits for it. A failed check does not hold it.
+  const waiting = listed.length > 0 && sharing === "checking";
+  const blocked = saving || waiting || !name.trim() || nameTooLong || textTooLong;
 
   const toggle = (folder: string, on: boolean) =>
     setEntries((es) => (on ? [...es, { folder, relink: false }] : es.filter((e) => e.folder !== folder)));
@@ -85,14 +109,39 @@ export function ProjectForm({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (saving || !name.trim() || nameTooLong || textTooLong || moved()) return;
+    if (blocked) return;
+    // The draft stays on screen to be copied: it cannot be saved from here any more.
+    if (moved()) return setErr(tr("pjx.moved"));
     setSaving(true);
     setErr("");
     const draft = { name: name.trim(), instructions, repos: entries.map((x) => (x.relink ? x : { folder: x.folder })) };
-    const res = await (project ? updateProject(project, draft) : createProject(draft)).catch(() => ({
-      error: { message: tr("pjx.unknown_result") } as ProjectError,
-    }));
+    const saved = async () => {
+      const now = await listProjects();
+      return !moved() && !now.error && landed(now.projects, project, others, draft);
+    };
+    if (unclear && !project) {
+      const done = await saved();
+      if (!live.current) return;
+      if (done) return onDone();
+      const ok = await askConfirm({ title: tr("pjx.again_title"), body: tr("pjx.again_body"), confirmLabel: tr("pjx.again") });
+      if (!live.current) return;
+      if (!ok || moved()) {
+        setSaving(false);
+        setErr(tr(ok ? "pjx.moved" : "pjx.unknown_result"));
+        return;
+      }
+    }
+    const res = await (project ? updateProject(project, draft) : createProject(draft));
     if (!live.current) return;
+    if (res.error === "unclear") {
+      const done = await saved();
+      if (!live.current) return;
+      if (done) return onDone();
+      setSaving(false);
+      setUnclear(true);
+      setErr(tr("pjx.unknown_result"));
+      return;
+    }
     setSaving(false);
     if (res.error) {
       const text = errText(res.error);
@@ -141,13 +190,19 @@ export function ProjectForm({
                 {broken && broken !== "missing" && (
                   <label className="ssm-check">
                     <input type="checkbox" checked={entry!.relink} disabled={saving} onChange={(e) => relink(folder, e.target.checked)} />
-                    {tr("pjx.relink")}
+                    {tr("pjx.relink", { folder })}
                   </label>
                 )}
               </div>
             );
           })}
         </fieldset>
+        {waiting && <p className="muted" role="status">{tr("pjx.sharing_checking")}</p>}
+        {listed.length > 0 && sharing === "failed" && (
+          <p className="pjx-warn" role="status">
+            {tr("pjx.sharing_failed")} <Button small onClick={onCheckSharing}>{tr("pjx.retry")}</Button>
+          </p>
+        )}
         {warn.length > 0 && (
           <p className="pjx-warn" role="status">
             {tr("pjx.shared_warning", { folders: warn.join(", ") })}
@@ -163,7 +218,7 @@ export function ProjectForm({
         <Button variant="ghost" disabled={saving} onClick={() => void leave()}>
           {tr("common.cancel")}
         </Button>
-        <Button variant="primary" type="submit" disabled={saving || !name.trim() || nameTooLong || textTooLong}>
+        <Button variant="primary" type="submit" disabled={blocked}>
           {tr("common.save")}
         </Button>
       </footer>

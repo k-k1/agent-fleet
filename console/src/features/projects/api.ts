@@ -1,5 +1,5 @@
 // The member's projects (ADR 0158), as the Agent's projectx serves them.
-import { api, apiJSON } from "../../core/api/client.ts";
+import { api, apiJSONStatus } from "../../core/api/client.ts";
 import type { ApiError } from "../../core/api/client.ts";
 
 /** What is in a listed repository's folder now. Only "ok" can be launched from. */
@@ -36,15 +36,32 @@ export const PROJECT_INSTRUCTIONS_MAX = 16 * 1024;
 export type ProjectError = ApiError & { folder?: string };
 type Failed = { error: ProjectError };
 
-export const listProjects = (): Promise<{ projects: Project[]; error?: undefined } | Failed> => api("api/projects");
+/** The list, or what went wrong. A sign-in page served with a 200 resolves as {}, which is no list. */
+export const listProjects = async (): Promise<{ projects: Project[]; error?: undefined } | Failed | { error: "unclear" }> => {
+  const res = await api("api/projects").catch(() => null);
+  if (res?.error) return res;
+  return Array.isArray(res?.projects) ? res : { error: "unclear" };
+};
 
 /** What every write answers: the project's id and the revision stored now (0 after a delete). */
-type Written = { id: string; revision: number; error?: undefined } | Failed;
+type Written = { id: string; revision: number; error?: undefined } | Failed | { error: "unclear" };
 
-export const createProject = (d: ProjectDraft): Promise<Written> => apiJSON("api/projects/create", "POST", d);
+/** "unclear" is every answer that leaves open whether the write happened: a gateway's error, a page
+ *  that is not the Agent's, no answer at all. Only the Agent's own refusal says that it did not. */
+const write = async (path: string, body: unknown): Promise<Written> => {
+  const { status, res } = await apiJSONStatus(path, "POST", body).catch(() => ({ status: 0, res: null }));
+  const r = res as Partial<{ id: string; revision: number; error: ProjectError }> | null;
+  if (r?.error) {
+    const refused = (status >= 400 && status < 500) || r.error.code === "projects_busy";
+    return refused ? { error: r.error } : { error: "unclear" };
+  }
+  return typeof r?.id === "string" && typeof r.revision === "number" ? { id: r.id, revision: r.revision } : { error: "unclear" };
+};
+
+export const createProject = (d: ProjectDraft): Promise<Written> => write("api/projects/create", d);
 
 export const updateProject = (p: Project, d: ProjectDraft): Promise<Written> =>
-  apiJSON("api/projects/update", "POST", { id: p.id, revision: p.revision, ...d });
+  write("api/projects/update", { id: p.id, revision: p.revision, ...d });
 
 export const deleteProject = (p: Project): Promise<Written> =>
-  apiJSON("api/projects/delete", "POST", { id: p.id, revision: p.revision });
+  write("api/projects/delete", { id: p.id, revision: p.revision });
