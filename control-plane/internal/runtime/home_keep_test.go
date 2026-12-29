@@ -33,6 +33,7 @@ var keptSignIns = []string{
 	".local/share/opencode/opencode.db-wal",
 	".local/state/agent-fleet/gcloud/configurations/config_af-prod",
 	".local/state/agent-fleet/gcloud/credentials.db",
+	".local/state/agent-fleet/keep-home.json",
 }
 
 // besideSignIns sit next to the files above, at every level, and go.
@@ -238,7 +239,7 @@ func TestCleanHomeLeavesTheModesOfASignIn(t *testing.T) {
 // No keep path lies inside another. newKeepTree would turn the outer one from kept whole
 // into a directory of which only the inner one is kept.
 func TestKeepPathsDoNotNest(t *testing.T) {
-	all := slices.Concat(keepNames(), homeKeepSignIns)
+	all := slices.Concat(keepNames(), homeKeepSignIns, []string{homeKeepID})
 	for _, outer := range all {
 		for _, inner := range all {
 			if strings.HasPrefix(inner, outer+"/") {

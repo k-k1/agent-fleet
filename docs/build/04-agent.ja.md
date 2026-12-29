@@ -945,6 +945,10 @@ Agent は暗号化ストア `secrets.enc`（AES-256-GCM、0600。ロックの下
   - opencode の `permission=allow`
   - cursor の更新チャネル
   - kiro の自動更新スイッチ
+- **home より長く残る keep ボリュームがある環境**（`AF_WS_KEEP`。ecs-ec2 と kubernetes）では、entrypoint は
+  最初に最上位の認証情報をそこへのリンクにし、続けてリンクにできないサインインのために
+  `workspace-agent keep-sign-ins`（`internal/keepsignins`）を実行する。サインインを足すときは、ここと CP の
+  `homeKeepSignIns` の両方に書く（テストが突き合わせる）。
 - **Workspace の利用ガイドは entrypoint でなく Agent が配る**
   （[decisions/0042](../decisions/0042-user-instructions.ja.md)）。
   - claude はイメージの managed policy `/etc/claude-code/CLAUDE.md` を読む。

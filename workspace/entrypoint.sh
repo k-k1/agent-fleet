@@ -20,7 +20,8 @@ export PATH="$HOME/.local/bin:$PATH"
 # AF_WS_KEEP points at a place that survives independently of home. In the EC2 pool model
 # home is a single single-AZ EBS volume, and losing it would take the logins with it. Only
 # auth, connections and identity (the 7 `homeKeep` entries, under 100 MiB in total) move to
-# EFS and are exposed in home through symlinks. Runtimes where the CP does not inject
+# EFS and are exposed in home through symlinks; the sign-ins that cannot be a link are copied
+# (end of this block). Runtimes where the CP does not inject
 # AF_WS_KEEP (docker / native / Fargate) make this a no-op and home stays as it is.
 #
 # It must run before claude/gh touch these files, hence first in the entrypoint.
@@ -56,6 +57,13 @@ if [ -n "${AF_WS_KEEP:-}" ] && [ -d "$AF_WS_KEEP" ] && [ -w "$AF_WS_KEEP" ]; the
     # the EFS side (O_CREAT follows the symlink).
     ln -sfn "$dst" "$src" && echo "[entrypoint] keep: ~/$rel -> $dst"
   done
+  # The sign-ins that cannot be a link into the keep volume (gcloud's root, agy's token, the
+  # databases of Kiro and opencode, ...) are copied, there or back: internal/keepsignins says
+  # which way and why. No CLI may be running yet, or it would read a home half restored. A
+  # failure costs a sign-in at worst and must not stop the start, and neither may a keep volume
+  # that hangs.
+  timeout -k 5 60 "${BI_AGENT_BIN:-/usr/local/bin/workspace-agent}" keep-sign-ins \
+    || echo "[entrypoint] WARN: keep: サインインの写しを更新できませんでした（次の起動でやり直します）"
 fi
 
 # --- Self-repair when home lands on another architecture (docs/log/70 §70.5) ------

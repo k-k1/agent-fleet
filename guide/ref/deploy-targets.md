@@ -95,7 +95,7 @@ An operator intervenes when the Control Plane log reports a legacy refusal witho
 #### ECS on EC2 (⁸–¹⁰)
 
 - ⁸ Administrator **Clean home** deletes the home volume and its hibernation copies. The next start builds a fresh home. Logins, connections, and Claude state are stored separately on EFS and normally survive. If a tool replaced one of those files after the last start, the file stays on the home volume until the next start and is deleted with the volume.
-  - The AWS, Google Cloud, agy, Grok, Kiro, and opencode Console sign-ins are only on the home volume, so this operation deletes them. A member's own **Clean home** keeps them.
+  - The AWS, Google Cloud, agy, Grok, Kiro, and opencode Console sign-ins are copied to EFS at every start, and the next start restores them into the fresh home. The copy does not have a sign-in or sign-out made after the last start. The Kiro and opencode conversations are not copied, so this operation deletes them. A member's own **Clean home** keeps both.
 - ⁹ Only `ecs-ec2` supports home backups, and the operator must enable them. **Clean home** retains backups. Delete them separately from the member details, or use **Destroy workspace** to delete them with the workspace.
 - ¹⁰ Member **Recreate** or **Clean home** marks the home, responds, and initiates a start. The startup dialog shows the deletion step, which runs after mounting the home and before the workspace starts. Larger homes take longer. The operation also works with sleeping workspaces, detached homes, and hibernation copies.
 

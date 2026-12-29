@@ -33,8 +33,9 @@ var homeKeep = map[string]bool{
 // under ~. Only what a sign-in needs is listed: the trees around it hold history, caches and
 // installed tools, which are what a Clean home is for.
 //
-// They live in the home only. Where an adapter removes the home volume itself (ecs-ec2's
-// EraseHome) they go with it.
+// Where a volume outlives the home (AF_WS_KEEP), the workspace copies them there at every start
+// and puts them back into a home built new, so ecs-ec2's EraseHome keeps them too. That side has
+// its own list (workspace/agent/internal/keepsignins), and a test there compares the two.
 var homeKeepSignIns = slices.Concat(
 	[]string{
 		// AWS SSO tokens and client registrations. ~/.aws/config is written again from Settings.
@@ -57,6 +58,11 @@ var homeKeepSignIns = slices.Concat(
 	sqliteFiles(".local/share/opencode/opencode.db"),
 )
 
+// homeKeepID is the file by which that copying knows the member's own home from a new one. A home
+// emptied in place without it would be taken for new, and a login the member signed out of since
+// the last start would come back.
+const homeKeepID = ".local/state/agent-fleet/keep-home.json"
+
 // sqliteFiles is a database with the files SQLite keeps beside it. A process that was killed
 // leaves its last commits in -wal, or a half-done change to undo in -journal: the database
 // without them has lost a login, or is corrupt.
@@ -75,7 +81,7 @@ func newKeepTree() keepNode {
 	for name := range homeKeep {
 		root[name] = nil
 	}
-	for _, p := range homeKeepSignIns {
+	for _, p := range append(slices.Clone(homeKeepSignIns), homeKeepID) {
 		n := root
 		parts := strings.Split(p, "/")
 		for _, dir := range parts[:len(parts)-1] {

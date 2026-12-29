@@ -90,4 +90,20 @@ HOME="$N_HOME" bash -c 'set -e; unset AF_WS_KEEP; source "$1"; mkdir -p "$HOME/.
 if [ -L "$N_HOME/.config" ]; then fail "no AF_WS_KEEP: ~/.config became a symlink"; fi
 echo "ok: no AF_WS_KEEP (docker / native / Fargate) — no-op"
 
+# 5) the sign-ins that cannot be links are handed to the agent binary once the links are in
+#    place, and a binary that fails does not stop the start.
+S_HOME="$WORK/s/home"; S_KEEP="$WORK/s/keep"; mkdir -p "$S_HOME" "$S_KEEP"
+cat > "$WORK/agent" <<EOF
+#!/bin/sh
+[ -L "\$HOME/.config" ] && echo "\$* \$AF_WS_KEEP" > "$WORK/agent.log"
+exit 1
+EOF
+chmod +x "$WORK/agent"
+BI_AGENT_BIN="$WORK/agent" run_case "failing keep-sign-ins" "$S_HOME" "$S_KEEP"
+[ "$(cat "$WORK/agent.log" 2>/dev/null)" = "keep-sign-ins $S_KEEP" ] || fail "keep-sign-ins was not run after the links"
+# A binary that is missing does not stop it either, and one that succeeds is not reported.
+BI_AGENT_BIN="$WORK/none" run_case "no agent binary" "$S_HOME" "$S_KEEP"
+out="$(BI_AGENT_BIN=/bin/true run_case "working keep-sign-ins" "$S_HOME" "$S_KEEP")"
+case "$out" in *WARN*) fail "a keep-sign-ins that worked was reported as failed" ;; esac
+
 echo "PASS: keep relocation holds ~/.config usable on every path"
