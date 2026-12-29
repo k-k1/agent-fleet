@@ -102,11 +102,11 @@ func TestBedrockDeploymentLaunch(t *testing.T) {
 	doc := launchSettingsOf(t, plan.Program)
 	flagEnv, _ := doc["env"].(map[string]any)
 	for _, name := range []string{"API_TIMEOUT_MS", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS"} {
-		if !slices.Contains(plan.Env, name+"="+providedWaitMS) {
-			t.Errorf("env lacks %s=%s: %v", name, providedWaitMS, plan.Env)
+		if !slices.Contains(plan.Env, name+"="+bedrockWaitMS) {
+			t.Errorf("env lacks %s=%s: %v", name, bedrockWaitMS, plan.Env)
 		}
-		if flagEnv[name] != providedWaitMS {
-			t.Errorf("flag layer %s = %v, want %s", name, flagEnv[name], providedWaitMS)
+		if flagEnv[name] != bedrockWaitMS {
+			t.Errorf("flag layer %s = %v, want %s", name, flagEnv[name], bedrockWaitMS)
 		}
 	}
 	// A tier alias is refused before the gateway is asked, as on the member route.

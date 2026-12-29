@@ -62,9 +62,11 @@ On a route that uses your AWS profile, the gateway waits up to 10 minutes for Be
 
 The limit applies only to the wait for response headers. A streamed answer that has started can run longer. `invoke` and `converse` send their headers with the finished answer, so for these two operations the limit includes the time Bedrock takes to generate it.
 
-The client can give up before the gateway does. In testing, Claude Code with its default wait settings gave up after 5 minutes without data and retried the call. With retries, a session can show working for longer than 10 minutes. Interrupt the turn to stop waiting.
-
 The limit is 10 minutes because a shorter one could cut off and fail a slow but valid call.
+
+A claude session on this route starts with Claude Code's wait limits raised to 20 minutes (`API_TIMEOUT_MS`, `CLAUDE_STREAM_IDLE_TIMEOUT_MS`, `CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS` and `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`), so the gateway's 10-minute wait ends a silent call first. These values take priority over the same variables in your user and project settings files. The limits also cover a streamed answer that stops partway, which the gateway does not end, so Claude Code takes longer to give up on it. Interrupt the turn to stop waiting.
+
+opencode's own wait limits are not changed, and they have not been measured.
 
 ## Budgets and reservations
 
