@@ -355,6 +355,28 @@ func TestHandleSessionRespondUsesOnlyPiLiveInteraction(t *testing.T) {
 	}
 }
 
+// An answer starts work, so the session reads working ahead of the runtime's own mark. Declining a
+// question whose turn has ended starts none, and nothing would ever clear the mark.
+func TestHandleSessionRespondMarksWorkingOnlyForWork(t *testing.T) {
+	const name = "respond_declined_idle"
+	dir := t.TempDir()
+	session.WriteMeta(session.Meta{Name: name, Dir: dir, Kind: session.KindPi, Driver: session.DriverManaged})
+	old := managedDrivers[session.KindPi]
+	managedDrivers[session.KindPi] = &liveRespondDriver{handle: &liveRespondHandle{}}
+	t.Cleanup(func() { managedDrivers[session.KindPi] = old })
+	sid := session.UUID(dir, name)
+	for _, tc := range []struct{ decision, want string }{{"cancel", "idle"}, {"deny", "idle"}, {"answer", "working"}} {
+		status.Persist(sid, "idle")
+		req := httptest.NewRequest(http.MethodPost, "/sessions/"+name+"/respond", strings.NewReader(`{"id":"q","decision":"`+tc.decision+`"}`))
+		req.SetPathValue("name", name)
+		rec := httptest.NewRecorder()
+		HandleSessionRespond(rec, req)
+		if st, _ := status.Read(sid); rec.Code != http.StatusOK || st.State != tc.want {
+			t.Errorf("%s: %d, state %q, want %q", tc.decision, rec.Code, st.State, tc.want)
+		}
+	}
+}
+
 // Validation of op / decision / id.
 func TestHandleSessionTurnValidation(t *testing.T) {
 	fakeTmux(t)

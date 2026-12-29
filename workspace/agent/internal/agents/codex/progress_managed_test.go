@@ -17,7 +17,7 @@ func progressHandle(t *testing.T, name, tid string) (*threadHandle, session.Meta
 }
 
 func notify(method, params string) {
-	dispatchNotification(rpcMsg{Method: method, Params: json.RawMessage(params)})
+	dispatchNotification(nil, rpcMsg{Method: method, Params: json.RawMessage(params)})
 }
 
 func TestNotificationsNamingTheThreadStampItsHandle(t *testing.T) {

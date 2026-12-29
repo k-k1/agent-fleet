@@ -262,7 +262,7 @@ func (c *appClient) readLoop() {
 		case msg.Method != "" && len(msg.ID) > 0: // server-initiated request
 			c.handleServerRequest(msg)
 		default: // notification
-			dispatchNotification(msg)
+			dispatchNotification(c, msg)
 		}
 	}
 	c.mu.Lock()

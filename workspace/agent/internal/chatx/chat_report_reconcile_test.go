@@ -771,3 +771,24 @@ func oldReportStopContinued(m session.Meta, sid string, marker time.Time) bool {
 	}
 	return false
 }
+
+// A Managed codex turn that ended on a question left its instruction open: the answer is what lets
+// the work finish.
+func TestReportWaitsForAManagedCodexQuestion(t *testing.T) {
+	waiting := true
+	old := managedCodexQuestion
+	managedCodexQuestion = func(name string) bool { return waiting && name == "cxasks" }
+	t.Cleanup(func() { managedCodexQuestion = old })
+	m := session.Meta{Name: "cxasks", Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged}
+	sid := session.UUID(m.Dir, m.Name)
+	status.PersistManagedTurnCompleted(sid)
+	t.Cleanup(func() { status.Remove(sid) })
+	since := time.Now().Add(-time.Minute).Format(time.RFC3339)
+	if v := evalReportEvidence(collectReportSignals(m, since, "", "")); v.Quiet {
+		t.Fatalf("reported complete with a question waiting: %+v", v)
+	}
+	waiting = false
+	if v := evalReportEvidence(collectReportSignals(m, since, "", "")); !v.Quiet {
+		t.Fatalf("still held after the answer: %+v", v)
+	}
+}

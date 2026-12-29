@@ -81,9 +81,10 @@ func DriveState(m session.Meta, alive, heal bool) string {
 		return "stopped"
 	}
 	// The kind's own verdict comes first: opencode's store (its status plugin is unreliable),
-	// agy's conversation DB, the copilot/cursor/kiro classifications and muse's live handle. A
-	// kind without hooks keeps the optimistic "working" /input stored without it, and muse's
-	// status file holds only turn start and end, so a waiting prompt would read "working".
+	// agy's conversation DB, the copilot/cursor/kiro classifications, muse's live handle and a
+	// Managed codex's pending question. A kind without hooks keeps the optimistic "working"
+	// /input stored without it, and muse's status file holds only turn start and end, so a
+	// waiting prompt would read "working".
 	live := liveStateTraits(m.Kind)
 	if live.State != nil {
 		reconcileInputDelivery(m)
