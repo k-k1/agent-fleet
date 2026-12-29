@@ -194,6 +194,10 @@ type LiveInfo struct {
 	TokenSpends []int
 }
 
+// AttachmentInstructor is a kind whose CLI needs its own words in front of the paths of attached
+// files, as the Console's buildImagePrompt writes them.
+type AttachmentInstructor interface{ AttachmentInstruction() string }
+
 // Agent is the per-kind behavior seam. Implementations are stateless value types
 // (the registry holds one of each); all session state is derived from the passed
 // meta and the on-disk stores.

@@ -30,12 +30,32 @@ func TestOnlyAnAnsweredStartIsTaken(t *testing.T) {
 	m.complete("completed")
 	waitCodexState(t, h, agents.TurnCompleted)
 	m.mu.Lock()
-	m.failNextStart = json.RawMessage(`{"code":-32000,"message":"usage limit"}`)
+	m.failNextStart = json.RawMessage(`{"code":-32000,"message":"a turn is already active"}`)
+	hold := make(chan struct{})
+	m.holdStart = hold
 	m.mu.Unlock()
 	member := agents.TurnInput{Prompt: "refused", ClientMessageID: "m1", Origin: agents.Origin{Kind: agents.OriginMember}}
 	if err := h.Send(member); err != nil {
 		t.Fatal(err)
 	}
+	waitCodexCalls(t, m, "turn/start", 2)
+	// Another turn of the thread starts while the answer is out.
+	m.notify("turn/started", map[string]any{"threadId": "thr_test", "turn": map[string]any{"id": "turn_other"}})
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		h.mu.Lock()
+		seen := h.turnID == "turn_other"
+		h.mu.Unlock()
+		if seen {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the other turn's start was not read")
+		}
+	}
+	m.mu.Lock()
+	m.holdStart = nil
+	m.mu.Unlock()
+	close(hold)
 	waitCodexState(t, h, agents.TurnFailed)
 	member.Prompt, member.ClientMessageID = "taken", "m2"
 	if err := h.Send(member); err != nil {

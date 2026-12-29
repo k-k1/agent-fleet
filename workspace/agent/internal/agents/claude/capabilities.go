@@ -245,3 +245,7 @@ func (agentImpl) FullMoveSource(m session.Meta) ([]transcript.Turn, []string, []
 // AttributesFirstTurn (agents.FirstTurnAttributer): in the Terminal the af MCP server is a process of
 // the session itself, and the Stop hook reports the turn's end.
 func (agentImpl) AttributesFirstTurn(driver string) bool { return driver != session.DriverManaged }
+
+// AttachmentInstruction is agents.AttachmentInstructor: claude opens an image only when it is told
+// to use its Read tool.
+func (agentImpl) AttachmentInstruction() string { return readToolInstructions[0] }
