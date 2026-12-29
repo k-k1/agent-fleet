@@ -11,6 +11,7 @@ import { useRepoRailContext } from "./useRepoRail.ts";
 import { useStartWork, type HandoffTake } from "./useStartWork.ts";
 import { StartModal } from "./StartModal.tsx";
 import { ProjectsModal } from "../projects/ProjectsModal.tsx";
+import { ProjectChoice } from "../projects/ProjectChoice.tsx";
 import { branchItemOf } from "./branchRule.ts";
 import { LaunchModal } from "./LaunchModal.tsx";
 import { useLaunchTarget, useLaunchSeed, useSpaceHandoff } from "./store.ts";
@@ -33,6 +34,9 @@ export function StartHost() {
   const launch = useLaunchTarget((s) => s.target);
   // Which opening of the repository dialog this render belongs to (see LaunchTargetStore.id).
   const launchId = useLaunchTarget((s) => s.id);
+  // The project chosen in that opening of the dialog.
+  const [choice, setChoice] = useState({ at: 0, id: "" });
+  const chosenProject = choice.at === launchId ? choice.id : "";
   const launchExisting = useLaunchTarget((s) => s.existingBranch);
   const launchInPlace = useLaunchTarget((s) => s.inPlace);
   const launchKind = useLaunchTarget((s) => s.initialKind);
@@ -334,6 +338,12 @@ export function StartHost() {
           initialPrompt={!show && seedPrompt ? seedPrompt : undefined}
           initialAttachments={!show && seedAttachments.length ? seedAttachments : undefined}
           initialTitle={seedTitle || undefined}
+          // Only for a proposal of the member's own session, and only when this dialog holds it.
+          notice={
+            seedHandoff && seedHandoffId && (!show || carry) ? (
+              <ProjectChoice key={launchId} folder={launch.name} value={chosenProject} onChange={(id) => setChoice({ at: launchId, id })} />
+            ) : undefined
+          }
           initialNewBranch={seedWorkItem?.branch || undefined}
           // A launch with a base of its own (a review of another repository's branch) keeps it and
           // its name: the resolver answers with the base new work starts from.
@@ -357,7 +367,8 @@ export function StartHost() {
             // the working copy was matched by. Anything else picked in the dialog is looked up as usual.
             const reviewAt = o.useExisting ? launchExisting : seedWorkItem?.base;
             const fromOrigin = !!seedWorkItem && isForgeProvider(seedWorkItem.provider) && !!reviewAt && o.base === reviewAt;
-            const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name, seedless: show && !carry }, { ...o, fromOrigin }, take);
+            const project = chosenProject && sent.handoffId && !seedOfferId && (!show || carry) ? { id: chosenProject, folder: launch.name } : undefined;
+            const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name, seedless: show && !carry, project }, { ...o, fromOrigin }, take);
             // A handoff received from another member (docs/log/77) is taken BEFORE the session
             // is created and given back if the launch fails, so a just-withdrawn offer is never
             // launched (#2020).

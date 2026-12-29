@@ -11,3 +11,6 @@ p.pjx-warn, p.pjx-error { margin: 0; }
 .pjx-starts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .pjx-band { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px; border-bottom: 1px solid var(--border2); }
 .pjx-band-txt { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+
+.pjx-choice { margin-bottom: 10px; }
+.pjx-choice select { max-width: 100%; }

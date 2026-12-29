@@ -46,6 +46,8 @@ export const projects = {
   "pjx.insert_no_answer": "応答がありません",
   "pjx.insert_gone": "このセッションのプロジェクトは削除されています。",
   "pjx.insert_none": "プロジェクト「{name}」には指示がありません。",
+  "pjx.choice": "プロジェクト",
+  "pjx.choice_none": "なし",
   "pjx.first_waiting": "最初の依頼は、添付ファイルを待っていて、まだ送られていません。",
   "pjx.first_failed": "最初の依頼を送れませんでした。",
   "pjx.first_unknown": "最初の依頼が届いたかどうか分かりません。",

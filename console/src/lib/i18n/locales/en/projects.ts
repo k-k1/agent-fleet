@@ -47,6 +47,8 @@ export const projects: Record<keyof typeof jaProjects, string> = {
   "pjx.insert_no_answer": "no answer",
   "pjx.insert_gone": "The project of this session has been deleted.",
   "pjx.insert_none": "The project {name} has no instructions.",
+  "pjx.choice": "Project",
+  "pjx.choice_none": "None",
   "pjx.first_waiting": "The first task has not been sent: it waits for its files.",
   "pjx.first_failed": "The first task was not sent.",
   "pjx.first_unknown": "It is not known whether the first task arrived.",

@@ -9,7 +9,7 @@
 // error's `status` with the HTTP status, which is why the CP names the offer's in offerStatus).
 // The dialog is a stub that presses launch.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { LaunchOpts } from "./LaunchModal.tsx";
 
@@ -18,7 +18,8 @@ vi.mock("./useRepoRail.ts", () => ({ useRepoRailContext: () => ({ access: { kind
 vi.mock("./StartModal.tsx", () => ({ StartModal: () => null }));
 vi.mock("../mirror/HandoffProposal.tsx", () => ({ markHandoffLaunched: vi.fn() }));
 vi.mock("./LaunchModal.tsx", () => ({
-  LaunchModal: (p: { onLaunch: (o: LaunchOpts) => Promise<{ ok: boolean }> }) => (
+  LaunchModal: (p: { notice?: ReactNode; onLaunch: (o: LaunchOpts) => Promise<{ ok: boolean }> }) => (<>
+    {p.notice}
     <button
       type="button"
       data-testid="launch"
@@ -33,7 +34,7 @@ vi.mock("./LaunchModal.tsx", () => ({
     >
       launch
     </button>
-  ),
+  </>),
 }));
 
 const { StartHost } = await import("./StartHost.tsx");
@@ -686,5 +687,47 @@ describe("launching from a received handoff", () => {
       await pressLaunch();
       expect(posts("/offer-1/take")[0]).toEqual({ token: "tok-u" });
     });
+  });
+});
+
+describe("the project of a launch from the member's own proposal", () => {
+  const select = () => host.querySelector("select");
+  const open = async (folder: string) => {
+    routes({ "/api/projects/launch": { status: 200, body: { name: "s-new" } }, "/api/sessions": { status: 200, body: { name: "s-new" } } });
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url, "http://console.test/").pathname.endsWith("/api/projects")
+        ? new Response(JSON.stringify({ projects: [{ id: "prj_1", name: "Shop", instructions: "", repos: [{ folder, state: "ok" }] }] }), { status: 200 })
+        : answer(url, init),
+    );
+    await act(async () => {
+      useLaunchSeed.getState().set("carry on", "Carry on", "s-old", "h-1");
+      useLaunchTarget.getState().open({ name: "private", path: "/home/dev/repos/private", branch: "main" } as never);
+    });
+    for (let i = 0; i < 5; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+  };
+
+  it("is none unless the member chooses one", async () => {
+    await open("private");
+    expect(select()!.value).toBe("");
+    await pressLaunch();
+    expect(posts("/api/projects/launch")).toEqual([]);
+    expect(posts("/api/sessions")[0]).not.toHaveProperty("project_id");
+  });
+
+  it("is sent with the proposal once chosen", async () => {
+    await open("private");
+    await act(async () => {
+      select()!.value = "prj_1";
+      select()!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await pressLaunch();
+    expect(posts("/api/sessions")).toEqual([]);
+    expect(posts("/api/projects/launch")[0]).toMatchObject({ project_id: "prj_1", project_repo: "private", origin_session: "s-old", origin_proposal: "h-1", initial_prompt: "carry on" });
+  });
+
+  it("is not offered in a repository no project lists", async () => {
+    await open("other");
+    expect(select()).toBeNull();
   });
 });
