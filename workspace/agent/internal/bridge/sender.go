@@ -75,8 +75,9 @@ func drainWith(provs []Provider) {
 			continue
 		}
 		if q.Kind == "question" && told(q.QuestionID) {
-			// The question went out alone before, so what is new is the turn's end.
-			q.Kind, q.Questions = "answer-ready", nil
+			// The question is told alone, so what is new is the turn's end. The entry lets go of the
+			// question's ID: finishing it must not drop the question while that is still retried.
+			q.Kind, q.Questions, q.QuestionID = "answer-ready", nil, ""
 		}
 		seen[q.ID], seen[q.QuestionID] = true, true
 		if q.Delivered == nil {

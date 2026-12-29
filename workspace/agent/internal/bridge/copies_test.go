@@ -142,3 +142,24 @@ func TestDrainDropsTheCopyOfAMessageThatIsHalfOut(t *testing.T) {
 		t.Errorf("%d parts posted, want 3", p.posts)
 	}
 }
+
+// A turn's end that follows its question must not finish it for a connection that is still to get it.
+func TestDrainTurnEndLeavesAPendingQuestionAlone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	Enqueue(Message{ID: "q", Kind: "question"})
+	Enqueue(Message{ID: "end", QuestionID: "q", Kind: "question", Body: "text", OnQuestion: true})
+	up := &partProvider{resumableFake: resumableFake{total: 1, failAt: -1}}
+	down := &namedProvider{flakyProvider{failLeft: 1, events: []string{"question"}}, "slack"}
+	for range 3 {
+		drainWith([]Provider{up, down})
+	}
+	if got := kindsOf(down.got); !slices.Equal(got, []string{"question"}) {
+		t.Errorf("the connection that failed once got %v, want the question", got)
+	}
+	if up.posts != 1 {
+		t.Errorf("the other connection got %d messages, want the question once", up.posts)
+	}
+	if n := len(queueFiles(queueDir())); n != 0 {
+		t.Errorf("queue = %d", n)
+	}
+}

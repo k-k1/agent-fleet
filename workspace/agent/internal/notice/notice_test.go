@@ -499,13 +499,35 @@ func TestAnEventTheBridgeMissedIsQueuedLater(t *testing.T) {
 // file of its own.
 func TestHoldWithoutTheOutboxFile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	e := New("exit", "s1", "claude", "P")
-	if err := hold(e.ID, e, []byte(`{"id":"x","bridge":{"id":"x","kind":"exit"}}`)); err != nil {
+	m := bridge.Message{ID: "x", Kind: "answer-ready", Body: "text"}
+	if err := hold(m, filepath.Join(dir(), "gone.json"), false); err != nil {
 		t.Fatal(err)
 	}
 	RequeueHeld()
-	if got := queued(t); kindsOf(got) != "exit" {
+	if got := queued(t); len(got) != 1 || got[0].ID != "x" || got[0].Body != "text" {
 		t.Errorf("bridge = %+v", got)
+	}
+}
+
+// The outbox shortens a large payload; the chat still gets it whole.
+func TestALargeEventIsHeldWhole(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	unblock := blockQueue(t)
+	answer := New("answer-ready", "s1", "claude", "P")
+	body := strings.Repeat("x", maxPayloadBytes)
+	answer.Payload["body"] = body
+	ask := New("question", "s1", "claude", "P")
+	questions := `[{"question":"Which?","options":[{"label":"A","preview":"` + body + `"}]}]`
+	ask.Payload["questions"] = json.RawMessage(questions)
+	for _, e := range []Event{answer, ask} {
+		if err := Put(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unblock()
+	RequeueHeld()
+	if got := queued(t); len(got) != 2 || got[0].Body != body || string(got[1].Questions) != questions {
+		t.Errorf("%d events in the queue, want both whole", len(got))
 	}
 }
 
@@ -615,6 +637,32 @@ func TestPutTurnEndWithOneFailedWrite(t *testing.T) {
 		}
 		if got := List(); len(got) != 1 || got[0].Kind != "question" {
 			t.Errorf("center = %+v, want the question alone", got)
+		}
+	})
+	t.Run("the end of a question told before cannot be stored", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root writes everywhere")
+		}
+		t.Setenv("HOME", t.TempDir())
+		if err := PutOnce("q", q()); err != nil {
+			t.Fatal(err)
+		}
+		queue := filepath.Join(paths.AgentStateDir(), "bridge-queue")
+		for _, d := range []string{queue, dir()} { // a full disk fails both
+			if err := os.Chmod(d, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
+		}
+		if err := PutTurnEnd("end", "q", q(), ended()); err == nil {
+			t.Error("PutTurnEnd = nil with nothing told")
+		}
+		_, _ = os.Chmod(queue, 0o700), os.Chmod(dir(), 0o700)
+		if err := PutTurnEnd("end", "q", q(), ended()); err != nil {
+			t.Fatal(err)
+		}
+		if got := queued(t); kindsOf(got) != "question,answer-ready" {
+			t.Errorf("bridge = %+v, want the turn's end by the next call", got)
 		}
 	})
 	t.Run("a marker was not written", func(t *testing.T) {

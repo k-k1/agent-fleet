@@ -78,7 +78,7 @@ func Put(e Event) error {
 	if err := os.MkdirAll(dir(), 0o700); err != nil {
 		return err
 	}
-	payload, err := boundPayload(e.Payload)
+	payload, cut, err := boundPayload(e.Payload)
 	if err != nil {
 		return err
 	}
@@ -99,15 +99,17 @@ func Put(e Event) error {
 	if err != nil {
 		return err
 	}
+	outbox := ""
 	if !e.BridgeOnly {
-		if err := fstore.WriteFileAtomic(filepath.Join(dir(), e.ID+".json"), b, 0o600); err != nil {
+		outbox = filepath.Join(dir(), e.ID+".json")
+		if err := fstore.WriteFileAtomic(outbox, b, 0o600); err != nil {
 			return err
 		}
 	}
 	// docs/log/37 contract 4: as soon as the outbox write lands, also queue the event for
 	// the chat bridge. Enqueue writes a single file (the network side is the daemon's
 	// sender) and its error is not returned, so a bridge outage structurally cannot take the
-	// Console notification down with it.
+	// Console notification down with it. Only an event for the bridge alone returns it: nothing was told.
 	if !bridged {
 		return nil
 	}
@@ -119,18 +121,23 @@ func Put(e Event) error {
 		m.Questions = q
 	}
 	if err := bridge.Enqueue(m); err != nil {
-		if herr := hold(m.ID, e, b); herr != nil {
-			log.Printf("notification %s for %s is lost on the chat bridge: %v", e.Kind, e.SessionName, errors.Join(err, herr))
+		if herr := hold(m, outbox, cut); herr != nil {
+			err = errors.Join(err, herr)
+			if e.BridgeOnly {
+				return err
+			}
+			log.Printf("notification %s for %s is lost on the chat bridge: %v", e.Kind, e.SessionName, err)
 		}
 	}
 	return nil
 }
 
 // outboxFile is an event on disk. Bridge is its chat message, for RequeueHeld; Body and Questions are
-// left out of it, being in the payload. List does not return it.
+// left out of it, being in the payload. List does not return it. A held event that is no link to its
+// outbox file has the whole message in Bridge and no payload.
 type outboxFile struct {
 	Event
-	Payload json.RawMessage `json:"payload"` // shadows Event.Payload
+	Payload json.RawMessage `json:"payload,omitempty"` // shadows Event.Payload
 	Bridge  *bridge.Message `json:"bridge,omitempty"`
 }
 
@@ -138,15 +145,30 @@ type outboxFile struct {
 // not look at it, so it outlives the Control Plane's ack.
 const heldExt = ".bridge"
 
-// hold keeps the outbox file b of e for RequeueHeld. A link comes first because it needs no space:
-// a full disk is what mostly fails the queue's write.
-func hold(id string, e Event, b []byte) error {
-	sum := sha256.Sum256([]byte(id))
+// hold keeps m for RequeueHeld. outbox is the event's outbox file, "" without one; cut says that its
+// payload was shrunk. A link to it needs no space, and a full disk is what mostly fails the queue's
+// write; only a shrunk payload is worth trying for a file of its own first.
+func hold(m bridge.Message, outbox string, cut bool) error {
+	sum := sha256.Sum256([]byte(m.ID))
 	held := filepath.Join(dir(), hex.EncodeToString(sum[:])+heldExt)
-	if !e.BridgeOnly && os.Link(filepath.Join(dir(), e.ID+".json"), held) == nil {
+	link := func() error {
+		if outbox == "" {
+			return errors.New("no outbox file")
+		}
+		return os.Link(outbox, held)
+	}
+	if !cut && link() == nil {
 		return nil
 	}
-	return fstore.WriteFileAtomic(held, b, 0o600)
+	b, err := json.Marshal(outboxFile{Bridge: &m})
+	if err != nil {
+		return err
+	}
+	err = fstore.WriteFileAtomic(held, b, 0o600)
+	if err != nil && cut {
+		return link()
+	}
+	return err
 }
 
 // maxHeld bounds the held events, oldest dropped first, as the bridge bounds its queue.
@@ -188,15 +210,17 @@ func RequeueHeld() {
 			continue
 		}
 		m := *f.Bridge
-		var p struct {
-			Body      any             `json:"body"`
-			Questions json.RawMessage `json:"questions"`
-			Truncated bool            `json:"payloadTruncated"`
-		}
-		_ = json.Unmarshal(f.Payload, &p)
-		m.Body, _ = p.Body.(string)
-		if !p.Truncated { // a shrunk list has no options to make buttons of
-			m.Questions = p.Questions
+		if f.Payload != nil {
+			var p struct {
+				Body      any             `json:"body"`
+				Questions json.RawMessage `json:"questions"`
+				Truncated bool            `json:"payloadTruncated"`
+			}
+			_ = json.Unmarshal(f.Payload, &p)
+			m.Body, _ = p.Body.(string)
+			if !p.Truncated { // a shrunk list has no options to make buttons of
+				m.Questions = p.Questions
+			}
 		}
 		if bridge.Enqueue(m) != nil {
 			return // the next one would fail as well

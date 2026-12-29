@@ -25,19 +25,19 @@ const payloadTruncatedKey = "payloadTruncated"
 // carried repaired, and shrunk by shrinkPayload past maxPayloadBytes. Put writes these bytes as
 // they are, so the bound holds on disk; decoding them into the map and encoding again would not
 // (a repaired byte or a number literal can grow). Only the outbox copy is bounded: the chat
-// bridge gets the event as given.
-func boundPayload(p map[string]any) (json.RawMessage, error) {
-	b, err := json.Marshal(p)
+// bridge gets the event as given. cut reports that the payload was shrunk.
+func boundPayload(p map[string]any) (b json.RawMessage, cut bool, err error) {
+	b, err = json.Marshal(p)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !utf8.Valid(b) {
 		b = repairUTF8(b)
 	}
 	if len(b) > maxPayloadBytes {
-		b = shrinkPayload(b, maxPayloadBytes, maxPayloadValue)
+		return shrinkPayload(b, maxPayloadBytes, maxPayloadValue), true, nil
 	}
-	return b, nil
+	return b, false, nil
 }
 
 // shrinkPayload keeps what fits of a JSON object past the bound, in order: each top-level member
