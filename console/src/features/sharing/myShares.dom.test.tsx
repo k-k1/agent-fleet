@@ -48,10 +48,38 @@ it("keeps the list on a failed read, but not the one of another workspace", asyn
   const late = refresh();
   setTenant("b");
   const other = refresh();
+  expect(shown()).toEqual([]); // before any answer
   replies[3]!.fail();
   expect(await other).toBe(false);
   expect(shown()).toEqual([]);
   replies[2]!.ok(["s1"]); // asked in the workspace that was left
   expect(await late).toBe(false);
   expect(shown()).toEqual([]);
+});
+
+it("takes a late answer after a switch away and back, since nothing newer is shown", async () => {
+  const older = refresh();
+  const newer = refresh();
+  replies[1]!.ok(["s1", "s2"]);
+  await newer;
+  setTenant("b");
+  const other = refresh();
+  replies[2]!.fail();
+  await other;
+  setTenant("a");
+  const back = refresh();
+  replies[0]!.ok(["s1"]);
+  expect(await older).toBe(true);
+  expect(shown()).toEqual(["s1"]);
+  replies[3]!.fail();
+  expect(await back).toBe(false);
+});
+
+it("answers true for a failed read when a newer one is already shown", async () => {
+  const older = refresh();
+  const newer = refresh();
+  replies[1]!.ok(["s1"]);
+  await newer;
+  replies[0]!.fail();
+  expect(await older).toBe(true);
 });

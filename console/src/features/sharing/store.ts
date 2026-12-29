@@ -100,18 +100,19 @@ export const useMySharesStore = create<MySharesStore>((set) => ({
   async refresh() {
     const mine = ++sharesAsked;
     const owner = sharesOwnerNow();
+    if (sharesOwner !== owner) {
+      // The list on screen is another workspace's: it goes now, not when the answer is here.
+      sharesOwner = owner;
+      sharesShown = 0;
+      set({ shares: [] });
+    }
     const d = await api("api/session-shares").catch(() => null);
     if (owner !== sharesOwnerNow()) return false;
-    if (d?.error || !Array.isArray(d?.shares)) {
-      if (sharesOwner !== owner) set({ shares: [] });
-      return false;
-    }
-    if (sharesOwner !== owner || mine > sharesShown) {
-      sharesOwner = owner;
+    if (!d?.error && Array.isArray(d?.shares) && mine > sharesShown) {
       sharesShown = mine;
       set({ shares: d.shares });
     }
-    return true;
+    return sharesShown >= mine;
   },
 }));
 
