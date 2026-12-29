@@ -54,14 +54,13 @@ func (k *Keeper) claims() (claims, error) {
 	return out, nil
 }
 
-func (k *Keeper) keepClaim(have claims, c claim) error {
-	have = append(have, c)
-	b, err := json.Marshal(have[max(0, len(have)-maxClaims):])
+func (k *Keeper) saveClaims(c claims) error {
+	b, err := json.Marshal(append(claims{}, c[max(0, len(c)-maxClaims):]...)) // never null
 	if err == nil {
 		err = fstore.WriteFileAtomic(k.claimsPath(), b, 0o600)
 	}
 	if err != nil {
-		return fmt.Errorf("the claim of a summary could not be written: %w", err)
+		return fmt.Errorf("the claims of the summaries could not be written: %w", err)
 	}
 	return nil
 }

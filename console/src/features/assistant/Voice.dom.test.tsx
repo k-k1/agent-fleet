@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Fact, MainView, Message, Voice } from "./api.ts";
 
+const signals: AbortSignal[] = [];
 const calls: { url: string; method?: string; body: unknown }[] = [];
 let main: (body: { refresh?: string }) => Response | Promise<Response>;
 let message: () => Response | Promise<Response>;
@@ -18,7 +19,10 @@ vi.stubGlobal(
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ url, method: init?.method, body });
     if (url.includes("api/assistant/main")) return main(body);
-    if (url.includes("api/assistant/messages/")) return message();
+    if (url.includes("api/assistant/messages/")) {
+      signals.push(init!.signal!);
+      return Promise.race([message(), new Promise<never>((_, no) => init!.signal!.addEventListener("abort", () => no(new Error("aborted"))))]);
+    }
     if (url.includes("api/assistant/voice")) return init?.method === "POST" ? setVoice(body) : voiceNow();
     return json({});
   }),
@@ -39,6 +43,7 @@ const { VoiceSettings } = await import("./VoiceSettings.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useSettingsUI } = await import("../settings/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { setFoldScope } = await import("../../lib/foldStore.ts");
 const { setLocale } = await import("../../lib/i18n/index.ts");
 
 const at = "2026-12-29T00:00:00Z";
@@ -77,6 +82,7 @@ beforeEach(() => {
   setLocale("en");
   localStorage.clear();
   calls.length = 0;
+  signals.length = 0;
   below = false;
   above = false;
   message = () => json({});
@@ -304,6 +310,13 @@ describe("a summary of a model's", () => {
     await settle();
     expect(posted("assistant/main")).toHaveLength(2);
     expect(button("New summary")!.disabled).toBe(false);
+    expect(host.textContent).toContain("so it has fixed wording");
+    expect(posted("assistant/read")).toEqual([]); // the Agent may still write it
+    await press("New summary"); // refused while it does
+    await press("New summary");
+    const ids = (posted("assistant/main") as { refresh?: string }[]).flatMap((b) => b.refresh ?? []);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
 
     await act(async () => root.unmount());
     root = createRoot(host);
@@ -324,7 +337,9 @@ describe("a summary of a model's", () => {
     await show(<AssistantMain />);
     await poll();
     message = () => json(summary({ said }));
+    expect(signals[0].aborted).toBe(false);
     await act(async () => await vi.advanceTimersByTimeAsync(10_000));
+    expect(signals[0].aborted).toBe(true);
     await poll();
     await settle();
     expect(host.textContent).toContain("I would look at the log.");
@@ -382,6 +397,20 @@ describe("New summary", () => {
     expect(presses()[1]).toBe(presses()[0]);
     await press("New summary"); // the last was answered without a message of its own and with none being written
     expect(presses()[2]).not.toBe(presses()[0]);
+  });
+
+  it("is not sent as another tenant's", async () => {
+    main = () => json(view({}));
+    await show(<AssistantMain />);
+    calls.length = 0;
+    await act(async () => {
+      setFoldScope({ tenant: "other" }); // changed, and not drawn yet
+      button("New summary")!.click();
+      expect(calls).toEqual([]);
+    });
+    await settle();
+    expect(presses()).toEqual([]);
+    setFoldScope({ tenant: "" });
   });
 
   it("works while the daily summary is paused", async () => {

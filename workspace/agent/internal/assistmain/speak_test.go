@@ -303,7 +303,7 @@ func TestWithoutItsClaimASummaryIsNotBeingWritten(t *testing.T) {
 			}
 			return path
 		}
-		_, err := f.k.Open(context.Background(), Handed{signed: true})
+		_, err := f.k.Open(context.Background(), Handed{Refresh: "p1", signed: true})
 		f.k.writes.Wait()
 		asked.Store(1000)
 		rec, err2 := f.k.load()
@@ -319,6 +319,13 @@ func TestWithoutItsClaimASummaryIsNotBeingWritten(t *testing.T) {
 			}
 			_, claimed := os.Stat(f.k.claimsPath())
 			fixed = fixed || err == nil && m.Said == nil && claimed != nil
+		}
+		if v := f.refresh("p1"); len(v.Messages) != 1 || v.Messages[0].Press != "p1" {
+			t.Errorf("path %d (%v): the press was lost: %+v", n, err, v.Messages)
+		}
+		f.k.writes.Wait()
+		if err != nil && len(*calls) != 1 {
+			t.Errorf("path %d (%v): %d calls after it was sent again", n, err, len(*calls))
 		}
 	}
 	if !fixed {
@@ -382,6 +389,17 @@ func TestAStateOfANewerAgentKeepsItsMessage(t *testing.T) {
 	_ = os.WriteFile(f.k.Path(), []byte(strings.Replace(string(b), `"kind":"summary"`, `"kind":"summary","said":{"state":"later"}`, 1)), 0o600)
 	if v := f.open(); len(v.Messages) != 1 || v.Messages[0].Said == nil || v.Messages[0].Said.State != SaidFailed {
 		t.Errorf("messages = %+v", v.Messages)
+	}
+}
+
+// The destination can be found out while a change is being stored.
+func TestAChangeAnswersWhatItCompared(t *testing.T) {
+	f := setup(t)
+	f.to = chatx.Destination{Kind: "claude", Route: "anthropic-subscription"}
+	asked := 0
+	f.k.To = func() (chatx.Destination, bool) { asked++; return f.to, asked > 1 }
+	if v := f.change(VoiceChange{Seen: &f.to}); v.Seen || !v.Checking {
+		t.Errorf("voice = %+v", v)
 	}
 }
 

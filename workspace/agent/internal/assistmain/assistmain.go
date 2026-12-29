@@ -217,6 +217,7 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		return View{}, fmt.Errorf("the main conversation could not be written: %w", err)
 	}
 	var writing *Message
+	claimed := false
 	if day, due := rec.due(asked, k.Now(), press); due {
 		n := min(len(facts), maxProposals)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
@@ -227,9 +228,11 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		// Before the message: without its claim nothing may be shown as being written. A press is
 		// claimed in fixed wording too, or it would count as a new one on another day.
 		if err == nil && (writing != nil || press != "") {
-			if err := k.keepClaim(claims, claim{ID: m.ID, Day: day, Press: press}); err != nil {
+			if err := k.saveClaims(append(slices.Clone(claims), claim{ID: m.ID, Day: day, Press: press})); err != nil {
 				log.Printf("assistant: %v", err)
 				m.Said, writing = nil, nil
+			} else {
+				claimed = true
 			}
 		}
 		rec.say(m)
@@ -238,6 +241,11 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 		// Checked last thing before the record is replaced: a summary nobody was shown would stand
 		// for the whole day, and the waits before it (the collection, the lock, the disk) are long.
 		if err := k.save(rec, ctx.Err); err != nil {
+			if claimed { // no call was made, and the same press may come again
+				if err := k.saveClaims(claims); err != nil {
+					log.Printf("assistant: %v", err)
+				}
+			}
 			return View{}, err
 		}
 	}

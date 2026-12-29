@@ -88,6 +88,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   }, []);
 
   const load = useCallback(async (refresh?: string) => {
+    if (rev !== getFoldScopeRev()) return false; // it would go out as the other user's or tenant's
     const mine = ++seq.current;
     setLoading(true);
     const r = await assistantMain(refresh).catch(() => null);
@@ -98,12 +99,12 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       return false;
     }
     setFailed(false);
-    setView({ ...r, messages: r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? notWritten(m) : m)) });
+    setView({ ...r, messages: r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? drop(m) : m)) });
     if (r.voice) putVoice(r.voice);
     if (r.voice && !r.voice.seen) shownFor.current = null; // another tab can have been told of another one
     // Without a message of its own the press waits for the summary that is being written. With none
     // being written it never gets one (an older Control Plane).
-    const other = r.messages?.some((m) => m.said?.state === "writing" && !dropped.current.has(m.id));
+    const other = r.messages?.some((m) => m.said?.state === "writing");
     if (r.messages?.some((m) => m.press === press.current) || (refresh && r.workspace === "read" && !other)) press.current = "";
     if (refresh) queued.current = !!press.current && r.workspace === "read";
     const last = r.messages?.at(-1)?.id;
@@ -144,16 +145,19 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       setView((now) => now && {
         ...now,
         voice: now.voice && { ...now.voice, checking: false },
-        messages: now.messages?.map((m) => (m.id === writing ? notWritten(m) : m)),
+        messages: now.messages?.map((m) => (m.id === writing ? drop(m) : m)),
       });
     };
     let gone = false;
+    const ctl = new AbortController();
     const timer = setTimeout(async () => {
       if (!document.hidden) {
+        const late = setTimeout(() => ctl.abort(), MAX_WAIT_MS);
         const [m, v] = await Promise.all([
-          writing ? answered(assistantMessage(writing)) : null,
-          checking ? answered(assistantVoice()) : null,
+          writing ? assistantMessage(writing, ctl.signal).catch(() => null) : null,
+          checking ? assistantVoice(ctl.signal).catch(() => null) : null,
         ]);
+        clearTimeout(late);
         if (gone || rev !== getFoldScopeRev()) return;
         if (++looks.current >= MAX_LOOKS) return giveUp();
         if (m && "error" in m && (m.error.status === 404 || m.error.code === "http_404")) {
@@ -175,6 +179,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     return () => {
       gone = true;
       clearTimeout(timer);
+      ctl.abort();
     };
   }, [writing, checking, tick, rev, putVoice, load]);
 
@@ -318,11 +323,9 @@ const POLL_MS = 3000;
 const MAX_LOOKS = 100; // longer than the Agent waits for a call
 const MAX_WAIT_MS = 10_000;
 
-/** The answer, or null when there is none in time. */
-const answered = <T,>(p: Promise<T>): Promise<T | null> =>
-  Promise.race([p.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), MAX_WAIT_MS))]);
-
-const notWritten = (m: Message): Message => ({ ...m, said: { state: "failed" } });
+const drop = (m: Message): Message => ({ ...m, said: { state: "dropped" } });
+/** The Agent may still write it. */
+const unfinished = (m: Message) => m.said?.state === "writing" || m.said?.state === "dropped";
 
 /** Whether something lies over the text of el, or cuts it off at a side. */
 function textCovered(el: Element): boolean {
@@ -473,7 +476,7 @@ function Talk({ view, newFrom, place, onTodo, onSeen, reload, first, children }:
         <Fragment key={m.id}>
         {m.id === newFrom && first}
         {/* One that is being written has nothing to have read yet. */}
-        <div data-msg={m.said?.state === "writing" ? undefined : m.id} data-new={m.id === newFrom ? "" : undefined}>
+        <div data-msg={unfinished(m) ? undefined : m.id} data-new={m.id === newFrom ? "" : undefined}>
           {m.id === newFrom && i > 0 && <div className="asstmain-new">{tr("asst.main.new")}</div>}
           {m.kind === "thread" && m.thread ? (
             <ThreadMessage m={m} view={view} opens={opens}>
@@ -506,7 +509,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
         {said?.opening ||
           (facts.length ? tCount("asst.main.opening", facts.length + more) : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none"))}
       </p>
-      {(m.said?.state === "writing" || m.said?.state === "failed") && (
+      {m.said && !said && (
         <p className="asstmain-faint" role="status">
           {tr(m.said.state === "writing" ? "asst.main.said.writing" : "asst.main.said.failed")}
         </p>

@@ -81,11 +81,11 @@ func (k *Keeper) voiceNow() (Voice, *VoiceView) {
 		log.Printf("assistant: %v", err)
 		return Voice{}, nil
 	}
-	return v, k.viewOf(v)
+	to, known := k.To()
+	return v, viewOf(v, to, known)
 }
 
-func (k *Keeper) viewOf(v Voice) *VoiceView {
-	to, known := k.To()
+func viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 	out := &VoiceView{Checking: !known, Off: v.Off, Extracts: !v.NoExtracts}
 	if known && to.Whole() {
 		out.To = &to
@@ -107,7 +107,8 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 	}
 	// A tab can still show the message of a destination that has changed since. It must not take the
 	// place of what was shown for the present one.
-	if to, known := k.To(); c.Seen != nil && known && *c.Seen == to {
+	to, known := k.To() // once: the answer has to say what was compared
+	if c.Seen != nil && known && *c.Seen == to {
 		v.Seen = c.Seen
 	}
 	if c.Off != nil {
@@ -123,5 +124,5 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the voice could not be written: %w", err)
 	}
-	return k.viewOf(v), nil
+	return viewOf(v, to, known), nil
 }

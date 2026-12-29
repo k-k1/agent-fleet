@@ -63,7 +63,8 @@ export interface Message {
 /** Text of a model's, which can repeat what other people wrote: drawn as text, never as markup or a
  *  link. The actions come from the fact. */
 export interface Said {
-  /** "writing", "done" or "failed". Only a done one has more than its state. */
+  /** "writing", "done" or "failed". Only a done one has more than its state. The view adds "dropped"
+   *  for one that the Agent still called "writing" when the view stopped following it. */
   state: string;
   opening?: string;
   proposals?: SaidOf[];
@@ -201,8 +202,9 @@ export interface MainView {
 export const assistantMain = (refresh?: string): Promise<MainView | { error: ApiError }> =>
   apiJSON("api/assistant/main", "POST", refresh ? { refresh } : {});
 /** One message, to follow a summary that is being written. Nothing is collected. */
-export const assistantMessage = (id: string): Promise<Message | { error: ApiError }> => apiJSON(`api/assistant/messages/${encodeURIComponent(id)}`, "GET");
-export const assistantVoice = (): Promise<Voice | { error: ApiError }> => apiJSON("api/assistant/voice", "GET");
+export const assistantMessage = (id: string, signal?: AbortSignal): Promise<Message | { error: ApiError }> =>
+  apiJSON(`api/assistant/messages/${encodeURIComponent(id)}`, "GET", undefined, undefined, { signal });
+export const assistantVoice = (signal?: AbortSignal): Promise<Voice | { error: ApiError }> => apiJSON("api/assistant/voice", "GET", undefined, undefined, { signal });
 export const setAssistantVoice = (change: { seen?: Destination; off?: boolean; extracts?: boolean }): Promise<Voice | { error: ApiError }> =>
   apiJSON("api/assistant/voice", "POST", change);
 export const assistantRead = (id: string): Promise<unknown> => apiJSON("api/assistant/read", "POST", { id });
