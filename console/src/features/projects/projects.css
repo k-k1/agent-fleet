@@ -1,0 +1,10 @@
+.pjx-modal { width: min(620px, 96vw); }
+.pjx-modal textarea { resize: vertical; }
+.pjx-list { list-style: none; margin: 0; padding: 0; }
+.pjx-row { display: flex; align-items: flex-start; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--border2); }
+.pjx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.pjx-repos { border: 0; margin: 0; padding: 0; min-width: 0; }
+.pjx-repo { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; overflow-wrap: anywhere; }
+.pjx-warn { color: var(--warn); font-size: var(--fs-12); }
+.pjx-error { color: var(--err); }
+p.pjx-warn, p.pjx-error { margin: 0; }

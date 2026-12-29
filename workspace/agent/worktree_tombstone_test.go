@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -561,7 +562,7 @@ func TestWorktreePurgeUnpinsOutsideTheCleanupLock(t *testing.T) {
 	e := tombstoneSetup(t)
 	id := worktreeDeletedWithEntry(t, e)
 	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		sessionx.WithCleanupLock(func() {})
+		cleanupx.WithCleanupLock(func() {})
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(probe.Close)

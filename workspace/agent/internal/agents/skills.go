@@ -2,7 +2,7 @@ package agents
 
 // SkillsLayouter is an optional Agent capability: where the kind's CLI discovers the skills and
 // commands a member can invoke, which the session skill picker, the launch modal's first-prompt
-// list and the repository Skills view are built from (sessionx/session_skills.go). A kind
+// list and the repository Skills view are built from (skillsx/session_skills.go). A kind
 // without it offers no skills at all (shell, ssm). It is resolved by exact registry key.
 type SkillsLayouter interface {
 	SkillsLayout() SkillsLayout

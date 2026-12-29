@@ -1,8 +1,9 @@
-package sessionx
+package skillsx
 
 import (
 	"path/filepath"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/kinds"
 )
@@ -10,7 +11,7 @@ import (
 // skillsLayoutOf is kind's agents.SkillsLayout, by exact registry key: an unknown or alternate
 // spelling has no skills.
 func skillsLayoutOf(kind string) (agents.SkillsLayout, bool) {
-	a, _ := RegisteredAgent(kind)
+	a, _ := agentreg.Lookup(kind)
 	l, ok := a.(agents.SkillsLayouter)
 	if !ok {
 		return agents.SkillsLayout{}, false

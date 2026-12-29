@@ -35,16 +35,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cleanupx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/rmtree"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
-// cleanupStoreDir is sessionx's CleanupArchiveDir: the cache orphan scan reads the same
+// cleanupStoreDir is cleanupx's CleanupArchiveDir: the cache orphan scan reads the same
 // directory to learn which sessions a restore could bring back, and one definition keeps
 // the two from drifting apart.
-func cleanupStoreDir() string { return sessionx.CleanupArchiveDir() }
+func cleanupStoreDir() string { return cleanupx.CleanupArchiveDir() }
 
 // cleanupArchivedSession is one session captured in an archive: enough to restore the
 // listed row (meta) and the conversation (jsonl payloads, stored as tar entries). The same
@@ -180,7 +181,7 @@ func writeCleanupBundleIn(root *os.Root, m *cleanupManifest, payloads map[string
 			}
 		}
 		if pending {
-			sessionx.WithCleanupLock(open)
+			cleanupx.WithCleanupLock(open)
 		} else {
 			open()
 		}
@@ -616,7 +617,7 @@ func sweepStrayRestoreRecords(trash *os.Root) {
 		if !validArchiveID(id) {
 			continue
 		}
-		sessionx.WithCleanupLock(func() {
+		cleanupx.WithCleanupLock(func() {
 			if trashPending(id) || restoreRunning(trash, id) || entryHasArchiveFiles(trash, id) {
 				return
 			}
@@ -963,7 +964,7 @@ func restoreCleanupArchive(id string) (map[string]any, error) {
 			releaseRestoring()
 		}
 	}()
-	sessionx.WithCleanupLock(func() {
+	cleanupx.WithCleanupLock(func() {
 		if err := checkRestoreArchive(root, id, archiveInfo); err != nil {
 			handErr = err
 			return

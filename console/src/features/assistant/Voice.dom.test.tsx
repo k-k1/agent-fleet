@@ -513,13 +513,14 @@ describe("messages during the day", () => {
     setVoice = () => json({ seen: false, off: false, extracts: true, ...day, shown: 2 });
     await show(<AssistantMain />);
     expect(host.textContent).toContain("nothing is sent");
-    expect(host.textContent).toContain("At most 5 messages a day, none from 22:00 to 08:00.");
+    expect(host.textContent).toContain("A summary at 08:00 while the workspace runs, and at most 5 messages a day, none from 22:00 to 08:00.");
     expect(host.textContent).not.toContain("Sent to:");
     expect(posted("voice")).toEqual([{ terms: 2 }]);
     main = () => json(view({ ...day, seen: false, shown: 0 })); // a model can be used now
     setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     await settle();
+    expect(host.textContent).toContain("at 08:00 while the workspace runs, or else when you first open this view");
     expect(host.textContent).toContain("Sent to: Anthropic");
     expect(posted("voice")[1]).toEqual({ seen: to, terms: 2 });
   });

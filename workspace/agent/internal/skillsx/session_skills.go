@@ -1,4 +1,5 @@
-package sessionx
+// Package skillsx lists the skills and commands a session or a repository can invoke, per agent kind.
+package skillsx
 
 import (
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetskills"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/frontmatter"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/harness"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -312,7 +314,7 @@ func appendForeignRoot(out []sessionSkill, seen map[string]bool, root, source, o
 		if strings.Contains(string(b), fleetskills.Marker) {
 			continue
 		}
-		fm, _ := splitFrontmatter(string(b))
+		fm, _ := frontmatter.Split(string(b))
 		if isNo(fm["user-invocable"]) {
 			continue
 		}
@@ -490,7 +492,7 @@ func readSkillEntries(root, source string) []sessionSkill {
 		if err != nil {
 			continue
 		}
-		meta, _ := splitFrontmatter(string(b))
+		meta, _ := frontmatter.Split(string(b))
 		if isNo(meta["user-invocable"]) {
 			continue
 		}
