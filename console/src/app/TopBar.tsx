@@ -185,7 +185,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
             </span>
           )}
           <span className="brand-name">
-            Agent Fleet <span className="brand-sub">Console</span>
+            Agent Fleet<span className="brand-sub"> Console</span>
           </span>
         </div>
       </div>

@@ -470,6 +470,14 @@
     flex-wrap: wrap;
     justify-content: flex-end;
   }
+  /* A narrow left group breaks before "Console", never inside the name: the break
+     opportunity is the space that TopBar.tsx puts inside .brand-sub. */
+  .brand-name {
+    white-space: nowrap;
+  }
+  .brand-sub {
+    white-space: normal;
+  }
   .topbar-right > .acct:not(.appr) {
     flex: 1 1 56px;
     min-width: 0;
@@ -484,7 +492,8 @@
   /* A popover hangs below the whole bar, so it never covers a second row: the bar is its
      containing block (top: 100% = the bar's height). It stays right-aligned to its button
      through the static position a flex container gives an absolute child, which is why the
-     wrapper is a flex box and the popover sets neither left nor right. */
+     wrapper is a flex box and the popover puts the base right: 0 back to auto and must not
+     be given a left. */
   .topbar {
     position: relative;
   }

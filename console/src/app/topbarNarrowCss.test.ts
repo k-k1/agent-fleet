@@ -69,6 +69,12 @@ describe("top bar just above the phone breakpoint", () => {
     expect(r[".topbar-left"]).toMatch(/width:\s*min-content;/);
   });
 
+  it("breaks the wordmark before Console, not inside the name", () => {
+    const r = wideRules();
+    expect(r[".brand-name"]).toMatch(/white-space:\s*nowrap;/);
+    expect(r[".brand-sub"]).toMatch(/white-space:\s*normal;/);
+  });
+
   // The account item's basis is what counts when the line is broken, so the email gives way
   // before a button moves to a second row.
   it("lets the account name ellipsise before wrapping", () => {
@@ -118,6 +124,8 @@ describe("top bar popovers", () => {
     ]) {
       expect(body).toMatch(/top:\s*calc\(100% \+ 1px\);/);
       expect(body).toMatch(/right:\s*auto;/);
+      // A left of its own would override the static position and detach it from its button.
+      expect(body).not.toMatch(/left:/);
     }
     expect(r[".topbar-right > .notification-wrap > .notification-panel"]).toMatch(/max-height:[^;]*100% - /);
     expect(r[".topbar-right > .appr > .appr-menu"]).toMatch(/max-height:[^;]*100% - /);
