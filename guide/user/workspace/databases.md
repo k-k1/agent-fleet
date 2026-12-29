@@ -75,7 +75,7 @@ is running.
 | Delete | Deletes one database with everything in it. Connections still open are cut. |
 | Reset | Empties one database (drops and recreates it). |
 
-- When the working copy's one database is not enough (a throwaway schema, a second one for the same project, one shared between sessions), use **Create**.
+- When the working copy's one database is not enough (a throwaway schema, a second one for the same working copy, one shared between sessions), use **Create**.
 - A name takes lower-case letters, digits and `_`, must not start with a digit, and is at most 63 characters.
 - **Start with the workspace** appears only for an engine that has been started at least once. A database uses memory even when idle, so it is off by default.
 

@@ -37,7 +37,7 @@ Open **⚙ Settings → Agent memory → Settings**. This view works even while 
 - On takes effect **from the next session started**. Off refuses running sessions' reads and writes at once.
 - Each agent's instruction file gets a short fixed note that the memory tools exist and when to call them. It never holds memories. Turning the switch off removes that part only, without touching your own text.
 - Cursor has no place for an instruction file, so the same guidance is in the tool descriptions.
-- Local-model (lcpp) sessions start with the index of their repository's memory in their system prompt.
+- Local-model (lcpp) sessions start with an index of the memory they can read (their repository's or the shared Spaces scope, and the user-wide one) in their system prompt.
 - The Memories and Changes tabs work even with the switch off.
 
 ## Synchronize Claude Code memory

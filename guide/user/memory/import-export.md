@@ -133,7 +133,7 @@ Turning the switch off writes every repository back by itself. Use this screen t
 or after switching Claude Code's own memory back on.
 
 1. Press **"Start"** on Write back to Claude Code.
-2. Pick a repository.
+2. Pick a repository. A scope with no main working copy recorded, such as **Spaces**, is listed but cannot be picked.
 3. Read the preview, tick any conflict you want replaced, and press **"Write back ({n} changes)"**.
 
 | Preview status | On write-back |
@@ -155,11 +155,11 @@ or after switching Claude Code's own memory back on.
 ## Move memories of a repository whose folder is gone
 
 A repository's memories are tied to its folder. A repository you renamed, moved or cloned again starts with none,
-and no session can read the old ones any more. This moves them into the repository that replaces it.
+and no session can read the old ones any more. This moves them into the repository that replaces it, or into another memory scope.
 
 1. Press **"Start"** on Move memories of a repository whose folder is gone.
 2. In Move from, pick the repository whose working copy is gone (its memory count is shown).
-3. In Move into, pick the repository that replaces it (one that has memories or a working copy under `~/repos`).
+3. In Move into, pick the repository that replaces it (one that has memories or a working copy under `~/repos`). **Spaces** is offered too once it holds memories; the sessions of all your spaces read what you move there.
 4. Read the preview and press **"Move {n} memories"**.
 
 When exactly one working copy is the same repository cloned again, it is suggested as the target. **"Review the move"** fills in the two choices
@@ -173,7 +173,7 @@ and shows the preview. Nothing moves until you confirm.
 
 - The new name is `<name>-moved`, then `<name>-moved-2`, `<name>-moved-3` and so on.
 - A memory that changed since the preview, or a file that looks like it contains a secret, stays with the old repository.
-- Each memory becomes two entries in the Changes view, one in each repository. Either can be reverted.
+- Each memory becomes two entries in the Changes view, one where it was and one where it went. Either can be reverted.
 - If the move stops part-way, nothing is lost. Preview and move again and it finishes where it stopped.
 - This runs from the Console only.
 

@@ -1089,7 +1089,7 @@ export const sessions = {
   "ovw.board.empty_in_project_hint": "ほかのカードを見るには、ヘッダーで「すべてのカード」を選んでください。",
   "ovw.board.show_more": "残り {n} 件を表示",
   "ovw.board.show_less": "{n} 件を再び隠す",
-  "ovw.board.count_hint": "このボードのカード数（作業セットとリポジトリで絞り込み後）",
+  "ovw.board.count_hint": "このボードのカード数（作業セットとボードの絞り込み後）",
   "ovw.board.empty": "ボードに表示するものがありません",
   "ovw.board.empty_hint": "カードは作業項目のクエリとセッションから作られます。作業項目のない停止中セッションも出すには「停止中も表示」をオンにしてください。",
   "ovw.board.open_item": "{key} {title}（詳細を開く）",

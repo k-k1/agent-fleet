@@ -20,7 +20,7 @@ Write its findings into the memories and agents read them as suspect.
 
 1. Open **⚙ Settings → Agent memory → Import & export**.
 2. Under Maintenance, press **Start** on **Memory lint report**.
-3. In **Scope**, pick a repository or **User memory**.
+3. In **Scope**, pick a repository, **Spaces** or **User memory**.
 
 ![The Memory lint report: the scope picker, the summary, the findings per memory, the Document targets section with one renamed file to re-point, the Retired terms box and Proposed retired terms](../../assets/memory-lint-en-light.webp)
 
@@ -61,7 +61,7 @@ Run `af-memory lint --apply` in a terminal (the scope flags are the same as for 
 
 ## Configure automatic lint marks
 
-Turn on **Automatic lint marks** in **⚙ Settings → Agent memory → Settings** and the same thing as `af-memory lint --apply` runs by itself over user memory and every repository that holds memory.
+Turn on **Automatic lint marks** in **⚙ Settings → Agent memory → Settings** and the same thing as `af-memory lint --apply` runs by itself over user memory and every other scope that holds memory.
 
 - It is **off by default**. "Let sessions use Agent Fleet memory" must be on too.
 - It uses no model and spends no tokens. It is separate from the Memory tidy-up (suggestions) switch.
@@ -104,7 +104,7 @@ Each repair quotes the revision the report showed, so a memory that changed sinc
 A memory that several sessions confirmed is worth putting into the repository's own documents, where every member and every agent reads it.
 
 1. Open **⚙ Settings → Agent memory → Import & export**.
-2. Under Maintenance, press **Start** on **Promote to repository documents**, and pick the repository.
+2. Under Maintenance, press **Start** on **Promote to repository documents**, and pick the repository. **Spaces** is listed when it holds memories, but it has no repository to propose a document for.
 3. The candidates are listed with how many sessions confirmed them. **Not yet** lists the others with what they miss.
 4. **Propose** builds the change: the document and section, the text, and a patch. The secret scan and the repository's own pre-commit hook run in a temporary clone. The proposal is ready when both checks pass.
 5. Copy the patch and open the pull request yourself, or ask a session to. Agent Fleet never commits, pushes or opens one.

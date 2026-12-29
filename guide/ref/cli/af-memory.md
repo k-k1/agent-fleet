@@ -37,7 +37,7 @@ af-memory --help
 | `import` | Imports a Claude project's memory | Yes, without `--dry-run` |
 | `muse-import-sources` | Lists the muse folders that can be imported | No |
 | `muse-import` | Imports muse's notes | Yes, without `--dry-run` |
-| `export-sources` | Lists the repositories whose memory can be written back to Claude Code | No |
+| `export-sources` | Lists the memory scopes for a write-back to Claude Code, with the reason when one cannot be written back (Spaces never can) | No |
 | `export` | Writes a repository's memory back into Claude Code's own memory | Yes, without `--dry-run` |
 | `lint` | Checks the memories and prints a report | Only with `--apply` |
 | `promote-candidates` | Lists the repository memories worth proposing to the repository's documents | No |
@@ -197,7 +197,7 @@ af-memory lint [--user | --project <id or name>] [--json] [--apply]
 |---|---|
 | (no scope) | Checks the user-wide memory and every other scope that holds memory. |
 | `--user` | Checks the user-wide memory only. |
-| `--project <id or name>` | Checks one repository's (or the spaces') memory only. Not together with `--user`. |
+| `--project <id or name>` | Checks one memory scope only: a repository, or `spaces` for the one all spaces share. Not together with `--user`. |
 | `--json` | Prints the report as JSON. |
 | `--apply` | Writes what it finds into the memories as reasons ([`--apply`](#apply-findings)). |
 
@@ -259,8 +259,8 @@ af-memory promote-candidates [--project <id or name>] [--days N] [--json]
 
 | Option | Meaning |
 |---|---|
-| (no `--project`) | Lists every repository that holds memory. |
-| `--project <id or name>` | Lists one repository only. |
+| (no `--project`) | Lists every scope that holds memory. Only a repository's memories can become a proposal. |
+| `--project <id or name>` | Lists one scope only. |
 | `--days N` | How long the current revision must have stood unchanged, from 1 to 90 days. Default 7. |
 | `--json` | Prints the list as JSON. |
 

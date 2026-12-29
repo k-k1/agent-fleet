@@ -369,7 +369,7 @@ export const repos = {
   "rp.vcs_svn": "Subversion",
   "rp.vcs_new": "新規フォルダ",
   "rp.create_folder": "作成",
-  "rp.new_folder_ph": "my-project",
+  "rp.new_folder_ph": "my-app",
   "rp.new_folder_hint": "~/repos の下に空のフォルダを作り、git init まで済ませます（クローン元は不要）。リモートは後から追加できます。",
   "rp.new_folder_taken": "その名前の作業ディレクトリはすでにあります。",
   "rp.init_failed": "フォルダを作成できませんでした: {err}",

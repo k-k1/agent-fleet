@@ -1079,7 +1079,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "ovw.board.empty_in_project_hint": "Choose All cards in the header to see the rest.",
   "ovw.board.show_more": "Show {n} more",
   "ovw.board.show_less": "Hide {n} again",
-  "ovw.board.count_hint": "Cards on this board (after the working-set and repository filters)",
+  "ovw.board.count_hint": "Cards on this board (after the working set and the board's filter)",
   "ovw.board.empty": "Nothing on the board",
   "ovw.board.empty_hint": "Cards come from your work item queries and from sessions. Turn on \"Show stopped\" to include stopped sessions with no work item.",
   "ovw.board.open_item": "{key} {title} (opens the details)",

@@ -30,7 +30,7 @@ af-clean --help
 | Kind | Removable items | Eligibility |
 |---|---|---|
 | `worktree` | `node_modules`, `.next`, `target` and `.gradle` within a Git worktree | The worktree has been untouched for 30 days, has no uncommitted or untracked changes, and is unused by sessions and processes. |
-| `cache` | Package manager caches for go-build, npm, uv, pip, Maven and Gradle versions that no repository pins | The cache is nonempty, is unused by builds and installs, and is listed by the Agent. |
+| `cache` | Package manager caches for go-build, npm, uv, pip, Maven, and Gradle versions that no Gradle wrapper under `~/repos` asks for and SDKMAN has not installed | The cache is nonempty, is unused by builds and installs, and is listed by the Agent. |
 
 The command removes only these items and preserves the worktree itself. The Console provides separate views and confirmations for the trash, session archives, leftover files, `~/.af-work` and the home disk breakdown.
 
