@@ -173,7 +173,7 @@ func TestRepoState(t *testing.T) {
 	check("another repository", RepoReplaced)
 	remove()
 	clone(t, h, fork, "api")
-	check("a fork: same history, other remote", RepoReplaced)
+	check("a fork: same history, other remote", RepoUnconfirmed)
 	remove()
 	clone(t, h, "file://"+src, "api", "--depth", "1")
 	git(t, dir, "remote", "set-url", "origin", src)
@@ -284,29 +284,21 @@ func TestRemoteIsStoredWithoutCredentials(t *testing.T) {
 }
 
 func TestRemoteKey(t *testing.T) {
-	same := []string{
-		"git@example.com:team/app.git", "ssh://git@Example.com/team/app", "ssh://git@example.com:22/team/app.git",
-		"https://example.com/team/app.git/", "https://user:x@example.com:443/team/app",
-	}
-	for _, r := range same {
-		if remoteKey(r) != remoteKey(same[0]) {
-			t.Errorf("%s is another repository than %s", r, same[0])
-		}
-	}
-	apart := []string{
-		same[0], "git@example.com:team/App.git", "ssh://git@example.com:2222/team/app.git",
-		"ssh://git@example.com:2223/team/app.git", "alice@example.com:team/app", "https://example.com/team/app?r=1",
-		"/src/App", "/src/app", "file:///src/app", "ext::ssh a", "ext::ssh b",
-	}
-	seen := map[string]string{}
-	for _, r := range apart {
-		if other, ok := seen[remoteKey(r)]; ok {
-			t.Errorf("%s and %s are taken for one repository", r, other)
-		}
-		seen[remoteKey(r)] = r
+	if remoteKey("https://user:x@example.com/team/app.git") != remoteKey("https://example.com/team/app.git") {
+		t.Error("a login makes another repository")
 	}
 	if remoteKey(" ") != "" {
 		t.Error("no remote has a key")
+	}
+	seen := map[string]string{}
+	for _, r := range []string{
+		"https://example.com/team/app", "https://example.com/team/app.git", "https://example.com:8443/team/app",
+		"git@example.com:team/app", "ssh://git@example.com/team/app", "/src/App", "/src/app", "ext::ssh a", "ext::ssh b",
+	} {
+		if other, ok := seen[remoteKey(r)]; ok {
+			t.Errorf("%s and %s are taken for one address", r, other)
+		}
+		seen[remoteKey(r)] = r
 	}
 }
 
@@ -320,7 +312,8 @@ func TestCompareNeedsBothSides(t *testing.T) {
 		{Identity{Remote: "r", Roots: a}, Identity{Remote: "r", Roots: b}, RepoOK},
 		{Identity{Roots: a}, Identity{Roots: a}, RepoUnconfirmed},
 		{Identity{Remote: "r"}, Identity{Remote: "r"}, RepoUnconfirmed},
-		{Identity{Remote: "r", Roots: a}, Identity{Remote: "s"}, RepoReplaced},
+		{Identity{Remote: "r", Roots: a}, Identity{Remote: "s"}, RepoUnconfirmed},
+		{Identity{Remote: "r", Roots: a}, Identity{Remote: "s", Roots: a}, RepoUnconfirmed},
 		{Identity{Roots: a}, Identity{Remote: "r", Roots: []string{"9"}}, RepoReplaced},
 	} {
 		if got := c.was.compare(c.is); got != c.want {
@@ -400,8 +393,60 @@ func TestSwapDuringALook(t *testing.T) {
 	if got := r.State(); got != RepoUnconfirmed {
 		t.Errorf("during the swap: %s", got)
 	}
+}
+
+// The folder and its marker stay, and only what git answers changes.
+func TestChangeInPlaceDuringALook(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	dir := clone(t, h, src, "api")
+	mine := git(t, dir, "rev-parse", "HEAD")
+	r := mustCreate(t, Draft{Name: "p", Repos: []RepoRef{{Folder: "api"}}}).Repos[0]
+	r.WorkingCopyID = "wc_other"
+	tree := git(t, dir, "rev-parse", "HEAD^{tree}")
+	git(t, dir, "reset", "-q", "--soft", git(t, dir, "commit-tree", tree, "-m", "unrelated"))
 	if got := r.State(); got != RepoReplaced {
-		t.Errorf("after the swap: %s", got)
+		t.Fatalf("before the change: %s", got)
+	}
+	real, _ := exec.LookPath("git")
+	swapGit(t, h, `case "$*" in *"--verify"*) `+real+` -C "`+dir+`" remote set-url origin /elsewhere; `+real+` -C "`+dir+`" reset -q --soft `+mine+`;; esac`)
+	if got := r.State(); got != RepoUnconfirmed {
+		t.Errorf("during the change: %s", got)
+	}
+}
+
+func TestReplacedCommitsAreIgnored(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "api")
+	dir := clone(t, h, src, "api")
+	r := mustCreate(t, Draft{Name: "p", Repos: []RepoRef{{Folder: "api"}}}).Repos[0]
+	r.WorkingCopyID = "wc_other"
+	tree := git(t, dir, "rev-parse", "HEAD^{tree}")
+	git(t, dir, "replace", "--graft", "HEAD", git(t, dir, "commit-tree", tree, "-m", "unrelated"))
+	clear(rootsCache.m)
+	if got := r.State(); got != RepoOK {
+		t.Errorf("with a local replacement: %s", got)
+	}
+}
+
+// Without a marker and without a remote nothing could confirm the entry again.
+func TestNothingToRecogniseItBy(t *testing.T) {
+	h := home(t)
+	dir := clone(t, h, source(t, h, "api"), "api")
+	if err := os.Rename(filepath.Join(dir, ".git"), filepath.Join(h, "meta\ndir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(h, "meta\ndir"), filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := linkRepo("api")
+	if err != nil || r.State() != RepoOK {
+		t.Errorf("with a remote: %+v %v", r, err)
+	}
+	git(t, dir, "remote", "remove", "origin")
+	var re *RepoError
+	if _, err := linkRepo("api"); !errors.As(err, &re) || re.Reason != ReasonNoID {
+		t.Errorf("without a remote: %v", err)
 	}
 }
 

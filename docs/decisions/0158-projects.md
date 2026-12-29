@@ -40,7 +40,7 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
      (after a Recreate, say), the entry is shown as missing and cannot be launched from until the member links it again.
      *Note (2026-12-29, decided with the owner):* the member need not link it again when the same repository comes back. A new clone in the
      folder counts as the same one when it is a base working copy with the same remote address and a first commit in common. When that cannot be
-     told (a shallow clone, no remote, no commit), the entry stays unusable until it is linked again. The row "Workspace Recreate" of decision 9 is read this way too.
+     told (a shallow clone, no remote or one written differently, no commit), the entry stays unusable until it is linked again. The row "Workspace Recreate" of decision 9 is read this way too.
    - The list tells agents where things are and offers launch targets. It is not an access limit. Removing an entry changes no session.
 2. **The coordinator is an ordinary session**, not a chat thread. The member picks its agent and model among the kinds that can start child sessions,
    and it needs session steering (`sessionFleetSpawn`, off by default) to be on. It gains no new power: it steers its own children as in 0073, sees the status of
