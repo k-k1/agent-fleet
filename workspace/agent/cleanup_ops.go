@@ -479,6 +479,7 @@ func trashStoppedSession(m session.Meta, belongs func(session.Meta) bool) error 
 func removeSessionSideFiles(name string) {
 	sessionx.RemoveHandoffProposals(name)
 	sessionx.RemoveSessionMarks(name)
+	sessionx.RemoveProjectPrompt(name) // the member's task and the project's instructions
 	removeSessionTranslations(name)
 	kiro.ForgetRecorder(name) // the kiro ACP recorder holds every ACP message of the session
 	// The throwaway directory ($AF_WORK_DIR) goes too: by definition nothing in it is

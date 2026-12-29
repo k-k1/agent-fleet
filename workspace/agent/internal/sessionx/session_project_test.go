@@ -284,3 +284,38 @@ func TestLaunchNeedsTheStore(t *testing.T) {
 		t.Errorf("it left %+v", m)
 	}
 }
+
+// The life cycle of ADR 0158 decision 9: who continues the work keeps the project, and none of
+// them gets a second block.
+func TestSuccessorsKeepTheProject(t *testing.T) {
+	p := newProjectProbe(t)
+	src := p.launch(nil)
+	if m := forkMeta(src, "fork1", "t", "", ""); m.ProjectID != p.project.ID {
+		t.Errorf("a fork has project %q", m.ProjectID)
+	}
+	var sent string
+	done := make(chan struct{})
+	deliverInitialPromptFn = func(_, text string, _ initialRaise) { sent = text; close(done) }
+	req := moveCreateReq(src, moveRecord{Target: "mv1", Kind: session.KindClaude, File: "/f"})
+	rec := httptest.NewRecorder()
+	createSession(rec, httptest.NewRequest(http.MethodPost, "/sessions", nil), req)
+	if m := mustMeta(t, "mv1"); m.ProjectID != p.project.ID {
+		t.Errorf("a move's target has project %q (%d %s)", m.ProjectID, rec.Code, rec.Body)
+	}
+	<-done
+	if strings.Contains(sent, "[agent-fleet:project") {
+		t.Errorf("a move's target was sent %q", sent)
+	}
+
+	r := httptest.NewRequest(http.MethodPost, "/sessions/"+src.Name+"/recreate", nil)
+	r.SetPathValue("name", src.Name)
+	rec = httptest.NewRecorder()
+	HandleRecreateSession(rec, r)
+	var out session.Session
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("recreate: %d %s", rec.Code, rec.Body)
+	}
+	if m := mustMeta(t, out.Name); out.Name == src.Name || m.ProjectID != p.project.ID || out.ProjectPrompt != nil {
+		t.Errorf("a recreated session is %+v", m)
+	}
+}

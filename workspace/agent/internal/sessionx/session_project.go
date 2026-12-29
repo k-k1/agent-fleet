@@ -124,6 +124,9 @@ func writeProjectLaunchErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// RemoveProjectPrompt drops a deleted session's stored first prompt.
+func RemoveProjectPrompt(name string) { projectPrompts.Remove(name) }
+
 func newProjectPromptID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:]) // never fails (crypto/rand)

@@ -2112,7 +2112,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		Origin: session.OriginOf(m), OriginConv: m.OriginConv, OriginSession: m.OriginSession,
 		// The same slot keeps its studio (ADR 0100 decision 2); rebindStudioOnRecreate below moves
 		// the studio's own `session` over, or drops this copy when it cannot.
-		Studio: m.Studio,
+		Studio: m.Studio, ProjectID: m.ProjectID,
 	}
 	session.CarryWorkItems(&newMeta, m)
 	if AgentOf(newMeta.Kind).Caps().UsesLabel {
@@ -2231,6 +2231,8 @@ func forkMeta(src session.Meta, forkName, title, forkFrom, forkAt string) sessio
 		// origin=handoff keeps it out of the parent's steering set. Forking a session a person
 		// launched from a handoff proposal inherits nothing — see forkLineage.
 		Origin: session.OriginHandoff, OriginConv: src.OriginConv, OriginSession: forkLineage(src),
+		// No second block: the copied conversation holds what the source had (ADR 0158 decision 9).
+		ProjectID: src.ProjectID,
 	}
 	// The fork works in the same working copy, so it renames the same branch for the same item,
 	// and is on the same tickets and PRs.
