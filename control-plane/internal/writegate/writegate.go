@@ -20,6 +20,7 @@
 package writegate
 
 import (
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -56,8 +57,18 @@ func (p Policy) Check(r *http.Request) *Rejection {
 	if r.Header.Get("Origin") != "" && !p.SameOrigin(r) {
 		return &Rejection{http.StatusForbidden, "forbidden", "writes are accepted from the Console's own origin only"}
 	}
-	// An unknown length (chunked) counts as a body.
+	// Proxies may forward a bodyless POST using chunked framing.
 	if strings.HasPrefix(r.URL.Path, "/api/") && r.ContentLength != 0 {
+		// Probe only untyped, unknown-length requests. A byte or a read
+		// error falls through to rejection. Typed bodies stay untouched.
+		if r.ContentLength < 0 && r.Header.Get("Content-Type") == "" && r.Body != nil {
+			var probe [1]byte
+			if n, err := r.Body.Read(probe[:]); n == 0 && err == io.EOF {
+				// Handlers use ContentLength != 0 to decide whether to decode an optional body.
+				r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, 0, nil
+				return nil
+			}
+		}
 		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil || !(mt == "application/json" || (mt == "multipart/form-data" && p.Multipart != nil && p.Multipart(r))) {
 			return &Rejection{http.StatusUnsupportedMediaType, "unsupported_media_type", "writes take application/json"}
