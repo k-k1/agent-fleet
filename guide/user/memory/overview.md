@@ -21,7 +21,7 @@ How it differs from instruction files and the agent's own memory is in [Choose w
 | Make agents forget a memory you do not want. | A forgotten memory disappears from every agent's view. |
 | Check the [changes](changes.md) and revert bad ones. | Reports a memory that was stale or wrong with `memory_feedback`. |
 
-- Memory has one scope per project plus a "user-wide" scope that every project receives. A worktree shares its repository's memory. All of your spaces share one project scope called **Spaces**.
+- Memory has one scope per repository plus a "user-wide" scope that every session receives. A worktree shares its repository's memory. All of your spaces share one scope called **Spaces**.
 - What one agent learned survives a switch of agent kind, a handoff, and a child session of another kind.
 - An agent's save is shared at once, **without your approval**. A save that looks like it holds a secret is refused.
 
@@ -47,8 +47,8 @@ At the top of the left pane, pick a scope, a type and a chip.
 
 | Filter | Results |
 |---|---|
-| Scope **All scopes** (the default) | The user-wide memories and those of every project, grouped by scope. |
-| Scope **User-wide (shared with every project)**, or one project | Only that scope's memories |
+| Scope **All scopes** (the default) | The user-wide memories and those of every repository and of your spaces, grouped by scope. |
+| Scope **User-wide (shared with every session)**, or one other scope | Only that scope's memories |
 | Type | Only memories of that type |
 | Chip **All**, **Pinned** or **Forgotten** | Everything, the pinned ones, or the forgotten ones |
 
@@ -60,12 +60,12 @@ At the top of the left pane, pick a scope, a type and a chip.
 
 ## Write and correct memories
 
-- **+** in the head of the left pane creates a memory in the project on screen. While all scopes are shown it goes to the user-wide scope.
+- **+** in the head of the left pane creates a memory in the scope on screen. While all scopes are shown it goes to the user-wide scope.
 - **Edit** in a memory's pane puts the description and type in the fields at the top and the text in the editor below. Press **Save** (or Ctrl+S / ⌘S in the editor).
 - A save goes through the same revision check and secret scan as an agent's save, and is recorded in Changes as written by **You (Console)**. You can revert it later.
 - A save that looks like it holds a secret is refused, and what was found is listed under the fields. Your draft stays.
 - A draft survives switching to another tab. Closing the pane or reloading the page drops it.
-- You can write into a project only once that project already holds memory.
+- You can write into the scope of a repository or of your spaces only once it already holds memory.
 - An edit does not change which kinds of agent may read the memory (when it is limited to some).
 
 ## Pin a memory

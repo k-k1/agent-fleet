@@ -12,7 +12,7 @@ You can also bring the memory your own Claude Code kept into Agent Fleet memory.
 
 ## Connection workflow
 
-Enable external memory access, then connect the client to `/mcp` or `/mcp/memory` to make the memory tools available. Ask the client to search or save memories. The project is selected based on the repository the client is working in.
+Enable external memory access, then connect the client to `/mcp` or `/mcp/memory` to make the memory tools available. Ask the client to search or save memories. The memory scope is selected based on the repository the client is working in.
 
 Memories saved from an external client are available to all session types and can be reverted in the **Changes** view.
 
@@ -69,16 +69,16 @@ Use natural language to ask the client to search or save memories.
 
 | Tool | Purpose | Required access |
 |---|---|---|
-| `memory_projects` | Lists the projects and their repository addresses | Read |
+| `memory_projects` | Lists the memory scopes with their number of memories: each repository with a working copy under `~/repos` or already holding memory, with its address when it has one, and the scope all your spaces share once it holds memory | Read |
 | `memory_index`, `memory_search`, `memory_read` | Show the index of memories, search, read | Read |
 | `memory_save`, `memory_patch` | Save a memory, change part of one | Read and write |
 | `memory_feedback` | Report a memory that failed you | Read and write |
 | `memory_forget` | Forget a memory | Read and write |
 
-- **The project follows the repository being worked in.** The agent passes the output of `git remote get-url origin`, and Agent Fleet matches it against each project's repository.
+- **The memory scope follows the repository being worked in.** The agent passes the output of `git remote get-url origin`, and Agent Fleet matches it against the repositories in the workspace.
   `https://`, `ssh://` and `git@` spellings all work
-- **Saving and forgetting need a scope.** Use `project` for something about one repository, and `user` only for something that holds in every project.
-  A call without one is refused, so a fact about one repository cannot spread to every project by mistake.
+- **Saving and forgetting need a scope.** Use `project` for something about one repository, and `user` only for something that holds in all your work.
+  A call without one is refused, so a fact about one repository cannot spread to all your work by mistake.
 - **Write facts only.** Text that looks like a secret is refused. A save goes through the same revision check, secret scan and limits as an agent's save inside the workspace.
 
 ## Bring your own Claude Code's memory in
@@ -91,7 +91,7 @@ The memory of Claude Code on your own computer comes across by having that Claud
 1. In **⚙ Settings → Agent memory → Settings**, turn on "Let sessions use Agent Fleet memory", so the workspace's sessions read what you bring in.
 2. On the same screen, set "Use Agent Fleet memory from outside Agent Fleet" to "Read and write".
 3. Connect Claude Code on your computer to `/mcp` with the `write` scope, by signing in or with a token ([commands](../outside/move-work-in.md#prerequisites)).
-4. Clone the repository under `~/repos` in the workspace. A clone that holds no memory yet is started as a project by the first save.
+4. Clone the repository under `~/repos` in the workspace. A clone that holds no memory yet gets its memory scope with the first save.
 
 ### Save the skill
 
@@ -100,17 +100,17 @@ Save this skill once on your computer, at `~/.claude/skills/af-memory-import/SKI
 ````markdown
 ---
 name: af-memory-import
-description: Copy this project's Claude Code memory into Agent Fleet memory
+description: Copy this repository's Claude Code memory into Agent Fleet memory
 disable-model-invocation: true
 ---
-Copy the memory you keep for this project into Agent Fleet memory. Change nothing in your own memory files.
+Copy the memory you keep for this repository into Agent Fleet memory. Change nothing in your own memory files.
 
 1. Run `git remote get-url origin`; that is `repository` for every call below. Call agent-fleet
    `memory_projects` and check that it lists this repository (a repository cloned in the workspace is listed even before it holds any
    memory, with a count of 0). If it does not, the repository is not cloned in the workspace: stop and tell me.
 2. List the files in your memory directory, except the index `MEMORY.md`. For each file, show me its name,
    type and description in one table, and propose a scope: `project` for anything about this repository,
-   `user` only for a fact that holds in every project. Wait for my OK on the table.
+   `user` only for a fact that holds in all my work. Wait for my OK on the table.
 3. For each file I approved:
    - Call `memory_search` with its name. If a memory of that name exists, `memory_read` it; when the text is
      the same, skip it; when it differs, show me both and ask which to keep. To replace it, pass the
@@ -136,7 +136,7 @@ Copy the memory you keep for this project into Agent Fleet memory. Change nothin
 | Item | Behavior |
 |---|---|
 | A memory saved from outside | Listed in the memories with author kind `external`. The commit carries the name the client gave for itself, for information only. |
-| Each save, patch, report and forget from outside | Written to the audit log with the project id. The memory's name is not. |
+| Each save, patch, report and forget from outside | Written to the audit log with the id of the memory scope. The memory's name is not. |
 | The memory text | Reaches that client's model, outside the workspace's egress controls. |
 
 The secret scan stops credentials, not customer names or internal context. Think about whether the content may leave before you allow it.
@@ -165,7 +165,7 @@ The workspace is stopped. Start it in the Console and ask again.
 
 ### Saving requires an explicit scope
 
-A save or forget without a scope is refused. Ask the agent to save again with `project` for something about the repository, or `user` for something about every project.
+A save or forget without a scope is refused. Ask the agent to save again with `project` for something about the repository, or `user` for something about all your work.
 
 ## Related
 

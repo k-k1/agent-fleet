@@ -16,7 +16,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.intro":
     "Register any MCP server to make it available to the assistant chat and to interactive sessions. Environment-variable and header values are stored encrypted inside the workspace and are never sent back to this screen.",
   "mcp.project_scope_note":
-    "Project-scope servers (a repo's .mcp.json etc.) are not handled here → use the repo's right-click menu, \"Project settings…\"",
+    "Servers defined in a repository (its .mcp.json etc.) are not handled here → use the repo's right-click menu, \"Repository settings…\"",
   "mcp.empty": "No MCP servers registered yet.",
   "mcp.add": "Add MCP server",
   "mcp.edit": "Edit",
@@ -608,7 +608,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "machine.tool_in_use": "{name} is in use by a running build or install. Try again when it finishes.",
   "machine.tool_empty_failed": "Couldn't empty {name}: ",
   "machine.tool_note":
-    "Caches that go, npm (including npx), uv, pip, Maven and Gradle keep in your home. The two Gradle rows (gradle-caches, gradle-wrapper) hold only the versions no project in ~/repos pins (projects elsewhere and a plain gradle without a wrapper are not looked at). They grow without limit and are never emptied automatically, except the Go build cache when the switch below is on. Measuring reads every file, so it runs only when you press the button.",
+    "Caches that go, npm (including npx), uv, pip, Maven and Gradle keep in your home. The two Gradle rows (gradle-caches, gradle-wrapper) hold only the versions that no Gradle wrapper under ~/repos asks for and SDKMAN has not installed (builds elsewhere and a plain gradle without a wrapper are not looked at). They grow without limit and are never emptied automatically, except the Go build cache when the switch below is on. Measuring reads every file, so it runs only when you press the button.",
   "machine.left_title": "Leftover files",
   "machine.left_failed": "Couldn't measure the leftover files.",
   "machine.left_kind_chromium": "Chromium throwaway profiles",
@@ -1326,8 +1326,8 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "tracker.confluence_outdated": "Confluence: search works, but page commands need newer Confluence scopes than this connection has. Ask the tenant administrator to add them to the Atlassian app, then reconnect Jira.",
   "tracker.intro": "Connections that feed the “Issue tracker” rail on the left. GitHub issues and PRs reuse the Git connection (Settings › Git), so only Jira appears here. Credentials are stored encrypted inside the workspace and never reach the Control Plane.",
 
-  // === Project settings modal (docs/log/56 P0 + docs/log/57, features/repos/ProjectModal.tsx) ===
-  "pmcp.title": "Project settings — {repo}",
+  // === Repository settings modal (docs/log/56 P0 + docs/log/57, features/repos/ProjectModal.tsx) ===
+  "pmcp.title": "Repository settings — {repo}",
   "pmcp.ws_required_title": "The workspace is stopped",
   "pmcp.ws_required_hint": "Reading files inside the working copy requires the workspace to be running.",
   "pmcp.worktree_note": "This is a worktree. Changes here will not reach other working copies until committed.",
@@ -1342,11 +1342,11 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "pmcp.tracked_unknown": "Undetermined",
   "pmcp.matrix_title": "Servers",
   "pmcp.server_col": "Server",
-  "pmcp.empty": "No project-scope MCP servers were found.",
+  "pmcp.empty": "No MCP servers are defined in this repository.",
   "pmcp.diverged_hint": "Content differs between files",
   "pmcp.warnings_title": "Warnings ({n})",
   "pmcp.kinds_title": "Status by agent",
-  "pmcp.kind_no_scope": "No project scope (global config only)",
+  "pmcp.kind_no_scope": "Reads no servers from the repository (global config only)",
   "pmcp.kind_unverified": "Unverified (requires a login this environment cannot measure)",
   "pmcp.dialect_none": "No expansion",
   "pmcp.gate_approval": "Requires approval (does not start until approved)",

@@ -31,7 +31,7 @@ Avoid placing tokens or passwords in any plain-text surface readable by agents o
 
 - Prompts sent to sessions or the assistant
 - [Instructions for agents](../agents/instructions.md), as well as repository `CLAUDE.md` and `AGENTS.md` files
-- Files inside a repository (such as `.env` or a project-root `.mcp.json`), where an accidental commit leaves secrets in Git history
+- Files inside a repository (such as `.env` or a `.mcp.json` at its root), where an accidental commit leaves secrets in Git history
 - Agent memory, memos, and inbox messages
 
 If you need a key for a service without a dedicated Settings screen, store it in a workspace file outside any repository.

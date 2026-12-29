@@ -97,7 +97,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "repo.svn_cleanup": "Clean up lock (svn)",
   "repo.svn_reauth": "Re-authenticate (svn)",
   "repo.revision": "Revision {rev}",
-  "repo.project_settings": "Project settings…",
+  "repo.project_settings": "Repository settings…",
   "repo.share": "Share…",
   "repo.shared_badge": "Shared (visible to another user)",
 
@@ -371,7 +371,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "rp.vcs_svn": "Subversion",
   "rp.vcs_new": "New folder",
   "rp.create_folder": "Create",
-  "rp.new_folder_ph": "my-project",
+  "rp.new_folder_ph": "my-app",
   "rp.new_folder_hint": "Creates an empty folder under ~/repos and runs git init in it, with nothing to clone from. A remote can be added later.",
   "rp.new_folder_taken": "A working copy with that name already exists.",
   "rp.init_failed": "Could not create the folder: {err}",

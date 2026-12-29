@@ -125,7 +125,7 @@ Agent Fleet の MCP ツールについて、接続方法ごとの利用条件と
 | `memory_patch` | 共有メモリの全文を再送せず、一部を更新します。 | ✓ 「エージェントメモリ」 | — | ✓ `write`、メモリ | セッション: `name`, `revision`; 外部: `name`, `revision`, `scope` |
 | `memory_feedback` | 参照したメモリの誤りや情報の古さを報告します。 | ✓ 「エージェントメモリ」 | — | ✓ `write`、メモリ | セッション: `name`, `revision`, `verdict`; 外部: `name`, `revision`, `verdict`, `scope` |
 | `memory_forget` | 共有メモリを公開対象から外し、履歴を保持します。 | ✓ 「エージェントメモリ」 | — | ✓ `write`、メモリ | セッション: `name`, `revision`; 外部: `name`, `revision`, `scope` |
-| `memory_projects` | メモリのプロジェクトについて、ID、リポジトリ、件数を一覧表示します。 | — | — | ✓ `read`、メモリ | — |
+| `memory_projects` | メモリの範囲について、ID と件数を一覧表示します。~/repos に作業ディレクトリがあるか、すでにメモリのある各リポジトリ（あればアドレスも）と、メモリがあれば全スペース共通の範囲です。 | — | — | ✓ `read`、メモリ | — |
 
 ## メモリのスナップショット
 

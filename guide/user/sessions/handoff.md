@@ -73,7 +73,7 @@ For a Managed cursor session, stopping leaves the chat view blank, making the ha
 - Thinking blocks are omitted.
 - Above roughly 256 KiB, the oldest agent replies are trimmed to their first paragraph; your own messages and the last three exchanges are never trimmed.
 - Strings matching secret patterns are masked, and headings match the Console display language.
-- If the original agent loaded project instruction files that the target agent does not load, those filenames are listed.
+- If the original agent loaded instruction files from the working directory that the target agent does not load, those filenames are listed.
 
 The handover file is written inside the new session's scratch folder (outside the working copy), so it is never committed. It moves to the trash and restores together with the new session.
 

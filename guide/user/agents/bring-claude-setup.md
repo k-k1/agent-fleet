@@ -63,7 +63,7 @@ Credentials and Agent Fleet's own hook entries are off-limits to agents too.
 - Open a skill for its path, its `SKILL.md` and the other files in its folder.
 - Cursor, Antigravity, Kiro and Copilot have no personal skills folder.
 
-Skills kept in a repository are not listed here. Right-click the repository in the project tree and open "**Skills…**" to see,
+Skills kept in a repository are not listed here. Right-click the repository in the left pane and open "**Skills…**" to see,
 per agent, the folders it reads, the higher-priority copy and the files' contents. You can also check how the list changes when a session starts in a subdirectory.
 
 ## Configure hooks

@@ -48,7 +48,7 @@ History lists the snapshots newest first. Select one to see the diff of what cha
 
 1. In History, select the snapshot of the point you want back.
 2. Press **"Restore this point"**.
-3. Choose what to restore: "Everything", or "Pick what to restore" and pick agent kinds (Claude Code, Codex, Muse Code) or projects.
+3. Choose what to restore: "Everything", or "Pick what to restore" and pick all of Codex's or Muse Code's memory, or single folders of Claude Code's own memory (those in the snapshot; a worktree can have a folder of its own).
 4. Press **"Restore"**, then **"Restore"** in the confirmation.
 
 - **A restore can be undone too.** The state just before it is snapshotted automatically (trigger pre-restore).
@@ -56,7 +56,7 @@ History lists the snapshots newest first. Select one to see the diff of what cha
 
 ## Check the targets
 
-Targets lists the memory being versioned, per agent kind, with its file count, size and projects.
+Targets lists the memory being versioned, per agent kind, with its file count, size and the folders it belongs to.
 
 - **Codex's memory is off by default.** Turn it on here to version it. While it is on, Codex keeps spending tokens to build memory from its
   conversations.
@@ -101,7 +101,7 @@ Import a file exported from another environment. Selecting a file alone changes 
 
    | Import mode | Result |
    |---|---|
-   | Replace only the selected scope (keep this environment's history) | The memory of the projects or kinds you select is replaced with the imported contents. |
+   | Replace only the selected scope (keep this environment's history) | The memory you select (folders of Claude Code's own memory, or all of Codex's or Muse Code's) is replaced with the imported contents. |
    | Migrate with history (replace this environment's history) | The imported snapshots become this environment's history, so you can roll back to any of them. The scope is always everything. |
 
 4. Select what to replace and press **"Import"** (**"Migrate"** for a migration).

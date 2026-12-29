@@ -103,7 +103,7 @@ See [Clear away finished sessions](../sessions/cleanup.md#troubleshooting) for f
 
 ## You shared it, but the recipient sees nothing or only old conversations
 
-- **Verify the shared scope.** A session share exposes only that single session. If each session uses its own worktree, share at **project** scope (the base repository and its child worktree sessions) so recipients can view everything.
+- **Verify the shared scope.** A session share exposes only that single session. If each session uses its own worktree, share at **Repository** scope (the base repository and its child worktree sessions) so recipients can view everything.
 - **Archived sessions drop from the recipient's list.** The share permission persists, so restoring the session from the archive makes it visible again.
 - **Recipients cannot read history while your workspace is stopped.** Their screen displays a notice to that effect.
 - Lists refresh periodically. Select **"Refresh"** in the shared session to update immediately.

@@ -404,6 +404,18 @@ func createRefusalCases() []createRefusalCase {
 		}, body: inRepo(map[string]any{"worktree": true, "new_branch": "wt-sub", "subdir": "untracked"}),
 			code: "bad_subdir", leaves: true},
 
+		{name: "space_not_found", body: func(p *createProbe) map[string]any {
+			return map[string]any{"kind": "claude", "space": map[string]any{"folder": "absent"}}
+		}, code: "space_not_found"},
+		// ~/spaces is a file, so no space can be made in it.
+		{name: "space_create_failed", setup: func(p *createProbe) {
+			if err := os.WriteFile(filepath.Join(p.home, "spaces"), nil, 0o644); err != nil {
+				p.t.Fatal(err)
+			}
+		}, body: func(p *createProbe) map[string]any {
+			return map[string]any{"kind": "claude", "space": map[string]any{"name": "Notes"}}
+		}, code: "space_create_failed"},
+
 		// Stages 7-9 again: the identity and studio refusals, their order, and the move target's
 		// meta write.
 		{name: "order_name_before_ssm", booked: "kid", body: inRepo(map[string]any{"kind": "ssm"}), code: "name_taken"},
@@ -891,6 +903,24 @@ type modelProbeDriver struct {
 func (d modelProbeDriver) Resume(m session.Meta) (agents.ThreadHandle, error) {
 	*d.got = m.Model
 	return nil, errors.New("probe")
+}
+
+// What an undone launch could not take back is in the answer: the member has to remove it by hand.
+func TestWorktreeRefusalNamesWhatIsLeft(t *testing.T) {
+	const left = " (the working copy x is still there)"
+	for code, err := range map[string]error{
+		"worktree_failed": errors.New("probe: no fast-forward"),
+		"branch_diverged": gitx.ErrBranchDiverged,
+	} {
+		rec := httptest.NewRecorder()
+		w := &worktreeRun{c: &createRun{w: rec, req: &CreateReq{}}, left: left}
+		if w.answer(err) {
+			t.Errorf("%s: answered as made", code)
+		}
+		if b := rec.Body.String(); !strings.Contains(b, code) || !strings.Contains(b, left) {
+			t.Errorf("%s: %s, want what is left named", code, b)
+		}
+	}
 }
 
 // A Terminal (CLI) create whose launch hits the refused opencode version answers the permanent
