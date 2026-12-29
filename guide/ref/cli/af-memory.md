@@ -259,7 +259,7 @@ af-memory promote-candidates [--project <id or name>] [--days N] [--json]
 
 | Option | Meaning |
 |---|---|
-| (no `--project`) | Lists every scope that holds memory. Only a repository's memories can become a proposal. |
+| (no `--project`) | Lists every repository that holds memory, and `spaces` when it does; never the user-wide memory. Only a repository's memories can become a proposal. |
 | `--project <id or name>` | Lists one scope only. |
 | `--days N` | How long the current revision must have stood unchanged, from 1 to 90 days. Default 7. |
 | `--json` | Prints the list as JSON. |

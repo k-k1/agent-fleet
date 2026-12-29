@@ -155,7 +155,7 @@ or after switching Claude Code's own memory back on.
 ## Move memories of a repository whose folder is gone
 
 A repository's memories are tied to its folder. A repository you renamed, moved or cloned again starts with none,
-and no session can read the old ones any more. This moves them into the repository that replaces it, or into another memory scope.
+and no session can read the old ones any more. This moves them into the repository that replaces it, into another repository, or into **Spaces**.
 
 1. Press **"Start"** on Move memories of a repository whose folder is gone.
 2. In Move from, pick the repository whose working copy is gone (its memory count is shown).
@@ -173,7 +173,7 @@ and shows the preview. Nothing moves until you confirm.
 
 - The new name is `<name>-moved`, then `<name>-moved-2`, `<name>-moved-3` and so on.
 - A memory that changed since the preview, or a file that looks like it contains a secret, stays with the old repository.
-- Each memory becomes two entries in the Changes view, one where it was and one where it went. Either can be reverted.
+- A moved memory becomes two entries in the Changes view, one where it was and one where it went. One that was already there becomes a single entry, where it was. Each entry can be reverted.
 - If the move stops part-way, nothing is lost. Preview and move again and it finishes where it stopped.
 - This runs from the Console only.
 
