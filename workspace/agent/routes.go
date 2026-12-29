@@ -12,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memotidy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memreview"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionsearch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -468,6 +469,12 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /spaces", spacex.HandleCreate)
 	mux.HandleFunc("PATCH /spaces/{folder}", spacex.HandleRename)
 	mux.HandleFunc("DELETE /spaces/{folder}", handleDeleteSpace)
+	// Projects (ADR 0158): one piece of work across repositories. The writes are the member's own,
+	// because what they say goes into the first prompt of the sessions started from the project.
+	mux.HandleFunc("GET /projects", projectx.HandleList)
+	mux.Handle("POST /projects/create", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleCreate)))
+	mux.Handle("POST /projects/update", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleUpdate)))
+	mux.Handle("POST /projects/delete", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleDelete)))
 	// Repository import jobs (docs/log/78). clone / svn checkout answer 202 and move here;
 	// progress and outcome are observed through this list. DELETE aborts a running job and
 	// marks a finished one as read.

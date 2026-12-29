@@ -33,7 +33,7 @@ func (p inputPane) install(t *testing.T) (typed func() []string) {
 	writeFile(t, filepath.Join(bin, "pane.txt"), p.frame)
 	script := `#!/bin/sh
 case "$1" in send-keys|load-buffer|paste-buffer) printf '%s\n' "$*" >> "` + log + `" ;; esac
-case "$1" in load-buffer) /bin/cat > /dev/null ;; esac
+case "$1" in load-buffer) /bin/sed 's/^/| /' >> "` + log + `"; echo >> "` + log + `" ;; esac
 [ "$1" = "` + p.fail + `" ] && { echo "it broke"; exit 1; }
 case "$1" in
   has-session) exit ` + map[bool]string{true: "1", false: "0"}[p.stopped] + ` ;;
@@ -135,6 +135,9 @@ func TestSessionInputAnswersGolden(t *testing.T) {
 		{name: "prompt", body: `{"prompt":"x"}`},
 		{name: "slash command", body: `{"prompt":"/model"}`},
 		{name: "prompt tmux cannot load", body: `{"prompt":"x"}`, pane: inputPane{fail: "load-buffer"}},
+		{name: "peer message", body: `{"prompt":" x ",` + peer + `}`},
+		{name: "prompt that owes a report", body: `{"prompt":"x","report_to":"c"}`},
+		{name: "scheduled prompt that owes a report", body: `{"prompt":"x","source":"schedule","schedule_id":"s1","report_to":"c"}`},
 		{name: "scheduled prompt", body: `{"prompt":"x","source":"schedule","schedule_id":"s1"}`},
 		{name: "an mcp source is erased", body: `{"prompt":"x","source":"mcp"}`},
 	}
@@ -178,7 +181,7 @@ func TestSessionInputAnswersGolden(t *testing.T) {
 			WaitInitialDeliveries()
 			fmt.Fprintf(&got, "## %s\n%d %s\n", c.name, rec.Code, strings.ReplaceAll(strings.TrimSpace(rec.Body.String()), name, "NAME"))
 			for _, l := range typed() {
-				fmt.Fprintf(&got, "tmux %s\n", l)
+				fmt.Fprintf(&got, "tmux %s\n", strings.ReplaceAll(l, name, "NAME"))
 			}
 			got.WriteString("\n")
 		})

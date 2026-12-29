@@ -139,6 +139,10 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.plan_changed": "The plan waiting now is not the one on this card, so nothing was sent. Review the plan that waits now.",
   "err.composer_not_ready": "Claude's input box is unavailable. Check the terminal before sending again.",
   "err.composer_not_empty": "The terminal still has an unsent draft. Clear or submit it there before sending again.",
+  "err.rate_limit_modal":
+    "The usage-limit menu is open in the terminal, so nothing was sent. Choose an option there, then send again.",
+  "err.agents_view":
+    "The terminal is showing a background agent or the agents screen, so nothing was sent. Go back to the main conversation there, then send again.",
   "err.send_cancelled": "The request ended before the prompt was sent.",
   "err.session_starting": "The CLI is still starting, or has no model provider, so nothing was sent. Send again in a moment.",
   "err.copilot_sign_in": "Copilot is not signed in or cannot load its models, so the prompt was not submitted. Check the GitHub connection and your Copilot plan, copy any text left in the terminal's input box, then stop and resume the session.",
@@ -410,7 +414,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.memory_too_large": "The file is too large.",
   "err.memory_not_found": "That memory does not exist.",
   "err.memory_conflict": "The memory was changed first. Read it again and retry.",
-  "err.memory_no_project": "This session has no working copy, so it has no project memory.",
+  "err.memory_no_project": "This session has no working copy, so it has no repository memory.",
   "err.memory_disabled": "Agent Fleet memory is turned off in Settings > Agent memory > Settings.",
   "err.tenant_idp_link_claim_required":
     "This deployment already has a sign-in method for the same issuer. That issuer gives each app registration a different subject for the same person, so without \"how the same account is recognised\", everybody already using this deployment would be refused at login as a duplicate address.",

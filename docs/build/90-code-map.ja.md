@@ -97,6 +97,7 @@ source_of_truth: "コード"
 | チャットブリッジ | `internal/bridge`・`bridge_operator.go`・`connections_slack.go` |
 | ブラウザペイン | `internal/browserx`（[04 §4.10](04-agent.ja.md#410-browsermanager)）|
 | エージェントメモリ | `internal/memoryx` |
+| メンバーのプロジェクト（ADR 0158）。定義と、一覧のリポジトリが結びつけたときのものかどうかの判定 | `internal/projectx` |
 | 使用量台帳 | `internal/usagex`・`usage_*.go` |
 | git とファイルシステム | `internal/gitx`・`fs*.go`・`fetch_loop.go`・`cred_helper.go`・`connections.go`・`repo_jobs.go`・`worktree_*.go`・`svn*.go` |
 | MCP | `internal/mcpx`（コンテナ内の `af` サーバ `workspace-agent mcp-stdio` と、レジストリの REST 面）・`internal/mcpreg`（レジストリと CLI ごとの設定ファイル書き出し）・`internal/mcpproj` と `internal/projcfg`（作業コピー自身の project スコープのファイル）|

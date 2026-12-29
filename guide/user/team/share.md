@@ -26,7 +26,7 @@ Shared session entries display a "**Shared**" badge so you can always see what i
 | Share target | Scope |
 |---|---|
 | Session | Only the selected session. |
-| Project | The base repository and all Git worktree sessions under it (recommended if you use one worktree per session). |
+| Repository | The base repository and all Git worktree sessions under it (recommended if you use one worktree per session). |
 | WT | Only sessions in the selected worktree. |
 
 | Permission | Allowed recipient actions |
@@ -41,7 +41,7 @@ Highlights added to the conversation are also shared. Recipients with "**Can pro
 
 ## Read a conversation shared with you
 
-The "**Shared sessions**" view lists shared items grouped by owner and project. Click an entry to open the conversation read-only. It opens independently of your workspace, so you do not need the repository cloned locally.
+The "**Shared sessions**" view lists shared items grouped by owner and repository. Click an entry to open the conversation read-only. It opens independently of your workspace, so you do not need the repository cloned locally.
 
 - Scroll behavior matches a regular session mirror: it opens at the latest message on first visit, restores your last scroll position when returning mid-conversation, and jumps back to the bottom when reloading the browser.
 - The list refreshes automatically; click "**Refresh**" to update immediately.

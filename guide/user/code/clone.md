@@ -51,7 +51,7 @@ Enter a branch name in **New branch (optional)** to create and check out a new b
 
 ## Start from nothing
 
-To initialize a brand-new project with no remote source, set **Kind** to **New folder**, enter a name, and click **Create**.
+To initialize a brand-new repository with no remote source, set **Kind** to **New folder**, enter a name, and click **Create**.
 
 - Creates an empty directory under `~/repos` and initializes it with `git init`.
 - Adds the directory to **Repositories** in the left pane like any other repository.

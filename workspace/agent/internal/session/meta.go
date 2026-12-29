@@ -346,19 +346,26 @@ func eraseLineage(name string) {
 	fleetgraph.ForgetSession(name)
 }
 
-func ListMetas() []Meta {
-	ents, err := os.ReadDir(MetaDir())
-	if err != nil {
-		return nil
+// metaFileName is the session name of an entry of the records' directory; ok is false for an entry
+// that is no record.
+func metaFileName(e fs.DirEntry) (name string, ok bool) {
+	if e.IsDir() {
+		return "", false
 	}
+	return strings.CutSuffix(e.Name(), ".json")
+}
+
+// ListMetas returns every session's record that can be read. The records are the caller's own: they
+// share nothing with another listing's (meta_list_cache.go).
+func ListMetas() []Meta {
 	var out []Meta
-	for _, e := range ents {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
+	_ = listMetaDir(func(n int) { out = make([]Meta, 0, n) }, func(_ string, m *Meta, st MetaState) {
+		if st == MetaOK {
+			out = append(out, *m)
 		}
-		if m, ok := ReadMeta(strings.TrimSuffix(e.Name(), ".json")); ok {
-			out = append(out, m)
-		}
+	})
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -368,24 +375,19 @@ func ListMetas() []Meta {
 // empty list, not a failure). A caller that decides on the list must not treat a name in
 // unreadable, or listErr != nil, as "no such session".
 func ListMetasChecked() (metas []Meta, unreadable []string, listErr error) {
-	ents, err := os.ReadDir(MetaDir())
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, nil
-		}
-		return nil, nil, err
-	}
-	for _, e := range ents {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		name := strings.TrimSuffix(e.Name(), ".json")
-		switch m, st := ReadMetaState(name); st {
+	err := listMetaDir(func(n int) { metas = make([]Meta, 0, n) }, func(name string, m *Meta, st MetaState) {
+		switch st {
 		case MetaOK:
-			metas = append(metas, m)
+			metas = append(metas, *m)
 		case MetaUnreadable:
 			unreadable = append(unreadable, name)
 		}
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, err
+	}
+	if len(metas) == 0 {
+		metas = nil
 	}
 	return metas, unreadable, nil
 }

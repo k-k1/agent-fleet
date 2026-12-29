@@ -186,7 +186,7 @@ export const settings = {
   "tokens.issued_head": "トークンを発行しました（この画面を閉じると再表示できません）",
   "tokens.copy_token": "トークンをコピー",
   "tokens.mcp_json_head_1": "Claude Code 用 ",
-  "tokens.mcp_json_head_2": "（プロジェクト直下に保存、または既存ファイルへ ",
+  "tokens.mcp_json_head_2": "（リポジトリ直下に保存、または既存ファイルへ ",
   "tokens.mcp_json_head_3": " を追記）",
   "tokens.copy_mcp_json": ".mcp.json をコピー",
   "tokens.name": "名前",

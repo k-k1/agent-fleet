@@ -240,7 +240,7 @@ A personal MCP server can also act as a source for the `watch` tool: the workspa
 - **Assistants**: Select servers under "**MCP servers (optional)**" in the assistant's edit form.
 - **Agents**: Servers with specific agents selected are delivered only to those agent kinds.
 
-MCP definitions committed in a repository (such as `.mcp.json`) are not managed here. Use "**Project settings…**" in a repository's right-click menu to inspect how each agent loads them and view any warnings.
+MCP definitions committed in a repository (such as `.mcp.json`) are not managed here. Use "**Repository settings…**" in a repository's right-click menu to inspect how each agent loads them and view any warnings.
 
 ## See your MCP call counts
 

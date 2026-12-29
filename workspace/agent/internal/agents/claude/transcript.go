@@ -204,47 +204,40 @@ func subagentRel(p string) string {
 	return p
 }
 
-// lastLineWhere returns the LAST line of p that ok accepts, scanning backwards. It reads
-// the tail window first and only falls back to the whole file when the window holds no
-// accepted line, so the polled callers (freshness / abort detection) do not re-read a multi-MB
-// transcript every tick just to look at its end.
+// lastLineWhere returns the LAST line of p that ok accepts, scanning backwards. It reads the
+// tail window first and widens only while no line in it is accepted, so the polled callers
+// (freshness / abort detection) do not re-read a multi-MB transcript every tick just to look
+// at its end. A line can be offered to ok more than once.
 func lastLineWhere(p string, ok func([]byte) bool) ([]byte, bool) {
-	for _, lines := range tailThenWhole(p) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, false
+	}
+	return lastLineIn(f, fi.Size(), ok)
+}
+
+func lastLineIn(f io.ReadSeeker, size int64, ok func([]byte) bool) ([]byte, bool) {
+	// Four times wider each step: when nothing matches, all the steps together read about a third
+	// more than the file, and a match a little beyond the first window does not cost all of it.
+	for w := int64(transcriptTailWindow); ; w *= 4 {
+		lines, read := windowLines(f, size, w)
+		if !read {
+			return nil, false
+		}
 		for i := len(lines) - 1; i >= 0; i-- {
 			if ok(lines[i]) {
 				return lines[i], true
 			}
 		}
-	}
-	return nil, false
-}
-
-// tailThenWhole yields the file's lines twice over: the last transcriptTailWindow bytes
-// (with the half-line the window cut off dropped), then — only if the file is bigger —
-// the whole thing.
-func tailThenWhole(p string) [][][]byte {
-	f, err := os.Open(p)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	windows := []int64{transcriptTailWindow}
-	if fi.Size() > transcriptTailWindow {
-		windows = append(windows, fi.Size())
-	}
-	var out [][][]byte
-	for _, w := range windows {
-		lines, ok := windowLines(f, fi.Size(), w)
-		if !ok {
-			return out
+		if w >= size {
+			return nil, false
 		}
-		out = append(out, lines)
 	}
-	return out
 }
 
 // windowLines returns the lines of f's last w bytes, dropping the half-line the window
@@ -252,10 +245,10 @@ func tailThenWhole(p string) [][][]byte {
 // no parser can read). ok is false when the file could not be read at all, which the
 // callers distinguish from "the window held nothing they wanted".
 //
-// Separate from tailThenWhole because a caller that must never widen to the whole file
+// Separate from lastLineWhere because a caller that must never widen to the whole file
 // (lastsay.go — it runs per session on the 4 s list poll) needs exactly this one window,
 // and two copies of the seek/split/drop-the-fragment rule would drift.
-func windowLines(f *os.File, size, w int64) ([][]byte, bool) {
+func windowLines(f io.ReadSeeker, size, w int64) ([][]byte, bool) {
 	off := size - w
 	truncated := off > 0
 	if off < 0 {

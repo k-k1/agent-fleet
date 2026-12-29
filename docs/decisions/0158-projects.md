@@ -2,7 +2,7 @@
 
 English | [日本語](0158-projects.ja.md)
 
-- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions are answered by measurements in step 2. Nothing is built
+- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions are answered by measurements in step 2. Step 1 is being built: the definitions are stored and served (`internal/projectx`), nothing shows them yet
 - Tracking: #7059
 - Related: [0036](0036-working-sets.md) (working sets) / [0073](0073-session-spawned-sessions.md) (child sessions) /
   [0108](0108-af-owned-agent-memory.md) (memory per repository) / [0113](0113-member-origin-mark.md) (telling a member's write from a session's) /
@@ -38,6 +38,9 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
    belongs to one member and works without a coordinator. A repository can be in any number of projects.
    - An entry of the list is a base working copy and the identity of its repository. When the folder is missing, or holds another repository
      (after a Recreate, say), the entry is shown as missing and cannot be launched from until the member links it again.
+     *Note (2026-12-29, decided with the owner):* the member need not link it again when the same repository comes back. A new clone in the
+     folder counts as the same one when it is a base working copy with the same remote address and a first commit in common. When that cannot be
+     told (a shallow clone, no remote or one written differently, no commit), the entry stays unusable until it is linked again. The row "Workspace Recreate" of decision 9 is read this way too.
    - The list tells agents where things are and offers launch targets. It is not an access limit. Removing an entry changes no session.
 2. **The coordinator is an ordinary session**, not a chat thread. The member picks its agent and model among the kinds that can start child sessions,
    and it needs session steering (`sessionFleetSpawn`, off by default) to be on. It gains no new power: it steers its own children as in 0073, sees the status of

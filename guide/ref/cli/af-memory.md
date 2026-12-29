@@ -37,10 +37,10 @@ af-memory --help
 | `import` | Imports a Claude project's memory | Yes, without `--dry-run` |
 | `muse-import-sources` | Lists the muse folders that can be imported | No |
 | `muse-import` | Imports muse's notes | Yes, without `--dry-run` |
-| `export-sources` | Lists the projects that can be written back to Claude Code | No |
-| `export` | Writes a project's memory back into Claude Code's own memory | Yes, without `--dry-run` |
+| `export-sources` | Lists the memory scopes for a write-back to Claude Code, with the reason when one cannot be written back (Spaces never can) | No |
+| `export` | Writes a repository's memory back into Claude Code's own memory | Yes, without `--dry-run` |
 | `lint` | Checks the memories and prints a report | Only with `--apply` |
-| `promote-candidates` | Lists the project memories worth proposing to the repository's documents | No |
+| `promote-candidates` | Lists the repository memories worth proposing to the repository's documents | No |
 | `promote-proposal` | Builds the proposed change for one candidate: document, section, text, scans and a patch | No |
 | `--help` (`-h`, `help`) | Prints the usage | No |
 
@@ -69,12 +69,12 @@ Prints up to `N` published changes, newest first. The default is 30.
 (1 change(s) withheld: they did not pass the secret scan)
 ```
 
-Each line holds the time, the operation, `<project>/<name>` (`user/<name>` for user-wide memory), and the author kind and session.
+Each line holds the time, the operation, `<scope id>/<name>` (`user/<name>` for user-wide memory), and the author kind and session.
 A change that fails the secret scan is not printed; the count is given at the end.
 
 ## import-sources and import
 
-Imports the memory the workspace's Claude Code kept for a project into Agent Fleet memory.
+Imports the memory the workspace's Claude Code kept for a repository or space into Agent Fleet memory.
 
 ```sh
 af-memory import-sources
@@ -87,7 +87,7 @@ af-memory import --project <slug>
 | `--project <slug>` | The Claude project to import. Required. Pass the name in the first column of `import-sources` |
 | `--dry-run` | Shows what would happen and writes nothing |
 
-`import-sources` prints each Claude project with its file count and the project it imports into. One that cannot be imported shows a reason instead.
+`import-sources` prints each Claude project with its file count and the memory scope it imports into. One that cannot be imported shows a reason instead.
 
 ```
 -home-dev-repos-acme-shop                                      12 files  -> acme-shop
@@ -132,13 +132,13 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 |---|---|
 | `--dir <name>` | The folder to import. Required for `project` and `personal_project`, not given for `personal` |
 | `--scope <store>` | `project` (the default), `personal_project` or `personal` |
-| `--into-user` | Says you know `personal` lands in your user-wide memory, which every project reads. Required for `personal`, refused for the other stores |
+| `--into-user` | Says you know `personal` lands in your user-wide memory, which every session reads. Required for `personal`, refused for the other stores |
 | `--dry-run` | Shows what would happen and writes nothing |
 
 | Store | Reads | Pass to `--dir` | Imports into |
 |---|---|---|---|
-| `project` | The working directory’s `.agents/memory` | The checkout directory name or `spaces/<folder>` | The repository’s project or the shared **Spaces** project |
-| `personal_project` | The working directory’s folder under muse’s `~/.local/share/muse/memory/projects` | The name `muse-import-sources` prints | The matching repository’s project or the shared **Spaces** project |
+| `project` | The working directory’s `.agents/memory` | The checkout directory name or `spaces/<folder>` | The repository’s memory or the shared **Spaces** scope |
+| `personal_project` | The working directory’s folder under muse’s `~/.local/share/muse/memory/projects` | The name `muse-import-sources` prints | The matching repository’s memory or the shared **Spaces** scope |
 | `personal` | `~/.local/share/muse/memory/personal` | Nothing | Your user-wide memory |
 
 - The statuses are those of `import`, plus `diverged` (Agent Fleet has its own version; not imported).
@@ -148,7 +148,7 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 
 ## export-sources and export
 
-Writes a project's Agent Fleet memory back into Claude Code's own memory, once. The Agent Fleet memory switch is not needed.
+Writes a repository's Agent Fleet memory back into Claude Code's own memory, once. The Agent Fleet memory switch is not needed.
 
 ```sh
 af-memory export-sources
@@ -158,7 +158,7 @@ af-memory export --project <id or name> [--overwrite <name>]...
 
 | Option | Meaning |
 |---|---|
-| `--project <id or name>` | The project to write back. Required. Pass the id or the name from `export-sources`; when two projects share a name, pass the id |
+| `--project <id or name>` | The repository to write back. Required. Pass the id or the name from `export-sources`; when two share a name, pass the id |
 | `--dry-run` | Shows what would happen and writes nothing |
 | `--overwrite <name>` | Replaces a conflicting (`conflict`) file with the Agent Fleet version. Repeat it as often as needed |
 
@@ -195,9 +195,9 @@ af-memory lint [--user | --project <id or name>] [--json] [--apply]
 
 | Option | Meaning |
 |---|---|
-| (no scope) | Checks the user-wide memory and every project that holds memory. |
+| (no scope) | Checks the user-wide memory and every other scope that holds memory. |
 | `--user` | Checks the user-wide memory only. |
-| `--project <id or name>` | Checks one project only. Not together with `--user`. |
+| `--project <id or name>` | Checks one memory scope only: a repository, or `spaces` for the one all spaces share. Not together with `--user`. |
 | `--json` | Prints the report as JSON. |
 | `--apply` | Writes what it finds into the memories as reasons ([`--apply`](#apply-findings)). |
 
@@ -226,7 +226,7 @@ af-memory lint [--user | --project <id or name>] [--json] [--apply]
 
 ### Document target findings
 
-A project with memories superseded by repository documentation also reports `document targets: N checked, N to repair`. It prints one line for each affected target. Repair the target in the Console.
+A repository with memories superseded by repository documentation also reports `document targets: N checked, N to repair`. It prints one line for each affected target. Repair the target in the Console.
 
 | Finding | Meaning |
 |---|---|
@@ -251,7 +251,7 @@ Writes what the report finds into the memories.
 
 ## promote-candidates
 
-Lists project memories eligible for promotion into repository documentation. This command is read-only. Use `promote-proposal` to generate a change for one candidate.
+Lists repository memories eligible for promotion into repository documentation. This command is read-only. Use `promote-proposal` to generate a change for one candidate.
 
 ```sh
 af-memory promote-candidates [--project <id or name>] [--days N] [--json]
@@ -259,8 +259,8 @@ af-memory promote-candidates [--project <id or name>] [--days N] [--json]
 
 | Option | Meaning |
 |---|---|
-| (no project) | Lists every project that holds memory. |
-| `--project <id or name>` | Lists one project only. |
+| (no `--project`) | Lists every repository that holds memory, and `spaces` when it does; never the user-wide memory. Only a repository's memories can become a proposal. |
+| `--project <id or name>` | Lists one scope only. |
 | `--days N` | How long the current revision must have stood unchanged, from 1 to 90 days. Default 7. |
 | `--json` | Prints the list as JSON. |
 
@@ -310,7 +310,7 @@ af-memory promote-proposal --project <id or name> --name <memory> [--file <path.
 
 | Option | Meaning |
 |---|---|
-| `--project <id or name>` | The project of the memory. |
+| `--project <id or name>` | The repository of the memory. |
 | `--name <memory>` | The memory. It has to be a candidate now, judged as `promote-candidates` judges it (same `--days`); otherwise the command fails and says what it misses. |
 | `--file <path.md>` | The Markdown document to change, as a path in the repository. Default: the first anchor of the memory that is a Markdown file on the default branch, else the first of `AGENTS.md`, `CLAUDE.md` and `README.md` there, else a new `AGENTS.md`. |
 | `--section <heading>` | The heading the text goes under, without `#`. An existing heading gets the text at the end of its section; otherwise a new `##` section is added at the end of the document. Default: the memory's description up to its first sentence. |

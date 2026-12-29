@@ -37,10 +37,10 @@ af-memory --help
 | `import` | Claude のプロジェクトのメモリを取り込む | `--dry-run` を省略した場合 |
 | `muse-import-sources` | 取り込める muse のフォルダを一覧する | なし |
 | `muse-import` | muse のメモを取り込む | `--dry-run` を省略した場合 |
-| `export-sources` | Claude Code へ書き戻せるプロジェクトを一覧する | なし |
-| `export` | プロジェクトのメモリを Claude Code 自身のメモリへ書き戻す | `--dry-run` を省略した場合 |
+| `export-sources` | Claude Code への書き戻しの対象になるメモリの範囲を一覧する。書き戻せない範囲には理由が付く（Spaces は書き戻せない） | なし |
+| `export` | リポジトリのメモリを Claude Code 自身のメモリへ書き戻す | `--dry-run` を省略した場合 |
 | `lint` | メモリを点検してレポートを出す | `--apply` を指定した場合 |
-| `promote-candidates` | リポジトリの文書へ提案する価値のあるプロジェクトのメモリを一覧する | なし |
+| `promote-candidates` | リポジトリの文書へ提案する価値のあるリポジトリのメモリを一覧する | なし |
 | `promote-proposal` | 候補 1 件について、文書・節・文面・走査結果・パッチからなる変更案を作る | なし |
 | `--help`（`-h`・`help`） | 使用方法を表示する | なし |
 
@@ -69,12 +69,12 @@ af-memory changes [--limit N]
 (1 change(s) withheld: they did not pass the secret scan)
 ```
 
-1 行に、日時、操作、`<プロジェクト>/<名前>`（ユーザー全体のメモリは `user/<名前>`）、書き手の種類とセッションが並びます。
+1 行に、日時、操作、`<範囲の ID>/<名前>`（ユーザー全体のメモリは `user/<名前>`）、書き手の種類とセッションが並びます。
 シークレットの検査で引っかかった変更は表示せず、その件数を最後に出します。
 
 ## import-sources と import
 
-ワークスペースの Claude Code がプロジェクトごとにためたメモリを、Agent Fleet のメモリへ取り込みます。
+ワークスペースの Claude Code がリポジトリやスペースごとにためたメモリを、Agent Fleet のメモリへ取り込みます。
 
 ```sh
 af-memory import-sources
@@ -132,13 +132,13 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 |---|---|
 | `--dir <名前>` | 取り込むフォルダ。`project` と `personal_project` では必須で、`personal` では指定しません |
 | `--scope <保存先>` | `project`（デフォルト）、`personal_project`、`personal` のどれか |
-| `--into-user` | `personal` の取り込み先が、すべてのプロジェクトが読むユーザー全体のメモリだと承知したしるし。`personal` では必須で、ほかの保存先には付けられません |
+| `--into-user` | `personal` の取り込み先が、すべてのセッションが読むユーザー全体のメモリだと承知したしるし。`personal` では必須で、ほかの保存先には付けられません |
 | `--dry-run` | 何が起きるかを表示するだけで、何も書きません |
 
 | 保存先 | 読むところ | `--dir` に渡すもの | 取り込み先 |
 |---|---|---|---|
-| `project` | 作業ディレクトリ内の `.agents/memory` | チェックアウトのディレクトリ名か `spaces/<folder>` | リポジトリのプロジェクトか、スペース共通の **Spaces** プロジェクト |
-| `personal_project` | `~/.local/share/muse/memory/projects` 内の作業ディレクトリ別フォルダ | `muse-import-sources` が表示する名前 | 対応するリポジトリのプロジェクトか、スペース共通の **Spaces** プロジェクト |
+| `project` | 作業ディレクトリ内の `.agents/memory` | チェックアウトのディレクトリ名か `spaces/<folder>` | リポジトリのメモリか、スペース共通の **Spaces** |
+| `personal_project` | `~/.local/share/muse/memory/projects` 内の作業ディレクトリ別フォルダ | `muse-import-sources` が表示する名前 | 対応するリポジトリのメモリか、スペース共通の **Spaces** |
 | `personal` | `~/.local/share/muse/memory/personal` | なし | ユーザー全体のメモリ |
 
 - 状態は `import` と同じで、ほかに `diverged`（Agent Fleet 側に独自のバージョンがあり、取り込みません）があります。
@@ -148,7 +148,7 @@ af-memory muse-import --scope personal --into-user [--dry-run]
 
 ## export-sources と export
 
-プロジェクトの Agent Fleet のメモリを、Claude Code 自身のメモリへ一度だけ書き戻します。Agent Fleet のメモリのスイッチは不要です。
+リポジトリの Agent Fleet のメモリを、Claude Code 自身のメモリへ一度だけ書き戻します。Agent Fleet のメモリのスイッチは不要です。
 
 ```sh
 af-memory export-sources
@@ -158,7 +158,7 @@ af-memory export --project <ID か名前> [--overwrite <名前>]...
 
 | オプション | 意味 |
 |---|---|
-| `--project <ID か名前>` | 書き戻すプロジェクト。必須です。`export-sources` の ID か名前を渡します。同じ名前が 2 つあるときは ID を渡します |
+| `--project <ID か名前>` | 書き戻すリポジトリ。必須です。`export-sources` の ID か名前を渡します。同じ名前が 2 つあるときは ID を渡します |
 | `--dry-run` | 何が起きるかを表示するだけで、何も書きません |
 | `--overwrite <名前>` | 競合（`conflict`）のファイルを、Agent Fleet 側のバージョンで置き換えます。何度でも付けられます |
 
@@ -195,9 +195,9 @@ af-memory lint [--user | --project <ID か名前>] [--json] [--apply]
 
 | オプション | 意味 |
 |---|---|
-| （範囲の指定なし） | ユーザー全体のメモリと、メモリのあるすべてのプロジェクトを点検します。 |
+| （範囲の指定なし） | ユーザー全体のメモリと、メモリのあるほかのすべての範囲を点検します。 |
 | `--user` | ユーザー全体のメモリだけを点検します。 |
-| `--project <ID か名前>` | 1 つのプロジェクトだけを点検します。`--user` と一緒には使えません。 |
+| `--project <ID か名前>` | 1 つの範囲だけを点検します。リポジトリか、全スペース共通の `spaces` です。`--user` と一緒には使えません。 |
 | `--json` | レポートを JSON で出します。 |
 | `--apply` | 見つかったことを、メモリの理由として書き込みます（[`--apply`](#指摘の適用)）。 |
 
@@ -226,7 +226,7 @@ af-memory lint [--user | --project <ID か名前>] [--json] [--apply]
 
 ### 置き換え先の文書に関する指摘
 
-リポジトリの文書で置き換えたメモリがあるプロジェクトでは、`document targets: N checked, N to repair` と表示し、該当する置き換え先を 1 行ずつ報告します。置き換え先は Console で修復します。
+リポジトリの文書で置き換えたメモリがあるリポジトリでは、`document targets: N checked, N to repair` と表示し、該当する置き換え先を 1 行ずつ報告します。置き換え先は Console で修復します。
 
 | 指摘 | 意味 |
 |---|---|
@@ -251,7 +251,7 @@ af-memory lint [--user | --project <ID か名前>] [--json] [--apply]
 
 ## promote-candidates
 
-リポジトリの文書への反映条件を満たすプロジェクトメモリを一覧表示します。読み取り専用のコマンドです。候補を 1 件選んで変更案を作るには `promote-proposal` を使用します。
+リポジトリの文書への反映条件を満たすリポジトリのメモリを一覧表示します。読み取り専用のコマンドです。候補を 1 件選んで変更案を作るには `promote-proposal` を使用します。
 
 ```sh
 af-memory promote-candidates [--project <ID か名前>] [--days N] [--json]
@@ -259,8 +259,8 @@ af-memory promote-candidates [--project <ID か名前>] [--days N] [--json]
 
 | オプション | 意味 |
 |---|---|
-| （プロジェクトの指定なし） | メモリのあるすべてのプロジェクトを一覧します。 |
-| `--project <ID か名前>` | 1 つのプロジェクトだけを一覧します。 |
+| （`--project` の指定なし） | メモリのあるすべてのリポジトリと、メモリがあれば `spaces` を一覧します。ユーザー共通のメモリは対象外です。提案にできるのはリポジトリのメモリだけです。 |
+| `--project <ID か名前>` | 1 つの範囲だけを一覧します。 |
 | `--days N` | 今のリビジョンが変わらずに経っているべき日数です。1〜90 日、デフォルトは 7 日です。 |
 | `--json` | 一覧を JSON で出します。 |
 
@@ -310,7 +310,7 @@ af-memory promote-proposal --project <ID か名前> --name <メモリ> [--file <
 
 | オプション | 意味 |
 |---|---|
-| `--project <ID か名前>` | メモリのプロジェクト。 |
+| `--project <ID か名前>` | メモリのリポジトリ。 |
 | `--name <メモリ>` | 対象のメモリ。`promote-candidates` と同じ判定（同じ `--days`）で、今候補でなければ失敗し、足りないものを示します。 |
 | `--file <path.md>` | 変更する Markdown 文書のリポジトリ内パス。デフォルト: メモリのアンカーのうちデフォルトブランチにある最初の Markdown ファイル、無ければそこにある `AGENTS.md`・`CLAUDE.md`・`README.md` の最初のもの、どれも無ければ新しい `AGENTS.md`。 |
 | `--section <見出し>` | 文面を入れる見出し（`#` は付けない）。すでにある見出しならその節の末尾に、無ければ文書の末尾に新しい `##` の節を足します。デフォルト: メモリの説明の最初の文。 |

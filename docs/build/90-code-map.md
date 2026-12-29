@@ -107,6 +107,7 @@ package's files (and its `deps.go`, where it has one) say what it holds.
 | Chat bridge | `internal/bridge`, `bridge_operator.go`, `connections_slack.go` |
 | Browser pane | `internal/browserx` ([04 §4.10](04-agent.md#410-the-browser-manager)) |
 | Agent memory | `internal/memoryx` |
+| The member's projects (ADR 0158): the definitions and whether a listed repository is still the one that was linked | `internal/projectx` |
 | Usage ledger | `internal/usagex`, `usage_*.go` |
 | Git and the filesystem | `internal/gitx`, `fs*.go`, `fetch_loop.go`, `cred_helper.go`, `connections.go`, `repo_jobs.go`, `worktree_*.go`, `svn*.go` |
 | MCP | `internal/mcpx` (the in-container `af` server, `workspace-agent mcp-stdio`, and the registry's REST face), `internal/mcpreg` (the registry and the per-CLI config writers), `internal/mcpproj` and `internal/projcfg` (a working copy's own project-scope files) |

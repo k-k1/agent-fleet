@@ -79,7 +79,7 @@ Check the reason displayed for the affected agent. For "**Cannot apply because i
 
 ### "Over the limit. Shorten it to save." appears
 
-It is over 8192 bytes. Move project-specific guidance that does not need to apply to every session into the repository's `AGENTS.md` or equivalent.
+It is over 8192 bytes. Move repository-specific guidance that does not need to apply to every session into the repository's `AGENTS.md` or equivalent.
 
 ### A running session ignores the instructions
 

@@ -8,13 +8,13 @@ source_of_truth: "Console ⚙ Settings > Agent memory > Import & export, and the
 English | [日本語](import-export.ja.md)
 
 Bring the memory Claude Code or muse kept into Agent Fleet memory in a single operation.
-You can also copy Agent Fleet memory back to Claude Code, and move the memories of a project whose folder changed.
+You can also copy Agent Fleet memory back to Claude Code, and move the memories of a repository whose folder changed.
 
 ## Effects of importing, writing back, and moving memories
 
-- After you select the source and project, review the preview, and confirm the import, new sessions can read the imported memories with the Agent Fleet memory tools.
+- After you select the source, review the preview, and confirm the import, new sessions can read the imported memories with the Agent Fleet memory tools.
 - Claude Code sessions that use their own memory read the files written back to Claude Code.
-- After you move memories from a project that no longer exists, sessions in the destination project can read them.
+- After you move the memories of a repository whose folder is gone, sessions in the destination repository can read them.
 
 Each operation writes only after confirmation. Each imported or moved memory has a separate entry in the **Changes** view, where you can revert it.
 
@@ -22,7 +22,7 @@ Each operation writes only after confirmation. Each imported or moved memory has
 
 Open **⚙ Settings → Agent memory → Import & export**. It does not work while the workspace is stopped, so start it first.
 
-![The Import & export screen. Three groups, Import, Export and Maintenance, hold the cards Import from Claude Code, Import from muse, Agent Fleet memory in this bundle, Write back to Claude Code, Move memories of a project that no longer exists, Memory lint report and Promote to project documents, each with a Start button](../../assets/memio-hub-en-light.webp)
+![The Import & export screen. Three groups, Import, Export and Maintenance, hold the cards Import from Claude Code, Import from muse, Agent Fleet memory in this bundle, Write back to Claude Code, Move memories of a repository whose folder is gone, Memory lint report and Promote to repository documents, each with a Start button](../../assets/memio-hub-en-light.webp)
 
 | Group | Card | Purpose |
 |---|---|---|
@@ -30,13 +30,13 @@ Open **⚙ Settings → Agent memory → Import & export**. It does not work whi
 | Import | Import from muse | [Import muse's notes](#import-from-muse) |
 | Import | Agent Fleet memory in this bundle | [Import the Agent Fleet memory a bundle carries](#import-the-agent-fleet-memory-in-a-bundle) |
 | Export | Write back to Claude Code | [Copy Agent Fleet memory into Claude Code](#write-back-to-claude-code) |
-| Maintenance | Move memories of a project that no longer exists | [Move the memories of a project whose folder changed](#move-memories-of-a-project-that-no-longer-exists) |
+| Maintenance | Move memories of a repository whose folder is gone | [Move the memories of a repository whose folder changed](#move-memories-of-a-repository-whose-folder-is-gone) |
 | Maintenance | Memory lint report | Find memories that went stale (a read-only report) |
-| Maintenance | Promote to project documents | [Propose a proven memory for the repository's documents](lint.md#promote-memories-to-project-documents) |
+| Maintenance | Promote to repository documents | [Propose a proven memory for the repository's documents](lint.md#promote-memories-to-repository-documents) |
 
 Press **"Start"** on a card and its steps replace the cards. Every one follows the same flow.
 
-1. **Source**: pick the source or the project.
+1. **Source**: pick the source, or the repository whose memories to use.
 2. **Preview**: what would happen, grouped by status with a count each.
 3. **Confirm** and **Apply**: confirming writes it.
 4. **Result**: when it has finished, **"Back to Import & export"** returns to the cards.
@@ -45,10 +45,10 @@ To stop part-way, press **"Cancel"**. It is disabled while an apply is running.
 
 ## Import from Claude Code
 
-Brings the memory the workspace's Claude Code kept for a project into Agent Fleet memory, once.
+Brings the memory the workspace's Claude Code kept for a repository or space into Agent Fleet memory, once.
 
 1. Press **"Start"** on Import from Claude Code.
-2. Pick a Claude project. It is imported into the matching repository project or into the shared **Spaces** project for a space.
+2. Pick a Claude project. It is imported into the memory of the matching repository, or into the shared **Spaces** scope for a space.
 3. Read the preview and press **"Import {n} memories"**.
 
 | Preview status | On import |
@@ -62,7 +62,7 @@ Brings the memory the workspace's Claude Code kept for a project into Agent Flee
 
 - **Importing needs the Agent Fleet memory switch on.** The preview works while it is off.
 - Nothing is cut. A regular text file whose name, description (up to 2,000 characters) and body (up to 200 KiB) are within the limits is imported.
-- A source with no matching repository or space, or one that matches multiple Agent Fleet projects, is listed with the reason it cannot be imported.
+- A source with no matching repository or space, or one that matches multiple repositories in Agent Fleet, is listed with the reason it cannot be imported.
 - In **Spaces**, a Claude file can update a memory of the same name if it came from that file. A memory from another source is skipped.
 - Imported memories are recorded with the author unknown and show as imported in the memory list.
 
@@ -76,11 +76,11 @@ muse has three stores, and each is listed.
 
 | Store | Imported into |
 |---|---|
-| project notes (the working copy's `.agents/memory`) | The repository's project or the shared **Spaces** project |
-| personal project notes (muse's own folder per working copy) | The matching repository's project or the shared **Spaces** project |
-| personal notes | Your user-wide memory. **Every project's sessions read it**. |
+| project notes (the working copy's `.agents/memory`) | The repository's memory or the shared **Spaces** scope |
+| personal project notes (muse's own folder per working copy) | The matching repository's memory or the shared **Spaces** scope |
+| personal notes | Your user-wide memory. **Every session reads it**. |
 
-- **Personal notes are not read until you tick the box.** Only with "Import these into my user-wide memory. Every project's sessions will read them."
+- **Personal notes are not read until you tick the box.** Only with "Import these into my user-wide memory. Every session will read them."
   ticked are they previewed and imported. No other store ever goes into user-wide memory.
 - **Watch for notes marked shared.** `.agents/memory` lives inside the repository, and teammates have the files git tracks there.
   Importing copies that text into the memory your sessions read.
@@ -118,22 +118,22 @@ Importing the bundle as snapshots never writes it, so import it with this card.
 | "possible secret, skipped" | The entire file is scanned. Secret findings cannot be overridden. |
 | "cannot be imported" | Shows the reason. |
 
-- Each repository project in the bundle is matched to a project here. When the path differs, it is matched when exactly one project here has the same repository address.
-  A repository project with no match, or two, is not imported. User-wide memories are always offered.
-- Memories from the shared Spaces project are offered even if you have yet to create a space or start a session there.
+- Each repository in the bundle is matched to a repository here. When the path differs, it is matched when exactly one here has the same repository address.
+  A repository with no match, or two, is not imported. User-wide memories are always offered.
+- Memories from the shared Spaces scope are offered even if you have yet to create a space or start a session there.
 - Only each memory's latest text and its agent limits come across. The bundle's history does not.
 - The revision (the next number here), the author (unknown), the dates (the time of the import), the pin and how often it was read are not carried over. The origin is recorded.
 - It works with the switch on or off, and the import is recorded in the audit log.
 
 ## Write back to Claude Code
 
-Copies a project's Agent Fleet memory into Claude Code's own memory, once. Claude Code only.
+Copies a repository's Agent Fleet memory into Claude Code's own memory, once. Claude Code only.
 
-Turning the switch off writes every project back by itself. Use this screen to resolve a conflict that left,
+Turning the switch off writes every repository back by itself. Use this screen to resolve a conflict that left,
 or after switching Claude Code's own memory back on.
 
 1. Press **"Start"** on Write back to Claude Code.
-2. Pick an Agent Fleet project.
+2. Pick a repository. A scope with no main working copy recorded, such as **Spaces**, is listed but cannot be picked.
 3. Read the preview, tick any conflict you want replaced, and press **"Write back ({n} changes)"**.
 
 | Preview status | On write-back |
@@ -152,14 +152,14 @@ or after switching Claude Code's own memory back on.
 - The fields Claude recorded in a file's `metadata` (such as `originSessionId`) are kept on update.
 - While the switch is on, end the Claude Code sessions started before it was switched on first. They may still be writing their own memory.
 
-## Move memories of a project that no longer exists
+## Move memories of a repository whose folder is gone
 
-A project is tied to the folder of its repository. A repository you renamed, moved or cloned again starts as a new, empty project,
-and no session can read the old project's memories any more. This moves them into the project that replaces it.
+A repository's memories are tied to its folder. When that folder is gone, for example after a rename or a new clone elsewhere,
+its memories can be left where no session reads them. This moves them into the repository that replaces it, into another repository, or into **Spaces**.
 
-1. Press **"Start"** on Move memories of a project that no longer exists.
-2. In Move from, pick the project whose working copy is gone (its memory count is shown).
-3. In Move into, pick the project that replaces it (one that has memories or a working copy under `~/repos`).
+1. Press **"Start"** on Move memories of a repository whose folder is gone.
+2. In Move from, pick the repository whose working copy is gone (its memory count is shown).
+3. In Move into, pick the repository that replaces it (one that has memories or a working copy under `~/repos`). **Spaces** is offered too once it holds memories; the sessions of all your spaces read what you move there.
 4. Read the preview and press **"Move {n} memories"**.
 
 When exactly one working copy is the same repository cloned again, it is suggested as the target. **"Review the move"** fills in the two choices
@@ -172,12 +172,12 @@ and shows the preview. Nothing moves until you confirm.
 | "Name taken in the target" | Never overwritten. Choose "Leave them where they are" or "Move them under a new name". |
 
 - The new name is `<name>-moved`, then `<name>-moved-2`, `<name>-moved-3` and so on.
-- A memory that changed since the preview, or a file that looks like it contains a secret, stays in the old project.
-- Each memory becomes two entries in the Changes view, one in each project. Either can be reverted.
+- A memory that changed since the preview, or a file that looks like it contains a secret, stays with the old repository.
+- A moved memory becomes two entries in the Changes view, one where it was and one where it went. One that was already there becomes a single entry, where it was. Each entry can be reverted.
 - If the move stops part-way, nothing is lost. Preview and move again and it finishes where it stopped.
 - This runs from the Console only.
 
-Move from lists only projects whose working copy is known to be gone. One Agent Fleet cannot tell about, such as a folder on a disk that is not mounted, is not listed.
+Move from lists only repositories whose working copy is known to be gone. One Agent Fleet cannot tell about, such as a folder on a disk that is not mounted, is not listed.
 
 ## CLI commands
 
@@ -203,7 +203,7 @@ The bundle import and the write-back work while it is off.
 ### "no matching repository or space" is shown
 
 For a repository source, clone the repository under `~/repos` and preview again. For a space source, check that the original space still appears in Sessions → Spaces.
-"more than one working copy matches" means the source matches more than one Agent Fleet project.
+"more than one working copy matches" means the source matches more than one repository in Agent Fleet.
 
 ### The import is refused as possible secrets
 
@@ -215,7 +215,7 @@ A Claude file changed during the write-back. Your newer edit is kept in Claude's
 
 ### The move stopped part-way
 
-Nothing is lost. The memory it stopped at is in both projects, or still in the old one. Preview and move again to finish.
+Nothing is lost. The memory it stopped at is in both repositories, or still in the old one. Preview and move again to finish.
 
 ## Related
 

@@ -286,6 +286,14 @@ body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME/repos
 status 400
 header Content-Type: application/json
 body "{\"error\":{\"code\":\"bad_subdir\",\"message\":\"subdir does not exist: $HOME/repos/app@wt-sub/untracked\"}}\n"
+== space_not_found
+status 404
+header Content-Type: application/json
+body "{\"error\":{\"code\":\"space_not_found\",\"message\":\"no such space: absent\"}}\n"
+== space_create_failed
+status 500
+header Content-Type: application/json
+body "{\"error\":{\"code\":\"space_create_failed\",\"message\":\"mkdir $HOME/spaces: not a directory\"}}\n"
 == order_name_before_ssm
 status 409
 header Content-Type: application/json

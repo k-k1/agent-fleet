@@ -143,94 +143,21 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		handleManagedTurn(lease, w, meta, req)
 		return
 	}
-	// tui route: delegate to the existing tmux path. The guards (not_running / no_pane /
-	// question_pending) must stay identical to those on /input's {prompt} path.
-	tn := session.TmuxName(name)
-	if !tmuxx.HasSession(tn) {
-		httpx.WriteErr(w, http.StatusConflict, "not_running", "session is not running; start it first")
-		return
-	}
-	pane := tmuxx.SessionPaneID(tn)
-	if pane == "" {
-		httpx.WriteErr(w, http.StatusInternalServerError, "no_pane", "could not resolve session pane")
-		return
-	}
 	if req.Op == "interrupt" {
-		// The chat stop button. Which key stops a turn depends on the kind (docs/log/133 §1).
-		planFor := func() tuiInterrupt {
-			return tuiInterruptFor(meta.Kind, func() bool { return opencodeInSubagentView(tn) })
-		}
-		noteStopAsked(name)
-		// A multi-key stop sleeps between keys while holding only the shared lease, so a
-		// second click would interleave its keys and the later ones would stop the NEXT
-		// queued turn. A stop already under way absorbs it.
-		if _, busy := interruptsInFlight.LoadOrStore(name, struct{}{}); busy {
-			httpx.WriteJSON(w, http.StatusOK, map[string]any{
-				"sent": name, "op": req.Op, "interrupt_measured": planFor().measured, "coalesced": true,
-			})
-			return
-		}
-		// The absorbing covers the keys only. A stop pressed while this one watches the input box
-		// for a restored prompt is meant for the turn that started since (claude runs a queued
-		// prompt on Esc, docs/log/133 §1): it waits for the terminal lock and goes out.
-		keysDone := sync.OnceFunc(func() { interruptsInFlight.Delete(name) })
-		defer keysDone()
-		// The stop keys never go out while a send types into the pane: an Esc between its text
-		// and its Enter would land in the draft and the Enter would still submit it.
-		unlock, locked := lockTerminal(name, stopLockWait)
-		if !locked {
-			httpx.WriteErr(w, http.StatusConflict, "terminal_busy",
-				"このセッションへの送信がまだ終わっていません。少し待ってから停止し直してください / "+
-					"a message is still being typed into this session; stop again in a moment")
-			return
-		}
-		defer unlock()
-		// The plan and the state are read once the pane is ours: the wait may have outlasted the
-		// turn, and a screen-dependent plan may have changed with it.
-		plan := planFor()
-		// Ctrl+C is not a stop on an idle CLI: it can exit the CLI or signal the pane's
-		// process, and docs/log/133 measured it only on a running turn. Send it only when
-		// the kind's own live-state source says "working".
-		if plan.needsWorking {
-			if st := interruptLiveState(meta.Kind, meta); st != "working" {
-				httpx.WriteErr(w, http.StatusConflict, "not_working",
-					"the turn is not running (state: "+stateOrUnknown(st)+"); nothing to stop")
-				return
-			}
-		}
-		// Read before the keys: only a box that was empty can be told to hold a restored prompt.
-		before := ""
-		if restoresInterruptedPrompt(meta.Kind) {
-			before = reclaimCapture(pane)
-		}
-		// After a chat key for a waiting plan the stop still goes out: its Escape approves nothing.
-		// Noted when it is out, so that a plan that came meanwhile counts, and before the terminal is
-		// given back, so that no chat key comes first. A stop for another pane than the launched one
-		// says nothing about its plan, as raw keys through /input do (holdForPlanKeys).
-		defer noteWaitingPlanKey(meta, boundedLookup(paneElsewhere(name, pane)), true, true, false)
-		if err := sendNamedKeysGap(pane, plan.keys, plan.gap); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
-			return
-		}
-		keysDone()
-		noteStop(name)
-		// An interrupt starts no turn, so do not mark working (same reason as /input: no Stop
-		// hook fires and the session would stick at "working"). "interrupt_measured" is false
-		// for a kind whose stop key was never measured: the keys went out, the effect is unknown.
-		resp := map[string]any{"sent": name, "op": req.Op, "interrupt_measured": plan.measured}
-		// "restored" is the stopped prompt taken back out of the CLI's input box, for the
-		// Console to put into its own composer.
-		if p := reclaimInterruptedPrompt(meta, pane, before); p != "" {
-			resp["restored"] = p
-		}
-		httpx.WriteJSON(w, http.StatusOK, resp)
+		interruptTerminal(w, meta, req)
 		return
 	}
-	// start / steer go through the same delivery as /input's {prompt} path (submitPromptTUI),
-	// guards included (question_pending, and slash commands do not mark working). A steer
-	// misanswers an open modal by the same route, so sharing the guards is correct.
+	// Terminal: start and steer take /input's {prompt} path. The guards are shared, not copied: a
+	// steer into a pane that shows something else misanswers it just the same.
+	_, pane, ok := terminalPane(w, name)
+	if !ok {
+		return
+	}
 	if strings.TrimSpace(req.Prompt) == "" {
 		httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "prompt is required for start/steer")
+		return
+	}
+	if !reachComposer(w, name) {
 		return
 	}
 	// /turn carries no origin: what it sends counts as the member's own, as on the Managed route.
@@ -250,6 +177,89 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeTurnSent(w, name, req, confirmed)
+}
+
+// interruptTerminal is the stop of a Terminal session: the CLI's own stop keys.
+func interruptTerminal(w http.ResponseWriter, meta session.Meta, req turnReq) {
+	name := meta.Name
+	tn := session.TmuxName(name)
+	if !tmuxx.HasSession(tn) {
+		httpx.WriteErr(w, http.StatusConflict, "not_running", "session is not running; start it first")
+		return
+	}
+	pane := tmuxx.SessionPaneID(tn)
+	if pane == "" {
+		httpx.WriteErr(w, http.StatusInternalServerError, "no_pane", "could not resolve session pane")
+		return
+	}
+	// The chat stop button. Which key stops a turn depends on the kind (docs/log/133 §1).
+	planFor := func() tuiInterrupt {
+		return tuiInterruptFor(meta.Kind, func() bool { return opencodeInSubagentView(tn) })
+	}
+	noteStopAsked(name)
+	// A multi-key stop sleeps between keys while holding only the shared lease, so a
+	// second click would interleave its keys and the later ones would stop the NEXT
+	// queued turn. A stop already under way absorbs it.
+	if _, busy := interruptsInFlight.LoadOrStore(name, struct{}{}); busy {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"sent": name, "op": req.Op, "interrupt_measured": planFor().measured, "coalesced": true,
+		})
+		return
+	}
+	// The absorbing covers the keys only. A stop pressed while this one watches the input box
+	// for a restored prompt is meant for the turn that started since (claude runs a queued
+	// prompt on Esc, docs/log/133 §1): it waits for the terminal lock and goes out.
+	keysDone := sync.OnceFunc(func() { interruptsInFlight.Delete(name) })
+	defer keysDone()
+	// The stop keys never go out while a send types into the pane: an Esc between its text
+	// and its Enter would land in the draft and the Enter would still submit it.
+	unlock, locked := lockTerminal(name, stopLockWait)
+	if !locked {
+		httpx.WriteErr(w, http.StatusConflict, "terminal_busy",
+			"このセッションへの送信がまだ終わっていません。少し待ってから停止し直してください / "+
+				"a message is still being typed into this session; stop again in a moment")
+		return
+	}
+	defer unlock()
+	// The plan and the state are read once the pane is ours: the wait may have outlasted the
+	// turn, and a screen-dependent plan may have changed with it.
+	plan := planFor()
+	// Ctrl+C is not a stop on an idle CLI: it can exit the CLI or signal the pane's
+	// process, and docs/log/133 measured it only on a running turn. Send it only when
+	// the kind's own live-state source says "working".
+	if plan.needsWorking {
+		if st := interruptLiveState(meta.Kind, meta); st != "working" {
+			httpx.WriteErr(w, http.StatusConflict, "not_working",
+				"the turn is not running (state: "+stateOrUnknown(st)+"); nothing to stop")
+			return
+		}
+	}
+	// Read before the keys: only a box that was empty can be told to hold a restored prompt.
+	before := ""
+	if restoresInterruptedPrompt(meta.Kind) {
+		before = reclaimCapture(pane)
+	}
+	// After a chat key for a waiting plan the stop still goes out: its Escape approves nothing.
+	// Noted when it is out, so that a plan that came meanwhile counts, and before the terminal is
+	// given back, so that no chat key comes first. A stop for another pane than the launched one
+	// says nothing about its plan, as raw keys through /input do (holdForPlanKeys).
+	defer noteWaitingPlanKey(meta, boundedLookup(paneElsewhere(name, pane)), true, true, false)
+	if err := sendNamedKeysGap(pane, plan.keys, plan.gap); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
+		return
+	}
+	keysDone()
+	noteStop(name)
+	// An interrupt starts no turn, so do not mark working (same reason as /input: no Stop
+	// hook fires and the session would stick at "working"). "interrupt_measured" is false
+	// for a kind whose stop key was never measured: the keys went out, the effect is unknown.
+	resp := map[string]any{"sent": name, "op": req.Op, "interrupt_measured": plan.measured}
+	// "restored" is the stopped prompt taken back out of the CLI's input box, for the
+	// Console to put into its own composer.
+	if p := reclaimInterruptedPrompt(meta, pane, before); p != "" {
+		resp["restored"] = p
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
 func writeTurnSent(w http.ResponseWriter, name string, req turnReq, confirmed bool) {

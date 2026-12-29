@@ -15,7 +15,7 @@ export const tools = {
   "mcp.intro":
     "任意の MCP サーバーを登録して、アシスタントチャットと対話セッションから使えるようにします。環境変数とヘッダの値はワークスペース内に暗号化保存され、この画面には返りません。",
   "mcp.project_scope_note":
-    "プロジェクトスコープ（リポジトリの .mcp.json 等）はここでは扱いません。リポジトリの右クリックメニュー「プロジェクト設定…」から扱います。",
+    "リポジトリの中の定義（.mcp.json 等）はここでは扱いません。リポジトリの右クリックメニュー「リポジトリ設定…」から扱います。",
   "mcp.empty": "登録済みの MCP サーバーはありません。",
   "mcp.add": "MCP サーバーを追加",
   "mcp.edit": "編集",
@@ -605,7 +605,7 @@ export const tools = {
   "machine.tool_in_use": "{name} は実行中のビルドかインストールが使っています。終わってからもう一度押してください。",
   "machine.tool_empty_failed": "{name} を空にできませんでした: ",
   "machine.tool_note":
-    "go・npm（npx を含む）・uv・pip・Maven・Gradle がホームに溜めるキャッシュです。Gradle の 2 行（gradle-caches・gradle-wrapper）は、~/repos のどのプロジェクトも指定していないバージョンだけです（ほかの場所のプロジェクトや、wrapper を使わない素の gradle は見ていません）。上限なく増え、自動では消えません（下のスイッチが入っているときの Go ビルドキャッシュを除く）。数えるには全ファイルを読むので、ボタンを押したときだけ測ります。",
+    "go・npm（npx を含む）・uv・pip・Maven・Gradle がホームに溜めるキャッシュです。Gradle の 2 行（gradle-caches・gradle-wrapper）は、~/repos の中のどの Gradle wrapper も指定せず、SDKMAN でも入れていないバージョンだけです（ほかの場所のビルドや、wrapper を使わない素の gradle は見ていません）。上限なく増え、自動では消えません（下のスイッチが入っているときの Go ビルドキャッシュを除く）。数えるには全ファイルを読むので、ボタンを押したときだけ測ります。",
   "machine.left_title": "使われなくなったファイル",
   "machine.left_failed": "使われなくなったファイルを測れませんでした。",
   "machine.left_kind_chromium": "Chromium の使い捨てプロファイル",
@@ -1327,8 +1327,8 @@ export const tools = {
   "tracker.confluence_outdated": "Confluence: 検索は使えますが、ページの操作にはこの接続より新しい Confluence のスコープが必要です。テナント管理者に Atlassian アプリへ追加してもらってから、Jira をつなぎ直してください。",
   "tracker.intro": "左ペインの「課題管理」に課題を出すための接続です。GitHub の Issue / PR は設定 > Git の接続をそのまま使うので、ここに出るのは Jira だけです。認証情報はワークスペース内に暗号化保存され、Control Plane には渡りません。",
 
-  // === プロジェクト設定モーダル（docs/log/56 P0 + docs/log/57、features/repos/ProjectModal.tsx）===
-  "pmcp.title": "プロジェクト設定 — {repo}",
+  // === リポジトリ設定モーダル（docs/log/56 P0 + docs/log/57、features/repos/ProjectModal.tsx）===
+  "pmcp.title": "リポジトリ設定 — {repo}",
   "pmcp.ws_required_title": "ワークスペースが停止しています",
   "pmcp.ws_required_hint": "作業ディレクトリの中のファイルを読むには、ワークスペースの起動が必要です。",
   "pmcp.worktree_note": "これはワークツリーです。コミットするまで他のワークツリーには反映されません。",
@@ -1343,11 +1343,11 @@ export const tools = {
   "pmcp.tracked_unknown": "判定不可",
   "pmcp.matrix_title": "サーバー",
   "pmcp.server_col": "サーバー",
-  "pmcp.empty": "プロジェクトスコープの MCP サーバーは見つかりませんでした。",
+  "pmcp.empty": "このリポジトリには MCP サーバーの定義がありません。",
   "pmcp.diverged_hint": "ファイル間で内容が異なります",
   "pmcp.warnings_title": "警告（{n} 件）",
   "pmcp.kinds_title": "エージェント別の状態",
-  "pmcp.kind_no_scope": "プロジェクトスコープはありません（グローバル設定のみ）",
+  "pmcp.kind_no_scope": "リポジトリからは読み込みません（グローバル設定のみ）",
   "pmcp.kind_unverified": "未検証（要ログインのため実測できていません）",
   "pmcp.dialect_none": "展開なし",
   "pmcp.gate_approval": "承認が必要（未承認の間は起動しません）",

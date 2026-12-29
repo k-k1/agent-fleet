@@ -32,7 +32,7 @@ af-scratch --seed
 |---|---|
 | `<dir>...` | Moves each directory to the working disk and replaces it with a symlink. A directory that does not exist yet becomes a symlink to its place there. |
 | `--status` | Lists what is moved now, with the size of each. |
-| `--auto [<root>]` | Moves the output the projects under `<root>` (default: the current directory) are about to produce. The workspace runs this on every new clone and Git worktree. |
+| `--auto [<root>]` | Moves the output that builds under `<root>` (default: the current directory) are about to produce. The workspace runs this on every new clone and Git worktree. |
 | `--repair` | Recreates the working-disk directory of each link on af-scratch's list that a stop left dangling, up to `AF_SCRATCH_REPAIR_MAX`. The workspace runs this at every start, before any session. |
 | `--seed` | Until it has once scanned without an error: finds links made by an older af-scratch, which kept no list, adds them to it and recreates theirs too. The workspace runs this at start, for up to `AF_SCRATCH_SEED_TIMEOUT` seconds before any session, then in the background. |
 
@@ -41,7 +41,7 @@ directory name.
 
 ## Artifact paths
 
-The destination is `$AF_WS_SCRATCH/artifacts/` followed by the directory’s original absolute path. Each project’s `target` therefore has a distinct destination.
+The destination is `$AF_WS_SCRATCH/artifacts/` followed by the directory’s original absolute path. Each build directory’s `target` therefore has a distinct destination.
 
 ```
 $ af-scratch target
