@@ -115,17 +115,24 @@ func (v *view) answers(ctx context.Context, room int) (out []Extract, left int, 
 		}
 		got = append(got, v.read(d))
 	}
-	slices.SortStableFunc(got, func(a, b reading) int { return b.at.Compare(a.at) })
+	// Judged only now: the other logs took their time, and the session may have gone on.
+	type quoted struct {
+		Extract
+		at time.Time
+	}
+	var told []quoted
 	for _, r := range got {
-		// Judged only now: the other logs took their time, and the session may have gone on.
-		e, ok := v.quote(r)
-		switch {
-		case !ok:
-		case len(out) == room:
-			left++
-		default:
-			out = append(out, e)
+		if e, at, ok := v.quote(r); ok {
+			told = append(told, quoted{e, at})
 		}
+	}
+	slices.SortStableFunc(told, func(a, b quoted) int { return b.at.Compare(a.at) })
+	for i, q := range told {
+		if i == room {
+			left += len(told) - i
+			break
+		}
+		out = append(out, q.Extract)
 	}
 	return out, left, true
 }
@@ -184,11 +191,12 @@ func (v *view) finished() []ended {
 
 // reading is what a session's log gave, with the Agent's records as they were before it was read.
 type reading struct {
-	ended // at is the answer's time once there is one
+	ended
 	end   status.TurnEndRead
 	start string
 	conv  string
 	e     Extract
+	said  time.Time // the answer's own time, zero without one
 }
 
 // read quotes the turn that d ended with. The text is scanned and cut here, so that no more than an
@@ -207,25 +215,25 @@ func (v *view) read(d ended) reading {
 	case has && !read:
 		r.e.Missing = MissingUnreadable
 	case has && v.newest(r, ans):
-		r.at, r.e.Missing, r.e.At = ans.At, "", stamp(ans.At)
+		r.said, r.e.Missing, r.e.At = ans.At, "", stamp(ans.At)
 		r.e = r.e.fill(ans.Text, v.r.Problem)
 	}
 	return r
 }
 
-// quote is the extract of a reading, unless the session went away or on since; ok is false when
-// there is nothing to tell.
-func (v *view) quote(r reading) (e Extract, ok bool) {
+// quote is the extract of a reading and the time that orders it, unless the session went away or on
+// since; ok is false when there is nothing to tell. Without an answer that time is the Agent's.
+func (v *view) quote(r reading) (e Extract, at time.Time, ok bool) {
 	if !v.r.Current(r.m) {
-		return Extract{}, false
+		return Extract{}, at, false
 	}
 	if v.r.TurnEnd(r.m) != r.end || v.r.TurnStart(r.m) != r.start || v.r.Conversation(r.m) != r.conv {
-		return Extract{Session: r.m.Name, Kind: "answer", Missing: MissingUnproven}, r.seen
+		return Extract{Session: r.m.Name, Kind: "answer", Missing: MissingUnproven}, r.at, r.seen
 	}
-	if r.e.At == "" {
-		return r.e, r.seen
+	if r.said.IsZero() {
+		return r.e, r.at, r.seen
 	}
-	return r.e, v.now.Sub(r.at) < recentTurn // it may have stopped lately and be at rest for longer
+	return r.e, r.said, v.now.Sub(r.said) < recentTurn // it may have stopped lately and be at rest for longer
 }
 
 // newest reports that there is an answer of this session's newest turn: not from before the

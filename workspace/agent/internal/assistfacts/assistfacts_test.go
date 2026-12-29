@@ -1090,6 +1090,22 @@ func TestFinalAnswerExtracts(t *testing.T) {
 	}
 }
 
+// A switch between managed and terminal changes neither the turn nor the conversation.
+func TestASessionThatChangedItsDriverIsNotCurrent(t *testing.T) {
+	m := session.Meta{Name: "sdriver", Dir: "/w", Kind: "opencode", Driver: session.DriverManaged, CreatedAt: "2026-12-29T03:00:00Z"}
+	session.WriteMeta(m)
+	t.Cleanup(func() { _ = os.Remove(session.MetaPath(m.Name)) })
+	if !current(m) {
+		t.Fatal("the session as it is is not current")
+	}
+	now := m
+	now.Driver = ""
+	session.WriteMeta(now)
+	if current(m) {
+		t.Error("current after the switch to a terminal")
+	}
+}
+
 // The kinds docs/build/04-agent.md names, through the lookup the Agent uses.
 func TestKindsWithAFinalAnswer(t *testing.T) {
 	var got []string
@@ -1166,6 +1182,20 @@ func TestAnswerExtractsAreLimitedByTheirAge(t *testing.T) {
 		t.Errorf("with an answer from the future: %v", got)
 	}
 	w.rows = w.rows[:len(w.rows)-1]
+
+	// Nor does one whose conversation is replaced while the later logs are read.
+	add("replaced", "", time.Minute)
+	w.starts["replaced"], w.rows[len(w.rows)-1].StoppedAt = ago(20*time.Hour), ago(0)
+	w.ends["replaced"] = status.TurnEndRead{Rev: "r", At: ago(10 * time.Hour)}
+	w.onAnswer = func(name string) {
+		if name != "replaced" {
+			w.convs["replaced"] = "new"
+		}
+	}
+	if got := names(collect(t, c)); !slices.Equal(got, []string{"newest", "middle"}) {
+		t.Errorf("with a conversation replaced meanwhile: %v", got)
+	}
+	w.rows, w.onAnswer = w.rows[:len(w.rows)-1], nil
 
 	add("asks-a", "question", 0)
 	add("asks-b", "question", 0)

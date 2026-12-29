@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp/msptest"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -140,7 +141,7 @@ func TestFinalAnswerIsAsOldAsItsMessage(t *testing.T) {
 }
 
 // lostHost answers a resume with "no such session", a start with id, and a fork with forked.
-func lostHost(t *testing.T, h *threadHandle, id, forked string) {
+func lostHost(t *testing.T, h *threadHandle, id, forked string) *msptest.Host {
 	t.Helper()
 	host := newTestHandle(t, h)
 	registerHandle(t, h.name, h)
@@ -154,6 +155,7 @@ func lostHost(t *testing.T, h *threadHandle, id, forked string) {
 	})
 	host.Handle(msp.MethodSessionStart, opened(id))
 	host.Handle(msp.MethodSessionFork, opened(forked))
+	return host
 }
 
 func storeAnswer(t *testing.T, sid, turn, text string) {
@@ -200,6 +202,66 @@ func TestALostConversationsAnswerIsNotTheNewOnes(t *testing.T) {
 				t.Errorf("conversation %q after %q", got, before)
 			}
 		})
+	}
+}
+
+// Neither record of a new conversation lets the old one pass for it when it cannot be written.
+func TestAnUnrecordedConversationHidesTheOldAnswer(t *testing.T) {
+	for _, when := range []string{"before the start", "after the start"} {
+		t.Run(when, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			m := session.Meta{Name: "sunrecorded", Dir: "/w"}
+			h := &threadHandle{slotSid: slotSid(m)}
+			host := lostHost(t, h, "01a0c1d6-0000-7000-8000-0000000000d2", "")
+			writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000d1"})
+			storeAnswer(t, h.slotSid, "t1", "Old.")
+			// A file where the staging directory belongs: records can be read and not written.
+			block := func() {
+				staging := filepath.Join(sessions.Dir(), fstore.StagingSubdir)
+				if err := os.RemoveAll(staging); err != nil {
+					t.Error(err)
+				}
+				if err := os.WriteFile(staging, nil, 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			started := false
+			host.Handle(msp.MethodSessionStart, func(msptest.Message) (any, *msp.Error) {
+				started = true
+				block()
+				return map[string]any{"session": map[string]any{"sessionId": "01a0c1d6-0000-7000-8000-0000000000d2", "path": "/tmp/s.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 0}, "viewCursor": "c1"}, nil
+			})
+			early := when == "before the start"
+			if early {
+				block()
+			}
+			err := h.openSession(h.cl, agents.ThreadSettings{Model: "muse-spark-1.3"})
+			if early != (err != nil) || early == started {
+				t.Fatalf("openSession: %v, started %v", err, started)
+			}
+			if ans, ok := (agentImpl{}).FinalAnswer(m); !early && (ok || ans.Text != "") {
+				t.Errorf("answered from the lost conversation: %+v %v", ans, ok)
+			}
+		})
+	}
+}
+
+// Items held during a resume are the first ones written, so the start is settled before them.
+func TestHeldItemsSettleTheStartInTheMirror(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "sheld", Dir: "/w"}
+	h := &threadHandle{slotSid: slotSid(m)}
+	newTestHandle(t, h)
+	registerHandle(t, h.name, h)
+	writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000e1", MirrorFrom: mirrorUnknown})
+	h.mirrorUnsettled.Store(true)
+	h.holdItems()
+	h.onItem(inTurn(userMsg("u1"), "t1"))
+	h.onItem(inTurn(agentMsg("a1", "New.", "", "2026-12-29T03:00:00Z"), "t1"))
+	h.onItem(ended("t1", msp.TurnTerminalCompleted))
+	h.releaseItems()
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "New." {
+		t.Errorf("%+v %v", ans, ok)
 	}
 }
 

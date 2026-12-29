@@ -407,6 +407,15 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 		return nil
 	}
 
+	// Said before the new conversation exists: if its record cannot be written afterwards, the old
+	// one must not pass for the current one.
+	if prev, ok := readSession(h.slotSid); ok {
+		prev.MirrorFrom = mirrorUnknown
+		if err := sessions.Write(h.slotSid, prev); err != nil {
+			return fmt.Errorf("Muse Code セッションの記録に失敗しました: %w", err)
+		}
+	}
+
 	sid := msp.NewCommandID()
 	params := msp.SessionStartParams{
 		CommandID:     msp.NewCommandID(),
@@ -443,7 +452,9 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 	h.mu.Unlock()
 	from := openStore(h.slotSid).end()
 	h.mirrorUnsettled.Store(from == mirrorUnknown)
-	writeSession(h.slotSid, museSession{ID: res.Session.SessionID, Path: res.Session.Path, MirrorFrom: from})
+	if err := sessions.Write(h.slotSid, museSession{ID: res.Session.SessionID, Path: res.Session.Path, MirrorFrom: from}); err != nil {
+		log.Printf("muse: %s: the new session could not be recorded: %v", h.name, err)
+	}
 	return nil
 }
 
@@ -790,9 +801,14 @@ func (h *threadHandle) settleMirrorFrom() {
 	if from == mirrorUnknown {
 		return
 	}
-	if s, ok := readSession(h.slotSid); ok {
-		s.MirrorFrom = from
-		writeSession(h.slotSid, s)
+	s, ok := readSession(h.slotSid)
+	if !ok {
+		return
+	}
+	s.MirrorFrom = from
+	if err := sessions.Write(h.slotSid, s); err != nil {
+		log.Printf("muse: %s: the start in the mirror could not be recorded: %v", h.name, err)
+		return
 	}
 	h.mirrorUnsettled.Store(false)
 }
@@ -837,6 +853,9 @@ func (h *threadHandle) releaseItems() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := openStore(h.slotSid)
+	if len(h.held) > 0 {
+		h.settleMirrorFrom()
+	}
 	for _, r := range h.held {
 		h.trackBgLocked(r.Item)
 		// Decided here, in write order: the items before it in the queue have been written or

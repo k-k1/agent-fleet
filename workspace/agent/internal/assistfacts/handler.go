@@ -67,7 +67,7 @@ func finalAnswer(m session.Meta) (ans agents.FinalAnswer, read, has bool) {
 
 func current(m session.Meta) bool {
 	now, ok := session.ReadMeta(m.Name)
-	return ok && now.CreatedAt == m.CreatedAt && now.Dir == m.Dir && now.Kind == m.Kind &&
+	return ok && now.CreatedAt == m.CreatedAt && now.Dir == m.Dir && now.Kind == m.Kind && now.DriverKind() == m.DriverKind() &&
 		!now.Archived && now.Moving == "" && now.MovedTo == "" && now.RetiredAt == ""
 }
 

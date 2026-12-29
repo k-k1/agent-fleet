@@ -14,7 +14,13 @@ var _ agents.FinalAnswerReader = agentImpl{}
 
 // FinalAnswer reads the rollout's newest task_complete, which carries the turn's id, its error and
 // its last message in one record (measured 0.180.0), so end and text cannot be of two turns.
+//
+// Only a managed session has an answer: in a terminal /new and /resume open another thread, and no
+// hook tells the Agent before the next prompt.
 func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
+	if m.Driver != session.DriverManaged {
+		return agents.FinalAnswer{}, true
+	}
 	path := rolloutPath(agentImpl{}.Conversation(m))
 	if path == "" {
 		return agents.FinalAnswer{}, false

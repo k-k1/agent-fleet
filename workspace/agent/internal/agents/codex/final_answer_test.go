@@ -48,7 +48,7 @@ func TestRolloutFinalAnswer(t *testing.T) {
 
 func TestFinalAnswerReadsTheSessionsRollout(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	m := session.Meta{Name: "sfinal", Dir: "/w"}
+	m := session.Meta{Name: "sfinal", Dir: "/w", Driver: session.DriverManaged}
 	if _, ok := (agentImpl{}).FinalAnswer(m); ok {
 		t.Error("a session without a rollout was read")
 	}
@@ -64,5 +64,10 @@ func TestFinalAnswerReadsTheSessionsRollout(t *testing.T) {
 	}
 	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "All done." {
 		t.Errorf("%+v %v", ans, ok)
+	}
+	// The pane may show another thread by now, and nothing here says so.
+	m.Driver = ""
+	if ans, ok := (agentImpl{}).FinalAnswer(m); !ok || ans.Text != "" {
+		t.Errorf("in a terminal: %+v %v", ans, ok)
 	}
 }
