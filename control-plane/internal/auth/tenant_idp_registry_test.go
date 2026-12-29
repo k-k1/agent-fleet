@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"strings"
 	"testing"
 
@@ -104,6 +106,57 @@ func TestTenantIdPRegistryKeepsTheProviderWithoutAnEdit(t *testing.T) {
 					t.Error("the provider was rebuilt")
 				}
 			})
+		}
+	}
+}
+
+// A save rebuilds the provider even when it changes no other column: saving again is how an
+// administrator makes this process read the issuer's discovery document anew.
+func TestTenantIdPRegistryRebuildsOnASaveThatChangesNothingElse(t *testing.T) {
+	t.Parallel()
+	o, reg := newOneIdP(TenantIdPKindOIDC)
+	first := refreshed(t, reg)
+	o.row.UpdatedAt = "2026-01-01T00:00:01Z"
+	if refreshed(t, reg) == first {
+		t.Error("the provider was kept over a save")
+	}
+}
+
+// Not parallel: it reads the process-wide log.
+func TestTenantIdPRegistryWarnsOncePerBrokenDefinition(t *testing.T) {
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	o, reg := newOneIdP(TenantIdPKindOIDC)
+	id := TenantProviderID("acme", "sso")
+	warnings := func(reason string) int {
+		t.Helper()
+		reg.Invalidate()
+		if reg.ProviderFor(t.Context(), id) != nil {
+			t.Fatal("a broken definition has a provider")
+		}
+		n := 0
+		for _, line := range strings.Split(buf.String(), "\n") {
+			if strings.Contains(line, "is unusable") && strings.Contains(line, reason) {
+				n++
+			}
+		}
+		return n
+	}
+
+	o.row.AllowedDomains = ""
+	for range 2 {
+		if n := warnings("allowed_domains is empty"); n != 1 {
+			t.Fatalf("the first broken definition was logged %d times, want 1", n)
+		}
+	}
+	// The second edit has the first one's updated_at.
+	o.row.AllowedDomains, o.row.Trust = "old.example", "nonsense"
+	for range 2 {
+		if n := warnings("trust must be"); n != 1 {
+			t.Fatalf("the second broken definition was logged %d times, want 1", n)
 		}
 	}
 }
