@@ -74,6 +74,7 @@ func (m Message) lost(now time.Time) bool {
 func (k *Keeper) shown(messages []Message) []Message {
 	out := slices.Clone(messages)
 	for i := range out {
+		out[i].Zone, out[i].Covers = "", nil
 		if out[i].lost(k.Now()) {
 			out[i].Said = &Said{State: SaidFailed}
 		}
@@ -100,17 +101,39 @@ func (k *Keeper) Message(id string) (Message, error) {
 }
 
 // due says whether a summary is to be written: the day's own, or the one press asks for. day is set
-// for the first alone, and a press before it takes its place. Today's counts for a day that ended
-// meanwhile: yesterday's summary has no place after it. A press writes nothing beside a summary that
-// is being written.
+// for the first alone, and a press before it takes its place. Before summaryHour the day has none of its
+// own, unless there never was one: the view shows the last. Today's counts for a day that ended
+// meanwhile: yesterday's summary has no place after it. So does tomorrow's, for a member who travelled
+// west. A press writes nothing beside a summary that is being written.
 func (r record) due(asked, now time.Time, press string) (day string, due bool) {
-	day, today := asked.Format(time.DateOnly), now.Format(time.DateOnly)
-	if !slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Kind == KindSummary && (m.Day == day || m.Day == today) }) {
+	day = asked.Format(time.DateOnly)
+	taken := []string{day, now.Format(time.DateOnly), asked.AddDate(0, 0, 1).Format(time.DateOnly)}
+	summary := func(m Message) bool { return m.Kind == KindSummary }
+	ofDay := func(m Message) bool {
+		day := m.Day
+		if at, err := time.Parse(time.RFC3339, m.At); day != "" && m.Zone == "" && err == nil {
+			day = at.In(asked.Location()).Format(time.DateOnly) // its own is the workspace's
+		}
+		return slices.Contains(taken, day)
+	}
+	if (asked.Hour() >= summaryHour || !slices.ContainsFunc(r.Messages, summary)) &&
+		!slices.ContainsFunc(r.Messages, func(m Message) bool { return summary(m) && ofDay(m) }) {
 		return day, true
 	}
 	return "", press != "" && !slices.ContainsFunc(r.Messages, func(m Message) bool {
 		return m.Said != nil && m.Said.State == SaidWriting && !m.lost(now)
 	})
+}
+
+// covered are the occurrences that need no message any more.
+func (r record) covered() map[string]bool {
+	out := r.told("")
+	for _, m := range r.Messages {
+		for _, e := range m.Covers {
+			out[e] = true
+		}
+	}
+	return out
 }
 
 // pressed: the message of this press is there.
@@ -119,7 +142,7 @@ func (r record) pressed(press string) bool {
 }
 
 // due is a first look without the lock, so that the extracts are read only for a summary.
-func (k *Keeper) due(asked time.Time, press string) bool {
+func (k *Keeper) due(at time.Time, press string) bool {
 	rec, err := k.load()
 	claims, err2 := k.claims()
 	if err != nil || err2 != nil {
@@ -128,7 +151,7 @@ func (k *Keeper) due(asked time.Time, press string) bool {
 	if rec.pressed(press) || claims.pressed(press) {
 		press = ""
 	}
-	_, due := rec.due(asked, k.Now(), press)
+	_, due := rec.due(at, k.Now().In(at.Location()), press)
 	return due
 }
 
@@ -157,6 +180,8 @@ type material struct {
 	day  bool
 	from string
 	zone *time.Location
+	// morning is set for the summary that nobody asked for.
+	morning bool
 }
 
 // allowed reports whether v lets this call go to to.
@@ -164,7 +189,7 @@ func (k *Keeper) allowed(v Voice, to chatx.Destination, pressed bool, in materia
 	if in.day {
 		return v.modelByDay(to) && v.day.From == in.from && !v.quiet(k.Now().In(in.zone))
 	}
-	return v.speaks(pressed) && *v.Seen == to
+	return v.speaks(pressed) && *v.Seen == to && (!in.morning || v.modelByDay(to))
 }
 
 var errMalformed = errors.New("the reply does not have the agreed form") // without a word of it
@@ -194,7 +219,7 @@ func (k *Keeper) speak(id string, to chatx.Destination, pressed bool, in materia
 	if m.Said == nil || m.Said.State != SaidWriting {
 		return
 	}
-	if v, verr := k.voice(); err != nil || verr != nil || !v.speaks(pressed) || *v.Seen != to || quoted && v.NoExtracts {
+	if v, verr := k.voice(); err != nil || verr != nil || !k.allowed(v, to, pressed, in) || quoted && v.NoExtracts {
 		m.Said = &Said{State: SaidFailed}
 	} else {
 		m.Said, m.Facts, m.More = &said, chosen, len(in.facts)-len(chosen)
@@ -223,13 +248,11 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 	}
 	// Under the lock of SetVoice: a change that was answered before this holds for the call.
 	allowed := func() error {
+		var own assistfacts.Snapshot
 		if in.day { // the probe before this can take long
-			own, err := k.collectFor(ctx, false)
-			if err != nil {
+			var err error
+			if own, err = k.collectFor(ctx, false); err != nil {
 				return err
-			}
-			if _, whole, _ := k.left(in.facts, own.Facts, nil); !whole {
-				return errors.New("what it is about has changed")
 			}
 			if now, known := k.To(); !known || now != to { // the collection can take long too
 				return errors.New("it would go somewhere else now")
@@ -240,6 +263,15 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 			return err
 		}
 		defer unlock()
+		if in.day {
+			rec, err := k.load()
+			if err != nil {
+				return err
+			}
+			if _, whole, _ := k.left(in.facts, own.Facts, rec); !whole {
+				return errors.New("what it is about has changed")
+			}
+		}
 		v, err := k.voice()
 		if err == nil && (!k.allowed(v, to, pressed, in) || quoted && v.NoExtracts) {
 			err = errors.New("the member changed what the Assistant may send")

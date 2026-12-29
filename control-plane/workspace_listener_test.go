@@ -243,6 +243,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 	calls := []struct{ method, path string }{
 		{"GET", "/internal/docs"},
 		{"GET", "/internal/branch-rules"},
+		{"GET", "/internal/assistant-facts"},
 		{"GET", "/internal/route-policy"},
 		{"PUT", "/internal/watch-subjects"},
 		{"PUT", "/internal/watch-teams"},

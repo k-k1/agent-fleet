@@ -279,3 +279,30 @@ func TestTheAuditNamesTheAnsweredSession(t *testing.T) {
 		}
 	}
 }
+
+// The Agent asks for its own member's facts by a token of its own.
+func TestTheAgentReadsItsMembersFacts(t *testing.T) {
+	proxy, res, _, cleanup := newFSProxyTest(t, http.NotFoundHandler())
+	defer cleanup()
+	mux := http.NewServeMux()
+	registerAssistantFactRoutes(mux, config{mgr: proxy.mgr}, sessionHandoffAPI{})
+	key := assistfacts.SignKey(proxy.mgr.tokenSigningRoot())
+	for name, c := range map[string]struct {
+		token string
+		code  int
+	}{
+		"its own":               {assistfacts.MintToken(key, res.mv.MembershipID), http.StatusOK},
+		"none":                  {"", http.StatusUnauthorized},
+		"another bridge's":      {mintBranchRulesToken(branchRulesSignKey(proxy.mgr.tokenSigningRoot()), res.mv.MembershipID), http.StatusUnauthorized},
+		"signed by another key": {assistfacts.MintToken([]byte("x"), res.mv.MembershipID), http.StatusUnauthorized},
+		"no such membership":    {assistfacts.MintToken(key, "gone"), http.StatusUnauthorized},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/internal/assistant-facts", nil)
+		r.Header.Set("Authorization", "Bearer "+c.token)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != c.code || (c.code == http.StatusOK) != strings.Contains(w.Body.String(), `"sources":[`) {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+}

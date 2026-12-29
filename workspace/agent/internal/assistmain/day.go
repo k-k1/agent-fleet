@@ -144,7 +144,7 @@ func (k *Keeper) today(v Voice, now time.Time) (dayBook, error) {
 	if err != nil {
 		return was, err
 	}
-	d := was.at(now, k.Zone(), v)
+	d := was.at(now, k.localOf(now).Location(), v)
 	if d.Date != was.Date {
 		err = k.saveDayBook(d)
 	}
@@ -162,7 +162,7 @@ func (d dayBook) place() *time.Location {
 // news are the events of facts to tell now, none until the first of them is old enough: then those of
 // the last minutes go along, but not a wait that may still be a short one.
 func (k *Keeper) news(facts []assistfacts.Fact, rec record, told []string, from, now time.Time) (out []Fact) {
-	before := rec.told("")
+	before := rec.covered()
 	ripe := false
 	for _, f := range facts {
 		x := Fact{Fact: f}
@@ -192,7 +192,7 @@ func (k *Keeper) attended(f assistfacts.Fact, threads []Thread) bool {
 	})
 }
 
-// RunDay speaks during the day for the life of the Agent. It counts as no activity of the workspace.
+// RunDay writes the summary of the morning and speaks during the day for the life of the Agent. It counts as no activity of the workspace.
 func RunDay(ctx context.Context) {
 	t := time.NewTicker(dayEvery)
 	defer t.Stop()
@@ -202,6 +202,9 @@ func RunDay(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-agentKeeper.wake:
+		}
+		if err := agentKeeper.Morning(ctx); err != nil {
+			log.Printf("assistant: the summary of the morning: %v", err)
 		}
 		if err := agentKeeper.Day(ctx); err != nil {
 			log.Printf("assistant: the day: %v", err)
@@ -226,7 +229,9 @@ type draft struct {
 // message is stored only after it, so whatever ends the Agent in between costs a message and never
 // writes one twice.
 func (k *Keeper) Day(ctx context.Context) error {
-	k.unsent = slices.DeleteFunc(k.unsent, func(id string) bool { return k.Notify(id) == nil })
+	if err := k.notifyUnsent(); err != nil {
+		log.Printf("assistant: %v", err)
+	}
 	if k.draft != nil {
 		return k.finish(ctx) // no second call for it
 	}
@@ -384,7 +389,10 @@ func (k *Keeper) finish(ctx context.Context) error {
 		return err
 	}
 	d, now := k.draft, k.Now()
-	left, whole, unsure := k.left(d.in.facts, own.Facts, rec.Threads)
+	if slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Said != nil && m.Said.State == SaidWriting && !m.lost(now) }) {
+		return nil // which facts that summary keeps is not known yet
+	}
+	left, whole, unsure := k.left(d.in.facts, own.Facts, rec)
 	unsure = unsure && now.Sub(d.at) < unsureFor
 	if len(left) == 0 && !unsure || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {
 		k.draft = nil
@@ -407,7 +415,7 @@ func (k *Keeper) finish(ctx context.Context) error {
 	k.draft = nil
 	if k.unheard(m) {
 		if err := k.Notify(m.ID); err != nil {
-			k.unsent = append(k.unsent, m.ID)
+			k.unsent = append(k.unsent, unsent{m.ID, d.in.from})
 			return fmt.Errorf("message %s has no notification yet: %w", m.ID, err)
 		}
 	}
@@ -416,12 +424,17 @@ func (k *Keeper) finish(ctx context.Context) error {
 
 // left are the facts of told that still hold and that nobody attends to, as they are now. whole: all of
 // them, for the same reasons. unsure: one could not be read again, and is not known to be over.
-func (k *Keeper) left(told []Fact, facts []assistfacts.Fact, threads []Thread) (out []Fact, whole, unsure bool) {
+func (k *Keeper) left(told []Fact, facts []assistfacts.Fact, rec record) (out []Fact, whole, unsure bool) {
 	whole = true
+	covered := rec.covered()
 	for _, t := range told {
+		if covered[event(t)] { // by a summary that was written since
+			whole = false
+			continue
+		}
 		i := slices.IndexFunc(facts, func(f assistfacts.Fact) bool { return f.Key == t.Key && f.Version == t.Version })
 		if i >= 0 {
-			if _, is := ageOf(facts[i]); is && facts[i].Seen == assistfacts.SeenNow && !k.attended(facts[i], threads) {
+			if _, is := ageOf(facts[i]); is && facts[i].Seen == assistfacts.SeenNow && !k.attended(facts[i], rec.Threads) {
 				out = append(out, Fact{Fact: facts[i]})
 				whole = whole && slices.Equal(t.Reasons, facts[i].Reasons)
 				continue

@@ -38,7 +38,7 @@ export function FirstMessage({ to, voice, turn }: { /** Absent when no model can
         <Icon name="sparkle" />
         <div>
           <div className="asstmain-title">{head}</div>
-          {to && <p>{tr("asst.main.first.what")}</p>}
+          {to && <p>{tr(day ? "asst.main.first.what_day" : "asst.main.first.what")}</p>}
           {day && <p>{tr("asst.main.first.day")}</p>}
           <ul>
             {to ? (
