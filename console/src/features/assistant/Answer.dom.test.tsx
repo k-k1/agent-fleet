@@ -94,7 +94,7 @@ describe("the answer buttons", () => {
     await press("Postgres");
     expect(answers().map((c) => c.body)).toEqual([{ ask: question().ask, choice: 1, label: "Postgres" }]);
     expect(buttons("SQLite")).toHaveLength(0);
-    expect(host.textContent).toContain('You answered "Postgres".');
+    expect(host.textContent).toContain('"Postgres" was sent to the session.');
     expect(buttons("Open session")).toHaveLength(1);
   });
 

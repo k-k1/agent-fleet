@@ -967,3 +967,32 @@ func TestRespondTakesOneReply(t *testing.T) {
 		t.Errorf("after a stop: %v", err)
 	}
 }
+
+// doneCtx runs onDone when the wait begins, so that a reply and a stop are both there for it.
+type doneCtx struct {
+	context.Context
+	onDone func()
+}
+
+func (c doneCtx) Done() <-chan struct{} { c.onDone(); return c.Context.Done() }
+
+// An answer that Respond took is used although a stop came right after it; a tool's approval is not.
+func TestAStopBesideAReply(t *testing.T) {
+	for _, permission := range []bool{false, true} {
+		for range 20 { // select takes either when both are ready
+			h := &threadHandle{events: make(chan agents.Event, 8)}
+			inner, stop := context.WithCancel(context.Background())
+			inter := &agents.Interaction{ID: "ask-1", Permission: permission}
+			ctx := doneCtx{inner, func() {
+				if err := h.Respond(agents.InteractionReply{ID: "ask-1", Decision: agents.DecisionAnswer}); err != nil {
+					t.Error(err)
+				}
+				stop()
+			}}
+			reply, err := h.waitInteraction(ctx, inter)
+			if !permission && (err != nil || reply.ID != "ask-1") {
+				t.Fatalf("the answer was lost: %+v %v", reply, err)
+			}
+		}
+	}
+}

@@ -187,4 +187,24 @@ func TestAnswerAskBesideOthers(t *testing.T) {
 			t.Errorf("the turn's end %q left %q, want %q", end, st.State, want)
 		}
 	}
+	// The runtime writes the end down first and lets go of its question after.
+	status.PersistTurnEnd(sid, "idle")
+	managedDrivers[session.KindCodex] = askDriver{h: h}
+	if err := AnswerAsk(context.Background(), o, 1); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := status.Read(sid); !st.TurnEnd {
+		t.Errorf("an end from before the answer became %+v", st)
+	}
+	// Neither the retire gate nor its wait is held while the runtime is written to.
+	managedDrivers[session.KindCodex] = askDriver{h: endsTurn{h, func() {
+		if !gate.TryLock() {
+			t.Error("a retire has to wait for the runtime")
+			return
+		}
+		gate.Unlock()
+	}}}
+	if err := AnswerAsk(context.Background(), o, 1); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -214,7 +214,7 @@ export const assistant = {
   "asst.main.answer.do": "「{label}」と回答",
   "asst.main.answer.hint": "押すと、その選択肢がセッションへの回答になります。ほかの言葉で答えるときは、セッションを開いてください。",
   "asst.main.answer.busy": "回答を送っています…",
-  "asst.main.answer.sent": "「{label}」と回答しました。",
+  "asst.main.answer.sent": "「{label}」をセッションに送りました。",
   "asst.main.answer.unknown": "「{label}」と回答できたかどうか、確認できていません。セッションを開いて確かめてください。",
   "asst.main.answer.failed": "回答できませんでした：{why}",
   "asst.main.answer.no_answer": "応答がなく、回答が届いたかどうか分かりません。いまの表示を確かめてください。",

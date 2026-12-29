@@ -100,13 +100,9 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 	if !session.ValidName(o.Session) || o.AskID == "" || choice < 0 || choice >= len(o.Choices) {
 		return ErrAskStale
 	}
-	refused := func(err error) error {
-		log.Printf("assistant answer: %s: %v", o.Session, err)
-		return ErrAskRefused
-	}
 	lease, err := lifegate.Enter(ctx, o.Session)
 	if err != nil {
-		return refused(err)
+		return refused(o, err)
 	}
 	defer lease.Release()
 	m, ok := session.ReadMeta(o.Session)
@@ -115,40 +111,18 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 	}
 	release, err := reserveLiveInput(m)
 	if err != nil {
-		return refused(err)
+		return refused(o, err)
 	}
 	defer release()
-	// Held until the act is recorded, so that a retire comes before the answer or sees it.
-	gate := retireGate(m.Name)
-	for !gate.TryRLock() {
-		if ctx.Err() != nil {
-			return refused(ctx.Err())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	defer gate.RUnlock()
-	if ctx.Err() != nil { // the member has long stopped waiting for this one
-		return refused(ctx.Err())
-	}
-	if m, ok = session.ReadMeta(o.Session); !ok || m.Archived || isRetired(m) || !managedAlive(m) {
-		return ErrAskStale
-	}
-	if err := liveInputRefusal(m); err != nil {
-		return refused(err)
-	}
-	h, ok := liveHandleOf(m)
-	if !ok {
-		return ErrAskStale
-	}
-	a, ok := askOfHandle(h)
-	if !ok {
-		return ErrAskStale
-	}
-	if now, ok := AskOfferOf(m, true, a); !ok || !now.Same(o) {
-		return ErrAskStale
+	h, err := claimAsk(ctx, o)
+	if err != nil {
+		return err
 	}
 	sid := session.UUID(m.Dir, m.Name)
 	before, had := status.Read(sid)
+	if ctx.Err() != nil { // the member has long stopped waiting for this one
+		return refused(o, ctx.Err())
+	}
 	// The runtime compares the id once more, and takes one reply for it.
 	err = h.Respond(agents.InteractionReply{ID: o.AskID, Decision: agents.DecisionAnswer, Strict: true,
 		Answers: []agents.InteractionAnswer{{Options: []int{choice}}}})
@@ -156,17 +130,55 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 	case errors.Is(err, agents.ErrInteractionNotPending):
 		return ErrAskStale
 	case errors.Is(err, agents.ErrReplyNotTaken):
-		return refused(err)
-	}
-	if rerr := recordPersonAct(m.Name); rerr != nil {
-		log.Printf("act mark: %s: the act could not be recorded: %v", m.Name, rerr)
-	}
-	if err != nil {
+		return refused(o, err)
+	case err != nil:
 		log.Printf("assistant answer: %s: %v", m.Name, err)
 		return ErrAskUnknown
 	}
-	// The turn can have ended by now, and its end must stand.
-	status.PersistIf(sid, "working", before.Rev, had)
-	clearBridgeAnswer(m.Name)
+	// The turn can have ended by now, or before the state was read, and its end must stand.
+	if !before.TurnEnd {
+		status.PersistIf(sid, "working", before.Rev, had)
+	}
 	return nil
+}
+
+func refused(o AskOffer, err error) error {
+	log.Printf("assistant answer: %s: %v", o.Session, err)
+	return ErrAskRefused
+}
+
+// claimAsk is the running handle that waits on o. The press is recorded as the member's act under the
+// retire gate, so that a retire comes before it or sees it. The gate is not held while the runtime is
+// written to, which has no deadline.
+func claimAsk(ctx context.Context, o AskOffer) (agents.ThreadHandle, error) {
+	gate := retireGate(o.Session)
+	for !gate.TryRLock() {
+		if ctx.Err() != nil {
+			return nil, refused(o, ctx.Err())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer gate.RUnlock()
+	m, ok := session.ReadMeta(o.Session)
+	if !ok || m.Archived || isRetired(m) || !managedAlive(m) {
+		return nil, ErrAskStale
+	}
+	if err := liveInputRefusal(m); err != nil {
+		return nil, refused(o, err)
+	}
+	h, ok := liveHandleOf(m)
+	if !ok {
+		return nil, ErrAskStale
+	}
+	a, ok := askOfHandle(h)
+	if !ok {
+		return nil, ErrAskStale
+	}
+	if now, ok := AskOfferOf(m, true, a); !ok || !now.Same(o) {
+		return nil, ErrAskStale
+	}
+	if err := recordPersonAct(m.Name); err != nil {
+		log.Printf("act mark: %s: the act could not be recorded: %v", m.Name, err)
+	}
+	return h, nil
 }

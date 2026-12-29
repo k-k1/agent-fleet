@@ -210,4 +210,14 @@ func TestAnAnswerIsNotTakenAsGivenWhileItsQuestionWaits(t *testing.T) {
 		}
 		a.later(answerSettles + time.Second)
 	}
+	p := AnswerPress{Ask: *a.own.Facts[0].Answer, Choice: 1, Label: "B"}
+	a.later(keepThread + time.Hour)
+	other := p
+	other.Ask.Session, other.Ask.AskID = "s2", "ask-9"
+	if _, err := a.k.Answer(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.k.Answer(context.Background(), p); !errors.Is(err, ErrGiven) {
+		t.Errorf("months later: %v", err)
+	}
 }

@@ -34,7 +34,7 @@ const answerSettles = time.Minute
 
 // States of an answer.
 const (
-	AnswerSent    = "sent"
+	AnswerSent    = "sent"    // the runtime took it, which for some says only that it was written to them
 	AnswerUnknown = "unknown" // it is not known whether it arrived: never sent again
 )
 
@@ -96,19 +96,32 @@ func (k *Keeper) questions(facts []assistfacts.Fact) ([]AnswerOffer, []Given) {
 		log.Printf("assistant: %v", err)
 		return offers, given // each question can still be answered in its session
 	}
+	var lost []string
 	for _, f := range facts {
 		if f.Answer == nil || f.Seen != assistfacts.SeenNow {
 			continue
 		}
 		if i := slices.IndexFunc(answers, func(a Answer) bool { return a.to(*f.Answer) }); i >= 0 {
 			state := answers[i].State
-			if at, err := time.Parse(time.RFC3339, answers[i].At); err != nil || k.Now().Sub(at) > answerSettles {
-				state = AnswerUnknown // it was sent, and the question waits still
+			if at, err := time.Parse(time.RFC3339, answers[i].At); state == AnswerSent && (err != nil || k.Now().Sub(at) > answerSettles) {
+				state, lost = AnswerUnknown, append(lost, answers[i].ID) // it was sent, and the question waits still
 			}
 			given = append(given, Given{Key: f.Key, Version: f.Version, Label: answers[i].Label, State: state})
 			continue
 		}
 		offers = append(offers, AnswerOffer{Key: f.Key, Version: f.Version, Ask: *f.Answer})
+	}
+	if len(lost) > 0 { // written down too: an unknown one is kept (claimAnswer)
+		if err := k.changeAnswers(func(all []Answer) ([]Answer, error) {
+			for i := range all {
+				if slices.Contains(lost, all[i].ID) {
+					all[i].State = AnswerUnknown
+				}
+			}
+			return all, nil
+		}); err != nil {
+			log.Printf("assistant: %v", err)
+		}
 	}
 	return offers, given
 }

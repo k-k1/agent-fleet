@@ -918,6 +918,10 @@ func (h *threadHandle) waitInteraction(ctx context.Context, inter *agents.Intera
 		h.mu.Lock()
 		h.inter, h.replyCh = nil, nil
 		h.mu.Unlock()
+		// Respond has reported an answer that is here as taken. A tool must not run after the stop.
+		if !inter.Permission && len(ch) > 0 {
+			return <-ch, nil
+		}
 		return agents.InteractionReply{}, ctx.Err()
 	}
 }
