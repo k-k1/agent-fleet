@@ -1,10 +1,11 @@
 package codex
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"maps"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -150,6 +151,7 @@ type rolloutParser struct {
 	// output line at all, and neither `codex resume` nor any later turn writes one (measured
 	// 0.159.0): without this, that question stays "pending" for the rest of the rollout.
 	askOpenFrom int
+	askReplies  map[askRef]string // answers to async questions, a fork's inherited ones included
 
 	// Last turn lifecycle event seen, for the missed-Stop heal (rolloutCompletedAfter).
 	// Folded in on the way past so that check costs nothing of its own.
@@ -264,12 +266,15 @@ func (p *rolloutParser) feed(ln []byte) {
 			}
 			t.AnchorID = p.curTurn
 			p.turns = append(p.turns, t)
+			if t.Role == "user" {
+				p.noteReply(ev.Payload)
+			}
 			if t.Role == "assistant" {
 				p.lastAssistant = len(p.turns) - 1
 			}
 			if callID != "" {
 				p.callTurn[callID] = len(p.turns) - 1
-				if len(t.Parts) > 0 && t.Parts[0].Kind == "question" {
+				if len(t.Parts) > 0 && t.Parts[0].Kind == "question" && t.Parts[0].Tool != askTool {
 					p.askCalls = append(p.askCalls, callID)
 				}
 			}
@@ -375,7 +380,12 @@ func (p *rolloutParser) attachOutput(payload json.RawMessage) {
 	if !ok || len(p.turns[ti].Parts) == 0 || out == "" {
 		return
 	}
-	if p.turns[ti].Parts[0].Kind == "question" {
+	if part := &p.turns[ti].Parts[0]; part.Tool == askTool {
+		// The output only says whether the question was put. The answer is a later user turn.
+		if !askAccepted(out) {
+			*part = transcript.Part{Kind: "tool", Tool: askTool, Output: out}
+		}
+	} else if part.Kind == "question" {
 		p.turns[ti].Parts[0].Answer = answerText(out, p.turns[ti].Parts[0].Questions)
 	} else {
 		p.turns[ti].Parts[0].Output = out
@@ -448,6 +458,7 @@ func (p *rolloutParser) snapshot(since time.Time) ([]transcript.Turn, []transcri
 
 func (p *rolloutParser) snapshotWithPrefix(since time.Time, prefix []transcript.Turn) ([]transcript.Turn, []transcript.Task, []transcript.Question, string) {
 	turns := cloneTurns(prefix, p.turns)
+	p.fillAskAnswers(turns)
 	if len(prefix) != 0 {
 		for i := len(prefix); i < len(turns); i++ {
 			turns[i].Idx += p.base.EndOrdinal
@@ -789,6 +800,16 @@ func parseResponseItem(payload json.RawMessage, ts string, idx int, cwd, branch 
 			if qs := parseQuestions(payload); len(qs) > 0 {
 				return transcript.Turn{
 					Role: "assistant", Parts: []transcript.Part{{Kind: "question", Tool: "request_user_input", Questions: qs}},
+					Idx: idx, TS: ts, Cwd: cwd, Branch: branch,
+				}, p.CallID, true
+			}
+		}
+		// Its successor puts the question without waiting. The part keeps the call id, which is
+		// also the id of the pending question a Managed session shows as a card.
+		if p.Name == askTool {
+			if qs := parseAsyncQuestions(p.Arguments); len(qs) > 0 {
+				return transcript.Turn{
+					Role: "assistant", Parts: []transcript.Part{{Kind: "question", Tool: askTool, QID: p.CallID, Questions: qs}},
 					Idx: idx, TS: ts, Cwd: cwd, Branch: branch,
 				}, p.CallID, true
 			}
@@ -1694,13 +1715,22 @@ func tokenUsage(payload json.RawMessage) (in, out, read, window int, ok bool) {
 	return fresh, p.Info.Last.OutputTokens, p.Info.Last.CachedInput, p.Info.ModelContextWindow, true
 }
 
-// HasPendingQuestion reports whether the slot's rollout currently ends in an
-// unanswered request_user_input — codex is sitting on its question dialog. It is the
-// "question" state codex's injected hooks can't report (no hook fires for it): WireLive's
-// badge, DriveState's chip and the free-text gate (promptBlocker) all read it. Light
-// tail probe: only the last chunk of the rollout is scanned, so it stays cheap on
-// the sessions-list poll even for a long conversation.
+// HasPendingQuestion reports whether the session waits on a question: the "question" state
+// codex's injected hooks can't report (no hook fires for it). Light tail probe: only the last
+// chunk of the rollout is scanned, so it stays cheap on the sessions-list poll even for a long
+// conversation.
 func HasPendingQuestion(m session.Meta) bool { return PendingQuestionID(m) != "" }
+
+// OpenQuestion reports that a Terminal session waits on an async question. The pane shows no
+// dialog for one: the composer stays free, and a typed line is taken as the answer (measured
+// 0.180.0). So it is a state to show and never a reason to refuse the member's text.
+func OpenQuestion(m session.Meta) bool {
+	if m.DriverKind() == session.DriverManaged {
+		return false
+	}
+	_, async := pendingQuestion(m)
+	return async
+}
 
 // TerminalModal is the modal a codex Terminal pane shows that typed text would decide:
 // "question" while request_user_input waits, "" otherwise. A pasted line becomes a note on
@@ -1708,115 +1738,123 @@ func HasPendingQuestion(m session.Meta) bool { return PendingQuestionID(m) != ""
 // reaches a human there: the pane runs with the bypass flags. A managed session answers "":
 // its driver refuses free text itself (ErrQuestionPending).
 func TerminalModal(m session.Meta) string {
-	if m.DriverKind() != session.DriverManaged && HasPendingQuestion(m) {
+	if m.DriverKind() == session.DriverManaged {
+		return ""
+	}
+	if id, async := pendingQuestion(m); id != "" && !async {
 		return "question"
 	}
 	return ""
 }
 
-// PendingQuestionID returns the stable request_user_input call id, used by the
+// PendingQuestionID returns the stable question call id, used by the
 // durable notification outbox to deduplicate a prompt even after its event is acked.
 //
 // It applies the same two closures as snapshot, or a SIGKILLed question would stay pending
 // forever: a turn that ended leaves no question open, and on the Terminal route a question
 // older than the pane's codex process is not on anyone's screen (terminalSince).
 //
-// A Managed session's async question is on no open call in the rollout, so the handle names it.
+// An async question outlasts its turn (askScan). The handle names a Managed session's, because
+// only it knows of one that was withdrawn.
 func PendingQuestionID(m session.Meta) string {
+	id, _ := pendingQuestion(m)
+	return id
+}
+
+// pendingQuestion is PendingQuestionID, and whether the question is an async one. A dialog comes
+// first: it is the one that takes the keys.
+func pendingQuestion(m session.Meta) (id string, async bool) {
 	if m.DriverKind() == session.DriverManaged {
 		if h := handleFor(m.Name); h != nil {
 			if id := h.asyncQuestionID(); id != "" {
-				return id
+				return id, true
 			}
 		}
 	}
 	path := rolloutPath(sids.Read(session.UUID(m.Dir, m.Name)))
 	if path == "" {
-		return ""
+		return "", false
 	}
-	askedAt := openQuestions(path)
-	if len(askedAt) == 0 {
-		return ""
+	open := openQuestions(path)
+	if m.DriverKind() == session.DriverManaged {
+		open.async = nil
+	}
+	if len(open.dialogs) == 0 && len(open.async) == 0 {
+		return "", false
 	}
 	// Asked only now, so the tmux round trip is paid only when a question is open.
 	var since time.Time
 	if m.DriverKind() != session.DriverManaged {
 		t, ok := tmuxx.CLIRecordsSince(session.TmuxName(m.Name))
 		if !ok {
-			return "" // no pane, no dialog
+			return "", false // no pane, no dialog
 		}
 		since = t
 	}
-	for id, ts := range askedAt {
+	for id, ts := range open.dialogs {
 		if askedSince(ts, since) {
-			return id
+			return id, false
 		}
 	}
-	return ""
+	// The oldest, as a Managed session shows them.
+	for _, a := range open.async {
+		if askedSince(a.at, since) {
+			return a.id, true
+		}
+	}
+	return "", false
 }
 
-// openQuestions returns the request_user_input calls (call id -> timestamp) still open at the
-// end of the rollout's tail. The caller gets its own copy.
-func openQuestions(path string) map[string]string {
+// openQuestions returns the questions the rollout leaves open. The caller gets its own copy.
+// The first read of a file takes its tail only: a question further back is known when this
+// process saw it asked.
+func openQuestions(path string) askScan {
 	fi, err := os.Stat(path)
 	if err != nil {
-		return nil
+		return askScan{}
 	}
 	questionScansMu.Lock()
 	c, ok := questionScans[path]
 	questionScansMu.Unlock()
 	if ok && c.size == fi.Size() && c.mtime.Equal(fi.ModTime()) {
-		return maps.Clone(c.askedAt) // a copy: the cached map must stay the cache's own
+		return c.open.clone() // a copy: the cached one must stay the cache's own
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return askScan{}
 	}
 	defer f.Close()
+	head := make([]byte, rolloutHeadLen)
+	n, _ := f.ReadAt(head, 0)
+	next := questionScan{size: fi.Size(), mtime: fi.ModTime(), head: head[:n], open: askScan{dialogs: map[string]string{}}}
 	const tail = 256 << 10
-	off := int64(0)
-	if fi.Size() > tail {
-		off = fi.Size() - tail
+	partial := false
+	switch {
+	case ok && fi.Size() > c.size && sameHead(c.head, next.head):
+		next.off, next.open = c.off, c.open.clone()
+	case fi.Size() > tail:
+		next.off, partial = fi.Size()-tail, true
 	}
-	b := make([]byte, tail)
-	n, _ := f.ReadAt(b, off)
-	b = b[:n]
-	lines := strings.Split(string(b), "\n")
-	if off > 0 && len(lines) > 0 {
-		lines = lines[1:] // drop the first, likely partial, line of a mid-file read
-	}
-	askedAt := map[string]string{} // open call id -> the timestamp of its function_call
-	for _, ln := range lines {
-		if strings.TrimSpace(ln) == "" {
+	// Bounded by the size read above, so that the cached entry is the file at that size.
+	r := bufio.NewReaderSize(io.NewSectionReader(f, next.off, fi.Size()-next.off), 64<<10)
+	for {
+		ln, err := r.ReadBytes('\n')
+		if err != nil {
+			break // a line codex is still writing: the next read takes it whole
+		}
+		next.off += int64(len(ln))
+		if partial {
+			partial = false // a read from the middle starts inside a line
 			continue
 		}
-		var ev struct {
-			Type      string `json:"type"`
-			Timestamp string `json:"timestamp"`
-			Payload   struct {
-				Type   string `json:"type"`
-				Name   string `json:"name"`
-				CallID string `json:"call_id"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal([]byte(ln), &ev) != nil {
-			continue
-		}
-		switch ev.Type + "/" + ev.Payload.Type {
-		case "response_item/function_call":
-			if ev.Payload.Name == "request_user_input" && ev.Payload.CallID != "" {
-				askedAt[ev.Payload.CallID] = ev.Timestamp
-			}
-		case "response_item/function_call_output", "response_item/custom_tool_call_output":
-			delete(askedAt, ev.Payload.CallID)
-		case "event_msg/task_started", "event_msg/task_complete", "event_msg/turn_aborted":
-			clear(askedAt)
+		if ln = bytes.TrimSpace(ln); len(ln) > 0 {
+			next.open.feed(ln)
 		}
 	}
 	questionScansMu.Lock()
-	questionScans[path] = questionScan{size: fi.Size(), mtime: fi.ModTime(), askedAt: maps.Clone(askedAt)}
+	questionScans[path] = questionScan{size: next.size, mtime: next.mtime, head: next.head, off: next.off, open: next.open.clone()}
 	questionScansMu.Unlock()
-	return askedAt
+	return next.open
 }
 
 // readTranscript reads a codex session's normalized chat turns plus the rollout

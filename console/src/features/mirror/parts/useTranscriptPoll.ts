@@ -282,10 +282,13 @@ export function useTranscriptPoll({
               }
             }
             // Only the poll — never sendPrompt's optimistic flip — proves a queued send's turn began.
-            if (d.status === "working" || d.backgroundBusy) useSendQueueStore.getState().observeBusy(session);
-            if (d.status) {
-              statusRef.current = d.status;
-              setStatus(d.status);
+            // An open question can leave its turn running (codex Terminal). For this view that is a
+            // working session: it keeps the stop button, and held sends must not go out as answers.
+            const polledStatus = d.turnRunning === true ? "working" : d.status;
+            if (polledStatus === "working" || d.backgroundBusy) useSendQueueStore.getState().observeBusy(session);
+            if (polledStatus) {
+              statusRef.current = polledStatus;
+              setStatus(polledStatus);
             }
             // Track liveness so a read-only (history) view can enable its composer the
             // moment a background resume brings the session up.

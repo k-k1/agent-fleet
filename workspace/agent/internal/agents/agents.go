@@ -179,7 +179,9 @@ type LiveInfo struct {
 	RemoteURL      string                // claude Remote Control URL, "" otherwise
 	Context        *session.ContextUsage // context fill; nil = sessionx derives it from Transcript()
 	Resumable      bool                  // false = stopped agent whose working dir is gone
-	BackgroundBusy bool                  // idle turn, but work an earlier turn started still runs
+	// BackgroundBusy: the state does not say it, but work goes on. An idle session whose earlier
+	// turn left something running, or one that shows a question while its turn runs on.
+	BackgroundBusy bool
 	// BackgroundBusyReason names WHAT is running (claude.BGReason*): "process" | "subagent"
 	// | "shell". "" when nothing is. Display-only — the badge lights on BackgroundBusy.
 	BackgroundBusyReason string

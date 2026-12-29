@@ -129,6 +129,7 @@ func (h *rolloutHistory) load(base *historyBase, files historyFiles) bool {
 		return false
 	}
 	h.turns = append(h.turns, part.turns...)
+	part.fillAskAnswers(h.turns)
 	h.turnIDs = append(h.turnIDs, part.turnIDs...)
 	return true
 }

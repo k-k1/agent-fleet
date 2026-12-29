@@ -59,7 +59,7 @@ func (agentImpl) SkillsLayout() agents.SkillsLayout {
 // TerminalTraits is agents.TerminalTraiter: codex 0.145+ shows no mode in its footer (so the
 // mirror's mode changes are remembered), its startup update menu takes keystrokes ("Update now"
 // exits the process), and its hooks miss an Esc interrupt's turn end and the
-// request_user_input dialog, both read off the rollout instead.
+// questions, all read off the rollout instead.
 func (agentImpl) TerminalTraits() agents.TerminalTraits {
 	return agents.TerminalTraits{
 		RemembersMode: true,
@@ -71,6 +71,7 @@ func (agentImpl) TerminalTraits() agents.TerminalTraits {
 		},
 		MissedTurnEnd:    MissedTurnEnd,
 		TerminalQuestion: TerminalModal,
+		OpenQuestion:     OpenQuestion,
 	}
 }
 

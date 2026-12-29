@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -63,6 +64,12 @@ func exportTurns(m session.Meta) []transcript.Turn {
 
 func withPendingQuestions(turns []transcript.Turn, pending []transcript.Question) []transcript.Turn {
 	if len(pending) == 0 {
+		return turns
+	}
+	// A question that does not hold its turn stays where it was asked, with turns after it.
+	if id := pending[0].ID; id != "" && slices.ContainsFunc(turns, func(t transcript.Turn) bool {
+		return slices.ContainsFunc(t.Parts, func(p transcript.Part) bool { return p.Kind == "question" && p.QID == id })
+	}) {
 		return turns
 	}
 	if n := len(turns); n > 0 {

@@ -102,7 +102,11 @@ func TestSharedTranscriptDTOAllowsContentAndRejectsEveryUnknownCoordinate(t *tes
 			"info": "edited", "output": "visible tool output", "edits": []any{map[string]any{"old": "a", "new": "b", "path": "/edit/path"}},
 		}},
 	}}}
+	v["status"], v["turnRunning"] = "question", true
 	out := sharedTranscriptDTO(v)
+	if out["status"] != "question" || out["turnRunning"] != true {
+		t.Errorf("the recipient cannot tell that the turn runs on: %v", out)
+	}
 	encoded, _ := json.Marshal(out)
 	for _, secret := range []string{"jsonlPath", "futureTopSecret", "cwd", "file_path", "filePath", "attachmentPath", "unknownCoordinate", "secret.txt", "attachment.png", "/generic", "/edit/path",
 		// branch names the owner's work in their repo and is not needed to render the

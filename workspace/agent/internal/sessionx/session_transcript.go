@@ -471,6 +471,28 @@ func genericMessageWindow(all []transcript.Turn, query url.Values, alive bool) (
 	return turns, cursor, firstLine, reset, firstLine > 0
 }
 
+// lateAnswers is the answers of the questions that carry an id, by that id.
+func lateAnswers(turns []transcript.Turn) map[string]claude.InteractionAnswer {
+	out := map[string]claude.InteractionAnswer{}
+	for _, t := range turns {
+		for _, p := range t.Parts {
+			if p.Kind == "question" && p.QID != "" && p.Answer != "" {
+				out[p.QID] = claude.InteractionAnswer{Text: p.Answer, Declined: p.Declined}
+			}
+		}
+	}
+	return out
+}
+
+// openQuestionTurnRuns reports that the turn of a session with an OpenQuestion is still running.
+func openQuestionTurnRuns(m session.Meta) bool {
+	t := terminalTraits(m.Kind)
+	if t.OpenQuestion == nil || !t.OpenQuestion(m) || status.LiveState(session.UUID(m.Dir, m.Name)) != "working" {
+		return false
+	}
+	return t.MissedTurnEnd == nil || !t.MissedTurnEnd(m)
+}
+
 // handleGenericMessages windows the normalized transcript of a non-Claude agent.
 func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.Meta, alive bool, state string) {
 	td, _ := AgentOf(meta.Kind).Transcript(meta)
@@ -525,6 +547,12 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	if len(td.Tasks) > 0 {
 		resp["tasks"] = td.Tasks
 	}
+	// A question that does not hold its turn is answered after its turn was delivered, and the
+	// cursor is past it: the Console patches the answer in by the question's id.
+	answers := lateAnswers(all)
+	if len(answers) > 0 {
+		resp["answers"] = answers
+	}
 	// Files this session edited (docs/log/68), from the same whole parse. The LAST turn is
 	// held back from the fold: these agents keep appending parts to an already-counted
 	// message (genericMutableTail above), so folding it into the cache would double-count
@@ -558,12 +586,13 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 			resp["files"] = files
 		}
 		if len(turnChanges) > 0 {
-			sig := aggDigest(td.Tasks, files, turnChanges)
+			sig := aggDigest(td.Tasks, files, turnChanges, answers)
 			resp["aggSig"] = sig
 			if aggHeldIsCurrent(r, reset, sig) {
 				resp["aggSame"] = true
 				delete(resp, "tasks")
 				delete(resp, "files")
+				delete(resp, "answers")
 			} else {
 				resp["turnChanges"] = turnChanges
 			}
@@ -574,6 +603,11 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	// is live (a stopped session can't be answered).
 	if alive && len(td.Pending) > 0 {
 		resp["pendingQuestions"] = td.Pending
+	}
+	// The state says "question", which reads as a turn that is held. The mirror keeps its stop
+	// button and progress for one that still runs.
+	if alive && state == "question" && openQuestionTurnRuns(meta) {
+		resp["turnRunning"] = true
 	}
 	// A tool approval awaiting allow/deny. It is deliberately a separate key from
 	// `pendingPermission`, which is the TUI route's message string and is answered by driving

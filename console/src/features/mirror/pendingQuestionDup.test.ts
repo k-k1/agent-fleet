@@ -68,6 +68,20 @@ describe("hidePendingQuestionDup", () => {
     expect(hidePendingQuestionDup(turns, q)).toEqual({ turns, hidden: false });
   });
 
+  it("hides the part with the card's id, whatever landed after it", () => {
+    const pend: Question[] = [{ ...q[0], id: "q1" }];
+    const turns = [
+      turn(2, [qPart("q1")]),
+      turn(9, [{ kind: "text", text: "meanwhile" }]),
+      { role: "user", idx: 10, text: "also" } as Turn,
+      turn(11, [qPart("q2")]),
+    ];
+    const r = hidePendingQuestionDup(turns, pend);
+    expect(r.hidden).toBe(true);
+    expect(r.turns.map((t) => t.idx)).toEqual([9, 10, 11]);
+    expect(hidePendingQuestionDup([turn(2, [qPart("q1", "A")]), turns[1]], pend).hidden).toBe(false);
+  });
+
   it("ignores optimistic or queued local turns after the match", () => {
     const turns = [turn(2, [qPart("q1")]), { role: "user", idx: 3, text: "next", queued: true } as Turn];
     const r = hidePendingQuestionDup(turns, q);

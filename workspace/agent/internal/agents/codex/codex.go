@@ -338,12 +338,18 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 			if li.State == "idle" {
 				li.BackgroundBusy, li.BackgroundBusyReason = agentImpl{}.BackgroundWork(m)
 			}
-		} else if li.State == "working" && HasPendingQuestion(m) {
+		} else if li.State == "working" || li.State == "idle" {
 			// The hooks report only working/idle — a request_user_input dialog keeps
-			// the turn "working" forever. Probe the rollout tail so the sessions list
-			// shows a pending question (and notifies) like claude; only while working, to keep
-			// the probe off the common idle path.
-			li.State = "question"
+			// the turn "working" forever, and an async question waits while the turn runs and
+			// after it ended. Probe the rollout tail so the sessions list shows a pending
+			// question (and notifies) like claude. A stored "idle" outranks a dialog, which
+			// cannot outlast its turn.
+			if id, async := pendingQuestion(m); id != "" && (async || li.State == "working") {
+				// The question does not hold the turn: the row must go on counting as work, or
+				// idle stop takes it for a wait on the member and ends it in the middle.
+				li.BackgroundBusy = async && li.State == "working"
+				li.State = "question"
+			}
 		}
 	} else if !session.DirExists(m.Dir) {
 		li.Resumable = false

@@ -338,7 +338,9 @@ function MirrorViewBody({
     busy: st.busy,
     // Not claimed at all under a terminal screen: a refused item would leave the queue paused.
     // Only the poll reports one, so nothing drains before this session's first poll is in.
-    canSend: alive && !readOnly && !composerLocked && !st.sending && running &&
+    // Nor while a question waits without a card (codex Terminal): the next message is its answer,
+    // and that is for the member to send.
+    canSend: alive && !readOnly && !composerLocked && !st.sending && running && st.status !== "question" &&
       st.stateSession === session && st.loaded && !terminalScreenUp(termState),
     sendItem: input.sendQueued,
   });

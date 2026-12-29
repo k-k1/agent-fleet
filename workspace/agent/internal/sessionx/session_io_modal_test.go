@@ -2,7 +2,9 @@ package sessionx
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,6 +166,68 @@ func TestCodexQuestionChipAgreesWithTheGate(t *testing.T) {
 	if got := promptBlocker(m.Name); got != "question" {
 		t.Errorf("promptBlocker = %q, want question", got)
 	}
+}
+
+// An async question is a state without a gate: the member's text is its answer, so it goes in,
+// and another session's message, which would be taken for that answer, waits.
+func TestCodexAsyncQuestionShowsAndLetsTheMemberType(t *testing.T) {
+	isolateAgentConfigDirs(t)
+	m := writeModalMeta(t, "chip_codex_later", session.KindCodex)
+	sid := session.UUID(m.Dir, m.Name)
+	id := "01a0ee31-0000-7000-8000-000000000003"
+	agents.NewSidStore("codex-sid").Write(sid, id)
+	lines := []string{
+		`{"timestamp":"2026-09-30T02:25:41.600Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`,
+		`{"timestamp":"2026-09-30T02:25:47.331Z","type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_q","arguments":"{\"questions\":[{\"title\":\"Which animal?\",\"options\":[\"Cat\"]}]}"}}`,
+		`{"timestamp":"2026-09-30T02:25:47.400Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_q","output":"{\"accepted\":true}"}}`,
+	}
+	fakeModalTmux(t, time.Date(2026, 9, 30, 2, 24, 0, 0, time.UTC), "")
+	messages := func(state string) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handleGenericMessages(rec, httptest.NewRequest("GET", "/messages", nil), m, true, state)
+		var resp map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	check := func(name, stored, want string, running bool, answer string) {
+		t.Helper()
+		status.Persist(sid, stored)
+		if got := DriveState(m, true, false); got != want {
+			t.Errorf("%s: chat chip = %q, want %q", name, got, want)
+		}
+		if got := wireSession(m, true).State; got != want {
+			t.Errorf("%s: sessions-list badge = %q, want %q", name, got, want)
+		}
+		if got := promptBlocker(m.Name); got != "" {
+			t.Errorf("%s: promptBlocker = %q refuses the member's answer", name, got)
+		}
+		if got := peerQueueBlocker(m); (got == "question") != (want == "question") {
+			t.Errorf("%s: peerQueueBlocker = %q", name, got)
+		}
+		resp := messages(want)
+		if got := resp["turnRunning"] == true; got != running {
+			t.Errorf("%s: turnRunning = %v, want %v", name, got, running)
+		}
+		if _, ok := resp["pendingQuestions"]; ok {
+			t.Errorf("%s: a card was offered, which would send menu keys into the composer", name)
+		}
+		answers, _ := resp["answers"].(map[string]any)
+		got, _ := answers["call_q"].(map[string]any)
+		if text, _ := got["text"].(string); text != answer {
+			t.Errorf("%s: late answer = %q, want %q", name, text, answer)
+		}
+	}
+	writeCodexRollout(t, id, lines...)
+	check("turn running", "working", "question", true, "")
+	lines = append(lines, `{"timestamp":"2026-09-30T02:25:50Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}`)
+	writeCodexRollout(t, id, lines...)
+	check("turn ended", "idle", "question", false, "")
+	lines = append(lines, `{"timestamp":"2026-09-30T02:26:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<send_user_message_question_reply>\n[{\"answer\":\"Cat\",\"question\":\"Which animal?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_q\\\",0]\"}]\n</send_user_message_question_reply>"}]}}`)
+	writeCodexRollout(t, id, lines...)
+	check("answered", "idle", "idle", false, "Cat")
 }
 
 // cursor's build approval carries its plan through a fold like claude's plan does: the carried

@@ -59,6 +59,15 @@ func TestExportAppendsThePendingQuestion(t *testing.T) {
 	if again := withPendingQuestions(got, q); len(again) != 2 {
 		t.Fatalf("a question already in the turns was appended twice")
 	}
+	// One that does not hold its turn has later turns after it.
+	q[0].ID = "call_a"
+	turns = []transcript.Turn{
+		{Role: "assistant", Parts: []transcript.Part{{Kind: "question", QID: "call_a", Questions: []transcript.Question{{Question: "Which one?"}}}}},
+		{Role: "assistant", Parts: []transcript.Part{{Kind: "text", Text: "meanwhile"}}},
+	}
+	if got := withPendingQuestions(turns, q); len(got) != 2 {
+		t.Fatalf("a question asked earlier in the turns was appended again: %+v", got)
+	}
 }
 
 // With the real scrubber, an empty PASSWORD= right before the closing fence keeps the fence:
