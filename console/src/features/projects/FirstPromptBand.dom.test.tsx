@@ -12,8 +12,8 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
   pasteImage: (...a: unknown[]) => pasteImage(...a),
 }));
 const { FirstPromptBand } = await import("./FirstPromptBand.tsx");
-const { setFirstPromptFiles, useFirstPrompts } = await import("./firstPrompt.ts");
-const { settleAttachDraft } = await import("../../lib/attachDraft.ts");
+const { sendFirstPrompt, setFirstPromptFiles, useFirstPrompts } = await import("./firstPrompt.ts");
+const { readAttachDraft, settleAttachDraft } = await import("../../lib/attachDraft.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
@@ -115,6 +115,29 @@ describe("the first task of a session started from a project", () => {
     useFirstPrompts.setState({ files: {} });
     await show({ projectPrompt: { id: "pp_1", waiting: true }, title: "again" });
     await act(async () => vi.waitFor(() => expect(useFirstPrompts.getState().files.pp_1).toEqual([])));
+  });
+
+  it("has kept the files when a delivery is refused, and says so when it could not", async () => {
+    const send = (read: () => Promise<ArrayBuffer>) => {
+      const file = Object.assign(new File(["x"], "a.png", { type: "image/png" }), { arrayBuffer: read });
+      const toast = vi.fn();
+      return { toast, done: sendFirstPrompt("s1", "pp_1", [{ file, path: "" }], { toast: toast as never, current: () => true }) };
+    };
+    apiJSONStatus.mockResolvedValue({ status: 409, res: { error: { code: "project_prompt_busy", message: "" } } });
+    let land!: (b: ArrayBuffer) => void;
+    const slow = send(() => new Promise((r) => (land = r)));
+    let ended = false;
+    void slow.done.then(() => (ended = true));
+    await vi.waitFor(() => expect(slow.toast).toHaveBeenCalledOnce()); // the refusal
+    expect(ended).toBe(false);
+    land(new Uint8Array([1]).buffer);
+    expect(await slow.done).toBe(false);
+    expect((await readAttachDraft("af.project-prompt.pp_1")).map((r) => r.path)).toEqual(["/up/a.png"]);
+    expect(slow.toast).toHaveBeenCalledOnce();
+
+    const lost = send(() => Promise.reject(new Error("gone")));
+    expect(await lost.done).toBe(false);
+    expect(lost.toast).toHaveBeenLastCalledWith(t("pjx.first_not_kept"), { kind: "warn", persist: true });
   });
 
   it("asks before it sends without the files of the launch", async () => {

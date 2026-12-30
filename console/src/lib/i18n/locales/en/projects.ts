@@ -62,6 +62,7 @@ export const projects: Record<keyof typeof jaProjects, string> = {
   "pjx.first_nofiles_title": "Send without files?",
   "pjx.first_nofiles_body": "The files chosen at the launch are not in this browser. If the task needs them, choose them again with Add files first.",
   "pjx.first_nofiles": "Send without files",
+  "pjx.first_not_kept": "The attached files could not be kept in this browser. Send the first task before you close or reload this page.",
   "pjx.first_unclear": "It could not be confirmed whether the first task arrived.",
   "pjx.open": "Projects",
   "pjx.open_desc": "Start sessions with shared instructions and a list of repositories",
