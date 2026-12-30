@@ -18,9 +18,10 @@ import (
 )
 
 // The GitHub issues source of ADR 0133 §9 ("Trackers"): a session waits for an issue to be closed,
-// reopened or labelled instead of re-reading it with gh on a timer. It is its own source, as
-// github_actions is, so an issue watch cannot be asked for a pull request type and wait forever;
-// a reference in the pull request shape goes here when the watch asks for issue types.
+// reopened, labelled or commented on (issue_comments.go) instead of re-reading it with gh on a timer.
+// It is its own source, as github_actions is, so an issue watch cannot be asked for a pull request
+// type and wait forever; a reference in the pull request shape goes here when the watch asks for
+// issue types.
 //
 // Subject: github:o/r/issues/<n>. It never matches the pull request subject (o/r#<n>), so the two
 // sources do not share one, and it is not sent to the Control Plane's webhook registry.
@@ -30,7 +31,7 @@ import (
 // times of the newest close, reopen and label events. Both count against the GitHub source's share
 // of the hourly limit.
 
-// Event types of the issues source.
+// Event types of the issues source, besides the comment types.
 const (
 	EventIssueClosed   = "issue.closed"
 	EventIssueReopened = "issue.reopened"
@@ -40,7 +41,7 @@ const (
 // IssuesKind is the source name.
 const IssuesKind = "github_issues"
 
-var issueTypes = []string{EventIssueClosed, EventIssueReopened, EventIssueLabeled}
+var issueTypes = []string{EventIssueClosed, EventIssueReopened, EventIssueLabeled, EventIssueCommented, EventIssueCommentedAny}
 
 const (
 	// issueOpenAfter: an issue changes on a human's time scale and a 304 costs nothing, so the
@@ -155,7 +156,8 @@ func (a *GitHubIssues) Resolve(ctx context.Context, ref, defaultRepo string) (Re
 	if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is a pull request: watch it with pr.merged or pr.closed", repo, n)}
 	}
-	return Resolved{Subject: issueSubject(repo, n), URL: SafeURL(is.HTMLURL)}, nil
+	seed, _ := json.Marshal(newIssueTalk(rfcTime(is.UpdatedAt), a.GH.clock()))
+	return Resolved{Subject: issueSubject(repo, n), URL: SafeURL(is.HTMLURL), Seed: seed}, nil
 }
 
 // issueCursor keeps the REST answer with its ETag and the GraphQL detail read for one REST answer.
@@ -178,6 +180,8 @@ type issueCursor struct {
 	// LabelMark is the newest label addition reported. An older one is never reported after it,
 	// so taking a newer label off does not bring back one that was already told.
 	LabelMark *issueLabeled `json:"label_mark,omitempty"`
+	// Talk is what the comment reads keep.
+	Talk issueTalk `json:"talk,omitzero"`
 }
 
 // issueDetail is what GraphQL adds: the newest close and what it names as the closer, the merged
@@ -239,6 +243,7 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &cur)
 	}
+	prev := rfcTime(cur.Issue.Val.UpdatedAt)
 	if err := actionsGet(a.GH, ctx, issuePath(repo, n), &cur.Issue, goneIssue); err != nil {
 		return nil, raw, Hint{}, err
 	}
@@ -359,10 +364,15 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 			}
 		}
 	}
+	hint := Hint{After: issueOpenAfter, PokeUnserved: unserved}
+	if err := a.pollComments(ctx, repo, n, &cur, prev, want); err != nil {
+		hint.Partial = err.Error()
+	}
+	events = append(events, cur.Talk.events(Event{Source: IssuesKind, Subject: subject, At: at, Ref: num})...)
 	out, _ := json.Marshal(cur)
 	// No settled interval for a closed issue: an unchanged issue is a free 304, and a long hint
 	// written back by a read that was running when a new watch joined would hold that watch back.
-	return events, out, Hint{After: issueOpenAfter, PokeUnserved: unserved}, nil
+	return events, out, hint, nil
 }
 
 // lacks reports whether answer d misses an event that the earlier answer held had (a reopen only

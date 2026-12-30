@@ -1241,13 +1241,17 @@ func sameResult(a, b Event) bool {
 // consumed without a notice of its own. Two watches with different baselines (BaselineSeeder)
 // can hold events of one read that tell different sets of tags, under the same newest tag or
 // not: the twin is told only when ev's set holds all of p's. So can two watches of one subject's
-// discussions that were made at different times (Narrower). Every other pair is sameResult, and
-// of one type it must also read the same.
+// discussions, or one issue's comments, that were made at different times (Narrower), and there one
+// comment is told under either comment type. Every other pair is sameResult, and of one type it must
+// also read the same.
 func toldBy(p, ev Event) bool {
 	if p.Type == EventTagCreated && ev.Type == EventTagCreated {
 		return p.Subject == ev.Subject && tagsCover(ev, p)
 	}
 	if p.Type == ev.Type && (p.Type == EventDiscussionCreated || p.Type == EventDiscussionCommented) {
+		return p.Subject == ev.Subject && postsCover(ev, p)
+	}
+	if isIssueComment(p.Type) && isIssueComment(ev.Type) {
 		return p.Subject == ev.Subject && postsCover(ev, p)
 	}
 	if !sameResult(p, ev) {

@@ -192,6 +192,8 @@ function watchItem(i: NoticeItem, source: string): LineItem | null {
 /** The events that stand for a list: how many there are, and what to say when some may be missing. */
 const LISTS = {
   "teams.mention": { count: "mirror.notice_mentions", missed: "mirror.notice_mentions_missed" },
+  "issue.commented": { count: "mirror.notice_issue_comments", missed: "mirror.notice_discussions_missed" },
+  "issue.commented.any": { count: "mirror.notice_issue_comments", missed: "mirror.notice_discussions_missed" },
   "discussion.created": { count: "mirror.notice_discussions", missed: "mirror.notice_discussions_missed" },
   "discussion.commented": { count: "mirror.notice_discussion_posts", missed: "mirror.notice_discussions_missed" },
 } as const;
