@@ -46,7 +46,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | Jira issues with the issue tracker connection | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Confluence pages with the same Atlassian connection as Jira | `2.31.7` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.7/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | Subversion repository access with the connection credentials | Debian 13 (trixie) package | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
-| [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | AWS command-line access through `af-aws-exec` | `2.44.10` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.44.10/LICENSE.txt) |
+| [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | AWS command-line access through `af-aws-exec` | `2.44.11` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.44.11/LICENSE.txt) |
 | [Session Manager plugin](https://github.com/aws/session-manager-plugin) | SSM sessions from the AWS CLI | `1.2.835.0` | [Apache-2.0](https://github.com/aws/session-manager-plugin/blob/1.2.835.0/LICENSE) |
 | [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | Google Cloud command-line access through `af-gcloud-exec` | `596.0.2` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-596.0.2-linux-x86_64.tar.gz) |
 
