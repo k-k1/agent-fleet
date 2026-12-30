@@ -336,6 +336,17 @@ describe("a tenant's item that is not on the page", () => {
     expect(useSettingsUI.getState().orgItem).toBeNull();
   });
 
+  it("opens the machine of a tenant that is allowed a class, and says so of one that is not", async () => {
+    answers = (path) =>
+      path.endsWith("/slot-class") ? { editable: true, slot_class: "", classes: path.includes("/sales/") ? [{ id: "m", label: "M", arch: "arm64", slots: [] }] : [] } : standard(path);
+    await open("tenant.limits.machine", "sales");
+    expect(flashed()).toEqual(["tenant.limits.machine"]);
+    await open("tenant.limits.machine", "acme");
+    await settle(4000);
+    expect(flashed()).toEqual([]);
+    expect(miss()).toContain(t("set.link_other"));
+  });
+
   it("says that an id is unknown, on the page it names", async () => {
     await open("tenant.network.gone", "sales");
     expect(page()).toBe(t("tenant.tab_network"));

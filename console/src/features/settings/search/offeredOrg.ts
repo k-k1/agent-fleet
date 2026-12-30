@@ -19,10 +19,12 @@ export function loadOrgFacts(superAdmin: boolean, note: (f: OrgFacts) => void): 
     if (!isOk(d) || !Array.isArray(d.tenants)) return;
     note({ tenant: d.tenants.length > 0, ingest: d.tenants.filter((t) => t.allow_engine_ingest).map((t) => t.slug) });
     // What is taken from these is the same for every tenant of a deployment, but only a tenant's page
-    // tells it. The machine classes themselves are not: each tenant is allowed its own.
+    // tells it. The machine classes are not: each tenant is allowed its own. With several tenants,
+    // none for one of them is no "no", and the page of a tenant without any says that it has none.
+    const only = d.tenants.length === 1;
     const slug = d.tenants[0]?.slug;
     if (!slug) return;
-    getTenantMachine(slug).then((m) => isOk(m) && note({ machine: !!m.editable }), ignore);
+    getTenantMachine(slug).then((m) => isOk(m) && note({ machine: !!m.editable && (!only || !!m.classes?.length) }), ignore);
     getTenantBoost(slug).then((b) => isOk(b) && note({ boost: !!b.editable }), ignore);
     getTenantSsh(slug).then((s) => isOk(s) && note({ ssh: !!s.served }), ignore);
     getTenantMcpOAuth(slug).then((m) => isOk(m) && note({ mcpOAuth: !!m.served }), ignore);

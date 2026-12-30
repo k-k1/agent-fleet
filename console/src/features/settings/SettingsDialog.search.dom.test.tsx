@@ -474,13 +474,16 @@ describe("tenant settings and Admin in the search", () => {
     expect(await opened("has")).toBe("");
   });
 
-  it("keep the machine where the first tenant is allowed no class, which says nothing about the others", async () => {
+  it.each([
+    ["the only tenant", [{ slug: "a b" }], false],
+    ["the first of several tenants, which says nothing about the others", [{ slug: "a b" }, { slug: "c" }], true],
+  ])("judge the machine where no class is allowed to %s", async (_, tenants, has) => {
     administers(true);
-    answers = (p) => (p === "api/admin/tenants/a%20b/slot-class" ? { editable: true, classes: [] } : deployment(p));
+    answers = (p) => (p === "api/admin/tenants" ? { tenants } : p === "api/admin/tenants/a%20b/slot-class" ? { editable: true, classes: [] } : deployment(p));
     await open();
     const { TENANT_ITEMS } = await import("./items/tenant.ts");
     const label = TENANT_ITEMS.find((i) => i.id === "tenant.limits.machine")!.label;
-    expect(await results(typeof label === "string" ? t(label) : label.name)).toContain("tenant.limits.machine");
+    expect((await results(typeof label === "string" ? t(label) : label.name)).includes("tenant.limits.machine")).toBe(has);
   });
 
   it.each([
