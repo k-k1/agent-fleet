@@ -5,7 +5,7 @@ to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGEL
 
 ## [0.64.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.64.0) — 2026-12-30
 
-Projects give sessions shared instructions and a list of repositories for work that spans several of them. The Assistant now writes its daily summary and messages during the day with a model, and can start work on a pull request or answer a session's question with one press.
+Projects give sessions shared instructions and a list of repositories for work that spans several of them. The Assistant now writes its daily summary and messages during the day with a model, and offers buttons to start work on a pull request or answer a session's question.
 
 ## [0.63.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.63.0) — 2026-12-28
 
