@@ -47,7 +47,13 @@ export const SharedSessionsSection = memo(function SharedSessionsSection() {
   };
   const groups = useMemo(() => groupedSharedSessions(sessions), [sessions]);
 
-  if (sessions.length === 0 && proposals.length === 0 && ownedShares === 0 && handoffs === 0) return <div className="pane-empty">{tr("share.none")}</div>;
+  // In both returns, under one key: a switch of account or workspace empties the share list until it
+  // is read again, and that must not take the open dialog with it.
+  const manage = manageOpen && <ShareListModal key="manage" onClose={() => setManageOpen(false)} />;
+
+  if (sessions.length === 0 && proposals.length === 0 && ownedShares === 0 && handoffs === 0) {
+    return <><div className="pane-empty">{tr("share.none")}</div>{manage}</>;
+  }
   return (
     <>
       <Section id="shared-sessions" title={tr("share.shared_sessions")} icon="broadcast" count={sessions.length}
@@ -83,7 +89,7 @@ export const SharedSessionsSection = memo(function SharedSessionsSection() {
           </div>
         </Modal>
       )}
-      {manageOpen && <ShareListModal onClose={() => setManageOpen(false)} />}
+      {manage}
     </>
   );
 });
