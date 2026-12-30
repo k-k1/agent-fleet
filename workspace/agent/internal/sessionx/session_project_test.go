@@ -576,6 +576,7 @@ func TestTheProjectTurnIsMarked(t *testing.T) {
 
 	// A fork holds a copy of the turn under its own name.
 	recordInjection(m.Name, "from the operator", TurnSourceOperator)
+	publishSession(t, "sfork01")
 	copyProjectInjection(m.Name, "sfork01")
 	turns = []transcript.Turn{{Role: "user", Text: sent}, {Role: "user", Text: "from the operator"}}
 	tagInjectedTurns("sfork01", turns)

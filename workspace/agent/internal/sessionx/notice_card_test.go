@@ -87,6 +87,7 @@ func TestSharedCopyNoticeIsServedAsData(t *testing.T) {
 
 func TestPRFeedbackNoticesAreServedAsData(t *testing.T) {
 	f := newWatchFixture(t)
+	publishSession(t, "a")
 	s := newWatchSink()
 	const pr = "https://github.com/o/r/pull/7"
 	sub := watch.Subscription{Owner: "a", Source: "github", Ref: "o/r#7", URL: pr, Builtin: prFeedbackCIPurpose}
@@ -115,6 +116,7 @@ func TestPRFeedbackNoticesAreServedAsData(t *testing.T) {
 
 func TestWatchNoticeIsServedAsData(t *testing.T) {
 	f := newWatchFixture(t)
+	publishSession(t, "a")
 	const pr = "https://github.com/o/r/pull/7"
 	at := time.Date(2026, 1, 1, 2, 3, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -148,6 +150,7 @@ func TestWatchNoticeIsServedAsData(t *testing.T) {
 // prefix is a notice: another schedule, or a member's text that opens the same way, is not.
 func TestLimitResumeIsServedAsDataByItsFixedWording(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "lim")
 	resume := rateLimitResumeNotice + rateLimitResumeBodyFor("ja")
 	for _, tc := range []struct {
 		text, source string
@@ -171,6 +174,7 @@ func TestLimitResumeIsServedAsDataByItsFixedWording(t *testing.T) {
 // older Agent gains its data, and one sent again by someone else loses it.
 func TestRecordAgainReplacesTheNoticeData(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "again")
 	recordInjection("again", backgroundWakeNotice, TurnSourceNotice)
 	wantNotice(t, "again", backgroundWakeNotice, nil)
 	n := &transcript.Notice{Kind: transcript.NoticeBackgroundDone}
@@ -185,6 +189,7 @@ func TestRecordAgainReplacesTheNoticeData(t *testing.T) {
 // A record written before notices had data still badges its turn, and has no card.
 func TestRecordWithoutNoticeDataStillBadges(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "old")
 	recordInjection("old", "seed", TurnSourceNotice)
 	if err := os.WriteFile(injectionStore.Path("old"), []byte(`[{"text":"[agent-fleet:notice kind=stalled-tree reply=none] x","source":"notice"}]`), 0o600); err != nil {
 		t.Fatal(err)

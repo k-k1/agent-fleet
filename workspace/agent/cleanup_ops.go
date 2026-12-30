@@ -148,7 +148,8 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 	// this much; anything beyond it at removal time was written after, and is not in the gz.
 	before := transcriptSizes(m)
 	_, prompt, _ := sessionx.UndeliveredProjectPrompt(m) // an error here refuses the archive below
-	arch, err := archiveSessionForDelete(m)
+	injected := injectionRecord(m.Name)
+	arch, err := archiveSessionForDelete(m, injected)
 	if err != nil {
 		return "", sessionx.TrashErrArchive, err
 	}
@@ -173,6 +174,8 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 			abort, code, why = true, sessionx.TrashErrResumed, "the session was resumed while it was being moved to the trash; nothing was deleted"
 		case projectPromptMoved(m, cur, prompt):
 			abort, code, why = true, sessionx.TrashErrResumed, "the session's first task was being sent while it was being moved to the trash; nothing was deleted"
+		case injectionsMoved(m.Name, injected):
+			abort, code, why = true, sessionx.TrashErrResumed, "a prompt was sent into the session while it was being moved to the trash; nothing was deleted"
 		default:
 			if err := sessionx.PreserveQueueMoveBeforeTrash(cur); err != nil {
 				abort, code, why = true, sessionx.TrashErrArchive, err.Error()
@@ -260,9 +263,10 @@ func removeWithShellTrash(shells []session.Meta, belongs func(session.Meta) bool
 	}
 
 	type preparedShell struct {
-		meta   session.Meta
-		id     string
-		staged *session.StagedMeta
+		meta     session.Meta
+		id       string
+		injected []byte
+		staged   *session.StagedMeta
 	}
 	var prepared []preparedShell
 	committed := false
@@ -301,11 +305,12 @@ func removeWithShellTrash(shells []session.Meta, belongs func(session.Meta) bool
 			return name, errors.New("session is running or locked")
 		}
 		usagesvc.FinalizeSessionUsage(m)
-		id, err := archiveSessionForDelete(m)
+		injected := injectionRecord(name)
+		id, err := archiveSessionForDelete(m, injected)
 		if err != nil {
 			return name, err
 		}
-		prepared = append(prepared, preparedShell{meta: m, id: id})
+		prepared = append(prepared, preparedShell{meta: m, id: id, injected: injected})
 		if trashAfterArchive != nil {
 			trashAfterArchive(m)
 		}
@@ -330,7 +335,7 @@ func removeWithShellTrash(shells []session.Meta, belongs func(session.Meta) bool
 			case !belongs(cur):
 				failed = ""
 				continue
-			case !reflect.DeepEqual(p.meta, cur):
+			case !reflect.DeepEqual(p.meta, cur) || injectionsMoved(cur.Name, p.injected):
 				err = errors.New("session changed while preparing its archive; try again")
 			default:
 				if err = sessionx.PreserveQueueMoveBeforeTrash(cur); err != nil {
@@ -488,13 +493,17 @@ func trashStoppedSession(m session.Meta, belongs func(session.Meta) bool) error 
 // handoff proposals (session-handoffs/), transcript marks (session-marks/), the cached
 // answer translations (session-translations/) and the throwaway ~/.af-work/<name>. They are
 // annotations about a conversation that is being deleted, or scratch made for it, not part of
-// it, so they do not go into the archive and a restore does not bring them back. The exception is
-// a project's first prompt that has not arrived, which archiveSessionForDelete carries. (Names are never reused — they are random slugs — so the files
+// it, so they do not go into the archive and a restore does not bring them back. The exceptions,
+// which archiveSessionForDelete carries, are the record of injected prompts and a project's first
+// prompt that has not arrived. (Names are never reused — they are random slugs — so the files
 // would not resurface on another session; they would only sit on disk for ever.)
 func removeSessionSideFiles(name string) {
 	sessionx.RemoveHandoffProposals(name)
 	sessionx.RemoveSessionMarks(name)
 	sessionx.RemoveProjectPrompt(name) // the member's task and the project's instructions
+	if err := sessionx.RemoveSessionInjections(name); err != nil {
+		log.Printf("trash %s: could not remove the record of injected prompts: %v", name, err)
+	}
 	removeSessionTranslations(name)
 	kiro.ForgetRecorder(name) // the kiro ACP recorder holds every ACP message of the session
 	// The throwaway directory ($AF_WORK_DIR) goes too: by definition nothing in it is
@@ -545,8 +554,9 @@ func readLiveLog(p string) (data []byte, fi os.FileInfo, stable bool, err error)
 // archiveSessionForDelete bundles a session's meta + jsonl(s) into a cleanup archive
 // and returns the archive id. Non-claude transcripts live in the agent's native store
 // (codex rollout / opencode sqlite), which we do not reclaim here — the meta is still
-// archived so restore brings the row back.
-func archiveSessionForDelete(m session.Meta) (string, error) {
+// archived so restore brings the row back. injected is the session's injectionRecord: the caller
+// reads it, so that what it compares before the removal is what the archive holds.
+func archiveSessionForDelete(m session.Meta, injected []byte) (string, error) {
 	kept := m
 	if m.ProjectID != "" && m.InitialPromptState == session.InitialPromptPending {
 		// The delivery ends with the session, so nothing would settle it after a restore.
@@ -625,6 +635,12 @@ func archiveSessionForDelete(m session.Meta) (string, error) {
 		as.JSONLPaths = append(as.JSONLPaths, src)
 		as.JSONLNames = append(as.JSONLNames, entry)
 	}
+	if injected != nil {
+		entry := "sessions/" + idSlug(m.Name) + "/injections.json"
+		payloads[entry] = injected
+		as.JSONLPaths = append(as.JSONLPaths, sessionx.SessionInjectionsPath(m.Name))
+		as.JSONLNames = append(as.JSONLNames, entry)
+	}
 	addTerminalHistoryPayload(m, &as, payloads)
 	man := cleanupManifest{
 		ID: newCleanupID(nowUTC(), idSlug(m.Name)), At: nowUTC().Format(time.RFC3339),
@@ -693,9 +709,33 @@ func addTerminalHistoryPayload(m session.Meta, as *cleanupArchivedSession, paylo
 	as.HistoryMod = fi.ModTime().UTC().Format(time.RFC3339Nano)
 }
 
-// readHandoverBounded reads p, refusing a file a restore could not read back
+// injectionRecord is the stored record of the prompts Agent Fleet sent into a session, which marks
+// and folds their turns in the chat view; nil when there is none. The prompts themselves are in the
+// conversation, so a record that cannot be read is logged and left out rather than refusing the
+// delete.
+func injectionRecord(name string) []byte {
+	b, err := readArchivable(sessionx.SessionInjectionsPath(name))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("trash %s: the record of injected prompts was not read: %v", name, err)
+		}
+		return nil
+	}
+	return b
+}
+
+// injectionsMoved reports whether a prompt was recorded since archived was read. Some senders
+// record only after the prompt was delivered, so its turn can be in the archive without its
+// record, and the delete would drop the only copy. The caller holds the meta lock, which a record
+// takes. What cannot be read now does not count as a change.
+func injectionsMoved(name string, archived []byte) bool {
+	now := injectionRecord(name)
+	return now != nil && !bytes.Equal(now, archived)
+}
+
+// readArchivable reads p, refusing a file a restore could not read back
 // (maxCleanupEntryBytes). It never allocates more than the limit plus one byte.
-func readHandoverBounded(p string) ([]byte, error) {
+func readArchivable(p string) ([]byte, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
@@ -722,7 +762,7 @@ func addHandoverPayloads(name string, as *cleanupArchivedSession, payloads map[s
 	dir := paths.SessionWorkDir(name)
 	for _, n := range names {
 		src := filepath.Join(dir, n)
-		b, err := readHandoverBounded(src)
+		b, err := readArchivable(src)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

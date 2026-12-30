@@ -1,10 +1,42 @@
 package sessionx
 
 import (
+	"os"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
+
+// publishSession writes the metas an injection needs: nothing is recorded for a session that has none.
+func publishSession(t *testing.T, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		session.WriteMeta(session.Meta{Name: n, Dir: t.TempDir(), Kind: session.KindClaude})
+	}
+}
+
+// A sender that read the session before its delete records after it: the text must not come back
+// to disk, where nothing would remove it again.
+func TestInjectionIsNotRecordedForADeletedSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "sgone1")
+	recordOperatorInjection("sgone1", "before")
+	WithSessionMetaLock(func() {
+		release, err := session.RemoveMetaAndLineage("sgone1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+	})
+	if err := RemoveSessionInjections("sgone1"); err != nil {
+		t.Fatal(err)
+	}
+	recordOperatorInjection("sgone1", "after")
+	if _, err := os.Stat(SessionInjectionsPath("sgone1")); !os.IsNotExist(err) {
+		t.Fatalf("a late record outlived the session: %v", err)
+	}
+}
 
 // Operator-injected prompts (docs/log/30 ②) must tag ONLY the matching user turns, leaving the
 // user's own prompts and assistant turns untouched — even when an assistant happens to echo
@@ -12,6 +44,7 @@ import (
 func TestOperatorInjectionTagging(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
+	publishSession(t, "slot01")
 	recordOperatorInjection("slot01", "  リファクタして  ") // trimmed on store
 	recordOperatorInjection("slot01", "テストも直して")
 	recordOperatorInjection("slot01", "リファクタして")            // dup of the first (post-trim) — no growth
@@ -51,6 +84,7 @@ func TestOperatorInjectionTaggingEmpty(t *testing.T) {
 // The store stays bounded: past the cap, only the newest maxOperatorInjections survive.
 func TestOperatorInjectionCap(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "slot03")
 	for i := 0; i < maxOperatorInjections+20; i++ {
 		recordOperatorInjection("slot03", string(rune('A'+i%26))+"-prompt-"+itoa(i))
 	}
@@ -77,6 +111,7 @@ func itoa(n int) string {
 func TestScheduleInjectionTaggingCommandForm(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
+	publishSession(t, "slot04")
 	recordInjection("slot04", "/scout", TurnSourceSchedule)
 	recordInjection("slot04", "/review 今日の差分", TurnSourceScheduleManual)
 
@@ -158,6 +193,7 @@ func TestInjectionSourceWhitelist(t *testing.T) {
 func TestInjectionTaggingQuotedImagePaths(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const p = "/home/dev/.cache/agent-fleet/pasted/sid/paste-1.png"
+	publishSession(t, "slot05")
 	recordInjection("slot05", "確認して Open the following file(s) with the Read tool: "+p, TurnSourceSchedule)
 	turns := []transcript.Turn{
 		{Role: "user", Text: "確認して Open the following file(s) with the Read tool: `" + p + "`"}, // claude
@@ -175,6 +211,7 @@ func TestInjectionTaggingQuotedImagePaths(t *testing.T) {
 // it that way; a scheduled prompt pasted with an LRM must still carry its source badge.
 func TestInjectionTaggingHeldBidiRemoved(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "slot06")
 	recordInjection("slot06", "日報\u200e をまとめて", TurnSourceSchedule)
 	turns := []transcript.Turn{{Role: "user", Text: "日報 をまとめて"}}
 	tagInjectedTurns("slot06", turns)
