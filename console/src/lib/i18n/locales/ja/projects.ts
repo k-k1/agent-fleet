@@ -59,6 +59,7 @@ export const projects = {
   "pjx.first_nofiles_title": "ファイルなしで送りますか？",
   "pjx.first_nofiles_body": "起動のときに選んだファイルは、このブラウザには残っていません。必要なら「ファイルを追加」で選び直してから送ってください。",
   "pjx.first_nofiles": "ファイルなしで送る",
+  "pjx.first_not_kept": "添付ファイルをこのブラウザに保存できませんでした。ページを閉じたり再読み込みしたりする前に、最初の依頼を送ってください。",
   "pjx.first_unclear": "最初の依頼が届いたかどうか確かめられませんでした。",
   "pjx.open": "プロジェクト",
   "pjx.open_desc": "指示とリポジトリをまとめて、セッションを開始する",
