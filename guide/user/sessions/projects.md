@@ -38,13 +38,13 @@ The session gets the project's name, instructions and list of repositories in fr
 | Start | Does the session get the project's text? |
 |---|---|
 | With a first task, attached files, or both | Yes |
-| With neither, or with a slash command | No. You can insert the instructions later (below) |
+| With neither, or with a slash command (attached files or not) | No. You can insert the instructions later (below) |
 
 When you launch from a [handoff proposal](handoff.md), the dialog offers a **Project** if one lists that repository. None is chosen for you. It is not offered for a launch into an existing worktree. A shell, a schedule and a child session that an agent starts do not belong to a project.
 
 ## Change the instructions
 
-A change reaches new sessions only. To give a running session the current ones, press the project button at the message box of its chat mirror, read what it put there, and send it. It inserts the instructions with the project's name, not the list of repositories. Use the same button in a session that started without a task, was recreated, or was moved to another agent. An agent that you only see in a terminal has no such button: paste the instructions there.
+A change reaches new sessions only. To give a running session the current ones, press the project button at the message box of its chat mirror, read what it put there, and send it. It inserts the instructions with the project's name, not the list of repositories. Use the same button in a session that started without a task, was recreated, or was moved to another agent.
 
 ## Memory across the repositories
 
@@ -52,7 +52,7 @@ With [Agent memory](../memory/overview.md) on, a session of a project can search
 
 ## Shared repositories
 
-If you share a listed repository, sessions started there are shared too. Those people see everything in the conversation: the project's name, instructions and list of repositories if the session got them, and any memory that appears there. The dialogs warn you about it. While they cannot tell whether a repository is shared, they say so, and you can still launch.
+If you share a listed repository, sessions started there are shared too. Those people can read the text of the conversation: the project's name, instructions and list of repositories if the session got them, and any memory that appears there. The dialogs warn you about it. While they cannot tell whether a repository is shared, they say so, and you can still launch.
 
 ## Delete a project
 
@@ -62,7 +62,7 @@ Deleting a project removes its name, instructions and list. The repositories and
 
 ### "The first task has not been sent: it waits for its files."
 
-An upload did not finish, or the send after it was refused. Press **"Send"** at the top of the chat mirror, above the conversation, to try again. The files stay in the browser you launched from, also when you reload the page; in another browser, pick them again with **"Add files"**. If that browser could not keep them, a line there says so: send the task before you leave the page. The task itself is kept.
+An upload did not finish, or the send after it was refused. Press **"Send"** at the top of the chat mirror, above the conversation, to try again. If a Terminal (CLI) session has stopped, for example because the Workspace was stopped, resume it first; the same goes for **"Send again"** below. The files stay in the browser you launched from, also when you reload the page; in another browser, pick them again with **"Add files"**. If that browser could not keep them, a line there says so: send the task before you leave the page. The task itself is kept.
 
 ### "It is not known whether the first task arrived."
 
@@ -70,9 +70,9 @@ Agent Fleet does not send it again by itself, because the agent might get it twi
 
 ### A repository says "The folder is gone"
 
-The clone was deleted or renamed; [Recreate](../workspace/recreate.md) deletes all of them. Clone the same repository from the same address under the same folder name, and it is usable again.
+The clone was deleted or renamed; [Recreate](../workspace/recreate.md) deletes all of them. Clone the same repository from the same address under the same folder name. It is usable again once Agent Fleet recognizes it by its address and history.
 
-If Agent Fleet finds another repository there, or cannot confirm that it is the same one (another address, or a shallow clone), press the project's edit button, check **"Use what is in ‹folder› now"** and save.
+If Agent Fleet finds another repository there, or cannot confirm that it is the same one (another address, a rewritten history, or a shallow clone), press the project's edit button, check **"Use what is in ‹folder› now"** and save.
 
 ## Related
 
