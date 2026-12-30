@@ -2,7 +2,7 @@
 
 English | [日本語](0161-third-refactor.ja.md)
 
-- Status: **accepted** (2026-12-27). P0 is done (#7201); P1–P5 are held until their start conditions are met
+- Status: **accepted** (2026-12-27). P0 to P4 are done; P5 is held until its start condition is met
 - Follow-ups: #7209 (P1–P5), #7204 (terminal history)
 - Tracking: #7199 (P0)
 - Related: [0124](0124-second-refactor.md) (the second refactor and its ratchets) / [0067](0067-parallel-refactor.md) (how a move is verified) /
@@ -44,6 +44,21 @@ Measured at `cca4b1e9b` (2026-12-27), non-test files. The first column is 0124's
 5. **A package that leaves `sessionx` keeps its tests' process split** (`internal/testshard`) when they mostly wait. Otherwise the CI time won on 2026-12-26 is lost.
 6. **0124's rules for a move stay in force**: a pure move and a change are separate PRs, and each phase leaves a check behind.
 
+## What P3 moved, and what it left
+
+Skills (`internal/skillsx`, #7438) and the cache orphan scan (`internal/cleanupx`, #7442) left `sessionx`, about 2,300 lines with the frontmatter parser they needed. None of them imports `sessionx` back. The package has 52,249 lines, 271 fewer than at the survey, because other work kept adding to it.
+
+**The usage-limit resume stays in `sessionx`** (about 3,400 lines). It was counted as a family with few ties, and it was not one:
+
+| Names used across the boundary | Before #7444 | After |
+|---|---|---|
+| Of the family, by the rest of `sessionx` | 46 | 28 |
+| Of the rest, by the family | 12 | 13 |
+
+Before #7444, session move, route switch and retire took the family's lock and wrote its record themselves. They now call entry points that hold the lock and the order of the writes, and `TestRateLimitInternalsStayInTheirFiles` fails when another file uses the lock, the record or the ledger of cancellations. That was the risk a move would have removed.
+
+A move would now cost more than it gives. The family's own tests (about 6,000 lines) drive move, route switch and archive directly, and the tests of those features use the family's internals. They would have to be rewritten together with the move, and unchanged tests are the evidence that a resume is neither lost nor booked twice. Count again if something outside `sessionx` needs the family too.
+
 ## Rejected
 
 - **Splitting `sessionx` in one go.** It changes every day, so every open branch would conflict.
@@ -52,5 +67,5 @@ Measured at `cca4b1e9b` (2026-12-27), non-test files. The first column is 0124's
 
 ## Consequences
 
-- `sessionx` keeps growing until P1 starts. If its conditions are not met by the end of January 2027, decide again whether to make a gap for it.
+- `sessionx` keeps growing with the features that land in it. P3 took out what had few ties; a further split starts with entry points, as #7444 did, and not with a move.
 - The frozen list of direct writes records what existed, not what was reviewed. A line in it is no proof that the write is safe.
