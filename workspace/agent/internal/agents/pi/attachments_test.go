@@ -134,19 +134,21 @@ func TestPiRunningPromptWithAttachmentsIsRecognised(t *testing.T) {
 
 // What promptMessage adds comes off again, so a record of the prompt still matches the turn (#7455).
 func TestPromptOfTurnTakesOffTheAttachmentLine(t *testing.T) {
-	for _, prompt := range []string{"", "[block]\nbody\n[/block]\n\nWhat is in it?"} {
-		message := promptMessage(prompt, []string{"/p/paste-1.png", "/p/paste-2-a.txt"})
-		if got := (agentImpl{}).PromptOfTurn(message); got != prompt {
-			t.Errorf("the prompt of %q is %q", message, got)
+	files := []string{"/p/paste-1.png", "/p/paste-2-a.txt"}
+	for _, prompt := range []string{
+		"",
+		"[block]\nbody\n[/block]\n\nWhat is in it?",
+		"Look at the following file(s): /w/existing.txt",
+	} {
+		message := promptMessage(prompt, files)
+		if got, ok := (agentImpl{}).PromptOfTurn(message, files); !ok || got != prompt {
+			t.Errorf("the prompt of %q is %q, %v", message, got, ok)
 		}
 	}
-	for _, text := range []string{
-		"Look at the following file(s):",
-		"Look at the following file(s): none of them",
-		"Look at the following file(s): /p/a.txt and tell me",
-	} {
-		if got := (agentImpl{}).PromptOfTurn(text); got != text {
-			t.Errorf("%q became %q", text, got)
+	message := promptMessage("look", files)
+	for _, other := range [][]string{nil, {""}, {"/p/paste-9.png"}, files[:1]} {
+		if got, ok := (agentImpl{}).PromptOfTurn(message, other); ok {
+			t.Errorf("%v took %q off %q", other, got, message)
 		}
 	}
 }

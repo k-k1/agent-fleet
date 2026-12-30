@@ -12,6 +12,7 @@ package sessionx
 // matching user turn with that origin (transcript.Turn.Source → a Console badge).
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -139,6 +140,9 @@ type injectedPrompt struct {
 	Notice *transcript.Notice `json:"notice,omitempty"`
 	// Block is the part of Text that a project put in front of the task (session_project.go).
 	Block string `json:"block,omitempty"`
+	// Files are the attachments a Managed input took beside Text: the log of some kinds has them
+	// in the turn (agents.AttachmentEcho).
+	Files []string `json:"files,omitempty"`
 }
 
 // injectionStore holds, per session, the distinct prompt texts injected into it and their
@@ -157,9 +161,9 @@ func SessionInjectionsPath(name string) string { return injectionStore.Path(name
 func RemoveSessionInjections(name string) error { return injectionStore.Delete(name) }
 
 // recordInjection remembers a prompt injected into a session, tagged with its origin, so the
-// transcript can attribute the matching user turn. Deduped by text (a resend needn't
+// transcript can attribute the matching user turn. Deduped by text and files (a resend needn't
 // duplicate; a re-injection from a different source updates the origin) and capped (newest
-// kept).
+// kept). files are the attachments that go beside the text, none when the text names them.
 //
 // Always call this BEFORE the injection itself. Tagging re-reads this file on every request,
 // so if the record lands after the transcript's user line, a poll arriving in that gap returns
@@ -168,7 +172,7 @@ func RemoveSessionInjections(name string) error { return injectionStore.Delete(n
 // the screen is reopened. A peer send always waits for delivery confirmation (i.e. for the
 // user line to appear in the transcript), so recording afterwards opens that gap structurally
 // — measured: 524ms.
-func recordInjection(name, text, source string) {
+func recordInjection(name, text, source string, files ...string) {
 	text = strings.TrimSpace(text)
 	var n *transcript.Notice
 	if scheduleInjectionSource(source) != "" && isLimitResumeNotice(text) {
@@ -176,7 +180,7 @@ func recordInjection(name, text, source string) {
 		// one notice recognised by its text: the fixed wording behind the Agent's own prefix.
 		n = &transcript.Notice{Kind: transcript.NoticeLimitResume}
 	}
-	storeInjection(name, injectedPrompt{Text: text, Source: source, Notice: n})
+	storeInjection(name, injectedPrompt{Text: text, Source: source, Notice: n, Files: files})
 }
 
 // recordNotice is recordInjection for an Agent notice, with what it says as data for the mirror.
@@ -197,13 +201,9 @@ func storeInjection(name string, in injectedPrompt) {
 		return
 	}
 	list, _ := injectionStore.Read(name)
-	for i, e := range list {
-		if e.Text == in.Text {
-			list[i] = in // latest origin wins for the same text
-			_ = injectionStore.Write(name, list)
-			return
-		}
-	}
+	// The same input again moves to the end: the latest origin wins, also over a record of the
+	// same text with other files.
+	list = slices.DeleteFunc(list, func(e injectedPrompt) bool { return e.Text == in.Text && slices.Equal(e.Files, in.Files) })
 	list = append(list, in)
 	if len(list) > maxOperatorInjections {
 		list = list[len(list)-maxOperatorInjections:]
@@ -304,8 +304,6 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 			byText[q] = e
 		}
 	}
-	// A Managed driver takes attachments beside the text, so the record has the text without
-	// them while the kind's log adds them to the turn.
 	var echo agents.AttachmentEcho
 	if m, ok := session.ReadMeta(name); ok {
 		echo, _ = registeredCap[agents.AttachmentEcho](m.Kind)
@@ -326,16 +324,35 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 		}
 		return rec, hit
 	}
+	// A Managed input's attachments travel beside its text, so the turn some kinds log is not the
+	// recorded text. Only what a record's own files add is taken off: the member may write the
+	// same words.
+	findWithFiles := func(text string) (injectedPrompt, bool) {
+		if echo == nil {
+			return injectedPrompt{}, false
+		}
+		for i := len(list) - 1; i >= 0; i-- {
+			prompt, ok := echo.PromptOfTurn(text, list[i].Files)
+			if !ok {
+				continue
+			}
+			if orig, held := agents.StripHeldMark(prompt); held {
+				prompt = strings.TrimSpace(orig)
+			}
+			if prompt == list[i].Text {
+				return list[i], true
+			}
+		}
+		return injectedPrompt{}, false
+	}
 	for i := range turns {
 		if turns[i].Role != "user" {
 			continue
 		}
 		text := strings.TrimSpace(turns[i].Text)
 		rec, hit := find(text)
-		if !hit && echo != nil {
-			if prompt := echo.PromptOfTurn(text); prompt != text {
-				rec, hit = find(prompt)
-			}
+		if !hit {
+			rec, hit = findWithFiles(text)
 		}
 		if hit {
 			turns[i].Source, turns[i].Notice, turns[i].Project = rec.Source, rec.Notice, rec.Block != ""

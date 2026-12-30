@@ -193,10 +193,15 @@ func newProjectPromptID() string {
 	return projectPromptIDPrefix + hex.EncodeToString(b[:])
 }
 
-// noteProjectPrompt records the composed text for the mirror, before it is sent.
-func noteProjectPrompt(name string, p projectPrompt, text string) {
+// noteProjectPrompt records the composed text for the mirror, before it is sent. A Managed
+// driver takes the files beside the text; a Terminal prompt names them in it.
+func noteProjectPrompt(name string, p projectPrompt, text string, managed bool) {
 	if p.Block != "" {
-		storeInjection(name, injectedPrompt{Text: strings.TrimSpace(text), Block: p.Block})
+		in := injectedPrompt{Text: strings.TrimSpace(text), Block: p.Block}
+		if managed {
+			in.Files = p.Files
+		}
+		storeInjection(name, in)
 	}
 	if p.Task != "" {
 		fleetgraph.RecordInstruct("user", name, "", p.Task)
@@ -333,7 +338,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	mayDuplicate = mayDuplicate && prev == session.InitialPromptUnknown
 	managed := m.DriverKind() == session.DriverManaged
 	text := p.prompt(m.Kind, managed)
-	noteProjectPrompt(name, p, text)
+	noteProjectPrompt(name, p, text, managed)
 	if !managed {
 		deliverProjectPromptFn(name, text, raised)
 		httpx.WriteJSON(w, http.StatusAccepted, projectDeliverWire{Session: name, State: session.InitialPromptPending, MayDuplicate: mayDuplicate})

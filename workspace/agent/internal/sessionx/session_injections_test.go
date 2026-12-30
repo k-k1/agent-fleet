@@ -1,12 +1,16 @@
 package sessionx
 
 import (
+	"context"
 	"fmt"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
@@ -228,36 +232,87 @@ func TestInjectionTaggingHeldBidiRemoved(t *testing.T) {
 func TestTagInjectedTurnsWithAttachments(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const (
-		pic1  = `<image name=[Image #1] path="/p/pasted/k/paste-1.png"></image>`
-		pic2  = `<image name=[Image #2] path="/p/pasted/k/paste-2.png"></image>`
-		files = "\n\n添付ファイル:\n/p/pasted/k/paste-3-a.txt"
-		pi    = " Look at the following file(s): /p/pasted/k/paste-1.png /p/pasted/k/paste-3-a.txt"
+		png   = "/p/pasted/k/paste-1.png"
+		txt   = "/p/pasted/k/paste-3-a.txt"
+		pic   = `<image name=[Image #1] path="` + png + `"></image>`
+		list  = "\n\n添付ファイル:\n" + txt
+		line  = " Look at the following file(s): " + png + " " + txt
 		block = "[agent-fleet:project id=p1]\nTest both.\n[/agent-fleet:project]"
 		task  = block + "\n\nWhat is in the picture?"
 	)
 	held := agents.MarkHeldInstruction("run it", time.Unix(1_800_000_000, 0))
 	cases := []struct {
-		name, kind, record, logged string
-		hit                        bool
+		name, kind, record string
+		files              []string
+		logged             string
+		hit                bool
 	}{
-		{"codex picture and task", session.KindCodex, task, task + pic1, true},
-		{"codex picture alone", session.KindCodex, block, block + pic1, true},
-		{"codex pictures and a file", session.KindCodex, task, task + files + pic1 + pic2, true},
-		{"codex file", session.KindCodex, task, task + files, true},
-		{"codex held instruction", session.KindCodex, "run it", held + pic1, true},
-		{"codex other words", session.KindCodex, "run it", "run it now" + pic1, false},
-		{"pi files", session.KindPi, task, task + pi, true},
-		{"pi words that name no path", session.KindPi, "run it", "run it Look at the following file(s): none", false},
-		{"a kind that adds nothing", session.KindClaude, "run it", "run it" + pic1, false},
+		{"codex picture and task", session.KindCodex, task, []string{png}, task + pic, true},
+		{"codex picture alone", session.KindCodex, block, []string{png}, block + pic, true},
+		{"codex picture and a file", session.KindCodex, task, []string{png, txt}, task + list + pic, true},
+		{"codex task that ends like a list", session.KindCodex, task + list, []string{txt}, task + list + list, true},
+		{"codex held instruction", session.KindCodex, "run it", []string{png}, held + pic, true},
+		{"codex other words", session.KindCodex, "run it", []string{png}, "run it now" + pic, false},
+		{"codex other picture", session.KindCodex, "run it", []string{png}, "run it" + strings.Replace(pic, "paste-1", "paste-9", 1), false},
+		{"codex words like a list", session.KindCodex, "run it", nil, "run it" + list, false},
+		{"codex words like a tag", session.KindCodex, "run it", nil, "run it" + pic, false},
+		{"pi files", session.KindPi, task, []string{png, txt}, task + line, true},
+		{"pi words like the line", session.KindPi, "run it", nil, "run it" + line, false},
+		{"a kind that adds nothing", session.KindClaude, "run it", []string{png}, "run it" + pic, false},
 	}
 	for i, c := range cases {
 		name := fmt.Sprintf("satt%02d", i)
 		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: c.kind})
-		storeInjection(name, injectedPrompt{Text: c.record, Source: TurnSourceSchedule, Block: block})
+		storeInjection(name, injectedPrompt{Text: c.record, Source: TurnSourceSchedule, Block: block, Files: c.files})
 		turns := []transcript.Turn{{Role: "user", Text: c.logged}}
 		tagInjectedTurns(name, turns)
 		if got := turns[0].Source == TurnSourceSchedule; got != c.hit || turns[0].Project != c.hit {
 			t.Errorf("%s: source %q, project %v, want a match %v", c.name, turns[0].Source, turns[0].Project, c.hit)
 		}
+	}
+}
+
+// The same text sent with other files is another record: the earlier turn keeps its badge, and the
+// latest origin still wins for the text alone.
+func TestTheSameTextWithOtherFiles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	session.WriteMeta(session.Meta{Name: "ssame1", Dir: t.TempDir(), Kind: session.KindCodex})
+	tag := func(path string) string { return `<image name=[Image #1] path="` + path + `"></image>` }
+	recordInjection("ssame1", "review", TurnSourceSchedule, "/p/a.png")
+	recordInjection("ssame1", "review", TurnSourceOperator)
+	recordInjection("ssame1", "review", TurnSourceSchedule, "/p/b.png")
+	recordInjection("ssame1", "review", TurnSourceMCP)
+	turns := []transcript.Turn{
+		{Role: "user", Text: "review" + tag("/p/a.png")},
+		{Role: "user", Text: "review" + tag("/p/b.png")},
+		{Role: "user", Text: "review"},
+	}
+	tagInjectedTurns("ssame1", turns)
+	for i, want := range []string{TurnSourceSchedule, TurnSourceSchedule, TurnSourceMCP} {
+		if turns[i].Source != want {
+			t.Errorf("turn %d: source %q, want %q", i, turns[i].Source, want)
+		}
+	}
+	if n := len(operatorInjections("ssame1")); n != 3 {
+		t.Errorf("%d records, want 3", n)
+	}
+}
+
+// An input with a source and files of its own is recorded with them.
+func TestAManagedInputRecordsItsFiles(t *testing.T) {
+	p := newProjectProbe(t)
+	m := p.launch(map[string]any{"kind": "codex", "driver": "managed", "initial_prompt": "Look.", "project_files": true})
+	lease, err := lifegate.Enter(context.Background(), m.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	rec := httptest.NewRecorder()
+	handleManagedInputPrompt(lease, rec, m, "check this", []string{"/p/a.png"}, "", "", TurnSourceSchedule, "",
+		agents.ScheduleRef{}, nil, true)
+	turns := []transcript.Turn{{Role: "user", Text: `check this<image name=[Image #1] path="/p/a.png"></image>`}}
+	tagInjectedTurns(m.Name, turns)
+	if turns[0].Source != TurnSourceSchedule {
+		t.Errorf("status %d %s, source %q", rec.Code, rec.Body, turns[0].Source)
 	}
 }
