@@ -179,6 +179,7 @@ type answerMessage struct {
 	}
 	Said *struct {
 		State, Opening string
+		From           []string
 		Proposals      []struct{ Key, Opinion, Result, Prompt string }
 	}
 }
@@ -188,7 +189,7 @@ type answerVoice struct {
 	Checking, Seen, Off, Extracts bool
 	Sources                       []struct {
 		Name string
-		Off  bool
+		Off  *bool
 	}
 }
 
@@ -225,6 +226,11 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		if v.To != nil && (v.To.Kind == "" || v.To.Route == "") {
 			return fmt.Errorf("a destination without its fields")
 		}
+		for _, s := range v.Sources {
+			if s.Name == "" || s.Off == nil {
+				return fmt.Errorf("a source of the voice without its fields")
+			}
+		}
 	}
 	if err := checkThreads(out); err != nil {
 		return err
@@ -236,6 +242,9 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		var hidden []struct{ Key, Version, Until string }
 		if err := json.Unmarshal(out.Hidden, &hidden); err != nil {
 			return fmt.Errorf("hidden of the answer: %w", err)
+		}
+		if slices.ContainsFunc(hidden, func(h struct{ Key, Version, Until string }) bool { return h.Key == "" || h.Version == "" }) {
+			return fmt.Errorf("something hidden without its fields")
 		}
 	}
 	if facts == nil || len(messages) == 0 { // null decodes too

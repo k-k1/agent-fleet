@@ -1,6 +1,8 @@
 package assistmain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +41,10 @@ const (
 	maxHidden = 2000
 	// fromExtracts names, among sources, the text of the member's sessions.
 	fromExtracts = "extracts"
+	// fromFact begins the name of a single fact among them (Fact.origin).
+	fromFact = "fact:"
+	// fromUnknown stands for facts that were not written down.
+	fromUnknown = "unknown"
 )
 
 // The sources of the Control Plane (control-plane/internal/assistfacts).
@@ -156,10 +162,24 @@ func (v Voice) lapsed(from []string) bool {
 	return slices.ContainsFunc(from, func(s string) bool { return v.hides.off(s) || s == fromExtracts && !v.quotes() })
 }
 
+// origin names one occurrence of a fact in From, short because it is kept with every message.
+func origin(key, version string) string {
+	sum := sha256.Sum256([]byte(key + "\n" + version))
+	return fromFact + hex.EncodeToString(sum[:8])
+}
+
+// tells reports whether text made from these can tell of a fact that is hidden now. Only what goes to a
+// model by itself asks this: a first prompt stands before the member who presses "Start".
+func (h hides) tells(from []string, now time.Time) bool {
+	return slices.ContainsFunc(h.Facts, func(x Hidden) bool {
+		return !x.over(now) && (from == nil || slices.Contains(from, fromUnknown) || slices.Contains(from, origin(x.Key, x.Version)))
+	})
+}
+
 // extracts are those of all that may go out, with the sources that what Agent Fleet gave the sessions was
 // made from. One of a session that a hidden fact is about stays back, whatever else is about it: it can be
 // the very question that was hidden. So does one of a thread whose first prompt was made from a source
-// that is off now, and one of a session that is only known by sources that are off.
+// that is off now or from a hidden fact, and one of a session that is only known by sources that are off.
 func (v Voice) extracts(all []assistfacts.Extract, facts []Fact, threads []Thread, now time.Time) (out []assistfacts.Extract, from []string) {
 	if !v.quotes() {
 		return nil, nil
@@ -182,7 +202,7 @@ func (v Voice) extracts(all []assistfacts.Extract, facts []Fact, threads []Threa
 			continue
 		}
 		if i := slices.IndexFunc(threads, func(t Thread) bool { return t.Session == e.Session && !t.Gone }); i >= 0 {
-			if v.lapsed(threads[i].From) {
+			if v.lapsed(threads[i].From) || v.hides.tells(threads[i].From, now) {
 				continue
 			}
 			if threads[i].From == nil {
@@ -196,7 +216,7 @@ func (v Voice) extracts(all []assistfacts.Extract, facts []Fact, threads []Threa
 }
 
 // everySource stands for text that does not say what it was made from.
-func everySource() []string { return append(slices.Clone(allSources), fromExtracts) }
+func everySource() []string { return append(slices.Clone(allSources), fromExtracts, fromUnknown) }
 
 // stale reports whether something the call was given may not go out any more. quoted: text of a session
 // was among it.
@@ -219,13 +239,15 @@ func join(a, b []string) []string {
 	return a
 }
 
-// sources are those of everything a call was given, quoted when text of a session was among it.
+// sources are those of everything a call was given, and the facts themselves; quoted when text of a
+// session was among it.
 func (in material) sources(quoted bool) []string {
 	out := []string{}
 	for _, f := range in.facts {
 		if s := sourceOf(f); s != "" {
 			out = join(out, []string{s})
 		}
+		out = join(out, []string{origin(f.Key, f.Version)})
 	}
 	if quoted {
 		out = join(join(out, []string{assistfacts.SourceSessions, fromExtracts}), in.bred)
@@ -233,15 +255,16 @@ func (in material) sources(quoted bool) []string {
 	return out
 }
 
-// madeFrom are the sources of a first prompt for f, with those of what a model added to it.
+// madeFrom are the sources of a first prompt for f, with those of what a model added to it. The Console
+// puts that last, on a line of its own (asst.main.start.advice): the fixed wording can hold the same words.
 func (r record) madeFrom(prompt string, f Fact) []string {
-	from := []string{sourceOf(f)}
+	from := []string{sourceOf(f), origin(f.Key, f.Version)}
 	for _, m := range r.Messages {
 		if m.Said == nil {
 			continue
 		}
 		for _, p := range m.Said.Proposals {
-			if p.Key != f.Key || p.Prompt == "" || !strings.Contains(prompt, p.Prompt) {
+			if p.Key != f.Key || p.Prompt == "" || !strings.HasSuffix(strings.TrimSpace(prompt), "\n"+strings.TrimSpace(p.Prompt)) {
 				continue
 			}
 			if m.Said.From == nil {

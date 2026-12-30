@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
@@ -159,17 +160,26 @@ const maxHideKey, maxHideVersion = 4096, 512
 // no session can hide from the member what waits.
 func HandleHide(w http.ResponseWriter, r *http.Request) { handleHide(w, r, agentKeeper) }
 
+type hideChange struct {
+	Key, Version string
+	Until        *string // "" shows it again, so a missing one is not taken for that
+}
+
+func (c hideChange) whole() bool {
+	return c.Key != "" && c.Version != "" && len(c.Key) <= maxHideKey && len(c.Version) <= maxHideVersion &&
+		c.Until != nil && slices.Contains([]string{HideDay, HideChange, HideNot}, *c.Until)
+}
+
 func handleHide(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	if !memberorigin.RefuseUnverified(w, r) {
 		return
 	}
-	var in struct{ Key, Version, Until string }
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, HideMaxRequest)).Decode(&in); err != nil || in.Key == "" || in.Version == "" ||
-		len(in.Key) > maxHideKey || len(in.Version) > maxHideVersion || in.Until != HideDay && in.Until != HideChange && in.Until != HideNot {
+	var in hideChange
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, HideMaxRequest)).Decode(&in); err != nil || !in.whole() {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "key, version and until (day, change or empty) are required")
 		return
 	}
-	hidden, err := k.Hide(in.Key, in.Version, in.Until)
+	hidden, err := k.Hide(in.Key, in.Version, *in.Until)
 	if err != nil {
 		log.Printf("assistant: hide: %v", err)
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "this could not be saved")

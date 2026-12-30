@@ -2,6 +2,7 @@ package assistmain
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -27,7 +28,7 @@ func (f *fixture) hide(x assistfacts.Fact, until string) []Hidden {
 
 func (f *fixture) source(name string, off bool) {
 	f.Helper()
-	v := f.change(VoiceChange{Source: &SourceChoice{Name: name, Off: off}})
+	v := f.change(VoiceChange{Source: &SourceChange{Name: name, Off: &off}})
 	if !slices.Contains(v.Sources, SourceChoice{Name: name, Off: off}) {
 		f.Fatalf("sources = %+v", v.Sources)
 	}
@@ -254,6 +255,17 @@ func TestWhichExtractsGoOut(t *testing.T) {
 	if got, _ := off.extracts(all[2:], []Fact{about("pull_request", "c")}, nil, time.Now()); len(got) != 0 {
 		t.Errorf("a session that only a source that is off tells of: %+v", got)
 	}
+	// A fact its first prompt told of, which is not about its session.
+	aside := Voice{hides: hides{Facts: []Hidden{{Key: "plum", Version: "v"}}}}
+	for name, c := range map[string]struct {
+		from []string
+		stay bool
+	}{"of the fact": {[]string{origin("plum", "v")}, true}, "of its next version": {[]string{origin("plum", "w")}, false}, "not known": {everySource(), true}, "an earlier Agent": {nil, true}} {
+		one := []Thread{{Session: "c", From: c.from}}
+		if got, _ := aside.extracts(all[2:], nil, one, time.Now()); (len(got) == 0) != c.stay {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
 	threads[0].From = nil // of an earlier Agent
 	if _, from := (Voice{}).extracts(all, facts, threads, time.Now()); !slices.Contains(from, sourceQueues) {
 		t.Errorf("text made with it does not say so: %v", from)
@@ -285,6 +297,8 @@ func TestAStartFromASourceThatIsOff(t *testing.T) {
 	}
 	if v := s.open(); !slices.Contains(v.Threads[0].From, sourceWorkItems) || !slices.Contains(v.Threads[0].From, assistfacts.SourcePullRequests) {
 		t.Errorf("thread = %+v", v.Threads[0])
+	} else if work := fact("work_item", "open"); !slices.Contains(v.Threads[0].From, origin(work.Key, work.Version)) {
+		t.Errorf("the thread does not name the facts: %v", v.Threads[0].From)
 	}
 	s, p = begin(t)
 	s.source(sourceWorkItems, true)
@@ -449,8 +463,18 @@ func TestOnlyTheMemberHides(t *testing.T) {
 	if _, err := os.Stat(f.k.hidesPath()); rec.Code != 403 || err == nil {
 		t.Errorf("without a signature: %d, written %v", rec.Code, err == nil)
 	}
-	if (VoiceChange{Source: &SourceChoice{Name: "other"}}).whole() {
-		t.Error("a source nobody knows is taken")
+	for body, whole := range map[string]bool{`{"key":"k","version":"v","until":""}`: true, `{"key":"k","version":"v","until":"day"}`: true,
+		`{"key":"k","version":"v"}`: false, `{"key":"k","version":"v","until":null}`: false, `{"key":"k","version":"v","until":"x"}`: false, `{"version":"v","until":""}`: false} {
+		var c hideChange
+		if err := json.Unmarshal([]byte(body), &c); err != nil || c.whole() != whole {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	off := false
+	for _, c := range []SourceChange{{Name: "other", Off: &off}, {Name: sourceQueues}} {
+		if (VoiceChange{Source: &c}).whole() {
+			t.Errorf("taken: %+v", c)
+		}
 	}
 }
 
@@ -505,5 +529,17 @@ func TestAViewWithoutItsVoiceStillLeavesOutWhatIsOff(t *testing.T) {
 	}
 	if _, err := f.k.Open(context.Background(), Handed{signed: true}); err == nil {
 		t.Error("a view that cannot say which sources are off")
+	}
+}
+
+// The words of the advice can stand in the fixed wording too, which then is not the advice.
+func TestWhatAFirstPromptIsMadeFrom(t *testing.T) {
+	f := Fact{Fact: fact("pull_request", "checks_failed")}
+	rec := record{Messages: []Message{{Said: &Said{State: SaidDone, From: []string{sourceWorkItems, origin("a", "v")}, Proposals: []Proposal{{Key: f.Key, Prompt: "Checks failed"}}}}}}
+	if got := rec.madeFrom("Its state: Checks failed.\nFix it.", f); len(got) != 2 {
+		t.Errorf("fixed wording: %v", got)
+	}
+	if got := rec.madeFrom("Its state: Checks failed.\nFix it.\n\nThe Assistant thinks:\nChecks failed\n", f); !slices.Contains(got, sourceWorkItems) || !slices.Contains(got, origin("a", "v")) {
+		t.Errorf("with the advice: %v", got)
 	}
 }

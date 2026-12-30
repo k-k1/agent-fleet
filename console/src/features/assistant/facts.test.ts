@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { setLocale, tMaybe } from "../../lib/i18n/index.ts";
+import { assistant as en } from "../../lib/i18n/locales/en/assistant.ts";
+import { assistant as ja } from "../../lib/i18n/locales/ja/assistant.ts";
 import type { Fact, Source } from "./api.ts";
 import { factState, factTitle, factWhy, gapSources, groupFacts } from "./facts.ts";
 
@@ -10,6 +12,11 @@ const fact = (over: Partial<Fact>): Fact => ({
 const source = (name: string, over: Partial<Source> = {}): Source => ({ name, read: true, observedAt: "", ...over });
 
 afterEach(() => setLocale("ja"));
+
+// The Agent finds what a model added by this place in the prompt (assistmain, madeFrom).
+it("ends a first prompt with the advice, on a line of its own", () => {
+  for (const c of [en, ja]) expect(c["asst.main.start.advice"]).toMatch(/\n\{advice\}$/);
+});
 
 describe("the wording of facts", () => {
   it("has words for every reason, source and gap the two collectors tell", () => {
