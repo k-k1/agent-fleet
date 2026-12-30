@@ -63,7 +63,7 @@ export function fixtures(locale) {
         path: "/home/dev/repos/webshop@feature-issue-318",
         state: "idle",
         alive: true,
-        model: "claude-sonnet-5-5",
+        model: "claude-sonnet-5-6",
         branch: "feature/issue-318",
         worktree: true,
         createdAt: ago(16),

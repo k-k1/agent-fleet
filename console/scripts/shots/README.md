@@ -9,6 +9,14 @@ node console/scripts/shots/capture.mjs --locale ja
 node console/scripts/shots/capture.mjs --locale en
 ```
 
+Three README pictures do not come from that run, so retake them too:
+
+- `docs/img/start-*.webp` and `docs/img/active-*.webp` are copies of the guide's
+  `sessions-start-*-light.webp` and `active-view-*-light.webp`. Take those two scenes with
+  `--theme light --only <scene> --out guide/assets`, one per run, and copy the files.
+- `docs/img/demo-day-*.webp` is recorded by `demo.mjs --scenario day`. A changed dialog stops the
+  recording at the step whose control it cannot find; follow the new dialog in `demo/day.mjs`.
+
 ## How it works
 
 - `server.mjs` serves `console/dist` (the **real** Console bundle) and answers the
@@ -45,7 +53,7 @@ node console/scripts/shots/capture.mjs --locale en
   image models too: a real checkpoint's name beside a licence line reads as an endorsement
   and a licence claim, so the studio's models are invented (`sdxl` / `flux1` are Agent
   Fleet's own family ids and stay). Agent model ids are the exception: the sessions run real,
-  current models (`claude-opus-5-5`, `gpt-6-luna`, `gemini-4-argon-medium`) by the maintainer's
+  current models (`claude-opus-5-6`, `gpt-6-luna`, `gemini-4-argon-medium`) by the maintainer's
   choice. Move them to the newest ids the agents offer (`list_models` per kind) when the shots
   are retaken.
 - Fixture shapes follow the real wire contracts (`console/src/types/session.ts`,
