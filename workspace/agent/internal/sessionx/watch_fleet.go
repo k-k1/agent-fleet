@@ -65,20 +65,3 @@ func (watchFleet) Observe(name string) (watch.FleetObservation, bool) {
 	}
 	return obs, true
 }
-
-// fleetLimitEpisode names the usage-limit episode that holds the session back now, "" when none
-// does. An episode with a reset instant is over at that instant (the booked resume is sent a
-// little later, and the session can work from the reset on); one without an instant, or a spend
-// limit, lasts until the sweep retires it.
-func fleetLimitEpisode(name string, now time.Time) string {
-	st, ok := RateLimitStates.Read(name)
-	if !ok || st.At == "" {
-		return ""
-	}
-	if !st.Spend && st.ResumeAt != "" {
-		if t, err := time.Parse(time.RFC3339, st.ResumeAt); err == nil && !now.Before(t) {
-			return ""
-		}
-	}
-	return st.At
-}
