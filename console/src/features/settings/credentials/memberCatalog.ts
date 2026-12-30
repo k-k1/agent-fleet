@@ -137,9 +137,12 @@ export function useMemberCatalog(running: boolean): MemberCatalog & { refresh: (
     let next: MemberCatalog | null = null;
     let sent = 0;
     try {
-      // The others follow only a request this call sends; riding one tells them nothing.
-      const sends = fresh || !inflight.has(who.current);
-      const asked = fetchKinds(who.current, fresh);
+      // A request older than `own` was sent before this reader stopped or changed principal, and
+      // answers for how things were: it is not ridden. The others follow only a request this call
+      // sends; riding one tells them nothing.
+      const held = inflight.get(who.current);
+      const sends = fresh || !held || held.sent < own.current;
+      const asked = fetchKinds(who.current, sends);
       sent = own.current = asked.sent;
       if (sends) for (const other of readers) if (other !== follow) other(asked);
       next = parseMemberCatalog(await asked.answer);

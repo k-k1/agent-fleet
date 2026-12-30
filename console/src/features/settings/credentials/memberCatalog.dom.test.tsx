@@ -170,6 +170,23 @@ describe("useMemberCatalog", () => {
     expect(kinds()).toBeNull();
   });
 
+  it("asks anew after a restart rather than ride a request sent before the stop", async () => {
+    const Mine = ({ running }: { running: boolean }) => {
+      seen = useMemberCatalog(running);
+      return null;
+    };
+    await act(async () => root!.render(<Mine running />));
+    await act(async () => root!.render(<Mine running={false} />));
+    await act(async () => root!.render(<Mine running />));
+    expect(pending).toHaveLength(2);
+    pending[0].resolve(answer("claude"));
+    await flush();
+    expect(seen!.kinds).toBeNull();
+    pending[1].resolve(answer("agy"));
+    await flush();
+    expect([...seen!.kinds!.keys()]).toEqual(["agy"]);
+  });
+
   it("never shows the previous principal's catalogue after an identity switch", async () => {
     await act(async () => root!.render(<Probe />));
     pending[0].resolve(answer("claude"));
