@@ -77,10 +77,12 @@ function fetchKinds(identity: string, fresh: boolean): Promise<unknown> {
   return p;
 }
 
-// The mounted readers. When one sends a request, the others wait for the same answer: a list
-// that filters by the catalogue (the settings search) must not go on showing an older one beside
-// the page that just asked again.
-const readers = new Set<() => void>();
+// The mounted readers. When one sends a request, the others take the catalogue it brings: a list
+// that filters by it (the settings search) must not go on showing an older one beside the page
+// that just asked again. They take nothing else: a request that fails closes its sender only, or
+// opening the search could take down the cards of the page behind it, with what was typed in them.
+type Follow = (identity: string, answer: Promise<unknown>) => void;
+const readers = new Set<Follow>();
 
 // CATALOG_REFRESH_MS bounds how long a policy change takes to reach an open page: the Agent pulls
 // the policy at least every 30 s (ADR 0138 D12), and this adds at most one more such period.
@@ -88,8 +90,8 @@ export const CATALOG_REFRESH_MS = 30_000;
 
 /**
  * useMemberCatalog asks the Agent afresh on every mount, on every tenant or member switch, every
- * CATALOG_REFRESH_MS, and on refresh(); it also takes the answer to any request another mounted
- * reader sends. The catalogue these pages filter by must be the policy and
+ * CATALOG_REFRESH_MS, and on refresh(); it also takes the catalogue another mounted reader's
+ * request brings. The catalogue these pages filter by must be the policy and
  * the member layer as they are now. Only the newest request may set it. While the workspace is
  * stopped, the first answer is out, the latest request failed, or no answer has been taken for a
  * whole refresh period, kinds is null and the caller shows no kind at all.
@@ -101,7 +103,21 @@ export function useMemberCatalog(running: boolean): MemberCatalog & { refresh: (
   const identity = useTenantStore((s) => `${s.tenant}|${s.identityRev}`);
   const who = useRef(identity);
   who.current = identity;
-  const follow = useRef<() => void>(() => {});
+  const follow = useCallback(async (asked: string, answer: Promise<unknown>) => {
+    const sent = seq.current;
+    let next: MemberCatalog | null = null;
+    try {
+      next = parseMemberCatalog(await answer);
+    } catch {
+      return;
+    }
+    // A request of this reader's own sent since then is the newer one and settles it.
+    if (!next || sent !== seq.current || asked !== who.current) return;
+    seq.current++;
+    clearTimeout(deadline.current);
+    deadline.current = undefined;
+    setCat(next);
+  }, []);
   const load = useCallback(async (fresh = false) => {
     const id = ++seq.current;
     // Fails closed when no answer is taken for a whole period from the oldest open request.
@@ -113,10 +129,9 @@ export function useMemberCatalog(running: boolean): MemberCatalog & { refresh: (
     }
     let next: MemberCatalog | null = null;
     try {
-      // The others ride only a request this call sent; riding one notifies nobody.
       const sends = fresh || !inflight.has(who.current);
       const answer = fetchKinds(who.current, fresh);
-      if (sends) for (const other of readers) if (other !== follow.current) other();
+      if (sends) for (const other of readers) if (other !== follow) other(who.current, answer);
       next = parseMemberCatalog(await answer);
     } catch {
       next = null;
@@ -137,19 +152,17 @@ export function useMemberCatalog(running: boolean): MemberCatalog & { refresh: (
       seq.current++;
       return;
     }
-    follow.current = () => void load();
-    const ride = follow.current;
     void load();
-    readers.add(ride);
+    readers.add(follow);
     const timer = setInterval(() => void load(), CATALOG_REFRESH_MS);
     return () => {
-      readers.delete(ride);
+      readers.delete(follow);
       seq.current++;
       clearInterval(timer);
       clearTimeout(deadline.current);
       deadline.current = undefined;
     };
-  }, [running, load, identity]);
+  }, [running, load, follow, identity]);
   return { ...cat, refresh };
 }
 

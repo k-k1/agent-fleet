@@ -12,7 +12,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   getUser: () => "",
 }));
 
-const { useMemberCatalog, parseMemberCatalog } = await import("./memberCatalog.ts");
+const { useMemberCatalog, parseMemberCatalog, CATALOG_REFRESH_MS } = await import("./memberCatalog.ts");
 const { useTenantStore } = await import("../../../core/store/tenant.ts");
 
 let root: Root | null = null;
@@ -36,8 +36,11 @@ beforeEach(() => {
   root = createRoot(host);
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root?.unmount());
+  // A request left unanswered stays in flight for its principal, and the next test would ride it.
+  for (const p of pending) p.reject(new Error("over"));
+  await flush();
   root = null;
   host.remove();
 });
@@ -73,6 +76,47 @@ describe("useMemberCatalog", () => {
     await flush();
     expect([...seen!.kinds!.keys()]).toEqual(["codex"]);
     expect([...other!.kinds!.keys()]).toEqual(["codex"]);
+  });
+
+  it("keeps its catalogue when another reader's request fails, and still closes in time", async () => {
+    vi.useFakeTimers();
+    try {
+      const Other = () => {
+        useMemberCatalog(true);
+        return null;
+      };
+      await act(async () => root!.render(<Probe />));
+      pending[0].resolve(answer("claude"));
+      await flush();
+      await act(async () => root!.render(<><Probe /><Other /></>));
+      expect(pending).toHaveLength(2);
+      pending[1].reject(new Error("network"));
+      await flush();
+      expect([...seen!.kinds!.keys()]).toEqual(["claude"]);
+      // Its own requests go on as before; none is answered for a whole period.
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2 * CATALOG_REFRESH_MS)));
+      expect(seen!.kinds).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not let an older request of its own replace the newer catalogue it took", async () => {
+    let other: ReturnType<typeof useMemberCatalog> | null = null;
+    const Other = () => {
+      other = useMemberCatalog(true);
+      return null;
+    };
+    await act(async () => root!.render(<><Probe /><Other /></>));
+    pending[0].resolve(answer("claude"));
+    await flush();
+    await act(async () => void seen!.refresh());
+    await act(async () => void other!.refresh());
+    pending[2].resolve(answer("codex"));
+    await flush();
+    pending[1].resolve(answer("claude"));
+    await flush();
+    expect([...seen!.kinds!.keys()]).toEqual(["codex"]);
   });
 
   it("never shows the previous principal's catalogue after an identity switch", async () => {
