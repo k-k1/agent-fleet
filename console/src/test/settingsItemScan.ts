@@ -44,6 +44,11 @@ export interface ScanOptions {
   coverOf: (id: RegExp) => Cover | undefined;
   /** Files whose controls are not part of settings: a dialog's own buttons, a viewer. */
   skip: ReadonlySet<string>;
+  /** Components (`file#name`) that edit one value with several controls. */
+  single: ReadonlySet<string>;
+  /** Files loaded on demand that draw nothing. Any other `import()` is a problem: it can bring a
+   *  component the scan does not see. */
+  loads: ReadonlySet<string>;
 }
 
 interface Anchor {
@@ -122,29 +127,18 @@ export class SettingsScan {
     this.opts = opts;
   }
 
-  /** The components a page draws: section key -> the declarations its branch of the dialog uses. */
+  private dialog = "";
+  /** What each page draws: section key -> the branches of the dialog behind `section === "<key>"`, as
+   *  references to walk. The key "" is the dialog around them. */
   pages(dialog: string): Map<string, string[]> {
-    const text = this.opts.read(dialog)!;
-    const sf = parse(dialog, text);
-    const names = this.names(sf, dialog);
+    this.dialog = dialog;
     const out = new Map<string, string[]>();
-    const visit = (n: ts.Node) => {
-      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
-        const key = /\bsection === "(\w+)"/.exec(n.left.getText(sf))?.[1];
-        const used: string[] = [];
-        const tags = (m: ts.Node) => {
-          if (ts.isJsxOpeningElement(m) || ts.isJsxSelfClosingElement(m)) {
-            const to = names.get(m.tagName.getText(sf));
-            if (to) used.push(to);
-          }
-          ts.forEachChild(m, tags);
-        };
-        tags(n.right);
-        if (key && used.length) out.set(key, used);
-      }
-      ts.forEachChild(n, visit);
-    };
-    visit(sf);
+    for (const name of this.module(dialog)!.decls.keys()) {
+      const key = /\/page:(\w+)/.exec(name)?.[1];
+      if (key) out.set(key, [...(out.get(key) ?? []), `${dialog}#${name}`]);
+    }
+    const frames = new Set([...out.values()].flat().map((ref) => ref.split("/page:")[0]));
+    out.set("", [...frames]);
     return out;
   }
 
@@ -178,7 +172,9 @@ export class SettingsScan {
         } else if (isShared(to) && !isShared(file)) {
           // A shared part that draws no control of its own (a row, a card) is no finding; what is
           // put inside it is found at its own place.
-          if (!only && e.jsx && this.open(target)) add(e.line, e.source);
+          // Under a form's entry the part is searched for the controls that entry does not cover.
+          if (only) walk(target, only, [...path, target]);
+          else if (e.jsx && this.open(target)) add(e.line, e.source);
         } else {
           walk(target, only, [...path, target]);
         }
@@ -221,11 +217,9 @@ export class SettingsScan {
     if (known !== undefined) return known;
     this.countMemo.set(target, 0); // a cycle adds nothing
     const d = this.decl(target)!;
-    const n = file === VALUE_CONTROLS ? (this.open(target) ? 1 : 0) : this.count(d.body, null, d.sf, d.names);
-    // However a shared part is built, it is one control where it is used.
-    const counted = isShared(file) ? Math.min(n, 1) : n;
-    this.countMemo.set(target, counted);
-    return counted;
+    const n = this.opts.single.has(target) ? 1 : file === VALUE_CONTROLS ? (this.open(target) ? 1 : 0) : this.count(d.body, null, d.sf, d.names);
+    this.countMemo.set(target, n);
+    return n;
   }
 
   /** The value controls `n` can show at once. Buttons are not counted: a value often has one beside
@@ -362,6 +356,13 @@ export class SettingsScan {
         if (!ts.isJsxElement(n) && !ts.isJsxSelfClosingElement(n)) ts.forEachChild(n, findLocals);
       };
       findLocals(body);
+      // The dialog's page branches too, so that a page is walked by itself and not from the dialog.
+      const findPages = (n: ts.Node): void => {
+        const key = ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && /\bsection === "(\w+)"/.exec(n.left.getText(sf))?.[1];
+        if (key && drawsJsx((n as ts.BinaryExpression).right)) locals.push([`page:${key}:${line(n)}`, (n as ts.BinaryExpression).right]);
+        else ts.forEachChild(n, findPages);
+      };
+      if (file === this.dialog && !name.includes("/")) findPages(body);
       const localBodies = new Set<ts.Node>(locals.map(([, b]) => b));
       const d: Decl = { body, sf, names, leaves: [], edges: [] };
       // What the attribute on this element covers; null when it carries none (or one that does nothing).
@@ -422,8 +423,11 @@ export class SettingsScan {
           if (ts.isJsxElement(n)) n.children.forEach((c) => visit(c, inner));
           return;
         }
-        if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteral(n.arguments[0]) && this.path(file, n.arguments[0].text)?.endsWith("x")) {
-          m.problems.push(`${file}:${line(n)}: a component loaded on demand is not followed: ${src(n)}`);
+        if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          // A package draws none of our controls, loaded on demand or not.
+          const spec = ts.isStringLiteral(n.arguments[0]) ? n.arguments[0].text : undefined;
+          const known = spec !== undefined && (!spec.startsWith(".") || this.opts.loads.has(this.path(file, spec) ?? ""));
+          if (!known) m.problems.push(`${file}:${line(n)}: a component loaded on demand is not followed: ${src(n)}`);
         }
         if (ts.isPropertyAccessExpression(n)) return visit(n.expression, cover);
         if (ts.isPropertyAssignment(n)) return visit(n.initializer, cover);

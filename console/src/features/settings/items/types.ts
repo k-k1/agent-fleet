@@ -16,7 +16,9 @@ export type ItemHolder =
   | "cli"
   | "control-plane"
   /** This browser only. */
-  | "browser";
+  | "browser"
+  /** An action on entries with different holders; see each entry in `resets`. */
+  | "mixed";
 
 /** Who may change it (ADR 0160 decision 2). "member" is anything that loosens a permission, sends
  *  data out or destroys it, also indirectly; when in doubt, "member". */

@@ -23,7 +23,7 @@ export function pref(
     id,
     section: sectionOf(id),
     label,
-    holder: list.every(isDeviceLocalSetting) ? "browser" : "prefs",
+    holder: list.every(isDeviceLocalSetting) ? "browser" : list.some(isDeviceLocalSetting) ? "mixed" : "prefs",
     class: cls,
     values,
     file: "yes",

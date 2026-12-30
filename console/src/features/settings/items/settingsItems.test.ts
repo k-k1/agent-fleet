@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ja } from "../../../lib/i18n/locales/ja.ts";
 import { en } from "../../../lib/i18n/locales/en.ts";
-import { DEFAULTS, TTS_RESET, isDeviceLocalSetting, type Settings } from "../../../lib/settings/prefs.ts";
+import { DEFAULTS, TTS_RESET, type Settings } from "../../../lib/settings/prefs.ts";
 import { SettingsScan, type Finding } from "../../../test/settingsItemScan.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS, type SettingsItem } from "./index.ts";
 
@@ -30,7 +30,11 @@ const coverOf = (id: RegExp) => {
 };
 // The dialogs and toasts a page opens: their buttons answer the control that opened them.
 const SKIP = new Set(["ui/Modal.tsx", "ui/ToastProvider.tsx", "ui/ConfirmProvider.tsx", "ui/ConfirmDialog.tsx"]);
-const scanOf = (reader = read) => new SettingsScan({ read: reader, coverOf, skip: SKIP });
+// The one model of an agent: a list for claude, a combo for the others, in two branches.
+const SINGLE = new Set(["ui/ModelPicker.tsx#ModelPicker"]);
+// What a keyboard command runs.
+const LOADS = new Set(["features/sessions/attentionJump.ts"]);
+const scanOf = (reader = read) => new SettingsScan({ read: reader, coverOf, skip: SKIP, single: SINGLE, loads: LOADS });
 
 const S = "features/settings/";
 /** Controls that set nothing. `source` is a part of the control's own tag; one that no longer
@@ -64,6 +68,10 @@ const NOT_ITEMS: { at: string; source: string; why: string }[] = [
   { at: S + "memory/MemoryTab.tsx#MemoryTab", source: "<ViewNav", why: "switches the view of the page" },
   { at: S + "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab", source: "<ViewNav", why: "switches the view of the page" },
   { at: S + "memory/views/AgentMemoryStatus.tsx#AgentMemoryStatus", source: "onOpenSettings", why: "switches the view of the page" },
+  { at: DIALOG + "#SettingsDialog", source: "pick(key)", why: "goes to another page" },
+  { at: DIALOG + "#SettingsDialog", source: "setEntered(false)", why: "goes back to the list of pages" },
+  { at: DIALOG + "#SettingsDialog", source: "<SectionBoundary", why: "draws a retry when a page fails" },
+  { at: S + "PrefsSyncBanner.tsx#PrefsSyncBanner", source: "retryPrefsSync", why: "sends the changes again" },
   { at: S + "agents/AgentCardParts.tsx#CardSettings", source: "<SettingsDisclosure", why: "folds the card's rows" },
   { at: S + "personal/InstructionsTab.tsx#InstructionsTab", source: "setPeek(null)", why: "closes the text shown" },
   { at: S + "personal/TtsTab.tsx#EngineState", source: "onClick={wake}", why: "wakes the sleeping speech engine, as reading aloud does" },
@@ -138,7 +146,7 @@ describe("every control in personal settings has an entry", () => {
   });
 
   it("reads every page of the dialog", () => {
-    expect([...scan.pages(DIALOG).keys()].sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.key).sort());
+    expect([...scan.pages(DIALOG).keys()].filter(Boolean).sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.key).sort());
   });
 });
 
@@ -164,6 +172,15 @@ describe("a control left out on purpose", { timeout: 30_000 }, () => {
     const source = changed(file, at, at + "<OnOff value={true} onChange={() => {}} />");
     const withImport = (f: string) => (f === file ? 'import { OnOff } from "../parts/controls.tsx";\n' + source(f) : source(f));
     expect(check(scanOf(withImport)).missing).toEqual([expect.stringContaining("<OnOff")]);
+  });
+
+  it("is reported when that switch comes inside a shared part", () => {
+    const file = S + "workspace/DangerTab.tsx";
+    const at = '<div className="danger-zone-row" data-settings-item="danger.recreate">';
+    const page = changed(file, at, at + "<Part />");
+    const part = 'import { OnOff } from "../features/settings/parts/controls.tsx";\nexport const Part = () => <OnOff value={true} onChange={() => {}} />;';
+    const reader = (f: string) => (f === "ui/Part.tsx" ? part : f === file ? 'import { Part } from "../../../ui/Part.tsx";\n' + page(f) : page(f));
+    expect(check(scanOf(reader)).missing).toEqual([expect.stringContaining("<OnOff")]);
   });
 
   it("is reported when a switch is added to a report page", () => {
@@ -195,6 +212,34 @@ describe("a control left out on purpose", { timeout: 30_000 }, () => {
     const withExtra = (f: string) =>
       f === file ? 'import { Extra } from "./Extra";\n' + page(f) : f === S + "personal/Extra.tsx" ? "export const Extra = () => <input id=\"left-out\" />;" : page(f);
     expect(check(scanOf(withExtra)).missing).toEqual([expect.stringContaining("left-out")]);
+  });
+
+  it("is reported beside a page, in the dialog itself", () => {
+    const page = '{section === "display" && <DisplayTab />}';
+    const bare = '<input id="left-out" />';
+    for (const to of [`{section === "display" && <><DisplayTab />${bare}</>}`, page + bare]) {
+      expect(check(scanOf(changed(DIALOG, page, to))).missing).toEqual([expect.stringContaining("left-out")]);
+    }
+  });
+
+  it("is reported when it joins another setting inside a shared part", () => {
+    const file = S + "personal/DisplayTab.tsx";
+    const row = '<Row data-settings-item="display.theme" label={tr("display.theme")}>';
+    const page = changed(file, row, '<Row data-settings-item="display.theme" label={tr("display.theme")}><Pair /></Row>' + "<Row>");
+    const part = "export const Pair = () => <><input type=\"checkbox\" /><input type=\"checkbox\" /></>;";
+    const reader = (f: string) => (f === "ui/Pair.tsx" ? part : f === file ? 'import { Pair } from "../../../ui/Pair.tsx";\n' + page(f) : page(f));
+    expect(problemsWith(reader)).toEqual([expect.stringContaining("2 controls under one value")]);
+  });
+
+  it("is reported when a component is loaded on demand, through a barrel too", () => {
+    const file = S + "personal/InstructionsTab.tsx";
+    const line = '<p className="ds-hint">{tr("instr.intro")}</p>';
+    const page = changed(file, line, line + "<Extra />");
+    const reader = (f: string) => {
+      if (f === file) return 'const Extra = lazy(() => import("./Extra"));\n' + page(f);
+      return f === S + "personal/Extra/index.ts" ? 'export { default } from "./Extra.tsx";' : page(f);
+    };
+    expect(problemsWith(reader)).toEqual([expect.stringContaining("loaded on demand")]);
   });
 
   it("is reported when a component cannot be followed", () => {
@@ -313,9 +358,10 @@ describe("the preferences", () => {
   });
 
   it("are held where the key's scope says", () => {
-    // An action may write both; a value is held in one place.
-    const mixed = SETTINGS_ITEMS.filter((i) => i.keys && i.values.type !== "none" && new Set(i.keys.map(isDeviceLocalSetting)).size > 1);
-    expect(mixed.map((i) => i.id)).toEqual([]);
+    // Only an action may write to more than one place.
+    const mixed = SETTINGS_ITEMS.filter((i) => i.holder === "mixed");
+    expect(mixed.map((i) => i.id)).toEqual(["tts.reset"]);
+    for (const i of mixed) expect(new Set(i.resets!.map((r) => byId.get(r)!.holder))).toEqual(new Set(["browser", "prefs"]));
     expect(SETTINGS_ITEMS.filter((i) => i.holder === "prefs" && !i.keys?.length).map((i) => i.id)).toEqual([]);
   });
 
