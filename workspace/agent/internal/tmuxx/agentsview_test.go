@@ -102,6 +102,7 @@ type railModel struct {
 	pressed   []string
 	accident  string
 	lostAfter int // every capture after that many keys is torn
+	lostAt    int // how many rows of the screen such a capture has
 	slept     time.Duration
 	failRead  bool
 }
@@ -144,7 +145,7 @@ func (m *railModel) capture() (string, bool) {
 		return m.stale, true
 	}
 	if m.lostAfter > 0 && len(m.pressed) >= m.lostAfter {
-		return "", true
+		return strings.Join(strings.Split(m.render(), "\n")[:m.lostAt], "\n"), true
 	}
 	if m.tearing > 0 {
 		m.tearing--
@@ -221,10 +222,19 @@ func TestLeaveAgentsView(t *testing.T) {
 			keys: append(slices.Repeat([]string{"Up"}, 9), "Enter", "Up")},
 		"the home screen":  {pane: railModel{agents: 1, cursor: railNoCursor, home: true}, want: true, keys: []string{"Escape"}},
 		"nothing to leave": {pane: railModel{agents: 1, cursor: railNoCursor}, want: true},
-		"the last agent has ended and the rail is gone": {pane: railModel{cursor: railNoCursor}, want: true},
-		"a draft to the agent":                          {pane: railModel{agents: 1, bound: 1, cursor: 1, draft: "half a thought"}},
-		"a pane that ignores keys":                      {pane: railModel{agents: 1, bound: 1, cursor: 1, dead: true}, keys: []string{"Up"}},
-		"only closing the rail is ignored":              {pane: railModel{agents: 1, cursor: 0, dead: true}, want: true, keys: []string{"Up"}},
+		"the last agent has ended and the rail is gone": {pane: railModel{cursor: railNoCursor}},
+		"the rail never comes": {
+			pane: railModel{agents: 1, bound: 1, cursor: 1, torn: 1000, tornAt: 4}},
+		"the rail stays away after a key": {
+			pane: railModel{agents: 1, bound: 1, cursor: 1, lostAfter: 1, lostAt: 4}, keys: []string{"Up"}},
+		"the home screen over a conversation without agents": {
+			pane: railModel{cursor: railNoCursor, home: true}, want: true, keys: []string{"Escape"}},
+		"the home screen over a selected agent": {
+			pane: railModel{agents: 1, bound: 1, cursor: railNoCursor, home: true, torn: 5, tornAt: 4}, want: true,
+			keys: []string{"Escape", "Down", "Enter", "Up"}},
+		"a draft to the agent":             {pane: railModel{agents: 1, bound: 1, cursor: 1, draft: "half a thought"}},
+		"a pane that ignores keys":         {pane: railModel{agents: 1, bound: 1, cursor: 1, dead: true}, keys: []string{"Up"}},
+		"only closing the rail is ignored": {pane: railModel{agents: 1, cursor: 0, dead: true}, want: true, keys: []string{"Up"}},
 		"a rail too long to walk in time": {
 			pane: railModel{agents: 90, bound: 90, cursor: 90}, keys: slices.Repeat([]string{"Up"}, 60)},
 		"an unreadable pane": {pane: railModel{agents: 1, bound: 1, failRead: true}},

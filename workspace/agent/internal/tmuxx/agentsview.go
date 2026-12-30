@@ -15,14 +15,14 @@ const (
 	leaveAgentsWait    = 6 * time.Second
 	leaveAgentsPoll    = 50 * time.Millisecond
 
-	// A screen counts once this many reads in a row agree. A box with no rail under it needs more:
-	// it is what is left when the last agent ends, but also what a repaint shows before the rail.
+	// A screen counts once this many reads in a row agree. The conversation behind the agents home
+	// screen may have no rail, so one that shows none gets time to draw it.
 	leaveAgentsReads       = 2
 	leaveAgentsReadsNoRail = 10
 )
 
-// LeaveAgentsView tries to put a claude pane's input box back on the session's own conversation,
-// and reports whether it ended up there. Callers should treat false as "could not get back" and
+// LeaveAgentsView tries to put a claude pane's input box, which AgentsViewActive found bound
+// elsewhere, back on the session's own conversation, and reports whether it was seen to end up there. Callers should treat false as "could not get back" and
 // give up on sending — failing beats silently misdelivering.
 func LeaveAgentsView(name string) bool {
 	pane := SessionPaneID(session.TmuxName(name))
@@ -59,7 +59,8 @@ type agentsPane struct {
 // Never Esc while an agent is selected: with the cursor in the input box it STOPS that agent.
 // Never a key from a screen the last key has not changed: ↑ in the input box recalls a prompt from
 // the history. And never success from a screen that merely shows no agent selected: a capture taken
-// while claude repaints can lack the rail, and the text would go to the agent.
+// while claude repaints can lack the rail, and the text would go to the agent. A rail that is gone
+// because its last agent ended looks the same and is refused too; the next send finds no agents view.
 //
 // Nothing is pressed while a draft is present: Enter on the rail selects rather than sends, but if
 // the view had drifted, sending someone's half-written text would be unrecoverable.
@@ -110,10 +111,12 @@ func (p agentsPane) settled(from agentsScreen, wait time.Duration) (at agentsScr
 		}
 		reads++
 		need := leaveAgentsReads
+		seen := now.away || now.main
 		if !now.rail && !now.home {
 			need = leaveAgentsReadsNoRail
+			seen = seen && from.home
 		}
-		if (now.away || now.main) && now != from && reads >= need {
+		if seen && now != from && reads >= need {
 			return now, frame, spent, true
 		}
 	}
@@ -164,7 +167,7 @@ func readAgentsScreen(styled string) agentsScreen {
 		n++
 	}
 	if at.rail = n > 0; !at.rail {
-		// The rail goes away with its last agent; the mode footer is then what shows the box whole.
+		// The conversation alone, or a repaint that has yet to draw the rail: settled tells them apart.
 		at.main = !at.away && ClaudeMainComposer(frame)
 	}
 	return at
