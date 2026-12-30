@@ -130,6 +130,32 @@ describe("Later and Not needed", () => {
     expect(button("Later")).toBeUndefined();
   });
 
+  it("leaves the focus of a member who went on meanwhile, and keeps it when it fails", async () => {
+    await show(<AssistantMain />);
+    let answer!: (r: Response) => void;
+    hide = () => new Promise((r) => (answer = r));
+    const later = button("Later: Fix login")!;
+    later.focus();
+    await press("Later: Fix login");
+    await act(async () => answer(json({ error: { code: "x" } }, 500)));
+    await settle();
+    expect(document.activeElement).toBe(later);
+    await press("Later: Fix login");
+    const box = button("Collect the present state again")!;
+    box.focus();
+    await act(async () => answer(json({ hidden: [{ key: "a", version: "1" }] })));
+    await settle();
+    expect(button("Later: Fix login")).toBeUndefined();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("says so in a summary that found nothing else", async () => {
+    main = () => json(view({ messages: [{ id: "m1", kind: "summary", at, facts: [], more: 0, hidden: 1 }] }));
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("Nothing else is waiting.");
+    expect(host.textContent).not.toContain("Nothing is waiting for you.");
+  });
+
   it("does not say that nothing waits while something is hidden", async () => {
     main = () => json(view({ facts: [a], hidden: [{ key: "a", version: "1" }] }));
     await show(<AssistantMain />);
@@ -179,8 +205,11 @@ describe("a stopped workspace", () => {
     expect(button("New summary")).toBeUndefined();
     await press("Start workspace");
     expect(start).toHaveBeenCalledTimes(1);
-    await act(async () => useWorkspaceStore.setState({ state: "starting…" }));
-    await settle();
+    for (const state of ["starting", "starting…"]) {
+      await act(async () => useWorkspaceStore.setState({ state }));
+      await settle();
+      expect((button("Starting…") as HTMLButtonElement).disabled).toBe(true);
+    }
     expect((button("Starting…") as HTMLButtonElement).disabled).toBe(true);
     main = () => json(view());
     await act(async () => useWorkspaceStore.setState({ state: "running" }));

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
 func (f *fixture) hide(x assistfacts.Fact, until string) []Hidden {
@@ -192,6 +194,13 @@ func TestAHiddenChangeDuringTheCollectionCounts(t *testing.T) {
 	if v := f.open(); len(v.Messages[0].Facts) != 0 || len(v.Hidden) != 1 {
 		t.Errorf("view = %+v", v)
 	}
+	f.k.Collect = func(ctx context.Context, e bool) (assistfacts.Snapshot, error) {
+		f.source(assistfacts.SourceSessions, true)
+		return collect(ctx, e)
+	}
+	if v := f.open(); !slices.Contains(v.Voice.Sources, SourceChoice{Name: assistfacts.SourceSessions, Off: true}) {
+		t.Errorf("sources = %+v", v.Voice.Sources)
+	}
 }
 
 func TestAnExtractOfASessionHiddenDuringTheCollectionStaysBack(t *testing.T) {
@@ -225,7 +234,7 @@ func TestWhichExtractsGoOut(t *testing.T) {
 	}{
 		"nothing hidden":                 {Voice{}, "a b c"},
 		"its only fact is hidden":        {Voice{hides: hides{Facts: []Hidden{{Key: "sessionb", Version: "v"}}}}, "a c"},
-		"another fact is about it":       {Voice{hides: hides{Facts: []Hidden{{Key: "sessiona", Version: "v"}}}}, "a b c"},
+		"another fact is about it":       {Voice{hides: hides{Facts: []Hidden{{Key: "sessiona", Version: "v"}}}}, "b c"},
 		"the thread is made from it":     {Voice{hides: hides{Off: []string{sourceWorkItems}}}, "a b"},
 		"the extracts are off":           {Voice{NoExtracts: true}, ""},
 		"the sessions are off":           {Voice{hides: hides{Off: []string{assistfacts.SourceSessions}}}, ""},
@@ -242,6 +251,9 @@ func TestWhichExtractsGoOut(t *testing.T) {
 		}
 	}
 	threads[0].From = nil // of an earlier Agent
+	if _, from := (Voice{}).extracts(all, facts, threads, time.Now()); !slices.Contains(from, sourceQueues) {
+		t.Errorf("text made with it does not say so: %v", from)
+	}
 	if got, _ := (Voice{hides: hides{Off: []string{sourceQueues}}}).extracts(all, facts, threads, time.Now()); len(got) != 2 {
 		t.Errorf("a thread that does not say what it was made from: %+v", got)
 	}
@@ -313,9 +325,97 @@ func TestADamagedRecordOfWhatIsHidden(t *testing.T) {
 	if err := os.Mkdir(f.k.hidesPath(), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.k.Open(context.Background(), Handed{signed: true}); err == nil || len(*calls) != 0 {
+		t.Error("a view although it is not known what is hidden")
+	}
+	for _, s := range []string{`null`, `{"facts":[{"key":"k","version":"v","until":"soon"}]}`, `{"facts":[{"key":"k"}]}`} {
+		f := setup(t)
+		_ = os.MkdirAll(filepath.Dir(f.k.hidesPath()), 0o700)
+		if err := os.WriteFile(f.k.hidesPath(), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if h, err := f.k.readHides(); err != nil || !h.covers(Fact{Fact: fact("later", "x")}, f.now) {
+			t.Errorf("%s: %+v %v", s, h, err)
+		}
+	}
+}
+
+func TestTheEndOfADay(t *testing.T) {
+	for _, c := range []struct{ zone, at, end string }{
+		{"Asia/Tokyo", "2026-12-30T23:30:00+09:00", "2026-12-31T00:00:00+09:00"},
+		{"America/Havana", "2026-03-07T20:00:00-05:00", "2026-03-08T01:00:00-04:00"}, // midnight is skipped
+		{"America/Havana", "2026-10-31T20:00:00-04:00", "2026-11-01T00:00:00-04:00"}, // 00:00 comes twice
+	} {
+		zone, err := time.LoadLocation(c.zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, _ := time.Parse(time.RFC3339, c.at)
+		end, _ := time.Parse(time.RFC3339, c.end)
+		if got := nextDay(at.In(zone)); !got.Equal(end) {
+			t.Errorf("%s: %v", c.at, got)
+		}
+	}
+}
+
+func TestAnOlderTabDoesNotShowTheNextOccurrence(t *testing.T) {
+	f := setup(t)
+	x := fact("session", "question")
+	next := x
+	next.Version = "v2"
+	f.hide(next, HideChange)
+	if h := f.hide(x, HideNot); len(h) != 1 || h[0].Version != "v2" {
+		t.Errorf("hidden = %+v", h)
+	}
+	if h := f.hide(x, HideDay); len(h) != 2 {
+		t.Errorf("hidden = %+v", h)
+	}
+}
+
+func TestASummaryOfNothingButHiddenSaysSo(t *testing.T) {
+	f := setup(t)
+	x := fact("session", "question")
+	f.own.Facts = []assistfacts.Fact{x}
+	f.hide(x, HideChange)
+	if m := f.open().Messages[0]; len(m.Facts) != 0 || m.Hidden != 1 {
+		t.Errorf("message = %+v", m)
+	}
+}
+
+func TestAReplyAboutWhatWasHiddenDuringTheCallIsDropped(t *testing.T) {
+	f, _ := speaking(t, good)
+	f.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) {
+		f.hide(f.own.Facts[0], HideDay)
+		return good, nil
+	}
 	f.open()
-	if m := f.last(); m.Said != nil || len(*calls) != 0 {
-		t.Errorf("a record that cannot be read: %+v", m)
+	if m := f.last(); m.Said.State != SaidFailed {
+		t.Errorf("said = %+v", m.Said)
+	}
+}
+
+// The extract is of a session that a fact in sight is about too.
+func TestAQuestionHiddenAsTheTextGoesOut(t *testing.T) {
+	around := []Fact{{Fact: assistfacts.Fact{Key: "q", Version: "v", Kind: "session", Sessions: []assistfacts.SessionRef{{Name: "a"}}}},
+		{Fact: assistfacts.Fact{Key: "pr", Version: "v", Kind: "pull_request", Sessions: []assistfacts.SessionRef{{Name: "a"}}}}}
+	in := material{facts: around[1:], around: around, extracts: []assistfacts.Extract{{Session: "a", Text: "x"}}}
+	v := Voice{hides: hides{Facts: []Hidden{{Key: "q", Version: "v"}}}}
+	if in.stale(Voice{}, true, time.Now()) || !in.stale(v, true, time.Now()) || in.stale(v, false, time.Now()) {
+		t.Error("the question goes out by the other fact")
+	}
+}
+
+func TestAHiddenMessageIsNotNotified(t *testing.T) {
+	f, _ := atEight(t)
+	f.unnotified = errors.New("no")
+	_ = f.k.Morning(context.Background())
+	if len(f.k.unsent) != 1 {
+		t.Fatalf("unsent = %+v", f.k.unsent)
+	}
+	f.hide(f.own.Facts[0], HideChange)
+	f.hide(f.handed.Facts[0].Fact, HideChange)
+	if err := f.k.notifyUnsent(); err != nil || len(f.k.unsent) != 0 || len(f.noticed) != 0 {
+		t.Errorf("%v, unsent = %+v, notified = %v", err, f.k.unsent, f.noticed)
 	}
 }
 
@@ -328,5 +428,24 @@ func TestOnlyTheMemberHides(t *testing.T) {
 	}
 	if (VoiceChange{Source: &SourceChoice{Name: "other"}}).whole() {
 		t.Error("a source nobody knows is taken")
+	}
+}
+
+func TestAThreadHasNoLineAboutAHiddenWait(t *testing.T) {
+	s := starts(t)
+	if _, err := s.k.Start(context.Background(), s.press()); err != nil {
+		t.Fatal(err)
+	}
+	s.sight["snew@c1"] = sessionx.ThreadSight{Read: true}
+	q := fact("session", "question")
+	q.Sessions = []assistfacts.SessionRef{{Name: "snew"}}
+	s.own.Facts = append(s.own.Facts, q)
+	s.hide(q, HideChange)
+	if got := lines(s.open()); strings.Contains(got, "waits") {
+		t.Errorf("lines = %s", got)
+	}
+	s.hide(q, HideNot)
+	if got := lines(s.open()); !strings.Contains(got, "waits") {
+		t.Errorf("shown again: %s", got)
 	}
 }

@@ -50,6 +50,8 @@ export interface Message {
   day?: string;
   facts: Fact[] | null;
   more?: number;
+  /** How many the member had hidden, when nothing else waited. */
+  hidden?: number;
   /** The sources that did not tell everything then, with the reasons of their gaps. */
   unsure?: { source: string; reasons: string[] }[];
   /** Set for kind "thread" alone. */

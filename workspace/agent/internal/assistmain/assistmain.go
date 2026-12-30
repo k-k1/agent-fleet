@@ -71,6 +71,8 @@ type Message struct {
 	Facts []Fact `json:"facts"`
 	// More counts the facts it left to "To do".
 	More int `json:"more,omitempty"`
+	// Hidden is how many the member had hidden, told when nothing else waited.
+	Hidden int `json:"hidden,omitempty"`
 	// Unsure names the sources that did not tell everything, so that a short summary is not taken
 	// for a quiet day.
 	Unsure []Unsure `json:"unsure,omitempty"`
@@ -244,7 +246,14 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		log.Printf("assistant: %v", err)
 		voice = Voice{} // no model: what may go to it is not known
 	}
-	voice.hides = now.hides // it can have changed during the collection
+	// It can have changed during the collection. Without it a summary could name what the member hid.
+	if now.hides, err = k.readHides(); err != nil {
+		return View{}, nil, err
+	}
+	voice.hides = now.hides
+	if v.Voice != nil {
+		v.Voice.Sources = now.hides.choices()
+	}
 	v.Hidden, v.Offers = now.hides.among(facts, k.Now()), k.offers(own.Facts, now.hides)
 	waits := now.hides.inSight(facts, k.Now())
 	rec, err := k.load()
@@ -259,7 +268,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		v.Offers, unthreaded = []Offer{}, true
 	} else {
 		was := slices.Clone(rec.Threads)
-		k.follow(&rec, own.Facts)
+		k.follow(&rec, now.hides.inSight(asFacts(own.Facts), k.Now()))
 		threadsChanged = !sameThreads(was, rec.Threads)
 	}
 	claims, err := k.claims()
@@ -279,6 +288,9 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		n := min(len(waits), maxProposals)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
 			Facts: waits[:n:n], More: len(waits) - n, Unsure: unsure(v.Sources, now.hides, n == 0)}
+		if n == 0 {
+			m.Hidden = len(v.Hidden)
+		}
 		if err == nil && len(waits) > 0 && may() && !(press == "" && claims.day(day)) {
 			m.Said, writing = &Said{State: SaidWriting}, &m
 		}
@@ -312,7 +324,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	if writing != nil {
 		// Taken here: v is the result, which a return below replaces.
-		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning}
+		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, around: facts}
 		if !unthreaded || !voice.lapsed(nil) {
 			in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
 		}

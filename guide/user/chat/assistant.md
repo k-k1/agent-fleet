@@ -37,9 +37,9 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 | Message during the day | When something happens: failed checks or a conflict, a pull request that is ready to merge, a sign-in that ended, a failed turn, or a session that has waited for you for 15 minutes. At most five a day, and none from 22:00 to 08:00, unless you change that. |
 | "**New summary**" | When you press it. |
 
-- A model writes these texts, with one model call for each message. The states and the buttons come from Agent Fleet.
+- A model writes these texts, with at most one model call for each message, and none when nothing waits. The states and the buttons come from Agent Fleet.
 - Nothing is sent to a model before the Assistant's first message, which names the destination, was on your screen. When the destination changes, you are told again first.
-- The model gets what stands in "**To do**" (titles, branches, states) and the beginnings of your sessions' questions and last answers. Text that looks like a secret is left out.
+- What a model is given is taken from "**To do**" (titles, branches, states) and from the beginnings of your sessions' questions and recent last answers. For a message during the day that is only what the message is about. Text that looks like a secret is left out.
 - When no model can be used, or a call fails, the message has fixed wording.
 
 ### Act on it
@@ -57,7 +57,7 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 | "**Later**" | Until the next day in your time zone. |
 | "**Not needed**" | Until its state changes, such as when the checks fail again after a fix. |
 
-What you hid is left out of new messages, of "**To do**" and of what a model is given. It stands behind the link "**1 hidden**" (with the number) at the end of "**To do**", where "**Show again**" brings it back. A message that is already in the conversation stays readable.
+What you hid is left out of new messages, of "**To do**" and of what a model is given from then on. It stands behind the link "**1 hidden**" (with the number) at the end of "**To do**", where "**Show again**" brings it back. A message that is already in the conversation stays readable.
 
 ### Choose what it writes and looks at
 

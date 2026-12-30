@@ -23,6 +23,8 @@ type hides struct {
 	Facts []Hidden `json:"facts,omitempty"`
 	// Off are the sources turned off, by name.
 	Off []string `json:"off,omitempty"`
+	// broken: the file is damaged, so everything counts as off, also of a source not known here.
+	broken bool
 }
 
 // Hidden is one occurrence of a fact: the next one, of another version, is not hidden.
@@ -77,7 +79,12 @@ func sourceOf(f Fact) string {
 	return ""
 }
 
-func (h hides) off(source string) bool { return slices.Contains(h.Off, source) }
+func (h hides) off(source string) bool { return h.broken || slices.Contains(h.Off, source) }
+
+func (x Hidden) whole() bool {
+	_, err := time.Parse(time.RFC3339, x.Until)
+	return x.Key != "" && x.Version != "" && (x.Until == "" || err == nil)
+}
 
 func (x Hidden) over(now time.Time) bool {
 	if x.Until == "" {
@@ -89,9 +96,22 @@ func (x Hidden) over(now time.Time) bool {
 
 // covers reports whether f is out of sight.
 func (h hides) covers(f Fact, now time.Time) bool {
-	return h.off(sourceOf(f)) || slices.ContainsFunc(h.Facts, func(x Hidden) bool {
+	return h.off(sourceOf(f)) || h.hidden(f, now)
+}
+
+// hidden reports whether the member hid f itself.
+func (h hides) hidden(f Fact, now time.Time) bool {
+	return slices.ContainsFunc(h.Facts, func(x Hidden) bool {
 		return x.Key == f.Key && x.Version == f.Version && !x.over(now)
 	})
+}
+
+// choices are the sources for the view.
+func (h hides) choices() (out []SourceChoice) {
+	for _, name := range allSources {
+		out = append(out, SourceChoice{Name: name, Off: h.off(name)})
+	}
+	return out
 }
 
 // inSight is facts without what h covers.
@@ -137,35 +157,51 @@ func (v Voice) lapsed(from []string) bool {
 }
 
 // extracts are those of all that may go out, with the sources that what Agent Fleet gave the sessions was
-// made from. One of a session that only a hidden fact is about stays back, and so does one of a thread
-// whose first prompt was made from a source that is off now.
+// made from. One of a session that a hidden fact is about stays back, whatever else is about it: it can be
+// the very question that was hidden. So does one of a thread whose first prompt was made from a source
+// that is off now.
 func (v Voice) extracts(all []assistfacts.Extract, facts []Fact, threads []Thread, now time.Time) (out []assistfacts.Extract, from []string) {
 	if !v.quotes() {
 		return nil, nil
 	}
-	hidden, seen := map[string]bool{}, map[string]bool{}
+	hidden := map[string]bool{}
 	for _, f := range facts {
 		for _, s := range f.Sessions {
-			if v.hides.covers(f, now) {
-				hidden[s.Name] = true
-			} else {
-				seen[s.Name] = true
-			}
+			hidden[s.Name] = hidden[s.Name] || v.hides.hidden(f, now)
 		}
 	}
 	for _, e := range all {
-		if hidden[e.Session] && !seen[e.Session] {
+		if hidden[e.Session] {
 			continue
 		}
 		if i := slices.IndexFunc(threads, func(t Thread) bool { return t.Session == e.Session && !t.Gone }); i >= 0 {
 			if v.lapsed(threads[i].From) {
 				continue
 			}
+			if threads[i].From == nil {
+				from = join(from, everySource())
+			}
 			from = join(from, threads[i].From)
 		}
 		out = append(out, e)
 	}
 	return out, from
+}
+
+// everySource stands for text that does not say what it was made from.
+func everySource() []string { return append(slices.Clone(allSources), fromExtracts) }
+
+// stale reports whether something the call was given may not go out any more. quoted: text of a session
+// was among it.
+func (in material) stale(v Voice, quoted bool, now time.Time) bool {
+	if v.lapsed(in.sources(quoted)) || len(v.hides.inSight(in.facts, now)) < len(in.facts) {
+		return true
+	}
+	if !quoted {
+		return false
+	}
+	kept, _ := v.extracts(in.extracts, in.around, nil, now) // their threads are in the sources
+	return len(kept) < len(in.extracts)
 }
 
 func join(a, b []string) []string {
@@ -203,7 +239,7 @@ func (r record) madeFrom(prompt string, f Fact) []string {
 				continue
 			}
 			if m.Said.From == nil {
-				from = append(join(from, allSources), fromExtracts)
+				from = join(from, everySource())
 			}
 			from = join(from, m.Said.From)
 		}
@@ -223,12 +259,15 @@ func (k *Keeper) readHides() (hides, error) {
 	if err != nil {
 		return hides{}, fmt.Errorf("what the member hid could not be read: %w", err)
 	}
-	var h hides
-	if err := json.Unmarshal(b, &h); err != nil {
-		log.Printf("assistant: what the member hid is damaged, and all sources are taken for off: %v", err)
-		return hides{Off: slices.Clone(allSources)}, nil
+	var h *hides
+	if err = json.Unmarshal(b, &h); err == nil && (h == nil || slices.ContainsFunc(h.Facts, func(x Hidden) bool { return !x.whole() })) {
+		err = errors.New("it lacks its fields")
 	}
-	return h, nil
+	if err != nil {
+		log.Printf("assistant: what the member hid is damaged, and all sources are taken for off: %v", err)
+		return hides{Off: slices.Clone(allSources), broken: true}, nil
+	}
+	return *h, nil
 }
 
 func (k *Keeper) saveHides(h hides) error {
@@ -261,11 +300,10 @@ func (k *Keeper) Hide(key, version, until string) ([]Hidden, error) {
 		return nil, err
 	}
 	now := k.Now()
-	h.Facts = slices.DeleteFunc(h.Facts, func(x Hidden) bool { return x.Key == key || x.over(now) })
+	h.Facts = slices.DeleteFunc(h.Facts, func(x Hidden) bool { return x.Key == key && x.Version == version || x.over(now) })
 	switch until {
 	case HideDay:
-		at := k.localOf(now)
-		next := time.Date(at.Year(), at.Month(), at.Day()+1, 0, 0, 0, 0, at.Location())
+		next := nextDay(k.localOf(now))
 		h.Facts = append(h.Facts, Hidden{Key: key, Version: version, Until: next.UTC().Format(time.RFC3339)})
 	case HideChange:
 		h.Facts = append(h.Facts, Hidden{Key: key, Version: version})
@@ -275,4 +313,14 @@ func (k *Keeper) Hide(key, version, until string) ([]Hidden, error) {
 		return nil, err
 	}
 	return append([]Hidden{}, h.Facts...), nil
+}
+
+// nextDay is when the day of at ends in its place. Where a change of the clocks skips midnight, time.Date
+// can answer an hour that is still of the day before.
+func nextDay(at time.Time) time.Time {
+	next := time.Date(at.Year(), at.Month(), at.Day()+1, 0, 0, 0, 0, at.Location())
+	for next.Day() == at.Day() {
+		next = next.Add(30 * time.Minute)
+	}
+	return next
 }

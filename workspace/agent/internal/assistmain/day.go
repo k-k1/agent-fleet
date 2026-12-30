@@ -336,7 +336,8 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 		return in, v, err
 	}
 	in.facts, in.offers, in.day, in.from = facts, k.offers(own.Facts, v.hides), true, v.day.From
-	quotes, bred := v.extracts(own.Extracts, asFacts(own.Facts), rec.Threads, now)
+	in.around = asFacts(own.Facts)
+	quotes, bred := v.extracts(own.Extracts, in.around, rec.Threads, now)
 	in.bred = bred
 	for _, e := range quotes { // of the sessions it is about: the others are the summary's
 		if slices.ContainsFunc(facts, func(f Fact) bool {
@@ -353,8 +354,12 @@ func (k *Keeper) followNow(rec *record, facts []assistfacts.Fact) (err error) {
 	if rec.Threads, err = k.loadThreads(); err != nil {
 		return err
 	}
+	h, err := k.readHides()
+	if err != nil {
+		return err
+	}
 	was := slices.Clone(rec.Threads)
-	k.follow(rec, facts)
+	k.follow(rec, h.inSight(asFacts(facts), k.Now()))
 	if rec.said {
 		if err := k.save(*rec, nil); err != nil {
 			return err
@@ -406,7 +411,7 @@ func (k *Keeper) finish(ctx context.Context) error {
 	m := Message{ID: newID(), Kind: KindDay, At: now.UTC().Format(time.RFC3339), Facts: left[:min(len(left), maxProposals)]}
 	// The opening can speak of every fact the model was given, so its text goes with the first that changed.
 	to, known := k.To()
-	if d.said != nil && whole && v.modelByDay(d.to) && (!known || to == d.to) && !v.lapsed(d.in.sources(d.quoted)) {
+	if d.said != nil && whole && v.modelByDay(d.to) && (!known || to == d.to) && !d.in.stale(v, d.quoted, now) {
 		m.Said, m.Facts = d.said, d.chosen
 		m.Said.From = d.in.sources(d.quoted)
 	}

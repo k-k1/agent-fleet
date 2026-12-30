@@ -217,9 +217,7 @@ func (k *Keeper) viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 	if v.day.Told && (out.To == nil || v.day.For != nil && *v.day.For == to) {
 		out.Shown = dayTerms
 	}
-	for _, name := range allSources {
-		out.Sources = append(out.Sources, SourceChoice{Name: name, Off: v.hides.off(name)})
-	}
+	out.Sources = v.hides.choices()
 	if d, err := k.dayBook(); err == nil {
 		if d = d.at(k.Now(), k.localOf(k.Now()).Location(), v); d.Limit != out.Limit {
 			out.Today = &d.Limit
@@ -274,8 +272,12 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 		if c.Source.Off {
 			v.hides.Off = append(v.hides.Off, c.Source.Name)
 		}
+		v.hides.broken = false
 		if err := k.saveHides(v.hides); err != nil {
 			return nil, err
+		}
+		if c == (VoiceChange{Source: c.Source}) { // it holds now: no other file can make it read as failed
+			return k.viewOf(v, to, known), nil
 		}
 	}
 	switch {

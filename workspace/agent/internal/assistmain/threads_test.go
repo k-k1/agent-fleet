@@ -209,7 +209,7 @@ func TestAnUnknownOutcomeIsNotRepeated(t *testing.T) {
 	t.Run("the Agent died during the start", func(t *testing.T) {
 		s := starts(t)
 		p := s.press()
-		if _, _, err := s.k.claim(context.Background(), Thread{ID: "t", Key: p.Offer.Key, Version: p.Offer.Version, Item: "i", State: ThreadStarting, At: "t"}); err != nil {
+		if _, _, err := s.k.claim(context.Background(), &Thread{ID: "t", Key: p.Offer.Key, Version: p.Offer.Version, Item: "i", State: ThreadStarting, At: "t"}, "", Fact{}); err != nil {
 			t.Fatal(err)
 		}
 		s.k = s.keeper(s.k.Path())
@@ -327,7 +327,7 @@ func TestAThreadOutlivesItsFact(t *testing.T) {
 	s.k.Now = func() time.Time { return week }
 	claim := func(id string) {
 		t.Helper()
-		if _, _, err := s.k.claim(context.Background(), Thread{ID: id, Key: id, Version: "n", Item: "i", State: ThreadStarting, At: s.k.stamp()}); err != nil {
+		if _, _, err := s.k.claim(context.Background(), &Thread{ID: id, Key: id, Version: "n", Item: "i", State: ThreadStarting, At: s.k.stamp()}, "", Fact{}); err != nil {
 			t.Fatal(err)
 		}
 	}

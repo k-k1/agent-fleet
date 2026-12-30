@@ -190,6 +190,8 @@ type material struct {
 	extracts []assistfacts.Extract
 	unsure   []Unsure
 	told     map[string]bool
+	// around are all facts there were with the extracts, also those that are hidden.
+	around []Fact
 	// bred are the sources behind the extracts (Voice.extracts).
 	bred []string
 	// day is set for a message during the day: from is the beginning (dayVoice.From) and zone the place
@@ -236,7 +238,7 @@ func (k *Keeper) speak(id string, to chatx.Destination, pressed bool, in materia
 	if m.Said == nil || m.Said.State != SaidWriting {
 		return
 	}
-	if v, verr := k.voice(); err != nil || verr != nil || !k.allowed(v, to, pressed, in) || v.lapsed(in.sources(quoted)) {
+	if v, verr := k.voice(); err != nil || verr != nil || !k.allowed(v, to, pressed, in) || in.stale(v, quoted, k.Now()) {
 		m.Said = &Said{State: SaidFailed}
 	} else {
 		said.From = in.sources(quoted)
@@ -294,7 +296,7 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 				return errors.New("what it is about has changed")
 			}
 		}
-		if !k.allowed(v, to, pressed, in) || v.lapsed(in.sources(quoted)) || len(v.hides.inSight(in.facts, k.Now())) < len(in.facts) {
+		if !k.allowed(v, to, pressed, in) || in.stale(v, quoted, k.Now()) {
 			err = errors.New("the member changed what the Assistant may send")
 		}
 		return err

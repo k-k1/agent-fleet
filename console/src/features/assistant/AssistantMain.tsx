@@ -16,7 +16,7 @@ import { useSettings } from "../../lib/settings.ts";
 import { clearDraft, readDraft, saveDraft } from "../../lib/draft.ts";
 import { getTenant, getUser } from "../../core/api/client.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
-import { useWorkspaceStore, wsBusy } from "../../core/store/workspace.ts";
+import { useWorkspaceStore, wsStartBusy } from "../../core/store/workspace.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -93,7 +93,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const panel = useRef<HTMLDivElement>(null);
 
   const putVoice = useCallback((v: Voice) => {
-    setView((now) => now && { ...now, voice: v });
+    // The sources go with the facts of the last load: this answer can be of before a change.
+    setView((now) => now && { ...now, voice: { ...v, sources: now.voice?.sources ?? v.sources } });
     // The same destination stays the same object: a new one would be reported as shown once more. One
     // that is no longer the destination goes: reporting it would take the place of the present one's.
     const { to } = v;
@@ -244,6 +245,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const hide = async (f: Fact, until: HideUntil) => {
     if (hiding) return;
     setHiding(true);
+    const pressed = document.activeElement;
     const r = await assistantHide(f, until).catch(() => null);
     if (rev !== getFoldScopeRev()) return;
     setHiding(false);
@@ -253,7 +255,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     }
     hides.current++;
     setView((now) => now && { ...now, hidden: r.hidden });
-    panel.current?.focus({ preventScroll: true }); // the button that was pressed goes away
+    // The button that was pressed goes away. A member who went on meanwhile stays where they are.
+    if (document.activeElement === pressed || document.activeElement === document.body) panel.current?.focus({ preventScroll: true });
   };
   const settingsChanged = useSettingsChanged((s) => s.n);
   const settingsThen = useRef(settingsChanged);
@@ -416,8 +419,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
           <span role="status">{tr(view.workspace === "stopped" ? "asst.main.stopped" : "asst.main.agent_failed")}</span>
           {view.workspace === "stopped" && wsState !== "running" && (
             <div className="asstmain-actions">
-              <Button small variant="primary" icon="play" disabled={wsBusy(wsState)} onClick={() => void startWs()}>
-                {tr(wsBusy(wsState) ? "asst.main.start.busy" : "wsbar.start_ws")}
+              <Button small variant="primary" icon="play" disabled={wsStartBusy(wsState)} onClick={() => void startWs()}>
+                {tr(wsStartBusy(wsState) ? "asst.main.start.busy" : "wsbar.start_ws")}
               </Button>
             </div>
           )}
@@ -606,7 +609,7 @@ function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, first, child
     <div className="asstmain-body" ref={body}>
       {!has && (
         <div className="asstmain-msg">
-          <p>{tr(inSight(view).length ? "asst.main.no_talk_some" : "asst.main.no_talk")}</p>
+          <p>{tr(inSight(view).length ? "asst.main.no_talk_some" : view.facts.length ? "asst.main.todo_rest" : "asst.main.no_talk")}</p>
           {inSight(view).length > 0 && <Button onClick={onTodo}>{tr("asst.main.to_todo")}</Button>}
         </div>
       )}
@@ -618,7 +621,7 @@ function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, first, child
           {m.id === newFrom && i > 0 && <div className="asstmain-new">{tr("asst.main.new")}</div>}
           {m.kind === "thread" && m.thread ? (
             <ThreadMessage m={m} view={view} opens={opens}>
-              {latest.get(waitOf(m)?.key ?? "") === m.id && <Answer key={waitOf(m)!.version} f={waitOf(m)!} view={view} reload={reload} />}
+              {latest.get(waitOf(m)?.key ?? "") === m.id && !outOfSight(waitOf(m)!, view) && <Answer key={waitOf(m)!.version} f={waitOf(m)!} view={view} reload={reload} />}
             </ThreadMessage>
           ) : (
             <Summary m={m} view={view} onTodo={onTodo} reload={reload} starts={(key) => latest.get(key) === m.id} />
@@ -646,7 +649,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
       </time>
       <p>
         {said?.opening ||
-          (facts.length ? tCount(opening, facts.length + more) : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none"))}
+          (facts.length ? tCount(opening, facts.length + more) : tr(unsure.length ? "asst.main.opening_unsure" : m.hidden ? "asst.main.todo_rest" : "asst.main.opening_none"))}
       </p>
       {m.said && !said && (
         <p className="asstmain-faint" role="status">
@@ -725,7 +728,7 @@ function HideButtons({ f, view }: { f: Fact; view: MainView }) {
   const { busy, hide } = useContext(Hide);
   if (!view.hidden) return null;
   return (["day", "change"] as const).map((until) => (
-    <Button key={until} small variant="ghost" disabled={busy} title={tr(`asst.main.hide.${until}_hint`)} aria-label={`${tr(`asst.main.hide.${until}`)}: ${factTitle(f)}`} onClick={() => void hide(f, until)}>
+    <Button key={until} small variant="ghost" aria-disabled={busy || undefined} title={tr(`asst.main.hide.${until}_hint`)} aria-label={`${tr(`asst.main.hide.${until}`)}: ${factTitle(f)}`} onClick={() => void hide(f, until)}>
       {tr(`asst.main.hide.${until}`)}
     </Button>
   ));
@@ -741,7 +744,7 @@ function HiddenNote({ f, view }: { f: Fact; view: MainView }) {
   return (
     <div className="asstmain-foot">
       <span className="asstmain-faint">{tr(why.until ? "asst.main.hide.is_day" : "asst.main.hide.is_change")}</span>
-      <Button small disabled={busy} aria-label={`${tr("asst.main.hide.undo")}: ${factTitle(f)}`} onClick={() => void hide(f, "")}>
+      <Button small aria-disabled={busy || undefined} aria-label={`${tr("asst.main.hide.undo")}: ${factTitle(f)}`} onClick={() => void hide(f, "")}>
         {tr("asst.main.hide.undo")}
       </Button>
     </div>
