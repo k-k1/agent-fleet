@@ -28,6 +28,7 @@ import { cloneRepo, initRepo } from "./clone.ts";
 import type { ConnectionsStatus } from "../../types/session.ts";
 import { useStartWork } from "./useStartWork.ts";
 import { useSessionsStore } from "../sessions/store.ts";
+import { useScopeSwitches } from "../../core/store/tenant.ts";
 import { openSessionTerminal } from "../sessions/open.ts";
 import { SsmStage } from "./SsmStage.tsx";
 import type { SsmProfile } from "./SsmStage.tsx";
@@ -96,20 +97,79 @@ function HubSection({ open, icon, label, disabled, onOpen, children }: { open: b
   );
 }
 
-export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "", startStage = null, opening = 0, isCurrent = () => true }: StartModalProps) {
+export function StartModal(props: StartModalProps) {
+  const { onClose } = props;
+  const tr = useT();
+  const refreshSessions = useSessionsStore((s) => s.refresh);
+  // A tenant or account switch starts the hub's contents over: what they were doing belongs to the
+  // previous scope. The Modal around them stays mounted, or it would come back on top of a dialog
+  // stacked on the hub, on screen and for Escape and back alike.
+  const run = useScopeSwitches((s) => s.n);
+  // Held here because the Modal's close lock needs it. It belongs to the scope that set it: work
+  // still out from the previous one neither locks nor unlocks the new one's hub.
+  const [busyOf, setBusyOf] = useState({ run, on: false });
+  const busy = busyOf.on && busyOf.run === run;
+  const setBusy = (on: boolean) => setBusyOf((cur) => (on || cur.run === run ? { run, on } : cur));
+  // After creating a kind=ssm session: the created name while the SSO handshake runs, and the
+  // onClose of the opening it was created in, which does nothing once a newer one has the hub.
+  // Shown only in the scope it was created in: in another one it would poll, and delete on
+  // cancel, a session name that means something else there.
+  const [ssmLogin, setSsmLogin] = useState<{ run: number; name: string; close: () => void } | null>(null);
+  const onSsmStarted = (name: string) => {
+    if (useScopeSwitches.getState().n === run) setSsmLogin({ run, name, close: onClose });
+  };
+
+  // SSO handshake takes over the dialog (modal swap — safe since backClose
+  // suppresses its own history echoes).
+  if (ssmLogin?.run === run) {
+    // Gone either way: a newer opening that kept the hub is shown again.
+    const done = () => {
+      setSsmLogin(null);
+      ssmLogin.close();
+    };
+    return (
+      <SsmLoginModal
+        name={ssmLogin.name}
+        onReady={(n) => {
+          void refreshSessions();
+          openSessionTerminal(n);
+          done();
+        }}
+        onCancel={done}
+      />
+    );
+  }
+
+  return (
+    <Modal
+      title={
+        <>
+          <Icon name="rocket" /> {tr("start.begin")}
+        </>
+      }
+      onClose={onClose}
+      lockClose={busy}
+    >
+      <StartContents key={run} {...props} busy={busy} setBusy={setBusy} onSsmStarted={onSsmStarted} />
+    </Modal>
+  );
+}
+
+interface StartContentsProps extends StartModalProps {
+  busy: boolean;
+  setBusy: (on: boolean) => void;
+  onSsmStarted: (name: string) => void;
+}
+
+function StartContents({ busy, setBusy, onSsmStarted, kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "", startStage = null, opening = 0, isCurrent = () => true }: StartContentsProps) {
   useKindCatalogVersion(); // effort / start-mode rows and the driver sent depend on the catalog's facts
   const toast = useToast();
   const tr = useT();
   const repos = useReposStore((s) => s.repos);
-  const refreshSessions = useSessionsStore((s) => s.refresh);
   const startWork = useStartWork();
 
   // The Terminal view opens the hub on the SSM host picker; every other way in starts at the places.
   const [stage, setStage] = useState<Stage>(startStage === "ssm" ? "ssm" : "place");
-  const [busy, setBusy] = useState(false);
-  // After creating a kind=ssm session: the created name while the SSO handshake runs, and the
-  // onClose of the opening it was created in, which does nothing once a newer one has the hub.
-  const [ssmLogin, setSsmLogin] = useState<{ name: string; close: () => void } | null>(null);
 
   // --- place: the accordion (space / repository / other) ---
   const [storedSection, setSection] = useFoldValue(SECTION_KEY);
@@ -266,37 +326,8 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
     } else onClose(); // created, but the list hasn't caught up — the tree has it
   };
 
-  // SSO handshake takes over the dialog (modal swap — safe since backClose
-  // suppresses its own history echoes).
-  if (ssmLogin != null) {
-    // Gone either way: a newer opening that kept the hub is shown again.
-    const done = () => {
-      setSsmLogin(null);
-      ssmLogin.close();
-    };
-    return (
-      <SsmLoginModal
-        name={ssmLogin.name}
-        onReady={(n) => {
-          void refreshSessions();
-          openSessionTerminal(n);
-          done();
-        }}
-        onCancel={done}
-      />
-    );
-  }
-
   return (
-    <Modal
-      title={
-        <>
-          <Icon name="rocket" /> {tr("start.begin")}
-        </>
-      }
-      onClose={onClose}
-      lockClose={busy}
-    >
+    <>
       {stage === "place" && (
         <div className="ui-modal-body start-hub">
           <HubSection open={section === "space"} disabled={pickPending} icon="folder-library" label={tr("start.sec_space")} onOpen={() => openSection("space")}>
@@ -468,8 +499,8 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
       )}
 
       {stage === "ssm" && (
-        <SsmStage busy={busy} setBusy={setBusy} ssmProfiles={ssmProfiles} onStarted={(name) => setSsmLogin({ name, close: onClose })} layout="modal" onBack={() => setStage("place")} onClose={onClose} />
+        <SsmStage busy={busy} setBusy={setBusy} ssmProfiles={ssmProfiles} onStarted={onSsmStarted} layout="modal" onBack={() => setStage("place")} onClose={onClose} />
       )}
-    </Modal>
+    </>
   );
 }

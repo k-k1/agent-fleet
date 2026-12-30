@@ -188,10 +188,8 @@ export function StartHost() {
         <StartModal
           // A space-seeded opening starts the hub over, also when one is already open: the form
           // reads its space and title only when it mounts. A stage does not: a clone or an SSM
-          // connection still running in the open hub needs it mounted to finish. A tenant or account
-          // switch does: that work belongs to the previous scope, and an SSM login left on screen
-          // would poll, and delete on cancel, its session's name in the new one.
-          key={seedSpace ? `space:${opened}` : `hub:${switches}`}
+          // connection still running in the open hub needs it mounted to finish.
+          key={seedSpace ? `space:${opened}` : "hub"}
           startStage={startStage}
           opening={opened}
           isCurrent={isCurrent}

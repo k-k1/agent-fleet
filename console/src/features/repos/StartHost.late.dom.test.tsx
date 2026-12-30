@@ -257,6 +257,41 @@ it("opens nothing over a newer opening when a pick's draft save finishes late", 
   expect(hubBox()!.value).toBe("memo text");
 });
 
+describe.each(switches)("a dialog stacked on the hub when %s comes", (_, move) => {
+  const peel: Record<"Escape" | "back", () => boolean> = {
+    Escape: () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    back: () => window.dispatchEvent(new PopStateEvent("popstate", { state: null })),
+  };
+  // useBackClose swallows one popstate per history.back() of its own (module scope), and jsdom
+  // delivers fewer than were asked for when a whole stack unmounts. Spent here, with nothing open,
+  // the ones earlier tests left cannot eat the press under test.
+  beforeEach(async () => {
+    await act(async () => await new Promise((r) => setTimeout(r, 30)));
+    for (let i = 0; i < 50; i++) peel.back();
+  });
+  describe.each([["home", "other", (): string => t("start.home_title")], ["repository", "repo", (): string => "app"]] as const)("%s", (_name, section, row) => {
+    it.each(["Escape", "back"] as const)("stays above it, keeps the focus, and is what %s closes", async (key) => {
+      writeFoldValue("af-start-section", section);
+      await openAt();
+      await click(button(row()));
+      const panels = () => [...document.querySelectorAll(".ui-modal")];
+      const [, dialog] = panels();
+      const box = dialog.querySelector("textarea")!;
+      await act(async () => box.focus());
+      await move();
+      await act(async () => useLaunchSeed.getState().set("new scope's seed"));
+      expect(panels()).toHaveLength(2);
+      expect(panels()[1]).toBe(dialog); // later in the document at one z-index: in front
+      expect(document.activeElement).toBe(box);
+      await act(async () => void peel[key]());
+      await settle();
+      expect(panels()).toHaveLength(1);
+      expect(hubBox()).not.toBeNull();
+      expect(useLaunchSeed.getState().prompt).toBe("new scope's seed");
+    });
+  });
+});
+
 describe("a launch that finishes late", () => {
   let answer!: (v: unknown) => void;
   beforeEach(() => {
