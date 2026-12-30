@@ -405,7 +405,7 @@ func TestAnUnchangedPollDoesNotParseTheTranscriptAgain(t *testing.T) {
 	since := "since=" + itoa(len(lines))
 	poll(since)
 	perLine := testing.AllocsPerRun(3, func() { poll(since) }) / float64(len(lines))
-	if perLine > 2 { // reading the file takes one
+	if perLine > 0.5 { // it does not read the file again either
 		t.Errorf("a poll without news allocates %.1f times per line of the transcript", perLine)
 	}
 }

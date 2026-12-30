@@ -68,6 +68,10 @@ interface StartModalProps {
   seedSpace?: string;
   seedKind?: string;
   seedTitle?: string;
+  /** Where this opening starts (the sessions store's startStage). */
+  startStage?: "ssm" | "space" | null;
+  /** Which opening this is. A new one can arrive while the hub is open. */
+  opening?: number;
 }
 
 type Stage = "place" | "clone" | "newdir" | "ssm";
@@ -89,7 +93,7 @@ function HubSection({ open, icon, label, disabled, onOpen, children }: { open: b
   );
 }
 
-export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "" }: StartModalProps) {
+export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "", startStage = null, opening = 0 }: StartModalProps) {
   useKindCatalogVersion(); // effort / start-mode rows and the driver sent depend on the catalog's facts
   const toast = useToast();
   const tr = useT();
@@ -98,17 +102,28 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
   const startWork = useStartWork();
 
   // The Terminal view opens the hub on the SSM host picker; every other way in starts at the places.
-  const [stage, setStage] = useState<Stage>(() => useSessionsStore.getState().startStage ?? "place");
+  const [stage, setStage] = useState<Stage>(startStage === "ssm" ? "ssm" : "place");
   const [busy, setBusy] = useState(false);
   // After creating a kind=ssm session: the created name while the SSO handshake runs.
   const [ssmLogin, setSsmLogin] = useState<string | null>(null);
 
   // --- place: the accordion (space / repository / other) ---
   const [storedSection, setSection] = useFoldValue(SECTION_KEY);
-  // A space seeded by the launch (a handoff from a space session) opens the space section whatever
-  // the remembered one is, until the member opens another; that choice is not written over theirs.
-  const [pinSpace, setPinSpace] = useState(!!seedSpace);
+  // A space seeded by the launch (a handoff from a space session), or the Spaces section's ＋, opens
+  // the space section whatever the remembered one is, until the member opens another; that choice is
+  // not written over theirs.
+  const [pinSpace, setPinSpace] = useState(!!seedSpace || startStage === "space");
   const section: Section = pinSpace ? "space" : storedSection === "repo" || storedSection === "other" ? storedSection : "space";
+  // An opening that arrives while the hub is open moves it to the place it names, and the one after
+  // it (or a tenant switch) back to the usual one. Two ordinary openings in a row leave it alone.
+  const [at, setAt] = useState({ opening, startStage });
+  if (at.opening !== opening || at.startStage !== startStage) {
+    setAt({ opening, startStage });
+    if (at.startStage || startStage) {
+      setStage(startStage === "ssm" ? "ssm" : "place");
+      setPinSpace(!!seedSpace || startStage === "space");
+    }
+  }
   const openSection = (k: Section) => {
     setPinSpace(false);
     setSection(k);
@@ -277,6 +292,9 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
             <HubComposer draft={draft} busy={busy} onSubmit={() => spaceSubmit.current?.()} />
             <SpaceSupportHint support={spaceSupport} onRecheck={recheckSpaces} />
             <SpaceLaunchForm
+              // Asked for the space section, the form starts over on a new space: an existing one
+              // picked in an earlier opening of a hub still open is not this opening's.
+              key={startStage === "space" ? `space:${opening}` : "usual"}
               kinds={kinds}
               access={access}
               claudeExpired={claudeExpired}

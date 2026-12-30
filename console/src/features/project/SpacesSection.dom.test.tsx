@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { Session } from "../../types/session.ts";
 import type { LiveKinds } from "../../agents/launchAccess.ts";
 import { ViewShownContext } from "../../lib/viewShown.ts";
+import { t } from "../../lib/i18n/index.ts";
 
 const copyText = vi.fn(async (_value: string) => true);
 vi.mock("../../lib/clipboard.ts", () => ({ copyText: (value: string) => copyText(value) }));
@@ -57,7 +58,7 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { useProjectFilter } = await import("./filter.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
-const { useLaunchSeed } = await import("../repos/store.ts");
+const { useLaunchSeed, useSpaceHandoff } = await import("../repos/store.ts");
 const { useFilesStore } = await import("../files/store.ts");
 const { getSettings, setSetting } = await import("../../lib/settings.ts");
 const { activeWorkingSet, setActiveWorkingSet } = await import("../../lib/workingSetsStore.ts");
@@ -167,6 +168,56 @@ describe("Spaces section", () => {
     // A space the list does not name shows its folder.
     expect(heads().sort()).toEqual(["Q3 report", "unnamed-zz"]);
     expect(host.querySelectorAll("[role=group] [role=treeitem]").length).toBe(3);
+  });
+
+  describe("the header's ＋", () => {
+    const add = () => host.querySelector<HTMLButtonElement>(`.ui-section-actions button[aria-label="${t("start.space_launch")}"]`)!;
+    const ticks = () => useSessionsStore.getState().startTick;
+    beforeEach(() => useSessionsStore.setState({ sessions: [inSpace("s1", "q3-abcdef")], startStage: null }));
+    afterEach(() => {
+      useSpaceHandoff.getState().clear();
+      useSessionsStore.setState({ startStage: null });
+    });
+
+    it("opens the hub at its space section, without what an earlier opening left in the seed", async () => {
+      await render();
+      useLaunchSeed.getState().set("old prompt");
+      useLaunchSeed.getState().setSpace("q3-abcdef", "claude");
+      const before = ticks();
+      await act(async () => add().click());
+      expect(ticks()).toBe(before + 1);
+      expect(useSessionsStore.getState().startStage).toBe("space");
+      expect(useLaunchSeed.getState()).toMatchObject({ prompt: "", space: "", spaceKind: "" });
+      expect(createCalls()).toHaveLength(0);
+    });
+
+    it("stays on a folded section and leaves it folded", async () => {
+      await render();
+      const toggle = () => host.querySelector<HTMLButtonElement>(".ui-section-toggle")!;
+      await act(async () => toggle().click());
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      const before = ticks();
+      await act(async () => add().click());
+      expect(ticks()).toBe(before + 1);
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    });
+
+    it("is disabled while the workspace is not running", async () => {
+      await render();
+      expect(add().disabled).toBe(false);
+      await act(async () => useWorkspaceStore.setState({ state: "stopped" }));
+      expect(add().disabled).toBe(true);
+    });
+
+    it("leaves an open space handoff and the seed alone", async () => {
+      await render();
+      useLaunchSeed.getState().set("kept");
+      useSpaceHandoff.getState().open("offer-1", "text", "title");
+      const before = ticks();
+      await act(async () => add().click());
+      expect(ticks()).toBe(before);
+      expect(useLaunchSeed.getState().prompt).toBe("kept");
+    });
   });
 
   it("asks again after a transient failure, and shows the names once it answers", async () => {

@@ -43,6 +43,14 @@ vi.mock("../memo/launchStash.ts", () => ({
   stashLaunchDraft: (...a: unknown[]) => stashLaunchDraft(...a),
 }));
 
+const ssmLogin = vi.fn();
+vi.mock("../sessions/SsmLoginModal.tsx", () => ({
+  SsmLoginModal: ({ name }: { name: string }) => {
+    ssmLogin(name);
+    return null;
+  },
+}));
+
 const initRepo = vi.fn();
 vi.mock("./clone.ts", () => ({ cloneRepo: vi.fn(), svnCheckout: vi.fn(), initRepo: (...a: unknown[]) => initRepo(...a) }));
 
@@ -96,7 +104,7 @@ async function openHub(section: "space" | "repo" | "other" = "space"): Promise<v
 beforeEach(async () => {
   ws.tenant = "";
   localStorage.clear();
-  useTenantStore.setState({ resolved: true, whoami: { email: "member@example.com" } });
+  useTenantStore.setState({ tenant: "", resolved: true, whoami: { email: "member@example.com" } });
   pasteImage.mockClear();
   stashLaunchDraft.mockClear();
   fetchMemoAttachments.mockReset();
@@ -164,6 +172,93 @@ describe("Start hub — start in a space", () => {
     expect((createCalls()[0][2] as Record<string, unknown>).initial_prompt).toBe("メモの本文");
     expect(launched).toHaveBeenCalledWith("space-1");
     expect((createCalls()[0][2] as Record<string, unknown>).inbox_memo_id).toBe("im1"); // it did get the memo
+  });
+
+  it("opens on a new space from the Spaces section's ＋, and leaves the remembered section alone", async () => {
+    writeFoldValue("af-start-section", "repo");
+    await act(async () => useSessionsStore.getState().openStartAt("space"));
+    await settle();
+    expect(head(t("start.sec_space")).getAttribute("aria-expanded")).toBe("true");
+    const place = document.querySelector<HTMLButtonElement>(".start-place-chip--btn")!; // a button: not locked
+    expect(place.textContent).toContain(t("start.place_new_space"));
+    // Another section can still be opened from there.
+    expect(head(t("start.sec_repo")).disabled).toBe(false);
+    await typeInto(hubBox(), "draft a memo");
+    await click(spaceGo());
+    expect(createCalls()[0][2]).toMatchObject({ space: { name: "" }, initial_prompt: "draft a memo" });
+    // The next ordinary opening is on the section the member used last.
+    await act(async () => useSessionsStore.getState().openStart());
+    await settle();
+    expect(head(t("start.sec_repo")).getAttribute("aria-expanded")).toBe("true");
+    expect(head(t("start.sec_space")).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  describe("an opening that arrives while the hub is already open", () => {
+    const openAt = async (stage: "ssm" | "space" | null) => {
+      await act(async () => (stage ? useSessionsStore.getState().openStartAt(stage) : useSessionsStore.getState().openStart()));
+      await settle();
+    };
+    const openSec = () => document.querySelector(".start-sec--open .start-sec-label")?.textContent ?? null;
+    beforeEach(() => writeFoldValue("af-start-section", "repo"));
+
+    it.each([
+      ["space, then ordinary", "space", null, "start.sec_repo"],
+      ["ordinary, then space", null, "space", "start.sec_space"],
+      ["SSM, then space", "ssm", "space", "start.sec_space"],
+      ["SSM, then ordinary", "ssm", null, "start.sec_repo"],
+    ] as const)("follows the newer one: %s", async (_name, first, second, label) => {
+      await openAt(first);
+      expect(document.querySelector(".ui-modal-body")).not.toBeNull();
+      await openAt(second);
+      expect(openSec()).toBe(t(label));
+    });
+
+    it("is asked for the space section again after another section was picked", async () => {
+      await openAt("space");
+      await click(head(t("start.sec_other")));
+      expect(openSec()).toBe(t("start.sec_other"));
+      await openAt("space");
+      expect(openSec()).toBe(t("start.sec_space"));
+    });
+
+    it.each([["ordinary", null], ["space", "space"]] as const)("is on a new space again after an existing one was picked in the %s opening", async (_name, first) => {
+      apiGet.mockImplementation(async (path: string) => (path === "api/spaces" ? { spaces: [{ folder: "old-aaa", name: "Budget", dir: "/home/dev/spaces/old-aaa" }] } : []));
+      writeFoldValue("af-start-section", "space");
+      const place = () => document.querySelector<HTMLButtonElement>(".start-place-chip--btn")!;
+      await openAt(first);
+      await click(place());
+      await click([...document.querySelectorAll(".start-place-opt")].find((b) => b.textContent?.includes("Budget"))!);
+      expect(place().textContent).toContain("Budget");
+      await openAt("space");
+      expect(place().textContent).toContain(t("start.place_new_space"));
+      await click(spaceGo());
+      expect(createCalls()[0][2]).toMatchObject({ space: { name: "" } });
+    });
+
+    it("still reaches the login of an SSM session whose create was out", async () => {
+      let answer: (v: unknown) => void = () => {};
+      apiGet.mockImplementation(async (path: string) =>
+        path === "api/ssm/hosts" ? [{ id: "h1", alias: "web", instanceId: "i-1", profileId: "p1" }]
+          : path === "api/ssm/profiles" ? [{ id: "p1", label: "prod" }]
+            : path === "api/spaces" ? { spaces: [] } : []);
+      apiPost.mockImplementation((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answer = r)) : Promise.resolve({})));
+      await openAt("ssm");
+      await click([...document.querySelectorAll("button")].find((b) => b.textContent?.includes("web"))!);
+      expect(createCalls()).toHaveLength(1);
+      await openAt("space");
+      await act(async () => answer({ name: "ssm-1" }));
+      await settle();
+      // The login has taken the hub's place.
+      expect(ssmLogin).toHaveBeenCalledWith("ssm-1");
+    });
+
+    it("goes back to the remembered section when the tenant switches under it", async () => {
+      await openAt("space");
+      expect(openSec()).toBe(t("start.sec_space"));
+      await act(async () => useTenantStore.setState({ tenant: "other-tenant" }));
+      await settle();
+      expect(openSec()).toBe(t("start.sec_repo"));
+    });
   });
 
   it("starts the draft over at each opening of the hub", async () => {
