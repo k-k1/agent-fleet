@@ -46,6 +46,14 @@ Systems Manager Parameter Store に保存されます。生成されたマスタ
 構築ガイドに記載された他の回答を `AF_INSTALL_*` 変数か `AF_INSTALL_ANSWERS` で指定した
 ファイルで渡し、`AF_INSTALL_YES=1` を設定します。
 
+同じインストーラで、デプロイメントの一時停止・再開・撤去もできます。`bash` のあとに
+`-s -- pause`、`-s -- resume`、`-s -- teardown` のどれかを付けます。EC2 1 台の構成では、`bash` の前に
+`AF_INSTALL_TARGET=ec2-single` も付けます。`--yes` がなければ、
+`pause` と `teardown` は計画を表示するだけです。課金が続くものや削除されるものがあるので、
+先にガイドを確認してください：[EC2 1 台](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/aws-ec2-single.ja.md)、
+[ECS の一時停止と再開](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/aws-ecs/lifecycle.ja.md)、
+[ECS の撤去](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/aws-ecs/teardown.ja.md)。
+
 ### EC2 1 台への導入
 
 [AWS CloudShell での導入](#aws-cloudshell-での導入) で `ec2-single` を選びます。
@@ -238,13 +246,19 @@ Agent Fleet は、Claude Code、Codex、GitHub Copilot などのコーディン�
 | ![3 ペイン表示。チャットミラー、shell セッションに繋がった稼働中ターミナル、作業ツリーの変更一覧とコミット欄](docs/img/split-ja.webp) | ![ペイン分割。左にブランチレーン付きのコミットグラフ、右に選択したコミットの差分](docs/img/scm-ja.webp) |
 | **ペイン分割**：ミラー・ターミナル・変更一覧を並べて表示します。各ペインは別タブへ切り離せます。 | **git はコンソールの中で**：左にコミットグラフ、右にそのコミットの差分を表示します。stage とコミットも、作業コピー・worktree ごとに行えます。 |
 | ![使用量タブ。30 日分の機能別トークンを積み上げ棒で表示し、消費トークン・呼び出し・キャッシュ読取・API 換算相当額・未計測の呼び出しの KPI タイル、機能別・エージェント別・モデル別の内訳が並ぶ](docs/img/usage-ja.webp) | ![shell セッションに繋がったターミナルペイン。ビルドと git status を流したところ](docs/img/terminal-ja.webp) |
-| **トークンの使い道が見える**：機能別・エージェント別・モデル別に、24時間 / 7日 / 30日の範囲で見られます。トークンを報告しない呼び出しは 0 ではなく「未計測」として別に数えます。 | **ターミナルもそのまま**：エージェントでも素の shell でも、稼働中の PTY にアタッチできます。 |
+| **トークンの使い道が見える**：機能別・エージェント別・モデル別に、24時間 / 7日 / 30日の範囲で見られます。トークンを報告しない呼び出しは 0 ではなく「未計測」として別に数えます。 | **ターミナルもそのまま**：素の shell や、ターミナル（CLI）で起動したエージェントのセッションは、稼働中の PTY にアタッチできます。マネージドのセッションはチャットの表示だけです。 |
 | ![セッション一覧。稼働中のセッションをリポジトリごとに 1 枚ずつカードで並べ、状態チップ・モデル・コンテキスト使用率が載る](docs/img/overview-ja.webp) | ![フリート俯瞰図。1 セッション 1 レーンを時間軸に描き、子は親の下、セッション間のやり取りは矢印、各レーンに状態チップ](docs/img/fleetgraph-ja.webp) |
 | **稼働中のセッションを一望**：1 セッション 1 枚のカードをリポジトリと家系ごとに並べ、あなたの返事を待っているものは色で目立ちます。 | **フリートを時間で見る**：1 セッション 1 レーンで描き、子は親の下に置き、セッション間のやり取りは矢印で示します。一日の中を動かして拡大縮小できます。 |
 | ![開始画面。スペースで始める（開いている）・リポジトリで始める・その他の 3 つの区画、プロンプト欄、エージェント・経路・モデルを選ぶ帯、始める内容を名前にしたボタン](docs/img/start-ja.webp) | ![稼働中ビュー。いま動いているものとあなたを待っているセッションを、リポジトリとスペースごとのカードで並べ、自動実行の区画は畳まれている](docs/img/active-ja.webp) |
 | **スペースかリポジトリで始める**：最初のプロンプトを書き、次に場所を選びます。エージェント・経路・モデルは 1 本の帯で選びます。 | **動いているもの、待っているもの**：リポジトリとスペースごとのカード。自動実行とスケジュール実行は、畳まれた専用の区画に入ります。 |
 
 <sub>スクリーンショットはデモ用データです。英語表示の同じ画面は [README.md](README.md) にあります。</sub>
+
+アシスタントを開くと、対応待ちの内容を毎日のまとめで確認できます。
+[アシスタントのガイド](https://github.com/k-k1/agent-fleet/blob/main/guide/user/chat/assistant.ja.md)
+
+複数のリポジトリにまたがる仕事では、指示とリポジトリの一覧をプロジェクトに一度書いておけば、
+そこから最初の依頼を付けて始めるセッションに両方が渡ります。[プロジェクトのガイド](https://github.com/k-k1/agent-fleet/blob/main/guide/user/sessions/projects.ja.md)
 
 テナント管理者が Microsoft Entra のアプリを登録すると、エージェントは、サインインしたメンバーとして
 Microsoft Teams のチャネルとスレッドを読み、メンバーが 1 件ずつ承認した投稿を送れます。[Microsoft Teams ガイド](https://github.com/k-k1/agent-fleet/blob/main/guide/user/integrations/teams.ja.md)

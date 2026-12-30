@@ -32,10 +32,19 @@ For Kubernetes and other deployment options, see the [operator guide](guide/oper
 ## Work with agent sessions
 
 - Run sessions in parallel and see which ones are active or waiting for input. Answer questions, review plans, and respond to permission prompts from the Console.
+- Open the Assistant for a daily summary of what waits for you, from questions and pull requests to uncommitted work.
 - Delegate reviews to child sessions and inspect their relationships in the fleet graph.
+- Write instructions and a list of repositories once in a [project](guide/user/sessions/projects.md), for work that spans several of them. Sessions started there with a first task get both.
 - Schedule sessions or run work from memo queues. Supported sessions can resume when usage limits reset.
 - Respond from a mobile browser or from a connected Slack or Discord thread. Deployment administrators can enable Web Push notifications.
 - Share Agent Fleet memory across agent kinds by opting in. View reported token usage by feature, agent, and model. Calls without token counts are tracked separately.
+
+It also connects to the services your team uses:
+
+- [Git hosting](guide/user/code/connect-git.md): GitHub, Bitbucket, GitLab, and Gitea or Forgejo.
+- [Microsoft Teams](guide/user/integrations/teams.md): once a tenant administrator sets it up, agents read channels and threads as the signed-in member, and by default post only after that member approves.
+- [MCP servers](guide/user/integrations/mcp-servers.md): add your own, or find them in the MCP catalog where it is enabled.
+- [Workspace SSH](guide/user/workspace/ssh.md) (preview, off by default): reach your own workspace with `ssh`, `sftp`, or a desktop agent app.
 
 ![Demo showing two agents working in separate Git worktrees, a permission request answered on a phone, and the session list and changed files in the Console](docs/img/demo-day-en.webp)
 

@@ -49,6 +49,14 @@ put `AF_VERSION=x.y.z` before `bash` on the right side of the pipe, replacing
 the other answers listed in the deployment guide via `AF_INSTALL_*` variables
 or the file named by `AF_INSTALL_ANSWERS`, and `AF_INSTALL_YES=1`.
 
+The same installer pauses, resumes and tears down a deployment: put `-s -- pause`,
+`-s -- resume` or `-s -- teardown` after `bash`, and `AF_INSTALL_TARGET=ec2-single`
+before it for a single EC2 instance. Without `--yes`, `pause` and `teardown`
+only print their plan. Read the guide first, because some resources keep billing or are
+deleted: [single EC2](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/aws-ec2-single.md#pause-resume-and-tear-down-from-aws-cloudshell),
+[ECS pause and resume](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/aws-ecs/lifecycle.md),
+[ECS teardown](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/aws-ecs/teardown.md).
+
 ### Installing on a single EC2 instance
 
 Choose `ec2-single` in the [AWS CloudShell installer](#installing-from-aws-cloudshell).
@@ -260,7 +268,7 @@ their own agent account.
 | ![Three panes: the chat mirror, a live terminal attached to a shell session, and the repository's working-tree changes with a commit box](docs/img/split-en.webp) | ![Split panes: the commit graph with branch lanes on the left, the selected commit's diff on the right](docs/img/scm-en.webp) |
 | **Split panes**: the mirror, a live terminal and the working-tree changes side by side. Each pane can also pop out into its own tab. | **Real git, in the console**: the commit graph beside the selected commit's diff, with staging and commit, for each working copy and worktree. |
 | ![Usage tab: a stacked per-feature token chart over 30 days, KPI tiles for tokens, calls, cache reads, API-equivalent cost and unmeasured calls, and breakdowns by feature, agent and model](docs/img/usage-en.webp) | ![A terminal pane attached to a shell session, showing a build and a git status run](docs/img/terminal-en.webp) |
-| **See where the tokens went**: token use by feature, agent and model, over 24h / 7d / 30d. Calls that report no tokens are counted separately, never as zero. | **A real terminal, too**: every session (agent or plain shell) can be attached as a live PTY. |
+| **See where the tokens went**: token use by feature, agent and model, over 24h / 7d / 30d. Calls that report no tokens are counted separately, never as zero. | **A real terminal, too**: attach a plain shell, or an agent session started as Terminal (CLI), as a live PTY. Managed sessions show the chat only. |
 | ![Sessions overview: one card per running session, grouped by repository, with the state chip, model and context usage on each](docs/img/overview-en.webp) | ![Fleet graph: one lane per session on a time axis, children under their parent, arrows for what passed between sessions, and each lane's state chip](docs/img/fleetgraph-en.webp) |
 | **Every running session at a glance**: one card per session, grouped by repository and family. The ones waiting on you are coloured so they stand out. | **The fleet over time**: one lane per session, children under their parent, and arrows for what passed between them. Pan and zoom through the day. |
 | ![Start screen: three sections, Start in a space (open), Start in a repository and Other; a prompt box, a strip with the agent, route and model, and a button naming what it starts](docs/img/start-en.webp) | ![Active view: sessions running now and waiting for you, as cards grouped by repository and space, with a folded Auto-run group](docs/img/active-en.webp) |
@@ -268,6 +276,12 @@ their own agent account.
 
 <sub>Screenshots use a demo dataset; the same views in Japanese are in
 [README.ja.md](README.ja.md).</sub>
+
+Open the Assistant for a daily summary of what waits for you.
+[Assistant guide](https://github.com/k-k1/agent-fleet/blob/main/guide/user/chat/assistant.md)
+
+For work that spans several repositories, write the instructions and the list of repositories
+once in a project. Sessions started there with a first task get both. [Projects guide](https://github.com/k-k1/agent-fleet/blob/main/guide/user/sessions/projects.md)
 
 Once a tenant administrator registers a Microsoft Entra app, agents can read Microsoft Teams
 channels and threads as the signed-in member, and post after that member approves each message.
