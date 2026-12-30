@@ -24,15 +24,42 @@ Click "**Assistant**" at the top of the "**Assistants**" view. The pane has two 
 
 | Tab | What it shows |
 |---|---|
-| **Conversation** | A summary written the first time you open the pane each day: up to three things that wait for you, and how many more there are. Earlier summaries stay, and each entry says when its state has changed since. |
+| **Conversation** | What the Assistant wrote: a summary each day and messages during the day. Earlier messages stay, and each entry says when its state has changed since. |
 | **To do** | Everything that waits, by kind: sessions that need an answer or whose last turn failed, pull requests, working copies with uncommitted or unpushed work, sign-ins that ended, work items, schedules, and message queues. |
 
-- No AI model writes these messages, so they use no tokens.
-- Nothing is started, answered or changed for you. The buttons open the session, pull request, schedule or setting concerned.
-- What could not be checked is listed under "**Not fully known**".
-- The reload button collects the present state again.
-- While the workspace is stopped, only work items, schedules and message queues are shown. Opening the pane does not start the workspace.
+What could not be checked is listed under "**Not fully known**". The reload button collects the present state again. While the workspace is stopped, only work items, schedules and message queues are shown. Opening the pane does not start the workspace.
+
+### What the Assistant writes, and when
+
+| Message | When |
+|---|---|
+| Daily summary | At 08:00 in your time zone while the workspace runs, or else when you first open the pane after that. It names up to three things and how many more there are. |
+| Message during the day | When something happens: failed checks or a conflict, a pull request that is ready to merge, a sign-in that ended, a failed turn, or a session that has waited for you for 15 minutes. At most five a day, and none from 22:00 to 08:00, unless you change that. |
+| "**New summary**" | When you press it. |
+
+- A model writes these texts through Claude Code, with at most one model call for each message. The states and the buttons come from Agent Fleet.
+- Nothing is sent to a model before the Assistant's first message, which names the destination, was on your screen. When the destination changes, you are told again first.
+- What a model is given is taken from "**To do**" (titles, branches, states) and from the beginnings of your sessions' questions and recent last answers. Text that looks like a secret is left out.
+- When Claude Code is not signed in or not allowed, or a call fails, the message has fixed wording.
+
+### Act on it
+
+- "**Start**" on a pull request that needs work starts a session with exactly the first prompt and the settings that are shown. "**Edit**" opens the launch dialog instead.
+- When a session's question can be answered here, its options are buttons. A press is your answer to the session.
+- Other buttons open the session, pull request, schedule or setting concerned.
+- Nothing is started, answered or changed until you press a button.
 - To ask something, type at the bottom of **Conversation** and press "**Ask**". A chat with the Agent Fleet Assistant opens with your text as a draft; send it there.
+
+### Choose what it writes
+
+Under **⚙ Settings → Assistant**, while the workspace is running:
+
+| Setting | Description |
+|---|---|
+| Let the Assistant write by itself | When off, there are no messages during the day, and the daily summary has fixed wording and is written only when you open the pane. "**New summary**" still works. |
+| Messages during the day, at most | What happens beyond the limit stands in "**To do**" alone. A new limit counts from the next day. |
+| Quiet hours from / until | No message is written during the day in these hours. |
+| Let it read your sessions' questions and last answers | When off, the Assistant knows that a session waits, but not what it asks. |
 
 ## Start a chat
 
