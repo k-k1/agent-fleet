@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api, getTenant, getUser } from "../../core/api/client.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 
 export interface SharedSession {
   id: string;
@@ -116,6 +117,15 @@ export const useMySharesStore = create<MySharesStore>((set) => ({
     return sharesShown >= mine;
   },
 }));
+
+// A switch of workspace or account drops the list at once, not at the next poll: an open share
+// dialog and the rows' marks would show the previous member's shares until then. Read again rather
+// than only cleared, so that the dialog does not say nothing is shared while the poll is awaited.
+useTenantStore.subscribe?.((s, prev) => {
+  if (s.tenant === prev.tenant && s.identityRev === prev.identityRev) return;
+  // Before the first read there is no list to drop, and whoever wants one asks for it.
+  if (sharesAsked > 0) void useMySharesStore.getState().refresh();
+});
 
 export function startMySharesPolling(): () => void {
   const load = () => { if (!document.hidden) void useMySharesStore.getState().refresh(); };
