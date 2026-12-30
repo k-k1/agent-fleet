@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -196,5 +198,70 @@ func TestTrashGoesOnWithoutAnUnreadableInjectionRecord(t *testing.T) {
 	}
 	if _, ok := session.ReadMeta("sinject4"); !ok {
 		t.Fatal("the session did not come back")
+	}
+}
+
+// Some senders record a prompt only once it was delivered. A record that lands after the archive was
+// written is in no archive, so the delete stops, for a session on its own and with its folder.
+func TestTrashStopsForAPromptRecordedMeanwhile(t *testing.T) {
+	for _, before := range []string{"", `[{"text":"first","source":"slack"}]`} {
+		for name, trash := range map[string]func(m session.Meta) error{
+			"sinject5": func(m session.Meta) error { _, _, err := trashSession(m, false); return err },
+			"sinject6": func(m session.Meta) error {
+				_, err := removeWithShellTrash([]session.Meta{m}, func(session.Meta) bool { return true }, func() error { return nil })
+				return err
+			},
+		} {
+			cacheTestHome(t)
+			tmuxSays(t, tmuxNoServer)
+			session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindShell})
+			file := sessionx.SessionInjectionsPath(name)
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if before != "" {
+				if err := os.WriteFile(file, []byte(before), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			after := []byte(`[{"text":"first","source":"slack"},{"text":"late","source":"slack"}]`)
+			prev := trashAfterArchive
+			trashAfterArchive = func(session.Meta) {
+				if err := os.WriteFile(file, after, 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			m, _ := session.ReadMeta(name)
+			err := trash(m)
+			trashAfterArchive = prev
+			if err == nil {
+				t.Fatalf("%s: deleted with a record that is in no archive", name)
+			}
+			if _, ok := session.ReadMeta(name); !ok {
+				t.Fatalf("%s: the session is gone", name)
+			}
+			if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, after) {
+				t.Fatalf("%s: record = %q, %v", name, got, err)
+			}
+			if trashHolds(t, name) {
+				t.Fatalf("%s: the aborted trash left its archive behind", name)
+			}
+		}
+	}
+}
+
+// A record that could not be removed is the text still on disk: the delete is done by then, so it
+// has to be said.
+func TestTrashReportsAnInjectionRecordLeftBehind(t *testing.T) {
+	cacheTestHome(t)
+	if err := os.MkdirAll(filepath.Join(sessionx.SessionInjectionsPath("sinject7"), "x"), 0o700); err != nil { // not removable
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	removeSessionSideFiles("sinject7")
+	if !strings.Contains(out.String(), "trash sinject7: could not remove the record of injected prompts") {
+		t.Fatalf("log = %q", out.String())
 	}
 }

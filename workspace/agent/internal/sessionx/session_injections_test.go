@@ -29,7 +29,9 @@ func TestInjectionIsNotRecordedForADeletedSession(t *testing.T) {
 		}
 		release()
 	})
-	RemoveSessionInjections("sgone1")
+	if err := RemoveSessionInjections("sgone1"); err != nil {
+		t.Fatal(err)
+	}
 	recordOperatorInjection("sgone1", "after")
 	if _, err := os.Stat(SessionInjectionsPath("sgone1")); !os.IsNotExist(err) {
 		t.Fatalf("a late record outlived the session: %v", err)

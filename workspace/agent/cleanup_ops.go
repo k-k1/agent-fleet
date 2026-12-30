@@ -148,6 +148,7 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 	// this much; anything beyond it at removal time was written after, and is not in the gz.
 	before := transcriptSizes(m)
 	_, prompt, _ := sessionx.UndeliveredProjectPrompt(m) // an error here refuses the archive below
+	injected, _ := injectionRecord(m.Name)
 	arch, err := archiveSessionForDelete(m)
 	if err != nil {
 		return "", sessionx.TrashErrArchive, err
@@ -173,6 +174,8 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 			abort, code, why = true, sessionx.TrashErrResumed, "the session was resumed while it was being moved to the trash; nothing was deleted"
 		case projectPromptMoved(m, cur, prompt):
 			abort, code, why = true, sessionx.TrashErrResumed, "the session's first task was being sent while it was being moved to the trash; nothing was deleted"
+		case injectionsMoved(m.Name, injected):
+			abort, code, why = true, sessionx.TrashErrResumed, "a prompt was sent into the session while it was being moved to the trash; nothing was deleted"
 		default:
 			if err := sessionx.PreserveQueueMoveBeforeTrash(cur); err != nil {
 				abort, code, why = true, sessionx.TrashErrArchive, err.Error()
@@ -260,9 +263,10 @@ func removeWithShellTrash(shells []session.Meta, belongs func(session.Meta) bool
 	}
 
 	type preparedShell struct {
-		meta   session.Meta
-		id     string
-		staged *session.StagedMeta
+		meta     session.Meta
+		id       string
+		injected []byte
+		staged   *session.StagedMeta
 	}
 	var prepared []preparedShell
 	committed := false
@@ -301,11 +305,12 @@ func removeWithShellTrash(shells []session.Meta, belongs func(session.Meta) bool
 			return name, errors.New("session is running or locked")
 		}
 		usagesvc.FinalizeSessionUsage(m)
+		injected, _ := injectionRecord(name)
 		id, err := archiveSessionForDelete(m)
 		if err != nil {
 			return name, err
 		}
-		prepared = append(prepared, preparedShell{meta: m, id: id})
+		prepared = append(prepared, preparedShell{meta: m, id: id, injected: injected})
 		if trashAfterArchive != nil {
 			trashAfterArchive(m)
 		}
@@ -330,7 +335,7 @@ func removeWithShellTrash(shells []session.Meta, belongs func(session.Meta) bool
 			case !belongs(cur):
 				failed = ""
 				continue
-			case !reflect.DeepEqual(p.meta, cur):
+			case !reflect.DeepEqual(p.meta, cur) || injectionsMoved(cur.Name, p.injected):
 				err = errors.New("session changed while preparing its archive; try again")
 			default:
 				if err = sessionx.PreserveQueueMoveBeforeTrash(cur); err != nil {
@@ -496,7 +501,9 @@ func removeSessionSideFiles(name string) {
 	sessionx.RemoveHandoffProposals(name)
 	sessionx.RemoveSessionMarks(name)
 	sessionx.RemoveProjectPrompt(name) // the member's task and the project's instructions
-	sessionx.RemoveSessionInjections(name)
+	if err := sessionx.RemoveSessionInjections(name); err != nil {
+		log.Printf("trash %s: could not remove the record of injected prompts: %v", name, err)
+	}
 	removeSessionTranslations(name)
 	kiro.ForgetRecorder(name) // the kiro ACP recorder holds every ACP message of the session
 	// The throwaway directory ($AF_WORK_DIR) goes too: by definition nothing in it is
@@ -700,18 +707,35 @@ func addTerminalHistoryPayload(m session.Meta, as *cleanupArchivedSession, paylo
 // marks and folds their turns in the chat view. The prompts themselves are in the conversation, so
 // a record that cannot be read is logged and left out rather than refusing the delete.
 func addInjectionsPayload(name string, as *cleanupArchivedSession, payloads map[string][]byte) {
-	src := sessionx.SessionInjectionsPath(name)
-	b, err := readArchivable(src)
+	b, err := injectionRecord(name)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("trash %s: the record of injected prompts was not archived: %v", name, err)
-		}
+		log.Printf("trash %s: the record of injected prompts was not archived: %v", name, err)
+	}
+	if b == nil {
 		return
 	}
 	entry := "sessions/" + idSlug(name) + "/injections.json"
 	payloads[entry] = b
-	as.JSONLPaths = append(as.JSONLPaths, src)
+	as.JSONLPaths = append(as.JSONLPaths, sessionx.SessionInjectionsPath(name))
 	as.JSONLNames = append(as.JSONLNames, entry)
+}
+
+// injectionRecord is the stored record of the prompts sent into a session, nil when there is none.
+func injectionRecord(name string) ([]byte, error) {
+	b, err := readArchivable(sessionx.SessionInjectionsPath(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
+}
+
+// injectionsMoved reports whether a prompt was recorded since archived was read. Some senders
+// record only after the prompt was delivered, so its turn can be in the archive without its
+// record, and the delete would drop the only copy. The caller holds the meta lock, which a record
+// takes. What cannot be read is not in the archive either way and does not count as a change.
+func injectionsMoved(name string, archived []byte) bool {
+	now, err := injectionRecord(name)
+	return err == nil && !bytes.Equal(now, archived)
 }
 
 // readArchivable reads p, refusing a file a restore could not read back

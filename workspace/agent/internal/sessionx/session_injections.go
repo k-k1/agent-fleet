@@ -154,7 +154,7 @@ func SessionInjectionsPath(name string) string { return injectionStore.Path(name
 
 // RemoveSessionInjections drops a deleted session's injected prompts. Call it once the meta is
 // gone: from then on storeInjection writes nothing for the name.
-func RemoveSessionInjections(name string) { injectionStore.Remove(name) }
+func RemoveSessionInjections(name string) error { return injectionStore.Delete(name) }
 
 // recordInjection remembers a prompt injected into a session, tagged with its origin, so the
 // transcript can attribute the matching user turn. Deduped by text (a resend needn't
