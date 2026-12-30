@@ -35,6 +35,8 @@ var assistantRelays = []agentRelay{
 	{route: "GET /api/assistant/voice", passive: true},
 	// That the first message was shown, and when the Assistant writes. Signed, so that nothing in the workspace can turn it on.
 	{route: "POST /api/assistant/voice", passive: true, sign: signBody},
+	// "Later" and "Not needed". Signed, so that nothing in the workspace hides what waits.
+	{route: "POST /api/assistant/hide", passive: true, sign: signBody},
 	// The member's press on an option of a session's question. Its receipt is the answer's own.
 	{route: "POST /api/assistant/answer", audit: auditAs("session.answer", nil), auditAnswer: assistantAnswered, auditReceipt: true,
 		auditAnswerBudget: time.Minute, sign: signBody, wrapped: true},

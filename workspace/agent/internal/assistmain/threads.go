@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -85,6 +86,12 @@ type Thread struct {
 	Archived bool   `json:"archived,omitempty"`
 	// Gone: the session was deleted. Its lines stay, without an action.
 	Gone bool `json:"gone,omitempty"`
+	// From are the sources its first prompt was made from, absent from an earlier Agent.
+	From []string `json:"from,omitempty"`
+}
+
+func sameThreads(a, b []Thread) bool {
+	return slices.EqualFunc(a, b, func(x, y Thread) bool { return reflect.DeepEqual(x, y) })
 }
 
 // Offer is a start the member can press for a fact. Everything it is bound to stands here.
@@ -114,10 +121,10 @@ func (k *Keeper) offerOf(f assistfacts.Fact) (Offer, bool) {
 	return Offer{Key: f.Key, Version: f.Version, Folder: f.Work.Folder, Branch: f.Work.Branch, Beside: f.Work.Beside, Launch: l, Whole: whole && l.Branch == f.Work.Branch}, true
 }
 
-func (k *Keeper) offers(facts []assistfacts.Fact) []Offer {
+func (k *Keeper) offers(facts []assistfacts.Fact, h hides) []Offer {
 	out := []Offer{}
 	for _, f := range facts {
-		if o, ok := k.offerOf(f); ok {
+		if o, ok := k.offerOf(f); ok && !h.off(sourceOf(Fact{Fact: f})) {
 			out = append(out, o)
 		}
 	}
@@ -177,7 +184,7 @@ func (k *Keeper) Start(ctx context.Context, p Press) (Pressed, error) {
 		return Pressed{}, ErrStale
 	}
 	t := Thread{ID: uuid.NewString(), Key: fact.Key, Version: fact.Version, Item: fact.Item, State: ThreadStarting, At: k.stamp()}
-	if out, found, err := k.claim(ctx, t); found || err != nil {
+	if out, found, err := k.claim(ctx, &t, p.Prompt, Fact{Fact: fact}); found || err != nil {
 		return out, err
 	}
 	title := []rune(fact.Item)
@@ -211,8 +218,8 @@ func (k *Keeper) startedIn(threads []Thread, key, version string) (Pressed, bool
 	}
 }
 
-// claim writes t down unless the occurrence was started before.
-func (k *Keeper) claim(ctx context.Context, t Thread) (Pressed, bool, error) {
+// claim writes t down, with the sources prompt was made from, unless the occurrence was started before.
+func (k *Keeper) claim(ctx context.Context, t *Thread, prompt string, f Fact) (Pressed, bool, error) {
 	unlock, err := k.lock()
 	if err != nil {
 		return Pressed{}, false, err
@@ -225,6 +232,18 @@ func (k *Keeper) claim(ctx context.Context, t Thread) (Pressed, bool, error) {
 	if out, found, err := k.startedIn(threads, t.Key, t.Version); found {
 		return out, true, err
 	}
+	v, err := k.voice()
+	if err != nil {
+		return Pressed{}, false, err
+	}
+	rec, err := k.load()
+	if err != nil {
+		return Pressed{}, false, err
+	}
+	// The member sees it without that part once the view was read again.
+	if t.From = rec.madeFrom(prompt, f); v.lapsed(t.From) {
+		return Pressed{}, false, ErrStale
+	}
 	threads = slices.DeleteFunc(threads, func(old Thread) bool {
 		at, err := time.Parse(time.RFC3339, old.At)
 		return err == nil && k.Now().Sub(at) > keepThread && k.Over(old.Key, old.Version)
@@ -232,7 +251,7 @@ func (k *Keeper) claim(ctx context.Context, t Thread) (Pressed, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return Pressed{}, false, err
 	}
-	if err := k.saveThreads(append(threads, t)); err != nil {
+	if err := k.saveThreads(append(threads, *t)); err != nil {
 		return Pressed{}, false, err
 	}
 	if k.launching == nil {
@@ -296,7 +315,7 @@ func (t Thread) message(event, at string) Message {
 
 // follow brings the threads up to date and adds a line for each that waits or has ended since it was
 // last looked at.
-func (k *Keeper) follow(rec *record, facts []assistfacts.Fact) {
+func (k *Keeper) follow(rec *record, facts []Fact) {
 	for i := range rec.Threads {
 		t := &rec.Threads[i]
 		if t.Session != "" && !t.Told {
@@ -312,7 +331,7 @@ func (k *Keeper) follow(rec *record, facts []assistfacts.Fact) {
 	}
 }
 
-func (k *Keeper) look(rec *record, t *Thread, facts []assistfacts.Fact) {
+func (k *Keeper) look(rec *record, t *Thread, facts []Fact) {
 	s := k.Sight(t.Session, t.Created)
 	if !s.Read {
 		return
@@ -328,8 +347,8 @@ func (k *Keeper) look(rec *record, t *Thread, facts []assistfacts.Fact) {
 			m := t.message(EventEnded, cmp.Or(s.EndedAt, k.stamp()))
 			m.Thread.Outcome = s.Outcome
 			rec.say(m)
-		} else if at := slices.IndexFunc(facts, func(f assistfacts.Fact) bool {
-			return waits(f) && len(f.Sessions) > 0 && f.Sessions[0].Name == t.Session
+		} else if at := slices.IndexFunc(facts, func(f Fact) bool {
+			return waits(f.Fact) && len(f.Sessions) > 0 && f.Sessions[0].Name == t.Session
 		}); at >= 0 && facts[at].Version != t.Waits {
 			t.Waits = facts[at].Version
 			m := t.message(EventWaits, facts[at].Since)

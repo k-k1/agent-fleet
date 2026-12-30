@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
@@ -25,6 +26,8 @@ type Voice struct {
 	NoExtracts bool `json:"noExtracts,omitempty"`
 	// day is kept in a file of its own: an older Agent that saves this one drops what it does not know.
 	day dayVoice
+	// hides has its own file for the same reason.
+	hides hides
 }
 
 // dayVoice is what the member was told and chose about the messages during the day.
@@ -112,6 +115,8 @@ type VoiceView struct {
 	Quiet Quiet `json:"quiet"`
 	// Today is the limit of the day that has begun, when that is another one.
 	Today *int `json:"today,omitempty"`
+	// Sources are those the member can turn off.
+	Sources []SourceChoice `json:"sources"`
 	// Latest is the newest message, by which an open view knows that it is behind. Of GET alone.
 	Latest string `json:"latest,omitempty"`
 }
@@ -120,6 +125,18 @@ type VoiceView struct {
 // not known yet is settled by the call itself (chatx.OneShotDenyAllTo).
 func (w *VoiceView) reaches(v Voice) bool {
 	return w != nil && (w.Checking || w.To != nil && v.Seen != nil && *w.To == *v.Seen)
+}
+
+// SourceChoice is a source of the facts and whether it is off.
+type SourceChoice struct {
+	Name string `json:"name"`
+	Off  bool   `json:"off"`
+}
+
+// SourceChange turns a source off or on. Without Off it says neither.
+type SourceChange struct {
+	Name string `json:"name"`
+	Off  *bool  `json:"off"`
 }
 
 // VoiceChange is one change of the voice; an absent field stays as it is.
@@ -132,10 +149,12 @@ type VoiceChange struct {
 	Terms int    `json:"terms"`
 	Limit *int   `json:"limit"`
 	Quiet *Quiet `json:"quiet"`
+	// Source turns one source off or on.
+	Source *SourceChange `json:"source"`
 }
 
 func (c VoiceChange) whole() bool {
-	return (c.Seen == nil || c.Seen.Whole()) && (c.Limit == nil || *c.Limit >= 0 && *c.Limit <= maxLimit) && (c.Quiet == nil || c.Quiet.whole())
+	return (c.Source == nil || c.Source.Off != nil && slices.Contains(allSources, c.Source.Name)) && (c.Seen == nil || c.Seen.Whole()) && (c.Limit == nil || *c.Limit >= 0 && *c.Limit <= maxLimit) && (c.Quiet == nil || c.Quiet.whole())
 }
 
 func (k *Keeper) voicePath() string { return filepath.Join(filepath.Dir(k.Path()), "voice.json") }
@@ -175,7 +194,10 @@ func (k *Keeper) voice() (Voice, error) {
 		log.Printf("assistant: the voice is damaged and is taken for off: %v", err)
 		v = Voice{Off: true, NoExtracts: true}
 	}
-	err = k.readDayVoice(&v.day)
+	if err := k.readDayVoice(&v.day); err != nil {
+		return v, err
+	}
+	v.hides, err = k.readHides()
 	return v, err
 }
 
@@ -201,6 +223,7 @@ func (k *Keeper) viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 	if v.day.Told && (out.To == nil || v.day.For != nil && *v.day.For == to) {
 		out.Shown = dayTerms
 	}
+	out.Sources = v.hides.choices()
 	if d, err := k.dayBook(); err == nil {
 		if d = d.at(k.Now(), k.localOf(k.Now()).Location(), v); d.Limit != out.Limit {
 			out.Today = &d.Limit
@@ -249,6 +272,19 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 	}
 	if c.Quiet != nil {
 		v.day.Quiet = c.Quiet
+	}
+	if c.Source != nil {
+		v.hides.Off = slices.DeleteFunc(slices.Clone(v.hides.Off), func(s string) bool { return s == c.Source.Name })
+		if *c.Source.Off {
+			v.hides.Off = append(v.hides.Off, c.Source.Name)
+		}
+		v.hides.broken = false
+		if err := k.saveHides(v.hides); err != nil {
+			return nil, err
+		}
+		if c == (VoiceChange{Source: c.Source}) { // it holds now: no other file can make it read as failed
+			return k.viewOf(v, to, known), nil
+		}
 	}
 	switch {
 	case !v.speaksByDay():

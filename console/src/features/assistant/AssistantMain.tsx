@@ -3,7 +3,7 @@
 //
 // Opening the view collects the facts again. It never starts the workspace: while that is stopped,
 // only what the Control Plane holds is shown, and the view says so.
-import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from "react";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -16,7 +16,7 @@ import { useSettings } from "../../lib/settings.ts";
 import { clearDraft, readDraft, saveDraft } from "../../lib/draft.ts";
 import { getTenant, getUser } from "../../core/api/client.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
-import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { useWorkspaceStore, wsStartBusy } from "../../core/store/workspace.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -27,17 +27,17 @@ import { ViewNav } from "../settings/parts/viewNav.tsx";
 import { chatCreate } from "../chat/api.ts";
 import { dropUnopened } from "../chat/dropUnopened.ts";
 import { openChatAsked } from "../chat/open.ts";
-import { assistantMain, assistantMessage, assistantRead, assistantVoice, LOOK, setAssistantVoice, TERMS, wasTold } from "./api.ts";
-import { useAssistantAsked } from "./open.ts";
+import { assistantHide, assistantMain, assistantMessage, assistantRead, assistantVoice, LOOK, setAssistantVoice, TERMS, wasTold } from "./api.ts";
+import { useAssistantAsked, useSettingsChanged } from "./open.ts";
 import { messageShown } from "./talk.ts";
 import { useNotificationStore } from "../notifications/store.ts";
 import { unseenAssistantEventIDs } from "../notifications/read.ts";
-import type { Destination, Fact, MainView, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
+import type { Destination, Fact, HideUntil, MainView, May, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
 import { FIRST, FirstMessage } from "./FirstMessage.tsx";
 import { factActions } from "./actions.ts";
 import { Answer, questionFor } from "./Answer.tsx";
 import { offerFor, Start, startPrompt, threadFor, ThreadMessage } from "./Start.tsx";
-import { factState, factTitle, factWhy, gapSources, gapWhy, groupFacts, KIND_ICONS, kindName, sourceName } from "./facts.ts";
+import { factState, factTitle, factWhy, gapSources, gapWhy, groupFacts, KIND_ICONS, kindName, lapsed, outOfSight, sourceName } from "./facts.ts";
 import "./assistant.css";
 
 // The guide assistant (workspace/agent/assistants.go: afAssistantID). Until the Assistant answers
@@ -86,11 +86,17 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const [lookNow, setLookNow] = useState(0);
   // The Agent writes no summary for a look. An older one would take it for a press.
   const knowsLook = useRef(false);
+  // Counts the answers to "Later" and the like: a load that was under way meanwhile holds an older state.
+  const hides = useRef(0);
+  // What the settings answered since the last load began, also before there is a view.
+  const changed = useRef<May | undefined>(undefined);
+  const [hiding, setHiding] = useState(false);
   const prefix = useId();
   const panel = useRef<HTMLDivElement>(null);
 
   const putVoice = useCallback((v: Voice) => {
-    setView((now) => now && { ...now, voice: v });
+    // What it may look at goes with the facts of the last load: this answer can be of before a change.
+    setView((now) => now && { ...now, voice: { ...v, ...(now.voice && { sources: now.voice.sources, extracts: now.voice.extracts }) } });
     // The same destination stays the same object: a new one would be reported as shown once more. One
     // that is no longer the destination goes: reporting it would take the place of the present one's.
     const { to } = v;
@@ -111,6 +117,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     asking.current = !look;
     const notices = unseenAssistantEventIDs(useNotificationStore.getState().items, () => true);
     const mine = ++seq.current;
+    const hidesThen = hides.current;
+    changed.current = undefined;
     setLoading(true);
     const r = await assistantMain(look && knowsLook.current ? LOOK : refresh).catch(() => null);
     if (mine !== seq.current || rev !== getFoldScopeRev()) return false;
@@ -128,7 +136,14 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     if (look && r.workspace !== "read") return false;
     knowsLook.current = r.voice?.terms !== undefined;
     setFailed(false);
-    setView({ ...r, messages: r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? drop(m) : m)) });
+    const messages = r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? drop(m) : m));
+    const older = hidesThen !== hides.current;
+    const may = changed.current as May | undefined; // set while the answer was awaited
+    setView((now) => {
+      // The Control Plane's facts alone: what is hidden goes on being so.
+      if (r.workspace === "failed") return { ...r, hidden: now?.hidden, voice: now?.voice };
+      return { ...r, messages, hidden: older ? (now?.hidden ?? r.hidden) : r.hidden, voice: r.voice && { ...r.voice, ...may } };
+    });
     if (r.voice) putVoice(r.voice);
     if (r.voice && !wasTold(r.voice)) shownFor.current = null; // another tab can have been told of another one
     // Without a message of its own the press waits for the summary that is being written. With none
@@ -235,6 +250,35 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     return true;
   };
   const reload = useCallback(() => load(), [load]);
+  // One at a time: of two answers it would not be known which state is the later one.
+  const hide = async (f: Fact, until: HideUntil) => {
+    if (hiding) return;
+    setHiding(true);
+    const pressed = document.activeElement;
+    const r = await assistantHide(f, until).catch(() => null);
+    if (rev !== getFoldScopeRev()) return;
+    setHiding(false);
+    if (!r || "error" in r || !Array.isArray(r.hidden)) {
+      toast(tr("asst.main.voice.failed"), { kind: "error" });
+      return;
+    }
+    hides.current++;
+    setView((now) => now && { ...now, hidden: r.hidden });
+    // The button that was pressed goes away. A member who went on meanwhile stays where they are.
+    if (document.activeElement === pressed || document.activeElement === document.body) panel.current?.focus({ preventScroll: true });
+  };
+  const settingsChanged = useSettingsChanged((s) => s.n);
+  const settingsThen = useRef(settingsChanged);
+  useEffect(() => {
+    if (settingsThen.current === settingsChanged) return;
+    settingsThen.current = settingsChanged;
+    const { may } = useSettingsChanged.getState();
+    if (may) {
+      changed.current = may;
+      setView((now) => now && { ...now, voice: now.voice && { ...now.voice, ...may } });
+    }
+    void load(undefined, true);
+  }, [settingsChanged, load]);
   const turn = async (off: boolean) => {
     if (!(await changeVoice({ off }))) toast(tr("asst.main.voice.failed"), { kind: "error" });
   };
@@ -351,7 +395,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     panel.current?.focus(); // the button that was pressed goes away with its panel
   };
 
-  const count = view?.facts.length ?? 0;
+  const count = view ? inSight(view).length : 0;
+  const startWs = useWorkspaceStore((s) => s.start);
   return (
     <div className="asstmain">
       <ViewHead
@@ -384,24 +429,36 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
         </p>
       )}
       {view && view.workspace !== "read" && (
-        <p className="asstmain-note" role="status">
-          {tr(view.workspace === "stopped" ? "asst.main.stopped" : "asst.main.agent_failed")}
-        </p>
+        <div className="asstmain-note">
+          <span role="status">{tr(view.workspace === "stopped" ? "asst.main.stopped" : "asst.main.agent_failed")}</span>
+          {view.workspace === "stopped" && wsState !== "running" && (
+            <div className="asstmain-actions">
+              <Button small variant="primary" icon="play" disabled={wsStartBusy(wsState)} onClick={() => void startWs()}>
+                {tr(wsStartBusy(wsState) ? "asst.main.start.busy" : "wsbar.start_ws")}
+              </Button>
+            </div>
+          )}
+        </div>
       )}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
+        <Hide.Provider value={{ busy: hiding, hide }}>
         {view && tab === "talk" && <Talk key={asked} goTo={goTo} view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage key={first === NOWHERE ? first : `${first.kind} ${first.route}`} to={first === NOWHERE ? undefined : first} voice={view.voice} turn={turn} />}>
             {view.workspace === "read" && view.voice && (
               <Foot voice={view.voice} pausedAbove={!!first} busy={loading || !!writing} onRefresh={refresh} turn={turn} />
             )}
           </Talk>}
         {view && tab === "todo" && <Todo view={view} reload={reload} />}
+        </Hide.Provider>
         {/* Mounted under both tabs: a press goes on while the member looks at the other one. */}
         <Ask hidden={tab !== "talk"} rev={rev} running={wsState === "running"} />
       </div>
     </div>
   );
 }
+
+const Hide = createContext<{ busy: boolean; hide(f: Fact, until: HideUntil): Promise<void> }>({ busy: false, hide: async () => {} });
+const inSight = (view: MainView) => view.facts.filter((f) => !outOfSight(f, view));
 
 const NONE: Thread[] = [];
 /** No model can be used: the first message tells of the messages in fixed wording. */
@@ -566,8 +623,8 @@ function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, first, child
     <div className="asstmain-body" ref={body}>
       {!has && (
         <div className="asstmain-msg">
-          <p>{tr(view.facts.length ? "asst.main.no_talk_some" : "asst.main.no_talk")}</p>
-          {view.facts.length > 0 && <Button onClick={onTodo}>{tr("asst.main.to_todo")}</Button>}
+          <p>{tr(inSight(view).length ? "asst.main.no_talk_some" : view.facts.length ? "asst.main.todo_rest" : "asst.main.no_talk")}</p>
+          {inSight(view).length > 0 && <Button onClick={onTodo}>{tr("asst.main.to_todo")}</Button>}
         </div>
       )}
       {messages.map((m, i) => (
@@ -578,7 +635,7 @@ function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, first, child
           {m.id === newFrom && i > 0 && <div className="asstmain-new">{tr("asst.main.new")}</div>}
           {m.kind === "thread" && m.thread ? (
             <ThreadMessage m={m} view={view} opens={opens}>
-              {latest.get(waitOf(m)?.key ?? "") === m.id && <Answer key={waitOf(m)!.version} f={waitOf(m)!} view={view} reload={reload} />}
+              {latest.get(waitOf(m)?.key ?? "") === m.id && !outOfSight(waitOf(m)!, view) && <Answer key={waitOf(m)!.version} f={waitOf(m)!} view={view} reload={reload} />}
             </ThreadMessage>
           ) : (
             <Summary m={m} view={view} onTodo={onTodo} reload={reload} starts={(key) => latest.get(key) === m.id} />
@@ -606,7 +663,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
       </time>
       <p>
         {said?.opening ||
-          (facts.length ? tCount(opening, facts.length + more) : tr(unsure.length ? "asst.main.opening_unsure" : "asst.main.opening_none"))}
+          (facts.length ? tCount(opening, facts.length + more) : tr(unsure.length ? "asst.main.opening_unsure" : m.hidden ? "asst.main.todo_rest" : "asst.main.opening_none"))}
       </p>
       {m.said && !said && (
         <p className="asstmain-faint" role="status">
@@ -614,7 +671,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
         </p>
       )}
       {facts.map((f) => (
-        <Proposal key={f.key} f={f} said={said?.proposals?.find((p) => p.key === f.key)} view={view} reload={reload} starts={starts(f.key)} />
+        <Proposal key={f.key} f={f} advises={!!said && !lapsed(said, view)} said={said?.proposals?.find((p) => p.key === f.key)} view={view} reload={reload} starts={starts(f.key)} />
       ))}
       {said && <p className="asstmain-faint">{tr("asst.main.said.by")}</p>}
       {unsure.length > 0 && (
@@ -634,12 +691,13 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
 }
 
 /** A fact of a message as it was then, with what became of it. The actions follow the present state. */
-function Proposal({ f, said, view, reload, starts }: { f: Fact; said?: SaidOf; view: MainView; reload(): Promise<boolean>; starts: boolean }) {
+function Proposal({ f, said, advises, view, reload, starts }: { f: Fact; said?: SaidOf; advises: boolean; view: MainView; reload(): Promise<boolean>; starts: boolean }) {
   const tr = useT();
   const state = factState(f, view);
   const opens = useOpens();
+  const hidden = "fact" in state && outOfSight(state.fact, view);
   return (
-    <div className={"asstmain-card" + (state.is === "gone" ? " asstmain-gone" : "")}>
+    <div className={"asstmain-card" + (state.is === "gone" || hidden ? " asstmain-gone" : "")}>
       <FactText f={f} />
       {said?.opinion && <p>{said.opinion}</p>}
       {said?.result && <p className="asstmain-faint">{tr("asst.main.said.result", { result: said.result })}</p>}
@@ -652,11 +710,16 @@ function Proposal({ f, said, view, reload, starts }: { f: Fact; said?: SaidOf; v
       )}
       {state.is === "gone" && <p className="asstmain-faint">{tr("asst.main.gone")}</p>}
       {state.is === "unknown" && <p className="asstmain-faint">{tr("asst.main.unknown")}</p>}
-      {"fact" in state && starts && (
-        <Start key={state.fact.key + state.fact.version} f={state.fact} advice={state.is === "same" ? said?.prompt : undefined} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
+      {"fact" in state && hidden && <HiddenNote f={state.fact} view={view} />}
+      {"fact" in state && !hidden && starts && (
+        <Start key={state.fact.key + state.fact.version} f={state.fact} advice={state.is === "same" && advises ? said?.prompt : undefined} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
       )}
-      {"fact" in state && starts && <Answer key={"answer" + state.fact.key + state.fact.version} f={state.fact} view={view} reload={reload} />}
-      {"fact" in state && <Actions f={state.fact} main={!(starts && (offerFor(state.fact, view) || questionFor(state.fact, view)))} />}
+      {"fact" in state && !hidden && starts && <Answer key={"answer" + state.fact.key + state.fact.version} f={state.fact} view={view} reload={reload} />}
+      {"fact" in state && !hidden && (
+        <Actions f={state.fact} main={!(starts && (offerFor(state.fact, view) || questionFor(state.fact, view)))}>
+          {starts && <HideButtons f={state.fact} view={view} />}
+        </Actions>
+      )}
     </div>
   );
 }
@@ -673,7 +736,36 @@ function FactText({ f }: { f: Fact }) {
   );
 }
 
-function Actions({ f, main }: { f: Fact; main?: boolean }) {
+/** "Later" and "Not needed", from an Agent that keeps them. */
+function HideButtons({ f, view }: { f: Fact; view: MainView }) {
+  const tr = useT();
+  const { busy, hide } = useContext(Hide);
+  if (!view.hidden || view.workspace !== "read") return null;
+  return (["day", "change"] as const).map((until) => (
+    <Button key={until} small variant="ghost" aria-disabled={busy || undefined} title={tr(`asst.main.hide.${until}_hint`)} aria-label={`${tr(`asst.main.hide.${until}`)}: ${factTitle(f)}`} onClick={() => void hide(f, until)}>
+      {tr(`asst.main.hide.${until}`)}
+    </Button>
+  ));
+}
+
+/** Why a fact is out of sight, and the way back. */
+function HiddenNote({ f, view }: { f: Fact; view: MainView }) {
+  const tr = useT();
+  const { busy, hide } = useContext(Hide);
+  const why = outOfSight(f, view);
+  if (!why) return null;
+  if (why === "off") return <p className="asstmain-faint">{tr("asst.main.hide.is_off")}</p>;
+  return (
+    <div className="asstmain-foot">
+      <span className="asstmain-faint">{tr(why.until ? "asst.main.hide.is_day" : "asst.main.hide.is_change")}</span>
+      <Button small disabled={view.workspace !== "read"} aria-disabled={busy || undefined} aria-label={`${tr("asst.main.hide.undo")}: ${factTitle(f)}`} onClick={() => void hide(f, "")}>
+        {tr("asst.main.hide.undo")}
+      </Button>
+    </div>
+  );
+}
+
+function Actions({ f, main, children }: { f: Fact; main?: boolean; children?: ReactNode }) {
   const tr = useT();
   const repos = useReposStore((s) => s.repos);
   // A popped-out tab has no left pane and no sign-in dialogs.
@@ -701,19 +793,24 @@ function Actions({ f, main }: { f: Fact; main?: boolean }) {
           </Button>
         ),
       )}
+      {children}
     </div>
   );
 }
 
 function Todo({ view, reload }: { view: MainView; reload(): Promise<boolean> }) {
   const tr = useT();
-  const gaps = gapSources(view.sources);
-  const whole = view.workspace === "read" && gaps.length === 0;
+  const gaps = gapSources(view);
+  const facts = inSight(view);
+  const hidden = view.facts.filter((f) => typeof outOfSight(f, view) === "object");
+  const off = view.voice?.sources?.filter((s) => s.off) ?? [];
+  const whole = view.workspace === "read" && gaps.length === 0 && !hidden.length && !off.length;
+  const [open, setOpen] = useState(false);
   return (
     <div className="asstmain-body">
       <p className="asstmain-faint">{tr("asst.main.as_of", { time: fmtDateTime(view.collectedAt) })}</p>
-      {view.facts.length === 0 && <p>{tr(whole ? "asst.main.todo_none" : "asst.main.todo_unsure")}</p>}
-      {groupFacts(view.facts).map((g) => (
+      {facts.length === 0 && <p>{tr(whole ? "asst.main.todo_none" : gaps.length || view.workspace !== "read" ? "asst.main.todo_unsure" : "asst.main.todo_rest")}</p>}
+      {groupFacts(facts).map((g) => (
         <section key={g.kind}>
           <h3 className="asstmain-head">
             {kindName(g.kind)} <span className="asstmain-count">{g.facts.length}</span>
@@ -727,14 +824,34 @@ function Todo({ view, reload }: { view: MainView; reload(): Promise<boolean> }) 
                   {f.seen === "last" && " · " + tr("asst.main.last_seen", { time: relTime(f.observedAt) })}
                 </span>
                 <Answer key={f.version} f={f} view={view} reload={reload} />
-                <Actions f={f} />
+                <Actions f={f}>
+                  <HideButtons f={f} view={view} />
+                </Actions>
                 <TodoStart f={f} view={view} reload={reload} />
               </li>
             ))}
           </ul>
         </section>
       ))}
+      {hidden.length > 0 && (
+        <section>
+          <button type="button" className="linklike" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {tCount("asst.main.hide.count", hidden.length)}
+          </button>
+          {open && (
+            <ul className="asstmain-list">
+              {hidden.map((f) => (
+                <li key={f.key}>
+                  <FactText f={f} />
+                  <HiddenNote f={f} view={view} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
       {gaps.length > 0 && <Gaps sources={gaps} />}
+      {off.length > 0 && <p className="asstmain-faint">{tr("asst.main.sources.off", { names: off.map((s) => sourceName(s.name)).join(tr("asst.main.join")) })}</p>}
     </div>
   );
 }

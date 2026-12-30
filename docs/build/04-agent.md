@@ -956,6 +956,18 @@ the member has read; it never goes back.
 - **What the member was told and chose is `assistant-main/voice.json`**, and for the messages during the day
   `day-voice.json` beside it, because an older Agent saves the former without the fields it does not know. A damaged file reads as
   paused, one that cannot be read sends nothing.
+- **What the member hid is in `assistant-main/hidden.json`**: single occurrences (`POST /assistant/hide`, signed, by key
+  and version, "Later" until the member's next midnight and "Not needed" until the version changes) and the sources
+  that are off (`source` of `POST /assistant/voice`). None of it is in a new message or goes to a model. It is looked at again right before the text goes out, and
+  before a reply is stored: text of a call that was given something hidden since is thrown away, and so is that of a call with an extract once anything more was hidden, but its place in the day's
+  limit stays taken. An extract stays back when a hidden fact is about its session. The answer still holds these facts, with `hidden` and `voice.sources`
+  beside them, because the Control Plane refuses an answer that lost one of its own; the Console draws them apart.
+  A damaged file reads as everything off; while it cannot be read, the view is not answered.
+- **Text keeps the names of the sources it was made from** (`from` of a summary and of a thread). Once one of them is off,
+  what a model added to a first prompt is no longer shown, a press that still holds it is refused as stale, and the
+  extracts of a session started with it go to no model. `from` also holds a short
+  hash of each fact, up to 200, beyond which any hidden fact counts: the extracts of a session whose first prompt can tell of a fact hidden since stay back too. "Start" itself
+  does not ask this, because the member reads the prompt there. Text of an earlier Agent, without `from`, counts as made from all.
 - **Apart from what a model wrote, a message holds facts, not sentences.** The Console words them (`features/assistant/facts.ts`)
   in the display language, and compares each with the present one by `key` and `version`.
 - **A source that did not tell everything is named in the summary too**, with the reasons of its

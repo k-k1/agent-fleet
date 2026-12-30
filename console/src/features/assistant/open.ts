@@ -1,6 +1,7 @@
 // Apart from the view, so that the command table and the rail do not pull it in.
 import { create } from "zustand";
 import { useLayoutStore } from "../../layout/store.ts";
+import type { May } from "./api.ts";
 import type { OpenTarget } from "../../layout/types.ts";
 
 export const assistantTarget: OpenTarget = { content: { kind: "assistant" } };
@@ -13,3 +14,7 @@ export function openAssistantMain(message = ""): void {
   useAssistantAsked.setState((s) => ({ n: s.n + 1, message }));
   useLayoutStore.getState().openTarget(assistantTarget);
 }
+
+/** Counts the changes of the settings, so that a view that is open reads them. `may` is what the
+ *  Assistant may look at by the last answer. */
+export const useSettingsChanged = create<{ n: number; may?: May }>(() => ({ n: 0 }));
