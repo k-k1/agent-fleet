@@ -12,7 +12,7 @@ import (
 // that reads the record or takes the lock depends on the order of the writes inside, which is what
 // tied move, route switch and retire to it (#7443). Add an entry point to rate_limit_lifecycle.go or
 // rate_limit_readers.go instead of a name here.
-var rateLimitInternals = regexp.MustCompile(`\b(RateLimitStates|rateLimitState|rateLimitEpisodeLocks?|rateLimitCleanups|rateLimitCleanupMu|recordRateLimitCancel\w*|finishRateLimitCancels?|unknownBookings|bookingOpKey)\b`)
+var rateLimitInternals = regexp.MustCompile(`\b(RateLimitStates|rateLimitState|rateLimitEpisodeLocks?|rateLimitCleanups|rateLimitCleanupMu|recordRateLimitCancel\w*|finishRateLimitCancels?|unknownBookings|bookingOpKey|pendingRateLimitCleanups|cancelsLeavingPaused|rateLimitCancelRecorded|cancelRateLimitSchedule)\b`)
 
 func TestRateLimitInternalsStayInTheirFiles(t *testing.T) {
 	root := writeSitesModuleRoot(t)

@@ -340,8 +340,8 @@ func (s *rateLimitSweep) rateLimitTickSession(m session.Meta, now time.Time) {
 	}
 }
 
-// rateLimitEpisodeLock is the lock every read-modify-write of one session's episode by the sweep
-// or by a move holds (session_move_gate.go). The lease alone does not order them: the sweep's is
+// rateLimitEpisodeLock is the lock every read-modify-write of one session's episode by the sweep,
+// a move or a route switch holds (rate_limit_lifecycle.go). The lease alone does not order them: the sweep's is
 // shared, and a refused booking that is repaired after a rollback holds none, so without it the
 // sweep's write of the episode it read earlier wipes the id the repair just booked. Order: a
 // lease, if any, before this lock; nothing takes the gate while holding it.
