@@ -6,6 +6,7 @@ import {
 } from "../../../lib/settings/options.ts";
 import { FONT_MAX, FONT_MIN } from "../../../lib/viewFont.ts";
 import { SPEND_CAP_DEFAULTS } from "../../sessions/spendBudget.ts";
+import { TTS_RESET, type Settings } from "../../../lib/settings/prefs.ts";
 import type { MsgKey } from "../../../lib/i18n/index.ts";
 import { agentOf } from "../../../agents/registry.ts";
 import { NOTIFY_ROWS, type NotifyEffect } from "../../notifications/prefs.ts";
@@ -68,7 +69,7 @@ export const KEYS: SettingsItem[] = [
 ];
 
 // "member" here is which service reads aloud and what it is given to read.
-export const TTS: SettingsItem[] = [
+const TTS_VALUES: SettingsItem[] = [
   pref("tts.enabled", "tts.tts", "member", SWITCH, ["setw.speech"], "ttsEnabled"),
   pref("tts.background", "tts.bg_playback", "ordinary", firsts(TTS_BACKGROUND_PLAYBACK_MODES), ["setw.volume"], "ttsBackgroundPlayback"),
   pref("tts.background-volume", "tts.bg_volume", "ordinary", VOLUME, ["setw.volume"], "ttsBackgroundVolume"),
@@ -93,7 +94,14 @@ export const TTS: SettingsItem[] = [
   pref("tts.english-kana", "tts.english_kana", "ordinary", SWITCH, ["setw.pronunciation"], "ttsEnglishKana"),
   pref("tts.dictionary", "tts.userdict", "ordinary", TEXT, ["setw.pronunciation"], "ttsUserDict"),
   pref("tts.cache", "tts.cache", "ordinary", firsts(TTS_CACHE_SIZES), ["setw.cache"], "ttsCacheSec"),
-  held("browser", "tts.reset", "tts.reset_btn", "member", NONE, ["setw.reset"]),
+];
+const TTS_RESET_KEYS = Object.keys(TTS_RESET) as (keyof Settings)[];
+export const TTS: SettingsItem[] = [
+  ...TTS_VALUES,
+  pref("tts.reset", "tts.reset_btn", "member", NONE, ["setw.reset"], TTS_RESET_KEYS, {
+    file: "no",
+    resets: [...TTS_VALUES.filter((i) => i.keys!.every((k) => TTS_RESET_KEYS.includes(k))).map((i) => i.id), "notifications.voice"],
+  }),
 ];
 
 const EFFECT_LABEL: Record<NotifyEffect, MsgKey> = { unread: "noti.col_unread", os: "noti.col_os", voice: "noti.col_voice" };

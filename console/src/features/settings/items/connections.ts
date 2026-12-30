@@ -1,5 +1,5 @@
 import type { MsgKey } from "../../../lib/i18n/index.ts";
-import { agentName } from "./agents.ts";
+import { AGENT_ITEMS, agentName } from "./agents.ts";
 import { LIST, NONE, SWITCH, TEXT, held, oneOf, pref } from "./define.ts";
 import type { ItemText, SettingsItem } from "./types.ts";
 
@@ -16,7 +16,10 @@ export const CREDENTIALS: SettingsItem[] = [
   pref("credentials.opencode.usage", "agents.oc_usage", "member", oneOf(["own", "free", "go", "zen"]), ["setw.billing", "setw.vendor_opencode"], "opencodeCatalog", { under: agentName("opencode") }),
   card("credentials.remove-unusable", "cred.unusable_remove", ["setw.sign_in"]),
   // Also drawn on the Agents page.
-  pref("credentials.reset-own", "cred.own_settings_reset", "member", NONE, ["setw.agent_enabled", "setw.reset"], ["agentEnabled", "lcppEnabled"], { file: "no" }),
+  pref("credentials.reset-own", "cred.own_settings_reset", "member", NONE, ["setw.agent_enabled", "setw.reset"], ["agentEnabled", "lcppEnabled"], {
+    file: "no",
+    resets: AGENT_ITEMS.filter((i) => i.id.endsWith(".enabled")).map((i) => i.id),
+  }),
   card("credentials.pi", "conn.pi_chatgpt", ["setw.sign_in", "setw.vendor_pi"]),
   card("credentials.anthropic", "cred.card_anthropic_key", ["setw.api_key", "setw.vendor_claude"]),
   card("credentials.openai", "cred.card_openai_key", ["setw.api_key", "setw.vendor_codex"]),

@@ -36,7 +36,9 @@ export type ItemValues =
   /** Not a value: a form, an action or a report. */
   | { type: "none" };
 
-/** Whether it may be written to a file. "apart" is a part of its own, not ticked: text the member
+/** Whether it may be written to the file a member downloads (ADR 0160 decision 8), which carries what
+ *  the browser and the Control Plane hold too. The copy the Agent makes by itself has only what the
+ *  Agent holds, so it also goes by the holder. "apart" is a part of its own, not ticked: text the member
  *  once sent. */
 export type ItemFile = "yes" | "no" | "apart";
 

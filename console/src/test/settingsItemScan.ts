@@ -23,8 +23,9 @@ const VALUE_CONTROLS = "features/settings/parts/controls.tsx";
 // Shared parts are reported where they are used, not inside their own file.
 const isShared = (file: string) => file.startsWith("ui/") || file.startsWith("features/settings/parts/");
 
-/** What an entry covers: "value" is one setting, "area" a form or list the member manages. */
-export type Cover = "value" | "area";
+/** What an entry covers: "value" is one setting and so one control, "list" one setting edited with
+ *  several, "area" a form or action. */
+export type Cover = "value" | "list" | "area";
 
 export interface Finding {
   /** `<file>#<top-level declaration>`, with `/<local>` for markup kept in a local; the file is
@@ -59,7 +60,19 @@ interface Edge {
   jsx: boolean;
 }
 
+/** An element whose entry is one value. */
+interface ValueSpot {
+  el: ts.JsxElement | ts.JsxSelfClosingElement;
+  sf: ts.SourceFile;
+  names: ReadonlyMap<string, string>;
+  text: string;
+  at: string;
+}
+
 interface Decl {
+  body: ts.Node;
+  sf: ts.SourceFile;
+  names: ReadonlyMap<string, string>;
   leaves: { line: number; source: string; cover: Cover | null }[];
   edges: Edge[];
 }
@@ -70,6 +83,7 @@ interface Module {
   reexports: Map<string, string>;
   anchors: Anchor[];
   problems: string[];
+  values: ValueSpot[];
 }
 
 /** Parsed files, by name and text: a test scans the tree several times with one file changed. */
@@ -152,8 +166,10 @@ export class SettingsScan {
       };
       for (const l of d.leaves) if (l.cover === null && !valuesOnly) add(l.line, l.source);
       for (const e of d.edges) {
-        if (e.cover === "value") continue;
         const target = this.resolve(e.to);
+        if (!target && e.jsx) this.unfollowed.add(`${file}:${e.line}: cannot follow ${e.source.slice(0, 80)} to its source`);
+        // What a value's element holds is that value's control; crowded() counts them.
+        if (e.cover === "value" || e.cover === "list") continue;
         if (!target || this.opts.skip.has(target.split("#")[0])) continue;
         const only = valuesOnly || e.cover === "area";
         const to = target.split("#")[0];
@@ -175,7 +191,72 @@ export class SettingsScan {
   /** Every `data-settings-item` in the files read so far, and what is wrong with one. */
   anchors(): { anchors: Anchor[]; problems: string[] } {
     const mods = [...this.modules.values()];
-    return { anchors: mods.flatMap((m) => m.anchors), problems: mods.flatMap((m) => m.problems) };
+    return { anchors: mods.flatMap((m) => m.anchors), problems: [...mods.flatMap((m) => m.problems), ...this.unfollowed, ...this.crowded()] };
+  }
+
+  /** Components whose source was not found: what they draw is unknown, so the test cannot vouch for it. */
+  private unfollowed = new Set<string>();
+
+  /** Elements whose entry is one value but that hold more than one control: a second setting put into
+   *  the row of the first. */
+  private crowded(): string[] {
+    const out: string[] = [];
+    // Counting can read further files, whose own values join the walk.
+    for (const m of this.modules.values()) {
+      for (const v of m.values) {
+        const n = this.count(v.el, v.el, v.sf, v.names);
+        if (n > 1) out.push(`${v.at}: ${n} controls under one value, ${v.text}`);
+      }
+    }
+    return out;
+  }
+
+  private countMemo = new Map<string, number>();
+  private countRef(ref: string): number {
+    const target = this.resolve(ref);
+    if (!target) return 0;
+    const file = target.split("#")[0];
+    if (this.opts.skip.has(file)) return 0;
+    const known = this.countMemo.get(target);
+    if (known !== undefined) return known;
+    this.countMemo.set(target, 0); // a cycle adds nothing
+    const d = this.decl(target)!;
+    const n = file === VALUE_CONTROLS ? (this.open(target) ? 1 : 0) : this.count(d.body, null, d.sf, d.names);
+    // However a shared part is built, it is one control where it is used.
+    const counted = isShared(file) ? Math.min(n, 1) : n;
+    this.countMemo.set(target, counted);
+    return counted;
+  }
+
+  /** The value controls `n` can show at once. Buttons are not counted: a value often has one beside
+   *  it that installs, resets or tries it. */
+  private count(n: ts.Node, self: ts.Node | null, sf: ts.SourceFile, names: ReadonlyMap<string, string>): number {
+    if (ts.isTypeNode(n)) return 0;
+    const of = (c: ts.Node) => this.count(c, self, sf, names);
+    let own = 0;
+    if (ts.isConditionalExpression(n)) return of(n.condition) + Math.max(of(n.whenTrue), of(n.whenFalse));
+    if (ts.isPropertyAccessExpression(n)) return of(n.expression);
+    if (ts.isIdentifier(n)) {
+      const to = names.get(n.text);
+      return to?.endsWith("/" + n.text) ? this.countRef(to) : 0;
+    }
+    if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+      const open = ts.isJsxElement(n) ? n.openingElement : n;
+      if (n !== self && open.attributes.properties.some((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === ITEM_ATTR)) return 0;
+      const tag = open.tagName.getText(sf);
+      if (/^(input|select|textarea)$/.test(tag)) own = 1;
+      else if (names.has(tag)) own = this.countRef(names.get(tag)!);
+      let sum = own + of(open.attributes);
+      if (ts.isJsxElement(n)) for (const c of n.children) sum += of(c);
+      return sum;
+    }
+    // A local's markup counts where the local is used.
+    if ((ts.isVariableDeclaration(n) || ts.isFunctionDeclaration(n)) && n.name && ts.isIdentifier(n.name) && names.get(n.name.text)?.endsWith("/" + n.name.text)) return 0;
+    let sum = 0;
+    ts.forEachChild(n, (c) => {
+      sum += of(c);
+    });
+    return sum;
   }
 
   private openMemo = new Map<string, boolean>();
@@ -215,9 +296,12 @@ export class SettingsScan {
     return undefined;
   }
 
+  /** The source file an import names, with or without its extension; a stylesheet or a package has none. */
   private path(from: string, spec: string): string | undefined {
     if (!spec.startsWith(".")) return undefined;
-    return join(dirname(from), spec);
+    const to = join(dirname(from), spec);
+    if (/\.tsx?$/.test(to)) return to;
+    return [".tsx", ".ts", "/index.tsx", "/index.ts"].map((x) => to + x).find((f) => this.opts.read(f) !== undefined);
   }
 
   /** Local name -> `file#name`, for everything a file imports or declares at its top level. */
@@ -226,9 +310,10 @@ export class SettingsScan {
     for (const s of sf.statements) {
       if (ts.isImportDeclaration(s) && s.importClause && s.importClause.phaseModifier !== ts.SyntaxKind.TypeKeyword) {
         const to = this.path(file, (s.moduleSpecifier as ts.StringLiteral).text);
-        if (!to || !/\.tsx?$/.test(to)) continue;
+        if (!to) continue;
         if (s.importClause.name) names.set(s.importClause.name.text, `${to}#default`);
         const b = s.importClause.namedBindings;
+        if (b && ts.isNamespaceImport(b)) names.set(b.name.text, `${to}#*`);
         if (b && ts.isNamedImports(b)) {
           for (const el of b.elements) if (!el.isTypeOnly) names.set(el.name.text, `${to}#${(el.propertyName ?? el.name).text}`);
         }
@@ -249,7 +334,7 @@ export class SettingsScan {
     if (text === undefined) return undefined;
     const sf = parse(file, text);
     const top = this.names(sf, file);
-    const m: Module = { decls: new Map(), reexports: new Map(), anchors: [], problems: [] };
+    const m: Module = { decls: new Map(), reexports: new Map(), anchors: [], problems: [], values: [] };
     this.modules.set(file, m);
     const line = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
     const src = (n: ts.Node) => n.getText(sf).replace(/\s+/g, " ");
@@ -278,14 +363,14 @@ export class SettingsScan {
       };
       findLocals(body);
       const localBodies = new Set<ts.Node>(locals.map(([, b]) => b));
-      const d: Decl = { leaves: [], edges: [] };
+      const d: Decl = { body, sf, names, leaves: [], edges: [] };
       // What the attribute on this element covers; null when it carries none (or one that does nothing).
       const coverOn = (el: ts.JsxOpeningLikeElement): Cover | null => {
         const attr = el.attributes.properties.find((p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(sf) === ITEM_ATTR);
         if (!attr) return null;
         const where = `${file}:${line(attr)}`;
         const tag = el.tagName.getText(sf);
-        if (!/^[a-z]/.test(tag)) {
+        if (!/^[a-z][^.]*$/.test(tag)) {
           // TypeScript accepts any hyphenated attribute on a component, so one that is dropped there
           // compiles and leaves nothing on the page.
           const target = names.get(tag) && this.resolve(names.get(tag)!);
@@ -310,7 +395,7 @@ export class SettingsScan {
           if (!c) m.problems.push(`${where}: no entry for ${src(attr)}`);
           else {
             m.anchors.push({ id, text: src(attr), at: where });
-            if (cover !== "area") cover = c;
+            if (cover !== "area") cover = cover === "list" ? cover : c;
           }
         }
         return cover;
@@ -319,20 +404,26 @@ export class SettingsScan {
         if (ts.isTypeNode(n) || localBodies.has(n)) return;
         if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
           const open = ts.isJsxElement(n) ? n.openingElement : n;
-          const inner = coverOn(open) ?? cover;
+          const own = coverOn(open);
+          if (own === "value") m.values.push({ el: n, sf, names, text: src(open).slice(0, 120), at: `${file}:${line(open)}` });
+          const inner = own ?? cover;
           const tag = open.tagName.getText(sf);
-          if (/^[a-z]/.test(tag)) {
+          if (/^[a-z][^.]*$/.test(tag)) {
             const clicks = open.attributes.properties.some((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === "onClick");
             // A bare <a> or a container that stops propagation is no control; a click on any other
             // element is a button by another name.
             if (NATIVE.has(tag) || (clicks && !/stopPropagation/.test(src(open)))) d.leaves.push({ line: line(open), source: src(open), cover: inner });
           } else {
-            const to = names.get(tag);
+            // `ns.Part` of a namespace import has no single declaration to follow, so it is a problem.
+            const to = names.get(tag) ?? (names.get(tag.split(".")[0])?.endsWith("#*") ? names.get(tag.split(".")[0]) : undefined);
             if (to) d.edges.push({ to, cover: inner, line: line(open), source: src(open), jsx: true });
           }
           visit(open.attributes, inner);
           if (ts.isJsxElement(n)) n.children.forEach((c) => visit(c, inner));
           return;
+        }
+        if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteral(n.arguments[0]) && this.path(file, n.arguments[0].text)?.endsWith("x")) {
+          m.problems.push(`${file}:${line(n)}: a component loaded on demand is not followed: ${src(n)}`);
         }
         if (ts.isPropertyAccessExpression(n)) return visit(n.expression, cover);
         if (ts.isPropertyAssignment(n)) return visit(n.initializer, cover);

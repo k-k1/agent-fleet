@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ja } from "../../../lib/i18n/locales/ja.ts";
 import { en } from "../../../lib/i18n/locales/en.ts";
-import { DEFAULTS, isDeviceLocalSetting, type Settings } from "../../../lib/settings/prefs.ts";
+import { DEFAULTS, TTS_RESET, isDeviceLocalSetting, type Settings } from "../../../lib/settings/prefs.ts";
 import { SettingsScan, type Finding } from "../../../test/settingsItemScan.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS, type SettingsItem } from "./index.ts";
 
@@ -24,7 +24,9 @@ const read = (file: string) => {
 const byId = new Map(SETTINGS_ITEMS.map((i) => [i.id, i]));
 const coverOf = (id: RegExp) => {
   const hit = SETTINGS_ITEMS.filter((i) => id.test(i.id));
-  return hit.length ? (hit.some((i) => i.values.type === "none") ? "area" : "value") : undefined;
+  if (!hit.length) return undefined;
+  if (hit.some((i) => i.values.type === "none")) return "area";
+  return hit.some((i) => i.values.type === "list") ? "list" : "value";
 };
 // The dialogs and toasts a page opens: their buttons answer the control that opened them.
 const SKIP = new Set(["ui/Modal.tsx", "ui/ToastProvider.tsx", "ui/ConfirmProvider.tsx", "ui/ConfirmDialog.tsx"]);
@@ -122,7 +124,7 @@ describe("every control in personal settings has an entry", () => {
     expect(missing).toEqual([]);
   });
 
-  it("names only entries that exist, on elements that reach the page", () => {
+  it("names only entries that exist, on elements that reach the page and hold one value each", () => {
     expect(problems).toEqual([]);
   });
 
@@ -172,6 +174,41 @@ describe("a control left out on purpose", { timeout: 30_000 }, () => {
     expect(check(scanOf(withImport)).missing).toEqual([expect.stringContaining("<OnOff")]);
   });
 
+  const problemsWith = (reader: (f: string) => string | undefined) => {
+    const scan = scanOf(reader);
+    check(scan);
+    return scan.anchors().problems;
+  };
+
+  it("is reported when it joins the row of another setting", () => {
+    const file = S + "personal/DisplayTab.tsx";
+    const row = '<Row data-settings-item="display.theme" label={tr("display.theme")}>';
+    for (const control of ["<OnOff value={true} onChange={() => {}} />", '<input type="checkbox" />']) {
+      expect(problemsWith(changed(file, row, row + control))).toEqual([expect.stringContaining("2 controls under one value")]);
+    }
+  });
+
+  it("is reported behind an import without its extension", () => {
+    const file = S + "personal/InstructionsTab.tsx";
+    const line = '<p className="ds-hint">{tr("instr.intro")}</p>';
+    const page = changed(file, line, line + "<Extra />");
+    const withExtra = (f: string) =>
+      f === file ? 'import { Extra } from "./Extra";\n' + page(f) : f === S + "personal/Extra.tsx" ? "export const Extra = () => <input id=\"left-out\" />;" : page(f);
+    expect(check(scanOf(withExtra)).missing).toEqual([expect.stringContaining("left-out")]);
+  });
+
+  it("is reported when a component cannot be followed", () => {
+    const file = S + "personal/InstructionsTab.tsx";
+    const line = '<p className="ds-hint">{tr("instr.intro")}</p>';
+    for (const [head, use] of [
+      ['import { Gone } from "./Gone.tsx";', "<Gone />"],
+      ['import * as controls from "../parts/controls.tsx";', "<controls.OnOff />"],
+    ]) {
+      const page = changed(file, line, line + use);
+      expect(problemsWith((f) => (f === file ? head + "\n" + page(f) : page(f)))).toEqual([expect.stringContaining("cannot follow")]);
+    }
+  });
+
   it("is reported when the id has no entry", () => {
     const scan = scanOf(changed(S + "personal/DisplayTab.tsx", 'item="display.theme"', 'item="display.no-such"'));
     expect(check(scan).missing).toHaveLength(1);
@@ -217,6 +254,14 @@ describe("the entries", () => {
 
   it("reset only entries that exist", () => {
     expect(SETTINGS_ITEMS.flatMap((i) => (i.resets ?? []).filter((r) => !byId.has(r) || r === i.id).map((r) => `${i.id} -> ${r}`))).toEqual([]);
+  });
+
+  it("say of an action that writes preferences which entries it changes", () => {
+    for (const a of SETTINGS_ITEMS.filter((i) => i.values.type === "none" && i.keys)) {
+      const changes = SETTINGS_ITEMS.filter((i) => i !== a && i.values.type !== "none" && i.keys?.every((k) => a.keys!.includes(k)));
+      expect([...(a.resets ?? [])].sort(), a.id).toEqual(changes.map((i) => i.id).sort());
+    }
+    expect([...byId.get("tts.reset")!.keys!].sort()).toEqual(Object.keys(TTS_RESET).sort());
   });
 
   it("put nothing but the member's own class on a sign-in, a connection or an action", () => {
@@ -268,7 +313,8 @@ describe("the preferences", () => {
   });
 
   it("are held where the key's scope says", () => {
-    const mixed = SETTINGS_ITEMS.filter((i) => i.keys && new Set(i.keys.map(isDeviceLocalSetting)).size > 1);
+    // An action may write both; a value is held in one place.
+    const mixed = SETTINGS_ITEMS.filter((i) => i.keys && i.values.type !== "none" && new Set(i.keys.map(isDeviceLocalSetting)).size > 1);
     expect(mixed.map((i) => i.id)).toEqual([]);
     expect(SETTINGS_ITEMS.filter((i) => i.holder === "prefs" && !i.keys?.length).map((i) => i.id)).toEqual([]);
   });
