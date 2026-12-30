@@ -8,9 +8,22 @@ import { TENANT_ITEMS, TENANT_SECTIONS } from "./tenant.ts";
 import type { OrgItem, SettingsItem } from "./types.ts";
 
 export const settingsItemOf = (id: string): SettingsItem | undefined => SETTINGS_ITEMS.find((i) => i.id === id);
-export const orgItemOf = (id: string): OrgItem | undefined => [...TENANT_ITEMS, ...DEPLOYMENT_ITEMS].find((i) => i.id === id);
 
 const ORG_SECTIONS = { tenant: TENANT_SECTIONS, deployment: DEPLOYMENT_SECTIONS };
+
+/** The address of a page of tenant settings or Admin as a whole: `tenant.network`. */
+export const orgPageId = (scope: OrgItem["scope"], section: string): string => `${scope}.${section}`;
+
+const orgPages = (scope: OrgItem["scope"], role: OrgItem["role"]): OrgItem[] =>
+  ORG_SECTIONS[scope].map((s) => ({
+    id: orgPageId(scope, s.key), section: s.key, scope, role, label: s.label, words: [s.words], class: "member", file: "no", holds: "area", page: true,
+  }));
+const ORG_ENTRIES = new Map(
+  [...TENANT_ITEMS, ...DEPLOYMENT_ITEMS, ...orgPages("tenant", "tenant_admin"), ...orgPages("deployment", "super_admin")].map((i) => [i.id, i]),
+);
+
+/** The entry an id names, or the page as a whole. */
+export const orgItemOf = (id: string): OrgItem | undefined => ORG_ENTRIES.get(id);
 
 /** Opens the page of the item and asks for the item on it. An id that is not in the list opens the
  *  page it names, if any, and the dialog says that the setting is unknown. `tenant` is the slug of the

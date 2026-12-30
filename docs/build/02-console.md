@@ -280,6 +280,14 @@ shape a change has to fit.
     `?settings=<id>` opens them; `&tenant=<slug>` names the tenant of a `tenant.*` item, and
     without it the tenant last used in that dialog opens. A link gives no access: a tenant the member does
     not administer is refused, and Admin shows nothing to anyone but a deployment administrator.
+    `<scope>.<section>` (`tenant.network`) is the address of a page as a whole.
+  - The settings search (`features/settings/search`) covers all three lists. `orgGates.ts` decides
+    which entries of tenant settings and admin it finds, by role first and then by what the
+    deployment answered; a page or item that is drawn only on some deployments goes there too.
+  - In an assistant's answer `[…](?settings=<id>)` becomes a link to that setting
+    (`viewer/parts/mdSettingsLinks.ts`). The guide assistant takes the ids from
+    `workspace/agent/knowledge/settings-links.md`, which `items/linksDoc.test.ts` generates from
+    the lists and checks; after changing a list or a label, run that test with `AF_UPDATE_SETTINGS_LINKS=1`.
   - **Showing a setting never saves one.** Opening a link only opens
     (`SettingsDialog.item.dom.test.tsx` and `orgItemLink.dom.test.tsx` open every page and expect no write).
   - A tab whose capability the deployment lacks is not shown at all — for example cloud

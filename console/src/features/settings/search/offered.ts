@@ -25,7 +25,11 @@ import { settingsItemOf } from "../items/link.ts";
 import type { SettingsItem } from "../items/types.ts";
 import { getCatalogInfo } from "../mcp/mcpCatalogApi.ts";
 import { useConnections } from "../parts/useConnections.ts";
+import { lastTenantSlug } from "../store.ts";
 import { getWorkspaceSizing } from "../workspace/workspaceApi.ts";
+import { useOrgOffered } from "./offeredOrg.ts";
+import { isOrgItemOffered, isOrgPageOffered, tenantToOpen } from "./orgGates.ts";
+import type { Offered, SearchHit } from "./search.ts";
 
 /** What the deployment and the tenant answered; a missing field is not known. */
 export interface Facts {
@@ -141,8 +145,15 @@ async function hostUpdateServed(): Promise<boolean | undefined> {
   return res && !res.error ? true : undefined;
 }
 
-/** `wanted` turns true when the search is first used: until then nothing is asked. */
-export function useOfferedItems(wanted: boolean): (item: SettingsItem) => boolean {
+/** What the search may show, and the tenant a result opens in ("" = the one last used). `hasPage`
+ *  says which pages the rail of the personal settings has, and `cost` whether the deployment has a
+ *  cost page (undefined = not known). `wanted` turns true when the search is first used: until then
+ *  nothing is asked. */
+export function useOffered(
+  wanted: boolean,
+  hasPage: (key: string) => boolean,
+  cost: boolean | undefined,
+): Offered & { tenantOf: (hit: SearchHit) => string } {
   const [facts, setFacts] = useState<Facts>({});
   const identity = useTenantStore((s) => `${s.tenant}|${s.identityRev}`);
   useEffect(() => {
@@ -162,5 +173,10 @@ export function useOfferedItems(wanted: boolean): (item: SettingsItem) => boolea
   const { conns } = useConnections();
   const teams = conns?.teams as { connected?: boolean; pending?: unknown } | undefined;
   const by: OfferedBy = { facts, catalog, severalTenants, off: offByOwn(settings), teamsConnected: !!(teams?.connected || teams?.pending) };
-  return (item) => isOffered(item, by);
+  const org = useOrgOffered(wanted, cost, facts.push);
+  return {
+    page: (section, scope) => (scope ? isOrgPageOffered(scope, section.key, org) : hasPage(section.key)),
+    item: (item) => ("scope" in item ? isOrgItemOffered(item, org) : isOffered(item, by)),
+    tenantOf: (hit) => (hit.scope === "tenant" ? tenantToOpen(hit.section.key, org.facts, lastTenantSlug()) : ""),
+  };
 }

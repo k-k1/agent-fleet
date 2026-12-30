@@ -1,16 +1,20 @@
-// The search over the settings list (ADR 0162 decision 3). It reads catalogue text only: labels,
-// page names and search words, in every language. No preference, no stored value and no request is
-// behind a result.
+// The search over the settings lists (ADR 0162 decision 3): the member's own, tenant settings and
+// Admin. It reads catalogue text only: labels, page names and search words, in every language. No
+// preference, no stored value and no request is behind a result.
 import { tLocales, type MsgKey } from "../../../lib/i18n/index.ts";
+import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "../items/deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS } from "../items/index.ts";
-import type { ItemText, SettingsItem, SettingsSection } from "../items/types.ts";
+import { TENANT_ITEMS, TENANT_SECTIONS } from "../items/tenant.ts";
+import type { ItemText, OrgItem, SettingsItem, SettingsSection } from "../items/types.ts";
 import { foldText, queryWords } from "./normalize.ts";
 
-export type SearchHit = { kind: "page"; section: SettingsSection } | { kind: "item"; item: SettingsItem };
+export type AnyItem = SettingsItem | OrgItem;
+/** `section` is the page, and `scope` is set for one of tenant settings or Admin. */
+export type SearchHit = { section: SettingsSection; scope?: OrgItem["scope"] } & ({ kind: "page" } | { kind: "item"; item: AnyItem });
 
 export interface Offered {
-  section: (key: string) => boolean;
-  item: (item: SettingsItem) => boolean;
+  page: (section: SettingsSection, scope?: OrgItem["scope"]) => boolean;
+  item: (item: AnyItem) => boolean;
 }
 
 interface Entry {
@@ -26,43 +30,53 @@ const texts = (x: ItemText | undefined): string[] => (x === undefined ? [] : typ
 const fold = (xs: readonly string[]) => foldText(xs.join("\n"));
 const words = (keys: readonly MsgKey[]) => keys.flatMap((k) => tLocales(k));
 
+const LISTS: { scope?: OrgItem["scope"]; sections: readonly SettingsSection[]; items: readonly AnyItem[] }[] = [
+  { sections: SETTINGS_SECTIONS, items: SETTINGS_ITEMS },
+  { scope: "tenant", sections: TENANT_SECTIONS, items: TENANT_ITEMS },
+  { scope: "deployment", sections: DEPLOYMENT_SECTIONS, items: DEPLOYMENT_ITEMS },
+];
+
 // The catalogues do not change at run time.
 let built: { pages: Entry[]; items: Entry[] } | null = null;
 
 function entries(): { pages: Entry[]; items: Entry[] } {
   if (built) return built;
-  const sections = new Map(SETTINGS_SECTIONS.map((s) => [s.key, s]));
-  // An item that stands for a whole page is found as that page, not beside it.
-  const pageWords = (key: string) => words(SETTINGS_ITEMS.filter((i) => i.page && i.section === key).flatMap((i) => i.words));
-  const pages = SETTINGS_SECTIONS.map((section): Entry => {
-    const name = tLocales(section.label);
-    return { hit: { kind: "page", section }, name: fold(name), all: fold([...name, ...tLocales(section.words), ...pageWords(section.key)]) };
-  });
-  const items = SETTINGS_ITEMS.filter((i) => !i.page).map((item): Entry => {
-    const section = sections.get(item.section)!;
-    const name = [...texts(item.under), ...texts(item.label)];
-    return { hit: { kind: "item", item }, name: fold(name), all: fold([...name, ...words(item.words), ...tLocales(section.label), ...tLocales(section.words)]) };
-  });
+  const pages: Entry[] = [];
+  const items: Entry[] = [];
+  for (const { scope, sections, items: list } of LISTS) {
+    for (const section of sections) {
+      const at = { section, scope };
+      const own = list.filter((i) => i.section === section.key);
+      const pageName = tLocales(section.label);
+      const pageWords = tLocales(section.words);
+      // An item that stands for a whole page is found as that page, not beside it.
+      const whole = words(own.filter((i) => i.page).flatMap((i) => i.words));
+      pages.push({ hit: { kind: "page", ...at }, name: fold(pageName), all: fold([...pageName, ...pageWords, ...whole]) });
+      for (const item of own.filter((i) => !i.page)) {
+        const name = [...texts(item.under), ...texts(item.label)];
+        items.push({ hit: { kind: "item", item, ...at }, name: fold(name), all: fold([...name, ...words(item.words), ...pageName, ...pageWords]) });
+      }
+    }
+  }
   return (built = { pages, items });
 }
 
 const every = (hay: string, qs: readonly string[]) => qs.every((q) => hay.includes(q));
 
 /** The pages and items every word of the query is found in, among those `offered` has. A name that
- *  matches comes before a match by search words or page name; otherwise the order is the rail's. */
+ *  matches comes before a match by search words or page name; otherwise the member's own settings
+ *  come first, and the order is the rail's. */
 export function searchSettings(query: string, offered: Offered): SearchHit[] {
   const qs = queryWords(query);
   if (!qs.length) return [];
   const { pages, items } = entries();
   const rank: SearchHit[][] = [[], [], [], [], []];
   for (const e of pages) {
-    const hit = e.hit as Extract<SearchHit, { kind: "page" }>;
-    if (!every(e.all, qs) || !offered.section(hit.section.key)) continue;
-    rank[every(e.name, qs) ? 0 : 2].push(hit);
+    if (!every(e.all, qs) || !offered.page(e.hit.section, e.hit.scope)) continue;
+    rank[every(e.name, qs) ? 0 : 2].push(e.hit);
   }
   for (const e of items) {
-    const { item } = e.hit as Extract<SearchHit, { kind: "item" }>;
-    if (!every(e.all, qs) || !offered.section(item.section) || !offered.item(item)) continue;
+    if (e.hit.kind !== "item" || !every(e.all, qs) || !offered.page(e.hit.section, e.hit.scope) || !offered.item(e.hit.item)) continue;
     rank[every(e.name, qs) ? 1 : qs.some((q) => e.name.includes(q)) ? 3 : 4].push(e.hit);
   }
   return rank.flat();

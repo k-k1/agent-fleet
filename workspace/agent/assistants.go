@@ -24,13 +24,14 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistants"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
 // --- builtin knowledge (embedded, materialized to a runtime dir) ---
 
-//go:embed knowledge/af-usage.md
+//go:embed knowledge/af-usage.md knowledge/settings-links.md
 var knowledgeFS embed.FS
 
 // knowledgeDir is where embedded builtin knowledge is materialized so a headless CLI's
@@ -49,6 +50,10 @@ func ensureBuiltinKnowledge() string {
 	}
 	if b, err := knowledgeFS.ReadFile("knowledge/af-usage.md"); err == nil {
 		_ = os.WriteFile(filepath.Join(dir, "agent-fleet-usage.md"), b, 0o600)
+	}
+	// Generated from the Console's list of settings (console/src/features/settings/items/linksDoc.test.ts).
+	if b, err := knowledgeFS.ReadFile("knowledge/settings-links.md"); err == nil {
+		_ = fstore.WriteFileAtomic(filepath.Join(dir, "agent-fleet-settings.md"), b, 0o600)
 	}
 	_ = os.WriteFile(filepath.Join(dir, "agent-fleet-version.md"), []byte(runningVersionDoc(buildVersion)), 0o600)
 	return dir

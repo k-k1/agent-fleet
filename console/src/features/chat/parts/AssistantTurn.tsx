@@ -146,7 +146,7 @@ export function AssistantTurn({
           default and kept, not discarded. */}
       {steps && steps.length > 0 && <ChatSteps steps={steps} />}
       <div className="chat-body" ref={bodyRef} onMouseUp={onMouseUp}>
-        {text && <ChatMarkdown source={text} breaks />}
+        {text && <ChatMarkdown source={text} breaks settingsLinks />}
       </div>
       {selPill && (
         <SelectionFloat x={selPill.x} y={selPill.y} className="sel-pill-group">

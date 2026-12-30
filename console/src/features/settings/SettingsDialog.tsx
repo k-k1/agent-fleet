@@ -318,9 +318,9 @@ export function SettingsDialog() {
   // The current section's rail label — shown as a heading in the mobile drill-down,
   // where the rail (and its .active highlight) is hidden, so the user can still tell
   // which tab they're viewing. Falls back to the modal title if a stale key slips in.
-  const labelOf = (key: string) =>
-    tr((GROUPS.flatMap((g) => g.items).find(([k]) => k === key)?.[1] ?? "set.title") as Parameters<typeof tr>[0]);
-  const currentLabel = labelOf(section);
+  const currentLabel = tr(
+    (GROUPS.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ?? "set.title") as Parameters<typeof tr>[0],
+  );
 
   return (
     <Modal title={tr("set.title")} onClose={closeSettings} className="settings-modal ui-bare-btns ui-bare-btns--settings">
@@ -329,9 +329,9 @@ export function SettingsDialog() {
           <nav className="settings-rail" ref={railRef} aria-label={tr("set.title")}>
             <SettingsSearch
               hasPage={inRail}
-              sectionLabel={labelOf}
+              cost={costProfile?.unread ? undefined : costProfile?.available}
               onPage={pick}
-              onItem={(item) => openSettingsItem(item.id)}
+              onLink={openSettingsItem}
             >
               {GROUPS.map((g) => (
                 <div key={g.key} className="settings-rail-group">

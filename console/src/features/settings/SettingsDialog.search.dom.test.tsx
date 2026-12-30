@@ -1,5 +1,5 @@
-// The search of the personal settings, in the real dialog: the keyboard, what is offered to this
-// member here, and that nothing typed leaves the browser.
+// The search of the settings, in the real dialog: the keyboard, what is offered to this member here,
+// tenant settings and Admin for who administers them, and that nothing typed leaves the browser.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,9 +30,10 @@ vi.mock("../../core/store/workspace.ts", async (importActual) => {
 });
 
 const { SettingsDialog } = await import("./SettingsDialog.tsx");
-const { useSettingsUI } = await import("./store.ts");
+const { rememberTenantSlug, useSettingsUI } = await import("./store.ts");
 const { setSettings } = await import("../../lib/settings.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
+const { t } = await import("../../lib/i18n/index.ts");
 
 const catalogOf = (kinds: readonly string[]) => ({
   kinds: kinds.map((kind) => ({ kind, routes: ["anthropic-api"], usableRoutes: ["anthropic-api"] })),
@@ -105,11 +106,13 @@ beforeEach(() => {
   answers = standard;
   wsState = "running";
   requests.length = 0;
-  useTenantStore.setState({ whoami: { home_wipe: true } as never, showPicker: false });
+  useTenantStore.setState({ whoami: { home_wipe: true } as never, showPicker: false, superAdmin: false, tenants: [] });
 });
 afterEach(() => {
   act(() => root?.unmount());
   act(() => useSettingsUI.getState().closeSettings());
+  act(() => useSettingsUI.getState().closeTenantSettings());
+  act(() => useSettingsUI.getState().closeAdmin());
   act(() => setSettings({ agentEnabled: {} }));
   root = null;
   host.remove();
@@ -341,5 +344,173 @@ describe("what the search offers", () => {
     act(() => useTenantStore.setState({ showPicker: true }));
     await settle();
     expect(hits()).toContain("display.per-tenant");
+  });
+});
+
+describe("tenant settings and Admin in the search", () => {
+  const orgHits = async (text: string) => (await results(text)).filter((h) => /^(page:)?(tenant|deployment)\./.test(h));
+  const asked = () => requests.map((r) => r.path).filter((p) => p.startsWith("api/admin/"));
+  const administers = (superAdmin: boolean, role = "tenant_admin") =>
+    act(() => useTenantStore.setState({ superAdmin, tenants: superAdmin ? [] : ([{ slug: "a b", role }] as never) }));
+  const org: Record<string, unknown> = {
+    "api/admin/tenants": { tenants: [{ slug: "a b", allow_engine_ingest: true }] },
+    "api/admin/ec2-pool": { runtime: "ecs-ec2" },
+    "api/admin/engines": { engines: [] },
+    "api/admin/tenants/a%20b/slot-class": { editable: true, classes: ["m"] },
+    "api/admin/tenants/a%20b/boost": { editable: true },
+    "api/admin/tenants/a%20b/ssh": { served: true },
+    "api/admin/tenants/a%20b/mcp-oauth": { served: true },
+    "api/admin/tenants/a%20b/provided-routes/deployment": { granted: true },
+  };
+  const deployment = (path: string) => (path in org ? org[path] : standard(path));
+  beforeEach(() => {
+    answers = deployment;
+  });
+
+  it("are neither shown to nor asked about for a member who administers nothing", async () => {
+    administers(false, "member");
+    await open();
+    expect(await orgHits("network")).toEqual([]);
+    expect(await orgHits("audit")).toEqual([]);
+    expect(asked()).toEqual([]);
+  });
+
+  it("are shown to a tenant administrator as far as tenant settings, and nothing of Admin is asked", async () => {
+    administers(false);
+    await open();
+    expect(asked()).toEqual([]);
+    expect(await orgHits("audit")).toEqual(["page:tenant.audit"]);
+    expect(await orgHits("max workspaces")).toEqual([]);
+    expect(asked()).toContain("api/admin/tenants");
+    expect(asked()).not.toContain("api/admin/ec2-pool");
+    expect(asked()).not.toContain("api/admin/engines");
+  });
+
+  it("say where they are", async () => {
+    administers(true);
+    await open();
+    await type("audit");
+    const place = (id: string) => q(`[data-hit="${id}"] .settings-search-page`)!.textContent;
+    expect(place("page:tenant.audit")).toBe(t("tenant.title"));
+    expect(place("page:deployment.audit")).toBe(t("admin.title"));
+    await type("allowed source addresses");
+    expect(place("tenant.network.addresses")).toBe(`${t("tenant.title")} › ${t("tenant.tab_network")}`);
+  });
+
+  it("open in their own dialog, over the personal settings, and nothing is written", async () => {
+    administers(true);
+    await open();
+    const choose = async (text: string, id: string) => {
+      await type(text);
+      act(() => q(`[data-hit="${id}"]`)!.click());
+      await settle();
+    };
+    const ui = () => useSettingsUI.getState();
+    await choose("allowed source addresses", "tenant.network.addresses");
+    expect(ui()).toMatchObject({ settingsOpen: true, tenantOpen: true, adminOpen: false, orgItem: { id: "tenant.network.addresses", section: "network", slug: "" } });
+    act(() => ui().closeTenantSettings());
+    await choose("audit", "page:tenant.audit");
+    expect(ui()).toMatchObject({ settingsOpen: true, tenantOpen: true, orgItem: { id: "tenant.audit", section: "audit" } });
+    act(() => ui().closeTenantSettings());
+    await choose("audit", "page:deployment.audit");
+    expect(ui()).toMatchObject({ settingsOpen: true, tenantOpen: false, adminOpen: true, orgItem: { id: "deployment.audit", section: "audit" } });
+    act(() => ui().closeAdmin());
+    // A tenant's item that only Admin draws.
+    await choose(t("admin.hibernate_after"), "tenant.limits.home-hibernate");
+    expect(ui()).toMatchObject({ tenantOpen: false, adminOpen: true, orgItem: { id: "tenant.limits.home-hibernate" } });
+    expect(ui().settingsSection).toBe("display");
+    expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
+  });
+
+  const no: [string, string, string, unknown][] = [
+    ["models a tenant takes in", "page:tenant.engines", "api/admin/tenants", { tenants: [{ slug: "a b" }] }],
+    ["the pool", "page:deployment.pool", "api/admin/ec2-pool", { runtime: "ecs" }],
+    ["the engines", "page:deployment.engines", "api/admin/engines", {}],
+    ["the machine", "tenant.limits.machine", "api/admin/tenants/a%20b/slot-class", { editable: false }],
+    ["boost", "tenant.limits.boost", "api/admin/tenants/a%20b/boost", { editable: false }],
+    ["SSH", "tenant.network.ssh", "api/admin/tenants/a%20b/ssh", { served: false }],
+    ["MCP sign-in", "tenant.network.mcp-oauth", "api/admin/tenants/a%20b/mcp-oauth", { served: false }],
+    ["provided routes", "tenant.model-access.budgets", "api/admin/tenants/a%20b/provided-routes/deployment", { error: { code: "http_404" } }],
+    ["text in notifications", "tenant.limits.push-text", "api/push/config", {}],
+  ];
+  it.each(no)("leave out %s where the answer is no, and keep it where there is none (%s)", async (_, id, path, answer) => {
+    administers(true);
+    const { TENANT_ITEMS, TENANT_SECTIONS } = await import("./items/tenant.ts");
+    const { DEPLOYMENT_SECTIONS } = await import("./items/deployment.ts");
+    const item = TENANT_ITEMS.find((i) => i.id === id);
+    const section = [...TENANT_SECTIONS.map((s) => ({ ...s, at: "tenant" })), ...DEPLOYMENT_SECTIONS.map((s) => ({ ...s, at: "deployment" }))].find(
+      (s) => id === `page:${s.at}.${s.key}`,
+    );
+    const label = item?.label ?? section!.label;
+    const name = typeof label === "string" ? t(label) : label.name;
+    const seen = async (given: unknown) => {
+      answers = (p) => (p === path ? given : deployment(p));
+      await open();
+      const found = await results(name);
+      act(() => root!.unmount());
+      host.replaceChildren();
+      vi.setSystemTime(Date.now() + 60_000);
+      return found.includes(id);
+    };
+    expect(await seen(deployment(path))).toBe(true);
+    expect(await seen({ error: { code: "http_502", message: "x" } })).toBe(path !== "api/push/config");
+    expect(await seen(answer)).toBe(false);
+  });
+
+  it("open the models of a tenant in one that may take them in, whatever tenant was last used", async () => {
+    administers(true);
+    answers = (p) => (p === "api/admin/tenants" ? { tenants: [{ slug: "first" }, { slug: "has", allow_engine_ingest: true }] } : deployment(p));
+    const opened = async (last: string) => {
+      rememberTenantSlug(last);
+      await type(t("tenant.tab_engines"));
+      act(() => q('[data-hit="page:tenant.engines"]')!.click());
+      await settle();
+      const slug = useSettingsUI.getState().orgItem?.slug;
+      act(() => useSettingsUI.getState().closeTenantSettings());
+      return slug;
+    };
+    await open();
+    expect(await opened("first")).toBe("has");
+    expect(await opened("has")).toBe("");
+  });
+
+  it.each([
+    ["the only tenant", [{ slug: "a b" }], false],
+    ["the first of several tenants, which says nothing about the others", [{ slug: "a b" }, { slug: "c" }], true],
+  ])("judge the machine where no class is allowed to %s", async (_, tenants, has) => {
+    administers(true);
+    answers = (p) => (p === "api/admin/tenants" ? { tenants } : p === "api/admin/tenants/a%20b/slot-class" ? { editable: true, classes: [] } : deployment(p));
+    await open();
+    const { TENANT_ITEMS } = await import("./items/tenant.ts");
+    const label = TENANT_ITEMS.find((i) => i.id === "tenant.limits.machine")!.label;
+    expect((await results(typeof label === "string" ? t(label) : label.name)).includes("tenant.limits.machine")).toBe(has);
+  });
+
+  it.each([
+    ["not answered", () => new Promise(() => {}), true],
+    ["not readable", () => ({ error: { code: "http_502", message: "x" } }), true],
+    ["yes", () => ({ available: true }), true],
+    ["no", () => ({ available: false }), false],
+  ] as const)("have the cost pages unless the answer is no (%s)", async (_, answer, has) => {
+    administers(true);
+    answers = (p) => (p === "api/cost/profile" ? answer() : deployment(p));
+    await open();
+    const found = await results("cost");
+    expect([found.includes("page:tenant.cost"), found.includes("page:deployment.cost")]).toEqual([has, has]);
+  });
+
+  it("follow the role when it changes, and forget the answers of the identity before", async () => {
+    administers(true);
+    answers = (p) => (p === "api/admin/ec2-pool" ? { runtime: "ecs" } : deployment(p));
+    await open();
+    expect(await orgHits(t("admin.mode_pool"))).not.toContain("page:deployment.pool");
+    // Not answered yet for the new identity, so not known: the "no" of the old one does not stand.
+    answers = (p) => (p === "api/admin/ec2-pool" ? new Promise(() => {}) : deployment(p));
+    act(() => useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 })));
+    await settle();
+    expect(hits()).toContain("page:deployment.pool");
+    administers(false, "member");
+    await settle();
+    expect(hits().filter((h) => /^(page:)?(tenant|deployment)\./.test(h))).toEqual([]);
   });
 });
