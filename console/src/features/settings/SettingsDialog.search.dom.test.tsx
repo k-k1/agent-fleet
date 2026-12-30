@@ -30,7 +30,7 @@ vi.mock("../../core/store/workspace.ts", async (importActual) => {
 });
 
 const { SettingsDialog } = await import("./SettingsDialog.tsx");
-const { useSettingsUI } = await import("./store.ts");
+const { rememberTenantSlug, useSettingsUI } = await import("./store.ts");
 const { setSettings } = await import("../../lib/settings.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { t } = await import("../../lib/i18n/index.ts");
@@ -455,6 +455,45 @@ describe("tenant settings and Admin in the search", () => {
     expect(await seen(deployment(path))).toBe(true);
     expect(await seen({ error: { code: "http_502", message: "x" } })).toBe(path !== "api/push/config");
     expect(await seen(answer)).toBe(false);
+  });
+
+  it("open the models of a tenant in one that may take them in, whatever tenant was last used", async () => {
+    administers(true);
+    answers = (p) => (p === "api/admin/tenants" ? { tenants: [{ slug: "first" }, { slug: "has", allow_engine_ingest: true }] } : deployment(p));
+    const opened = async (last: string) => {
+      rememberTenantSlug(last);
+      await type(t("tenant.tab_engines"));
+      act(() => q('[data-hit="page:tenant.engines"]')!.click());
+      await settle();
+      const slug = useSettingsUI.getState().orgItem?.slug;
+      act(() => useSettingsUI.getState().closeTenantSettings());
+      return slug;
+    };
+    await open();
+    expect(await opened("first")).toBe("has");
+    expect(await opened("has")).toBe("");
+  });
+
+  it("keep the machine where the first tenant is allowed no class, which says nothing about the others", async () => {
+    administers(true);
+    answers = (p) => (p === "api/admin/tenants/a%20b/slot-class" ? { editable: true, classes: [] } : deployment(p));
+    await open();
+    const { TENANT_ITEMS } = await import("./items/tenant.ts");
+    const label = TENANT_ITEMS.find((i) => i.id === "tenant.limits.machine")!.label;
+    expect(await results(typeof label === "string" ? t(label) : label.name)).toContain("tenant.limits.machine");
+  });
+
+  it.each([
+    ["not answered", () => new Promise(() => {}), true],
+    ["not readable", () => ({ error: { code: "http_502", message: "x" } }), true],
+    ["yes", () => ({ available: true }), true],
+    ["no", () => ({ available: false }), false],
+  ] as const)("have the cost pages unless the answer is no (%s)", async (_, answer, has) => {
+    administers(true);
+    answers = (p) => (p === "api/cost/profile" ? answer() : deployment(p));
+    await open();
+    const found = await results("cost");
+    expect([found.includes("page:tenant.cost"), found.includes("page:deployment.cost")]).toEqual([has, has]);
   });
 
   it("follow the role when it changes, and forget the answers of the identity before", async () => {

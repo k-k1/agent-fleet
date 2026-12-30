@@ -17,11 +17,12 @@ export function loadOrgFacts(superAdmin: boolean, note: (f: OrgFacts) => void): 
   }
   getAdminTenants().then((d) => {
     if (!isOk(d) || !Array.isArray(d.tenants)) return;
-    note({ tenant: d.tenants.length > 0, ingest: d.tenants.some((t) => t.allow_engine_ingest) });
-    // The rest is the same for every tenant of a deployment, but only a tenant's page tells it.
+    note({ tenant: d.tenants.length > 0, ingest: d.tenants.filter((t) => t.allow_engine_ingest).map((t) => t.slug) });
+    // What is taken from these is the same for every tenant of a deployment, but only a tenant's page
+    // tells it. The machine classes themselves are not: each tenant is allowed its own.
     const slug = d.tenants[0]?.slug;
     if (!slug) return;
-    getTenantMachine(slug).then((m) => isOk(m) && note({ machine: !!m.editable && !!m.classes?.length }), ignore);
+    getTenantMachine(slug).then((m) => isOk(m) && note({ machine: !!m.editable }), ignore);
     getTenantBoost(slug).then((b) => isOk(b) && note({ boost: !!b.editable }), ignore);
     getTenantSsh(slug).then((s) => isOk(s) && note({ ssh: !!s.served }), ignore);
     getTenantMcpOAuth(slug).then((m) => isOk(m) && note({ mcpOAuth: !!m.served }), ignore);
@@ -30,7 +31,7 @@ export function loadOrgFacts(superAdmin: boolean, note: (f: OrgFacts) => void): 
 }
 
 /** `wanted` turns true when the search is first used; a member who administers nothing asks nothing. */
-export function useOrgOffered(wanted: boolean, cost: boolean, push: boolean | undefined): OrgOfferedBy {
+export function useOrgOffered(wanted: boolean, cost: boolean | undefined, push: boolean | undefined): OrgOfferedBy {
   const [facts, setFacts] = useState<OrgFacts>({});
   const identity = useTenantStore((s) => `${s.tenant}|${s.identityRev}`);
   const superAdmin = useTenantStore((s) => s.superAdmin);

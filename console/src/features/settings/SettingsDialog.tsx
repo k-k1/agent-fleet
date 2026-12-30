@@ -329,6 +329,7 @@ export function SettingsDialog() {
           <nav className="settings-rail" ref={railRef} aria-label={tr("set.title")}>
             <SettingsSearch
               hasPage={inRail}
+              cost={costProfile?.unread ? undefined : costProfile?.available}
               onPage={pick}
               onLink={openSettingsItem}
             >

@@ -5,7 +5,7 @@ import { SETTINGS_ITEMS, SETTINGS_SECTIONS } from "../items/index.ts";
 import { TENANT_ITEMS, TENANT_SECTIONS } from "../items/tenant.ts";
 import type { ItemText, OrgItem } from "../items/types.ts";
 import { foldText, queryWords } from "./normalize.ts";
-import { isOrgItemOffered, isOrgPageOffered, type OrgOfferedBy } from "./orgGates.ts";
+import { isOrgItemOffered, isOrgPageOffered, tenantToOpen, type OrgOfferedBy } from "./orgGates.ts";
 import { searchSettings, type Offered, type SearchHit } from "./search.ts";
 
 const ALL: Offered = { page: () => true, item: () => true };
@@ -166,7 +166,6 @@ describe("tenant settings and Admin in the search", () => {
 
   it.each([
     ["tenant", ["page:tenant.limits", "tenant.network.addresses", "tenant.limits.delete"]],
-    ["ingest", ["page:tenant.engines"]],
     ["pool", ["page:deployment.pool", "deployment.pool.slots", "tenant.limits.home-hibernate", "tenant.limits.home-backup"]],
     ["engines", ["page:deployment.engines", "deployment.engines.mode", "page:deployment.engine-tokens", "deployment.engine-tokens.civitai"]],
     ["machine", ["tenant.limits.machine"]],
@@ -187,9 +186,26 @@ describe("tenant settings and Admin in the search", () => {
     else expect([...left].filter((x) => /^(page:)?tenant\./.test(x))).toEqual([]);
   });
 
-  it("have no cost page where the deployment has none", () => {
-    const found = org(by({ superAdmin: true, cost: false }));
-    expect(found.has("page:tenant.cost")).toBe(false);
-    expect(found.has("page:deployment.cost")).toBe(false);
+  it.each([
+    [undefined, true],
+    [true, true],
+    [false, false],
+  ])("have a cost page unless the deployment is known to have none (%s)", (cost, has) => {
+    const found = org(by({ superAdmin: true, cost }));
+    expect(found.has("page:tenant.cost")).toBe(has);
+    expect(found.has("page:deployment.cost")).toBe(has);
+  });
+
+  it("have the page of a tenant's models unless no tenant may take any in", () => {
+    const has = (ingest?: string[]) => org(by({ tenantAdmin: true, facts: { ingest } })).has("page:tenant.engines");
+    expect([has(undefined), has(["b"]), has([])]).toEqual([true, true, false]);
+  });
+
+  it("open a page only some tenants have in one of those, the last used if it is one", () => {
+    expect(tenantToOpen("engines", { ingest: ["b", "c"] }, "a")).toBe("b");
+    expect(tenantToOpen("engines", { ingest: ["b", "c"] }, "c")).toBe("");
+    expect(tenantToOpen("engines", { ingest: [] }, "a")).toBe("");
+    expect(tenantToOpen("engines", {}, "a")).toBe("");
+    expect(tenantToOpen("network", { ingest: ["b"] }, "a")).toBe("");
   });
 });

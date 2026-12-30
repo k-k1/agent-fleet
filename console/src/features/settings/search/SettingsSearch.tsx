@@ -20,16 +20,20 @@ const composing = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode =
 
 export function SettingsSearch({
   hasPage,
+  cost,
   onPage,
   onLink,
   children,
 }: {
   /** Whether the rail has the page. */
   hasPage: (key: string) => boolean;
+  /** Whether the deployment has a cost page; undefined = not known. */
+  cost: boolean | undefined;
   /** Opens a page of the rail. */
   onPage: (key: string) => void;
-  /** Opens a setting, or a page of tenant settings or Admin, by its address. */
-  onLink: (id: string) => void;
+  /** Opens a setting, or a page of tenant settings or Admin, by its address, in the
+   *  tenant named or, with "", the one last used. */
+  onLink: (id: string, tenant: string) => void;
   /** The pages of the rail, drawn while nothing is searched for. */
   children: ReactNode;
 }) {
@@ -43,7 +47,7 @@ export function SettingsSearch({
   const before = useRef<HTMLElement | null>(null);
   // What the deployment and the role have is asked when the search is first used, not on opening.
   const [used, setUsed] = useState(false);
-  const offered = useOffered(used, hasPage);
+  const offered = useOffered(used, hasPage, cost);
   const searching = query.trim() !== "";
   const hits = searching ? searchSettings(query, offered) : [];
   // Not by place: a late answer about the deployment can take out a result above the choice, and
@@ -57,8 +61,8 @@ export function SettingsSearch({
   const open = (hit: SearchHit) => {
     // A phone hides the rail behind the page; the field must not keep the keyboard up there.
     if (mobileMatches()) input.current?.blur();
-    if (hit.kind === "item") onLink(hit.item.id);
-    else if (hit.scope) onLink(pageOf(hit));
+    if (hit.kind === "item") onLink(hit.item.id, offered.tenantOf(hit));
+    else if (hit.scope) onLink(pageOf(hit), offered.tenantOf(hit));
     else onPage(hit.section.key);
   };
 
