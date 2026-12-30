@@ -24,6 +24,9 @@ var repoRelays = []agentRelay{
 	{route: "POST /api/projects/create", audit: auditAs("project.create", nil), auditAnswer: workProjectWritten, sign: signBody},
 	{route: "POST /api/projects/update", audit: auditAs("project.update", nil), auditAnswer: workProjectWritten, sign: signBody},
 	{route: "POST /api/projects/delete", audit: auditAs("project.delete", nil), auditAnswer: workProjectWritten, sign: signBody},
+	// A create, so it goes through the same start and quota checks as POST /api/sessions.
+	{route: "POST /api/projects/launch", audit: auditAs("session.create", nil), sign: signBody, wrapped: true},
+	{route: "POST /api/projects/deliver", audit: auditAs("session.project.deliver", nil), sign: signBody},
 	{route: "GET /api/repos/{name}/delete-sessions"}, // what deleting the copy would settle or be refused for
 	{route: "GET /api/repos/{name}/recreate"},        // deleted worktree back at its path (#1040)
 	{route: "POST /api/repos/{name}/recreate", audit: auditByName("repo.recreate")},

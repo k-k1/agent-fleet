@@ -1,0 +1,413 @@
+package sessionx
+
+// A session started from a project (ADR 0158 decisions 4 to 6). The launch is a create with two
+// more fields, on a route that takes only the member's own request. Its first prompt is stored
+// before anything is sent, under an id, so that a retry can name it: one that may have arrived is
+// sent again only on the member's word, as for a moved session (session_move_deliver.go).
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+)
+
+// projectPrompt is the first prompt of a session started from a project.
+type projectPrompt struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	// Block is the text about the project, "" for a task it must not stand in front of.
+	Block string `json:"block,omitempty"`
+	Task  string `json:"task,omitempty"`
+	// Files are the attachments the prompt was sent with.
+	Files []string `json:"files,omitempty"`
+	// Attempts counts the deliveries begun. Until the first, the prompt waits for its
+	// attachments and the session's InitialPromptState says nothing about it.
+	Attempts int `json:"attempts"`
+}
+
+var projectPrompts = fstore.JSON[projectPrompt](paths.AgentStateDir, "session-project-prompt", ".json")
+
+// slashCommand matches a task the CLI reads as a command. Text in front of it would make it an
+// ordinary message.
+var slashCommand = regexp.MustCompile(`^/[A-Za-z][\w:.-]*(\s|$)`)
+
+// prompt is the text to send for a kind; attachments the driver takes beside the text are not
+// in it.
+func (p projectPrompt) prompt(kind string, managed bool) string {
+	task := p.Task
+	if len(p.Files) > 0 && !managed {
+		// The Console's buildImagePrompt: one line, and claude's own wording.
+		instr := "Look at the following file(s):"
+		a, _ := RegisteredAgent(kind)
+		if own, ok := a.(agents.AttachmentInstructor); ok {
+			instr = own.AttachmentInstruction()
+		}
+		task = strings.TrimSpace(task + " " + instr + " " + strings.Join(p.Files, " "))
+	}
+	if p.Block == "" {
+		return task
+	}
+	return projectx.Compose("", p.Block, task).Text
+}
+
+const projectPromptIDPrefix = "pp_"
+
+// messageID names one attempt at sending the prompt to a Managed session.
+func (p projectPrompt) messageID() string { return fmt.Sprintf("%s_%d", p.ID, p.Attempts) }
+
+// sentAs reports whether id names one of the attempts made so far.
+func (p projectPrompt) sentAs(id string) bool {
+	for p.Attempts > 0 {
+		if p.messageID() == id {
+			return true
+		}
+		p.Attempts--
+	}
+	return false
+}
+
+// WireProjectPrompts makes a first prompt count as delivered once the session's runtime has it.
+// Called once at boot.
+func WireProjectPrompts() {
+	agents.OnInputTaken = func(name, id string) {
+		if strings.HasPrefix(id, projectPromptIDPrefix) {
+			go noteProjectPromptTaken(name, id) // the caller can hold a driver's lock
+		}
+	}
+}
+
+// noteProjectPromptTaken settles the session name when id is an attempt at its own first prompt.
+// Any attempt counts: the task arrived, also when a later one is on its way.
+func noteProjectPromptTaken(name, id string) {
+	if p, ok := projectPrompts.Read(name); !ok || !p.sentAs(id) {
+		return
+	}
+	UpdateSessionMeta(name, func(m *session.Meta) bool {
+		if m.ProjectID == "" || m.InitialPromptState == session.InitialPromptDelivered {
+			return false
+		}
+		m.InitialPromptState = session.InitialPromptDelivered
+		m.InitialPromptReason, m.InitialPromptDetail = "", ""
+		return true
+	})
+}
+
+// HandleProjectLaunch is POST /projects/launch: a create in a repository of a project.
+func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
+	if _, ok := memberorigin.FromContext(r.Context()); !ok {
+		httpx.WriteErr(w, http.StatusForbidden, memberorigin.CodeRequired, "this route accepts only a member's request relayed by the Control Plane")
+		return
+	}
+	var req CreateReq
+	if !httpx.DecodeJSON(w, r, &req) {
+		return
+	}
+	// The project names the place, and the member is the origin: nothing else may.
+	if req.ProjectID == "" || req.ProjectRepo == "" || req.Dir != "" || req.RemoteURL != "" || req.Space != nil ||
+		req.Source != "" || req.ReportTo != "" || req.ScheduleID != "" || req.QueueDelivery != nil || req.Studio != "" ||
+		req.Origin != "" && req.Origin != session.OriginUser {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "a launch from a project takes project_id and project_repo, and no other place or origin")
+		return
+	}
+	switch NormalizeKind(req.Kind) {
+	case session.KindShell, session.KindSSM:
+		httpx.WriteErr(w, http.StatusBadRequest, "project_kind_refused", "a shell cannot be started from a project")
+		return
+	}
+	launch, err := projectx.ForLaunch(r.Context(), req.ProjectID, req.ProjectRepo)
+	if err != nil {
+		writeProjectLaunchErr(w, err)
+		return
+	}
+	req.Dir = launch.Dir
+	req.projectID, req.projectStill = req.ProjectID, launch.Still
+	task := strings.TrimSpace(req.InitialPrompt)
+	req.InitialPrompt = ""
+	if task != "" || req.ProjectFiles {
+		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Block: launch.Block, Task: task}
+		if slashCommand.MatchString(task) {
+			p.Block = ""
+		}
+		if !req.ProjectFiles {
+			p.Attempts = 1
+			req.InitialPrompt = p.prompt(NormalizeKind(req.Kind), req.Driver == session.DriverManaged)
+		}
+		req.projectPrompt = &p
+	}
+	createSession(w, r, req)
+}
+
+func writeProjectLaunchErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, projectx.ErrNotFound):
+		httpx.WriteErr(w, http.StatusNotFound, "project_not_found", err.Error())
+	case errors.Is(err, projectx.ErrNotListed):
+		httpx.WriteErr(w, http.StatusConflict, "project_repo_not_listed", err.Error())
+	case errors.Is(err, projectx.ErrRepoNotUsable):
+		httpx.WriteErr(w, http.StatusConflict, "project_repo_not_usable", err.Error())
+	default:
+		httpx.WriteErr(w, http.StatusInternalServerError, "projects_unavailable", err.Error())
+	}
+}
+
+func newProjectPromptID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // never fails (crypto/rand)
+	return projectPromptIDPrefix + hex.EncodeToString(b[:])
+}
+
+// noteProjectPrompt records the composed text for the mirror, before it is sent.
+func noteProjectPrompt(name string, p projectPrompt, text string) {
+	if p.Block != "" {
+		storeInjection(name, injectedPrompt{Text: strings.TrimSpace(text), Block: p.Block})
+	}
+	if p.Task != "" {
+		fleetgraph.RecordInstruct("user", name, "", p.Task)
+	}
+}
+
+// placeReplaced refuses a launch whose repository is no longer the one that was checked: a
+// queue's, or the one of a project. It is nil for every other create.
+func (c *createRun) placeReplaced() *SpawnRefusal {
+	if c.req.projectStill != nil && !c.req.projectStill() {
+		return &SpawnRefusal{Status: http.StatusConflict, Code: "project_repo_not_usable", Message: projectx.ErrRepoNotUsable.Error()}
+	}
+	return c.queueDirReplaced()
+}
+
+// projectPromptWire is a first prompt that has not arrived as far as the Agent knows, nil when
+// there is nothing to send.
+func projectPromptWire(m session.Meta) *session.ProjectPrompt {
+	if m.ProjectID == "" {
+		return nil
+	}
+	p, ok := projectPrompts.Read(m.Name)
+	if !ok || p.Attempts > 0 && m.InitialPromptState == session.InitialPromptDelivered {
+		return nil
+	}
+	return &session.ProjectPrompt{ID: p.ID, Waiting: p.Attempts == 0}
+}
+
+type projectDeliverReq struct {
+	Session string `json:"session"`
+	// Prompt is the stored prompt's id. The request names it so that a late retry cannot send
+	// another one.
+	Prompt string `json:"prompt"`
+	// Files are the paths the session's uploads were answered with. Read only at the first
+	// delivery; a repeat sends what the first one did.
+	Files []string `json:"files"`
+	// Again is the member's word that a prompt already sent once is sent again.
+	Again bool `json:"again"`
+}
+
+type projectDeliverWire struct {
+	Session string `json:"session"`
+	State   string `json:"state"`
+	// MayDuplicate: an earlier delivery's outcome was unknown, so this may be a second copy.
+	MayDuplicate bool `json:"mayDuplicate,omitempty"`
+	// Held: a Managed session has it behind a running turn.
+	Held bool `json:"held,omitempty"`
+}
+
+// HandleProjectDeliver is POST /projects/deliver: it sends a stored first prompt, once its
+// attachments are uploaded, or again on the member's word.
+func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
+	if _, ok := memberorigin.FromContext(r.Context()); !ok {
+		httpx.WriteErr(w, http.StatusForbidden, memberorigin.CodeRequired, "this route accepts only a member's request relayed by the Control Plane")
+		return
+	}
+	var q projectDeliverReq
+	if !httpx.DecodeJSON(w, r, &q) {
+		return
+	}
+	name := q.Session
+	if !session.ValidName(name) {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
+		return
+	}
+	unlock, ok := moveOpLock(name)
+	if !ok {
+		httpx.WriteErr(w, http.StatusConflict, "project_prompt_busy", "this session is being moved, or its first prompt is being sent")
+		return
+	}
+	defer unlock()
+	p, ok := projectPrompts.Read(name)
+	m, found := session.ReadMeta(name)
+	if !ok || !found || p.ID != q.Prompt {
+		httpx.WriteErr(w, http.StatusNotFound, "project_prompt_not_found", "this session has no such first prompt")
+		return
+	}
+	if p.Attempts == 0 {
+		if err := p.attach(m, q.Files); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, "project_prompt_bad_file", err.Error())
+			return
+		}
+		if p.Task == "" && len(p.Files) == 0 {
+			// The block alone would start work nobody asked for.
+			httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "there is no task and no file to send")
+			return
+		}
+		// The prompt keeps the text it was composed from, unless the project is gone.
+		if _, err := projectx.Get(p.Project); errors.Is(err, projectx.ErrNotFound) {
+			p.Block = ""
+		} else if err != nil {
+			writeProjectLaunchErr(w, err)
+			return
+		}
+	}
+	prev, raised := raiseProjectPrompt(name, p.Attempts > 0, q.Again)
+	if raised == 0 {
+		switch prev {
+		case session.InitialPromptPending, session.InitialPromptDelivered:
+			// A repeated request: the one delivery stands.
+			httpx.WriteJSON(w, http.StatusOK, projectDeliverWire{Session: name, State: prev})
+		default:
+			httpx.WriteErr(w, http.StatusConflict, "project_prompt_sent", "the first prompt was already sent once and is not known to have arrived; sending it again may duplicate the task")
+		}
+		return
+	}
+	mayDuplicate := p.Attempts > 0 && prev == session.InitialPromptUnknown
+	p.Attempts++
+	if err := projectPrompts.Write(name, p); err != nil {
+		settleInitialPrompt(name, raised, session.InitialPromptFailed)
+		httpx.WriteErr(w, http.StatusInternalServerError, "project_prompt_not_stored", err.Error())
+		return
+	}
+	managed := m.DriverKind() == session.DriverManaged
+	text := p.prompt(m.Kind, managed)
+	noteProjectPrompt(name, p, text)
+	if !managed {
+		deliverProjectPromptFn(name, text, raised)
+		httpx.WriteJSON(w, http.StatusAccepted, projectDeliverWire{Session: name, State: session.InitialPromptPending, MayDuplicate: mayDuplicate})
+		return
+	}
+	lease, err := lifegate.Enter(r.Context(), name)
+	if err != nil {
+		settleInitialPrompt(name, raised, session.InitialPromptFailed)
+		writeGateErr(w, err)
+		return
+	}
+	defer lease.Release()
+	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
+	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
+		ClientMessageID: p.messageID(), Origin: turnOrigin("", "")})
+	if refuse != nil {
+		settleInitialPrompt(name, raised, session.InitialPromptFailed)
+		refuse(w)
+		return
+	}
+	if p.Task != "" {
+		mirrorUserInputAsync(name, p.Task)
+	}
+	// Accepted is not arrived: a stop can drop it from the queue, and the runtime can refuse the
+	// turn. noteProjectPromptTaken settles it once the runtime has it.
+	settleInitialPrompt(name, raised, session.InitialPromptUnknown)
+	state := session.InitialPromptUnknown
+	if m, ok := session.ReadMeta(name); ok && m.InitialPromptState != "" {
+		state = m.InitialPromptState
+	}
+	httpx.WriteJSON(w, http.StatusOK, projectDeliverWire{Session: name, State: state, MayDuplicate: mayDuplicate, Held: held})
+}
+
+// sendProjectPrompt gives a Managed session its first prompt as a create does: a stop-after-turn
+// armed at the launch is for this very turn, so it stays, which /input would take for new work.
+// refuse writes the answer when nothing was sent.
+func sendProjectPrompt(m session.Meta, in agents.TurnInput) (held bool, refuse func(http.ResponseWriter)) {
+	if st := promptBlocker(m.Name); st != "" {
+		return false, func(w http.ResponseWriter) { writeBlockedErr(w, st, m.Kind) }
+	}
+	d, ok := driverOf(m)
+	if !ok {
+		return false, func(w http.ResponseWriter) {
+			httpx.WriteErr(w, http.StatusNotImplemented, "driver_unavailable", msgDriverUnavailable)
+		}
+	}
+	h, err := resumeManagedAs(d, m, true, true)
+	if err == nil {
+		if qs, ok := h.(agents.QueueingSender); ok {
+			held, err = qs.SendQueued(in)
+		} else {
+			err = h.Send(in)
+		}
+	}
+	if errors.Is(err, agents.ErrQuestionPending) {
+		return false, func(w http.ResponseWriter) {
+			httpx.WriteErr(w, http.StatusConflict, "question_pending", "a question is awaiting an answer; answer it via the question card, not free text")
+		}
+	}
+	if err != nil {
+		return false, func(w http.ResponseWriter) { writeRuntimeErr(w, err) }
+	}
+	acceptedTurns.Add(m.Name, in.ClientMessageID)
+	markSessionWorking(m.Name)
+	return held, nil
+}
+
+// deliverProjectPromptFn types the prompt in the background, as a create does. A variable so
+// that tests need no tmux.
+var deliverProjectPromptFn = deliverInitialPromptAsync
+
+// attach takes the uploads of the session, and nothing else: the paths go into the prompt.
+func (p *projectPrompt) attach(m session.Meta, files []string) error {
+	dir := pastedDir(session.UUID(m.Dir, m.Name))
+	for _, f := range files {
+		if filepath.Dir(f) != dir || filepath.Join(dir, filepath.Base(f)) != f {
+			return fmt.Errorf("not an upload of this session: %q", f)
+		}
+		if fi, err := os.Lstat(f); err != nil || !fi.Mode().IsRegular() {
+			return fmt.Errorf("the uploaded file is gone: %q", filepath.Base(f))
+		}
+	}
+	p.Files = files
+	return nil
+}
+
+// raiseProjectPrompt raises the session's initial prompt to pending. sent says that this prompt
+// was sent before, and only then does the state found (prev) speak of it: it is raised again only
+// when again asks for it and it neither arrived nor is on its way. raised is 0 when nothing was
+// raised.
+func raiseProjectPrompt(name string, sent, again bool) (prev string, raised initialRaise) {
+	UpdateSessionMeta(name, func(m *session.Meta) bool {
+		prev = m.InitialPromptState
+		if prev == session.InitialPromptPending || sent && (prev == session.InitialPromptDelivered || !again) {
+			return false
+		}
+		m.InitialPromptState = session.InitialPromptPending
+		m.InitialPromptReason, m.InitialPromptDetail = "", ""
+		raised = raiseInitialPromptLocked(name)
+		return true
+	})
+	return prev, raised
+}
+
+// storeProjectPrompt keeps the prompt of a session about to be published. Without it nothing
+// could be sent or repeated, so the launch does not go on when it fails.
+func (c *createRun) storeProjectPrompt(m session.Meta) bool {
+	if c.req.projectPrompt == nil {
+		return true
+	}
+	if err := projectPrompts.Write(m.Name, *c.req.projectPrompt); err != nil {
+		log.Printf("launch %s: the first prompt was not stored: %v", m.Name, err)
+		abandonLaunch(m)
+		httpx.WriteErr(c.w, http.StatusInternalServerError, "project_prompt_not_stored", err.Error())
+		return false
+	}
+	return true
+}

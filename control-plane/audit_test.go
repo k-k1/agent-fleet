@@ -85,6 +85,8 @@ func TestAuditActionTarget(t *testing.T) {
 		{"POST", "/api/projects/create", "", "project.create", "", true},
 		{"POST", "/api/projects/update?project=prj_0123456789abcdef", "", "project.update", "", true},
 		{"POST", "/api/projects/delete", "", "project.delete", "", true},
+		{"POST", "/api/projects/launch", "", "session.create", "", true},
+		{"POST", "/api/projects/deliver", "", "session.project.deliver", "", true},
 		{"GET", "/api/projects", "", "", "", false},
 		{"GET", "/api/aws-login", "", "", "", false},
 		// ADR 0107 decision 3: the presses, the cancel and the code; the code route names the

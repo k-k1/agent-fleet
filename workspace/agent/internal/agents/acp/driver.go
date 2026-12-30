@@ -831,6 +831,8 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 		}
 		return
 	}
+	// Not at the write: an agent can answer the prompt with an error and keep nothing of it.
+	agents.NoteInputTaken(h.name, t.In)
 	var out struct {
 		StopReason string           `json:"stopReason"`
 		Meta       *json.RawMessage `json:"_meta"`

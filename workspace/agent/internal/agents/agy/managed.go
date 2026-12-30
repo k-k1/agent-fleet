@@ -910,6 +910,7 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 	var out TurnOutcome
 	if got {
 		status.ConfirmTurnStart(h.slotSid, t.In.ClientMessageID)
+		agents.NoteInputTaken(h.name, t.In)
 		out = c.tr.finish(r)
 	} else {
 		out = c.tr.abandon()

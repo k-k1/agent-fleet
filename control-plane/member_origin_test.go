@@ -72,6 +72,8 @@ func TestMemberOriginRoutesAreTheMemberWrites(t *testing.T) {
 		"POST /api/mcp-servers/catalog-issuer",
 		"POST /api/projects/create",
 		"POST /api/projects/delete",
+		"POST /api/projects/deliver",
+		"POST /api/projects/launch",
 		"POST /api/projects/update",
 		"PUT /api/env/ui-prefs",
 	}

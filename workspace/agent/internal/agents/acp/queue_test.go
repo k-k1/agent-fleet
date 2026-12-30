@@ -7,6 +7,7 @@ package acp
 import (
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -346,6 +347,12 @@ func holdAtCommit(h *Handle) (taken <-chan struct{}, release func()) {
 // A taken entry is still cancellable until the pump commits it: a stop or a removal that takes
 // the lock first means it is never sent.
 func TestTakenBeforeCommitIsNeverSent(t *testing.T) {
+	had := inputsTaken(t)
+	t.Cleanup(func() {
+		if got := had(); len(got) != 0 {
+			t.Errorf("reported as taken by the runtime: %v", got)
+		}
+	})
 	t.Run("discard_queue", func(t *testing.T) {
 		h, f := newTestHandle(t)
 		taken, release := holdAtCommit(h)
@@ -438,6 +445,7 @@ func TestStopPendingIsDeliveredAfterTheWrite(t *testing.T) {
 
 // Removal works while the entry is cancellable, and answers already_started once it is not.
 func TestRemoveQueued(t *testing.T) {
+	had := inputsTaken(t)
 	h, f := newTestHandle(t)
 	mustSend(t, h, member("m1", "one"))
 	first := expectPrompt(t, f, "one")
@@ -462,6 +470,9 @@ func TestRemoveQueued(t *testing.T) {
 	}
 	f.reply(third, map[string]any{"stopReason": "end_turn"})
 	items, discards, _ := settled(t, h)
+	if got := had(); !equal(got, []string{"m1", "m3"}) {
+		t.Errorf("taken by the runtime = %v", got)
+	}
 	if got := f.promptTexts(); !equal(got, []string{"one", "three"}) {
 		t.Errorf("prompts = %q, want the removed two skipped", got)
 	}
@@ -760,5 +771,25 @@ func TestStopWithNothingTakenLeavesNoInterrupting(t *testing.T) {
 	settled(t, h)
 	if st := h.TurnState(); st != agents.TurnCancelled {
 		t.Errorf("state = %s, want cancelled", st)
+	}
+}
+
+// inputsTaken records the inputs the driver says its runtime has.
+func inputsTaken(t *testing.T) func() []string {
+	var mu sync.Mutex
+	var got []string
+	prev := agents.OnInputTaken
+	agents.OnInputTaken = func(_, id string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Contains(got, id) {
+			got = append(got, id)
+		}
+	}
+	t.Cleanup(func() { agents.OnInputTaken = prev })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
 	}
 }
