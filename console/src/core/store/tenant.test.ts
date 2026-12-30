@@ -31,11 +31,13 @@ vi.mock("../../features/push/pushOwner.ts", () => ({
 }));
 
 let useTenantStore: (typeof import("./tenant.ts"))["useTenantStore"];
+let useScopeSwitches: (typeof import("./tenant.ts"))["useScopeSwitches"];
+let getTenant: (typeof import("../api/client.ts"))["getTenant"];
 let setTenant: (typeof import("../api/client.ts"))["setTenant"];
 let setLandingTenantHint: (typeof import("./tenant.ts"))["setLandingTenantHint"];
 beforeAll(async () => {
-  ({ useTenantStore, setLandingTenantHint } = await import("./tenant.ts"));
-  ({ setTenant } = await import("../api/client.ts"));
+  ({ useTenantStore, useScopeSwitches, setLandingTenantHint } = await import("./tenant.ts"));
+  ({ getTenant, setTenant } = await import("../api/client.ts"));
 });
 
 const jsonRes = (body: unknown) =>
@@ -286,6 +288,43 @@ describe("tenant store init with storage writes refused", () => {
       await useTenantStore.getState().init();
       expect(refused).toHaveBeenCalled();
       expect(useTenantStore.getState()).toMatchObject({ resolved: true, tenant: "a" });
+    } finally {
+      refused.mockRestore();
+    }
+  });
+});
+
+describe("useScopeSwitches", () => {
+  const counted = async (act: () => unknown) => {
+    const before = useScopeSwitches.getState().n;
+    await act();
+    return useScopeSwitches.getState().n - before;
+  };
+  const known = { tenant: "a", resolved: true, whoami: { email: "m@example.com" } };
+
+  it.each([
+    ["a tenant switch", known, { tenant: "b" }, 1],
+    ["an account switch", known, { whoami: { email: "other@example.com" } }, 1],
+    ["a switch out of the unnamed tenant", { ...known, tenant: "" }, { tenant: "b" }, 1],
+    ["the same account read again", known, { whoami: { email: "m@example.com" } }, 0],
+    ["an account that becomes known", { ...known, whoami: null }, { whoami: { email: "m@example.com" } }, 0],
+    ["a tenant that becomes known at boot", { ...known, tenant: "", resolved: false }, { tenant: "a" }, 0],
+  ])("%s", async (_name, from, to, want) => {
+    useTenantStore.setState(from as never);
+    expect(await counted(() => useTenantStore.setState(to as never))).toBe(want);
+  });
+
+  it("counts a selection whose storage write is refused, with the store and the requests in step", async () => {
+    setTenant("a");
+    useTenantStore.setState(known as never);
+    const refused = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      expect(await counted(() => useTenantStore.getState().select("b"))).toBe(1);
+      expect(refused).toHaveBeenCalled();
+      expect(useTenantStore.getState().tenant).toBe("b");
+      expect(getTenant()).toBe("b");
     } finally {
       refused.mockRestore();
     }
