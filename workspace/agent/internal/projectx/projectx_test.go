@@ -361,7 +361,8 @@ func TestWorktreeOfASeparateGitDir(t *testing.T) {
 	}
 }
 
-// swapGit puts a git first on PATH that runs script before the real one.
+// swapGit puts a git first on PATH that runs script before the real one, or before the one of an
+// earlier call with another h.
 func swapGit(t *testing.T, h, script string) {
 	t.Helper()
 	real, err := exec.LookPath("git")
@@ -616,15 +617,34 @@ func TestListedCopiesReadALongHistoryOnce(t *testing.T) {
 	if n := look(); n != 0 {
 		t.Fatalf("%d copies: the history was not cut", n)
 	}
-	for end := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if _, busy := longLooks.Load(p.ID); !busy {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatal("the long look does not end")
-		}
+	busy := func() bool {
+		longLooks.Lock()
+		defer longLooks.Unlock()
+		return !longLooks.m[p.ID].IsZero()
+	}
+	longLooks.running.Wait()
+	if busy() {
+		t.Fatal("the long look read the history and still blocks the next one")
 	}
 	if n := look(); n != 1 {
 		t.Fatalf("%d copies after the history was read", n)
+	}
+
+	// More time does not help with an address that differs.
+	git(t, dir, "remote", "set-url", "origin", "https://example.com/other.git")
+	if n := look(); n != 0 || busy() {
+		t.Errorf("%d copies of another address, looked at again: %v", n, busy())
+	}
+
+	// Nor again and again with a history that a whole request does not fit.
+	clear(rootsCache.m)
+	swapGit(t, filepath.Join(h, "never"), `case "$*" in *rev-list*) exec sleep 30;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { rootsTimeout = old })
+	lookLonger(p)
+	longLooks.running.Wait()
+	if !busy() {
+		t.Error("a history that was cut in the long look is walked again at once")
 	}
 }

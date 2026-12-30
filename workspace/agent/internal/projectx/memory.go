@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"time"
 )
 
 // Exists reports whether the project is still there. A session keeps the id of a deleted one.
@@ -59,7 +60,7 @@ func ListedCopies(ctx context.Context, id string) []Listed {
 	var out []Listed
 	for i, r := range vs[0].Repos {
 		switch {
-		case r.State == RepoUnconfirmed:
+		case r.cut:
 			lookLonger(p)
 		case r.State == RepoOK && all[i].Still():
 			out = append(out, all[i])
@@ -68,18 +69,36 @@ func ListedCopies(ctx context.Context, id string) []Listed {
 	return out
 }
 
-// longLooks are the projects lookLonger is at.
-var longLooks sync.Map
+// longLooks holds, by project, until when lookLonger is not to look again.
+var longLooks = struct {
+	sync.Mutex
+	m       map[string]time.Time
+	running sync.WaitGroup // for the test, which must not end before them
+}{m: map[string]time.Time{}}
+
+// longLookPause keeps a history that does not fit in a whole request either from being walked at
+// every lookup.
+const longLookPause = 10 * time.Minute
 
 // lookLonger judges the project again with all the time a request can have, in the background. A
 // history that does not fit in the shorter time of ListedCopies would be cut every time; read
 // once, it is remembered (rootsCache).
 func lookLonger(p Project) {
-	if _, busy := longLooks.LoadOrStore(p.ID, true); busy {
+	longLooks.Lock()
+	defer longLooks.Unlock()
+	if time.Now().Before(longLooks.m[p.ID]) {
 		return
 	}
+	longLooks.m[p.ID] = time.Now().Add(longLookPause)
+	longLooks.running.Add(1)
 	go func() {
-		defer longLooks.Delete(p.ID)
-		views(context.Background(), []Project{p})
+		defer longLooks.running.Done()
+		vs := views(context.Background(), []Project{p})
+		if slices.ContainsFunc(vs[0].Repos, func(r RepoView) bool { return r.cut }) {
+			return
+		}
+		longLooks.Lock()
+		defer longLooks.Unlock()
+		delete(longLooks.m, p.ID)
 	}()
 }

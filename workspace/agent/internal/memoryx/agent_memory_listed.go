@@ -125,6 +125,14 @@ func agentMemNotListed() error {
 		"repository is not the id of one this session can use; memory_index and memory_search show them")
 }
 
+// stillListed fails once the repository that c was put on is no longer one of its project.
+func (c agentMemCaller) stillListed() error {
+	if c.still != nil && !c.still() {
+		return agentMemNotListed()
+	}
+	return nil
+}
+
 // lockForWrite takes the locks of a write. Waiting for them can take long, so what let the write
 // through is asked again under them: a request that is gone, or a repository that is no longer
 // listed, writes nothing.
@@ -135,8 +143,8 @@ func (c agentMemCaller) lockForWrite() (unlock func(), err error) {
 		memorySnapshotMu.Unlock()
 		agentMemMu.Unlock()
 	}
-	if err = c.context().Err(); err == nil && c.still != nil && !c.still() {
-		err = agentMemNotListed()
+	if err = c.stillListed(); err == nil {
+		err = c.context().Err() // last: the check before it reads files, which can take long too
 	}
 	if err != nil {
 		unlock()
@@ -205,6 +213,9 @@ func (c agentMemCaller) refFor(scope string) *agentMemRepoRef {
 func agentMemHolds(c agentMemCaller, name string) bool {
 	agentMemMu.RLock()
 	defer agentMemMu.RUnlock()
+	if c.stillListed() != nil {
+		return false
+	}
 	_, ok, err := agentMemLoadOne(c, agentMemScopeProject, name)
 	return ok || err != nil // a file that cannot be read is said by the read, not passed over
 }
