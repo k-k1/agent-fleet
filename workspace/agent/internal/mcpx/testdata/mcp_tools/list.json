@@ -1936,7 +1936,7 @@
             "type": "string"
           },
           "repository": {
-            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project that lists repositories; act on a memory with the id it was read with. Omit for the session's own repository",
             "type": "string"
           },
           "revision": {
@@ -1981,7 +1981,7 @@
             "type": "string"
           },
           "repository": {
-            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project that lists repositories; act on a memory with the id it was read with. Omit for the session's own repository",
             "type": "string"
           },
           "revision": {
@@ -2060,7 +2060,7 @@
             "type": "string"
           },
           "repository": {
-            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project that lists repositories; act on a memory with the id it was read with. Omit for the session's own repository",
             "type": "string"
           },
           "revision": {
@@ -2095,7 +2095,7 @@
             "type": "string"
           },
           "repository": {
-            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project that lists repositories; act on a memory with the id it was read with. Omit for the session's own repository",
             "type": "string"
           },
           "scope": {
@@ -2157,7 +2157,7 @@
             "type": "string"
           },
           "repository": {
-            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise",
+            "description": "Repository id as memory_index, memory_search or memory_read shows it, in a session of a project that lists repositories; act on a memory with the id it was read with. Omit for the session's own repository",
             "type": "string"
           },
           "revision": {

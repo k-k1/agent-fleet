@@ -338,6 +338,8 @@ func mcpMemoryFormatIndex(raw string) string {
 	var b strings.Builder
 	if v.Project != nil {
 		fmt.Fprintf(&b, "Project: %s\n", v.Project.Display)
+	} else if len(v.Others) > 0 {
+		b.WriteString("Project: none (this session has no working copy under ~/repos; pass repository, or scope user, to save a memory)\n")
 	} else {
 		b.WriteString("Project: none (this session has no working copy under ~/repos; user scope only)\n")
 	}
@@ -478,7 +480,7 @@ func memoryStringArg(d string) map[string]any {
 
 // memoryRepositoryArg is the id that picks one of the repositories a project lists.
 func memoryRepositoryArg() map[string]any {
-	return memoryStringArg("Repository id as memory_index, memory_search or memory_read shows it, in a session of a project with several repositories; act on a memory with the id it was read with. Omit otherwise")
+	return memoryStringArg("Repository id as memory_index, memory_search or memory_read shows it, in a session of a project that lists repositories; act on a memory with the id it was read with. Omit for the session's own repository")
 }
 
 // memoryScopeArg is the scope property the memory tools share.

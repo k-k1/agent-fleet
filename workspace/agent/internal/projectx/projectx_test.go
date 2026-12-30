@@ -523,21 +523,53 @@ func TestSVNState(t *testing.T) {
 	}
 }
 
-func TestListedDirs(t *testing.T) {
+func TestListedCopies(t *testing.T) {
 	h := home(t)
-	src := source(t, h, "src")
-	web, api := clone(t, h, src, "web"), clone(t, h, source(t, h, "other"), "api")
+	src, other := source(t, h, "src"), source(t, h, "other")
+	web, api := clone(t, h, src, "web"), clone(t, h, other, "api")
 	p := mustCreate(t, Draft{Name: "P", Repos: []RepoRef{{Folder: "web"}, {Folder: "api"}}})
-	if got := ListedDirs(t.Context(), p.ID); !slices.Equal(got, []string{web, api}) {
+	listed := func(id string) (dirs []string) {
+		for _, c := range ListedCopies(t.Context(), id) {
+			dirs = append(dirs, c.Dir)
+		}
+		return dirs
+	}
+	if got := listed(p.ID); !slices.Equal(got, []string{web, api}) || !Exists(p.ID) {
 		t.Fatalf("listed = %v", got)
+	}
+
+	// Judging one repository can take long: what happens to another one meanwhile counts.
+	t.Cleanup(func() { listedJudged = nil })
+	listedJudged = func() {
+		if err := os.RemoveAll(web); err != nil {
+			t.Error(err)
+		}
+		clone(t, h, other, "web")
+	}
+	if got := listed(p.ID); !slices.Equal(got, []string{api}) {
+		t.Fatalf("with a folder replaced meanwhile = %v", got)
+	}
+	listedJudged = func() {
+		if _, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "P", Repos: []RepoRef{{Folder: "web", Relink: true}}}); err != nil {
+			t.Error(err)
+		}
+	}
+	if got := listed(p.ID); got != nil {
+		t.Fatalf("with an entry removed meanwhile = %v", got)
+	}
+	listedJudged = nil
+
+	c := ListedCopies(t.Context(), p.ID)
+	if len(c) != 1 || !c[0].Still() {
+		t.Fatalf("copies = %+v", c)
 	}
 	if err := os.RemoveAll(web); err != nil {
 		t.Fatal(err)
 	}
-	if got := ListedDirs(t.Context(), p.ID); !slices.Equal(got, []string{api}) {
-		t.Fatalf("with a missing folder = %v", got)
+	if c[0].Still() || listed(p.ID) != nil {
+		t.Fatal("a missing folder is still listed")
 	}
-	if got := ListedDirs(t.Context(), "prj_gone"); got != nil {
+	if got := listed("prj_gone"); got != nil || Exists("prj_gone") {
 		t.Fatalf("of a deleted project = %v", got)
 	}
 }
